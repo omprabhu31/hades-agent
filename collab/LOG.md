@@ -53,3 +53,4 @@
   - Corrected: the action space can hold a button. `Controller.apply` keeps a repeated button held; only `HeuristicPolicy.act` forces the release (`agent/policy/heuristic.py`). Holds for special, bow or cast need a heuristic/policy change, not a new action loop.
 - User asked for an independent Codex pass of the same digest (GPT-6.2 Sol, high effort): five children writing `docs/knowledge/codex/*.md`, brief in `collab/handoffs/022-wiki-digest.md`. Synthesis waits for them.
 - AGENTS.md: per-provider subagent models recorded (user instruction).
+- User asked for an Antigravity pass as well: five children (Gemini 4 Hydrogen, high) writing `docs/knowledge/antigravity/*.md`, independent of the Grok and Codex passes until their own file is written (brief section "Antigravity third pass" in `collab/handoffs/022-wiki-digest.md`). Synthesis waits for all three passes.
