@@ -39,7 +39,9 @@ TRAIL_GOAL_DISTANCES = (400.0, 700.0, 1000.0)
 # A_Combat15's walkway: known floor 250-400 south-east of the platform corner
 # with a gap at 150-200). With no walking route, dash where the landing is
 # known floor; at most once per dash recharge (0.74 s).
-GAP_DASH_LANDING = (250.0, 300.0, 350.0, 400.0)  # the blink covers 300-400 (BlinkMaxRange 400)
+# The blink covers 300-400 (BlinkMaxRange 400); every cell along 250-400 is
+# checked, sampled finer than a cell so a diagonal cannot skip one (review).
+GAP_DASH_LANDING = tuple(float(d) for d in range(250, 401, 20))
 GAP_DASH_FRAMES = 16
 TRAIL_GOAL_RADIUS = 250.0
 # A press of attack, special, cast or dash locks or carries movement for a

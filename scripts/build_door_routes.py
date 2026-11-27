@@ -23,8 +23,9 @@ from agent.env.observations import visible_hud
 from agent.macro import walkgraph
 
 ROOT = Path(__file__).resolve().parents[1]
-# Walking covers ~27 units per 0.05 s frame; a dash ~70 (300-400 in 0.21 s).
-WALK_UNITS_PER_FRAME = 40.0
+# Walking covers ~27 units per 0.05 s frame, up to ~55 with speed boons
+# (Hyper Sprint, review); a dash 70-95 (300-400 in 0.21 s).
+WALK_UNITS_PER_FRAME = 62.0
 OUT = ROOT / "runtime" / "door_routes.json"
 
 
