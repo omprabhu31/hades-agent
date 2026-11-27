@@ -1,0 +1,286 @@
+# Enemies and bosses, as damage sources
+
+Heat 0, no God Mode, first game only. Health, armour and damage below are the unscaled script values. Pact ranks multiply them (`EnemyHealthShrineUpgrade` +15% per rank, max 2; `EnemyDamageShrineUpgrade` +20% per rank, max 5; `EnemySpeedShrineUpgrade` +20% per rank, max 2) and are all zero on the goal run. "Lead" is the drawn wind-up before the weapon fires: `PreAttackDuration + PreFireDuration` from `WeaponData[weapon].AIData`, overlaid on the unit's `DefaultAIData` by `GetWeaponAIData` (`Scripts/EnemyAI.lua:4493`). If both are unset, `AttackOnce` uses 0.5 s (`Scripts/EnemyAI.lua:1452`). A white flash (`PreAttackEndShake`) covers the last `min(0.5, PreAttackDuration)` seconds of that wind-up. `Fuse` on the projectile is further delay after the fire, and is itself drawn when the projectile has a graphic or a reticle.
+
+Zagreus moves at speed 540 (`Game/Units/PlayerUnits.sjson`). Enemy speeds are the `Speed` on `Game/Units/Enemies.sjson`. Damage is `DamageLow`/`DamageHigh` on `Game/Projectiles/EnemyProjectiles.sjson`. Reach is the melee polygon's furthest point, in world units. The heuristic stands at 90-180 and swings at 200 (`agent/policy/heuristic.py:15-17`), which is inside several lunges.
+
+## 1. Scope and sources
+
+Included: every unit in `EnemySets.EnemiesBiome1` through `EnemiesBiome4`, the mini-boss list, the five Bone Hydra bodies and their side heads, the three Furies, Theseus, Asterius, Hades, and the adds those bosses summon. Excluded: Hades II pages (Melinoe, Chronos, Typhon, the Fields of Mourning, and the wiki's Cerberus fight), traps and lava (topic D), and Pact-only Extreme Measures moves except where a number is easy to confuse with Heat 0.
+
+Wiki pages used as the infobox check, not as instructions: Wretched Thug, Numbskull, Wretched Witch, Wretched Lout, Wretched Pest, Brimstone, Wringer, Skullomat, Wretched Sneak, Doomstone, Bloodless, Bone-Raker, Inferno-Bomber, Slam-Dancer, Burn-Flinger, Wave-Maker, Spreader, Gorgon, Megagorgon, Dracon, Skull-Crusher, Longspear, Strongbow, Greatshield, Brightsword, Splitter, Nemean Chariot, Flame Wheel, Soul Catcher, Crawler, King Vermin, Gigantic Vermin, Satyr Cultist, Snakestone, Bother, Furies, Bone Hydra, Asterius/Combat, Hades/Combat. `Cerberus/Combat` is a Hades II page (Fields of Mourning, 21,500 HP) and is ignored.
+
+Scripts and data: `Scripts/EnemyData.lua`, `Scripts/EnemySets.lua`, `Scripts/EnemyAI.lua` (`AttackOnce`, `AttackerFireWeapon`, `StagedAI`, `SkyAttackerAI`, `CalcEnemyWait`), `Scripts/WeaponData.lua`, `Scripts/RoomManager.lua` (`SetupEnemyObject`, `ApplyEliteAttribute`), `Scripts/RoomDataTartarus.lua`, `Scripts/EncounterData.lua` (`BossHydra`), `Scripts/Combat.lua` (`DoEnemyHealthBufferDeplete`), `Game/Projectiles/EnemyProjectiles.sjson`, `Game/Weapons/EnemyWeapons.sjson`, `Game/Units/Enemies.sjson`, `Game/Text/en/HelpText.en.sjson`. Bridge: `mod/AgentBridge.lua` `Sections.units`, `docs/game_state_reference.md` (health bars, telegraphs, projectiles).
+
+## 2. How to read a unit
+
+| Drawn | Script | What the agent may treat as seen |
+| --- | --- | --- |
+| Red bar fraction | `Health / MaxHealth` | Already exported as `hpFrac`. Exact points stay in `info.enemyHealth`. |
+| Armour-coloured bar | `HealthBuffer / MaxHealthBuffer` | Exported as `armorFrac`. While the buffer is above 0 the unit is stun-immune (`Scripts/Combat.lua:1101`). The break plays `ArmorBreakPresentation` and applies `ArmorBreakStun`. |
+| Boss bar, no number | `Health / MaxHealth`, plus `CurrentPhase` | Exported as `hpFrac` and `phase`. |
+| Yellow outline, skull or attribute icon | `IsElite`, `EliteAttributes` | Exported. At Heat 0 the Pact never rolls Blink, Frenzy, Heavy Armor, Extra Damage, Homing, Vacuum, Beams, Molten, Disguise or the rest: `EliteAttributeCount` is the Benefits Package rank (`Scripts/RoomManager.lua:3942`). The armoured "Dire" units are separate spawns with their own `HealthBuffer`. |
+| Charge pose, flash, ground decal, marker on Zagreus | `PreAttackAnimation`, `PreAttackFx`, `AttackWarningAnimation`, `AIChargeTargetMarker` | Not exported. There is no `IsTelegraphing` field. |
+| Shot, beam, bomb reticle | projectile `Thing.Graphic`, `ReticleGraphic`, `Fuse` | `OnWeaponFired` stores `firedAgo` on the unit, and a shot row (name, shooter pose, age) in `info.shots` only. The policy never sees it. |
+
+`firedAgo` is the swing or the launch, which is after the wind-up. It is the punish cue, not the dodge cue. `PostAttackDuration` is how long the unit is stuck in the recovery animation.
+
+Wiki infoboxes put the elite's `HealthBuffer` in "armor" beside the base `MaxHealth`. That pair is right for the Dire spawn (the base spawn has no armour) wherever the table below matches. Damage disagreements are listed under each region and collected at the end.
+
+Generator `DifficultyRating` is a hidden spawn weight. Kill order below follows damage to Zagreus, not that weight.
+
+## 3. Tartarus
+
+Elites start at biome depth 3 (`RequiredMinBiomeDepth`). Speeds are base, then elite.
+
+| Script id | Name | HP | Armour | Speed | Hit | Lead | Then | AI range |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `HeavyMelee` | Wretched Thug | 160 | 480 | 250 / 360 | 10, reach 320, lunge 1000 | 0.40 + 0.13 flash, pose `EnemyWretchThugAttackCharge` | fuse 0.18, recover 1.5 s | 200 |
+| `PunchingBagUnit` | Wretched Lout | 210 | 310 | 320 / 400 | 8, reach 134, lunge 4000 | 0.66 flash, `EnemyWretchGluttonAttackCharge` | fuse 0.24, recover 1.1 s | 600 |
+| `LightRanged` | Wretched Witch | 80 | 120 | 380 / 520 | 5, shot speed 570, range 1200 | 0.50 (elite 0.25, then 3 shots) | recover 0.5 s | 1200 |
+| `HeavyRanged` | Brimstone | 60 | 90 | 380 | beam 1 per fuse 0.1 s, `TotalFuse` 2.5 s, range 840, graphic `EnemyLaserPreview` | 0.5 default | beam holds, recover 3.0 s | 700 |
+| `Swarmer` | Numbskull | 30 | 50 | 300 / 600 | 3, reach 64, lunge 1800 | 0.5 flash | recover 0.5 s | 350 |
+| `DisembodiedHand` | Wringer | 140 | 230 | 490 / 780 | 5, reach 117, lunge 350 | 0.3 flash | on hit, teleports onto Zagreus (`HandGrabOnHit`) | 150 |
+| `ThiefMineLayer` | Wretched Pest | 40 | 60 | 400 / 425 | mine, not the toss | toss lead 0.1 s | see mines | - |
+| `LightSpawner` | Skullomat | 120 | elite 500+500 | - | none | spawns 3 Numbskulls, burst every 4.5 s, max 5 alive | kill the spawner | - |
+
+The Thug's start range is 200, the same number as `attack_range`. His hitbox then lunges to about 320. Standing in the 90-180 band means the swing is already legal. Dash sideways on the charge pose. The 1.5 s recovery is the punish, and `firedAgo` near 0 is that moment.
+
+The Lout starts from 600 and lunges at 4000, faster than Zagreus can walk out. The 0.66 s flash is the only dodge.
+
+Brimstone dies in a few hits (60 HP) and soaks about one point per tenth of a second for 2.5 s if you stand in `EnemyLaserPreview`. Kill it before any armoured body. The wiki's "17 total" does not come out of `Fuse` 0.1 and `TotalFuse` 2.5; treat 1 per detonation as the script value and check a full soak live.
+
+Mines: `MineToss` spawns a `BloodMine`. Blast is 5 damage, radius 300, `FuseDuration` 1.0 s, trigger distance 225, warning decal `BlastWarningDecal`, fuse anim `BloodMineActivated` (`Scripts/EnemyData.lua:26677`). The mine has `HideHealthBar`, so `Sections.units` files it as a nameless breakable: position only, no name, no fuse (`mod/AgentBridge.lua:179`).
+
+Skullomat is gated on one completed run (`RequiredMinCompletedRuns = 1`).
+
+Mini-bosses, not in the normal spawn set:
+
+| Script id | Name | HP + armour | Attacks |
+| --- | --- | --- | --- |
+| `WretchAssassinMiniboss` | Wretched Sneak | 300 + 700 | Stab 8, lead 0.1 s, reach 233. Three darts of 4, lead 0.2 s, shot speed 3000. Both ranges are 9999, so he fires from anywhere he can see. |
+| `HeavyRangedSplitterMiniboss` | Doomstone | 850 + 1325 | Eight beams, 1.5 per fuse 0.1 s, range 3000, recover 5 s. Wiki says 2 per tick and 34 total. Script damage is 1.5. |
+
+Threat order, Tartarus: Brimstone, Witch, Lout, Thug, Skullomat, Sneak or Doomstone if they are the room, Pest's mines, Wringer, Numbskulls. Numbskulls are 3 damage and slow; they matter when they block a dash.
+
+## 4. Asphodel
+
+Elites from depth 2. Bloodless variants have `HealthBuffer = 0` on the base spawn, so the bar is red until the Dire version.
+
+| Script id | Name | HP | Armour | Speed | Hit | Lead | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `FreezeShotUnit` | Gorgon | 150 | 280 | 300 / 400 | 2, homing speed 410 | 0.3, pose `EnemyMedusaHeadFire` | `FreezeStun` 6 s: no move, no attack, no dash. Icon `StatusIconPetrified`. Elite fires 5. |
+| `HitAndRunUnitElite` | Megagorgon | 1200 | 2000 | 300 | same 2 and the same stun | 0.5 | Mini-boss. Projectile is named `FreezeShotNonHoming` and its `Type` is still `HOMING`. |
+| `BloodlessSelfDestruct` | Slam-Dancer | 500 | 600 | 600 / 700 | 14, radius 340 | 0.5 default, pose `Enemy_BloodlessGrenadierSelfDestruct_Charge` | Dives from AI range 200. A reposition move does 0. |
+| `BloodlessGrenadier` | Inferno-Bomber | 500 | 700 | 400 / 550 | 12, radius 280, scaled 0.85 by 0.4 | 0.3, pose `...Attack_Charge` | `ReticleGraphic = BlastWarningDecal` on the landing spot. Cluster throws 3. |
+| `BloodlessPitcher` | Burn-Flinger | 350 | 400 | 600 | 10, radius 200, homing, fuse 1.4 | 0.8-1.8 flash | Long bomb. Walk off the marker. Elite shortens the wind-up to 0.8-1.0 and adds a volley. |
+| `CrusherUnit` | Skull-Crusher | 420 | elite 500+1200 | 600 / 800 | touchdown 12, radius 380 | sky jump, then shadow | `SkyAttackerAI`: launch, hidden 0.8-1.5 s, shadow fade-in 1.0 s (`CrusherShadowFadeIn`), then `FallingCrusherShadow`. Grounded for 3.5 s (elite 2.0 s). That grounded window is the kill window. |
+| `BloodlessWaveFist` | Wave-Maker | 430 | 450 | 250 | 7, shot speed 150, range 1300, wide | 0.8 flash | He recoils (lunge -1200). Sidestep the wave. Elite chains a second. |
+| `BloodlessNakedBerserker` | Bone-Raker | 400 | 325 | 400 | 7 per swing | 0.5 flash, then a combo with 0 lead on the follow-ups | Up to six swings plus an ender (`WeaponCombo` on `BloodlessMeleeBerserkerCombo1`). Dash out on the first flash. AI range 500. |
+| `BloodlessNaked` | Bloodless | 310 | 250 | 350 | 9, reach 219, lunge 1800 | 0.42 + 0.1 flash | AI range 170. Wiki base damage 11. |
+| `SpreadShotUnit` | Spreader | 150 | 225 | 380 | 5, five shots, shot speed 450 | 0.25 (elite 0.5, then a burst) | Mini-boss `SpreadShotUnitMiniboss` is 425+850 and fires radial, cone or cross patterns of the same 5. |
+| `RangedBurrower` | Dracon | 120 | 180 | 0 (burrow) | 7, homing speed 550 | 0.3, plus a burrow move | Stays put. Elite fires 3. |
+
+Threat order, Asphodel: Gorgon and Megagorgon (a 6 s petrify ends the room), Slam-Dancer, Inferno-Bomber, Burn-Flinger, Skull-Crusher while the shadow is out, Wave-Maker, Bone-Raker, Spreader, Bloodless, Dracon. Wiki Inferno-Bomber damage 14 is the Slam-Dancer's dive. The lob is 12. Wiki Gorgon and Megagorgon damage 1; the projectile is 2, and the stun is the real hit.
+
+## 5. Elysium
+
+Elites from depth 3. These are the first units that take a real number of seconds to kill.
+
+| Script id | Name | HP | Armour | Speed | Hit | Lead | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `ShieldRangedElite` | (crystal) | 350 | 350 | 380 | 0 | 1.05 flash | Pulse radius 650 makes other foes invulnerable for 5 s (`ShieldRanged` effect), cleared when the crystal dies. It self-destructs if it has no allies. Kill it before the pulse. |
+| `ChariotSuicide` | Flame Wheel | 60 | 60 | 200 / 250 | 19, reach 179 | 0.5, pose `SuicideChariotAttackCharge`, flash | Same ram as the chariot. 60 HP, so one combo, but missing the sidestep is 19. |
+| `Chariot` | Nemean Chariot | 1100 | 700 | 300 / 400 | 19, reach 179 | 0.5, pose `ChariotAttackCharge`, flash and shake | `RamRecoverTime` 2.0 s after the ram (`Scripts/EnemyData.lua:3162`). Setup distance 400. Sidestep the flash, hit during the stop. Wiki writes 18-19; the projectile is 19. |
+| `ShadeSpearUnit` | Longspear | 850 | 500 | 500 / 700 | thrust 15, shot speed 6000, range 450 | 0.5 flash, pose `ShadeSpear_PreAttack` | AI range 230. The spear is too fast to dodge on reaction after it leaves. Dash on the pose. Leap is a gap-closer. Elite chains a second thrust. |
+| `ShadeSwordUnit` | Brightsword | 700 | 400 | 500 / 575 | slash 10, reach 264, chains; overhead 13 | 0.42 + 0.1 flash | Also a side dash (lunge 2000, no damage projectile). |
+| `ShadeShieldUnit` | Greatshield | 650 | 550 | 250 / 350 | slash 9, reach 300, lunge 2100; hunker shot 13 | slash 0.55 flash; hunker 0.35 | Slow. Elite chains into a spin. The shield blocks from the front (inferred from the facing and the wide melee; confirm live before coding a backstab rule). |
+| `ShadeBowUnit` | Strongbow | 450 | 350 | 650 | 10, shot speed 3000, range 1200 | 1.35-1.8 plus 0.5 pre-fire | Marker `ShadeBowTargetMarker` is drawn on Zagreus. Leave the marker. Elite fires 3, super-elite 9. |
+| `SplitShotUnit` | Splitter | 250 | 345 | 320 | orb 10, then 10 shards of 5 | 0.5 | `SpawnOnDeath` after the orb dies (fuse 2.1 s or on impact). Elite fires 3 orbs. |
+| `FlurrySpawner` | Soul Catcher | 1100 | elite 2000+2400 | 315 | 18 homing pellets of 3, speed 200, fuse 15 | 1.0 flash | Pellets are slow. The body is the target. Elite is the Elysium mini-boss, recover 4 s instead of 5.5 s. |
+
+Threat order, Elysium: the shield crystal if it is up, Flame Wheels (free damage if ignored), Longspear, Brightsword, Chariot when it flashes, Greatshield, Strongbow (the marker makes him the safest ranged foe), Splitter, Soul Catcher.
+
+## 6. Styx
+
+| Script id | Name | HP | Armour | Speed | Hit | Lead | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `SatyrRanged` | Satyr Cultist | 1300 | 1100 | 600 | dart 1, shot speed 2000, range 1000 | 0.8, pose `SatyrRangedAttack_Start` | Applies `StyxPoison`: amount 1, cooldown 0.13, duration 8 s, max 10 stacks, first tick after 0.5 s, icon `PoisonStatusFx`. Stacks do not refresh the duration. Elite fires 3. |
+| `SatyrRangedMiniboss` | (mini-boss) | 1300 | 2500 | 600 | same dart | 0.35, then 5-7 shots at 0.07 s | A room of this is a poison stack, not a damage race. |
+| `HeavyRangedForked` | Snakestone | 850 | 650 | 380 | beam 2 per fuse 0.1 s, range 1300 | 0.5 default | 3 beams, elite 5, mini-boss 12 and 4500 armour, range 1800, recover 5 s. |
+| `ThiefImpulseMineLayer` | Bother | 500 | 500 | 400 / 500 | 25, radius 410, scaled 0.85 by 0.4 | 0.1 | Lob, `ReticleGraphic = BlastWarningDecal`. Mini-boss throws 6 and has 2500 armour. |
+| `RatThug` | Gigantic Vermin | 1600 | 1400 | 390 | bite 25, radius 210 | 0.5 flash, pose `EnemyRatThugAttackBite_Start` | Also a poison shake (projectile damage 0; the pools are the poison). Mini-boss armour is 5500 and the shake throws 25-35 pellets. |
+| `Crawler` | Crawler | 1 | - | 750 | 3, short reach, stun 0.2 s | 0.25 | One hit kills. Speed 750 is above Zagreus. Swing as they close. |
+| `CrawlerMiniBoss` | King Vermin | 12000 | - | 750 | ram 22, reach about 130 | 1.5 flash, fx `CastDustBullRushLeft`, then lunge 3000 | `IsBoss`. Also howls out Crawlers and reburrows. The 1.5 s dust is the dodge. He is a boss bar. |
+
+(Inferred) one Satyr stack, if `Cooldown` is the tick, is about 1/0.13 over 8 s, near 60 damage, and ten stacks overlap. That is why a Cultist outranks a 1600 HP vermin. Confirm the tick live before putting 60 in a reward weight; the fields themselves are the script.
+
+Threat order, Styx: Satyr, then a Snakestone that has started a beam, then Bother grenades (walk off `BlastWarningDecal`), then Vermin, then Crawlers as free hits. In a mini-boss room the mini-boss is the room; the fodder (`EnemiesBiome4MiniBossFodder`) is Crawlers, Vermin, Satyrs, Snakestones and Bothers.
+
+## 7. Bosses
+
+Stage changes go through `StagedAI` (`Scripts/EnemyAI.lua:4217`). `EquipWeapons` adds. It does not clear the old set unless `UnequipWeapons` says so. `BossStageTransition` sets the boss invulnerable and plays the transition animation (`Scripts/RoomEvents.lua:1851`). Damage during that animation is wasted. Thresholds are fractions of the current bar.
+
+### Megaera first
+
+Until 6 kills on `Harpy`, the Tartarus boss room is `A_Boss01`, encounter `BossHarpy1` (`Scripts/RoomDataTartarus.lua:294`). `A_Boss02` and `A_Boss03` both require `RequiredKills = { Harpy = 6 }`. The agent will fight Megaera many times before it sees anyone else.
+
+`Harpy`, display name "Megaera, the Fury". HP 4400 (Extreme Measures 1 raises it to 4800; not this run). Speed 600. No armour. Boss bar.
+
+| From | Added move | Damage and tell |
+| --- | --- | --- |
+| 100% | `HarpyLunge`, `HarpyWhipWhirl` | Lunge 13, reach 195, lunge speed 3000, lead 0.82 s, pose `FuryLungeCharge`, AI range 600, recover 1.2 s. Whirl 15, radius 550, lead 1.0 s, pose `FuryWhipWhirlCharge`, only if Zagreus is within 600, recover 0.3 s. |
+| 75% | one of `HarpyLightning`, `HarpyBeam` | Lightning: 5 waves, 3-4 circles each, 9 damage, radius 300 (scale Y 0.5), fuse 0.75 s, graphic `FuryHellfirePreviewDecalDark`. Beam: 15 shots of 4, every 0.25 s, shot speed 800, lead 0.5 s, pose `FuryBeamCharge`, she tracks during the volley. |
+| 50% | `HarpySpawns` | 6 adds from the Tartarus pool (Thug, Witch), max 5 alive. Lead 0, fire 0.5 s. |
+| 25% | the lightning or beam she did not roll earlier | She now has both. |
+
+Plan:
+
+1. Dodge on the pose, not after the fire. Lunge lead 0.82 s is a sideways dash. Whirl lead 1.0 s is "be outside 550" or dash through as the whirl starts; standing in the 90-180 band is inside the radius.
+2. Lightning circles exist only after `OnWeaponFired`. The decal is the tell, for 0.75 s. The shot log records the shooter, not the circle. Exporting the decal position is the missing piece (section 8).
+3. Beam volley: dash across her aim once, then the tracking shots miss behind you. Do not dash back into the line.
+4. Adds are Thugs and Witches. Kill a Witch that is shooting. Leave Thugs if Megaera is in a 1.2 s lunge recovery; she is the bar.
+5. She is invulnerable during `FuryShieldedStart`. Stop spending the call and the cast on that animation.
+6. `firedAgo` on her, plus the 1.2 s lunge recovery, is the attack window. Two or three sword hits, then leave before the next charge.
+
+Alecto (`Harpy2`, 4600 HP, enrage multiplies her waits by 0.65) and Tisiphone (`Harpy3`, 5200 HP, speed 850, lasso reach about 1100 into a lunge) use the same stage machine with their own weapons. Build them after Megaera is consistent. Their Extreme Measures HP (4900 and 5600) is not Heat 0.
+
+### Bone Hydra
+
+`BossHydra` picks one immortal body (`Scripts/EncounterData.lua:3736`): dart, lava, summoner, slammer or wave. All five have 6000 HP, speed 1500, and the same lunge: 16 damage, reach 229, lunge speed 8000, lead 1.5 s, flash, pose `EnemyHydraLungePreAttack`. The slam projectile is 0 damage. Side heads are 410 HP + 410 armour, two types, and they are not the variant that was chosen as the body. Killing the body wipes the room (`WipeEnemiesOnKill`).
+
+Stages at 66% and 33% play `EnemyHydraTaunt` and add an untethered lunge. The body's extra weapon:
+
+| Body | Extra |
+| --- | --- |
+| Dart | 5 homing darts of 7, speed 550 |
+| Lava | 3-4 lobs of 5, radius 200. The puddle is the hazard. |
+| Summoner | adds, plus `HydraCrusher` 12, radius 380, falling (`SKY`) |
+| Slammer | more slams (0 on the projectile) |
+| Wave | roar, 3-5 waves of 11, shot speed 300, lead 1.1 s, pose `EnemyHydraRoarPreAttack` |
+
+Plan: the 1.5 s lunge flash is a sidestep, then hit the head while it recovers (0.25 s on the lunge itself; the slam's recover is 3 s). Kill a lava or wave side head when it starts its pose. Dart heads are chip. The summoner's falling crusher uses the same "leave the shadow" rule as the Skull-Crusher. The body is the clear condition, so go back to it once the dangerous head is down.
+
+### Theseus and Asterius
+
+Same room. Theseus 9000 HP, speed 300. Asterius 14000 HP, speed 475. No armour at Heat 0. (Extreme Measures 3 is `Theseus2` 12000 and `Minotaur2` 16000.)
+
+Theseus, until 50%: spear throw 20, shot speed 4000, lead 1.35-1.8 s, marker `TheseusSpearTargetMarker` on Zagreus, then the spear returns; spin 17, radius 400, lead 0.6 s, fx `TheseusSpinPreview`. At 50% he runs `TheseusGodAI` once: the god is one Zagreus has not taken this run (`SelectTheseusGod`), the pose is `Theseus_WrathStart`, and the circles use `TheseusGodPowerPreviewDecal_<God>`. The Zeus bolt is 10 damage, radius 250, fuse 0.75 s, 30 ticks at 0.15 s. He then keeps that god's passive. Duo throws with Asterius cancel if the partner is dead.
+
+Asterius from the start: axe combo 18, reach about 380, lead 0.8 s, pose `MinotaurAttackSwings_PreAttack`, and it chains. Bull rush: lead 0.7 s, pose `Minotaur_BullRushCharge`, then a speed buff and `MinotaurBullRushRam` for 23, cleared when he hits something. Stages at 50% and 20% are taunts, not new weapons.
+
+Plan: kill Asterius while Theseus is still above 50%. The spear marker and the spin preview are slow tells; the bull rush is the one that kills. Dash perpendicular to the rush, not along it. Once Asterius is down, Theseus's duo moves drop out, and his god call at 50% is a decal test on an empty arena. Leave every `TheseusGodPowerPreviewDecal`.
+
+### Hades
+
+`Hades`. HP 17000 per bar, two phases at Heat 0 (`Phases = 2`). Speed 600. Extreme Measures 4 is a third phase at 22000 and is out of scope, including `HadesCerberusAssist`. There is no Cerberus boss on this run. The companion and the House dog are not enemy damage.
+
+Phase 1, bar of 17000:
+
+| Band | Kit |
+| --- | --- |
+| 100-66% | Invisibility (pose `HadesBattleInvisibility`, fade out 1.0 s, fade in 0.3 s, reappear anim `HadesReappear`), bident strike 30 (lead 0.35 s, lunge 1500, AI range 350), spin 40 (radius 600, lead 0.6 s, fx `HadesSpinPreview`), cast 25 homing (lead 0.5 s, shot speed 1250). |
+| 66-33% | Invulnerable transition, then `HadesSpawns`: up to 6 super-elite adds, difficulty budget 500, pose `HadesBattleSpawn_Start`, lead 0.65 s. |
+| 33-0% | Same spawns, plus a bident combo. |
+
+Phase 2 refills the bar (`HadesPhaseTransition`, vfx `HadesFlameAura`). He drops invisibility and the plain strike, and gains:
+
+| Band | Kit |
+| --- | --- |
+| 100-50% | Cast beam: lead 2.0 s, pose `HadesBattleCastBeam_Start`, flash, then 20 damage per fuse 0.1 s for `TotalFuse` 3.0 s, range 2200, graphic `HadesLaserPreview`. Also a wrath (circles on fixed map points, lead 0.6 s) and an arc combo. |
+| 50-0% | Permanently enraged (waits times 0.8). The beam becomes the 360 version. A mobility combo. |
+
+The adds are the super-elite rows of `EnemiesHadesLarge` and `EnemiesHadesSmall` (armour in the thousands, the same moves as the region tables). Max 6. They are a screen hazard. The bar is Hades.
+
+Plan: phase 1 is the bident (sidestep on the 0.35 s pose) and the spin preview (leave the circle). When he vanishes, he is not a target; the reappear anim is the moment to face him. Do not chase adds. Phase 2's beam is the run-ender: 2.0 s of charge is enough to be off the line before a 20-per-tick laser. Dash across the beam once and stay off it. The 360 version means leave melee range for those 3 s.
+
+### Charon
+
+Robbing the shop spawns `Charon`, 16500 HP, speed 1000, with a 50-damage back swing and radial pushes. He is optional. The macro should not take that fight on a clear attempt.
+
+## 8. For the agent
+
+### Perception
+
+Already exported, and enough to act on: `name`, position, `angle`, `hpFrac` or `armorFrac`, `boss`, `phase`, `elite` and `eliteAttrs`, `firedAgo`, line of sight when the engine returns a boolean. Boss fraction and phase are the stage keys above. `firedAgo` near 0 means the recovery window has started; pair it with the recover column.
+
+Not exported, and drawn:
+
+| Tell | Where it is drawn | Script fields | Why it is first |
+| --- | --- | --- | --- |
+| Melee charge pose and white flash | On the unit, before `OnWeaponFired` | `AIData.PreAttackAnimation`, `PreAttackEndShake`, `PreAttackDuration`, `PreFireDuration` | Thug, Lout, Bone-Raker, shades, Megaera's lunge and whirl, Asterius's axe and rush, Hades's bident. `firedAgo` is late for all of these. |
+| Ground circle during `Fuse` | Projectile graphic, after the fire | `Thing.Graphic` plus `Fuse`, `DamageRadius` | `FuryHellfirePreviewDecalDark` (0.75 s, radius 300), `TheseusGodPowerPreviewDecal_*`, `HadesSpinPreview`, `TheseusSpinPreview`. |
+| Marker on Zagreus | Attached to the hero | `AIChargeTargetMarker` | `TheseusSpearTargetMarker`, `ShadeBowTargetMarker`. |
+| Bomb reticle | Landing point | `ReticleGraphic = BlastWarningDecal` | Inferno-Bomber, Bother, and the mini-boss volleys. Radius is the projectile's `DamageRadius` (280 or 410, then the X/Y scale). |
+| Mine | The mine unit | `FuseWarningAnimation`, `FuseDuration` 1.0, `FuseWarningWeapon` | `BloodMine` / `ImpulseMine`. Today they are nameless breakables. |
+| Beam | The beam itself | projectile `Type = BEAM`, `Range`, `Fuse`, `TotalFuse` | Brimstone, Snakestone, Doomstone, Hades cast beam. The graphic is both the tell and the hit. |
+| Skull-Crusher shadow | Under the landing spot | `PreAttackFx = FallingCrusherShadow`, `ShadowAnimationFadeInName` | 1.0 s fade-in, then the 3.5 s grounded punish. |
+| Petrify and poison icons | On Zagreus | effect `FrontFx` | `StatusIconPetrified`, `PoisonStatusFx`. Visible status, not an enemy field. |
+
+A poll cannot see these. `docs/game_state_reference.md` is right that nothing stores "the decal is up", and `GetAnimationName` is unused. The read that matches the drawn state is a passive record at the `SetAnimation` / `CreateAnimation` inside `AttackOnce` (`Scripts/EnemyAI.lua:1428-1440`) and at projectile spawn for `Fuse` graphics, cleared at the matching `StopAnimation` or at `OnWeaponFired` for poses. Export the names and the anchor id (unit, hero, or mine). Do not export `PreAttackDuration` as a countdown. The policy can time the pose across frames. Hidden timers stay out of the observation.
+
+`enemy.WeaponName` is the weapon he has selected, including between swings, so it is not by itself a tell.
+
+### Decisions
+
+Name-keyed rules, evaluated before the nearest-enemy attack. Distances are world units.
+
+1. If a warning decal, marker or beam graphic overlaps Zagreus, dash perpendicular to the nearest foe, or out of the circle. No attack that decision.
+2. If the nearest foe's charge pose is in the melee set (Thug, Lout, Bloodless, Bone-Raker, shades, Megaera lunge/whirl, Asterius, Hades bident), dash sideways. Do not hold the 90-180 band against a unit whose AI range is at least 200.
+3. Else if `firedAgo` is under the recover time for that name, step to `attack_range` and swing. Thug 1.5 s, Lout 1.1 s, Megaera lunge 1.2 s, Chariot 2.0 s, Skull-Crusher 3.5 s, Hades bident 0.8 s.
+4. Kill order when several are in reach: anyone whose bar is armour-coloured and who is not in the priority list waits. Priority: shield crystal, Gorgon, Satyr, Brimstone, Snakestone, Witch, bomber and Bother if a reticle is down, Lout, Skullomat, spawners, then nearest.
+5. Boss rules in section 7 override the trash order. Do not spend attacks on an invulnerable transition. On Theseus and Asterius, weight Asterius until he is dead or Theseus drops through 50%. On Hydra, the body is the clear, side heads are interrupts. On Hades, the beam and the spin outrank the adds.
+
+### Learning
+
+Reward and metrics may use hidden numbers. Observation may not.
+
+- Damage taken, split by attacker `Name` and by projectile name (`info.shots` already has the name). A beam tick and a poison tick should cost more per point than a Numbskull, because they come in runs. Log the sum per room.
+- A petrify or a stun that overlaps an enemy swing is the failure to learn. The icon is visible; the remaining duration is not, so the observation is "icon on", and the reward can use the hidden effect timer.
+- Armour break is a good event: the first hit that empties `HealthBuffer`. After it, the red fraction is the real bar. Shaping a small bonus teaches the policy to finish a stunned Dire foe.
+- Boss `hpFrac` crossing 0.75, 0.50, 0.25 (Megaera) or 0.66 and 0.33 (Hydra, Hades) is a metric, not a reward spike. The policy needs the fraction, which is already on the boss.
+- What the network still lacks, in order: a telegraph bit and a decal-overlap bit, enemy `name` (so the kill order is learnable; nearest-slot position alone hides Brimstone behind a Thug), `armorFrac` separate from `hpFrac`, and `firedAgo` on the enemy slot (already on the raw observation; confirm the encoder keeps it). Projectile identity can stay in the reward until decals exist. Hidden exact HP must stay in `info`.
+
+## 9. Top 10
+
+Ranked by expected effect on a Heat 0 clear with the current sword heuristic. Effort is S (a table or a hook), M (a mod field plus a policy change), L (a boss-specific policy).
+
+1. Sidestep table for charge poses, and stop camping at 90-180 against Thug and Lout. The Thug's AI range is the heuristic's attack range. S, and it is the Tartarus death.
+2. Export the pre-fire pose and flash as a per-enemy flag, from the `AttackOnce` animations. M. Without it, rule 1 can only be distance-based.
+3. Kill order by `name`: Brimstone, Witch, Gorgon, Satyr, shield crystal, spawners, then nearest. S. The heuristic currently hits the nearest body.
+4. Treat `BloodMine` as a mine, not a breakable, and treat `BlastWarningDecal` as a dodge. M. Covers the Pest, the Bomber and the Bother.
+5. Megaera plan in section 7: lunge, whirl, lightning decal, ignore adds during her recovery. M. She is the only Tartarus boss for the first six kills.
+6. Use `firedAgo` as the punish window with the recover times above. S. The field is already on the observation.
+7. Export boss `hpFrac` thresholds into the macro so the policy changes kit at 75/50/25 and at the Hydra and Hades cuts. S, the fraction is already exported.
+8. Petrify and poison icons in the observation, with a large penalty in the reward. M. Asphodel and Styx are otherwise a slow loss the sword heuristic will not see coming.
+9. Hydra: dodge the 1.5 s lunge, interrupt lava and wave heads, DPS the body. M, after Megaera.
+10. Theseus and Asterius, then Hades's 2.0 s beam. L. Asterius before Theseus hits 50%; never stand in `HadesLaserPreview`. Leave Hades's super-elite adds.
+
+## 10. Open questions
+
+- A full beam soak. Script says Brimstone 1, Doomstone 1.5, Hades beam 20, each per `Fuse` 0.1 s for `TotalFuse` 2.5 s or 3.0 s. Wiki totals (17, 34) do not match that arithmetic. One live soak settles the reward weight.
+- `StyxPoison` tick. Fields are amount 1, cooldown 0.13, duration 8, max 10. The per-stack total above is inferred.
+- Skull-Crusher lead is the shadow animation (`PreAttackWaitForAnimation`), plus the 1.0 s fade-in. There is no single `PreAttackDuration` that is the tell.
+- Greatshield facing. The front-block claim is inferred. Confirm before a backstab rule.
+- Theseus's other seven god calls. Zeus is tabulated. The decal name is per god; the damage is not copied here.
+- Chariot ram speed. Recover is 2.0 s. The speed buff is the effect `RamBerserk`; its modifier was not read off the chariot weapon.
+- `GetAnimationName` as a poll. The state reference says it is unused. A hook is the safe export until someone tries the call in a log.
+
+## Wiki against the scripts
+
+Boss bars match: Megaera 4400 and 4800 with Extreme Measures, Hydra body 6000, side heads 410+410, Asterius 14000 and 16000 with Extreme Measures, Hades 17000 a bar and 22000 with Extreme Measures 4. Trash HP matches the base `MaxHealth`, and wiki "armor" matches the elite `HealthBuffer`.
+
+Damage that does not match:
+
+| Unit | Wiki | Script |
+| --- | --- | --- |
+| Bloodless | 11 | `BloodlessMelee` 9 |
+| Gorgon, Megagorgon | 1 | `FreezeShotWeapon` 2, plus a 6 s petrify |
+| Inferno-Bomber | 14 | lob 12; 14 is `BloodlessGrenadierDive` on the Slam-Dancer |
+| Brimstone | 1, and 17 total | 1 per fuse 0.1 s, `TotalFuse` 2.5 s |
+| Doomstone | 2 per tick, 34 total | 1.5 per fuse 0.1 s, same `TotalFuse` |
+| Nemean Chariot | 18-19 | 19 |
+
+Bone-Raker "7 per swipe" matches `BloodlessMeleeBerserker`. Satyr dart 1, Crawler 3, Bother 25, Burn-Flinger 10 and Thug 10 match.
+
+The `HeavyArmor` comment in `Scripts/EnemyData.lua:157` says 50% armour. The override is `HealthMultiplier = 1.5`, and `SetupEnemyObject` applies that to both `MaxHealth` and `HealthBuffer`. It also does not roll at Heat 0.

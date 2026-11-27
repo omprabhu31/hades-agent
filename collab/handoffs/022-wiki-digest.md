@@ -1,6 +1,6 @@
 # 022: Wiki digest (five topics)
 Status: IN PROGRESS
-Owner: Grok (five children, one per topic; user instruction 2026-11-27: the wiki-crawl subagents are Grok)
+Owner: Grok (five children, one per topic; user instruction 2026-11-27: the wiki-crawl subagents are Grok); Codex second pass (five children, gpt-6.2-sol at high effort; user instruction 2026-11-27: "Have Codex do the same crawl as well")
 ## Goal
 Turn the crawled Hades Wiki (plus the game scripts as ground truth) into five dense knowledge documents that say how the agent can maximise what helps Zagreus and minimise damage and debuffs.
 
@@ -42,6 +42,12 @@ Report back (your final message): the output path, line count, the 5 most import
 - C `docs/knowledge/enemies_bosses.md`: every enemy, mini-boss and boss by region as a damage source (script id, health/armour, each attack's damage, drawn telegraph and its lead time, range, avoidance, kill priority); Megaera, Furies, Bone Hydra, Theseus and Asterius, Cerberus, Hades. Key question: which drawn telegraphs the mod should export (from which script fields), a threat ranking per region, and a boss-by-boss plan starting with Megaera.
 - D `docs/knowledge/hazards_survival.md`: traps and environmental damage per region (spike plates, darts, bombs = `BlastCubeFused` with `FuseDuration` and a warning decal, which the mod today files as a plain breakable; lava, Styx poison, etc.), debuffs on Zagreus and how they are shown, healing and survival sources. Key questions: the visible state to export per hazard, avoidance rules for the heuristic and the macro walker (which today swings at anything blocking it), a damage-by-source metric, healing and low-HP door decisions.
 - E `docs/knowledge/meta_progression.md`: Mirror of Night (all talents, alternates, costs, key unlocks; evaluate `_PRIORITY` in `agent/macro/mirror.py`), keepsakes and who gives them, companions, House Contractor, resources and how to earn them, Fated List payouts, Wretched Broker, Charon's well and shop, rest rooms, chamber rewards and door icons. Key outputs: a progression plan from the current save (20+ attempts, Death Defiance 1, Chthonic Vitality 3, Shadow Presence 5, Old Spiked Collar) to beating Hades at Heat 0; an improved `DOOR_PRIORITY` that depends on visible state; gifting/keepsake plan; shop rules.
+
+## Codex second pass
+Same brief and topics, done independently by Codex from the same local dump (no re-download). Differences from the Grok pass:
+- Output goes to `docs/knowledge/codex/<same file name>` (e.g. `docs/knowledge/codex/boons.md`).
+- Do NOT read `docs/knowledge/*.md` (the Grok pass) before writing; the point is an independent second reading. After writing, the child may read the Grok file for its topic and add a final section "6. Disagreements with the first pass" listing claims that differ, each with the script line that settles it.
+- Grok's digests have been checked in part by the lead; the lead compares both passes before the synthesis.
 
 ## Report
 (each child reports in its final message; the lead summarises here)
