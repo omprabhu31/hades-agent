@@ -102,7 +102,11 @@ def test_lunge_uses_nearest_active_threat_and_dashes_away_from_nearest_hazard():
     # cooldown makes it walk there first, then dash.
     obs["enemies"][1]["windup"]["ago"] = 0.0
     # Eight decisions after the dash (0.74 s recharge) it may dash again.
-    walks = [policy.act(obs).tolist() for _ in range(6)]
+    walks = []
+    for _ in range(6):
+        for unit in (obs["hero"], *obs["enemies"]):
+            unit["y"] += 10  # walking south, the scene moving with the hero
+        walks.append(policy.act(obs).tolist())
     assert walks == [[7, IDLE, 0]] * 6
     np.testing.assert_array_equal(policy.act(obs), [7, DASH, 0])
 
@@ -157,13 +161,13 @@ def test_whirl_dashes_once_per_wind_up_then_walks_out():
     obs = scene((195, 0))
     obs["enemies"][0].update(id=1, name="Harpy", windup={"name": "FuryWhipWhirlCharge", "ago": 0.0})
     actions = []
-    for step in range(8):
+    for step in range(14):  # the same wind-up outlasts the 8-decision dash cooldown
         obs["enemies"][0]["windup"]["ago"] = 0.1 * step
         obs["hero"]["x"] -= 20  # walking west
         obs["enemies"][0]["x"] -= 20  # the Fury keeps pace inside its radius
         actions.append(policy.act(obs).tolist())
     assert actions[0] == [5, DASH, 0]
-    assert actions[1:] == [[5, IDLE, 0]] * 7
+    assert actions[1:] == [[5, IDLE, 0]] * 13
     # A new wind-up (its age restarts) earns a new dash.
     obs["enemies"][0]["windup"]["ago"] = 0.0
     assert policy.act(obs)[1] == DASH
@@ -275,27 +279,48 @@ def test_lit_mine_escape_prefers_a_sideways_dash_to_a_plate_landing():
 
 
 def test_walled_dodge_walks_another_way():
+    def walk(policy, obs, enemy, dx, dy):
+        for unit in (obs["hero"], enemy):
+            unit["x"] += dx
+            unit["y"] += dy
+        enemy["windup"]["ago"] += 0.1
+        return policy.act(obs).tolist()
+
+    # Whirl: west and south-west walled, north-west open.
     policy = HeuristicPolicy()
     obs = scene((195, 0))
-    obs["enemies"][0].update(id=1, name="Harpy", windup={"name": "FuryWhipWhirlCharge", "ago": 0.0})
+    fury = obs["enemies"][0]
+    fury.update(id=1, name="Harpy", windup={"name": "FuryWhipWhirlCharge", "ago": 0.0})
     assert policy.act(obs)[1] == DASH  # west
-    obs["hero"]["x"] -= 150
-    obs["enemies"][0]["x"] -= 150
-    obs["enemies"][0]["windup"]["ago"] = 0.1
-    np.testing.assert_array_equal(policy.act(obs), [5, IDLE, 0])  # walks west
-    obs["enemies"][0]["windup"]["ago"] = 0.2
-    assert policy.act(obs)[0] != 5  # no progress: a wall, so it turns
+    assert [walk(policy, obs, fury, -20, 0) for _ in range(3)] == [[5, IDLE, 0]] * 3  # moving west
+    assert walk(policy, obs, fury, 0, 0)[0] == 6   # west walled: south-west
+    assert walk(policy, obs, fury, 0, 0)[0] == 4   # south-west walled too: north-west
+    assert walk(policy, obs, fury, -14, -14)[0] == 4  # progress: keep it
 
+    # Lunge: a far Numbskull draws a walk north into a wall, before any dash.
     lunge = HeuristicPolicy()
-    obs = scene((200, 0))
-    obs["enemies"][0].update(id=1, windup={"name": "EnemyWretchThugAttackCharge", "ago": 0.05})
-    assert lunge.act(obs).tolist() == [3, DASH, 0]
-    obs["hero"]["y"] -= 200
-    obs["enemies"][0]["y"] -= 200
-    obs["enemies"][0]["windup"]["ago"] = 0.1
+    obs = scene((250, 0))
+    pest = obs["enemies"][0]
+    pest.update(id=1, windup={"name": "EnemyWretchSwarmerAttackCharge", "ago": 0.0})
     assert lunge.act(obs).tolist() == [3, IDLE, 0]
-    obs["enemies"][0]["windup"]["ago"] = 0.15
-    assert lunge.act(obs).tolist() == [7, IDLE, 0]  # walled: cross the other way
+    assert walk(lunge, obs, pest, 0, 0) == [7, IDLE, 0]  # walled: cross the other way
+
+    # Replaying logs, the motion is another policy's, so no wall is inferred.
+    replay = HeuristicPolicy(infer_stalls=False)
+    obs = scene((250, 0))
+    pest = obs["enemies"][0]
+    pest.update(id=1, windup={"name": "EnemyWretchSwarmerAttackCharge", "ago": 0.0})
+    replay.act(obs)
+    assert walk(replay, obs, pest, 0, 0) == [3, IDLE, 0]
+
+
+def test_unstick_override_is_reported_to_the_heuristic():
+    base = HeuristicPolicy()
+    policy = UnstickPolicy(base, UnstickConfig(window=2, escape_steps=8))
+    obs = scene((400, 0))
+    policy.act(obs)
+    assert policy.act(obs)[0] == 3  # unstick sidestep replaces the heuristic's move 1
+    assert base._previous_move == 3
 
 
 def test_sidestep_diagonals_never_point_at_the_attacker():

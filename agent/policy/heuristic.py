@@ -168,8 +168,11 @@ def _safe_to_fire(
 
 
 class HeuristicPolicy:
-    def __init__(self, config: HeuristicConfig | None = None) -> None:
+    def __init__(self, config: HeuristicConfig | None = None, *, infer_stalls: bool = True) -> None:
         self.config = config or HeuristicConfig()
+        # Wall inference compares this policy's last movement with the hero's
+        # motion; off when replaying logs another policy produced.
+        self.infer_stalls = infer_stalls
         self.reset()
 
     def reset(self) -> None:
@@ -186,6 +189,8 @@ class HeuristicPolicy:
         self._whirl_cue: tuple[tuple, float] | None = None
         self._dash_wait = 0
         self._previous_move = 0
+        self._walk_cue: tuple | None = None
+        self._failed_moves: set[int] = set()
         self._recovery_target: tuple | None = None
         self._piercing_wave = False
         self.reflex_movement = False  # the wrapper yields movement when a reflex is active
@@ -294,10 +299,26 @@ class HeuristicPolicy:
                 order.append(diagonal)
         return order
 
-    def _stalled(self, position: tuple[float, float] | None, move: int) -> bool:
-        """True if the last decision walked `move` and the hero did not move (a wall)."""
-        return (move != 0 and move == self._previous_move and position is not None
-                and self._previous_position is not None and math.dist(position, self._previous_position) < 5)
+    def note_applied_movement(self, movement: int) -> None:
+        """A wrapper (UnstickPolicy) replaced this decision's movement."""
+        self._previous_move = int(movement)
+
+    def _walk_choice(self, cue: tuple, moves: list[int], position: tuple[float, float] | None) -> int:
+        """First 1-based move of `moves` not yet stopped by a wall during this cue.
+
+        A walk that made no progress (under 5 units since the last decision)
+        is remembered as failed for the rest of the cue, so a blocked dodge
+        works through the alternatives instead of flipping between two walls
+        (review). Skipped during the 0.2 s move lock after a dash, and when
+        the applied movement is unknown (log replay: `infer_stalls` off).
+        """
+        if self._walk_cue != cue:
+            self._walk_cue, self._failed_moves = cue, set()
+        recovering = self._dash_wait > self.config.dash_cooldown_steps - 3
+        if (self.infer_stalls and not recovering and self._previous_move and position is not None
+                and self._previous_position is not None and math.dist(position, self._previous_position) < 5):
+            self._failed_moves.add(self._previous_move)
+        return next((move for move in moves if move not in self._failed_moves), moves[0])
 
     def _windup_reflex(
         self, targets: list[UnitRow], hazards: list[UnitRow], facing: float,
@@ -331,37 +352,35 @@ class HeuristicPolicy:
                     self._whirl_cue = cue, age
                 if spent or not clear or self._dash_wait:
                     # The cue is marked spent only by an actual dash, so a
-                    # blocked or cooling dodge is retried next decision. A
-                    # walk that a wall stopped takes the next way out.
-                    if self._stalled(position, move):
-                        fan = [(away + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2)]
-                        move = next((s + 1 for s in fan if s + 1 != move and self._dash_clear(s, landing)),
-                                    fan[1] + 1)
-                    return move, IDLE, aim
+                    # blocked or cooling dodge is retried next decision. Walk
+                    # out, clear landings first, past any walled direction.
+                    fan = [(away + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2)]
+                    walks = ([s + 1 for s in fan if self._dash_clear(s, landing)]
+                             + [s + 1 for s in fan if not self._dash_clear(s, landing)])
+                    return self._walk_choice(cue, walks, position), IDLE, aim
                 self._whirl_cue = cue, age
                 return move, DASH, aim
 
             if self._dodge_cue is not None:
                 last_cue, last_age, move = self._dodge_cue
                 if cue == last_cue and age >= last_age:
-                    if not self._stalled(position, move):
-                        self._dodge_cue = cue, age, move
-                        return move, IDLE, aim  # keep crossing until the lunge fires
-                    # A wall stopped the crossing: walk the other side.
-                    self._blocked_move = move
+                    # Keep crossing until the lunge fires, past any wall.
                     attack_axis = math.radians(enemy["angle"]) if enemy.get("angle") is not None else angle
-                    move = self._sidestep_order(attack_axis, away, dangers)[0] + 1
+                    others = [s + 1 for s in self._sidestep_order(attack_axis, away, dangers) if s + 1 != move]
                     self._dodge_cue = cue, age, move
-                    return move, IDLE, aim
+                    return self._walk_choice(cue, [move, *others], position), IDLE, aim
             attack_axis = math.radians(enemy["angle"]) if enemy.get("angle") is not None else angle
-            move, clear = self._pick_dash(self._sidestep_order(attack_axis, away, dangers), landing)
+            order = self._sidestep_order(attack_axis, away, dangers)
+            move, clear = self._pick_dash(order, landing)
+            walks = [move, *(s + 1 for s in order if s + 1 != move)]
             if not clear or distance > _DASH_WITHIN.get(name, math.inf):
                 # No safe landing, or far enough to walk across the line. The
                 # cue is not stored, so distance and landing are re-read next
                 # decision (review: a Numbskull closing to 80 kept the walk).
-                return move, IDLE, aim
+                return self._walk_choice(cue, walks, position), IDLE, aim
             if self._dash_wait or self._previous_button == DASH:
-                return move, IDLE, aim  # walk now, dash once the cooldown ends
+                # Walk now, dash once the cooldown ends.
+                return self._walk_choice(cue, walks, position), IDLE, aim
             self._dodge_cue = cue, age, move
             if position is not None:
                 self._sidestep = position, move, 2
@@ -369,6 +388,7 @@ class HeuristicPolicy:
 
         self._dodge_cue = None
         self._whirl_cue = None
+        self._walk_cue = None
         return None
 
     def _choose(

@@ -31,7 +31,9 @@ def build_dataset(
 
     observations, actions, episode_ids = [], [], []
     sources, episodes = [], []
-    teacher = UnstickPolicy(HeuristicPolicy())
+    # The logged motion came from whichever policy played, so the teacher must
+    # not infer walls from it (its own movement was not the one applied).
+    teacher = UnstickPolicy(HeuristicPolicy(infer_stalls=False))
     # Replays the env's history features with the teacher's own actions.
     encoder = HistoryEncoder()
     for path in paths:

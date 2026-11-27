@@ -50,6 +50,7 @@ class UnstickPolicy:
             action = action.copy()
             action[0] = self._escape_move
             self._trail.clear()
+            self._note_applied(action)
             return action
         moving = int(action[0]) != 0
         self._trail.append((pos, moving))
@@ -64,4 +65,12 @@ class UnstickPolicy:
                 self._trail.clear()
                 action = action.copy()
                 action[0] = self._escape_move
+                self._note_applied(action)
         return action
+
+    def _note_applied(self, action: np.ndarray) -> None:
+        # Tell the base policy which movement was actually sent, so its wall
+        # inference does not blame its own (overridden) choice (review).
+        note = getattr(self.base, "note_applied_movement", None)
+        if note is not None:
+            note(int(action[0]))
