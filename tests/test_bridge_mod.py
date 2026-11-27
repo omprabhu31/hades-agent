@@ -22,6 +22,72 @@ firedHooks = {}
 function OnWeaponFired(t) firedHooks[#firedHooks + 1] = t[1] end
 locs = { [1] = { X = 10.04, Y = -5 }, [7] = { X = 1, Y = 2 } }
 function GetLocation(a) return locs[a.Id] end
+liveIds = {}
+function IdExists(a) return liveIds[a.Id] == true or locs[a.Id] ~= nil end
+function Destroy(a)
+  local ids = a.Ids or { a.Id }
+  for _, id in pairs(ids) do locs[id], liveIds[id] = nil, nil end
+end
+function SetAnimation(a, ...)
+  if a.Error then error(a.Error, 0) end
+  return a, ...
+end
+function CreateAnimation(a) end
+function StopAnimation(a) end
+function Flash(a) end
+function CreateTextBox(a) end
+function ModifyTextBox(a) end
+Color = { White = {}, CostUnaffordable = {}, Yellow = {} }
+WeaponData = { EnemyStrike = { AIData = { PreAttackAnimation = "ChargePose",
+  IdleAnimation = "Passive", PreAttackFx = "TheseusSpinPreview", AttackWarningAnimation = "LobWarningDecal" } },
+  HydraStrike = { AIData = { PreAttackAnimation = "EnemyHydraIdle" } },
+  OtherStrike = { AIData = { PreAttackAnimation = "Passive" } } }
+EnemyData = { Chariot = { DefaultAIData = { PreAttackAnimation = "ChariotAttackCharge" } },
+              SpikeTrap = { DamageType = "Neutral" } }
+function CreateTargetMarker(enemy, target, data)
+  if enemy.TargetMarkerCreated then return end
+  CreateAnimation({ Name = data.AIChargeTargetMarker, DestinationId = 51 })
+  enemy.TargetMarkerCreated = { Id = 51, Anim = data.AIChargeTargetMarker }
+  liveIds[51] = true
+end
+function FinishTargetMarker(enemy)
+  local marker = enemy.TargetMarkerCreated
+  StopAnimation({ Name = marker.Anim, DestinationId = marker.Id })
+  enemy.TargetMarkerCreated = nil
+end
+function FireEvent(owner, name, volley, projectile)
+  local args = { OwnerTable = owner, name = name, Volley = volley, ProjectileName = projectile }
+  for _, h in ipairs(firedHooks) do h(args) end
+  return args
+end
+volleys, queuedFires = {}, {}
+function FireWeaponFromUnit(a)
+  volleys[a.Weapon] = (volleys[a.Weapon] or 0) + 1
+  if fireDelivery == "deferred" then
+    queuedFires[#queuedFires + 1] = { weapon = a.Weapon, volley = volleys[a.Weapon] }
+  elseif fireDelivery == "other coroutine" then
+    local callback = coroutine.create(FireEvent)
+    assert(coroutine.resume(callback, CurrentRun.Hero, a.Weapon, volleys[a.Weapon]))
+  else
+    FireEvent(CurrentRun.Hero, a.Weapon, volleys[a.Weapon])
+  end
+end
+function CheckPlayerOnFirePowers(args)
+  if args.name == "SwordWeapon" then
+    FireWeaponFromUnit({ Id = args.OwnerTable.ObjectId, Weapon = "SwordThrustWave" })
+  end
+end
+function DamageHero(victim, args) args.DamageAmount = math.ceil(args.DamageAmount) end
+function DamageEnemy(victim, args) victim.Health = victim.Health - args.DamageAmount end
+function Heal(victim, args)
+  if victim.Health == victim.MaxHealth then return end
+  local oldHealth = victim.Health
+  victim.Health = math.min(victim.MaxHealth, victim.Health + args.HealAmount)
+  args.ActualHealAmount = victim.Health - oldHealth
+end
+function PlayerLastStandHeal(victim)
+  Heal(victim, { HealAmount = 15, SourceName = "LastStandHealTrait" })
+end
 speeds = {}
 function AdjustSimulationSpeed(a) speeds[#speeds + 1] = a.Fraction end
 calls = {}
@@ -40,7 +106,10 @@ locs[8] = { X = 3, Y = 4 }
 function TableLength(t) local n = 0 for _ in pairs(t) do n = n + 1 end return n end
 function IsEmpty(t) return next(t) == nil end
 function GetAngle(a) return 90 end
-function GetWeaponProperty(a) return 2 end
+function GetWeaponProperty(a)
+  if a.Property == "Volley" then return volleys[a.WeaponName] or 0 end
+  return 2
+end
 function GetWeaponMaxAmmo(a) return 3 end
 function GetEquippedWeapon() return "SwordWeapon" end
 function GetRunDepth(run) return 4 end
@@ -91,15 +160,17 @@ def test_hello_and_observation_are_valid_json(lua):
     assert "errors" not in obs["obs"], obs["obs"].get("errors")
     assert obs["obs"]["hero"] == {
         "x": 10.0, "y": -5, "angle": 90, "hp": 40, "maxHp": 50, "dead": False, "money": 12,
-        "lastStands": 2, "castAmmo": 2, "castAmmoMax": 3, "onLava": False, "weapon": "SwordWeapon",
+        "lastStands": 2, "castAmmo": 2, "castAmmoMax": 3, "weapon": "SwordWeapon",
+        "lava": False, "poisoned": False, "petrified": False, "targeted": False,
         "traits": [{"name": "SwordBaseUpgrade", "rarity": "Common", "slot": "Melee", "god": "Zeus"}]}
     assert obs["obs"]["enemies"] == [
         {"id": 7, "name": 'Skelly "q"', "x": 1, "y": 2, "angle": 90, "hpFrac": 0.25, "boss": False}]
     assert obs["obs"]["room"] == {"name": "A_Combat01", "exitsUnlocked": False, "depth": 4, "combat": True}
-    assert obs["obs"]["breakables"] == [{"id": 8, "x": 3, "y": 4}]
+    assert obs["obs"]["breakables"] == [{"id": 8, "x": 3, "y": 4, "name": "BreakableAsphodel"}]
     assert obs["obs"]["screen"] == "Hud"
     # Hidden values stay out of obs.
     assert obs["info"]["depth"] == 3 and obs["info"]["heroHealth"] == 39.2
+    assert obs["info"]["hero"] == {"onLava": False}
     assert obs["info"]["enemyHealth"] == [{"id": 7, "hp": 25}]
     assert "39.2" not in json.dumps(obs["obs"])
     assert all("hp" not in e for e in obs["obs"]["enemies"])
@@ -244,7 +315,7 @@ def test_boon_menu_lists_displayed_buttons(lua):
     assert obs["screens"] == ["BoonMenu"]
     assert obs["boonMenu"] == {"subject": "ZeusUpgrade", "options": [
         {"index": 1, "name": "ZeusWeaponTrait", "god": "ZeusUpgrade", "type": "Trait", "rarity": "Rare",
-         "locked": False, "x": 900, "y": 370}]}
+         "locked": False, "x": 900, "y": 370, "duo": False}]}
 
 
 def test_speed_reasserted_after_hit_pause(lua):
@@ -402,6 +473,7 @@ def test_mirror_menu_projects_only_visible_rows_and_controls(lua):
     assert obs["mirror"] == {
         "darkness": 62,
         "close": {"x": 954, "y": 996},
+        "unlockButtons": [],
         "upgrades": [
             {"name": "DoorHealMetaUpgrade", "rank": 0, "nextCost": 10, "canBuy": True,
              "locked": False, "x": 1155, "y": 372},
@@ -444,6 +516,7 @@ def test_read_only_mirror_has_no_purchase_controls(lua):
     """)
     obs, _ = lua.eval("AgentBridge.Snapshot()")
     assert obs.house.darkness is None and obs.mirror.darkness is None
+    assert obs.mirror["keys"] is None and len(obs.mirror.unlockButtons) == 0
     assert [dict(row) for row in obs.mirror.upgrades.values()] == [
         {"name": "DoorHealMetaUpgrade", "rank": 0, "canBuy": False, "locked": False},
     ]
@@ -602,7 +675,7 @@ def test_only_visible_attackers_count_and_ages_use_world_time(lua):
     run_one_tick(lua)                      # enemy 7 is listed: a visible attacker
     fire(lua, 7, "BoneShot")
     fire(lua, 99, "LavaSplash")            # not listed (e.g. a lava tile): ignored
-    fire(lua, 1, "Slash")                  # the hero: ignored
+    fire(lua, 1, "Slash")                  # the hero: recorded in a separate ledger
     lua.execute("_worldTime = 10.4; AgentBridge.Interval = 0.2")  # interval change must not matter
     fired, nshots, shot_owner, shot_age, has_obs_shots = lua.eval("""(function()
       local o, i = AgentBridge.Snapshot()
@@ -622,3 +695,300 @@ def test_attack_memory_expires_and_reload_clears(lua):
     fire(lua, 7)
     lua.execute("for _, h in ipairs(loadHooks) do h({}) end")
     assert lua.eval("next(AgentBridge.Fired)") is None and lua.eval("next(AgentBridge.VisibleAttackers)") is None
+
+
+def rows_by_id(rows):
+    return {row.id: dict(row) for row in rows.values()}
+
+
+def test_trap_classification_and_drawn_fuse_lifetime(lua):
+    lua.execute("""
+      locs[20] = { X = 3, Y = 5 }; locs[21] = { X = 4, Y = 6 }
+      locs[22] = { X = 5, Y = 7 }; locs[23] = { X = 6, Y = 8 }
+      ActiveEnemies[20] = { Name = "DartTrapEmitter" }
+      ActiveEnemies[21] = { ObjectId = 21, Name = "BlastCubeFused", HideHealthBar = true,
+        FuseActivated = true, FuseWarningAnimation = "BlastWarningDecal", FlashOnFuse = true }
+      ActiveEnemies[22] = { Name = "LavaTileTriangle01", HideHealthBar = true }
+      MapState.ActiveObstacles = { [23] = { Name = "TartarusRubble02", HideHealthBar = true, MaxHealth = 1 } }
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert set(rows_by_id(obs.enemies)) == {7}
+    assert rows_by_id(obs.traps) == {20: {"id": 20, "x": 3, "y": 5, "name": "DartTrapEmitter", "disabled": False}}
+    breakables = rows_by_id(obs.breakables)
+    assert set(breakables) == {8, 21, 23} and "fusing" not in breakables[21]
+    assert breakables[23]["name"] == "TartarusRubble02"
+
+    lua.execute("""
+      _worldTime = 10
+      Flash({ Id = 21, Speed = 3, MinFraction = 0, MaxFraction = 0.5, Color = Color.Yellow, Duration = 1 })
+      CreateAnimation({ DestinationId = 21, Name = "BlastWarningDecal" })
+      FireEvent({ ObjectId = 20 }, "DartTrapWeapon", 1)
+      StopAnimation({ DestinationId = 21, Name = "BlastWarningDecal" })
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert rows_by_id(obs.breakables)[21]["fusing"] is True  # Flash still active.
+    assert obs.traps[1].firedAgo == 0
+    lua.execute("_worldTime = 11")
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert "fusing" not in rows_by_id(obs.breakables)[21]
+
+    lua.execute('CreateAnimation({ DestinationId = 21, Name = "BlastWarningDecal" })')
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert rows_by_id(obs.breakables)[21]["fusing"] is True
+    lua.execute("ActiveEnemies[21] = nil")
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert 21 not in rows_by_id(obs.breakables)
+
+
+def test_windup_tracks_draw_and_clears_on_stop_cancel_fire_death_and_load(lua):
+    lua.execute("""
+      _worldTime = 10
+      SetAnimation({ DestinationId = 7, Name = "EnemyHydraIdle" })
+      SetAnimation({ DestinationId = 7, Name = "Passive" })
+      SetAnimation({ DestinationId = 9, Name = "Unlisted" })
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.enemies[1].windup is None
+    lua.execute('SetAnimation({ DestinationId = 7, Name = "ChargePose" }); _worldTime = 10.126')
+    lua.execute('SetAnimation({ DestinationId = 7, Name = "ChargePose" })')
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert dict(obs.enemies[1].windup) == {"kind": "pose", "name": "ChargePose", "ago": 0.13}
+
+    lua.execute("""
+      CreateAnimation({ DestinationId = 7, Name = "TheseusSpinPreview" })
+      CreateAnimation({ DestinationId = 7, Name = "LobWarningDecal" })
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.enemies[1].windup.kind == "warning"
+    lua.execute('StopAnimation({ DestinationIds = { 7 }, Names = { "LobWarningDecal" } })')
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.enemies[1].windup.kind == "fx"
+    lua.execute("_worldTime = 10.8")
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.enemies[1].windup.kind == "pose"
+    lua.execute('SetAnimation({ DestinationId = 7, Name = "CancelPose" })')
+    assert lua.eval("AgentBridge.Snapshot().enemies[1].windup") is None
+
+    lua.execute('SetAnimation({ DestinationId = 7, Name = "ChargePose" })')
+    fire(lua, 7)
+    assert lua.eval("AgentBridge.Snapshot().enemies[1].windup") is None
+    lua.execute('SetAnimation({ DestinationId = 7, Name = "ChariotAttackCharge" })')
+    assert lua.eval("AgentBridge.Snapshot().enemies[1].windup.name") == "ChariotAttackCharge"
+    lua.execute("KillEnemy(ActiveEnemies[7])")
+    assert lua.eval("AgentBridge.Snapshot().enemies[1].windup") is None
+    lua.execute('SetAnimation({ DestinationId = 7, Name = "ChargePose" })')
+    run_one_tick(lua)
+    assert lua.eval("AgentBridge.Snapshot().enemies[1].windup") is None
+
+
+def test_draw_hook_forwards_nil_arguments_returns_and_error_object(lua):
+    lua.execute("""
+      local args = { DestinationId = 7, Name = "ChargePose" }
+      local returns = table.pack(SetAnimation(args, nil, 42, nil))
+      assert(returns.n == 4 and returns[1] == args and returns[2] == nil and returns[3] == 42
+        and returns[4] == nil)
+      local expected = {}
+      local ok, err = pcall(SetAnimation, { DestinationId = 7, Name = "IdlePose", Error = expected })
+      assert(not ok and err == expected)
+    """)
+    assert lua.eval("AgentBridge.Snapshot().enemies[1].windup.name") == "ChargePose"
+
+
+def test_invisibility_hides_enemy_and_live_stored_ammo_pips(lua):
+    lua.execute("""
+      ActiveEnemies[7].StoredAmmo = { {}, {}, {} }
+      EnemyHealthDisplayAnchors = { [7] = 60, ["7storedAmmo"] = { { Id = 61 }, { Id = 62 } } }
+      liveIds[60] = true; liveIds[61] = true
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.enemies[1].storedAmmo == 1
+    lua.execute("ActiveEnemies[7].IsInvisible = true")
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert len(obs.enemies) == 0 and info.enemyHealth[1].id == 7 and info.invisibleEnemies[1].id == 7
+    lua.execute("ActiveEnemies[7].IsInvisible = false; Destroy({ Id = 61 })")
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.enemies[1].storedAmmo is None
+
+
+def test_trial_door_reads_drawn_gods_from_encounter(lua):
+    lua.execute("""
+      locs[20] = { X = 2, Y = 5 }; locs[21] = { X = 8, Y = 5 }
+      local room = { ChosenRewardType = "Devotion", LootAName = "Wrong",
+        Encounter = { LootAName = "ZeusUpgrade", LootBName = "PoseidonUpgrade" } }
+      OfferedExitDoors = { [20] = { Room = room, ReadyToUse = true }, [21] = { Room = room } }
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    doors = rows_by_id(obs.doors)
+    assert list(doors[20]["gods"].values()) == ["ZeusUpgrade", "PoseidonUpgrade"]
+    assert "gods" not in doors[21]
+
+
+def test_status_and_fountains_follow_presentation(lua):
+    lua.execute("""
+      CurrentRun.Hero.OnLava = true
+      ScreenAnchors = { UsePrompts = { [20] = 25 } }
+      locs[20] = { X = 2, Y = 5 }; locs[21] = { X = 8, Y = 5 }
+      liveIds[25] = true
+      MapState.ActiveObstacles = { [20] = { Name = "HealthFountainStyx" },
+                                   [21] = { Name = "PoisonCureFountainStyx" } }
+      ActiveEnemies[7].ObjectId = 7
+    """)
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert obs.hero.lava is False and info.hero.onLava is True and obs.hero.onLava is None
+    items = rows_by_id(obs.interactables)
+    assert items[20] == {"id": 20, "name": "HealthFountainStyx", "kind": "fountain",
+                         "x": 2, "y": 5, "ready": True, "usePrompt": True}
+    assert items[21]["ready"] and not items[21]["usePrompt"]
+
+    lua.execute("""
+      ScreenAnchors.LavaVignette = 70; ScreenAnchors.PoisonVignette = 71
+      CurrentRun.Hero.OnLava = nil
+      CreateAnimation({ Name = "UnitFrozenFx", DestinationId = 1 })
+      CreateTargetMarker(ActiveEnemies[7], 7, { AIChargeTargetMarker = "ShadeBowTargetMarker" })
+      CreateTargetMarker(ActiveEnemies[7], 1, { AIChargeTargetMarker = "ShadeBowTargetMarker" })
+      SetAnimation({ Name = "HealthFountainEmptyStyx", DestinationId = 20 })
+      SetAnimation({ Name = "PoisonCureFountainEmpty", DestinationId = 21 })
+      Destroy({ Id = 25 })
+    """)
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert obs.hero.lava and not info.hero.onLava and obs.hero.poisoned and obs.hero.petrified
+    assert obs.hero.targeted is False  # Non-hero marker and skipped duplicate.
+    items = rows_by_id(obs.interactables)
+    assert not items[20]["ready"] and not items[20]["usePrompt"] and not items[21]["ready"]
+
+    lua.execute("""
+      FinishTargetMarker(ActiveEnemies[7])
+      CreateTargetMarker(ActiveEnemies[7], 1, { AIChargeTargetMarker = "ShadeBowTargetMarker" })
+      SetAnimation({ Name = "PoisonCureFountainFull", DestinationId = 21 })
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.hero.targeted and rows_by_id(obs.interactables)[21]["ready"]
+    lua.execute("""
+      FinishTargetMarker(ActiveEnemies[7])
+      StopAnimation({ Name = "UnitFrozenFx", DestinationId = 1 })
+      ScreenAnchors.LavaVignette = nil; ScreenAnchors.PoisonVignette = nil
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert not any([obs.hero.lava, obs.hero.poisoned, obs.hero.targeted, obs.hero.petrified])
+
+
+def test_boon_details_come_from_drawn_cards_and_reroll_label(lua):
+    lua.execute("""
+      ActiveScreens.BoonMenu = true
+      locs[40] = { X = 800, Y = 300 }; locs[41] = { X = 800, Y = 400 }
+      liveIds[42] = true; liveIds[43] = true; liveIds[44] = true; liveIds[45] = true
+      local comps = {
+        PurchaseButton1 = { Id = 40, Type = "Trait", Data = { Name = "DuoBoon", Rarity = "Legendary",
+          TraitToReplace = "ExistingBoon", OldRarity = "Rare" } },
+        PurchaseButton1Frame = { Id = 42 }, PurchaseButton1ExchangeIcon = { Id = 43 },
+        PurchaseButton1ExchangeIconFrame = { Id = 44 },
+        PurchaseButton2 = { Id = 41, Type = "TransformingTrait", Data = { Name = "Curse", Rarity = "Common" } },
+        RerollPanel = { Id = 45, Cost = 2 },
+      }
+      ScreenAnchors = { ChoiceScreen = { SubjectName = "TrialUpgrade", Components = comps } }
+      SetAnimation({ DestinationId = 42, Name = "Frame_Boon_Menu_Duo" })
+      CreateTextBox({ Id = 41, Text = "ChaosCombo_Curse_Blessing", LuaValue = { Blessing = "Blessing" } })
+      CreateTextBox({ Id = 45, Text = "RerollPanelMetaUpgrade_ShortTotal",
+        Color = Color.CostUnaffordable, LuaValue = { Amount = 2 } })
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.boonMenu.options[1].duo is True
+    assert dict(obs.boonMenu.options[1].replaces) == {"name": "ExistingBoon", "rarity": "Rare"}
+    assert obs.boonMenu.options[2].name == "Curse" and obs.boonMenu.options[2].blessing == "Blessing"
+    assert dict(obs.boonMenu.reroll) == {"cost": 2, "usable": False}
+    lua.execute("""
+      SetAnimation({ DestinationId = 42, Name = "Frame_Boon_Menu_Legendary" })
+      Destroy({ Ids = { 43, 45 } })
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.boonMenu.options[1].duo is False and obs.boonMenu.options[1].replaces is None
+    assert obs.boonMenu.reroll is None
+
+
+def test_mirror_keys_and_unlock_follow_live_text_boxes(lua):
+    lua.execute(MIRROR_STUBS)
+    lua.execute("""
+      ActiveScreens.MetaUpgrade = {}
+      local comps = ScreenAnchors.LevelUpScreen.Components
+      comps.SubTitleKeys = { Id = 91 }; liveIds[91] = true
+      comps.UnlockNextPanelButton = { Id = 92, Cost = 5 }; locs[92] = { X = 920, Y = 610 }
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.mirror["keys"] is None and len(obs.mirror.unlockButtons) == 0
+    lua.execute("""
+      CreateTextBox({ Id = 91, Text = "MetaUpgradeMenu_Subtitle_Key", LuaValue = { CurrentKeys = 8 } })
+      CreateTextBox({ Id = 92, Text = "MetaUpgrade_Locked_Keys", Color = Color.White, LuaValue = { Amount = 5 } })
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.mirror["keys"] == 8  # Inventory in the fixture was 15.
+    assert dict(obs.mirror.unlockButtons[1]) == {"x": 920, "y": 610, "cost": 5, "affordable": True}
+    lua.execute("""
+      Destroy({ Ids = { 91, 92 } })  -- The game leaves both component entries on the last unlock.
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.mirror["keys"] is None and len(obs.mirror.unlockButtons) == 0
+
+
+@pytest.mark.parametrize("delivery", ["same coroutine", "other coroutine", "deferred"])
+def test_hero_fire_and_hit_ledger_keeps_overlapping_wave_parents(lua, delivery):
+    lua.globals().fireDelivery = delivery
+    lua.execute("""
+      local hero = CurrentRun.Hero
+      local enemy = ActiveEnemies[7]; enemy.ObjectId = 7
+      -- Powers first for swing 1, then the bridge subscriber with a fresh event table.
+      _worldTime = 10
+      CheckPlayerOnFirePowers({ OwnerTable = hero, name = "SwordWeapon", Volley = 10 })
+      FireEvent(hero, "SwordWeapon", 10)
+      -- The opposite order for swing 2, reusing its event table.
+      _worldTime = 10.2
+      CheckPlayerOnFirePowers(FireEvent(hero, "SwordWeapon", 11))
+      for i = #queuedFires, 1, -1 do
+        local queued = queuedFires[i]
+        FireEvent(hero, queued.weapon, queued.volley)
+      end
+      DamageEnemy(enemy, { AttackerId = 1, SourceWeapon = "SwordThrustWave",
+        SourceProjectile = "SwordThrustWaveProjectile", ProjectileVolley = 1, DamageAmount = 5 })
+      DamageEnemy(enemy, { AttackerId = 1, SourceWeapon = "SwordWeapon", DamageAmount = 3 })
+      DamageEnemy(enemy, { AttackerId = 20, SourceWeapon = "SwordWeapon", DamageAmount = 4 })
+    """)
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert obs.heroFires is None and obs.heroHits is None
+    assert len(info.heroFires) == 4 and len(info.heroHits) == 2 and len(info.shots) == 0
+    swings = [fire for fire in info.heroFires.values() if fire.weapon == "SwordWeapon"]
+    waves = [fire for fire in info.heroFires.values() if fire.weapon == "SwordThrustWave"]
+    deferred = delivery == "deferred"
+    assert [wave.parent for wave in waves] == [swing.id for swing in (swings[::-1] if deferred else swings)]
+    first_wave = waves[1] if deferred else waves[0]
+    assert dict(info.heroHits[1]) == {"t": 10.2, "weapon": "SwordThrustWave", "victim": 7,
+                                     "projectile": "SwordThrustWaveProjectile", "amount": 5, "fire": first_wave.id}
+    assert info.heroHits[2].fire is None
+    lua.execute("_worldTime = 12.21")
+    _, info = lua.eval("AgentBridge.Snapshot()")
+    assert len(info.heroFires) == len(info.heroHits) == 0
+
+
+def test_hero_damage_heal_and_revive_ledger_samples_before_rounding_or_healing(lua):
+    lua.execute("""
+      _worldTime = 15
+      local hero = CurrentRun.Hero
+      hero.Health = 0
+      DamageHero(hero, { AttackerName = "SpikeTrap", SourceWeapon = "SpikeTrapWeapon",
+        EffectName = "HazardEffect", DamageAmount = 39.2 })
+      table.remove(hero.LastStands)
+      PlayerLastStandHeal(hero)
+      _worldTime = 15.05
+      Heal(hero, { HealAmount = 50, SourceName = "HealthFountain" })
+      Heal(hero, { HealAmount = 50, SourceName = "HealthFountain", ActualHealAmount = 1 })
+    """)
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert obs.heroDamage is None and obs.heroHeals is None and obs.revives is None
+    assert dict(info.heroDamage[1]) == {"t": 15, "attacker": "SpikeTrap", "weapon": "SpikeTrapWeapon",
+                                        "effect": "HazardEffect", "amount": 39.2, "hpAfter": 0,
+                                        "neutral": True, "pipsAfter": 2}
+    assert [dict(x) for x in info.heroHeals.values()] == [
+        {"t": 15, "source": "LastStandHealTrait", "amount": 15},
+        {"t": 15.05, "source": "HealthFountain", "amount": 35}]
+    assert dict(info.revives[1]) == {"t": 15, "pipsAfter": 1}
+    run_one_tick(lua)
+    _, info = lua.eval("AgentBridge.Snapshot()")
+    assert len(info.heroDamage) == len(info.heroHeals) == len(info.revives) == 0

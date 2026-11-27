@@ -6,7 +6,7 @@ Scripts are Lua 5.2 under `Game.macOS.app/Contents/Resources/Content/Scripts/`. 
 
 ## How a bridge should read
 
-Poll. Do not wrap or replace `Damage`, `Kill`, `AddSimSpeedChange`, or any other game function. The game already registers several subscribers for the same engine event (`OnWeaponFired` in `Combat.lua` and `ShoutScripts.lua`, `OnAnyLoad` in `Combat.lua` and `DeathLoop.lua`), so an extra subscriber in the mod is the pattern the scripts use. A poller is still the safe default, because a subscriber that waits or mutates `triggerArgs` would change gameplay.
+Poll existing presentation state where possible. The game already registers several subscribers for the same engine event (`OnWeaponFired` in `Combat.lua` and `ShoutScripts.lua`, `OnAnyLoad` in `Combat.lua` and `DeathLoop.lua`). When a cue or event is only available at a function call, a bridge wrapper forwards the original exactly once with the same arguments, returns and errors. Observers record in bridge-owned tables and leave game arguments, timing and RNG untouched.
 
 ```lua
 thread(function()
@@ -118,7 +118,7 @@ Maximum = triggerArgs.MaxAmmo or GetWeaponMaxAmmo({ Id = CurrentRun.Hero.ObjectI
 
 `UIScripts.lua:931-932`. The HUD text is `UI_AmmoText` with those two numbers. `ScreenAnchors.AmmoIndicatorUI` is the icon (`UIScripts.lua:912`).
 
-Bloodstones stuck in an enemy or in Zagreus are separate icons: `ScreenAnchors.StoredAmmo` on the player (`Combat.lua:2937`) and `EnemyHealthDisplayAnchors[id.."storedAmmo"]` on a unit (`Combat.lua:2921`). Each icon is VISIBLE. The reload clock is a second obstacle, `AmmoReloadTimer`, while `ScreenAnchors.AmmoIndicatorUIReloads` is non-empty (`CombatPresentation.lua:3008`). The weapon name for the cast is always `"RangedWeapon"`.
+Bloodstones stuck in an enemy or in Zagreus are separate icons: `ScreenAnchors.StoredAmmo` on the player (`Combat.lua:2937`) and `EnemyHealthDisplayAnchors[id.."storedAmmo"]` on a unit (`Combat.lua:2921`, `CombatPresentation.lua:451-464`). **VISIBLE** `obs.enemies[i].storedAmmo` counts live pip IDs on a live health bar for a visible enemy. The field is omitted when zero. The reload clock is a second obstacle, `AmmoReloadTimer`, while `ScreenAnchors.AmmoIndicatorUIReloads` is non-empty (`CombatPresentation.lua:3008`). The weapon name for the cast is always `"RangedWeapon"`.
 
 The rail's magazine is a different widget, `ShowGunUI` / `UpdateGunUI`, property `Ammo` on `"GunWeapon"` (`UIScripts.lua:1005`). Export it when `ScreenAnchors.GunUI ~= nil`.
 
@@ -174,8 +174,11 @@ OnEffectApply{
 | Chill stack icon and number | `UpdateChillEffectStacks`, `CombatPresentation.lua:323`. Icon `ChillSmall`. | VISIBLE |
 | Rupture stack icon | `UpdateRuptureEffectStacks`, `CombatPresentation.lua:214`. | VISIBLE |
 | Weak/exposed stack marker | `AddVulnerabilityIndicator`, `CombatPresentation.lua:418`, only if the Privileged Status mirror rank is at least 1. | VISIBLE when drawn |
-| Styx poison vignette | `StartStyxPoisonPresentation`, `CombatPresentation.lua:2928`. `ScreenAnchors.PoisonVignette ~= nil`. | VISIBLE |
-| Magma vignette | `StartLavaPresentation`, `CombatPresentation.lua:2972`. `CurrentRun.Hero.OnLava` is set in `LavaSlowApply` (`Powers.lua:456`). | VISIBLE |
+| Styx poison vignette | `obs.hero.poisoned` follows `ScreenAnchors.PoisonVignette` (`CombatPresentation.lua:2928-2964`). | VISIBLE |
+| Magma vignette | `obs.hero.lava` follows `ScreenAnchors.LavaVignette` (`CombatPresentation.lua:2972-2991`). | VISIBLE |
+| Petrification effect | `obs.hero.petrified` follows `UnitFrozenFx` on the hero (`EventPresentation.lua:1082-1101`). | VISIBLE |
+| Enemy aim marker | `obs.hero.targeted` follows a live marker attached to the hero by an active, visible enemy (`EnemyAI.lua:1690-1705`). | VISIBLE |
+| Lava slow state | `info.hero.onLava` follows `CurrentRun.Hero.OnLava` (`Powers.lua:438-467`). The effect may outlast contact or start before the vignette. | HIDDEN |
 | Boon icon pulse | `TraitUIActivateTrait` / `TraitUIDeactivateTrait` (`UIScripts.lua:1543`). | VISIBLE |
 
 `GetEffectTimeRemaining` is in the engine list and is never called. Do not query it; the remaining duration is HIDDEN (the icons do not show a timer, except the cast reload clock above).
@@ -346,7 +349,7 @@ Theseus and Asterius use a room-level `currentRoom.CurrentPhase` (`RoomPresentat
 
 The next phase's weapon list and `SetHealthPercent` are HIDDEN until the bar actually refills.
 
-### Attack telegraphs — drawn, but not stored as a flag
+### Attack telegraphs — VISIBLE while drawn
 
 The wind-up in `EnemyAI.lua:100-123` is the drawn tell:
 
@@ -364,15 +367,13 @@ if aiData.AttackWarningAnimation ~= nil then
 end
 ```
 
-There is no `enemy.IsTelegraphing` field. `GetAnimationName` is in the engine list and is never called, so it is not safe to assume it returns the warning decal. The warning is a `CreateAnimation` on the unit, removed by `StopAnimation` with the same name. `AttackWarningAnimation` on the enemy data is the decal's name, not a live "it is showing" bit. `PreAttackDuration` is HIDDEN (an AI timer). The decal and the pre-attack pose, while they are on screen, are VISIBLE, but these scripts do not record that interval anywhere a poller can read.
+**VISIBLE** `obs.enemies[i].windup` gives `{ kind, name, ago }` from the draw calls in `EnemyAI.lua:1425-1454` and `2154-2168`. `kind` is `warning`, `fx`, or `pose` in order of priority when multiple cues are drawn. The allowlist comes from the pre-attack and warning animation names in weapon and enemy AI data, with idle animations excluded. `ago` is elapsed world time since that cue was first drawn, rounded to two decimals. The bridge clears cues on matching `StopAnimation`, a normal `SetAnimation` reset, weapon fire, death and map load. Known self-expiring effects use their rendered lifetime from `Game/Animations/Fx.sjson`. `PreAttackDuration` and the remaining AI wind-up time are **HIDDEN**.
 
 What a poller can use without guessing:
 
 - `enemy.AINotifyName` is a wait name, not a telegraph (`EnemyAI.lua:80`). HIDDEN.
 - `OnWeaponFired` for a non-hero owner is the attack itself, which is after the tell. Useful as "this unit just fired", which is VISIBLE as the attack, late as a tell.
 - Fuse warnings: `victim.FuseWarningAnimation` is stopped on death (`Combat.lua:3245`). The fuse radius is read with `GetProjectileProperty({ Id = enemy.ObjectId, WeaponName = enemy.FuseWarningWeapon, Property = "DamageRadius" })` (`CombatPresentation.lua:3643`). The weapon name on the unit is data, not "the fuse is active".
-
-See Unknowns for a live telegraph bit.
 
 ---
 
@@ -404,7 +405,7 @@ Owner: `triggerArgs.OwnerTable` on fire, `triggerArgs.AttackerTable` on death. H
 
 Traps are `ActiveEnemies` with `ToggleTrap = true` (spike trap at `EnemyData.lua:26280`, `ToggleTrap` at `26300`). `DisableTrap` (`RoomManager.lua:5931`) sets `DisableAIWhenReady` and plays `DisabledAnimation`. `DisableRoomTraps` (`5956`) does that to every trap when the encounter ends.
 
-VISIBLE: position, `Name`, whether it is disabled (`AIDisabled` or `DisableAIWhenReady`, and the disabled animation). The pre-attack animation (`SpikeTrapPreFire`, `AxeTrapActivated`) is the tell, with the same caveat as section 2: it is not stored as a flag.
+VISIBLE: position, `Name`, whether it is disabled (`AIDisabled` or `DisableAIWhenReady`, and the disabled animation). `DartTrapEmitter` is included in `obs.traps` alongside the `ToggleTrap` units. The pre-attack animation (`SpikeTrapPreFire`, `AxeTrapActivated`) is the tell.
 
 HIDDEN: `PreAttackDuration`, `PostAttackCooldown`.
 
@@ -412,13 +413,15 @@ HIDDEN: `PreAttackDuration`, `PostAttackCooldown`.
 
 When the room's required kills are dead, `CheckForAllEnemiesDead` expires named hazard projectiles (`RoomEvents.lua:895`): `PoisonPuddle`, `PoisonPuddleSmall`, `RatPoisonShake`, `RatDeathPuddle`, `LavaPuddleLarge`, `LavaSplash`, `PoisonTrapWeapon`, `ArcherTrapWeapon`. It also kills units of type `LavaSplash`.
 
-While they exist they are projectiles or trap units, not a queryable list. The hero standing in magma is VISIBLE: `CurrentRun.Hero.OnLava` (`Powers.lua:459`) and the lava vignette. Styx poison on the hero is the poison vignette (`ScreenAnchors.PoisonVignette`).
+**VISIBLE** `obs.hero.lava` and `obs.hero.poisoned` report the two vignettes. Raw `info.hero.onLava` is **HIDDEN**. The invisible `LavaTile` variants and the bodyless Trial and Harpy controllers in `Game/Units/Enemies.sjson` are omitted from the policy's units.
 
 ### Pots and rubble — VISIBLE objects, HP hidden
 
 `MapState.ActiveObstacles[id] = obstacle` in `SetupObstacle` (`RunManager.lua:2455`), from `OnSpawn` when `ObstacleData[name]` exists (`RunManager.lua:2390`).
 
 Destructibles inherit `BaseDestructible` (`ObstacleData.lua:67`): `HideHealthBar = true`, so no bar. Examples: `TartarusRubble02` (`ObstacleData.lua:1358`, `MaxHealth = 1`). They are drawn. Their remaining HP is HIDDEN. Export id, `Name`, and `GetLocation`. `obstacle.Health` starts at `MaxHealth` (`RunManager.lua:2465`) and is not shown.
+
+**VISIBLE** `obs.breakables[i]` contains `{ id, x, y, name }` and adds `fusing = true` on an active unit while its fuse flash or warning decal is drawn (`CombatPresentation.lua:3631-3654`). The `FuseActivated` flag and countdown are **HIDDEN**.
 
 `GetIdsByType({ Name = "..." })` finds map objects by type name. `GetMapThings` and `GetMapThingsByType` are engine calls with no Lua wrapper in these scripts; do not depend on their return shape.
 
@@ -507,7 +510,7 @@ Wells are the obstacle `WellShop` (`ObstacleData.lua:2329`). `UseWellShop` (`Int
 
 The pool of Purging is `SellTraitShop` (`ObstacleData.lua:2348`), opened by `OpenSellTraitMenu`.
 
-Fountains are `HealthFountain`, `HealthFountainAsphodel`, `HealthFountainElysium`, `HealthFountainStyx` (`ObstacleData.lua:679` and following). They are obstacles in `MapState.ActiveObstacles`. A spent fountain uses `HealingSpentAnimation` (for example `HealthFountainEmpty`). The heal amount is in the use text; read the obstacle's processed heal fields only if that text is showing. Styx cure fountains are type `PoisonCureFountainStyx` (`CombatPresentation.lua:2954`).
+**VISIBLE** `obs.interactables[i]` contains `{ id, kind, name, x, y, ready, usePrompt }` for live healing fountains and Styx cure pools in `MapState.ActiveObstacles`. `kind` is `fountain` or `curePool`. Map assets spawn with the full graphic (`Game/Obstacles/Gameplay.sjson`). `ready` follows the full or spent graphic drawn by `Interactables.lua:869-870, 912-922`. `usePrompt` requires a live ID in `ScreenAnchors.UsePrompts` (`UIScripts.lua:2220-2253`). The cure cooldown is **HIDDEN**.
 
 Chaos gates are `SecretDoor` (`ObstacleData.lua:2366`). `HideRewardPreview = true`, so there is no reward icon. The gate shows locked text until it is usable (`UnlockedUseText = "UseSecretDoor_Unlocked"`). `ReadyToUse` is the lit state, same as other exits. The destination reward is HIDDEN until a later room shows it. `RewardStoreData.Secrets` is `TrialUpgrade` (`LootData.lua:20574`), which is the Chaos boon, and it is not drawn on the gate.
 
@@ -551,15 +554,26 @@ Rarity is VISIBLE (the card frame and the word). The god symbol on the card is `
 
 `ScreenAnchors.ChoiceScreen.KeepOpen` is true while the menu waits (`UpgradeChoice.lua:77`).
 
+- **VISIBLE** `obs.boonMenu.options[i].duo` follows the drawn `Frame_Boon_Menu_Duo` graphic. `replaces = { name, rarity }` requires the live exchange icon and rarity frame. `blessing` is captured from the drawn Chaos title. The Chaos card's `name` remains the curse (`UpgradeChoice.lua:238-268, 310-367, 427-438`).
+- **VISIBLE** `obs.boonMenu.reroll = { cost, usable }` follows the label and affordability colour on the live reroll panel (`UpgradeChoice.lua:487-530`).
+- **VISIBLE** `obs.mirror.unlockButtons` lists drawn panel buttons as `{ x, y, cost, affordable }`, using the cost label and its colour (`MetaUpgrades.lua:329-343, 2123-2136`). `obs.mirror.keys` is the key count sent to the live `SubTitleKeys` text box (`MetaUpgrades.lua:232-237, 1657-1674`). It can be absent, and the displayed count may lag a panel purchase. Each new panel button draws its own affordability colour.
+
 ---
 
 ## 6. Events for reward only
 
-These may be HIDDEN. Do not feed them to the policy as observations. They are the right hooks for a reward.
+These exports are **HIDDEN** and are available only in `info` for rewards and logging. The hero ledgers cover the most recent two seconds of `_worldTime` and clear on map load.
+
+| Field | Recorded data |
+| --- | --- |
+| `info.heroFires` | `{ t, weapon, id, parent }`. The bridge assigns each fire a sequence ID. For a weapon fired inside `CheckPlayerOnFirePowers`, such as `SwordThrustWave`, `parent` is the originating fire ID when the call or weapon volley identifies it (`Powers.lua:15-49`, `TraitData.lua:21225-21231`). |
+| `info.heroHits` | `{ t, weapon, projectile, victim, amount, fire }` from resolved `DamageEnemy` calls. `projectile` is the source projectile name and `victim` is the unit ID. A unique match on source weapon and engine volley supplies `fire` when available (`Combat.lua:845`, `Powers.lua:1273-1277`). |
+| `info.heroDamage` | `{ t, attacker, weapon, effect, neutral, amount, hpAfter, pipsAfter }`. `DamageHero` receives the adjusted amount after HP has been subtracted and before it rounds for the HUD. HP and pips are sampled before a Death Defiance can heal or spend a pip. The adjusted amount can include overkill (`Combat.lua:455, 790-803, 1143-1230`). |
+| `info.heroHeals` | `{ t, source, amount }` after a successful `Heal`, using the actual gain after the max-HP cap (`Combat.lua:225-274`). |
+| `info.revives` | `{ t, pipsAfter }` after a Death Defiance pip is consumed, at the call to `PlayerLastStandHeal` (`Combat.lua:1444-1504`). |
 
 | Event | Hook | Payload |
 | --- | --- | --- |
-| Hero damaged | `DamageHero(victim, triggerArgs)` (`Combat.lua:1143`). The engine path is `OnHit` (`Combat.lua:2614`) then `Damage` (`723`). | `triggerArgs.DamageAmount` is the amount about to be applied. `AttackerName`, `SourceWeapon`, `EffectName`. The HUD then shows the new HP, which is VISIBLE. The amount itself is not printed (floating damage numbers are a presentation, `HeroDamagePresentation` at `1230`, and they are VISIBLE if you only need "a hit landed"). The numeric amount is the reward signal and is HIDDEN as a policy input. |
 | Enemy killed | `KillEnemy` (`Combat.lua:1757`) then `Kill` (`3043`). `ActiveEnemies[id]` becomes nil at `3310`. `RequiredKillEnemies[id]` becomes nil at `3311`. | `victim.Name`, `victim.RequiredKill`, `triggerArgs.SourceWeapon`, `AttackerTable`. `victim.IsBoss` (from `BaseBossEnemy`, `EnemyData.lua:102`). |
 | Room cleared | `CheckForAllEnemiesDead` sets `Encounter.InProgress = false` (`RoomEvents.lua:884`). `StartEncounter` sets `Encounter.Completed = true` (`RoomManager.lua:2557`) after spawns finish. Doors light in `UnlockRoomExits`. | Use `Completed` and `not IsCombatEncounterActive(CurrentRun)`. |
 | Run started | `StartNewRun` (`RunManager.lua:217`) builds a fresh `CurrentRun`, equips keepsake, weapon aspect, and `CurrentRun.Money`. | The next `OnAnyLoad` is the first chamber. |
@@ -644,7 +658,7 @@ A bridge that aims by moving the cursor should treat hero facing as the aim, and
 
 Not guessed:
 
-1. Live attack-telegraph bit. The decal is created and stopped inside the AI thread (`EnemyAI.lua:104-123`). Nothing stores "the decal is up". `GetAnimationName` is never called. Do not treat it as a telegraph query until someone checks its return value in a running game.
+1. The live wind-up export still needs an in-game check, including engine animation chains and stop timing. The bridge records the draw calls. `GetAnimationName` has no demonstrated Lua call site for inspecting an overlay.
 2. Projectile positions after spawn, and projectile ids. No enumeration API. `OnProjectileDeath` has a location only at death.
 3. Return shape of `GetMapThings`, `GetMapThingsByType`, `GetEffectTimeRemaining`, `GetWeaponChargeFraction`, `GetUnitProperty`, `GetThingDataValue`. They are engine calls with no script call site that shows the return value.
 4. Dash cooldown remaining, and whether any cooldown ring is drawn. No script reads it. `HasEffect` for `RushWeaponDisable` only covers the scripted lock, not the normal cooldown.
