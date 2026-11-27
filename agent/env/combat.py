@@ -17,6 +17,7 @@ from agent.bridge.game import BridgeMessage
 from agent.input import Action
 
 from .actions import AIM_SECTORS, BUTTONS, MOVEMENTS, decode_action
+from .navigation import Navigator
 from .observations import ATTACK_MEMORY_S, OBSERVATION_SIZE, HistoryEncoder
 
 _FRAME_SECONDS = 0.05  # game time, mod/AgentBridge.lua's observation interval
@@ -78,6 +79,8 @@ class CombatConfig:
     step_timeout: float = 3.0    # wall seconds
     poll_interval: float = 0.005
     game_speed: float | None = None  # None leaves the bridge's current speed in place
+    # Route stalled walks round walls over known floor (agent/env/navigation.py).
+    navigate: bool = True
     reward: RewardConfig = RewardConfig()
 
     def __post_init__(self) -> None:
@@ -286,6 +289,7 @@ class HadesCombatEnv(gym.Env):
         self._speed_set = False
         # Per-episode visible history (previous actions, motion), task 009.
         self._encoder = HistoryEncoder()
+        self._navigator = Navigator() if self.config.navigate else None
 
     def _latest_snapshot(self) -> _Snapshot | None:
         message = self.bridge.latest_obs
@@ -333,6 +337,8 @@ class HadesCombatEnv(gym.Env):
             raise TimeoutError(f"No active combat within {self.config.reset_timeout:g} wall seconds")
         self._snapshot = snapshot
         self._encoder.reset()
+        if self._navigator is not None:
+            self._navigator.reset()
         return self._encoder.encode(snapshot.visible, snapshot.frame), {"raw_obs": deepcopy(snapshot.visible)}
 
     def step(self, action: np.ndarray) -> tuple[np.ndarray, float, bool, bool, dict]:
@@ -357,7 +363,10 @@ class HadesCombatEnv(gym.Env):
         after = self._await_snapshot(_decision_frame, time.monotonic() + self.config.step_timeout)
         outcome = None if after is None else _outcome(before, after)
         if after is not None and outcome is None:
-            self.controller.apply(decode_action(action, self.window_size))
+            # The policy's own action is what it chose and what the history
+            # records; the navigator may only re-route its movement.
+            applied = action if self._navigator is None else self._navigator.adjust(action, after.visible)
+            self.controller.apply(decode_action(applied, self.window_size))
             self._encoder.record_action(action)
 
             # Count from the end of apply, so pre-action frames do not shorten
