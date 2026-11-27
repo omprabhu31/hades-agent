@@ -37,6 +37,7 @@ Phase 3: learning pipeline (BC + PPO). Live session 015 (2026-11-26 21:07-21:48)
 | eval-ppo-cycle2 | 1.0 | 7 | 0.57 | 21.0 | 8.3 | [2, 5, 3] |
 | heuristic-live015 (no Mirror upgrades yet) | 1.0 | 3 | 0.67 | 25.0 | 7.7 | [4] |
 | heuristic-live015c (Mirror + Old Spiked Collar) | 1.0 | 19 | 0.84 | 19.6 | 7.5 | [6, 7, 7] |
+| heuristic-025 v1 (runs live025b-f pooled: synthesis heuristic, fixed special/cast binding, same Mirror state) | 1.0 | 34 | 0.82 | 28.3 (sd 44.0; 10.7 per cleared room) | 11.3 | [7, 7, 7, 3, 7, 4]; 3 at the elite Inferno-Bomber mini-boss |
 
 Reading: samples are 6-19 rooms per group, so these differences are within noise. heuristic-live015c ran with permanent upgrades bought during the session (Death Defiance 1, Chthonic Vitality 3, Shadow Presence 5, Old Spiked Collar), so its better depth reflects the upgrades as much as the policy; compare policies only under the same Mirror state. PPO cycle 1 looked better than baseline at evaluation, cycle 2 did not; treat both as "no reliable change". BC accuracy was low (see docs/plan.md 3a).
 
