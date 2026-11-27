@@ -208,7 +208,9 @@ class Macro:
         """Walk to and use every pickup; returns how many were attempted."""
         n = 0
         for p in sorted(self.obs().get("pickups") or [], key=lambda p: not p.get("blocking")):
-            if self.walk_to(p["x"], p["y"], radius=60):
+            # Detours: live 2026-11-27 a Darkness drop below a ledge in
+            # A_Combat03 held the straight walk for minutes.
+            if self.walk_with_detours(p["x"], p["y"], radius=60, timeout=10):
                 self.interact()
                 n += 1
                 time.sleep(0.8)
