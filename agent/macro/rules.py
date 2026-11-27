@@ -61,6 +61,25 @@ _RUN_PROGRESS_REWARDS = {
 }
 
 
+# Routes to doors the straight walker cannot reach, taken from the hero path of
+# a logged successful exit (visible map geometry, not hidden state). Keyed by
+# room and the door position rounded to 10 units.
+DOOR_ROUTES = {
+    # Live 2026-11-27: reachable only from below; a wall blocks the straight line
+    # from the north-east (runtime/logs/live025.jsonl).
+    ("A_Combat08A", 2710, 7750): [(3480.0, 8260.0), (3200.0, 8100.0), (2900.0, 7960.0), (2700.0, 7860.0)],
+}
+
+
+def door_route(room: str | None, dx: float, dy: float, hx: float, hy: float) -> list[tuple[float, float]]:
+    """The logged route to this door, starting from its point nearest the hero."""
+    route = DOOR_ROUTES.get((room, round(dx, -1), round(dy, -1))) or []
+    if not route:
+        return []
+    start = min(range(len(route)), key=lambda i: (route[i][0] - hx) ** 2 + (route[i][1] - hy) ** 2)
+    return route[start:]
+
+
 def detour_points(hx: float, hy: float, tx: float, ty: float,
                   offsets: tuple[float, ...] = (350.0, -350.0, 700.0, -700.0)) -> list[tuple[float, float]]:
     """Waypoints beside the straight hero-to-target line, nearest first.

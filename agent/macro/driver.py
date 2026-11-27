@@ -6,7 +6,7 @@ import time
 
 from agent.input import Action
 
-from .rules import boon_decision, choose_door, detour_points, ui_to_window, world_dir_to_movement
+from .rules import boon_decision, choose_door, detour_points, door_route, ui_to_window, world_dir_to_movement
 
 
 class MacroError(RuntimeError):
@@ -295,6 +295,14 @@ class Macro:
                     self.walk_to(door["x"], door["y"], radius=120, timeout=6)
                     if close_enough():
                         break
+        if not close_enough():
+            # Last fallback: a route recorded from a successful exit.
+            hx, hy = self.hero_xy()
+            room = (self.obs().get("room") or {}).get("name")
+            if hx is not None:
+                for wx, wy in door_route(room, door["x"], door["y"], hx, hy):
+                    self.walk_to(wx, wy, radius=90, timeout=6)
+                self.walk_to(door["x"], door["y"], radius=120, timeout=6)
         if close_enough():
             self.interact()
             return door
