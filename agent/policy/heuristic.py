@@ -356,7 +356,10 @@ class HeuristicPolicy:
     ) -> tuple[int, int, int] | None:
         dangers, landing = _danger_rows(hazards), _landing_rows(hazards)
         boss_room = any(row[3].get("boss") for row in targets)
-        live_bolts: set = set()
+        # Every bolt cue still drawn keeps its state, even if a nearer attack
+        # takes the reflex this decision (review).
+        live_bolts = {(row[3].get("id"), (row[3].get("windup") or {}).get("name")) for row in targets
+                      if (row[3].get("windup") or {}).get("name") in _BOSS_ROOM_REACH}
         try:
             return self._windup_reflex_rows(targets, dangers, landing, boss_room, live_bolts, facing, position)
         finally:
@@ -376,7 +379,6 @@ class HeuristicPolicy:
                 # back to the boss rather than walk out the whole charge (review).
                 key = (enemy.get("id"), name)
                 age = windup.get("ago") or 0.0
-                live_bolts.add(key)
                 origin, last_age, done = self._bolt_origins.get(key, (position, age, False))
                 if age < last_age:  # a new cast: start over (review)
                     origin, done = position, False
@@ -589,6 +591,10 @@ class HeuristicPolicy:
         if distance <= config.attack_range and facing_target and self._attack_cooldown == 0:
             if _safe_to_fire(fuses, targets, aim, line_range=wave_reach, melee_facing=facing):
                 return movement, ATTACK, aim
+            if movement == 0:
+                # The swing would light an urn: step sideways to a new angle
+                # instead of standing idle in front of the target (review).
+                movement = (aim + _QUARTER_TURN) % AIM_SECTORS + 1
         if (hud.get("castAmmo") or 0) > 0 and config.cast_min < distance <= config.cast_max:
             if _safe_to_fire(fuses, targets, aim, line_range=config.cast_max):
                 return movement, CAST, aim

@@ -302,7 +302,9 @@ class Macro:
                     return False
                 sx, sy = self.hero_xy()
                 source = None if sx is None else walkgraph.cell(sx, sy)
-                if not self.walk_to(wx, wy, radius=35, timeout=min(2.5, remaining)):  # cells are 50 apart
+                # 20 units: inside the waypoint's 50-unit cell, so the next
+                # link starts from the cell it belongs to (review).
+                if not self.walk_to(wx, wy, radius=20, timeout=min(2.5, remaining)):
                     # That link may cross a wall the grid could not see. Count
                     # it only for a real try that started in the link's own
                     # cell, not a budget too short to move (review); then plan
@@ -398,7 +400,7 @@ class Macro:
                 for wx, wy in door_route(room, door["x"], door["y"], hx, hy):
                     walk(wx, wy, 90, 6)
                 walk(door["x"], door["y"], 120, 6)
-        if close_enough():
+        if close_enough() and (deadline is None or time.monotonic() < deadline):
             self.interact()
             return door
         return None

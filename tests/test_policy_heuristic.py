@@ -442,3 +442,10 @@ def test_unstick_fires_when_the_hero_slides_without_progress():
         # Sliding north 20 units per decision: moving, but never east.
         moves.append(int(policy.act({"hero": {"x": 0, "y": -20 * step}})[0]))
     assert moves[-1] != 1  # the escape took over
+
+
+def test_a_vetoed_swing_steps_to_a_new_angle():
+    obs = scene((150, 0))
+    obs["breakables"] = [{"name": "BlastCubeFused", "x": 250, "y": 200}]  # unlit urn beside the target
+    action = HeuristicPolicy().act(obs)
+    assert action[1] == IDLE and action[0] != 0
