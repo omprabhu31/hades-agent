@@ -522,3 +522,26 @@ def test_never_steps_onto_an_armed_plate_and_steps_off_one():
     obs["traps"] = [{"name": "SpikeTrap", "x": 100 + 30, "y": 200, "disabled": False}]
     move, button, _ = HeuristicPolicy().act(obs)
     assert move == 5 and button == ATTACK
+
+
+def test_goes_round_a_plate_on_one_side_without_oscillating():
+    # Review scenario (the live A_Combat04 oscillation): plate between the
+    # hero and a Witch out of reach; walk 50 units per decision.
+    import math as _m
+    policy = HeuristicPolicy()
+    hero = {"x": 0.0, "y": 0.0, "angle": 0.0, "hp": 50}
+    witch = {"x": 245.0, "y": 70.0, "name": "LightRanged"}
+    plate = {"name": "SpikeTrap", "x": 135.0, "y": 0.0, "disabled": False}
+    ys = []
+    for _ in range(12):
+        move, _button, _aim = (int(v) for v in policy.act({"hero": dict(hero), "enemies": [witch], "traps": [plate]}))
+        if move:
+            angle = (move - 1) * 45.0
+            hero["angle"] = angle
+            hero["x"] += 50 * _m.cos(_m.radians(angle))
+            hero["y"] -= 50 * _m.sin(_m.radians(angle))
+        ys.append(hero["y"])
+        assert _m.hypot(hero["x"] - 135, hero["y"]) > 100  # never in the trigger zone
+    signs = {1 if y > 1 else -1 if y < -1 else 0 for y in ys} - {0}
+    assert len(signs) <= 1  # one side only
+    assert _m.hypot(hero["x"] - witch["x"], hero["y"] - witch["y"]) < 240  # and he got to her

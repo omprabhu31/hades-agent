@@ -189,3 +189,19 @@ def test_hazard_cells_cover_lit_fuses_and_mines():
     assert walkgraph.cell(1300, 1000) in walkgraph.hazard_cells(lit)
     unlit = {"breakables": [{"name": "BlastCubeFused", "x": 1000, "y": 1000}]}
     assert walkgraph.hazard_cells(unlit) == set()
+
+
+def test_the_final_command_never_walks_into_a_trap_zone():
+    nav = Navigator({}, {})
+    plate = {"hero": {"x": 0, "y": 0}, "room": {"name": "Room"},
+             "traps": [{"name": "SpikeTrap", "x": 125, "y": 0, "disabled": False}]}
+    move = nav.adjust([EAST, IDLE, 0], plate)[0]
+    assert move not in (EAST, 2, 8)  # east and both diagonals end inside the trigger
+    assert nav.adjust([EAST, DASH, 0], plate)[0] == EAST  # a dash is the dodge's business
+
+
+def test_cells_on_segment_includes_corner_crossings():
+    cells = walkgraph.cells_on_segment((0, 1), (300, 301))
+    assert walkgraph.cell(0, 1) in cells and walkgraph.cell(300, 301) in cells
+    for a, b in zip(cells, cells[1:]):
+        assert max(abs(a[0] - b[0]), abs(a[1] - b[1])) <= 1

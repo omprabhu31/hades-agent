@@ -27,6 +27,54 @@ def cell(x: float, y: float) -> tuple[int, int]:
     return int(x // CELL), int(y // CELL)
 
 
+def cells_on_segment(a: tuple[float, float], b: tuple[float, float]) -> list[tuple[int, int]]:
+    """Every cell the segment a-b passes through (grid traversal), in order."""
+    (x0, y0), (x1, y1) = a, b
+    cx, cy = cell(x0, y0)
+    end = cell(x1, y1)
+    dx, dy = x1 - x0, y1 - y0
+    step_x = 1 if dx > 0 else -1
+    step_y = 1 if dy > 0 else -1
+    t_dx = abs(CELL / dx) if dx else math.inf
+    t_dy = abs(CELL / dy) if dy else math.inf
+    next_x = ((cx + (step_x > 0)) * CELL - x0) / dx if dx else math.inf
+    next_y = ((cy + (step_y > 0)) * CELL - y0) / dy if dy else math.inf
+    out = [(cx, cy)]
+    for _ in range(10_000):
+        if (cx, cy) == end:
+            break
+        if next_x < next_y:
+            cx, next_x = cx + step_x, next_x + t_dx
+        elif next_y < next_x:
+            cy, next_y = cy + step_y, next_y + t_dy
+        else:  # through a corner: both neighbours count
+            out.append((cx + step_x, cy))
+            out.append((cx, cy + step_y))
+            cx, cy = cx + step_x, cy + step_y
+            next_x, next_y = next_x + t_dx, next_y + t_dy
+        out.append((cx, cy))
+    return out
+
+
+def trap_zones(obs: dict) -> list[tuple[float, float, float]]:
+    """(x, y, radius) of armed plate triggers and axe sweeps in view."""
+    from agent.env.observations import hazard_class  # local: keeps walkgraph light
+    zones = []
+    for unit in obs.get("traps") or []:
+        if unit.get("disabled") or unit.get("x") is None or unit.get("y") is None:
+            continue
+        name = unit.get("name") or ""
+        if hazard_class(unit) == "plate":
+            zones.append((unit["x"], unit["y"], PLATE_TRIGGER))
+        elif name.startswith("AxeTrap") and name != "AxeTrapTrigger":
+            zones.append((unit["x"], unit["y"], AXE_SWEEP))
+    return zones
+
+
+PLATE_TRIGGER = 110.0  # SpikeTrap AIAttackDistance 100, plus a margin
+AXE_SWEEP = 160.0
+
+
 def centre(c: tuple[int, int]) -> tuple[float, float]:
     return c[0] * CELL + CELL / 2, c[1] * CELL + CELL / 2
 

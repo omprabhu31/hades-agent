@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from agent.env.actions import AIM_SECTORS, ATTACK, CAST, DASH, IDLE, SECTOR_ANGLE, aim_sector
+from agent.macro import walkgraph
 from agent.env.observations import (
     UnitRow, enemy_threat_class, hazard_class, nearest_units, unit_position, visible_hud,
 )
@@ -207,6 +208,7 @@ class HeuristicPolicy:
         self._walk_cue: tuple | None = None
         self._bolt_origins: dict = {}
         self._strafe_side = 1
+        self._skirt: tuple[int, tuple[float, float]] | None = None  # (sense, zone) while going round a plate
         self._strafe_steps = 0
         self._strafe_move = 0
         self._failed_moves: set[int] = set()
@@ -230,7 +232,10 @@ class HeuristicPolicy:
         self.reflex_movement = False
         movement, button, aim = self._choose(raw_obs, hero, hud, position)
         if button != DASH:
+            chosen = movement
             movement = self._keep_off_traps(movement, position, raw_obs)
+            if self._strafe_move and chosen == self._strafe_move:
+                self._strafe_move = movement  # the wall check compares the move actually sent (review)
         self._previous_position = position
         self._previous_move = int(movement)
         self._damage_steps = max(0, self._damage_steps - 1)
@@ -479,42 +484,48 @@ class HeuristicPolicy:
         returned no swing, the plate skirt held 1493 of 1759 decisions among
         the plates round an elite Lout; the hero took 143 and died with 8 kills.
         A plate fires at a unit within 100 (SpikeTrap AIAttackDistance), 0.2 s
-        later; an armed axe sweeps about 160 round its post.
+        later; an armed axe sweeps about 160 round its post. Going round a
+        plate keeps one side until past it (review: alternating sides
+        re-created the A_Combat04 oscillation), and directions a wall has
+        stopped during the current cue are not chosen to step off.
         """
-        if position is None:
-            return movement
-        traps = []
-        for unit in obs.get("traps", []):
-            if unit.get("disabled") or unit.get("x") is None or unit.get("y") is None:
-                continue
-            if hazard_class(unit) == "plate":
-                traps.append((unit["x"], unit["y"], _PLATE_TRIGGER))
-            elif (unit.get("name") or "").startswith("AxeTrap") and unit.get("name") != "AxeTrapTrigger":
-                traps.append((unit["x"], unit["y"], _AXE_SWEEP))
-        if not traps:
+        zones = walkgraph.trap_zones(obs)
+        if position is None or not zones:
+            self._skirt = None
             return movement
 
         def inside(x, y):
-            return any(math.hypot(x - tx, y - ty) <= radius for tx, ty, radius in traps)
+            return any(math.hypot(x - tx, y - ty) <= radius for tx, ty, radius in zones)
 
         def step(sector):
             ux, uy = math.cos(sector * SECTOR_ANGLE), -math.sin(sector * SECTOR_ANGLE)
             return position[0] + ux * _STEP, position[1] + uy * _STEP
 
+        walled = self._failed_moves if self._walk_cue is not None else set()
         if inside(*position):
-            # On a trigger zone: leave by the way that gets furthest from it.
-            tx, ty, _ = min(traps, key=lambda t: math.hypot(position[0] - t[0], position[1] - t[1]) - t[2])
+            tx, ty, _ = min(zones, key=lambda t: math.hypot(position[0] - t[0], position[1] - t[1]) - t[2])
             away = aim_sector(math.atan2(-(position[1] - ty), position[0] - tx))
-            for turn in (0, 1, -1, 2, -2):
-                sector = (away + turn) % AIM_SECTORS
-                if not inside(*step(sector)):
+            options = [(away + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2)]
+            for sector in options:
+                if sector + 1 not in walled and not inside(*step(sector)):
                     return sector + 1
-            return away + 1
+            return next((sector + 1 for sector in options if sector + 1 not in walled), away + 1)
+        if self._skirt is not None and math.hypot(position[0] - self._skirt[1][0],
+                                                  position[1] - self._skirt[1][1]) > 300:
+            self._skirt = None  # well past that plate
         if movement == 0 or not inside(*step(movement - 1)):
             return movement
-        for turn in (1, -1, 2, -2):
-            sector = (movement - 1 + turn) % AIM_SECTORS
-            if not inside(*step(sector)):
+        # Go round the zone in its way on a tangent, in one sense chosen once
+        # per plate (the side the heading leans), until well past it.
+        tx, ty, _ = min(zones, key=lambda t: math.hypot(position[0] - t[0], position[1] - t[1]) - t[2])
+        to_zone = math.atan2(-(ty - position[1]), tx - position[0])
+        if self._skirt is None or self._skirt[1] != (tx, ty):
+            lean = math.remainder((movement - 1) * SECTOR_ANGLE - to_zone, math.tau)
+            self._skirt = (1 if lean >= 0 else -1, (tx, ty))
+        sense = self._skirt[0]
+        for offset in (110, 135, 90, 160):
+            sector = aim_sector(to_zone + sense * math.radians(offset))
+            if sector + 1 not in walled and not inside(*step(sector)):
                 return sector + 1
         return 0
 

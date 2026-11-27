@@ -68,6 +68,34 @@ def _direction(sector: int) -> tuple[float, float]:
     return math.cos(sector * SECTOR_ANGLE), -math.sin(sector * SECTOR_ANGLE)
 
 
+SAFE_STEP = 70.0  # a decision's walk, with boons, plus a margin
+
+
+def _keep_off_traps(move: int, position: tuple[float, float], zones: list) -> int:
+    """Last check before input: a walk never ends a step inside an armed
+    plate's trigger or an axe's sweep (review: the navigator and unstick act
+    after the policy's own filter). Turns by 45 or 90 degrees, else stands."""
+    if not move or not zones:
+        return move
+
+    def inside(sector: int) -> bool:
+        dx, dy = _direction(sector)
+        for fraction in (0.5, 1.0):
+            x, y = position[0] + dx * SAFE_STEP * fraction, position[1] + dy * SAFE_STEP * fraction
+            if any(math.hypot(x - tx, y - ty) <= radius for tx, ty, radius in zones):
+                return True
+        return False
+
+    here = any(math.hypot(position[0] - tx, position[1] - ty) <= radius for tx, ty, radius in zones)
+    if here or not inside(move - 1):
+        return move  # already in a zone (the policy is stepping off) or a clear step
+    for turn in (1, -1, 2, -2):
+        sector = (move - 1 + turn) % AIM_SECTORS
+        if not inside(sector):
+            return sector + 1
+    return 0
+
+
 def _progress(start: tuple[float, float], end: tuple[float, float], sector: int) -> float:
     """Distance covered from start to end along the 0-based sector's direction."""
     dx, dy = _direction(sector)
@@ -201,6 +229,8 @@ class Navigator:
                     self._route, self._route_intent, self._last_waypoint = route, sector, position
                     self._stalls = 0  # the detour's own stalls count from here
                     applied = _sector_towards(position, route[0]) + 1
+        if button != DASH:
+            applied = _keep_off_traps(applied, position, walkgraph.trap_zones(obs))
         self.rerouted = applied != intent
         if button != IDLE:
             self._lock_until = frame + LOCK_FRAMES
@@ -220,7 +250,9 @@ class Navigator:
             return None
         for candidate in (sector, (sector - 1) % AIM_SECTORS, (sector + 1) % AIM_SECTORS):
             dx, dy = _direction(candidate)
-            landing = [walkgraph.cell(position[0] + dx * d, position[1] + dy * d) for d in GAP_DASH_LANDING]
+            near, far = GAP_DASH_LANDING[0], GAP_DASH_LANDING[-1]
+            landing = walkgraph.cells_on_segment((position[0] + dx * near, position[1] + dy * near),
+                                                 (position[0] + dx * far, position[1] + dy * far))
             if all(c in edges and c not in blocked for c in landing):
                 self._next_gap_dash = frame + GAP_DASH_FRAMES
                 return candidate
