@@ -374,9 +374,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
             if macro.use_interactable("curePool"):
                 time.sleep(0.8)
                 continue
-            if collectable_pickups(o):
-                print("collecting", [(p["kind"], p.get("name")) for p in collectable_pickups(o)], flush=True)
-                macro.collect_pickups()
+            if collectable_pickups(o) and macro.collect_pickups() > 0:
+                print("collected", [(p["kind"], p.get("name")) for p in collectable_pickups(o)], flush=True)
                 time.sleep(0.5)
                 continue
             if macro.use_interactable("fountain"):

@@ -13,6 +13,9 @@ class MacroError(RuntimeError):
     pass
 
 
+MAX_PICKUP_TRIES = 3
+
+
 def collectable_pickups(obs: dict) -> list[dict]:
     """Pickups the macro should walk to. Shop wares cost Obols and there is no
     shop buyer yet (synthesis A7), so in a shop room only items that block the
@@ -219,7 +222,15 @@ class Macro:
     def collect_pickups(self) -> int:
         """Walk to and use every pickup; returns how many were attempted."""
         n = 0
-        for p in sorted(collectable_pickups(self.obs()), key=lambda p: not p.get("blocking")):
+        obs = self.obs()
+        room = (obs.get("room") or {}).get("name")
+        tries = self.__dict__.setdefault("_pickup_tries", {})
+        # Optional pickups are dropped after a few failed walks so one
+        # unreachable item cannot hold the run (live 2026-11-27 stalls).
+        rows = [p for p in collectable_pickups(obs)
+                if p.get("blocking") or tries.get((room, p.get("id")), 0) < MAX_PICKUP_TRIES]
+        for p in sorted(rows, key=lambda p: not p.get("blocking")):
+            tries[(room, p.get("id"))] = tries.get((room, p.get("id")), 0) + 1
             # Detours: live 2026-11-27 a Darkness drop below a ledge in
             # A_Combat03 held the straight walk for minutes.
             if self.walk_with_detours(p["x"], p["y"], radius=60, timeout=10):

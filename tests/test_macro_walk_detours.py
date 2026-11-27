@@ -54,3 +54,14 @@ def test_shop_wares_are_not_collected_but_room_rewards_are():
     assert collectable_pickups({"room": {"name": "A_Shop01"}, "pickups": wares}) == []
     assert collectable_pickups({"room": {"name": "A_Shop01"}, "pickups": wares + reward}) == reward
     assert collectable_pickups({"room": {"name": "A_Combat03"}, "pickups": wares}) == wares
+
+
+def test_optional_pickup_is_dropped_after_three_failed_walks():
+    macro = Macro.__new__(Macro)
+    walks = []
+    obs = {"room": {"name": "A_Combat03"}, "pickups": [{"id": 7, "kind": "consumable", "x": 5, "y": 5}]}
+    macro.obs = lambda: obs
+    macro.walk_with_detours = lambda *a, **k: walks.append(a) or False
+    for _ in range(5):
+        assert macro.collect_pickups() == 0
+    assert len(walks) == 3
