@@ -236,3 +236,12 @@ def test_armed_plate_behind_the_hero_does_not_stop_the_attack():
     obs = scene((200, 0))
     obs["traps"] = [{"name": "DartTrap", "x": 20, "y": 200, "disabled": False}]  # behind, 80 away
     assert HeuristicPolicy().act(obs)[1] == ATTACK
+
+
+def test_lit_mine_escape_prefers_a_sideways_dash_to_a_plate_landing():
+    obs = scene((600, 0))
+    obs["breakables"] = [{"name": "BloodMine", "x": -50, "y": 200, "fusing": True}]  # 150 to the west
+    np.testing.assert_array_equal(HeuristicPolicy().act(obs)[:2], [1, DASH])  # straight away (east)
+    obs["traps"] = [{"name": "SpikeTrap", "x": 100 + round(300 * math.cos(math.radians(a))),
+                     "y": 200 - round(300 * math.sin(math.radians(a))), "disabled": False} for a in (0, 45, -45)]
+    np.testing.assert_array_equal(HeuristicPolicy().act(obs)[:2], [3, DASH])  # north, clear of plates and blast

@@ -373,8 +373,10 @@ class HeuristicPolicy:
                 self.reflex_movement = True
                 aim = aim_sector(math.atan2(-dy, dx)) if dx or dy else aim_sector(facing)
                 away = (aim + _HALF_TURN) % AIM_SECTORS
+                # A 300-unit dash at right angles also leaves a 300 blast, so
+                # the sideways sectors are fallbacks before a plate landing.
                 # Dash out even if no landing is clear: the blast is worse.
-                move, _ = self._pick_dash([away, (away + 1) % AIM_SECTORS, (away - 1) % AIM_SECTORS],
+                move, _ = self._pick_dash([(away + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2)],
                                           _landing_rows(hazards))
                 return move, DASH, aim
 
