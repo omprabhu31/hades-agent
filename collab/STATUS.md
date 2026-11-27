@@ -24,6 +24,7 @@ Phase 3: learning pipeline (BC + PPO). Live session 015 (2026-11-26 21:07-21:48)
 - Dialogue advances with a left click on the text box; boon cards are clicked at their UI coordinates mapped with `agent.macro.ui_to_window` (verified live).
 - House: bridge `house` section (map + exits). Route: DeathArea -> courtyard (RoomPreRun) -> NewRunDoor. Hero `dead` stays true in the House.
 - Runs: every run gets `runs/<stamp>-<name>/` (meta.json with command/configs/seed/git/hardware/game build/mod hash, code.tar.gz, episodes.jsonl, summary.json, clips/ep_NNNN.mp4). Compare with `python -m scripts.compare_runs` (user instruction 2026-11-26: record clips of each iteration; save every training run with its results and parameters).
+- 2026-11-27 (night): the user authorised the lead to implement the reviewed plan (`docs/knowledge/synthesis.md`) once all four reviewers sign off, then to train, including live sessions, while the user is away. Hard rules still apply: Profile2 only, saves backed up first, one Hades instance, quit through the menus, mod uninstalled at hand-back.
 - First agent results (heuristic, speed 1.0, Stygian Blade): cleared RoomSimple01 (10 kills, 25 HP lost), A_Combat04, A_Combat24 (after adding the unstick wrapper), A_Combat15; died at depth 6. See runs/.
 
 ## Results so far (combat rooms, opening room excluded; `python -m scripts.compare_cycles`)
@@ -56,11 +57,13 @@ Reading: samples are 6-19 rooms per group, so these differences are within noise
 | 013 | Gifts (Nectar to Cerberus first) and keepsake equip in the House: bridge `house.characters`/`nectar`/`keepsakeRack`/`awardMenu`, `agent/macro/house.py`; wired into run_agent (Hall: gift once per visit after a rack survey; courtyard: equip) | Codex (impl), Claude (review, integration) | DONE, live-verified 2026-11-26 (after live fixes) |
 | 014 | Enemy attack events in the bridge + attack block in the encoder | Claude | DONE, live: firedAgo present on enemy rows |
 | 015 | Live session: House flows verified, heuristic data recorded (22 combat rooms), BC v6 trained (`runs/20261127T031200Z-bc-attacks-v6`, held-out 84.7/92.4/94.1%) | Claude | DONE |
-| 018 | Eval BC v6 vs heuristic at 1.0, >=30 combat rooms each, same Mirror state (interleave or note purchases); then PPO from BC v6 | Claude | NEXT (needs user's window) |
+| 018 | Eval BC v6 vs heuristic: superseded. BC v6 is on the old observation layout; the new baseline and BC come from 025 | Claude | SUPERSEDED by 025 |
 | 019 | PPO cycle with `--whiff-penalty` (e.g. 0.02) vs without; compare clear rate and damage taken (user question on weapon spamming, 2026-11-27) | Claude | LATER |
 | 021 | Cross-provider review of the session-015 changes (commits after 7dc4453: live fixes, door detours, whiff penalty) | Codex or Grok | OPEN |
-| 022 | Wiki digest: crawl done (`scripts/crawl_wiki.py`). First pass by Grok in `docs/knowledge/*.md` (committed d4dbe3b, key claims checked by the lead, see LOG). Independent passes by Codex (GPT-6.2 Sol, high) into `docs/knowledge/codex/*.md` and Antigravity (Gemini 4 Hydrogen, high) into `docs/knowledge/antigravity/*.md`, running. Then the lead compares the three passes and synthesises a plan for what to maximise and avoid | Grok, Codex, Antigravity (digests), Claude (synthesis) | IN PROGRESS |
-| 023 | Hazards (user question 2026-11-27): (a) mod exports bombs (`BlastCubeFused`, a BaseTrap with HideHealthBar, so today it falls into `breakables` with no name) as their own hazard list with the drawn state: lit fuse / warning decal; (b) encoder hazard slots; (c) heuristic and macro walker: never swing at a bomb near the hero, leave a lit bomb's radius, prefer paths off spike plates; (d) log damage taken by source (hidden data, metrics only) so trap and bomb damage per room is measured | Claude (+ Codex impl/review) | NEXT (offline), before 018 |
+| 022 | Wiki digest: 15 digests (Grok, Codex, Antigravity) in `docs/knowledge/`, synthesised into `docs/knowledge/synthesis.md` | Grok, Codex, Antigravity (digests), Claude (synthesis) | DONE |
+| 023 | Hazards: folded into the synthesis plan (A1 hazard rows, C3 reflexes, B1 walker, D1 ledger) | Claude | MERGED into 025 |
+| 024 | Review of the synthesis: four reviewers (Codex, Grok, Antigravity, Cursor), four rounds, all SIGN OFF (`collab/handoffs/024-synthesis-review.md`) | reviewers | DONE |
+| 025 | Implement the synthesis plan in its order (section 3E): step 1 offline code, step 2 first mod batch, step 3 cross-provider review, step 4 live session, step 5 training (user authorised 2026-11-27 night) | Claude (lead) | IN PROGRESS |
 | 020 | Mod: export the Mirror's use prompt (like NPCs) so `spend_darkness` stops on the prompt instead of `_REACH`; needs a game restart | open | LATER |
 | 012 | Stage B skills (NPC talk/gifting, Fated List, weapons, Contractor, fishing, Codex, ...) | open | LATER |
 | -- | Projectile perception (no API; consider OnWeaponFired tracking or vision) | open | LATER |
