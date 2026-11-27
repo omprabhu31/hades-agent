@@ -69,10 +69,18 @@ def _only_screen(obs: dict, name: str) -> bool:
     return obs.get("screen") != "PauseScreen" and list(obs.get("screens") or ()) == [name]
 
 
-def _wait(bridge, map_name: str, condition, timeout: float, *, dialogue_macro=None) -> dict | None:
+def _safety(macro):
+    """The controller's STOP-file and mouse-override check, if the macro has one."""
+    return getattr(getattr(macro, "c", None), "ensure_safe", None)
+
+
+def _wait(bridge, map_name: str, condition, timeout: float, *, dialogue_macro=None, safe=None) -> dict | None:
+    # Pure polling sends no input, so it must check STOP itself (review 026).
     deadline = time.monotonic() + timeout
     next_click = 0.0
     while True:
+        if safe is not None:
+            safe()
         now = time.monotonic()
         obs = bridge.policy_obs()
         if obs:
@@ -136,7 +144,7 @@ def gift_nectar(
     if not _walk(macro, bridge, npc):
         return dict(result, status="target_unreachable")
     npc_id = npc["id"]
-    obs = _wait(bridge, map_name, lambda obs: _active_character(obs, npc_id), _PROMPT_TIMEOUT)
+    obs = _wait(bridge, map_name, lambda obs: _active_character(obs, npc_id), _PROMPT_TIMEOUT, safe=_safety(macro))
     if obs is None:
         return dict(result, status="prompt_unavailable")
 
@@ -149,7 +157,7 @@ def gift_nectar(
     if (not nectar_prompt(obs) and _active_character(obs, npc_id).get("talkPrompt")
             and (obs["house"].get("nectar") or 0) > 0):
         macro.interact()
-        obs = _wait(bridge, map_name, nectar_prompt, _TALK_TIMEOUT, dialogue_macro=macro)
+        obs = _wait(bridge, map_name, nectar_prompt, _TALK_TIMEOUT, dialogue_macro=macro, safe=_safety(macro))
     if obs is None or not nectar_prompt(obs):
         return dict(result, status="nectar_prompt_unavailable")
     before = obs["house"].get("nectar")
@@ -176,7 +184,7 @@ def gift_nectar(
             quiet_since = now
         return now - quiet_since >= _GIFT_SETTLE
 
-    finished = _wait(bridge, map_name, gift_finished, _GIFT_TIMEOUT, dialogue_macro=macro)
+    finished = _wait(bridge, map_name, gift_finished, _GIFT_TIMEOUT, dialogue_macro=macro, safe=_safety(macro))
     return dict(result, status="gifted" if after is not None else "unconfirmed",
                 nectar_before=before, nectar_after=after, settled=finished is not None)
 
@@ -189,7 +197,7 @@ def _close_rack(macro, bridge, map_name: str) -> dict | None:
             macro.click_ui(close["x"], close["y"])
         else:
             macro.c.tap("escape")  # AwardMenuScripts.lua:155-158 binds Cancel.
-    return _wait(bridge, map_name, _world, _UPDATE_TIMEOUT)
+    return _wait(bridge, map_name, _world, _UPDATE_TIMEOUT, safe=_safety(macro))
 
 
 def equip_keepsake(macro, bridge, choice: str | None = None) -> dict:
@@ -204,13 +212,13 @@ def equip_keepsake(macro, bridge, choice: str | None = None) -> dict:
         if not rack or not _walk(macro, bridge, rack):
             return {"status": "rack_unreachable"}
         obs = _wait(bridge, map_name, lambda obs: _world(obs) and
-                    (obs["house"].get("keepsakeRack") or {}).get("promptTarget"), _PROMPT_TIMEOUT)
+                    (obs["house"].get("keepsakeRack") or {}).get("promptTarget"), _PROMPT_TIMEOUT, safe=_safety(macro))
         if obs is None:
             return {"status": "rack_prompt_unavailable"}
         macro.interact()
 
     obs = _wait(bridge, map_name, lambda obs: _only_screen(obs, "AwardMenu") and
-                obs.get("awardMenu") is not None, _MENU_TIMEOUT)
+                obs.get("awardMenu") is not None, _MENU_TIMEOUT, safe=_safety(macro))
     if obs is None:
         return {"status": "menu_unavailable"}
     menu = obs["awardMenu"]
@@ -226,7 +234,7 @@ def equip_keepsake(macro, bridge, choice: str | None = None) -> dict:
             else:
                 macro.click_ui(selected["x"], selected["y"])
                 obs = _wait(bridge, map_name, lambda obs: (obs.get("awardMenu") or {}).get("equipped") == name,
-                            _UPDATE_TIMEOUT)
+                            _UPDATE_TIMEOUT, safe=_safety(macro))
                 status = "selected" if obs is not None else "unconfirmed"
     finally:
         closed = _close_rack(macro, bridge, map_name)
@@ -235,6 +243,6 @@ def equip_keepsake(macro, bridge, choice: str | None = None) -> dict:
     if status == "selected":
         # The rack applies the selection on close (AwardMenuScripts.lua:704-706).
         obs = _wait(bridge, map_name, lambda obs: _world(obs) and
-                    obs["house"].get("equippedKeepsake") == result["choice"], _UPDATE_TIMEOUT)
+                    obs["house"].get("equippedKeepsake") == result["choice"], _UPDATE_TIMEOUT, safe=_safety(macro))
         status = "equipped" if obs is not None else "unconfirmed"
     return dict(result, status=status)

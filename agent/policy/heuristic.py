@@ -22,7 +22,8 @@ _WRINGER_GRAB_RANGE = 150.0
 # Visible charge poses and their approximate reach. The ranges are starting
 # points for live checks, based on the attacks in docs/knowledge/enemies_bosses.md.
 _LUNGE_REACH = {
-    "EnemyWretchThugAttackCharge": 320, "EnemyWretchGluttonAttackCharge": 600,
+    "EnemyWretchThugAttackCharge": 320, "EnemyWretchThugAttackChargeFast": 320,
+    "EnemyWretchGluttonAttackCharge": 600,
     "EnemyWringerAttack_Start": 255, "EnemyWretchSwarmerAttackCharge": 350,
     "EnemySkellyAttackCharge": 370, "Enemy_BloodlessNakedBerserkAttacks_Start": 500,
     "ShadeSword_PreAttack": 420, "ShadeSpear_PreAttack": 450, "ShadeShield_AttackCharge": 420,
@@ -31,7 +32,9 @@ _LUNGE_REACH = {
     "Minotaur_BullRushCharge": 800, "CastDustBullRushLeft": 500,
 }
 _WHIRL_RADIUS = {
-    "FuryWhipWhirlCharge": 550, "EnemyHydraSlamCharge": 510, "FallingCrusherShadow": 380,
+    # No Hydra slam entry: its wind-up pose is an idle animation (WeaponData.lua:7403),
+    # so the mod never exports one (review 026).
+    "FuryWhipWhirlCharge": 550, "FallingCrusherShadow": 380,
     "Enemy_BloodlessGrenadierSelfDestruct_Charge": 340,
     "ShadeShield_PreSlam": 310, "TheseusSpearSpin_PreAttack": 400, "TheseusSpinPreview": 400,
     "HadesBattleAttackSpin_Start": 600, "HadesSpinPreview": 600,
@@ -260,7 +263,8 @@ class HeuristicPolicy:
             if distance > 160:
                 break
             armed_plate = distance <= 120 and hazard_class(unit) == "plate" and not unit.get("disabled")
-            if armed_plate or unit.get("name") == "AxeTrap":
+            armed_axe = unit.get("name") == "AxeTrap" and not unit.get("disabled")
+            if armed_plate or armed_axe:
                 self.reflex_movement = True
                 aim = aim_sector(math.atan2(-dy, dx)) if distance else aim_sector(facing)
                 return _away(aim), IDLE, aim

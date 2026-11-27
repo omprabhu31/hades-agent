@@ -58,9 +58,17 @@ def _choose_unlock_button(menu: dict) -> dict | None:
     return None
 
 
-def _wait_for(bridge, condition, timeout: float) -> dict | None:
+def _safety(macro):
+    """The controller's STOP-file and mouse-override check, if the macro has one."""
+    return getattr(getattr(macro, "c", None), "ensure_safe", None)
+
+
+def _wait_for(bridge, condition, timeout: float, safe=None) -> dict | None:
+    # Pure polling sends no input, so it must check STOP itself (review 026).
     deadline = time.monotonic() + timeout
     while True:
+        if safe is not None:
+            safe()
         obs = bridge.policy_obs()
         if obs is not None and condition(obs):
             return obs
@@ -99,7 +107,7 @@ def _close_mirror(macro, bridge) -> None:
     else:
         # The game also binds the close button to Cancel (MetaUpgrades.lua:267-272).
         macro.c.tap("escape")
-    _wait_for(bridge, lambda obs: not _mirror_open(obs), _CLOSE_TIMEOUT)
+    _wait_for(bridge, lambda obs: not _mirror_open(obs), _CLOSE_TIMEOUT, safe=_safety(macro))
 
 
 def spend_darkness(macro, bridge, max_purchases: int = 10) -> list[dict]:
@@ -122,7 +130,7 @@ def spend_darkness(macro, bridge, max_purchases: int = 10) -> list[dict]:
 
     purchases = []
     try:
-        obs = _wait_for(bridge, lambda obs: obs.get("mirror") is not None, _OPEN_TIMEOUT)
+        obs = _wait_for(bridge, lambda obs: obs.get("mirror") is not None, _OPEN_TIMEOUT, safe=_safety(macro))
         for _ in range(max_purchases):
             menu = (obs or {}).get("mirror") or {}
             unlock = _choose_unlock_button(menu)
@@ -130,7 +138,7 @@ def spend_darkness(macro, bridge, max_purchases: int = 10) -> list[dict]:
                 cost = unlock["cost"]
                 macro.click_ui(unlock["x"], unlock["y"])
                 obs = _wait_for(bridge, lambda obs: not _mirror_open(obs) or _panel_unlocked(obs, cost),
-                                _PURCHASE_TIMEOUT)
+                                _PURCHASE_TIMEOUT, safe=_safety(macro))
                 if not _panel_unlocked(obs or {}, cost):
                     break
                 purchases.append({"name": "unlock_panel", "cost": cost, "currency": "keys"})
@@ -140,7 +148,7 @@ def spend_darkness(macro, bridge, max_purchases: int = 10) -> list[dict]:
                 break
             macro.click_ui(choice["x"], choice["y"])
             obs = _wait_for(bridge, lambda obs: not _mirror_open(obs) or _confirm_purchase(obs, choice),
-                            _PURCHASE_TIMEOUT)
+                            _PURCHASE_TIMEOUT, safe=_safety(macro))
             confirmed = _confirm_purchase(obs or {}, choice)
             if confirmed is None:
                 break

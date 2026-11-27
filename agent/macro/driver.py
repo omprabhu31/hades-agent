@@ -84,6 +84,7 @@ class Macro:
         last_d, stall_t, stalls = None, time.monotonic(), 0
         try:
             while time.monotonic() < deadline:
+                self._ensure_safe()  # sleeps below hold keys without sending input (review 026)
                 if until is not None and until():
                     return True
                 obs = self.obs()
@@ -101,6 +102,7 @@ class Macro:
                             self.c.apply(Action(aim=self._aim_towards(hx, hy, pot["x"], pot["y"])))
                             self.c.tap("attack", hold_s=0.06)
                             time.sleep(0.25)
+                            self._ensure_safe()
                         # Sidestep 90 degrees, alternating sides on repeated stalls.
                         sign = 1 if (stalls % 2 == 0) else -1
                         side = world_dir_to_movement(-sign * (y - hy), sign * (x - hx))
@@ -116,6 +118,11 @@ class Macro:
             return False
         finally:
             self.c.apply(Action())
+
+    def _ensure_safe(self) -> None:
+        check = getattr(self.c, "ensure_safe", None)
+        if check is not None:
+            check()
 
     def _aim_towards(self, hx, hy, tx, ty) -> tuple[float, float]:
         theta = math.atan2(-(ty - hy), tx - hx)

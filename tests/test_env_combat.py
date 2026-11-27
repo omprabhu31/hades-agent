@@ -400,6 +400,16 @@ def test_whiff_attribution_with_overlapping_waves_and_a_late_hit(harness, link, 
     assert step({"heroFires": first + second, "heroHits": [hit]}) == pytest.approx(expected)
 
 
+def test_unparented_wave_on_the_swing_tick_answers_that_swing(harness):
+    # A wave fire without a parent link (the mod could not tie it to a swing)
+    # leaves the attribution ambiguous, so the swing is not charged (review 026).
+    step = reward_stepper(harness, RewardConfig(time_penalty=0, whiff_penalty=0.1, whiff_window_steps=2))
+    fires = [{"t": 0.35, "weapon": "SwordWeapon", "id": 1},
+             {"t": 0.35, "weapon": "SwordThrustWave", "id": 2}]
+    ledger = {"heroFires": fires}
+    assert [step(ledger, button=1), step(ledger), step(ledger), step(ledger)] == [0, 0, 0, 0]
+
+
 def test_unrelated_hit_cannot_clear_a_pending_whiff(harness):
     step = reward_stepper(harness, RewardConfig(time_penalty=0, whiff_penalty=0.1, whiff_window_steps=1))
     fires = [{"t": 0.05, "weapon": "SwordWeapon", "id": 1},

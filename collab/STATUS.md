@@ -59,11 +59,11 @@ Reading: samples are 6-19 rooms per group, so these differences are within noise
 | 015 | Live session: House flows verified, heuristic data recorded (22 combat rooms), BC v6 trained (`runs/20261127T031200Z-bc-attacks-v6`, held-out 84.7/92.4/94.1%) | Claude | DONE |
 | 018 | Eval BC v6 vs heuristic: superseded. BC v6 is on the old observation layout; the new baseline and BC come from 025 | Claude | SUPERSEDED by 025 |
 | 019 | PPO cycle with `--whiff-penalty` (e.g. 0.02) vs without; compare clear rate and damage taken (user question on weapon spamming, 2026-11-27) | Claude | LATER |
-| 021 | Cross-provider review of the session-015 changes (commits after 7dc4453: live fixes, door detours, whiff penalty) | Codex or Grok | OPEN |
+| 021 | Cross-provider review of the session-015 changes | Grok, Antigravity, Cursor | DONE (in review 026) |
 | 022 | Wiki digest: 15 digests (Grok, Codex, Antigravity) in `docs/knowledge/`, synthesised into `docs/knowledge/synthesis.md` | Grok, Codex, Antigravity (digests), Claude (synthesis) | DONE |
 | 023 | Hazards: folded into the synthesis plan (A1 hazard rows, C3 reflexes, B1 walker, D1 ledger) | Claude | MERGED into 025 |
 | 024 | Review of the synthesis: four reviewers (Codex, Grok, Antigravity, Cursor), four rounds, all SIGN OFF (`collab/handoffs/024-synthesis-review.md`) | reviewers | DONE |
-| 025 | Implement the synthesis plan in its order (section 3E): step 1 offline code, step 2 first mod batch, step 3 cross-provider review, step 4 live session, step 5 training (user authorised 2026-11-27 night) | Claude (lead) | IN PROGRESS |
+| 025 | Implement the synthesis plan: steps 1-3 DONE (parts L, M, P merged; code review 026 signed off by Grok, Antigravity, Cursor); step 4 live session next, then step 5 training (user authorised 2026-11-27 night) | Claude (lead) | IN PROGRESS |
 | 020 | Mod: export the Mirror's use prompt (like NPCs) so `spend_darkness` stops on the prompt instead of `_REACH`; needs a game restart | open | LATER |
 | 012 | Stage B skills (NPC talk/gifting, Fated List, weapons, Contractor, fishing, Codex, ...) | open | LATER |
 | -- | Projectile perception (no API; consider OnWeaponFired tracking or vision) | open | LATER |

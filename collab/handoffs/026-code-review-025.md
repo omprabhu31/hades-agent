@@ -1,5 +1,5 @@
 # 026: Code review of task 025 (and the open task 021)
-Status: IN PROGRESS
+Status: DONE
 Owner: reviewers Grok (Grok 4.7, high), Antigravity (Gemini 4 Hydrogen, high), Cursor (Composer 2.5). The code was written by Codex, so no Codex reviewer.
 
 ## Goal
@@ -48,3 +48,13 @@ Game scripts for fact checks: "~/Library/Application Support/Steam/steamapps/com
 - `CHANGES NEEDED` only for a defect that would give a wrong result, break a rule, hang or crash in realistic use.
 - Then findings ranked blocker / should-fix, each with `file:line`, the problem and a concrete fix, then "Optional hardening".
 - Concise, no praise.
+
+## Result: Grok, Antigravity and Cursor all SIGN OFF (round 1)
+Fixed after review (lead):
+- STOP checks in pure polling loops: `house._wait`, `mirror._wait_for` and `Macro.walk_to` now call `Controller.ensure_safe` each iteration (Cursor should-fix 1-3).
+- `choose_door` drops `TrialUpgrade` (Chaos gate) doors until gate costs are handled (Cursor should-fix 4).
+- Heuristic: `EnemyWretchThugAttackChargeFast` added to the lunge table; the dead `EnemyHydraSlamCharge` whirl entry removed (its wind-up pose is idle, so it is never exported); the axe reflex skips disabled axes (Antigravity optional).
+- Test for an unparented wave on the swing tick; mutation-checked (fails with the fallback disabled) (Antigravity optional).
+Not taken (optional, recorded for the live session): Grok's notes on `SetAnimation` clearing overlay cues, one-shot fx lifetimes, undrawn-owner decals, fountains restored empty, the extra `GetWeaponProperty` read and the `neutral` fallback. Each would trade one small error for another, so the live session checks them first.
+Task 021 (session-015 fixes) is covered by this sign-off.
+Status: DONE.

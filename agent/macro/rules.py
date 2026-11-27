@@ -139,7 +139,8 @@ def door_score(door: dict, obs: dict) -> int:
 def choose_door(obs: dict) -> dict | None:
     """Pick a lit exit door, preferring higher-value rewards, then nearer ones."""
     hero = obs.get("hero") or {}
-    lit = [d for d in obs.get("doors") or [] if d.get("lit")]
+    # Chaos gates cost HP and the macro has no gate handling yet (review 026).
+    lit = [d for d in obs.get("doors") or [] if d.get("lit") and d.get("reward") != "TrialUpgrade"]
 
     def key(d):
         dist = math.hypot(d["x"] - hero.get("x", 0), d["y"] - hero.get("y", 0))
