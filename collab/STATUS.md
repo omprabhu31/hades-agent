@@ -1,6 +1,6 @@
 # Status
 
-Phase 3: learning pipeline (BC + PPO). Live session 015 (2026-11-26 21:07-21:48) verified the House flows (Mirror purchases, Nectar gift, keepsake equip) and recorded new heuristic data with attack features; BC v6 trained 2026-11-27. The BC-vs-heuristic evaluation is still pending (user chose "Later" for the next live window, 2026-11-27 ~03:20 GMT). Game not running, mod uninstalled. Updated 2026-11-27 by Claude (lead).
+Phase 3: training on the synthesis layout (task 025 step 5). Live session 025 (2026-11-27 07:11 onwards, user authorised overnight): new mod, macro and heuristic verified live; special/cast binding fixed; heuristic v3 baseline 30 rooms (0.90 clear); BC v8 evaluated 36 rooms (0.81 sampled); PPO cycle 1 from BC v8 running. Game running detached (session live025b), mod installed. Updated 2026-11-27 by Claude (lead).
 
 ## Decisions
 - Perception through a read-only Lua mod (user approved 2026-11-26), limited to on-screen information.

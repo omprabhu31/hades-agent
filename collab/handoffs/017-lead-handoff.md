@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: STANDBY (updated 2026-11-27 night, during task 025)
+Status: STANDBY (updated 2026-11-27 ~11:50, during task 025 step 5: PPO cycle 1 from BC v8 running live)
 Owner: Grok (fallback lead)
 
 ## Goal
@@ -12,6 +12,8 @@ If Claude stops mid-task, finish task 025 and start training without breaking th
 - Subagent models are fixed by the user (AGENTS.md, "User instructions").
 
 ## Steps to resume
+Current state (11:50): steps 1-3 done; live session running (game launched detached with nohup, session `live025b`, mod installed, Profile2). Baselines and BC v8 recorded in STATUS. PPO cycle 1 (`ppo-v8-c1`) running; next: evaluate its checkpoint at speed 1.0 (>=30 rooms, sampled, `scripts.eval_policy`), then a cycle with the D2 cost terms (task 019). Walker stalls: `python -m scripts.build_door_routes runtime/logs/*.jsonl` refreshes the walk graphs. At hand-back: `python -m scripts.quit_game`, then `mod/uninstall.sh`.
+
 1. Merge the three branches into `main` (disjoint files), run `pytest` and `pyflakes`.
 2. Cross-provider review of the merged diff (E3), at least two reviewers not on Codex; fix findings; re-check until sign-off.
 3. Live session (E4): back up `~/Library/Application Support/Supergiant Games/Hades/` to `backups/`; `pgrep -x Game.macOS` must be empty; `mod/install.sh`; launch through `scripts/run_game.py`; Profile2 only. Verify each new obs field and the two mod fixes (Trial door gods, invisible Hades), measure the open timings in synthesis section 4, then run the new heuristic for at least 30 combat rooms at speed 1.0 with clips (`scripts/run_agent.py`).
