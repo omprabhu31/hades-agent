@@ -1,6 +1,6 @@
 # Status
 
-Phase 3: training on the synthesis layout (task 025 step 5). Live session 025 (2026-11-27 07:11-12:56): heuristic v3 baseline 30 rooms (0.90 clear); BC v8 36 rooms (0.81 sampled); PPO cycle 1 trained (57 rooms at speed 3), evaluation at speed 1.0 paused at 9 rooms (8 cleared) when the Hades window was hidden. Game running detached in the House (session live025b), mod installed. Updated 2026-11-27 12:58 by Claude (lead).
+Phase 3: training on the synthesis layout (task 025 step 5). Live session 025 ended 2026-11-27 12:59 (user: quit and hand back): heuristic v3 baseline 30 rooms (0.90 clear); BC v8 36 rooms (0.81 sampled); PPO cycle 1 trained (57 rooms at speed 3), its speed-1.0 evaluation has 9 rooms (8 cleared) and needs finishing. Game not running, mod uninstalled. Next: finish eval-ppo-v8-c1 (>=30 rooms), then PPO cycle 2 with the D2 cost terms (task 019). Updated 2026-11-27 13:00 by Claude (lead).
 
 ## Decisions
 - Perception through a read-only Lua mod (user approved 2026-11-26), limited to on-screen information.
@@ -66,7 +66,7 @@ Reading: samples are 6-19 rooms per group, so these differences are within noise
 | 022 | Wiki digest: 15 digests (Grok, Codex, Antigravity) in `docs/knowledge/`, synthesised into `docs/knowledge/synthesis.md` | Grok, Codex, Antigravity (digests), Claude (synthesis) | DONE |
 | 023 | Hazards: folded into the synthesis plan (A1 hazard rows, C3 reflexes, B1 walker, D1 ledger) | Claude | MERGED into 025 |
 | 024 | Review of the synthesis: four reviewers (Codex, Grok, Antigravity, Cursor), four rounds, all SIGN OFF (`collab/handoffs/024-synthesis-review.md`) | reviewers | DONE |
-| 025 | Implement the synthesis plan: steps 1-3 DONE (parts L, M, P merged; code review 026 signed off by Grok, Antigravity, Cursor); step 4 live session next, then step 5 training (user authorised 2026-11-27 night) | Claude (lead) | IN PROGRESS |
+| 025 | Implement the synthesis plan: steps 1-4 DONE (merged, reviewed, live-verified; heuristic v3 baseline); step 5 in progress (BC v8 evaluated; PPO cycle 1 trained, evaluation 9/30 rooms) | Claude (lead) | IN PROGRESS |
 | 020 | Mod: export the Mirror's use prompt (like NPCs) so `spend_darkness` stops on the prompt instead of `_REACH`; needs a game restart | open | LATER |
 | 012 | Stage B skills (NPC talk/gifting, Fated List, weapons, Contractor, fishing, Codex, ...) | open | LATER |
 | -- | Projectile perception (no API; consider OnWeaponFired tracking or vision) | open | LATER |
