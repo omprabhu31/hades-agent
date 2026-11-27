@@ -34,16 +34,31 @@ def centre(c: tuple[int, int]) -> tuple[float, float]:
 def add_path(edges: dict, points: list) -> None:
     """Link consecutive positions of one continuous stay in a room. A None
     entry breaks the path (a dash, a hit or a gap in the log)."""
-    prev = None
+    prev = prev_point = None
     for point in points:
         if point is None:
-            prev = None
+            prev = prev_point = None
             continue
         c = cell(*point)
-        if prev is not None and c != prev and max(abs(prev[0] - c[0]), abs(prev[1] - c[1])) <= MAX_STEP_CELLS:
-            edges.setdefault(prev, set()).add(c)
-            edges.setdefault(c, set()).add(prev)
-        prev = c
+        if prev is not None and c != prev:
+            span = max(abs(prev[0] - c[0]), abs(prev[1] - c[1]))
+            if span <= MAX_STEP_CELLS:
+                _link(edges, prev, c)
+            elif span <= 2 * MAX_STEP_CELLS:
+                # A fast walking step (speed boons) can skip a cell: link
+                # through the cell its midpoint lies in (review).
+                middle = cell((prev_point[0] + point[0]) / 2, (prev_point[1] + point[1]) / 2)
+                if max(abs(middle[0] - prev[0]), abs(middle[1] - prev[1])) <= 1 and \
+                        max(abs(middle[0] - c[0]), abs(middle[1] - c[1])) <= 1:
+                    _link(edges, prev, middle)
+                    _link(edges, middle, c)
+        prev, prev_point = c, point
+
+
+def _link(edges: dict, a: tuple[int, int], b: tuple[int, int]) -> None:
+    if a != b:
+        edges.setdefault(a, set()).add(b)
+        edges.setdefault(b, set()).add(a)
 
 
 _FAILURES: dict = {}

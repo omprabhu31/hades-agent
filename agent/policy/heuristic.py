@@ -18,7 +18,10 @@ _KILL_PRIORITY = {
     "satyr": 1, "snakestone": 2,
 }
 _WRINGER_GRAB_RANGE = 150.0
-_ADD_CLEAR_RANGE = 250.0  # boss rooms: adds this close are dealt with first
+_ADD_CLEAR_RANGE = 250.0
+_PLATE_TRIGGER = 110.0  # SpikeTrap AIAttackDistance 100, plus a margin
+_AXE_SWEEP = 160.0
+_STEP = 60.0            # a decision's walk (~50 units) plus a margin  # boss rooms: adds this close are dealt with first
 
 # Visible charge poses and their approximate reach. The ranges are starting
 # points for live checks, based on the attacks in docs/knowledge/enemies_bosses.md.
@@ -226,6 +229,8 @@ class HeuristicPolicy:
         self._observe_sidestep(position)
         self.reflex_movement = False
         movement, button, aim = self._choose(raw_obs, hero, hud, position)
+        if button != DASH:
+            movement = self._keep_off_traps(movement, position, raw_obs)
         self._previous_position = position
         self._previous_move = int(movement)
         self._damage_steps = max(0, self._damage_steps - 1)
@@ -466,6 +471,53 @@ class HeuristicPolicy:
         self._walk_cue = None
         return None
 
+    def _keep_off_traps(self, movement: int, position: tuple[float, float] | None, obs: dict) -> int:
+        """Movement filter for armed plates and axes: step off one the hero
+        stands on, and never step onto one; the swing and aim are untouched.
+
+        Live 2026-11-27 (v13, A_Combat10 at depth 5): as a full reflex that
+        returned no swing, the plate skirt held 1493 of 1759 decisions among
+        the plates round an elite Lout; the hero took 143 and died with 8 kills.
+        A plate fires at a unit within 100 (SpikeTrap AIAttackDistance), 0.2 s
+        later; an armed axe sweeps about 160 round its post.
+        """
+        if position is None:
+            return movement
+        traps = []
+        for unit in obs.get("traps", []):
+            if unit.get("disabled") or unit.get("x") is None or unit.get("y") is None:
+                continue
+            if hazard_class(unit) == "plate":
+                traps.append((unit["x"], unit["y"], _PLATE_TRIGGER))
+            elif (unit.get("name") or "").startswith("AxeTrap") and unit.get("name") != "AxeTrapTrigger":
+                traps.append((unit["x"], unit["y"], _AXE_SWEEP))
+        if not traps:
+            return movement
+
+        def inside(x, y):
+            return any(math.hypot(x - tx, y - ty) <= radius for tx, ty, radius in traps)
+
+        def step(sector):
+            ux, uy = math.cos(sector * SECTOR_ANGLE), -math.sin(sector * SECTOR_ANGLE)
+            return position[0] + ux * _STEP, position[1] + uy * _STEP
+
+        if inside(*position):
+            # On a trigger zone: leave by the way that gets furthest from it.
+            tx, ty, _ = min(traps, key=lambda t: math.hypot(position[0] - t[0], position[1] - t[1]) - t[2])
+            away = aim_sector(math.atan2(-(position[1] - ty), position[0] - tx))
+            for turn in (0, 1, -1, 2, -2):
+                sector = (away + turn) % AIM_SECTORS
+                if not inside(*step(sector)):
+                    return sector + 1
+            return away + 1
+        if movement == 0 or not inside(*step(movement - 1)):
+            return movement
+        for turn in (1, -1, 2, -2):
+            sector = (movement - 1 + turn) % AIM_SECTORS
+            if not inside(*step(sector)):
+                return sector + 1
+        return 0
+
     def _choose(
         self, obs: dict, hero: dict, hud: dict, position: tuple[float, float] | None,
     ) -> tuple[int, int, int]:
@@ -506,30 +558,6 @@ class HeuristicPolicy:
                 move, _ = self._pick_dash([(away + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2)],
                                           _landing_rows(hazards))
                 return move, DASH, aim
-
-        for distance, dx, dy, unit in hazards:
-            if distance > 160:
-                break
-            armed_plate = distance <= 120 and hazard_class(unit) == "plate" and not unit.get("disabled")
-            armed_axe = unit.get("name") == "AxeTrap" and not unit.get("disabled")
-            if armed_plate or armed_axe:
-                hazard_angle = math.atan2(-dy, dx) if distance else facing
-                move = _away(aim_sector(hazard_angle))
-                if targets:
-                    # Live 2026-11-27 stepping straight away from a dart plate
-                    # whose far side held the target made the hero oscillate
-                    # until Witches shot him dead (A_Combat04, 0 damage dealt).
-                    # Keep heading for the target when it lies away from the
-                    # hazard; otherwise skirt the hazard on the target's side.
-                    _, tdx, tdy, _ = targets[0]
-                    target_angle = math.atan2(-tdy, tdx)
-                    turn = math.remainder(target_angle - hazard_angle, math.tau)
-                    if abs(turn) > math.pi / 2:
-                        continue
-                    side = hazard_angle + (math.pi / 2 if turn >= 0 else -math.pi / 2)
-                    move = aim_sector(side) + 1
-                self.reflex_movement = True
-                return move, IDLE, aim_sector(hazard_angle)
 
         dodge = self._windup_reflex(targets, hazards, facing, position)
         if dodge is not None:

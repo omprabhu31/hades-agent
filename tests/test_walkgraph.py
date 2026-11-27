@@ -78,3 +78,10 @@ def test_stays_break_at_none_markers():
     walkgraph.add_path(edges, points)
     assert len(trails) == 2
     assert walkgraph.cell(120, 0) not in edges.get(walkgraph.cell(80, 0), set())
+
+
+def test_a_fast_walking_step_links_through_the_skipped_cell():
+    edges: dict = {}
+    walkgraph.add_path(edges, [(48, 25), (103, 25)])  # 55 units: cell 0 to cell 2
+    assert walkgraph.cell(75, 25) in edges[walkgraph.cell(48, 25)]
+    assert walkgraph.cell(103, 25) in edges[walkgraph.cell(75, 25)]

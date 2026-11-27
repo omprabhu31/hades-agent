@@ -204,10 +204,11 @@ def test_lava_dashes_back_on_fresh_cue_only_even_in_an_unstick_escape():
 
 
 @pytest.mark.parametrize(("name", "offset", "disabled", "expected"), [
-    # An armed hazard between the hero and the target is skirted on a
-    # perpendicular (move 3 = up), not retreated from (live 2026-11-27).
-    ("SpikeTrap", 120, False, [3, IDLE, 0]), ("DartTrap", 120, True, [0, ATTACK, 0]),
-    ("AxeTrapTrigger", 121, False, [0, ATTACK, 0]), ("AxeTrap", 160, False, [3, IDLE, 0]),
+    # A plate outside its 110 trigger zone does not stop the fight; next to
+    # an armed axe he steps away and still swings (live 2026-11-27: a full
+    # plate reflex with no swing held a fight for three minutes).
+    ("SpikeTrap", 120, False, [0, ATTACK, 0]), ("DartTrap", 120, True, [0, ATTACK, 0]),
+    ("AxeTrapTrigger", 121, False, [0, ATTACK, 0]), ("AxeTrap", 160, False, [5, ATTACK, 0]),
     ("DartTrapEmitter", 100, False, [0, ATTACK, 0]),
 ])
 def test_armed_plate_and_axe_clearance(name, offset, disabled, expected):
@@ -507,3 +508,17 @@ def test_a_dash_the_env_sent_counts_against_the_heuristic_charge():
     obs = scene((200, 0))
     obs["enemies"][0].update(id=1, windup={"name": "EnemyWretchThugAttackCharge", "ago": 0.05})
     assert policy.act(obs)[1] == IDLE  # no charge: walk the dodge
+
+
+def test_never_steps_onto_an_armed_plate_and_steps_off_one():
+    # Walking east towards a target far away; a plate 140 ahead: the next
+    # step would enter its trigger zone, so he goes round it.
+    obs = scene((600, 0))
+    obs["traps"] = [{"name": "SpikeTrap", "x": 100 + 140, "y": 200, "disabled": False}]
+    move = HeuristicPolicy().act(obs)[0]
+    assert move not in (0, 1)
+    # Standing on one: step off, and the swing is not held back.
+    obs = scene((200, 0))
+    obs["traps"] = [{"name": "SpikeTrap", "x": 100 + 30, "y": 200, "disabled": False}]
+    move, button, _ = HeuristicPolicy().act(obs)
+    assert move == 5 and button == ATTACK
