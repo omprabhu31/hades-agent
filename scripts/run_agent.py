@@ -224,6 +224,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
             house = o.get("house") or {}
             visits.observe(house.get("map") if room.get("house") else None)
             if room.get("house"):
+                stall_since = time.monotonic()  # House steps have their own limits
                 screens = o.get("screens") or []
 
                 def do_rack():
@@ -366,6 +367,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                 if info["outcome"] not in ("cleared", "dead"):
                     print("episode truncated; stopping so the scene can be checked", flush=True)
                     break
+                stall_since = time.monotonic()  # the watchdog times the room after the fight (review)
                 continue
             if o.get("boonMenu"):
                 print("boon menu", o["boonMenu"], flush=True)
@@ -382,6 +384,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                 t0 = time.monotonic()
                 while time.monotonic() - t0 < 4.0 and (bridge.policy_obs() or {}).get("boonMenu"):
                     time.sleep(0.2)
+                stall_since = time.monotonic()
                 continue
             if o.get("screens"):
                 # Dialogue advances with a left click (verified live); other
@@ -392,6 +395,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                 else:
                     macro.interact()
                 time.sleep(0.8)
+                stall_since = time.monotonic()
                 continue
             if macro.use_interactable("curePool"):
                 time.sleep(0.8)

@@ -290,7 +290,8 @@ class Macro:
                 return False
             # Every cell of the path: thinning to 150-unit points cut the
             # corners the graph routes round (live 2026-11-27, A_Combat08A).
-            waypoints = walkgraph.plan(edges, hx, hy, x, y, spacing=walkgraph.CELL)
+            waypoints = walkgraph.plan(edges, hx, hy, x, y, spacing=walkgraph.CELL,
+                                       blocked=walkgraph.hazard_cells(self.obs()))
             if not waypoints:
                 return False
             previous = (hx, hy)

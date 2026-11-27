@@ -401,3 +401,15 @@ def test_circles_a_bomber_between_swings_and_switches_side():
     obs = scene((200, 0))
     obs["enemies"][0]["name"] = "LightRanged"
     assert HeuristicPolicy().act(obs)[0] == 0
+
+
+def test_witch_bolts_are_walked_across_only_in_boss_rooms():
+    obs = scene((200, 0), (0, -600))
+    obs["enemies"][1].update(id=2, name="LightRanged", windup={"name": "EnemyWretchCasterAttackCharge", "ago": 0.1})
+    policy = HeuristicPolicy()
+    policy.act(obs)
+    assert not policy.reflex_movement  # an ordinary room: no dodge for a bolt
+    obs["enemies"][0].update(name="Harpy", boss=True)
+    policy = HeuristicPolicy()
+    action = policy.act(obs)
+    assert policy.reflex_movement and action[1] == IDLE and action[0] in (1, 5)  # walk across the line

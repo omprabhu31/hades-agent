@@ -37,6 +37,10 @@ _LUNGE_REACH = {
     # with lobs (436 of 436 damage taken there).
     "Enemy_BloodlessGrenadierAttack_Charge": 1400,
 }
+# In a boss room the hero stays on the boss, so ranged adds keep firing from
+# afar: a Witch (LightRanged, Range 1200, 0.5 s charge drawn as this pose,
+# EnemyData.lua BaseCaster) is answered by walking across the line (review).
+_BOSS_ROOM_REACH = {"EnemyWretchCasterAttackCharge": 1200}
 _WHIRL_RADIUS = {
     # No Hydra slam entry: its wind-up pose is an idle animation (WeaponData.lua:7403),
     # so the mod never exports one (review 026).
@@ -55,6 +59,7 @@ _DASH_WITHIN = {
     "EnemyWretchSwarmerAttackCharge": 200,
     "EnemyWretchGluttonAttackCharge": 350,
     "Enemy_BloodlessGrenadierAttack_Charge": 600,
+    "EnemyWretchCasterAttackCharge": 0,  # a bolt: always walk across it
 }
 # A spike plate fires at a unit within 100 of it (SpikeTrap AIAttackDistance,
 # EnemyData.lua) 0.2 s later and hits its own body, so a dash must not end
@@ -343,11 +348,13 @@ class HeuristicPolicy:
         position: tuple[float, float] | None,
     ) -> tuple[int, int, int] | None:
         dangers, landing = _danger_rows(hazards), _landing_rows(hazards)
+        boss_room = any(row[3].get("boss") for row in targets)
         for row in targets:
             distance, _, _, enemy = row
             windup = enemy.get("windup") or {}
             name = windup.get("name")
-            radius, reach = _WHIRL_RADIUS.get(name, 0), _LUNGE_REACH.get(name, 0)
+            radius = _WHIRL_RADIUS.get(name, 0)
+            reach = _LUNGE_REACH.get(name, 0) or (_BOSS_ROOM_REACH.get(name, 0) if boss_room else 0)
             if not (radius and distance <= radius + 40 or reach and distance <= reach):
                 continue
             angle = _bearing(row, facing)

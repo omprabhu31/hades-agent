@@ -42,6 +42,9 @@ DEFAULT_FRAME_STEP = 2     # assumed frames per decision when no frame number is
 # After a routed move itself stalls, leave the policy and UnstickPolicy in
 # charge for this many decisions instead of re-planning the same blocked move.
 SUPPRESS_DECISIONS = 10
+HURT_LOCK_FRAMES = 6       # hitstun (a Witch bolt roots for 0.2 s) outlasts one decision
+STALLS_TO_PLAN = 2         # consecutive clean stalls before a detour (a rooted frame is not a wall)
+PASS_DISTANCE = 60.0       # a waypoint counts as passed only with the hero near its segment
 
 
 def _sector_gap(a: int, b: int) -> int:
@@ -76,6 +79,7 @@ class Navigator:
         self._route: list[tuple[float, float]] = []
         self._route_intent: int | None = None  # 0-based sector the route serves
         self._suppress = 0
+        self._stalls = 0
         self._last_waypoint: tuple[float, float] | None = None  # last waypoint reached or passed
         self.rerouted = False      # whether the last adjust changed the movement
 
@@ -104,11 +108,15 @@ class Navigator:
             self._last_move, self._last_intent, self._lock_until = 0, 0, -1
         # Motion right after a swing, dash or hit (knockback) is not walking:
         # it neither shows a wall nor proves floor.
+        if hurt:
+            self._lock_until = max(self._lock_until, frame + HURT_LOCK_FRAMES)
         clean = not hurt and frame >= self._lock_until
         if clean and self._last_position is not None and self._last_move:
             walkgraph.add_path(edges, [self._last_position, position])
         stalled = (clean and self._last_move != 0 and self._last_position is not None
                    and math.dist(position, self._last_position) < STALL_UNITS)
+        self._stalls = self._stalls + 1 if stalled else 0
+        blocked = walkgraph.hazard_cells(obs)
         self._suppress = max(0, self._suppress - 1)
 
         intent, button = int(action[0]), int(action[1])
@@ -126,14 +134,16 @@ class Navigator:
                     self._route, self._suppress = [], SUPPRESS_DECISIONS
                 else:
                     self._advance(position)
+                    if self._route and walkgraph.cell(*self._route[0]) in blocked:
+                        self._route = []  # a hazard is armed on the route now
                     if self._route:
                         applied = _sector_towards(position, self._route[0]) + 1
             else:
                 self._route = []
             # Re-plan only when the policy still wants the way that just stalled.
-            if (not self._route and stalled and not self._suppress and self._last_intent
+            if (not self._route and self._stalls >= STALLS_TO_PLAN and not self._suppress and self._last_intent
                     and _sector_gap(sector, self._last_intent - 1) <= 1):
-                route = self._plan(edges, position, sector)
+                route = self._plan(edges, position, sector, blocked)
                 if route:
                     self._route, self._route_intent, self._last_waypoint = route, sector, position
                     applied = _sector_towards(position, route[0]) + 1
@@ -157,17 +167,22 @@ class Navigator:
                 continue
             if len(self._route) > 1:
                 nxt = self._route[1]
-                along = (position[0] - point[0]) * (nxt[0] - point[0]) + (position[1] - point[1]) * (nxt[1] - point[1])
-                if along > 0:
+                sx, sy = nxt[0] - point[0], nxt[1] - point[1]
+                along = (position[0] - point[0]) * sx + (position[1] - point[1]) * sy
+                length = math.hypot(sx, sy) or 1.0
+                off = abs((position[0] - point[0]) * sy - (position[1] - point[1]) * sx) / length
+                if along > 0 and off < PASS_DISTANCE:
                     self._last_waypoint = self._route.pop(0)
                     continue
             break
 
-    def _plan(self, edges: dict, position: tuple[float, float], sector: int) -> list[tuple[float, float]]:
+    def _plan(self, edges: dict, position: tuple[float, float], sector: int,
+              blocked=frozenset()) -> list[tuple[float, float]]:
         dx, dy = _direction(sector)
         for distance in GOAL_DISTANCES:
             goal = (position[0] + dx * distance, position[1] + dy * distance)
-            path = walkgraph.plan(edges, *position, *goal, goal_radius=GOAL_RADIUS, spacing=WAYPOINT_SPACING)
+            path = walkgraph.plan(edges, *position, *goal, goal_radius=GOAL_RADIUS, spacing=WAYPOINT_SPACING,
+                                  blocked=blocked)
             if len(path) < 2:
                 continue
             length = sum(math.dist(a, b) for a, b in zip([position, *path], path))

@@ -91,9 +91,41 @@ def load(path: Path = GRAPH_FILE) -> dict:
     return _CACHE.get("graphs") or {}
 
 
+# Plates fire at a unit within 100 (SpikeTrap AIAttackDistance); lava tiles are
+# large and their rows give only a centre.
+_PLATE_CLEARANCE = 120.0
+_LAVA_CLEARANCE = 150.0
+
+
+def hazard_cells(obs: dict) -> set:
+    """Cells a route must not enter: near armed plates or lava in this view.
+
+    The graph holds every cell the hero once stood on, including plates he
+    walked while they were disabled and lava he crossed (review).
+    """
+    from agent.env.observations import hazard_class  # local: keeps walkgraph light
+    cells = set()
+    for unit in [*(obs.get("traps") or []), *(obs.get("breakables") or []), *(obs.get("enemies") or [])]:
+        kind = hazard_class(unit)
+        if unit.get("x") is None or unit.get("y") is None or unit.get("disabled"):
+            continue
+        radius = _PLATE_CLEARANCE if kind == "plate" else _LAVA_CLEARANCE if kind == "lava" else None
+        if radius is None:
+            continue
+        cx, cy = cell(unit["x"], unit["y"])
+        span = int(radius // CELL) + 1
+        for i in range(cx - span, cx + span + 1):
+            for j in range(cy - span, cy + span + 1):
+                if math.dist(centre((i, j)), (unit["x"], unit["y"])) <= radius:
+                    cells.add((i, j))
+    return cells
+
+
 def plan(edges: dict, hx: float, hy: float, tx: float, ty: float,
-         goal_radius: float = 200.0, spacing: float = 150.0) -> list[tuple[float, float]]:
-    """Waypoints from the hero to within goal_radius of the target, or []."""
+         goal_radius: float = 200.0, spacing: float = 150.0, blocked=frozenset()) -> list[tuple[float, float]]:
+    """Waypoints from the hero to within goal_radius of the target, or [].
+
+    Cells in `blocked` (see hazard_cells) are never entered."""
     if not edges:
         return []
 
@@ -112,7 +144,7 @@ def plan(edges: dict, hx: float, hy: float, tx: float, ty: float,
             end = u
             break
         for v in edges[u]:
-            if v not in came:
+            if v not in came and v not in blocked:
                 came[v] = u
                 queue.append(v)
     if end is None:
