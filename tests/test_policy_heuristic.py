@@ -95,14 +95,15 @@ def test_lunge_uses_nearest_active_threat_and_dashes_away_from_nearest_hazard():
     obs["traps"] = [{"name": "DartTrapEmitter", "x": 100, "y": 400}]
     np.testing.assert_array_equal(policy.act(obs), [3, DASH, 0])
     obs["enemies"][1]["windup"]["ago"] = 0.15
+    obs["hero"]["y"] -= 10  # moving (not walled), but far short of a dash
     np.testing.assert_array_equal(policy.act(obs), [3, IDLE, 0])
-    # With no displacement over two decisions, the next fresh cue uses the
+    # With almost no displacement over two decisions, the next fresh cue uses the
     # opposite side even though the hazard is still to the south. The dash
     # cooldown makes it walk there first, then dash.
     obs["enemies"][1]["windup"]["ago"] = 0.0
-    # Seven decisions after the dash (0.74 s recharge) it may dash again.
-    walks = [policy.act(obs).tolist() for _ in range(5)]
-    assert walks == [[7, IDLE, 0]] * 5
+    # Eight decisions after the dash (0.74 s recharge) it may dash again.
+    walks = [policy.act(obs).tolist() for _ in range(6)]
+    assert walks == [[7, IDLE, 0]] * 6
     np.testing.assert_array_equal(policy.act(obs), [7, DASH, 0])
 
 
@@ -158,6 +159,8 @@ def test_whirl_dashes_once_per_wind_up_then_walks_out():
     actions = []
     for step in range(8):
         obs["enemies"][0]["windup"]["ago"] = 0.1 * step
+        obs["hero"]["x"] -= 20  # walking west
+        obs["enemies"][0]["x"] -= 20  # the Fury keeps pace inside its radius
         actions.append(policy.act(obs).tolist())
     assert actions[0] == [5, DASH, 0]
     assert actions[1:] == [[5, IDLE, 0]] * 7
@@ -269,3 +272,37 @@ def test_lit_mine_escape_prefers_a_sideways_dash_to_a_plate_landing():
     obs["traps"] = [{"name": "SpikeTrap", "x": 100 + round(300 * math.cos(math.radians(a))),
                      "y": 200 - round(300 * math.sin(math.radians(a))), "disabled": False} for a in (0, 45, -45)]
     np.testing.assert_array_equal(HeuristicPolicy().act(obs)[:2], [3, DASH])  # north, clear of plates and blast
+
+
+def test_walled_dodge_walks_another_way():
+    policy = HeuristicPolicy()
+    obs = scene((195, 0))
+    obs["enemies"][0].update(id=1, name="Harpy", windup={"name": "FuryWhipWhirlCharge", "ago": 0.0})
+    assert policy.act(obs)[1] == DASH  # west
+    obs["hero"]["x"] -= 150
+    obs["enemies"][0]["x"] -= 150
+    obs["enemies"][0]["windup"]["ago"] = 0.1
+    np.testing.assert_array_equal(policy.act(obs), [5, IDLE, 0])  # walks west
+    obs["enemies"][0]["windup"]["ago"] = 0.2
+    assert policy.act(obs)[0] != 5  # no progress: a wall, so it turns
+
+    lunge = HeuristicPolicy()
+    obs = scene((200, 0))
+    obs["enemies"][0].update(id=1, windup={"name": "EnemyWretchThugAttackCharge", "ago": 0.05})
+    assert lunge.act(obs).tolist() == [3, DASH, 0]
+    obs["hero"]["y"] -= 200
+    obs["enemies"][0]["y"] -= 200
+    obs["enemies"][0]["windup"]["ago"] = 0.1
+    assert lunge.act(obs).tolist() == [3, IDLE, 0]
+    obs["enemies"][0]["windup"]["ago"] = 0.15
+    assert lunge.act(obs).tolist() == [7, IDLE, 0]  # walled: cross the other way
+
+
+def test_sidestep_diagonals_never_point_at_the_attacker():
+    from agent.policy.heuristic import _HALF_TURN
+    policy = HeuristicPolicy()
+    for axis in range(8):
+        for away in range(8):
+            for sector in policy._sidestep_order(axis * math.pi / 4, away, [])[2:]:
+                assert (sector - away) % 8 in (1, 7), (axis, away, sector)
+                assert sector != (away + _HALF_TURN) % 8

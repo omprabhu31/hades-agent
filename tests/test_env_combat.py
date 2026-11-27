@@ -463,6 +463,8 @@ def test_dash_penalty_charges_each_fired_dash_once(harness):
     second = {"t": 0.5, "weapon": "RushWeapon", "id": 3}
     assert step({"heroFires": [dash, strike, second]}) == pytest.approx(-0.03)
     assert step({}, button=4) == 0  # a dash press without a fire record costs nothing
+    pair = [{"t": 0.9, "weapon": "RushWeapon", "id": 4}, {"t": 0.95, "weapon": "RushWeapon", "id": 5}]
+    assert step({"heroFires": pair}) == pytest.approx(-0.06)  # two dashes in one interval cost twice
 
 
 def test_ledger_penalties_are_off_by_default_and_reject_negative_values(harness):

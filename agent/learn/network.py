@@ -17,7 +17,7 @@ from agent.env.actions import AIM_SECTORS, BUTTONS, MOVEMENTS
 from agent.env.observations import OBSERVATION_SIZE
 
 ACTION_SIZES = (len(MOVEMENTS), len(BUTTONS), AIM_SECTORS)
-CHECKPOINT_VERSION = 2  # visible combat cue block added to the observation layout
+CHECKPOINT_VERSION = 3  # v2: visible combat cue block; v3: dash recency feature (408 features)
 
 
 @dataclass(frozen=True)

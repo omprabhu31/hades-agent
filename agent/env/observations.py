@@ -5,7 +5,7 @@ from collections import deque
 
 import numpy as np
 
-from .actions import ATTACK
+from .actions import ATTACK, DASH
 
 POSITION_SCALE = 1000.0  # world units per normalised unit, clipped to the Box bounds
 MAX_ENEMIES = 8
@@ -31,6 +31,10 @@ BASE_SIZE = (
 ACTION_SIZES = (9, 5, 8)          # movement, button, aim (agent.env.actions)
 PREVIOUS_ACTIONS = 2
 ATTACK_HISTORY_STEPS = 4         # an attack edge in any of these steps blocks a five-step repeat
+# The teacher waits 8 decisions between reflex dashes (one dash charge, 0.74 s
+# recharge). Without this the student saw only two previous actions, so the
+# teacher's cooldown made identical inputs carry DASH or IDLE labels (review).
+DASH_HISTORY_STEPS = 8
 # Motion is measured per bridge frame (0.05 s of game time), not per decision:
 # decisions are ~2 frames apart in BC data, 2-3 live at speed 1 and ~6 at speed
 # 3 (review 012). With 50 units/frame, a 2-frame step gives the old values.
@@ -44,6 +48,7 @@ HISTORY_SIZE = (
     + 1                            # recency of the last HP drop
     + PREVIOUS_ACTIONS * sum(ACTION_SIZES)
     + MAX_ENEMIES * 2              # velocity of each enemy slot
+    + 1                            # recency of the hero's last dash press
     + 1                            # recency of the hero's last attack press
 )
 # Enemy attacks (task 014): which of the visible enemy and trap slots just
@@ -279,6 +284,7 @@ class HistoryEncoder:
         self._enemy_positions: dict = {}
         self._actions: deque = deque(maxlen=PREVIOUS_ACTIONS)
         self._attack_age = ATTACK_HISTORY_STEPS + 1
+        self._dash_age = DASH_HISTORY_STEPS + 1
         self._cached: np.ndarray | None = None
 
     def record_action(self, action) -> None:
@@ -287,6 +293,10 @@ class HistoryEncoder:
             self._attack_age = 1
         else:
             self._attack_age = min(self._attack_age + 1, ATTACK_HISTORY_STEPS + 1)
+        if indices[1] == DASH and (not self._actions or self._actions[-1][1] != DASH):
+            self._dash_age = 1
+        else:
+            self._dash_age = min(self._dash_age + 1, DASH_HISTORY_STEPS + 1)
         self._actions.append(indices)
         self._cached = None
 
@@ -343,6 +353,7 @@ class HistoryEncoder:
                     history[start] = max(-1.0, min(1.0, (location[0] - previous[0]) / elapsed / VELOCITY_PER_FRAME))
                     history[start + 1] = max(-1.0, min(1.0, (location[1] - previous[1]) / elapsed / VELOCITY_PER_FRAME))
         self._enemy_positions = positions
+        history[-2] = 1.0 - min(self._dash_age - 1, DASH_HISTORY_STEPS) / DASH_HISTORY_STEPS
         history[-1] = 1.0 - min(self._attack_age - 1, ATTACK_HISTORY_STEPS) / ATTACK_HISTORY_STEPS
         self._last_frame = frame
         self._cached = np.concatenate([base, encode_attacks(obs), history, encode_cues(obs)])

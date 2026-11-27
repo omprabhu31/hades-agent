@@ -19,8 +19,8 @@ def frame(x, y, hp=50, angle=90.0, enemies=()):
 
 
 def test_sizes():
-    assert OBSERVATION_SIZE == BASE_SIZE + ATTACK_SIZE + HISTORY_SIZE + CUE_SIZE == 407
-    assert ENEMY_VEL_AT + 2 * MAX_ENEMIES + 1 == CUE_START
+    assert OBSERVATION_SIZE == BASE_SIZE + ATTACK_SIZE + HISTORY_SIZE + CUE_SIZE == 408
+    assert ENEMY_VEL_AT + 2 * MAX_ENEMIES + 2 == CUE_START  # dash then attack recency
 
 
 def test_visible_cues_share_the_base_slots_and_select_the_nearest_ready_interactable():
@@ -103,6 +103,18 @@ def test_attack_press_recency_spans_the_teacher_cooldown_and_ignores_a_hold():
         enc.record_action([0, button, 0])
         history.append(enc.encode(obs)[CUE_START - 1])
     assert history == [1, 0.75, 0.5, 0.25, 0, 1]
+
+
+def test_dash_press_recency_spans_the_teacher_cooldown_and_ignores_a_hold():
+    enc = HistoryEncoder()
+    obs = frame(0, 0)
+    assert enc.encode(obs)[CUE_START - 2] == 0
+    history = []
+    for button in [4, 4, 0, 0, 0, 0, 0, 0, 0, 4]:
+        enc.record_action([0, button, 0])
+        history.append(float(enc.encode(obs)[CUE_START - 2]))
+    assert history == [1, 0.875, 0.75, 0.625, 0.5, 0.375, 0.25, 0.125, 0, 1]
+    assert enc.encode(obs)[CUE_START - 1] == 0  # the attack recency slot is untouched
 
 
 def test_enemy_velocity_tracked_by_id():

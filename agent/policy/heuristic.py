@@ -83,8 +83,10 @@ class HeuristicConfig:
     # and lit fuse escapes do not.
     # RushWeapon has one charge and recharges in 0.74 s (ClipRegenInterval,
     # PlayerWeapons.sjson; no Greater Reflex bought), so a press sooner is
-    # dropped while its cue counts as answered.
-    dash_cooldown_steps: int = 7
+    # dropped while its cue counts as answered. Eight decisions is at least
+    # 0.8 s of game time (review: seven is exactly 0.70 s at the 0.1 s floor).
+    # The encoder's dash recency feature spans the same window.
+    dash_cooldown_steps: int = 8
 
 
 def _bearing(row: UnitRow, facing: float) -> float:
@@ -183,6 +185,7 @@ class HeuristicPolicy:
         self._dodge_cue: tuple[tuple, float, int] | None = None
         self._whirl_cue: tuple[tuple, float] | None = None
         self._dash_wait = 0
+        self._previous_move = 0
         self._recovery_target: tuple | None = None
         self._piercing_wave = False
         self.reflex_movement = False  # the wrapper yields movement when a reflex is active
@@ -203,6 +206,7 @@ class HeuristicPolicy:
         self.reflex_movement = False
         movement, button, aim = self._choose(raw_obs, hero, hud, position)
         self._previous_position = position
+        self._previous_move = int(movement)
         self._damage_steps = max(0, self._damage_steps - 1)
 
         # A held button emits one down event. Insert a release before the
@@ -278,12 +282,22 @@ class HeuristicPolicy:
                 first, second = clockwise, anticlockwise
         order = [first, second]
         for side in (first, second):
-            mid = math.atan2(math.sin(side * SECTOR_ANGLE) + math.sin(away * SECTOR_ANGLE),
-                             math.cos(side * SECTOR_ANGLE) + math.cos(away * SECTOR_ANGLE))
-            diagonal = aim_sector(mid)
+            # The sector next to `away` on this side's half. When the enemy's
+            # facing is off its bearing a side can equal `away` or point at
+            # the attacker; neither has a diagonal (review: averaging opposite
+            # vectors quantised rounding noise).
+            delta = (side - away) % AIM_SECTORS
+            if delta in (0, _HALF_TURN):
+                continue
+            diagonal = (away + (1 if delta < _HALF_TURN else -1)) % AIM_SECTORS
             if diagonal not in order:
                 order.append(diagonal)
         return order
+
+    def _stalled(self, position: tuple[float, float] | None, move: int) -> bool:
+        """True if the last decision walked `move` and the hero did not move (a wall)."""
+        return (move != 0 and move == self._previous_move and position is not None
+                and self._previous_position is not None and math.dist(position, self._previous_position) < 5)
 
     def _windup_reflex(
         self, targets: list[UnitRow], hazards: list[UnitRow], facing: float,
@@ -317,7 +331,12 @@ class HeuristicPolicy:
                     self._whirl_cue = cue, age
                 if spent or not clear or self._dash_wait:
                     # The cue is marked spent only by an actual dash, so a
-                    # blocked or cooling dodge is retried next decision.
+                    # blocked or cooling dodge is retried next decision. A
+                    # walk that a wall stopped takes the next way out.
+                    if self._stalled(position, move):
+                        fan = [(away + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2)]
+                        move = next((s + 1 for s in fan if s + 1 != move and self._dash_clear(s, landing)),
+                                    fan[1] + 1)
                     return move, IDLE, aim
                 self._whirl_cue = cue, age
                 return move, DASH, aim
@@ -325,8 +344,15 @@ class HeuristicPolicy:
             if self._dodge_cue is not None:
                 last_cue, last_age, move = self._dodge_cue
                 if cue == last_cue and age >= last_age:
+                    if not self._stalled(position, move):
+                        self._dodge_cue = cue, age, move
+                        return move, IDLE, aim  # keep crossing until the lunge fires
+                    # A wall stopped the crossing: walk the other side.
+                    self._blocked_move = move
+                    attack_axis = math.radians(enemy["angle"]) if enemy.get("angle") is not None else angle
+                    move = self._sidestep_order(attack_axis, away, dangers)[0] + 1
                     self._dodge_cue = cue, age, move
-                    return move, IDLE, aim  # keep crossing until the lunge fires
+                    return move, IDLE, aim
             attack_axis = math.radians(enemy["angle"]) if enemy.get("angle") is not None else angle
             move, clear = self._pick_dash(self._sidestep_order(attack_axis, away, dangers), landing)
             if not clear or distance > _DASH_WITHIN.get(name, math.inf):
