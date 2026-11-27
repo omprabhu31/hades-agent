@@ -480,3 +480,21 @@ def test_bolt_dodge_needs_clearance_from_the_line_not_distance():
     assert at(0, 0, 0.1)            # dodging the bolt
     assert at(-200, 0, 0.2)         # 200 along the line: still on it
     assert not at(-200, 160, 0.3)   # 160 off the line: clear, back to the boss
+
+
+def test_unstick_measures_progress_along_the_applied_movement():
+    class Walker:
+        reflex_movement = False
+
+        def reset(self):
+            pass
+
+        def act(self, _obs):
+            return np.array([1, IDLE, 0])  # asks for east
+
+    policy = UnstickPolicy(Walker(), UnstickConfig(window=4, escape_steps=3))
+    moves = []
+    for step in range(6):
+        moves.append(int(policy.act({"hero": {"x": 0, "y": -50 * step}})[0]))
+        policy.note_applied_movement(3)  # the navigator sent north, and north is where he went
+    assert moves == [1] * 6  # a detour making progress is not an obstacle

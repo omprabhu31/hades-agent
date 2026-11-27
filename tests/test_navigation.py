@@ -157,3 +157,16 @@ def test_sliding_along_a_wall_counts_as_a_stall():
     nav.adjust([EAST, IDLE, 0], obs(25, 275))
     nav.adjust([EAST, IDLE, 0], obs(25, 265))
     assert nav.adjust([EAST, IDLE, 0], obs(25, 255))[0] == NORTH  # no eastward progress: detour
+
+
+def test_dashes_over_a_gap_to_known_floor_when_no_walking_route_exists():
+    edges: dict = {}
+    walkgraph.add_path(edges, [(x, 25) for x in range(25, 126, 50)])   # this side
+    walkgraph.add_path(edges, [(x, 25) for x in range(325, 526, 50)])  # across a gap
+    nav = Navigator({"Room": edges}, {})
+    assert nav.adjust([EAST, IDLE, 0], obs(125, 25), frame=0).tolist() == [EAST, IDLE, 0]
+    nav.adjust([EAST, IDLE, 0], obs(125, 25), frame=2)
+    assert nav.adjust([EAST, IDLE, 0], obs(125, 25), frame=4).tolist() == [EAST, DASH, 0]
+    # Not again before the dash recharges.
+    for frame in (6, 8, 10):
+        assert nav.adjust([EAST, IDLE, 0], obs(125, 25), frame=frame)[1] == IDLE

@@ -31,11 +31,15 @@ def centre(c: tuple[int, int]) -> tuple[float, float]:
     return c[0] * CELL + CELL / 2, c[1] * CELL + CELL / 2
 
 
-def add_path(edges: dict, points: list[tuple[float, float]]) -> None:
-    """Link consecutive positions of one continuous stay in a room."""
+def add_path(edges: dict, points: list) -> None:
+    """Link consecutive positions of one continuous stay in a room. A None
+    entry breaks the path (a dash, a hit or a gap in the log)."""
     prev = None
-    for x, y in points:
-        c = cell(x, y)
+    for point in points:
+        if point is None:
+            prev = None
+            continue
+        c = cell(*point)
         if prev is not None and c != prev and max(abs(prev[0] - c[0]), abs(prev[1] - c[1])) <= MAX_STEP_CELLS:
             edges.setdefault(prev, set()).add(c)
             edges.setdefault(c, set()).add(prev)
@@ -183,14 +187,17 @@ TRAIL_BREAK = 120.0  # a jump this long between frames is a dash, knockback or l
 _TRAIL_CACHE: dict = {}
 
 
-def add_trail(trails: list, points: list[tuple[float, float]]) -> None:
-    """Thin one continuous stay into trails, split at jumps."""
+def add_trail(trails: list, points: list) -> None:
+    """Thin one continuous stay into trails, split at jumps and at None
+    entries (a dash, a hit or a gap in the log: not walking, review)."""
     current: list = []
     for point in points:
-        if current and math.dist(point, current[-1]) > TRAIL_BREAK:
+        if point is None or (current and math.dist(point, current[-1]) > TRAIL_BREAK):
             if len(current) > 1:
                 trails.append(current)
             current = []
+            if point is None:
+                continue
         if not current or math.dist(point, current[-1]) >= TRAIL_SPACING:
             current.append((round(point[0], 1), round(point[1], 1)))
     if len(current) > 1:
@@ -213,23 +220,39 @@ def load_trails(path: Path = TRAIL_FILE) -> dict:
 
 
 def trail_route(trails: list, start: tuple[float, float], goal: tuple[float, float], *, near: float = 80.0,
-                goal_radius: float = 200.0, blocked=frozenset()) -> list[tuple[float, float]]:
-    """The shortest stretch of a walked trail that starts within `near` of
-    `start` and later comes within `goal_radius` of `goal`, avoiding blocked
-    cells; [] if none."""
+                goal_radius: float = 200.0, blocked=frozenset(), direction: tuple[float, float] | None = None,
+                min_progress: float = 0.0, max_length: float = math.inf,
+                avoid_anchors=frozenset()) -> list[tuple[float, float]]:
+    """The shortest stretch of a walked trail from an anchor within `near` of
+    `start` to a point within `goal_radius` of `goal`, as waypoints starting
+    with the anchor; [] if none.
+
+    A candidate end must also gain `min_progress` along `direction` from
+    `start` (checked during the scan, so a near miss does not hide a later
+    point, review); the scan of each stretch stops at `max_length` (cost
+    bound); anchors in `avoid_anchors` (cells of trail entries that failed)
+    and stretches through `blocked` cells are skipped. The approach from
+    `start` to the anchor counts towards the length.
+    """
     best: list = []
     best_length = math.inf
     # Tartarus floor has no one-way drops, so a trail can be walked back too.
     for trail in [*trails, *(t[::-1] for t in trails)]:
-        for i, point in enumerate(trail):
-            if math.dist(point, start) > near:
+        for i, anchor in enumerate(trail):
+            approach = math.dist(anchor, start)
+            if approach > near or cell(*anchor) in avoid_anchors or cell(*anchor) in blocked:
                 continue
-            length = 0.0
+            length = approach
             for j in range(i + 1, len(trail)):
                 length += math.dist(trail[j - 1], trail[j])
-                if length >= best_length or cell(*trail[j]) in blocked:
+                if length >= min(best_length, max_length) or cell(*trail[j]) in blocked:
                     break
-                if math.dist(trail[j], goal) <= goal_radius:
-                    best, best_length = trail[i + 1:j + 1], length
-                    break
+                point = trail[j]
+                if math.dist(point, goal) > goal_radius:
+                    continue
+                if direction is not None and (
+                        (point[0] - start[0]) * direction[0] + (point[1] - start[1]) * direction[1]) < min_progress:
+                    continue
+                best, best_length = trail[i:j + 1], length
+                break
     return list(best)

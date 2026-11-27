@@ -35,6 +35,12 @@ WAYPOINT_SPACING = walkgraph.CELL  # every cell: thinning cut corners the graph 
 WAYPOINT_REACHED = 30.0
 MAX_ROUTE_FACTOR = 4.0     # ignore detours longer than this times the straight distance
 TRAIL_GOAL_DISTANCES = (400.0, 700.0, 1000.0)
+# Some floor is reached only by dashing over a gap (A_Combat08A's door, and
+# A_Combat15's walkway: known floor 250-400 south-east of the platform corner
+# with a gap at 150-200). With no walking route, dash where the landing is
+# known floor; at most once per dash recharge (0.74 s).
+GAP_DASH_LANDING = (250.0, 300.0)
+GAP_DASH_FRAMES = 16
 TRAIL_GOAL_RADIUS = 250.0
 # A press of attack, special, cast or dash locks or carries movement for a
 # while; no stall is inferred and no floor learnt until this many bridge
@@ -99,6 +105,10 @@ class Navigator:
         self._route_intent: int | None = None  # 0-based sector the route serves
         self._suppress = 0
         self._stalls = 0
+        self._failed_anchors: set = set()
+        self._next_gap_dash = -1
+        self._route_from_trail = False
+        self._route_anchor: tuple[float, float] = (0.0, 0.0)
         self._last_waypoint: tuple[float, float] | None = None  # last waypoint reached or passed
         self.rerouted = False      # whether the last adjust changed the movement
 
@@ -124,6 +134,7 @@ class Navigator:
         edges = self._graphs.setdefault(room, {})
         if room != self._room:
             self._room, self._last_position, self._route, self._suppress = room, None, [], 0
+            self._failed_anchors = set()
             self._last_move, self._last_intent, self._lock_until = 0, 0, -1
         # Motion right after a swing, dash or hit (knockback) is not walking:
         # it neither shows a wall nor proves floor.
@@ -153,7 +164,10 @@ class Navigator:
                     # may cross a wall the grid could not see (a cell can
                     # straddle a thin wall): count it, and do not re-plan at once.
                     source = self._last_waypoint or position
-                    if walkgraph.cell(*position) == walkgraph.cell(*source):  # stalled on that very link
+                    if self._route_from_trail:
+                        # A trail stretch that stalls is not tried from here again.
+                        self._failed_anchors.add(walkgraph.cell(*self._route_anchor))
+                    elif walkgraph.cell(*position) == walkgraph.cell(*source):  # stalled on that very link
                         walkgraph.block(edges, source, self._route[0])
                     self._route, self._suppress = [], SUPPRESS_DECISIONS
                 else:  # moving, or one rooted decision: keep following the route
@@ -168,7 +182,19 @@ class Navigator:
             if (not self._route and self._stalls >= STALLS_TO_PLAN and not self._suppress and self._last_intent
                     and _sector_gap(sector, self._last_intent - 1) <= 1):
                 route = self._plan(edges, position, sector, blocked, self._trails.get(self._room) or [])
+                if not route:
+                    self._suppress = SUPPRESS_DECISIONS  # no route: do not search again every decision
+                    dash = self._gap_dash(edges, position, sector, blocked, frame)
+                    if dash is not None:
+                        self.rerouted = True
+                        self._last_position, self._last_frame, self._last_hp = position, frame, hp
+                        self._last_intent, self._last_move = intent, 0
+                        self._lock_until = frame + LOCK_FRAMES
+                        out = action.copy()
+                        out[0], out[1] = dash + 1, DASH
+                        return out
                 if route:
+                    self._route_anchor = route[0]
                     self._route, self._route_intent, self._last_waypoint = route, sector, position
                     self._stalls = 0  # the detour's own stalls count from here
                     applied = _sector_towards(position, route[0]) + 1
@@ -181,6 +207,19 @@ class Navigator:
         out = action.copy()
         out[0] = applied
         return out
+
+    def _gap_dash(self, edges: dict, position: tuple[float, float], sector: int, blocked, frame: int) -> int | None:
+        """A sector within one of `sector` whose dash lands on known floor
+        clear of hazards, or None. Rate-limited to the dash recharge."""
+        if frame < self._next_gap_dash:
+            return None
+        for candidate in (sector, (sector - 1) % AIM_SECTORS, (sector + 1) % AIM_SECTORS):
+            dx, dy = _direction(candidate)
+            landing = [walkgraph.cell(position[0] + dx * d, position[1] + dy * d) for d in GAP_DASH_LANDING]
+            if all(c in edges and c not in blocked for c in landing):
+                self._next_gap_dash = frame + GAP_DASH_FRAMES
+                return candidate
+        return None
 
     def _advance(self, position: tuple[float, float], previous: tuple[float, float] | None = None) -> None:
         """Drop waypoints reached, or passed along the route (the hero is
@@ -225,13 +264,16 @@ class Navigator:
         # across. Far goals too: the point ahead can lie in a pit.
         for distance in TRAIL_GOAL_DISTANCES if trails else ():
             goal = (position[0] + dx * distance, position[1] + dy * distance)
-            route = walkgraph.trail_route(trails, position, goal, goal_radius=TRAIL_GOAL_RADIUS, blocked=blocked)
-            length = sum(math.dist(a, b) for a, b in zip([position, *route], route))
-            # The trail must actually get the hero most of the way, not end
-            # beside him at the edge of the goal radius.
-            if (route and length <= MAX_ROUTE_FACTOR * distance
-                    and _progress(position, route[-1], sector) >= 0.6 * distance):
+            # The trail must get the hero most of the way, not end beside him
+            # at the edge of the goal radius; both limits apply in the scan.
+            route = walkgraph.trail_route(
+                trails, position, goal, goal_radius=TRAIL_GOAL_RADIUS, blocked=blocked, direction=(dx, dy),
+                min_progress=0.6 * distance, max_length=MAX_ROUTE_FACTOR * distance,
+                avoid_anchors=self._failed_anchors)
+            if route:
+                self._route_from_trail = True
                 return route
+        self._route_from_trail = False
         for distance in GOAL_DISTANCES:
             goal = (position[0] + dx * distance, position[1] + dy * distance)
             path = walkgraph.plan(edges, *position, *goal, goal_radius=GOAL_RADIUS, spacing=WAYPOINT_SPACING,

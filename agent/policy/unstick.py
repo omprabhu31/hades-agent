@@ -80,7 +80,12 @@ class UnstickPolicy:
         return bool(getattr(self.base, "reflex_movement", False))
 
     def note_applied_movement(self, movement: int) -> None:
-        """The env changed the movement after this wrapper (navigation)."""
+        """The env changed the movement after this wrapper (navigation).
+        Progress is then measured along the movement actually sent (review:
+        a detour north round a pit showed no progress east)."""
+        if self._trail and movement:
+            position, _ = self._trail[-1]
+            self._trail[-1] = (position, int(movement))
         note = getattr(self.base, "note_applied_movement", None)
         if note is not None:
             note(int(movement))
