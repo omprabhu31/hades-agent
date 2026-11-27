@@ -109,6 +109,7 @@ def load(path: Path = GRAPH_FILE) -> dict:
 # large and their rows give only a centre.
 _PLATE_CLEARANCE = 120.0
 _LAVA_CLEARANCE = 150.0
+_BLAST_CLEARANCE = 450.0  # the largest fuse blast (BlastCubeFusedRegenerating, heuristic._in_blast)
 
 
 def hazard_cells(obs: dict) -> set:
@@ -123,7 +124,10 @@ def hazard_cells(obs: dict) -> set:
         kind = hazard_class(unit)
         if unit.get("x") is None or unit.get("y") is None or unit.get("disabled"):
             continue
-        radius = _PLATE_CLEARANCE if kind == "plate" else _LAVA_CLEARANCE if kind == "lava" else None
+        name = unit.get("name") or ""
+        lit = kind == "fuse" and (unit.get("fusing") or name.startswith(("BloodMine", "ImpulseMine")))
+        radius = (_PLATE_CLEARANCE if kind == "plate" else _LAVA_CLEARANCE if kind == "lava"
+                  else _BLAST_CLEARANCE if lit else None)
         if radius is None:
             continue
         cx, cy = cell(unit["x"], unit["y"])

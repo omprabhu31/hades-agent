@@ -90,6 +90,11 @@ class UnstickPolicy:
         if note is not None:
             note(int(movement))
 
+    def note_applied_button(self, button: int) -> None:
+        note = getattr(self.base, "note_applied_button", None)
+        if note is not None:
+            note(int(button))
+
     def _note_applied(self, action: np.ndarray) -> None:
         # Tell the base policy which movement was actually sent, so its wall
         # inference does not blame its own (overridden) choice (review).

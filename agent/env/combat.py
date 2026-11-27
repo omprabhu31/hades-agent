@@ -365,13 +365,14 @@ class HadesCombatEnv(gym.Env):
         outcome = None if after is None else _outcome(before, after)
         applied_action = None
         if after is not None and outcome is None:
-            # The policy's own action is what it chose and what the history
-            # records; the navigator may only re-route its movement.
+            # The navigator may re-route the movement or add a gap dash. The
+            # history records what was sent (review: a forced dash must show
+            # in the dash recency); PPO still learns from its sampled action.
             applied = action if self._navigator is None else self._navigator.adjust(
                 action, after.visible, frame=after.frame, paused=self.navigation_paused)
             self.controller.apply(decode_action(applied, self.window_size))
             applied_action = [int(value) for value in applied]
-            self._encoder.record_action(action)
+            self._encoder.record_action(applied)
 
             # Count from the end of apply, so pre-action frames do not shorten
             # the decision interval when the game runs faster than the agent.

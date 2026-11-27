@@ -111,9 +111,13 @@ def policy_episode(policy):
             reroutes += bool(info.get("rerouted"))
             paused += env.navigation_paused
             info["navigation"] = {"rerouted_steps": reroutes, "paused_steps": paused}
+            applied = info.get("applied_action")
             note = getattr(policy, "note_applied_movement", None)
-            if note is not None and info.get("applied_action") is not None:
-                note(info["applied_action"][0])
+            if note is not None and applied is not None:
+                note(applied[0])
+            note = getattr(policy, "note_applied_button", None)
+            if note is not None and applied is not None and int(applied[1]) != int(action[1]):
+                note(applied[1])
             after_step(info)
             total += r
             steps += 1

@@ -19,9 +19,12 @@ import json
 import math
 from pathlib import Path
 
+from agent.env.observations import visible_hud
 from agent.macro import walkgraph
 
 ROOT = Path(__file__).resolve().parents[1]
+# Walking covers ~27 units per 0.05 s frame; a dash ~70 (300-400 in 0.21 s).
+WALK_UNITS_PER_FRAME = 40.0
 OUT = ROOT / "runtime" / "door_routes.json"
 
 
@@ -43,7 +46,7 @@ def routes_from_log(path: Path, seconds: float, spacing: float, graphs: dict | N
     every stay's hero path to graphs[room] (walk graph edges)."""
     found: dict[str, list[tuple[float, float]]] = {}
     room, trail, doors, stay = None, [], [], []
-    last_frame, seen_events = None, set()
+    last_frame, last_position, last_hp = None, None, None
     with path.open() as handle:
         for line in handle:
             try:
@@ -74,21 +77,19 @@ def routes_from_log(path: Path, seconds: float, spacing: float, graphs: dict | N
             hero = obs.get("hero") or {}
             if hero.get("x") is None or hero.get("y") is None:
                 continue
-            # Only walking makes a link or a trail: break at a dash or a hit
-            # (both move the hero in ways walking cannot repeat, e.g. across
-            # A_Combat08A's gap) and at gaps in the log (review).
-            info = (message.get("d") or {}).get("info") or {}
+            # Only walking makes a link or a trail: break where the visible
+            # motion is faster than walking (a dash or knockback, e.g. across
+            # A_Combat08A's gap), where the visible HP bar drops, and at gaps
+            # in the log. Visible information only (review: not the ledger).
             frame = message.get("f")
-            events = {("dash", e.get("t"), e.get("id")) for e in info.get("heroFires") or []
-                      if isinstance(e, dict) and e.get("weapon") == "RushWeapon"}
-            events |= {("hit", e.get("t"), e.get("amount")) for e in info.get("heroDamage") or [] if isinstance(e, dict)}
-            fresh = events - seen_events
-            seen_events |= events
-            if len(seen_events) > 5000:
-                seen_events = set(events)
+            position = (float(hero["x"]), float(hero["y"]))
+            hp = visible_hud(obs).get("hp")
             gap = last_frame is not None and frame is not None and frame - last_frame > 3
-            last_frame = frame
-            if (fresh or gap) and stay and stay[-1] is not None:
+            fast = (last_position is not None and frame is not None and last_frame is not None and frame > last_frame
+                    and math.dist(position, last_position) / (frame - last_frame) > WALK_UNITS_PER_FRAME)
+            hurt = hp is not None and last_hp is not None and hp < last_hp
+            last_frame, last_position, last_hp = frame, position, hp
+            if (gap or fast or hurt) and stay and stay[-1] is not None:
                 stay.append(None)
             stay.append((float(hero["x"]), float(hero["y"])))
             lit = [d for d in obs.get("doors") or [] if d.get("lit")]

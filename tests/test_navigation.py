@@ -170,3 +170,22 @@ def test_dashes_over_a_gap_to_known_floor_when_no_walking_route_exists():
     # Not again before the dash recharges.
     for frame in (6, 8, 10):
         assert nav.adjust([EAST, IDLE, 0], obs(125, 25), frame=frame)[1] == IDLE
+
+
+def test_a_dash_the_policy_sent_also_waits_out_the_gap_dash():
+    edges: dict = {}
+    walkgraph.add_path(edges, [(x, 25) for x in range(25, 126, 50)])
+    walkgraph.add_path(edges, [(x, 25) for x in range(325, 526, 50)])
+    nav = Navigator({"Room": edges}, {})
+    nav.adjust([EAST, DASH, 0], obs(125, 25), frame=0)  # the policy's own dodge spends the charge
+    nav.adjust([EAST, IDLE, 0], obs(125, 25), frame=10)
+    nav.adjust([EAST, IDLE, 0], obs(125, 25), frame=12)
+    assert nav.adjust([EAST, IDLE, 0], obs(125, 25), frame=14)[1] == IDLE  # recharging
+    assert nav.adjust([EAST, IDLE, 0], obs(125, 25), frame=40)[1] in (IDLE, DASH)
+
+
+def test_hazard_cells_cover_lit_fuses_and_mines():
+    lit = {"breakables": [{"name": "BlastCubeFused", "x": 1000, "y": 1000, "fusing": True}]}
+    assert walkgraph.cell(1300, 1000) in walkgraph.hazard_cells(lit)
+    unlit = {"breakables": [{"name": "BlastCubeFused", "x": 1000, "y": 1000}]}
+    assert walkgraph.hazard_cells(unlit) == set()

@@ -326,6 +326,14 @@ class HeuristicPolicy:
         """A wrapper (UnstickPolicy) replaced this decision's movement."""
         self._previous_move = int(movement)
 
+    def note_applied_button(self, button: int) -> None:
+        """The env sent a different button (the navigator's gap dash): track
+        the dash charge and the held key as if this policy had pressed it
+        (review: otherwise its next dodge was a held key and spent nothing)."""
+        if button == DASH and self._previous_button != DASH:
+            self._dash_wait = self.config.dash_cooldown_steps - 1
+        self._previous_button = int(button)
+
     def _note_stall(self, cue: tuple, position: tuple[float, float] | None) -> None:
         """Remember, for the rest of this cue, a walk that made no progress.
 

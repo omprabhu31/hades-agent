@@ -498,3 +498,12 @@ def test_unstick_measures_progress_along_the_applied_movement():
         moves.append(int(policy.act({"hero": {"x": 0, "y": -50 * step}})[0]))
         policy.note_applied_movement(3)  # the navigator sent north, and north is where he went
     assert moves == [1] * 6  # a detour making progress is not an obstacle
+
+
+def test_a_dash_the_env_sent_counts_against_the_heuristic_charge():
+    policy = HeuristicPolicy()
+    policy.act(scene((400, 0)))
+    policy.note_applied_button(DASH)  # the navigator's gap dash
+    obs = scene((200, 0))
+    obs["enemies"][0].update(id=1, windup={"name": "EnemyWretchThugAttackCharge", "ago": 0.05})
+    assert policy.act(obs)[1] == IDLE  # no charge: walk the dodge
