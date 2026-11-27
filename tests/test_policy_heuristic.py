@@ -384,3 +384,20 @@ def test_boss_room_punish_respects_the_add_range():
     assert policy.act(obs)[2] == 0  # stays on the boss
     obs["enemies"][1]["y"] = 200 - 240  # 240 away: inside the add range, and the punish window is open
     assert policy.act(obs)[2] == 2
+
+
+def test_circles_a_bomber_between_swings_and_switches_side():
+    policy = HeuristicPolicy()
+    obs = scene((200, 0))
+    obs["enemies"][0]["name"] = "BloodlessGrenadierElite"
+    moves = []
+    for _ in range(12):
+        for unit in (obs["hero"], obs["enemies"][0]):
+            unit["y"] -= 10  # the strafe makes progress
+        moves.append(int(policy.act(obs)[0]))
+    assert set(moves[:9]) == {3}  # north (aim east + 90 degrees)
+    assert moves[9:] == [7, 7, 7]  # the tenth decision switches side
+    # A Witch at the same range is still fought standing.
+    obs = scene((200, 0))
+    obs["enemies"][0]["name"] = "LightRanged"
+    assert HeuristicPolicy().act(obs)[0] == 0

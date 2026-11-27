@@ -191,6 +191,9 @@ class HeuristicPolicy:
         self._dash_wait = 0
         self._previous_move = 0
         self._walk_cue: tuple | None = None
+        self._strafe_side = 1
+        self._strafe_steps = 0
+        self._strafe_move = 0
         self._failed_moves: set[int] = set()
         self._recovery_target: tuple | None = None
         self._piercing_wave = False
@@ -526,6 +529,22 @@ class HeuristicPolicy:
         elif distance > config.preferred_max or not facing_target:
             # Movement turns Zagreus if his body is still facing away.
             movement = toward
+        elif enemy_threat_class(target[3]) == "bomber":
+            # Circle a bomber instead of standing still between swings. The
+            # elite's cluster mortar fires only with the hero within 300, after
+            # a 0.5 s wind-up drawn as its idle pose, and lands three bombs
+            # round where he stood (WeaponData.lua BloodlessGrenadierCluster;
+            # live 2026-11-27: 72 of 108 damage in the fatal mini-boss fight,
+            # most with no visible cue). Switch side every 10 decisions or at
+            # once when a wall stops the strafe.
+            self._strafe_steps += 1
+            if self._strafe_steps >= 10 or (
+                    position is not None and self._previous_position is not None
+                    and self._previous_move == self._strafe_move and self._strafe_move
+                    and math.dist(position, self._previous_position) < 5):
+                self._strafe_side, self._strafe_steps = -self._strafe_side, 0
+            movement = (aim + _QUARTER_TURN * self._strafe_side) % AIM_SECTORS + 1
+            self._strafe_move = movement
 
         wave_reach = 1050 if self._piercing_wave else 0
         if distance <= config.attack_range and facing_target and self._attack_cooldown == 0:
