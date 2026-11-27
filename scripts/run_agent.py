@@ -33,6 +33,21 @@ from agent.runs import RunRecorder
 
 
 HOUSE_ROUTE = {"DeathArea": "DeathAreaBedroom", "DeathAreaBedroom": "RoomPreRun", "RoomPreRun": "run"}
+# Open floor between the Great Hall's furniture, from the hero path of a
+# successful walk to the bedroom door (live 2026-11-27, runtime/logs/live025).
+# From the Achilles side of the hall the straight line to that door crosses
+# Cerberus and Hades's desk and the walker wedged by the locked door.
+HOUSE_WAYPOINTS = {("DeathArea", "DeathAreaBedroom"): [(2830.0, 5040.0), (3670.0, 4720.0), (4570.0, 4540.0)]}
+
+
+def house_waypoints(house_map, target, hx, hy, ex, ey):
+    """Corridor points to visit, in order, before the exit: every point that is
+    closer to the exit than the hero is (the ones behind him are skipped)."""
+    points = HOUSE_WAYPOINTS.get((house_map, target)) or []
+    if not points or hx is None:
+        return []
+    hero_to_exit = (ex - hx) ** 2 + (ey - hy) ** 2
+    return [pt for pt in points if (ex - pt[0]) ** 2 + (ey - pt[1]) ** 2 < hero_to_exit]
 
 
 class EpisodeMetrics:
@@ -261,6 +276,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                     hx, hy = macro.hero_xy()
                     ex = min(exits, key=lambda e: (e["x"] - hx) ** 2 + (e["y"] - hy) ** 2)
                     print("House:", house.get("map"), "->", want, flush=True)
+                    for wx, wy in house_waypoints(house.get("map"), nxt, hx, hy, ex["x"], ex["y"]):
+                        macro.walk_with_detours(wx, wy, radius=150, timeout=10)
                     macro.walk_with_detours(ex["x"], ex["y"], radius=110, timeout=20)
                     macro.interact()
                     if want == "run":
