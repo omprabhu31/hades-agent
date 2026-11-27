@@ -16,6 +16,13 @@ class MacroError(RuntimeError):
 MAX_PICKUP_TRIES = 3
 
 
+def ring_points(tx: float, ty: float, hx: float, hy: float, radius: float = 320.0, count: int = 8):
+    """Points on a circle round a target, nearest to the hero first."""
+    points = [(tx + radius * math.cos(2 * math.pi * k / count), ty + radius * math.sin(2 * math.pi * k / count))
+              for k in range(count)]
+    return sorted(points, key=lambda p: (p[0] - hx) ** 2 + (p[1] - hy) ** 2)
+
+
 def collectable_pickups(obs: dict) -> list[dict]:
     """Pickups the macro should walk to. Shop wares cost Obols and there is no
     shop buyer yet (synthesis A7), so in a shop room only items that block the
@@ -274,6 +281,17 @@ class Macro:
             if hx is not None:
                 for wx, wy in detour_points(hx, hy, door["x"], door["y"]):
                     self.walk_to(wx, wy, radius=100, timeout=4)
+                    self.walk_to(door["x"], door["y"], radius=120, timeout=6)
+                    if close_enough():
+                        break
+        if not close_enough():
+            # Second fallback: approach the door from another side. Live
+            # 2026-11-27 (A_Combat08A) the door was reachable from the left but
+            # a wall blocked the right, where the flanking detours all lay.
+            hx, hy = self.hero_xy()
+            if hx is not None:
+                for wx, wy in ring_points(door["x"], door["y"], hx, hy):
+                    self.walk_to(wx, wy, radius=100, timeout=5)
                     self.walk_to(door["x"], door["y"], radius=120, timeout=6)
                     if close_enough():
                         break

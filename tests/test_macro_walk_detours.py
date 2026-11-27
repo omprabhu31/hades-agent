@@ -65,3 +65,13 @@ def test_optional_pickup_is_dropped_after_three_failed_walks():
     for _ in range(5):
         assert macro.collect_pickups() == 0
     assert len(walks) == 3
+
+
+def test_ring_points_circle_the_door_nearest_first():
+    import math
+    from agent.macro.driver import ring_points
+    points = ring_points(0, 0, 1000, 0)
+    assert len(points) == 8
+    assert all(abs(math.hypot(x, y) - 320) < 1e-6 for x, y in points)
+    assert points[0] == (320.0, 0.0)  # the side the hero is on comes first
+    assert points[-1][0] < 0  # the far side is tried last
