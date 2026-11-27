@@ -92,6 +92,35 @@ local function loc(id)
 end
 
 local function round1(x) if x == nil then return nil end return math.floor(x * 10 + 0.5) / 10 end
+local function now() return _worldTime or 0 end
+local function ageOf(t) return math.floor((now() - t) * 100 + 0.5) / 100 end
+local function liveId(id)
+  return id ~= nil and IdExists ~= nil and IdExists({ Id = id }) == true
+end
+
+-- These map types spawn with the full graphic (Game/Obstacles/Gameplay.sjson).
+-- Only the presentation calls change a fountain between full and empty.
+local FountainKinds = {
+  HealthFountain = "fountain", HealthFountainAsphodel = "fountain",
+  HealthFountainElysium = "fountain", HealthFountainStyx = "fountain",
+  PoisonCureFountainStyx = "curePool",
+}
+local FountainGraphics = {
+  HealthFountainEmpty = false, HealthFountainEmptyAsphodel = false,
+  HealthFountainEmptyElysium = false, HealthFountainEmptyStyx = false,
+  HealthFountainFull = true, HealthFountainFullAsphodel = true,
+  HealthFountainFullElysium = true, HealthFountainFullStyx = true,
+  PoisonCureFountainEmpty = false, PoisonCureFountainFull = true,
+}
+-- Game/Units/Enemies.sjson: invisible tiles and units with no body graphic.
+local UndrawnUnits = {
+  LavaTile = true, LavaTileTriangle01 = true, LavaTileTriangle02 = true,
+  HarpySupportUnit = true, PassiveRoomWeapon = true,
+  ZeusUpgradeRoomWeapon = true, PoseidonUpgradeRoomWeapon = true,
+  AthenaUpgradeRoomWeapon = true, AphroditeUpgradeRoomWeapon = true,
+  ArtemisUpgradeRoomWeapon = true, AresUpgradeRoomWeapon = true,
+  DionysusUpgradeRoomWeapon = true, DemeterUpgradeRoomWeapon = true,
+}
 
 local function ceil(x) if x == nil then return nil end return math.ceil(x) end
 local function frac2(a, b)
@@ -128,7 +157,11 @@ function Sections.hero(obs, info, run)
     h.callPipPartial = frac2(hero.SuperMeter % hero.SuperCost, hero.SuperCost)
     info.superMeter = hero.SuperMeter
   end
-  h.onLava = hero.OnLava == true
+  local anchors = ScreenAnchors or {}
+  h.lava = not hero.IsDead and anchors.LavaVignette ~= nil
+  h.poisoned = not hero.IsDead and anchors.PoisonVignette ~= nil
+  h.petrified = not hero.IsDead and AB.Petrified == hero
+  h.targeted = not hero.IsDead and AB.HeroTargeted(hero)
   if GetEquippedWeapon ~= nil then h.weapon = GetEquippedWeapon() end
   local traits = {}
   for _, t in ipairs(hero.Traits or {}) do
@@ -144,6 +177,7 @@ function Sections.hero(obs, info, run)
                          "callPips", "callPipPartial", "traits" }) do h[k] = nil end
   end
   obs.hero = h
+  info.hero = { onLava = hero.OnLava == true }
   info.heroHealth = hero.Health
 end
 
@@ -167,24 +201,26 @@ function Sections.units(obs, info, run)
   local allied = HeroData and HeroData.DefaultHero and HeroData.DefaultHero.HeroAlliedUnits or {}
   local exact = {}
   for id, e in pairs(ActiveEnemies or {}) do
-    if e ~= nil and not e.IsDead then
+    if not e.IsDead and not UndrawnUnits[e.Name] then
       local ex, ey = loc(id)
       if ex ~= nil then
         local name = tostring(e.Name)
-        if e.ToggleTrap then
-          traps[#traps + 1] = { id = id, name = name, x = round1(ex), y = round1(ey),
-                                disabled = (e.AIDisabled or e.DisableAIWhenReady) == true,
-                                firedAgo = AB.FiredAgo(id) }
-          AB.VisibleAttackers[id] = true
-        elseif e.HideHealthBar or name:sub(1, 9) == "Breakable" then
-          breakables[#breakables + 1] = { id = id, x = round1(ex), y = round1(ey) }
-        elseif e.IsInvisible then
+        if e.IsInvisible then
+          AB.UnitCues[e], AB.TargetMarkers[e] = nil, nil
           -- Faded to alpha 0 (EnemyInvisibility, EnemyAI.lua:3644-3662), e.g.
           -- Hades in phase 1: not on screen, so position is reward/log only.
           info.invisibleEnemies = info.invisibleEnemies or {}
           info.invisibleEnemies[#info.invisibleEnemies + 1] = { id = id, name = name, x = round1(ex), y = round1(ey) }
           -- Keep it in the reward's health table, or vanishing would read as a kill.
           exact[#exact + 1] = { id = id, hp = e.Health, armor = e.HealthBuffer }
+        elseif e.ToggleTrap or name == "DartTrapEmitter" then
+          traps[#traps + 1] = { id = id, name = name, x = round1(ex), y = round1(ey),
+                                disabled = (e.AIDisabled or e.DisableAIWhenReady) == true,
+                                firedAgo = AB.FiredAgo(id) }
+          AB.VisibleAttackers[id] = true
+        elseif e.HideHealthBar or name:sub(1, 9) == "Breakable" then
+          breakables[#breakables + 1] = { id = id, x = round1(ex), y = round1(ey), name = name,
+                                          fusing = AB.Fusing(e) }
         elseif not e.Charmed and not allied[name] then
           local u = { id = id, name = name, x = round1(ex), y = round1(ey), angle = angle(id),
                       boss = (e.IsBoss or e.UseBossHealthBar) == true }
@@ -213,10 +249,28 @@ function Sections.units(obs, info, run)
             u.eliteAttrs = attrs
           end
           u.firedAgo = AB.FiredAgo(id)
+          u.windup = AB.Windup(e)
+          local anchors = EnemyHealthDisplayAnchors or {}
+          local pips = 0
+          if liveId(anchors[id]) then
+            for _, pip in pairs(anchors[id.."storedAmmo"] or {}) do
+              if liveId(pip.Id) then pips = pips + 1 end
+            end
+          end
+          if pips > 0 then u.storedAmmo = pips end
           AB.VisibleAttackers[id] = true
           enemies[#enemies + 1] = u
           exact[#exact + 1] = { id = id, hp = e.Health, armor = e.HealthBuffer }
         end
+      end
+    end
+  end
+  for id, o in pairs(MapState and MapState.ActiveObstacles or {}) do
+    if not (ActiveEnemies and ActiveEnemies[id]) and o.HideHealthBar and o.MaxHealth
+      and o.MaxHealth > 0 and not o.IsDead and not o.IsInvisible and liveId(id) then
+      local x, y = loc(id)
+      if x ~= nil then
+        breakables[#breakables + 1] = { id = id, x = round1(x), y = round1(y), name = o.Name }
       end
     end
   end
@@ -225,6 +279,22 @@ function Sections.units(obs, info, run)
   -- come from units with no drawn cue (review 016): logging only, never obs.
   info.shots = AB.RecentShots()
   info.enemyHealth = exact  -- hidden exact values, reward only
+end
+
+function Sections.interactables(obs)
+  local items = {}
+  obs.interactables = items
+  local prompts = ScreenAnchors and ScreenAnchors.UsePrompts or {}
+  for id, o in pairs(MapState and MapState.ActiveObstacles or {}) do
+    local kind = FountainKinds[o.Name]
+    if kind and not o.IsDead and not o.IsInvisible and liveId(id) then
+      local x, y = loc(id)
+      if x ~= nil then
+        items[#items + 1] = { id = id, kind = kind, name = o.Name, x = round1(x), y = round1(y),
+                              ready = AB.FountainReady[id] ~= false, usePrompt = liveId(prompts[id]) }
+      end
+    end
+  end
 end
 
 -- Exit doors: position always; the reward only once the icon is lit (section 4).
@@ -291,22 +361,36 @@ function Sections.screens(obs, info, run)
   end
   table.sort(open)
   obs.screens = open
-  if ActiveScreens ~= nil and ActiveScreens.BoonMenu and ScreenAnchors ~= nil and ScreenAnchors.ChoiceScreen ~= nil then
+  if obs.screen ~= "PauseScreen" and ActiveScreens and ActiveScreens.BoonMenu
+    and ScreenAnchors and ScreenAnchors.ChoiceScreen then
     local screen = ScreenAnchors.ChoiceScreen
     local comps = screen.Components or {}
     local options = {}
     for i = 1, 6 do
-      local b = comps["PurchaseButton" .. i]
-      if b ~= nil then
+      local key = "PurchaseButton" .. i
+      local b = comps[key]
+      if b ~= nil and liveId(b.Id) then
         local bx, by = loc(b.Id)
         local trait = b.Data and (b.Data.Name or b.Data.ItemName) or b.UpgradeName
         local opt = b.LootData and b.LootData.UpgradeOptions and b.LootData.UpgradeOptions[i]
         local locked = opt ~= nil and opt.Blocked == true  -- drawn greyed out (UpgradeChoice.lua:290)
-        options[#options + 1] = { index = i, name = trait, god = b.UpgradeName, type = b.Type,
-                                  rarity = b.Data and b.Data.Rarity, locked = locked, x = round1(bx), y = round1(by) }
+        local frame = comps[key.."Frame"]
+        local row = { index = i, name = trait, god = b.UpgradeName, type = b.Type,
+                      rarity = b.Data and b.Data.Rarity, locked = locked, x = round1(bx), y = round1(by),
+                      duo = frame ~= nil and liveId(frame.Id) and AB.DuoFrames[frame.Id] == true }
+        local exchange, exchangeFrame = comps[key.."ExchangeIcon"], comps[key.."ExchangeIconFrame"]
+        if b.Data and b.Data.TraitToReplace and exchange and liveId(exchange.Id)
+          and exchangeFrame and liveId(exchangeFrame.Id) then
+          row.replaces = { name = b.Data.TraitToReplace, rarity = b.Data.OldRarity }
+        end
+        if b.Type == "TransformingTrait" then row.blessing = AB.ChaosTitles[b.Id] end
+        options[#options + 1] = row
       end
     end
     obs.boonMenu = { subject = screen.SubjectName, options = options }
+    local reroll = comps.RerollPanel
+    local label = reroll and liveId(reroll.Id) and AB.RerollLabels[reroll.Id]
+    if label then obs.boonMenu.reroll = { cost = label.amount, usable = label.affordable } end
   end
 end
 
@@ -397,7 +481,19 @@ function Sections.mirror(obs, info, run)
   local screen = anchors.LevelUpScreen
   if not (ActiveScreens and ActiveScreens.MetaUpgrade and screen and screen.KeepOpen) then return end
   local comps = screen.Components
-  local menu = { upgrades = {} }
+  local menu = { upgrades = {}, unlockButtons = {} }
+  local keySubtitle = comps.SubTitleKeys
+  if not screen.ReadOnly and keySubtitle and liveId(keySubtitle.Id) then
+    menu.keys = AB.KeySubtitles[keySubtitle.Id]
+  end
+  local unlock = comps.UnlockNextPanelButton
+  if not screen.ReadOnly and unlock and liveId(unlock.Id) then
+    local label = AB.UnlockLabels[unlock.Id]
+    local x, y = loc(unlock.Id)
+    if label and x ~= nil and y ~= nil then
+      menu.unlockButtons[1] = { x = round1(x), y = round1(y), cost = label.amount, affordable = label.affordable }
+    end
+  end
   if comps.SubTitle then
     -- MetaUpgrades.lua:216-221, 1133-1139.
     menu.darkness = resources.MetaPoints or 0
@@ -579,7 +675,7 @@ function Sections.houseGifts(obs, info, run)
   obs.awardMenu = menu
 end
 
-local SectionOrder = { "hero", "room", "units", "doors", "pickups", "screens", "house", "mirror", "houseGifts" }
+local SectionOrder = { "hero", "room", "units", "interactables", "doors", "pickups", "screens", "house", "mirror", "houseGifts" }
 
 -- Builds the observation. Everything in obs is on screen for a human;
 -- hidden values go in info (reward and logging only, AGENTS.md rule 5).
@@ -608,6 +704,7 @@ function AB.Snapshot()
     end
   end
   info.depth = run.RunDepthCache
+  AB.HeroLedger(info)
   return obs, info
 end
 
@@ -687,26 +784,257 @@ function AB.Loop(gen)
   end
 end
 
--- Wrap a game function to emit an event first; the original always runs
--- with the same arguments and its results are returned unchanged.
-local function hook(name, kind, describe)
+-- The observer sees the original arguments. A before observer can pass one
+-- captured value to the after observer. Leave game errors and nil returns intact.
+local function observe(name, before, after, cleanup)
   local base = _G[name]
   if type(base) ~= "function" or AB["hooked_" .. name] then return end
   AB["hooked_" .. name] = true
   _G[name] = function(...)
-    local args = { ... }
-    pcall(function() AB.Emit("event", { type = kind, detail = describe and describe((table.unpack or unpack)(args)) or nil }) end)
-    return base(...)
+    local ok, captured
+    if before then ok, captured = pcall(before, ...) end
+    if cleanup then
+      -- Lua 5.2 pcall is yieldable. Unwind our temporary context even if
+      -- the game raises, and rethrow the original error object.
+      local result = table.pack(pcall(base, ...))
+      if ok then pcall(cleanup, captured, result[1], ...) end
+      if not result[1] then error(result[2], 0) end
+      return table.unpack(result, 2, result.n)
+    end
+    if not after then return base(...) end
+    local result = table.pack(base(...))
+    if ok == false then captured = nil end
+    pcall(after, captured, ...)
+    return table.unpack(result, 1, result.n)
   end
+end
+
+local function hook(name, kind, describe)
+  observe(name, function(...)
+    AB.Emit("event", { type = kind, detail = describe and describe(...) or nil })
+  end)
 end
 
 hook("StartNewRun", "run_start")
 hook("StartRoom", "room_start", function(run, room) return { room = room and room.Name } end)
 hook("DoUnlockRoomExits", "room_cleared", function(run, room) return { room = room and room.Name } end)
-hook("KillEnemy", "enemy_killed", function(victim) return { name = victim and victim.Name, boss = victim and victim.IsBoss == true } end)
-hook("KillHero", "hero_died")
+hook("KillEnemy", "enemy_killed", function(victim)
+  if victim then
+    AB.UnitCues[victim], AB.TargetMarkers[victim] = nil, nil
+  end
+  return { name = victim and victim.Name, boss = victim and victim.IsBoss == true }
+end)
+hook("KillHero", "hero_died", function()
+  AB.Petrified, AB.TargetMarkers = nil, {}
+end)
 hook("RecordRunCleared", "run_cleared")
 hook("LeaveRoom", "leave_room")
+
+-- EnemyAI.lua draws these in AttackOnce and RamAILoop. An idle graphic is
+-- never a wind-up, even when the game also uses it in PreAttackAnimation.
+local function windupNames()
+  local sources, idle, names = {}, {}, {}
+  for _, weapon in pairs(WeaponData or {}) do
+    if weapon.AIData then sources[#sources + 1] = weapon.AIData end
+  end
+  for _, enemy in pairs(EnemyData or {}) do
+    sources[#sources + 1] = enemy.DefaultAIData or enemy
+  end
+  for _, data in ipairs(sources) do
+    if type(data.IdleAnimation) == "string" then idle[data.IdleAnimation] = true end
+  end
+  local fields = { PreAttackAnimation = "pose", PreAttackFx = "fx", AttackWarningAnimation = "warning" }
+  for _, data in ipairs(sources) do
+    for field, kind in pairs(fields) do
+      local name = data[field]
+      if type(name) == "string" and not idle[name] and not name:lower():find("idle", 1, true) then
+        local kinds = names[name] or {}
+        kinds[kind] = true
+        names[name] = kinds
+      end
+    end
+  end
+  return names
+end
+local WindupNames = windupNames()
+local WindupPriority = { "warning", "fx", "pose" }
+-- Self-expiring overlays use their rendered asset lifetime (Game/Animations/Fx.sjson).
+-- LobWarningDecal and ShieldCharge chain into loops stopped by the game.
+local FxLifetime = {
+  CastDustBullRushLeft = 1 / 60 + 35 / 30,
+  DevotionPreAttackBase_Demeter = 1, DevotionPreAttackBase_Poseidon = 1,
+  FallingCrusherShadow = 0.5,
+  HadesSpinPreview = 0.6, TheseusSpinPreview = 0.6,
+  ThanatosCast = 0.5, ThanatosCastLong = 1.25, TheseusPetalShower = 5,
+}
+
+local function resetCues()
+  AB.UnitCues = setmetatable({}, { __mode = "k" })
+  AB.TargetMarkers = setmetatable({}, { __mode = "k" })
+  AB.Petrified = nil
+  AB.FountainReady, AB.DuoFrames, AB.ChaosTitles = {}, {}, {}
+  AB.KeySubtitles, AB.UnlockLabels, AB.RerollLabels = {}, {}, {}
+end
+resetCues()
+
+local function activeEnemy(id)
+  local enemy = ActiveEnemies and ActiveEnemies[id]
+  if enemy and not enemy.IsDead and not enemy.IsInvisible and not UndrawnUnits[enemy.Name] then return enemy end
+end
+
+function AB.Windup(enemy)
+  local cues = AB.UnitCues[enemy]
+  if not cues then return nil end
+  for _, kind in ipairs(WindupPriority) do
+    local cue = cues[kind]
+    if cue then
+      if cue.expires == nil or now() < cue.expires then
+        return { kind = kind, name = cue.name, ago = ageOf(cue.t) }
+      end
+      cues[kind] = nil
+    end
+  end
+end
+
+function AB.Fusing(enemy)
+  local cues = AB.UnitCues[enemy]
+  if cues and (cues.fuseWarning or (cues.flashUntil and now() < cues.flashUntil)) then return true end
+end
+
+function AB.HeroTargeted(hero)
+  for enemy, marker in pairs(AB.TargetMarkers) do
+    if marker.hero == hero and activeEnemy(enemy.ObjectId) == enemy
+      and enemy.TargetMarkerCreated == marker.drawn and liveId(marker.drawn.Id) then
+      return true
+    end
+  end
+  return false
+end
+
+local function eachDestination(args, fn, ...)
+  if args.DestinationId then fn(args.DestinationId, args, ...) end
+  for _, id in pairs(args.DestinationIds or {}) do fn(id, args, ...) end
+end
+
+local function drawAnimation(id, args, isPose)
+  local name = args.Name
+  if type(name) ~= "string" then return end
+  if isPose then
+    if FountainGraphics[name] ~= nil then AB.FountainReady[id] = FountainGraphics[name] end
+    if name == "Frame_Boon_Menu_Duo" then
+      AB.DuoFrames[id] = true
+    else
+      AB.DuoFrames[id] = nil
+    end
+  elseif name == "UnitFrozenFx" then
+    local hero = CurrentRun and CurrentRun.Hero
+    if hero and hero.ObjectId == id and not hero.IsDead then AB.Petrified = hero end
+  end
+  local enemy = activeEnemy(id)
+  if not enemy then return end
+  local cues = AB.UnitCues[enemy]
+  local names = WindupNames[name]
+  local kind
+  if isPose then
+    if names and names.pose then
+      kind = "pose"
+    elseif cues then
+      -- A normal animation is the AI's cancel/reset. Keep independent fuse cues.
+      cues.pose, cues.fx, cues.warning = nil, nil, nil
+    end
+  elseif names then
+    if names.warning then kind = "warning" elseif names.fx then kind = "fx" end
+  end
+  local fuseWarning = not isPose and name == enemy.FuseWarningAnimation
+  if not kind and not fuseWarning then return end
+  cues = cues or {}
+  AB.UnitCues[enemy] = cues
+  if fuseWarning then cues.fuseWarning = name end
+  if kind then
+    local t = now()
+    local oldCue = cues[kind]
+    local duration = args.Duration or FxLifetime[name]
+    local first = oldCue and oldCue.name == name and (not oldCue.expires or t < oldCue.expires)
+      and oldCue.t or t
+    cues[kind] = { name = name, t = first, expires = duration and t + duration }
+  end
+end
+
+local function stopAnimation(id, _, name)
+  if AB.Petrified and AB.Petrified.ObjectId == id and name == "UnitFrozenFx" then AB.Petrified = nil end
+  if name == "Frame_Boon_Menu_Duo" then AB.DuoFrames[id] = nil end
+  local enemy = ActiveEnemies and ActiveEnemies[id]
+  local cues = enemy and AB.UnitCues[enemy]
+  if cues then
+    for _, kind in ipairs(WindupPriority) do
+      if cues[kind] and cues[kind].name == name then cues[kind] = nil end
+    end
+    if cues.fuseWarning == name then cues.fuseWarning = nil end
+  end
+  for attacker, marker in pairs(AB.TargetMarkers) do
+    if marker.drawn.Id == id and marker.drawn.Anim == name then AB.TargetMarkers[attacker] = nil end
+  end
+end
+
+observe("SetAnimation", nil, function(_, args) eachDestination(args, drawAnimation, true) end)
+observe("CreateAnimation", nil, function(_, args) eachDestination(args, drawAnimation, false) end)
+observe("StopAnimation", nil, function(_, args)
+  if args.Name then eachDestination(args, stopAnimation, args.Name) end
+  for _, name in pairs(args.Names or {}) do eachDestination(args, stopAnimation, name) end
+end)
+
+observe("Flash", nil, function(_, args)
+  local enemy = args.Id and activeEnemy(args.Id)
+  -- The yellow flash signature from ActivateFusePresentation (CombatPresentation.lua:3637).
+  if enemy and enemy.FlashOnFuse and Color and args.Color == Color.Yellow
+    and args.Speed == 3 and args.MinFraction == 0 and args.MaxFraction == 0.5 and args.Duration then
+    local cues = AB.UnitCues[enemy] or {}
+    cues.flashUntil = now() + args.Duration
+    AB.UnitCues[enemy] = cues
+  end
+end)
+
+observe("CreateTargetMarker", function(enemy)
+  return enemy.TargetMarkerCreated
+end, function(previous, enemy, targetId)
+  local hero = CurrentRun and CurrentRun.Hero
+  local marker = enemy.TargetMarkerCreated
+  if marker and marker ~= previous and hero and targetId == hero.ObjectId
+    and activeEnemy(enemy.ObjectId) == enemy then
+    AB.TargetMarkers[enemy] = { hero = hero, drawn = marker }
+  end
+end)
+observe("FinishTargetMarker", nil, function(_, enemy) AB.TargetMarkers[enemy] = nil end)
+
+local function readMenuText(_, args)
+  local id, label, value = args.Id, args.Text, args.LuaValue
+  if not id or type(value) ~= "table" then return end
+  if label == "MetaUpgradeMenu_Subtitle_Key" and ActiveScreens and ActiveScreens.MetaUpgrade then
+    AB.KeySubtitles[id] = value.CurrentKeys
+  elseif label == "MetaUpgrade_Locked_Keys" or label == "RerollPanelMetaUpgrade_ShortTotal" then
+    local labels = label == "MetaUpgrade_Locked_Keys" and AB.UnlockLabels or AB.RerollLabels
+    if Color and args.Color and type(value.Amount) == "number" then
+      labels[id] = { amount = value.Amount, affordable = args.Color ~= Color.CostUnaffordable }
+    end
+  elseif type(label) == "string" and label:sub(1, 11) == "ChaosCombo_" then
+    AB.ChaosTitles[id] = value.Blessing
+  end
+end
+observe("CreateTextBox", nil, readMenuText)
+observe("ModifyTextBox", nil, readMenuText)
+
+local function forgetDrawnId(id)
+  AB.FountainReady[id], AB.DuoFrames[id], AB.ChaosTitles[id] = nil, nil, nil
+  AB.KeySubtitles[id], AB.UnlockLabels[id], AB.RerollLabels[id] = nil, nil, nil
+  local enemy = ActiveEnemies and ActiveEnemies[id]
+  if enemy then AB.UnitCues[enemy], AB.TargetMarkers[enemy] = nil, nil end
+  if AB.Petrified and AB.Petrified.ObjectId == id then AB.Petrified = nil end
+end
+
+observe("Destroy", nil, function(_, args)
+  if args.Id then forgetDrawnId(args.Id) end
+  for _, id in pairs(args.Ids or {}) do forgetDrawnId(id) end
+end)
 
 -- Enemy attacks (task 014). The swing or projectile is drawn the moment a
 -- weapon fires, so "this unit just attacked" and where a shot left from is
@@ -723,9 +1051,6 @@ AB.AttackMemory = 2.0  -- seconds of game (world) time
 
 -- Ages use the scheduler's world clock (Main.lua:2, 611-614), so they do not
 -- depend on the polling interval (review 016).
-local function now() return _worldTime or 0 end
-local function ageOf(t) return math.floor((now() - t) * 100 + 0.5) / 100 end
-
 function AB.FiredAgo(id)
   local t = AB.Fired[id]
   if t == nil or now() - t > AB.AttackMemory then return nil end
@@ -745,11 +1070,221 @@ function AB.RecentShots()
   return out
 end
 
+-- Hero combat events are logging-only. Match hits on the same weapon and
+-- engine volley, which the game also uses to match bow shots (Powers.lua:1273).
+local function resetLedger()
+  AB.Ledger = { heroFires = {}, heroHits = {}, heroDamage = {}, heroHeals = {}, revives = {} }
+  AB.FireArgs = setmetatable({}, { __mode = "k" })
+  AB.FireKeys = {}
+  AB.FireScopes = setmetatable({}, { __mode = "k" })
+  AB.PendingParents = {}
+end
+AB.FireSequence = AB.FireSequence or 0
+resetLedger()
+
+local function heroUnit()
+  return CurrentRun and CurrentRun.Hero
+end
+
+local function currentEvent(row)
+  return now() - row.t <= AB.AttackMemory
+end
+
+function AB.HeroLedger(info)
+  for key, rows in pairs(AB.Ledger) do
+    local keep = {}
+    for _, row in ipairs(rows) do
+      if currentEvent(row) then
+        keep[#keep + 1] = row
+      elseif key == "heroFires" then
+        AB.FireKeys[row] = nil
+      end
+    end
+    AB.Ledger[key] = keep
+    info[key] = keep
+  end
+  for weapon, byVolley in pairs(AB.PendingParents) do
+    for volley, pending in pairs(byVolley) do
+      if not currentEvent(pending) then byVolley[volley] = nil end
+    end
+    if next(byVolley) == nil then AB.PendingParents[weapon] = nil end
+  end
+end
+
+local function recordFire(args, subscriber)
+  local hero = heroUnit()
+  if not hero or not args.OwnerTable or args.OwnerTable.ObjectId ~= hero.ObjectId
+    or type(args.name) ~= "string" then return nil end
+  local row = AB.FireArgs[args]
+  if row then
+    local key = AB.FireKeys[row]
+    if key then key[subscriber] = true end
+    return row
+  end
+  local t, weapon, volley = now(), args.name, args.Volley
+  if volley ~= nil then
+    -- A separate engine subscriber may receive another args table for
+    -- the same event. Coalesce only across subscribers on the same shot.
+    for i = #AB.Ledger.heroFires, 1, -1 do
+      local other = AB.Ledger.heroFires[i]
+      if other.t ~= t then break end
+      local key = AB.FireKeys[other]
+      if other.weapon == weapon and key.volley == volley and not key[subscriber] then
+        key[subscriber] = true
+        AB.FireArgs[args] = other
+        return other
+      end
+    end
+  end
+
+  local parent
+  local scope = AB.FireScopes[coroutine.running()]
+  local request = scope and scope.request
+  if request and request.weapon == weapon and not request.recorded then
+    parent, request.recorded = request.parent, true
+  elseif volley ~= nil then
+    local byVolley = AB.PendingParents[weapon]
+    local pending = byVolley and byVolley[volley]
+    if pending and currentEvent(pending) then
+      parent = pending.id or nil
+      byVolley[volley] = nil
+    end
+  end
+  AB.FireSequence = AB.FireSequence + 1
+  row = { t = t, weapon = weapon, id = AB.FireSequence, parent = parent }
+  AB.FireArgs[args] = row
+  AB.FireKeys[row] = { volley = volley, [subscriber] = true }
+  AB.Ledger.heroFires[#AB.Ledger.heroFires + 1] = row
+  return row
+end
+
+observe("CheckPlayerOnFirePowers", function(args)
+  local row = recordFire(args, "powers")
+  if not row then return end
+  local threadId = coroutine.running()
+  local previous = AB.FireScopes[threadId]
+  AB.FireScopes[threadId] = { fire = row.id }
+  return { threadId = threadId, previous = previous, scopes = AB.FireScopes }
+end, nil, function(context)
+  if context then context.scopes[context.threadId] = context.previous end
+end)
+
+local function weaponVolley(args)
+  local ok, volley = pcall(GetWeaponProperty, { Id = args.Id, WeaponName = args.Weapon, Property = "Volley" })
+  if ok and type(volley) == "number" then return volley end
+end
+
+observe("FireWeaponFromUnit", function(args)
+  local scope = AB.FireScopes[coroutine.running()]
+  local hero = heroUnit()
+  if not scope or not hero or args.Id ~= hero.ObjectId or type(args.Weapon) ~= "string" then return end
+  local request = { parent = scope.fire, weapon = args.Weapon, before = weaponVolley(args), seq = AB.FireSequence }
+  local context = { request = request, scope = scope, previous = scope.request, generation = AB.Gen }
+  scope.request = request
+  return context
+end, nil, function(context, ok, args)
+  if not context then return end
+  context.scope.request = context.previous
+  local request = context.request
+  if not ok or context.generation ~= AB.Gen or request.recorded or request.before == nil then return end
+  local volley = weaponVolley(args)
+  if volley ~= request.before + 1 then return end
+  -- A callback can also run on a different coroutine before the call returns.
+  local match
+  for i = #AB.Ledger.heroFires, 1, -1 do
+    local row = AB.Ledger.heroFires[i]
+    if row.id <= request.seq then break end
+    if row.weapon == request.weapon and AB.FireKeys[row].volley == volley then
+      if match then return end
+      match = row
+    end
+  end
+  if match then
+    if not match.parent then match.parent = request.parent end
+    return
+  end
+  -- The callback may arrive after the engine call returns. Save the parent
+  -- against the confirmed increment, never the most recent swing by time.
+  local byVolley = AB.PendingParents[request.weapon] or {}
+  local previous = byVolley[volley]
+  local parent = request.parent
+  if previous and currentEvent(previous) then parent = false end
+  byVolley[volley] = { t = now(), id = parent }
+  AB.PendingParents[request.weapon] = byVolley
+end)
+
+local function matchingFire(weapon, volley)
+  if not weapon or volley == nil then return nil end
+  local id
+  for _, fire in ipairs(AB.Ledger.heroFires) do
+    if fire.weapon == weapon and currentEvent(fire) and AB.FireKeys[fire].volley == volley then
+      if id then return nil end  -- volley reuse is ambiguous
+      id = fire.id
+    end
+  end
+  return id
+end
+
+observe("DamageEnemy", function(victim, args)
+  local hero = heroUnit()
+  if hero and victim ~= hero
+    and (args.AttackerId == hero.ObjectId or args.AttackerTable == hero or args.ProjectileDeflected) then
+    return { t = now(), victim = victim.ObjectId, weapon = args.SourceWeapon,
+             projectile = args.SourceProjectile,
+             fire = not args.ProjectileDeflected and matchingFire(args.SourceWeapon, args.ProjectileVolley) or nil }
+  end
+end, function(row, victim, args)
+  if row and type(args.DamageAmount) == "number" and args.DamageAmount > 0 then
+    row.amount = args.DamageAmount
+    AB.Ledger.heroHits[#AB.Ledger.heroHits + 1] = row
+  end
+end)
+
+local function pips(hero)
+  return hero.LastStands and TableLength(hero.LastStands) or 0
+end
+
+-- Damage has already subtracted HP when it calls DamageHero. Capture before
+-- DamageHero rounds the amount for display and before CheckLastStand heals.
+observe("DamageHero", function(victim, args)
+  if victim ~= heroUnit() or type(args.DamageAmount) ~= "number" or args.DamageAmount <= 0 then return end
+  local attacker = args.AttackerTable or (EnemyData and EnemyData[args.AttackerName])
+  local rows = AB.Ledger.heroDamage
+  rows[#rows + 1] = { t = now(), attacker = args.AttackerName or (attacker and attacker.Name),
+                     weapon = args.SourceWeapon, effect = args.EffectName,
+                     neutral = attacker ~= nil and attacker.DamageType == "Neutral",
+                     amount = args.DamageAmount, hpAfter = victim.Health, pipsAfter = pips(victim) }
+end)
+
+observe("Heal", function(victim)
+  if victim and victim == heroUnit() then return victim.Health end
+end, function(before, victim, args)
+  if before and (args.ActualHealAmount or 0) > 0 and victim.Health > before then
+    local rows = AB.Ledger.heroHeals
+    rows[#rows + 1] = { t = now(), source = args.SourceName or args.AttackerName or "Unknown",
+                       amount = args.ActualHealAmount }
+  end
+end)
+
+observe("PlayerLastStandHeal", function(victim)
+  if victim == heroUnit() then
+    local rows = AB.Ledger.revives
+    rows[#rows + 1] = { t = now(), pipsAfter = pips(victim) }
+  end
+end)
+
 OnWeaponFired{ function(triggerArgs)
   pcall(function()
     local owner = triggerArgs.OwnerTable
-    if owner == nil or owner.ObjectId == nil or CurrentRun == nil or CurrentRun.Hero == nil
-      or owner.ObjectId == CurrentRun.Hero.ObjectId then return end
+    local hero = heroUnit()
+    if owner == nil or owner.ObjectId == nil or hero == nil then return end
+    if owner.ObjectId == hero.ObjectId then
+      recordFire(triggerArgs, "event")
+      return
+    end
+    local enemy = ActiveEnemies and ActiveEnemies[owner.ObjectId]
+    local cues = enemy and AB.UnitCues[enemy]
+    if cues then cues.pose, cues.fx, cues.warning = nil, nil, nil end
     -- Only attackers the policy can see (listed as enemies or traps in the
     -- latest snapshot) count as "just attacked"; lava tiles, allies and
     -- auxiliary weapon owners are excluded (review 016, critical).
@@ -768,6 +1303,8 @@ end }
 OnAnyLoad{ function(triggerArgs)
   AB.Gen = AB.Gen + 1
   AB.Fired, AB.Shots, AB.VisibleAttackers = {}, {}, {}  -- ids are per map
+  resetCues()
+  resetLedger()
   AB.SpeedDirty = AB.Speed ~= 1.0  -- re-apply after every map load
   thread(AB.Loop, AB.Gen)
 end }
