@@ -108,6 +108,8 @@ def test_lunge_uses_nearest_active_threat_and_dashes_away_from_nearest_hazard():
             unit["y"] += 10  # walking south, the scene moving with the hero
         walks.append(policy.act(obs).tolist())
     assert walks == [[7, IDLE, 0]] * 6
+    for unit in (obs["hero"], *obs["enemies"]):
+        unit["y"] += 10  # still making progress, so south is not walled
     np.testing.assert_array_equal(policy.act(obs), [7, DASH, 0])
 
 
@@ -116,7 +118,8 @@ def test_far_lunge_walks_then_dashes_when_it_closes():
     obs = scene((250, 0))
     obs["enemies"][0].update(id=1, windup={"name": "EnemyWretchSwarmerAttackCharge", "ago": 0.05})
     np.testing.assert_array_equal(policy.act(obs), [3, IDLE, 0])  # beyond 200: walk across
-    obs["enemies"][0].update(x=180, windup={"name": "EnemyWretchSwarmerAttackCharge", "ago": 0.15})
+    obs["hero"]["y"] -= 20  # the walk north made progress
+    obs["enemies"][0].update(x=180, y=180, windup={"name": "EnemyWretchSwarmerAttackCharge", "ago": 0.15})
     np.testing.assert_array_equal(policy.act(obs), [3, DASH, 0])  # same cue, now close: dash
 
 
@@ -304,6 +307,9 @@ def test_walled_dodge_walks_another_way():
     pest.update(id=1, windup={"name": "EnemyWretchSwarmerAttackCharge", "ago": 0.0})
     assert lunge.act(obs).tolist() == [3, IDLE, 0]
     assert walk(lunge, obs, pest, 0, 0) == [7, IDLE, 0]  # walled: cross the other way
+    assert walk(lunge, obs, pest, 0, 20) == [7, IDLE, 0]  # moving south
+    pest["x"] -= 80  # now 170 away, inside dash range
+    assert walk(lunge, obs, pest, 0, 20) == [7, DASH, 0]  # dashes south, not back into the north wall
 
     # Replaying logs, the motion is another policy's, so no wall is inferred.
     replay = HeuristicPolicy(infer_stalls=False)
@@ -312,6 +318,16 @@ def test_walled_dodge_walks_another_way():
     pest.update(id=1, windup={"name": "EnemyWretchSwarmerAttackCharge", "ago": 0.0})
     replay.act(obs)
     assert walk(replay, obs, pest, 0, 0) == [3, IDLE, 0]
+
+    # Nor is a replayed dash judged blocked by the logged player's motion.
+    replay = HeuristicPolicy(infer_stalls=False)
+    obs = scene((200, 0))
+    thug = obs["enemies"][0]
+    thug.update(id=1, windup={"name": "EnemyWretchThugAttackCharge", "ago": 0.05})
+    assert replay.act(obs)[:2].tolist() == [3, DASH]
+    replay.act(obs)
+    replay.act(obs)
+    assert replay._blocked_move is None
 
 
 def test_unstick_override_is_reported_to_the_heuristic():
