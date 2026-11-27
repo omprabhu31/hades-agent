@@ -4,7 +4,9 @@ Inputs are the bridge's policy observation (on-screen information only).
 """
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 
 # World angles equal screen angles (calibration 2026-11-26): 0 = right,
 # counter-clockwise, world y grows downwards.
@@ -73,8 +75,34 @@ DOOR_ROUTES = {
 
 def door_route(room: str | None, dx: float, dy: float, hx: float, hy: float) -> list[tuple[float, float]]:
     """The whole logged route to this door. Starting from the point nearest the
-    hero failed live (2026-11-27): that point was behind the same wall."""
-    return list(DOOR_ROUTES.get((room, round(dx, -1), round(dy, -1))) or [])
+    hero failed live (2026-11-27): that point was behind the same wall.
+
+    Hand-written routes come first, then routes built from logs by
+    scripts/build_door_routes.py (runtime/door_routes.json).
+    """
+    route = DOOR_ROUTES.get((room, round(dx, -1), round(dy, -1)))
+    if route:
+        return list(route)
+    built = _built_routes().get(f"{room}|{round(dx, -1):.0f}|{round(dy, -1):.0f}") or []
+    return [(float(x), float(y)) for x, y in built]
+
+
+_ROUTES_FILE = Path(__file__).resolve().parents[2] / "runtime" / "door_routes.json"
+_ROUTES_CACHE: dict = {}
+
+
+def _built_routes() -> dict:
+    """runtime/door_routes.json, reloaded when the file changes."""
+    try:
+        mtime = _ROUTES_FILE.stat().st_mtime
+    except OSError:
+        return {}
+    if _ROUTES_CACHE.get("mtime") != mtime:
+        try:
+            _ROUTES_CACHE.update(mtime=mtime, routes=json.loads(_ROUTES_FILE.read_text()))
+        except (OSError, ValueError):
+            return {}
+    return _ROUTES_CACHE.get("routes") or {}
 
 
 def detour_points(hx: float, hy: float, tx: float, ty: float,

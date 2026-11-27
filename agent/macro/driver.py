@@ -6,6 +6,7 @@ import time
 
 from agent.input import Action
 
+from . import walkgraph
 from .rules import boon_decision, choose_door, detour_points, door_route, ui_to_window, world_dir_to_movement
 
 
@@ -248,6 +249,19 @@ class Macro:
                     break  # a menu opened (boon choice); caller handles it
         return n
 
+    def walk_planned(self, x: float, y: float, radius: float = 110.0) -> bool:
+        """Follow a path over floor the hero has walked before (walkgraph)."""
+        hx, hy = self.hero_xy()
+        room = (self.obs().get("room") or {}).get("name")
+        if hx is None or not room:
+            return False
+        waypoints = walkgraph.plan(walkgraph.load().get(room) or {}, hx, hy, x, y)
+        if not waypoints:
+            return False
+        for wx, wy in waypoints:
+            self.walk_to(wx, wy, radius=60, timeout=4)
+        return self.walk_to(x, y, radius=radius, timeout=6)
+
     def walk_with_detours(self, x: float, y: float, radius: float = 110.0, timeout: float = 20.0) -> bool:
         """walk_to, then try waypoints beside the straight line if it stalls.
 
@@ -255,6 +269,8 @@ class Macro:
         walk to the bedroom door stalled on the hall furniture for 30 minutes.
         """
         if self.walk_to(x, y, radius=radius, timeout=timeout):
+            return True
+        if self.walk_planned(x, y, radius=radius):
             return True
         hx, hy = self.hero_xy()
         if hx is None:
@@ -276,6 +292,8 @@ class Macro:
             return hx is not None and math.hypot(door["x"] - hx, door["y"] - hy) < 260
 
         self.walk_to(door["x"], door["y"], radius=120, timeout=10)
+        if not close_enough():
+            self.walk_planned(door["x"], door["y"], radius=120)
         if not close_enough():
             hx, hy = self.hero_xy()
             if hx is not None:

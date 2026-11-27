@@ -11,6 +11,7 @@ def make_macro(results):
 
     macro.walk_to = walk_to
     macro.hero_xy = lambda: (0.0, 0.0)
+    macro.obs = lambda: {}  # no room name, so no planned path (walkgraph)
     return macro, calls
 
 
