@@ -454,6 +454,17 @@ def test_exposure_charges_game_time_and_skips_intervals_with_the_same_damage(har
     assert step({**ledger, "hero": {"onLava": False}}, dry) == 0  # no cure bonus or vignette cost
 
 
+def test_dash_penalty_charges_each_fired_dash_once(harness):
+    step = reward_stepper(harness, RewardConfig(time_penalty=0, dash_penalty=0.03))
+    dash = {"t": 0.05, "weapon": "RushWeapon", "id": 1}
+    strike = {"t": 0.1, "weapon": "SwordWeaponDash", "id": 2}  # a dash-strike is an attack, not a dash
+    assert step({"heroFires": [dash]}) == pytest.approx(-0.03)
+    assert step({"heroFires": [dash, strike]}) == 0  # the same fire is not charged twice
+    second = {"t": 0.5, "weapon": "RushWeapon", "id": 3}
+    assert step({"heroFires": [dash, strike, second]}) == pytest.approx(-0.03)
+    assert step({}, button=4) == 0  # a dash press without a fire record costs nothing
+
+
 def test_ledger_penalties_are_off_by_default_and_reject_negative_values(harness):
     step = reward_stepper(harness, RewardConfig())
     obs = scene()
@@ -461,7 +472,7 @@ def test_ledger_penalties_are_off_by_default_and_reject_negative_values(harness)
     assert step({"hero": {"onLava": True}, "heroDamage": [{"neutral": True, "amount": 5}],
                  "revives": [{"pipsAfter": 0}]}, obs) == -RewardConfig().time_penalty
     for name in ("whiff_penalty", "neutral_hp_penalty", "revive_penalty", "last_revive_penalty",
-                 "lava_exposure_penalty", "poison_exposure_penalty"):
+                 "lava_exposure_penalty", "poison_exposure_penalty", "dash_penalty"):
         assert getattr(RewardConfig(), name) == 0.0
         with pytest.raises(ValueError, match=name):
             RewardConfig(**{name: -1})

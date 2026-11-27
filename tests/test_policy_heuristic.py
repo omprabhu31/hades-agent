@@ -1,5 +1,7 @@
 """Scripted decisions on synthetic scenes with visible values only."""
 
+import math
+
 import numpy as np
 import pytest
 
@@ -59,8 +61,9 @@ def test_dashes_away_on_recent_visible_damage_and_then_lets_memory_expire():
     policy = HeuristicPolicy()
     np.testing.assert_array_equal(policy.act(scene((50, 0))), [5, ATTACK, 0])
     np.testing.assert_array_equal(policy.act(scene((50, 0), hp=38)), [5, DASH, 0])
+    # The dash cooldown turns the old every-other-step re-dash into a walk.
     np.testing.assert_array_equal(policy.act(scene((50, 0), hp=38)), [5, IDLE, 0])
-    np.testing.assert_array_equal(policy.act(scene((50, 0), hp=38)), [5, DASH, 0])
+    np.testing.assert_array_equal(policy.act(scene((50, 0), hp=38)), [5, IDLE, 0])
     np.testing.assert_array_equal(policy.act(scene((50, 0), hp=38)), [5, IDLE, 0])
     np.testing.assert_array_equal(policy.act(scene((50, 0), hp=38)), [5, ATTACK, 0])
 
@@ -86,14 +89,57 @@ def test_lunge_uses_nearest_active_threat_and_dashes_away_from_nearest_hazard():
     obs = scene((-100, 0), (200, 0), (400, 0))
     obs["enemies"][1].update(id=1, windup={"name": "EnemyWretchThugAttackCharge", "ago": 0.05})
     obs["enemies"][2].update(id=2, windup={"name": "EnemyWretchGluttonAttackCharge", "ago": 0.2})
-    obs["breakables"] = [{"name": "BreakablePot", "x": 100, "y": 300}]
+    # A dart lane to the south steers the dodge north; the nearer pot to the
+    # north is not a hazard and is ignored.
+    obs["breakables"] = [{"name": "BreakablePot", "x": 100, "y": 150}]
+    obs["traps"] = [{"name": "DartTrapEmitter", "x": 100, "y": 400}]
     np.testing.assert_array_equal(policy.act(obs), [3, DASH, 0])
     obs["enemies"][1]["windup"]["ago"] = 0.15
     np.testing.assert_array_equal(policy.act(obs), [3, IDLE, 0])
     # With no displacement over two decisions, the next fresh cue uses the
-    # opposite side even though the nearer hazard is still to the south.
+    # opposite side even though the hazard is still to the south. The dash
+    # cooldown makes it walk there first, then dash.
     obs["enemies"][1]["windup"]["ago"] = 0.0
+    np.testing.assert_array_equal(policy.act(obs), [7, IDLE, 0])
+    np.testing.assert_array_equal(policy.act(obs), [7, IDLE, 0])
     np.testing.assert_array_equal(policy.act(obs), [7, DASH, 0])
+
+
+def test_lunge_dodge_never_lands_on_an_armed_plate():
+    def lunge(*plates):
+        obs = scene((200, 0))
+        obs["enemies"][0].update(id=1, windup={"name": "EnemyWretchThugAttackCharge", "ago": 0.05})
+        obs["traps"] = [{"name": name, "x": 100 + dx, "y": 200 + dy, "disabled": off} for name, dx, dy, off in plates]
+        return HeuristicPolicy().act(obs)
+
+    np.testing.assert_array_equal(lunge(), [3, DASH, 0])  # north by default
+    # A spike plate where the northward dash ends sends it south.
+    np.testing.assert_array_equal(lunge(("SpikeTrap", 0, -300, False)), [7, DASH, 0])
+    # A disabled plate does not.
+    np.testing.assert_array_equal(lunge(("SpikeTrap", 0, -300, True)), [3, DASH, 0])
+    # Both sides blocked, the north plate nearer: the diagonal away from the
+    # attacker on the far side from that plate (south-west).
+    np.testing.assert_array_equal(lunge(("SpikeTrap", 0, -300, False), ("SpikeTrap", 0, 310, False)), [6, DASH, 0])
+    # Every candidate blocked: walk south (away from the nearest plate)
+    # instead of dashing onto spikes.
+    blocked = [("SpikeTrap", round(r * math.cos(math.radians(a))), round(-r * math.sin(math.radians(a))), False)
+               for a, r in ((90, 300), (270, 310), (135, 310), (225, 310))]
+    np.testing.assert_array_equal(lunge(*blocked), [7, IDLE, 0])
+
+
+def test_whirl_dashes_once_per_wind_up_then_walks_out():
+    policy = HeuristicPolicy()
+    obs = scene((195, 0))
+    obs["enemies"][0].update(id=1, name="Harpy", windup={"name": "FuryWhipWhirlCharge", "ago": 0.0})
+    actions = []
+    for step in range(6):
+        obs["enemies"][0]["windup"]["ago"] = 0.1 * step
+        actions.append(policy.act(obs).tolist())
+    assert actions[0] == [5, DASH, 0]
+    assert actions[1:] == [[5, IDLE, 0]] * 5
+    # A new wind-up (its age restarts) earns a new dash.
+    obs["enemies"][0]["windup"]["ago"] = 0.0
+    assert policy.act(obs)[1] == DASH
 
 
 def test_whirl_leaves_radius_then_punishes_after_the_attack():
@@ -178,13 +224,12 @@ def test_spawner_outranks_a_nearer_thug():
     assert _target_priority(spawner) < _target_priority(thug)
 
 
-def test_bomber_throw_pose_draws_a_sidestep_dash_at_range():
-    from agent.env.actions import DASH
-    from agent.policy.heuristic import HeuristicPolicy
+@pytest.mark.parametrize(("distance", "button"), [(900, IDLE), (601, IDLE), (600, DASH), (400, DASH)])
+def test_bomber_throw_pose_draws_a_sidestep_walk_at_range_and_a_dash_up_close(distance, button):
     obs = {"hero": {"x": 0, "y": 0, "angle": 0, "hp": 50}, "hud": {"hp": 50, "maxHp": 50},
-           "enemies": [{"id": 1, "name": "BloodlessGrenadierElite", "x": 900, "y": 0, "hpFrac": 1,
+           "enemies": [{"id": 1, "name": "BloodlessGrenadierElite", "x": distance, "y": 0, "hpFrac": 1,
                         "windup": {"kind": "pose", "name": "Enemy_BloodlessGrenadierAttack_Charge", "ago": 0.1}}]}
-    assert HeuristicPolicy().act(obs)[1] == DASH
+    np.testing.assert_array_equal(HeuristicPolicy().act(obs), [3, button, 0])  # always across the line
 
 
 def test_armed_plate_behind_the_hero_does_not_stop_the_attack():

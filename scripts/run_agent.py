@@ -125,13 +125,17 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
     p.add_argument("--max-episodes", type=int, default=0, help="stop after this many combat episodes (0 = no limit)")
     p.add_argument("--whiff-penalty", type=float, default=0.0,
                    help="reward cost per attack with no enemy damage within 0.5 s (0 = off)")
+    p.add_argument("--trap-penalty", type=float, default=0.0,
+                   help="extra reward cost per HP lost to traps and other Neutral sources (0 = off)")
+    p.add_argument("--dash-penalty", type=float, default=0.0, help="reward cost per dash (0 = off)")
     a = p.parse_args(argv)
 
     bridge = LogTailBridge()
     if bridge.policy_obs() is None:
         raise SystemExit("no observations: start scripts.run_game --obs-every 1 first")
     combat_cfg = CombatConfig(reset_timeout=5.0, game_speed=a.speed,
-                              reward=RewardConfig(whiff_penalty=a.whiff_penalty))
+                              reward=RewardConfig(whiff_penalty=a.whiff_penalty, neutral_hp_penalty=a.trap_penalty,
+                                                  dash_penalty=a.dash_penalty))
     policy_cfg = HeuristicConfig()
     if policy is None and episode_fn is None:
         policy = UnstickPolicy(HeuristicPolicy(policy_cfg), UnstickConfig())

@@ -44,6 +44,23 @@ _WHIRL_RADIUS = {
     "ShadeShield_PreSlam": 310, "TheseusSpearSpin_PreAttack": 400, "TheseusSpinPreview": 400,
     "HadesBattleAttackSpin_Start": 600, "HadesSpinPreview": 600,
 }
+# Beyond these distances the cue is far enough off that walking across its
+# line is enough, so the dodge steps instead of spending a dash. Live
+# 2026-11-27 (heuristic-v3b) 161 of 297 dashes answered Numbskull
+# (WretchSwarmer) lunges and 36 the Lout's 0.66 s wind-up (PunchingBagUnitWeapon,
+# WeaponData.lua:14175); a lob is aimed where the hero stood, so walking off
+# that spot is enough at range. Starting values for the live check.
+_DASH_WITHIN = {
+    "EnemyWretchSwarmerAttackCharge": 200,
+    "EnemyWretchGluttonAttackCharge": 350,
+    "Enemy_BloodlessGrenadierAttack_Charge": 600,
+}
+# A spike plate fires at a unit within 100 of it (SpikeTrap AIAttackDistance,
+# EnemyData.lua) 0.2 s later and hits its own body, so a dash must not end
+# near an armed plate. The dash covered a median 303 units in 0.25 s live
+# (75th percentile 380), so landing is checked at several fractions of it.
+_LANDING_CLEARANCE = 120.0
+_LANDING_FRACTIONS = (0.75, 1.0, 1.3)
 _HALF_TURN = AIM_SECTORS // 2
 _QUARTER_TURN = AIM_SECTORS // 4
 
@@ -61,6 +78,10 @@ class HeuristicConfig:
     cast_min: float = 280.0
     cast_max: float = 550.0
     recent_damage_steps: int = 3  # includes the decision that sees the HP drop
+    # Reflex dashes (wind-up dodges, the close-range fallback) wait this many
+    # decisions (about 0.12 s each at speed 1.0) after a dash; lava and lit
+    # fuse escapes do not.
+    dash_cooldown_steps: int = 4
 
 
 def _bearing(row: UnitRow, facing: float) -> float:
@@ -75,6 +96,25 @@ def _away(aim: int) -> int:
 # Spawners keep refilling the room; live 2026-11-27 two of six baseline deaths
 # were in the Skullomat room A_Combat07 (Witch shots and Numbskull bites).
 _SPAWNER_PRIORITY = {"LightSpawner": 2}
+
+
+def _danger_rows(hazards: list[UnitRow]) -> list[UnitRow]:
+    """Hazard rows that can hurt the hero; pots, rubble and decoration are not."""
+    return [row for row in hazards
+            if hazard_class(row[3]) in ("plate", "lane", "fuse", "lava") and not row[3].get("disabled")]
+
+
+def _landing_rows(hazards: list[UnitRow]) -> list[UnitRow]:
+    """Hazards a dash must not end on: armed plates, lit fuses and mines."""
+    rows = []
+    for row in hazards:
+        unit, kind = row[3], hazard_class(row[3])
+        name = unit.get("name") or ""
+        if kind == "plate" and not unit.get("disabled"):
+            rows.append(row)
+        elif kind == "fuse" and (unit.get("fusing") or name.startswith(("BloodMine", "ImpulseMine"))):
+            rows.append(row)
+    return rows
 
 
 def _target_priority(row: UnitRow) -> int:
@@ -138,6 +178,8 @@ class HeuristicPolicy:
         self._sidestep: tuple[tuple[float, float], int, int] | None = None
         self._blocked_move: int | None = None
         self._dodge_cue: tuple[tuple, float, int] | None = None
+        self._whirl_cue: tuple[tuple, float] | None = None
+        self._dash_wait = 0
         self._recovery_target: tuple | None = None
         self._piercing_wave = False
         self.reflex_movement = False  # the wrapper yields movement when a reflex is active
@@ -168,6 +210,9 @@ class HeuristicPolicy:
         if button == ATTACK:
             self._attack_cooldown = self.config.attack_cooldown_steps
         self._attack_cooldown = max(0, self._attack_cooldown - 1)
+        if button == DASH:
+            self._dash_wait = self.config.dash_cooldown_steps
+        self._dash_wait = max(0, self._dash_wait - 1)
         return np.array([movement, button, aim], dtype=np.int64)
 
     def _observe_sidestep(self, position: tuple[float, float] | None) -> None:
@@ -186,25 +231,62 @@ class HeuristicPolicy:
             # The first sample can be partway through the dash animation.
             self._sidestep = origin, move, remaining - 1
 
-    def _sidestep_move(self, angle: float, hazards: list[UnitRow]) -> int:
+    def _dash_clear(self, sector: int, landing: list[UnitRow]) -> bool:
+        """True if a dash in this 0-based sector ends clear of every landing hazard."""
+        ux, uy = math.cos(sector * SECTOR_ANGLE), -math.sin(sector * SECTOR_ANGLE)
+        for fraction in _LANDING_FRACTIONS:
+            lx, ly = ux * fraction * self.config.dash_distance, uy * fraction * self.config.dash_distance
+            for _, dx, dy, unit in landing:
+                rx, ry = dx - lx, dy - ly
+                if hazard_class(unit) == "fuse":
+                    if _in_blast(unit.get("name") or "", rx, ry):
+                        return False
+                elif math.hypot(rx, ry) <= _LANDING_CLEARANCE:
+                    return False
+        return True
+
+    def _pick_dash(self, sectors: list[int], landing: list[UnitRow]) -> tuple[int, bool]:
+        """First 0-based sector whose dash lands clear, as a 1-based move.
+
+        Returns (move, clear); when none is clear, the first choice with False,
+        and the caller walks that way instead of dashing.
+        """
+        for sector in sectors:
+            if self._dash_clear(sector, landing):
+                return sector + 1, True
+        return sectors[0] + 1, False
+
+    def _sidestep_order(self, angle: float, away: int, dangers: list[UnitRow]) -> list[int]:
+        """0-based sectors to try for a dodge across the axis `angle`: the
+        preferred side, the other side, then each side's diagonal away from
+        the attacker (`away`, 0-based)."""
         clockwise = (aim_sector(angle) - _QUARTER_TURN) % AIM_SECTORS
         anticlockwise = (clockwise + _HALF_TURN) % AIM_SECTORS
         side_x, side_y = math.cos(anticlockwise * SECTOR_ANGLE), -math.sin(anticlockwise * SECTOR_ANGLE)
+        first, second = anticlockwise, clockwise
         if self._blocked_move is not None:
             blocked = (self._blocked_move - 1) * SECTOR_ANGLE
             alignment = side_x * math.cos(blocked) - side_y * math.sin(blocked)
             if abs(alignment) > 0.01:
-                return (clockwise if alignment > 0 else anticlockwise) + 1
-        if hazards:
-            _, dx, dy, _ = hazards[0]
+                first, second = (clockwise, anticlockwise) if alignment > 0 else (anticlockwise, clockwise)
+        elif dangers:
+            _, dx, dy, _ = dangers[0]
             if side_x * dx + side_y * dy > 0:
-                return clockwise + 1
-        return anticlockwise + 1
+                first, second = clockwise, anticlockwise
+        order = [first, second]
+        for side in (first, second):
+            mid = math.atan2(math.sin(side * SECTOR_ANGLE) + math.sin(away * SECTOR_ANGLE),
+                             math.cos(side * SECTOR_ANGLE) + math.cos(away * SECTOR_ANGLE))
+            diagonal = aim_sector(mid)
+            if diagonal not in order:
+                order.append(diagonal)
+        return order
 
     def _windup_reflex(
         self, targets: list[UnitRow], hazards: list[UnitRow], facing: float,
         position: tuple[float, float] | None,
     ) -> tuple[int, int, int] | None:
+        dangers, landing = _danger_rows(hazards), _landing_rows(hazards)
         for row in targets:
             distance, _, _, enemy = row
             windup = enemy.get("windup") or {}
@@ -217,24 +299,44 @@ class HeuristicPolicy:
             self.reflex_movement = True
             enemy_key = (enemy.get("id"), enemy.get("name"))
             self._recovery_target = enemy_key
-            if radius:
-                return (_away(aim), DASH, aim) if distance <= radius else (0, IDLE, aim)
-
             cue, age = (*enemy_key, name), windup.get("ago") or 0.0
+            away = (aim + _HALF_TURN) % AIM_SECTORS
+            if radius:
+                if distance > radius:
+                    return 0, IDLE, aim
+                # One dash per wind-up: live 2026-11-27 this branch re-dashed
+                # every other decision while the pose lasted. Afterwards walk
+                # out of the radius.
+                move, clear = self._pick_dash([away, (away + 1) % AIM_SECTORS, (away - 1) % AIM_SECTORS], landing)
+                spent = (self._whirl_cue is not None and cue == self._whirl_cue[0]
+                         and age >= self._whirl_cue[1])
+                if spent or not clear or self._dash_wait:
+                    if spent or not clear:
+                        self._whirl_cue = cue, age
+                    return move, IDLE, aim
+                self._whirl_cue = cue, age
+                return move, DASH, aim
+
             if self._dodge_cue is not None:
                 last_cue, last_age, move = self._dodge_cue
                 if cue == last_cue and age >= last_age:
                     self._dodge_cue = cue, age, move
                     return move, IDLE, aim  # keep crossing until the lunge fires
             attack_axis = math.radians(enemy["angle"]) if enemy.get("angle") is not None else angle
-            move = self._sidestep_move(attack_axis, hazards)
-            if self._previous_button != DASH:
+            move, clear = self._pick_dash(self._sidestep_order(attack_axis, away, dangers), landing)
+            if not clear or distance > _DASH_WITHIN.get(name, math.inf):
+                # No safe landing, or far enough to walk across the line.
                 self._dodge_cue = cue, age, move
-                if position is not None:
-                    self._sidestep = position, move, 2
+                return move, IDLE, aim
+            if self._dash_wait or self._previous_button == DASH:
+                return move, IDLE, aim  # walk now, dash once the cooldown ends
+            self._dodge_cue = cue, age, move
+            if position is not None:
+                self._sidestep = position, move, 2
             return move, DASH, aim
 
         self._dodge_cue = None
+        self._whirl_cue = None
         return None
 
     def _choose(
@@ -270,7 +372,11 @@ class HeuristicPolicy:
             if unit.get("fusing") and _in_blast(unit.get("name") or "", dx, dy):
                 self.reflex_movement = True
                 aim = aim_sector(math.atan2(-dy, dx)) if dx or dy else aim_sector(facing)
-                return _away(aim), DASH, aim
+                away = (aim + _HALF_TURN) % AIM_SECTORS
+                # Dash out even if no landing is clear: the blast is worse.
+                move, _ = self._pick_dash([away, (away + 1) % AIM_SECTORS, (away - 1) % AIM_SECTORS],
+                                          _landing_rows(hazards))
+                return move, DASH, aim
 
         for distance, dx, dy, unit in hazards:
             if distance > 160:
@@ -322,8 +428,10 @@ class HeuristicPolicy:
         facing_target = abs(facing_delta) <= math.radians(config.facing_tolerance)
         if targets[0][0] < config.dash_range and self._damage_steps:
             self.reflex_movement = True
-            close_aim = aim_sector(_bearing(targets[0], facing))
-            return _away(close_aim), DASH, aim
+            close_away = (aim_sector(_bearing(targets[0], facing)) + _HALF_TURN) % AIM_SECTORS
+            move, clear = self._pick_dash(
+                [close_away, (close_away + 1) % AIM_SECTORS, (close_away - 1) % AIM_SECTORS], _landing_rows(hazards))
+            return move, (DASH if clear and not self._dash_wait else IDLE), aim
 
         movement = 0
         if distance < config.preferred_min and facing_target:

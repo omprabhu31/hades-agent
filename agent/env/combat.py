@@ -53,6 +53,10 @@ class RewardConfig:
     last_revive_penalty: float = 0.0   # additional cost for the last pip
     lava_exposure_penalty: float = 0.0     # per game second
     poison_exposure_penalty: float = 0.0   # per game second
+    # Per dash the hero fires (RushWeapon in the hidden fire ledger). Live
+    # 2026-11-27 PPO cycle 1 dashed 64 times a game-minute at evaluation,
+    # most with no wind-up near: the dash's invulnerability was free.
+    dash_penalty: float = 0.0
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.enemy_damage_scale) or self.enemy_damage_scale <= 0:
@@ -60,7 +64,7 @@ class RewardConfig:
         if type(self.whiff_window_steps) is not int or self.whiff_window_steps < 1:
             raise ValueError("The whiff window must be at least one step")
         for name in ("whiff_penalty", "neutral_hp_penalty", "revive_penalty", "last_revive_penalty",
-                     "lava_exposure_penalty", "poison_exposure_penalty"):
+                     "lava_exposure_penalty", "poison_exposure_penalty", "dash_penalty"):
             value = getattr(self, name)
             if not math.isfinite(value) or value < 0:
                 raise ValueError(f"{name} must be finite and non-negative")
@@ -210,6 +214,17 @@ def _survival_cost(before: _Snapshot, after: _Snapshot, config: RewardConfig, ba
     return cost
 
 
+_DASH_WEAPON = "RushWeapon"
+
+
+def _dash_cost(before: _Snapshot, after: _Snapshot, config: RewardConfig) -> float:
+    if config.dash_penalty <= 0:
+        return 0.0
+    dashes = sum(fire.get("weapon") == _DASH_WEAPON and fire.get("parent") is None
+                 for fire in _new_events(before.ledger, after.ledger, "heroFires"))
+    return config.dash_penalty * dashes
+
+
 def _combat_reward(before: _Snapshot, after: _Snapshot, outcome: str | None, config: RewardConfig) -> float:
     """Hidden bridge data is read here for reward calculation only."""
     old, new = before.ledger, after.ledger
@@ -231,6 +246,7 @@ def _combat_reward(before: _Snapshot, after: _Snapshot, outcome: str | None, con
     if old_hp is not None and new_hp is not None and max_hp > 0:
         base_hp_cost = config.hero_damage_weight * max(0, old_hp - new_hp) / max_hp
     reward -= base_hp_cost + _survival_cost(before, after, config, base_hp_cost)
+    reward -= _dash_cost(before, after, config)
 
     if outcome == "cleared":
         reward += config.room_clear_bonus
