@@ -79,9 +79,12 @@ class HeuristicConfig:
     cast_max: float = 550.0
     recent_damage_steps: int = 3  # includes the decision that sees the HP drop
     # Reflex dashes (wind-up dodges, the close-range fallback) wait this many
-    # decisions (about 0.12 s each at speed 1.0) after a dash; lava and lit
-    # fuse escapes do not.
-    dash_cooldown_steps: int = 4
+    # decisions (0.1 s of game time each, 0.12 s measured) after a dash; lava
+    # and lit fuse escapes do not.
+    # RushWeapon has one charge and recharges in 0.74 s (ClipRegenInterval,
+    # PlayerWeapons.sjson; no Greater Reflex bought), so a press sooner is
+    # dropped while its cue counts as answered.
+    dash_cooldown_steps: int = 7
 
 
 def _bearing(row: UnitRow, facing: float) -> float:
@@ -307,12 +310,14 @@ class HeuristicPolicy:
                 # One dash per wind-up: live 2026-11-27 this branch re-dashed
                 # every other decision while the pose lasted. Afterwards walk
                 # out of the radius.
-                move, clear = self._pick_dash([away, (away + 1) % AIM_SECTORS, (away - 1) % AIM_SECTORS], landing)
+                move, clear = self._pick_dash([(away + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2)], landing)
                 spent = (self._whirl_cue is not None and cue == self._whirl_cue[0]
                          and age >= self._whirl_cue[1])
+                if spent:
+                    self._whirl_cue = cue, age
                 if spent or not clear or self._dash_wait:
-                    if spent or not clear:
-                        self._whirl_cue = cue, age
+                    # The cue is marked spent only by an actual dash, so a
+                    # blocked or cooling dodge is retried next decision.
                     return move, IDLE, aim
                 self._whirl_cue = cue, age
                 return move, DASH, aim
@@ -325,8 +330,9 @@ class HeuristicPolicy:
             attack_axis = math.radians(enemy["angle"]) if enemy.get("angle") is not None else angle
             move, clear = self._pick_dash(self._sidestep_order(attack_axis, away, dangers), landing)
             if not clear or distance > _DASH_WITHIN.get(name, math.inf):
-                # No safe landing, or far enough to walk across the line.
-                self._dodge_cue = cue, age, move
+                # No safe landing, or far enough to walk across the line. The
+                # cue is not stored, so distance and landing are re-read next
+                # decision (review: a Numbskull closing to 80 kept the walk).
                 return move, IDLE, aim
             if self._dash_wait or self._previous_button == DASH:
                 return move, IDLE, aim  # walk now, dash once the cooldown ends
@@ -432,7 +438,7 @@ class HeuristicPolicy:
             self.reflex_movement = True
             close_away = (aim_sector(_bearing(targets[0], facing)) + _HALF_TURN) % AIM_SECTORS
             move, clear = self._pick_dash(
-                [close_away, (close_away + 1) % AIM_SECTORS, (close_away - 1) % AIM_SECTORS], _landing_rows(hazards))
+                [(close_away + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2)], _landing_rows(hazards))
             return move, (DASH if clear and not self._dash_wait else IDLE), aim
 
         movement = 0

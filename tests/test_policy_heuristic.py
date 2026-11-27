@@ -100,8 +100,32 @@ def test_lunge_uses_nearest_active_threat_and_dashes_away_from_nearest_hazard():
     # opposite side even though the hazard is still to the south. The dash
     # cooldown makes it walk there first, then dash.
     obs["enemies"][1]["windup"]["ago"] = 0.0
-    np.testing.assert_array_equal(policy.act(obs), [7, IDLE, 0])
-    np.testing.assert_array_equal(policy.act(obs), [7, IDLE, 0])
+    # Seven decisions after the dash (0.74 s recharge) it may dash again.
+    walks = [policy.act(obs).tolist() for _ in range(5)]
+    assert walks == [[7, IDLE, 0]] * 5
+    np.testing.assert_array_equal(policy.act(obs), [7, DASH, 0])
+
+
+def test_far_lunge_walks_then_dashes_when_it_closes():
+    policy = HeuristicPolicy()
+    obs = scene((250, 0))
+    obs["enemies"][0].update(id=1, windup={"name": "EnemyWretchSwarmerAttackCharge", "ago": 0.05})
+    np.testing.assert_array_equal(policy.act(obs), [3, IDLE, 0])  # beyond 200: walk across
+    obs["enemies"][0].update(x=180, windup={"name": "EnemyWretchSwarmerAttackCharge", "ago": 0.15})
+    np.testing.assert_array_equal(policy.act(obs), [3, DASH, 0])  # same cue, now close: dash
+
+
+def test_blocked_whirl_dodge_dashes_once_the_landing_clears():
+    policy = HeuristicPolicy()
+    obs = scene((195, 0))
+    obs["enemies"][0].update(id=1, name="Harpy", windup={"name": "FuryWhipWhirlCharge", "ago": 0.0})
+    # Plates on every candidate landing: away (west), +-45 and +-90 degrees.
+    obs["traps"] = [{"name": "SpikeTrap", "x": 100 + round(300 * math.cos(math.radians(a))),
+                     "y": 200 - round(300 * math.sin(math.radians(a))), "disabled": False}
+                    for a in (180, 135, 225, 90, 270)]
+    np.testing.assert_array_equal(policy.act(obs), [5, IDLE, 0])
+    obs["traps"] = obs["traps"][:3]  # north and south clear; +90 (south) is tried first
+    obs["enemies"][0]["windup"]["ago"] = 0.1
     np.testing.assert_array_equal(policy.act(obs), [7, DASH, 0])
 
 
@@ -132,11 +156,11 @@ def test_whirl_dashes_once_per_wind_up_then_walks_out():
     obs = scene((195, 0))
     obs["enemies"][0].update(id=1, name="Harpy", windup={"name": "FuryWhipWhirlCharge", "ago": 0.0})
     actions = []
-    for step in range(6):
+    for step in range(8):
         obs["enemies"][0]["windup"]["ago"] = 0.1 * step
         actions.append(policy.act(obs).tolist())
     assert actions[0] == [5, DASH, 0]
-    assert actions[1:] == [[5, IDLE, 0]] * 5
+    assert actions[1:] == [[5, IDLE, 0]] * 7
     # A new wind-up (its age restarts) earns a new dash.
     obs["enemies"][0]["windup"]["ago"] = 0.0
     assert policy.act(obs)[1] == DASH
