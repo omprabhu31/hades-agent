@@ -24,3 +24,13 @@ def test_json_round_trip():
     edges: dict = {}
     walkgraph.add_path(edges, [(0, 0), (60, 0), (120, 0)])
     assert walkgraph.from_json(walkgraph.to_json({"R": edges}))["R"] == edges
+
+
+def test_block_removes_a_link_both_ways_and_only_that_link():
+    edges: dict = {}
+    walkgraph.add_path(edges, [(25, 25), (75, 25), (125, 25)])
+    assert walkgraph.block(edges, (25, 25), (75, 25))
+    assert walkgraph.cell(75, 25) not in edges[walkgraph.cell(25, 25)]
+    assert walkgraph.cell(25, 25) not in edges[walkgraph.cell(75, 25)]
+    assert walkgraph.cell(125, 25) in edges[walkgraph.cell(75, 25)]
+    assert not walkgraph.block(edges, (25, 25), (125, 25))  # never linked

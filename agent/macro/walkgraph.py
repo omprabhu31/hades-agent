@@ -42,6 +42,26 @@ def add_path(edges: dict, points: list[tuple[float, float]]) -> None:
         prev = c
 
 
+def block(edges: dict, a: tuple[float, float], b: tuple[float, float]) -> bool:
+    """Remove the link between the cells of a and b (both ways).
+
+    A 50-unit cell can straddle a thin diagonal wall, so positions on either
+    side share a cell and the graph links floor that is not connected (live
+    2026-11-27, A_Combat08A). A walk that fails between two linked cells
+    removes that link, in memory only; a rebuild from logs restores it.
+    Returns whether a link was removed.
+    """
+    ca, cb = cell(*a), cell(*b)
+    removed = False
+    if cb in edges.get(ca, ()):
+        edges[ca].discard(cb)
+        removed = True
+    if ca in edges.get(cb, ()):
+        edges[cb].discard(ca)
+        removed = True
+    return removed
+
+
 def to_json(graphs: dict) -> dict:
     return {room: sorted([a[0], a[1], b[0], b[1]] for a, nbrs in edges.items() for b in nbrs if a < b)
             for room, edges in graphs.items()}

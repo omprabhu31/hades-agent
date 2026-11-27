@@ -76,6 +76,7 @@ class Navigator:
         self._route: list[tuple[float, float]] = []
         self._route_intent: int | None = None  # 0-based sector the route serves
         self._suppress = 0
+        self._last_waypoint: tuple[float, float] | None = None  # last waypoint reached or passed
         self.rerouted = False      # whether the last adjust changed the movement
 
     def adjust(self, action, obs: dict, *, frame: int | None = None, paused: bool = False) -> np.ndarray:
@@ -118,7 +119,10 @@ class Navigator:
             sector = intent - 1
             if self._route and self._route_intent is not None and _sector_gap(sector, self._route_intent) <= 1:
                 if stalled:
-                    # The detour itself is blocked: do not re-plan it at once.
+                    # The detour itself is blocked. The link it was following
+                    # crosses a wall the grid could not see (a cell can
+                    # straddle a thin wall): drop it, and do not re-plan at once.
+                    walkgraph.block(edges, self._last_waypoint or position, self._route[0])
                     self._route, self._suppress = [], SUPPRESS_DECISIONS
                 else:
                     self._advance(position)
@@ -131,7 +135,7 @@ class Navigator:
                     and _sector_gap(sector, self._last_intent - 1) <= 1):
                 route = self._plan(edges, position, sector)
                 if route:
-                    self._route, self._route_intent = route, sector
+                    self._route, self._route_intent, self._last_waypoint = route, sector, position
                     applied = _sector_towards(position, route[0]) + 1
         self.rerouted = applied != intent
         if button != IDLE:
@@ -149,13 +153,13 @@ class Navigator:
         while self._route:
             point = self._route[0]
             if math.dist(position, point) < WAYPOINT_REACHED:
-                self._route.pop(0)
+                self._last_waypoint = self._route.pop(0)
                 continue
             if len(self._route) > 1:
                 nxt = self._route[1]
                 along = (position[0] - point[0]) * (nxt[0] - point[0]) + (position[1] - point[1]) * (nxt[1] - point[1])
                 if along > 0:
-                    self._route.pop(0)
+                    self._last_waypoint = self._route.pop(0)
                     continue
             break
 

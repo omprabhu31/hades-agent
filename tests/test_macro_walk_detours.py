@@ -117,3 +117,53 @@ def test_planned_walk_has_an_overall_time_limit(monkeypatch):
     macro.walk_to = walk_to
     assert not macro.walk_planned(5000, 0, total_timeout=25.0)
     assert sum(walked) <= 25.0 + 1e-9 and len(walked) < 100
+
+
+def test_planned_walk_drops_a_failed_link_and_replans(monkeypatch):
+    import agent.macro.driver as driver
+    from agent.macro import walkgraph
+    # Two ways from (25, 275) to (525, 275): straight east (through a thin
+    # wall at x = 275 that the grid linked across), or round by the top.
+    edges: dict = {}
+    walkgraph.add_path(edges, [(x, 275) for x in range(25, 526, 50)])
+    walkgraph.add_path(edges, [(25, y) for y in range(275, 0, -50)] + [(x, 25) for x in range(75, 526, 50)]
+                       + [(525, y) for y in range(75, 276, 50)])
+    macro = Macro.__new__(Macro)
+    position = [25.0, 275.0]
+    macro.hero_xy = lambda: tuple(position)
+    macro.obs = lambda: {"room": {"name": "Room"}}
+    monkeypatch.setattr(driver.walkgraph, "load", lambda: {"Room": edges})
+
+    def walk_to(x, y, radius=90.0, timeout=10.0, until=None):
+        if (round(x), round(y)) == (275, 275):  # a thin wall the grid linked across
+            return False
+        position[:] = [x, y]
+        return True
+
+    macro.walk_to = walk_to
+    assert macro.walk_planned(525, 275, radius=30)
+    assert walkgraph.cell(275, 275) not in edges[walkgraph.cell(225, 275)]
+    assert position == [525, 275]
+
+
+def test_take_door_dashes_across_before_the_long_fallbacks(monkeypatch):
+    import agent.macro.driver as driver
+    door = {"x": 1000.0, "y": 0.0, "lit": True, "reward": "Boon"}
+    monkeypatch.setattr(driver, "choose_door", lambda obs: door)
+    macro = Macro.__new__(Macro)
+    position = [0.0, 0.0]
+    macro.hero_xy = lambda: tuple(position)
+    macro.obs = lambda: {"room": {"name": "Room"}}
+    macro.walk_to = lambda *a, **k: False  # a gap: walking never gets there
+    dashes = []
+
+    def dash_towards(x, y):
+        dashes.append((x, y))
+        position[0] += 400  # each dash crosses part of the gap
+
+    macro.dash_towards = dash_towards
+    used = []
+    macro.interact = lambda: used.append(True)
+    macro.walk_planned = lambda *a, **k: (_ for _ in ()).throw(AssertionError("long fallback used"))
+    assert macro.take_door() is door
+    assert len(dashes) == 2 and used == [True]  # 800 units: within 260 of the door

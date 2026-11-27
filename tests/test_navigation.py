@@ -91,15 +91,19 @@ def test_a_dodge_is_never_rerouted_and_drops_the_route():
     assert nav.adjust([EAST, IDLE, 0], obs(25, 175))[0] == EAST  # no route left to follow
 
 
-def test_a_blocked_detour_is_not_replanned_at_once():
-    nav = Navigator(u_room())
+def test_a_blocked_detour_drops_its_link_and_is_not_replanned_at_once():
+    graphs = u_room()
+    nav = Navigator(graphs)
     nav.adjust([EAST, IDLE, 0], obs(25, 275))
     assert nav.adjust([EAST, IDLE, 0], obs(25, 275))[0] == NORTH
-    # The northward detour stalls too: hand back to the policy for ten
-    # decisions (the stalling one included), then try again.
+    # The northward detour stalls too: its first link crosses a wall the grid
+    # could not see, so it is dropped, and the policy keeps control for ten
+    # decisions (the stalling one included).
     for _ in range(10):
         assert nav.adjust([EAST, IDLE, 0], obs(25, 275))[0] == EAST
-    assert nav.adjust([EAST, IDLE, 0], obs(25, 275))[0] == NORTH  # then try again
+    assert walkgraph.cell(25, 225) not in graphs["Room"][walkgraph.cell(25, 275)]
+    # With that link gone there is no known way round from here.
+    assert nav.adjust([EAST, IDLE, 0], obs(25, 275))[0] == EAST
 
 
 def test_knockback_is_not_a_stall():

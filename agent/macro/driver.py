@@ -18,6 +18,8 @@ MAX_PICKUP_TRIES = 3
 # Pickups that block the exit get more tries, but not unlimited ones: live
 # 2026-11-27 (A_Combat08A) one unreachable item held a run for 13 minutes.
 MAX_BLOCKING_PICKUP_TRIES = 6
+DOOR_DASHES = 3  # take_door: dashes towards a door the walk cannot reach
+MAX_REPLANS = 8  # walk_planned: links dropped and paths re-planned per call
 
 
 def ring_points(tx: float, ty: float, hx: float, hy: float, radius: float = 320.0, count: int = 8):
@@ -165,6 +167,24 @@ class Macro:
         finally:
             self.c.apply(Action())
 
+    def dash_towards(self, x: float, y: float) -> None:
+        """Face the point and dash. Some exits sit across a gap the hero can
+        only dash over (live 2026-11-27, A_Combat08A's east door: every walk
+        failed, three dashes crossed)."""
+        hx, hy = self.hero_xy()
+        if hx is None:
+            return
+        movement = world_dir_to_movement(x - hx, y - hy)
+        if movement is None:
+            return
+        try:
+            self.c.apply(Action(movement=movement))
+            time.sleep(0.15)
+            self.c.tap("dash", hold_s=0.06)
+            time.sleep(0.45)
+        finally:
+            self.c.apply(Action())
+
     def interact(self) -> None:
         self.c.tap("interact", hold_s=0.08)
 
@@ -262,18 +282,34 @@ class Macro:
         room = (self.obs().get("room") or {}).get("name")
         if hx is None or not room:
             return False
-        # Every cell of the path: thinning to 150-unit points cut the corners the
-        # graph routes round (live 2026-11-27, A_Combat08A pillar).
-        waypoints = walkgraph.plan(walkgraph.load().get(room) or {}, hx, hy, x, y, spacing=walkgraph.CELL)
-        if not waypoints:
-            return False
+        edges = walkgraph.load().get(room) or {}
         deadline = time.monotonic() + total_timeout
-        for wx, wy in waypoints:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+        for _ in range(MAX_REPLANS):
+            hx, hy = self.hero_xy()
+            if hx is None:
                 return False
-            self.walk_to(wx, wy, radius=35, timeout=min(4.0, remaining))  # cells are 50 apart
-        return self.walk_to(x, y, radius=radius, timeout=6)
+            # Every cell of the path: thinning to 150-unit points cut the
+            # corners the graph routes round (live 2026-11-27, A_Combat08A).
+            waypoints = walkgraph.plan(edges, hx, hy, x, y, spacing=walkgraph.CELL)
+            if not waypoints:
+                return False
+            previous = (hx, hy)
+            blocked = False
+            for wx, wy in waypoints:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                if not self.walk_to(wx, wy, radius=35, timeout=min(2.5, remaining)):  # cells are 50 apart
+                    # That link crosses a wall the grid could not see: drop it
+                    # and plan again from here.
+                    blocked = walkgraph.block(edges, previous, (wx, wy))
+                    break
+                previous = (wx, wy)
+            else:
+                return self.walk_to(x, y, radius=radius, timeout=6)
+            if not blocked:
+                return False
+        return False
 
     def walk_with_detours(self, x: float, y: float, radius: float = 110.0, timeout: float = 20.0) -> bool:
         """walk_to, then try waypoints beside the straight line if it stalls.
@@ -305,6 +341,12 @@ class Macro:
             return hx is not None and math.hypot(door["x"] - hx, door["y"] - hy) < 260
 
         self.walk_to(door["x"], door["y"], radius=120, timeout=10)
+        for _ in range(DOOR_DASHES):
+            # Cheap first fallback: dash across a gap, then walk on.
+            if close_enough():
+                break
+            self.dash_towards(door["x"], door["y"])
+            self.walk_to(door["x"], door["y"], radius=120, timeout=3)
         if not close_enough():
             self.walk_planned(door["x"], door["y"], radius=120)
         if not close_enough():
