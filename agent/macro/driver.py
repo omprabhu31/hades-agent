@@ -216,6 +216,23 @@ class Macro:
                     break  # a menu opened (boon choice); caller handles it
         return n
 
+    def walk_with_detours(self, x: float, y: float, radius: float = 110.0, timeout: float = 20.0) -> bool:
+        """walk_to, then try waypoints beside the straight line if it stalls.
+
+        Live 2026-11-27: after gifting Achilles in the Great Hall, the straight
+        walk to the bedroom door stalled on the hall furniture for 30 minutes.
+        """
+        if self.walk_to(x, y, radius=radius, timeout=timeout):
+            return True
+        hx, hy = self.hero_xy()
+        if hx is None:
+            return False
+        for wx, wy in detour_points(hx, hy, x, y):
+            self.walk_to(wx, wy, radius=100, timeout=5)
+            if self.walk_to(x, y, radius=radius, timeout=8):
+                return True
+        return False
+
     def take_door(self) -> dict | None:
         door = choose_door(self.obs())
         if door is None:

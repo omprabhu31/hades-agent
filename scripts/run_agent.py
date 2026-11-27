@@ -261,7 +261,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                     hx, hy = macro.hero_xy()
                     ex = min(exits, key=lambda e: (e["x"] - hx) ** 2 + (e["y"] - hy) ** 2)
                     print("House:", house.get("map"), "->", want, flush=True)
-                    macro.walk_to(ex["x"], ex["y"], radius=110, timeout=20)
+                    macro.walk_with_detours(ex["x"], ex["y"], radius=110, timeout=20)
                     macro.interact()
                     if want == "run":
                         # Count a run only on a real non-House room, never on a
