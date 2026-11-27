@@ -6,8 +6,9 @@ Attaches to the single Hades instance started by scripts/run_game.py
   boon menu open     -> pick a card
   pickups in room    -> collect them
   lit exit door      -> walk through it
-  hero dead          -> stop (House handling is not implemented yet)
-Episodes go to runtime/runs/<stamp>/episodes.jsonl with config and git state.
+  Styx hub reached   -> record arrival and stop
+  House              -> service gifts, Mirror and rack before the next run
+Episodes go to runs/<stamp>-<name>/episodes.jsonl with config and git state.
 
 Usage: python -m scripts.run_agent [--rooms N] [--speed S]
 Speed other than 1.0 is for training only (AGENTS.md rule 6).
@@ -144,9 +145,12 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
 
 def _house_log(rec, runs_started, **fields) -> None:
     """Append one House action (gift, keepsake, Mirror) to the run record."""
-    with open(rec.dir / "house.jsonl", "a") as f:
-        f.write(json.dumps({"time": datetime.now(timezone.utc).isoformat(), "runs_started": runs_started,
-                            **fields}, default=list) + "\n")
+    _run_log(rec, "house", runs_started=runs_started, **fields)
+
+
+def _run_log(rec, name, **fields) -> None:
+    with open(rec.dir / f"{name}.jsonl", "a") as f:
+        f.write(json.dumps({"time": datetime.now(timezone.utc).isoformat(), **fields}, default=list) + "\n")
 
 
 def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
@@ -166,13 +170,20 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
     with Controller(QuartzBackend(wid)) as c:
         env = HadesCombatEnv(bridge, c, window_size=(bounds.width, bounds.height), config=combat_cfg)
         macro = Macro(bridge, c, bounds)
-        while time.monotonic() < deadline and rooms_left < a.rooms:
+        while True:
             if not running_game_pids():
                 print("Hades exited; stopping", flush=True)
                 break
             c.ensure_safe()  # honour STOP / mouse override in idle waits too
             o = bridge.policy_obs() or {}
             room, hero = o.get("room") or {}, o.get("hero") or {}
+            if room.get("name") == "D_Hub" and o.get("screen") != "LoadScreen" and not hero.get("dead"):
+                _run_log(rec, "milestones", event="styx_hub_reached", room="D_Hub", depth=room.get("depth"),
+                         episode=episode, runs_started=runs_started, speed=a.speed, counts_as_milestone=a.speed == 1.0)
+                print("reached the Styx hub; stopping", flush=True)
+                break
+            if time.monotonic() >= deadline or rooms_left >= a.rooms:
+                break
             house = o.get("house") or {}
             visits.observe(house.get("map") if room.get("house") else None)
             if room.get("house"):
@@ -223,16 +234,16 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                     time.sleep(0.2)
                     continue
                 else:
-                    if house.get("map") == "DeathArea" and visits.pending("gift"):
+                    if house.get("map") == "RoomPreRun" and visits.pending("rack"):
+                        do_rack()  # Verify current ownership before the courtyard gift.
+                        continue
+                    if house.get("map") in ("DeathArea", "RoomPreRun") and visits.pending("gift"):
                         gift = gift_nectar(macro, bridge, known_keepsakes=known_keepsakes)
                         print("gift", gift, flush=True)
                         if "nectar_before" in gift:
                             known_keepsakes = None  # re-survey before another gift
                         visits.record("gift", gift_done(gift))
                         _house_log(rec, runs_started, visit=visits.visit, gift=gift)
-                        continue
-                    if house.get("map") == "RoomPreRun" and visits.pending("rack"):
-                        do_rack()
                         continue
                     if house.get("map") == "DeathAreaBedroom" and visits.pending("mirror"):
                         do_mirror()  # permanent upgrades before each run (docs/plan.md Stage A)
@@ -287,9 +298,16 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                         print("combat reset timed out; continuing", flush=True)
                         continue
                     metrics = EpisodeMetrics(bridge.latest_obs)
-                    info, total, steps = episode_fn(
-                        env, obs, info,
-                        lambda i: metrics.update(bridge.latest_obs, dead=i.get("outcome") == "dead"))
+
+                    def after_step(step):
+                        metrics.update(bridge.latest_obs, dead=step.get("outcome") == "dead")
+                        current = bridge.policy_obs() or {}
+                        current_room = current.get("room") or {}
+                        if current_room.get("combat") and (current.get("hero") or {}).get("poisoned"):
+                            # Use an in-range prompt; combat still owns movement.
+                            macro.use_interactable("curePool", approach=False)
+
+                    info, total, steps = episode_fn(env, obs, info, after_step)
                 finally:
                     c.apply(Action())
                 record = {"episode": episode, "room": room.get("name"), "depth": room.get("depth"),
@@ -313,7 +331,13 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
             if o.get("boonMenu"):
                 print("boon menu", o["boonMenu"], flush=True)
                 time.sleep(0.8)  # the menu ignores input for its first 0.5 s
-                print("picked", macro.pick_boon(), flush=True)
+                picked = macro.pick_boon()
+                _run_log(rec, "boons", room=room.get("name"), depth=room.get("depth"),
+                         subject=o["boonMenu"].get("subject"), choice=picked)
+                print("picked", picked, flush=True)
+                if picked is None and (bridge.policy_obs() or {}).get("boonMenu"):
+                    print("no eligible boon card; stopping", flush=True)
+                    break
                 # The menu takes a moment to close after a pick; only click
                 # again if it is still open after that (seen as double picks).
                 t0 = time.monotonic()
@@ -330,10 +354,16 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                     macro.interact()
                 time.sleep(0.8)
                 continue
+            if macro.use_interactable("curePool"):
+                time.sleep(0.8)
+                continue
             if o.get("pickups"):
                 print("collecting", [(p["kind"], p.get("name")) for p in o["pickups"]], flush=True)
                 macro.collect_pickups()
                 time.sleep(0.5)
+                continue
+            if macro.use_interactable("fountain"):
+                time.sleep(0.8)
                 continue
             if any(d.get("lit") for d in o.get("doors") or []):
                 start = room.get("name")
@@ -349,7 +379,9 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                     continue
                 t0 = time.monotonic()
                 while time.monotonic() - t0 < 15:
-                    if ((bridge.policy_obs() or {}).get("room") or {}).get("name") not in (None, start):
+                    arrived = bridge.policy_obs() or {}
+                    if (arrived.get("screen") != "LoadScreen"
+                            and (arrived.get("room") or {}).get("name") not in (None, start)):
                         rooms_left += 1
                         break
                     time.sleep(0.2)

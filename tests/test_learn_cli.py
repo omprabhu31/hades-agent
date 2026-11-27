@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -76,6 +77,7 @@ def macro_fakes(monkeypatch, tmp_path):
             self.closed = True
 
     monkeypatch.setattr(runs, "RUNS", tmp_path / "runs")
+    monkeypatch.setattr(runs, "GAME_RES", tmp_path / "game")
     monkeypatch.setattr(runs, "ClipRecorder", FakeClip)
     monkeypatch.setattr(live, "running_game_pids", lambda: [42])
     monkeypatch.setattr(live, "require_training_slot", lambda slot: events.append(("slot", slot)))
@@ -144,3 +146,28 @@ def test_live_ppo_stops_if_the_episode_clip_is_missing(tmp_path, macro_fakes, mo
     assert (run / "episodes.jsonl").is_file()
     assert not (run / "train.jsonl").exists()
     assert events[-1] == ("speed", 1.0)
+
+
+@pytest.mark.parametrize("speed,qualifies", [(1.0, True), (3.0, False)])
+def test_entering_styx_hub_stops_even_when_room_budget_is_used(tmp_path, macro_fakes, monkeypatch,
+                                                             speed, qualifies):
+    scene = {"room": {"name": "C_PostBoss01", "depth": 36}, "doors": [{"lit": True}]}
+    monkeypatch.setattr(run_agent.LogTailBridge, "policy_obs", lambda _self: scene)
+    macro = Mock()
+    macro.use_interactable.return_value = False
+
+    def enter_styx():
+        scene.update(room={"name": "D_Hub", "depth": 37}, doors=[{"lit": True}])
+        return {"reward": "BiomeExit"}
+
+    macro.take_door.side_effect = enter_styx
+    monkeypatch.setattr(run_agent, "Macro", lambda *_args: macro)
+    monkeypatch.setattr(run_agent, "time", SimpleNamespace(monotonic=lambda: 0, sleep=lambda _seconds: None))
+    assert run_agent.main(["--rooms", "1", "--speed", str(speed), "--no-clips"]) == 0
+    run, = (tmp_path / "runs").iterdir()
+    milestone, = read_rows(run / "milestones.jsonl")
+    assert milestone["event"] == "styx_hub_reached" and milestone["room"] == "D_Hub"
+    assert milestone["depth"] == 37 and milestone["speed"] == speed
+    assert milestone["counts_as_milestone"] is qualifies
+    macro.take_door.assert_called_once()
+    assert not (run / "episodes.jsonl").exists()

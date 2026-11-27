@@ -9,7 +9,10 @@ from agent.macro.driver import MacroError
 
 COLLAR = "MaxHealthKeepsakeTrait"
 TOOTH = "ReincarnationTrait"
+BRACER = "DirectionalArmorTrait"
 CERBERUS = {"id": 10, "name": "NPC_Cerberus_01", "x": 480, "y": 360}
+ACHILLES = {"id": 11, "name": "NPC_Achilles_01", "x": 300, "y": 480}
+SKELLY = {"id": 12, "name": "NPC_Skelly_01", "x": 580, "y": 300}
 RACK = {"id": 20, "x": 210, "y": 650}
 ACTIVE = {"usePrompt": True, "promptTarget": True}
 NECTAR = {"resource": "GiftPoints", "amount": 1}
@@ -56,6 +59,16 @@ def test_gift_priority_uses_surveyed_ownership_and_visible_characters():
     assert choose_gift_target({**room, "equippedKeepsake": COLLAR}, []) is None
     assert choose_gift_target({"characters": []}, []) is None
     assert choose_gift_target(room, [], target="Hades") is None
+
+
+def test_gift_achilles_then_skelly_and_keep_collar():
+    hall_with_achilles = {"characters": [CERBERUS, ACHILLES], "equippedKeepsake": COLLAR}
+    courtyard_with_skelly = {"map": "RoomPreRun", "characters": [SKELLY], "equippedKeepsake": COLLAR}
+    assert choose_gift_target(hall_with_achilles, [COLLAR]) is ACHILLES
+    assert choose_gift_target(courtyard_with_skelly, [COLLAR]) is None
+    assert choose_gift_target(courtyard_with_skelly, [COLLAR, BRACER]) is SKELLY
+    assert choose_gift_target(courtyard_with_skelly, [COLLAR, BRACER, TOOTH]) is None
+    assert choose_keepsake(rack_menu(button(BRACER), button(TOOTH), button(COLLAR))["awardMenu"])["name"] == COLLAR
 
 
 def test_keepsake_rules_prioritise_available_survivability_and_respect_explicit_choice():

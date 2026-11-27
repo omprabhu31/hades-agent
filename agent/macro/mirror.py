@@ -5,16 +5,14 @@ import time
 
 from .driver import MacroError
 
-# In-game identifiers in MetaUpgradeData.lua:882-896, in purchase order.
-_PRIORITY = {
-    "ExtraChanceMetaUpgrade": 0,  # Death Defiance
-    "HealthMetaUpgrade": 1,  # Thick Skin
-    "DoorHealMetaUpgrade": 2,  # Chthonic Vitality
-    "StaminaMetaUpgrade": 3,  # Greater Reflex
-    "AmmoMetaUpgrade": 4,  # Infernal Soul
-    "BackstabMetaUpgrade": 5,  # Shadow Presence
-    "StoredAmmoVulnerabilityMetaUpgrade": 6,  # Boiling Blood
-}
+# In-game identifiers in MetaUpgradeData.lua:882-896, with target ranks.
+_SURVIVAL_RANKS = (
+    ("StaminaMetaUpgrade", 1),  # Greater Reflex
+    ("HealthMetaUpgrade", 5),  # Thick Skin
+    ("AmmoMetaUpgrade", 2),  # Infernal Soul
+    ("StoredAmmoVulnerabilityMetaUpgrade", 1),  # Boiling Blood
+)
+_DEFIANCE = "ExtraChanceMetaUpgrade"
 # The Mirror stands against the bedroom wall: live on 2026-11-26 the hero
 # could get no closer than about 122 units to its anchor, so a 90-unit walk
 # radius never arrived. Doors interact from up to 260, so 160 is assumed to
@@ -27,16 +25,37 @@ _POLL_INTERVAL = 0.05
 
 
 def choose_mirror_upgrade(menu: dict | None) -> dict | None:
-    """Pick the highest-priority enabled plus button, using row order for ties."""
+    """Buy planned ranks from visible rows, saving Darkness for the next target."""
     if not menu or menu.get("darkness") is None:
         return None
-    choices = [
-        row for row in menu.get("upgrades", [])
-        if row.get("canBuy") and not row.get("locked")
-        and row.get("nextCost") is not None and row["nextCost"] <= menu["darkness"]
-        and row.get("x") is not None and row.get("y") is not None
-    ]
-    return min(choices, key=lambda row: _PRIORITY.get(row["name"], len(_PRIORITY)), default=None)
+    rows = {row["name"]: row for row in menu.get("upgrades") or ()}
+
+    def affordable(row):
+        return (row.get("canBuy") and not row.get("locked")
+                and row.get("nextCost") is not None and row["nextCost"] <= menu["darkness"]
+                and row.get("x") is not None and row.get("y") is not None)
+
+    for name, rank in _SURVIVAL_RANKS:
+        row = rows.get(name)
+        if row and not row.get("locked") and row["rank"] < rank:
+            return row if affordable(row) else None
+
+    defiance = rows.get(_DEFIANCE)
+    if defiance and affordable(defiance):
+        if defiance["rank"] == 0:
+            return defiance
+        if defiance["rank"] == 1 and all(rows.get(name, {}).get("rank", 0) >= rank
+                                         for name, rank in _SURVIVAL_RANKS):
+            return defiance
+    return None
+
+
+def _choose_unlock_button(menu: dict) -> dict | None:
+    button = min((row for row in menu.get("unlockButtons") or () if row.get("cost") in (5, 10)),
+                 key=lambda row: row["cost"], default=None)
+    if button and button.get("affordable") and button.get("x") is not None and button.get("y") is not None:
+        return button
+    return None
 
 
 def _wait_for(bridge, condition, timeout: float) -> dict | None:
@@ -65,6 +84,11 @@ def _confirm_purchase(obs: dict, choice: dict) -> dict | None:
     return None
 
 
+def _panel_unlocked(obs: dict, cost: int) -> bool:
+    buttons = (obs.get("mirror") or {}).get("unlockButtons")
+    return buttons is not None and all(button.get("cost") != cost for button in buttons)
+
+
 def _close_mirror(macro, bridge) -> None:
     obs = bridge.policy_obs() or {}
     if not _mirror_open(obs) or obs.get("screen") == "PauseScreen":
@@ -79,7 +103,7 @@ def _close_mirror(macro, bridge) -> None:
 
 
 def spend_darkness(macro, bridge, max_purchases: int = 10) -> list[dict]:
-    """Visit the bedroom Mirror, then return the name, new rank and cost of each confirmed purchase."""
+    """Visit the bedroom Mirror and log confirmed key-panel and rank purchases."""
     obs = bridge.policy_obs() or {}
     if max_purchases <= 0 or not _in_bedroom(obs) or obs.get("screen") == "PauseScreen":
         return []
@@ -100,7 +124,18 @@ def spend_darkness(macro, bridge, max_purchases: int = 10) -> list[dict]:
     try:
         obs = _wait_for(bridge, lambda obs: obs.get("mirror") is not None, _OPEN_TIMEOUT)
         for _ in range(max_purchases):
-            choice = choose_mirror_upgrade((obs or {}).get("mirror"))
+            menu = (obs or {}).get("mirror") or {}
+            unlock = _choose_unlock_button(menu)
+            if unlock is not None:
+                cost = unlock["cost"]
+                macro.click_ui(unlock["x"], unlock["y"])
+                obs = _wait_for(bridge, lambda obs: not _mirror_open(obs) or _panel_unlocked(obs, cost),
+                                _PURCHASE_TIMEOUT)
+                if not _panel_unlocked(obs or {}, cost):
+                    break
+                purchases.append({"name": "unlock_panel", "cost": cost, "currency": "keys"})
+                continue
+            choice = choose_mirror_upgrade(menu)
             if choice is None:
                 break
             macro.click_ui(choice["x"], choice["y"])
