@@ -12,20 +12,22 @@ def row(name, *, rank=0, cost=10, can_buy=True, locked=False, y=372):
 
 
 def test_mirror_priority_is_applied_to_visible_rows():
-    names = [
-        "ExtraChanceMetaUpgrade", "HealthMetaUpgrade", "DoorHealMetaUpgrade",
-        "StaminaMetaUpgrade", "AmmoMetaUpgrade", "BackstabMetaUpgrade",
-        "StoredAmmoVulnerabilityMetaUpgrade", "MoneyMetaUpgrade",
+    targets = [
+        ("StaminaMetaUpgrade", 1), ("HealthMetaUpgrade", 5), ("AmmoMetaUpgrade", 2),
+        ("StoredAmmoVulnerabilityMetaUpgrade", 1), ("ExtraChanceMetaUpgrade", 2),
     ]
-    menu = {"darkness": 100, "upgrades": [row(name) for name in reversed(names)]}
-    for name in names:
+    menu = {"darkness": 1000, "upgrades": [
+        row("MoneyMetaUpgrade"), row("ExtraChanceMetaUpgrade", rank=1, cost=500),
+        *[row(name) for name, _ in reversed(targets[:-1])],
+    ]}
+    for name, target in targets:
         choice = choose_mirror_upgrade(menu)
         assert choice["name"] == name
-        menu["upgrades"].remove(choice)
+        choice["rank"] = target
     assert choose_mirror_upgrade(menu) is None
 
 
-def test_mirror_skips_unavailable_upgrades_and_uses_row_order_for_other_upgrades():
+def test_mirror_skips_unavailable_and_unplanned_upgrades():
     alternatives = [row("FirstStrikeMetaUpgrade"), row("MoneyMetaUpgrade")]
     menu = {"darkness": 20, "upgrades": [
         row("ExtraChanceMetaUpgrade", cost=30),
@@ -35,9 +37,28 @@ def test_mirror_skips_unavailable_upgrades_and_uses_row_order_for_other_upgrades
         dict(row("AmmoMetaUpgrade"), x=None),
         *alternatives,
     ]}
-    assert choose_mirror_upgrade(menu) is alternatives[0]
+    assert choose_mirror_upgrade(menu) is None
     assert choose_mirror_upgrade(None) is None
     assert choose_mirror_upgrade({"upgrades": alternatives}) is None
+
+
+def test_mirror_saves_for_greater_reflex_and_second_defiance():
+    defiance = row("ExtraChanceMetaUpgrade", rank=1, cost=500)
+    dash = row("StaminaMetaUpgrade", cost=50)
+    thick_skin = row("HealthMetaUpgrade", rank=5)
+    ammo = row("AmmoMetaUpgrade", rank=2)
+    blood = row("StoredAmmoVulnerabilityMetaUpgrade", rank=1)
+    menu = {"darkness": 49, "upgrades": [defiance, dash, thick_skin, ammo, blood]}
+    assert choose_mirror_upgrade(menu) is None
+    menu["darkness"] = 50
+    assert choose_mirror_upgrade(menu) is dash
+    dash["rank"] = 1
+    menu["darkness"] = 499
+    assert choose_mirror_upgrade(menu) is None
+    menu["darkness"] = 500
+    assert choose_mirror_upgrade(menu) is defiance
+    menu["upgrades"].remove(thick_skin)
+    assert choose_mirror_upgrade(menu) is None
 
 
 BEDROOM = {"house": {"map": "DeathAreaBedroom", "mirror": {"x": 480, "y": 190}}}
@@ -63,20 +84,20 @@ def clock(monkeypatch):
 
 
 def test_spend_waits_for_each_rank_and_uses_refreshed_menu(clock):
-    before = open_mirror(40, row("ExtraChanceMetaUpgrade", cost=30), row("DoorHealMetaUpgrade", y=417))
-    after_defiance = open_mirror(10, row("ExtraChanceMetaUpgrade", rank=1, cost=500, can_buy=False),
-                                row("DoorHealMetaUpgrade", y=417))
-    after_heal = open_mirror(0, row("DoorHealMetaUpgrade", rank=1, cost=20, can_buy=False, y=417))
+    heal = row("HealthMetaUpgrade", cost=40, y=417)
+    before = open_mirror(90, row("StaminaMetaUpgrade", cost=50), heal)
+    after_dash = open_mirror(40, row("StaminaMetaUpgrade", rank=1, cost=None, can_buy=False), heal)
+    after_heal = open_mirror(0, row("HealthMetaUpgrade", rank=1, cost=45, can_buy=False, y=417))
     bridge = Mock()
     bridge.policy_obs.side_effect = [
         BEDROOM, BEDROOM, {**BEDROOM, "screens": ["MetaUpgrade"]}, before,
-        before, after_defiance, after_defiance, after_heal, after_heal, BEDROOM,
+        before, after_dash, after_dash, after_heal, after_heal, BEDROOM,
     ]
     macro = Mock()
 
     assert spend_darkness(macro, bridge) == [
-        {"name": "ExtraChanceMetaUpgrade", "rank": 1, "cost": 30},
-        {"name": "DoorHealMetaUpgrade", "rank": 1, "cost": 10},
+        {"name": "StaminaMetaUpgrade", "rank": 1, "cost": 50},
+        {"name": "HealthMetaUpgrade", "rank": 1, "cost": 40},
     ]
     macro.walk_to.assert_called_once_with(480, 190, radius=mirror._REACH, timeout=10)
     macro.interact.assert_called_once_with()
@@ -84,14 +105,14 @@ def test_spend_waits_for_each_rank_and_uses_refreshed_menu(clock):
 
 
 def test_spend_stops_at_purchase_limit_and_can_continue_an_open_mirror(clock):
-    before = open_mirror(100, row("DoorHealMetaUpgrade"))
-    after = open_mirror(90, row("DoorHealMetaUpgrade", rank=1, cost=20))
+    before = open_mirror(100, row("HealthMetaUpgrade", cost=40))
+    after = open_mirror(60, row("HealthMetaUpgrade", rank=1, cost=45))
     bridge = Mock()
     bridge.policy_obs.side_effect = [before, before, after, after, BEDROOM]
     macro = Mock()
 
     assert spend_darkness(macro, bridge, max_purchases=1) == [
-        {"name": "DoorHealMetaUpgrade", "rank": 1, "cost": 10},
+        {"name": "HealthMetaUpgrade", "rank": 1, "cost": 40},
     ]
     macro.walk_to.assert_not_called()
     macro.interact.assert_not_called()
@@ -110,7 +131,7 @@ def test_spend_times_out_without_clicking_when_mirror_does_not_open(clock):
 
 
 def test_spend_closes_without_retrying_an_unconfirmed_purchase(clock):
-    before = open_mirror(100, row("DoorHealMetaUpgrade"))
+    before = open_mirror(100, row("HealthMetaUpgrade"))
     bridge = Mock()
     bridge.policy_obs.return_value = before
     macro = Mock()
@@ -123,6 +144,39 @@ def test_spend_closes_without_retrying_an_unconfirmed_purchase(clock):
     assert spend_darkness(macro, bridge) == []
     assert [call.args for call in macro.click_ui.call_args_list] == [(1155, 372), (954, 996)]
     assert clock.monotonic() >= mirror._PURCHASE_TIMEOUT
+
+
+def test_spend_unlocks_drawn_panels_in_order_before_ranks_without_key_subtitle(clock):
+    before = open_mirror(50, row("StaminaMetaUpgrade", cost=50))
+    five = {"x": 500, "y": 555, "cost": 5, "affordable": True}
+    ten = {"x": 500, "y": 645, "cost": 10, "affordable": True}
+    twenty = {"x": 500, "y": 735, "cost": 20, "affordable": True}
+    before["mirror"]["unlockButtons"] = [twenty, ten, five]
+    after_five = {**before, "mirror": {**before["mirror"], "unlockButtons": [ten, twenty]}}
+    after_ten = {**before, "mirror": {**before["mirror"], "unlockButtons": [twenty]}}
+    after_dash = open_mirror(0, row("StaminaMetaUpgrade", rank=1, cost=None))
+    bridge = Mock()
+    bridge.policy_obs.side_effect = [
+        before, before, before, after_five, after_five, after_ten, after_dash, after_dash, BEDROOM,
+    ]
+    macro = Mock()
+    assert spend_darkness(macro, bridge) == [
+        {"name": "unlock_panel", "cost": 5, "currency": "keys"},
+        {"name": "unlock_panel", "cost": 10, "currency": "keys"},
+        {"name": "StaminaMetaUpgrade", "rank": 1, "cost": 50},
+    ]
+    assert [call.args for call in macro.click_ui.call_args_list] == [
+        (500, 555), (500, 645), (1155, 372), (954, 996),
+    ]
+
+
+def test_unaffordable_panel_is_skipped_even_if_key_subtitle_has_enough(clock):
+    obs = open_mirror(0)
+    obs["mirror"].update(keys=50, unlockButtons=[{"x": 500, "y": 555, "cost": 5, "affordable": False}])
+    bridge, macro = Mock(), Mock()
+    bridge.policy_obs.side_effect = [obs, obs, obs, BEDROOM]
+    assert spend_darkness(macro, bridge) == []
+    macro.click_ui.assert_called_once_with(954, 996)
 
 
 def test_spend_skips_non_bedroom():

@@ -6,11 +6,51 @@ import time
 
 from agent.input import Action
 
-from .rules import choose_boon_option, choose_door, detour_points, ui_to_window, world_dir_to_movement
+from .rules import boon_decision, choose_door, detour_points, ui_to_window, world_dir_to_movement
 
 
 class MacroError(RuntimeError):
     pass
+
+
+def blocking_pot(obs: dict, hx: float, hy: float, tx: float, ty: float) -> dict | None:
+    """Find an obstructing pot that can be swung at without hitting a fuse hazard."""
+    rows = obs.get("breakables") or ()
+    if not rows or any(not row.get("name") or "x" not in row or "y" not in row for row in rows):
+        return None
+    dx, dy = tx - hx, ty - hy
+    distance = math.hypot(dx, dy)
+    if not distance:
+        return None
+
+    def project(row, ux, uy):
+        x, y = row["x"] - hx, row["y"] - hy
+        return x * ux + y * uy, abs(x * uy - y * ux)
+
+    pots = []
+    for row in rows:
+        if row["name"].startswith("Breakable") and not row.get("fusing"):
+            along, across = project(row, dx / distance, dy / distance)
+            if 0 < along <= distance and across <= 55 and math.hypot(along, across) <= 140:
+                pots.append((along, row))
+    if not pots:
+        return None
+    _, pot = min(pots, key=lambda pair: pair[0])
+    px, py = pot["x"] - hx, pot["y"] - hy
+    reach = math.hypot(px, py)
+    tray = (obs.get("hero") or {}).get("traits")
+    wave = tray is None or any(trait.get("name") == "SwordThrustWaveTrait" for trait in tray)
+    for row in rows:
+        name = row["name"]
+        if row.get("fusing") or name.startswith("BlastCube") or name in ("BloodMine", "ImpulseMine"):
+            along, across = project(row, px / reach, py / reach)
+            # Conservative hit envelope around the melee arc or the wave's
+            # 1050-unit path. Also give nearby explosives room behind the hero.
+            melee = -35 <= along and math.hypot(along, across) <= 260 and across <= max(75, along)
+            wave_hit = wave and 0 <= along <= 1050 and across <= 75
+            if melee or wave_hit:
+                return None
+    return pot
 
 
 class Macro:
@@ -18,6 +58,8 @@ class Macro:
         self.bridge = bridge
         self.c = controller
         self.bounds = window_bounds  # agent.input.controller.Bounds of the game window
+        self._fountain_room = None
+        self._used_fountains: set = set()
 
     def obs(self) -> dict:
         o = self.bridge.policy_obs()
@@ -44,20 +86,22 @@ class Macro:
             while time.monotonic() < deadline:
                 if until is not None and until():
                     return True
-                hx, hy = self.hero_xy()
-                if hx is None:
+                obs = self.obs()
+                hero = obs.get("hero") or {}
+                hx, hy = hero.get("x"), hero.get("y")
+                if hx is None or hy is None:
                     return False
                 dist = math.hypot(x - hx, y - hy)
                 if dist <= radius:
                     return True
                 if last_d is not None and last_d - dist < 5:
                     if time.monotonic() - stall_t > 0.4:
-                        # Stuck. Pots (breakables) often block doorways, so
-                        # first swing towards the target, then sidestep 90
-                        # degrees, alternating sides on repeated stalls.
-                        self.c.apply(Action(aim=self._aim_towards(hx, hy, x, y)))
-                        self.c.tap("attack", hold_s=0.06)
-                        time.sleep(0.25)
+                        pot = blocking_pot(obs, hx, hy, x, y)
+                        if pot is not None:
+                            self.c.apply(Action(aim=self._aim_towards(hx, hy, pot["x"], pot["y"])))
+                            self.c.tap("attack", hold_s=0.06)
+                            time.sleep(0.25)
+                        # Sidestep 90 degrees, alternating sides on repeated stalls.
                         sign = 1 if (stalls % 2 == 0) else -1
                         side = world_dir_to_movement(-sign * (y - hy), sign * (x - hx))
                         self.c.apply(Action(movement=side))
@@ -99,12 +143,59 @@ class Macro:
 
     # -- composite steps ------------------------------------------------------
     def pick_boon(self) -> dict | None:
-        menu = self.obs().get("boonMenu")
-        choice = choose_boon_option(menu)
-        if choice is None:
+        obs = self.obs()
+        hero = obs.get("hero") or {}
+        choice, band, baseline = boon_decision(
+            obs.get("boonMenu"), hero.get("traits"), hero=hero, biome=(obs.get("room") or {}).get("biome"))
+        if choice is None or choice.get("x") is None or choice.get("y") is None:
             return None
         self.click_ui(choice["x"], choice["y"])
-        return choice
+        return {**choice, "band": band, "rarity_first": baseline}
+
+    def use_interactable(self, kind: str, *, approach: bool = True) -> bool:
+        """Approach a ready fountain or cure pool and use its visible prompt."""
+        def room_key(obs):
+            room = obs.get("room") or {}
+            return room.get("name"), room.get("depth")
+
+        def eligible(obs, target_id=None):
+            if room_key(obs) != room or obs.get("screens") or obs.get("screen") not in (None, "InGameUI"):
+                return []
+            hero = obs.get("hero") or {}
+            if hero.get("dead") or (kind == "curePool" and not hero.get("poisoned")):
+                return []
+            return [row for row in obs.get("interactables") or ()
+                    if row.get("kind") == kind and row.get("ready") and row.get("id") is not None
+                    and (target_id is None or row["id"] == target_id)
+                    and (kind != "fountain" or row["id"] not in self._used_fountains)]
+
+        obs = self.obs()
+        room = room_key(obs)
+        if room != self._fountain_room:
+            self._used_fountains.clear()
+            self._fountain_room = room
+        rows = eligible(obs)
+        if not rows:
+            return False
+        hero = obs.get("hero") or {}
+        hx, hy = hero.get("x", 0), hero.get("y", 0)
+        target = min(rows, key=lambda row: (not row.get("usePrompt"), math.hypot(row["x"] - hx, row["y"] - hy)))
+
+        def prompt_or_unavailable():
+            current = eligible(self.obs(), target["id"])
+            return not current or current[0].get("usePrompt")
+
+        if not target.get("usePrompt"):
+            if not approach:
+                return False
+            self.walk_to(target["x"], target["y"], radius=45, timeout=6, until=prompt_or_unavailable)
+        current = eligible(self.obs(), target["id"])
+        if not current or not current[0].get("usePrompt"):
+            return False
+        self.interact()
+        if kind == "fountain":
+            self._used_fountains.add(target["id"])
+        return True
 
     def collect_pickups(self) -> int:
         """Walk to and use every pickup; returns how many were attempted."""

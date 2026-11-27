@@ -7,10 +7,16 @@ from collections.abc import Collection
 from .driver import MacroError
 
 _COLLAR = "MaxHealthKeepsakeTrait"
-# GiftData.lua:326-338. Add recipients in priority order as they become useful.
-_GIFT_PRIORITY = {"Cerberus": ("NPC_Cerberus_01", _COLLAR)}
+_BRACER = "DirectionalArmorTrait"
+_TOOTH = "ReincarnationTrait"
+# GiftData.lua:326-338. Keep Cerberus available on a save without the Collar.
+_GIFT_PRIORITY = {
+    "Achilles": ("NPC_Achilles_01", _BRACER),
+    "Skelly": ("NPC_Skelly_01", _TOOTH),
+    "Cerberus": ("NPC_Cerberus_01", _COLLAR),
+}
 # GiftData.lua:1-32. An equipped or first available keepsake is the fallback.
-_KEEPSAKE_PRIORITY = (_COLLAR, "ReincarnationTrait", "DirectionalArmorTrait")
+_KEEPSAKE_PRIORITY = (_COLLAR, _TOOTH, _BRACER)
 _POLL = 0.05
 _PROMPT_TIMEOUT = 2.5
 _MENU_TIMEOUT = 5.0
@@ -31,6 +37,9 @@ def choose_gift_target(
     characters = {row["name"]: row for row in house.get("characters") or ()}
     for label, (name, keepsake) in _GIFT_PRIORITY.items():
         if target in (None, label, name) and name in characters and keepsake not in known_keepsakes:
+            # The courtyard can load before the first Hall visit.
+            if target is None and label == "Skelly" and _BRACER not in known_keepsakes:
+                continue
             if house.get("equippedKeepsake") != keepsake:
                 return characters[name]
     return None
@@ -107,7 +116,7 @@ def _active_character(obs: dict, npc_id: int) -> dict:
 
 
 def gift_nectar(
-    macro, bridge, target: str | None = "Cerberus", *, known_keepsakes: Collection[str] | None = None,
+    macro, bridge, target: str | None = None, *, known_keepsakes: Collection[str] | None = None,
 ) -> dict:
     """Give one Nectar gift, using the unlocked names from a completed rack survey."""
     result = {"target": target}

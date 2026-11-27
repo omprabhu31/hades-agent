@@ -31,12 +31,33 @@ def ui_to_window(x: float, y: float, win_w: float, win_h: float) -> tuple[float,
     return (ox + x * scale) / win_w, (oy + y * scale) / win_h
 
 
-# Door preference while learning the game: survivability and power first.
-# Values are rewards as the bridge reports them (ChosenRewardType).
+# Clear-oriented door values from docs/knowledge/codex/meta_progression.md.
+# The synthesis puts regular resource rooms above the biome exit.
 DOOR_PRIORITY = {
-    "Boon": 10, "StackUpgrade": 8, "WeaponUpgrade": 9, "RoomRewardMaxHealthDrop": 7,
-    "HermesUpgrade": 6, "Devotion": 5, "Shop": 6, "RoomRewardMoneyDrop": 4,
-    "RoomRewardMetaPointDrop": 3, "Story": 2, "Hidden": 3, "BiomeExit": 1,
+    "Boon": 68,
+    "Devotion": 64,
+    "HermesUpgrade": 73,
+    "RoomRewardMaxHealthDrop": 74,
+    "RoomRewardMoneyDrop": 42,
+    "StackUpgrade": 49,
+    "WeaponUpgrade": 90,
+    "GemDrop": 14,
+    "GiftDrop": 20,
+    "LockKeyDrop": 18,
+    "RoomRewardMetaPointDrop": 22,
+    "SuperGemDrop": 42,
+    "SuperGiftDrop": 39,
+    "SuperLockKeyDrop": 40,
+    "RoomRewardHealDrop": 10,
+    "Shop": 38,
+    "Story": 86,
+    "Hidden": 35,
+    "BiomeExit": 12,
+    "TrialUpgrade": 0,  # Optional Chaos: the current route has no gate/fee handling.
+}
+_RUN_PROGRESS_REWARDS = {
+    reward + "RunProgress": reward
+    for reward in ("GemDrop", "GiftDrop", "LockKeyDrop", "RoomRewardMetaPointDrop")
 }
 
 
@@ -58,34 +79,271 @@ def detour_points(hx: float, hy: float, tx: float, ty: float,
     return [(mx + px * off, my + py * off) for off in offsets]
 
 
+def _hp_fraction(hero: dict) -> float | None:
+    hp, maximum = hero.get("hp"), hero.get("maxHp")
+    if hp is not None and maximum:
+        return hp / maximum
+    return None
+
+
+def door_score(door: dict, obs: dict) -> int:
+    reward = door.get("reward")
+    reward = _RUN_PROGRESS_REWARDS.get(reward, reward)
+    base = DOOR_PRIORITY.get(reward, 0)
+    hero = obs.get("hero") or {}
+    hp = _hp_fraction(hero)
+    low = hp is not None and hp <= 0.45
+    depleted = hero.get("lastStands") == 0
+    money = hero.get("money")
+    tray = hero.get("traits")
+    traits = _tray_by_name(tray)
+
+    if reward == "RoomRewardMaxHealthDrop":
+        small_health_pool = hero.get("maxHp") is not None and hero["maxHp"] < 100
+        return base + 24 * low + 8 * depleted + 8 * small_health_pool
+    if reward == "RoomRewardHealDrop":
+        return base + 95 * low
+    if reward == "RoomRewardMoneyDrop":
+        # A regular gold door's nominal payout is 100 Obols (ConsumableData.lua:732).
+        closes_budget = money is not None and any(money < price <= money + 100 for price in (125, 150, 200))
+        return base + 22 * closes_budget
+    if reward == "Shop" and money is not None:
+        if money >= 50 and hp is not None and hp <= 0.30:
+            return 102
+        if money >= 200 and low:
+            return 96
+        if money >= 125:
+            return 78
+    if reward == "Devotion":
+        return base - 30 * low - 14 * depleted
+    if reward == "WeaponUpgrade" and tray is not None:
+        return base + 10 * _HAMMER_BANDS.keys().isdisjoint(traits)
+    if reward == "HermesUpgrade" and tray is not None:
+        return base + 12 * _HERMES_MOBILITY.isdisjoint(traits)
+    if reward == "StackUpgrade" and tray is not None:
+        return base + (19 if any(_slot(name, traits) == "Melee" for name in traits) else -20)
+    if reward == "Boon" and tray is not None:
+        god = door.get("god")
+        slots = {_slot(name, traits) for name in traits}
+        if god in _ATTACK_GODS and ("Melee" not in slots or god == "AthenaUpgrade" and "Rush" not in slots):
+            return base + 20
+    if reward == "Story":
+        biome = (obs.get("room") or {}).get("biome")
+        if biome == "Tartarus" and low:
+            return base + 14
+        if biome == "Elysium" and (low or depleted):
+            return base + 20
+    return base
+
+
 def choose_door(obs: dict) -> dict | None:
     """Pick a lit exit door, preferring higher-value rewards, then nearer ones."""
     hero = obs.get("hero") or {}
     lit = [d for d in obs.get("doors") or [] if d.get("lit")]
-    if not lit:
-        return None
 
     def key(d):
         dist = math.hypot(d["x"] - hero.get("x", 0), d["y"] - hero.get("y", 0))
-        return (-DOOR_PRIORITY.get(d.get("reward"), 0), dist)
+        return (-door_score(d, obs), dist)
 
-    return min(lit, key=key)
+    return min(lit, key=key, default=None)
 
 
 RARITY_RANK = {"Common": 0, "Rare": 1, "Epic": 2, "Heroic": 3, "Legendary": 4}
-# Slot preference for a first build: a strong attack and special come first.
-NAME_HINTS = (("Weapon", 3), ("Secondary", 2), ("Rush", 1))
+
+# Exact core trait IDs also identify slots when the tray is hidden.
+_OLYMPIANS = ("Aphrodite", "Ares", "Artemis", "Athena", "Demeter", "Dionysus", "Poseidon", "Zeus")
+_CORE_SLOTS = {
+    god + suffix + "Trait": slot
+    for god in _OLYMPIANS
+    for suffix, slot in (("Weapon", "Melee"), ("Rush", "Rush"), ("Secondary", "Secondary"),
+                         ("Ranged", "Ranged"), ("Shout", "Shout"))
+}
+_ATTACK_GODS = {god + "Upgrade" for god in ("Aphrodite", "Artemis", "Athena", "Demeter", "Dionysus", "Zeus")}
+_HERMES_MOBILITY = {"BonusDashTrait", "DodgeChanceTrait", "HermesWeaponTrait"}
+
+_DIVINE_DASH = "AthenaRushTrait"
+_ARES_CORE = {"AresWeaponTrait", "AresSecondaryTrait"}
+_ATHENA_CORE = {"AthenaWeaponTrait", "AthenaSecondaryTrait"}
+_WEAK_CORE = {"AphroditeWeaponTrait", "AphroditeSecondaryTrait", "AphroditeRangedTrait", "AphroditeRushTrait"}
+_ARTEMIS_CRIT = {"ArtemisWeaponTrait", "ArtemisSecondaryTrait", "ArtemisRangedTrait"}
+_ARTEMIS_CORE = _ARTEMIS_CRIT | {"ArtemisShoutTrait"}
+_HANGOVER_CORE = {"DionysusWeaponTrait", "DionysusSecondaryTrait", "DionysusRushTrait", "DionysusShoutTrait"}
+_DUO_REQUIREMENTS = {
+    "TriggerCurseTrait": (_ARES_CORE, _ATHENA_CORE),
+    "HeartsickCritDamageTrait": (_WEAK_CORE, _ARTEMIS_CRIT),
+    "ArtemisReflectBuffTrait": (_ARTEMIS_CORE, _ATHENA_CORE),
+    "DionysusAphroditeStackIncreaseTrait": (_HANGOVER_CORE, _WEAK_CORE),
+    "PoisonCritVulnerabilityTrait": (_HANGOVER_CORE, _ARTEMIS_CORE),
+}
+_DUO_BANDS = {
+    "TriggerCurseTrait": 86,
+    "HeartsickCritDamageTrait": 78,
+    "ArtemisReflectBuffTrait": 78,
+    "DionysusAphroditeStackIncreaseTrait": 72,
+    "PoisonCritVulnerabilityTrait": 72,
+}
+_REVIVE_BOONS = {"LastStandDurationDrop", "LastStandHealDrop", "LastStandHealTrait", "LastStandDurationTrait"}
+
+# Stygian Blade tap-policy bands. Rarity never moves a card between bands.
+_BOON_BANDS = {
+    _DIVINE_DASH: 100,
+    "ChaosBlessingExtraChanceTrait": 92,
+    "AphroditeWeaponTrait": 80,
+    "DionysusWeaponTrait": 80,
+    "ZeusWeaponTrait": 80,
+    "AthenaWeaponTrait": 75,
+    "ArtemisWeaponTrait": 75,
+    "DemeterWeaponTrait": 75,
+    "UnstoredAmmoDamageTrait": 72,
+    **dict.fromkeys(_HERMES_MOBILITY, 65),
+    "TrapDamageTrait": 60,
+    "PoseidonRushTrait": 56,
+    "ArtemisRangedTrait": 56,
+    "AthenaRangedTrait": 56,
+    "ZeusRangedTrait": 56,
+    "PoseidonRangedTrait": 56,
+    "PoseidonWeaponTrait": 48,
+    "AphroditeRangedTrait": 42,
+    "AphroditeSecondaryTrait": 42,
+    "AthenaSecondaryTrait": 42,
+    "ArtemisSecondaryTrait": 42,
+    "RushSpeedBoostTrait": 42,
+    "RushRallyTrait": 42,
+    "AphroditeRushTrait": 36,
+    "DemeterRushTrait": 36,
+    "ZeusRushTrait": 32,
+    "ArtemisRushTrait": 25,
+}
+# Each of these four menus has one ordinary Legendary. The drawn Duo frame
+# distinguishes the regular Legendary from a Duo with the same rarity label.
+_GOD_LEGENDARY_BANDS = {
+    "AthenaUpgrade": 92,  # Divine Protection
+    "ArtemisUpgrade": 72,  # Fully Loaded
+    "ZeusUpgrade": 72,  # Splitting Bolt
+    "PoseidonUpgrade": 5,  # Huge Catch
+}
+_CHAOS_BLESSING_BANDS = {
+    "ChaosBlessingExtraChanceTrait": 92,
+    "ChaosBlessingMeleeTrait": 80,
+    "ChaosBlessingMaxHealthTrait": 75,
+    "ChaosBlessingAmmoTrait": 65,
+    "ChaosBlessingRangedTrait": 56,
+    "ChaosBlessingBoonRarityTrait": 42,
+}
+_CHAOS_CURSES = {
+    "ChaosCursePrimaryAttackTrait", "ChaosCurseSecondaryAttackTrait", "ChaosCurseCastAttackTrait",
+    "ChaosCurseHealthTrait", "ChaosCurseTrapDamageTrait", "ChaosCurseMoveSpeedTrait",
+    "ChaosCurseDashRangeTrait", "ChaosCurseDamageTrait", "ChaosCurseSpawnTrait",
+    "ChaosCurseHiddenRoomReward",
+}
+_HAMMER_BANDS = {
+    "SwordThrustWaveTrait": 100,           # Piercing Wave
+    "SwordHealthBufferDamageTrait": 90,   # Breaching Slash
+    "SwordTwoComboTrait": 80,             # Flurry Slash
+    "SwordDoubleDashAttackTrait": 70,     # Double Edge
+    "SwordBackstabTrait": 60,             # Shadow Slash
+    "SwordGoldDamageTrait": 40,           # Hoarding Slash, a passive fallback
+}
+_POM_SLOT_BANDS = {"Melee": 80, "Secondary": 42, "Ranged": 34, "Rush": 30}
 
 
-def choose_boon_option(menu: dict) -> dict | None:
-    """Pick a boon card: rarity first, then attack/special/dash boons."""
-    options = [o for o in (menu or {}).get("options") or [] if not o.get("locked")]
-    if not options:
+def _tray_by_name(tray) -> dict:
+    return {trait["name"]: trait for trait in (tray or ()) if trait.get("name")}
+
+
+def _slot(name: str, traits: dict) -> str | None:
+    return traits.get(name, {}).get("slot") or _CORE_SLOTS.get(name)
+
+
+def _duo_enabled(name: str, traits: dict) -> bool:
+    return all(not group.isdisjoint(traits) for group in _DUO_REQUIREMENTS[name])
+
+
+def _trait_band(name: str, traits: dict, hero: dict, biome: str | None) -> int:
+    if name == "AresWeaponTrait":
+        if not _ATHENA_CORE.isdisjoint(traits):
+            return 78
+        return 60 if "AresLoadCurseTrait" in traits else 40  # Dire Misfortune
+    if name in _DUO_BANDS:
+        return _DUO_BANDS[name] if _duo_enabled(name, traits) else 25
+    if name in _REVIVE_BOONS:
+        # These cards require at least one maximum pip. The current HUD
+        # export only counts filled pips, so zero proves a slot is empty.
+        return 96 if hero.get("lastStands") == 0 else 40
+    if name == "DoorHealTrait":  # After Party
+        hp = _hp_fraction(hero)
+        return 77 if hp is not None and hp < 0.50 else 65
+    if name == "FountainDamageBonusTrait":  # Strong Drink
+        return 25 if biome == "Styx" else 60
+    return _BOON_BANDS.get(name, 25)
+
+
+def _boon_band(card: dict, subject: str | None, traits: dict, hero: dict, biome: str | None) -> int | None:
+    name = card.get("name")
+    if subject == "WeaponUpgrade":
+        # Leave Cursed Slash and hold-dependent hammers on the menu.
+        return _HAMMER_BANDS.get(name)
+    if subject == "StackUpgrade":
+        if name == _DIVINE_DASH:
+            return None
+        return _POM_SLOT_BANDS.get(_slot(name, traits), 25)
+    if subject == "TrialUpgrade":
+        if name in _CHAOS_CURSES:
+            return None
+        return _CHAOS_BLESSING_BANDS.get(card.get("blessing"), 25)
+    if card.get("rarity") == "Legendary" and card.get("duo") is False and subject in _GOD_LEGENDARY_BANDS:
+        return _GOD_LEGENDARY_BANDS[subject]
+
+    exchange = card.get("replaces") or {}
+    old = exchange.get("name")
+    if old == _DIVINE_DASH:
         return None
+    after = {trait: row for trait, row in traits.items() if trait != old}
+    band = _trait_band(name, after, hero, biome)
+    if exchange:
+        after[name] = card
+        if any(duo in traits and _duo_enabled(duo, traits) and not _duo_enabled(duo, after)
+               for duo in _DUO_REQUIREMENTS):
+            return None
+        old_band = _trait_band(old, traits, hero, biome)
+        return band - old_band - 2 * RARITY_RANK.get(exchange.get("rarity"), 0) - 12
+    slot = _slot(name, traits)
+    if slot and any(_slot(owned, traits) == slot for owned in traits):
+        # Old observations omit replacements. Score an occupied-slot card
+        # conservatively without guessing which boon the card would remove.
+        if _DIVINE_DASH in traits and slot == "Rush":
+            return None
+        return min(band, 25)
+    return band
 
-    def score(o):
-        name = o.get("name") or ""
-        hint = max((v for k, v in NAME_HINTS if k in name), default=0)
-        return (RARITY_RANK.get(o.get("rarity"), 0), hint, -o.get("index", 0))
 
-    return max(options, key=score)
+def boon_decision(menu: dict | None, tray=None, *, hero: dict | None = None,
+                  biome: str | None = None) -> tuple[dict | None, int | None, dict | None]:
+    """Return the chosen card, its band and the same menu's rarity-first pick."""
+    menu = menu or {}
+    subject = menu.get("subject")
+    options = [card for card in menu.get("options") or () if not card.get("locked")]
+    traits = _tray_by_name(tray)
+
+    def rarity_key(card):
+        return RARITY_RANK.get(card.get("rarity"), 0), -card.get("index", 0)
+
+    def rank_key(candidate):
+        band, card = candidate
+        rarity, order = rarity_key(card)
+        return band, 0 if subject == "StackUpgrade" else rarity, order
+
+    baseline = max(options, key=rarity_key, default=None)
+    ranked = [(_boon_band(card, subject, traits, hero or {}, biome), card) for card in options]
+    best = max((candidate for candidate in ranked if candidate[0] is not None),
+               key=rank_key, default=None)
+    if best is None:
+        return None, None, baseline
+    band, card = best
+    return card, band, baseline
+
+
+def choose_boon_option(menu: dict | None, tray=None, *, hero: dict | None = None,
+                       biome: str | None = None) -> dict | None:
+    """Pick a drawn card by its exact trait band, then rarity and card order."""
+    return boon_decision(menu, tray, hero=hero, biome=biome)[0]

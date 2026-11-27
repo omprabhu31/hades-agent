@@ -1,6 +1,12 @@
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
 
 from agent.macro import choose_boon_option, choose_door, ui_to_window, world_dir_to_movement
+from agent.macro import driver
+from agent.macro.driver import Macro, blocking_pot
+from agent.macro.rules import boon_decision, door_score
 
 
 @pytest.mark.parametrize("dx,dy,want", [
@@ -27,14 +33,126 @@ def test_choose_door_prefers_reward_then_distance():
     assert choose_door({"doors": []}) is None
 
 
-def test_choose_boon_rarity_first():
+def test_choose_boon_band_first_then_rarity_and_log_baseline():
     menu = {"options": [
         {"index": 1, "name": "ZeusWeaponTrait", "rarity": "Common"},
         {"index": 2, "name": "ZeusShoutTrait", "rarity": "Rare"},
-        {"index": 3, "name": "ZeusSecondaryTrait", "rarity": "Common"}]}
-    assert choose_boon_option(menu)["index"] == 2
-    menu["options"][1]["rarity"] = "Common"
-    assert choose_boon_option(menu)["index"] == 1
+        {"index": 3, "name": "AphroditeWeaponTrait", "rarity": "Rare"}]}
+    picked, band, baseline = boon_decision(menu)
+    assert picked is menu["options"][2] and band == 80 and baseline is menu["options"][1]
+
+
+def test_driver_picks_divine_dash_ahead_of_heroic_cast():
+    macro = Macro(Mock(), Mock(), None)
+    options = [
+        {"index": 1, "name": "ZeusRangedTrait", "rarity": "Heroic", "x": 940, "y": 250},
+        {"index": 2, "name": "AthenaRushTrait", "rarity": "Common", "x": 940, "y": 450},
+    ]
+    macro.bridge.policy_obs.return_value = {"hero": {"traits": []}, "boonMenu": {"options": options}}
+    macro.click_ui = Mock()
+    picked = macro.pick_boon()
+    macro.click_ui.assert_called_once_with(940, 450)
+    assert picked["band"] == 100 and picked["rarity_first"] == options[0]
+
+
+def test_exact_trait_matching_does_not_treat_zeus_revenge_as_attack():
+    revenge = {"index": 1, "name": "RetaliateWeaponTrait", "rarity": "Heroic"}
+    cast = {"index": 2, "name": "ZeusRangedTrait", "rarity": "Common"}
+    assert choose_boon_option({"options": [revenge, cast]}) is cast
+
+
+def test_boons_score_exchanges_and_missing_exchange_field_conservatively():
+    exchange = {"name": "AphroditeWeaponTrait", "rarity": "Heroic",
+                "replaces": {"name": "PoseidonWeaponTrait", "rarity": "Epic"}}
+    cast = {"name": "ZeusRangedTrait"}
+    tray = [{"name": "PoseidonWeaponTrait", "slot": "Melee"}]
+    assert choose_boon_option({"options": [exchange, cast]}, tray) is cast
+    assert boon_decision({"options": [exchange]}, tray)[:2] == (exchange, 16)
+    del exchange["replaces"]
+    assert choose_boon_option({"options": [exchange, cast]}, tray) is cast
+    assert choose_boon_option({"options": [exchange, cast]}, []) is exchange
+
+
+def test_boons_evaluate_ares_after_the_exchange_and_preserve_a_working_duo():
+    ares = {"name": "AresWeaponTrait"}
+    artemis = {"name": "ArtemisWeaponTrait"}
+    assert choose_boon_option({"options": [ares, artemis]}, []) is artemis
+    assert choose_boon_option({"options": [ares, artemis]}, [{"name": "AthenaSecondaryTrait"}]) is ares
+
+    ares["replaces"] = {"name": "AthenaWeaponTrait"}
+    tray = [{"name": "AthenaWeaponTrait"}]
+    assert boon_decision({"options": [ares]}, tray)[1] == 40 - 75 - 12
+    assert choose_boon_option({"options": [ares]},
+                              tray + [{"name": "TriggerCurseTrait"}, {"name": "AresSecondaryTrait"}]) is None
+    assert choose_boon_option({"options": [{"name": "ZeusRushTrait", "replaces": {"name": "AthenaRushTrait"}}]}) is None
+
+
+def test_athena_refill_prioritised_when_no_filled_pips_are_visible():
+    refill = {"name": "LastStandDurationDrop"}
+    menu = {"options": [{"name": "AthenaWeaponTrait"}, refill]}
+    assert choose_boon_option(menu, hero={"lastStands": 0}) is refill
+    assert choose_boon_option(menu, hero={}) is menu["options"][0]
+
+
+def test_legendary_band_requires_a_drawn_non_duo_frame():
+    legendary = {"name": "unmapped", "rarity": "Legendary", "duo": False}
+    attack = {"name": "AthenaWeaponTrait", "rarity": "Common"}
+    menu = {"subject": "AthenaUpgrade", "options": [legendary, attack]}
+    assert boon_decision(menu)[:2] == (legendary, 92)
+    legendary["duo"] = True
+    assert choose_boon_option(menu) is attack
+    del legendary["duo"]
+    assert choose_boon_option(menu) is attack
+
+
+def test_pom_prioritises_attack_and_refuses_divine_dash():
+    dash = {"name": "AthenaRushTrait", "rarity": "Heroic"}
+    special = {"name": "ArtemisSecondaryTrait", "rarity": "Rare"}
+    attack = {"name": "ZeusWeaponTrait", "rarity": "Common"}
+    assert choose_boon_option({"subject": "StackUpgrade", "options": [dash, special, attack]}) is attack
+    assert choose_boon_option({"subject": "StackUpgrade", "options": [dash, special]}) is special
+    assert choose_boon_option({"subject": "StackUpgrade", "options": [dash]}) is None
+
+
+@pytest.mark.parametrize("name", [
+    "ChaosCursePrimaryAttackTrait", "ChaosCurseSecondaryAttackTrait", "ChaosCurseCastAttackTrait",
+    "ChaosCurseHealthTrait", "ChaosCurseTrapDamageTrait", "ChaosCurseMoveSpeedTrait",
+    "ChaosCurseDashRangeTrait", "ChaosCurseDamageTrait", "ChaosCurseSpawnTrait", "ChaosCurseHiddenRoomReward",
+])
+def test_chaos_curse_refusal_only_applies_to_chaos_menus(name):
+    curse = {"name": name, "rarity": "Legendary"}
+    safe = {"name": "ChaosCurseNoMoneyTrait", "rarity": "Common"}
+    menu = {"options": [curse, safe]}
+    assert choose_boon_option(menu) is curse
+    assert choose_boon_option(dict(menu, subject="TrialUpgrade")) is safe
+    assert choose_boon_option({"subject": "TrialUpgrade", "options": [curse]}) is None
+
+
+def test_chaos_uses_blessing_when_drawn_and_rarity_on_older_frames():
+    defiance = {"name": "ChaosCurseNoMoneyTrait", "blessing": "ChaosBlessingExtraChanceTrait", "rarity": "Common"}
+    other = {"name": "ChaosCurseDeathWeaponTrait", "rarity": "Epic"}
+    menu = {"subject": "TrialUpgrade", "options": [other, defiance]}
+    assert choose_boon_option(menu) is defiance
+    del defiance["blessing"]
+    assert choose_boon_option(menu) is other
+
+
+def test_hammer_order_and_refusals():
+    order = [
+        "SwordThrustWaveTrait", "SwordHealthBufferDamageTrait", "SwordTwoComboTrait",
+        "SwordDoubleDashAttackTrait", "SwordBackstabTrait", "SwordGoldDamageTrait",
+    ]
+    refused = [
+        "SwordCursedLifeStealTrait", "SwordHeavySecondStrikeTrait", "SwordCriticalTrait",
+        "SwordSecondaryDoubleAttackTrait", "SwordSecondaryAreaDamageTrait", "SwordBlinkTrait",
+    ]
+    menu = {"subject": "WeaponUpgrade",
+            "options": [{"name": name, "rarity": "Rare"} for name in refused + list(reversed(order))]}
+    for name in order:
+        picked = choose_boon_option(menu)
+        assert picked["name"] == name
+        menu["options"].remove(picked)
+    assert choose_boon_option(menu) is None
 
 
 def test_locked_boon_cards_skipped():
@@ -49,3 +167,113 @@ def test_detour_points_flank_the_straight_line():
     assert points[0] == (50, 350) and points[1] == (50, -350)
     assert [abs(y) for _, y in points] == [350, 350, 700, 700]
     assert detour_points(5, 5, 5, 5) == []
+
+
+@pytest.mark.parametrize("resource", ["RoomRewardMetaPointDrop", "GemDrop", "LockKeyDrop", "GiftDrop"])
+def test_progress_door_variants_match_base_and_outrank_biome_exit(resource):
+    obs = {"hero": {"hp": 20, "maxHp": 50, "money": 45}}
+    assert door_score({"reward": resource + "RunProgress"}, obs) == door_score({"reward": resource}, obs)
+    assert door_score({"reward": resource}, obs) > door_score({"reward": "BiomeExit"}, obs)
+
+
+def test_door_scores_cover_reward_store_and_adjust_to_hp_and_money():
+    food = {"reward": "RoomRewardHealDrop"}
+    heart = {"reward": "RoomRewardMaxHealthDrop"}
+    shop = {"reward": "Shop"}
+    gold = {"reward": "RoomRewardMoneyDrop"}
+    full = {"hero": {"hp": 50, "maxHp": 50, "money": 30}}
+    low = {"hero": {"hp": 30, "maxHp": 100, "money": 150}}
+    assert door_score(food, full) < door_score(heart, full)
+    assert door_score(food, low) > door_score(heart, low)
+    assert door_score(shop, low) > door_score(shop, full)
+    assert door_score(gold, full) > door_score(gold, {})
+    for reward in ("Boon", "Devotion", "HermesUpgrade", "StackUpgrade", "WeaponUpgrade", "SuperGemDrop",
+                   "SuperLockKeyDrop", "SuperGiftDrop", "Shop", "Story", "Hidden", "BiomeExit"):
+        assert door_score({"reward": reward}, {}) > 0
+    assert door_score({"reward": "TrialUpgrade"}, {}) == 0
+
+
+POT = {"id": 1, "name": "BreakableAsphodel", "x": 100, "y": 35}
+
+
+def test_blocking_pot_requires_named_obstacle_inside_route_and_reach():
+    obs = {"breakables": [POT, dict(POT, x=70, y=80), dict(POT, x=175, y=0)]}
+    assert blocking_pot(obs, 0, 0, 500, 0) is POT
+    assert blocking_pot(obs, 0, 0, 50, 0) is None
+    assert blocking_pot({"breakables": [{"x": 100, "y": 0}]}, 0, 0, 500, 0) is None
+    assert blocking_pot({}, 0, 0, 500, 0) is None
+
+
+def test_walker_vetoes_fuses_in_arc_or_piercing_wave_path():
+    pot = dict(POT, y=0)
+    mine = {"id": 2, "name": "BloodMine", "x": 140, "y": -100, "fusing": True}
+    obs = {"breakables": [pot, mine], "hero": {"traits": []}}
+    assert blocking_pot(obs, 0, 0, 500, 0) is None
+    mine.update(x=820, y=50)
+    assert blocking_pot(obs, 0, 0, 500, 0) is pot
+    obs["hero"]["traits"] = [{"name": "SwordThrustWaveTrait"}]
+    assert blocking_pot(obs, 0, 0, 500, 0) is None
+    mine["y"] = 500
+    assert blocking_pot(obs, 0, 0, 500, 0) is pot
+
+
+@pytest.mark.parametrize("rows,swings", [([POT], True), ([{"x": 100, "y": 35}], False)])
+def test_stalled_walker_aims_at_pot_or_sidesteps_on_an_old_frame(monkeypatch, rows, swings):
+    wall_time = [0.0]
+    monkeypatch.setattr(driver, "time", SimpleNamespace(monotonic=lambda: wall_time[0],
+                        sleep=lambda seconds: wall_time.__setitem__(0, wall_time[0] + seconds)))
+    macro = Macro(Mock(), Mock(), SimpleNamespace(width=1920, height=1080))
+    macro.bridge.policy_obs.return_value = {"hero": {"x": 0, "y": 0}, "breakables": rows}
+    assert not macro.walk_to(500, 0, timeout=0.8)
+    assert any(call.args[0].movement == "down" for call in macro.c.apply.call_args_list)
+    if swings:
+        macro.c.tap.assert_called_once_with("attack", hold_s=0.06)
+        aims = [call.args[0].aim for call in macro.c.apply.call_args_list if call.args[0].aim]
+        assert aims == [macro._aim_towards(0, 0, POT["x"], POT["y"])]
+    else:
+        macro.c.tap.assert_not_called()
+
+
+def test_fountain_used_once_on_a_stale_frame_and_again_in_another_room():
+    macro = Macro(Mock(), Mock(), None)
+    fountain = {"id": 1, "kind": "fountain", "ready": True, "usePrompt": True, "x": 0, "y": 0}
+    obs = {"room": {"name": "A_Reprieve01", "depth": 7}, "interactables": [fountain]}
+    macro.bridge.policy_obs.return_value = obs
+    assert macro.use_interactable("fountain")
+    assert not macro.use_interactable("fountain")
+    macro.c.tap.assert_called_once_with("interact", hold_s=0.08)
+    obs["room"]["name"] = "A_PostBoss01"
+    fountain["ready"] = False
+    assert not macro.use_interactable("fountain")
+    fountain["ready"] = True
+    assert macro.use_interactable("fountain")
+
+
+def test_cure_pool_uses_fresh_poison_readiness_and_prompt_and_is_reusable():
+    macro = Macro(Mock(), Mock(), None)
+    pool = {"id": 1, "kind": "curePool", "ready": False, "usePrompt": False, "x": 0, "y": 0}
+    obs = {"hero": {"poisoned": True}, "room": {"name": "D_Combat01"}, "interactables": [pool]}
+    macro.bridge.policy_obs.return_value = obs
+    assert not macro.use_interactable("curePool")
+    pool["ready"] = True
+    obs["hero"].pop("poisoned")
+    assert not macro.use_interactable("curePool")
+    obs["hero"]["poisoned"] = True
+
+    def reach_but_lose_poison(*_args, **kwargs):
+        pool["usePrompt"] = True
+        obs["hero"]["poisoned"] = False
+        return kwargs["until"]()
+
+    macro.walk_to = Mock(side_effect=reach_but_lose_poison)
+    assert not macro.use_interactable("curePool", approach=False)
+    macro.walk_to.assert_not_called()
+    assert not macro.use_interactable("curePool")
+    macro.c.tap.assert_not_called()
+    obs["hero"]["poisoned"] = True
+    assert macro.use_interactable("curePool")
+    pool["ready"] = False
+    assert not macro.use_interactable("curePool")
+    pool["ready"] = True
+    assert macro.use_interactable("curePool")
+    assert macro.c.tap.call_count == 2
