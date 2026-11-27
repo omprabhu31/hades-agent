@@ -45,3 +45,12 @@ def test_great_hall_waypoints_start_near_the_hero_and_lead_to_the_bedroom():
     assert house_waypoints("DeathArea", "DeathAreaBedroom", 4500, 4500, *exit_xy) == [(4570.0, 4540.0)]
     # Other rooms have no waypoints.
     assert house_waypoints("DeathAreaBedroom", "RoomPreRun", 0, 0, 100, 100) == []
+
+
+def test_shop_wares_are_not_collected_but_room_rewards_are():
+    from agent.macro.driver import collectable_pickups
+    wares = [{"kind": "loot", "name": "StackUpgrade", "blocking": False, "x": 1, "y": 1}]
+    reward = [{"kind": "consumable", "blocking": True, "x": 2, "y": 2}]
+    assert collectable_pickups({"room": {"name": "A_Shop01"}, "pickups": wares}) == []
+    assert collectable_pickups({"room": {"name": "A_Shop01"}, "pickups": wares + reward}) == reward
+    assert collectable_pickups({"room": {"name": "A_Combat03"}, "pickups": wares}) == wares

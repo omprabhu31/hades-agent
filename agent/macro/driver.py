@@ -13,6 +13,18 @@ class MacroError(RuntimeError):
     pass
 
 
+def collectable_pickups(obs: dict) -> list[dict]:
+    """Pickups the macro should walk to. Shop wares cost Obols and there is no
+    shop buyer yet (synthesis A7), so in a shop room only items that block the
+    exit count (live 2026-11-27: the agent looped on Charon's wares in A_Shop01).
+    """
+    rows = list(obs.get("pickups") or [])
+    name = ((obs.get("room") or {}).get("name") or "")
+    if "_Shop" in name:
+        rows = [p for p in rows if p.get("blocking")]
+    return rows
+
+
 def blocking_pot(obs: dict, hx: float, hy: float, tx: float, ty: float) -> dict | None:
     """Find an obstructing pot that can be swung at without hitting a fuse hazard."""
     rows = obs.get("breakables") or ()
@@ -207,7 +219,7 @@ class Macro:
     def collect_pickups(self) -> int:
         """Walk to and use every pickup; returns how many were attempted."""
         n = 0
-        for p in sorted(self.obs().get("pickups") or [], key=lambda p: not p.get("blocking")):
+        for p in sorted(collectable_pickups(self.obs()), key=lambda p: not p.get("blocking")):
             # Detours: live 2026-11-27 a Darkness drop below a ledge in
             # A_Combat03 held the straight walk for minutes.
             if self.walk_with_detours(p["x"], p["y"], radius=60, timeout=10):

@@ -24,7 +24,7 @@ from agent.bridge import LogTailBridge, running_game_pids
 from agent.env import CombatConfig, HadesCombatEnv, RewardConfig
 from agent.input import Action, Controller
 from agent.input.quartz import QuartzBackend, focus_game
-from agent.macro.driver import Macro
+from agent.macro.driver import Macro, collectable_pickups
 from agent.macro.house import equip_keepsake, gift_nectar
 from agent.macro.house_route import HouseVisits, gift_done, mirror_done, rack_done, ready_for_action
 from agent.macro.mirror import spend_darkness
@@ -374,8 +374,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
             if macro.use_interactable("curePool"):
                 time.sleep(0.8)
                 continue
-            if o.get("pickups"):
-                print("collecting", [(p["kind"], p.get("name")) for p in o["pickups"]], flush=True)
+            if collectable_pickups(o):
+                print("collecting", [(p["kind"], p.get("name")) for p in collectable_pickups(o)], flush=True)
                 macro.collect_pickups()
                 time.sleep(0.5)
                 continue
