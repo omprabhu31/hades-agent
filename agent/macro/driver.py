@@ -300,12 +300,14 @@ class Macro:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return False
+                sx, sy = self.hero_xy()
+                source = None if sx is None else walkgraph.cell(sx, sy)
                 if not self.walk_to(wx, wy, radius=35, timeout=min(2.5, remaining)):  # cells are 50 apart
                     # That link may cross a wall the grid could not see. Count
-                    # it only for a real try from the link's own cell, not a
-                    # budget too short to move (review); plan again from here.
-                    hx, hy = self.hero_xy()
-                    if remaining >= 2.0 and hx is not None and walkgraph.cell(hx, hy) == walkgraph.cell(*previous):
+                    # it only for a real try that started in the link's own
+                    # cell, not a budget too short to move (review); then plan
+                    # again from here.
+                    if remaining >= 2.0 and source == walkgraph.cell(*previous):
                         walkgraph.block(edges, previous, (wx, wy))
                     blocked = True
                     break
@@ -336,7 +338,9 @@ class Macro:
                 return True
         return False
 
-    def take_door(self) -> dict | None:
+    def take_door(self, budget: float | None = None) -> dict | None:
+        """Walk to the chosen lit door and use it, within `budget` seconds
+        (the caller's room watchdog; review: the fallbacks used to run past it)."""
         door = choose_door(self.obs())
         if door is None:
             return None
@@ -346,24 +350,33 @@ class Macro:
             hx, hy = self.hero_xy()
             return hx is not None and math.hypot(door["x"] - hx, door["y"] - hy) < 260
 
-        self.walk_to(door["x"], door["y"], radius=120, timeout=10)
+        deadline = None if budget is None else time.monotonic() + budget
+
+        def left(cap: float) -> float:
+            return cap if deadline is None else max(0.0, min(cap, deadline - time.monotonic()))
+
+        def walk(x, y, radius, timeout) -> bool:
+            limit = left(timeout)
+            return limit > 0 and self.walk_to(x, y, radius=radius, timeout=limit)
+
+        walk(door["x"], door["y"], 120, 10)
         # Only in Tartarus: Asphodel's river tiles are not in the bridge rows, so
         # a blind dash there could land in lava (review).
         dashes = DOOR_DASHES if (self.obs().get("room") or {}).get("biome") == "Tartarus" else 0
         for _ in range(dashes):
             # Cheap first fallback: dash across a gap, then walk on.
-            if close_enough():
+            if close_enough() or left(1.0) < 1.0:
                 break
             self.dash_towards(door["x"], door["y"])
-            self.walk_to(door["x"], door["y"], radius=120, timeout=3)
-        if not close_enough():
-            self.walk_planned(door["x"], door["y"], radius=120)
+            walk(door["x"], door["y"], 120, 3)
+        if not close_enough() and left(25.0) > 0:
+            self.walk_planned(door["x"], door["y"], radius=120, total_timeout=left(25.0))
         if not close_enough():
             hx, hy = self.hero_xy()
             if hx is not None:
                 for wx, wy in detour_points(hx, hy, door["x"], door["y"]):
-                    self.walk_to(wx, wy, radius=100, timeout=4)
-                    self.walk_to(door["x"], door["y"], radius=120, timeout=6)
+                    walk(wx, wy, 100, 4)
+                    walk(door["x"], door["y"], 120, 6)
                     if close_enough():
                         break
         if not close_enough():
@@ -373,8 +386,8 @@ class Macro:
             hx, hy = self.hero_xy()
             if hx is not None:
                 for wx, wy in ring_points(door["x"], door["y"], hx, hy):
-                    self.walk_to(wx, wy, radius=100, timeout=5)
-                    self.walk_to(door["x"], door["y"], radius=120, timeout=6)
+                    walk(wx, wy, 100, 5)
+                    walk(door["x"], door["y"], 120, 6)
                     if close_enough():
                         break
         if not close_enough():
@@ -383,8 +396,8 @@ class Macro:
             room = (self.obs().get("room") or {}).get("name")
             if hx is not None:
                 for wx, wy in door_route(room, door["x"], door["y"], hx, hy):
-                    self.walk_to(wx, wy, radius=90, timeout=6)
-                self.walk_to(door["x"], door["y"], radius=120, timeout=6)
+                    walk(wx, wy, 90, 6)
+                walk(door["x"], door["y"], 120, 6)
         if close_enough():
             self.interact()
             return door

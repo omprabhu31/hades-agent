@@ -156,7 +156,7 @@ def test_entering_styx_hub_stops_even_when_room_budget_is_used(tmp_path, macro_f
     macro = Mock()
     macro.use_interactable.return_value = False
 
-    def enter_styx():
+    def enter_styx(budget=None):
         scene.update(room={"name": "D_Hub", "depth": 37}, doors=[{"lit": True}])
         return {"reward": "BiomeExit"}
 

@@ -23,7 +23,7 @@ def test_attacks_nearest_enemy_in_band_and_facing_it():
 
 
 @pytest.mark.parametrize(("distance", "expected"), [
-    (179, [5, ATTACK, 0]), (180, [0, ATTACK, 0]), (240, [0, ATTACK, 0]),
+    (99, [5, ATTACK, 0]), (100, [0, ATTACK, 0]), (179, [0, ATTACK, 0]), (240, [0, ATTACK, 0]),
     (241, [1, IDLE, 0]), (280, [1, IDLE, 0]), (281, [1, CAST, 0]), (551, [1, IDLE, 0]),
 ])
 def test_spacing_and_cast_boundaries(distance, expected):
@@ -33,7 +33,7 @@ def test_spacing_and_cast_boundaries(distance, expected):
 def test_turns_towards_enemy_and_handles_angle_wrap():
     policy = HeuristicPolicy()
     np.testing.assert_array_equal(policy.act(scene((120, 0), facing=180)), [1, IDLE, 0])
-    np.testing.assert_array_equal(policy.act(scene((120, 0), facing=350)), [5, ATTACK, 0])
+    np.testing.assert_array_equal(policy.act(scene((120, 0), facing=350)), [0, ATTACK, 0])
 
 
 def test_cast_releases_between_presses_and_requires_ammo():
@@ -387,16 +387,27 @@ def test_boss_room_punish_respects_the_add_range():
 
 
 def test_circles_a_bomber_between_swings_and_switches_side():
+    # A stationary bomber; the hero walks 50 units per decision and his body
+    # turns to face his movement, as in the game.
+    import math as _m
     policy = HeuristicPolicy()
-    obs = scene((200, 0))
-    obs["enemies"][0]["name"] = "BloodlessGrenadierElite"
-    moves = []
-    for _ in range(12):
-        for unit in (obs["hero"], obs["enemies"][0]):
-            unit["y"] -= 10  # the strafe makes progress
-        moves.append(int(policy.act(obs)[0]))
-    assert set(moves[:9]) == {2}  # north-east: 45 degrees off the target keeps him facing it
-    assert moves[9:] == [8, 8, 8]  # the tenth decision switches side (south-east)
+    hero = {"x": 0.0, "y": 0.0, "angle": 0.0, "hp": 50}
+    bomber = {"x": 200.0, "y": 0.0, "name": "BloodlessGrenadierElite"}
+    presses, strafes, distances = 0, set(), []
+    for _ in range(40):
+        move, button, _aim = (int(v) for v in policy.act({"hero": dict(hero), "enemies": [bomber]}))
+        presses += button == ATTACK
+        if move:
+            angle = (move - 1) * 45.0
+            hero["angle"] = angle
+            hero["x"] += 50 * _m.cos(_m.radians(angle))
+            hero["y"] -= 50 * _m.sin(_m.radians(angle))
+            if button != ATTACK:
+                strafes.add(move)
+        distances.append(_m.dist((hero["x"], hero["y"]), (bomber["x"], bomber["y"])))
+    assert presses >= 5  # still swinging regularly
+    assert strafes & {2, 8} and strafes & {4, 6}  # stepped off the spot on both sides
+    assert max(distances) < 330  # never walked out of reach for long
     # A Witch at the same range is still fought standing.
     obs = scene((200, 0))
     obs["enemies"][0]["name"] = "LightRanged"

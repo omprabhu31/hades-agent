@@ -411,7 +411,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                 continue
             if any(d.get("lit") for d in o.get("doors") or []):
                 start = room.get("name")
-                door = macro.take_door()
+                door = macro.take_door(budget=max(10.0, ROOM_STALL_S - (time.monotonic() - stall_since)))
                 print("door", door and door.get("reward"), flush=True)
                 if door is None:
                     # Could not reach the exit. Give up rather than loop for

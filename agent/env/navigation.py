@@ -57,6 +57,16 @@ def _direction(sector: int) -> tuple[float, float]:
     return math.cos(sector * SECTOR_ANGLE), -math.sin(sector * SECTOR_ANGLE)
 
 
+def _segment_distance(p: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
+    """Distance from p to the segment a-b."""
+    ax, ay = b[0] - a[0], b[1] - a[1]
+    length2 = ax * ax + ay * ay
+    if not length2:
+        return math.dist(p, a)
+    t = max(0.0, min(1.0, ((p[0] - a[0]) * ax + (p[1] - a[1]) * ay) / length2))
+    return math.dist(p, (a[0] + t * ax, a[1] + t * ay))
+
+
 def _sector_towards(origin: tuple[float, float], point: tuple[float, float]) -> int:
     return aim_sector(math.atan2(-(point[1] - origin[1]), point[0] - origin[0]))
 
@@ -130,10 +140,12 @@ class Navigator:
                     # The detour itself is blocked. The link it was following
                     # may cross a wall the grid could not see (a cell can
                     # straddle a thin wall): count it, and do not re-plan at once.
-                    walkgraph.block(edges, self._last_waypoint or position, self._route[0])
+                    source = self._last_waypoint or position
+                    if walkgraph.cell(*position) == walkgraph.cell(*source):  # stalled on that very link
+                        walkgraph.block(edges, source, self._route[0])
                     self._route, self._suppress = [], SUPPRESS_DECISIONS
                 else:  # moving, or one rooted decision: keep following the route
-                    self._advance(position)
+                    self._advance(position, self._last_position)
                     if self._route and walkgraph.cell(*self._route[0]) in blocked:
                         self._route = []  # a hazard is armed on the route now
                     if self._route:
@@ -158,12 +170,15 @@ class Navigator:
         out[0] = applied
         return out
 
-    def _advance(self, position: tuple[float, float]) -> None:
+    def _advance(self, position: tuple[float, float], previous: tuple[float, float] | None = None) -> None:
         """Drop waypoints reached, or passed along the route (the hero is
-        beyond the waypoint in the direction of the next one)."""
+        beyond the waypoint in the direction of the next one). A waypoint the
+        last movement swept past within reach counts as reached (review: a
+        long step could hop over a turn and bounce back)."""
         while self._route:
             point = self._route[0]
-            if math.dist(position, point) < WAYPOINT_REACHED:
+            swept = previous is not None and _segment_distance(point, previous, position) < WAYPOINT_REACHED
+            if math.dist(position, point) < WAYPOINT_REACHED or swept:
                 self._last_waypoint = self._route.pop(0)
                 continue
             if len(self._route) > 1 and not self._is_turn(0):

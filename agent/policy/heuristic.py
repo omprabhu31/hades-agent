@@ -76,6 +76,12 @@ class HeuristicConfig:
     # Initial values in world units. Calibrate against the actual weapon and room.
     preferred_min: float = 180.0
     preferred_max: float = 240.0
+    # Walking turns Zagreus to face his movement, so backing off to the
+    # preferred band turned him away and the next decision walked him back:
+    # a 120-168 ping-pong with a swing only now and then (simulated with
+    # facing following movement, review 2026-11-27). Back off only when
+    # nearly on top of the target.
+    retreat_below: float = 100.0
     attack_range: float = 240.0
     attack_cooldown_steps: int = 5  # minimum interval between presses on the decision grid
     facing_tolerance: float = 45.0  # degrees
@@ -350,6 +356,15 @@ class HeuristicPolicy:
     ) -> tuple[int, int, int] | None:
         dangers, landing = _danger_rows(hazards), _landing_rows(hazards)
         boss_room = any(row[3].get("boss") for row in targets)
+        live_bolts: set = set()
+        try:
+            return self._windup_reflex_rows(targets, dangers, landing, boss_room, live_bolts, facing, position)
+        finally:
+            # A bolt cue that is no longer drawn forgets its dodge state.
+            for key in [k for k in self._bolt_origins if k not in live_bolts]:
+                del self._bolt_origins[key]
+
+    def _windup_reflex_rows(self, targets, dangers, landing, boss_room, live_bolts, facing, position):
         for row in targets:
             distance, _, _, enemy = row
             windup = enemy.get("windup") or {}
@@ -360,10 +375,14 @@ class HeuristicPolicy:
                 # A bolt flies straight: once 150 units across its line, go
                 # back to the boss rather than walk out the whole charge (review).
                 key = (enemy.get("id"), name)
-                origin = self._bolt_origins.setdefault(key, (position, windup.get("ago") or 0.0))
-                if (windup.get("ago") or 0.0) < origin[1]:
-                    origin = self._bolt_origins[key] = (position, windup.get("ago") or 0.0)
-                if math.dist(position, origin[0]) >= 150:
+                age = windup.get("ago") or 0.0
+                live_bolts.add(key)
+                origin, last_age, done = self._bolt_origins.get(key, (position, age, False))
+                if age < last_age:  # a new cast: start over (review)
+                    origin, done = position, False
+                done = done or math.dist(position, origin) >= 150
+                self._bolt_origins[key] = (origin, age, done)
+                if done:
                     continue
             if not (radius and distance <= radius + 40 or reach and distance <= reach):
                 continue
@@ -541,12 +560,12 @@ class HeuristicPolicy:
             return move, (DASH if clear and not self._dash_wait else IDLE), aim
 
         movement = 0
-        if distance < config.preferred_min and facing_target:
+        if distance < config.retreat_below and facing_target:
             movement = away
         elif distance > config.preferred_max or not facing_target:
             # Movement turns Zagreus if his body is still facing away.
             movement = toward
-        elif enemy_threat_class(target[3]) == "bomber":
+        elif enemy_threat_class(target[3]) == "bomber" and self._attack_cooldown > 1:
             # Circle a bomber instead of standing still between swings. The
             # elite's cluster mortar fires only with the hero within 300, after
             # a 0.5 s wind-up drawn as its idle pose, and lands three bombs
@@ -560,8 +579,9 @@ class HeuristicPolicy:
                     and self._previous_move == self._strafe_move and self._strafe_move
                     and math.dist(position, self._previous_position) < 5):
                 self._strafe_side, self._strafe_steps = -self._strafe_side, 0
-            # 45 degrees off the target keeps him facing it (the swing needs
-            # 45 degrees); a 90-degree step turned him away (review).
+            # Only while the last swing recovers: the body turns to the step,
+            # so he stands (and faces the bomber again) before the next press
+            # (review). 45 degrees off the target keeps the turn small.
             movement = (aim + self._strafe_side) % AIM_SECTORS + 1
             self._strafe_move = movement
 
