@@ -166,3 +166,13 @@ def test_stuck_travel_uses_a_game_time_window():
     for f in range(4, 30, 2):
         v = enc.encode(frame(500, 0), frame=f)   # pinned against a wall
     assert v[HIST + 4] == 0                      # nothing moved in the last 12 frames
+
+
+def test_unclassed_breakables_do_not_take_hazard_slots():
+    from agent.env.observations import encode_observation
+    hero = {"x": 0, "y": 0}
+    ghost = {"id": 1, "x": 10, "y": 0, "name": "TartarusGhost01"}
+    barrel = {"id": 2, "x": 500, "y": 0, "name": "BlastCubeFused", "fusing": True}
+    with_ghosts = encode_observation({"hero": hero, "breakables": [ghost] * 6 + [barrel]})
+    alone = encode_observation({"hero": hero, "breakables": [barrel]})
+    assert (with_ghosts == alone).all()

@@ -105,6 +105,15 @@ def hazard_class(unit: dict) -> str | None:
     return None
 
 
+def hazard_breakables(obs: dict) -> list[dict]:
+    """Breakable rows that are pots or fuse hazards, in the bridge's order.
+
+    Rows without a name (logs from before the 025 mod) are kept, so old data
+    encodes as it always did.
+    """
+    return [unit for unit in obs.get("breakables", []) if not unit.get("name") or hazard_class(unit) is not None]
+
+
 UnitRow = tuple[float, float, float, dict]
 
 
@@ -179,7 +188,7 @@ def encode_observation(obs: dict) -> np.ndarray:
         start = offset + index * len(TRAP_FIELDS)
         vector[start:start + len(TRAP_FIELDS)] = (_offset(dx), _offset(dy), bool(trap.get("disabled")), 1)
     offset += MAX_TRAPS * len(TRAP_FIELDS)
-    for index, (_, dx, dy, _) in enumerate(nearest_units(hero, obs.get("breakables", []))[:MAX_BREAKABLES]):
+    for index, (_, dx, dy, _) in enumerate(nearest_units(hero, hazard_breakables(obs))[:MAX_BREAKABLES]):
         start = offset + index * len(BREAKABLE_FIELDS)
         vector[start:start + len(BREAKABLE_FIELDS)] = (_offset(dx), _offset(dy), 1)
     vector[-1] = bool(obs.get("room", {}).get("combat"))
@@ -231,7 +240,11 @@ def encode_cues(obs: dict) -> np.ndarray:
     offset += MAX_ENEMIES * len(ENEMY_CUE_FIELDS)
     for units, limit, fields in (("traps", MAX_TRAPS, TRAP_CUE_FIELDS),
                                  ("breakables", MAX_BREAKABLES, BREAKABLE_CUE_FIELDS)):
-        for index, (_, _, _, unit) in enumerate(nearest_units(hero, obs.get(units, []))[:limit]):
+        # Only classed hazards take a slot: live 2026-11-27, background ghosts
+        # (TartarusGhost01) and rubble arrive as breakables in most frames and
+        # would otherwise crowd a barrel out of the nearest few.
+        rows = hazard_breakables(obs) if units == "breakables" else obs.get(units, [])
+        for index, (_, _, _, unit) in enumerate(nearest_units(hero, rows)[:limit]):
             start = offset + index * len(fields)
             kind = hazard_class(unit)
             vector[start:start + len(HAZARD_CLASSES)] = [kind == label for label in HAZARD_CLASSES]
