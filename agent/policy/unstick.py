@@ -68,6 +68,16 @@ class UnstickPolicy:
                 self._note_applied(action)
         return action
 
+    @property
+    def reflex_movement(self) -> bool:
+        return bool(getattr(self.base, "reflex_movement", False))
+
+    def note_applied_movement(self, movement: int) -> None:
+        """The env changed the movement after this wrapper (navigation)."""
+        note = getattr(self.base, "note_applied_movement", None)
+        if note is not None:
+            note(int(movement))
+
     def _note_applied(self, action: np.ndarray) -> None:
         # Tell the base policy which movement was actually sent, so its wall
         # inference does not blame its own (overridden) choice (review).

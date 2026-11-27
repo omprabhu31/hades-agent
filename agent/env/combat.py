@@ -290,6 +290,7 @@ class HadesCombatEnv(gym.Env):
         # Per-episode visible history (previous actions, motion), task 009.
         self._encoder = HistoryEncoder()
         self._navigator = Navigator() if self.config.navigate else None
+        self.navigation_paused = False  # set by the caller while a reflex steers
 
     def _latest_snapshot(self) -> _Snapshot | None:
         message = self.bridge.latest_obs
@@ -362,11 +363,14 @@ class HadesCombatEnv(gym.Env):
         # current scene before posting an attack that could land on a menu.
         after = self._await_snapshot(_decision_frame, time.monotonic() + self.config.step_timeout)
         outcome = None if after is None else _outcome(before, after)
+        applied_action = None
         if after is not None and outcome is None:
             # The policy's own action is what it chose and what the history
             # records; the navigator may only re-route its movement.
-            applied = action if self._navigator is None else self._navigator.adjust(action, after.visible)
+            applied = action if self._navigator is None else self._navigator.adjust(
+                action, after.visible, frame=after.frame, paused=self.navigation_paused)
             self.controller.apply(decode_action(applied, self.window_size))
+            applied_action = [int(value) for value in applied]
             self._encoder.record_action(action)
 
             # Count from the end of apply, so pre-action frames do not shorten
@@ -399,7 +403,7 @@ class HadesCombatEnv(gym.Env):
         self._snapshot = after
         if terminated or truncated:
             self.close()
-        info = {"raw_obs": deepcopy(after.visible), "outcome": outcome}
+        info = {"raw_obs": deepcopy(after.visible), "outcome": outcome, "applied_action": applied_action}
         return self._encoder.encode(after.visible, after.frame), float(reward), terminated, truncated, info
 
     def _whiff_cost(self, before: _Snapshot, after: _Snapshot) -> float:

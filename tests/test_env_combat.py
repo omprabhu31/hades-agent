@@ -291,7 +291,7 @@ def test_reward_and_episode_outcome(harness, after, hidden, outcome, expected_re
     env.reset()
     _, reward, terminated, truncated, info = env.step(np.array([1, 1, 0]))
     assert reward == pytest.approx(expected_reward)
-    assert info == {"raw_obs": after, "outcome": outcome}
+    assert info == {"raw_obs": after, "outcome": outcome, "applied_action": [1, 1, 0]}
     assert terminated == (outcome is not None)
     assert not truncated
 

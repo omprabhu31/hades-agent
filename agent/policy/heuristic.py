@@ -498,8 +498,11 @@ class HeuristicPolicy:
         for row in targets:
             enemy = row[3]
             fired_ago = enemy.get("firedAgo")
+            # In a boss room an add beyond the add range is not worth the
+            # walk away from the boss, even to punish (review).
+            in_reach = row[0] <= (_ADD_CLEAR_RANGE if bosses and not enemy.get("boss") else 360)
             if ((enemy.get("id"), enemy.get("name")) == self._recovery_target
-                    and fired_ago is not None and 0.25 <= fired_ago <= 0.6 and row[0] <= 360
+                    and fired_ago is not None and 0.25 <= fired_ago <= 0.6 and in_reach
                     and not enemy.get("windup")):
                 target = row
                 break

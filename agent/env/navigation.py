@@ -26,13 +26,22 @@ import numpy as np
 from agent.macro import walkgraph
 
 from .actions import AIM_SECTORS, DASH, IDLE, SECTOR_ANGLE, aim_sector
+from .observations import visible_hud
 
 STALL_UNITS = 8.0          # walking covers ~50 units per 0.1 s decision
 GOAL_DISTANCES = (400.0, 300.0, 200.0)
 GOAL_RADIUS = 150.0
-WAYPOINT_SPACING = 100.0
-WAYPOINT_REACHED = 40.0
+WAYPOINT_SPACING = walkgraph.CELL  # every cell: thinning cut corners the graph routes round (review)
+WAYPOINT_REACHED = 30.0
 MAX_ROUTE_FACTOR = 4.0     # ignore detours longer than this times the straight distance
+# A press of attack, special, cast or dash locks or carries movement for a
+# while; no stall is inferred and no floor learnt until this many bridge
+# frames (0.05 s) have passed (review: one decision was not always enough).
+LOCK_FRAMES = 8
+DEFAULT_FRAME_STEP = 2     # assumed frames per decision when no frame number is given
+# After a routed move itself stalls, leave the policy and UnstickPolicy in
+# charge for this many decisions instead of re-planning the same blocked move.
+SUPPRESS_DECISIONS = 10
 
 
 def _sector_gap(a: int, b: int) -> int:
@@ -59,15 +68,22 @@ class Navigator:
     def reset(self) -> None:
         self._room: str | None = None
         self._last_position: tuple[float, float] | None = None
+        self._last_frame: int | None = None
+        self._last_hp: float | None = None
+        self._lock_until = -1      # frame before which motion says nothing about walls
         self._last_move = 0        # 1-based movement applied last decision (0 = none or dash)
         self._last_intent = 0      # 1-based movement the policy asked for last decision
-        self._last_button = IDLE   # an attack or dash locks movement briefly: no stall then
         self._route: list[tuple[float, float]] = []
         self._route_intent: int | None = None  # 0-based sector the route serves
+        self._suppress = 0
         self.rerouted = False      # whether the last adjust changed the movement
 
-    def adjust(self, action, obs: dict) -> np.ndarray:
-        """Return the action to apply: `action` with its movement possibly re-routed."""
+    def adjust(self, action, obs: dict, *, frame: int | None = None, paused: bool = False) -> np.ndarray:
+        """Return the action to apply: `action` with its movement possibly re-routed.
+
+        `frame` is the bridge frame of `obs`; `paused` is set while the policy
+        is dodging or escaping a hazard, which must not be re-routed.
+        """
         action = np.asarray(action, dtype=np.int64)
         self.rerouted = False
         hero = obs.get("hero") or {}
@@ -76,53 +92,72 @@ class Navigator:
         if room is None or x is None or y is None:
             self._room, self._last_position, self._route = None, None, []
             return action
+        if frame is None:
+            frame = 0 if self._last_frame is None else self._last_frame + DEFAULT_FRAME_STEP
         position = (float(x), float(y))
+        hp = visible_hud(obs).get("hp")
+        hurt = hp is not None and self._last_hp is not None and hp < self._last_hp
         edges = self._graphs.setdefault(room, {})
         if room != self._room:
-            self._room, self._last_position, self._route = room, None, []
-            self._last_move, self._last_intent, self._last_button = 0, 0, IDLE
-        elif self._last_position is not None:
-            walkgraph.add_path(edges, [self._last_position, position])  # learn floor as we go
-
-        intent = int(action[0])
-        stalled = (self._last_move != 0 and self._last_button == IDLE and self._last_position is not None
+            self._room, self._last_position, self._route, self._suppress = room, None, [], 0
+            self._last_move, self._last_intent, self._lock_until = 0, 0, -1
+        # Motion right after a swing, dash or hit (knockback) is not walking:
+        # it neither shows a wall nor proves floor.
+        clean = not hurt and frame >= self._lock_until
+        if clean and self._last_position is not None and self._last_move:
+            walkgraph.add_path(edges, [self._last_position, position])
+        stalled = (clean and self._last_move != 0 and self._last_position is not None
                    and math.dist(position, self._last_position) < STALL_UNITS)
+        self._suppress = max(0, self._suppress - 1)
+
+        intent, button = int(action[0]), int(action[1])
         applied = intent
-        if intent == 0 or int(action[1]) == DASH:
+        if paused or intent == 0 or button == DASH:
             self._route = []
         else:
             sector = intent - 1
-            on_route = (self._route and self._route_intent is not None
-                        and _sector_gap(sector, self._route_intent) <= 1)
-            if on_route:
-                # A waypoint is done when reached, or when the hero is already
-                # as close to the next one (a decision covers ~50 units, so
-                # it can step past a waypoint without coming within reach).
-                while self._route and (
-                        math.dist(position, self._route[0]) < WAYPOINT_REACHED
-                        or len(self._route) > 1
-                        and math.dist(position, self._route[1]) <= math.dist(self._route[0], self._route[1])):
-                    self._route.pop(0)
-                if not self._route or stalled:
-                    self._route = []  # finished, or the route itself is blocked: the policy's way again
+            if self._route and self._route_intent is not None and _sector_gap(sector, self._route_intent) <= 1:
+                if stalled:
+                    # The detour itself is blocked: do not re-plan it at once.
+                    self._route, self._suppress = [], SUPPRESS_DECISIONS
                 else:
-                    applied = _sector_towards(position, self._route[0]) + 1
+                    self._advance(position)
+                    if self._route:
+                        applied = _sector_towards(position, self._route[0]) + 1
             else:
                 self._route = []
             # Re-plan only when the policy still wants the way that just stalled.
-            if not self._route and stalled and self._last_intent and _sector_gap(sector, self._last_intent - 1) <= 1:
+            if (not self._route and stalled and not self._suppress and self._last_intent
+                    and _sector_gap(sector, self._last_intent - 1) <= 1):
                 route = self._plan(edges, position, sector)
                 if route:
                     self._route, self._route_intent = route, sector
                     applied = _sector_towards(position, route[0]) + 1
         self.rerouted = applied != intent
-        self._last_position = position
+        if button != IDLE:
+            self._lock_until = frame + LOCK_FRAMES
+        self._last_position, self._last_frame, self._last_hp = position, frame, hp
         self._last_intent = intent
-        self._last_button = int(action[1])
-        self._last_move = 0 if int(action[1]) == DASH else applied
+        self._last_move = 0 if button == DASH else applied
         out = action.copy()
         out[0] = applied
         return out
+
+    def _advance(self, position: tuple[float, float]) -> None:
+        """Drop waypoints reached, or passed along the route (the hero is
+        beyond the waypoint in the direction of the next one)."""
+        while self._route:
+            point = self._route[0]
+            if math.dist(position, point) < WAYPOINT_REACHED:
+                self._route.pop(0)
+                continue
+            if len(self._route) > 1:
+                nxt = self._route[1]
+                along = (position[0] - point[0]) * (nxt[0] - point[0]) + (position[1] - point[1]) * (nxt[1] - point[1])
+                if along > 0:
+                    self._route.pop(0)
+                    continue
+            break
 
     def _plan(self, edges: dict, position: tuple[float, float], sector: int) -> list[tuple[float, float]]:
         dx, dy = _direction(sector)

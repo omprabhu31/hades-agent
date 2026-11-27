@@ -81,3 +81,35 @@ def test_policy_action_array_is_not_mutated():
     nav.adjust(action, obs(25, 275))
     nav.adjust(action, obs(25, 275))
     assert action.tolist() == [EAST, IDLE, 0]
+
+
+def test_a_dodge_is_never_rerouted_and_drops_the_route():
+    nav = Navigator(u_room())
+    nav.adjust([EAST, IDLE, 0], obs(25, 275))
+    assert nav.adjust([EAST, IDLE, 0], obs(25, 275))[0] == NORTH  # routed
+    assert nav.adjust([EAST, IDLE, 0], obs(25, 225), paused=True)[0] == EAST
+    assert nav.adjust([EAST, IDLE, 0], obs(25, 175))[0] == EAST  # no route left to follow
+
+
+def test_a_blocked_detour_is_not_replanned_at_once():
+    nav = Navigator(u_room())
+    nav.adjust([EAST, IDLE, 0], obs(25, 275))
+    assert nav.adjust([EAST, IDLE, 0], obs(25, 275))[0] == NORTH
+    # The northward detour stalls too: hand back to the policy for ten
+    # decisions (the stalling one included), then try again.
+    for _ in range(10):
+        assert nav.adjust([EAST, IDLE, 0], obs(25, 275))[0] == EAST
+    assert nav.adjust([EAST, IDLE, 0], obs(25, 275))[0] == NORTH  # then try again
+
+
+def test_knockback_is_not_a_stall():
+    nav = Navigator(u_room())
+    nav.adjust([EAST, IDLE, 0], {**obs(25, 275), "hud": True, "hero": {"x": 25, "y": 275, "hp": 50}})
+    hit = {**obs(25, 275), "hud": True, "hero": {"x": 25, "y": 275, "hp": 40}}
+    assert nav.adjust([EAST, IDLE, 0], hit)[0] == EAST
+
+
+def test_routes_keep_the_corners_of_the_graph_path():
+    nav = Navigator(u_room())
+    route = nav._plan(u_room()["Room"], (25.0, 275.0), 0)
+    assert (25.0, 25.0) in route  # the top-left corner is a waypoint, not cut

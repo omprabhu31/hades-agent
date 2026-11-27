@@ -100,7 +100,14 @@ def policy_episode(policy):
         policy.reset()
         total, steps = 0.0, 0
         while True:
-            obs, r, term, trunc, info = env.step(policy.act(info["raw_obs"]))
+            action = policy.act(info["raw_obs"])
+            # A dodge or hazard escape steers itself; navigation must not
+            # re-route it (review). The heuristic hears what was applied.
+            env.navigation_paused = bool(getattr(policy, "reflex_movement", False))
+            obs, r, term, trunc, info = env.step(action)
+            note = getattr(policy, "note_applied_movement", None)
+            if note is not None and info.get("applied_action") is not None:
+                note(info["applied_action"][0])
             after_step(info)
             total += r
             steps += 1

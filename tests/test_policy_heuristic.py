@@ -371,3 +371,16 @@ def test_boss_is_the_target_unless_an_add_is_close():
     assert HeuristicPolicy().act(obs)[2] == 0  # aim at the boss
     obs["enemies"][1]["y"] = 200 - 200  # the Witch comes within 250
     assert HeuristicPolicy().act(obs)[2] == 2
+
+
+def test_boss_room_punish_respects_the_add_range():
+    from agent.policy.heuristic import _ADD_CLEAR_RANGE
+    policy = HeuristicPolicy()
+    policy._recovery_target = (7, "HeavyMelee")
+    obs = scene((400, 0), (0, -300))
+    obs["enemies"][0].update(name="Harpy", boss=True, id=1)
+    obs["enemies"][1].update(name="HeavyMelee", id=7, firedAgo=0.3)  # 300 away: beyond the add range
+    assert 300 > _ADD_CLEAR_RANGE
+    assert policy.act(obs)[2] == 0  # stays on the boss
+    obs["enemies"][1]["y"] = 200 - 240  # 240 away: inside the add range, and the punish window is open
+    assert policy.act(obs)[2] == 2
