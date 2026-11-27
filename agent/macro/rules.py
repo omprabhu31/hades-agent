@@ -72,12 +72,9 @@ DOOR_ROUTES = {
 
 
 def door_route(room: str | None, dx: float, dy: float, hx: float, hy: float) -> list[tuple[float, float]]:
-    """The logged route to this door, starting from its point nearest the hero."""
-    route = DOOR_ROUTES.get((room, round(dx, -1), round(dy, -1))) or []
-    if not route:
-        return []
-    start = min(range(len(route)), key=lambda i: (route[i][0] - hx) ** 2 + (route[i][1] - hy) ** 2)
-    return route[start:]
+    """The whole logged route to this door. Starting from the point nearest the
+    hero failed live (2026-11-27): that point was behind the same wall."""
+    return list(DOOR_ROUTES.get((room, round(dx, -1), round(dy, -1))) or [])
 
 
 def detour_points(hx: float, hy: float, tx: float, ty: float,

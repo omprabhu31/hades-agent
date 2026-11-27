@@ -77,9 +77,9 @@ def test_ring_points_circle_the_door_nearest_first():
     assert points[-1][0] < 0  # the far side is tried last
 
 
-def test_door_route_starts_at_the_point_nearest_the_hero():
+def test_door_route_is_the_whole_logged_route():
     from agent.macro.rules import door_route
     # The live position that could not reach the A_Combat08A door.
     route = door_route("A_Combat08A", 2709.9, 7750.8, 3329, 7849)
-    assert route[0] == (3200.0, 8100.0) and route[-1] == (2700.0, 7860.0)
+    assert route[0] == (3480.0, 8260.0) and route[-1] == (2700.0, 7860.0)
     assert door_route("A_Combat01", 2709.9, 7750.8, 0, 0) == []
