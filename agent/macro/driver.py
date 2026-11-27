@@ -262,7 +262,9 @@ class Macro:
         room = (self.obs().get("room") or {}).get("name")
         if hx is None or not room:
             return False
-        waypoints = walkgraph.plan(walkgraph.load().get(room) or {}, hx, hy, x, y)
+        # Every cell of the path: thinning to 150-unit points cut the corners the
+        # graph routes round (live 2026-11-27, A_Combat08A pillar).
+        waypoints = walkgraph.plan(walkgraph.load().get(room) or {}, hx, hy, x, y, spacing=walkgraph.CELL)
         if not waypoints:
             return False
         deadline = time.monotonic() + total_timeout
@@ -270,7 +272,7 @@ class Macro:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return False
-            self.walk_to(wx, wy, radius=60, timeout=min(4.0, remaining))
+            self.walk_to(wx, wy, radius=35, timeout=min(4.0, remaining))  # cells are 50 apart
         return self.walk_to(x, y, radius=radius, timeout=6)
 
     def walk_with_detours(self, x: float, y: float, radius: float = 110.0, timeout: float = 20.0) -> bool:
