@@ -39,6 +39,7 @@ Phase 3: learning pipeline (BC + PPO). Live session 015 (2026-11-26 21:07-21:48)
 | heuristic-live015c (Mirror + Old Spiked Collar) | 1.0 | 19 | 0.84 | 19.6 | 7.5 | [6, 7, 7] |
 | heuristic-025 v1 (runs live025b-f pooled: synthesis heuristic, fixed special/cast binding, same Mirror state) | 1.0 | 34 | 0.82 | 28.3 (sd 44.0; 10.7 per cleared room) | 11.3 | [7, 7, 7, 3, 7, 4]; 3 at the elite Inferno-Bomber mini-boss |
 | heuristic-025 v3 (runs heuristic-v3-live025 + v3b pooled: v1 + bomber-lob sidestep, spawners first, plate skirting; same Mirror state) | 1.0 | 30 | 0.90 | 21.3 (sd 18.5; 20.8 per cleared room) | 10.5 | [9, 12, 9]; furthest depth 12 (v1: 8) |
+| bc-v8 sampled + unstick (`eval-bc-v8-sample`, `-sample2`; BC v8 on live025 logs, v3 labels) | 1.0 | 36 | 0.81 | 30.1 (sd 23.1) | 8.4 | [3, 7, 7, 8, 5, 6, 8]; 3 in A_Combat16; furthest depth 8. Greedy decoding stalled into walls (2 step-limit rooms the heuristic cleared) |
 
 Reading: samples are 6-19 rooms per group, so these differences are within noise. heuristic-live015c ran with permanent upgrades bought during the session (Death Defiance 1, Chthonic Vitality 3, Shadow Presence 5, Old Spiked Collar), so its better depth reflects the upgrades as much as the policy; compare policies only under the same Mirror state. PPO cycle 1 looked better than baseline at evaluation, cycle 2 did not; treat both as "no reliable change". BC accuracy was low (see docs/plan.md 3a).
 
