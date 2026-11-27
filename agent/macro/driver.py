@@ -15,6 +15,9 @@ class MacroError(RuntimeError):
 
 
 MAX_PICKUP_TRIES = 3
+# Pickups that block the exit get more tries, but not unlimited ones: live
+# 2026-11-27 (A_Combat08A) one unreachable item held a run for 13 minutes.
+MAX_BLOCKING_PICKUP_TRIES = 6
 
 
 def ring_points(tx: float, ty: float, hx: float, hy: float, radius: float = 320.0, count: int = 8):
@@ -236,7 +239,8 @@ class Macro:
         # Optional pickups are dropped after a few failed walks so one
         # unreachable item cannot hold the run (live 2026-11-27 stalls).
         rows = [p for p in collectable_pickups(obs)
-                if p.get("blocking") or tries.get((room, p.get("id")), 0) < MAX_PICKUP_TRIES]
+                if tries.get((room, p.get("id")), 0)
+                < (MAX_BLOCKING_PICKUP_TRIES if p.get("blocking") else MAX_PICKUP_TRIES)]
         for p in sorted(rows, key=lambda p: not p.get("blocking")):
             tries[(room, p.get("id"))] = tries.get((room, p.get("id")), 0) + 1
             # Detours: live 2026-11-27 a Darkness drop below a ledge in
@@ -249,8 +253,11 @@ class Macro:
                     break  # a menu opened (boon choice); caller handles it
         return n
 
-    def walk_planned(self, x: float, y: float, radius: float = 110.0) -> bool:
-        """Follow a path over floor the hero has walked before (walkgraph)."""
+    def walk_planned(self, x: float, y: float, radius: float = 110.0, total_timeout: float = 25.0) -> bool:
+        """Follow a path over floor the hero has walked before (walkgraph).
+
+        Bounded overall: each waypoint has 4 s, and a long path used to take
+        minutes when its waypoints kept stalling (live 2026-11-27)."""
         hx, hy = self.hero_xy()
         room = (self.obs().get("room") or {}).get("name")
         if hx is None or not room:
@@ -258,8 +265,12 @@ class Macro:
         waypoints = walkgraph.plan(walkgraph.load().get(room) or {}, hx, hy, x, y)
         if not waypoints:
             return False
+        deadline = time.monotonic() + total_timeout
         for wx, wy in waypoints:
-            self.walk_to(wx, wy, radius=60, timeout=4)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            self.walk_to(wx, wy, radius=60, timeout=min(4.0, remaining))
         return self.walk_to(x, y, radius=radius, timeout=6)
 
     def walk_with_detours(self, x: float, y: float, radius: float = 110.0, timeout: float = 20.0) -> bool:

@@ -84,3 +84,36 @@ def test_door_route_is_the_whole_logged_route():
     route = door_route("A_Combat08A", 2709.9, 7750.8, 3329, 7849)
     assert route[0] == (3480.0, 8260.0) and route[-1] == (2700.0, 7860.0)
     assert door_route("A_Combat01", 2709.9, 7750.8, 0, 0) == []
+
+
+def test_an_unreachable_blocking_pickup_is_dropped_after_a_bounded_number_of_tries():
+    from agent.macro.driver import MAX_BLOCKING_PICKUP_TRIES
+    macro = Macro.__new__(Macro)
+    item = {"id": 9, "kind": "consumable", "blocking": True, "x": 500, "y": 0}
+    macro.obs = lambda: {"room": {"name": "A_Combat08A"}, "pickups": [item]}
+    walks = []
+    macro.walk_with_detours = lambda *a, **k: walks.append(a) or False
+    for _ in range(MAX_BLOCKING_PICKUP_TRIES + 3):
+        macro.collect_pickups()
+    assert len(walks) == MAX_BLOCKING_PICKUP_TRIES
+
+
+def test_planned_walk_has_an_overall_time_limit(monkeypatch):
+    import agent.macro.driver as driver
+    macro = Macro.__new__(Macro)
+    macro.hero_xy = lambda: (0.0, 0.0)
+    macro.obs = lambda: {"room": {"name": "Room"}}
+    monkeypatch.setattr(driver.walkgraph, "load", lambda: {"Room": {"x": 1}})
+    monkeypatch.setattr(driver.walkgraph, "plan", lambda *a, **k: [(i * 50.0, 0.0) for i in range(100)])
+    clock = [0.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    walked = []
+
+    def walk_to(x, y, radius=90.0, timeout=10.0, until=None):
+        walked.append(timeout)
+        clock[0] += timeout  # every waypoint stalls for its whole timeout
+        return False
+
+    macro.walk_to = walk_to
+    assert not macro.walk_planned(5000, 0, total_timeout=25.0)
+    assert sum(walked) <= 25.0 + 1e-9 and len(walked) < 100

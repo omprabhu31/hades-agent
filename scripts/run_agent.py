@@ -87,6 +87,9 @@ class EpisodeMetrics:
 
 
 MAX_DOOR_FAILURES = 6  # per room, before the run stops itself
+# Out of combat, no room may hold the run longer than this (live 2026-11-27:
+# 13 minutes walking for one unreachable pickup in A_Combat08A).
+ROOM_STALL_S = 240.0
 
 def policy_episode(policy):
     """Default combat episode: step the env with a policy acting on raw_obs.
@@ -196,6 +199,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
     with Controller(QuartzBackend(wid)) as c:
         env = HadesCombatEnv(bridge, c, window_size=(bounds.width, bounds.height), config=combat_cfg)
         macro = Macro(bridge, c, bounds)
+        stall_place, stall_since = None, time.monotonic()
         while True:
             if not running_game_pids():
                 print("Hades exited; stopping", flush=True)
@@ -209,6 +213,13 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                 print("reached the Styx hub; stopping", flush=True)
                 break
             if time.monotonic() >= deadline or rooms_left >= a.rooms:
+                break
+            place = (room.get("name"), room.get("depth"), (o.get("house") or {}).get("map"))
+            if place != stall_place or room.get("combat"):
+                stall_place, stall_since = place, time.monotonic()
+            elif time.monotonic() - stall_since > ROOM_STALL_S:
+                print("stuck in", place, "for", int(time.monotonic() - stall_since), "s out of combat; stopping",
+                      flush=True)
                 break
             house = o.get("house") or {}
             visits.observe(house.get("map") if room.get("house") else None)
