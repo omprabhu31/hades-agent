@@ -54,13 +54,15 @@ class UnstickPolicy:
             return action
         self._trail.append((pos, int(action[0])))
         if len(self._trail) == self._trail.maxlen and all(m for _, m in self._trail):
-            (x0, y0), _ = self._trail[0]
-            # Travel along the directions asked for: sliding along a wall
-            # moves the hero without progress (live 2026-11-27, A_Combat15).
+            # Travel along the directions asked for, step by step: each
+            # observed step is projected on the movement sent before it.
+            # Sliding along a wall moves the hero without progress (live
+            # 2026-11-27, A_Combat15); a turn-around is still progress (review).
+            trail = list(self._trail)
             along = 0.0
-            for _, move in self._trail:
+            for ((ax, ay), move), ((bx, by), _) in zip(trail, trail[1:]):
                 angle = (move - 1) * math.pi / 4
-                along += (math.cos(angle) * (pos[0] - x0) - math.sin(angle) * (pos[1] - y0)) / len(self._trail)
+                along += math.cos(angle) * (bx - ax) - math.sin(angle) * (by - ay)
             if along < self.config.min_travel:
                 # Rotate the intended direction by 90 degrees (2 of 8 sectors).
                 sector = int(action[0]) - 1

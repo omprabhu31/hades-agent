@@ -304,7 +304,13 @@ class Macro:
                 source = None if sx is None else walkgraph.cell(sx, sy)
                 # 20 units: inside the waypoint's 50-unit cell, so the next
                 # link starts from the cell it belongs to (review).
-                if not self.walk_to(wx, wy, radius=20, timeout=min(2.5, remaining)):
+                target = walkgraph.cell(wx, wy)
+
+                def entered(target=target) -> bool:
+                    hx, hy = self.hero_xy()
+                    return hx is not None and walkgraph.cell(hx, hy) == target
+
+                if not self.walk_to(wx, wy, radius=20, timeout=min(2.5, remaining), until=entered):
                     # That link may cross a wall the grid could not see. Count
                     # it only for a real try that started in the link's own
                     # cell, not a budget too short to move (review); then plan

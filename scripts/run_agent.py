@@ -101,13 +101,16 @@ def policy_episode(policy):
     """
     def run(env, obs, info, after_step):
         policy.reset()
-        total, steps = 0.0, 0
+        total, steps, reroutes, paused = 0.0, 0, 0, 0
         while True:
             action = policy.act(info["raw_obs"])
             # A dodge or hazard escape steers itself; navigation must not
             # re-route it (review). The heuristic hears what was applied.
             env.navigation_paused = bool(getattr(policy, "reflex_movement", False))
             obs, r, term, trunc, info = env.step(action)
+            reroutes += bool(info.get("rerouted"))
+            paused += env.navigation_paused
+            info["navigation"] = {"rerouted_steps": reroutes, "paused_steps": paused}
             note = getattr(policy, "note_applied_movement", None)
             if note is not None and info.get("applied_action") is not None:
                 note(info["applied_action"][0])
@@ -360,6 +363,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                           "hp_end": ((bridge.latest_obs.data.get("info") or {}).get("heroHealth")
                                      if bridge.latest_obs else None),
                           "max_hp": (info["raw_obs"].get("hero") or {}).get("maxHp"),
+                          "navigation": info.get("navigation"),
                           **metrics.as_dict(), "time": datetime.now(timezone.utc).isoformat()}
                 rec.end_episode(record)
                 print("episode", record, flush=True)

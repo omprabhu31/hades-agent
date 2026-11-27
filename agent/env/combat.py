@@ -404,6 +404,8 @@ class HadesCombatEnv(gym.Env):
         if terminated or truncated:
             self.close()
         info = {"raw_obs": deepcopy(after.visible), "outcome": outcome, "applied_action": applied_action}
+        if self._navigator is not None and applied_action is not None:
+            info["rerouted"] = self._navigator.rerouted
         return self._encoder.encode(after.visible, after.frame), float(reward), terminated, truncated, info
 
     def _whiff_cost(self, before: _Snapshot, after: _Snapshot) -> float:

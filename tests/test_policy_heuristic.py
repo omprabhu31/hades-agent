@@ -449,3 +449,34 @@ def test_a_vetoed_swing_steps_to_a_new_angle():
     obs["breakables"] = [{"name": "BlastCubeFused", "x": 250, "y": 200}]  # unlit urn beside the target
     action = HeuristicPolicy().act(obs)
     assert action[1] == IDLE and action[0] != 0
+
+
+def test_unstick_counts_a_turn_around_as_progress():
+    class Walker:
+        reflex_movement = False
+        moves = [1, 1, 1, 5, 5, 5]
+
+        def reset(self):
+            pass
+
+        def act(self, _obs):
+            return np.array([self.moves.pop(0), IDLE, 0])
+
+    policy = UnstickPolicy(Walker(), UnstickConfig(window=6, escape_steps=3))
+    xs = [0, 50, 100, 150, 100, 50]  # three steps east, then back west, all at walking pace
+    moves = [int(policy.act({"hero": {"x": x, "y": 0}})[0]) for x in xs]
+    assert moves == [1, 1, 1, 5, 5, 5]  # no escape
+
+
+def test_bolt_dodge_needs_clearance_from_the_line_not_distance():
+    policy = HeuristicPolicy()
+    boss = {"id": 1, "name": "Harpy", "boss": True, "x": 300, "y": 0}
+    witch = {"id": 2, "name": "LightRanged", "x": 600, "y": 0,
+             "windup": {"name": "EnemyWretchCasterAttackCharge", "ago": 0.1}}
+    def at(x, y, ago):
+        witch["windup"]["ago"] = ago
+        policy.act({"hero": {"x": x, "y": y, "angle": 0, "hp": 50}, "enemies": [dict(boss), dict(witch)]})
+        return policy.reflex_movement
+    assert at(0, 0, 0.1)            # dodging the bolt
+    assert at(-200, 0, 0.2)         # 200 along the line: still on it
+    assert not at(-200, 160, 0.3)   # 160 off the line: clear, back to the boss

@@ -379,11 +379,18 @@ class HeuristicPolicy:
                 # back to the boss rather than walk out the whole charge (review).
                 key = (enemy.get("id"), name)
                 age = windup.get("ago") or 0.0
-                origin, last_age, done = self._bolt_origins.get(key, (position, age, False))
+                caster = unit_position(enemy)
+                origin, last_age, done, line = self._bolt_origins.get(key, (position, age, False, caster))
                 if age < last_age:  # a new cast: start over (review)
-                    origin, done = position, False
-                done = done or math.dist(position, origin) >= 150
-                self._bolt_origins[key] = (origin, age, done)
+                    origin, done, line = position, False, caster
+                if line is not None and not done:
+                    # Clear once 150 units off the line from the caster to
+                    # where the hero stood at the cast (review: plain distance
+                    # counted a walk along the line).
+                    ux, uy = origin[0] - line[0], origin[1] - line[1]
+                    length = math.hypot(ux, uy) or 1.0
+                    done = abs((position[0] - line[0]) * uy - (position[1] - line[1]) * ux) / length >= 150
+                self._bolt_origins[key] = (origin, age, done, line)
                 if done:
                     continue
             if not (radius and distance <= radius + 40 or reach and distance <= reach):
