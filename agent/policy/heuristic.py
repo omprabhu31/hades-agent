@@ -208,6 +208,7 @@ class HeuristicPolicy:
         self._walk_cue: tuple | None = None
         self._bolt_origins: dict = {}
         self._strafe_side = 1
+        self._strafed = False
         self._skirt: tuple[int, tuple[float, float]] | None = None  # (sense, zone) while going round a plate
         self._strafe_steps = 0
         self._strafe_move = 0
@@ -230,6 +231,7 @@ class HeuristicPolicy:
         position = unit_position(hero)
         self._observe_sidestep(position)
         self.reflex_movement = False
+        self._strafed = False
         movement, button, aim = self._choose(raw_obs, hero, hud, position)
         if button != DASH:
             chosen = movement
@@ -333,8 +335,10 @@ class HeuristicPolicy:
         return order
 
     def note_applied_movement(self, movement: int) -> None:
-        """A wrapper (UnstickPolicy) replaced this decision's movement."""
+        """A wrapper (UnstickPolicy) or the env replaced this decision's movement."""
         self._previous_move = int(movement)
+        if self._strafed:
+            self._strafe_move = int(movement)  # the strafe's wall check compares the move sent (review)
 
     def note_applied_button(self, button: int) -> None:
         """The env sent a different button (the navigator's gap dash): track
@@ -640,6 +644,7 @@ class HeuristicPolicy:
             # (review). 45 degrees off the target keeps the turn small.
             movement = (aim + self._strafe_side) % AIM_SECTORS + 1
             self._strafe_move = movement
+            self._strafed = True
 
         wave_reach = 1050 if self._piercing_wave else 0
         if distance <= config.attack_range and facing_target and self._attack_cooldown == 0:

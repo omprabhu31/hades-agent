@@ -200,8 +200,22 @@ def test_the_final_command_never_walks_into_a_trap_zone():
     assert nav.adjust([EAST, DASH, 0], plate)[0] == EAST  # a dash is the dodge's business
 
 
-def test_cells_on_segment_includes_corner_crossings():
+def test_cells_on_segment_includes_corner_crossings_and_stops_at_the_end():
     cells = walkgraph.cells_on_segment((0, 1), (300, 301))
     assert walkgraph.cell(0, 1) in cells and walkgraph.cell(300, 301) in cells
     for a, b in zip(cells, cells[1:]):
         assert max(abs(a[0] - b[0]), abs(a[1] - b[1])) <= 1
+    # Through exact grid corners (y = x): both neighbours of each corner.
+    cells = walkgraph.cells_on_segment((25, 25), (175, 175))
+    assert (1, 0) in cells and (0, 1) in cells and cells[-1] == (3, 3)
+    # Ending exactly on a corner: no run past the end.
+    cells = walkgraph.cells_on_segment((25, 75), (50, 50))
+    assert len(cells) <= 4 and cells[-1] == walkgraph.cell(50, 50)
+
+
+def test_the_final_guard_allows_a_lane_between_plates_outside_their_trigger():
+    nav = Navigator({}, {})
+    lane = {"hero": {"x": 0, "y": 0}, "room": {"name": "Room"},
+            "traps": [{"name": "SpikeTrap", "x": 107, "y": 103, "disabled": False},
+                      {"name": "SpikeTrap", "x": 107, "y": -103, "disabled": False}]}
+    assert nav.adjust([EAST, IDLE, 0], lane)[0] == EAST

@@ -28,7 +28,9 @@ def cell(x: float, y: float) -> tuple[int, int]:
 
 
 def cells_on_segment(a: tuple[float, float], b: tuple[float, float]) -> list[tuple[int, int]]:
-    """Every cell the segment a-b passes through (grid traversal), in order."""
+    """Every cell the segment a-b passes through (grid traversal), in order,
+    stopping at b (review: a corner on the endpoint ran past it). Through a
+    corner both neighbouring cells count."""
     (x0, y0), (x1, y1) = a, b
     cx, cy = cell(x0, y0)
     end = cell(x1, y1)
@@ -40,19 +42,18 @@ def cells_on_segment(a: tuple[float, float], b: tuple[float, float]) -> list[tup
     next_x = ((cx + (step_x > 0)) * CELL - x0) / dx if dx else math.inf
     next_y = ((cy + (step_y > 0)) * CELL - y0) / dy if dy else math.inf
     out = [(cx, cy)]
-    for _ in range(10_000):
-        if (cx, cy) == end:
-            break
+    while (cx, cy) != end and min(next_x, next_y) < 1.0:
         if next_x < next_y:
             cx, next_x = cx + step_x, next_x + t_dx
         elif next_y < next_x:
             cy, next_y = cy + step_y, next_y + t_dy
-        else:  # through a corner: both neighbours count
-            out.append((cx + step_x, cy))
-            out.append((cx, cy + step_y))
+        else:
+            out.extend([(cx + step_x, cy), (cx, cy + step_y)])
             cx, cy = cx + step_x, cy + step_y
             next_x, next_y = next_x + t_dx, next_y + t_dy
         out.append((cx, cy))
+    if out[-1] != end:
+        out.append(end)
     return out
 
 

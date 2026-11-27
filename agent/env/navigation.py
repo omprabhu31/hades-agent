@@ -69,6 +69,7 @@ def _direction(sector: int) -> tuple[float, float]:
 
 
 SAFE_STEP = 70.0  # a decision's walk, with boons, plus a margin
+GUARD_MARGIN = 10.0  # walkgraph's trap zones carry 10 of margin over the trigger
 
 
 def _keep_off_traps(move: int, position: tuple[float, float], zones: list) -> int:
@@ -77,6 +78,10 @@ def _keep_off_traps(move: int, position: tuple[float, float], zones: list) -> in
     after the policy's own filter). Turns by 45 or 90 degrees, else stands."""
     if not move or not zones:
         return move
+
+    # The true trigger (plate 100, axe 150), not the policy's planning margin:
+    # a lane 103 from two plates is passable (review).
+    zones = [(tx, ty, radius - GUARD_MARGIN) for tx, ty, radius in zones]
 
     def inside(sector: int) -> bool:
         dx, dy = _direction(sector)
