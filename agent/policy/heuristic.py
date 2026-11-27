@@ -278,9 +278,23 @@ class HeuristicPolicy:
             armed_plate = distance <= 120 and hazard_class(unit) == "plate" and not unit.get("disabled")
             armed_axe = unit.get("name") == "AxeTrap" and not unit.get("disabled")
             if armed_plate or armed_axe:
+                hazard_angle = math.atan2(-dy, dx) if distance else facing
+                move = _away(aim_sector(hazard_angle))
+                if targets:
+                    # Live 2026-11-27 stepping straight away from a dart plate
+                    # whose far side held the target made the hero oscillate
+                    # until Witches shot him dead (A_Combat04, 0 damage dealt).
+                    # Keep heading for the target when it lies away from the
+                    # hazard; otherwise skirt the hazard on the target's side.
+                    _, tdx, tdy, _ = targets[0]
+                    target_angle = math.atan2(-tdy, tdx)
+                    turn = math.remainder(target_angle - hazard_angle, math.tau)
+                    if abs(turn) > math.pi / 2:
+                        continue
+                    side = hazard_angle + (math.pi / 2 if turn >= 0 else -math.pi / 2)
+                    move = aim_sector(side) + 1
                 self.reflex_movement = True
-                aim = aim_sector(math.atan2(-dy, dx)) if distance else aim_sector(facing)
-                return _away(aim), IDLE, aim
+                return move, IDLE, aim_sector(hazard_angle)
 
         dodge = self._windup_reflex(targets, hazards, facing, position)
         if dodge is not None:

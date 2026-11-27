@@ -124,8 +124,10 @@ def test_lava_dashes_back_on_fresh_cue_only_even_in_an_unstick_escape():
 
 
 @pytest.mark.parametrize(("name", "offset", "disabled", "expected"), [
-    ("SpikeTrap", 120, False, [5, IDLE, 0]), ("DartTrap", 120, True, [0, ATTACK, 0]),
-    ("AxeTrapTrigger", 121, False, [0, ATTACK, 0]), ("AxeTrap", 160, False, [5, IDLE, 0]),
+    # An armed hazard between the hero and the target is skirted on a
+    # perpendicular (move 3 = up), not retreated from (live 2026-11-27).
+    ("SpikeTrap", 120, False, [3, IDLE, 0]), ("DartTrap", 120, True, [0, ATTACK, 0]),
+    ("AxeTrapTrigger", 121, False, [0, ATTACK, 0]), ("AxeTrap", 160, False, [3, IDLE, 0]),
     ("DartTrapEmitter", 100, False, [0, ATTACK, 0]),
 ])
 def test_armed_plate_and_axe_clearance(name, offset, disabled, expected):
@@ -183,3 +185,9 @@ def test_bomber_throw_pose_draws_a_sidestep_dash_at_range():
            "enemies": [{"id": 1, "name": "BloodlessGrenadierElite", "x": 900, "y": 0, "hpFrac": 1,
                         "windup": {"kind": "pose", "name": "Enemy_BloodlessGrenadierAttack_Charge", "ago": 0.1}}]}
     assert HeuristicPolicy().act(obs)[1] == DASH
+
+
+def test_armed_plate_behind_the_hero_does_not_stop_the_attack():
+    obs = scene((200, 0))
+    obs["traps"] = [{"name": "DartTrap", "x": 20, "y": 200, "disabled": False}]  # behind, 80 away
+    assert HeuristicPolicy().act(obs)[1] == ATTACK
