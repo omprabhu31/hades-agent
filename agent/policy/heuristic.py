@@ -18,6 +18,7 @@ _KILL_PRIORITY = {
     "satyr": 1, "snakestone": 2,
 }
 _WRINGER_GRAB_RANGE = 150.0
+_ADD_CLEAR_RANGE = 250.0  # boss rooms: adds this close are dealt with first
 
 # Visible charge poses and their approximate reach. The ranges are starting
 # points for live checks, based on the attacks in docs/knowledge/enemies_bosses.md.
@@ -480,7 +481,18 @@ class HeuristicPolicy:
         if not targets:
             return 0, IDLE, aim_sector(facing)
 
-        target = min(targets, key=_target_priority)
+        # Boss rooms: hit the boss unless an add is close enough to hit back.
+        # Live 2026-11-27 the first Meg fight dealt 1634 damage in 66 s but
+        # took Meg (4400 HP) only from 1.00 to 0.83: the kill order sent the
+        # sword after the summoned Thugs and Witches across the arena.
+        bosses = [row for row in targets if row[3].get("boss")]
+        close_adds = [row for row in targets if not row[3].get("boss") and row[0] <= _ADD_CLEAR_RANGE]
+        if bosses and not close_adds:
+            target = bosses[0]
+        elif bosses:
+            target = min(close_adds, key=_target_priority)
+        else:
+            target = min(targets, key=_target_priority)
         # Give the attacker we just dodged a brief opening after the active
         # swing, when it is close enough to punish.
         for row in targets:

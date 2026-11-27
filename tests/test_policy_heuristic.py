@@ -362,3 +362,12 @@ def test_sidestep_diagonals_never_point_at_the_attacker():
             for sector in policy._sidestep_order(axis * math.pi / 4, away, [])[2:]:
                 assert (sector - away) % 8 in (1, 7), (axis, away, sector)
                 assert sector != (away + _HALF_TURN) % 8
+
+
+def test_boss_is_the_target_unless_an_add_is_close():
+    obs = scene((300, 0), (0, -400))  # Meg east, a Witch north and nearer the kill order
+    obs["enemies"][0].update(name="Harpy", boss=True)
+    obs["enemies"][1].update(name="LightRanged")
+    assert HeuristicPolicy().act(obs)[2] == 0  # aim at the boss
+    obs["enemies"][1]["y"] = 200 - 200  # the Witch comes within 250
+    assert HeuristicPolicy().act(obs)[2] == 2
