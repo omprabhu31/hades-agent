@@ -311,6 +311,21 @@ def test_walled_dodge_walks_another_way():
     pest["x"] -= 80  # now 170 away, inside dash range
     assert walk(lunge, obs, pest, 0, 20) == [7, DASH, 0]  # dashes south, not back into the north wall
 
+    # The wall is the only plate-free side: walk, never dash into it.
+    lunge = HeuristicPolicy()
+    obs = scene((250, 0))
+    pest = obs["enemies"][0]
+    pest.update(id=1, windup={"name": "EnemyWretchSwarmerAttackCharge", "ago": 0.0})
+    obs["traps"] = [{"name": "SpikeTrap", "x": 100 + round(300 * math.cos(math.radians(a))),
+                     "y": 200 - round(300 * math.sin(math.radians(a))), "disabled": False}
+                    for a in (270, 225, 135)]  # south and both diagonals away from the pest
+    assert lunge.act(obs).tolist() == [3, IDLE, 0]
+    pest["windup"]["ago"] = 0.1
+    lunge.act(obs)  # north made no progress: walled
+    pest["x"] -= 80  # now inside dash range
+    pest["windup"]["ago"] = 0.2
+    assert lunge.act(obs)[1] == IDLE
+
     # Replaying logs, the motion is another policy's, so no wall is inferred.
     replay = HeuristicPolicy(infer_stalls=False)
     obs = scene((250, 0))

@@ -261,14 +261,17 @@ class HeuristicPolicy:
                     return False
         return True
 
-    def _pick_dash(self, sectors: list[int], landing: list[UnitRow]) -> tuple[int, bool]:
+    def _pick_dash(self, sectors: list[int], landing: list[UnitRow],
+                   avoid: set[int] | frozenset[int] = frozenset()) -> tuple[int, bool]:
         """First 0-based sector whose dash lands clear, as a 1-based move.
 
+        Moves in `avoid` (walled during this cue) never count as clear: a dash
+        into a wall spends the cue and leaves the hero on the line (review).
         Returns (move, clear); when none is clear, the first choice with False,
         and the caller walks that way instead of dashing.
         """
         for sector in sectors:
-            if self._dash_clear(sector, landing):
+            if sector + 1 not in avoid and self._dash_clear(sector, landing):
                 return sector + 1, True
         return sectors[0] + 1, False
 
@@ -358,7 +361,8 @@ class HeuristicPolicy:
                 # every other decision while the pose lasted. Afterwards walk
                 # out of the radius.
                 move, clear = self._pick_dash(
-                    self._untried([(away + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2)]), landing)
+                    self._untried([(away + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2)]), landing,
+                    self._failed_moves)
                 spent = (self._whirl_cue is not None and cue == self._whirl_cue[0]
                          and age >= self._whirl_cue[1])
                 if spent:
@@ -385,7 +389,7 @@ class HeuristicPolicy:
             attack_axis = math.radians(enemy["angle"]) if enemy.get("angle") is not None else angle
             # A dash never turns back into a wall this cue's walk found (review).
             order = self._untried(self._sidestep_order(attack_axis, away, dangers))
-            move, clear = self._pick_dash(order, landing)
+            move, clear = self._pick_dash(order, landing, self._failed_moves)
             walks = [move, *(s + 1 for s in order if s + 1 != move)]
             if not clear or distance > _DASH_WITHIN.get(name, math.inf):
                 # No safe landing, or far enough to walk across the line. The
