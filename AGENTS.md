@@ -64,3 +64,4 @@ The lead asks the user through the host's interactive question tool, not in plai
   - Cursor: Composer 2.5.
   - Antigravity: Gemini 4 Hydrogen, high effort.
   - Claude: Opus 5.5, high effort.
+- Claude cannot read its own usage limits, so it keeps `collab/STATUS.md`, `collab/LOG.md` and the lead handoff current after every milestone during long autonomous work, so that a usage cut-off loses at most one step (user instruction, 2026-11-27: save state when near the limit).

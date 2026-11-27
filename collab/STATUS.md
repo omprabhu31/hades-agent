@@ -1,8 +1,9 @@
 # Status
 
-Phase 3: training on the synthesis layout (task 025 step 5). Live session 025 ended 2026-11-27 12:59 (user: quit and hand back): heuristic v3 baseline 30 rooms (0.90 clear); BC v8 36 rooms (0.81 sampled); PPO cycle 1 trained (57 rooms at speed 3), its speed-1.0 evaluation has 9 rooms (8 cleared) and needs finishing. Game not running, mod uninstalled. Next: finish eval-ppo-v8-c1 (>=30 rooms), then PPO cycle 2 with the D2 cost terms (task 019). Updated 2026-11-27 13:00 by Claude (lead).
+Phase 3: training (task 027: dodge fixes, then BC and PPO cycle 2). Live session 027 running since 2026-11-27 21:20 (game launched detached, session `live027`, mod installed, Profile2). Heuristic v4 (e092e8c dodges; the live run uses 38bf38d, identical except a rare walled-dash case) is recording its baseline (`heuristic-v4-live027`); its first run reached Meg (A_Boss01, depth 14) for the first time. BC v10d (`runs/20261127T212644Z-bc-v10d-dodge`, 408 features) is next to evaluate, then PPO cycle 2 with --trap-penalty/--dash-penalty/--whiff-penalty. User asleep overnight, autonomy granted (see Decisions). Updated 2026-11-27 21:50 by Claude (lead).
 
 ## Decisions
+- 2026-11-27 ~21:45 the user went to sleep and granted 6-7 h of autonomous work, including live sessions; goal: beat Tartarus (Meg). Keep STATUS, LOG and the Grok handoff current after every milestone so a usage cut-off loses at most one step.
 - Perception through a read-only Lua mod (user approved 2026-11-26), limited to on-screen information.
 - Mod loading: copy `mod/AgentBridge*.lua` into the game's Scripts folder and append one `Import` line to `RoomManager.lua` (`mod/install.sh`, reversed by `mod/uninstall.sh`, original in `backups/game-originals/`).
 - Lua -> Python: the game's Lua has no `io`/`os`, but `print` reaches the process's stdout when the game binary is launched directly (not via Steam). Lines are prefixed so they can be filtered.
