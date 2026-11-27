@@ -219,3 +219,10 @@ def test_the_final_guard_allows_a_lane_between_plates_outside_their_trigger():
             "traps": [{"name": "SpikeTrap", "x": 107, "y": 103, "disabled": False},
                       {"name": "SpikeTrap", "x": 107, "y": -103, "disabled": False}]}
     assert nav.adjust([EAST, IDLE, 0], lane)[0] == EAST
+
+
+def test_the_final_guard_checks_the_whole_step():
+    nav = Navigator({}, {})
+    edge = {"hero": {"x": 0, "y": 0}, "room": {"name": "Room"},
+            "traps": [{"name": "SpikeTrap", "x": 52, "y": 99, "disabled": False}]}
+    assert nav.adjust([EAST, IDLE, 0], edge)[0] != EAST  # the step clips the trigger near x = 38

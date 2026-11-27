@@ -84,12 +84,11 @@ def _keep_off_traps(move: int, position: tuple[float, float], zones: list) -> in
     zones = [(tx, ty, radius - GUARD_MARGIN) for tx, ty, radius in zones]
 
     def inside(sector: int) -> bool:
+        # The whole step, not samples along it (review: a trigger edge
+        # between two samples was missed).
         dx, dy = _direction(sector)
-        for fraction in (0.5, 1.0):
-            x, y = position[0] + dx * SAFE_STEP * fraction, position[1] + dy * SAFE_STEP * fraction
-            if any(math.hypot(x - tx, y - ty) <= radius for tx, ty, radius in zones):
-                return True
-        return False
+        end = (position[0] + dx * SAFE_STEP, position[1] + dy * SAFE_STEP)
+        return any(_segment_distance((tx, ty), position, end) <= radius for tx, ty, radius in zones)
 
     here = any(math.hypot(position[0] - tx, position[1] - ty) <= radius for tx, ty, radius in zones)
     if here or not inside(move - 1):
