@@ -1,9 +1,10 @@
 """Scripted decisions on synthetic scenes with visible values only."""
 
 import numpy as np
+import pytest
 
 from agent.env.actions import ATTACK, CAST, DASH, IDLE
-from agent.policy import HeuristicPolicy
+from agent.policy import HeuristicConfig, HeuristicPolicy, UnstickConfig, UnstickPolicy
 
 
 def scene(*targets, facing=0, hp=40, ammo=0):
@@ -13,26 +14,45 @@ def scene(*targets, facing=0, hp=40, ammo=0):
     }
 
 
-def test_attacks_nearest_enemy_when_in_band_and_facing_it():
-    policy = HeuristicPolicy()
-    action = policy.act(scene((-250, 0), (0, -125), facing=90))
+def test_attacks_nearest_enemy_in_band_and_facing_it():
+    action = HeuristicPolicy().act(scene((-250, 0), (0, -240), facing=90))
     np.testing.assert_array_equal(action, [0, ATTACK, 2])
     assert action.dtype == np.int64
+
+
+@pytest.mark.parametrize(("distance", "expected"), [
+    (179, [5, ATTACK, 0]), (180, [0, ATTACK, 0]), (240, [0, ATTACK, 0]),
+    (241, [1, IDLE, 0]), (280, [1, IDLE, 0]), (281, [1, CAST, 0]), (551, [1, IDLE, 0]),
+])
+def test_spacing_and_cast_boundaries(distance, expected):
+    np.testing.assert_array_equal(HeuristicPolicy().act(scene((distance, 0), ammo=3)), expected)
 
 
 def test_turns_towards_enemy_and_handles_angle_wrap():
     policy = HeuristicPolicy()
     np.testing.assert_array_equal(policy.act(scene((120, 0), facing=180)), [1, IDLE, 0])
-    np.testing.assert_array_equal(policy.act(scene((120, 0), facing=350)), [0, ATTACK, 0])
+    np.testing.assert_array_equal(policy.act(scene((120, 0), facing=350)), [5, ATTACK, 0])
 
 
-def test_approaches_at_range_and_casts_only_with_ammo_in_its_band():
+def test_cast_releases_between_presses_and_requires_ammo():
     policy = HeuristicPolicy()
-    np.testing.assert_array_equal(policy.act(scene((-700, 0), ammo=3)), [5, IDLE, 4])
     np.testing.assert_array_equal(policy.act(scene((-400, 0), ammo=0)), [5, IDLE, 4])
     np.testing.assert_array_equal(policy.act(scene((-400, 0), ammo=3)), [5, CAST, 4])
     np.testing.assert_array_equal(policy.act(scene((-400, 0), ammo=3)), [5, IDLE, 4])
     np.testing.assert_array_equal(policy.act(scene((-400, 0), ammo=2)), [5, CAST, 4])
+
+
+def test_attack_presses_are_five_decisions_apart_and_reset_clears_cooldown():
+    policy = HeuristicPolicy()
+    obs = scene((200, 0), ammo=3)
+    assert [policy.act(obs)[1] for _ in range(6)] == [ATTACK, IDLE, IDLE, IDLE, IDLE, ATTACK]
+    policy.reset()
+    assert policy.act(obs)[1] == ATTACK
+
+
+def test_attack_takes_precedence_even_if_a_configuration_overlaps_the_cast_band():
+    policy = HeuristicPolicy(HeuristicConfig(cast_min=160))
+    assert policy.act(scene((200, 0), ammo=3))[1] == ATTACK
 
 
 def test_dashes_away_on_recent_visible_damage_and_then_lets_memory_expire():
@@ -41,6 +61,7 @@ def test_dashes_away_on_recent_visible_damage_and_then_lets_memory_expire():
     np.testing.assert_array_equal(policy.act(scene((50, 0), hp=38)), [5, DASH, 0])
     np.testing.assert_array_equal(policy.act(scene((50, 0), hp=38)), [5, IDLE, 0])
     np.testing.assert_array_equal(policy.act(scene((50, 0), hp=38)), [5, DASH, 0])
+    np.testing.assert_array_equal(policy.act(scene((50, 0), hp=38)), [5, IDLE, 0])
     np.testing.assert_array_equal(policy.act(scene((50, 0), hp=38)), [5, ATTACK, 0])
 
 
@@ -53,9 +74,96 @@ def test_reset_clears_damage_memory_and_hidden_hud_cannot_trigger_cast_or_dash()
     obs = {**scene((400, 0), hp=20, ammo=2), "hud": False}
     np.testing.assert_array_equal(policy.act(obs), [1, IDLE, 0])
     obs = {**scene((50, 0), hp=19, ammo=2), "hud": False}
-    np.testing.assert_array_equal(policy.act(obs), [5, ATTACK, 0])
+    np.testing.assert_array_equal(policy.act(obs), [5, IDLE, 0])
 
 
 def test_waits_and_keeps_facing_when_no_target_is_visible():
+    np.testing.assert_array_equal(HeuristicPolicy().act(scene(facing=270)), [0, IDLE, 6])
+
+
+def test_lunge_uses_nearest_active_threat_and_dashes_away_from_nearest_hazard():
     policy = HeuristicPolicy()
-    np.testing.assert_array_equal(policy.act(scene(facing=270)), [0, IDLE, 6])
+    obs = scene((-100, 0), (200, 0), (400, 0))
+    obs["enemies"][1].update(id=1, windup={"name": "EnemyWretchThugAttackCharge", "ago": 0.05})
+    obs["enemies"][2].update(id=2, windup={"name": "EnemyWretchGluttonAttackCharge", "ago": 0.2})
+    obs["breakables"] = [{"name": "BreakablePot", "x": 100, "y": 300}]
+    np.testing.assert_array_equal(policy.act(obs), [3, DASH, 0])
+    obs["enemies"][1]["windup"]["ago"] = 0.15
+    np.testing.assert_array_equal(policy.act(obs), [3, IDLE, 0])
+    # With no displacement over two decisions, the next fresh cue uses the
+    # opposite side even though the nearer hazard is still to the south.
+    obs["enemies"][1]["windup"]["ago"] = 0.0
+    np.testing.assert_array_equal(policy.act(obs), [7, DASH, 0])
+
+
+def test_whirl_leaves_radius_then_punishes_after_the_attack():
+    policy = HeuristicPolicy()
+    obs = scene((195, 0), (0, -150))
+    obs["enemies"][0].update(id=1, name="Harpy", windup={"name": "FuryWhipWhirlCharge", "ago": 0})
+    np.testing.assert_array_equal(policy.act(obs), [5, DASH, 0])
+    obs["enemies"][0]["x"] = 665
+    np.testing.assert_array_equal(policy.act(obs), [0, IDLE, 0])
+    obs["enemies"][0].update(x=295, windup=None, firedAgo=0.3)
+    np.testing.assert_array_equal(policy.act(obs), [0, ATTACK, 0])
+
+
+def test_lava_dashes_back_on_fresh_cue_only_even_in_an_unstick_escape():
+    policy = UnstickPolicy(HeuristicPolicy(), UnstickConfig(window=2, escape_steps=8))
+    obs = scene((400, 0))
+    policy.act(obs)
+    assert policy.act(obs)[0] == 3  # ordinary unstick sidestep
+    obs["hero"].update(x=130, onLava=True)
+    assert policy.act(obs)[1] == IDLE  # old raw onLava field has no effect
+    obs["hero"].update(x=150, lava=True)
+    np.testing.assert_array_equal(policy.act(obs), [5, DASH, 0])
+    assert all(policy.act(obs)[1] != DASH for _ in range(4))
+    obs["hero"]["lava"] = False
+    policy.act(obs)
+    obs["hero"]["lava"] = True
+    assert policy.act(obs)[1] == DASH
+
+
+@pytest.mark.parametrize(("name", "offset", "disabled", "expected"), [
+    ("SpikeTrap", 120, False, [5, IDLE, 0]), ("DartTrap", 120, True, [0, ATTACK, 0]),
+    ("AxeTrapTrigger", 121, False, [0, ATTACK, 0]), ("AxeTrap", 160, False, [5, IDLE, 0]),
+    ("DartTrapEmitter", 100, False, [0, ATTACK, 0]),
+])
+def test_armed_plate_and_axe_clearance(name, offset, disabled, expected):
+    obs = scene((200, 0))
+    obs["traps"] = [{"name": name, "x": 100 + offset, "y": 200, "disabled": disabled}]
+    np.testing.assert_array_equal(HeuristicPolicy().act(obs), expected)
+
+
+def test_leaves_a_visible_fuse_footprint_and_wont_light_an_unlit_one_inside_it():
+    obs = scene((210, 0))
+    barrel = {"name": "BlastCubeFused", "x": 310, "y": 200}
+    obs["breakables"] = [barrel]
+    assert HeuristicPolicy().act(obs)[1] == IDLE
+    barrel["fusing"] = True
+    np.testing.assert_array_equal(HeuristicPolicy().act(obs), [5, DASH, 0])
+
+
+def test_piercing_wave_can_light_a_fuse_only_with_an_enemy_in_its_blast():
+    obs = scene((200, 0))
+    obs["hero"]["traits"] = [{"name": "SwordThrustWaveTrait"}]
+    obs["breakables"] = [{"name": "BlastCubeFused", "x": 750, "y": 200}]
+    assert HeuristicPolicy().act(obs)[1] == IDLE
+    obs["enemies"].append({"x": 900, "y": 200})
+    assert HeuristicPolicy().act(obs)[1] == ATTACK
+
+
+@pytest.mark.parametrize(("names", "distance", "expected_aim"), [
+    (("HeavyRangedElite", "LightRanged"), 300, 0),
+    (("LightRanged", "DisembodiedHand"), 300, 0),
+    (("DisembodiedHand", "PunchingBagUnit"), 150, 0),
+    (("DisembodiedHand", "PunchingBagUnit"), 151, 2),
+    (("PunchingBagUnitElite", "HeavyMelee"), 300, 0),
+    (("FreezeShotUnit", "BloodlessGrenadierElite"), 300, 0),
+    (("ShieldRangedElite", "ChariotSuicide"), 300, 0),
+    (("SatyrRangedMiniboss", "HeavyRangedForked"), 300, 0),
+])
+def test_regional_kill_order(names, distance, expected_aim):
+    obs = scene((distance, 0), (0, -100))
+    for enemy, name in zip(obs["enemies"], names, strict=True):
+        enemy["name"] = name
+    assert HeuristicPolicy().act(obs)[2] == expected_aim

@@ -5,21 +5,105 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from agent.env.actions import AIM_SECTORS, ATTACK, CAST, DASH, IDLE, aim_sector
-from agent.env.observations import nearest_units, visible_hud
+from agent.env.actions import AIM_SECTORS, ATTACK, CAST, DASH, IDLE, SECTOR_ANGLE, aim_sector
+from agent.env.observations import (
+    UnitRow, enemy_threat_class, hazard_class, nearest_units, unit_position, visible_hud,
+)
+
+# Within each region, equal ranks fall back to distance. A Wringer outside
+# grab range falls back to the ordinary nearest-enemy rule.
+_KILL_PRIORITY = {
+    "brimstone": 1, "witch": 2, "wringer": 3, "lout": 4, "thug": 5,
+    "gorgon": 1, "bomber": 2, "shield_crystal": 1, "flame_wheel": 2,
+    "satyr": 1, "snakestone": 2,
+}
+_WRINGER_GRAB_RANGE = 150.0
+
+# Visible charge poses and their approximate reach. The ranges are starting
+# points for live checks, based on the attacks in docs/knowledge/enemies_bosses.md.
+_LUNGE_REACH = {
+    "EnemyWretchThugAttackCharge": 320, "EnemyWretchGluttonAttackCharge": 600,
+    "EnemyWringerAttack_Start": 255, "EnemyWretchSwarmerAttackCharge": 350,
+    "EnemySkellyAttackCharge": 370, "Enemy_BloodlessNakedBerserkAttacks_Start": 500,
+    "ShadeSword_PreAttack": 420, "ShadeSpear_PreAttack": 450, "ShadeShield_AttackCharge": 420,
+    "ChariotAttackCharge": 600, "SuicideChariotAttackCharge": 800,
+    "FuryLungeCharge": 700, "Fury2LungeCharge": 700, "Fury3LungeCharge": 1200,
+    "Minotaur_BullRushCharge": 800, "CastDustBullRushLeft": 500,
+}
+_WHIRL_RADIUS = {
+    "FuryWhipWhirlCharge": 550, "EnemyHydraSlamCharge": 510, "FallingCrusherShadow": 380,
+    "Enemy_BloodlessGrenadierSelfDestruct_Charge": 340,
+    "ShadeShield_PreSlam": 310, "TheseusSpearSpin_PreAttack": 400, "TheseusSpinPreview": 400,
+    "HadesBattleAttackSpin_Start": 600, "HadesSpinPreview": 600,
+}
+_HALF_TURN = AIM_SECTORS // 2
+_QUARTER_TURN = AIM_SECTORS // 4
 
 
 @dataclass(frozen=True)
 class HeuristicConfig:
     # Initial values in world units. Calibrate against the actual weapon and room.
-    preferred_min: float = 90.0
-    preferred_max: float = 180.0
-    attack_range: float = 200.0
+    preferred_min: float = 180.0
+    preferred_max: float = 240.0
+    attack_range: float = 240.0
+    attack_cooldown_steps: int = 5  # minimum interval between presses on the decision grid
     facing_tolerance: float = 45.0  # degrees
-    dash_range: float = 95.0
-    cast_min: float = 160.0
+    dash_range: float = 95.0       # close-range fallback after visible damage
+    dash_distance: float = 300.0   # provisional base range, see synthesis section 4
+    cast_min: float = 280.0
     cast_max: float = 550.0
     recent_damage_steps: int = 3  # includes the decision that sees the HP drop
+
+
+def _bearing(row: UnitRow, facing: float) -> float:
+    distance, dx, dy, _ = row
+    return math.atan2(-dy, dx) if distance else facing
+
+
+def _away(aim: int) -> int:
+    return (aim + _HALF_TURN) % AIM_SECTORS + 1
+
+
+def _target_priority(row: UnitRow) -> int:
+    threat = enemy_threat_class(row[3])
+    if threat == "wringer" and row[0] > _WRINGER_GRAB_RANGE:
+        return 6
+    return _KILL_PRIORITY.get(threat, 6)
+
+
+def _in_blast(name: str, dx: float, dy: float) -> bool:
+    # Use the known decal shape where available. Assume a wide circle if the
+    # row has a fuse cue but its particular blast shape is unknown.
+    if name.startswith("BlastCubeFused"):
+        radius = 450 if name.startswith("BlastCubeFusedRegenerating") else 400
+        return math.hypot(dx, dy / 0.5) <= radius
+    if name.startswith("BloodMine"):
+        return math.hypot(dx, dy / 0.58) <= 300
+    if name.startswith("ImpulseMine"):
+        return math.hypot(dx, dy) <= 300
+    return math.hypot(dx, dy) <= 450
+
+
+def _safe_to_fire(
+    fuses: list[UnitRow], targets: list[UnitRow], aim: int, *, line_range: float, melee_facing: float | None = None,
+) -> bool:
+    angle = aim * SECTOR_ANGLE
+    for distance, dx, dy, unit in fuses:
+        along = dx * math.cos(angle) - dy * math.sin(angle)
+        across = dx * math.sin(angle) + dy * math.cos(angle)
+        # Pad the swing arc and projectile path to allow for object width.
+        swing_can_hit = False
+        if melee_facing is not None and distance <= 280:
+            body_along = dx * math.cos(melee_facing) - dy * math.sin(melee_facing)
+            swing_can_hit = max(along, body_along) >= -40
+        line_can_hit = line_range > 0 and -40 <= along <= line_range + 40 and abs(across) <= 80
+        if swing_can_hit or line_can_hit:
+            name = unit.get("name") or ""
+            if _in_blast(name, dx, dy) or not any(
+                _in_blast(name, foe_x - dx, foe_y - dy) for _, foe_x, foe_y, _ in targets
+            ):
+                return False
+    return True
 
 
 class HeuristicPolicy:
@@ -31,6 +115,16 @@ class HeuristicPolicy:
         self._previous_hp: float | None = None
         self._damage_steps = 0
         self._previous_button = IDLE
+        self._attack_cooldown = 0
+        self._previous_position: tuple[float, float] | None = None
+        self._on_lava = False
+        self._lava_escape: int | None = None
+        self._sidestep: tuple[tuple[float, float], int, int] | None = None
+        self._blocked_move: int | None = None
+        self._dodge_cue: tuple[tuple, float, int] | None = None
+        self._recovery_target: tuple | None = None
+        self._piercing_wave = False
+        self.reflex_movement = False  # the wrapper yields movement when a reflex is active
 
     def act(self, raw_obs: dict) -> np.ndarray:
         """Choose [movement, button, aim] from the env's visible raw_obs."""
@@ -40,42 +134,178 @@ class HeuristicPolicy:
         if hp is not None and self._previous_hp is not None and hp < self._previous_hp:
             self._damage_steps = self.config.recent_damage_steps
         self._previous_hp = hp
-        movement, button, aim = self._choose(hero, hud, raw_obs.get("enemies", []))
+        if "traits" in hud:
+            self._piercing_wave = any(trait.get("name") == "SwordThrustWaveTrait" for trait in hud["traits"])
+
+        position = unit_position(hero)
+        self._observe_sidestep(position)
+        self.reflex_movement = False
+        movement, button, aim = self._choose(raw_obs, hero, hud, position)
+        self._previous_position = position
         self._damage_steps = max(0, self._damage_steps - 1)
 
-        # Consecutive held buttons emit one down event. Insert a release so
-        # the next decision can trigger a fresh attack, cast or dash.
+        # A held button emits one down event. Insert a release before the
+        # next press, and start the sword combo pause only on an actual press.
         if button == self._previous_button:
             button = IDLE
         self._previous_button = button
+        if button == ATTACK:
+            self._attack_cooldown = self.config.attack_cooldown_steps
+        self._attack_cooldown = max(0, self._attack_cooldown - 1)
         return np.array([movement, button, aim], dtype=np.int64)
 
-    def _choose(self, hero: dict, hud: dict, enemies: list[dict]) -> tuple[int, int, int]:
+    def _observe_sidestep(self, position: tuple[float, float] | None) -> None:
+        if self._sidestep is None:
+            return
+        origin, move, remaining = self._sidestep
+        if position is None:
+            self._sidestep = None
+        elif math.dist(position, origin) >= self.config.dash_distance / 2:
+            self._blocked_move = None
+            self._sidestep = None
+        elif remaining == 1:
+            self._blocked_move = move
+            self._sidestep = None
+        else:
+            # The first sample can be partway through the dash animation.
+            self._sidestep = origin, move, remaining - 1
+
+    def _sidestep_move(self, angle: float, hazards: list[UnitRow]) -> int:
+        clockwise = (aim_sector(angle) - _QUARTER_TURN) % AIM_SECTORS
+        anticlockwise = (clockwise + _HALF_TURN) % AIM_SECTORS
+        side_x, side_y = math.cos(anticlockwise * SECTOR_ANGLE), -math.sin(anticlockwise * SECTOR_ANGLE)
+        if self._blocked_move is not None:
+            blocked = (self._blocked_move - 1) * SECTOR_ANGLE
+            alignment = side_x * math.cos(blocked) - side_y * math.sin(blocked)
+            if abs(alignment) > 0.01:
+                return (clockwise if alignment > 0 else anticlockwise) + 1
+        if hazards:
+            _, dx, dy, _ = hazards[0]
+            if side_x * dx + side_y * dy > 0:
+                return clockwise + 1
+        return anticlockwise + 1
+
+    def _windup_reflex(
+        self, targets: list[UnitRow], hazards: list[UnitRow], facing: float,
+        position: tuple[float, float] | None,
+    ) -> tuple[int, int, int] | None:
+        for row in targets:
+            distance, _, _, enemy = row
+            windup = enemy.get("windup") or {}
+            name = windup.get("name")
+            radius, reach = _WHIRL_RADIUS.get(name, 0), _LUNGE_REACH.get(name, 0)
+            if not (radius and distance <= radius + 40 or reach and distance <= reach):
+                continue
+            angle = _bearing(row, facing)
+            aim = aim_sector(angle)
+            self.reflex_movement = True
+            enemy_key = (enemy.get("id"), enemy.get("name"))
+            self._recovery_target = enemy_key
+            if radius:
+                return (_away(aim), DASH, aim) if distance <= radius else (0, IDLE, aim)
+
+            cue, age = (*enemy_key, name), windup.get("ago") or 0.0
+            if self._dodge_cue is not None:
+                last_cue, last_age, move = self._dodge_cue
+                if cue == last_cue and age >= last_age:
+                    self._dodge_cue = cue, age, move
+                    return move, IDLE, aim  # keep crossing until the lunge fires
+            attack_axis = math.radians(enemy["angle"]) if enemy.get("angle") is not None else angle
+            move = self._sidestep_move(attack_axis, hazards)
+            if self._previous_button != DASH:
+                self._dodge_cue = cue, age, move
+                if position is not None:
+                    self._sidestep = position, move, 2
+            return move, DASH, aim
+
+        self._dodge_cue = None
+        return None
+
+    def _choose(
+        self, obs: dict, hero: dict, hud: dict, position: tuple[float, float] | None,
+    ) -> tuple[int, int, int]:
         config = self.config
         facing = math.radians(hero.get("angle") or 0.0)
-        targets = nearest_units(hero, enemies)
+        hazards = nearest_units(hero, [*obs.get("traps", []), *obs.get("breakables", [])])
+        targets = nearest_units(hero, [enemy for enemy in obs.get("enemies", [])
+                                       if hazard_class(enemy) is None])
+        fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
+
+        lava = bool(hero.get("lava"))
+        if lava and not self._on_lava:
+            # Backtrack the path into the lava when the existing rows do not
+            # tell us where the lava edge lies.
+            move = _away(aim_sector(facing))
+            if position is not None and self._previous_position is not None and position != self._previous_position:
+                px, py = self._previous_position
+                move = aim_sector(math.atan2(position[1] - py, px - position[0])) + 1
+            self._lava_escape = move
+        self._on_lava = lava
+        if not lava:
+            self._lava_escape = None
+        if self._lava_escape is not None:
+            move = self._lava_escape
+            if self._previous_button != DASH:
+                self._lava_escape = None
+            self.reflex_movement = True
+            return move, DASH, aim_sector(facing)
+
+        for _, dx, dy, unit in fuses:
+            if unit.get("fusing") and _in_blast(unit.get("name") or "", dx, dy):
+                self.reflex_movement = True
+                aim = aim_sector(math.atan2(-dy, dx)) if dx or dy else aim_sector(facing)
+                return _away(aim), DASH, aim
+
+        for distance, dx, dy, unit in hazards:
+            if distance > 160:
+                break
+            armed_plate = distance <= 120 and hazard_class(unit) == "plate" and not unit.get("disabled")
+            if armed_plate or unit.get("name") == "AxeTrap":
+                self.reflex_movement = True
+                aim = aim_sector(math.atan2(-dy, dx)) if distance else aim_sector(facing)
+                return _away(aim), IDLE, aim
+
+        dodge = self._windup_reflex(targets, hazards, facing, position)
+        if dodge is not None:
+            return dodge
         if not targets:
             return 0, IDLE, aim_sector(facing)
 
-        distance, dx, dy, _ = targets[0]
-        angle = math.atan2(-dy, dx) if distance else facing
+        target = min(targets, key=_target_priority)
+        # Give the attacker we just dodged a brief opening after the active
+        # swing, when it is close enough to punish.
+        for row in targets:
+            enemy = row[3]
+            fired_ago = enemy.get("firedAgo")
+            if ((enemy.get("id"), enemy.get("name")) == self._recovery_target
+                    and fired_ago is not None and 0.25 <= fired_ago <= 0.6 and row[0] <= 360
+                    and not enemy.get("windup")):
+                target = row
+                break
+
+        distance = target[0]
+        angle = _bearing(target, facing)
         aim = aim_sector(angle)
-        toward = aim + 1
-        away = (aim + AIM_SECTORS // 2) % AIM_SECTORS + 1
+        toward, away = aim + 1, _away(aim)
         facing_delta = math.remainder(angle - facing, math.tau)
         facing_target = abs(facing_delta) <= math.radians(config.facing_tolerance)
-        if distance < config.dash_range and self._damage_steps:
-            return away, DASH, aim
+        if targets[0][0] < config.dash_range and self._damage_steps:
+            self.reflex_movement = True
+            close_aim = aim_sector(_bearing(targets[0], facing))
+            return _away(close_aim), DASH, aim
 
         movement = 0
-        if distance < config.preferred_min:
+        if distance < config.preferred_min and facing_target:
             movement = away
         elif distance > config.preferred_max or not facing_target:
             # Movement turns Zagreus if his body is still facing away.
             movement = toward
 
-        if (hud.get("castAmmo") or 0) > 0 and config.cast_min <= distance <= config.cast_max:
-            return movement, CAST, aim
-        if distance <= config.attack_range and facing_target:
-            return movement, ATTACK, aim
+        wave_reach = 1050 if self._piercing_wave else 0
+        if distance <= config.attack_range and facing_target and self._attack_cooldown == 0:
+            if _safe_to_fire(fuses, targets, aim, line_range=wave_reach, melee_facing=facing):
+                return movement, ATTACK, aim
+        if (hud.get("castAmmo") or 0) > 0 and config.cast_min < distance <= config.cast_max:
+            if _safe_to_fire(fuses, targets, aim, line_range=config.cast_max):
+                return movement, CAST, aim
         return movement, IDLE, aim

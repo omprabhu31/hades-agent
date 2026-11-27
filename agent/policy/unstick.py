@@ -14,7 +14,6 @@ from dataclasses import dataclass
 import numpy as np
 
 
-
 @dataclass(frozen=True)
 class UnstickConfig:
     window: int = 6          # decisions to look back
@@ -37,6 +36,11 @@ class UnstickPolicy:
 
     def act(self, raw_obs: dict) -> np.ndarray:
         action = self.base.act(raw_obs)
+        if getattr(self.base, "reflex_movement", False):
+            # An active dodge or hazard escape already controls movement.
+            self._trail.clear()
+            self._escape = 0
+            return action
         hero = raw_obs.get("hero") or {}
         pos = (hero.get("x"), hero.get("y"))
         if None in pos:

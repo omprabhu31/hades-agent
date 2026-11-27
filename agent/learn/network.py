@@ -17,7 +17,7 @@ from agent.env.actions import AIM_SECTORS, BUTTONS, MOVEMENTS
 from agent.env.observations import OBSERVATION_SIZE
 
 ACTION_SIZES = (len(MOVEMENTS), len(BUTTONS), AIM_SECTORS)
-CHECKPOINT_VERSION = 1
+CHECKPOINT_VERSION = 2  # visible combat cue block added to the observation layout
 
 
 @dataclass(frozen=True)

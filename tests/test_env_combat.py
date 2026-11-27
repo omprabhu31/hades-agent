@@ -316,7 +316,7 @@ def test_step_limit_and_gymnasium_check_env(harness):
 
 def test_runner_executes_heuristic_with_only_fake_events(harness, monkeypatch, tmp_path):
     bridge, _, clock = harness
-    enemy = {"id": 1, "x": 225, "y": 200, "hpFrac": 1}
+    enemy = {"id": 1, "x": 300, "y": 200, "hpFrac": 1}
     bridge.publish(1, scene(enemies=[enemy]), {"enemyHealth": [{"id": 1, "hp": 30}]})
     bounds = Bounds(0, 0, 1200, 600)
 
@@ -341,31 +341,117 @@ def test_runner_executes_heuristic_with_only_fake_events(harness, monkeypatch, t
     assert [event[0] for event in backend.events] == ["move", "mouse_down", "mouse_up"]
 
 
-def test_whiff_penalty_charges_attacks_without_damage_after_the_window(harness):
+def reward_stepper(harness, reward, *, obs=None, info=None):
     bridge, controller, clock = harness
-    hidden = {"enemyHealth": [{"id": 1, "hp": 20}]}
-    bridge.publish(1, scene(), hidden)
-    health = [20]
+    current = [obs or scene(), info or {}]
+    bridge.publish(0, *current)
+    env = HadesCombatEnv(bridge, controller, config=CombatConfig(reward=reward))
+    env.reset()
 
     def apply():
         frame = bridge.latest_obs.frame + 2
-        clock.after(0.01, lambda: bridge.publish(frame, scene(), {"enemyHealth": [{"id": 1, "hp": health[0]}]}))
+        clock.after(0.01, lambda: bridge.publish(frame, *current))
 
     controller.on_apply = apply
-    config = CombatConfig(reward=RewardConfig(time_penalty=0.0, whiff_penalty=0.1, whiff_window_steps=2))
-    env = HadesCombatEnv(bridge, controller, config=config)
-    env.reset()
-    attack, idle = np.array([0, 1, 0]), np.array([0, 0, 0])
-    rewards = [env.step(attack)[1], env.step(idle)[1], env.step(idle)[1]]
-    assert rewards == pytest.approx([0.0, 0.0, -0.1])  # charged once two decisions pass without a hit
 
-    env.step(attack)
-    health[0] = 10  # the next swing lands: no charge, damage reward only
-    assert env.step(idle)[1] == pytest.approx(0.1)
-    assert env.step(idle)[1] == pytest.approx(0.0)
+    def step(hidden, visible=None, *, button=0):
+        current[:] = [visible or scene(), hidden]
+        return env.step(np.array([0, button, 0]))[1]
+
+    return step
 
 
-def test_whiff_penalty_is_off_by_default():
-    assert RewardConfig().whiff_penalty == 0.0
-    with pytest.raises(ValueError):
-        RewardConfig(whiff_penalty=-1)
+def test_whiffs_charge_mature_fired_swings_once_and_ignore_button_presses(harness):
+    step = reward_stepper(harness, RewardConfig(time_penalty=0, whiff_penalty=0.1, whiff_window_steps=2))
+    assert step({}, button=1) == 0  # a cancelled tap produces no fire record
+    assert step({}) == 0
+    assert step({}) == 0
+
+    fire = {"t": 0.35, "weapon": "SwordWeapon", "id": 1}
+    root = {"heroFires": [fire]}
+    assert step(root, button=1) == 0
+    assert step(root, button=1) == 0
+    assert step(root) == pytest.approx(-0.1)
+    assert step(root) == 0  # the rolling record cannot restart the same swing
+
+    other = {"t": 0.75, "weapon": "SwordWeapon2", "id": 2}
+    landed = {"t": 0.77, "weapon": "SwordWeapon2", "victim": 11, "amount": 25, "fire": 2}
+    ledger = {"heroFires": [fire, other], "heroHits": [landed]}
+    assert [step(ledger, button=1), step(ledger), step(ledger)] == [0, 0, 0]
+
+
+@pytest.mark.parametrize(("link", "expected"), [(2, -0.1), (None, 0)])
+def test_whiff_attribution_with_overlapping_waves_and_a_late_hit(harness, link, expected):
+    step = reward_stepper(harness, RewardConfig(time_penalty=0, whiff_penalty=0.1))
+    first = [{"t": 0.05, "weapon": "SwordWeapon", "id": 1},
+             {"t": 0.05, "weapon": "SwordThrustWave", "id": 2, "parent": 1}]
+    second = [{"t": 0.55, "weapon": "SwordWeapon", "id": 3},
+              {"t": 0.55, "weapon": "SwordThrustWave", "id": 4, "parent": 3}]
+    hit = {"t": 0.77, "weapon": "SwordThrustWave", "projectile": "SwordThrustWave",
+           "victim": 13, "amount": 30}
+    if link is not None:
+        hit["fire"] = link
+    for decision in range(1, 18):
+        fires = first if decision < 6 else first + second
+        data = {"heroFires": fires, "heroHits": [hit] if decision >= 8 else []}
+        assert step(data, button=1 if decision in (1, 6) else 0) == 0
+    # The hit landed 0.72 s after the first swing. With a link, the other
+    # swing alone missed. Without a link both swings are ambiguous.
+    assert step({"heroFires": first + second, "heroHits": [hit]}) == pytest.approx(expected)
+
+
+def test_unrelated_hit_cannot_clear_a_pending_whiff(harness):
+    step = reward_stepper(harness, RewardConfig(time_penalty=0, whiff_penalty=0.1, whiff_window_steps=1))
+    fires = [{"t": 0.05, "weapon": "SwordWeapon", "id": 1},
+             {"t": 0.05, "weapon": "RangedWeapon", "id": 2}]
+    hit = {"t": 0.06, "weapon": "RangedWeapon", "amount": 30, "fire": 2}
+    ledger = {"heroFires": fires, "heroHits": [hit]}
+    assert step(ledger) == 0
+    assert step(ledger) == pytest.approx(-0.1)
+
+
+def test_neutral_loss_and_revives_charge_ledger_events_once_through_heals(harness):
+    damage = {"t": 0.05, "neutral": True, "amount": 3, "hpAfter": 37, "pipsAfter": 2}
+    first = {"t": 0.05, "pipsAfter": 1}
+    last = {"t": 0.06, "pipsAfter": 0}
+    step = reward_stepper(harness, RewardConfig(time_penalty=0, neutral_hp_penalty=0.2,
+                                               revive_penalty=0.4, last_revive_penalty=1.2),
+                          info={"heroHealth": 40})
+    # Two coincident damage rows both count, even with a heal masking the HP drop.
+    ledger = {"heroHealth": 40, "heroDamage": [damage, damage], "revives": [first, last],
+              "heroHeals": [{"t": 0.06, "amount": 6}]}
+    assert step(ledger) == pytest.approx(-3.2)
+    assert step(ledger) == 0
+
+
+def test_exposure_charges_game_time_and_skips_intervals_with_the_same_damage(harness):
+    step = reward_stepper(harness, RewardConfig(time_penalty=0, lava_exposure_penalty=0.5,
+                                               poison_exposure_penalty=1.0), info={"heroHealth": 40})
+    poisoned = scene()
+    poisoned["hero"]["poisoned"] = True
+    ledger = {"heroHealth": 40, "hero": {"onLava": True}}
+    assert step(ledger, poisoned) == pytest.approx(-0.15)
+
+    lava_tick = {"t": 0.15, "weapon": "LavaTileWeapon", "neutral": True, "amount": 2}
+    ledger = {**ledger, "heroHealth": 38, "heroDamage": [lava_tick]}
+    assert step(ledger, poisoned) == pytest.approx(-0.18)  # HP and poison exposure
+    poison_tick = {"t": 0.25, "effect": "StyxPoison", "amount": 1}
+    ledger = {**ledger, "heroHealth": 37, "heroDamage": [lava_tick, poison_tick]}
+    assert step(ledger, poisoned) == pytest.approx(-0.09)  # HP and lava exposure
+
+    dry = scene()
+    dry["hero"]["lava"] = True
+    assert step({**ledger, "hero": {"onLava": False}}, dry) == 0  # no cure bonus or vignette cost
+
+
+def test_ledger_penalties_are_off_by_default_and_reject_negative_values(harness):
+    step = reward_stepper(harness, RewardConfig())
+    obs = scene()
+    obs["hero"]["poisoned"] = True
+    assert step({"hero": {"onLava": True}, "heroDamage": [{"neutral": True, "amount": 5}],
+                 "revives": [{"pipsAfter": 0}]}, obs) == -RewardConfig().time_penalty
+    for name in ("whiff_penalty", "neutral_hp_penalty", "revive_penalty", "last_revive_penalty",
+                 "lava_exposure_penalty", "poison_exposure_penalty"):
+        assert getattr(RewardConfig(), name) == 0.0
+        with pytest.raises(ValueError, match=name):
+            RewardConfig(**{name: -1})
