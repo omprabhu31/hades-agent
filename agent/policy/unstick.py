@@ -52,11 +52,16 @@ class UnstickPolicy:
             self._trail.clear()
             self._note_applied(action)
             return action
-        moving = int(action[0]) != 0
-        self._trail.append((pos, moving))
+        self._trail.append((pos, int(action[0])))
         if len(self._trail) == self._trail.maxlen and all(m for _, m in self._trail):
             (x0, y0), _ = self._trail[0]
-            if math.hypot(pos[0] - x0, pos[1] - y0) < self.config.min_travel:
+            # Travel along the directions asked for: sliding along a wall
+            # moves the hero without progress (live 2026-11-27, A_Combat15).
+            along = 0.0
+            for _, move in self._trail:
+                angle = (move - 1) * math.pi / 4
+                along += (math.cos(angle) * (pos[0] - x0) - math.sin(angle) * (pos[1] - y0)) / len(self._trail)
+            if along < self.config.min_travel:
                 # Rotate the intended direction by 90 degrees (2 of 8 sectors).
                 sector = int(action[0]) - 1
                 self._escape_move = (sector + 2 * self._side) % 8 + 1

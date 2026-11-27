@@ -57,6 +57,12 @@ def _direction(sector: int) -> tuple[float, float]:
     return math.cos(sector * SECTOR_ANGLE), -math.sin(sector * SECTOR_ANGLE)
 
 
+def _progress(start: tuple[float, float], end: tuple[float, float], sector: int) -> float:
+    """Distance covered from start to end along the 0-based sector's direction."""
+    dx, dy = _direction(sector)
+    return (end[0] - start[0]) * dx + (end[1] - start[1]) * dy
+
+
 def _segment_distance(p: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
     """Distance from p to the segment a-b."""
     ax, ay = b[0] - a[0], b[1] - a[1]
@@ -123,8 +129,11 @@ class Navigator:
         clean = not hurt and frame >= self._lock_until
         if clean and self._last_position is not None and self._last_move:
             walkgraph.add_path(edges, [self._last_position, position])
+        # Progress is measured along the direction walked: sliding along a
+        # wall moves the hero but gets him nowhere (live 2026-11-27, A_Combat15:
+        # 2170 of 2615 decisions walked east, the hero never passed x = 4830).
         stalled = (clean and self._last_move != 0 and self._last_position is not None
-                   and math.dist(position, self._last_position) < STALL_UNITS)
+                   and _progress(self._last_position, position, self._last_move - 1) < STALL_UNITS)
         self._stalls = self._stalls + 1 if stalled else 0
         blocked = walkgraph.hazard_cells(obs)
         self._suppress = max(0, self._suppress - 1)

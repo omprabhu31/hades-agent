@@ -149,3 +149,11 @@ def test_routes_avoid_armed_plates_in_view():
     assert nav._plan(edges, (25.0, 275.0), 0, walkgraph.hazard_cells(plate)) == []  # the only way is over it
     plate["traps"][0]["disabled"] = True
     assert nav._plan(edges, (25.0, 275.0), 0, walkgraph.hazard_cells(plate))
+
+
+def test_sliding_along_a_wall_counts_as_a_stall():
+    nav = Navigator(u_room())
+    # Asking for east, the hero only slides north along the wall.
+    nav.adjust([EAST, IDLE, 0], obs(25, 275))
+    nav.adjust([EAST, IDLE, 0], obs(25, 265))
+    assert nav.adjust([EAST, IDLE, 0], obs(25, 255))[0] == NORTH  # no eastward progress: detour

@@ -424,3 +424,21 @@ def test_witch_bolts_are_walked_across_only_in_boss_rooms():
     policy = HeuristicPolicy()
     action = policy.act(obs)
     assert policy.reflex_movement and action[1] == IDLE and action[0] in (1, 5)  # walk across the line
+
+
+def test_unstick_fires_when_the_hero_slides_without_progress():
+    class Walker:
+        reflex_movement = False
+
+        def reset(self):
+            pass
+
+        def act(self, _obs):
+            return np.array([1, IDLE, 0])  # always east
+
+    policy = UnstickPolicy(Walker(), UnstickConfig(window=4, escape_steps=3))
+    moves = []
+    for step in range(5):
+        # Sliding north 20 units per decision: moving, but never east.
+        moves.append(int(policy.act({"hero": {"x": 0, "y": -20 * step}})[0]))
+    assert moves[-1] != 1  # the escape took over
