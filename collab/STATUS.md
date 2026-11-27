@@ -1,6 +1,6 @@
 # Status
 
-Phase 3: training on the synthesis layout (task 025 step 5). Live session 025 (2026-11-27 07:11 onwards, user authorised overnight): new mod, macro and heuristic verified live; special/cast binding fixed; heuristic v3 baseline 30 rooms (0.90 clear); BC v8 evaluated 36 rooms (0.81 sampled); PPO cycle 1 from BC v8 running. Game running detached (session live025b), mod installed. Updated 2026-11-27 by Claude (lead).
+Phase 3: training on the synthesis layout (task 025 step 5). Live session 025 (2026-11-27 07:11-12:56): heuristic v3 baseline 30 rooms (0.90 clear); BC v8 36 rooms (0.81 sampled); PPO cycle 1 trained (57 rooms at speed 3), evaluation at speed 1.0 paused at 9 rooms (8 cleared) when the Hades window was hidden. Game running detached in the House (session live025b), mod installed. Updated 2026-11-27 12:58 by Claude (lead).
 
 ## Decisions
 - Perception through a read-only Lua mod (user approved 2026-11-26), limited to on-screen information.
