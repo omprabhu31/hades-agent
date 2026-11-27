@@ -171,3 +171,65 @@ def plan(edges: dict, hx: float, hy: float, tx: float, ty: float,
     if out[-1] != path[-1]:
         out.append(path[-1])
     return out
+
+
+# Walked trails: the hero's own continuous paths in a room, thinned. Unlike the
+# cell graph they cannot link floor across a ledge or a thin wall (a raised
+# walkway and the ground beside it share x, y; live 2026-11-27, A_Combat15),
+# because every step of a trail was taken in that order.
+TRAIL_FILE = GRAPH_FILE.with_name("walk_trails.json")
+TRAIL_SPACING = 40.0
+TRAIL_BREAK = 120.0  # a jump this long between frames is a dash, knockback or load: split
+_TRAIL_CACHE: dict = {}
+
+
+def add_trail(trails: list, points: list[tuple[float, float]]) -> None:
+    """Thin one continuous stay into trails, split at jumps."""
+    current: list = []
+    for point in points:
+        if current and math.dist(point, current[-1]) > TRAIL_BREAK:
+            if len(current) > 1:
+                trails.append(current)
+            current = []
+        if not current or math.dist(point, current[-1]) >= TRAIL_SPACING:
+            current.append((round(point[0], 1), round(point[1], 1)))
+    if len(current) > 1:
+        trails.append(current)
+
+
+def load_trails(path: Path = TRAIL_FILE) -> dict:
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return {}
+    if _TRAIL_CACHE.get("key") != (str(path), mtime):
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return {}
+        _TRAIL_CACHE.update(key=(str(path), mtime),
+                            trails={room: [[tuple(p) for p in trail] for trail in rows] for room, rows in data.items()})
+    return _TRAIL_CACHE.get("trails") or {}
+
+
+def trail_route(trails: list, start: tuple[float, float], goal: tuple[float, float], *, near: float = 80.0,
+                goal_radius: float = 200.0, blocked=frozenset()) -> list[tuple[float, float]]:
+    """The shortest stretch of a walked trail that starts within `near` of
+    `start` and later comes within `goal_radius` of `goal`, avoiding blocked
+    cells; [] if none."""
+    best: list = []
+    best_length = math.inf
+    # Tartarus floor has no one-way drops, so a trail can be walked back too.
+    for trail in [*trails, *(t[::-1] for t in trails)]:
+        for i, point in enumerate(trail):
+            if math.dist(point, start) > near:
+                continue
+            length = 0.0
+            for j in range(i + 1, len(trail)):
+                length += math.dist(trail[j - 1], trail[j])
+                if length >= best_length or cell(*trail[j]) in blocked:
+                    break
+                if math.dist(trail[j], goal) <= goal_radius:
+                    best, best_length = trail[i + 1:j + 1], length
+                    break
+    return list(best)

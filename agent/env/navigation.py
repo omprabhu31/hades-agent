@@ -34,6 +34,8 @@ GOAL_RADIUS = 150.0
 WAYPOINT_SPACING = walkgraph.CELL  # every cell: thinning cut corners the graph routes round (review)
 WAYPOINT_REACHED = 30.0
 MAX_ROUTE_FACTOR = 4.0     # ignore detours longer than this times the straight distance
+TRAIL_GOAL_DISTANCES = (400.0, 700.0, 1000.0)
+TRAIL_GOAL_RADIUS = 250.0
 # A press of attack, special, cast or dash locks or carries movement for a
 # while; no stall is inferred and no floor learnt until this many bridge
 # frames (0.05 s) have passed (review: one decision was not always enough).
@@ -78,10 +80,11 @@ def _sector_towards(origin: tuple[float, float], point: tuple[float, float]) -> 
 
 
 class Navigator:
-    def __init__(self, graphs: dict | None = None) -> None:
+    def __init__(self, graphs: dict | None = None, trails: dict | None = None) -> None:
         # Shared with walkgraph's cache on purpose: floor learnt this session
         # is kept until the graph file changes.
         self._graphs = graphs if graphs is not None else walkgraph.load()
+        self._trails = trails if trails is not None else (walkgraph.load_trails() if graphs is None else {})
         self.reset()
 
     def reset(self) -> None:
@@ -164,7 +167,7 @@ class Navigator:
             # Re-plan only when the policy still wants the way that just stalled.
             if (not self._route and self._stalls >= STALLS_TO_PLAN and not self._suppress and self._last_intent
                     and _sector_gap(sector, self._last_intent - 1) <= 1):
-                route = self._plan(edges, position, sector, blocked)
+                route = self._plan(edges, position, sector, blocked, self._trails.get(self._room) or [])
                 if route:
                     self._route, self._route_intent, self._last_waypoint = route, sector, position
                     self._stalls = 0  # the detour's own stalls count from here
@@ -216,8 +219,19 @@ class Navigator:
         return abs(math.remainder(b - a, math.tau)) > math.radians(30)
 
     def _plan(self, edges: dict, position: tuple[float, float], sector: int,
-              blocked=frozenset()) -> list[tuple[float, float]]:
+              blocked=frozenset(), trails: list | None = None) -> list[tuple[float, float]]:
         dx, dy = _direction(sector)
+        # A walked trail first: it cannot cross a ledge the cell graph links
+        # across. Far goals too: the point ahead can lie in a pit.
+        for distance in TRAIL_GOAL_DISTANCES if trails else ():
+            goal = (position[0] + dx * distance, position[1] + dy * distance)
+            route = walkgraph.trail_route(trails, position, goal, goal_radius=TRAIL_GOAL_RADIUS, blocked=blocked)
+            length = sum(math.dist(a, b) for a, b in zip([position, *route], route))
+            # The trail must actually get the hero most of the way, not end
+            # beside him at the edge of the goal radius.
+            if (route and length <= MAX_ROUTE_FACTOR * distance
+                    and _progress(position, route[-1], sector) >= 0.6 * distance):
+                return route
         for distance in GOAL_DISTANCES:
             goal = (position[0] + dx * distance, position[1] + dy * distance)
             path = walkgraph.plan(edges, *position, *goal, goal_radius=GOAL_RADIUS, spacing=WAYPOINT_SPACING,

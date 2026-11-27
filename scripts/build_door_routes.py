@@ -37,8 +37,8 @@ def thin(path: list[tuple[float, float]], spacing: float) -> list[tuple[float, f
     return out
 
 
-def routes_from_log(path: Path, seconds: float, spacing: float, graphs: dict | None = None
-                    ) -> dict[str, list[tuple[float, float]]]:
+def routes_from_log(path: Path, seconds: float, spacing: float, graphs: dict | None = None,
+                    trails: dict | None = None) -> dict[str, list[tuple[float, float]]]:
     """Map door key -> thinned path for each exit seen in one log; also adds
     every stay's hero path to graphs[room] (walk graph edges)."""
     found: dict[str, list[tuple[float, float]]] = {}
@@ -60,6 +60,8 @@ def routes_from_log(path: Path, seconds: float, spacing: float, graphs: dict | N
             if name != room:
                 if graphs is not None and room and stay:
                     walkgraph.add_path(graphs.setdefault(room, {}), stay)
+                if trails is not None and room and stay:
+                    walkgraph.add_trail(trails.setdefault(room, []), stay)
                 if room and trail and doors:
                     hx, hy = trail[-1][1], trail[-1][2]
                     door = min(doors, key=lambda d: math.hypot(d["x"] - hx, d["y"] - hy))
@@ -88,8 +90,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     routes: dict[str, list] = json.loads(args.out.read_text()) if args.out.exists() else {}
     graphs: dict = {}
+    trails: dict = {}
     for log in args.logs:
-        for key, route in routes_from_log(log, args.seconds, args.spacing, graphs).items():
+        for key, route in routes_from_log(log, args.seconds, args.spacing, graphs, trails).items():
             if len(route) >= 2 and (key not in routes or len(route) < len(routes[key])):
                 routes[key] = [[round(x, 1), round(y, 1)] for x, y in route]
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -98,6 +101,9 @@ def main(argv: list[str] | None = None) -> int:
     graph_out = args.out.with_name("walk_graphs.json")
     graph_out.write_text(json.dumps(walkgraph.to_json(graphs)))
     print(f"{len(graphs)} room walk graphs -> {graph_out}")
+    trail_out = args.out.with_name("walk_trails.json")
+    trail_out.write_text(json.dumps(trails))
+    print(f"{sum(len(t) for t in trails.values())} walked trails in {len(trails)} rooms -> {trail_out}")
     return 0
 
 

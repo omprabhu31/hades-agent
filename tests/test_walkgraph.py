@@ -38,3 +38,20 @@ def test_block_removes_a_link_both_ways_on_the_second_failure_and_only_that_link
     assert walkgraph.cell(125, 25) in edges[walkgraph.cell(75, 25)]
     walkgraph.block(edges, (25, 25), (125, 25))
     assert not walkgraph.block(edges, (25, 25), (125, 25))  # never linked
+
+
+def test_trail_route_follows_a_walked_path_in_order_and_skips_blocked_cells():
+    trails: list = []
+    # Walked: north from (0, 300) to (0, 0), then east to (400, 0).
+    walkgraph.add_trail(trails, [(0, y) for y in range(300, -1, -10)] + [(x, 0) for x in range(10, 401, 10)])
+    route = walkgraph.trail_route(trails, (0, 300), (400, 0), goal_radius=50)
+    assert route and route[0][1] < 300 and abs(route[-1][0] - 400) <= 50
+    assert all(b[1] <= a[1] or b[0] >= a[0] for a, b in zip(route, route[1:]))  # in walking order
+    assert walkgraph.trail_route(trails, (400, 0), (0, 300), goal_radius=50)  # walked back the same way
+    assert walkgraph.trail_route(trails, (0, 300), (400, 0), goal_radius=50, blocked={walkgraph.cell(0, 0)}) == []
+
+
+def test_add_trail_splits_at_jumps():
+    trails: list = []
+    walkgraph.add_trail(trails, [(0, 0), (50, 0), (100, 0), (600, 0), (650, 0)])
+    assert len(trails) == 2
