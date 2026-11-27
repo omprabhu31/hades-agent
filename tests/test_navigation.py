@@ -39,9 +39,11 @@ def test_a_stalled_walk_is_routed_round_the_wall_and_followed():
     # Two decisions with no progress east: re-plan over known floor, northwards.
     assert nav.adjust([EAST, IDLE, 0], obs(25, 275))[0] == NORTH
     assert nav.rerouted
-    # While the policy still wants east the route is followed, not the wall.
-    assert nav.adjust([EAST, IDLE, 0], obs(25, 175))[0] == NORTH
-    # Along the top the route turns east.
+    # While the policy still wants east the route is followed, not the wall,
+    # up to the corner, which must be reached before turning (no corner cut).
+    for y in (225, 175, 125, 75):
+        assert nav.adjust([EAST, IDLE, 0], obs(25, y))[0] == NORTH
+    assert nav.adjust([EAST, IDLE, 0], obs(60, 60))[0] != EAST  # level with the turn but not at it
     assert nav.adjust([EAST, IDLE, 0], obs(25, 25))[0] == EAST
     # A clear change of intent drops the route.
     assert nav.adjust([WEST, IDLE, 0], obs(125, 25)).tolist() == [WEST, IDLE, 0]
@@ -93,27 +95,44 @@ def test_a_dodge_is_never_rerouted_and_drops_the_route():
     assert nav.adjust([EAST, IDLE, 0], obs(25, 175))[0] == EAST  # no route left to follow
 
 
-def test_a_blocked_detour_drops_its_link_and_is_not_replanned_at_once():
+def test_a_blocked_detour_is_suppressed_and_its_link_dropped_on_a_second_failure():
+    walkgraph._FAILURES.clear()
     graphs = u_room()
     nav = Navigator(graphs)
+    link = (walkgraph.cell(25, 275), walkgraph.cell(25, 225))
+
+    def stall_until_detour():
+        for _ in range(30):
+            if nav.adjust([EAST, IDLE, 0], obs(25, 275))[0] == NORTH:
+                return True
+        return False
+
+    assert stall_until_detour()
+    # The detour stalls too (two decisions): count the failure and hand
+    # control back to the policy for ten decisions.
+    assert [nav.adjust([EAST, IDLE, 0], obs(25, 275))[0] for _ in range(2)] == [NORTH, EAST]
+    assert link[1] in graphs["Room"][link[0]]  # one failure does not erase the route
+    assert [nav.adjust([EAST, IDLE, 0], obs(25, 275))[0] for _ in range(9)] == [EAST] * 9
+    assert stall_until_detour()  # tried again after the pause
     nav.adjust([EAST, IDLE, 0], obs(25, 275))
-    assert nav.adjust([EAST, IDLE, 0], obs(25, 275))[0] == EAST  # one rooted decision is not a wall
-    assert nav.adjust([EAST, IDLE, 0], obs(25, 275))[0] == NORTH
-    # The northward detour stalls too: its first link crosses a wall the grid
-    # could not see, so it is dropped, and the policy keeps control for ten
-    # decisions (the stalling one included).
-    for _ in range(10):
-        assert nav.adjust([EAST, IDLE, 0], obs(25, 275))[0] == EAST
-    assert walkgraph.cell(25, 225) not in graphs["Room"][walkgraph.cell(25, 275)]
-    # With that link gone there is no known way round from here.
-    assert nav.adjust([EAST, IDLE, 0], obs(25, 275))[0] == EAST
+    nav.adjust([EAST, IDLE, 0], obs(25, 275))
+    assert link[1] not in graphs["Room"][link[0]]  # second failure: dropped
+    assert not stall_until_detour()  # no known way round any more
 
 
-def test_knockback_is_not_a_stall():
+def test_knockback_locks_stall_detection_for_the_hitstun():
     nav = Navigator(u_room())
-    nav.adjust([EAST, IDLE, 0], {**obs(25, 275), "hud": True, "hero": {"x": 25, "y": 275, "hp": 50}})
-    hit = {**obs(25, 275), "hud": True, "hero": {"x": 25, "y": 275, "hp": 40}}
-    assert nav.adjust([EAST, IDLE, 0], hit)[0] == EAST
+
+    def at(hp, frame):
+        return nav.adjust([EAST, IDLE, 0], {**obs(25, 275), "hud": True, "hero": {"x": 25, "y": 275, "hp": hp}},
+                          frame=frame)[0]
+
+    at(50, 0)
+    # Hit at frame 2: rooted until frame 8 (6 frames), so no detour even
+    # though the hero does not move for three decisions.
+    assert [at(40, 2), at(40, 4), at(40, 6)] == [EAST, EAST, EAST]
+    # After the lock, two clean stalled decisions are a wall.
+    assert [at(40, 8), at(40, 10)] == [EAST, NORTH]
 
 
 def test_routes_keep_the_corners_of_the_graph_path():

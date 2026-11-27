@@ -301,13 +301,18 @@ class Macro:
                 if remaining <= 0:
                     return False
                 if not self.walk_to(wx, wy, radius=35, timeout=min(2.5, remaining)):  # cells are 50 apart
-                    # That link crosses a wall the grid could not see: drop it
-                    # and plan again from here.
-                    blocked = walkgraph.block(edges, previous, (wx, wy))
+                    # That link may cross a wall the grid could not see. Count
+                    # it only for a real try from the link's own cell, not a
+                    # budget too short to move (review); plan again from here.
+                    hx, hy = self.hero_xy()
+                    if remaining >= 2.0 and hx is not None and walkgraph.cell(hx, hy) == walkgraph.cell(*previous):
+                        walkgraph.block(edges, previous, (wx, wy))
+                    blocked = True
                     break
                 previous = (wx, wy)
             else:
-                return self.walk_to(x, y, radius=radius, timeout=6)
+                remaining = deadline - time.monotonic()
+                return remaining > 0 and self.walk_to(x, y, radius=radius, timeout=min(6.0, remaining))
             if not blocked:
                 return False
         return False
@@ -342,7 +347,10 @@ class Macro:
             return hx is not None and math.hypot(door["x"] - hx, door["y"] - hy) < 260
 
         self.walk_to(door["x"], door["y"], radius=120, timeout=10)
-        for _ in range(DOOR_DASHES):
+        # Only in Tartarus: Asphodel's river tiles are not in the bridge rows, so
+        # a blind dash there could land in lava (review).
+        dashes = DOOR_DASHES if (self.obs().get("room") or {}).get("biome") == "Tartarus" else 0
+        for _ in range(dashes):
             # Cheap first fallback: dash across a gap, then walk on.
             if close_enough():
                 break

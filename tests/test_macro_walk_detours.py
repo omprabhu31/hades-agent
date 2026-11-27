@@ -111,17 +111,19 @@ def test_planned_walk_has_an_overall_time_limit(monkeypatch):
 
     def walk_to(x, y, radius=90.0, timeout=10.0, until=None):
         walked.append(timeout)
-        clock[0] += timeout  # every waypoint stalls for its whole timeout
-        return False
+        clock[0] += timeout  # every leg arrives, but only at its time limit
+        return True
 
     macro.walk_to = walk_to
     assert not macro.walk_planned(5000, 0, total_timeout=25.0)
-    assert sum(walked) <= 25.0 + 1e-9 and len(walked) < 100
+    assert 9 <= len(walked) < 100  # it walked legs until the budget ran out
+    assert sum(walked) <= 25.0 + 1e-9
 
 
 def test_planned_walk_drops_a_failed_link_and_replans(monkeypatch):
     import agent.macro.driver as driver
     from agent.macro import walkgraph
+    walkgraph._FAILURES.clear()
     # Two ways from (25, 275) to (525, 275): straight east (through a thin
     # wall at x = 275 that the grid linked across), or round by the top.
     edges: dict = {}
@@ -141,8 +143,9 @@ def test_planned_walk_drops_a_failed_link_and_replans(monkeypatch):
         return True
 
     macro.walk_to = walk_to
+    monkeypatch.setattr(driver.time, "monotonic", lambda: 0.0)  # a full budget for every leg
     assert macro.walk_planned(525, 275, radius=30)
-    assert walkgraph.cell(275, 275) not in edges[walkgraph.cell(225, 275)]
+    assert walkgraph.cell(275, 275) not in edges[walkgraph.cell(225, 275)]  # failed twice: dropped
     assert position == [525, 275]
 
 
@@ -153,7 +156,7 @@ def test_take_door_dashes_across_before_the_long_fallbacks(monkeypatch):
     macro = Macro.__new__(Macro)
     position = [0.0, 0.0]
     macro.hero_xy = lambda: tuple(position)
-    macro.obs = lambda: {"room": {"name": "Room"}}
+    macro.obs = lambda: {"room": {"name": "Room", "biome": "Tartarus"}}
     macro.walk_to = lambda *a, **k: False  # a gap: walking never gets there
     dashes = []
 
@@ -167,3 +170,17 @@ def test_take_door_dashes_across_before_the_long_fallbacks(monkeypatch):
     macro.walk_planned = lambda *a, **k: (_ for _ in ()).throw(AssertionError("long fallback used"))
     assert macro.take_door() is door
     assert len(dashes) == 2 and used == [True]  # 800 units: within 260 of the door
+
+
+
+def test_no_door_dash_outside_tartarus(monkeypatch):
+    import agent.macro.driver as driver
+    door = {"x": 1000.0, "y": 0.0, "lit": True, "reward": "Boon"}
+    monkeypatch.setattr(driver, "choose_door", lambda obs: door)
+    macro = Macro.__new__(Macro)
+    macro.hero_xy = lambda: (0.0, 0.0)
+    macro.obs = lambda: {"room": {"name": "X_Combat01", "biome": "Asphodel"}}
+    macro.walk_to = lambda *a, **k: False
+    macro.walk_planned = lambda *a, **k: False
+    macro.dash_towards = lambda *a: (_ for _ in ()).throw(AssertionError("dashed outside Tartarus"))
+    assert macro.take_door() is None

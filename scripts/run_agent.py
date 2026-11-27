@@ -214,7 +214,12 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                 break
             if time.monotonic() >= deadline or rooms_left >= a.rooms:
                 break
-            place = (room.get("name"), room.get("depth"), (o.get("house") or {}).get("map"))
+            # Progress is a change of what is on screen: room, House area,
+            # open screens, boon menu, pickups or lit doors (review: resetting
+            # on every handled screen let an unchanged overlay hold forever).
+            place = (room.get("name"), room.get("depth"), (o.get("house") or {}).get("map"),
+                     tuple(o.get("screens") or ()), bool(o.get("boonMenu")), len(o.get("pickups") or ()),
+                     sum(1 for d in o.get("doors") or () if d.get("lit")))
             if place != stall_place or room.get("combat"):
                 stall_place, stall_since = place, time.monotonic()
             elif time.monotonic() - stall_since > ROOM_STALL_S:
@@ -224,7 +229,6 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
             house = o.get("house") or {}
             visits.observe(house.get("map") if room.get("house") else None)
             if room.get("house"):
-                stall_since = time.monotonic()  # House steps have their own limits
                 screens = o.get("screens") or []
 
                 def do_rack():
@@ -384,7 +388,6 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                 t0 = time.monotonic()
                 while time.monotonic() - t0 < 4.0 and (bridge.policy_obs() or {}).get("boonMenu"):
                     time.sleep(0.2)
-                stall_since = time.monotonic()
                 continue
             if o.get("screens"):
                 # Dialogue advances with a left click (verified live); other
@@ -395,7 +398,6 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                 else:
                     macro.interact()
                 time.sleep(0.8)
-                stall_since = time.monotonic()
                 continue
             if macro.use_interactable("curePool"):
                 time.sleep(0.8)

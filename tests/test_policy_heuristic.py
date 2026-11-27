@@ -395,8 +395,8 @@ def test_circles_a_bomber_between_swings_and_switches_side():
         for unit in (obs["hero"], obs["enemies"][0]):
             unit["y"] -= 10  # the strafe makes progress
         moves.append(int(policy.act(obs)[0]))
-    assert set(moves[:9]) == {3}  # north (aim east + 90 degrees)
-    assert moves[9:] == [7, 7, 7]  # the tenth decision switches side
+    assert set(moves[:9]) == {2}  # north-east: 45 degrees off the target keeps him facing it
+    assert moves[9:] == [8, 8, 8]  # the tenth decision switches side (south-east)
     # A Witch at the same range is still fought standing.
     obs = scene((200, 0))
     obs["enemies"][0]["name"] = "LightRanged"

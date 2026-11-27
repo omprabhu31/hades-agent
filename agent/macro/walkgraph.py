@@ -42,8 +42,14 @@ def add_path(edges: dict, points: list[tuple[float, float]]) -> None:
         prev = c
 
 
+_FAILURES: dict = {}
+FAILURES_TO_BLOCK = 2
+
+
 def block(edges: dict, a: tuple[float, float], b: tuple[float, float]) -> bool:
-    """Remove the link between the cells of a and b (both ways).
+    """Count a failed walk between the cells of a and b; on the second
+    failure remove the link (both ways). One failure can be a knockback, an
+    enemy body or a short time budget, so it does not erase a route (review).
 
     A 50-unit cell can straddle a thin diagonal wall, so positions on either
     side share a cell and the graph links floor that is not connected (live
@@ -52,6 +58,10 @@ def block(edges: dict, a: tuple[float, float], b: tuple[float, float]) -> bool:
     Returns whether a link was removed.
     """
     ca, cb = cell(*a), cell(*b)
+    key = (id(edges), frozenset((ca, cb)))
+    _FAILURES[key] = _FAILURES.get(key, 0) + 1
+    if _FAILURES[key] < FAILURES_TO_BLOCK:
+        return False
     removed = False
     if cb in edges.get(ca, ()):
         edges[ca].discard(cb)

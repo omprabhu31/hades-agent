@@ -126,13 +126,13 @@ class Navigator:
         else:
             sector = intent - 1
             if self._route and self._route_intent is not None and _sector_gap(sector, self._route_intent) <= 1:
-                if stalled:
+                if self._stalls >= STALLS_TO_PLAN:
                     # The detour itself is blocked. The link it was following
-                    # crosses a wall the grid could not see (a cell can
-                    # straddle a thin wall): drop it, and do not re-plan at once.
+                    # may cross a wall the grid could not see (a cell can
+                    # straddle a thin wall): count it, and do not re-plan at once.
                     walkgraph.block(edges, self._last_waypoint or position, self._route[0])
                     self._route, self._suppress = [], SUPPRESS_DECISIONS
-                else:
+                else:  # moving, or one rooted decision: keep following the route
                     self._advance(position)
                     if self._route and walkgraph.cell(*self._route[0]) in blocked:
                         self._route = []  # a hazard is armed on the route now
@@ -146,6 +146,7 @@ class Navigator:
                 route = self._plan(edges, position, sector, blocked)
                 if route:
                     self._route, self._route_intent, self._last_waypoint = route, sector, position
+                    self._stalls = 0  # the detour's own stalls count from here
                     applied = _sector_towards(position, route[0]) + 1
         self.rerouted = applied != intent
         if button != IDLE:
@@ -165,16 +166,30 @@ class Navigator:
             if math.dist(position, point) < WAYPOINT_REACHED:
                 self._last_waypoint = self._route.pop(0)
                 continue
-            if len(self._route) > 1:
+            if len(self._route) > 1 and not self._is_turn(0):
+                # A straight-leg point may be stepped past (a decision covers
+                # ~50 units): the hero is beyond it along the next segment
+                # and close to that segment. Turns must be reached.
                 nxt = self._route[1]
                 sx, sy = nxt[0] - point[0], nxt[1] - point[1]
-                along = (position[0] - point[0]) * sx + (position[1] - point[1]) * sy
                 length = math.hypot(sx, sy) or 1.0
+                along = ((position[0] - point[0]) * sx + (position[1] - point[1]) * sy) / length
                 off = abs((position[0] - point[0]) * sy - (position[1] - point[1]) * sx) / length
                 if along > 0 and off < PASS_DISTANCE:
                     self._last_waypoint = self._route.pop(0)
                     continue
             break
+
+    def _is_turn(self, index: int) -> bool:
+        """A waypoint where the route bends by more than 30 degrees must be
+        reached, or the hero cuts the corner through the wall (review)."""
+        before = self._last_waypoint if index == 0 else self._route[index - 1]
+        if before is None or index + 1 >= len(self._route):
+            return False
+        point, nxt = self._route[index], self._route[index + 1]
+        a = math.atan2(point[1] - before[1], point[0] - before[0])
+        b = math.atan2(nxt[1] - point[1], nxt[0] - point[0])
+        return abs(math.remainder(b - a, math.tau)) > math.radians(30)
 
     def _plan(self, edges: dict, position: tuple[float, float], sector: int,
               blocked=frozenset()) -> list[tuple[float, float]]:

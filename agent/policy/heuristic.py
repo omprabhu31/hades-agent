@@ -196,6 +196,7 @@ class HeuristicPolicy:
         self._dash_wait = 0
         self._previous_move = 0
         self._walk_cue: tuple | None = None
+        self._bolt_origins: dict = {}
         self._strafe_side = 1
         self._strafe_steps = 0
         self._strafe_move = 0
@@ -355,6 +356,15 @@ class HeuristicPolicy:
             name = windup.get("name")
             radius = _WHIRL_RADIUS.get(name, 0)
             reach = _LUNGE_REACH.get(name, 0) or (_BOSS_ROOM_REACH.get(name, 0) if boss_room else 0)
+            if name in _BOSS_ROOM_REACH and reach and position is not None:
+                # A bolt flies straight: once 150 units across its line, go
+                # back to the boss rather than walk out the whole charge (review).
+                key = (enemy.get("id"), name)
+                origin = self._bolt_origins.setdefault(key, (position, windup.get("ago") or 0.0))
+                if (windup.get("ago") or 0.0) < origin[1]:
+                    origin = self._bolt_origins[key] = (position, windup.get("ago") or 0.0)
+                if math.dist(position, origin[0]) >= 150:
+                    continue
             if not (radius and distance <= radius + 40 or reach and distance <= reach):
                 continue
             angle = _bearing(row, facing)
@@ -546,11 +556,13 @@ class HeuristicPolicy:
             # once when a wall stops the strafe.
             self._strafe_steps += 1
             if self._strafe_steps >= 10 or (
-                    position is not None and self._previous_position is not None
+                    self.infer_stalls and position is not None and self._previous_position is not None
                     and self._previous_move == self._strafe_move and self._strafe_move
                     and math.dist(position, self._previous_position) < 5):
                 self._strafe_side, self._strafe_steps = -self._strafe_side, 0
-            movement = (aim + _QUARTER_TURN * self._strafe_side) % AIM_SECTORS + 1
+            # 45 degrees off the target keeps him facing it (the swing needs
+            # 45 degrees); a 90-degree step turned him away (review).
+            movement = (aim + self._strafe_side) % AIM_SECTORS + 1
             self._strafe_move = movement
 
         wave_reach = 1050 if self._piercing_wave else 0
