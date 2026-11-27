@@ -5,6 +5,8 @@ from collections import deque
 
 import numpy as np
 
+from .actions import ATTACK
+
 POSITION_SCALE = 1000.0  # world units per normalised unit, clipped to the Box bounds
 MAX_ENEMIES = 8
 MAX_TRAPS = 4
@@ -28,6 +30,7 @@ BASE_SIZE = (
 # player: facing and motion on screen, the HP bar dropping, their own inputs.
 ACTION_SIZES = (9, 5, 8)          # movement, button, aim (agent.env.actions)
 PREVIOUS_ACTIONS = 2
+ATTACK_HISTORY_STEPS = 4         # an attack edge in any of these steps blocks a five-step repeat
 # Motion is measured per bridge frame (0.05 s of game time), not per decision:
 # decisions are ~2 frames apart in BC data, 2-3 live at speed 1 and ~6 at speed
 # 3 (review 012). With 50 units/frame, a 2-frame step gives the old values.
@@ -41,6 +44,7 @@ HISTORY_SIZE = (
     + 1                            # recency of the last HP drop
     + PREVIOUS_ACTIONS * sum(ACTION_SIZES)
     + MAX_ENEMIES * 2              # velocity of each enemy slot
+    + 1                            # recency of the hero's last attack press
 )
 # Enemy attacks (task 014): which of the visible enemy and trap slots just
 # attacked (the swing or shot is drawn on the attacker). Projectile launches are
@@ -49,24 +53,76 @@ HISTORY_SIZE = (
 ATTACK_MEMORY_S = 2.0             # matches the mod's AttackMemory (seconds of world time)
 ATTACK_SIZE = MAX_ENEMIES + MAX_TRAPS
 HISTORY_START = BASE_SIZE + ATTACK_SIZE
-OBSERVATION_SIZE = BASE_SIZE + ATTACK_SIZE + HISTORY_SIZE
+
+WEAPON_NAMES = ("SwordWeapon", "BowWeapon", "ShieldWeapon", "SpearWeapon", "FistWeapon", "GunWeapon")
+HAZARD_CLASSES = ("pot", "fuse", "plate", "lane", "lava")
+# Prefixes include the elite variants. Snakestone must precede Brimstone.
+_THREAT_NAMES = (
+    ("snakestone", ("HeavyRangedForked",)),
+    ("brimstone", ("HeavyRanged",)),
+    ("witch", ("LightRanged",)),
+    ("wringer", ("DisembodiedHand",)),
+    ("lout", ("PunchingBagUnit",)),
+    ("thug", ("HeavyMelee",)),
+    ("gorgon", ("FreezeShotUnit", "HitAndRunUnit")),
+    ("bomber", ("BloodlessGrenadier", "BloodlessSelfDestruct", "BloodlessPitcher")),
+    ("shield_crystal", ("ShieldRanged",)),
+    ("flame_wheel", ("ChariotSuicide",)),
+    ("satyr", ("SatyrRanged",)),
+)
+THREAT_CLASSES = tuple(threat for threat, _ in _THREAT_NAMES)
+HERO_CUE_FIELDS = ("lava", "poisoned", "petrified", "targeted") + WEAPON_NAMES
+ENEMY_CUE_FIELDS = ("windup", "windup_age", "facing_sin", "facing_cos", "storedAmmo") + THREAT_CLASSES
+TRAP_CUE_FIELDS = HAZARD_CLASSES
+BREAKABLE_CUE_FIELDS = HAZARD_CLASSES + ("fusing",)
+INTERACTABLE_FIELDS = ("dx", "dy", "fountain", "curePool", "usePrompt")
+CUE_START = HISTORY_START + HISTORY_SIZE
+CUE_SIZE = (
+    len(HERO_CUE_FIELDS) + MAX_ENEMIES * len(ENEMY_CUE_FIELDS)
+    + MAX_TRAPS * len(TRAP_CUE_FIELDS) + MAX_BREAKABLES * len(BREAKABLE_CUE_FIELDS)
+    + len(INTERACTABLE_FIELDS)
+)
+OBSERVATION_SIZE = CUE_START + CUE_SIZE
 
 
-def _position(unit: dict) -> tuple[float, float] | None:
+def enemy_threat_class(enemy: dict) -> str | None:
+    name = enemy.get("name") or ""
+    return next((threat for threat, names in _THREAT_NAMES if name.startswith(names)), None)
+
+
+def hazard_class(unit: dict) -> str | None:
+    name = unit.get("name") or ""
+    if unit.get("fusing") or name.startswith(("BlastCubeFused", "BloodMine", "ImpulseMine")):
+        return "fuse"
+    if name.startswith("Breakable"):
+        return "pot"
+    if name in ("SpikeTrap", "DartTrap", "AxeTrapTrigger"):
+        return "plate"
+    if name.startswith(("DartTrapEmitter", "AxeTrap", "ArcherTrap", "SawTrap", "SpearTrap", "SpikeCube")):
+        return "lane"
+    if name.startswith(("Lava", "Magma")):
+        return "lava"
+    return None
+
+
+UnitRow = tuple[float, float, float, dict]
+
+
+def unit_position(unit: dict) -> tuple[float, float] | None:
     x, y = unit.get("x"), unit.get("y")
     if x is None or y is None:
         return None
     return x, y
 
 
-def nearest_units(hero: dict, units: list[dict]) -> list[tuple[float, float, float, dict]]:
+def nearest_units(hero: dict, units: list[dict]) -> list[UnitRow]:
     """Return (distance, dx, dy, unit) rows. World Y increases downwards."""
-    origin = _position(hero)
+    origin = unit_position(hero)
     if origin is None:
         return []
     rows = []
     for unit in units:
-        location = _position(unit)
+        location = unit_position(unit)
         if location is not None:
             dx, dy = location[0] - origin[0], location[1] - origin[1]
             rows.append((math.hypot(dx, dy), dx, dy, unit))
@@ -148,6 +204,50 @@ def encode_attacks(obs: dict) -> np.ndarray:
     return vector
 
 
+def encode_cues(obs: dict) -> np.ndarray:
+    """Visible cues in the same distance-ranked slots as the base frame."""
+    vector = np.zeros(CUE_SIZE, dtype=np.float32)
+    hero = obs.get("hero", {})
+    vector[:len(HERO_CUE_FIELDS)] = (
+        *(bool(hero.get(field)) for field in HERO_CUE_FIELDS[:4]),
+        *(hero.get("weapon") == name for name in WEAPON_NAMES),
+    )
+    offset = len(HERO_CUE_FIELDS)
+    for index, (distance, dx, dy, enemy) in enumerate(nearest_units(hero, obs.get("enemies", []))[:MAX_ENEMIES]):
+        start = offset + index * len(ENEMY_CUE_FIELDS)
+        windup = enemy.get("windup") or {}
+        facing_sin = facing_cos = 0.0
+        if distance and enemy.get("angle") is not None:
+            # In world coordinates Y increases downwards. Look from the enemy
+            # to the hero, so cos=1 means the enemy is facing the hero.
+            delta = math.radians(enemy["angle"]) - math.atan2(dy, -dx)
+            facing_sin, facing_cos = math.sin(delta), math.cos(delta)
+        threat = enemy_threat_class(enemy)
+        vector[start:start + len(ENEMY_CUE_FIELDS)] = (
+            bool(windup), _fraction((windup.get("ago") or 0) / ATTACK_MEMORY_S),
+            facing_sin, facing_cos, _count(enemy.get("storedAmmo")),
+            *(threat == kind for kind in THREAT_CLASSES),
+        )
+    offset += MAX_ENEMIES * len(ENEMY_CUE_FIELDS)
+    for units, limit, fields in (("traps", MAX_TRAPS, TRAP_CUE_FIELDS),
+                                 ("breakables", MAX_BREAKABLES, BREAKABLE_CUE_FIELDS)):
+        for index, (_, _, _, unit) in enumerate(nearest_units(hero, obs.get(units, []))[:limit]):
+            start = offset + index * len(fields)
+            kind = hazard_class(unit)
+            vector[start:start + len(HAZARD_CLASSES)] = [kind == label for label in HAZARD_CLASSES]
+            if units == "breakables":
+                vector[start + len(HAZARD_CLASSES)] = bool(unit.get("fusing"))
+        offset += limit * len(fields)
+    ready = [unit for unit in obs.get("interactables", []) if unit.get("ready")
+             and unit.get("kind") in ("fountain", "curePool")]
+    nearest = nearest_units(hero, ready)
+    if nearest:
+        _, dx, dy, unit = nearest[0]
+        vector[offset:] = (_offset(dx), _offset(dy), unit["kind"] == "fountain",
+                           unit["kind"] == "curePool", bool(unit.get("usePrompt")))
+    return vector
+
+
 class HistoryEncoder:
     """Stateful encoder: the base frame plus recent visible context.
 
@@ -165,10 +265,16 @@ class HistoryEncoder:
         self._hit_frame: int | None = None
         self._enemy_positions: dict = {}
         self._actions: deque = deque(maxlen=PREVIOUS_ACTIONS)
+        self._attack_age = ATTACK_HISTORY_STEPS + 1
         self._cached: np.ndarray | None = None
 
     def record_action(self, action) -> None:
-        self._actions.append(tuple(int(a) for a in action))
+        indices = tuple(int(a) for a in action)
+        if indices[1] == ATTACK and (not self._actions or self._actions[-1][1] != ATTACK):
+            self._attack_age = 1
+        else:
+            self._attack_age = min(self._attack_age + 1, ATTACK_HISTORY_STEPS + 1)
+        self._actions.append(indices)
         self._cached = None
 
     def encode(self, obs: dict, frame: int | None = None) -> np.ndarray:
@@ -185,7 +291,7 @@ class HistoryEncoder:
         angle = hero.get("angle")
         if angle is not None:
             history[0], history[1] = math.sin(math.radians(angle)), math.cos(math.radians(angle))
-        position = _position(hero)
+        position = unit_position(hero)
         if position is not None and self._trail and elapsed is not None:
             _, (px, py) = self._trail[-1]
             history[2] = max(-1.0, min(1.0, (position[0] - px) / elapsed / VELOCITY_PER_FRAME))
@@ -214,7 +320,7 @@ class HistoryEncoder:
         i = 6 + PREVIOUS_ACTIONS * sum(ACTION_SIZES)
         positions = {}
         for slot, (_, _, _, enemy) in enumerate(nearest_units(hero, obs.get("enemies", []))[:MAX_ENEMIES]):
-            location = _position(enemy)
+            location = unit_position(enemy)
             key = enemy.get("id")
             if key is not None and location is not None:
                 positions[key] = location
@@ -224,6 +330,7 @@ class HistoryEncoder:
                     history[start] = max(-1.0, min(1.0, (location[0] - previous[0]) / elapsed / VELOCITY_PER_FRAME))
                     history[start + 1] = max(-1.0, min(1.0, (location[1] - previous[1]) / elapsed / VELOCITY_PER_FRAME))
         self._enemy_positions = positions
+        history[-1] = 1.0 - min(self._attack_age - 1, ATTACK_HISTORY_STEPS) / ATTACK_HISTORY_STEPS
         self._last_frame = frame
-        self._cached = np.concatenate([base, encode_attacks(obs), history])
+        self._cached = np.concatenate([base, encode_attacks(obs), history, encode_cues(obs)])
         return self._cached

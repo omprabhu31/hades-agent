@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import math
 import time
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Iterator
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Protocol
@@ -15,8 +16,13 @@ import numpy as np
 from agent.bridge.game import BridgeMessage
 from agent.input import Action
 
-from .actions import AIM_SECTORS, ATTACK, BUTTONS, MOVEMENTS, decode_action
-from .observations import OBSERVATION_SIZE, HistoryEncoder
+from .actions import AIM_SECTORS, BUTTONS, MOVEMENTS, decode_action
+from .observations import ATTACK_MEMORY_S, OBSERVATION_SIZE, HistoryEncoder
+
+_FRAME_SECONDS = 0.05  # game time, mod/AgentBridge.lua's observation interval
+_SWORD_SWINGS = {"SwordWeapon", "SwordWeapon2", "SwordWeapon3", "SwordWeaponDash", "SwordWeaponWave"}
+_WAVE_WEAPON = "SwordThrustWave"
+_WAVE_SECONDS = 1.15  # 1050 units at 950 units/s, rounded up to one bridge frame
 
 
 class Bridge(Protocol):
@@ -39,17 +45,25 @@ class RewardConfig:
     room_clear_bonus: float = 2.0
     death_penalty: float = 2.0
     time_penalty: float = 0.01         # per decision
-    # Optional cost for an attack decision followed by no enemy damage within
-    # whiff_window_steps decisions (user question 2026-11-27 on weapon
-    # spamming). Off by default so earlier runs stay comparable.
+    # Minimum follow-up for a fired sword swing. Child projectiles can extend it.
     whiff_penalty: float = 0.0
     whiff_window_steps: int = 5        # 0.5 s of game time at two frames per step
+    neutral_hp_penalty: float = 0.0    # per HP lost to Neutral sources
+    revive_penalty: float = 0.0        # per Death Defiance spent
+    last_revive_penalty: float = 0.0   # additional cost for the last pip
+    lava_exposure_penalty: float = 0.0     # per game second
+    poison_exposure_penalty: float = 0.0   # per game second
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.enemy_damage_scale) or self.enemy_damage_scale <= 0:
             raise ValueError("enemy_damage_scale must be positive and finite")
-        if not math.isfinite(self.whiff_penalty) or self.whiff_penalty < 0 or self.whiff_window_steps < 1:
-            raise ValueError("whiff_penalty must be non-negative and the window at least one step")
+        if type(self.whiff_window_steps) is not int or self.whiff_window_steps < 1:
+            raise ValueError("The whiff window must be at least one step")
+        for name in ("whiff_penalty", "neutral_hp_penalty", "revive_penalty", "last_revive_penalty",
+                     "lava_exposure_penalty", "poison_exposure_penalty"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value < 0:
+                raise ValueError(f"{name} must be finite and non-negative")
 
 
 @dataclass(frozen=True)
@@ -78,6 +92,17 @@ class _Snapshot:
     frame: int
     visible: dict
     message: BridgeMessage
+
+    @property
+    def ledger(self) -> dict:
+        return self.message.data.get("info") or {}
+
+
+@dataclass
+class _Swing:
+    deadline: int  # bridge frame through which to wait for every associated weapon
+    fires: dict[int, tuple[str, float, float]]  # id -> weapon, fire time, seconds to impact
+    answered: bool = False  # hit confirmed or attribution uncertain
 
 
 def _combat(snapshot: _Snapshot) -> bool | None:
@@ -126,19 +151,68 @@ def _enemy_health(reward_data: dict) -> dict | None:
     }
 
 
-def _damage_dealt(before: _Snapshot, after: _Snapshot) -> bool:
-    """Whether any enemy lost health or disappeared (hidden data, reward only)."""
-    old = _enemy_health(before.message.data.get("info") or {})
-    new = _enemy_health(after.message.data.get("info") or {})
-    if old is None or new is None:
-        return False
-    return any(enemy_id not in new or new[enemy_id] < health for enemy_id, health in old.items())
+def _events(data: dict, name: str) -> list[dict]:
+    rows = data.get(name)
+    return rows if isinstance(rows, list) else []
+
+
+def _new_events(old: dict, new: dict, name: str) -> Iterator[dict]:
+    # The ledger is a rolling window. Subtract previous occurrences so even
+    # identical events in one world tick are counted once per occurrence.
+    known = Counter(tuple(sorted(row.items())) for row in _events(old, name))
+    for row in _events(new, name):
+        key = tuple(sorted(row.items()))
+        if known[key]:
+            known[key] -= 1
+        else:
+            yield row
+
+
+def _answers_swing(hit: dict, swing: _Swing) -> bool:
+    fire_id = hit.get("fire")
+    if fire_id is not None:
+        return fire_id in swing.fires
+    # When the bridge cannot choose a fire, all temporally plausible swings
+    # with that weapon have ambiguous attribution. Exempt them from the cost.
+    names = {hit.get("weapon"), hit.get("projectile")} - {None, ""}
+    hit_time = hit.get("t")
+    return any(
+        (not names or weapon in names) and (hit_time is None or 0 <= hit_time - fired <= lifetime)
+        for weapon, fired, lifetime in swing.fires.values()
+    )
+
+
+def _survival_cost(before: _Snapshot, after: _Snapshot, config: RewardConfig, base_hp_cost: float) -> float:
+    old, new = before.ledger, after.ledger
+    cost = 0.0
+    seconds = max(0, after.frame - before.frame) * _FRAME_SECONDS
+    on_lava = (new.get("hero") or {}).get("onLava") is True
+    poisoned = (after.visible.get("hero") or {}).get("poisoned") is True
+    if config.neutral_hp_penalty or (on_lava and config.lava_exposure_penalty) or (
+        poisoned and config.poison_exposure_penalty
+    ):
+        for hit in _new_events(old, new, "heroDamage"):
+            hp_lost = max(0, hit.get("amount") or 0)
+            neutral_cost = config.neutral_hp_penalty * hp_lost if hit.get("neutral") is True else 0.0
+            cost += neutral_cost
+            if hp_lost > 0 and (base_hp_cost > 0 or neutral_cost > 0):
+                # Skip exposure in a decision interval where damage from the
+                # same source was already charged. Other hits leave it intact.
+                labels = (hit.get("attacker"), hit.get("effect"), hit.get("weapon"))
+                on_lava &= not any(isinstance(label, str) and label.startswith("Lava") for label in labels)
+                poisoned &= "StyxPoison" not in labels
+    if config.revive_penalty or config.last_revive_penalty:
+        for event in _new_events(old, new, "revives"):
+            cost += config.revive_penalty
+            if event.get("pipsAfter") == 0:
+                cost += config.last_revive_penalty
+    cost += seconds * (config.lava_exposure_penalty * on_lava + config.poison_exposure_penalty * poisoned)
+    return cost
 
 
 def _combat_reward(before: _Snapshot, after: _Snapshot, outcome: str | None, config: RewardConfig) -> float:
     """Hidden bridge data is read here for reward calculation only."""
-    old = before.message.data.get("info") or {}
-    new = after.message.data.get("info") or {}
+    old, new = before.ledger, after.ledger
     reward = -config.time_penalty
 
     old_enemies, new_enemies = _enemy_health(old), _enemy_health(new)
@@ -153,8 +227,10 @@ def _combat_reward(before: _Snapshot, after: _Snapshot, outcome: str | None, con
 
     old_hp, new_hp = old.get("heroHealth"), new.get("heroHealth")
     max_hp = before.visible.get("hero", {}).get("maxHp") or 0
+    base_hp_cost = 0.0
     if old_hp is not None and new_hp is not None and max_hp > 0:
-        reward -= config.hero_damage_weight * max(0, old_hp - new_hp) / max_hp
+        base_hp_cost = config.hero_damage_weight * max(0, old_hp - new_hp) / max_hp
+    reward -= base_hp_cost + _survival_cost(before, after, config, base_hp_cost)
 
     if outcome == "cleared":
         reward += config.room_clear_bonus
@@ -190,7 +266,7 @@ class HadesCombatEnv(gym.Env):
         self.observation_space = gym.spaces.Box(-1.0, 1.0, (OBSERVATION_SIZE,), np.float32)
         self._snapshot: _Snapshot | None = None
         self._steps = 0
-        self._pending_attacks: list[int] = []  # decision indices awaiting a hit (whiff penalty)
+        self._pending_swings: dict[int, _Swing] = {}
         self._speed_set = False
         # Per-episode visible history (previous actions, motion), task 009.
         self._encoder = HistoryEncoder()
@@ -222,7 +298,7 @@ class HadesCombatEnv(gym.Env):
         super().reset(seed=seed)
         self.close()
         self._steps = 0
-        self._pending_attacks = []
+        self._pending_swings.clear()
         deadline = time.monotonic() + self.config.reset_timeout
 
         def active(snapshot: _Snapshot) -> bool:
@@ -291,7 +367,7 @@ class HadesCombatEnv(gym.Env):
             if outcome is None and self._steps >= self.config.max_steps:
                 outcome = "step_limit"
             reward = _combat_reward(before, after, outcome, self.config.reward)
-            reward -= self._whiff_cost(before, after, action, outcome)
+            reward -= self._whiff_cost(before, after)
 
         terminated = outcome in ("cleared", "dead")
         truncated = outcome in ("timeout", "step_limit", "room_changed")
@@ -301,18 +377,48 @@ class HadesCombatEnv(gym.Env):
         info = {"raw_obs": deepcopy(after.visible), "outcome": outcome}
         return self._encoder.encode(after.visible, after.frame), float(reward), terminated, truncated, info
 
-    def _whiff_cost(self, before: _Snapshot, after: _Snapshot, action: np.ndarray, outcome: str | None) -> float:
+    def _whiff_cost(self, before: _Snapshot, after: _Snapshot) -> float:
         cfg = self.config.reward
         if cfg.whiff_penalty <= 0:
             return 0.0
-        # The swing just made counts as answered by damage seen this step too.
-        if outcome is None and int(action[1]) == ATTACK:
-            self._pending_attacks.append(self._steps)
-        if _damage_dealt(before, after):
-            self._pending_attacks = []
-        expired = [i for i in self._pending_attacks if self._steps - i >= cfg.whiff_window_steps]
-        self._pending_attacks = [i for i in self._pending_attacks if self._steps - i < cfg.whiff_window_steps]
-        return cfg.whiff_penalty * len(expired)
+        if (after.frame - before.frame) * _FRAME_SECONDS >= ATTACK_MEMORY_S:
+            # A gap at least as long as the ledger can hide the answering hit.
+            self._pending_swings.clear()
+            return 0.0
+
+        old, new = before.ledger, after.ledger
+        window_frames = cfg.whiff_window_steps * self.config.frames_per_step
+        window_seconds = window_frames * _FRAME_SECONDS
+        fires = [fire for fire in _new_events(old, new, "heroFires")
+                 if fire.get("id") is not None and fire.get("t") is not None]
+        for fire in fires:
+            weapon, fire_id = fire.get("weapon"), fire["id"]
+            if fire.get("parent") is None and weapon in _SWORD_SWINGS:
+                self._pending_swings[fire_id] = _Swing(
+                    after.frame + window_frames, {fire_id: (weapon, fire["t"], window_seconds)},
+                )
+
+        for fire in fires:
+            weapon, fire_id, parent = fire.get("weapon"), fire["id"], fire.get("parent")
+            swing = self._pending_swings.get(parent)
+            if swing is not None:
+                seconds = _WAVE_SECONDS if weapon == _WAVE_WEAPON else ATTACK_MEMORY_S
+                swing.fires[fire_id] = weapon, fire["t"], seconds
+                swing.deadline = max(swing.deadline, after.frame + math.ceil(seconds / _FRAME_SECONDS))
+            elif weapon == _WAVE_WEAPON and parent is None:
+                # A wave supplied without its parent cannot be charged to any
+                # swing that could have spawned it on the same game tick.
+                for root, candidate in self._pending_swings.items():
+                    if abs(candidate.fires[root][1] - fire["t"]) <= _FRAME_SECONDS:
+                        candidate.answered = True
+
+        for hit in _new_events(old, new, "heroHits"):
+            for swing in self._pending_swings.values():
+                if _answers_swing(hit, swing):
+                    swing.answered = True
+
+        expired = [fire_id for fire_id, swing in self._pending_swings.items() if after.frame >= swing.deadline]
+        return cfg.whiff_penalty * sum(not self._pending_swings.pop(fire_id).answered for fire_id in expired)
 
     def close(self) -> None:
         self._snapshot = None

@@ -2,9 +2,11 @@ import math
 
 import numpy as np
 
-from agent.env.observations import (ACTION_SIZES, ATTACK_SIZE, BASE_SIZE, HISTORY_SIZE, HISTORY_START,
-                                    MAX_ENEMIES, MAX_TRAPS, OBSERVATION_SIZE, PREVIOUS_ACTIONS,
-                                    HistoryEncoder, encode_attacks)
+from agent.env.observations import (
+    ACTION_SIZES, ATTACK_SIZE, BASE_SIZE, BREAKABLE_CUE_FIELDS, CUE_SIZE, CUE_START, ENEMY_CUE_FIELDS,
+    HAZARD_CLASSES, HERO_CUE_FIELDS, HISTORY_SIZE, HISTORY_START, MAX_BREAKABLES, MAX_ENEMIES,
+    MAX_TRAPS, OBSERVATION_SIZE, PREVIOUS_ACTIONS, HistoryEncoder, encode_attacks,
+)
 
 HIST = HISTORY_START  # first history column
 ACTIONS_AT = HIST + 6
@@ -17,8 +19,50 @@ def frame(x, y, hp=50, angle=90.0, enemies=()):
 
 
 def test_sizes():
-    assert OBSERVATION_SIZE == BASE_SIZE + ATTACK_SIZE + HISTORY_SIZE
-    assert ENEMY_VEL_AT + 2 * MAX_ENEMIES == OBSERVATION_SIZE
+    assert OBSERVATION_SIZE == BASE_SIZE + ATTACK_SIZE + HISTORY_SIZE + CUE_SIZE == 407
+    assert ENEMY_VEL_AT + 2 * MAX_ENEMIES + 1 == CUE_START
+
+
+def test_visible_cues_share_the_base_slots_and_select_the_nearest_ready_interactable():
+    obs = frame(0, 0, enemies=[
+        {"id": 2, "x": 90, "y": 0, "name": "HeavyRangedForkedElite"},
+        {"id": 1, "x": 40, "y": 0, "angle": 180, "name": "HeavyRanged", "storedAmmo": 2,
+         "windup": {"name": "charge", "kind": "pose", "ago": 0.5}},
+    ])
+    obs["hero"].update(lava=True, poisoned=True, petrified=True, targeted=True, weapon="SwordWeapon")
+    obs["traps"] = [{"x": 0, "y": 30, "name": "DartTrapEmitter"}, {"x": 20, "y": 0, "name": "SpikeTrap"}]
+    obs["breakables"] = [
+        {"x": 40, "y": 0, "name": "LavaPuddleLarge"},
+        {"x": 20, "y": 0, "name": "BreakablePot"},
+        {"x": 30, "y": 0, "name": "BlastCubeFused", "fusing": True},
+    ]
+    obs["interactables"] = [
+        {"x": 1, "y": 0, "kind": "fountain", "ready": False, "usePrompt": True},
+        {"x": 200, "y": 0, "kind": "fountain", "ready": True},
+        {"x": 40, "y": -25, "kind": "curePool", "ready": True, "usePrompt": True},
+    ]
+    cues = HistoryEncoder().encode(obs)[CUE_START:]
+    np.testing.assert_array_equal(cues[:len(HERO_CUE_FIELDS)], [1] * 5 + [0] * 5)
+    enemies_at = len(HERO_CUE_FIELDS)
+    first = cues[enemies_at:enemies_at + len(ENEMY_CUE_FIELDS)]
+    np.testing.assert_allclose(first[:5], [1, 0.25, 0, 1, 2 / 3], atol=1e-7)
+    assert first[ENEMY_CUE_FIELDS.index("brimstone")] == 1
+    second = enemies_at + len(ENEMY_CUE_FIELDS)
+    assert cues[second + ENEMY_CUE_FIELDS.index("snakestone")] == 1
+    assert not cues[second:second + 5].any()
+    traps_at = enemies_at + MAX_ENEMIES * len(ENEMY_CUE_FIELDS)
+    breakables_at = traps_at + MAX_TRAPS * len(HAZARD_CLASSES)
+    np.testing.assert_array_equal(cues[traps_at:traps_at + 10], [0, 0, 1, 0, 0, 0, 0, 0, 1, 0])
+    np.testing.assert_array_equal(cues[breakables_at:breakables_at + 3 * len(BREAKABLE_CUE_FIELDS)],
+                                  [1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0])
+    interactables_at = breakables_at + MAX_BREAKABLES * len(BREAKABLE_CUE_FIELDS)
+    np.testing.assert_allclose(cues[interactables_at:], [0.04, -0.025, 0, 1, 1])
+
+
+def test_old_raw_lava_bit_is_ignored_and_missing_cues_are_zero():
+    obs = frame(0, 0, enemies=[{"x": 50, "y": 0}])
+    obs["hero"]["onLava"] = True
+    assert not HistoryEncoder().encode(obs)[CUE_START:].any()
 
 
 def test_facing_velocity_and_travel():
@@ -47,6 +91,18 @@ def test_previous_actions_one_hot_most_recent_first():
     assert first[0] == 1 and first[9 + 4] == 1 and first[14 + 2] == 1 and first.sum() == 3
     second = v[ACTIONS_AT + sum(ACTION_SIZES):ENEMY_VEL_AT]
     assert second[3] == 1 and second[9 + 1] == 1 and second[14 + 7] == 1
+
+
+def test_attack_press_recency_spans_the_teacher_cooldown_and_ignores_a_hold():
+    enc = HistoryEncoder()
+    obs = frame(0, 0)
+    assert enc.encode(obs)[CUE_START - 1] == 0
+    buttons = [1, 1, 0, 0, 0, 1]
+    history = []
+    for button in buttons:
+        enc.record_action([0, button, 0])
+        history.append(enc.encode(obs)[CUE_START - 1])
+    assert history == [1, 0.75, 0.5, 0.25, 0, 1]
 
 
 def test_enemy_velocity_tracked_by_id():

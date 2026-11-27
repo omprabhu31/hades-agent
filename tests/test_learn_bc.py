@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from agent.env.actions import ATTACK
-from agent.env.observations import BASE_SIZE, OBSERVATION_SIZE, encode_observation
+from agent.env.observations import BASE_SIZE, CUE_START, OBSERVATION_SIZE, encode_observation
 from agent.learn.bc import BCConfig, train_bc
 from agent.learn.dataset import Demonstrations, build_dataset, split_dataset
 from agent.learn.network import ActorCritic, load_checkpoint, seed_training
@@ -55,8 +55,9 @@ def write_log(path, hidden):
 def test_dataset_only_uses_visible_fields_and_resets_at_room_boundaries(tmp_path):
     clean, polluted = tmp_path / "clean.jsonl", tmp_path / "polluted.jsonl"
     rows = write_log(clean, {})
-    write_log(polluted, {"hero": {"x": 999, "hp": 0, "dead": True}, "room": {"combat": False},
-                         "enemies": [{"x": -500, "y": 0}], "heroHealth": 5000})
+    write_log(polluted, {"hero": {"x": 999, "hp": 0, "dead": True, "onLava": True, "petrified": True},
+                         "room": {"combat": False}, "heroHealth": 5000,
+                         "enemies": [{"x": -500, "y": 0, "storedAmmo": 8}], "revives": [{"pipsAfter": 0}]})
     dataset = build_dataset([clean], frames_per_step=2)
     altered = build_dataset([polluted], frames_per_step=2)
     np.testing.assert_array_equal(dataset.observations, altered.observations)
@@ -64,6 +65,8 @@ def test_dataset_only_uses_visible_fields_and_resets_at_room_boundaries(tmp_path
     np.testing.assert_array_equal(dataset.episode_ids, [0, 0, 1, 1])
     assert [episode["first_frame"] for episode in dataset.episodes] == [0, 5]
     assert dataset.actions[0, 1] == dataset.actions[2, 1] == ATTACK
+    assert dataset.observations.shape == (4, OBSERVATION_SIZE)
+    assert not dataset.observations[:, CUE_START:].any()
     expected_obs = [encode_observation(rows[index]["d"]["obs"]) for index in (0, 3, 5, 7)]
     # The base frame matches the stateless encoder; history columns follow.
     np.testing.assert_array_equal(dataset.observations[:, :BASE_SIZE], expected_obs)
