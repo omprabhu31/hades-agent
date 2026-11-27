@@ -30,6 +30,11 @@ _LUNGE_REACH = {
     "ChariotAttackCharge": 600, "SuicideChariotAttackCharge": 800,
     "FuryLungeCharge": 700, "Fury2LungeCharge": 700, "Fury3LungeCharge": 1200,
     "Minotaur_BullRushCharge": 800, "CastDustBullRushLeft": 500,
+    # A lob lands where the hero stood when it was thrown, so a sidestep on the
+    # throw pose dodges it at any range. Live 2026-11-27 the elite
+    # Inferno-Bomber mini-boss (A_MiniBoss01) killed the baseline three times
+    # with lobs (436 of 436 damage taken there).
+    "Enemy_BloodlessGrenadierAttack_Charge": 1400,
 }
 _WHIRL_RADIUS = {
     # No Hydra slam entry: its wind-up pose is an idle animation (WeaponData.lua:7403),
@@ -67,7 +72,15 @@ def _away(aim: int) -> int:
     return (aim + _HALF_TURN) % AIM_SECTORS + 1
 
 
+# Spawners keep refilling the room; live 2026-11-27 two of six baseline deaths
+# were in the Skullomat room A_Combat07 (Witch shots and Numbskull bites).
+_SPAWNER_PRIORITY = {"LightSpawner": 2}
+
+
 def _target_priority(row: UnitRow) -> int:
+    spawner = _SPAWNER_PRIORITY.get((row[3].get("name") or "").removesuffix("Elite"))
+    if spawner is not None:
+        return spawner
     threat = enemy_threat_class(row[3])
     if threat == "wringer" and row[0] > _WRINGER_GRAB_RANGE:
         return 6

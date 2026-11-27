@@ -167,3 +167,19 @@ def test_regional_kill_order(names, distance, expected_aim):
     for enemy, name in zip(obs["enemies"], names, strict=True):
         enemy["name"] = name
     assert HeuristicPolicy().act(obs)[2] == expected_aim
+
+
+def test_spawner_outranks_a_nearer_thug():
+    from agent.policy.heuristic import _target_priority
+    spawner = (400.0, 400.0, 0.0, {"name": "LightSpawner"})
+    thug = (150.0, 150.0, 0.0, {"name": "HeavyMelee"})
+    assert _target_priority(spawner) < _target_priority(thug)
+
+
+def test_bomber_throw_pose_draws_a_sidestep_dash_at_range():
+    from agent.env.actions import DASH
+    from agent.policy.heuristic import HeuristicPolicy
+    obs = {"hero": {"x": 0, "y": 0, "angle": 0, "hp": 50}, "hud": {"hp": 50, "maxHp": 50},
+           "enemies": [{"id": 1, "name": "BloodlessGrenadierElite", "x": 900, "y": 0, "hpFrac": 1,
+                        "windup": {"kind": "pose", "name": "Enemy_BloodlessGrenadierAttack_Charge", "ago": 0.1}}]}
+    assert HeuristicPolicy().act(obs)[1] == DASH
