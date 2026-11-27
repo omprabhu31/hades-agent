@@ -288,6 +288,8 @@ local speed = GetVelocity({ Id = enemy.ObjectId })
 
 `GetAngle` on an enemy is used at `EnemyAI.lua:73` and `EnemyAI.lua:3095`.
 
+HIDDEN while `enemy.IsInvisible` is true. `EnemyInvisibility` fades the unit to alpha 0 (default `args.Alpha or 0.0`) and then sets the flag (`EnemyAI.lua:3644-3662`); Hades uses it in phase 1. The unit is not on screen, so its position goes to `info.invisibleEnemies` only, until the reappear animation clears the flag.
+
 ### Health and armour, as the bar draws them — VISIBLE fraction
 
 `CreateHealthBar` (`CombatPresentation.lua:65`) skips `HideHealthBar`. Bosses (`UseBossHealthBar`, set on `BaseBossEnemy` at `EnemyData.lua:100`) get `CreateBossHealthBar` (`UIScripts.lua:2720`), which prints a name and a bar, not a number.

@@ -178,6 +178,13 @@ function Sections.units(obs, info, run)
           AB.VisibleAttackers[id] = true
         elseif e.HideHealthBar or name:sub(1, 9) == "Breakable" then
           breakables[#breakables + 1] = { id = id, x = round1(ex), y = round1(ey) }
+        elseif e.IsInvisible then
+          -- Faded to alpha 0 (EnemyInvisibility, EnemyAI.lua:3644-3662), e.g.
+          -- Hades in phase 1: not on screen, so position is reward/log only.
+          info.invisibleEnemies = info.invisibleEnemies or {}
+          info.invisibleEnemies[#info.invisibleEnemies + 1] = { id = id, name = name, x = round1(ex), y = round1(ey) }
+          -- Keep it in the reward's health table, or vanishing would read as a kill.
+          exact[#exact + 1] = { id = id, hp = e.Health, armor = e.HealthBuffer }
         elseif not e.Charmed and not allied[name] then
           local u = { id = id, name = name, x = round1(ex), y = round1(ey), angle = angle(id),
                       boss = (e.IsBoss or e.UseBossHealthBar) == true }
