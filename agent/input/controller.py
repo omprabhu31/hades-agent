@@ -19,8 +19,11 @@ DEFAULT_BINDINGS: Mapping[str, Binding] = MappingProxyType({
     "down": 0x01,        # S
     "right": 0x02,       # D
     "attack": "left",
-    "special": "right",
-    "cast": 0x0C,        # Q
+    # The game binds Q to the special (Attack3) and a mouse button to the cast
+    # (Attack1): Profile1.ctrls, and live 2026-11-27 every Q press fired
+    # SwordParry (95 fires, no RangedWeapon). These two were swapped before.
+    "special": 0x0C,     # Q
+    "cast": "right",
     "dash": 0x31,        # Space
     "interact": 0x0E,    # E
     "call": 0x03,        # F

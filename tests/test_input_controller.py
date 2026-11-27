@@ -16,10 +16,10 @@ def setup_input(tmp_path):
 
 def test_apply_diffs_inputs_and_aim(setup_input):
     controller, backend, _ = setup_input
-    action = Action("up_right", (0.25, 0.75), frozenset({"attack", "cast"}))
+    action = Action("up_right", (0.25, 0.75), frozenset({"attack", "special"}))
     controller.apply(action)
     controller.apply(action)
-    controller.apply(Action("right", (0.5, 0.5), frozenset({"attack", "special"})))
+    controller.apply(Action("right", (0.5, 0.5), frozenset({"attack", "cast"})))
     controller.apply(Action())
     controller.release_all()
 
@@ -73,7 +73,7 @@ def test_sigint_releases_immediately_and_restores_handler(setup_input):
     controller, backend, _ = setup_input
     original_handler = signal.getsignal(signal.SIGINT)
     with controller:
-        controller.apply(Action("down", buttons=frozenset({"special"})))
+        controller.apply(Action("down", buttons=frozenset({"cast"})))
         with pytest.raises(KeyboardInterrupt, match="SIGINT"):
             signal.raise_signal(signal.SIGINT)
         assert backend.events[-2:] == [("mouse_up", "right", (50, 150)), ("key_up", 0x01)]
