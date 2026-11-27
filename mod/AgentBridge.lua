@@ -235,7 +235,9 @@ function Sections.doors(obs, info, run)
         else
           d.reward = room.ChosenRewardType
           d.god = room.ForceLootName
-          if room.ChosenRewardType == "Devotion" then d.gods = { room.LootAName, room.LootBName } end
+          -- A Trial door draws its two god icons from room.Encounter (RoomPresentation.lua:1614).
+          local enc = room.Encounter or {}
+          if room.ChosenRewardType == "Devotion" then d.gods = { enc.LootAName, enc.LootBName } end
         end
         -- The reroll prompt is drawn only when rerolls remain (UIScripts.lua:2039).
         d.reroll = door.CanBeRerolled == true and (run.NumRerolls or 0) > 0
