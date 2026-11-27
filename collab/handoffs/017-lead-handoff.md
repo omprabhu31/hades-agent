@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: STANDBY (updated 2026-11-27 ~11:50, during task 025 step 5: PPO cycle 1 from BC v8 running live)
+Status: STANDBY (updated 2026-11-27 21:50, during task 027 / live session 027; user asleep, autonomy granted)
 Owner: Grok (fallback lead)
 
 ## Goal
@@ -12,7 +12,7 @@ If Claude stops mid-task, finish task 025 and start training without breaking th
 - Subagent models are fixed by the user (AGENTS.md, "User instructions").
 
 ## Steps to resume
-Current state (11:50): steps 1-3 done; live session running (game launched detached with nohup, session `live025b`, mod installed, Profile2). Baselines and BC v8 recorded in STATUS. PPO cycle 1 (`ppo-v8-c1`) running; next: evaluate its checkpoint at speed 1.0 (>=30 rooms, sampled, `scripts.eval_policy`), then a cycle with the D2 cost terms (task 019). Walker stalls: `python -m scripts.build_door_routes runtime/logs/*.jsonl` refreshes the walk graphs. At hand-back: `python -m scripts.quit_game`, then `mod/uninstall.sh`.
+Current state (21:50): live session `live027` running (game launched detached with nohup, mod installed, Profile2). Heuristic v4 baseline `heuristic-v4-live027` recording (target >=30 combat rooms, speed 1.0). Next: evaluate BC v10d (`runs/20261127T212644Z-bc-v10d-dodge/checkpoints/bc.pt`, `scripts.eval_policy`, >=30 rooms, sampled), then PPO cycle 2 from it (`scripts.train_ppo ... --speed 3 --trap-penalty 0.04 --dash-penalty 0.03 --whiff-penalty 0.02`), then evaluate at speed 1.0. Goal tonight: beat Meg (A_Boss01). At hand-back: `python -m scripts.quit_game`, then `mod/uninstall.sh`.
 
 1. Merge the three branches into `main` (disjoint files), run `pytest` and `pyflakes`.
 2. Cross-provider review of the merged diff (E3), at least two reviewers not on Codex; fix findings; re-check until sign-off.
