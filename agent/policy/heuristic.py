@@ -20,12 +20,12 @@ _KILL_PRIORITY = {
     "satyr": 1, "snakestone": 2,
 }
 _WRINGER_GRAB_RANGE = 150.0
-_ADD_CLEAR_RANGE = 250.0
+_ADD_CLEAR_RANGE = 250.0  # boss rooms: adds this close are dealt with first
 _PLATE_TRIGGER = 110.0  # SpikeTrap AIAttackDistance 100, plus a margin
 _AXE_SWEEP = 160.0
 SKIRT_COMMIT = 6        # decisions spent going round after a detected loop
-_STEP = 60.0
-_SHORT_STEP = 35.0      # the shortest walk a decision covers: escaping a zone is judged by it (review 028)            # a decision's walk (~50 units) plus a margin  # boss rooms: adds this close are dealt with first
+_STEP = 60.0            # a decision's walk (~50 units) plus a margin
+_SHORT_STEP = 35.0      # the shortest walk a decision covers: escaping a zone is judged by it (review 028)
 
 # Visible charge poses and their approximate reach. The ranges are starting
 # points for live checks, based on the attacks in docs/knowledge/enemies_bosses.md.
