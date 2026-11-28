@@ -59,6 +59,18 @@ def test_visible_cues_share_the_base_slots_and_select_the_nearest_ready_interact
     np.testing.assert_allclose(cues[interactables_at:interactables_at + len(INTERACTABLE_FIELDS)], [0.04, -0.025, 0, 1, 1])
 
 
+def test_beam_fire_bit_only_encodes_single_beam_brimstones():
+    obs = frame(0, 0, enemies=[
+        {"x": 50, "y": 0, "name": "HeavyRangedSplitterMiniboss", "beamFiredAgo": 0.05},
+        {"x": 60, "y": 0, "name": "HeavyRanged", "beamFiredAgo": 0.05},
+        {"x": 70, "y": 0, "name": "HeavyRangedElite", "beamFiredAgo": 0.05},
+    ])
+    start = CUE_START + len(HERO_CUE_FIELDS) + ENEMY_CUE_FIELDS.index("beam_fire")
+    encoded = HistoryEncoder().encode(obs)
+    slots = encoded[start:start + 3 * len(ENEMY_CUE_FIELDS):len(ENEMY_CUE_FIELDS)]
+    np.testing.assert_array_equal(slots, [0, 1, 1])
+
+
 def test_old_raw_lava_bit_is_ignored_and_missing_cues_are_zero():
     obs = frame(0, 0, enemies=[{"x": 50, "y": 0}])
     obs["hero"]["onLava"] = True

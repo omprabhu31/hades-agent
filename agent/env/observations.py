@@ -191,6 +191,9 @@ def beam_hazards(obs: dict) -> list[BeamHazard]:
 
 
 def recent_beam_fire(unit: dict) -> bool:
+    """Whether a visible single-beam Brimstone just fired."""
+    if unit.get("name") not in ("HeavyRanged", "HeavyRangedElite"):
+        return False
     age = unit.get("beamFiredAgo")
     return age is not None and 0 <= age <= BEAM_FIRE_MEMORY_S
 

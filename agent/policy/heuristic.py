@@ -31,7 +31,6 @@ SKIRT_COMMIT = 6        # decisions spent going round after a detected loop
 _NOVA_X, _NOVA_Y = 300.0, 150.0
 _NOVA_BARREL = 80.0  # SwordParry offsets the blast along the aim
 _NOVA_HOLD = 4  # 0.4 s on the default decision grid, including a charge margin
-_SINGLE_BEAM_BRIMSTONES = {"HeavyRanged", "HeavyRangedElite"}
 # Witches fire to 1200 and Bomber bombs cover a large area. Press these
 # targets and nearby Swarmers instead of spending the approach on cast taps
 # (enemies_bosses.md, live029/030 attacker ledger).
@@ -255,6 +254,27 @@ def _safe_to_fire(
     return True
 
 
+@dataclass
+class _BeamFireCue:
+    origin: tuple[float, float]
+    normal: tuple[float, float]
+    age: float
+    side: int = 0
+
+    def offset(self, position: tuple[float, float]) -> float:
+        return ((position[0] - self.origin[0]) * self.normal[0]
+                + (position[1] - self.origin[1]) * self.normal[1])
+
+    def step_rank(self, start: float, end: float) -> int:
+        if abs(end) <= 1e-6 or (abs(start) > 1e-6 and start * end < 0):
+            return 3  # touches the initial bearing at some point along the guard step
+        if not self.side:
+            return 0
+        if self.side * end <= 0:
+            return 2
+        return 0 if self.side * (end - start) > 1e-6 else 1
+
+
 class HeuristicPolicy:
     def __init__(self, config: HeuristicConfig | None = None, *, infer_stalls: bool = True) -> None:
         self.config = config or HeuristicConfig()
@@ -285,6 +305,7 @@ class HeuristicPolicy:
         self._beam_left = 0
         self._beam_from: tuple | None = None
         self._beam_fire_escape = False
+        self._beam_fire_cues: dict[tuple, _BeamFireCue] = {}
         self._orbit_move = 0
         self._orbited = False
         self._strafe_side = 1
@@ -828,6 +849,65 @@ class HeuristicPolicy:
         self._skirt_trail.clear()
         self._skirt_commit = 0
 
+    def _beam_fire_move(
+        self, obs: dict, target: UnitRow, position: tuple[float, float],
+        angle: float, aim: int, fuses: list[UnitRow],
+    ) -> int:
+        enemy = target[3]
+        key = (enemy.get("id"), enemy.get("name"))
+        cue = self._beam_fire_cues.get(key)
+        if cue is None:
+            # Keep the initial source-to-hero bearing as a reference for this
+            # reflex. A fresh bearing through the moving hero would erase the
+            # distance gained by the preceding step.
+            cue = _BeamFireCue(position, (math.sin(angle), math.cos(angle)), enemy["beamFiredAgo"])
+            self._beam_fire_cues[key] = cue
+            if self._walk_cue == ("beam fire", key):
+                self._walk_cue = None
+        self._note_stall(("beam fire", key), position)
+        self.reflex_movement = self._beam_fire_escape = True
+
+        zones = walkgraph.trap_zones(obs)
+        fan = [(aim + offset) % AIM_SECTORS for offset in (2, -2, 1, 3, -1, -3)]
+        axial = [aim, _away(aim) - 1]
+        ends = {sector: _walk_endpoint(position, sector + 1, COMBAT_GUARD_STEP)
+                for sector in range(AIM_SECTORS)}
+        start = cue.offset(position)
+        offsets = {sector: cue.offset(end) for sector, end in ends.items()}
+        ranks = {sector: cue.step_rank(start, end) for sector, end in offsets.items()}
+        candidates = fan + [sector for sector in axial if ranks[sector] < 3]
+        clear = [sector for sector in candidates if _beam_step_clear(position, ends[sector], zones, fuses)]
+        fresh = [sector for sector in clear if sector + 1 not in self._failed_moves]
+        chosen = min(fresh, key=ranks.get, default=None)
+
+        if chosen is None or ranks[chosen] > 0:
+            # While on a plate, the planning margin can block an exit that
+            # clears the true triggers. Keep a parallel exit as a last resort.
+            true_zones = [(x, y, radius - walkgraph.TRAP_MARGIN) for x, y, radius in zones]
+            held = [zone for zone in true_zones if math.dist(position, zone[:2]) <= zone[2]]
+            if held:
+                others = [zone for zone in true_zones if zone not in held]
+                exits = [sector for sector in [*fan, *axial]
+                         if sector + 1 not in self._failed_moves
+                         and _beam_step_clear(position, ends[sector], others, fuses)
+                         and all(math.dist(ends[sector], zone[:2]) > math.dist(position, zone[:2])
+                                 for zone in held)]
+                best_exit = min((ranks[sector] for sector in exits), default=4)
+                if best_exit < (ranks[chosen] if chosen is not None else 4):
+                    best_sectors = [sector for sector in exits if ranks[sector] == best_exit]
+                    last = (math.dist(position, self._previous_position)
+                            if self._previous_position is not None else None)
+                    chosen = walkgraph.step_off(position, true_zones, best_sectors,
+                                                COMBAT_GUARD_STEP, self._exit, last)
+
+        if chosen is None:
+            chosen = min(clear, key=ranks.get, default=None)
+        if chosen is None:
+            return 0
+        if abs(offsets[chosen]) > 1e-6:
+            cue.side = 1 if offsets[chosen] > 0 else -1
+        return chosen + 1
+
     def _choose(
         self, obs: dict, hero: dict, hud: dict, position: tuple[float, float] | None,
     ) -> tuple[int, int, int]:
@@ -837,6 +917,16 @@ class HeuristicPolicy:
         targets = nearest_units(hero, [enemy for enemy in obs.get("enemies", [])
                                        if hazard_class(enemy) is None])
         fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
+
+        if self._beam_fire_cues:
+            active_cues = {}
+            for _, _, _, enemy in targets:
+                key = (enemy.get("id"), enemy.get("name"))
+                cue = self._beam_fire_cues.get(key)
+                if cue is not None and recent_beam_fire(enemy) and cue.age <= enemy["beamFiredAgo"]:
+                    cue.age = enemy["beamFiredAgo"]
+                    active_cues[key] = cue
+            self._beam_fire_cues = active_cues
 
         lava = bool(hero.get("lava"))
         if lava and not self._on_lava:
@@ -915,43 +1005,8 @@ class HeuristicPolicy:
             return move, (DASH if clear and not self._dash_wait else IDLE), aim
 
         threat = enemy_threat_class(target[3])
-        if (target[3].get("name") in _SINGLE_BEAM_BRIMSTONES and recent_beam_fire(target[3])
-                and distance > config.attack_range and position is not None):
-            # React to the visible start of firing. The bearing to the source
-            # gives a strafe direction even when no rendered ray is available.
-            self._note_stall(("beam fire", target[3].get("id")), position)
-            self.reflex_movement = True
-            self._beam_fire_escape = True
-            zones = walkgraph.trap_zones(obs)
-            # Try both perpendiculars first, then the adjacent sectors.
-            moves = [(aim + offset) % AIM_SECTORS + 1 for offset in (2, -2, 1, 3, -1, -3)]
-            clear = [move for move in moves if _beam_step_clear(
-                position, _walk_endpoint(position, move, COMBAT_GUARD_STEP), zones, fuses)]
-            fresh = [move for move in clear if move not in self._failed_moves]
-            if fresh:
-                return fresh[0], IDLE, aim
-            true_zones = [(x, y, radius - walkgraph.TRAP_MARGIN) for x, y, radius in zones]
-            held = [zone for zone in true_zones if math.dist(position, zone[:2]) <= zone[2]]
-            if held:
-                # The planning margin can close a route that's clear of the
-                # true triggers. Prefer a lateral exit, but leave the plate
-                # along the firing line if that's the only clear way out.
-                others = [zone for zone in true_zones if zone not in held]
-                exits = []
-                for move in [*moves, aim + 1, _away(aim)]:
-                    end = _walk_endpoint(position, move, COMBAT_GUARD_STEP)
-                    if (move not in self._failed_moves and _beam_step_clear(position, end, others, fuses)
-                            and all(math.dist(end, zone[:2]) > math.dist(position, zone[:2]) for zone in held)):
-                        exits.append(move)
-                if exits:
-                    lateral = [move - 1 for move in exits if move in moves]
-                    sectors = lateral or [move - 1 for move in exits]
-                    last = (math.dist(position, self._previous_position)
-                            if self._previous_position is not None else None)
-                    exit_sector = walkgraph.step_off(position, true_zones, sectors,
-                                                     COMBAT_GUARD_STEP, self._exit, last)
-                    return exit_sector + 1, IDLE, aim
-            return (clear[0] if clear else 0), IDLE, aim
+        if recent_beam_fire(target[3]) and distance > config.attack_range and position is not None:
+            return self._beam_fire_move(obs, target, position, angle, aim, fuses), IDLE, aim
 
         if self._special_hold:
             return 0, SPECIAL, self._special_aim

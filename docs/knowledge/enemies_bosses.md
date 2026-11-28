@@ -223,10 +223,13 @@ A poll cannot see these. `docs/game_state_reference.md` is right that nothing st
 
 #### Rendered-ray avoidance follow-up
 
-The bridge exports a brief firing cue for visible Brimstone and Doomstone shots. The
-heuristic sidesteps on the cue for regular and elite Brimstones. Observation schema v4
-can encode optional rendered ray rows. Defer movement decisions based on those rows until
-an exporter can report the visible segments, including tracking, clipping and disappearance.
+The bridge exports a 0.15 s firing cue for the visible single-beam Brimstone shot.
+The encoder and heuristic use the same cue for regular and elite Brimstones. The
+heuristic keeps moving on the side of the initial bearing chosen by the first
+clear sidestep or trap exit, for as long as a clear step allows it. Doomstone's eight-ray volley
+needs a separate treatment. Observation schema v4 can encode optional rendered ray
+rows. Defer movement decisions based on those rows until an exporter can report the
+visible segments, including tracking, clipping and disappearance.
 
 Use multi-decision tests that advance position and facing. Handoff 037 review round 3
 found four cases to reproduce when adding ray avoidance:

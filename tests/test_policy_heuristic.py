@@ -1123,15 +1123,22 @@ def test_brimstone_cue_leaves_armed_plate_with_blocked_strafe_fan(plates, exit_m
     obs["enemies"][0]["name"] = "HeavyRanged"
     obs["traps"] = [{"name": "SpikeTrap", "x": x, "y": y} for x, y in plates]
     policy = HeuristicPolicy()
-    for tick in range(4):
-        obs["enemies"][0]["beamFiredAgo"] = tick * 0.04
+    side = None
+    for age in (0, 0.05, 0.10, 0.15):
+        obs["enemies"][0]["beamFiredAgo"] = age
         action = policy.act(obs)
-        if tick == 0:
+        if age == 0:
             assert action[0] in exit_moves
         _apply_combat_walk(obs, action)
         position = (obs["hero"]["x"], obs["hero"]["y"])
         assert all(math.dist(position, plate) > 100 for plate in plates[1:])
-        if tick > 0 or exit_moves == {1}:
+        if exit_moves == {4, 6}:
+            assert action[0] != 0
+            lateral = position[1] - 200
+            if side is None:
+                side = math.copysign(1, lateral)
+            assert side * lateral > 1e-6, (age, action, position)
+        if age > 0 or exit_moves == {1}:
             assert math.dist(position, plates[0]) > 100
 
 

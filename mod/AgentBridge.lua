@@ -1099,9 +1099,8 @@ end)
 AB.Fired = AB.Fired or {}
 AB.Shots = AB.Shots or {}
 AB.BeamFired = setmetatable({}, { __mode = "k" })
--- These projectile types draw a laser on fire (EnemyProjectiles.sjson).
--- The event has no drawn ray geometry, so only publish the firing cue.
-local DrawnBeamProjectiles = { HeavyRangedWeapon = true, HeavyRangedWeaponSplitter = true }
+-- The single-beam Brimstone projectile draws a laser on fire
+-- (EnemyProjectiles.sjson). The event supplies only the onset cue.
 AB.VisibleAttackers = AB.VisibleAttackers or {}
 AB.AttackMemory = 2.0  -- seconds of game (world) time
 
@@ -1346,7 +1345,8 @@ OnWeaponFired{ function(triggerArgs)
     -- auxiliary weapon owners are excluded (review 016, critical).
     if AB.VisibleAttackers[owner.ObjectId] then
       AB.Fired[owner.ObjectId] = now()
-      if enemy and not enemy.IsDead and not enemy.IsInvisible and DrawnBeamProjectiles[triggerArgs.ProjectileName] then
+      if enemy and not enemy.IsDead and not enemy.IsInvisible
+          and triggerArgs.ProjectileName == "HeavyRangedWeapon" then
         AB.BeamFired[enemy] = now()
       end
     end

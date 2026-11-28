@@ -1045,12 +1045,17 @@ def test_beam_fire_exports_only_the_short_visible_cue(lua):
     lua.execute("_worldTime = 10.2")
     assert lua.eval("AgentBridge.Snapshot().enemies[1].beamFiredAgo") is None
     lua.execute("fireEnemy.IsInvisible = true")
-    fire(lua, 7, "HeavyRangedWeaponSplitter")
+    fire(lua, 7, "HeavyRangedWeapon")
     lua.eval("AgentBridge.Snapshot()")
     lua.execute("fireEnemy.IsInvisible = false")
     assert lua.eval("AgentBridge.Snapshot().enemies[1].beamFiredAgo") is None
-    fire(lua, 7, "HeavyRangedWeaponSplitter")
+    fire(lua, 7, "HeavyRangedWeapon")
     assert lua.eval("AgentBridge.Snapshot().enemies[1].beamFiredAgo") == 0
+    lua.execute('_worldTime = 10.4; fireEnemy.Name = "HeavyRangedSplitterMiniboss"')
+    fire(lua, 7, "HeavyRangedWeaponSplitter")
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert obs.enemies[1].beamFiredAgo is None
+    assert any(shot.name == "HeavyRangedWeaponSplitter" for shot in info.shots.values())
 
 
 @pytest.mark.parametrize("remove", ["KillEnemy(ActiveEnemies[7])", "Destroy({ Id = 7 })"])
