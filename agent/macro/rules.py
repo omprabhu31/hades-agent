@@ -394,6 +394,52 @@ def boon_decision(menu: dict | None, tray=None, *, hero: dict | None = None,
     return card, band, baseline
 
 
+# Least harmful first, for a menu whose every card the rules refuse (a boon
+# menu cannot be closed without a pick; review 2026-11-28, from TraitData.lua).
+_FORCED_HAMMERS = (
+    "SwordSecondaryAreaDamageTrait", "SwordSecondaryDoubleAttackTrait", "SwordBlinkTrait",
+    "SwordCriticalTrait", "SwordHeavySecondStrikeTrait",
+    "SwordCursedLifeStealTrait",  # Cursed Slash: -60% max HP, last
+)
+_FORCED_CURSES = (
+    "ChaosCurseHiddenRoomReward", "ChaosCurseCastAttackTrait", "ChaosCurseSecondaryAttackTrait",
+    "ChaosCurseSpawnTrait", "ChaosCurseDashRangeTrait", "ChaosCurseMoveSpeedTrait",
+    "ChaosCurseHealthTrait", "ChaosCurseDamageTrait", "ChaosCurseTrapDamageTrait",
+    "ChaosCursePrimaryAttackTrait",  # self-damage on every swing, last
+)
+
+
+def forced_choice(menu: dict | None, tray=None) -> dict | None:
+    """The least harmful card of a menu the rules refuse entirely: refused
+    hammers and Chaos curses by a fixed harm order, god boons that keep
+    Divine Dash and enabled duos first, then rarity (review: rarity alone took
+    Cursed Slash over a harmless hammer, and an Epic self-damage curse)."""
+    menu = menu or {}
+    subject = menu.get("subject")
+    options = [card for card in menu.get("options") or () if not card.get("locked")]
+    if not options:
+        return None
+    traits = _tray_by_name(tray)
+
+    def harm(card):
+        name = card.get("name")
+        if subject == "WeaponUpgrade":
+            return _FORCED_HAMMERS.index(name) if name in _FORCED_HAMMERS else len(_FORCED_HAMMERS)
+        if subject == "TrialUpgrade":
+            return _FORCED_CURSES.index(name) if name in _FORCED_CURSES else len(_FORCED_CURSES)
+        old = (card.get("replaces") or {}).get("name")
+        if old is None:
+            return 0
+        after = {trait: row for trait, row in traits.items() if trait != old}
+        after[name] = card
+        breaks_duo = any(duo in traits and _duo_enabled(duo, traits) and not _duo_enabled(duo, after)
+                         for duo in _DUO_REQUIREMENTS)
+        return 2 * (old == _DIVINE_DASH) + breaks_duo
+
+    return min(options, key=lambda card: (harm(card), -RARITY_RANK.get(card.get("rarity"), 0),
+                                          card.get("index", 0)))
+
+
 def choose_boon_option(menu: dict | None, tray=None, *, hero: dict | None = None,
                        biome: str | None = None) -> dict | None:
     """Pick a drawn card by its exact trait band, then rarity and card order."""

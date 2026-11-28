@@ -6,7 +6,7 @@ import pytest
 from agent.macro import choose_boon_option, choose_door, ui_to_window, world_dir_to_movement
 from agent.macro import driver
 from agent.macro.driver import Macro, blocking_pot
-from agent.macro.rules import DOOR_PRIORITY, boon_decision, door_score
+from agent.macro.rules import DOOR_PRIORITY, boon_decision, door_score, forced_choice
 
 
 @pytest.mark.parametrize("dx,dy,want", [
@@ -278,3 +278,43 @@ def test_cure_pool_uses_fresh_poison_readiness_and_prompt_and_is_reusable():
     pool["ready"] = True
     assert macro.use_interactable("curePool")
     assert macro.c.tap.call_count == 2
+
+
+def test_a_menu_of_refused_cards_still_gets_a_pick():
+    # Live 2026-11-28 (eval-bc-v11b): a Pom offered only Divine Dash, the rules
+    # refuse it, and the run stopped; a boon menu cannot be closed without a pick.
+    macro = Macro(Mock(), Mock(), None)
+    dash = {"index": 1, "name": "AthenaRushTrait", "rarity": "Common", "x": 955, "y": 370}
+    macro.bridge.policy_obs.return_value = {"hero": {"traits": []},
+                                            "boonMenu": {"subject": "StackUpgrade", "options": [dash]}}
+    macro.click_ui = Mock()
+    picked = macro.pick_boon()
+    macro.click_ui.assert_called_once_with(955, 370)
+    assert picked["forced"] and picked["band"] is None
+    attack = {"index": 2, "name": "ZeusWeaponTrait", "rarity": "Common", "x": 955, "y": 590}
+    macro.bridge.policy_obs.return_value["boonMenu"]["options"] = [dash, attack]
+    assert macro.pick_boon()["forced"] is False  # the rules still choose when they can
+    macro.click_ui.assert_called_with(955, 590)
+
+
+def test_forced_hammer_takes_the_least_harmful_refused_card():
+    # Review (Antigravity): rarity-first took Cursed Slash (-60% max HP).
+    cards = [{"index": i, "name": n, "rarity": "Common"} for i, n in
+             enumerate(("SwordCursedLifeStealTrait", "SwordHeavySecondStrikeTrait", "SwordBlinkTrait"), 1)]
+    assert choose_boon_option({"subject": "WeaponUpgrade", "options": cards}) is None
+    assert forced_choice({"subject": "WeaponUpgrade", "options": cards})["name"] == "SwordBlinkTrait"
+
+
+def test_forced_chaos_takes_the_mildest_curse_not_the_rarest_blessing():
+    worst = {"index": 1, "name": "ChaosCursePrimaryAttackTrait", "rarity": "Epic"}
+    mild = {"index": 2, "name": "ChaosCurseHiddenRoomReward", "rarity": "Common"}
+    menu = {"subject": "TrialUpgrade", "options": [worst, mild]}
+    assert choose_boon_option(menu) is None
+    assert forced_choice(menu) is mild
+
+
+def test_forced_exchange_keeps_divine_dash_when_it_can():
+    keeps = {"index": 1, "name": "ZeusWeaponTrait", "rarity": "Common", "replaces": {"name": "ZeusWeaponTrait"}}
+    swaps_dash = {"index": 2, "name": "ZeusRushTrait", "rarity": "Epic", "replaces": {"name": "AthenaRushTrait"}}
+    assert forced_choice({"subject": "ZeusUpgrade", "options": [swaps_dash, keeps]},
+                         [{"name": "AthenaRushTrait"}]) is keeps

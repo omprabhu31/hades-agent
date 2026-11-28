@@ -7,7 +7,7 @@ import time
 from agent.input import Action
 
 from . import walkgraph
-from .rules import boon_decision, choose_door, detour_points, door_route, ui_to_window, world_dir_to_movement
+from .rules import boon_decision, choose_door, forced_choice, detour_points, door_route, ui_to_window, world_dir_to_movement
 
 
 class MacroError(RuntimeError):
@@ -251,9 +251,9 @@ class Macro:
         if forced:
             # Every card is one the rules refuse (a Pom offering only Divine
             # Dash, live 2026-11-28; an all-curse Chaos menu), but a boon menu
-            # cannot be closed without a pick: take the rarity-first card
-            # rather than stop the run.
-            choice = baseline
+            # cannot be closed without a pick (UpgradeChoice.lua has no close
+            # control; review): take the least harmful card.
+            choice = forced_choice(obs.get("boonMenu"), hero.get("traits"))
         if choice is None or choice.get("x") is None or choice.get("y") is None:
             return None
         self.click_ui(choice["x"], choice["y"])
