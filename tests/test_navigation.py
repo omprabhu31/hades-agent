@@ -178,10 +178,11 @@ def test_a_dash_the_policy_sent_also_waits_out_the_gap_dash():
     walkgraph.add_path(edges, [(x, 25) for x in range(325, 526, 50)])
     nav = Navigator({"Room": edges}, {})
     nav.adjust([EAST, DASH, 0], obs(125, 25), frame=0)  # the policy's own dodge spends the charge
-    nav.adjust([EAST, IDLE, 0], obs(125, 25), frame=10)
-    nav.adjust([EAST, IDLE, 0], obs(125, 25), frame=12)
-    assert nav.adjust([EAST, IDLE, 0], obs(125, 25), frame=14)[1] == IDLE  # recharging
-    assert nav.adjust([EAST, IDLE, 0], obs(125, 25), frame=40)[1] in (IDLE, DASH)
+    # Stalled with no walking route: no gap dash while the charge recharges.
+    assert [nav.adjust([EAST, IDLE, 0], obs(125, 25), frame=f)[1] for f in (8, 10, 12, 14)] == [IDLE] * 4
+    # After the recharge (16 frames) and the search back-off, the gap dash comes.
+    buttons = [nav.adjust([EAST, IDLE, 0], obs(125, 25), frame=f)[1] for f in range(16, 80, 2)]
+    assert DASH in buttons
 
 
 def test_hazard_cells_cover_lit_fuses_and_mines():

@@ -998,6 +998,9 @@ def test_run_characters_are_exported_in_a_run_and_not_in_the_house(lua):
     lua.execute("""
     locs[71] = { X = 5000, Y = 4950 }
     ActiveEnemies[71] = { Name = "NPC_Sisyphus_01", Groups = { "NPCs" } }
+    locs[73] = { X = 5300, Y = 4950 }
+    ActiveEnemies[73] = { Name = "Theseus2", Groups = { "NPCs", "EnemyTeam", "RequiredKillEnemies" },
+                          IsBoss = true, UseBossHealthBar = true, Health = 9000, MaxHealth = 9000 }
     ActiveEnemies[72] = { Name = "Ghost", Groups = { "Neutral" } }
     if Contains == nil then
       function Contains(t, wanted) for _, v in ipairs(t) do if v == wanted then return true end end return false end
@@ -1013,3 +1016,6 @@ def test_run_characters_are_exported_in_a_run_and_not_in_the_house(lua):
     # Nowhere else in the observation either (review: enemies and breakables).
     text = str([[e.name for e in rows.values()] for rows in (obs.enemies, obs.breakables) if rows is not None])
     assert "Sisyphus" not in text
+    # An Elysium boss in the NPCs group stays an enemy (review 028).
+    assert any(e.name == "Theseus2" for e in obs.enemies.values())
+    assert all(r.id != 73 for r in obs.npcs.values())

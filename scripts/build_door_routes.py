@@ -97,6 +97,11 @@ def routes_from_log(path: Path, seconds: float, spacing: float, graphs: dict | N
             if lit:
                 doors = lit
                 trail.append((message.get("t", 0.0), float(hero["x"]), float(hero["y"])))
+    # The last room of the log (a death or a stop) is floor walked too (review 028).
+    if graphs is not None and room and stay:
+        walkgraph.add_path(graphs.setdefault(room, {}), stay)
+    if trails is not None and room and stay:
+        walkgraph.add_trail(trails.setdefault(room, []), stay)
     return found
 
 

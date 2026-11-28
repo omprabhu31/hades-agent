@@ -599,7 +599,10 @@ class HeuristicPolicy:
             return movement
         # Go round the zone in its way on a tangent, in one sense chosen once
         # per plate (the side the heading leans), until well past it.
-        tx, ty, _ = min(zones, key=lambda t: math.hypot(position[0] - t[0], position[1] - t[1]) - t[2])
+        # The zone the step enters, not merely the closest (review 028).
+        sx, sy = step(movement - 1)
+        entered = [z for z in zones if math.hypot(sx - z[0], sy - z[1]) <= z[2]] or zones
+        tx, ty, _ = min(entered, key=lambda t: math.hypot(position[0] - t[0], position[1] - t[1]) - t[2])
         to_zone = math.atan2(-(ty - position[1]), tx - position[0])
         if self._skirt is None or self._skirt[1] != (tx, ty):
             lean = math.remainder((movement - 1) * SECTOR_ANGLE - to_zone, math.tau)

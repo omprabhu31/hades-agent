@@ -194,6 +194,15 @@ function Sections.room(obs, info, run)
   if room.Encounter ~= nil then info.remainingSpawns = room.Encounter.RemainingSpawns end
 end
 
+-- A friendly character met in a run (Sisyphus, Eurydice, Patroclus). The
+-- NPCs group alone is not enough: the Elysium bosses Theseus2 and Minotaur2
+-- end with Groups = { "NPCs" } (a later duplicate key in EnemyData.lua) and
+-- must stay enemies (review 028).
+local function isRunCharacter(e)
+  return e.Groups ~= nil and Contains(e.Groups, "NPCs") and not (e.IsBoss or e.UseBossHealthBar)
+    and not Contains(e.Groups, "RequiredKillEnemies")
+end
+
 -- Enemies and traps (section 2). Health is exported the way the bar draws it.
 function Sections.units(obs, info, run)
   local enemies, traps, breakables = {}, {}, {}
@@ -213,7 +222,7 @@ function Sections.units(obs, info, run)
           info.invisibleEnemies[#info.invisibleEnemies + 1] = { id = id, name = name, x = round1(ex), y = round1(ey) }
           -- Keep it in the reward's health table, or vanishing would read as a kill.
           exact[#exact + 1] = { id = id, hp = e.Health, armor = e.HealthBuffer }
-        elseif e.Groups and Contains(e.Groups, "NPCs") then
+        elseif isRunCharacter(e) then
           -- Characters go out only as obs.npcs (position and prompt): the
           -- unit name can reveal one the game still shows as "? ? ?" (review).
         elseif e.ToggleTrap or name == "DartTrapEmitter" then
@@ -687,7 +696,7 @@ function Sections.runCharacters(obs, info, run)
   local prompts = (ScreenAnchors or {}).UsePrompts or {}
   local rows = {}
   for id, unit in pairs(ActiveEnemies or {}) do
-    if unit.Groups and Contains(unit.Groups, "NPCs") and IsAlive({ Id = id }) and not unit.IsInvisible then
+    if isRunCharacter(unit) and IsAlive({ Id = id }) and not unit.IsInvisible then
       -- Position and drawn prompt only: the internal name can reveal a
       -- character the game still labels "? ? ?" (Patroclus; review).
       local row = houseObject(id)
