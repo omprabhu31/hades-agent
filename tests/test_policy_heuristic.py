@@ -757,3 +757,20 @@ def test_stepping_off_one_plate_never_lands_on_the_next():
         if nearest > 100:
             break
     assert min(_m.hypot(hero["x"] - x, hero["y"] - y) for x, y in plates) > 100  # off both, not ping-ponging
+
+
+def test_between_two_close_plates_he_leaves_sideways_instead_of_ping_ponging():
+    import math as _m
+    for start in (20.0, 120.0):
+        policy = HeuristicPolicy()
+        hero = {"x": start, "y": 0.0, "angle": 0.0, "hp": 50}
+        plates = [(0.0, 0.0), (190.0, 0.0)]
+        traps = [{"name": "SpikeTrap", "x": x, "y": y, "disabled": False} for x, y in plates]
+        for _ in range(8):
+            move = int(policy.act({"hero": dict(hero), "enemies": [{"x": 900.0, "y": 0.0}], "traps": traps})[0])
+            if move:
+                a = _m.radians((move - 1) * 45.0); hero["angle"] = (move - 1) * 45.0
+                hero["x"] += 50 * _m.cos(a); hero["y"] -= 50 * _m.sin(a)
+            if min(_m.hypot(hero["x"] - x, hero["y"] - y) for x, y in plates) > 100:
+                break
+        assert min(_m.hypot(hero["x"] - x, hero["y"] - y) for x, y in plates) > 100, (start, hero)

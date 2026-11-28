@@ -252,3 +252,11 @@ def test_the_guard_steps_off_one_plate_without_entering_the_next():
     angle = math.radians((move - 1) * 45.0)
     end = (60 + 70 * math.cos(angle), -70 * math.sin(angle))
     assert min(math.dist(end, p) for p in ((0, 0), (200, 0))) > 100
+
+
+def test_the_guard_checks_the_whole_step_past_a_second_plate():
+    nav = Navigator({}, {})
+    obs = {"hero": {"x": 60, "y": 0}, "room": {"name": "Room"},
+           "traps": [{"name": "SpikeTrap", "x": 0, "y": 0, "disabled": False},
+                     {"name": "SpikeTrap", "x": 95, "y": 95, "disabled": False}]}
+    assert nav.adjust([EAST, IDLE, 0], obs)[0] != EAST  # its 70-unit end clears, its 50-unit walk would not

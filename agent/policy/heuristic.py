@@ -131,6 +131,15 @@ def _away(aim: int) -> int:
 _SPAWNER_PRIORITY = {"LightSpawner": 2}
 
 
+def _point_segment_distance(p: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
+    ax, ay = b[0] - a[0], b[1] - a[1]
+    length2 = ax * ax + ay * ay
+    if not length2:
+        return math.dist(p, a)
+    t = max(0.0, min(1.0, ((p[0] - a[0]) * ax + (p[1] - a[1]) * ay) / length2))
+    return math.dist(p, (a[0] + t * ax, a[1] + t * ay))
+
+
 def _along(start: tuple[float, float], end: tuple[float, float], sector: int) -> float:
     """Distance from start to end along a 0-based sector's direction."""
     return (end[0] - start[0]) * math.cos(sector * SECTOR_ANGLE) - (end[1] - start[1]) * math.sin(sector * SECTOR_ANGLE)
@@ -621,9 +630,21 @@ class HeuristicPolicy:
             # ping-pong between two plates). The asked-for step if legal, else
             # the legal step nearest it (or nearest straight away), else the
             # step that gets furthest from this plate.
+            true_zones = [(zx, zy, radius - walkgraph.TRAP_MARGIN) for zx, zy, radius in zones]
+            holding = {(zx, zy) for zx, zy, radius in true_zones
+                       if math.hypot(position[0] - zx, position[1] - zy) <= radius}
+
             def legal(sector):
-                x, y = step(sector)
-                return all(math.hypot(x - zx, y - zy) > radius - walkgraph.TRAP_MARGIN for zx, zy, radius in zones)
+                # Ends outside the zones he is in, and the whole step stays
+                # out of the others (review 028).
+                end = step(sector)
+                return all((math.hypot(end[0] - zx, end[1] - zy) > radius) if (zx, zy) in holding
+                           else _point_segment_distance((zx, zy), position, end) > radius
+                           for zx, zy, radius in true_zones)
+
+            def clearance(sector):
+                end = step(sector)
+                return min(math.hypot(end[0] - zx, end[1] - zy) - radius for zx, zy, radius in true_zones)
 
             tx, ty, _ = min(zones, key=lambda t: math.hypot(position[0] - t[0], position[1] - t[1]) - t[2])
             away = aim_sector(math.atan2(-(position[1] - ty), position[0] - tx))
@@ -634,8 +655,11 @@ class HeuristicPolicy:
                 sector = (heading + turn) % AIM_SECTORS
                 if sector + 1 not in walled and legal(sector):
                     return sector + 1
-            options = [(away + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2)]
-            return next((sector + 1 for sector in options if sector + 1 not in walled), away + 1)
+            # No legal step: the one with the most clearance from every zone,
+            # not just this one (review 028: two plates 140-190 apart ping-
+            # ponged), preferring directions no wall has stopped.
+            sectors = [s for s in range(AIM_SECTORS) if s + 1 not in walled] or list(range(AIM_SECTORS))
+            return max(sectors, key=clearance) + 1
         if self._skirt is not None:
             away_from = math.hypot(position[0] - self._skirt[1][0], position[1] - self._skirt[1][1])
             if away_from > 450 or (self._skirt_commit == 0 and away_from > 300):
