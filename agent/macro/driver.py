@@ -166,7 +166,9 @@ class Macro:
                 if dist <= radius:
                     return True
                 if last_d is not None and last_d - dist < 5:
-                    if time.monotonic() - stall_t > 0.4:
+                    # The stall wait and the sidestep are game time, as the inputs are
+                    # (review: at speed 3 a 0.3 s sidestep was 0.9 s of walking).
+                    if time.monotonic() - stall_t > 0.4 / max(1.0, seen["speed"]):
                         pot = blocking_pot(obs, hx, hy, x, y)
                         if pot is not None:
                             self.c.apply(Action(aim=self._aim_towards(hx, hy, pot["x"], pot["y"])))
@@ -178,8 +180,11 @@ class Macro:
                         # 0.3 s hold covers more than the guard's step (review).
                         sign = 1 if (stalls % 2 == 0) else -1
                         side = world_dir_to_movement(-sign * (y - hy), sign * (x - hx))
-                        side_end = time.monotonic() + 0.3
-                        while time.monotonic() + tick() <= min(side_end, deadline):
+                        side_end = time.monotonic() + 0.3 / max(1.0, seen["speed"])
+                        while time.monotonic() < min(side_end, deadline):
+                            # Held while frames are fresh; fresh() releases the key
+                            # only when no new frame has come (review: releasing
+                            # after every input made him stop and re-accelerate).
                             if not fresh():
                                 continue
                             sobs = self.obs()
@@ -188,8 +193,7 @@ class Macro:
                             if sx is None or sy is None:
                                 break
                             self.c.apply(Action(movement=_off_traps(side, sobs, sx, sy, exit_state)))
-                            time.sleep(tick())
-                            self.c.apply(Action())  # released while the next frame arrives (review)
+                            time.sleep(max(0.0, min(tick(), min(side_end, deadline) - time.monotonic())))
                         stalls += 1
                         stall_t = time.monotonic()
                         last_d = None  # measure progress afresh from the new position

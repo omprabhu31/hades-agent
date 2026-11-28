@@ -535,7 +535,7 @@ def test_trails_are_walked_backwards_only_where_floor_has_no_one_way_drops(monke
         assert macro._walk_trail("Room", 400.0, 0.0, 30.0, 25.0) is backwards, biome
 
 
-def test_a_stalled_trail_leaves_the_graph_time_and_is_not_offered_again(monkeypatch):
+def test_a_stalled_trail_leaves_the_graph_time_and_the_only_trail_is_retried(monkeypatch):
     # Review (Antigravity): budget sharing, fallback on a stall, failed-anchor memory.
     import agent.macro.driver as driver
     from agent.macro import walkgraph
@@ -572,6 +572,11 @@ def test_a_stalled_trail_leaves_the_graph_time_and_is_not_offered_again(monkeypa
     clock[0] += 1.0
     assert macro.walk_planned(625, 400, radius=30, total_timeout=25.0)
     assert len(trail_tries) > first
+    # A new depth is a new visit: the stall memory is cleared (review).
+    macro._failed_trail_cells[(999, 999)] = clock[0]
+    macro.obs = lambda: {"room": {"name": "Room", "biome": "Tartarus", "depth": 4}}
+    macro.walk_planned(625, 400, radius=30, total_timeout=25.0)
+    assert (999, 999) not in macro._failed_trail_cells
 
 
 def test_every_saved_trail_point_is_a_leg_so_corners_are_not_cut(monkeypatch):
@@ -934,3 +939,36 @@ def test_an_empty_trap_view_ends_a_kept_way_off():
     state = {"sector": 3, "robust": True, "held": [(0.0, 0.0)]}
     assert _off_traps("up", {"traps": []}, 0.0, 0.0, state) == "up"
     assert state == {}
+
+
+def test_a_sidestep_is_held_through_fresh_frames_not_released_each_input(monkeypatch):
+    # Review (Antigravity): releasing after every input made him stop and
+    # re-accelerate (ZagreusStop) and cut the sidestep short.
+    import types
+    import agent.macro.driver as driver
+    state = {"frame": 0}
+
+    class Bridge:
+        @property
+        def latest_obs(self):
+            state["frame"] += 1  # always a new frame
+            return types.SimpleNamespace(frame=state["frame"], data={"speed": 1.0})
+
+    macro = Macro.__new__(Macro)
+    macro.bridge = Bridge()
+    macro.obs = lambda: {"hero": {"x": 0.0, "y": 0.0}}  # pinned against a wall
+    sent = []
+
+    class C:
+        def apply(self, action):
+            sent.append(action.movement)
+
+        def tap(self, *a, **k):
+            pass
+
+    macro.c = C()
+    clock = [0.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(driver.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + max(s, 0.01)))
+    macro.walk_to(500.0, 0.0, radius=30, timeout=2.0)
+    assert None not in sent[:-1]  # only the final release in finally
