@@ -701,3 +701,13 @@ def test_a_walled_dodge_step_does_not_bypass_the_skirt_commitment():
     obs = {"traps": [{"name": "SpikeTrap", "x": 200, "y": 200, "disabled": False}]}
     move = policy._keep_off_traps(3, (0.0, 0.0), obs)
     assert move != 3  # the commitment's detour, not the walled step
+
+
+def test_dodges_do_not_count_as_a_skirt_loop():
+    policy = HeuristicPolicy()
+    policy._skirt = (1, (300.0, 0.0))
+    obs = {"traps": [{"name": "SpikeTrap", "x": 300, "y": 0, "disabled": False}]}
+    policy.reflex_movement = True
+    for position in [(0.0, 0.0), (60.0, 0.0), (0.0, 0.0)]:  # two dodges, there and back
+        policy._keep_off_traps(1, position, obs)
+    assert policy._skirt == (1, (300.0, 0.0)) and policy._skirt_commit == 0

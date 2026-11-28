@@ -275,6 +275,7 @@ class HeuristicPolicy:
         self._attack_cooldown = max(0, self._attack_cooldown - 1)
         if button == DASH:
             self._dash_wait = self.config.dash_cooldown_steps
+            self._skirt_trail.clear()  # a dash bypasses the trap filter: not skirt movement (review)
         self._dash_wait = max(0, self._dash_wait - 1)
         return np.array([movement, button, aim], dtype=np.int64)
 
@@ -601,21 +602,25 @@ class HeuristicPolicy:
         if (self._skirt is not None and self._skirt_commit == 0
                 and math.hypot(position[0] - self._skirt[1][0], position[1] - self._skirt[1][1]) > 300):
             self._reset_skirt()  # well past that plate (not in the middle of a committed detour)
-        if self._skirt is not None and not self.reflex_movement:
-            # Every non-reflex decision while going round counts for loop
-            # detection (a back-step and a free step forward alternate, review
-            # sweep); a dodge near an old plate does not (review 028).
-            self._skirt_trail.append(position)
-            trail = list(self._skirt_trail)
-            # Back near any recent position after real movement since: a
-            # loop of any period up to the trail (review 028 found 4-step
-            # cycles). Standing through a swing's recovery is not one.
+        if self.reflex_movement and movement != 0:
+            # A dodge moves the hero in ways the skirt did not choose: the
+            # trail starts afresh after it (review: two dodges read as a loop).
+            self._skirt_trail.clear()
+        elif self._skirt is not None:
+            # Every other decision while going round counts for loop detection
+            # (a back-step and a free step forward alternate, review sweep).
+            # Back near any saved position after real movement since: a loop
+            # of any period up to the trail (review 028 found 4-step cycles);
+            # checked before this position is saved (review). Standing through
+            # a swing's recovery is not one.
+            trail = [*self._skirt_trail, position]
             looped = False
             for i in range(len(trail) - 3, -1, -1):
                 walked = sum(math.dist(a, b) for a, b in zip(trail[i:], trail[i + 1:]))
                 if math.dist(position, trail[i]) < 30 and walked > 40:
                     looped = True
                     break
+            self._skirt_trail.append(position)
             if looped:
                 # Looping: go round the other way, and keep going round for
                 # a few decisions even when the way forward looks free.
@@ -636,11 +641,13 @@ class HeuristicPolicy:
         # The zone the step enters, not merely the closest (review 028); while
         # committed to going round, the zone being skirted.
         sx, sy = step(movement - 1)
-        entered = [z for z in zones if math.hypot(sx - z[0], sy - z[1]) <= z[2]] or zones
-        if committed and not self.reflex_movement:
-            # A dodge that must be skirted goes round the zone it enters, not
-            # the old committed one (review 028).
+        entered = [z for z in zones if math.hypot(sx - z[0], sy - z[1]) <= z[2]]
+        if committed and (not self.reflex_movement or not entered):
+            # The committed zone, except for a dodge whose step enters another
+            # one (review 028); a dodge entering none keeps the committed zone
+            # rather than picking any nearby plate (review).
             entered = [z for z in zones if (z[0], z[1]) == self._skirt[1]] or entered
+        entered = entered or zones
         tx, ty, _ = min(entered, key=lambda t: math.hypot(position[0] - t[0], position[1] - t[1]) - t[2])
         to_zone = math.atan2(-(ty - position[1]), tx - position[0])
         if self._skirt is None:
