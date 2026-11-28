@@ -215,7 +215,7 @@ function Sections.units(obs, info, run)
       if ex ~= nil then
         local name = tostring(e.Name)
         if e.IsInvisible then
-          AB.UnitCues[e], AB.TargetMarkers[e] = nil, nil
+          AB.UnitCues[e], AB.TargetMarkers[e], AB.BeamFired[e] = nil, nil, nil
           -- Faded to alpha 0 (EnemyInvisibility, EnemyAI.lua:3644-3662), e.g.
           -- Hades in phase 1: not on screen, so position is reward/log only.
           info.invisibleEnemies = info.invisibleEnemies or {}
@@ -261,6 +261,8 @@ function Sections.units(obs, info, run)
             u.eliteAttrs = attrs
           end
           u.firedAgo = AB.FiredAgo(id)
+          local beamTime = AB.BeamFired[e]
+          if beamTime and now() - beamTime <= 0.15 then u.beamFiredAgo = ageOf(beamTime) end
           u.windup = AB.Windup(e)
           local anchors = EnemyHealthDisplayAnchors or {}
           local pips = 0
@@ -868,7 +870,7 @@ hook("StartRoom", "room_start", function(run, room) return { room = room and roo
 hook("DoUnlockRoomExits", "room_cleared", function(run, room) return { room = room and room.Name } end)
 hook("KillEnemy", "enemy_killed", function(victim)
   if victim then
-    AB.UnitCues[victim], AB.TargetMarkers[victim] = nil, nil
+    AB.UnitCues[victim], AB.TargetMarkers[victim], AB.BeamFired[victim] = nil, nil, nil
   end
   return { name = victim and victim.Name, boss = victim and victim.IsBoss == true }
 end)
@@ -1075,7 +1077,9 @@ local function forgetDrawnId(id)
   AB.FountainReady[id], AB.DuoFrames[id], AB.ChaosTitles[id] = nil, nil, nil
   AB.KeySubtitles[id], AB.UnlockLabels[id], AB.RerollLabels[id] = nil, nil, nil
   local enemy = ActiveEnemies and ActiveEnemies[id]
-  if enemy then AB.UnitCues[enemy], AB.TargetMarkers[enemy] = nil, nil end
+  if enemy then
+    AB.UnitCues[enemy], AB.TargetMarkers[enemy], AB.BeamFired[enemy] = nil, nil, nil
+  end
   if AB.Petrified and AB.Petrified.ObjectId == id then AB.Petrified = nil end
 end
 
@@ -1094,6 +1098,9 @@ end)
 -- each projectile's travel from its name.
 AB.Fired = AB.Fired or {}
 AB.Shots = AB.Shots or {}
+AB.BeamFired = setmetatable({}, { __mode = "k" })
+-- The single-beam Brimstone projectile draws a laser on fire
+-- (EnemyProjectiles.sjson). The event supplies only the onset cue.
 AB.VisibleAttackers = AB.VisibleAttackers or {}
 AB.AttackMemory = 2.0  -- seconds of game (world) time
 
@@ -1336,7 +1343,13 @@ OnWeaponFired{ function(triggerArgs)
     -- Only attackers the policy can see (listed as enemies or traps in the
     -- latest snapshot) count as "just attacked"; lava tiles, allies and
     -- auxiliary weapon owners are excluded (review 016, critical).
-    if AB.VisibleAttackers[owner.ObjectId] then AB.Fired[owner.ObjectId] = now() end
+    if AB.VisibleAttackers[owner.ObjectId] then
+      AB.Fired[owner.ObjectId] = now()
+      if enemy and not enemy.IsDead and not enemy.IsInvisible
+          and triggerArgs.ProjectileName == "HeavyRangedWeapon" then
+        AB.BeamFired[enemy] = now()
+      end
+    end
     if triggerArgs.ProjectileName ~= nil then
       local x, y = loc(owner.ObjectId)
       if x ~= nil then
@@ -1351,6 +1364,7 @@ end }
 OnAnyLoad{ function(triggerArgs)
   AB.Gen = AB.Gen + 1
   AB.Fired, AB.Shots, AB.VisibleAttackers = {}, {}, {}  -- ids are per map
+  AB.BeamFired = setmetatable({}, { __mode = "k" })
   resetCues()
   resetLedger()
   AB.SpeedDirty = AB.Speed ~= 1.0  -- re-apply after every map load

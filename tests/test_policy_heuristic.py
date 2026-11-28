@@ -5,7 +5,7 @@ import math
 import numpy as np
 import pytest
 
-from agent.env.actions import ATTACK, CAST, DASH, IDLE
+from agent.env.actions import ATTACK, CAST, DASH, IDLE, SPECIAL
 from agent.policy import HeuristicConfig, HeuristicPolicy, UnstickConfig, UnstickPolicy
 
 
@@ -922,3 +922,235 @@ def test_the_navigator_drops_a_kept_way_out_on_a_dash_or_a_new_room():
     nav._exit_state.update(sector=4, robust=True)
     nav.adjust([1, IDLE, 0], {**on_plate, "room": {"name": "S"}, "traps": []}, frame=2)
     assert not nav._exit_state
+
+
+def test_brimstone_visible_firing_cue_prompts_a_side_step_without_a_ray():
+    obs = scene((350, 0), ammo=1)
+    obs["enemies"][0].update(name="HeavyRanged", beamFiredAgo=0.05)
+    policy = HeuristicPolicy()
+    move, button, _ = policy.act(obs)
+    assert move in (3, 7) and button == IDLE
+    obs["enemies"][0].pop("beamFiredAgo")
+    assert tuple(policy.act(obs)[:2]) == (1, IDLE)
+
+
+@pytest.mark.parametrize("enemy", ["LightRangedElite", "BloodlessGrenadierElite", "Swarmer"])
+def test_walks_into_sword_range_instead_of_casting_at_ranged_threats(enemy):
+    obs = scene((430, 0), ammo=1)
+    obs["enemies"][0]["name"] = enemy
+    assert tuple(HeuristicPolicy().act(obs)[:2]) == (1, IDLE)
+
+
+def test_nova_holds_through_charge_and_has_a_cooldown():
+    obs = scene((180, 0), (200, 40))
+    obs["hero"]["weapon"] = "SwordWeapon"
+    policy = HeuristicPolicy(HeuristicConfig(use_special=True))
+    assert [policy.act(obs)[1] for _ in range(4)] == [SPECIAL] * 4
+    assert policy.act(obs)[1] != SPECIAL
+    assert HeuristicPolicy().act(obs)[1] == ATTACK
+
+
+def test_nova_needs_a_crowd_or_visible_armour_and_a_clear_blast():
+    obs = scene((180, 0))
+    obs["hero"]["weapon"] = "SwordWeapon"
+    config = HeuristicConfig(use_special=True)
+    assert HeuristicPolicy(config).act(obs)[1] == ATTACK
+    obs["enemies"][0]["armorFrac"] = 0.8
+    assert HeuristicPolicy(config).act(obs)[1] == SPECIAL
+    obs["breakables"] = [{"name": "BlastCubeFused", "x": -300, "y": 200}]
+    assert HeuristicPolicy(config).act(obs)[1] != SPECIAL
+    obs["hero"]["weapon"] = "BowWeapon"
+    obs["breakables"].clear()
+    assert HeuristicPolicy(config).act(obs)[1] != SPECIAL
+
+
+def test_quantised_fast_walk_is_guarded_by_both_combat_layers():
+    from agent.env.navigation import Navigator, _keep_off_traps
+    from agent.macro.walkgraph import trap_zones
+
+    obs = scene((800, 0))
+    obs["room"] = {"name": "R"}
+    obs["traps"] = [{"name": "SpikeTrap", "x": 274, "y": 200}]
+    zones = trap_zones(obs)
+    assert _keep_off_traps(1, (100, 200), zones, step=70) == 1
+    assert math.dist((100 + 60, 200), (274, 200)) > zones[0][2]
+    assert math.dist((100 + 760 * 0.1, 200), (274, 200)) <= 100
+
+    heuristic = HeuristicPolicy().act(obs)
+    navigated = Navigator({}, {}).adjust([1, IDLE, 0], obs)
+    for move in (heuristic[0], navigated[0]):
+        assert move in (2, 3, 7, 8)  # both guards turn clear of the trap
+        angle = (move - 1) * math.pi / 4
+        end = (100 + 76 * math.cos(angle), 200 - 76 * math.sin(angle))
+        assert math.dist(end, (274, 200)) > 100
+
+
+@pytest.mark.parametrize("plate_y", [50, 0])
+def test_brimstone_cue_chooses_the_opposite_perpendicular_when_a_plate_blocks_north(plate_y):
+    obs = scene((350, 0))
+    obs["enemies"][0].update(name="HeavyRanged", beamFiredAgo=0)
+    obs["traps"] = [{"name": "SpikeTrap", "x": 100, "y": plate_y}]
+    assert tuple(HeuristicPolicy().act(obs)) == (7, IDLE, 0)
+
+
+def test_elite_brimstone_cue_uses_the_same_reflex():
+    obs = scene((350, 0))
+    obs["enemies"][0].update(name="HeavyRangedElite", beamFiredAgo=0)
+    assert tuple(HeuristicPolicy().act(obs)) == (3, IDLE, 0)
+
+
+def test_brimstone_cue_avoids_walking_into_a_lit_fuse():
+    obs = scene((350, 0))
+    obs["enemies"][0].update(name="HeavyRanged", beamFiredAgo=0)
+    obs["breakables"] = [{"name": "BlastCubeFused", "x": 100, "y": -20, "fusing": True}]
+    assert tuple(HeuristicPolicy().act(obs)) == (7, IDLE, 0)
+
+
+@pytest.mark.parametrize(("targets", "armour", "should_press"), [
+    (((40, -160), (-40, -170)), False, True),
+    (((0, -140), (250, 0)), False, False),
+    (((0, -180),), True, True),
+    (((39, -100), (155, -80)), False, False),  # north sector, despite the exact bearing leaning east
+])
+def test_nova_uses_the_offset_ellipse_in_the_pressed_aim(targets, armour, should_press):
+    obs = scene(*targets, facing=90)
+    obs["hero"]["weapon"] = "SwordWeapon"
+    if armour:
+        obs["enemies"][0]["armorFrac"] = 0.8
+    _, button, aim = HeuristicPolicy(HeuristicConfig(use_special=True)).act(obs)
+    assert aim == 2
+    assert (button == SPECIAL) == should_press
+
+
+def test_nova_keeps_the_tested_aim_until_the_charge_finishes():
+    obs = scene((120, 0), (180, 0))
+    obs["hero"]["weapon"] = "SwordWeapon"
+    policy = HeuristicPolicy(HeuristicConfig(use_special=True))
+    assert tuple(policy.act(obs)) == (0, SPECIAL, 0)
+    obs["enemies"] = scene((0, -120))["enemies"]
+    assert tuple(policy.act(obs)) == (0, SPECIAL, 0)
+
+
+def _apply_combat_walk(obs, action, stride=54):
+    move, button, _ = action
+    assert button != DASH
+    if move:
+        angle = (int(move) - 1) * 45
+        obs["hero"]["x"] += stride * math.cos(math.radians(angle))
+        obs["hero"]["y"] -= stride * math.sin(math.radians(angle))
+        obs["hero"]["angle"] = angle
+
+
+@pytest.mark.parametrize(("name", "sidestep"), [
+    ("HeavyRanged", True),
+    ("HeavyRangedElite", True),
+    ("HeavyRangedSplitterMiniboss", False),
+    ("HeavyRangedSplitterFragment", False),
+])
+def test_only_single_beam_brimstones_strafe_on_firing_cue(name, sidestep):
+    obs = scene((500, 0))
+    obs["enemies"][0]["name"] = name
+    policy = HeuristicPolicy()
+    trace = []
+    for tick in range(4):
+        obs["enemies"][0]["beamFiredAgo"] = tick * 0.04
+        action = policy.act(obs)
+        trace.append(tuple(action))
+        _apply_combat_walk(obs, action)
+    if sidestep:
+        assert trace[0][:2] == (3, IDLE)
+        assert obs["hero"]["y"] != 200
+    else:
+        assert trace == [(1, IDLE, 0)] * 4
+
+
+@pytest.mark.parametrize(("start", "expected"), [
+    (488, [False, False, True, True]),
+    (508, [False, False, False, True]),
+])
+def test_nova_barrel_extends_north_reach_to_380(start, expected):
+    obs = scene((0, -start), facing=0)
+    obs["hero"]["weapon"] = "SwordWeapon"
+    obs["enemies"][0]["armorFrac"] = 0.8
+    policy = HeuristicPolicy(HeuristicConfig(use_special=True))
+    presses = []
+    for _ in expected:
+        action = policy.act(obs)
+        assert action[2] == 2
+        presses.append(action[1] == SPECIAL)
+        _apply_combat_walk(obs, action)
+    assert presses == expected
+
+
+@pytest.mark.parametrize(("rear", "should_press"), [(210, True), (250, False)])
+def test_nova_barrel_shortens_rear_reach_while_aiming_north(rear, should_press):
+    obs = scene((0, -200), (0, rear), facing=0)
+    obs["hero"]["weapon"] = "SwordWeapon"
+    obs["enemies"][1]["armorFrac"] = 0.8
+    policy = HeuristicPolicy(HeuristicConfig(use_special=True))
+    for _ in range(4):
+        action = policy.act(obs)
+        assert action[2] == 2
+        assert (action[1] == SPECIAL) == should_press
+        _apply_combat_walk(obs, action)
+
+
+def test_brimstone_cue_uses_trap_exit_when_the_strafe_fan_is_blocked():
+    obs = scene((500, 0))
+    obs["enemies"][0].update(name="HeavyRanged", beamFiredAgo=0)
+    obs["traps"] = [
+        {"name": "SpikeTrap", "x": 0, "y": 160},
+        {"name": "SpikeTrap", "x": 140, "y": 220},
+    ]
+    policy = HeuristicPolicy()
+    trace = []
+    for tick in range(4):
+        obs["enemies"][0]["beamFiredAgo"] = tick * 0.04
+        action = policy.act(obs)
+        trace.append(tuple(action))
+        _apply_combat_walk(obs, action)
+    assert trace[0] == (2, IDLE, 0)
+    assert all(math.dist((obs["hero"]["x"], obs["hero"]["y"]), (trap["x"], trap["y"])) > 100
+               for trap in obs["traps"])
+
+
+@pytest.mark.parametrize(("plates", "exit_moves"), [
+    ([(20, 200), (100, 90), (100, 310)], {1}),
+    ([(130, 200), (135, 80), (135, 320)], {4, 6}),
+])
+def test_brimstone_cue_leaves_armed_plate_with_blocked_strafe_fan(plates, exit_moves):
+    obs = scene((500, 0))
+    obs["enemies"][0]["name"] = "HeavyRanged"
+    obs["traps"] = [{"name": "SpikeTrap", "x": x, "y": y} for x, y in plates]
+    policy = HeuristicPolicy()
+    side = None
+    for age in (0, 0.05, 0.10, 0.15):
+        obs["enemies"][0]["beamFiredAgo"] = age
+        action = policy.act(obs)
+        if age == 0:
+            assert action[0] in exit_moves
+        _apply_combat_walk(obs, action)
+        position = (obs["hero"]["x"], obs["hero"]["y"])
+        assert all(math.dist(position, plate) > 100 for plate in plates[1:])
+        if exit_moves == {4, 6}:
+            assert action[0] != 0
+            lateral = position[1] - 200
+            if side is None:
+                side = math.copysign(1, lateral)
+            assert side * lateral > 1e-6, (age, action, position)
+        if age > 0 or exit_moves == {1}:
+            assert math.dist(position, plates[0]) > 100
+
+
+def test_optional_beam_rows_do_not_change_heuristic_actions():
+    obs = scene((0, -10), facing=90)
+    obs["hero"]["y"] = 254
+    obs["enemies"][0]["name"] = "HeavyRanged"
+    plain, supplied = HeuristicPolicy(), HeuristicPolicy()
+    for tick in range(8):
+        ray = {"x": -400 + tick, "y": 200, "angle": 0, "length": 1200,
+               "age": tick / 10, "phase": "active"}
+        action = plain.act(obs)
+        np.testing.assert_array_equal(supplied.act({**obs, "beams": [ray]}), action)
+        assert supplied.reflex_movement == plain.reflex_movement
+        _apply_combat_walk(obs, action)

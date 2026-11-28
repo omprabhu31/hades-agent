@@ -221,6 +221,27 @@ A poll cannot see these. `docs/game_state_reference.md` is right that nothing st
 
 `enemy.WeaponName` is the weapon he has selected, including between swings, so it is not by itself a tell.
 
+#### Rendered-ray avoidance follow-up
+
+The bridge exports a 0.15 s firing cue for the visible single-beam Brimstone shot.
+The encoder and heuristic use the same cue for regular and elite Brimstones. The
+heuristic keeps moving on the side of the initial bearing chosen by the first
+clear sidestep or trap exit, for as long as a clear step allows it. Doomstone's eight-ray volley
+needs a separate treatment. Observation schema v4 can encode optional rendered ray
+rows. Defer movement decisions based on those rows until an exporter can report the
+visible segments, including tracking, clipping and disappearance.
+
+Use multi-decision tests that advance position and facing. Handoff 037 review round 3
+found four cases to reproduce when adding ray avoidance:
+
+- Near-side target reversal with the hero at (100, 254), HeavyRanged at (100, 244)
+  and a horizontal ray from (-400, 200) with length 1200.
+- Two-decision oscillation with the hero at (-100, 310) and a same-side target
+  at (350, 210).
+- Missed turn around the endpoint when the origin moved each decision and
+  exact origin equality reset the detour.
+- Two stalled decisions blacklisting the only forward options and stranding the hero.
+
 ### Decisions
 
 Name-keyed rules, evaluated before the nearest-enemy attack. Distances are world units.

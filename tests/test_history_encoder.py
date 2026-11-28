@@ -3,9 +3,9 @@ import math
 import numpy as np
 
 from agent.env.observations import (
-    ACTION_SIZES, ATTACK_SIZE, BASE_SIZE, BREAKABLE_CUE_FIELDS, CUE_SIZE, CUE_START, ENEMY_CUE_FIELDS,
-    HAZARD_CLASSES, HERO_CUE_FIELDS, HISTORY_SIZE, HISTORY_START, MAX_BREAKABLES, MAX_ENEMIES,
-    MAX_TRAPS, OBSERVATION_SIZE, PREVIOUS_ACTIONS, HistoryEncoder, encode_attacks,
+    ACTION_SIZES, ATTACK_SIZE, BASE_SIZE, BEAM_FIELDS, BREAKABLE_CUE_FIELDS, CUE_SIZE, CUE_START, ENEMY_CUE_FIELDS,
+    HAZARD_CLASSES, HERO_CUE_FIELDS, HISTORY_SIZE, HISTORY_START, INTERACTABLE_FIELDS, MAX_BEAMS,
+    MAX_BREAKABLES, MAX_ENEMIES, MAX_TRAPS, OBSERVATION_SIZE, PREVIOUS_ACTIONS, HistoryEncoder, beam_hazards, encode_attacks,
 )
 
 HIST = HISTORY_START  # first history column
@@ -19,8 +19,8 @@ def frame(x, y, hp=50, angle=90.0, enemies=()):
 
 
 def test_sizes():
-    assert OBSERVATION_SIZE == BASE_SIZE + ATTACK_SIZE + HISTORY_SIZE + CUE_SIZE == 408
-    assert ENEMY_VEL_AT + 2 * MAX_ENEMIES + 2 == CUE_START  # dash then attack recency
+    assert OBSERVATION_SIZE == BASE_SIZE + ATTACK_SIZE + HISTORY_SIZE + CUE_SIZE == 489
+    assert ENEMY_VEL_AT + 2 * MAX_ENEMIES + 3 == CUE_START  # dash, special and attack recency
 
 
 def test_visible_cues_share_the_base_slots_and_select_the_nearest_ready_interactable():
@@ -56,7 +56,19 @@ def test_visible_cues_share_the_base_slots_and_select_the_nearest_ready_interact
     np.testing.assert_array_equal(cues[breakables_at:breakables_at + 3 * len(BREAKABLE_CUE_FIELDS)],
                                   [1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0])
     interactables_at = breakables_at + MAX_BREAKABLES * len(BREAKABLE_CUE_FIELDS)
-    np.testing.assert_allclose(cues[interactables_at:], [0.04, -0.025, 0, 1, 1])
+    np.testing.assert_allclose(cues[interactables_at:interactables_at + len(INTERACTABLE_FIELDS)], [0.04, -0.025, 0, 1, 1])
+
+
+def test_beam_fire_bit_only_encodes_single_beam_brimstones():
+    obs = frame(0, 0, enemies=[
+        {"x": 50, "y": 0, "name": "HeavyRangedSplitterMiniboss", "beamFiredAgo": 0.05},
+        {"x": 60, "y": 0, "name": "HeavyRanged", "beamFiredAgo": 0.05},
+        {"x": 70, "y": 0, "name": "HeavyRangedElite", "beamFiredAgo": 0.05},
+    ])
+    start = CUE_START + len(HERO_CUE_FIELDS) + ENEMY_CUE_FIELDS.index("beam_fire")
+    encoded = HistoryEncoder().encode(obs)
+    slots = encoded[start:start + 3 * len(ENEMY_CUE_FIELDS):len(ENEMY_CUE_FIELDS)]
+    np.testing.assert_array_equal(slots, [0, 1, 1])
 
 
 def test_old_raw_lava_bit_is_ignored_and_missing_cues_are_zero():
@@ -108,11 +120,11 @@ def test_attack_press_recency_spans_the_teacher_cooldown_and_ignores_a_hold():
 def test_dash_press_recency_spans_the_teacher_cooldown_and_ignores_a_hold():
     enc = HistoryEncoder()
     obs = frame(0, 0)
-    assert enc.encode(obs)[CUE_START - 2] == 0
+    assert enc.encode(obs)[CUE_START - 3] == 0
     history = []
     for button in [4, 4, 0, 0, 0, 0, 0, 0, 0, 4]:
         enc.record_action([0, button, 0])
-        history.append(float(enc.encode(obs)[CUE_START - 2]))
+        history.append(float(enc.encode(obs)[CUE_START - 3]))
     assert history == [1, 0.875, 0.75, 0.625, 0.5, 0.375, 0.25, 0.125, 0, 1]
     assert enc.encode(obs)[CUE_START - 1] == 0  # the attack recency slot is untouched
 
@@ -188,3 +200,36 @@ def test_unclassed_breakables_do_not_take_hazard_slots():
     with_ghosts = encode_observation({"hero": hero, "breakables": [ghost] * 6 + [barrel]})
     alone = encode_observation({"hero": hero, "breakables": [barrel]})
     assert (with_ghosts == alone).all()
+
+
+def test_drawn_beam_rows_parse_and_fill_the_hazard_block():
+    obs = frame(300, 20)
+    obs["beams"] = [
+        {"x": 100, "y": 0, "angle": 0, "length": 840, "age": 0.5, "phase": "active"},
+        {"x": 100, "y": 0, "angle": 90, "length": 840, "age": 0.1, "phase": "preview"},
+        {"x": 100, "y": 0, "angle": 0, "length": 840, "age": 0.1},  # missing phase
+    ]
+    active, preview = beam_hazards(obs)
+    assert active.end == (940, 0) and active.distance((300, 20)) == 20
+    assert not preview.active and preview.end[1] == -840
+    beam_start = OBSERVATION_SIZE - MAX_BEAMS * len(BEAM_FIELDS)
+    encoded = HistoryEncoder().encode(obs)
+    np.testing.assert_allclose(encoded[beam_start:beam_start + len(BEAM_FIELDS)],
+                               [-0.2, -0.02, 0, 1, 0.28, 0.2, 1, 1])
+    assert not encoded[beam_start + 2 * len(BEAM_FIELDS):].any()
+
+
+def test_special_press_recency_counts_the_start_of_a_hold_once():
+    from agent.env.actions import SPECIAL
+
+    enc = HistoryEncoder()
+    obs = frame(0, 0)
+    history = []
+    for _ in range(4):
+        enc.record_action([0, SPECIAL, 0])
+        history.append(enc.encode(obs)[CUE_START - 2])
+    np.testing.assert_allclose(history, [1, 8 / 9, 7 / 9, 6 / 9])
+
+
+def test_explicitly_absent_beams_decode_as_empty():
+    assert beam_hazards({"hero": {"x": 100, "y": 200}, "beams": None}) == []

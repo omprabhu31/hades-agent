@@ -1021,3 +1021,52 @@ def test_run_characters_are_exported_in_a_run_and_not_in_the_house(lua):
     # An Elysium boss in the NPCs group stays an enemy (review 028).
     assert any(e.name == "Theseus2" for e in obs.enemies.values())
     assert all(r.id != 73 for r in obs.npcs.values())
+
+
+def test_beam_fire_exports_only_the_short_visible_cue(lua):
+    lua.execute("""
+      _worldTime = 10
+      ActiveEnemies[7].Name = "HeavyRanged"
+      ActiveEnemies[7].ObjectId = 7
+      fireEnemy = ActiveEnemies[7]
+    """)
+    run_one_tick(lua)
+    lua.execute("""
+      savedFields = TableLength(fireEnemy)
+      event = FireEvent(fireEnemy, "HeavyRangedWeapon", 1, "HeavyRangedWeapon")
+      _worldTime = 10.1
+    """)
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert obs.enemies[1].beamFiredAgo == 0.1
+    assert obs.beams is None and obs.shots is None
+    assert info.shots[1].name == "HeavyRangedWeapon"
+    assert lua.eval("TableLength(fireEnemy) == savedFields and fireEnemy.beamFiredAgo == nil")
+    assert lua.eval("TableLength(event) == 4 and event.OwnerTable == fireEnemy")
+    lua.execute("_worldTime = 10.2")
+    assert lua.eval("AgentBridge.Snapshot().enemies[1].beamFiredAgo") is None
+    lua.execute("fireEnemy.IsInvisible = true")
+    fire(lua, 7, "HeavyRangedWeapon")
+    lua.eval("AgentBridge.Snapshot()")
+    lua.execute("fireEnemy.IsInvisible = false")
+    assert lua.eval("AgentBridge.Snapshot().enemies[1].beamFiredAgo") is None
+    fire(lua, 7, "HeavyRangedWeapon")
+    assert lua.eval("AgentBridge.Snapshot().enemies[1].beamFiredAgo") == 0
+    lua.execute('_worldTime = 10.4; fireEnemy.Name = "HeavyRangedSplitterMiniboss"')
+    fire(lua, 7, "HeavyRangedWeaponSplitter")
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert obs.enemies[1].beamFiredAgo is None
+    assert any(shot.name == "HeavyRangedWeaponSplitter" for shot in info.shots.values())
+
+
+@pytest.mark.parametrize("remove", ["KillEnemy(ActiveEnemies[7])", "Destroy({ Id = 7 })"])
+def test_beam_fire_cue_cleared_when_enemy_is_removed(lua, remove):
+    lua.execute("""
+      fireEnemy = ActiveEnemies[7]
+      fireEnemy.Name = "HeavyRanged"
+      fireEnemy.ObjectId = 7
+    """)
+    run_one_tick(lua)
+    fire(lua, 7, "HeavyRangedWeapon")
+    assert lua.eval("AgentBridge.BeamFired[fireEnemy]") is not None
+    lua.execute(remove)
+    assert lua.eval("AgentBridge.BeamFired[fireEnemy]") is None
