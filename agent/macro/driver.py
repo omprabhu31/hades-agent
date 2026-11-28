@@ -24,6 +24,7 @@ MAX_REPLANS = 8  # walk_planned: links dropped and paths re-planned per call
 TRAIL_STRETCH = 3.0  # walk_planned: a trail may be this many times the straight distance...
 TRAIL_SLACK = 400.0  # ...plus this much
 TRAIL_SHARE = 0.5  # walk_planned: share of the budget a trail may use before the graph is tried
+TRAIL_FAIL_COOLDOWN = 10.0  # s: a trail leg that stalled is avoided this long, then tried again
 
 
 def ring_points(tx: float, ty: float, hx: float, hy: float, radius: float = 320.0, count: int = 8):
@@ -33,7 +34,7 @@ def ring_points(tx: float, ty: float, hx: float, hy: float, radius: float = 320.
     return sorted(points, key=lambda p: (p[0] - hx) ** 2 + (p[1] - hy) ** 2)
 
 
-def _off_traps(movement: str | None, obs: dict, hx: float, hy: float) -> str | None:
+def _off_traps(movement: str | None, obs: dict, hx: float, hy: float, exit_state: dict | None = None) -> str | None:
     """The movement to send, kept off armed plates and axe sweeps in view by
     the navigator's final guard (review: a stall sidestep, or an 8-way step
     off a checked line, entered a plate's trigger). None: stand."""
@@ -41,7 +42,7 @@ def _off_traps(movement: str | None, obs: dict, hx: float, hy: float) -> str | N
     if movement is None or not zones:
         return movement
     from agent.env.navigation import _keep_off_traps  # local: agent.env imports agent.macro
-    sector = _keep_off_traps(_SECTORS.index(movement) + 1, (hx, hy), zones)
+    sector = _keep_off_traps(_SECTORS.index(movement) + 1, (hx, hy), zones, exit_state)
     return _SECTORS[sector - 1] if sector else None
 
 
@@ -126,6 +127,10 @@ class Macro:
         """
         deadline = time.monotonic() + timeout
         last_d, stall_t, stalls = None, time.monotonic(), 0
+        # One input covers a 0.05 s game step: at speed 3 a 0.05 s wall-clock
+        # hold covered 81 units, past the trap guard's 70 (review).
+        tick = 0.05 / max(1.0, self._sim_speed())
+        exit_state: dict = {}  # a kept way off a plate, across this walk's inputs (review)
         try:
             while time.monotonic() < deadline:
                 self._ensure_safe()  # sleeps below hold keys without sending input (review 026)
@@ -153,12 +158,15 @@ class Macro:
                         sign = 1 if (stalls % 2 == 0) else -1
                         side = world_dir_to_movement(-sign * (y - hy), sign * (x - hx))
                         side_end = time.monotonic() + 0.3
-                        while time.monotonic() < min(side_end, deadline):
-                            sx, sy = self.hero_xy()
-                            if sx is None:
+                        while time.monotonic() + tick <= min(side_end, deadline):
+                            sobs = self.obs()
+                            sh = sobs.get("hero") or {}
+                            sx, sy = sh.get("x"), sh.get("y")
+                            if sx is None or sy is None:
                                 break
-                            self.c.apply(Action(movement=_off_traps(side, self.obs(), sx, sy)))
-                            time.sleep(0.05)
+                            self.c.apply(Action(movement=_off_traps(side, sobs, sx, sy, exit_state)))
+                            time.sleep(tick)
+                            self.c.apply(Action())  # released while the next frame arrives (review)
                         stalls += 1
                         stall_t = time.monotonic()
                         last_d = None  # measure progress afresh from the new position
@@ -166,11 +174,20 @@ class Macro:
                 else:
                     stall_t = time.monotonic()
                 last_d = dist
-                self.c.apply(Action(movement=_off_traps(world_dir_to_movement(x - hx, y - hy), obs, hx, hy)))
-                time.sleep(0.05)
+                self.c.apply(Action(movement=_off_traps(world_dir_to_movement(x - hx, y - hy), obs, hx, hy,
+                                                        exit_state)))
+                time.sleep(tick)
             return False
         finally:
             self.c.apply(Action())
+
+    def _sim_speed(self) -> float:
+        """The game speed the bridge reports (training runs faster than 1.0)."""
+        try:
+            latest = self.bridge.latest_obs
+            return float((latest.data or {}).get("speed") or 1.0) if latest is not None else 1.0
+        except (AttributeError, TypeError, ValueError):
+            return 1.0
 
     def _ensure_safe(self) -> None:
         check = getattr(self.c, "ensure_safe", None)
@@ -412,7 +429,7 @@ class Macro:
     def new_visit(self) -> None:
         """Forget per-visit walking memory; the run loop calls this on every
         room change (review: a later visit at the same depth kept it)."""
-        self._failed_trail_cells = set()
+        self._failed_trail_cells = {}  # cell -> time a trail leg stalled there
         self._trail_visit = None
 
     def _walk_trail(self, room: str, x: float, y: float, radius: float, deadline: float,
@@ -445,9 +462,17 @@ class Macro:
         # through them are not offered again, other stretches from the same
         # start still are (review: a whole anchor was blacklisted).
         failed = self._failed_trail_cells
+        # A stall is held against its cell only for a while: a passing enemy
+        # can block a corridor that is the only way (review); with no route
+        # left, the stalled cells are tried again.
+        cooling = {c for c, at in failed.items() if time.monotonic() - at < TRAIL_FAIL_COOLDOWN}
+        limit = TRAIL_STRETCH * math.dist((hx, hy), (x, y)) + TRAIL_SLACK
+        hazards = walkgraph.hazard_cells(obs)
         route = walkgraph.trail_route(trails, (hx, hy), (x, y), goal_radius=max(radius, 120.0),
-                                      blocked=walkgraph.hazard_cells(obs) | failed, reverse=reverse,
-                                      max_length=TRAIL_STRETCH * math.dist((hx, hy), (x, y)) + TRAIL_SLACK)
+                                      blocked=hazards | cooling, reverse=reverse, max_length=limit)
+        if not route and cooling:
+            route = walkgraph.trail_route(trails, (hx, hy), (x, y), goal_radius=max(radius, 120.0),
+                                          blocked=hazards, reverse=reverse, max_length=limit)
         if not route:
             return False
         trail_deadline = time.monotonic() + share * max(0.0, deadline - time.monotonic())
@@ -479,7 +504,7 @@ class Macro:
             limit = 6.0 if final else 2.5
             if not self.walk_to(wx, wy, radius=radius if final else 30, timeout=min(limit, remaining)):
                 if remaining >= limit and not final:
-                    failed.add(walkgraph.cell(wx, wy))  # a full try, not a budget cut short (review)
+                    failed[walkgraph.cell(wx, wy)] = time.monotonic()  # a full try, not a budget cut short (review)
                 return False
         return True
 

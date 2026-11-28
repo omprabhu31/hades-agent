@@ -565,15 +565,12 @@ def test_a_stalled_trail_leaves_the_graph_time_and_is_not_offered_again(monkeypa
     assert macro.walk_planned(625, 400, radius=30, total_timeout=25.0)  # the graph still had time
     assert position == [625.0, 400.0] and clock[0] < 25.0
     first = len(trail_tries)
+    # Within the cooldown, with no other trail, the stalled way is tried again
+    # rather than given up for the visit (review: a passing enemy had blocked
+    # the only corridor).
     position[:] = [25.0, 400.0]
-    clock[0] = 100.0
+    clock[0] += 1.0
     assert macro.walk_planned(625, 400, radius=30, total_timeout=25.0)
-    assert len(trail_tries) == first  # the stalled stretch was not chosen again this visit
-    # A later visit (another depth) may use it again (review).
-    macro.obs = lambda: {"room": {"name": "Room", "biome": "Tartarus", "depth": 9}}
-    position[:] = [25.0, 400.0]
-    clock[0] = 200.0
-    macro.walk_planned(625, 400, radius=30, total_timeout=25.0)
     assert len(trail_tries) > first
 
 
@@ -786,3 +783,76 @@ def test_with_a_graph_route_the_trail_gets_only_half_the_budget(monkeypatch):
     macro.hero_xy = lambda: tuple(position)
     macro.walk_planned(625, 400, radius=30, total_timeout=25.0)
     assert trail_ends and max(trail_ends) <= 12.5 + 1e-9  # never past half of the 25 s
+
+
+def test_a_stalled_leg_is_avoided_for_a_while_when_another_route_exists(monkeypatch):
+    import agent.macro.driver as driver
+    to_a = [(0.0, 0.0)] + [(0.0, float(y)) for y in range(85, 426, 85)]  # stalls at its first leg
+    to_b = [(0.0, 0.0)] + [(float(x), float(x)) for x in range(60, 301, 60)] + [(300.0, 425.0), (0.0, 425.0)]
+    position = [0.0, 0.0]
+    clock = [0.0]
+    tried_a = []
+
+    def walk_to(x, y, radius=90.0, timeout=10.0, until=None):
+        if x == 0.0 and 0 < y < 425:
+            tried_a.append(y)
+            clock[0] += timeout
+            return False
+        position[:] = [x, y]
+        return True
+
+    macro = _trail_macro(monkeypatch, [to_a, to_b], {}, {"room": {"name": "Room", "biome": "Asphodel"}}, walk_to)
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    macro.hero_xy = lambda: tuple(position)
+    assert not macro._walk_trail("Room", 0.0, 425.0, 30.0, clock[0] + 100.0)
+    assert len(tried_a) == 1
+    position[:] = [0.0, 0.0]
+    clock[0] += 1.0  # within the cooldown: the other way
+    macro._walk_trail("Room", 0.0, 425.0, 30.0, clock[0] + 100.0)
+    assert len(tried_a) == 1
+    position[:] = [0.0, 0.0]
+    clock[0] += driver.TRAIL_FAIL_COOLDOWN  # after it: the short way again
+    macro._walk_trail("Room", 0.0, 425.0, 30.0, clock[0] + 100.0)
+    assert len(tried_a) == 2
+
+
+def test_at_training_speed_each_walk_input_is_one_game_step(monkeypatch):
+    # Review (Codex): at speed 3 a 0.05 s hold covered 81 units, past the
+    # trap guard's 70-unit step.
+    import math
+    import agent.macro.driver as driver
+    from agent.macro.rules import _SECTORS
+    for speed in (1.0, 3.0):
+        plate = (0.0, 180.0)
+        hero = {"x": 0.0, "y": 0.0}
+        obs = {"hero": hero, "traps": [{"name": "SpikeTrap", "x": plate[0], "y": plate[1], "disabled": False}]}
+        macro = Macro.__new__(Macro)
+        macro.obs = lambda: obs
+        macro.hero_xy = lambda: (hero["x"], hero["y"])
+        macro._sim_speed = lambda: speed
+        held = [None]
+
+        class C:
+            def apply(self, action):
+                held[0] = action.movement
+
+            def tap(self, *a, **k):
+                pass
+
+        macro.c = C()
+        clock = [0.0]
+        closest = [math.inf]
+
+        def sleep(s):
+            clock[0] += s
+            if held[0] is not None:
+                k = _SECTORS.index(held[0])
+                step = 540.0 * speed * s  # game units per wall second at this speed
+                hero["x"] = min(0.0, hero["x"] + math.cos(k * math.pi / 4) * step)  # a wall east of x = 0
+                hero["y"] -= math.sin(k * math.pi / 4) * step
+            closest[0] = min(closest[0], math.dist((hero["x"], hero["y"]), plate))
+
+        monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(driver.time, "sleep", sleep)
+        macro.walk_to(500.0, 0.0, radius=30, timeout=4.0)
+        assert closest[0] > 100, (speed, closest[0])
