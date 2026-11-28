@@ -581,3 +581,34 @@ def test_keeps_circling_meg_through_the_beam_volleys():
     assert all(moves)  # never standing in line
     assert min(distances) > 150  # circling her, not walking into her
     assert policy._beam_left == 40 - 13  # counted every decision, the cue decision included
+
+def test_swings_at_meg_in_reach_between_orbit_steps_and_a_wall_reverses_the_orbit():
+    import math as _m
+    policy = HeuristicPolicy()
+    hero = {"x": 0.0, "y": 0.0, "angle": 0.0, "hp": 50}
+    meg = {"id": 1, "name": "Harpy", "boss": True, "x": 200.0, "y": 0.0,
+           "windup": {"name": "FuryBeamCharge", "ago": 0.3}}
+    policy.act({"hero": dict(hero), "enemies": [dict(meg)]})
+    meg["windup"] = None
+    presses = 0
+    for _ in range(20):
+        move, button, _aim = (int(v) for v in policy.act({"hero": dict(hero), "enemies": [dict(meg)]}))
+        presses += button == ATTACK
+        if move:
+            angle = (move - 1) * 45.0
+            hero["angle"] = angle
+            hero["x"] += 40 * _m.cos(_m.radians(angle))
+            hero["y"] -= 40 * _m.sin(_m.radians(angle))
+    assert presses >= 2  # still swinging at her during the volleys
+
+    # A wall: the orbit makes no progress, so it reverses instead of pinning.
+    policy = HeuristicPolicy()
+    hero = {"x": 0.0, "y": 0.0, "angle": 0.0, "hp": 50}
+    meg = {"id": 1, "name": "Harpy", "boss": True, "x": 600.0, "y": 0.0,
+           "windup": {"name": "FuryBeamCharge", "ago": 0.3}}
+    policy.act({"hero": dict(hero), "enemies": [dict(meg)]})
+    meg["windup"] = None
+    first = int(policy.act({"hero": dict(hero), "enemies": [dict(meg)]})[0])
+    second = int(policy.act({"hero": dict(hero), "enemies": [dict(meg)]})[0])  # did not move
+    assert first in (3, 7) and second in (3, 7) and first != second
+    assert policy.reflex_movement  # unstick yields to the orbit

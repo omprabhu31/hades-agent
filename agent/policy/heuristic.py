@@ -219,6 +219,7 @@ class HeuristicPolicy:
         self._bolt_origins: dict = {}
         self._beam_left = 0
         self._beam_from: tuple | None = None
+        self._orbit_move = 0
         self._strafe_side = 1
         self._strafed = False
         self._skirt: tuple[int, tuple[float, float]] | None = None  # (sense, zone) while going round a plate
@@ -524,16 +525,31 @@ class HeuristicPolicy:
         """Through Meg's volleys (each re-aimed at the hero), keep moving
         round her in one sense. Counted on every decision after the cue;
         a reflex (lunge, whirl, the beam's own dash) keeps its movement, and
-        the trap filter still applies afterwards (review)."""
+        the trap filter still applies afterwards (review).
+
+        Not when a swing is ready and she is in reach: the swing needs him
+        facing her (45 degrees) and the orbit turns him away, so the
+        ordinary decision (turn, swing) runs; the orbit fills the recovery
+        between swings. It counts as a reflex, so UnstickPolicy cannot turn
+        it into a walk along her firing line; a wall reverses the orbit."""
         self._beam_left -= 1
-        if self.reflex_movement or button == DASH or position is None:
+        if self.reflex_movement or button in (DASH, ATTACK) or position is None:
             return movement
         source = next((e for e in obs.get("enemies", [])
                        if (e.get("id"), e.get("name")) == self._beam_from and unit_position(e) is not None), None)
         if source is None:
             return movement
+        distance = math.hypot(source["x"] - position[0], source["y"] - position[1])
+        if distance <= self.config.attack_range and self._attack_cooldown <= 1:
+            return movement  # a swing is due: let the ordinary decision face her
+        if (self.infer_stalls and self._orbit_move and self._previous_move == self._orbit_move
+                and self._previous_position is not None
+                and math.dist(position, self._previous_position) < 5):
+            self._strafe_side = -self._strafe_side  # a wall stopped the orbit
         bearing = math.atan2(-(source["y"] - position[1]), source["x"] - position[0])
-        return aim_sector(bearing + self._strafe_side * math.pi / 2) + 1
+        self._orbit_move = aim_sector(bearing + self._strafe_side * math.pi / 2) + 1
+        self.reflex_movement = True
+        return self._orbit_move
 
     def _keep_off_traps(self, movement: int, position: tuple[float, float] | None, obs: dict) -> int:
         """Movement filter for armed plates and axes: step off one the hero
