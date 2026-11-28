@@ -399,3 +399,16 @@ def test_the_door_budget_starts_afresh_on_each_visit(monkeypatch, tmp_path):
     assert not any("cannot reach a door" in line for line in printed)
     _, printed = _run_loop_on(monkeypatch, tmp_path, [(100 * k, lit) for k in range(1, 8)])
     assert any("cannot reach a door" in line for line in printed)  # six misses in one visit still stop
+
+
+def test_a_shop_reopening_does_not_use_the_door_budget(monkeypatch, tmp_path):
+    # Review (Codex): one reopening plus five door misses must not end a room
+    # whose sixth door attempt would succeed.
+    shop, clear = _scene("A_Combat15", 5, ["Store"]), _scene("A_Combat15", 5, [])
+    lit = {**clear, "doors": [{"x": 900, "y": 0, "lit": True, "reward": "Boon"}]}
+    # The fake loop reads the last frame twice more: three lit frames at the
+    # end make five door misses in all.
+    frames = [(100, shop), (200, clear), (300, shop), (400, clear), (500, lit), (600, lit), (700, lit)]
+    calls, printed = _run_loop_on(monkeypatch, tmp_path, frames)
+    assert calls.count("esc") == 2
+    assert not any("stopping" in line and ("door" in line or "shop" in line) for line in printed)

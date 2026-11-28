@@ -101,7 +101,7 @@ DIALOG_TOP_CHOICE = (960, 813)  # 1920x1080 UI: the first option of a three-choi
 CLOSE_SCREENS = frozenset({"Store", "SellTraitMenu", "Market"})
 CLOSE_SETTLE_FRAMES = 10  # 0.5 s: a frame this soon after an Esc may predate it (review: a second Esc pauses)
 MAX_CLOSE_RETRIES = 10    # Esc sent to a shop that never closed, before the run stops
-MAX_SHOP_REOPENINGS = 5   # a shop opened again this many times in one room visit ends the run
+MAX_SHOP_REOPENINGS = 5   # reopenings allowed in one room visit; the next one ends the run
 
 
 def overlay_response(screens) -> str:
