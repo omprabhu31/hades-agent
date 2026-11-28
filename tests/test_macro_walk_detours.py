@@ -1711,15 +1711,36 @@ def test_open_floor_route_legs_do_not_settle_between_walks(monkeypatch):
     assert state["clock"] < 1600 / 540 * 1.6, state["clock"]  # walking pace, not a settle per leg
 
 
-@pytest.mark.parametrize("plate_x", [180.0, 200.0])
-def test_a_turn_with_a_key_held_is_checked_along_the_whole_way_ahead(monkeypatch, plate_x):
-    # Review (Antigravity): at 3x the turn check looked only at the frame's
-    # position and the far end of the held direction; a plate between them
-    # was missed (100.8 from its centre).
-    macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=0.05, transport=0.06,
-                                plate=(plate_x, 157.0), start=(-500.0, 0.0))
-    macro.walk_to(0.0, 75.0, radius=20, timeout=5.0)
-    assert state["closest"] > 100, state["closest"]
+def test_the_overshoot_check_covers_the_whole_way_ahead():
+    # Review (Antigravity, Codex): checking only the frame's position and the
+    # far end of the held direction missed a plate in between at 3x.
+    from agent.macro.driver import _overshoot_hits, _reach_hits
+    obs = {"traps": [{"name": "SpikeTrap", "x": 180.0, "y": 157.0, "disabled": False}]}
+    assert not _reach_hits(obs, 0.0, 0.0, "down", 3.0) and not _reach_hits(obs, 363.6, 0.0, "down", 3.0)
+    assert _overshoot_hits(obs, 0.0, 0.0, "right", "down", 3.0)
+
+
+def test_straight_route_legs_with_a_trap_far_off_the_way_keep_walking_pace(monkeypatch):
+    # Review (Antigravity): with any trap in view, settling every leg made a
+    # 40-leg route 2.8x slower at 1x and timed out longer ones.
+    macro, state = _plate_world(monkeypatch, speed=1.0, rate=540.0, captures_every=1 / 60, transport=0.005,
+                                plate=(1000.0, 600.0))
+    for x in range(40, 1601, 40):
+        macro.walk_to(float(x), 0.0, radius=20, timeout=2.5)
+    assert state["pos"][0] > 1500, state["pos"]
+    assert state["clock"] < 1600 / 540 * 1.6, state["clock"]
+
+
+def test_a_route_bend_settles_before_the_next_leg(monkeypatch):
+    # Review (Codex): at 1x with 20 Hz captures and 60 ms delivery, skipping
+    # the settle at a trap-free bend let a stale frame show the waypoint
+    # reached while he was a row past it.
+    import math
+    macro, state = _plate_world(monkeypatch, speed=1.0, rate=540.0, captures_every=0.05, transport=0.06,
+                                plate=(0.0, 5000.0), traps=False)
+    assert macro.walk_to(400.0, 0.0, radius=20, timeout=5.0)
+    assert macro.walk_to(400.0, 300.0, radius=20, timeout=5.0)
+    assert math.dist(state["pos"], (400.0, 300.0)) < 60, state["pos"]
 
 
 def test_a_turn_settle_at_speed_3_does_not_use_up_the_sidestep(monkeypatch):
@@ -1774,4 +1795,14 @@ def test_codex_turn_replay_keeps_out_of_the_plate(monkeypatch):
     macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=1 / 60, transport=0.06,
                                 plate=(222.0, 276.0))
     macro.walk_to(199.0, 128.0, radius=20, timeout=5.0)
+    assert state["closest"] > 100, state["closest"]
+
+
+def test_a_hold_that_expires_near_a_trap_settles_before_the_next_input(monkeypatch):
+    # Review (Antigravity): a hold released on its budget near a trap was
+    # followed by an unchecked hold decided on a pre-release frame (92.8 from
+    # a plate at (20, 200)).
+    macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=0.05, transport=0.06,
+                                plate=(20.0, 200.0), start=(-500.0, 0.0))
+    macro.walk_to(0.0, 75.0, radius=20, timeout=5.0)
     assert state["closest"] > 100, state["closest"]

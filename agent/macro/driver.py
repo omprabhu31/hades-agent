@@ -64,6 +64,20 @@ def walk_reach(speed: float) -> float:
     return WALK_FASTEST * max(1.0, speed) * SETTLE_LATENCY + WALK_REACH
 
 
+def _overshoot_hits(obs: dict, px: float, py: float, held: str | None, movement: str | None, speed: float) -> bool:
+    """Whether he, possibly carried past (px, py) along `held` by frames in
+    flight and the hold, could reach a trap by walking `movement` from any
+    point of that way: sampled every TURN_SAMPLE units (review)."""
+    if held is None or movement is None:
+        return False
+    k = _SECTORS.index(held)
+    ahead = walk_reach(speed) - 70.0  # in flight and held, without the guard's step
+    n = max(1, math.ceil(ahead / TURN_SAMPLE))
+    return any(_reach_hits(obs, px + math.cos(k * math.pi / 4) * ahead * i / n,
+                           py - math.sin(k * math.pi / 4) * ahead * i / n, movement, speed)
+               for i in range(0, n + 1))
+
+
 def _reach_hits(obs: dict, hx: float, hy: float, movement: str | None, speed: float = 1.0) -> bool:
     """Whether walking `movement` from (hx, hy) could reach an armed trap zone
     in view before the next decision: within the unchecked distance plus the
@@ -251,12 +265,23 @@ class Macro:
                     return None
                 if seen["hold_until"] is not None:
                     self.c.apply(Action())
+                    near = any(math.hypot(lx - zx, ly - zy) - zr < 2 * walk_reach(seen["speed"])
+                               for zx, zy, zr in walkgraph.trap_zones(seen.get("last_obs") or {})
+                               for lx, ly in [seen.get("last_pos") or (math.inf, math.inf)])
                     seen["hold_until"], seen["hitch"], seen["held"] = None, time.monotonic(), None  # released
+                    if near and not settling:
+                        # Released on a stale frame near traps: decide again
+                        # only from a frame after the stop (review: the next
+                        # unchecked hold started from a pre-release frame).
+                        settle_after_release()
                 time.sleep(0.005 if settling else 0.01)
                 return None
             if seen["settle"] is not None:
                 seen["moved_at"] = None  # settled: he is at rest where this frame shows him
             seen["frame"], seen["captured"], seen["settle"] = frame, captured, None
+            hero = obs.get("hero") or {}
+            if hero.get("x") is not None and hero.get("y") is not None:
+                seen["last_obs"], seen["last_pos"] = obs, (hero["x"], hero["y"])
             return obs
 
         def settle_after_release() -> None:
@@ -280,15 +305,7 @@ class Macro:
                 # trap, stop and settle before turning (review: overshooting
                 # a route bend under late frames, the first step of the next
                 # leg came 94 units from a plate).
-                k = _SECTORS.index(held)
-                ahead = walk_reach(seen["speed"]) - 70.0  # in flight and held, without the guard's step
-                # Every point he may be at along the held direction, sampled
-                # closer than a zone's reach width (review: only the two ends
-                # left a 100-unit blind spot at speed 3).
-                n = max(1, math.ceil(ahead / TURN_SAMPLE))
-                if any(_reach_hits(obs, px + math.cos(k * math.pi / 4) * ahead * i / n,
-                                   py - math.sin(k * math.pi / 4) * ahead * i / n, movement, seen["speed"])
-                       for i in range(1, n + 1)):
+                if _overshoot_hits(obs, px, py, held, movement, seen["speed"]):
                     self.c.apply(Action())
                     seen["hold_until"], seen["held"] = None, None
                     settle_after_release()
@@ -315,7 +332,7 @@ class Macro:
             seen["hold_until"] = None if movement is None else hold_until
             seen["held"] = movement
             if movement is not None:
-                seen["moved_at"] = time.monotonic()
+                seen["moved_at"], seen["last_held"] = time.monotonic(), movement
             limit = min(time.monotonic() + tick, hold_until if movement is not None else end, end)
             left = limit - time.monotonic()
             if left > 0:
@@ -327,11 +344,25 @@ class Macro:
         # (review: the next leg's first step came 94 units from a plate).
         released = self.__dict__.get("_walk_released_at")
         if released is not None and time.monotonic() - released < 1.0:
-            obs0, frame0, _, received0 = self._snapshot()
-            # Only where a trap is in view: on open floor the late frames
-            # cost nothing (review: settling every leg of a planned route
-            # made it 3-10x slower).
-            if frame0 is not None and walkgraph.trap_zones(obs0):
+            obs0, frame0, speed0, received0 = self._snapshot()
+            hero0 = obs0.get("hero") or {}
+            hx0, hy0 = hero0.get("x"), hero0.get("y")
+            prev = self.__dict__.get("_walk_released_held")
+            # Only when the overshoot along the previous walk's direction could
+            # bring a trap within reach of this walk's heading (review: with
+            # any trap in view, settling every leg of a planned route made it
+            # 3-6x slower and ran out its budget). With no known direction or
+            # position, any trap in view counts.
+            if hx0 is None or hy0 is None or prev is None:
+                risky = bool(walkgraph.trap_zones(obs0))
+            else:
+                heading = world_dir_to_movement(x - hx0, y - hy0)
+                # A bend in a planned route settles too, traps or not: from a
+                # stale frame an overshot waypoint looked reached, the next
+                # leg stalled, and the route's link was dropped (review). A
+                # straight leg keeps walking.
+                risky = heading != prev or _overshoot_hits(obs0, hx0, hy0, prev, heading, speed0 or 1.0)
+            if frame0 is not None and risky:
                 seen["frame"] = frame0
                 seen["settle"] = {"last": frame0, "prev": None, "released": released, "received": received0}
         try:
@@ -440,6 +471,7 @@ class Macro:
             return False
         finally:
             self.c.apply(Action())
+            self._walk_released_held = seen.get("last_held")
             if seen["settle"] is not None:
                 self._walk_released_at = seen["settle"]["released"]  # still settling
             elif seen.get("moved_at") is not None:
