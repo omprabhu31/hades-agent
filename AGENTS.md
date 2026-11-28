@@ -58,12 +58,12 @@ The lead asks the user through the host's interactive question tool, not in plai
 - Record a video clip of each training iteration/episode as visible, measurable evidence of improvement (user instruction, 2026-11-26).
 - If Claude is about to run out of usage, it hands the lead to Grok first, with `collab/STATUS.md` and a lead handoff in `collab/handoffs/` current enough to resume from (user instruction, 2026-11-26).
 - Save every training run separately with its results, parameters and everything associated with it (user instruction, 2026-11-26).
-- Subagent models, always (user instruction, 2026-11-27):
-  - Codex: GPT-6.2 Sol, high effort.
-  - Grok: Grok 4.7, high effort.
+- Subagent models, always (user instruction, 2026-11-27; Codex, Grok and Claude efforts changed to medium, user instruction, 2026-11-28):
+  - Codex: GPT-6.2 Sol, medium effort.
+  - Grok: Grok 4.7, medium effort.
   - Cursor: Composer 2.5.
   - Antigravity: Gemini 4 Hydrogen, high effort.
-  - Claude: Opus 5.5, high effort.
+  - Claude: Opus 5.5, medium effort.
 - Claude cannot read its own usage limits, so it keeps `collab/STATUS.md`, `collab/LOG.md` and the lead handoff current after every milestone during long autonomous work, so that a usage cut-off loses at most one step (user instruction, 2026-11-27: save state when near the limit).
 - Clips cover each room visit end to end: entering the room, combat, the reward and leaving through the door, not combat alone (user instruction, 2026-11-28).
 - After combat the agent does not walk to dropped Bloodstones; the game returns them on leaving the room (user instruction, 2026-11-28).
