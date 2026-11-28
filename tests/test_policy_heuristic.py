@@ -612,3 +612,18 @@ def test_swings_at_meg_in_reach_between_orbit_steps_and_a_wall_reverses_the_orbi
     second = int(policy.act({"hero": dict(hero), "enemies": [dict(meg)]})[0])  # did not move
     assert first in (3, 7) and second in (3, 7) and first != second
     assert policy.reflex_movement  # unstick yields to the orbit
+
+
+def test_a_trap_redirected_orbit_step_into_a_wall_still_reverses():
+    policy = HeuristicPolicy()
+    hero = {"x": 0.0, "y": 0.0, "angle": 0.0, "hp": 50}
+    meg = {"id": 1, "name": "Harpy", "boss": True, "x": 600.0, "y": 0.0,
+           "windup": {"name": "FuryBeamCharge", "ago": 0.3}}
+    # A plate straight north: the orbit's north step is turned aside.
+    plate = {"name": "SpikeTrap", "x": 0.0, "y": -150.0, "disabled": False}
+    obs = lambda: {"hero": dict(hero), "enemies": [dict(meg)], "traps": [dict(plate)]}
+    policy.act(obs())
+    meg["windup"] = None
+    first = int(policy.act(obs())[0])
+    second = int(policy.act(obs())[0])  # the redirected step hit a wall: no movement
+    assert first != 3 and second != first  # it noticed and changed course

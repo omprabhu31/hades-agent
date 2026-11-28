@@ -220,6 +220,7 @@ class HeuristicPolicy:
         self._beam_left = 0
         self._beam_from: tuple | None = None
         self._orbit_move = 0
+        self._orbited = False
         self._strafe_side = 1
         self._strafed = False
         self._skirt: tuple[int, tuple[float, float]] | None = None  # (sense, zone) while going round a plate
@@ -246,6 +247,7 @@ class HeuristicPolicy:
         self.reflex_movement = False
         self._strafed = False
         movement, button, aim = self._choose(raw_obs, hero, hud, position)
+        self._orbited = False
         if self._beam_left > 0:
             movement = self._circle_beam_source(movement, button, raw_obs, position)
         if button != DASH:
@@ -253,6 +255,8 @@ class HeuristicPolicy:
             movement = self._keep_off_traps(movement, position, raw_obs)
             if self._strafe_move and chosen == self._strafe_move:
                 self._strafe_move = movement  # the wall check compares the move actually sent (review)
+            if self._orbited:
+                self._orbit_move = movement  # likewise for the orbit round Meg (review)
         self._previous_position = position
         self._previous_move = int(movement)
         self._damage_steps = max(0, self._damage_steps - 1)
@@ -354,6 +358,8 @@ class HeuristicPolicy:
         self._previous_move = int(movement)
         if self._strafed:
             self._strafe_move = int(movement)  # the strafe's wall check compares the move sent (review)
+        if self._orbited:
+            self._orbit_move = int(movement)
 
     def note_applied_button(self, button: int) -> None:
         """The env sent a different button (the navigator's gap dash): track
@@ -549,6 +555,7 @@ class HeuristicPolicy:
         bearing = math.atan2(-(source["y"] - position[1]), source["x"] - position[0])
         self._orbit_move = aim_sector(bearing + self._strafe_side * math.pi / 2) + 1
         self.reflex_movement = True
+        self._orbited = True
         return self._orbit_move
 
     def _keep_off_traps(self, movement: int, position: tuple[float, float] | None, obs: dict) -> int:
