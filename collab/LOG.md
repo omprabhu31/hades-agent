@@ -164,3 +164,6 @@
 - 2026-11-28 (Claude): room geometry (030) signed off by Antigravity and Grok; Grok's doc corrections added (remaining combat overlaps: 70% exits, 2% dashes, 27% unexplained; pots, lava and traps omitted from the export). Clips: Codex re-checking d988fc4; Grok checking d5e7440.
 - 2026-11-28 (Claude): room clips: Codex SIGN OFF on d17907f (its should-fix test added); Grok checking 7976690..d17907f.
 - 2026-11-28 (Claude): room clips and run budgets signed off by Codex and Grok at 098e188 (chain 60ac88d..098e188). Signed-off work this round: Bloodstones skipped, clips, timing fix, room geometry research. Open from the user's feedback: walk planner on the geometry (030 follow-up), Brimstone beam (031), heavy attack (032), combat guard step at speed boons (033); next live session: diagonal pulses (036), re-baseline (035).
+
+## 2026-11-28 (Claude, lead)
+- User asked to start all offline work. Delegated to Codex (GPT-6.2 Sol, medium, separate worktrees): handoff 037 (beams, ranged closing, heavy attack, combat guard step; tasks 031-033) and handoff 038 (walk planner on the room geometry; 030 follow-up). Reviews by Grok and Antigravity when they report.
