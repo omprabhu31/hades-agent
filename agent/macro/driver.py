@@ -147,13 +147,22 @@ class Macro:
                             self.c.tap("attack", hold_s=0.06)
                             time.sleep(0.25)
                             self._ensure_safe()
-                        # Sidestep 90 degrees, alternating sides on repeated stalls.
+                        # Sidestep 90 degrees, alternating sides on repeated stalls,
+                        # in short inputs each checked from a fresh position: a
+                        # 0.3 s hold covers more than the guard's step (review).
                         sign = 1 if (stalls % 2 == 0) else -1
                         side = world_dir_to_movement(-sign * (y - hy), sign * (x - hx))
-                        self.c.apply(Action(movement=_off_traps(side, obs, hx, hy)))
-                        time.sleep(max(0.0, min(0.3, deadline - time.monotonic())))
+                        side_end = time.monotonic() + 0.3
+                        while time.monotonic() < min(side_end, deadline):
+                            sx, sy = self.hero_xy()
+                            if sx is None:
+                                break
+                            self.c.apply(Action(movement=_off_traps(side, self.obs(), sx, sy)))
+                            time.sleep(0.05)
                         stalls += 1
                         stall_t = time.monotonic()
+                        last_d = None  # measure progress afresh from the new position
+                        continue  # re-read the position before the next forward input
                 else:
                     stall_t = time.monotonic()
                 last_d = dist
@@ -400,6 +409,12 @@ class Macro:
                 return False
         return False
 
+    def new_visit(self) -> None:
+        """Forget per-visit walking memory; the run loop calls this on every
+        room change (review: a later visit at the same depth kept it)."""
+        self._failed_trail_cells = set()
+        self._trail_visit = None
+
     def _walk_trail(self, room: str, x: float, y: float, radius: float, deadline: float,
                     share: float = TRAIL_SHARE) -> bool:
         """Follow a stretch of the hero's own walked trail towards (x, y), as
@@ -424,16 +439,17 @@ class Macro:
         # again (review: take_door retries re-picked the same stalled stretch).
         visit = (room, here.get("depth"))
         if self.__dict__.get("_trail_visit") != visit:
-            # A new room visit (the Macro lives for the whole session):
-            # forget stalls from earlier visits (review).
-            self._trail_visit, self._failed_trail_anchors = visit, set()
-        failed = self._failed_trail_anchors
+            self.new_visit()
+            self._trail_visit = visit
+        # Cells where a trail leg stalled after a full try this visit: routes
+        # through them are not offered again, other stretches from the same
+        # start still are (review: a whole anchor was blacklisted).
+        failed = self._failed_trail_cells
         route = walkgraph.trail_route(trails, (hx, hy), (x, y), goal_radius=max(radius, 120.0),
-                                      blocked=walkgraph.hazard_cells(obs), reverse=reverse, avoid_anchors=failed,
+                                      blocked=walkgraph.hazard_cells(obs) | failed, reverse=reverse,
                                       max_length=TRAIL_STRETCH * math.dist((hx, hy), (x, y)) + TRAIL_SLACK)
         if not route:
             return False
-        anchor = walkgraph.cell(*route[0])
         trail_deadline = time.monotonic() + share * max(0.0, deadline - time.monotonic())
         # The saved trail is already thinned to about 40 units: every point is
         # a leg, so no corner is cut (review); the anchor is skipped when the
@@ -460,9 +476,10 @@ class Macro:
             here_xy = self.hero_xy()
             if remaining <= 0 or here_xy[0] is None or not clear(here_xy, (wx, wy)):
                 return False
-            if not self.walk_to(wx, wy, radius=radius if final else 30,
-                                timeout=min(6.0 if final else 2.5, remaining)):
-                failed.add(anchor)
+            limit = 6.0 if final else 2.5
+            if not self.walk_to(wx, wy, radius=radius if final else 30, timeout=min(limit, remaining)):
+                if remaining >= limit and not final:
+                    failed.add(walkgraph.cell(wx, wy))  # a full try, not a budget cut short (review)
                 return False
         return True
 

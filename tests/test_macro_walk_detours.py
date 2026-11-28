@@ -276,6 +276,9 @@ def _run_loop_on(monkeypatch, tmp_path, frames):
         def interact(self):
             calls.append("interact")
 
+        def new_visit(self):
+            printed.append("new_visit")  # kept out of the input calls
+
         def __getattr__(self, name):
             return lambda *a, **k: None
 
@@ -675,3 +678,111 @@ def test_a_trail_gets_the_whole_budget_when_the_graph_has_no_route(monkeypatch):
     # The route ends within 120 of the goal: seven legs and the approach at
     # 0.2 s each, 1.6 s, more than half the 2 s budget but within all of it.
     assert macro.walk_planned(400.0, 0.0, radius=30, total_timeout=2.0)
+
+
+def test_a_stall_sidestep_with_a_moving_hero_never_enters_a_plate(monkeypatch):
+    # Review (Codex): a plate 180 south passed the 70-unit check, but a 0.3 s
+    # hold covers about 160 units.
+    import math
+    import agent.macro.driver as driver
+    from agent.macro.rules import _SECTORS
+    plate = (0.0, 180.0)
+    hero = {"x": 0.0, "y": 0.0}
+    obs = {"hero": hero, "traps": [{"name": "SpikeTrap", "x": plate[0], "y": plate[1], "disabled": False}]}
+    macro = Macro.__new__(Macro)
+    macro.obs = lambda: obs
+    macro.hero_xy = lambda: (hero["x"], hero["y"])
+    held = [None]
+
+    class C:
+        def apply(self, action):
+            held[0] = action.movement
+
+        def tap(self, *a, **k):
+            pass
+
+    macro.c = C()
+    clock = [0.0]
+    closest = [math.inf]
+
+    def sleep(s):
+        s = max(s, 0.05)
+        clock[0] += s
+        if held[0] is not None:
+            k = _SECTORS.index(held[0])
+            dx, dy = math.cos(k * math.pi / 4), -math.sin(k * math.pi / 4)
+            step = 540.0 * s  # about 27 units per 0.05 s frame
+            hero["x"] = min(0.0, hero["x"] + dx * step)  # a wall east of x = 0
+            hero["y"] += dy * step
+        closest[0] = min(closest[0], math.dist((hero["x"], hero["y"]), plate))
+
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(driver.time, "sleep", sleep)
+    macro.walk_to(500.0, 0.0, radius=30, timeout=4.0)
+    assert closest[0] > 100, closest[0]
+
+
+def test_a_stalled_leg_does_not_block_another_route_from_the_same_start(monkeypatch):
+    # Review (Codex): the whole anchor was blacklisted, so a stall towards a
+    # pickup hid a valid trail to the exit.
+    import agent.macro.driver as driver
+    # Points 85 apart: the shared start is the only anchor within 80 of him.
+    to_pickup = [(0.0, 0.0)] + [(0.0, float(y)) for y in range(85, 426, 85)]
+    to_exit = [(0.0, 0.0)] + [(float(x), 0.0) for x in range(85, 426, 85)]
+    position = [0.0, 0.0]
+    clock = [0.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    went = []
+
+    def walk_to(x, y, radius=90.0, timeout=10.0, until=None):
+        went.append((round(x), round(y)))
+        if y >= 80:  # the pickup's way stalls at its second leg
+            clock[0] += timeout
+            return False
+        position[:] = [x, y]
+        return True
+
+    macro = _trail_macro(monkeypatch, [to_pickup, to_exit], {}, {"room": {"name": "Room", "biome": "Tartarus"}},
+                         walk_to)
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    macro.hero_xy = lambda: tuple(position)
+    assert not macro._walk_trail("Room", 0.0, 425.0, 30.0, 100.0)
+    position[:] = [0.0, 0.0]
+    assert macro._walk_trail("Room", 425.0, 0.0, 30.0, 200.0)  # the exit trail is still offered
+    assert went[-1] == (425, 0) and (85, 0) in went
+
+
+def test_the_run_loop_resets_walking_memory_on_every_room_change(monkeypatch, tmp_path):
+    # Review (Codex): a later visit at the same depth kept the old stalls.
+    frames = [(100, _scene("A_Combat24", 8, [])), (200, _scene("DeathArea", None, [])),
+              (300, _scene("A_Combat24", 8, []))]
+    _, printed = _run_loop_on(monkeypatch, tmp_path, frames)
+    assert printed.count("new_visit") == 3
+
+
+def test_with_a_graph_route_the_trail_gets_only_half_the_budget(monkeypatch):
+    # Review (Codex): pin the half-budget branch.
+    import agent.macro.driver as driver
+    from agent.macro import walkgraph
+    edges: dict = {}
+    walkgraph.add_path(edges, [(x, 400) for x in range(25, 626, 50)])
+    trail = [(25.0, 400.0)] + [(float(x), 300.0) for x in range(65, 626, 40)]
+    position = [25.0, 400.0]
+    clock = [0.0]
+    trail_ends = []
+
+    def walk_to(x, y, radius=90.0, timeout=10.0, until=None):
+        if y == 300.0:
+            trail_ends.append(clock[0] + timeout)
+            clock[0] += min(timeout, 2.0)  # each trail leg arrives after 2 s
+            position[:] = [x, y]
+            return timeout >= 2.0
+        clock[0] += 0.1
+        position[:] = [x, y]
+        return True
+
+    macro = _trail_macro(monkeypatch, [trail], edges, {"room": {"name": "Room", "biome": "Tartarus"}}, walk_to)
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    macro.hero_xy = lambda: tuple(position)
+    macro.walk_planned(625, 400, radius=30, total_timeout=25.0)
+    assert trail_ends and max(trail_ends) <= 12.5 + 1e-9  # never past half of the 25 s

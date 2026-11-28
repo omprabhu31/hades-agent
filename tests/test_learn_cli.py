@@ -88,7 +88,8 @@ def macro_fakes(monkeypatch, tmp_path):
     monkeypatch.setattr(run_agent, "QuartzBackend", lambda _wid: None)
     monkeypatch.setattr(run_agent, "Controller", Controller)
     monkeypatch.setattr(run_agent, "HadesCombatEnv", Env)
-    monkeypatch.setattr(run_agent, "Macro", lambda *_args: None)
+    # Only the per-visit reset is used on this path; anything else would fail.
+    monkeypatch.setattr(run_agent, "Macro", lambda *_args: SimpleNamespace(new_visit=lambda: None))
     monkeypatch.setattr(run_agent, "subprocess", SimpleNamespace(run=lambda *_args, **_kwargs: None))
     checkpoint = tmp_path / "bc.pt"
     save_checkpoint(checkpoint, ActorCritic(), {"kind": "bc"})
