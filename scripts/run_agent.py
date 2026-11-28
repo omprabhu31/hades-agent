@@ -460,17 +460,20 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                     if closed_at is not None and frame is not None and frame <= closed_at + CLOSE_SETTLE_FRAMES:
                         time.sleep(0.2)  # may be a frame from before the Esc took effect
                         continue
-                    macro.close_screen()
-                    closed_at = frame
                     if shop_open:
                         # The same opening on a fresh frame: the Esc was missed.
                         # Retried, not charged as a reopening (review), but
-                        # bounded on its own.
-                        close_retries += 1
+                        # bounded on its own; the bound is checked before the
+                        # next Esc, so a last retry that works is seen (review).
                         if close_retries >= MAX_CLOSE_RETRIES:
                             print("a shop does not close in", room.get("name"), "; stopping", flush=True)
                             break
+                        close_retries += 1
+                        macro.close_screen()
+                        closed_at = frame
                         continue
+                    macro.close_screen()
+                    closed_at = frame
                     shop_open, close_retries = True, 0
                     shop_closes += 1
                     if shop_closes > 1:

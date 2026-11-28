@@ -370,3 +370,12 @@ def test_a_shop_that_never_closes_stops_the_run(monkeypatch, tmp_path):
     calls, printed = _run_loop_on(monkeypatch, tmp_path, [(100 * k, shop) for k in range(1, 20)])
     assert calls.count("esc") == 11  # the first Esc and ten retries
     assert any("does not close" in line for line in printed)
+
+
+def test_a_last_retry_that_closes_the_shop_does_not_stop_the_run(monkeypatch, tmp_path):
+    # Review (Codex): the bound was checked after the tenth retry was sent.
+    shop, clear = _scene("A_Combat24", 8, ["Store"]), _scene("A_Combat24", 8, [])
+    frames = [(100 * k, shop) for k in range(1, 12)] + [(1200, clear), (1300, clear)]
+    calls, printed = _run_loop_on(monkeypatch, tmp_path, frames)
+    assert calls.count("esc") == 11  # the first Esc and ten retries, the last one works
+    assert not any("does not close" in line for line in printed)
