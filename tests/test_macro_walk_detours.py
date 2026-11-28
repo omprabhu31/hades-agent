@@ -69,6 +69,8 @@ def test_shop_wares_are_not_collected_but_room_rewards_are():
     assert collectable_pickups({"room": {"name": "A_Shop01"}, "pickups": wares}) == []
     assert collectable_pickups({"room": {"name": "A_Shop01"}, "pickups": wares + reward}) == reward
     assert collectable_pickups({"room": {"name": "A_Combat03"}, "pickups": wares}) == wares
+    stone = [{"id": 9, "kind": "consumable", "name": "AmmoPack", "x": 1, "y": 1, "blocking": False}]
+    assert collectable_pickups({"room": {"name": "A_Combat03"}, "pickups": wares + stone}) == wares  # returns by itself
 
 
 def test_optional_pickup_is_dropped_after_three_failed_walks():
@@ -258,7 +260,7 @@ def test_a_shop_screen_is_closed_not_interacted_with():
     assert taps == ["escape"]
 
 
-def _run_loop_on(monkeypatch, tmp_path, frames):
+def _run_loop_on(monkeypatch, tmp_path, frames, rec=None):
     """Drive scripts.run_agent._loop over a list of (frame, obs) with fakes;
     return the macro calls and the printed lines."""
     import types
@@ -322,7 +324,8 @@ def _run_loop_on(monkeypatch, tmp_path, frames):
     monkeypatch.setattr(ra.time, "sleep", lambda s: None)
     monkeypatch.setattr("builtins.print", lambda *a, **k: printed.append(" ".join(map(str, a))))
     args = types.SimpleNamespace(max_minutes=1, rooms=99, runs=0, speed=1.0, max_episodes=0)
-    ra._loop(args, Bridge(), types.SimpleNamespace(dir=tmp_path), None, None, None)
+    rec = rec or types.SimpleNamespace(dir=tmp_path, start_visit=lambda room: None, end_visit=lambda: None)
+    ra._loop(args, Bridge(), rec, None, None, None)
     return calls, printed
 
 
@@ -773,6 +776,20 @@ def test_the_run_loop_resets_walking_memory_on_every_room_change(monkeypatch, tm
               (300, _scene("A_Combat24", 8, []))]
     _, printed = _run_loop_on(monkeypatch, tmp_path, frames)
     assert printed.count("new_visit") == 3
+
+
+def test_the_run_loop_records_one_clip_per_room_visit_and_none_in_the_house(monkeypatch, tmp_path):
+    # User (2026-11-28): clips run from entering a room to leaving it.
+    import types
+    calls = []
+    rec = types.SimpleNamespace(dir=tmp_path, start_visit=lambda room: calls.append(("start", room)),
+                                end_visit=lambda: calls.append(("end",)))
+    house = _scene("DeathArea", None, [])
+    house["room"]["house"] = True
+    frames = [(100, _scene("A_Combat24", 8, [])), (150, _scene("A_Combat24", 8, [])),
+              (200, _scene("A_Combat05", 9, [])), (250, _scene("A_Combat05", 9, [])), (300, house)]
+    _, printed = _run_loop_on(monkeypatch, tmp_path, frames, rec=rec)
+    assert calls == [("start", "A_Combat24"), ("start", "A_Combat05"), ("end",)], (calls, printed)
 
 
 def test_with_a_graph_route_the_trail_gets_only_half_the_budget(monkeypatch):

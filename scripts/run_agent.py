@@ -279,6 +279,10 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 failed_doors.pop(room.get("name"), None)
                 shop_closes = 0
                 macro.new_visit()
+                if not (room.get("house") or o.get("house")):
+                    rec.start_visit(room.get("name"))  # a clip of the whole visit
+            if room.get("house") or o.get("house"):
+                rec.end_visit()  # back in the House: the last visit is over
             if not set(o.get("screens") or ()) & CLOSE_SCREENS:
                 shop_open = False
             if room.get("name") == "D_Hub" and o.get("screen") != "LoadScreen" and not hero.get("dead"):

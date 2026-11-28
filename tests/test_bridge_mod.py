@@ -338,16 +338,18 @@ def test_speed_reasserted_after_hit_pause(lua):
 
 def test_pickups(lua):
     lua.execute("""
-      locs[50] = { X = 1, Y = 1 }; locs[51] = { X = 2, Y = 2 }
+      locs[50] = { X = 1, Y = 1 }; locs[51] = { X = 2, Y = 2 }; locs[52] = { X = 3, Y = 3 }
       LootObjects = { [50] = { Name = "ZeusUpgrade" } }
       ActivatedObjects = { [50] = {} }
-      function GetIds(a) if a.Name == "ConsumableItems" then return { 51 } end return {} end
+      function GetIds(a) if a.Name == "ConsumableItems" then return { 51, 52 } end return {} end
+      function GetIdsByType(a) if a.Name == "AmmoPack" then return { 52 } end return {} end
     """)
     run_one_tick(lua)
     obs = [m for m in messages(lua) if m.kind == "obs"][-1].data["obs"]
     assert obs["pickups"] == [
         {"id": 50, "kind": "loot", "name": "ZeusUpgrade", "x": 1, "y": 1, "blocking": True},
-        {"id": 51, "kind": "consumable", "x": 2, "y": 2, "blocking": False}]
+        {"id": 51, "kind": "consumable", "x": 2, "y": 2, "blocking": False},
+        {"id": 52, "kind": "consumable", "name": "AmmoPack", "x": 3, "y": 3, "blocking": False}]
 
 
 def test_house_overrides_stale_room(lua):

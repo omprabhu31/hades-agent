@@ -58,7 +58,7 @@ def main():
            "<title>Hades agent runs</title><style>", CSS, "</style></head><body><main>",
            "<h1>Hades agent runs</h1>",
            "<p class='muted'>Every run in runs/, oldest first. Metrics come from the bridge's reward-only data; "
-           "clips are screen recordings of each combat episode.</p>",
+           "clips are screen recordings of each room visit (older runs: of each combat episode).</p>",
            ]
     cycles_path = RUNS / "cycles.json"
     if cycles_path.exists():

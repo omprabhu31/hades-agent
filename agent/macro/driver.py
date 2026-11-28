@@ -99,7 +99,10 @@ def collectable_pickups(obs: dict) -> list[dict]:
     shop buyer yet (synthesis A7), so in a shop room only items that block the
     exit count (live 2026-11-27: the agent looped on Charon's wares in A_Shop01).
     """
-    rows = list(obs.get("pickups") or [])
+    # Dropped Bloodstones are not walked to: the game pulls them all back to
+    # Zagreus when he leaves the room, and after 25 s anyway (user, 2026-11-28:
+    # collecting them after combat cost time and got him stuck).
+    rows = [p for p in obs.get("pickups") or [] if p.get("name") != "AmmoPack" or p.get("blocking")]
     name = ((obs.get("room") or {}).get("name") or "")
     if "_Shop" in name:
         rows = [p for p in rows if p.get("blocking")]

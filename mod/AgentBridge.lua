@@ -351,12 +351,22 @@ function Sections.pickups(obs, info, run)
                             blocking = ActivatedObjects ~= nil and ActivatedObjects[id] ~= nil }
     end
   end
+  -- Dropped Bloodstones (AmmoPack, RoomManager.lua:3038) are drawn on the
+  -- floor; they are marked so the agent need not walk to them after combat:
+  -- the game pulls every one back to Zagreus when he leaves the room
+  -- (RoomManager.lua:5002) and after 25 s (ConsumableData.lua AmmoPack).
+  local ammo = {}
+  local okAmmo, ammoIds = pcall(GetIdsByType, { Name = "AmmoPack" })
+  if okAmmo and type(ammoIds) == "table" then
+    for _, id in ipairs(ammoIds) do ammo[id] = true end
+  end
   local okIds, ids = pcall(GetIds, { Name = "ConsumableItems" })
   if okIds and type(ids) == "table" then
     for _, id in ipairs(ids) do
       local x, y = loc(id)
       if x ~= nil then
-        items[#items + 1] = { id = id, kind = "consumable", x = round1(x), y = round1(y),
+        items[#items + 1] = { id = id, kind = "consumable", name = ammo[id] and "AmmoPack" or nil,
+                              x = round1(x), y = round1(y),
                               blocking = ActivatedObjects ~= nil and ActivatedObjects[id] ~= nil }
       end
     end

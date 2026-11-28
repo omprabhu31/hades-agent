@@ -6,7 +6,11 @@ Every training or evaluation run gets its own directory, runs/<stamp>-<name>/:
   code.tar.gz          snapshot of agent/, scripts/, mod/ as run (no git history yet)
   episodes.jsonl       one line per episode with outcome and metrics
   summary.json         aggregates, rewritten after every episode
-  clips/ep_NNNN.mp4    screen recording of each episode
+  clips/room_NNNN_<room>.mp4
+                       screen recording of each room visit, from entering
+                       the room to leaving it (combat, reward, door); each
+                       episode's "clip" names the visit it happened in
+  clips/ep_NNNN.mp4    a combat-only clip, when no visit clip is running
 `python -m scripts.compare_runs` tabulates runs side by side.
 """
 from __future__ import annotations
@@ -73,6 +77,10 @@ class ClipRecorder:
              str(self.path)],
             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    def alive(self) -> bool:
+        """ffmpeg is still recording."""
+        return self.proc is not None and self.proc.poll() is None
+
     def stop(self) -> None:
         if self.proc is None:
             return
@@ -107,9 +115,33 @@ class RunRecorder:
                 tar.add(ROOT / sub, arcname=sub,
                         filter=lambda ti: None if "__pycache__" in ti.name else ti)
         self._clip: ClipRecorder | None = None
+        self._visit_clip: ClipRecorder | None = None
+        self._visits = 0
+
+    def start_visit(self, room: str) -> None:
+        """Start the clip of a room visit (ending the previous visit's): the
+        whole visit, so walking, rewards and doors are on it too (user,
+        2026-11-28: clips that stopped with combat hid where he got stuck)."""
+        self.end_visit()
+        if self.clips:
+            self._visits += 1
+            safe = "".join(ch if ch.isalnum() or ch in "_-" else "_" for ch in room)[:40]
+            self._visit_clip = ClipRecorder(self.dir / "clips" / f"room_{self._visits:04d}_{safe}.mp4")
+            self._visit_clip.start()
+
+    def recording(self, clip: str) -> bool:
+        """`clip` (relative to the run) is the visit clip still being recorded."""
+        live = self._visit_clip
+        return (live is not None and str(live.path.relative_to(self.dir)) == clip
+                and bool(getattr(live, "alive", lambda: True)()))
+
+    def end_visit(self) -> None:
+        if self._visit_clip is not None:
+            self._visit_clip.stop()
+            self._visit_clip = None
 
     def start_episode(self, index: int) -> None:
-        if self.clips:
+        if self.clips and self._visit_clip is None:
             self._clip = ClipRecorder(self.dir / "clips" / f"ep_{index:04d}.mp4")
             self._clip.start()
             self._t0 = time.time()
@@ -119,6 +151,8 @@ class RunRecorder:
             self._clip.stop()
             record["clip"] = str(self._clip.path.relative_to(self.dir))
             self._clip = None
+        elif self._visit_clip is not None:
+            record["clip"] = str(self._visit_clip.path.relative_to(self.dir))
         self.episodes.append(record)
         with open(self.dir / "episodes.jsonl", "a") as f:
             f.write(json.dumps(record) + "\n")
@@ -147,3 +181,4 @@ class RunRecorder:
         if self._clip is not None:
             self._clip.stop()
             self._clip = None
+        self.end_visit()

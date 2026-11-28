@@ -20,6 +20,9 @@ class FakeClip:
     def start(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
+    def alive(self):
+        return True  # still recording
+
     def stop(self):
         self.path.write_bytes(b"fake recording")
 
@@ -113,7 +116,7 @@ def test_eval_runs_and_records_exact_episode_budget_with_fake_macro(tmp_path, ma
     records = read_rows(run / "episodes.jsonl")
     assert [record["episode"] for record in records] == [1, 2]
     assert all(record["return"] == 3 and record["game_seconds"] == 0.3 for record in records)
-    assert all((run / record["clip"]).is_file() for record in records)
+    assert all((run / record["clip"]).is_file() for record in records)  # written once the visit's clip stops
 
 
 def test_ppo_cli_updates_records_and_checkpoints_through_fake_macro(tmp_path, macro_fakes):
@@ -141,6 +144,7 @@ def test_ppo_cli_updates_records_and_checkpoints_through_fake_macro(tmp_path, ma
 def test_live_ppo_stops_if_the_episode_clip_is_missing(tmp_path, macro_fakes, monkeypatch):
     checkpoint, events = macro_fakes
     monkeypatch.setattr(FakeClip, "stop", lambda _self: None)
+    monkeypatch.setattr(FakeClip, "alive", lambda _self: False)  # ffmpeg died
     with pytest.raises(RuntimeError, match="no recorded clip"):
         train_ppo.main([str(checkpoint), "--episodes", "1", "--device", "cpu", "--speed", "3"])
     run, = (tmp_path / "runs").iterdir()
