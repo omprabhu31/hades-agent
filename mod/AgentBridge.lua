@@ -213,6 +213,9 @@ function Sections.units(obs, info, run)
           info.invisibleEnemies[#info.invisibleEnemies + 1] = { id = id, name = name, x = round1(ex), y = round1(ey) }
           -- Keep it in the reward's health table, or vanishing would read as a kill.
           exact[#exact + 1] = { id = id, hp = e.Health, armor = e.HealthBuffer }
+        elseif e.Groups and Contains(e.Groups, "NPCs") then
+          -- Characters go out only as obs.npcs (position and prompt): the
+          -- unit name can reveal one the game still shows as "? ? ?" (review).
         elseif e.ToggleTrap or name == "DartTrapEmitter" then
           traps[#traps + 1] = { id = id, name = name, x = round1(ex), y = round1(ey),
                                 disabled = (e.AIDisabled or e.DisableAIWhenReady) == true,

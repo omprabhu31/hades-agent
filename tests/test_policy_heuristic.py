@@ -560,10 +560,24 @@ def test_meg_beam_dashes_through_up_close_and_walks_across_far_away():
 
 
 def test_keeps_circling_meg_through_the_beam_volleys():
+    import math as _m
     policy = HeuristicPolicy()
-    o = scene((800, 0))
-    o["enemies"][0].update(id=1, name="Harpy", boss=True, windup={"name": "FuryBeamCharge", "ago": 0.3})
-    policy.act(o)
-    o["enemies"][0].update(x=300, windup=None)  # the pose ends as the volleys start
-    moves = [int(policy.act(o)[0]) for _ in range(10)]
-    assert all(m in (3, 7) for m in moves)  # circling, not standing in line
+    hero = {"x": 0.0, "y": 0.0, "angle": 0.0, "hp": 50}
+    meg = {"id": 1, "name": "Harpy", "boss": True, "x": 800.0, "y": 0.0,
+           "windup": {"name": "FuryBeamCharge", "ago": 0.3}}
+    policy.act({"hero": dict(hero), "enemies": [dict(meg)]})
+    meg["windup"] = None  # the pose ends as the volleys start
+    meg["x"] = 300.0
+    distances, moves = [], []
+    for _ in range(12):
+        move = int(policy.act({"hero": dict(hero), "enemies": [dict(meg)]})[0])
+        moves.append(move)
+        if move:
+            angle = (move - 1) * 45.0
+            hero["angle"] = angle  # facing follows movement, as in the game
+            hero["x"] += 50 * _m.cos(_m.radians(angle))
+            hero["y"] -= 50 * _m.sin(_m.radians(angle))
+        distances.append(_m.hypot(hero["x"] - meg["x"], hero["y"] - meg["y"]))
+    assert all(moves)  # never standing in line
+    assert min(distances) > 150  # circling her, not walking into her
+    assert policy._beam_left == 40 - 13  # counted every decision, the cue decision included

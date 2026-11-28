@@ -245,6 +245,8 @@ class HeuristicPolicy:
         self.reflex_movement = False
         self._strafed = False
         movement, button, aim = self._choose(raw_obs, hero, hud, position)
+        if self._beam_left > 0:
+            movement = self._circle_beam_source(movement, button, raw_obs, position)
         if button != DASH:
             chosen = movement
             movement = self._keep_off_traps(movement, position, raw_obs)
@@ -517,6 +519,22 @@ class HeuristicPolicy:
         self._walk_cue = None
         return None
 
+    def _circle_beam_source(self, movement: int, button: int, obs: dict,
+                            position: tuple[float, float] | None) -> int:
+        """Through Meg's volleys (each re-aimed at the hero), keep moving
+        round her in one sense. Counted on every decision after the cue;
+        a reflex (lunge, whirl, the beam's own dash) keeps its movement, and
+        the trap filter still applies afterwards (review)."""
+        self._beam_left -= 1
+        if self.reflex_movement or button == DASH or position is None:
+            return movement
+        source = next((e for e in obs.get("enemies", [])
+                       if (e.get("id"), e.get("name")) == self._beam_from and unit_position(e) is not None), None)
+        if source is None:
+            return movement
+        bearing = math.atan2(-(source["y"] - position[1]), source["x"] - position[0])
+        return aim_sector(bearing + self._strafe_side * math.pi / 2) + 1
+
     def _keep_off_traps(self, movement: int, position: tuple[float, float] | None, obs: dict) -> int:
         """Movement filter for armed plates and axes: step off one the hero
         stands on, and never step onto one; the swing and aim are untouched.
@@ -662,12 +680,6 @@ class HeuristicPolicy:
         elif distance > config.preferred_max or not facing_target:
             # Movement turns Zagreus if his body is still facing away.
             movement = toward
-        elif self._beam_left > 0 and (target[3].get("id"), target[3].get("name")) == self._beam_from:
-            # Meg's volleys: circle her (one sense) instead of standing in line.
-            self._beam_left -= 1
-            movement = (aim + _QUARTER_TURN * self._strafe_side) % AIM_SECTORS + 1
-            self._strafe_move = movement
-            self._strafed = True
         elif enemy_threat_class(target[3]) == "bomber" and self._attack_cooldown > 1:
             # Circle a bomber instead of standing still between swings. The
             # elite's cluster mortar fires only with the hero within 300, after

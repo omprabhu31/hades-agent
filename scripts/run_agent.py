@@ -442,11 +442,15 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                     # The mod's in-run character rows: one with a drawn prompt
                     # first, then ones not yet tried in this room, nearest
                     # first (review: Bouldy can be nearer than Sisyphus).
-                    key = (room.get("name"), room.get("depth"))
+                    key = (room.get("name"), room.get("depth"), runs_started)
+                    if key not in tried_npcs:
+                        tried_npcs.clear()  # a new room: nobody tried yet
                     tried = tried_npcs.setdefault(key, set())
 
                     def rank(n):
-                        return (not n.get("usePrompt"), n.get("id") in tried,
+                        # Untried first; a drawn prompt first among those
+                        # (review: a failed one with a prompt kept winning).
+                        return (n.get("id") in tried, not n.get("usePrompt"),
                                 math.hypot(n["x"] - (hx or 0), n["y"] - (hy or 0)))
                     npc = min(npcs, key=rank)
                     print("story room: approaching character", npc.get("id"), flush=True)

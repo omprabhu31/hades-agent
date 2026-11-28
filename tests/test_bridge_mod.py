@@ -1006,7 +1006,10 @@ def test_run_characters_are_exported_in_a_run_and_not_in_the_house(lua):
     if IsAlive == nil then function IsAlive(a) return true end end
     """)
     obs, _ = lua.eval("AgentBridge.Snapshot()")
-    if obs.inRun:
-        assert obs.npcs is not None and len(obs.npcs) == 1
-        row = obs.npcs[1]
-        assert (row.name, row.x, row.y, row.usePrompt) == (None, 5000, 4950, False)  # no internal name
+    assert obs.inRun
+    assert obs.npcs is not None and len(obs.npcs) == 1
+    row = obs.npcs[1]
+    assert (row.name, row.x, row.y, row.usePrompt) == (None, 5000, 4950, False)  # no internal name
+    # Nowhere else in the observation either (review: enemies and breakables).
+    text = str([[e.name for e in rows.values()] for rows in (obs.enemies, obs.breakables) if rows is not None])
+    assert "Sisyphus" not in text
