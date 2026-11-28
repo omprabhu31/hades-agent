@@ -604,9 +604,13 @@ class HeuristicPolicy:
         entered = [z for z in zones if math.hypot(sx - z[0], sy - z[1]) <= z[2]] or zones
         tx, ty, _ = min(entered, key=lambda t: math.hypot(position[0] - t[0], position[1] - t[1]) - t[2])
         to_zone = math.atan2(-(ty - position[1]), tx - position[0])
-        if self._skirt is None or self._skirt[1] != (tx, ty):
+        if self._skirt is None:
             lean = math.remainder((movement - 1) * SECTOR_ANGLE - to_zone, math.tau)
             self._skirt = (1 if lean >= 0 else -1, (tx, ty))
+        elif self._skirt[1] != (tx, ty):
+            # On to another zone while still going round: keep the sense
+            # (review: re-choosing it per plate looped between two plates).
+            self._skirt = (self._skirt[0], (tx, ty))
         sense = self._skirt[0]
         # The chosen side first; if another zone closes it, the other side
         # (and keep that one from now on) rather than stand (review).

@@ -629,10 +629,34 @@ def test_a_trap_redirected_orbit_step_into_a_wall_still_reverses():
     assert first != 3 and second != first  # it noticed and changed course
 
 
+def _walk_round(plates, steps=20):
+    import math as _m
+    policy = HeuristicPolicy()
+    hero = {"x": 100.0, "y": 200.0, "angle": 0.0, "hp": 50}
+    target = {"x": 700.0, "y": 200.0}
+    path = []
+    for _ in range(steps):
+        traps = [{"name": "SpikeTrap", "x": x, "y": y, "disabled": False} for x, y in plates]
+        move = int(policy.act({"hero": dict(hero), "enemies": [dict(target)], "traps": traps})[0])
+        if move:
+            angle = (move - 1) * 45.0
+            hero["angle"] = angle
+            hero["x"] += 50 * _m.cos(_m.radians(angle))
+            hero["y"] -= 50 * _m.sin(_m.radians(angle))
+        path.append((round(hero["x"]), round(hero["y"]), move))
+        for x, y in plates:
+            assert _m.hypot(hero["x"] - x, hero["y"] - y) > 100, path  # never in a trigger
+    return path
+
+
 def test_the_skirt_takes_the_other_side_when_a_second_plate_closes_the_first():
     # Review layout: heading east; plates at (165, -10) and (0, 115) relative.
-    obs = scene((600, 0))
-    obs["traps"] = [{"name": "SpikeTrap", "x": 100 + 165, "y": 200 - 10, "disabled": False},
-                    {"name": "SpikeTrap", "x": 100 + 0, "y": 200 + 115, "disabled": False}]
-    move = HeuristicPolicy().act(obs)[0]
-    assert move != 0  # a clear way exists (north)
+    path = _walk_round([(100 + 165, 200 - 10), (100, 200 + 115)])
+    assert path[0][2] != 0  # a clear way exists (north)
+    assert max(x for x, _, _ in path) > 265  # and he gets past the first plate
+
+
+def test_two_plates_along_the_flank_do_not_loop():
+    # Review note: plates at (165, -10) and (100, 115) relative used to loop 7, 3.
+    path = _walk_round([(100 + 165, 200 - 10), (100 + 100, 200 + 115)])
+    assert max(x for x, _, _ in path) > 265, path
