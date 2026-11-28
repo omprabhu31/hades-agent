@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: STANDBY (updated 2026-11-28 01:50: live session 027 ended, game quit, mod uninstalled)
+Status: STANDBY (updated 2026-11-28: live session 027 ended, game quit, mod uninstalled; review 028 done, all fixes signed off by two reviewers)
 Owner: Grok (fallback lead)
 
 ## Goal
@@ -12,7 +12,7 @@ If Claude stops mid-task, finish task 025 and start training without breaking th
 - Subagent models are fixed by the user (AGENTS.md, "User instructions").
 
 ## Steps to resume
-Current state (2026-11-28 01:50): no live session; game not running; mod uninstalled. Next: install the mod, launch with `subprocess.Popen([... 'scripts.run_game', '--session', NAME, '--obs-every', '1'], start_new_session=True)` (a thread stop killed a nohup'd game once), load slot 2 (menu_click 0.089 0.481, then 0.437 0.45), run `scripts.run_agent` the same way for a >=30-room baseline of HEAD; then BC (`scripts.train_bc` on the session logs) and PPO cycle 2. Rebuild maps after a session: `python -m scripts.build_door_routes runtime/logs/live*.jsonl`. At hand-back: `python -m scripts.quit_game`, `mod/uninstall.sh`.
+Current state (2026-11-28): no live session; game not running; mod uninstalled; review 028 DONE (HEAD 8727f33, 358 tests). Next: install the mod, launch with `subprocess.Popen([... 'scripts.run_game', '--session', NAME, '--obs-every', '1'], start_new_session=True)` (a thread stop killed a nohup'd game once), load slot 2 (menu_click 0.089 0.481, then 0.437 0.45), run `scripts.run_agent` the same way for a >=30-room baseline of HEAD; then BC (`scripts.train_bc` on the session logs) and PPO cycle 2. Rebuild maps after a session: `python -m scripts.build_door_routes runtime/logs/live*.jsonl`. At hand-back: `python -m scripts.quit_game`, `mod/uninstall.sh`.
 
 1. Merge the three branches into `main` (disjoint files), run `pytest` and `pyflakes`.
 2. Cross-provider review of the merged diff (E3), at least two reviewers not on Codex; fix findings; re-check until sign-off.

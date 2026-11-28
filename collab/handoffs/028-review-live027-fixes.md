@@ -1,5 +1,5 @@
 # 028: Independent review of the live-session-027 fixes
-Status: OPEN
+Status: DONE (2026-11-28)
 Owner: reviewers Grok (Grok 4.7, high) and Antigravity (Gemini 4 Hydrogen, high). The code was written by Claude and reviewed round by round by Codex (GPT-6.2 Sol, high). The user wants every fix validated by at least two of Codex, Grok and Antigravity.
 
 ## Goal
@@ -75,4 +75,19 @@ For fact checks, the game scripts are in "~/Library/Application Support/Steam/st
 - Concise, no praise.
 
 ## Result
-(lead fills in)
+Every fix since 87ca1d8 is signed off by at least two of Codex, Grok and Antigravity (user request: "Get any fixes validated by at least two out of Codex, Grok and Antigravity"). Tree at 8727f33: 358 tests pass, pyflakes clean.
+
+- **87ca1d8..3f869df** (combat navigation, heuristic, unstick, macro, run loop, map builder, mod, door rules): reviewed round by round by Codex, which signed off at the end of each round. Grok's review 028 and Antigravity's re-check 028 followed; Antigravity signed off.
+- **ae5ff4c, 8eb8bf7** (Grok's and Antigravity's review-028 findings: Meg's beam tracking and orbit progress, the door dash on the quantised direction, PPO storing the sent action and its log-probability on the pre-step copy, a replaced swing freeing the cooldown, the skirt loop fixes): Antigravity signed off (through 18fdef9); Grok confirmed at HEAD with no blocker or should-fix. Its three optional notes were applied in 8727f33 (a mutation-checked PPO test, a beam test that asserts the dash, the env comment).
+- **Plate step-off** (4904937..0d67abf, now the shared `walkgraph.step_off`): Grok and Antigravity re-checked each round until both signed off on 0d67abf. Antigravity's optional note was applied in 5ce4383, which Antigravity signed off as well.
+
+Sweeps at 0d67abf (policy and navigator together; hero knocked onto a plate):
+- Rotated triangles, 14079 starts: 0 starts entered a plate he did not start on, and 0 got stuck, at every stride pattern tried (35-70, alternating 35/55 and 35/70, random 27-60).
+- Clusters, 1000 starts: 2 entries, at strides 60 and 70/35, and 1 stuck, at 70. In each, every direction meets another plate before it leaves the one he is on.
+- Antigravity's own sweeps: 3000 tight clusters, 0 entered and 0 stuck.
+
+The comparison sweep at 4033ec6 had 110-165 entries at strides 60-65 and 161 at alternating 35/55.
+
+Trade-off accepted by both reviewers: when the quick way off could carry a long stride onto the next plate, he takes a slower robust way that stays on the plate he is on for longer. A SpikeTrap fires 0.2 s after a unit enters and then rests 2 s, so the plate he is on has usually fired already, while a new plate would fire afresh.
+
+Rejected with reasons: the heuristic and the navigator keep different long strides (60 and 70) on purpose; the navigator's is stricter, to allow for speed boons.
