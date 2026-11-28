@@ -545,3 +545,15 @@ def test_goes_round_a_plate_on_one_side_without_oscillating():
     signs = {1 if y > 1 else -1 if y < -1 else 0 for y in ys} - {0}
     assert len(signs) <= 1  # one side only
     assert _m.hypot(hero["x"] - witch["x"], hero["y"] - witch["y"]) < 240  # and he got to her
+
+
+def test_meg_beam_dashes_through_up_close_and_walks_across_far_away():
+    def obs(distance, ago=0.1):
+        o = scene((distance, 0))
+        o["enemies"][0].update(id=1, name="Harpy", boss=True, windup={"name": "FuryBeamCharge", "ago": ago})
+        return o
+    policy = HeuristicPolicy()
+    np.testing.assert_array_equal(policy.act(obs(200)), [1, DASH, 0])  # through her, eastwards
+    assert policy.act(obs(200, 0.2))[1] == IDLE  # once per wind-up
+    far = HeuristicPolicy().act(obs(800))
+    assert far[1] == IDLE and far[0] in (3, 7)  # across the line

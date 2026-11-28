@@ -45,6 +45,12 @@ _LUNGE_REACH = {
 # afar: a Witch (LightRanged, Range 1200, 0.5 s charge drawn as this pose,
 # EnemyData.lua BaseCaster) is answered by walking across the line (review).
 _BOSS_ROOM_REACH = {"EnemyWretchCasterAttackCharge": 1200}
+# Meg's beam (WeaponData.lua HarpyBeam): FuryBeamCharge for 0.5 s, then five
+# beams 35 degrees apart for 15 ticks, turning after the hero; range 1200.
+# Live 2026-11-28 it did 64 of 77 damage in the second Meg fight.
+_BEAM_CUES = {"FuryBeamCharge"}
+_BEAM_REACH = 1200
+_BEAM_DASH_THROUGH = 280  # a dash this close ends past her
 _WHIRL_RADIUS = {
     # No Hydra slam entry: its wind-up pose is an idle animation (WeaponData.lua:7403),
     # so the mod never exports one (review 026).
@@ -372,6 +378,27 @@ class HeuristicPolicy:
         return ([s for s in sectors if s + 1 not in self._failed_moves]
                 + [s for s in sectors if s + 1 in self._failed_moves])
 
+    def _beam_dodge(self, row, windup, name, facing, position, dangers, landing):
+        """Meg's beam fan: up close, dash through her once (the fan points
+        forward from her and turns after the hero); otherwise, and after the
+        dash, walk across its line."""
+        distance, _, _, enemy = row
+        angle = _bearing(row, facing)
+        aim = aim_sector(angle)
+        self.reflex_movement = True
+        cue, age = (enemy.get("id"), enemy.get("name"), name), windup.get("ago") or 0.0
+        self._note_stall(cue, position)
+        away = (aim + _HALF_TURN) % AIM_SECTORS
+        spent = self._dodge_cue is not None and self._dodge_cue[0] == cue and age >= self._dodge_cue[1]
+        if (not spent and distance <= _BEAM_DASH_THROUGH and not self._dash_wait
+                and self._previous_button != DASH and self._dash_clear(aim, landing)):
+            self._dodge_cue = cue, age, aim + 1
+            return aim + 1, DASH, aim
+        if spent:
+            self._dodge_cue = cue, age, self._dodge_cue[2]
+        order = self._sidestep_order(angle, away, dangers)
+        return self._walk_choice([s + 1 for s in order]), IDLE, aim
+
     def _windup_reflex(
         self, targets: list[UnitRow], hazards: list[UnitRow], facing: float,
         position: tuple[float, float] | None,
@@ -394,6 +421,8 @@ class HeuristicPolicy:
             distance, _, _, enemy = row
             windup = enemy.get("windup") or {}
             name = windup.get("name")
+            if name in _BEAM_CUES and distance <= _BEAM_REACH:
+                return self._beam_dodge(row, windup, name, facing, position, dangers, landing)
             radius = _WHIRL_RADIUS.get(name, 0)
             reach = _LUNGE_REACH.get(name, 0) or (_BOSS_ROOM_REACH.get(name, 0) if boss_room else 0)
             if name in _BOSS_ROOM_REACH and reach and position is not None:
