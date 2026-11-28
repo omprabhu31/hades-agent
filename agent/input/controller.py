@@ -3,6 +3,8 @@
 import math
 import signal
 import time
+
+from .timing import wait
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -190,7 +192,7 @@ class Controller:
             self._press(binding, bounds, cursor)
             deadline = time.monotonic() + hold_s
             while (remaining := deadline - time.monotonic()) > 0:
-                time.sleep(min(remaining, 0.025))
+                wait(min(remaining, 0.025), sleep=time.sleep)  # spins: a sleep wakes late with a key held
                 self._check_safety()
             self._release(binding)
         except BaseException as exc:

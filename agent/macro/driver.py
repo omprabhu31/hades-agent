@@ -4,6 +4,8 @@ from __future__ import annotations
 import math
 import time
 
+from agent.input.timing import wait as _spin_wait
+
 from agent.input import Action
 
 from . import walkgraph
@@ -24,6 +26,13 @@ MAX_REPLANS = 8  # walk_planned: links dropped and paths re-planned per call
 TRAIL_STRETCH = 3.0  # walk_planned: a trail may be this many times the straight distance...
 TRAIL_SLACK = 400.0  # ...plus this much
 TRAIL_SHARE = 0.5  # walk_planned: share of the budget a trail may use before the graph is tried
+
+
+def _wait(seconds: float) -> None:
+    """Spin rather than sleep (agent.input.timing): a sleep with a key held
+    wakes up to 100 ms late. Uses this module's time, which tests replace."""
+    _spin_wait(seconds, sleep=time.sleep)
+
 WALK_UNCHECKED = 90.0  # walk_to: units a held key may carry the hero past its frame's receipt
 WALK_REACH = WALK_UNCHECKED + 70.0  # walk_to: a held key's reach past its frame's receipt, plus the guard's step at 1x
 WALK_REACH_MARGIN = 20.0  # walk_to: margin round a trap zone for that reach
@@ -42,31 +51,30 @@ def ring_points(tx: float, ty: float, hx: float, hy: float, radius: float = 320.
     return sorted(points, key=lambda p: (p[0] - hx) ** 2 + (p[1] - hy) ** 2)
 
 
-GAME_UPDATES = 60.0  # game updates per second; a held key moves him a whole update at a time
+# Measured live 2026-11-28 (scripts.measure_pulses, live031, accurate waits):
+# he moves in whole game updates of about 4.5 units at 1x and 13 at 3x, so
+# the game updates about 120 times a second; a 4 ms press can register no
+# update at all.
+GAME_UPDATES = 120.0
 PULSE_GAME_S = 0.05  # a confirmed step holds the key this long in game time
-# Assumed, not measured: how much later than sent a key release can take
-# effect. Live telemetry has press latency only (walk_latency.jsonl).
+# How much later than planned a key release can take effect: the release
+# call took at most 3.5 ms in 448 live pulses (live031), plus margin.
 KEY_RELEASE_ALLOWANCE = 0.005
 
 
 def pulse_seconds(speed: float) -> float:
-    """Real seconds a confirmed step holds its key: PULSE_GAME_S of game time,
-    but above 1x no longer than fits in one game update with the release
-    allowance, so a pulse touches at most two updates whatever their phase
-    (review: a 20 ms pulse at 2.5x touched three, 94.5 units against a
-    73.3-unit check; a 16.7 ms one at 3x with a 3 ms late release, 113 units)."""
-    pulse = PULSE_GAME_S / max(1.0, speed)
-    if speed > 1.0:
-        pulse = min(pulse, 1.0 / GAME_UPDATES - KEY_RELEASE_ALLOWANCE)
-    return pulse
+    """Real seconds a confirmed step holds its key: PULSE_GAME_S of game
+    time. Measured live (live031): 50 ms at 1x moved 23-32 units, 16.7 ms at
+    3x 25-39 units, both well inside guard_step."""
+    return PULSE_GAME_S / max(1.0, speed)
 
 
 def guard_step(speed: float) -> float:
     """How far one input can carry him, for the trap guard: a decision's walk
     (SAFE_STEP), or every game update a confirmed pulse can touch at the
     fastest walk. A pulse of p seconds, released up to the allowance late,
-    touches at most ceil((p + allowance) x 60) + 1 updates whatever their
-    phase."""
+    touches at most ceil((p + allowance) x GAME_UPDATES) + 1 updates whatever
+    their phase (review: a pulse can straddle update boundaries)."""
     from agent.env.navigation import SAFE_STEP  # local: agent.env imports agent.macro
     pulse = pulse_seconds(speed)
     updates = math.ceil((pulse + KEY_RELEASE_ALLOWANCE) * GAME_UPDATES - 1e-9) + 1
@@ -298,7 +306,7 @@ class Macro:
             if settling or (seen["settle"] is None and frame is not None and frame == seen["frame"]):
                 left = None if seen["hold_until"] is None else seen["hold_until"] - time.monotonic()
                 if left is not None and left > 0:
-                    time.sleep(min(0.005, left))  # still within the unchecked distance: hold
+                    _wait(min(0.005, left))  # still within the unchecked distance: hold
                     return None
                 if seen["hold_until"] is not None:
                     self.c.apply(Action())
@@ -311,7 +319,7 @@ class Macro:
                         # only from a frame after the stop (review: the next
                         # unchecked hold started from a pre-release frame).
                         settle_after_release()
-                time.sleep(0.005 if settling else 0.01)
+                _wait(0.005 if settling else 0.01)
                 return None
             if seen["settle"] is not None:
                 seen["moved_at"] = None  # settled: he is at rest where this frame shows him
@@ -383,7 +391,7 @@ class Macro:
                 # bend, again and again until the timeout).
                 left = min(time.monotonic() + pulse_seconds(seen["speed"]), end, cap_until) - time.monotonic()
                 if left > 0:
-                    time.sleep(left)
+                    _wait(left)
                 self.c.apply(Action())
                 seen["hold_until"], seen["held"] = None, None
                 settle_after_release()
@@ -397,7 +405,7 @@ class Macro:
             limit = min(time.monotonic() + tick, hold_until if movement is not None else end, end)
             left = limit - time.monotonic()
             if left > 0:
-                time.sleep(left)
+                _wait(left)
 
         # The previous walk may have ended with him still moving (a route
         # bend reached on a late frame): its frames still in flight would put
@@ -470,7 +478,7 @@ class Macro:
                             self.c.apply(Action(aim=self._aim_towards(hx, hy, pot["x"], pot["y"])))
                             seen["hold_until"] = None  # movement released for the swing
                             self.c.tap("attack", hold_s=0.06)
-                            time.sleep(0.25 / max(1.0, seen["speed"]))
+                            _wait(0.25 / max(1.0, seen["speed"]))
                             self._ensure_safe()
                         # Sidestep 90 degrees, alternating sides on repeated stalls,
                         # in short inputs each on a fresh frame (review).
@@ -626,7 +634,7 @@ class Macro:
         stands still and redraws it on movement (seen live 2026-11-26)."""
         try:
             self.c.apply(Action(movement=movement))
-            time.sleep(0.15)
+            _wait(0.15)
         finally:
             self.c.apply(Action())
 
@@ -645,7 +653,7 @@ class Macro:
                 return True
             self.walk_to(x, y, radius=150, timeout=0.6)
             self.interact()
-            time.sleep(0.2)
+            _wait(0.2)
             if self.obs().get("screens"):
                 return True
             hx, hy = self.hero_xy()
@@ -681,9 +689,9 @@ class Macro:
             return
         try:
             self.c.apply(Action(movement=movement))
-            time.sleep(0.15)
+            _wait(0.15)
             self.c.tap("dash", hold_s=0.06)
-            time.sleep(0.45)
+            _wait(0.45)
         finally:
             self.c.apply(Action())
 
@@ -697,7 +705,7 @@ class Macro:
     def click_ui(self, x: float, y: float) -> None:
         u, v = ui_to_window(x, y, self.bounds.width, self.bounds.height)
         self.c.apply(Action(aim=(u, v)))
-        time.sleep(0.15)
+        _wait(0.15)
         self.c.tap("attack", hold_s=0.06)
 
     # -- composite steps ------------------------------------------------------
@@ -781,7 +789,7 @@ class Macro:
             if self.walk_with_detours(p["x"], p["y"], radius=60, timeout=10):
                 self.interact()
                 n += 1
-                time.sleep(0.8)
+                _wait(0.8)
                 if (self.obs().get("screens") or []):
                     break  # a menu opened (boon choice); caller handles it
         return n

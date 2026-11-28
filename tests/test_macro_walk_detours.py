@@ -2076,7 +2076,7 @@ def test_a_target_reachable_only_towards_a_plate_is_reached(monkeypatch):
     ([(60.0, 0.0, 30)], (120.0, -90.0), 0.034),
 ])
 def test_movement_in_whole_game_updates_never_enters_a_trigger(monkeypatch, legs, plate, transport):
-    # Review (Codex, Antigravity): with movement in 60 Hz game updates, a
+    # Run at the measured 120 Hz (live031). Review (Codex, Antigravity): with movement in 60 Hz game updates, a
     # short pulse that straddles an update boundary moves two whole updates
     # (76 units at 3x and the fastest walk), past the guard's 70-unit step:
     # these walks came 83-98 from a plate on 65f77c6.
@@ -2086,7 +2086,7 @@ def test_movement_in_whole_game_updates_never_enters_a_trigger(monkeypatch, legs
     import math
     start = (-500.0, 0.0) if len(legs) > 1 else (-300.0, 0.0)
     macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=1 / 60, transport=transport,
-                                plate=plate, start=start, updates=60.0)
+                                plate=plate, start=start, updates=120.0)
     for x, y, r in legs:
         macro.walk_to(x, y, radius=r, timeout=5.0)
     assert state["closest"] > 100, state["closest"]
@@ -2104,7 +2104,7 @@ def test_a_late_key_release_neither_enters_a_trigger_nor_stops_the_walk(monkeypa
     # came 95.0 and 89.1 from a plate on bb69ab3. Pulses above 1x now fit in
     # one update with the release allowance.
     macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=every, transport=transport,
-                                plate=plate, start=(-500.0, 0.0), updates=60.0, release_lag=release_lag)
+                                plate=plate, start=(-500.0, 0.0), updates=120.0, release_lag=release_lag)
     assert macro.walk_to(-60.0, 0.0, radius=40, timeout=5.0)
     assert macro.walk_to(20.0, 0.0, radius=30, timeout=5.0)
     assert macro.walk_to(*target, radius=30, timeout=5.0), state["pos"]
@@ -2112,12 +2112,11 @@ def test_a_late_key_release_neither_enters_a_trigger_nor_stops_the_walk(monkeypa
 
 
 def test_the_guard_step_covers_every_update_a_pulse_can_touch():
+    # Live 2026-11-28 (live031): about 120 game updates a second; the largest
+    # confirmed-step moves were 31.7 units at 1x (50 ms) and 39 at 3x (16.7 ms).
     from agent.env.navigation import SAFE_STEP
-    from agent.macro.driver import KEY_RELEASE_ALLOWANCE, guard_step, pulse_seconds
-    # 1x: a 50 ms pulse, 5 ms late, touches up to 5 updates of 12.7 units.
-    assert pulse_seconds(1.0) == pytest.approx(0.05)
-    assert guard_step(1.0) == pytest.approx(5 * 760.0 / 60 + 10)
-    # Above 1x the pulse fits in one update with the allowance: two updates.
-    assert pulse_seconds(3.0) + KEY_RELEASE_ALLOWANCE <= 1 / 60
-    assert guard_step(3.0) == pytest.approx(2 * 760.0 * 3 / 60 + 10)
-    assert guard_step(2.0) == SAFE_STEP
+    from agent.macro.driver import guard_step, pulse_seconds
+    assert pulse_seconds(1.0) == pytest.approx(0.05) and pulse_seconds(3.0) == pytest.approx(0.05 / 3)
+    assert guard_step(1.0) == SAFE_STEP and guard_step(1.0) > 31.7
+    # (16.7 + 5 ms) x 120 touches up to 4 updates of 19 units, plus 10.
+    assert guard_step(3.0) == pytest.approx(4 * 760.0 * 3 / 120 + 10) and guard_step(3.0) > 39.0

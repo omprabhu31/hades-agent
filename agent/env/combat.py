@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import math
 import time
+
+from agent.input.timing import wait
 from collections import Counter
 from collections.abc import Callable, Iterator
 from copy import deepcopy
@@ -313,7 +315,8 @@ class HadesCombatEnv(gym.Env):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return None
-            time.sleep(min(self.config.poll_interval, remaining))
+            # Spins: a sleep wakes late with a key held (agent.input.timing).
+            wait(min(self.config.poll_interval, remaining), sleep=time.sleep)
 
     def reset(self, *, seed: int | None = None, options: dict | None = None) -> tuple[np.ndarray, dict]:
         super().reset(seed=seed)
