@@ -32,4 +32,44 @@ Make the heuristic teacher (`agent/policy/heuristic.py`) take less damage from r
 - Commit on branch `037-combat` in your worktree with clear messages. Do not merge to main.
 
 ## Report
-Fill in below: what changed (files, commits), the evidence for the beam export being visible information, offline replay numbers with commands, test results, open questions for the live session.
+### Offline implementation
+
+- `c7d7493`: `mod/AgentBridge.lua` records the start of a visible Brimstone or Doomstone beam fire as `enemies[].beamFiredAgo` for 0.15 game seconds. The debug shot rows remain in `info`. The new state lives in a bridge-owned weak table keyed by the enemy and is cleared on load. The Lua fixture checks visibility, expiry and that the event and enemy tables keep their original fields.
+- `agent/env/observations.py` and `agent/learn/network.py` accept optional, independently supplied `obs.beams` rows with `x`, `y`, `angle` in degrees, `length`, `age` in game seconds and `phase` of `preview` or `active`. Up to eight rays are encoded, ordered by distance to the line. The 489-feature layout also encodes the short fire cue, Numbskull class and SPECIAL press recency. Checkpoint version 4 rejects version 3, and old raw recordings still encode with empty beam slots.
+- `agent/policy/heuristic.py` walks across a supplied ray when exposed and closes from a clear side. With the current bridge it sidesteps relative to the single-beam Brimstone's visible position at fire onset. Witches, Inferno-Bombers and Numbskulls are closed on without cast taps during the approach. The existing Bomber close-range strafe is retained.
+- Opt in with `HeuristicConfig(use_special=True)`. The Stygian Blade uses Nova for two nearby enemies or one with visible armour when the blast is clear of fuse hazards. `Game/Weapons/PlayerWeapons.sjson` and `Game/Projectiles/PlayerProjectiles.sjson`, both under `SwordParry`, give a 0.3 s full charge, 0.5 s cooldown and approximately 446 by 213 world-unit blast radii. The teacher uses a conservative 300 by 150 targeting ellipse, a four-decision hold and nine decisions between SPECIAL presses. The default is off pending live firing verification.
+- `agent/env/navigation.py` and the heuristic use a 105-unit combat trap lookahead. This covers 76 units at 760 units/s for the default 0.1 s game-time hold, plus one 120 Hz game update at 3x and 10 units of margin. The quantised regression places the plate 174 units ahead. The previous 60- and 70-unit guards allow the east step, which ends 98 units from the centre. Both new guards turn clear. Longer custom holds and stalls beyond the margin need a separate timing check.
+- Tests changed in `test_bridge_mod.py`, `test_history_encoder.py`, `test_learn_network.py` and `test_policy_heuristic.py`.
+
+### Beam visibility and replay
+
+`Game/Projectiles/EnemyProjectiles.sjson` marks `HeavyRangedWeapon` and `HeavyRangedWeaponSplitter` as drawn beams with `EnemyLaserPreview` and `EnemyLaserPreviewSplitter` graphics. The fire event identifies these projectile types. There is no verified read of the rendered segments in the inspected Lua API. `docs/game_state_reference.md` section 3 documents the exposed callbacks and their fields. Brimstone's projectile tracks independently of owner pose and checks obstacles. The Doomstone weapon in `Game/Weapons/EnemyWeapons.sjson` emits eight staggered rays. Matching a fire event to its graphic is enough to export the firing cue from a visible enemy, while shooter pose and configured maximum range cannot supply the rendered segments. The Lua bridge therefore produces the firing cue only. Real ray export and Doomstone ray avoidance remain open.
+
+The read-only scan covered 336,074 observations in live029 and live030. It found 11,326 observations with beam-related shot rows and zero with drawn ray rows. The regular Brimstone projectile was present in 7,689 shot rows and Doomstone's splitter in 1,708, with repeated rows as the logging window aged. The rest were splitter fragments. From 196 combat frames with a regular Brimstone shot at age 0.05 s or earlier, 75 had the hero within 45 units of an 840-unit ray reconstructed from logged shooter pose. Each policy was reset for each frame. The projection moved 54 units per walk and 300 per dash in the quantised action direction.
+
+| Projected to remain inside the proxy after one decision | live029 (12 initially inside) | live030 (63 initially inside) | Total |
+| --- | ---: | ---: | ---: |
+| Baseline at `8ea7057` | 11 | 55 | 66 |
+| New heuristic with firing cue only | 7 | 41 | 48 |
+| New heuristic supplied with synthetic ray geometry | 1 | 2 | 3 |
+
+These are counterfactual movement projections against a launch-pose proxy. The logs do not support a replay of actual beam exposure or a damage estimate.
+
+Commands, run from the worktree. The replay scripts and outputs are under this worktree's ignored `runtime/`.
+
+```sh
+python3 runtime/037_scan.py "$HOME/projects/hades-agent/runtime/logs"
+git show 8ea7057:agent/policy/heuristic.py > runtime/037_baseline.py
+/opt/miniconda3/bin/conda run -n hades env PYTHONPATH=. python runtime/037_replay.py
+/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests -rs
+/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent tests
+git diff --check
+```
+
+Pytest passed 528 tests and skipped one because the local agent3 bridge log is unavailable. Pyflakes and the diff check passed. Work was offline.
+
+### Open for the lead
+
+- Find a verified rendered-line source for Brimstone and all Doomstone rays, including tracking, stagger, clipping and disappearance. Until then, validate the Brimstone firing-cue strafe against the timing-corrected baseline at speed 1.0. The mod whitelist currently covers the regular Brimstone and Doomstone's splitter projectile.
+- Confirm the four-step SPECIAL hold produces one `SwordParry` fire and compare damage and clear time against light-only on comparable rooms. The live runner's CLI is outside this handoff, so use the Python config when wiring the comparison.
+- Measure the trap guard with fast-walk boons at 1x and 3x and calibrate the beam clearance when rendered rays can be sampled. Record fresh demonstrations before training the version 4 learner.

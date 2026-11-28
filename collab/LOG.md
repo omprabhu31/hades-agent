@@ -167,3 +167,4 @@
 
 ## 2026-11-28 (Claude, lead)
 - User asked to start all offline work. Delegated to Codex (GPT-6.2 Sol, medium, separate worktrees): handoff 037 (beams, ranged closing, heavy attack, combat guard step; tasks 031-033) and handoff 038 (walk planner on the room geometry; 030 follow-up). Reviews by Grok and Antigravity when they report.
+- 2026-11-28 (Codex, handoff 037): offline changes in c7d7493 on 037-combat. The bridge emits a short visible beam firing cue. Rendered lines remain unavailable in the inspected Lua API. The policy handles supplied line rows, closes on ranged threats, offers opt-in charged Nova and uses a 105-unit combat trap lookahead. In the Brimstone launch-pose proxy replay, 66 of 75 exposed frames remained inside after a baseline decision, 48 after the cue-only decision and 3 when supplied with synthetic rays. Pytest passed 528 with one missing-log skip. Pyflakes passed. Live checks and rendered line capture remain open.
