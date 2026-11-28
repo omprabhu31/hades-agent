@@ -10,7 +10,7 @@ from agent.env.actions import AIM_SECTORS, ATTACK, CAST, DASH, IDLE, SPECIAL, SE
 from agent.macro import walkgraph
 from agent.env.navigation import COMBAT_GUARD_STEP
 from agent.env.observations import (
-    SPECIAL_HISTORY_STEPS, BeamHazard, UnitRow, beam_hazards, enemy_threat_class,
+    SPECIAL_HISTORY_STEPS, UnitRow, enemy_threat_class,
     hazard_class, nearest_units, recent_beam_fire, unit_position, visible_hud,
 )
 
@@ -32,7 +32,6 @@ _NOVA_X, _NOVA_Y = 300.0, 150.0
 _NOVA_BARREL = 80.0  # SwordParry offsets the blast along the aim
 _NOVA_HOLD = 4  # 0.4 s on the default decision grid, including a charge margin
 _SINGLE_BEAM_BRIMSTONES = {"HeavyRanged", "HeavyRangedElite"}
-_BEAM_CLEARANCE = 45.0  # provisional padding around the observed centreline
 # Witches fire to 1200 and Bomber bombs cover a large area. Press these
 # targets and nearby Swarmers instead of spending the approach on cast taps
 # (enemies_bosses.md, live029/030 attacker ledger).
@@ -285,9 +284,7 @@ class HeuristicPolicy:
         self._bolt_origins: dict = {}
         self._beam_left = 0
         self._beam_from: tuple | None = None
-        self._beam_detour: tuple[tuple[float, float], float, int] | None = None
         self._beam_fire_escape = False
-        self._combat_target: tuple[float, float] | None = None
         self._orbit_move = 0
         self._orbited = False
         self._strafe_side = 1
@@ -319,26 +316,18 @@ class HeuristicPolicy:
         self.reflex_movement = False
         self._strafed = False
         self._beam_fire_escape = False
-        self._combat_target = None
         movement, button, aim = self._choose(raw_obs, hero, hud, position)
         self._orbited = False
         if self._walk_cue is not None and not self.reflex_movement and self._walk_cue[0] == "beam fire":
             self._walk_cue = None
         if self._beam_left > 0:
             movement = self._circle_beam_source(movement, button, raw_obs, position)
-        beams = beam_hazards(raw_obs)
-        if not beams or button == DASH:
-            self._beam_detour = None
-            if self._walk_cue == ("drawn beams",):
-                self._walk_cue = None
         if button != DASH:
             chosen = movement
             if self._beam_fire_escape:
                 self._skirt_trail.clear()
             else:
                 movement = self._keep_off_traps(movement, position, raw_obs)
-            if beams and position is not None:
-                movement, button = self._avoid_drawn_beams(beams, position, raw_obs, movement, button, aim)
             if self._strafe_move and chosen == self._strafe_move:
                 self._strafe_move = movement  # the wall check compares the move actually sent (review)
             if self._orbited:
@@ -635,7 +624,7 @@ class HeuristicPolicy:
 
         self._dodge_cue = None
         self._whirl_cue = None
-        if self._walk_cue is not None and self._walk_cue[0] not in ("beam fire", "drawn beams"):
+        if self._walk_cue is not None and self._walk_cue[0] != "beam fire":
             self._walk_cue = None
         return None
 
@@ -686,114 +675,6 @@ class HeuristicPolicy:
         if any(distance <= 530 for distance, *_ in fuses):
             return False
         return len(nearby) >= 2 or any((unit.get("armorFrac") or 0) > 0 for unit in nearby)
-
-    def _avoid_drawn_beams(
-        self, beams: list[BeamHazard], position: tuple[float, float], obs: dict,
-        movement: int, button: int, aim: int,
-    ) -> tuple[int, int]:
-        """Leave a beam across its axis, then close round a reachable end."""
-        nearby = [beam for beam in beams if beam.distance(position) <= COMBAT_GUARD_STEP + _BEAM_CLEARANCE]
-        touching = [beam for beam in nearby if beam.distance(position) <= _BEAM_CLEARANCE]
-        clear_rays = [beam for beam in nearby if beam not in touching]
-
-        def crosses(beam, end, padding=None):
-            # First check the finite centreline. Walking also needs clearance
-            # around it. A target can stand near the line and still be in reach
-            # from its own side, so the target check uses the centreline alone.
-            ux, uy = math.cos(beam.angle), -math.sin(beam.angle)
-            ax, ay = position[0] - beam.origin[0], position[1] - beam.origin[1]
-            bx, by = end[0] - beam.origin[0], end[1] - beam.origin[1]
-            a, b = ux * ay - uy * ax, ux * by - uy * bx
-            if a * b < 0:
-                fraction = a / (a - b)
-                along = ux * (ax + (bx - ax) * fraction) + uy * (ay + (by - ay) * fraction)
-                if 0 <= along <= beam.length:
-                    return True
-            return padding is not None and min(
-                beam.distance(end),
-                _point_segment_distance(beam.origin, position, end),
-                _point_segment_distance(beam.end, position, end),
-            ) <= padding
-
-        target = self._combat_target
-        between = [beam for beam in beams if target is not None and crosses(beam, target)]
-        intended_end = _walk_endpoint(position, movement, COMBAT_GUARD_STEP) if movement else None
-        crossing = [beam for beam in clear_rays if intended_end is not None
-                    and crosses(beam, intended_end, _BEAM_CLEARANCE)]
-        blocking = between or crossing
-        kept = None
-        sense = 0
-        if self._beam_detour is not None:
-            origin, angle, sense = self._beam_detour
-            kept = next((beam for beam in beams if (beam.origin, beam.angle) == (origin, angle)), None)
-        turn_angle = None
-        if kept is not None and target is not None:
-            endpoint = kept.end if sense > 0 else kept.origin
-            ux, uy = math.cos(kept.angle), -math.sin(kept.angle)
-            dx, dy = position[0] - endpoint[0], position[1] - endpoint[1]
-            beyond = sense * (ux * dx + uy * dy)
-            side = ux * (target[1] - endpoint[1]) - uy * (target[0] - endpoint[0])
-            if beyond > _BEAM_CLEARANCE and abs(side) > 1e-6:
-                # Finish crossing the cap before turning back. The target
-                # bearing may already look clear while the next walk clips it.
-                clearance = math.copysign(1, side) * (ux * dy - uy * dx)
-                if clearance < _BEAM_CLEARANCE:
-                    turn_angle = kept.angle - math.copysign(math.pi / 2, side)
-                    blocking = [kept]
-        if not touching and not blocking:
-            self._beam_detour = None
-            if self._walk_cue == ("drawn beams",):
-                self._walk_cue = None
-            return movement, button
-
-        # Protect the corrective step (including a hold at a wall) from wrappers.
-        self.reflex_movement = True
-        self._note_stall(("drawn beams",), position)
-        zones = walkgraph.trap_zones(obs)
-        fuses = nearest_units(obs["hero"], [*(obs.get("traps") or []), *(obs.get("breakables") or [])])
-        detour_angle = None
-        if blocking:
-            # Retain the chosen end while the target is across this line, even
-            # when facing makes the ordinary move parallel or stationary.
-            if kept in blocking:
-                detour = kept
-            else:
-                detour = blocking[0]
-                sense = -1 if math.dist(position, detour.origin) <= math.dist(position, detour.end) else 1
-            self._beam_detour = detour.origin, detour.angle, sense
-            detour_angle = detour.angle if sense > 0 else detour.angle + math.pi
-            if turn_angle is not None:
-                detour_angle = turn_angle
-        else:
-            self._beam_detour = None
-
-        moves = []
-        for move in range(1, AIM_SECTORS + 1):
-            end = _walk_endpoint(position, move, COMBAT_GUARD_STEP)
-            if any(crosses(beam, end, _BEAM_CLEARANCE) for beam in clear_rays):
-                continue
-            if not _beam_step_clear(position, end, zones, fuses):
-                continue
-            angle = (move - 1) * SECTOR_ANGLE
-            if touching:
-                # Require motion away from every ray we already occupy. A
-                # one-unit probe rejects walking farther into a ray first.
-                probe = _walk_endpoint(position, move, 1.0)
-                if any(beam.distance(probe) <= beam.distance(position) + 0.05 for beam in touching):
-                    continue
-                score = min(abs(math.sin(angle - beam.angle)) for beam in touching)
-            else:
-                score = math.cos(angle - detour_angle)
-                if score <= 1e-6:
-                    continue  # a blocked end is safer than reversing into a loop
-            moves.append((round(score, 6), math.cos(angle - aim * SECTOR_ANGLE), move))
-        untried = [candidate for candidate in moves if candidate[-1] not in self._failed_moves]
-        if touching and not untried:
-            self._failed_moves.clear()  # retry escape while exposed
-            untried = moves
-        # If terrain closes this route, hold off the beam until the geometry
-        # or target changes. Neither a sword swing nor a cast can help across it.
-        return (max(untried)[-1] if untried else 0), IDLE
 
     def _keep_off_traps(self, movement: int, position: tuple[float, float] | None, obs: dict) -> int:
         """Movement filter for armed plates and axes: step off one the hero
@@ -1021,7 +902,6 @@ class HeuristicPolicy:
                 break
 
         distance = target[0]
-        self._combat_target = unit_position(target[3])
         angle = _bearing(target, facing)
         aim = aim_sector(angle)
         toward, away = aim + 1, _away(aim)
@@ -1047,16 +927,31 @@ class HeuristicPolicy:
             moves = [(aim + offset) % AIM_SECTORS + 1 for offset in (2, -2, 1, 3, -1, -3)]
             clear = [move for move in moves if _beam_step_clear(
                 position, _walk_endpoint(position, move, COMBAT_GUARD_STEP), zones, fuses)]
-            if clear:
-                return self._walk_choice(clear), IDLE, aim
-            if any(math.dist(position, (x, y)) <= radius - walkgraph.TRAP_MARGIN for x, y, radius in zones):
-                # The trap guard can escape a pocket using the true trigger
-                # radii. Only accept its exit across the line and clear of fuses.
-                move = self._keep_off_traps(0, position, obs)
-                if move in moves and move not in self._failed_moves and _beam_step_clear(
-                        position, _walk_endpoint(position, move, COMBAT_GUARD_STEP), [], fuses):
-                    return move, IDLE, aim
-            return 0, IDLE, aim
+            fresh = [move for move in clear if move not in self._failed_moves]
+            if fresh:
+                return fresh[0], IDLE, aim
+            true_zones = [(x, y, radius - walkgraph.TRAP_MARGIN) for x, y, radius in zones]
+            held = [zone for zone in true_zones if math.dist(position, zone[:2]) <= zone[2]]
+            if held:
+                # The planning margin can close a route that's clear of the
+                # true triggers. Prefer a lateral exit, but leave the plate
+                # along the firing line if that's the only clear way out.
+                others = [zone for zone in true_zones if zone not in held]
+                exits = []
+                for move in [*moves, aim + 1, _away(aim)]:
+                    end = _walk_endpoint(position, move, COMBAT_GUARD_STEP)
+                    if (move not in self._failed_moves and _beam_step_clear(position, end, others, fuses)
+                            and all(math.dist(end, zone[:2]) > math.dist(position, zone[:2]) for zone in held)):
+                        exits.append(move)
+                if exits:
+                    lateral = [move - 1 for move in exits if move in moves]
+                    sectors = lateral or [move - 1 for move in exits]
+                    last = (math.dist(position, self._previous_position)
+                            if self._previous_position is not None else None)
+                    exit_sector = walkgraph.step_off(position, true_zones, sectors,
+                                                     COMBAT_GUARD_STEP, self._exit, last)
+                    return exit_sector + 1, IDLE, aim
+            return (clear[0] if clear else 0), IDLE, aim
 
         if self._special_hold:
             return 0, SPECIAL, self._special_aim

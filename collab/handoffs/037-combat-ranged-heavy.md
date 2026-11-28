@@ -50,10 +50,10 @@ The read-only scan covered 336,074 observations in live029 and live030. It found
 | Projected to remain inside the proxy after one decision | live029 (12 initially inside) | live030 (63 initially inside) | Total |
 | --- | ---: | ---: | ---: |
 | Baseline at `8ea7057` | 11 | 55 | 66 |
-| New heuristic with firing cue only | 7 | 41 | 48 |
-| New heuristic supplied with synthetic ray geometry | 1 | 2 | 3 |
+| Current heuristic with firing cue only | 6 | 35 | 41 |
+| Drawn-ray avoidance with synthetic geometry | N/A | N/A | N/A |
 
-These are counterfactual movement projections against a launch-pose proxy. The logs do not support a replay of actual beam exposure or a damage estimate.
+Review round 3 reran the cue-only row. Supplying synthetic ray rows now gives the same projection as the cue alone, so the separate drawn-ray avoidance row no longer applies. These are counterfactual movement projections against a launch-pose proxy. The logs do not support a replay of actual beam exposure or a damage estimate.
 
 Commands, run from the worktree. The replay scripts and outputs are under this worktree's ignored `runtime/`.
 
@@ -86,3 +86,10 @@ Pytest passed 528 tests and skipped one because the local agent3 bridge log is u
 - The firing-cue sidestep applies to `HeavyRanged` and `HeavyRangedElite`. Doomstone and fragments use their ordinary approach with the cue alone. If the sidestep fan has no clear move while the hero is inside an armed trap's trigger, the policy tries the existing trap exit and accepts it only if it stays off the beam axis and clear of lit fuses.
 - Multi-decision tests update hero position and facing from the emitted movement. Six regression cases failed against `822185f` and passed after the fixes. The Nova boundary tests passed on `822185f` with its existing 80-unit barrel offset. Setting the offset to zero failed three of those tests, covering the forward and rear boundaries.
 - `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests -rs` passed 556 tests and skipped one for the missing local agent3 bridge log. `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent tests` and `git diff --check` passed. Verification was offline. Rendered-ray export and live checks remain open.
+
+### Review round 3
+
+- Removed drawn-ray evasion, detour state and suppression of melee across a ray. The inspected bridge cannot supply rendered ray segments, so avoidance is deferred until a visible ray exporter exists. Encoder v4 still accepts optional ray rows and leaves their slots empty when absent. A multi-decision test checks that supplying rows yields the same actions and reflex state as omitting them.
+- Future ray avoidance needs multi-decision regression tests with updated position and facing. Grok found a reversal loop with the hero at (100, 254), a nearby HeavyRanged at (100, 244) and a horizontal ray starting at (-400, 200) with length 1200. Antigravity found a two-decision oscillation with the hero at (-100, 310) and a same-side target at (350, 210). Review also found that a moving ray origin invalidated the stored detour before the endpoint turn, and that two stalled decisions could blacklist the only forward steps.
+- During the regular or elite Brimstone firing cue, a blocked strafe fan now falls back to exits checked against true trap triggers and lit fuses. A lateral exit takes priority when available. A parallel exit can get the hero off an armed plate during the 0.15 s cue. Both review layouts are covered by tests that advance position and facing.
+- All three new regression cases failed against `6c87fff`. The full offline suite passed 550 tests and skipped one for the unavailable local agent3 bridge log. Pyflakes on `scripts agent tests` and `git diff --check` passed. The offline replay above uses the cached live029 and live030 launch frames. Live validation remains open.

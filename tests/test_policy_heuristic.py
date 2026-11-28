@@ -924,27 +924,6 @@ def test_the_navigator_drops_a_kept_way_out_on_a_dash_or_a_new_room():
     assert not nav._exit_state
 
 
-def test_beam_exit_is_perpendicular_then_approach_stays_on_its_side():
-    obs = scene((-400, 0), facing=180)
-    obs["enemies"][0]["name"] = "HeavyRanged"
-    obs["beams"] = [{"x": -300, "y": 200, "angle": 0, "length": 840, "age": 0.1, "phase": "active"}]
-    policy = UnstickPolicy(HeuristicPolicy(infer_stalls=False))
-    move, button, _ = policy.act(obs)
-    assert move in (3, 7) and button == IDLE and policy.reflex_movement
-    side = -1 if move == 3 else 1
-    obs["hero"]["y"] += side * 54
-    assert policy.act(obs)[0] == 5  # close parallel from outside the beam
-    obs["hero"]["x"] -= 350
-    assert policy.act(obs)[0] not in (4, 6)  # do not turn across the ray to attack
-
-
-def test_beam_exit_uses_the_side_clear_of_plates():
-    obs = scene((-400, 0), facing=180)
-    obs["beams"] = [{"x": -300, "y": 200, "angle": 0, "length": 840, "age": 0.1, "phase": "active"}]
-    obs["traps"] = [{"name": "SpikeTrap", "x": 100, "y": 50}]
-    assert HeuristicPolicy().act(obs)[0] == 7
-
-
 def test_brimstone_visible_firing_cue_prompts_a_side_step_without_a_ray():
     obs = scene((350, 0), ammo=1)
     obs["enemies"][0].update(name="HeavyRanged", beamFiredAgo=0.05)
@@ -1052,43 +1031,6 @@ def test_nova_keeps_the_tested_aim_until_the_charge_finishes():
     assert tuple(policy.act(obs)) == (0, SPECIAL, 0)
 
 
-def test_drawn_beam_can_escape_from_inside_a_plate():
-    obs = scene((-400, 0), facing=180)
-    obs["beams"] = [{"x": -300, "y": 200, "angle": 0, "length": 840, "age": 0.1, "phase": "active"}]
-    obs["traps"] = [{"name": "SpikeTrap", "x": 100, "y": 130}]
-    assert tuple(HeuristicPolicy().act(obs)) == (7, IDLE, 4)
-
-
-def test_drawn_beam_detour_keeps_its_sense_when_aim_changes():
-    obs = scene((0, -10))
-    obs["hero"]["y"] = 254
-    obs["enemies"][0]["name"] = "HeavyRanged"
-    obs["beams"] = [{"x": -400, "y": 200, "angle": 0, "length": 1200, "age": 0, "phase": "active"}]
-    policy = HeuristicPolicy(infer_stalls=False)
-    first, _, aim_before = policy.act(obs)
-    assert first in (1, 5)
-    obs["hero"]["x"] += 54 if first == 1 else -54
-    obs["beams"][0]["age"] = 0.1
-    second, _, aim_after = policy.act(obs)
-    assert aim_before != aim_after
-    assert second == first
-
-
-def test_drawn_beam_exit_avoids_walking_into_a_lit_fuse():
-    obs = scene((-400, 0), facing=180)
-    obs["beams"] = [{"x": -300, "y": 200, "angle": 0, "length": 840, "age": 0.1, "phase": "active"}]
-    obs["breakables"] = [{"name": "BlastCubeFused", "x": 100, "y": 420, "fusing": True}]
-    assert tuple(HeuristicPolicy().act(obs)) == (3, IDLE, 4)
-
-
-def test_drawn_beam_does_not_override_movement_on_a_clear_path():
-    obs = scene((400, 0))
-    obs["beams"] = [{"x": -300, "y": 280, "angle": 0, "length": 840, "age": 0.1, "phase": "active"}]
-    policy = HeuristicPolicy()
-    assert tuple(policy.act(obs)) == (1, IDLE, 0)
-    assert not policy.reflex_movement
-
-
 def _apply_combat_walk(obs, action, stride=54):
     move, button, _ = action
     assert button != DASH
@@ -1097,37 +1039,6 @@ def _apply_combat_walk(obs, action, stride=54):
         obs["hero"]["x"] += stride * math.cos(math.radians(angle))
         obs["hero"]["y"] -= stride * math.sin(math.radians(angle))
         obs["hero"]["angle"] = angle
-
-
-@pytest.mark.parametrize(("hero_x", "ray_x", "length", "sense"), [
-    (100, -400, 1200, -1),
-    (400, -300, 840, 1),
-])
-def test_drawn_beam_detour_reaches_nearer_end_then_attacks(hero_x, ray_x, length, sense):
-    obs = scene((0, -10))
-    obs["hero"].update(x=hero_x, y=254)
-    obs["enemies"][0].update(x=hero_x, name="HeavyRanged")
-    obs["beams"] = [{"x": ray_x, "y": 200, "angle": 0, "length": length, "age": 0, "phase": "active"}]
-    end_x = ray_x if sense == -1 else ray_x + length
-    policy = UnstickPolicy(HeuristicPolicy())
-    trace = []
-    before_end = []
-    passed_end = False
-    for tick in range(40):
-        obs["beams"][0]["age"] = tick / 10
-        x_before, y_before, facing = (obs["hero"][key] for key in ("x", "y", "angle"))
-        action = policy.act(obs)
-        trace.append((round(x_before), round(y_before), facing, tuple(action)))
-        if passed_end and y_before < 200 and action[1] == ATTACK:
-            break
-        _apply_combat_walk(obs, action)
-        if not passed_end:
-            advance = (obs["hero"]["x"] - x_before) * sense
-            before_end.append(action[1] == IDLE and policy.reflex_movement and advance > 0)
-            passed_end = (obs["hero"]["x"] - end_x) * sense > 0
-    else:
-        pytest.fail(f"Never reached melee after detouring: {trace}")
-    assert before_end and all(before_end), trace
 
 
 @pytest.mark.parametrize(("name", "sidestep"), [
@@ -1184,26 +1095,6 @@ def test_nova_barrel_shortens_rear_reach_while_aiming_north(rear, should_press):
         _apply_combat_walk(obs, action)
 
 
-def test_drawn_beam_detour_holds_if_the_nearer_end_is_walled():
-    obs = scene((0, -10), facing=90, ammo=1)
-    obs["hero"]["y"] = 254
-    obs["enemies"][0]["name"] = "HeavyRanged"
-    obs["beams"] = [{"x": -400, "y": 200, "angle": 0, "length": 1200, "age": 0, "phase": "active"}]
-    policy = UnstickPolicy(HeuristicPolicy())
-    trace = []
-    for tick in range(8):
-        obs["beams"][0]["age"] = tick / 10
-        action = policy.act(obs)
-        trace.append(tuple(action[:2]))
-        # This wall allows one west step before blocking the detour fan.
-        _apply_combat_walk(obs, action, stride=54 if tick == 0 else 0)
-    assert trace[0] == (5, IDLE)
-    assert all(move in (0, 5, 6) and button == IDLE for move, button in trace)
-    assert trace[-4:] == [(0, IDLE)] * 4
-    obs["beams"].clear()
-    assert policy.act(obs)[0] == 2  # turn towards the target once the ray disappears
-
-
 def test_brimstone_cue_uses_trap_exit_when_the_strafe_fan_is_blocked():
     obs = scene((500, 0))
     obs["enemies"][0].update(name="HeavyRanged", beamFiredAgo=0)
@@ -1221,3 +1112,38 @@ def test_brimstone_cue_uses_trap_exit_when_the_strafe_fan_is_blocked():
     assert trace[0] == (2, IDLE, 0)
     assert all(math.dist((obs["hero"]["x"], obs["hero"]["y"]), (trap["x"], trap["y"])) > 100
                for trap in obs["traps"])
+
+
+@pytest.mark.parametrize(("plates", "exit_moves"), [
+    ([(20, 200), (100, 90), (100, 310)], {1}),
+    ([(130, 200), (135, 80), (135, 320)], {4, 6}),
+])
+def test_brimstone_cue_leaves_armed_plate_with_blocked_strafe_fan(plates, exit_moves):
+    obs = scene((500, 0))
+    obs["enemies"][0]["name"] = "HeavyRanged"
+    obs["traps"] = [{"name": "SpikeTrap", "x": x, "y": y} for x, y in plates]
+    policy = HeuristicPolicy()
+    for tick in range(4):
+        obs["enemies"][0]["beamFiredAgo"] = tick * 0.04
+        action = policy.act(obs)
+        if tick == 0:
+            assert action[0] in exit_moves
+        _apply_combat_walk(obs, action)
+        position = (obs["hero"]["x"], obs["hero"]["y"])
+        assert all(math.dist(position, plate) > 100 for plate in plates[1:])
+        if tick > 0 or exit_moves == {1}:
+            assert math.dist(position, plates[0]) > 100
+
+
+def test_optional_beam_rows_do_not_change_heuristic_actions():
+    obs = scene((0, -10), facing=90)
+    obs["hero"]["y"] = 254
+    obs["enemies"][0]["name"] = "HeavyRanged"
+    plain, supplied = HeuristicPolicy(), HeuristicPolicy()
+    for tick in range(8):
+        ray = {"x": -400 + tick, "y": 200, "angle": 0, "length": 1200,
+               "age": tick / 10, "phase": "active"}
+        action = plain.act(obs)
+        np.testing.assert_array_equal(supplied.act({**obs, "beams": [ray]}), action)
+        assert supplied.reflex_movement == plain.reflex_movement
+        _apply_combat_walk(obs, action)
