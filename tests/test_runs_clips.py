@@ -251,3 +251,28 @@ def test_probe_video_fails_on_a_probe_error_or_timeout(tmp_path, monkeypatch):
     monkeypatch.setattr(runs.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "video\n", ""))
     assert runs.probe_video(path, strict=True)
     assert not runs.probe_video(tmp_path / "missing.mp4")
+
+
+def test_stop_kills_ffmpeg_whatever_interrupts_the_wait(tmp_path):
+    # Review (Grok): a Ctrl-C during the finalising wait left ffmpeg running.
+    class Proc:
+        def __init__(self):
+            self.alive, self.returncode = True, None
+
+        def communicate(self, data, timeout):
+            raise KeyboardInterrupt
+
+        def poll(self):
+            return None if self.alive else self.returncode
+
+        def kill(self):
+            self.alive, self.returncode = False, -9
+
+        def wait(self, timeout):
+            return self.returncode
+
+    capture = runs.SegmentCapture(tmp_path)
+    capture.proc = proc = Proc()
+    with pytest.raises(KeyboardInterrupt):
+        capture.stop()
+    assert not proc.alive and capture.proc is None and capture.returncode == -9

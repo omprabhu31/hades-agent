@@ -134,13 +134,18 @@ class SegmentCapture:
         try:
             self.proc.communicate(b"q", timeout=10)  # 'q' lets ffmpeg finish the last segment
         except (subprocess.TimeoutExpired, ValueError, OSError):
-            self.proc.kill()
-            try:
-                self.proc.wait(timeout=5)  # bounded (review)
-            except subprocess.TimeoutExpired:
-                pass
-        self.returncode = self.proc.returncode
-        self.proc = None
+            pass
+        finally:
+            # Whatever stopped the wait, a Ctrl-C included, ffmpeg does not
+            # outlive the stop (review: a second Ctrl-C left it recording).
+            if self.proc.poll() is None:
+                self.proc.kill()
+                try:
+                    self.proc.wait(timeout=5)  # bounded (review)
+                except subprocess.TimeoutExpired:
+                    pass
+            self.returncode = self.proc.returncode
+            self.proc = None
 
     def segments(self) -> list[tuple[float, Path]]:
         """(start wall time, path), oldest first."""

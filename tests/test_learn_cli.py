@@ -206,3 +206,16 @@ def test_entering_styx_hub_stops_even_when_room_budget_is_used(tmp_path, macro_f
     assert milestone["counts_as_milestone"] is qualifies
     macro.take_door.assert_called_once()
     assert not (run / "episodes.jsonl").exists()
+
+
+def test_live_ppo_withdraws_periodic_checkpoints_from_an_episode_on_a_broken_clip(tmp_path, macro_fakes,
+                                                                                 monkeypatch):
+    # Review (Grok): update_N.pt was saved before the episode's room clip was
+    # checked, and stayed when the clip turned out broken.
+    checkpoint, events = macro_fakes
+    monkeypatch.setattr(FakeClip, "joins", False)
+    status = train_ppo.main([str(checkpoint), "--episodes", "2", "--device", "cpu", "--speed", "3",
+                             "--checkpoint-every", "1", "--epochs", "1"])
+    assert status == run_agent.CLIP_FAILED
+    run, = (tmp_path / "runs").iterdir()
+    assert not list((run / "checkpoints").glob("*.pt"))

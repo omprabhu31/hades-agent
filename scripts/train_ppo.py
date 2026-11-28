@@ -42,8 +42,13 @@ def main(argv: list[str] | None = None) -> int:
         pending, info = trainer.collect_episode(env, observation, after_step)
         return info, sum(pending.rewards), len(pending.rewards)
 
+    saved: list = []  # (episode clip, checkpoint path) of periodic checkpoints
+    recorders: list = []
+
     def update_after_recording(record, recorder):
         nonlocal pending, last_completed
+        if not recorders:
+            recorders.append(recorder)
         if pending is None:
             return  # A failed reset can be recorded without an action to learn from.
         require_episode_clip(record, recorder)
@@ -59,7 +64,9 @@ def main(argv: list[str] | None = None) -> int:
         directory = recorder.dir / "checkpoints"
         last_completed = directory, metadata
         if metrics["update"] % args.checkpoint_every == 0:
-            save_checkpoint(directory / f"update_{metrics['update']:06d}.pt", policy, metadata)
+            path = directory / f"update_{metrics['update']:06d}.pt"
+            save_checkpoint(path, policy, metadata)
+            saved.append((record.get("clip"), path))
 
     status = run_live(
         args, episode_fn=collect_episode, on_episode_end=update_after_recording, policy_name="actor-critic-ppo",
@@ -69,7 +76,15 @@ def main(argv: list[str] | None = None) -> int:
         extra_configs={"policy": asdict(policy.config), "ppo": asdict(config)},
     )
     if last_completed is not None and status == run_agent.CLIP_FAILED:
-        print("an episode clip is broken: final.pt not written", flush=True)
+        # A room clip is checked only when its visit ends, after the episode's
+        # update: checkpoints from the first episode on a broken clip are
+        # withdrawn too (review).
+        broken = set(recorders[0].broken_episode_clips()) if recorders else set()
+        first = next((i for i, (clip, _) in enumerate(saved) if clip in broken), len(saved))
+        for _, path in saved[first:]:
+            path.unlink(missing_ok=True)
+        print("an episode clip is broken: final.pt not written; withdrew", len(saved) - first,
+              "periodic checkpoints", flush=True)
     elif last_completed is not None:
         directory, metadata = last_completed
         final = directory / "final.pt"
