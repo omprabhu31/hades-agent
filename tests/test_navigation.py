@@ -360,3 +360,14 @@ def test_short_strides_leave_a_plate_instead_of_swinging_across_it():
         if all(math.dist(position, z[:2]) > 100 for z in zones):
             break
     assert all(math.dist(position, z[:2]) > 100 for z in zones), position
+
+
+def test_a_long_way_across_an_axe_sweep_still_counts_as_robust():
+    from agent.macro import walkgraph
+    # Review 028 (Antigravity): 250 to leave a 150 sweep plus a 70 stride
+    # passed the 300 cap on the ray, so a clear way read as unsafe.
+    zones = [(0.0, 0.0, 150.0)]
+    order = [0]  # only east allowed: 250 to leave, nothing beyond
+    state = {}
+    assert walkgraph.step_off((-100.0, 0.0), zones, order, 70.0, state, None) == 0
+    assert state.get("robust") is True

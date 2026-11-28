@@ -178,7 +178,10 @@ def step_off(position: tuple[float, float], zones, order: list[int], long_step: 
 
     def robust(sector):
         out = leave(sector)
-        return free(sector, EXIT_RUN_LIMIT) > (long_step if out < SHORT_STEP else out + long_step)
+        need = long_step if out < SHORT_STEP else out + long_step
+        # The ray is followed past the need: an axe sweep (radius 150) can
+        # take 300 to leave (review 028).
+        return free(sector, max(EXIT_RUN_LIMIT, need + 1.0)) > need
 
     held_ids = sorted((z[0], z[1]) for z in held)
     if held and exit_state:
