@@ -1467,7 +1467,7 @@ def test_an_old_frame_does_not_start_a_confirmed_step(monkeypatch):
     clock = [0.0]
     monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(driver.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + max(s, 0.01)))
-    macro.walk_to(0.0, 300.0, radius=40, timeout=0.5)
+    macro.walk_to(300.0, 0.0, radius=40, timeout=0.5)  # straight at the trap: a confirmed step (review)
     assert all(m is None for m in sent)
 
 
