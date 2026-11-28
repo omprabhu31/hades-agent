@@ -190,9 +190,11 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
                       configs=configs, seed=a.seed, bridge_log=str(bridge.path), clips=not a.no_clips)
     print("run dir", rec.dir, flush=True)
 
+    walking: dict = {}
     try:
-        return _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end)
+        return _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking)
     finally:
+        _log_walk_latency(rec, walking.get("macro"))  # also on a stop or Ctrl-C (review)
         # Always: stop any clip, and never leave the game sped up (rule 6).
         rec.close()
         if a.speed != 1.0:
@@ -212,7 +214,22 @@ def _run_log(rec, name, **fields) -> None:
         f.write(json.dumps({"time": datetime.now(timezone.utc).isoformat(), **fields}, default=list) + "\n")
 
 
-def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
+def _log_walk_latency(rec, macro) -> None:
+    """Log walk_to's press-to-first-movement delays (confirmed steps from
+    rest) as evidence for its SETTLE_LATENCY bound."""
+    samples = getattr(macro, "press_latency", None)
+    samples = sorted(samples) if isinstance(samples, list) else []
+    if not samples:
+        return
+    q = {f"p{int(k * 100)}": samples[min(len(samples) - 1, int(k * len(samples)))] for k in (0.5, 0.9, 0.99)}
+    try:
+        _run_log(rec, "walk_latency", n=len(samples), max=samples[-1], **q)
+    except OSError as e:  # never let evidence logging hide the run's own exit
+        print("could not log walk latency:", e, flush=True)
+    print("walk press-to-motion latency", len(samples), q, "max", samples[-1], flush=True)
+
+
+def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict | None = None) -> int:
     # A macOS "Hades quit unexpectedly" report window sits above the game and
     # swallows mouse clicks aimed at it (seen in run clips 2026-11-26).
     subprocess.run(["pkill", "-x", "Problem Reporter"], capture_output=True)
@@ -229,6 +246,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
     with Controller(QuartzBackend(wid)) as c:
         env = HadesCombatEnv(bridge, c, window_size=(bounds.width, bounds.height), config=combat_cfg)
         macro = Macro(bridge, c, bounds)
+        if walking is not None:
+            walking["macro"] = macro
         stall_place, stall_since = None, time.monotonic()
         dialog_clicks = 0
         closed_at = None  # bridge frame of the last Esc on a shop screen
@@ -555,14 +574,6 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
             c.apply(Action())
             time.sleep(0.2)
         c.apply(Action())
-        samples = getattr(macro, "press_latency", None)
-        samples = sorted(samples) if isinstance(samples, list) else []
-        if samples:
-            # Evidence for walk_to's SETTLE_LATENCY bound (press to first
-            # frame showing movement, confirmed steps only).
-            q = {f"p{int(k * 100)}": samples[min(len(samples) - 1, int(k * len(samples)))] for k in (0.5, 0.9, 0.99)}
-            _run_log(rec, "walk_latency", n=len(samples), max=samples[-1], **q)
-            print("walk press-to-motion latency", len(samples), q, "max", samples[-1], flush=True)
     print("done; rooms left", rooms_left, "episodes", episode, flush=True)
     return 0
 

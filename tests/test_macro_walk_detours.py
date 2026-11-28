@@ -1591,8 +1591,13 @@ def test_a_sidestep_that_comes_within_reach_of_a_trap_settles_and_goes_on(monkey
     assert state["closest"] > 100
 
 
-def test_press_to_motion_latency_is_recorded_for_confirmed_steps(monkeypatch):
-    macro, state = _plate_world(monkeypatch, speed=1.0, rate=540.0, captures_every=0.05, transport=0.01,
+@pytest.mark.parametrize("speed, rate, every, transport, bound", [
+    (1.0, 540.0, 0.05, 0.01, 0.07), (3.0, 1620.0, 1 / 60, 0.06, 0.1)])
+def test_press_to_motion_latency_is_the_first_moving_frame(monkeypatch, speed, rate, every, transport, bound):
+    # Review (Antigravity): timed at the settle's end it read 0.25 s for a
+    # 0.06 s delivery. The first moving frame arrives within one capture
+    # interval plus the delivery delay of the press.
+    macro, state = _plate_world(monkeypatch, speed=speed, rate=rate, captures_every=every, transport=transport,
                                 plate=(300.0, 110.0))
     macro.walk_to(600.0, 0.0, radius=40, timeout=10.0)
-    assert macro.press_latency and all(0 <= x < 0.5 for x in macro.press_latency)
+    assert macro.press_latency and all(0 < x <= bound for x in macro.press_latency), macro.press_latency[:5]

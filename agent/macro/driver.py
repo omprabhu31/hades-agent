@@ -178,6 +178,20 @@ class Macro:
 
         def fresh() -> dict | None:
             obs, frame, speed, captured = self._snapshot()
+            press = seen.get("press")
+            if press is not None and frame is not None and frame != press[2]:
+                # The first new frame showing him moving after a press from
+                # rest, settle or not (review: timed at the settle's end it
+                # read 0.25 s for a 0.06 s delivery).
+                press[2] = frame
+                hero = obs.get("hero") or {}
+                here = (hero.get("x"), hero.get("y"))
+                if None not in here and math.dist(here, press[1]) > 1.0:
+                    self.__dict__.setdefault("press_latency", []).append(round(captured - press[0], 4))
+                    del self.press_latency[:-500]
+                    seen["press"] = None
+                elif time.monotonic() - press[0] > 1.0:
+                    seen["press"] = None  # blocked: no movement to time
             if speed:
                 seen["speed"] = speed
             settling = False
@@ -220,16 +234,6 @@ class Macro:
                 time.sleep(0.005 if settling else 0.01)
                 return None
             seen["frame"], seen["captured"], seen["settle"] = frame, captured, None
-            press = seen.get("press")
-            if press is not None:
-                hero = obs.get("hero") or {}
-                here = (hero.get("x"), hero.get("y"))
-                if None not in here and math.dist(here, press[1]) > 1.0:
-                    self.__dict__.setdefault("press_latency", []).append(round(captured - press[0], 4))
-                    del self.press_latency[:-500]
-                    seen["press"] = None
-                elif time.monotonic() - press[0] > 1.0:
-                    seen["press"] = None  # blocked: no movement to time
             return obs
 
         def settle_after_release() -> None:
@@ -249,9 +253,10 @@ class Macro:
                 # Confirmed step: one game step, release, then decide again
                 # only once he is seen at rest.
                 self.c.apply(Action(movement=movement))
-                # Measured live: press (from rest) to the first frame that
-                # shows him moving, as the evidence for SETTLE_LATENCY.
-                seen["press"] = (time.monotonic(), (px, py))
+                # Measured live: press (from rest only, review) to the first
+                # frame that shows him moving, as evidence for SETTLE_LATENCY.
+                if seen["held"] is None:
+                    seen["press"] = [time.monotonic(), (px, py), seen["frame"]]
                 left = min(time.monotonic() + tick, end) - time.monotonic()
                 if left > 0:
                     time.sleep(left)
