@@ -412,3 +412,34 @@ def test_a_shop_reopening_does_not_use_the_door_budget(monkeypatch, tmp_path):
     calls, printed = _run_loop_on(monkeypatch, tmp_path, frames)
     assert calls.count("esc") == 2
     assert not any("stopping" in line and ("door" in line or "shop" in line) for line in printed)
+
+
+def test_planned_walk_follows_a_walked_trail_round_a_wall_the_graph_crosses(monkeypatch):
+    # Live 2026-11-28 (A_Combat08A): the graph linked across a low wall before
+    # the door; the hero's walked trail went round it.
+    import agent.macro.driver as driver
+    from agent.macro import walkgraph
+    edges: dict = {}
+    walkgraph.add_path(edges, [(x, 275) for x in range(25, 626, 50)])  # straight east, through the wall
+    trail = [(25.0, 275.0)] + [(25.0, float(y)) for y in range(250, 24, -25)] \
+        + [(float(x), 25.0) for x in range(50, 626, 25)] + [(625.0, float(y)) for y in range(50, 276, 25)]
+    macro = Macro.__new__(Macro)
+    position = [25.0, 275.0]
+    macro.hero_xy = lambda: tuple(position)
+    macro.obs = lambda: {"room": {"name": "Room"}}
+    monkeypatch.setattr(driver.walkgraph, "load", lambda: {"Room": edges})
+    monkeypatch.setattr(driver.walkgraph, "load_trails", lambda: {"Room": [trail]})
+    monkeypatch.setattr(driver.time, "monotonic", lambda: 0.0)
+    tried = []
+
+    def walk_to(x, y, radius=90.0, timeout=10.0, until=None):
+        tried.append((round(x), round(y)))
+        if 250 <= x <= 300 and y > 100:  # the wall
+            return False
+        position[:] = [x, y]
+        return True
+
+    macro.walk_to = walk_to
+    assert macro.walk_planned(625, 275, radius=30)
+    assert position == [625, 275]
+    assert not any(250 <= x <= 300 and y > 100 for x, y in tried)  # never tried the wall

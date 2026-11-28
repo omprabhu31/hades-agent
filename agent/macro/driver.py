@@ -20,6 +20,7 @@ MAX_PICKUP_TRIES = 3
 MAX_BLOCKING_PICKUP_TRIES = 6
 DOOR_DASHES = 3  # take_door: dashes towards a door the walk cannot reach
 MAX_REPLANS = 8  # walk_planned: links dropped and paths re-planned per call
+TRAIL_LEG = 50.0  # walk_planned: spacing of waypoints taken from a walked trail
 
 
 def ring_points(tx: float, ty: float, hx: float, hy: float, radius: float = 320.0, count: int = 8):
@@ -327,6 +328,8 @@ class Macro:
             return False
         edges = walkgraph.load().get(room) or {}
         deadline = time.monotonic() + total_timeout
+        if self._walk_trail(room, x, y, radius, deadline):
+            return True
         for _ in range(MAX_REPLANS):
             hx, hy = self.hero_xy()
             if hx is None:
@@ -369,6 +372,35 @@ class Macro:
             if not blocked:
                 return False
         return False
+
+    def _walk_trail(self, room: str, x: float, y: float, radius: float, deadline: float) -> bool:
+        """Follow a stretch of the hero's own walked trail towards (x, y), as
+        the combat navigator does. Live 2026-11-28 (A_Combat08A): the cell
+        graph linked across a low wall in front of the east door, the door
+        walk failed twice and the room watchdog ended the evaluation, while a
+        walked trail went round the wall. False if no trail serves or a leg
+        stalls; the caller then plans over the graph."""
+        hx, hy = self.hero_xy()
+        trails = walkgraph.load_trails().get(room) or []
+        if hx is None or not trails:
+            return False
+        route = walkgraph.trail_route(trails, (hx, hy), (x, y), goal_radius=max(radius, 120.0),
+                                      blocked=walkgraph.hazard_cells(self.obs()))
+        if not route:
+            return False
+        # Trail points are one or two frames apart; legs of about a cell.
+        legs, last = [], (hx, hy)
+        for point in route:
+            if math.dist(point, last) >= TRAIL_LEG:
+                legs.append(point)
+                last = point
+        legs.append(route[-1])
+        for wx, wy in legs:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not self.walk_to(wx, wy, radius=30, timeout=min(2.5, remaining)):
+                return False
+        remaining = deadline - time.monotonic()
+        return remaining > 0 and self.walk_to(x, y, radius=radius, timeout=min(6.0, remaining))
 
     def walk_with_detours(self, x: float, y: float, radius: float = 110.0, timeout: float = 20.0) -> bool:
         """walk_to, then try waypoints beside the straight line if it stalls.
