@@ -1051,3 +1051,17 @@ def test_beam_fire_exports_only_the_short_visible_cue(lua):
     assert lua.eval("AgentBridge.Snapshot().enemies[1].beamFiredAgo") is None
     fire(lua, 7, "HeavyRangedWeaponSplitter")
     assert lua.eval("AgentBridge.Snapshot().enemies[1].beamFiredAgo") == 0
+
+
+@pytest.mark.parametrize("remove", ["KillEnemy(ActiveEnemies[7])", "Destroy({ Id = 7 })"])
+def test_beam_fire_cue_cleared_when_enemy_is_removed(lua, remove):
+    lua.execute("""
+      fireEnemy = ActiveEnemies[7]
+      fireEnemy.Name = "HeavyRanged"
+      fireEnemy.ObjectId = 7
+    """)
+    run_one_tick(lua)
+    fire(lua, 7, "HeavyRangedWeapon")
+    assert lua.eval("AgentBridge.BeamFired[fireEnemy]") is not None
+    lua.execute(remove)
+    assert lua.eval("AgentBridge.BeamFired[fireEnemy]") is None

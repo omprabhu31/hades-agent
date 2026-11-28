@@ -73,3 +73,9 @@ Pytest passed 528 tests and skipped one because the local agent3 bridge log is u
 - Find a verified rendered-line source for Brimstone and all Doomstone rays, including tracking, stagger, clipping and disappearance. Until then, validate the Brimstone firing-cue strafe against the timing-corrected baseline at speed 1.0. The mod whitelist currently covers the regular Brimstone and Doomstone's splitter projectile.
 - Confirm the four-step SPECIAL hold produces one `SwordParry` fire and compare damage and clear time against light-only on comparable rooms. The live runner's CLI is outside this handoff, so use the Python config when wiring the comparison.
 - Measure the trap guard with fast-walk boons at 1x and 3x and calibrate the beam clearance when rendered rays can be sampled. Record fresh demonstrations before training the version 4 learner.
+
+### Review round 1
+
+- Regular and elite Brimstones try both perpendiculars, then adjacent sectors, with trap and lit-fuse clearance checked before selecting a movement. Drawn-ray escape uses the same clearance, permits outward movement from inside a trap and keeps its direction along a blocking ray while the intended step crosses it. Clear intended walks leave Unstick active.
+- Nova tests an ellipse rotated to the emitted aim sector and shifted 80 units along it. The charge keeps that aim. The bridge clears the firing cue on death and destruction, and observation decoding accepts null beam rows.
+- All 16 new regression cases failed on `e6ab72d` and passed with the fixes. Full pytest passed 544 tests with one skip for the unavailable local agent3 bridge log. Pyflakes and `git diff --check` passed. Verification was offline.

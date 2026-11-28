@@ -180,7 +180,7 @@ def beam_hazards(obs: dict) -> list[BeamHazard]:
     if hero is None:
         return []
     beams = []
-    for row in obs.get("beams", []):
+    for row in obs.get("beams") or []:
         values = [row.get(key) for key in ("x", "y", "angle", "length", "age")]
         if not all(isinstance(value, (float, int)) and math.isfinite(value) for value in values):
             continue

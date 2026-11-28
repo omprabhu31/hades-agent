@@ -870,7 +870,7 @@ hook("StartRoom", "room_start", function(run, room) return { room = room and roo
 hook("DoUnlockRoomExits", "room_cleared", function(run, room) return { room = room and room.Name } end)
 hook("KillEnemy", "enemy_killed", function(victim)
   if victim then
-    AB.UnitCues[victim], AB.TargetMarkers[victim] = nil, nil
+    AB.UnitCues[victim], AB.TargetMarkers[victim], AB.BeamFired[victim] = nil, nil, nil
   end
   return { name = victim and victim.Name, boss = victim and victim.IsBoss == true }
 end)
@@ -1077,7 +1077,9 @@ local function forgetDrawnId(id)
   AB.FountainReady[id], AB.DuoFrames[id], AB.ChaosTitles[id] = nil, nil, nil
   AB.KeySubtitles[id], AB.UnlockLabels[id], AB.RerollLabels[id] = nil, nil, nil
   local enemy = ActiveEnemies and ActiveEnemies[id]
-  if enemy then AB.UnitCues[enemy], AB.TargetMarkers[enemy] = nil, nil end
+  if enemy then
+    AB.UnitCues[enemy], AB.TargetMarkers[enemy], AB.BeamFired[enemy] = nil, nil, nil
+  end
   if AB.Petrified and AB.Petrified.ObjectId == id then AB.Petrified = nil end
 end
 

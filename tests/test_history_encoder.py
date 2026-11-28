@@ -217,3 +217,7 @@ def test_special_press_recency_counts_the_start_of_a_hold_once():
         enc.record_action([0, SPECIAL, 0])
         history.append(enc.encode(obs)[CUE_START - 2])
     np.testing.assert_allclose(history, [1, 8 / 9, 7 / 9, 6 / 9])
+
+
+def test_explicitly_absent_beams_decode_as_empty():
+    assert beam_hazards({"hero": {"x": 100, "y": 200}, "beams": None}) == []

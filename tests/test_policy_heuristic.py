@@ -963,7 +963,7 @@ def test_walks_into_sword_range_instead_of_casting_at_ranged_threats(enemy):
 
 
 def test_nova_holds_through_charge_and_has_a_cooldown():
-    obs = scene((180, 0), (-200, 40))
+    obs = scene((180, 0), (200, 40))
     obs["hero"]["weapon"] = "SwordWeapon"
     policy = HeuristicPolicy(HeuristicConfig(use_special=True))
     assert [policy.act(obs)[1] for _ in range(4)] == [SPECIAL] * 4
@@ -1004,3 +1004,86 @@ def test_quantised_fast_walk_is_guarded_by_both_combat_layers():
         angle = (move - 1) * math.pi / 4
         end = (100 + 76 * math.cos(angle), 200 - 76 * math.sin(angle))
         assert math.dist(end, (274, 200)) > 100
+
+
+@pytest.mark.parametrize("plate_y", [50, 0])
+def test_brimstone_cue_chooses_the_opposite_perpendicular_when_a_plate_blocks_north(plate_y):
+    obs = scene((350, 0))
+    obs["enemies"][0].update(name="HeavyRanged", beamFiredAgo=0)
+    obs["traps"] = [{"name": "SpikeTrap", "x": 100, "y": plate_y}]
+    assert tuple(HeuristicPolicy().act(obs)) == (7, IDLE, 0)
+
+
+def test_elite_brimstone_cue_uses_the_same_reflex():
+    obs = scene((350, 0))
+    obs["enemies"][0].update(name="HeavyRangedElite", beamFiredAgo=0)
+    assert tuple(HeuristicPolicy().act(obs)) == (3, IDLE, 0)
+
+
+def test_brimstone_cue_avoids_walking_into_a_lit_fuse():
+    obs = scene((350, 0))
+    obs["enemies"][0].update(name="HeavyRanged", beamFiredAgo=0)
+    obs["breakables"] = [{"name": "BlastCubeFused", "x": 100, "y": -20, "fusing": True}]
+    assert tuple(HeuristicPolicy().act(obs)) == (7, IDLE, 0)
+
+
+@pytest.mark.parametrize(("targets", "armour", "should_press"), [
+    (((40, -160), (-40, -170)), False, True),
+    (((0, -140), (250, 0)), False, False),
+    (((0, -180),), True, True),
+    (((39, -100), (155, -80)), False, False),  # north sector, despite the exact bearing leaning east
+])
+def test_nova_uses_the_offset_ellipse_in_the_pressed_aim(targets, armour, should_press):
+    obs = scene(*targets, facing=90)
+    obs["hero"]["weapon"] = "SwordWeapon"
+    if armour:
+        obs["enemies"][0]["armorFrac"] = 0.8
+    _, button, aim = HeuristicPolicy(HeuristicConfig(use_special=True)).act(obs)
+    assert aim == 2
+    assert (button == SPECIAL) == should_press
+
+
+def test_nova_keeps_the_tested_aim_until_the_charge_finishes():
+    obs = scene((120, 0), (180, 0))
+    obs["hero"]["weapon"] = "SwordWeapon"
+    policy = HeuristicPolicy(HeuristicConfig(use_special=True))
+    assert tuple(policy.act(obs)) == (0, SPECIAL, 0)
+    obs["enemies"] = scene((0, -120))["enemies"]
+    assert tuple(policy.act(obs)) == (0, SPECIAL, 0)
+
+
+def test_drawn_beam_can_escape_from_inside_a_plate():
+    obs = scene((-400, 0), facing=180)
+    obs["beams"] = [{"x": -300, "y": 200, "angle": 0, "length": 840, "age": 0.1, "phase": "active"}]
+    obs["traps"] = [{"name": "SpikeTrap", "x": 100, "y": 130}]
+    assert tuple(HeuristicPolicy().act(obs)) == (7, IDLE, 4)
+
+
+def test_drawn_beam_detour_keeps_its_sense_when_aim_changes():
+    obs = scene((0, -10))
+    obs["hero"]["y"] = 254
+    obs["enemies"][0]["name"] = "HeavyRanged"
+    obs["beams"] = [{"x": -400, "y": 200, "angle": 0, "length": 1200, "age": 0, "phase": "active"}]
+    policy = HeuristicPolicy(infer_stalls=False)
+    first, _, aim_before = policy.act(obs)
+    assert first in (1, 5)
+    obs["hero"]["x"] += 54 if first == 1 else -54
+    obs["beams"][0]["age"] = 0.1
+    second, _, aim_after = policy.act(obs)
+    assert aim_before != aim_after
+    assert second == first
+
+
+def test_drawn_beam_exit_avoids_walking_into_a_lit_fuse():
+    obs = scene((-400, 0), facing=180)
+    obs["beams"] = [{"x": -300, "y": 200, "angle": 0, "length": 840, "age": 0.1, "phase": "active"}]
+    obs["breakables"] = [{"name": "BlastCubeFused", "x": 100, "y": 420, "fusing": True}]
+    assert tuple(HeuristicPolicy().act(obs)) == (3, IDLE, 4)
+
+
+def test_drawn_beam_does_not_override_movement_on_a_clear_path():
+    obs = scene((400, 0))
+    obs["beams"] = [{"x": -300, "y": 280, "angle": 0, "length": 840, "age": 0.1, "phase": "active"}]
+    policy = HeuristicPolicy()
+    assert tuple(policy.act(obs)) == (1, IDLE, 0)
+    assert not policy.reflex_movement
