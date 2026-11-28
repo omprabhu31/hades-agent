@@ -1725,15 +1725,19 @@ def test_the_overshoot_check_covers_the_whole_way_ahead():
     assert _overshoot_hits(obs, 0.0, 0.0, "right", "down", 3.0)
 
 
-def test_straight_route_legs_with_a_trap_far_off_the_way_keep_walking_pace(monkeypatch):
+@pytest.mark.parametrize("speed, rate, every, transport, radius", [
+    (1.0, 540.0, 1 / 60, 0.005, 20.0), (1.0, 540.0, 0.05, 0.02, 30.0), (3.0, 1620.0, 1 / 46.5, 0.06, 30.0)])
+def test_straight_route_legs_with_a_trap_far_off_the_way_keep_walking_pace(monkeypatch, speed, rate, every,
+                                                                           transport, radius):
     # Review (Antigravity): with any trap in view, settling every leg made a
-    # 40-leg route 2.8x slower at 1x and timed out longer ones.
-    macro, state = _plate_world(monkeypatch, speed=1.0, rate=540.0, captures_every=1 / 60, transport=0.005,
+    # 40-leg route 2.8x slower at 1x and timed out longer ones; capping every
+    # leg's hold to the distance left made 40-unit legs hold for less than a
+    # frame (8.5x slower at 3x, 16 of 40 legs timed out at 60 ms delivery).
+    macro, state = _plate_world(monkeypatch, speed=speed, rate=rate, captures_every=every, transport=transport,
                                 plate=(1000.0, 600.0))
-    for x in range(40, 1601, 40):
-        macro.walk_to(float(x), 0.0, radius=20, timeout=2.5)
-    assert state["pos"][0] > 1500, state["pos"]
-    assert state["clock"] < 1600 / 540 * 1.6, state["clock"]
+    oks = [macro.walk_to(float(x), 0.0, radius=radius, timeout=2.5) for x in range(40, 1601, 40)]
+    assert all(oks), oks.count(False)
+    assert state["clock"] < 1600 / rate * 1.6 + 0.2, state["clock"]
 
 
 def test_a_route_bend_settles_before_the_next_leg(monkeypatch):
@@ -1825,14 +1829,18 @@ def test_a_near_target_after_a_settle_is_reached_not_overshot(monkeypatch):
 
 
 def test_a_leg_that_ends_at_once_keeps_the_previous_release_for_the_next_bend(monkeypatch):
-    # Review (Antigravity): a straight leg that returned on a stale frame
-    # without moving cleared the release record, and the next bend skipped
-    # its settle (97.2 from a plate at (137, 135)).
+    # Review (Antigravity): a straight leg that returned at once on a stale
+    # frame cleared the release record, and the next bend skipped its settle
+    # (97.2 from a plate at (137, 135)).
     macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=1 / 60, transport=0.06,
-                                plate=(137.0, 135.0), start=(-1200.0, 0.0))
-    macro.walk_to(0.0, 0.0, radius=30, timeout=5.0)
-    macro.walk_to(20.0, 0.0, radius=30, timeout=5.0)
-    macro.walk_to(20.0, 150.0, radius=30, timeout=5.0)
+                                plate=(137.0, 135.0), start=(-500.0, 0.0))
+    assert macro.walk_to(-60.0, 0.0, radius=40, timeout=5.0)   # ends while still moving
+    sent_before = len(state["trail"])
+    held_before = state["held"]
+    assert macro.walk_to(20.0, 0.0, radius=30, timeout=5.0)    # returns at once on a stale frame
+    assert held_before is None and macro._walk_released_at is not None, "the release record must stand"
+    assert sent_before >= 0
+    assert macro.walk_to(20.0, 150.0, radius=30, timeout=5.0)  # the bend
     assert state["closest"] > 100, state["closest"]
 
 

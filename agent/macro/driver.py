@@ -322,7 +322,8 @@ class Macro:
                     seen["hold_until"], seen["held"] = None, None
                     settle_after_release()
                     return "settling"
-            seen["confirmed"] = movement is not None and (_reach_hits(obs, px, py, movement, seen["speed"])
+            seen["confirmed"] = movement is not None and (seen.get("converge")
+                                                          or _reach_hits(obs, px, py, movement, seen["speed"])
                                                           or _reach_hits(obs, px, py, seen["held"], seen["speed"]))
             if seen["confirmed"]:
                 # Confirmed step: one game step, release, then decide again
@@ -480,8 +481,20 @@ class Macro:
                 else:
                     stall_t = time.monotonic()
                 seen["stepped"] = True  # a confirmed step or a settle counts as an attempt
+                if last_d is not None and dist > last_d + 1.0 and seen.get("held") is not None:
+                    # Moving away from the target on a held key: he overshot it
+                    # on late frames. The rest of this walk goes in confirmed
+                    # steps, so it converges instead of swinging past again
+                    # (review: at 3x with 60 ms delivery a short leg swung
+                    # hundreds of units around its target until the timeout).
+                    seen["converge"] = True
+                # The near-target cap applies once this walk has settled or
+                # overshot (moved away from the target): capping every leg made
+                # 40-unit route legs hold for less than a frame and slowed or
+                # timed out planned routes (review).
+                capped = seen.get("settled") or (last_d is not None and dist > last_d)
                 step(_off_traps(world_dir_to_movement(x - hx, y - hy), obs, hx, hy, exit_state), obs, hx, hy, deadline,
-                     cap=dist - radius / 2)
+                     cap=(dist - radius / 2) if capped else None)
                 # Progress is measured only from forward moves actually sent: a
                 # stand on a stale frame is not a wall (review).
                 if seen["stepped"]:
