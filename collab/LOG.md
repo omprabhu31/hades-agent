@@ -167,3 +167,4 @@
 
 ## 2026-11-28 (Claude, lead)
 - User asked to start all offline work. Delegated to Codex (GPT-6.2 Sol, medium, separate worktrees): handoff 037 (beams, ranged closing, heavy attack, combat guard step; tasks 031-033) and handoff 038 (walk planner on the room geometry; 030 follow-up). Reviews by Grok and Antigravity when they report.
+- 2026-11-28 (Codex, handoff 038): Offline walk planner implemented in `462ba63` on `038-walk-planner`. Replay routed 530/574 combat-room candidates and planned the observed A_Combat08A lip dash on both recorded approaches. All 16 logged doors in the three stuck rooms routed from grounded samples. 526 tests and Pyflakes passed. Live movement and interaction checks are pending.
