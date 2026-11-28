@@ -2,6 +2,7 @@
 
 import json
 import struct
+import zlib
 
 import pytest
 
@@ -15,18 +16,23 @@ def _string(value):
     return struct.pack("<BI", 1, len(raw)) + raw
 
 
-def _placement_bytes(object_id, name, *, angle=0, scale=1, points=(), collision=True):
+def _placement_bytes(
+    object_id, name, *, x=40, y=96, angle=0, scale=1, points=(), collision=True,
+    flip_horizontal=False, flip_vertical=False, offset_z=0, attach_to_id=0,
+):
     # Include a linked ID, two groups and a post-group string to exercise
     # variable-length fields before XY. These values are invented.
-    prefix = struct.pack("<B11xfII6xB4x", 1, angle, 1, 999, collision)
+    prefix = struct.pack("<B11xfIIi2xB4x", 1, angle, 1, 999, attach_to_id, collision)
     groups = (
-        struct.pack("<14xII", 2, 17) + _string("Dummy group")
+        struct.pack("<12xBBII", flip_horizontal, flip_vertical, 2, 17) + _string("Dummy group")
         + struct.pack("<I", 19) + _string(None)
     )
-    position = struct.pack("<IHff", object_id, 0, 40, 96)
+    position = struct.pack("<IHff", object_id, 0, x, y)
     vertices = b"".join(struct.pack("<ff", *vertex) for vertex in points)
-    # Draw angle is intentionally different from the collision body angle.
-    transform = struct.pack("<ffI", 0, 1, len(points)) + vertices + struct.pack("<ff20x", scale, 180)
+    # SkewAngle is deliberately different from the collision body Angle.
+    transform = (
+        struct.pack("<ffI", offset_z, 1, len(points)) + vertices + struct.pack("<ff20x", scale, 180)
+    )
     return (
         prefix + _string("Label") + groups + _string("Post-group tag") + bytes(12)
         + position + _string(name) + transform
@@ -37,20 +43,32 @@ def _room_bytes(*records):
     return struct.pack("<4sII", b"SGB1", 12, len(records)) + b"".join(records)
 
 
-def test_placements_read_coordinates_angle_scale_and_overrides():
+@pytest.mark.parametrize(("horizontal", "vertical", "expected"), [
+    (False, False, ((40, 96), (40, 94), (41, 96))),
+    (True, False, ((40, 96), (40, 98), (41, 96))),
+    (False, True, ((40, 96), (40, 94), (39, 96))),
+    (True, True, ((40, 96), (40, 98), (39, 96))),
+])
+def test_placements_read_coordinates_angle_scale_and_overrides(horizontal, vertical, expected):
     points = ((0, 0), (2, 0), (0, 1))
     data = _room_bytes(
-        _placement_bytes(123, "DummyWall", angle=90, scale=2, points=points),
+        _placement_bytes(
+            123, "DummyWall", angle=90, scale=2, points=points,
+            flip_horizontal=horizontal, flip_vertical=vertical, offset_z=25.5, attach_to_id=124,
+        ),
         b"\0",
         _placement_bytes(124, "DummyDecal", collision=False),
     )
     wall, decal = geometry.parse_placements(data)
 
-    assert wall == geometry.Placement(123, "DummyWall", 40, 96, points, 2, 90, True)
+    assert wall == geometry.Placement(
+        123, "DummyWall", 40, 96, points, 2, 90, True,
+        flip_horizontal=horizontal, flip_vertical=vertical, offset_z=25.5, attach_to_id=124,
+    )
     assert decal == geometry.Placement(124, "DummyDecal", 40, 96, (), 1, 0, False)
     vertices = geometry.world_polygon(wall, {"RotateGeometry": True, "Scale": 0.5})
-    for actual, expected in zip(vertices, ((40, 96), (40, 98), (39, 96)), strict=True):
-        assert actual == pytest.approx(expected)
+    for actual, target in zip(vertices, expected, strict=True):
+        assert actual == pytest.approx(target)
 
 
 @pytest.mark.parametrize("damage", ["magic", "truncation", "trailing data"])
@@ -85,6 +103,16 @@ def test_sjson_inheritance_and_export_filtering():
           Thing = { Tallness = 100.0 }
         }
         {
+          Name = "DummyRaised"
+          InheritFrom = "DummyWall"
+          MaxCollisionZ = 200
+          Thing = { OffsetZ = 25 }
+        }
+        {
+          Name = "DummyInheritedRaised"
+          InheritFrom = "DummyRaised"
+        }
+        {
           Name = "DummyFloor"
           InheritFrom = "DummyWall"
           Thing = { StopsUnits = false }
@@ -117,22 +145,36 @@ def test_sjson_inheritance_and_export_filtering():
         _placement_bytes(5, "DummyWeb"),
         _placement_bytes(6, "_Impassable_Tile64IsoUnitsOnly_Short"),
         _placement_bytes(7, "DummySpawn"),
+        _placement_bytes(8, "DummyWall", offset_z=150),
+        _placement_bytes(9, "DummyWall", offset_z=150.5, attach_to_id=1),
+        _placement_bytes(10, "DummyInheritedRaised", offset_z=175),
+        _placement_bytes(11, "DummyInheritedRaised", offset_z=176),
     ))
 
     assert definitions["DummyChild"]["Graphic"] == r"Tilesets\Dummy\Wall"
     assert definitions["DummyChild"]["Tallness"] == 100
     result = geometry.build_geometry("DummyRoom", placements, definitions)
-    assert result["blocking_polygons"] == [
-        {"id": 1, "kind": "DummyChild", "vertices": [(40, 96), (50, 96), (40, 106)]}
-    ]
+    blockers = result["blocking_polygons"]
+    assert [item["id"] for item in blockers] == [1, 8, 10]
+    assert blockers[0] == {"id": 1, "kind": "DummyChild", "vertices": [(40, 96), (50, 96), (40, 106)]}
+    assert blockers[1]["initial_z"] == 150
+    assert blockers[2]["initial_z"] == 200
+    elevated = result["elevated_polygons"]
+    assert [item["id"] for item in elevated] == [9, 11]
+    assert elevated[0]["initial_z"] == 150.5
+    assert elevated[0]["max_collision_z"] == 150
+    assert elevated[0]["attach_to_id"] == 1
+    assert elevated[1]["max_collision_z"] == 200
     assert [item["id"] for item in result["gap_polygons"]] == [6]
     room = geometry._AuditRoom(result, placements)
-    assert room.blockers(42, 98) == {"DummyChild"}
+    assert room.blockers(42, 98) == {"DummyChild", "DummyWall", "DummyInheritedRaised"}
     assert room.blockers(48, 104) == set()
 
 
 def test_visible_door_alignment_requires_same_y_and_consistent_x():
-    placements = geometry.parse_placements(_room_bytes(_placement_bytes(42, "DummyDoor")))
+    placements = geometry.parse_placements(_room_bytes(
+        _placement_bytes(42, "DummyDoor"), _placement_bytes(43, "DummyDoor", x=82, y=105),
+    ))
     empty_map = {"blocking_polygons": []}
     room = geometry._AuditRoom(empty_map, placements)
 
@@ -140,6 +182,34 @@ def test_visible_door_alignment_requires_same_y_and_consistent_x():
     assert room.door_alignment([{"id": 42, "x": 120, "y": 96}]) == ("mirror_inferred", 160)
     assert room.door_alignment([{"id": 42, "x": 120, "y": 110}]) is None
     assert room.door_alignment([{"id": 51, "x": 120, "y": 96}]) is None
+    assert room.door_alignment([
+        {"id": 42, "x": 120.04, "y": 96}, {"id": 43, "x": 77.96, "y": 105},
+    ]) == ("mirror_inferred", 160)
+    assert room.door_alignment([
+        {"id": 42, "x": 120, "y": 96}, {"id": 43, "x": 82, "y": 105},
+    ]) == ("unaligned", None)
+
+
+def test_audit_keeps_alignment_during_conflicting_door_frame(capsys):
+    placements = geometry.parse_placements(_room_bytes(
+        _placement_bytes(42, "DummyDoor"), _placement_bytes(43, "DummyDoor", x=82, y=105),
+    ))
+    room = "A_Combat01"
+    data = {"blocking_polygons": [{"kind": "DummyWall", "vertices": [(45, 95), (53, 95), (45, 113)]}]}
+    mirror_door = {"id": 42, "x": 120, "y": 96}
+    observations = iter([
+        ("test", room, (112, 100), [mirror_door, {"id": 43, "x": 78, "y": 105}]),
+        ("test", room, (112, 104), [mirror_door, {"id": 43, "x": 75, "y": 105}]),
+        ("test", "DeathArea", (200, 200), []),
+    ])
+
+    points, _ = geometry.audit_logs(observations, lambda _: (data, placements), room, audit_all=True)
+
+    assert points == {(48, 100, True), (48, 104, True)}
+    output = capsys.readouterr().out
+    assert "Combat rooms:\ntest A_Combat01 0 / 2 / 2 (100.00% aligned)" in output
+    assert "House rooms:\ntest DeathArea 0 / 0 / 1 (0.00% aligned)" in output
+    assert "door 43 (75, 105) moved" in output
 
 
 def test_cli_writes_geometry_and_png_from_synthetic_files(tmp_path, monkeypatch):
@@ -149,13 +219,21 @@ def test_cli_writes_geometry_and_png_from_synthetic_files(tmp_path, monkeypatch)
     maps.mkdir(parents=True)
     obstacles.mkdir(parents=True)
     (maps / "DummyRoom.thing_bin").write_bytes(
-        _room_bytes(_placement_bytes(6, "DummyWall", points=((0, 0), (4, 0), (0, 4))))
+        _room_bytes(
+            _placement_bytes(6, "DummyWall", points=((0, 0), (40, 0), (0, 40))),
+            _placement_bytes(42, "DummyDoor", x=111, y=130),
+        )
     )
     (obstacles / "dummy.sjson").write_text('{ Obstacles = [{ Name = "DummyWall" Thing = {} }] }')
     log = tmp_path / "sample.jsonl"
-    log.write_text(json.dumps({
-        "k": "obs", "d": {"obs": {"room": {"name": "DummyRoom"}, "hero": {"x": 44, "y": 98}}},
-    }) + "\n")
+    log.write_text("".join(json.dumps({
+        "padding": "x" * 150,
+        "d": {"obs": {
+            "room": {"name": "DummyRoom"}, "hero": {"x": x, "y": y},
+            "doors": [{"id": 42, "x": 111, "y": 130}],
+        }},
+        "k": "obs",
+    }) + "\n" for x, y in [(48, 104), (80, 120)]))
     output = tmp_path / "geometry"
     monkeypatch.setattr(geometry, "GEOMETRY_DIR", output)
 
@@ -163,5 +241,18 @@ def test_cli_writes_geometry_and_png_from_synthetic_files(tmp_path, monkeypatch)
 
     result = json.loads((output / "DummyRoom.json").read_text())
     assert result["coordinates"] == "bridge_world_xy"
-    assert result["blocking_polygons"][0]["vertices"] == [[40, 96], [44, 96], [40, 100]]
-    assert (output / "DummyRoom.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert result["blocking_polygons"][0]["vertices"] == [[40, 96], [80, 96], [40, 136]]
+    png = (output / "DummyRoom.png").read_bytes()
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+    width, height = struct.unpack_from(">II", png, 16)
+    size, tag = struct.unpack_from(">I4s", png, 33)
+    assert tag == b"IDAT"
+    scanlines = zlib.decompress(png[41:41 + size])
+    stride = width * 3 + 1
+    assert len(scanlines) == height * stride
+    colours = {
+        scanlines[i:i + 3]
+        for row in range(0, len(scanlines), stride)
+        for i in range(row + 1, row + stride, 3)
+    }
+    assert {bytes(rgb) for rgb in [(103, 240, 191), (244, 98, 94), (255, 214, 79)]} <= colours

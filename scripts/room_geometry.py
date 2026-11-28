@@ -24,6 +24,7 @@ GAME_CONTENT = (
 GEOMETRY_DIR = Path("runtime/geometry")
 DEFAULT_LOGS = [Path(f"runtime/logs/live{run}.jsonl") for run in ("029", "030")]
 BRIDGE_TOLERANCE = 0.06  # The bridge rounds each coordinate to a tenth.
+DEFAULT_MAX_COLLISION_Z = 150.0  # ObstacleData constructor in the installed build.
 GAP_TYPES = {
     "_Impassable_Tile64IsoUnitsOnly_Short",
     "_Impassable_Triangle01_UnitsOnly_Short",
@@ -75,6 +76,10 @@ class Placement:
     scale: float
     angle: float
     collision: bool
+    flip_horizontal: bool = False
+    flip_vertical: bool = False
+    offset_z: float = 0.0
+    attach_to_id: int = 0
 
 
 def parse_placements(data):
@@ -102,13 +107,18 @@ def parse_placements(data):
             reader.skip(11)
             angle, = reader.unpack("f")
             linked_count, = reader.unpack("I")
-            reader.skip(4 * linked_count + 6)
+            reader.skip(4 * linked_count)
+            attach_to_id, = reader.unpack("i")
+            reader.skip(2)
             collision, = reader.unpack("B")
             if collision not in (0, 1):
                 raise GeometryFormatError(f"unexpected collision flag {collision}")
             reader.skip(4)
             reader.string()  # Optional editor label.
-            reader.skip(14)
+            reader.skip(12)
+            flip_horizontal, flip_vertical = reader.unpack("BB")
+            if flip_horizontal not in (0, 1) or flip_vertical not in (0, 1):
+                raise GeometryFormatError(f"unexpected flip flags {flip_horizontal}, {flip_vertical}")
             group_count, = reader.unpack("I")
             for _ in range(group_count):
                 reader.skip(4)
@@ -119,17 +129,20 @@ def parse_placements(data):
             object_id, _, x, y = reader.unpack("IHff")
             name = reader.string()
 
-            reader.skip(8)
+            offset_z, = reader.unpack("f")
+            reader.skip(4)
             point_count, = reader.unpack("I")
             if point_count > (len(data) - reader.offset - 28) // 8:
                 raise GeometryFormatError("point array ends beyond the file")
             points = tuple(reader.unpack("ff") for _ in range(point_count))
             scale, = reader.unpack("f")
-            reader.skip(24)  # The remaining fields include draw angle and draw/light properties.
-            if not all(map(math.isfinite, (x, y, scale, angle))):
+            reader.skip(24)  # SkewAngle and other draw/light properties.
+            if not all(map(math.isfinite, (x, y, scale, angle, offset_z))):
                 raise GeometryFormatError("non-finite placement transform")
             placements.append(Placement(
                 object_id, name, x, y, points, scale, angle, bool(collision),
+                flip_horizontal=bool(flip_horizontal), flip_vertical=bool(flip_vertical),
+                offset_z=offset_z, attach_to_id=attach_to_id,
             ))
         except (GeometryFormatError, struct.error, UnicodeError) as exc:
             raise GeometryFormatError(f"record {index} at 0x{start:x}: {exc}") from exc
@@ -216,6 +229,8 @@ def resolve_definitions(definitions):
             if own.get("ClearPoints"):
                 fields.pop("Points", None)
             fields.update(own)
+            if "MaxCollisionZ" in definition:
+                fields["MaxCollisionZ"] = definition["MaxCollisionZ"]
             life = definition.get("Life", {})
             if "DieOnCollision" in life:
                 fields["DieOnCollision"] = life["DieOnCollision"]
@@ -243,11 +258,15 @@ def load_definitions(directory):
 def world_polygon(placement, definition):
     """Project collision vertices into the placement's world XY plane."""
     points = placement.points or tuple((p["X"], p["Y"]) for p in definition.get("Points", ()))
-    angle = math.radians(placement.angle) if definition.get("RotateGeometry") else 0.0
+    angle = math.radians(-placement.angle) if definition.get("RotateGeometry") else 0.0
     cosine, sine = math.cos(angle), math.sin(angle)
     scale = placement.scale * definition.get("Scale", 1.0)
     polygon = []
     for x, y in points:
+        if placement.flip_horizontal:
+            x = -x
+        if placement.flip_vertical:
+            y = -y
         polygon.append((
             placement.x + scale * (x * cosine - y * sine),
             placement.y + scale * (x * sine + y * cosine),
@@ -260,7 +279,7 @@ def build_geometry(room, placements, definitions):
     geometry = {
         "room": room, "coordinates": "bridge_world_xy", "orientation": "unflipped",
         "status": "offline_candidates",
-        "blocking_polygons": [], "gap_polygons": [],
+        "blocking_polygons": [], "gap_polygons": [], "elevated_polygons": [],
     }
     for placement in placements:
         fields = definitions.get(placement.name)
@@ -278,9 +297,19 @@ def build_geometry(room, placements, definitions):
         if not all(math.isfinite(v) for point in polygon for v in point):
             continue
         bucket = "gap_polygons" if placement.name in GAP_TYPES else "blocking_polygons"
-        geometry[bucket].append({
-            "id": placement.object_id, "kind": placement.name, "vertices": polygon,
-        })
+        item = {"id": placement.object_id, "kind": placement.name, "vertices": polygon}
+        # Grid registration gates StopsUnits on the obstacle's Z versus MaxCollisionZ.
+        # This estimate uses authored offsets. Runtime elevation and parent motion may differ.
+        initial_z = placement.offset_z + fields.get("OffsetZ", 0.0)
+        max_collision_z = fields.get("MaxCollisionZ", DEFAULT_MAX_COLLISION_Z)
+        if initial_z > 0:
+            item["initial_z"] = initial_z
+        if placement.attach_to_id > 0:
+            item["attach_to_id"] = placement.attach_to_id
+        if initial_z > max_collision_z:
+            bucket = "elevated_polygons"
+            item["max_collision_z"] = max_collision_z
+        geometry[bucket].append(item)
     return geometry
 
 
@@ -290,7 +319,7 @@ def iter_observations(paths):
         with path.open("rb") as stream:
             for line in stream:
                 # Skip large, unrelated log records before decoding JSON.
-                if b'"obs"' not in line[:120]:
+                if b'"obs"' not in line:
                     continue
                 try:
                     message = json.loads(line)
@@ -368,6 +397,14 @@ def _load_room(content, room, definitions):
     return build_geometry(room, placements, definitions), placements
 
 
+def _room_group(room):
+    if room.startswith("DeathArea") or room == "RoomPreRun":
+        return "House rooms"
+    if re.match(r"[A-D]_(?:Combat|MiniBoss|Boss)\d", room) or room in {"RoomOpening", "RoomSimple01"}:
+        return "Combat rooms"
+    return "Other rooms"
+
+
 def audit_logs(observations, load_room, preview_room, audit_all):
     """Collect a bounded preview and count intersections and distinct doors."""
     loaded, unavailable = {}, {}
@@ -393,7 +430,9 @@ def audit_logs(observations, load_room, preview_room, audit_all):
         state = loaded.get(room)
         if state is None:
             continue
-        alignment = state.door_alignment(seen_doors) or alignment
+        candidate = state.door_alignment(seen_doors)
+        if candidate and candidate[0] != "unaligned":
+            alignment = candidate
         orientation, mirror_sum = alignment
         alignment_counts[log, orientation] += 1
         x, y = point
@@ -402,7 +441,8 @@ def audit_logs(observations, load_room, preview_room, audit_all):
         if audit_all:
             raw_inside[key] += bool(state.blockers(x, y) if mirror_sum is not None else hits)
             aligned_inside[key] += bool(hits)
-            kinds.update(hits)
+            if _room_group(room) == "Combat rooms":
+                kinds.update(hits)
         if room == preview_room:
             # Keep one mark per small world bin. Long logs have many duplicates.
             preview_hits.add((round(canonical_x / 4) * 4, round(y / 4) * 4, bool(hits)))
@@ -413,19 +453,35 @@ def audit_logs(observations, load_room, preview_room, audit_all):
         if audit_all:
             for door in seen_doors:
                 door_key = log, room, door["id"], door["x"], door["y"]
-                doors[door_key] = doors.get(door_key, False) or orientation == "mirror_inferred"
+                placement = state.by_id.get(door["id"])
+                consistent = (
+                    mirror_sum is not None and placement is not None
+                    and abs(door["x"] + placement.x - mirror_sum) <= 2 * BRIDGE_TOLERANCE
+                )
+                doors[door_key] = doors.get(door_key, False) or consistent
 
     if audit_all:
         print("Hero intersections per room (raw / door-aligned / total):")
-        for log, room in sorted(sampled):
-            key = log, room
-            values = f"{raw_inside[key]} / {aligned_inside[key]}" if room in loaded else "unavailable"
-            print(log, room, values, "/", sampled[key])
+        for group in ("Combat rooms", "House rooms", "Other rooms"):
+            keys = sorted(key for key in sampled if _room_group(key[1]) == group)
+            if not keys:
+                continue
+            print(f"{group}:")
+            for key in keys:
+                log, room = key
+                if room in loaded:
+                    count = sampled[key]
+                    print(log, room, f"{raw_inside[key]} / {aligned_inside[key]} / {count}",
+                          f"({aligned_inside[key] / count:.2%} aligned)")
+                else:
+                    print(log, room, "unavailable /", sampled[key])
+            matching = [key for key in keys if key[1] in loaded]
+            total = sum(sampled[key] for key in matching)
+            if total:
+                raw = sum(raw_inside[key] for key in matching)
+                aligned = sum(aligned_inside[key] for key in matching)
+                print(f"Supported total: {raw} / {aligned} / {total} ({aligned / total:.2%} aligned)")
         for log in sorted({log for log, _ in sampled}):
-            matching = [key for key in sampled if key[0] == log and key[1] in loaded]
-            print(log, "all supported rooms:", sum(raw_inside[key] for key in matching),
-                  "/", sum(aligned_inside[key] for key in matching),
-                  "/", sum(sampled[key] for key in matching))
             print(log, "orientations:", {key[1]: n for key, n in alignment_counts.items() if key[0] == log})
         door_outcomes = Counter()
         for (log, room, object_id, x, y), mirror_inferred in sorted(doors.items()):
@@ -443,7 +499,7 @@ def audit_logs(observations, load_room, preview_room, audit_all):
             if room == preview_room:
                 print(log, room, "door", object_id, (x, y), outcome, error)
         print("Distinct log/room/door/position outcomes:", dict(door_outcomes))
-        print("Most frequent polygon intersections:", kinds.most_common(12))
+        print("Most frequent combat-room polygon intersections:", kinds.most_common(12))
         if unavailable:
             print("Unavailable rooms:", unavailable)
     return preview_hits, preview_doors

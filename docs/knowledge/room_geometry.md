@@ -1,6 +1,6 @@
 # Offline Hades room geometry
 
-The macOS room files contain placed collision geometry. The parser reads all 169 `SGB1` files in the installed build, comprising 178,791 placements. Eight of the 177 files use older layouts. The export is useful for inspecting a room and proposing routes. In the two existing logs, 4.84% of hero samples still overlap a candidate blocker after aligning rooms by their doors. That rules out using the export as an authoritative walkability map.
+The macOS room files contain placed collision geometry. The parser reads all 169 `SGB1` files in the installed build, comprising 178,791 placements. Eight of the 177 files use older layouts. After correcting placement flips and the angle sign, applying the engine's authored height cutoff and aligning rooms by visible doors, 1.17% of hero samples in combat-capable rooms overlap a candidate blocker. The export supports offline inspection and route hypotheses. An active walkability map still needs validation against room state and movement.
 
 ## Placement and definitions
 
@@ -8,21 +8,25 @@ The macOS room files contain placed collision geometry. The parser reads all 169
 
 | Field | Byte offset and encoding |
 | --- | --- |
-| Body `Angle` | Record start + 12, float32 degrees. The render skew angle is a separate field. |
+| Body `Angle` | Record start + 12, float32 degrees. `SkewAngle` is a separate rendering field. |
+| `AttachToID` | Record start + 20 + 4 × linked-ID count, int32. Zero denotes no attachment in the installed SGB1 files. |
 | `Collision` | Record start + 26 + 4 × linked-ID count, one byte. The linked-ID count is at record start + 16. |
+| `FlipHorizontal`, `FlipVertical` | One byte each at end of the optional editor label + 12 and + 13, immediately before the group count. |
 | Object ID, X, Y | At the placement identity after the variable-length prefix. The ID is a uint32, then two other bytes, then X and Y as float32 at identity + 6 and + 10. |
 | Definition name | Optional string at identity + 14. |
+| `OffsetZ` | float32 at end-of-name, followed by a separate float32. |
 | Per-instance collision points | uint32 count at end-of-name + 8, then pairs of float32 X and Y. A non-empty list supplies the instance shape. |
 | Instance `Scale` | float32 at end-of-name + 12 + 8 × point count. |
 
-The offsets were checked against the installed executable's `MapData::LoadMapThings`. For example, the loader writes the collision byte to field `0xb8` at `0x10009a746`, and `ReflectionHelper::GetPropertyInfo<MapThingDef>` maps `Collision` to that field at `0x100236fe1`. The reflection entry for `Angle` maps to `0x44` at `0x100236fd0`. `Thing::InitMapThing` uses that field with the degrees-to-radians multiplier and applies the instance scale at `0x100228d5b`. `Thing::SetupGeometry` reads the instance point vector when present.
+The offsets were checked against the installed executable's `MapData::LoadMapThings` and `ReflectionHelper::GetPropertyInfo<MapThingDef>`. The loader stores `AttachToID` in field `0x60` at `0x10009a6ef`, `Collision` in `0xb8` at `0x10009a746`, the flips in `0x5c` and `0x5d` at `0x10009a8de` and `0x10009a8f9`, and `OffsetZ` in `0x4c` at `0x10009ac0a`. `Thing::InitMapThing` converts body `Angle` from degrees, adds placement Z and multiplies by the instance scale at `0x100228d2d`–`0x100228d60`. `Thing::SetupGeometry` reads the instance point vector when present.
 
-Most shapes come from `Game/Obstacles/*.sjson`. Look up the record's name, resolve `InheritFrom`, and read the effective `Thing.Points`, `RotateGeometry`, `StopsUnits` and `Scale`. `ClearPoints` clears inherited points. The projection scales each local vertex by the definition and instance scales, rotates it by the body angle when `RotateGeometry` is enabled, then adds the placement X and Y. The source `Thing.Offset` can be a large sprite offset. Applying it to the footprints increased overlaps in the offline comparison, so the export leaves it out. The projection also omits parent transformations, offsets in height, engine-generated bounds for shapes without points and runtime changes to collision.
+Most shapes come from `Game/Obstacles/*.sjson`. Look up the record's name, resolve `InheritFrom`, and read the effective `Thing.Points`, `RotateGeometry`, `StopsUnits` and `Scale`. `ClearPoints` clears inherited points. The projection scales each local vertex by the definition and instance scales, negates local X for `FlipHorizontal` and local Y for `FlipVertical`, then rotates by `-Angle` when `RotateGeometry` is enabled. Finally, it adds the placement X and Y. In `Thing::SetupGeometry`, the flips reflect each vertex about the placement position at `0x1002273d0` and `0x100227450`. The sign mask at `0x1002274af` negates the body angle before the call to `Polygon::Rotate` at `0x1002274e7`. The source `Thing.Offset` is a sprite offset. Applying it to the footprints increased overlaps in the offline comparison. The projection uses authored position and scale, so it omits parent motion, engine-generated bounds for shapes without points and scripted collision changes.
 
 Worked examples from the installed build
 
 - A_Combat08A object 487825 is a `_Impassable_Tile64Iso` with identity at `0x2260f`, position `(3760.768, 7790.508)`, no per-instance points and scale `1.091105` at `0x22643`. The inherited diamond from `Game/Obstacles/Graybox.sjson:682` gives a right vertex at `(3830.599, 7790.508)`.
-- A_Combat08A object 487789 has body angle `269.509°` at `0x21304`, identity at `0x21347` and scale `0.515787` at `0x21387`. Its definition inherits the rotating oval in `Graybox.sjson:5`. The projected first vertex is `(5002.244, 7969.646)`.
+- A_Combat08A object 487789 has body angle `269.509°` at `0x21304`, identity at `0x21347` and scale `0.515787` at `0x21387`. Its definition inherits the rotating oval in `Graybox.sjson:5`. The flip bytes at `0x21324` are both zero. Rotating local vertex `(338, -38)` by `-269.509°` at the stated scale and adding centre `(5023.337, 8143.808)` gives `(5041.443, 8318.306)`.
+- A_Combat08A's `TartarusWallBrick11` object 486826 has horizontal and vertical flip bytes `1, 0` at `0x1b836`. The first vertex `(-1715, -569)` from `Tartarus.sjson:3236` projects to `(3984.172, 7678.134)` after negating local X.
 - A_Combat04's `TartarusWallBrick05` object 485403 has identity at `0xb818` and a point count of four at `0xb846`. The first local point is `(-2500, -810)`. Scale `0.092138` at `0xb86a` and world centre `(5671.749, 3324.377)` put that vertex at `(5441.404, 3249.745)`.
 
 The older `D_Traversal01` to `D_Traversal06` and `RoomTreasure01` to `RoomTreasure02` files fail at byte 0. Their leading words are 12 and 9 respectively, and their strings use a different length encoding. The parser rejects them without emitting a partial map. All rooms in the two validation logs use the supported layout.
@@ -30,6 +34,8 @@ The older `D_Traversal01` to `D_Traversal06` and `RoomTreasure01` to `RoomTreasu
 ## Blockers and gaps
 
 - **Walking blockers.** A placed obstacle with `Collision` enabled and an effective polygon is a candidate. Explicit `StopsUnits = false` removes it. Missing `StopsUnits` does occur on wall definitions, so the candidate export keeps those with collision enabled. Invisible logic objects are excluded, with an exception for the `_Impassable*` proxies used to author physical boundaries. Objects with `Life.DieOnCollision` are excluded as transient. For example, `TartarusSpiderWeb01` has points but breaks on contact. See `Game/Obstacles/Tartarus.sjson:4010`.
+- **Elevation.** `Thing::InitThing` at `0x1002281d4` and `Thing::InitMapThing` at `0x100228d41` add definition and placement `OffsetZ` to the stored Z. `GridManager::RegisterObstacle` retains `StopsUnits` only if stored Z is at or below `MaxCollisionZ` (`0x100381556`–`0x100381564`). `GridManager::DetectCollisions` repeats that check at `0x100385a33`–`0x100385a3f`. `ObstacleData` initialises `MaxCollisionZ` to 150 at `0x10037e1dc`, and the definition can override it. The export uses the authored Z sum as an estimate, records positive sums and attachment IDs, and puts candidates above the cutoff in `elevated_polygons`, outside the ground audit. Positive Z below the cutoff can still block. Parent motion and runtime Z can change the result.
+- **Overhead gable.** In A_Combat09, `TartarusGable03` object 480099 has `OffsetZ = 960.593` at `0x250e` and attaches to cornice 480098. Its XY footprint covers part of the approach to exit 480738. Retaining elevated polygons yields 1,495 overlaps from 8,477 samples in this room. The gable alone accounts for 1,388 of those, and 107 remain after applying the cutoff.
 - **Short collision proxies.** The three `*_UnitsOnly_Short` or `*UnitsOnly_Short` graybox definitions inherit a polygon and use `Tallness = 1` and `StopsProjectiles = false`. The export treats these as **candidate** gaps, blocked for walking. A_Combat07 contains four. The tall variants show why `StopsProjectiles = false` alone cannot identify a gap. The unit-only tile base still inherits tallness of 9,999,999. See `Game/Obstacles/Graybox.sjson:572–840`.
 - **Pits and lava.** `TartarusTerrainPit01` inherits `StopsUnits = false` from `1_BaseTerrainTile` and has no collision points. Its visible artwork therefore does not encode the obstacle boundary. Asphodel `LavaTile` and its variants have unit footprint definitions and `StopsUnits = false`. Lava is a traversable hazard. See `Game/Obstacles/Tartarus.sjson:4517`, `Game/Obstacles/1_DevObstacles.sjson:218`, and `Game/Units/Enemies.sjson:4405–4470`.
 - **Dash validation.** A_Combat08A has 288 blocking candidates and zero identifiable short proxies. Prior live work recorded dashes across the door-platform gap. The files do not establish which segments of its boundaries are dashable. A crossing also requires a reachable landing within the applicable range. The base `RushWeapon` uses `BLINK`, `WeaponRange = 300` and `BlinkMaxRange = 400`, and `BlinkWeapon::Fire` calls `Thing::CalcValidLocationOnVector` in the installed executable. See `Game/Weapons/PlayerWeapons.sjson:7–56`. [Prior live result](../../collab/LOG.md#L112)
@@ -38,15 +44,52 @@ The older `D_Traversal01` to `D_Traversal06` and `RoomTreasure01` to `RoomTreasu
 
 X increases right and Y increases down in the exported world plane, in the same units as the bridge's `GetLocation` X and Y. The bridge rounds to one decimal place. The canonical A_Combat08A door 430012 has identity at `0x3710` and source position `(4368.7686, 7750.8403)`. It appears at `(4368.8, 7750.8)` in both logs. In `live030`, it also appears at `(2709.9, 7750.8)`, consistent with reflection about X ≈ 3539.33. `Scripts/RoomManager.lua:203–209` and `5069–5075` show the room flip option, and `ObstacleManager::Create` in the executable reflects placement X while preserving Y. Door 2000086 appears in both logs and has no matching placement ID in this room file. [Bridge coordinate source](../../mod/AgentBridge.lua#L88)
 
-`--audit` streams both logs and tests every observation with a room and a finite hero position against the candidate blocking polygons. The raw check uses the canonical map directly. The aligned check compares visible door IDs and Y values to placements and, for reflected visits, maps the logged X coordinates back into the canonical map using the sum of the observed and stored door X values. A single door only proposes the reflection axis. Frames without a known orientation use the canonical map. The audit found 226,468 canonical frames, 96,123 with inferred reflection and 12,609 without a usable orientation. Of 106 distinct log/room/door/position observations, 50 directly match to rounding tolerance, 43 are consistent with the door-based reflection rule and 13 have no matching placement ID.
+`--audit` streams both logs and tests each finite hero position against the ground blocking candidates. The raw check uses the canonical map directly. The aligned check matches visible door IDs and Y values to placements. For reflected visits, it maps the logged hero X back using the sum of observed and stored door X. One matching door can propose a reflection axis. Consistent anchors corroborate it, and a frame with conflicting or missing anchors retains the last usable orientation within the visit. All 321,389 samples in the combat-capable rooms had an alignment, including samples before and after combat. Across all room groups, 50 of 106 distinct log/room/door/position observations match directly, 43 are consistent with the door-based reflection rule and 13 lack a matching placement ID.
 
-| Logs | Rooms | Hero samples | Raw overlaps | Door-aligned overlaps |
+The combat totals cover regular chambers, minibosses, the boss, RoomSimple01 and RoomOpening. Both RoomSimple01 and RoomOpening have combat observations in each log. The baseline uses the same room names and samples and the parser from commit `34b3db9`.
+
+| Combat-room samples | Hero samples | Raw overlaps | Door-aligned overlaps | Baseline aligned |
 | --- | ---: | ---: | ---: | ---: |
-| `live029` | 26 | 48,177 | 4,123 (8.56%) | 2,719 (5.64%) |
-| `live030` | 29 | 287,023 | 27,529 (9.59%) | 13,505 (4.71%) |
-| Combined | 31 | 335,200 | 31,652 (9.44%) | 16,224 (4.84%) |
+| `live029` | 44,758 | 2,296 (5.13%) | 930 (2.08%) | 1,767 (3.95%) |
+| `live030` | 276,631 | 16,997 (6.14%) | 2,824 (1.02%) | 10,295 (3.72%) |
+| Both logs | 321,389 | 19,293 (6.00%) | 3,754 (1.17%) | 12,062 (3.75%) |
 
-Across both logs, aligned overlaps were 1,600/20,552 (7.79%) in A_Combat08A, 159/5,451 (2.92%) in A_Combat07 and 545/11,453 (4.76%) in A_Combat24. The denominator includes frames during movement and room transitions, and repeated frames at the same position. The preview shows some crossings beyond the main floor, plus overlaps near walls and inside the room. A point overlap alone cannot identify a false collider, a dash or scripted movement. The calculation also cannot measure missed barriers where the hero never went. The raw and aligned rates both exceed the near-zero target.
+| Combat room, both logs | Hero samples | Raw overlaps | Door-aligned overlaps |
+| --- | ---: | ---: | ---: |
+| A_Boss01 | 1,022 | 1 (0.10%) | 1 (0.10%) |
+| A_Combat01 | 4,308 | 876 (20.33%) | 66 (1.53%) |
+| A_Combat02 | 6,402 | 676 (10.56%) | 177 (2.76%) |
+| A_Combat03 | 24,102 | 1,196 (4.96%) | 207 (0.86%) |
+| A_Combat04 | 7,284 | 819 (11.24%) | 227 (3.12%) |
+| A_Combat05 | 5,950 | 560 (9.41%) | 170 (2.86%) |
+| A_Combat06 | 5,824 | 232 (3.98%) | 142 (2.44%) |
+| A_Combat07 | 5,451 | 1,738 (31.88%) | 159 (2.92%) |
+| A_Combat08A | 20,552 | 999 (4.86%) | 160 (0.78%) |
+| A_Combat09 | 8,477 | 107 (1.26%) | 107 (1.26%) |
+| A_Combat10 | 11,304 | 3,194 (28.26%) | 219 (1.94%) |
+| A_Combat11 | 1,866 | 301 (16.13%) | 59 (3.16%) |
+| A_Combat12 | 6,001 | 134 (2.23%) | 94 (1.57%) |
+| A_Combat13 | 11,909 | 210 (1.76%) | 81 (0.68%) |
+| A_Combat14 | 20,650 | 1,609 (7.79%) | 202 (0.98%) |
+| A_Combat15 | 10,937 | 1,234 (11.28%) | 127 (1.16%) |
+| A_Combat16 | 10,149 | 490 (4.83%) | 210 (2.07%) |
+| A_Combat18 | 4,021 | 943 (23.45%) | 66 (1.64%) |
+| A_Combat19 | 1,043 | 106 (10.16%) | 43 (4.12%) |
+| A_Combat20 | 2,067 | 1 (0.05%) | 1 (0.05%) |
+| A_Combat21 | 9,186 | 1,374 (14.96%) | 254 (2.77%) |
+| A_Combat24 | 11,453 | 62 (0.54%) | 62 (0.54%) |
+| A_MiniBoss01 | 6,903 | 464 (6.72%) | 100 (1.45%) |
+| A_MiniBoss04 | 10,299 | 1,318 (12.80%) | 171 (1.66%) |
+| RoomOpening | 109,253 | 475 (0.43%) | 475 (0.43%) |
+| RoomSimple01 | 4,976 | 174 (3.50%) | 174 (3.50%) |
+
+A_Combat08A dropped from 1,600 overlaps (7.79%) to 160 (0.78%). A_Combat24 dropped from 545 (4.76%) to 62 (0.54%). A_Combat07 still has 159 (2.92%). House rooms appear separately in the CLI. Of 6,115 DeathArea samples, 2,522 overlap (41.24%). Of 4,114 DeathAreaBedroom samples, 509 overlap (12.37%). The Contractor's conditional items can change visibility and collision in both rooms, so their static footprints are especially unreliable. See `Scripts/DeathLoopData.lua:742,1184,2999` and `Scripts/RoomEvents.lua:1047–1120,1199`.
+
+The rate counts frames, including repeated positions and scripted transitions. It cannot detect a missing barrier where the hero never went. Three spot checks illustrate different reasons for a remaining overlap.
+
+- **Door transition.** In A_Combat08A, `live029` frames 15451–15473 intersect proxy 487817 after the `leave_room` event at frame 15435. The trace moves through exit 430012 towards `(4569.0, 7460.6)`. `LeaveRoomPresentation` disables obstacle collision for the scripted walk when a nearby `HeroExit` exists. See `Scripts/RoomPresentation.lua:1106–1150`.
+- **Dash.** In A_Combat09, a `RushWeapon` fire first appears at `live030` frame 53864. The hero is inside proxy 486333 at frame 53865 and outside it again at 53866, moving from `(6295.0, 5070.0)` through `(6295.0, 4992.8)` to `(6295.0, 4887.5)`. The fire ledger is used here only to classify the archived trace.
+- **Suspect polygon.** In RoomSimple01, the canonical trace remains inside `TartarusCornice03` 431362 at `live029` frames 2158–2163 during combat, with five distinct positions and no new dash or recorded damage near the crossing. The file marks this cornice attached to 431363. A mismatch between the exported footprint and active collision is plausible. The trace cannot resolve whether attachment or another runtime property caused it.
 
 Run from the checkout root
 
@@ -54,7 +97,7 @@ Run from the checkout root
 /opt/miniconda3/bin/conda run -n hades python -m scripts.room_geometry A_Combat08A --audit
 ```
 
-This writes `runtime/geometry/A_Combat08A.json` and `runtime/geometry/A_Combat08A.png`. The preview uses grey for blocking candidates, blue for short gap candidates, mint for hero samples outside blockers, red for overlaps and yellow for observed doors. It uses the door-aligned frame and crops around the observed area. Dark areas only indicate the absence of an exported blocker. The audit took 11.29 s and used 124,092,416 bytes maximum resident memory with the conda invocation. It read the installed files and existing logs without running Hades. [Parser and audit](../../scripts/room_geometry.py)
+This writes `runtime/geometry/A_Combat08A.json` and `runtime/geometry/A_Combat08A.png`. The preview uses grey for ground blocking candidates, blue for short gap candidates, mint for hero samples outside blockers, red for overlaps and yellow for observed doors. It uses the door-aligned frame and crops around the observed area. Dark areas only indicate the absence of a ground candidate. The rerun took 11.75 s and used 122,404,864 bytes maximum resident memory with the conda invocation. It read installed files and archived logs offline. [Parser and audit](../../scripts/room_geometry.py)
 
 ## Path-planning implications
 
