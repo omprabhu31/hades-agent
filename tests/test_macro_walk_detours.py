@@ -1694,8 +1694,8 @@ def test_turning_after_an_overshoot_does_not_step_onto_a_plate(monkeypatch):
     import math
     macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=1 / 60, transport=0.06,
                                 plate=(764.0, 157.0), start=(0.0, 25.0))
-    macro.walk_to(625.0, 25.0, radius=20, timeout=5.0)   # the leg that overshoots the bend
-    macro.walk_to(625.0, 75.0, radius=20, timeout=5.0)   # the next leg turns south
+    assert macro.walk_to(625.0, 25.0, radius=20, timeout=5.0)   # the leg that overshoots the bend
+    assert macro.walk_to(625.0, 75.0, radius=20, timeout=5.0)   # the next leg turns south (review: both arrive)
     assert state["closest"] > 100, state["closest"]
     assert math.dist(state["pos"], (625.0, 75.0)) < 200, state["pos"]
 
@@ -1765,3 +1765,13 @@ def test_a_turn_settle_at_speed_3_does_not_use_up_the_sidestep(monkeypatch):
     monkeypatch.setattr(driver.time, "sleep", sleep)
     assert macro.walk_to(300.0, 0.0, radius=40, timeout=10.0), st["pos"]
     assert st["closest"] > 100
+
+
+def test_codex_turn_replay_keeps_out_of_the_plate(monkeypatch):
+    # Review (Codex): at 3x with 60 Hz frames 60 ms late, a walk from (0, 0)
+    # towards (199, 128) turned south from (152, 133.6) while the frame showed
+    # (80.2, 133.6): 75.7 from a plate at (222, 276).
+    macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=1 / 60, transport=0.06,
+                                plate=(222.0, 276.0))
+    macro.walk_to(199.0, 128.0, radius=20, timeout=5.0)
+    assert state["closest"] > 100, state["closest"]
