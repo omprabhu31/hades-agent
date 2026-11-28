@@ -1393,10 +1393,11 @@ def test_a_turn_near_a_plate_with_late_frames_stays_out_of_its_trigger(monkeypat
 
 
 def _plate_world(monkeypatch, *, speed, rate, captures_every, transport, plate, start=(0.0, 0.0), traps=True,
-                 clock0=0.0):
+                 clock0=0.0, read_lag=0.0):
     """A fake game: the hero moves while a key is held; frames are captured
-    every `captures_every` s and read `transport` s later. Returns (macro,
-    state) with state["closest"] to the plate and state["pos"]."""
+    every `captures_every` s and received `transport` s later, and the reader
+    sees each one `read_lag` s after its receipt. Returns (macro, state) with
+    state["closest"] to the plate and state["pos"]."""
     import math
     import types
     import agent.macro.driver as driver
@@ -1413,7 +1414,7 @@ def _plate_world(monkeypatch, *, speed, rate, captures_every, transport, plate, 
         return best[1], best[2]
 
     def latest():
-        f = max(0, int((state["clock"] - transport) / captures_every))
+        f = max(0, int((state["clock"] - transport - read_lag) / captures_every))
         x, y = pos_at(f * captures_every)
         rows = [{"name": "SpikeTrap", "x": plate[0], "y": plate[1], "disabled": False}] if traps else []
         return types.SimpleNamespace(
@@ -1829,18 +1830,33 @@ def test_a_near_target_after_a_settle_is_reached_not_overshot(monkeypatch):
 
 
 def test_a_leg_that_ends_at_once_keeps_the_previous_release_for_the_next_bend(monkeypatch):
-    # Review (Antigravity): a straight leg that returned at once on a stale
-    # frame cleared the release record, and the next bend skipped its settle
-    # (97.2 from a plate at (137, 135)).
+    # Review (Antigravity): a leg that returned at once on a stale frame
+    # cleared the release record, and the next bend skipped its settle (97.2
+    # from a plate at (137, 135)). Here the second leg is met by the frame
+    # the first one ended on, so it sends nothing and takes no time.
     macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=1 / 60, transport=0.06,
-                                plate=(137.0, 135.0), start=(-500.0, 0.0))
+                                plate=(137.0, 135.0), start=(-1200.0, 0.0))
     assert macro.walk_to(-60.0, 0.0, radius=40, timeout=5.0)   # ends while still moving
-    sent_before = len(state["trail"])
-    held_before = state["held"]
-    assert macro.walk_to(20.0, 0.0, radius=30, timeout=5.0)    # returns at once on a stale frame
-    assert held_before is None and macro._walk_released_at is not None, "the release record must stand"
-    assert sent_before >= 0
-    assert macro.walk_to(20.0, 150.0, radius=30, timeout=5.0)  # the bend
+    record, held, t0 = macro._walk_released_at, macro._walk_released_held, state["clock"]
+    assert record is not None and held is not None
+    assert macro.walk_to(-60.0, 0.0, radius=40, timeout=5.0)   # met at once on the same stale frame
+    assert state["clock"] == t0, "the leg must end at once"
+    assert (macro._walk_released_at, macro._walk_released_held) == (record, held), "the release record must stand"
+    assert macro.walk_to(20.0, 150.0, radius=30, timeout=5.0), state["pos"]  # the bend
+    assert state["closest"] > 100, state["closest"]
+
+
+def test_the_original_bend_replay_reaches_the_bend_clear_of_the_plate(monkeypatch):
+    # Review (Codex): from (-1200, 0) at 3x with 60 ms delivery, the bend to
+    # (20, 150) timed out: after its settle the trap guard turned the first
+    # move aside and a full hold carried him past the turn.
+    macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=1 / 60, transport=0.06,
+                                plate=(137.0, 135.0), start=(-1200.0, 0.0))
+    assert macro.walk_to(-60.0, 0.0, radius=40, timeout=5.0)
+    assert macro.walk_to(20.0, 0.0, radius=30, timeout=5.0)
+    t0 = state["clock"]
+    assert macro.walk_to(20.0, 150.0, radius=30, timeout=5.0), state["pos"]
+    assert state["clock"] - t0 < 2.5, state["clock"] - t0
     assert state["closest"] > 100, state["closest"]
 
 
@@ -1848,8 +1864,75 @@ def test_a_leg_that_ends_at_once_keeps_the_previous_release_for_the_next_bend(mo
 def test_a_short_capped_hold_still_walks_on_a_frame_read_late(monkeypatch, radius):
     # Review (Codex): at 3x a 15-unit cap timed from the frame's receipt
     # expired 6.6 ms later, so a frame read 8 ms after receipt was refused and
-    # a 21-unit walk timed out 87 units away.
+    # a 21-unit walk timed out 87 units away. The 8 ms read lag is modelled
+    # (review: without it the test passed on 80e2020).
     macro, state = _plate_world(monkeypatch, speed=3.0, rate=1620.0, captures_every=1 / 60, transport=0.06,
-                                plate=(260.0, 120.0), start=(-21.0, 4.0))
+                                plate=(260.0, 120.0), start=(-21.0, 4.0), read_lag=0.008)
     assert macro.walk_to(0.0, 0.0, radius=radius, timeout=2.5), state["pos"]
     assert state["closest"] > 100
+
+
+def _obstructed(monkeypatch, state, *, wall=None, knock=None):
+    """Wrap a _plate_world's game clock: a wall rectangle (x0, x1, y0, y1),
+    padded by 10, stops him; `knock` = (t, dx) shifts him once at time t."""
+    import agent.macro.driver as driver
+    inner = driver.time.sleep
+    done = []
+
+    def sleep(dt):
+        before = list(state["pos"])
+        inner(dt)
+        if wall and wall[0] - 10 <= state["pos"][0] <= wall[1] + 10 and wall[2] - 10 <= state["pos"][1] <= wall[3] + 10:
+            state["pos"] = before
+            state["trail"].append((state["clock"], before[0], before[1]))
+        if knock and not done and state["clock"] >= knock[0]:
+            done.append(True)
+            state["pos"][0] += knock[1]
+            state["trail"].append((state["clock"], state["pos"][0], state["pos"][1]))
+
+    monkeypatch.setattr(driver.time, "sleep", sleep)
+
+
+@pytest.mark.parametrize("speed,rate,transport,timeout", [(3.0, 1620.0, 0.015, 2.5), (3.0, 1620.0, 0.06, 2.5),
+                                                          (1.0, 540.0, 0.06, 4.0)])
+def test_a_sidestep_round_a_wall_far_from_the_target_does_not_slow_the_rest_of_the_walk(monkeypatch, speed, rate,
+                                                                                        transport, timeout):
+    # Review (Antigravity): frames from the sidestep showed him further from
+    # the target on a held key, the overshoot rule latched, and the remaining
+    # 700 units went in confirmed steps until the timeout.
+    macro, state = _plate_world(monkeypatch, speed=speed, rate=rate, captures_every=1 / 60, transport=transport,
+                                plate=(5000.0, 5000.0), traps=False)
+    _obstructed(monkeypatch, state, wall=(80.0, 100.0, -120.0, 120.0))
+    assert macro.walk_to(800.0, 0.0, radius=30, timeout=timeout), state["pos"]
+
+
+@pytest.mark.parametrize("speed,rate,transport,timeout", [(1.0, 540.0, 0.02, 4.0), (3.0, 1620.0, 0.06, 2.5)])
+def test_a_knockback_far_from_the_target_does_not_slow_the_rest_of_the_walk(monkeypatch, speed, rate, transport,
+                                                                            timeout):
+    # Review (Antigravity): a 150-unit knockback early in a 1000-unit walk
+    # latched the overshoot rule and the walk timed out halfway.
+    macro, state = _plate_world(monkeypatch, speed=speed, rate=rate, captures_every=1 / 60, transport=transport,
+                                plate=(5000.0, 5000.0), traps=False)
+    _obstructed(monkeypatch, state, knock=(0.15, -150.0))
+    assert macro.walk_to(1000.0, 0.0, radius=30, timeout=timeout), state["pos"]
+
+
+def test_an_overshoot_hidden_by_a_settle_still_converges(monkeypatch):
+    # Review (Antigravity): with 35 ms frames and 60 ms delivery at 3x, a
+    # capped hold expired near a plate, the settle reset the last distance,
+    # the overshoot was never seen, and he swung between x=119 and x=380 for
+    # the whole 4 s.
+    macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=0.035, transport=0.06,
+                                plate=(400.0, 200.0))
+    assert macro.walk_to(250.0, 0.0, radius=20, timeout=4.0), state["pos"]
+    assert state["closest"] > 100, state["closest"]
+
+
+def test_a_bend_after_an_overshoot_hidden_by_a_settle_still_converges(monkeypatch):
+    # Review (Antigravity): the same with a bend; leg 2 swung between y=-123
+    # and y=-381 for its 5 s.
+    macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=0.035, transport=0.06,
+                                plate=(200.0, 150.0))
+    assert macro.walk_to(350.0, 0.0, radius=30, timeout=5.0), state["pos"]
+    assert macro.walk_to(350.0, -250.0, radius=30, timeout=5.0), state["pos"]
+    assert state["closest"] > 100, state["closest"]

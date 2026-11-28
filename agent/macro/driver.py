@@ -195,6 +195,7 @@ class Macro:
         """
         deadline = time.monotonic() + timeout
         last_d, stall_t, stalls = None, time.monotonic(), 0
+        closest = math.inf  # closest to the target this walk, from frames
         exit_state: dict = {}  # a kept way off a plate, across this walk's inputs (review)
         seen = {"frame": None, "speed": 1.0, "captured": time.monotonic(), "hold_until": None,
                 "hitch": None, "settle": None, "held": None, "confirmed": False}
@@ -292,7 +293,7 @@ class Macro:
             seen["settle"] = None if seen["frame"] is None else {
                 "last": seen["frame"], "prev": None, "released": time.monotonic(), "received": seen["captured"]}
 
-        def step(movement, obs, px, py, end, cap: float | None = None) -> None:
+        def step(movement, obs, px, py, end, cap: float | None = None, confirm: bool = False) -> None:
             """Send one input decided at (px, py) and hold it as long as is safe."""
             tick = 0.05 / max(1.0, seen["speed"])
             # A hold towards a near target covers no more than what is left
@@ -322,7 +323,7 @@ class Macro:
                     seen["hold_until"], seen["held"] = None, None
                     settle_after_release()
                     return "settling"
-            seen["confirmed"] = movement is not None and (seen.get("converge")
+            seen["confirmed"] = movement is not None and (confirm
                                                           or _reach_hits(obs, px, py, movement, seen["speed"])
                                                           or _reach_hits(obs, px, py, seen["held"], seen["speed"]))
             if seen["confirmed"]:
@@ -481,20 +482,32 @@ class Macro:
                 else:
                     stall_t = time.monotonic()
                 seen["stepped"] = True  # a confirmed step or a settle counts as an attempt
-                if last_d is not None and dist > last_d + 1.0 and seen.get("held") is not None:
-                    # Moving away from the target on a held key: he overshot it
-                    # on late frames. The rest of this walk goes in confirmed
-                    # steps, so it converges instead of swinging past again
-                    # (review: at 3x with 60 ms delivery a short leg swung
-                    # hundreds of units around its target until the timeout).
-                    seen["converge"] = True
+                # Overshoot: he came within a held key's reach of the target
+                # and is now further from it than at his closest. Near the
+                # target the walk then goes in confirmed steps, so it converges
+                # instead of swinging past again (review: at 3x with 60 ms
+                # delivery a short leg swung hundreds of units round its
+                # target until the timeout). Judged against the closest
+                # distance this walk, not the last frame, so a settle in
+                # between does not hide it; and only near the target, so a
+                # sidestep or a knockback far from it does not slow the rest
+                # of the walk (review).
+                reach = walk_reach(seen["speed"])
+                converge = closest <= reach and dist > closest + 5.0 and dist <= 2 * reach
+                closest = min(closest, dist)
+                direct = world_dir_to_movement(x - hx, y - hy)
+                guarded = _off_traps(direct, obs, hx, hy, exit_state)
                 # The near-target cap applies once this walk has settled or
                 # overshot (moved away from the target): capping every leg made
                 # 40-unit route legs hold for less than a frame and slowed or
                 # timed out planned routes (review).
                 capped = seen.get("settled") or (last_d is not None and dist > last_d)
-                step(_off_traps(world_dir_to_movement(x - hx, y - hy), obs, hx, hy, exit_state), obs, hx, hy, deadline,
-                     cap=(dist - radius / 2) if capped else None)
+                # After a settle, a move the trap guard turned aside goes as a
+                # confirmed step: a full hold in the guard's direction carried
+                # him past the bend (review: a route bend beside a plate timed
+                # out at 3x with 60 ms delivery).
+                step(guarded, obs, hx, hy, deadline, cap=(dist - radius / 2) if capped else None,
+                     confirm=converge or (bool(seen.get("settled")) and guarded != direct))
                 # Progress is measured only from forward moves actually sent: a
                 # stand on a stale frame is not a wall (review).
                 if seen["stepped"]:
