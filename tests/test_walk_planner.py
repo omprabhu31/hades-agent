@@ -540,8 +540,8 @@ def test_final_leg_cut_short_by_the_deadline_does_not_blacklist(monkeypatch):
 
 
 def test_stalled_leg_with_budget_still_blacklists(monkeypatch):
-    # The same stall with a full 6 s leg budget well before the deadline is a
-    # real failure: the next call in the visit goes straight to the fallbacks.
+    # The same stall with a leg budget of at least 2 s is a real failure: the
+    # next call in the visit goes straight to the fallbacks.
     # deadline 30: a full 6 s leg; deadline 6 (use_interactable's budget): the
     # 5 s leg runs to the deadline, which is still a stall (review of 1d17368).
     for deadline in (30, 6):
