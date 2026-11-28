@@ -627,3 +627,12 @@ def test_a_trap_redirected_orbit_step_into_a_wall_still_reverses():
     first = int(policy.act(obs())[0])
     second = int(policy.act(obs())[0])  # the redirected step hit a wall: no movement
     assert first != 3 and second != first  # it noticed and changed course
+
+
+def test_the_skirt_takes_the_other_side_when_a_second_plate_closes_the_first():
+    # Review layout: heading east; plates at (165, -10) and (0, 115) relative.
+    obs = scene((600, 0))
+    obs["traps"] = [{"name": "SpikeTrap", "x": 100 + 165, "y": 200 - 10, "disabled": False},
+                    {"name": "SpikeTrap", "x": 100 + 0, "y": 200 + 115, "disabled": False}]
+    move = HeuristicPolicy().act(obs)[0]
+    assert move != 0  # a clear way exists (north)

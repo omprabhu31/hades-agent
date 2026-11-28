@@ -608,10 +608,14 @@ class HeuristicPolicy:
             lean = math.remainder((movement - 1) * SECTOR_ANGLE - to_zone, math.tau)
             self._skirt = (1 if lean >= 0 else -1, (tx, ty))
         sense = self._skirt[0]
-        for offset in (110, 135, 90, 160):
-            sector = aim_sector(to_zone + sense * math.radians(offset))
-            if sector + 1 not in walled and not inside(*step(sector)):
-                return sector + 1
+        # The chosen side first; if another zone closes it, the other side
+        # (and keep that one from now on) rather than stand (review).
+        for side in (sense, -sense):
+            for offset in (110, 135, 90, 160):
+                sector = aim_sector(to_zone + side * math.radians(offset))
+                if sector + 1 not in walled and not inside(*step(sector)):
+                    self._skirt = (side, (tx, ty))
+                    return sector + 1
         return 0
 
     def _choose(
