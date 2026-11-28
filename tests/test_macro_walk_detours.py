@@ -1527,3 +1527,15 @@ def test_rest_frames_from_before_the_press_do_not_authorise_the_next_step(monkey
                                 transport=0.034, plate=(210.0, -100.0))
     macro.walk_to(600.0, 0.0, radius=40, timeout=8.0)
     assert state["closest"] > 105, state["closest"]
+
+
+@pytest.mark.parametrize("transport", [0.034, 0.06, 0.11])
+def test_long_delivery_delays_never_authorise_a_step_on_pre_key_up_frames(monkeypatch, transport):
+    # Review (Codex): with 110 ms delivery at 3x all six "blocked" frames
+    # preceded the press and a second pulse brought him 97.9 from a plate at
+    # (152, -62). Settling now counts only frames received SETTLE_LATENCY
+    # after the key-up.
+    macro, state = _plate_world(monkeypatch, speed=3.0, rate=1620.0, captures_every=1 / 60,
+                                transport=transport, plate=(152.0, -62.0))
+    macro.walk_to(600.0, 0.0, radius=40, timeout=10.0)
+    assert state["closest"] > 100, (transport, state["closest"])

@@ -28,7 +28,7 @@ WALK_UNCHECKED = 90.0  # walk_to: units a held key may carry the hero past its f
 WALK_REACH = WALK_UNCHECKED + 70.0  # walk_to: a held key's reach before the next decision (plus the guard's step)
 WALK_REACH_MARGIN = 20.0  # walk_to: margin round a trap zone for that reach
 SIDESTEP_CONFIRMED = 6  # walk_to: confirmed steps in a sidestep near traps (about 0.3 s of walking)
-SETTLE_FRAMES = 6  # walk_to: newer frames showing no move after a confirmed step before he counts as blocked
+SETTLE_LATENCY = 0.12  # walk_to: s after a key-up before a frame counts as captured after it (measured p99 under 70 ms)
 WALK_FASTEST = 760.0  # walk_to: hero units per game second at the fastest walk (540, +40% boons)
 TRAIL_FAIL_COOLDOWN = 10.0  # s: a trail leg that stalled is avoided this long, then tried again
 
@@ -177,29 +177,30 @@ class Macro:
                 seen["speed"] = speed
             settling = False
             if seen["settle"] is not None and frame is not None:
-                # After a confirmed step: decide again only from a frame that
-                # shows the step's effect. Either a frame shows him moved from
-                # where the step was decided and then two consecutive frames
-                # show him at rest (captured after the press, and after he
-                # stopped), or SETTLE_FRAMES newer frames show him never moved
-                # (blocked: his position is then unchanged, so still exact).
-                # Rest frames alone could be captures from before the press
-                # (review); a lower frame number is the bridge's counter
-                # starting again, and counting restarts from it (review).
+                # After a confirmed step: decide again only on two consecutive
+                # frames, both received at least SETTLE_LATENCY after the key
+                # went up, showing him at rest. A frame received that late is
+                # taken as captured after the key-up (the measured delivery
+                # gap: 99th percentile 62 ms at 1x and 67 ms at 3x over about
+                # 250,000 frames of live030), so its position is where he
+                # stopped, or where he stood if a wall blocked the step
+                # (reviews: rest frames, a frame count, or movement seen in
+                # frames could all be captures from before the press or the
+                # key-up under long delivery delays). A lower frame number is
+                # the bridge's counter starting again, and counting restarts.
                 hero = obs.get("hero") or {}
                 here = (hero.get("x"), hero.get("y"))
                 st = seen["settle"]
                 if frame < st["last"]:
-                    st.update(last=frame, prev=None, count=0)
+                    st.update(last=frame, prev=None)
                     settling = True
-                elif frame > st["last"] and None not in here:
-                    st["count"] += 1
-                    if math.dist(here, st["origin"]) > 1.0:
-                        st["moved"] = True
+                elif frame > st["last"] and None not in here and captured >= st["released"] + SETTLE_LATENCY:
                     at_rest = st["prev"] is not None and math.dist(here, st["prev"]) < 1.0
                     st["last"], st["prev"] = frame, here
-                    settling = not ((st["moved"] and at_rest) or (not st["moved"] and st["count"] >= SETTLE_FRAMES))
+                    settling = not at_rest
                 else:
+                    if frame > st["last"]:
+                        st["last"] = frame  # too early to count: skipped
                     settling = True
             # Only the same frame number is stale: a lower one is the bridge's
             # counter starting again (review).
@@ -216,9 +217,9 @@ class Macro:
             seen["frame"], seen["captured"], seen["settle"] = frame, captured, None
             return obs
 
-        def settle_after_release(origin) -> None:
+        def settle_after_release() -> None:
             seen["settle"] = None if seen["frame"] is None else {
-                "last": seen["frame"], "prev": None, "count": 0, "moved": False, "origin": origin}
+                "last": seen["frame"], "prev": None, "released": time.monotonic()}
 
         def step(movement, obs, px, py, end) -> None:
             """Send one input decided at (px, py) and hold it as long as is safe."""
@@ -238,7 +239,7 @@ class Macro:
                     time.sleep(left)
                 self.c.apply(Action())
                 seen["hold_until"], seen["held"] = None, None
-                settle_after_release((px, py))
+                settle_after_release()
                 return
             self.c.apply(Action(movement=movement))
             seen["hold_until"] = None if movement is None else hold_until
@@ -273,7 +274,7 @@ class Macro:
                     # first, and decide once he is seen at rest (review).
                     self.c.apply(Action())
                     seen["hold_until"], seen["held"] = None, None
-                    settle_after_release((hx, hy))
+                    settle_after_release()
                     continue
                 dist = math.hypot(x - hx, y - hy)
                 if dist <= radius:
@@ -320,7 +321,10 @@ class Macro:
                                 # turning near a trap (review).
                                 self.c.apply(Action())
                                 seen["hold_until"], seen["held"] = None, None
-                                settle_after_release((sx, sy))
+                                settle_after_release()
+                                if side_steps == 0:
+                                    # The settle is not part of the sidestep (review).
+                                    side_end = time.monotonic() + 0.3 / max(1.0, seen["speed"])
                                 continue
                             step(_off_traps(side, sobs, sx, sy, exit_state), sobs, sx, sy,
                                  deadline if seen["confirmed"] else min(side_end, deadline))
