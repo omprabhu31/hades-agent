@@ -577,8 +577,10 @@ class HeuristicPolicy:
         """
         zones = walkgraph.trap_zones(obs)
         if position is None or not zones:
-            self._skirt = None
+            self._reset_skirt()
             return movement
+        if self._skirt is not None and all((z[0], z[1]) != self._skirt[1] for z in zones):
+            self._reset_skirt()  # the plate it was going round is gone (disabled)
 
         def inside(x, y):
             return any(math.hypot(x - tx, y - ty) <= radius for tx, ty, radius in zones)
@@ -598,18 +600,25 @@ class HeuristicPolicy:
             return next((sector + 1 for sector in options if sector + 1 not in walled), away + 1)
         if self._skirt is not None and math.hypot(position[0] - self._skirt[1][0],
                                                   position[1] - self._skirt[1][1]) > 300:
-            self._skirt = None  # well past that plate
+            self._reset_skirt()  # well past that plate
         if self._skirt is not None:
             # Every decision while going round counts for loop detection: a
             # back-step and a free step forward alternate (review sweep).
             self._skirt_trail.append(position)
-            if len(self._skirt_trail) >= 3 and math.dist(position, self._skirt_trail[-3]) < 30:
+            trail = self._skirt_trail
+            # A loop needs movement on both legs: standing through a swing's
+            # recovery is not one (review).
+            if (len(trail) >= 3 and math.dist(position, trail[-3]) < 30
+                    and math.dist(trail[-3], trail[-2]) > 20 and math.dist(trail[-2], position) > 20):
                 # Looping: go round the other way, and keep going round for
                 # a few decisions even when the way forward looks free.
                 self._skirt = (-self._skirt[0], self._skirt[1])
                 self._skirt_trail.clear()
                 self._skirt_commit = SKIRT_COMMIT
-        committed = self._skirt is not None and self._skirt_commit > 0 and movement != 0
+        # A dodge or escape whose own step is trap-clear is not overridden
+        # by the commitment (review).
+        reflex_clear = self.reflex_movement and movement != 0 and not inside(*step(movement - 1))
+        committed = self._skirt is not None and self._skirt_commit > 0 and movement != 0 and not reflex_clear
         if committed:
             self._skirt_commit -= 1
         if movement == 0 or (not committed and not inside(*step(movement - 1))):
@@ -642,7 +651,15 @@ class HeuristicPolicy:
             if sector + 1 not in walled and not inside(*step(sector)):
                 self._skirt = (side, (tx, ty))
                 return sector + 1
+        if committed and not inside(*step(movement - 1)) and movement not in walled:
+            self._skirt_commit = 0  # no detour left: take the clear step asked for (review)
+            return movement
         return 0
+
+    def _reset_skirt(self) -> None:
+        self._skirt = None
+        self._skirt_trail.clear()
+        self._skirt_commit = 0
 
     def _choose(
         self, obs: dict, hero: dict, hud: dict, position: tuple[float, float] | None,

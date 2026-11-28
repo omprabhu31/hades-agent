@@ -671,3 +671,23 @@ def test_a_kept_sense_that_loops_between_plates_turns_round():
     # Review layout: plates at (165, -10) and (310, 205) relative looped 5, 1.
     path = _walk_round([(100 + 165, 200 - 10), (100 + 310, 200 + 205)])
     assert _reaches_the_target(path), path
+
+def test_standing_through_a_swing_is_not_a_skirt_loop():
+    policy = HeuristicPolicy()
+    obs = scene((200, 0))  # in the band: he stands and swings
+    obs["traps"] = [{"name": "SpikeTrap", "x": 100 + 60, "y": 200 + 120, "disabled": False}]
+    policy._skirt = (1, (160.0, 320.0))
+    for _ in range(4):
+        policy.act(obs)
+    assert policy._skirt_commit == 0  # three stationary decisions did not trigger a commitment
+
+
+def test_skirt_state_resets_when_its_plate_is_disabled():
+    policy = HeuristicPolicy()
+    policy._skirt, policy._skirt_commit = (1, (240.0, 200.0)), 4
+    policy._skirt_trail.extend([(0.0, 0.0), (50.0, 0.0)])
+    obs = scene((600, 0))
+    obs["traps"] = [{"name": "SpikeTrap", "x": 240, "y": 200, "disabled": True},
+                    {"name": "SpikeTrap", "x": 900, "y": 900, "disabled": False}]
+    policy.act(obs)
+    assert policy._skirt is None and policy._skirt_commit == 0 and not policy._skirt_trail
