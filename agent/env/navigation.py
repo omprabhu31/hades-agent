@@ -73,7 +73,7 @@ GUARD_MARGIN = walkgraph.TRAP_MARGIN  # trap zones carry this margin over the tr
 
 
 def _keep_off_traps(move: int, position: tuple[float, float], zones: list, exit_state: dict | None = None,
-                    last_step: float | None = None) -> int:
+                    last_step: float | None = None, step: float = SAFE_STEP) -> int:
     """Last check before input: a walk never ends a step inside an armed
     plate's trigger or an axe's sweep (review: the navigator and unstick act
     after the policy's own filter). Turns by 45 or 90 degrees, else stands."""
@@ -90,7 +90,7 @@ def _keep_off_traps(move: int, position: tuple[float, float], zones: list, exit_
         # The whole step, not samples along it (review: a trigger edge
         # between two samples was missed).
         dx, dy = _direction(sector)
-        end = (position[0] + dx * SAFE_STEP, position[1] + dy * SAFE_STEP)
+        end = (position[0] + dx * step, position[1] + dy * step)
         return any(_segment_distance((tx, ty), position, end) <= radius for tx, ty, radius in zones)
 
     holding = [z for z in zones if math.hypot(position[0] - z[0], position[1] - z[1]) <= z[2]]
@@ -101,7 +101,7 @@ def _keep_off_traps(move: int, position: tuple[float, float], zones: list, exit_
         # Already inside (a knock onto a plate): the shared step-off rule,
         # the same one the heuristic uses (review 028).
         order = [(move - 1 + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2, 3, -3, 4)]
-        return walkgraph.step_off(position, zones, order, SAFE_STEP, exit_state, last_step) + 1
+        return walkgraph.step_off(position, zones, order, step, exit_state, last_step) + 1
     if not inside(move - 1):
         return move  # a clear step
     for turn in (1, -1, 2, -2):

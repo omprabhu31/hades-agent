@@ -24,7 +24,9 @@ MAX_REPLANS = 8  # walk_planned: links dropped and paths re-planned per call
 TRAIL_STRETCH = 3.0  # walk_planned: a trail may be this many times the straight distance...
 TRAIL_SLACK = 400.0  # ...plus this much
 TRAIL_SHARE = 0.5  # walk_planned: share of the budget a trail may use before the graph is tried
-WALK_UNCHECKED = 60.0  # walk_to: units a key may carry the hero past its last frame (guard step 70, less a margin)
+WALK_GUARD_STEP = 120.0  # walk_to: the trap guard clears this long a step (combat's guard uses 70)
+WALK_UNCHECKED = 90.0  # walk_to: units a key may carry the hero past its frame's receipt (guard step less
+#                        a margin for the game-to-reader delay and the key release)
 WALK_FASTEST = 760.0  # walk_to: hero units per game second at the fastest walk (540, +40% boons)
 TRAIL_FAIL_COOLDOWN = 10.0  # s: a trail leg that stalled is avoided this long, then tried again
 
@@ -46,7 +48,7 @@ def _off_traps(movement: str | None, obs: dict, hx: float, hy: float, exit_state
             exit_state.clear()  # a stand or an empty view ends a kept way off (review)
         return movement
     from agent.env.navigation import _keep_off_traps  # local: agent.env imports agent.macro
-    sector = _keep_off_traps(_SECTORS.index(movement) + 1, (hx, hy), zones, exit_state)
+    sector = _keep_off_traps(_SECTORS.index(movement) + 1, (hx, hy), zones, exit_state, step=WALK_GUARD_STEP)
     return _SECTORS[sector - 1] if sector else None
 
 
@@ -132,7 +134,8 @@ class Macro:
 
         Every input is decided on a bridge frame newer than the last input's,
         read as one message (position, frame number, speed), and passes the
-        navigator's trap guard, which clears a 70-unit step from that position.
+        navigator's trap guard, here clearing a WALK_GUARD_STEP (120) step from
+        that position (combat's guard clears 70).
         A key is held only while the hero can have walked at most
         WALK_UNCHECKED units since that frame was captured, at the fastest
         walk and the frame's game speed; with no newer frame by then it is
@@ -168,9 +171,14 @@ class Macro:
             return obs
 
         def send(movement) -> None:
-            self.c.apply(Action(movement=movement))
             budget = WALK_UNCHECKED / (WALK_FASTEST * max(1.0, seen["speed"]))
-            seen["hold_until"] = None if movement is None else seen["captured"] + budget
+            hold_until = seen["captured"] + budget
+            if movement is not None and time.monotonic() >= hold_until:
+                # The frame is already too old to walk on (review): stand and
+                # wait for the next one.
+                movement = None
+            self.c.apply(Action(movement=movement))
+            seen["hold_until"] = None if movement is None else hold_until
 
         def hold() -> None:
             # One 0.05 s game step at most, and never past the checked distance.
@@ -537,8 +545,9 @@ class Macro:
         # again (review: take_door retries re-picked the same stalled stretch).
         visit = (room, here.get("depth"))
         if self.__dict__.get("_trail_visit") != visit:
-            self.new_visit()
-            self._trail_visit = visit
+            # Only the trail's own memory: pickup tries are reset by the run
+            # loop's new_visit, not by the first trail walk of a visit (review).
+            self._failed_trail_cells, self._trail_visit = {}, visit
         # Cells where a trail leg stalled after a full try this visit: routes
         # through them are not offered again, other stretches from the same
         # start still are (review: a whole anchor was blacklisted).

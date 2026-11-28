@@ -1167,3 +1167,92 @@ def test_pickup_tries_start_afresh_on_each_room_visit():
     finally:
         driver.time.sleep = real_sleep
     assert len(walks) == 10
+
+
+def test_a_held_key_stays_inside_the_guard_step_with_transport_delay(monkeypatch):
+    # Review (Codex): the hold was timed from Python's receipt, after the game
+    # captured and sent the frame; 8 ms of transport and a 50 ms hitch at 3x
+    # carried him 77.8 units from the checked position.
+    import time as real_time
+    import types
+    import agent.macro.driver as driver
+    speed, transport, period, rate = 3.0, 0.008, 0.058, 1620.0
+    clock = [0.0]
+    used = [0.0]
+    worst = [0.0]
+    moving = []
+
+    def history_x(t):
+        x = 0.0
+        for a, b in moving:
+            if a >= t:
+                break
+            x += rate * (min(t, b if b is not None else t) - a)
+        return x
+
+    def latest():
+        f = max(0, int((clock[0] - transport) / period))
+        received = f * period + transport
+        return types.SimpleNamespace(frame=f, t=real_time.time() - (clock[0] - received),
+                                     data={"speed": speed, "obs": {"hero": {"x": history_x(f * period), "y": 0.0}}})
+
+    macro = Macro.__new__(Macro)
+    macro.bridge = type("Bridge", (), {"latest_obs": property(lambda self: latest())})()
+
+    class C:
+        def apply(self, action):
+            now = clock[0]
+            if moving and moving[-1][1] is None and action.movement != "right":
+                moving[-1] = (moving[-1][0], now)
+            if action.movement == "right" and not (moving and moving[-1][1] is None):
+                moving.append((now, None))
+            if action.movement is not None:
+                used[0] = latest().data["obs"]["hero"]["x"]
+
+        def tap(self, *a, **k):
+            pass
+
+    macro.c = C()
+
+    def sleep(s):
+        clock[0] += max(s, 0.001)
+        if moving and moving[-1][1] is None:
+            worst[0] = max(worst[0], history_x(clock[0]) - used[0])
+
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(driver.time, "sleep", sleep)
+    macro.walk_to(100000.0, 0.0, radius=30, timeout=1.0)
+    assert 0 < worst[0] <= getattr(driver, "WALK_GUARD_STEP", 70.0), worst[0]
+
+
+def test_a_trail_walk_does_not_reset_pickup_tries_within_a_visit(monkeypatch):
+    # Review (Codex): the first trail lookup of a visit reset pickup tries,
+    # allowing a seventh walk to a pickup capped at six.
+    import agent.macro.driver as driver
+    macro = Macro.__new__(Macro)
+    macro.new_visit()
+    macro._pickup_tries[("Room", 7)] = 6
+    macro.obs = lambda: {"room": {"name": "Room", "depth": 2, "biome": "Tartarus"}}
+    macro.hero_xy = lambda: (0.0, 0.0)
+    monkeypatch.setattr(driver.walkgraph, "load_trails", lambda: {"Room": [[(0.0, 0.0), (40.0, 0.0), (80.0, 0.0)]]})
+    macro.walk_to = lambda *a, **k: True
+    macro._walk_trail("Room", 80.0, 0.0, 30.0, driver.time.monotonic() + 10.0)
+    assert macro._pickup_tries == {("Room", 7): 6}
+
+
+def test_until_follows_the_frame_the_walk_acts_on():
+    # Review (Codex): until() must read the acted frame, not a second snapshot.
+    import types
+    state = {"reads": 0}
+
+    def latest():
+        state["reads"] += 1
+        return types.SimpleNamespace(frame=state["reads"], data={"speed": 1.0, "obs": {
+            "hero": {"x": 0.0, "y": 0.0}, "prompt": state["reads"] == 1}})
+
+    macro = Macro.__new__(Macro)
+    macro.bridge = type("Bridge", (), {"latest_obs": property(lambda self: latest())})()
+    sent = []
+    macro.c = types.SimpleNamespace(apply=lambda action: sent.append(action.movement), tap=lambda *a, **k: None)
+    assert macro.walk_to(500.0, 0.0, radius=30, timeout=1.0, until=lambda obs: obs.get("prompt"))
+    assert all(m is None for m in sent)  # stopped on the first frame, no step taken
