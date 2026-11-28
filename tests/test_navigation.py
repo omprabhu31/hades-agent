@@ -371,3 +371,28 @@ def test_a_long_way_across_an_axe_sweep_still_counts_as_robust():
     state = {}
     assert walkgraph.step_off((-100.0, 0.0), zones, order, 70.0, state, None) == 0
     assert state.get("robust") is True
+
+
+def test_a_walk_chosen_for_the_long_stride_is_dropped_once_the_long_stride_no_longer_clears():
+    # Review 028 (Grok): east leaves in 40 and clears the long stride, so it
+    # is kept; after a 35 step its run to the plate at (212, 0) is only 56,
+    # and a 60-70 stride from there lands on that plate.
+    import math
+    from agent.env.navigation import Navigator
+    from agent.policy import HeuristicPolicy
+    plates = [(0.0, 0.0), (212.0, 0.0), (110.0, 189.2), (-30.0, 140.0)]
+    traps = [{"name": "SpikeTrap", "x": x, "y": y, "disabled": False} for x, y in plates]
+    for stride in (60.0, 70.0):
+        policy, nav = HeuristicPolicy(), Navigator({}, {})
+        hero = {"x": 40.0, "y": 60.0, "angle": 0.0, "hp": 50}
+        for k, walk in enumerate((35.0, stride, stride, stride, stride)):
+            obs = {"hero": dict(hero), "enemies": [{"x": 900.0, "y": 60.0}], "traps": traps, "room": {"name": "R"}}
+            move = int(nav.adjust(policy.act(obs), obs, frame=2 * k)[0])
+            if k == 1:
+                assert move == 3, move  # north, the robust way, not east again
+            a = math.radians((move - 1) * 45.0)
+            hero["x"] += walk * math.cos(a); hero["y"] -= walk * math.sin(a)
+            assert all(math.dist((hero["x"], hero["y"]), p) > 100 for p in plates[1:]), (stride, k, hero)
+            if math.dist((hero["x"], hero["y"]), plates[0]) > 100:
+                break
+        assert all(math.dist((hero["x"], hero["y"]), p) > 100 for p in plates), (stride, hero)

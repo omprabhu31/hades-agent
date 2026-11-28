@@ -154,8 +154,9 @@ def step_off(position: tuple[float, float], zones, order: list[int], long_step: 
     chosen with (review 028: a short step stopped halfway and the next
     decision reversed; a stale origin was trusted after knockback): a robust
     way while it stays robust and leaves within what it was chosen for, a
-    walk while it leaves within one and the next step (the last one seen, at
-    least a normal walk) stays out of the others.
+    walk while it leaves within one decision and keeps the clearance it was
+    chosen for: the long stride for 3, a normal walk for 5, and in both cases
+    at least the last step seen.
     """
     held = [z for z in zones if math.hypot(position[0] - z[0], position[1] - z[1]) <= z[2]]
     others = [z for z in zones if z not in held]
@@ -193,7 +194,12 @@ def step_off(position: tuple[float, float], zones, order: list[int], long_step: 
         if exit_state["robust"]:
             keep = leave(sector) <= exit_state.get("leave_limit", EXIT_LEAVE_LIMIT) and robust(sector)
         else:
-            keep = leave(sector) < WALK_STEP and free(sector, EXIT_RUN_LIMIT) > step + EXIT_MARGIN
+            # A walk keeps the clearance it was chosen for (the long stride
+            # for tier 3), and at least the next step (review 028: a tier-3
+            # way kept after a 35 step on a 56 run let a 60 stride land on
+            # the next plate).
+            need = max(exit_state.get("bound", WALK_STEP), step) + EXIT_MARGIN
+            keep = leave(sector) < WALK_STEP and free(sector, max(EXIT_RUN_LIMIT, need + 1.0)) > need
         if sector in order and exit_state.get("held") == held_ids and keep:
             return sector
         exit_state.clear()
@@ -202,12 +208,12 @@ def step_off(position: tuple[float, float], zones, order: list[int], long_step: 
         if leave(sector) < SHORT_STEP and robust(sector):
             return sector
 
-    def commit(sector, kind):
+    def commit(sector, kind, bound=WALK_STEP):
         if held and exit_state is not None:
             # A robust way is kept while it leaves within what it was chosen
             # for (at least two decisions): knockback back across the plate
             # re-plans.
-            exit_state.update(sector=sector, robust=kind, held=held_ids,
+            exit_state.update(sector=sector, robust=kind, held=held_ids, bound=bound,
                               leave_limit=max(EXIT_LEAVE_LIMIT, leave(sector)))
         return sector
 
@@ -222,7 +228,7 @@ def step_off(position: tuple[float, float], zones, order: list[int], long_step: 
     walk = [s for s in order if leave(s) < WALK_STEP and free(s, WALK_STEP + 1.0) > WALK_STEP]
     safe = [s for s in walk if free(s, long_step + 1.0) > long_step]
     if safe:
-        return commit(max(safe, key=lambda s: clearance(s, WALK_STEP)), False)
+        return commit(max(safe, key=lambda s: clearance(s, WALK_STEP)), False, long_step)
     # A slower robust way out before a walk that a long stride could carry
     # onto the next plate, and before steps that need not leave at all
     # (review 028: 60-70 strides entered the next plate, and 35 strides
