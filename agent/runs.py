@@ -149,10 +149,21 @@ class SegmentCapture:
     def stop(self) -> None:
         if self.proc is None:
             return
+        deadline = time.monotonic() + 10
+        interrupted = None
         try:
             self.proc.communicate(b"q", timeout=10)  # 'q' lets ffmpeg finish the last segment
         except (subprocess.TimeoutExpired, ValueError, OSError):
             pass
+        except KeyboardInterrupt as e:
+            # A Ctrl-C during the stop: ffmpeg (in its own session) already
+            # has the 'q'; give it the rest of its grace period to finish the
+            # segment rather than killing it mid-write (review).
+            interrupted = e
+            try:
+                self.proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+            except (subprocess.TimeoutExpired, KeyboardInterrupt):
+                pass
         finally:
             # Whatever stopped the wait, a Ctrl-C included, ffmpeg does not
             # outlive the stop (review: a second Ctrl-C left it recording).
@@ -164,6 +175,8 @@ class SegmentCapture:
                     pass
             self.returncode = self.proc.returncode
             self.proc = None
+        if interrupted is not None:
+            raise interrupted
 
     def segments(self) -> list[tuple[float, Path]]:
         """(start epoch time, path), oldest first."""
@@ -286,11 +299,12 @@ class RunRecorder:
         split itself waits for the next room (start_visit), as the press may
         not take; a later press replaces this one."""
         self._door_at = time.time()
+        self._door_gap = False  # a new press: the capture running now covers it (review)
 
     def end_visit(self, partial: bool = False) -> None:
         """The visit is over without a new room (the House after a death, or
         the end of the run when `partial`)."""
-        self._door_at = None
+        self._door_at, self._door_gap = None, False
         self._close(time.time(), partial)
         self.poll()
 

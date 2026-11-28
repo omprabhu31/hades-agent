@@ -367,3 +367,49 @@ def test_no_footage_before_the_first_input_stops_a_clip_requiring_run(tmp_path, 
     monkeypatch.setattr(FakeCapture, "wait_footage", lambda self, timeout=3.0: False, raising=False)
     with pytest.raises(runs.ClipError, match="recorded nothing"):
         rec.start_capture()
+
+
+def test_a_ctrl_c_during_the_stop_lets_ffmpeg_finish_before_any_kill(tmp_path):
+    # Review (Codex): the first Ctrl-C killed ffmpeg mid-segment; it already
+    # has the 'q' and now gets the rest of its grace period.
+    class Proc:
+        def __init__(self):
+            self.alive, self.returncode, self.killed = True, None, False
+
+        def communicate(self, data, timeout):
+            raise KeyboardInterrupt
+
+        def wait(self, timeout):
+            self.alive, self.returncode = False, 0  # finishes the segment
+            return 0
+
+        def poll(self):
+            return None if self.alive else self.returncode
+
+        def kill(self):
+            self.killed = True
+            self.alive, self.returncode = False, -9
+
+    capture = runs.SegmentCapture(tmp_path)
+    capture.proc = proc = Proc()
+    with pytest.raises(KeyboardInterrupt):
+        capture.stop()
+    assert not proc.killed and capture.returncode == 0
+
+
+def test_a_new_door_press_on_the_new_capture_clears_the_gap(tmp_path, monkeypatch):
+    # Review (Codex): a capture restart after a missed House exit press
+    # marked the later, fully recorded entry broken.
+    rec = _recorder(tmp_path, monkeypatch)
+    rec.start_capture()
+    rec.cut_clip()  # a press that misses
+    FakeCapture.made[0].running = False
+    CLOCK[0] += 3
+    rec.poll()  # restarts the capture
+    CLOCK[0] += 5
+    rec.cut_clip()  # the press that takes, on the new capture
+    CLOCK[0] += 3
+    rec.start_visit("RoomOpening")
+    CLOCK[0] += 10
+    rec.close()
+    assert not _rows(rec)[0]["gap"] and _rows(rec)[0]["ok"]

@@ -278,7 +278,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         visit_room = None  # (name, depth) of the room being visited
         tried_npcs: dict = {}
         rec.start_capture()  # one capture for the whole run, before the House exit (review)
-        budget_room = None  # the room being finished after the episode budget was used
+        budget_room = None  # the room being finished after the episode or time budget was used
+        visit_started = time.monotonic()
         while True:
             rec.poll()  # join finished room clips; raises for a broken one when clips are required
             if not running_game_pids():
@@ -296,6 +297,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 # budget keyed by name outlived the visit, so a room seen on
                 # earlier escapes could end a later one before its first try).
                 visit_room = (room.get("name"), room.get("depth"))
+                visit_started = time.monotonic()
                 failed_doors.pop(room.get("name"), None)
                 shop_closes = 0
                 macro.new_visit()
@@ -303,28 +305,30 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     rec.start_visit(room.get("name"))  # a clip of the whole visit
             if room.get("house") or o.get("house"):
                 rec.end_visit()  # back in the House: the last visit is over
+            # A confirmed Styx arrival is logged before any budget stop (review).
+            if room.get("name") == "D_Hub" and o.get("screen") != "LoadScreen" and not hero.get("dead"):
+                _run_log(rec, "milestones", event="styx_hub_reached", room="D_Hub", depth=room.get("depth"),
+                         episode=episode, runs_started=runs_started, speed=a.speed, counts_as_milestone=a.speed == 1.0)
+                print("reached the Styx hub; stopping", flush=True)
+                break
+            if time.monotonic() >= deadline and budget_room is None:
+                if visit_room is None or room.get("house") or o.get("house") or visit_started >= deadline:
+                    # In the House, or in a room entered after the deadline
+                    # (the departing visit ended at its door, review): stop.
+                    break
+                # Finish this room (reward, door) so its clip is whole, as
+                # for the episode budget (review: a fight that ended after
+                # the deadline left the room unfinished).
+                print("time budget used; finishing the room", flush=True)
+                budget_room = visit_room
             if budget_room is not None and (visit_room != budget_room or room.get("combat") or hero.get("dead")
                                             or room.get("house") or o.get("house")):
                 print("episode budget used; stopping", flush=True)
                 break
             if not set(o.get("screens") or ()) & CLOSE_SCREENS:
                 shop_open = False
-            if room.get("name") == "D_Hub" and o.get("screen") != "LoadScreen" and not hero.get("dead"):
-                _run_log(rec, "milestones", event="styx_hub_reached", room="D_Hub", depth=room.get("depth"),
-                         episode=episode, runs_started=runs_started, speed=a.speed, counts_as_milestone=a.speed == 1.0)
-                print("reached the Styx hub; stopping", flush=True)
-                break
             if rooms_left >= a.rooms:
                 break
-            if time.monotonic() >= deadline:
-                if visit_room is None or room.get("house") or o.get("house"):
-                    break
-                if budget_room is None:
-                    # Finish this room (reward, door) so its clip is whole,
-                    # as for the episode budget (review: a fight that ended
-                    # after the deadline left the room unfinished).
-                    print("time budget used; finishing the room", flush=True)
-                    budget_room = visit_room
             # Progress is a change of what is on screen: room, House area,
             # open screens, boon menu, pickups or lit doors (review: resetting
             # on every handled screen let an unchanged overlay hold forever).

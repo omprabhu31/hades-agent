@@ -260,7 +260,7 @@ def test_a_shop_screen_is_closed_not_interacted_with():
     assert taps == ["escape"]
 
 
-def _run_loop_on(monkeypatch, tmp_path, frames, rec=None, env=None):
+def _run_loop_on(monkeypatch, tmp_path, frames, rec=None, env=None, macro=None):
     """Drive scripts.run_agent._loop over a list of (frame, obs) with fakes;
     return the macro calls and the printed lines."""
     import types
@@ -295,6 +295,8 @@ def _run_loop_on(monkeypatch, tmp_path, frames, rec=None, env=None):
             printed.append("new_visit")  # kept out of the input calls
 
         def __getattr__(self, name):
+            if macro and name in macro:
+                return macro[name]
             return lambda *a, **k: None
 
     class FakeController:
@@ -2174,20 +2176,41 @@ def test_every_press_in_a_capped_walk_lasts_at_least_the_floor(monkeypatch, spee
     assert lengths and min(lengths) >= MIN_PRESS_S - 1e-9, min(lengths)
 
 
-def test_a_time_budget_used_up_finishes_the_room_before_stopping(monkeypatch, tmp_path):
+
+
+def _door_scene(name, depth, combat=False, lit=True):
+    scene = _scene(name, depth, [])
+    scene["doors"] = [{"lit": lit, "x": 0.0, "y": 0.0, "reward": "Boon"}]
+    scene["room"]["combat"] = combat
+    return scene
+
+
+@pytest.mark.parametrize("expires", ["before the door", "during the door walk"])
+def test_a_time_budget_used_up_stops_before_the_next_fight(monkeypatch, tmp_path, expires):
     # Review (Codex): a fight that ended after --max-minutes left the room
-    # (reward, door) unfinished; the run now finishes it and stops at the
-    # next room.
+    # unfinished; and expiring during the door walk, the budget latched onto
+    # the room entered and could start another fight there. The room entered
+    # next is a fight: the fake env is None, so starting it would fail.
     import scripts.run_agent as ra
-    calls = {"n": 0}
+    clock = [0.0]
+    monkeypatch.setattr(ra.time, "monotonic", lambda: clock[0])
 
-    def monotonic():
-        calls["n"] += 1
-        return 0.0 if calls["n"] == 1 else 1e6  # the deadline passes at once
+    class Frames(list):
+        def __getitem__(self, i):
+            if expires == "before the door" and i == 1:
+                clock[0] = 1e6  # the deadline passes while he is still in A
+            return super().__getitem__(i)
 
-    monkeypatch.setattr(ra.time, "monotonic", monotonic)
-    frames = [(100, _scene("A_Combat24", 8, [])), (200, _scene("A_Combat24", 8, [])),
-              (300, _scene("A_Combat05", 9, [])), (400, _scene("A_Combat05", 9, []))]
-    _, printed = _run_loop_on(monkeypatch, tmp_path, frames)
-    assert "time budget used; finishing the room" in printed
-    assert printed.count("new_visit") == 2, printed  # it went on into the next room, then stopped
+    def take_door(budget=None):
+        if expires == "during the door walk":
+            clock[0] = 1e6
+        return {"reward": "Boon"}
+
+    frames = Frames([(100, _door_scene("A_Combat24", 8, lit=False)), (200, _door_scene("A_Combat24", 8)),
+                     (300, _door_scene("A_Combat24", 8)), (400, _door_scene("A_Combat05", 9, combat=True)),
+                     (500, _door_scene("A_Combat05", 9, combat=True))])
+    _, printed = _run_loop_on(monkeypatch, tmp_path, frames, macro={"take_door": take_door})
+    assert any(line.startswith("door") for line in printed), printed  # room A was finished through its door
+    assert printed.count("new_visit") == 2, printed  # and the run stopped in B, before its fight
+    if expires == "before the door":
+        assert "time budget used; finishing the room" in printed
