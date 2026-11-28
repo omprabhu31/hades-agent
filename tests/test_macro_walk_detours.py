@@ -530,3 +530,81 @@ def test_trails_are_walked_backwards_only_where_floor_has_no_one_way_drops(monke
         macro = _trail_macro(monkeypatch, [trail], {}, {"room": {"name": "Room", "biome": biome}}, walk_to)
         macro.hero_xy = lambda: tuple(position)
         assert macro._walk_trail("Room", 400.0, 0.0, 30.0, 25.0) is backwards, biome
+
+
+def test_a_stalled_trail_leaves_the_graph_time_and_is_not_offered_again(monkeypatch):
+    # Review (Antigravity): budget sharing, fallback on a stall, failed-anchor memory.
+    import agent.macro.driver as driver
+    from agent.macro import walkgraph
+    walkgraph._FAILURES.clear()
+    edges: dict = {}
+    walkgraph.add_path(edges, [(x, 400) for x in range(25, 626, 50)])
+    trail = [(25.0, 400.0)] + [(float(x), 300.0) for x in range(65, 626, 40)]
+    macro = Macro.__new__(Macro)
+    position = [25.0, 400.0]
+    macro.hero_xy = lambda: tuple(position)
+    macro.obs = lambda: {"room": {"name": "Room", "biome": "Tartarus", "depth": 3}}
+    monkeypatch.setattr(driver.walkgraph, "load", lambda: {"Room": edges})
+    monkeypatch.setattr(driver.walkgraph, "load_trails", lambda: {"Room": [trail]})
+    clock = [0.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    trail_tries = []
+
+    def walk_to(x, y, radius=90.0, timeout=10.0, until=None):
+        clock[0] += timeout if y == 300.0 else 0.1  # the trail's row stalls at its time limit
+        if y == 300.0:
+            trail_tries.append((x, y))
+            return False
+        position[:] = [x, y]
+        return True
+
+    macro.walk_to = walk_to
+    assert macro.walk_planned(625, 400, radius=30, total_timeout=25.0)  # the graph still had time
+    assert position == [625.0, 400.0] and clock[0] < 25.0
+    first = len(trail_tries)
+    position[:] = [25.0, 400.0]
+    clock[0] = 100.0
+    assert macro.walk_planned(625, 400, radius=30, total_timeout=25.0)
+    assert len(trail_tries) == first  # the stalled stretch was not chosen again this visit
+
+
+def test_every_saved_trail_point_is_a_leg_so_corners_are_not_cut(monkeypatch):
+    # The corner point (45, 0) is under 50 from the start; the next point is
+    # over 80 away, so it is no anchor of its own.
+    trail = [(0.0, 0.0), (45.0, 0.0), (45.0, -70.0), (45.0, -110.0), (45.0, -150.0), (45.0, -190.0),
+             (45.0, -230.0), (45.0, -270.0)]
+    position = [0.0, 0.0]
+    went = []
+
+    def walk_to(x, y, radius=90.0, timeout=10.0, until=None):
+        went.append((round(x), round(y)))
+        position[:] = [x, y]
+        return True
+
+    # Forward only (not Tartarus), so the stretch starts at the hero's own point.
+    macro = _trail_macro(monkeypatch, [trail], {}, {"room": {"name": "Room", "biome": "Asphodel"}}, walk_to)
+    macro.hero_xy = lambda: tuple(position)
+    assert macro._walk_trail("Room", 45.0, -350.0, 30.0, 25.0)
+    # The route ends at the first point within 120 of the goal; the corner
+    # (45, 0) is walked (thinning to 50 skipped it), and the goal once.
+    assert went == [(45, 0), (45, -70), (45, -110), (45, -150), (45, -190), (45, -230), (45, -350)]
+
+
+def test_a_hazard_armed_on_the_next_leg_stops_the_trail(monkeypatch):
+    import agent.macro.driver as driver
+    trail = [(float(x), 0.0) for x in range(0, 401, 40)]
+    position = [0.0, 0.0]
+    went = []
+
+    def walk_to(x, y, radius=90.0, timeout=10.0, until=None):
+        went.append((round(x), round(y)))
+        position[:] = [x, y]
+        return True
+
+    macro = _trail_macro(monkeypatch, [trail], {}, {"room": {"name": "Room", "biome": "Tartarus"}}, walk_to)
+    macro.hero_xy = lambda: tuple(position)
+    # Clear when the route is chosen; a hazard on the cell at x = 200 once he is at x = 120.
+    monkeypatch.setattr(driver.walkgraph, "hazard_cells",
+                        lambda obs: {driver.walkgraph.cell(200.0, 0.0)} if position[0] >= 120 else set())
+    assert not macro._walk_trail("Room", 400.0, 0.0, 30.0, 25.0)
+    assert max(x for x, _ in went) < 200
