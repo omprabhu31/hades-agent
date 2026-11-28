@@ -306,7 +306,7 @@ class HadesCombatEnv(gym.Env):
         return _Snapshot(message.frame, visible, message)
 
     def _await_snapshot(
-        self, predicate: Callable[[_Snapshot], bool], deadline: float,
+        self, predicate: Callable[[_Snapshot], bool], deadline: float, held: bool = True,
     ) -> _Snapshot | None:
         while True:
             snapshot = self._latest_snapshot()
@@ -315,8 +315,13 @@ class HadesCombatEnv(gym.Env):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return None
-            # Spins: a sleep wakes late with a key held (agent.input.timing).
-            wait(min(self.config.poll_interval, remaining), sleep=time.sleep)
+            # With input held it spins: a sleep wakes late with a key held
+            # (agent.input.timing). Reset waits with everything released, so
+            # it sleeps (review: it could spin for the whole reset timeout).
+            if held:
+                wait(min(self.config.poll_interval, remaining), sleep=time.sleep)
+            else:
+                time.sleep(min(self.config.poll_interval, remaining))
 
     def reset(self, *, seed: int | None = None, options: dict | None = None) -> tuple[np.ndarray, dict]:
         super().reset(seed=seed)
@@ -328,7 +333,7 @@ class HadesCombatEnv(gym.Env):
         def active(snapshot: _Snapshot) -> bool:
             return _combat(snapshot) is True and not _dead(snapshot) and not _paused(snapshot)
 
-        snapshot = self._await_snapshot(active, deadline)
+        snapshot = self._await_snapshot(active, deadline, held=False)
         speed = self.config.game_speed
         if snapshot is not None and speed is not None and not self._speed_set:
             remaining = deadline - time.monotonic()
@@ -336,7 +341,7 @@ class HadesCombatEnv(gym.Env):
                 raise TimeoutError("No time left to set game speed")
             self.bridge.command("speed", timeout=remaining, value=speed)
             self._speed_set = True
-            snapshot = self._await_snapshot(active, deadline)
+            snapshot = self._await_snapshot(active, deadline, held=False)
         if snapshot is None:
             raise TimeoutError(f"No active combat within {self.config.reset_timeout:g} wall seconds")
         self._snapshot = snapshot

@@ -85,6 +85,8 @@ def wait_ack(seq, timeout=5.0):
 def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--repeats", type=int, default=20)
+    p.add_argument("--diagonal", action="store_true",
+                   help="pulse up_right/down_left instead of right/left (two keys per press, review)")
     p.add_argument("--approach", default=None, help="direction to walk first, at 1x, onto open floor")
     p.add_argument("--approach-s", type=float, default=0.5)
     a = p.parse_args()
@@ -106,17 +108,18 @@ def main() -> int:
                 # Reference: full walking speed from short holds (0.3 s of
                 # real time at 1x, 0.1 s at 3x: about 160 units either way).
                 hold = 0.3 / speed
-                for direction in ("right", "left"):
-                    x0, _ = hero_at_rest()
+                pair = ("up_right", "down_left") if a.diagonal else ("right", "left")
+                for direction in pair:
+                    p0 = hero_at_rest()
                     c.apply(Action(movement=direction))
                     wait(hold)
                     c.apply(Action())
-                    x1, _ = hero_at_rest()
+                    p1 = hero_at_rest()
                     rows.append({"speed": speed, "kind": "hold", "seconds": hold, "direction": direction,
-                                 "moved": round(abs(x1 - x0), 1)})
+                                 "moved": round(math.dist(p0, p1), 1)})
                 for pulse in PULSES:
                     for i in range(a.repeats):
-                        direction = "right" if i % 2 == 0 else "left"
+                        direction = pair[i % 2]
                         start = hero_at_rest()
                         t0 = time.perf_counter()
                         c.apply(Action(movement=direction))

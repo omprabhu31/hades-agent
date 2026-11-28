@@ -198,3 +198,21 @@ def test_ensure_safe_raises_on_stop_file_without_input(setup_input):
         with pytest.raises(InputStopped, match="Stop file present"):
             controller.ensure_safe()
     assert not [e for e in backend.events if e[0] != "move"]
+
+
+def test_the_cursor_poll_spins_rather_than_sleeps(monkeypatch):
+    # Review (Codex): moving the cursor to aim polls until it arrives, with
+    # other keys possibly held; a sleep there woke late (agent.input.timing).
+    import agent.input.quartz as quartz
+    waits, sleeps = [], []
+    backend = quartz.QuartzBackend.__new__(quartz.QuartzBackend)
+    positions = iter([(0.0, 0.0), (10.0, 10.0)])
+    backend._q = type("Q", (), {"kCGEventMouseMoved": 5, "kCGMouseButtonLeft": 0, "kCGMouseButtonRight": 1,
+                                "kCGEventLeftMouseDragged": 6, "kCGEventRightMouseDragged": 7,
+                                "CGEventCreateMouseEvent": staticmethod(lambda *a: object())})()
+    monkeypatch.setattr(backend, "_post", lambda event: None, raising=False)
+    monkeypatch.setattr(backend, "cursor_position", lambda: next(positions), raising=False)
+    monkeypatch.setattr(quartz, "wait", lambda s, sleep=None: waits.append(s))
+    monkeypatch.setattr(quartz.time, "sleep", lambda s: sleeps.append(s))
+    backend.move_cursor((10.0, 10.0), None)
+    assert waits == [0.002] and sleeps == []

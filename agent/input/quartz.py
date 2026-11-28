@@ -4,6 +4,7 @@ import math
 import time
 
 from .controller import Bounds, InputStopped, MouseButton, Point
+from .timing import wait
 
 
 class GameWindowNotFound(InputStopped):
@@ -145,7 +146,9 @@ class QuartzBackend:
         while math.dist(self.cursor_position(), point) > 2.0:
             if time.monotonic() >= deadline:
                 raise InputStopped("Cursor did not reach the requested point in the Hades window.")
-            time.sleep(0.002)
+            # Spins: other keys may be held while the cursor moves, and a
+            # sleep then wakes late and extends them (review).
+            wait(0.002, sleep=time.sleep)
 
     def mouse_button(self, button: MouseButton, pressed: bool, point: Point | None) -> None:
         q = self._q

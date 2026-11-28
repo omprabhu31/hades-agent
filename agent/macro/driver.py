@@ -57,6 +57,9 @@ def ring_points(tx: float, ty: float, hx: float, hy: float, radius: float = 320.
 # update at all.
 GAME_UPDATES = 120.0
 PULSE_GAME_S = 0.05  # a confirmed step holds the key this long in game time
+# Shortest key press sent: 1.5 game updates, so it always spans an update
+# boundary (live031: 4 ms presses registered nothing 5-9 times in 16).
+MIN_PRESS_S = 1.5 / GAME_UPDATES
 # How much later than planned a key release can take effect: the release
 # call took at most 3.5 ms in 448 live pulses (live031), plus margin.
 KEY_RELEASE_ALLOWANCE = 0.005
@@ -359,7 +362,9 @@ class Macro:
                 movement = None  # the frame is already too old to walk on (review): stand
             cap_until = math.inf
             if cap is not None:
-                cap_until = time.monotonic() + max(HOLD_FLOOR, min(WALK_UNCHECKED, cap)) * unit_time
+                # At least MIN_PRESS_S, so the press spans a game update
+                # (review: a 6.6 ms pulse at 3x could register nothing).
+                cap_until = time.monotonic() + max(MIN_PRESS_S, max(HOLD_FLOOR, min(WALK_UNCHECKED, cap)) * unit_time)
                 hold_until = min(hold_until, cap_until)
             held = seen["held"]
             if movement is not None and held is not None and movement != held:

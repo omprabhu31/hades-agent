@@ -1434,14 +1434,15 @@ def test_a_turn_near_a_plate_with_late_frames_stays_out_of_its_trigger(monkeypat
 
 
 def _plate_world(monkeypatch, *, speed, rate, captures_every, transport, plate, start=(0.0, 0.0), traps=True,
-                 clock0=0.0, read_lag=0.0, updates=None, release_lag=0.0):
+                 clock0=0.0, read_lag=0.0, updates=None, release_lag=0.0, sampled=False):
     """A fake game: the hero moves while a key is held; frames are captured
     every `captures_every` s and received `transport` s later, and the reader
     sees each one `read_lag` s after its receipt. With `updates` (per second)
     he moves only on game updates, a whole update's distance whenever a key
     was held at any time since the last one (the worst case for a short
-    pulse, review). A key release takes effect `release_lag` s after it is
-    sent. Returns (macro, state) with state["closest"] to the plate and
+    pulse, review); with `sampled`, only if a key is down at the update
+    itself (a short press between updates registers nothing, as measured
+    live). A key release takes effect `release_lag` s after it is sent. Returns (macro, state) with state["closest"] to the plate and
     state["pos"]."""
     import math
     import types
@@ -1497,8 +1498,9 @@ def _plate_world(monkeypatch, *, speed, rate, captures_every, transport, plate, 
                 tick = int(state["clock"] * updates)
                 if tick > state.setdefault("tick", int(clock0 * updates)):
                     state["tick"] = tick
-                    if state.get("since") is not None:
-                        k = _SECTORS.index(state["since"])
+                    moving = state["held"] if sampled else state.get("since")
+                    if moving is not None:
+                        k = _SECTORS.index(moving)
                         state["pos"][0] += math.cos(k * math.pi / 4) * rate / updates
                         state["pos"][1] -= math.sin(k * math.pi / 4) * rate / updates
                     state["since"] = state["held"]
@@ -2120,3 +2122,20 @@ def test_the_guard_step_covers_every_update_a_pulse_can_touch():
     assert guard_step(1.0) == SAFE_STEP and guard_step(1.0) > 31.7
     # (16.7 + 5 ms) x 120 touches up to 4 updates of 19 units, plus 10.
     assert guard_step(3.0) == pytest.approx(4 * 760.0 * 3 / 120 + 10) and guard_step(3.0) > 39.0
+
+@pytest.mark.parametrize("rate,plate", [(2268.0, (137.0, 130.0)), (1620.0, (137.0, 150.0))])
+def test_short_capped_presses_sampled_on_updates_still_arrive_without_a_wall_sidestep(monkeypatch, rate, plate):
+    # Review (Codex): at 3x the near-target cap left a 6.6 ms press, which can
+    # fall between two 120 Hz updates and move nothing; misses read as a wall
+    # and sent him sidestepping on open floor (these two: 4 s timeouts with
+    # 1-2 sidesteps without the floor). Presses now last at least MIN_PRESS_S
+    # (1.5 updates).
+    import agent.macro.driver as driver
+    macro, state = _plate_world(monkeypatch, speed=3.0, rate=rate, captures_every=1 / 60, transport=0.034,
+                                plate=plate, start=(-300.0, 0.0), updates=120.0, sampled=True)
+    stalls = []
+    real = driver.blocking_pot
+    monkeypatch.setattr(driver, "blocking_pot", lambda *a: stalls.append(1) or real(*a))
+    assert macro.walk_to(20.0, 150.0, radius=10, timeout=4.0), state["pos"]
+    assert stalls == [], "no wall sidestep on open floor"
+    assert state["closest"] > 100, state["closest"]
