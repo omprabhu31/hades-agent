@@ -24,8 +24,9 @@ MAX_REPLANS = 8  # walk_planned: links dropped and paths re-planned per call
 TRAIL_STRETCH = 3.0  # walk_planned: a trail may be this many times the straight distance...
 TRAIL_SLACK = 400.0  # ...plus this much
 TRAIL_SHARE = 0.5  # walk_planned: share of the budget a trail may use before the graph is tried
-WALK_NEAR_TRAPS = 250.0  # walk_to: within this of a trap zone's edge, walking is in confirmed steps
-WALK_UNCHECKED = 90.0  # walk_to: units a held key may carry the hero past its frame's receipt, away from traps
+WALK_UNCHECKED = 90.0  # walk_to: units a held key may carry the hero past its frame's receipt
+WALK_REACH = WALK_UNCHECKED + 70.0  # walk_to: a held key's reach before the next decision (plus the guard's step)
+WALK_REACH_MARGIN = 20.0  # walk_to: margin round a trap zone for that reach
 WALK_FASTEST = 760.0  # walk_to: hero units per game second at the fastest walk (540, +40% boons)
 TRAIL_FAIL_COOLDOWN = 10.0  # s: a trail leg that stalled is avoided this long, then tried again
 
@@ -51,9 +52,18 @@ def _off_traps(movement: str | None, obs: dict, hx: float, hy: float, exit_state
     return _SECTORS[sector - 1] if sector else None
 
 
-def _near_traps(obs: dict, hx: float, hy: float) -> bool:
-    """Whether any armed trap zone in view has its edge within WALK_NEAR_TRAPS."""
-    return any(math.hypot(hx - zx, hy - zy) - zr < WALK_NEAR_TRAPS for zx, zy, zr in walkgraph.trap_zones(obs))
+def _reach_hits(obs: dict, hx: float, hy: float, movement: str | None) -> bool:
+    """Whether walking `movement` from (hx, hy) could reach an armed trap zone
+    in view before the next decision: within the unchecked distance plus the
+    guard's step, with a margin. Only then is walking done in confirmed steps
+    (review: confirming every step near any trap was too slow on long
+    trap-lined routes)."""
+    if movement is None:
+        return False
+    k = _SECTORS.index(movement)
+    end = (hx + math.cos(k * math.pi / 4) * WALK_REACH, hy - math.sin(k * math.pi / 4) * WALK_REACH)
+    return any(walkgraph._segment_gap((zx, zy), (hx, hy), end) <= zr + WALK_REACH_MARGIN
+               for zx, zy, zr in walkgraph.trap_zones(obs))
 
 
 def collectable_pickups(obs: dict) -> list[dict]:
@@ -139,20 +149,22 @@ class Macro:
         Every input is decided on a bridge frame newer than the last one acted
         on, read as one message (position, frame number, speed), and passes
         the navigator's trap guard (a 70-unit step from that position).
-        Near traps (a zone edge within WALK_NEAR_TRAPS) the walk goes in
-        confirmed steps: one 0.05 s game step, release, and the next decision
-        only on a frame captured after the release (two frames on), so every
-        decision starts from where the hero really is. Away from traps a key
-        is held while the hero can have walked at most WALK_UNCHECKED units
-        since the frame's receipt, then released if no newer frame came
-        (reviews: holding through late frames, timing the hold, and turning on
-        an old frame each let a move outrun the guard near a plate).
+        When the direction walked (or the key still held) could reach an
+        armed trap zone before the next decision (_reach_hits), the walk goes
+        in confirmed steps: one 0.05 s game step, release, and the next
+        decision only once two consecutive newer frames show him at rest, so
+        every decision near a trap starts from where he really is whatever the
+        transport delay. Otherwise a key is held while the hero can have
+        walked at most WALK_UNCHECKED units since the frame's receipt, then
+        released if no newer frame came (reviews: holding through late
+        frames, timing the hold, turning on an old frame, and counting frames
+        after a release each let a move outrun the guard near a plate).
         """
         deadline = time.monotonic() + timeout
         last_d, stall_t, stalls = None, time.monotonic(), 0
         exit_state: dict = {}  # a kept way off a plate, across this walk's inputs (review)
         seen = {"frame": None, "speed": 1.0, "captured": time.monotonic(), "hold_until": None,
-                "hitch": None, "settle": None}
+                "hitch": None, "settle": None, "held": None, "confirmed": False}
 
         def met(obs) -> bool:
             return until is not None and bool(until(obs))
@@ -161,43 +173,62 @@ class Macro:
             obs, frame, speed, captured = self._snapshot()
             if speed:
                 seen["speed"] = speed
-            settling = seen["settle"] is not None and frame is not None and seen["frame"] is not None \
-                and seen["frame"] <= frame < seen["settle"]
+            settling = False
+            if seen["settle"] is not None and frame is not None:
+                # After a confirmed step's release: wait for two consecutive
+                # newer frames showing him at rest, so the decision starts from
+                # where he stopped whatever the transport delay (review: two
+                # frames on could still be a capture from before key-up).
+                hero = obs.get("hero") or {}
+                here = (hero.get("x"), hero.get("y"))
+                st = seen["settle"]
+                if frame > st["last"] and None not in here:
+                    at_rest = st["prev"] is not None and math.dist(here, st["prev"]) < 1.0
+                    st["last"], st["prev"] = frame, here
+                    settling = not at_rest
+                else:
+                    settling = True
             # Only the same frame number is stale: a lower one is the bridge's
             # counter starting again (review).
-            if settling or (frame is not None and frame == seen["frame"]):
+            if settling or (seen["settle"] is None and frame is not None and frame == seen["frame"]):
                 left = None if seen["hold_until"] is None else seen["hold_until"] - time.monotonic()
                 if left is not None and left > 0:
                     time.sleep(min(0.005, left))  # still within the unchecked distance: hold
                     return None
                 if seen["hold_until"] is not None:
                     self.c.apply(Action())
-                    seen["hold_until"], seen["hitch"] = None, time.monotonic()  # when released
+                    seen["hold_until"], seen["hitch"], seen["held"] = None, time.monotonic(), None  # released
                 time.sleep(0.005 if settling else 0.01)
                 return None
             seen["frame"], seen["captured"], seen["settle"] = frame, captured, None
             return obs
 
+        def settle_after_release() -> None:
+            seen["settle"] = None if seen["frame"] is None else {"last": seen["frame"], "prev": None}
+
         def step(movement, obs, px, py, end) -> None:
             """Send one input decided at (px, py) and hold it as long as is safe."""
             tick = 0.05 / max(1.0, seen["speed"])
-            if movement is not None and _near_traps(obs, px, py):
-                # Confirmed step: one game step, release, then wait for a frame
-                # captured after the release before deciding again.
+            budget = WALK_UNCHECKED / (WALK_FASTEST * max(1.0, seen["speed"]))
+            hold_until = seen["captured"] + budget
+            if movement is not None and time.monotonic() >= hold_until:
+                movement = None  # the frame is already too old to walk on (review): stand
+            seen["confirmed"] = movement is not None and (_reach_hits(obs, px, py, movement)
+                                                          or _reach_hits(obs, px, py, seen["held"]))
+            if seen["confirmed"]:
+                # Confirmed step: one game step, release, then decide again
+                # only once he is seen at rest.
                 self.c.apply(Action(movement=movement))
                 left = min(time.monotonic() + tick, end) - time.monotonic()
                 if left > 0:
                     time.sleep(left)
                 self.c.apply(Action())
-                seen["hold_until"] = None
-                seen["settle"] = None if seen["frame"] is None else seen["frame"] + 2
+                seen["hold_until"], seen["held"] = None, None
+                settle_after_release()
                 return
-            budget = WALK_UNCHECKED / (WALK_FASTEST * max(1.0, seen["speed"]))
-            hold_until = seen["captured"] + budget
-            if movement is not None and time.monotonic() >= hold_until:
-                movement = None  # the frame is already too old to walk on (review): stand
             self.c.apply(Action(movement=movement))
             seen["hold_until"] = None if movement is None else hold_until
+            seen["held"] = movement
             limit = min(time.monotonic() + tick, hold_until if movement is not None else end, end)
             left = limit - time.monotonic()
             if left > 0:
@@ -223,17 +254,17 @@ class Macro:
                 hx, hy = hero.get("x"), hero.get("y")
                 if hx is None or hy is None:
                     return False
-                if seen["hold_until"] is not None and _near_traps(obs, hx, hy):
-                    # Coming near traps with a key held from open floor: stop
-                    # first, and decide from a frame after the stop (review).
+                if seen["hold_until"] is not None and _reach_hits(obs, hx, hy, seen["held"]):
+                    # The key held from open floor could now reach a trap: stop
+                    # first, and decide once he is seen at rest (review).
                     self.c.apply(Action())
-                    seen["hold_until"] = None
-                    seen["settle"] = None if seen["frame"] is None else seen["frame"] + 2
+                    seen["hold_until"], seen["held"] = None, None
+                    settle_after_release()
                     continue
                 dist = math.hypot(x - hx, y - hy)
                 if dist <= radius:
                     return True
-                near = _near_traps(obs, hx, hy)
+                near = seen["confirmed"]
                 # Confirmed steps cover less ground per decision: a wall is
                 # judged over a longer wait there.
                 if last_d is not None and last_d - dist < (2 if near else 5):
