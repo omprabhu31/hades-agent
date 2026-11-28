@@ -5,7 +5,7 @@ import math
 import numpy as np
 import pytest
 
-from agent.env.actions import ATTACK, CAST, DASH, IDLE
+from agent.env.actions import ATTACK, CAST, DASH, IDLE, SPECIAL
 from agent.policy import HeuristicConfig, HeuristicPolicy, UnstickConfig, UnstickPolicy
 
 
@@ -922,3 +922,85 @@ def test_the_navigator_drops_a_kept_way_out_on_a_dash_or_a_new_room():
     nav._exit_state.update(sector=4, robust=True)
     nav.adjust([1, IDLE, 0], {**on_plate, "room": {"name": "S"}, "traps": []}, frame=2)
     assert not nav._exit_state
+
+
+def test_beam_exit_is_perpendicular_then_approach_stays_on_its_side():
+    obs = scene((-400, 0), facing=180)
+    obs["enemies"][0]["name"] = "HeavyRanged"
+    obs["beams"] = [{"x": -300, "y": 200, "angle": 0, "length": 840, "age": 0.1, "phase": "active"}]
+    policy = UnstickPolicy(HeuristicPolicy(infer_stalls=False))
+    move, button, _ = policy.act(obs)
+    assert move in (3, 7) and button == IDLE and policy.reflex_movement
+    side = -1 if move == 3 else 1
+    obs["hero"]["y"] += side * 54
+    assert policy.act(obs)[0] == 5  # close parallel from outside the beam
+    obs["hero"]["x"] -= 350
+    assert policy.act(obs)[0] not in (4, 6)  # do not turn across the ray to attack
+
+
+def test_beam_exit_uses_the_side_clear_of_plates():
+    obs = scene((-400, 0), facing=180)
+    obs["beams"] = [{"x": -300, "y": 200, "angle": 0, "length": 840, "age": 0.1, "phase": "active"}]
+    obs["traps"] = [{"name": "SpikeTrap", "x": 100, "y": 50}]
+    assert HeuristicPolicy().act(obs)[0] == 7
+
+
+def test_brimstone_visible_firing_cue_prompts_a_side_step_without_a_ray():
+    obs = scene((350, 0), ammo=1)
+    obs["enemies"][0].update(name="HeavyRanged", beamFiredAgo=0.05)
+    policy = HeuristicPolicy()
+    move, button, _ = policy.act(obs)
+    assert move in (3, 7) and button == IDLE
+    obs["enemies"][0].pop("beamFiredAgo")
+    assert tuple(policy.act(obs)[:2]) == (1, IDLE)
+
+
+@pytest.mark.parametrize("enemy", ["LightRangedElite", "BloodlessGrenadierElite", "Swarmer"])
+def test_walks_into_sword_range_instead_of_casting_at_ranged_threats(enemy):
+    obs = scene((430, 0), ammo=1)
+    obs["enemies"][0]["name"] = enemy
+    assert tuple(HeuristicPolicy().act(obs)[:2]) == (1, IDLE)
+
+
+def test_nova_holds_through_charge_and_has_a_cooldown():
+    obs = scene((180, 0), (-200, 40))
+    obs["hero"]["weapon"] = "SwordWeapon"
+    policy = HeuristicPolicy(HeuristicConfig(use_special=True))
+    assert [policy.act(obs)[1] for _ in range(4)] == [SPECIAL] * 4
+    assert policy.act(obs)[1] != SPECIAL
+    assert HeuristicPolicy().act(obs)[1] == ATTACK
+
+
+def test_nova_needs_a_crowd_or_visible_armour_and_a_clear_blast():
+    obs = scene((180, 0))
+    obs["hero"]["weapon"] = "SwordWeapon"
+    config = HeuristicConfig(use_special=True)
+    assert HeuristicPolicy(config).act(obs)[1] == ATTACK
+    obs["enemies"][0]["armorFrac"] = 0.8
+    assert HeuristicPolicy(config).act(obs)[1] == SPECIAL
+    obs["breakables"] = [{"name": "BlastCubeFused", "x": -300, "y": 200}]
+    assert HeuristicPolicy(config).act(obs)[1] != SPECIAL
+    obs["hero"]["weapon"] = "BowWeapon"
+    obs["breakables"].clear()
+    assert HeuristicPolicy(config).act(obs)[1] != SPECIAL
+
+
+def test_quantised_fast_walk_is_guarded_by_both_combat_layers():
+    from agent.env.navigation import Navigator, _keep_off_traps
+    from agent.macro.walkgraph import trap_zones
+
+    obs = scene((800, 0))
+    obs["room"] = {"name": "R"}
+    obs["traps"] = [{"name": "SpikeTrap", "x": 274, "y": 200}]
+    zones = trap_zones(obs)
+    assert _keep_off_traps(1, (100, 200), zones, step=70) == 1
+    assert math.dist((100 + 60, 200), (274, 200)) > zones[0][2]
+    assert math.dist((100 + 760 * 0.1, 200), (274, 200)) <= 100
+
+    heuristic = HeuristicPolicy().act(obs)
+    navigated = Navigator({}, {}).adjust([1, IDLE, 0], obs)
+    for move in (heuristic[0], navigated[0]):
+        assert move in (2, 3, 7, 8)  # both guards turn clear of the trap
+        angle = (move - 1) * math.pi / 4
+        end = (100 + 76 * math.cos(angle), 200 - 76 * math.sin(angle))
+        assert math.dist(end, (274, 200)) > 100

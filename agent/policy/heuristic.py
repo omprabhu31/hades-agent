@@ -6,10 +6,12 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from agent.env.actions import AIM_SECTORS, ATTACK, CAST, DASH, IDLE, SECTOR_ANGLE, aim_sector
+from agent.env.actions import AIM_SECTORS, ATTACK, CAST, DASH, IDLE, SPECIAL, SECTOR_ANGLE, aim_sector
 from agent.macro import walkgraph
+from agent.env.navigation import COMBAT_GUARD_STEP
 from agent.env.observations import (
-    UnitRow, enemy_threat_class, hazard_class, nearest_units, unit_position, visible_hud,
+    SPECIAL_HISTORY_STEPS, BeamHazard, UnitRow, beam_hazards, enemy_threat_class,
+    hazard_class, nearest_units, recent_beam_fire, unit_position, visible_hud,
 )
 
 # Within each region, equal ranks fall back to distance. A Wringer outside
@@ -24,7 +26,16 @@ _ADD_CLEAR_RANGE = 250.0  # boss rooms: adds this close are dealt with first
 _PLATE_TRIGGER = 110.0  # SpikeTrap AIAttackDistance 100, plus a margin
 _AXE_SWEEP = 160.0
 SKIRT_COMMIT = 6        # decisions spent going round after a detected loop
-_STEP = 60.0            # a decision's walk (~50 units) plus a margin
+# Conservative working radii inside SwordParry's 446 x 213 ellipse, leaving
+# room for movement during the 0.3 s charge (Player{Weapons,Projectiles}.sjson).
+_NOVA_X, _NOVA_Y = 300.0, 150.0
+_NOVA_HOLD = 4  # 0.4 s on the default decision grid, including a charge margin
+_BEAM_CLEARANCE = 45.0  # provisional padding around the observed centreline
+# Witches fire to 1200 and Bomber bombs cover a large area. Press these
+# targets and nearby Swarmers instead of spending the approach on cast taps
+# (enemies_bosses.md, live029/030 attacker ledger).
+_CLOSE_THREATS = {"witch", "bomber", "numbskull", "brimstone"}
+_HOLD_CLOSE = _CLOSE_THREATS - {"bomber"}
 
 # Visible charge poses and their approximate reach. The ranges are starting
 # points for live checks, based on the attacks in docs/knowledge/enemies_bosses.md.
@@ -115,6 +126,7 @@ class HeuristicConfig:
     # 0.8 s of game time (review: seven is exactly 0.70 s at the 0.1 s floor).
     # The encoder's dash recency feature spans the same window.
     dash_cooldown_steps: int = 8
+    use_special: bool = False  # opt in after verifying Nova fires live
 
 
 def _bearing(row: UnitRow, facing: float) -> float:
@@ -222,6 +234,8 @@ class HeuristicPolicy:
         self._damage_steps = 0
         self._previous_button = IDLE
         self._attack_cooldown = 0
+        self._special_hold = 0
+        self._special_wait = 0
         self._previous_position: tuple[float, float] | None = None
         self._on_lava = False
         self._lava_escape: int | None = None
@@ -267,11 +281,18 @@ class HeuristicPolicy:
         self._strafed = False
         movement, button, aim = self._choose(raw_obs, hero, hud, position)
         self._orbited = False
+        if self._walk_cue is not None and not self.reflex_movement and self._walk_cue[0] == "beam fire":
+            self._walk_cue = None
         if self._beam_left > 0:
             movement = self._circle_beam_source(movement, button, raw_obs, position)
+        beams = beam_hazards(raw_obs)
+        if not beams and self._walk_cue == ("drawn beams",):
+            self._walk_cue = None
         if button != DASH:
             chosen = movement
             movement = self._keep_off_traps(movement, position, raw_obs)
+            if beams and position is not None:
+                movement, button = self._avoid_drawn_beams(beams, position, raw_obs, movement, button, aim)
             if self._strafe_move and chosen == self._strafe_move:
                 self._strafe_move = movement  # the wall check compares the move actually sent (review)
             if self._orbited:
@@ -280,10 +301,18 @@ class HeuristicPolicy:
         self._previous_move = int(movement)
         self._damage_steps = max(0, self._damage_steps - 1)
 
-        # A held button emits one down event. Insert a release before the
-        # next press, and start the sword combo pause only on an actual press.
-        if button == self._previous_button:
+        # A held button emits one down event. Nova needs the hold to charge.
+        # Insert a release between the other presses.
+        if button == self._previous_button and button != SPECIAL:
             button = IDLE
+        if button == SPECIAL:
+            if self._previous_button != SPECIAL:
+                self._special_hold = _NOVA_HOLD
+                self._special_wait = SPECIAL_HISTORY_STEPS
+            self._special_hold -= 1
+        else:
+            self._special_hold = 0
+        self._special_wait = max(0, self._special_wait - 1)
         self._previous_button = button
         if button == ATTACK:
             self._attack_cooldown = self.config.attack_cooldown_steps
@@ -388,6 +417,8 @@ class HeuristicPolicy:
         (review: otherwise its next dodge was a held key and spent nothing)."""
         if self._previous_button == ATTACK and button != ATTACK:
             self._attack_cooldown = 0  # the swing was not taken (review 028)
+        if self._previous_button == SPECIAL and button != SPECIAL:
+            self._special_hold = 0
         if button == DASH and self._previous_button != DASH:
             self._dash_wait = self.config.dash_cooldown_steps - 1
             self._reset_skirt()  # like a dash of its own (review 028)
@@ -557,7 +588,8 @@ class HeuristicPolicy:
 
         self._dodge_cue = None
         self._whirl_cue = None
-        self._walk_cue = None
+        if self._walk_cue is not None and self._walk_cue[0] not in ("beam fire", "drawn beams"):
+            self._walk_cue = None
         return None
 
     def _circle_beam_source(self, movement: int, button: int, obs: dict,
@@ -573,7 +605,7 @@ class HeuristicPolicy:
         between swings. It counts as a reflex, so UnstickPolicy cannot turn
         it into a walk along her firing line; a wall reverses the orbit."""
         self._beam_left -= 1
-        if self.reflex_movement or button in (DASH, ATTACK) or position is None:
+        if self.reflex_movement or button in (DASH, ATTACK, SPECIAL) or position is None:
             return movement
         source = next((e for e in obs.get("enemies", [])
                        if (e.get("id"), e.get("name")) == self._beam_from and unit_position(e) is not None), None)
@@ -591,6 +623,79 @@ class HeuristicPolicy:
         self.reflex_movement = True
         self._orbited = True
         return self._orbit_move
+
+    @staticmethod
+    def _nova_worthwhile(targets: list[UnitRow], fuses: list[UnitRow]) -> bool:
+        nearby = [unit for _, dx, dy, unit in targets
+                  if (dx / _NOVA_X) ** 2 + (dy / _NOVA_Y) ** 2 <= 1 and unit.get("los") is not False]
+        # The blast is radial. An urn can be anywhere within the full Nova
+        # footprint (446 horizontally plus 80 barrel offset).
+        if any(distance <= 530 for distance, *_ in fuses):
+            return False
+        return len(nearby) >= 2 or any((unit.get("armorFrac") or 0) > 0 for unit in nearby)
+
+    def _avoid_drawn_beams(
+        self, beams: list[BeamHazard], position: tuple[float, float], obs: dict,
+        movement: int, button: int, aim: int,
+    ) -> tuple[int, int]:
+        """Leave a beam across its axis, then close without crossing any ray."""
+        nearby = [beam for beam in beams if beam.distance(position) <= COMBAT_GUARD_STEP + _BEAM_CLEARANCE]
+        if not nearby:
+            return movement, button
+        # The safe step must survive UnstickPolicy and the navigator.
+        self.reflex_movement = True
+        touching = [beam for beam in nearby if beam.distance(position) <= _BEAM_CLEARANCE]
+
+        def endpoint(move, step):
+            angle = (move - 1) * SECTOR_ANGLE
+            return position[0] + math.cos(angle) * step, position[1] - math.sin(angle) * step
+
+        def crosses(beam, end):
+            # If both segments are interior at their closest points, they
+            # cross. Otherwise one of their endpoints is the closest point.
+            ux, uy = math.cos(beam.angle), -math.sin(beam.angle)
+            ax, ay = position[0] - beam.origin[0], position[1] - beam.origin[1]
+            bx, by = end[0] - beam.origin[0], end[1] - beam.origin[1]
+            a, b = ux * ay - uy * ax, ux * by - uy * bx
+            if a * b < 0:
+                fraction = a / (a - b)
+                along = ux * (ax + (bx - ax) * fraction) + uy * (ay + (by - ay) * fraction)
+                if 0 <= along <= beam.length:
+                    return True
+            return min(beam.distance(end),
+                       _point_segment_distance(beam.origin, position, end),
+                       _point_segment_distance(beam.end, position, end)) <= _BEAM_CLEARANCE
+
+        clear_rays = [beam for beam in nearby if beam not in touching]
+        if not touching and (not movement or not any(
+                crosses(beam, endpoint(movement, COMBAT_GUARD_STEP)) for beam in clear_rays)):
+            return movement, button
+
+        self.reflex_movement = True
+        self._note_stall(("drawn beams",), position)
+        zones = walkgraph.trap_zones(obs)
+        moves = []
+        for move in range(1, AIM_SECTORS + 1):
+            end = endpoint(move, COMBAT_GUARD_STEP)
+            if any(crosses(beam, end) for beam in clear_rays):
+                continue
+            if any(_point_segment_distance((x, y), position, end) <= radius for x, y, radius in zones):
+                continue
+            angle = (move - 1) * SECTOR_ANGLE
+            if touching:
+                # Require motion away from every ray we already occupy. A
+                # one-unit probe rejects walking farther into a ray first.
+                probe = endpoint(move, 1.0)
+                if any(beam.distance(probe) <= beam.distance(position) + 0.05 for beam in touching):
+                    continue
+                score = min(abs(math.sin(angle - beam.angle)) for beam in touching)
+            else:
+                score = math.cos(angle - (movement - 1) * SECTOR_ANGLE)
+            moves.append((round(score, 6), math.cos(angle - aim * SECTOR_ANGLE), move))
+        untried = [candidate for candidate in moves if candidate[2] not in self._failed_moves]
+        if not untried:
+            self._failed_moves.clear()
+        return (max(untried or moves)[2] if moves else 0), IDLE
 
     def _keep_off_traps(self, movement: int, position: tuple[float, float] | None, obs: dict) -> int:
         """Movement filter for armed plates and axes: step off one the hero
@@ -624,7 +729,13 @@ class HeuristicPolicy:
 
         def step(sector):
             ux, uy = math.cos(sector * SECTOR_ANGLE), -math.sin(sector * SECTOR_ANGLE)
-            return position[0] + ux * _STEP, position[1] + uy * _STEP
+            return position[0] + ux * COMBAT_GUARD_STEP, position[1] + uy * COMBAT_GUARD_STEP
+
+        def crosses(sector, zone):
+            return _point_segment_distance(zone[:2], position, step(sector)) <= zone[2]
+
+        def blocked(sector):
+            return any(crosses(sector, zone) for zone in zones)
 
         walled = self._failed_moves if self._walk_cue is not None else set()
         if not inside(*position):
@@ -645,7 +756,7 @@ class HeuristicPolicy:
             last = (math.dist(position, self._previous_position)
                     if self._previous_position is not None else None)
             # The rule the navigator's final guard uses too (review 028).
-            return walkgraph.step_off(position, true_zones, sectors, _STEP, self._exit, last) + 1
+            return walkgraph.step_off(position, true_zones, sectors, COMBAT_GUARD_STEP, self._exit, last) + 1
         if self._skirt is not None:
             away_from = math.hypot(position[0] - self._skirt[1][0], position[1] - self._skirt[1][1])
             if away_from > 450 or (self._skirt_commit == 0 and away_from > 300):
@@ -676,18 +787,17 @@ class HeuristicPolicy:
         # A dodge or escape whose own step is trap-clear is not overridden
         # by the commitment (review).
         reflex_clear = (self.reflex_movement and movement != 0 and movement not in walled
-                        and not inside(*step(movement - 1)))  # and not a known wall (review)
+                        and not blocked(movement - 1))  # and not a known wall (review)
         committed = self._skirt is not None and self._skirt_commit > 0 and movement != 0 and not reflex_clear
         if committed:
             self._skirt_commit -= 1
-        if movement == 0 or (not committed and not inside(*step(movement - 1))):
+        if movement == 0 or (not committed and not blocked(movement - 1)):
             return movement
         # Go round the zone in its way on a tangent, in one sense chosen once
         # per plate (the side the heading leans), until well past it.
         # The zone the step enters, not merely the closest (review 028); while
         # committed to going round, the zone being skirted.
-        sx, sy = step(movement - 1)
-        entered = [z for z in zones if math.hypot(sx - z[0], sy - z[1]) <= z[2]]
+        entered = [z for z in zones if crosses(movement - 1, z)]
         if committed and not entered:
             # The step enters no zone: keep going round the committed one
             # rather than any nearby plate. A step that does enter a zone goes
@@ -718,7 +828,7 @@ class HeuristicPolicy:
                      (-sense, 110), (-sense, 90), (-sense, 135), (-sense, 160))
         for side, offset in order:
             sector = aim_sector(to_zone + side * math.radians(offset))
-            if sector + 1 not in walled and not inside(*step(sector)):
+            if sector + 1 not in walled and not blocked(sector):
                 if looped:
                     # The decision that broke the loop keeps its new sense and
                     # commitment even when backing out goes the other way
@@ -729,7 +839,7 @@ class HeuristicPolicy:
                     self._skirt_commit = 0  # blocked on the committed side: end it, do not swing back
                 self._skirt = (side, (tx, ty))
                 return sector + 1
-        if committed and not inside(*step(movement - 1)) and movement not in walled:
+        if committed and not blocked(movement - 1) and movement not in walled:
             self._skirt_commit = 0  # no detour left: take the clear step asked for (review)
             return movement
         return 0
@@ -825,13 +935,31 @@ class HeuristicPolicy:
                 [(close_away + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2)], _landing_rows(hazards))
             return move, (DASH if clear and not self._dash_wait else IDLE), aim
 
+        threat = enemy_threat_class(target[3])
+        if (threat == "brimstone" and target[3].get("name") == "HeavyRanged"
+                and recent_beam_fire(target[3]) and distance > config.attack_range):
+            # React to the visible start of firing. The bearing to the source
+            # gives a strafe direction even when no rendered ray is available.
+            self._note_stall(("beam fire", target[3].get("id")), position)
+            self.reflex_movement = True
+            moves = [(aim + offset) % AIM_SECTORS + 1
+                     for offset in (_QUARTER_TURN, -_QUARTER_TURN)]
+            return self._walk_choice(moves), IDLE, aim
+
+        if self._special_hold:
+            return 0, SPECIAL, aim
+        if (config.use_special and hero.get("weapon") == "SwordWeapon"
+                and self._special_wait == 0 and self._attack_cooldown == 0
+                and self._nova_worthwhile(targets, fuses)):
+            return 0, SPECIAL, aim
+
         movement = 0
-        if distance < config.retreat_below and facing_target:
+        if distance < config.retreat_below and facing_target and threat not in _HOLD_CLOSE:
             movement = away
         elif distance > config.preferred_max or not facing_target:
             # Movement turns Zagreus if his body is still facing away.
             movement = toward
-        elif enemy_threat_class(target[3]) == "bomber" and self._attack_cooldown > 1:
+        elif threat == "bomber" and self._attack_cooldown > 1:
             # Circle a bomber instead of standing still between swings. The
             # elite's cluster mortar fires only with the hero within 300, after
             # a 0.5 s wind-up drawn as its idle pose, and lands three bombs
@@ -860,7 +988,8 @@ class HeuristicPolicy:
                 # The swing would light an urn: step sideways to a new angle
                 # instead of standing idle in front of the target (review).
                 movement = (aim + _QUARTER_TURN) % AIM_SECTORS + 1
-        if (hud.get("castAmmo") or 0) > 0 and config.cast_min < distance <= config.cast_max:
+        if (threat not in _CLOSE_THREATS and (hud.get("castAmmo") or 0) > 0
+                and config.cast_min < distance <= config.cast_max):
             if _safe_to_fire(fuses, targets, aim, line_range=config.cast_max):
                 return movement, CAST, aim
         return movement, IDLE, aim

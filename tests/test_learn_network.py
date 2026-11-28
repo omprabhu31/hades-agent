@@ -50,3 +50,10 @@ def test_checkpoint_round_trip_and_obs_size_check(tmp_path):
     torch.save(payload, path)
     with pytest.raises(ValueError, match="observation size"):
         load_checkpoint(path)
+
+
+def test_checkpoint_version_three_is_rejected(tmp_path):
+    path = tmp_path / "old.pt"
+    torch.save({"version": 3}, path)
+    with pytest.raises(ValueError, match="Unsupported combat checkpoint format"):
+        load_checkpoint(path)

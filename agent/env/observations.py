@@ -1,11 +1,12 @@
 """Fixed-size observation encoding using the bridge's visible fields."""
 
 import math
+from dataclasses import dataclass
 from collections import deque
 
 import numpy as np
 
-from .actions import ATTACK, DASH
+from .actions import ATTACK, DASH, SPECIAL
 
 POSITION_SCALE = 1000.0  # world units per normalised unit, clipped to the Box bounds
 MAX_ENEMIES = 8
@@ -35,6 +36,7 @@ ATTACK_HISTORY_STEPS = 4         # an attack edge in any of these steps blocks a
 # recharge). Without this the student saw only two previous actions, so the
 # teacher's cooldown made identical inputs carry DASH or IDLE labels (review).
 DASH_HISTORY_STEPS = 8
+SPECIAL_HISTORY_STEPS = 9
 # Motion is measured per bridge frame (0.05 s of game time), not per decision:
 # decisions are ~2 frames apart in BC data, 2-3 live at speed 1 and ~6 at speed
 # 3 (review 012). With 50 units/frame, a 2-frame step gives the old values.
@@ -49,6 +51,7 @@ HISTORY_SIZE = (
     + PREVIOUS_ACTIONS * sum(ACTION_SIZES)
     + MAX_ENEMIES * 2              # velocity of each enemy slot
     + 1                            # recency of the hero's last dash press
+    + 1                            # recency of the hero's last special press
     + 1                            # recency of the hero's last attack press
 )
 # Enemy attacks (task 014): which of the visible enemy and trap slots just
@@ -66,6 +69,7 @@ _THREAT_NAMES = (
     ("snakestone", ("HeavyRangedForked",)),
     ("brimstone", ("HeavyRanged",)),
     ("witch", ("LightRanged",)),
+    ("numbskull", ("Swarmer",)),
     ("wringer", ("DisembodiedHand",)),
     ("lout", ("PunchingBagUnit",)),
     ("thug", ("HeavyMelee",)),
@@ -77,15 +81,18 @@ _THREAT_NAMES = (
 )
 THREAT_CLASSES = tuple(threat for threat, _ in _THREAT_NAMES)
 HERO_CUE_FIELDS = ("lava", "poisoned", "petrified", "targeted") + WEAPON_NAMES
-ENEMY_CUE_FIELDS = ("windup", "windup_age", "facing_sin", "facing_cos", "storedAmmo") + THREAT_CLASSES
+ENEMY_CUE_FIELDS = ("windup", "windup_age", "facing_sin", "facing_cos", "storedAmmo", "beam_fire") + THREAT_CLASSES
 TRAP_CUE_FIELDS = HAZARD_CLASSES
 BREAKABLE_CUE_FIELDS = HAZARD_CLASSES + ("fusing",)
 INTERACTABLE_FIELDS = ("dx", "dy", "fountain", "curePool", "usePrompt")
+MAX_BEAMS = 8  # one Doomstone volley
+BEAM_FIELDS = ("dx", "dy", "sin", "cos", "length", "age", "active", "present")
+BEAM_FIRE_MEMORY_S = 0.15
 CUE_START = HISTORY_START + HISTORY_SIZE
 CUE_SIZE = (
     len(HERO_CUE_FIELDS) + MAX_ENEMIES * len(ENEMY_CUE_FIELDS)
     + MAX_TRAPS * len(TRAP_CUE_FIELDS) + MAX_BREAKABLES * len(BREAKABLE_CUE_FIELDS)
-    + len(INTERACTABLE_FIELDS)
+    + len(INTERACTABLE_FIELDS) + MAX_BEAMS * len(BEAM_FIELDS)
 )
 OBSERVATION_SIZE = CUE_START + CUE_SIZE
 
@@ -142,6 +149,50 @@ def nearest_units(hero: dict, units: list[dict]) -> list[UnitRow]:
             rows.append((math.hypot(dx, dy), dx, dy, unit))
     # ActiveEnemies comes from a Lua hash table. Break distance ties by object ID.
     return sorted(rows, key=lambda row: (row[0], row[3].get("id", 0)))
+
+
+
+@dataclass(frozen=True)
+class BeamHazard:
+    """A sampled visible line in world coordinates (world Y increases down)."""
+
+    origin: tuple[float, float]
+    angle: float  # radians, counterclockwise
+    length: float
+    age: float
+    active: bool
+
+    @property
+    def end(self) -> tuple[float, float]:
+        x, y = self.origin
+        return x + self.length * math.cos(self.angle), y - self.length * math.sin(self.angle)
+
+    def distance(self, point: tuple[float, float]) -> float:
+        dx, dy = point[0] - self.origin[0], point[1] - self.origin[1]
+        ux, uy = math.cos(self.angle), -math.sin(self.angle)
+        along = max(0.0, min(self.length, dx * ux + dy * uy))
+        return math.hypot(dx - along * ux, dy - along * uy)
+
+
+def beam_hazards(obs: dict) -> list[BeamHazard]:
+    """Read drawn rays only. Launch records in info.shots are never rays."""
+    hero = unit_position(obs.get("hero", {}))
+    if hero is None:
+        return []
+    beams = []
+    for row in obs.get("beams", []):
+        values = [row.get(key) for key in ("x", "y", "angle", "length", "age")]
+        if not all(isinstance(value, (float, int)) and math.isfinite(value) for value in values):
+            continue
+        x, y, angle, length, age = values
+        if length > 0 and age >= 0 and row.get("phase") in ("active", "preview"):
+            beams.append(BeamHazard((x, y), math.radians(angle), length, age, row["phase"] == "active"))
+    return sorted(beams, key=lambda beam: (beam.distance(hero), not beam.active, beam.angle))
+
+
+def recent_beam_fire(unit: dict) -> bool:
+    age = unit.get("beamFiredAgo")
+    return age is not None and 0 <= age <= BEAM_FIRE_MEMORY_S
 
 
 def _offset(value: float) -> float:
@@ -239,7 +290,7 @@ def encode_cues(obs: dict) -> np.ndarray:
         threat = enemy_threat_class(enemy)
         vector[start:start + len(ENEMY_CUE_FIELDS)] = (
             bool(windup), _fraction((windup.get("ago") or 0) / ATTACK_MEMORY_S),
-            facing_sin, facing_cos, _count(enemy.get("storedAmmo")),
+            facing_sin, facing_cos, _count(enemy.get("storedAmmo")), recent_beam_fire(enemy),
             *(threat == kind for kind in THREAT_CLASSES),
         )
     offset += MAX_ENEMIES * len(ENEMY_CUE_FIELDS)
@@ -261,8 +312,16 @@ def encode_cues(obs: dict) -> np.ndarray:
     nearest = nearest_units(hero, ready)
     if nearest:
         _, dx, dy, unit = nearest[0]
-        vector[offset:] = (_offset(dx), _offset(dy), unit["kind"] == "fountain",
+        vector[offset:offset + len(INTERACTABLE_FIELDS)] = (_offset(dx), _offset(dy), unit["kind"] == "fountain",
                            unit["kind"] == "curePool", bool(unit.get("usePrompt")))
+    offset += len(INTERACTABLE_FIELDS)
+    for beam in beam_hazards(obs)[:MAX_BEAMS]:
+        vector[offset:offset + len(BEAM_FIELDS)] = (
+            _offset(beam.origin[0] - hero["x"]), _offset(beam.origin[1] - hero["y"]),
+            math.sin(beam.angle), math.cos(beam.angle), _fraction(beam.length / 3000.0),
+            _fraction(beam.age / 2.5), beam.active, 1,
+        )
+        offset += len(BEAM_FIELDS)
     return vector
 
 
@@ -285,6 +344,7 @@ class HistoryEncoder:
         self._actions: deque = deque(maxlen=PREVIOUS_ACTIONS)
         self._attack_age = ATTACK_HISTORY_STEPS + 1
         self._dash_age = DASH_HISTORY_STEPS + 1
+        self._special_age = SPECIAL_HISTORY_STEPS + 1
         self._cached: np.ndarray | None = None
 
     def record_action(self, action) -> None:
@@ -297,6 +357,10 @@ class HistoryEncoder:
             self._dash_age = 1
         else:
             self._dash_age = min(self._dash_age + 1, DASH_HISTORY_STEPS + 1)
+        if indices[1] == SPECIAL and (not self._actions or self._actions[-1][1] != SPECIAL):
+            self._special_age = 1
+        else:
+            self._special_age = min(self._special_age + 1, SPECIAL_HISTORY_STEPS + 1)
         self._actions.append(indices)
         self._cached = None
 
@@ -353,7 +417,8 @@ class HistoryEncoder:
                     history[start] = max(-1.0, min(1.0, (location[0] - previous[0]) / elapsed / VELOCITY_PER_FRAME))
                     history[start + 1] = max(-1.0, min(1.0, (location[1] - previous[1]) / elapsed / VELOCITY_PER_FRAME))
         self._enemy_positions = positions
-        history[-2] = 1.0 - min(self._dash_age - 1, DASH_HISTORY_STEPS) / DASH_HISTORY_STEPS
+        history[-3] = 1.0 - min(self._dash_age - 1, DASH_HISTORY_STEPS) / DASH_HISTORY_STEPS
+        history[-2] = 1.0 - min(self._special_age - 1, SPECIAL_HISTORY_STEPS) / SPECIAL_HISTORY_STEPS
         history[-1] = 1.0 - min(self._attack_age - 1, ATTACK_HISTORY_STEPS) / ATTACK_HISTORY_STEPS
         self._last_frame = frame
         self._cached = np.concatenate([base, encode_attacks(obs), history, encode_cues(obs)])

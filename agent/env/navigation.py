@@ -68,7 +68,10 @@ def _direction(sector: int) -> tuple[float, float]:
     return math.cos(sector * SECTOR_ANGLE), -math.sin(sector * SECTOR_ANGLE)
 
 
-SAFE_STEP = 70.0  # a decision's walk, with boons, plus a margin
+SAFE_STEP = 70.0  # default for callers that supply their own movement pulses
+# Default 0.1 s of game time, at 760 u/s with a speed boon. Include one
+# 120 Hz update at 3x (19 units) for update phase and 10 units of margin.
+COMBAT_GUARD_STEP = 105.0
 GUARD_MARGIN = walkgraph.TRAP_MARGIN  # trap zones carry this margin over the true trigger
 
 
@@ -249,7 +252,7 @@ class Navigator:
                     applied = _sector_towards(position, route[0]) + 1
         if button != DASH:
             last_step = None if self._last_position is None else math.dist(position, self._last_position)
-            applied = _keep_off_traps(applied, position, walkgraph.trap_zones(obs), self._exit_state, last_step)
+            applied = _keep_off_traps(applied, position, walkgraph.trap_zones(obs), self._exit_state, last_step, step=COMBAT_GUARD_STEP)
         else:
             self._exit_state.clear()  # a dash moves him far: a kept way out no longer applies (review 028)
         self.rerouted = applied != intent
