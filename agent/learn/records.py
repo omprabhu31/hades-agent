@@ -20,12 +20,13 @@ def checkpoint_reference(path: Path) -> dict:
 
 
 def require_episode_clip(record: dict, recorder: RunRecorder) -> None:
-    # The existing recorder provides a path even if ffmpeg exited early. A
-    # room-visit clip is still recording when the episode ends: its ffmpeg
-    # must still be running.
+    # A room-visit clip is still recording when the episode ends: its ffmpeg
+    # must still be running, and the recorder checks the finished file when
+    # the visit ends (and stops the run if it is broken). A partial file from
+    # an ffmpeg that died does not count (review).
+    recorder.require_clips = True
     clip = record.get("clip")
     if clip:
-        path = recorder.dir / clip
-        if (path.is_file() and path.stat().st_size > 0) or recorder.recording(clip):
+        if recorder.recording(clip) or recorder.verified.get(clip):
             return
     raise RuntimeError(f"Episode {record['episode']} has no recorded clip in {recorder.dir}")

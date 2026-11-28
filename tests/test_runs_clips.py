@@ -2,8 +2,17 @@
 import agent.runs as runs
 
 
+import json
+
+import pytest
+
+from agent.learn.records import require_episode_clip
+
+
 class FakeClip:
     started: list = []
+    events: list = []
+    good = True  # what verify() reports once stopped
 
     def __init__(self, path):
         self.path, self.running = path, False
@@ -11,13 +20,21 @@ class FakeClip:
     def start(self):
         self.running = True
         FakeClip.started.append(self)
+        FakeClip.events.append(("start", self.path.name))
+
+    def alive(self):
+        return self.running
 
     def stop(self):
         self.running = False
+        FakeClip.events.append(("stop", self.path.name))
+
+    def verify(self):
+        return FakeClip.good
 
 
 def _recorder(tmp_path, monkeypatch, clips=True):
-    FakeClip.started = []
+    FakeClip.started, FakeClip.events, FakeClip.good = [], [], True
     monkeypatch.setattr(runs, "RUNS", tmp_path)
     monkeypatch.setattr(runs, "ClipRecorder", FakeClip)
     return runs.RunRecorder("t", args={}, configs={}, seed=0, bridge_log=None, clips=clips)
@@ -55,3 +72,82 @@ def test_no_clips_means_no_recording(tmp_path, monkeypatch):
     record = {}
     rec.end_episode(record)
     assert FakeClip.started == [] and "clip" not in record
+
+
+def test_a_combat_reset_timeout_stops_only_the_episode_clip(tmp_path, monkeypatch):
+    # Review (Codex): the timeout called close(), which ended the room's clip,
+    # and the same visit never started another.
+    rec = _recorder(tmp_path, monkeypatch)
+    rec.start_visit("A_Combat03")
+    rec.start_episode(1)
+    rec.abort_episode()
+    assert FakeClip.started[0].running
+
+
+def test_the_last_room_clip_is_finished_and_checked_before_the_next_starts(tmp_path, monkeypatch):
+    # Two screen captures cannot overlap on this Mac (measured 2026-11-28).
+    rec = _recorder(tmp_path, monkeypatch)
+    rec.start_visit("A_Combat03")
+    rec.start_visit("A_Combat05")
+    assert FakeClip.events == [("start", "room_0001_A_Combat03.mp4"), ("stop", "room_0001_A_Combat03.mp4"),
+                               ("start", "room_0002_A_Combat05.mp4")]
+    rows = [json.loads(line) for line in (rec.dir / "clips.jsonl").read_text().splitlines()]
+    assert rows[0]["clip"] == "clips/room_0001_A_Combat03.mp4" and rows[0]["ok"] and not rows[0]["partial"]
+
+
+def test_a_run_that_stops_mid_visit_marks_the_last_clip_partial(tmp_path, monkeypatch):
+    rec = _recorder(tmp_path, monkeypatch)
+    rec.start_visit("A_Combat03")
+    rec.close()
+    row = json.loads((rec.dir / "clips.jsonl").read_text())
+    assert row["partial"] and not FakeClip.started[0].running
+
+
+def test_an_episode_on_a_room_clip_whose_ffmpeg_died_is_refused(tmp_path, monkeypatch):
+    # Review (Codex): a partial mp4 left by a dead ffmpeg was accepted.
+    rec = _recorder(tmp_path, monkeypatch)
+    rec.start_visit("A_Combat03")
+    rec.start_episode(1)
+    record = {"episode": 1}
+    rec.end_episode(record)
+    FakeClip.started[0].running = False  # ffmpeg died
+    (rec.dir / record["clip"]).parent.mkdir(parents=True, exist_ok=True)
+    (rec.dir / record["clip"]).write_bytes(b"partial")
+    with pytest.raises(RuntimeError, match="no recorded clip"):
+        require_episode_clip(record, rec)
+
+
+def test_a_room_clip_found_broken_at_the_end_of_the_visit_stops_a_clip_requiring_run(tmp_path, monkeypatch):
+    # Review (Codex): a clip that failed after the episode check still let
+    # evaluation succeed.
+    rec = _recorder(tmp_path, monkeypatch)
+    rec.start_visit("A_Combat03")
+    rec.start_episode(1)
+    record = {"episode": 1}
+    rec.end_episode(record)
+    require_episode_clip(record, rec)  # still recording: accepted for now
+    FakeClip.good = False
+    with pytest.raises(RuntimeError, match="is broken"):
+        rec.start_visit("A_Combat05")
+    assert rec.clip_failures == ["clips/room_0001_A_Combat03.mp4"]
+    assert FakeClip.started[-1].running, "the next room is still recorded, so the stop is clean"
+
+
+def test_a_broken_room_clip_does_not_stop_a_run_that_does_not_require_clips(tmp_path, monkeypatch):
+    rec = _recorder(tmp_path, monkeypatch)
+    rec.start_visit("A_Combat03")
+    FakeClip.good = False
+    rec.start_visit("A_Combat05")
+    rec.end_visit()
+    rec.close()
+    assert rec.clip_failures == ["clips/room_0001_A_Combat03.mp4", "clips/room_0002_A_Combat05.mp4"]
+
+
+def test_a_combat_only_clip_counts_only_once_it_checks_out(tmp_path, monkeypatch):
+    rec = _recorder(tmp_path, monkeypatch)
+    rec.start_episode(2)
+    FakeClip.good = False
+    record = {"episode": 2}
+    rec.end_episode(record)
+    with pytest.raises(RuntimeError, match="no recorded clip"):
+        require_episode_clip(record, rec)

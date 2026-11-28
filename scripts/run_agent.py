@@ -415,7 +415,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         obs, info = env.reset(seed=a.seed + episode)
                     except TimeoutError:
                         # Combat flag flickered off before a decision frame; not an episode.
-                        rec.close()
+                        rec.abort_episode()  # the room's clip goes on (review)
                         episode -= 1
                         print("combat reset timed out; continuing", flush=True)
                         continue
