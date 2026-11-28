@@ -260,3 +260,11 @@ def test_the_guard_checks_the_whole_step_past_a_second_plate():
            "traps": [{"name": "SpikeTrap", "x": 0, "y": 0, "disabled": False},
                      {"name": "SpikeTrap", "x": 95, "y": 95, "disabled": False}]}
     assert nav.adjust([EAST, IDLE, 0], obs)[0] != EAST  # its 70-unit end clears, its 50-unit walk would not
+
+
+def test_the_guard_breaks_clearance_ties_towards_the_requested_step():
+    nav = Navigator({}, {})
+    obs = {"hero": {"x": 70, "y": 0}, "room": {"name": "Room"},
+           "traps": [{"name": "SpikeTrap", "x": 0, "y": 0, "disabled": False},
+                     {"name": "SpikeTrap", "x": 140, "y": 0, "disabled": False}]}
+    assert nav.adjust([7, IDLE, 0], obs)[0] == 7  # south asked, north equally clear: south kept

@@ -69,6 +69,7 @@ def _direction(sector: int) -> tuple[float, float]:
 
 
 SAFE_STEP = 70.0  # a decision's walk, with boons, plus a margin
+SHORT_STEP = 35.0  # the shortest a decision walks: leaving a zone is judged by it (review 028)
 GUARD_MARGIN = walkgraph.TRAP_MARGIN  # trap zones carry this margin over the true trigger
 
 
@@ -92,40 +93,32 @@ def _keep_off_traps(move: int, position: tuple[float, float], zones: list) -> in
 
     holding = [z for z in zones if math.hypot(position[0] - z[0], position[1] - z[1]) <= z[2]]
     if holding:
-        # Already inside (a knock onto a plate): keep the move only if it gets
-        # further from that zone, else the step that gets furthest (review 028).
-        tx, ty, _ = min(holding, key=lambda z: math.hypot(position[0] - z[0], position[1] - z[1]) - z[2])
-
-        def out(sector: int) -> float:
-            dx, dy = _direction(sector)
-            return math.hypot(position[0] + dx * SAFE_STEP - tx, position[1] + dy * SAFE_STEP - ty)
-
+        # Already inside (a knock onto a plate): a step must take him out of
+        # the zones he is in after even a short walk, and keep the whole step
+        # out of the others (review 028); else the step with the most clearance
+        # from every zone, ties going to the requested heading.
         held = {(z[0], z[1]) for z in holding}
 
-        def end(sector: int) -> tuple[float, float]:
+        def point(sector: int, length: float) -> tuple[float, float]:
             dx, dy = _direction(sector)
-            return position[0] + dx * SAFE_STEP, position[1] + dy * SAFE_STEP
+            return position[0] + dx * length, position[1] + dy * length
 
         def legal(sector: int) -> bool:
-            # Ends outside the zones he is in, and the whole step stays out of
-            # the others (review 028: stepping off one plate onto the next).
-            x, y = end(sector)
-            return all((math.hypot(x - zx, y - zy) > radius) if (zx, zy) in held
-                       else _segment_distance((zx, zy), position, (x, y)) > radius
+            far, near = point(sector, SAFE_STEP), point(sector, SHORT_STEP)
+            return all((math.hypot(near[0] - zx, near[1] - zy) > radius) if (zx, zy) in held
+                       else _segment_distance((zx, zy), position, far) > radius
                        for zx, zy, radius in zones)
 
         def clearance(sector: int) -> float:
-            x, y = end(sector)
-            return min(math.hypot(x - zx, y - zy) - radius for zx, zy, radius in zones)
+            x, y = point(sector, SAFE_STEP)
+            # Rounded: floating-point noise must not break a tie (review 028).
+            return round(min(math.hypot(x - zx, y - zy) - radius for zx, zy, radius in zones), 3)
 
-        if legal(move - 1):
-            return move
-        for turn in (1, -1, 2, -2, 3, -3, 4):
-            sector = (move - 1 + turn) % AIM_SECTORS
+        order = [(move - 1 + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2, 3, -3, 4)]
+        for sector in order:
             if legal(sector):
                 return sector + 1
-        # No legal step: the most clearance from every zone (review 028).
-        return max(range(AIM_SECTORS), key=clearance) + 1
+        return max(order, key=clearance) + 1
     if not inside(move - 1):
         return move  # a clear step
     for turn in (1, -1, 2, -2):

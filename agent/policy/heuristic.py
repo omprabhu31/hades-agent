@@ -24,7 +24,8 @@ _ADD_CLEAR_RANGE = 250.0
 _PLATE_TRIGGER = 110.0  # SpikeTrap AIAttackDistance 100, plus a margin
 _AXE_SWEEP = 160.0
 SKIRT_COMMIT = 6        # decisions spent going round after a detected loop
-_STEP = 60.0            # a decision's walk (~50 units) plus a margin  # boss rooms: adds this close are dealt with first
+_STEP = 60.0
+_SHORT_STEP = 35.0      # the shortest walk a decision covers: escaping a zone is judged by it (review 028)            # a decision's walk (~50 units) plus a margin  # boss rooms: adds this close are dealt with first
 
 # Visible charge poses and their approximate reach. The ranges are starting
 # points for live checks, based on the attacks in docs/knowledge/enemies_bosses.md.
@@ -635,16 +636,19 @@ class HeuristicPolicy:
                        if math.hypot(position[0] - zx, position[1] - zy) <= radius}
 
             def legal(sector):
-                # Ends outside the zones he is in, and the whole step stays
-                # out of the others (review 028).
+                # Out of the zones he is in after even a short walk (a decision
+                # can cover 35-50), and the whole longer step stays out of the
+                # others (review 028).
                 end = step(sector)
-                return all((math.hypot(end[0] - zx, end[1] - zy) > radius) if (zx, zy) in holding
+                ux, uy = math.cos(sector * SECTOR_ANGLE), -math.sin(sector * SECTOR_ANGLE)
+                short = (position[0] + ux * _SHORT_STEP, position[1] + uy * _SHORT_STEP)
+                return all((math.hypot(short[0] - zx, short[1] - zy) > radius) if (zx, zy) in holding
                            else _point_segment_distance((zx, zy), position, end) > radius
                            for zx, zy, radius in true_zones)
 
             def clearance(sector):
                 end = step(sector)
-                return min(math.hypot(end[0] - zx, end[1] - zy) - radius for zx, zy, radius in true_zones)
+                return round(min(math.hypot(end[0] - zx, end[1] - zy) - radius for zx, zy, radius in true_zones), 3)
 
             tx, ty, _ = min(zones, key=lambda t: math.hypot(position[0] - t[0], position[1] - t[1]) - t[2])
             away = aim_sector(math.atan2(-(position[1] - ty), position[0] - tx))
@@ -658,7 +662,9 @@ class HeuristicPolicy:
             # No legal step: the one with the most clearance from every zone,
             # not just this one (review 028: two plates 140-190 apart ping-
             # ponged), preferring directions no wall has stopped.
-            sectors = [s for s in range(AIM_SECTORS) if s + 1 not in walled] or list(range(AIM_SECTORS))
+            # Ties go to the heading asked for.
+            order = [(heading + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2, 3, -3, 4)]
+            sectors = [s for s in order if s + 1 not in walled] or order
             return max(sectors, key=clearance) + 1
         if self._skirt is not None:
             away_from = math.hypot(position[0] - self._skirt[1][0], position[1] - self._skirt[1][1])
