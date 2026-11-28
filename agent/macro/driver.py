@@ -42,7 +42,21 @@ def ring_points(tx: float, ty: float, hx: float, hy: float, radius: float = 320.
     return sorted(points, key=lambda p: (p[0] - hx) ** 2 + (p[1] - hy) ** 2)
 
 
-def _off_traps(movement: str | None, obs: dict, hx: float, hy: float, exit_state: dict | None = None) -> str | None:
+GAME_UPDATES = 60.0  # game updates per second; a held key moves him a whole update at a time
+
+
+def guard_step(speed: float) -> float:
+    """How far one input can carry him, for the trap guard: a decision's walk
+    (SAFE_STEP), or two whole game updates at the fastest walk, since even
+    the shortest pulse can straddle an update boundary (review: with movement
+    in 60 Hz updates, 3x confirmed pulses moved 76 units past a 70-unit check
+    and entered plate triggers)."""
+    from agent.env.navigation import SAFE_STEP  # local: agent.env imports agent.macro
+    return max(SAFE_STEP, 2 * WALK_FASTEST * max(1.0, speed) / GAME_UPDATES + 10.0)
+
+
+def _off_traps(movement: str | None, obs: dict, hx: float, hy: float, exit_state: dict | None = None,
+               speed: float = 1.0) -> str | None:
     """The movement to send, kept off armed plates and axe sweeps in view by
     the navigator's final guard (review: a stall sidestep, or an 8-way step
     off a checked line, entered a plate's trigger). None: stand."""
@@ -52,25 +66,8 @@ def _off_traps(movement: str | None, obs: dict, hx: float, hy: float, exit_state
             exit_state.clear()  # a stand or an empty view ends a kept way off (review)
         return movement
     from agent.env.navigation import _keep_off_traps  # local: agent.env imports agent.macro
-    sector = _keep_off_traps(_SECTORS.index(movement) + 1, (hx, hy), zones, exit_state)
+    sector = _keep_off_traps(_SECTORS.index(movement) + 1, (hx, hy), zones, exit_state, step=guard_step(speed))
     return _SECTORS[sector - 1] if sector else None
-
-
-def cap_along(movement: str | None, hx: float, hy: float, x: float, y: float, radius: float) -> float:
-    """Units to walk in `movement` from (hx, hy) to be well inside the arrival
-    circle round (x, y): halfway in where the line passes within radius/2 of
-    the target, else the closest approach. Measured along the direction
-    actually walked, which the eight sectors and the trap guard turn off the
-    straight line (review: a cap measured on the straight line stopped
-    pulses short of the circle and the walk timed out)."""
-    if movement is None:
-        return 0.0
-    k = _SECTORS.index(movement)
-    ux, uy = math.cos(k * math.pi / 4), -math.sin(k * math.pi / 4)
-    along = (x - hx) * ux + (y - hy) * uy
-    across = abs((x - hx) * uy - (y - hy) * ux)
-    inner = radius / 2
-    return along - math.sqrt(inner * inner - across * across) if across < inner else along
 
 
 def walk_reach(speed: float) -> float:
@@ -217,7 +214,7 @@ class Macro:
         last_d, stall_t, stalls = None, time.monotonic(), 0
         closest = math.inf  # closest to the target this walk, from frames
         exit_state: dict = {}  # a kept way off a plate, across this walk's inputs (review)
-        seen = {"at_rest": False, "frame": None, "speed": 1.0, "captured": time.monotonic(), "hold_until": None,
+        seen = {"frame": None, "speed": 1.0, "captured": time.monotonic(), "hold_until": None,
                 "hitch": None, "settle": None, "held": None, "confirmed": False}
 
         def met(obs) -> bool:
@@ -301,7 +298,6 @@ class Macro:
             if seen["settle"] is not None:
                 seen["moved_at"] = None  # settled: he is at rest where this frame shows him
                 seen["settled"] = True
-                seen["at_rest"] = True  # until the next input
                 if not seen["confirmed"]:
                     # A settle after a held key takes longer than the open-floor
                     # stall wait: progress is measured afresh, not read as a
@@ -359,7 +355,6 @@ class Macro:
                 # Confirmed step: one game step, release, then decide again
                 # only once he is seen at rest.
                 self.c.apply(Action(movement=movement))
-                seen["at_rest"] = False
                 seen["moved_at"] = time.monotonic()
                 # Measured live: press (from rest only, review) to the first
                 # frame that shows him moving, as evidence for SETTLE_LATENCY.
@@ -376,7 +371,6 @@ class Macro:
                 settle_after_release()
                 return
             self.c.apply(Action(movement=movement))
-            seen["at_rest"] = seen["at_rest"] and movement is None
             seen["hold_until"] = None if movement is None else hold_until
             seen["held"] = movement
             if movement is not None:
@@ -499,7 +493,7 @@ class Macro:
                                 if side_steps == 0:
                                     settling_start = True
                                 continue
-                            outcome = step(_off_traps(side, sobs, sx, sy, exit_state), sobs, sx, sy,
+                            outcome = step(_off_traps(side, sobs, sx, sy, exit_state, seen["speed"]), sobs, sx, sy,
                                            deadline if seen["confirmed"] else min(side_end, deadline))
                             if outcome == "settling":
                                 # A turn into a trap's reach stopped him first: the
@@ -536,21 +530,7 @@ class Macro:
                 converge = closest <= reach and dist > closest + 5.0 and dist <= 2 * reach
                 closest = min(closest, dist)
                 direct = world_dir_to_movement(x - hx, y - hy)
-                guarded = _off_traps(direct, obs, hx, hy, exit_state)
-                short_cap = None
-                if guarded != direct and direct is not None and seen.get("at_rest"):
-                    # The guard judges a whole step (SAFE_STEP). At rest the
-                    # frame shows where he is, and a confirmed pulse capped at
-                    # `short` units goes no further: if that whole way stays
-                    # outside every trap zone, take it (review: a target 30
-                    # units off, reachable only towards a plate 134 away, was
-                    # circled by up/down steps until the timeout).
-                    short = max(HOLD_FLOOR, min(WALK_UNCHECKED, cap_along(direct, hx, hy, x, y, radius)))
-                    k = _SECTORS.index(direct)
-                    end = (hx + math.cos(k * math.pi / 4) * short, hy - math.sin(k * math.pi / 4) * short)
-                    if all(walkgraph._segment_gap((zx, zy), (hx, hy), end) > zr + 5.0
-                           for zx, zy, zr in walkgraph.trap_zones(obs)):
-                        guarded, short_cap = direct, short
+                guarded = _off_traps(direct, obs, hx, hy, exit_state, seen["speed"])
                 # The near-target cap applies once this walk has settled or
                 # overshot (moved away from the target): capping every leg made
                 # 40-unit route legs hold for less than a frame and slowed or
@@ -560,12 +540,8 @@ class Macro:
                 # confirmed step: a full hold in the guard's direction carried
                 # him past the bend (review: a route bend beside a plate timed
                 # out at 3x with 60 ms delivery).
-                if short_cap is not None:
-                    step(guarded, obs, hx, hy, deadline, cap=short_cap, confirm=True)
-                else:
-                    step(guarded, obs, hx, hy, deadline,
-                         cap=cap_along(guarded, hx, hy, x, y, radius) if capped else None,
-                         confirm=converge or (bool(seen.get("settled")) and guarded != direct))
+                step(guarded, obs, hx, hy, deadline, cap=(dist - radius / 2) if capped else None,
+                     confirm=converge or (bool(seen.get("settled")) and guarded != direct))
                 # Progress is measured only from forward moves actually sent: a
                 # stand on a stale frame is not a wall (review).
                 if seen["stepped"]:

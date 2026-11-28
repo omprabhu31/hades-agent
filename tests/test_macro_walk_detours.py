@@ -1433,11 +1433,14 @@ def test_a_turn_near_a_plate_with_late_frames_stays_out_of_its_trigger(monkeypat
 
 
 def _plate_world(monkeypatch, *, speed, rate, captures_every, transport, plate, start=(0.0, 0.0), traps=True,
-                 clock0=0.0, read_lag=0.0):
+                 clock0=0.0, read_lag=0.0, updates=None):
     """A fake game: the hero moves while a key is held; frames are captured
     every `captures_every` s and received `transport` s later, and the reader
-    sees each one `read_lag` s after its receipt. Returns (macro, state) with
-    state["closest"] to the plate and state["pos"]."""
+    sees each one `read_lag` s after its receipt. With `updates` (per second)
+    he moves only on game updates, a whole update's distance whenever a key
+    was held at any time since the last one (the worst case for a short
+    pulse, review). Returns (macro, state) with state["closest"] to the plate
+    and state["pos"]."""
     import math
     import types
     import agent.macro.driver as driver
@@ -1471,10 +1474,22 @@ def _plate_world(monkeypatch, *, speed, rate, captures_every, transport, plate, 
         n = max(1, int(dt / 0.001))
         for _ in range(n):
             state["clock"] += dt / n
-            if state["held"] is not None:
-                k = _SECTORS.index(state["held"])
-                state["pos"][0] += math.cos(k * math.pi / 4) * rate * dt / n
-                state["pos"][1] -= math.sin(k * math.pi / 4) * rate * dt / n
+            if updates is None:
+                if state["held"] is not None:
+                    k = _SECTORS.index(state["held"])
+                    state["pos"][0] += math.cos(k * math.pi / 4) * rate * dt / n
+                    state["pos"][1] -= math.sin(k * math.pi / 4) * rate * dt / n
+            else:
+                if state["held"] is not None:
+                    state["since"] = state["held"]
+                tick = int(state["clock"] * updates)
+                if tick > state.setdefault("tick", int(clock0 * updates)):
+                    state["tick"] = tick
+                    if state.get("since") is not None:
+                        k = _SECTORS.index(state["since"])
+                        state["pos"][0] += math.cos(k * math.pi / 4) * rate / updates
+                        state["pos"][1] -= math.sin(k * math.pi / 4) * rate / updates
+                    state["since"] = state["held"]
             state["trail"].append((state["clock"], state["pos"][0], state["pos"][1]))
             state["closest"] = min(state["closest"], math.dist(state["pos"], plate))
 
@@ -2032,22 +2047,10 @@ def test_a_settle_at_a_bend_is_not_read_as_a_wall(monkeypatch, start):
     assert state["closest"] > 100, state["closest"]
 
 
-def test_a_capped_pulse_reaches_the_circle_along_the_direction_walked(monkeypatch):
-    # Review (Codex): the cap was measured on the straight line, so after the
-    # trap guard turned the move aside the pulses stopped short of the
-    # arrival circle and the walk timed out (2.39 s on 6c38207).
-    macro, state = _plate_world(monkeypatch, speed=3.0, rate=1620.0, captures_every=0.025, transport=0.06,
-                                plate=(115.0, -88.0), start=(-500.0, 0.0), read_lag=0.008)
-    assert macro.walk_to(40.0, 0.0, radius=30, timeout=2.5), state["pos"]
-    assert state["closest"] > 100, state["closest"]
-
-
-def test_a_target_reachable_only_towards_a_plate_is_reached_by_a_short_safe_step(monkeypatch):
-    # Found while fixing the cap (it passed on 65f77c6 and failed with the cap
-    # alone). The guard judges a whole 70-unit step: at (50, 150) with the target 30
-    # off towards a plate 134 away, it turned every move to up or down and he
-    # bobbed beside the circle until the timeout. At rest, a capped pulse
-    # whose whole way stays outside the zone is taken.
+def test_a_target_reachable_only_towards_a_plate_is_reached(monkeypatch):
+    # A target 30 off, reachable only towards a plate 134 away (found while
+    # trying a cap measured along the walked direction, which bobbed beside
+    # the circle here until the timeout).
     macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=0.025, transport=0.06,
                                 plate=(-84.0, 150.0), start=(-500.0, 0.0))
     assert macro.walk_to(-60.0, 0.0, radius=40, timeout=5.0)
@@ -2056,10 +2059,25 @@ def test_a_target_reachable_only_towards_a_plate_is_reached_by_a_short_safe_step
     assert state["closest"] > 100, state["closest"]
 
 
-def test_cap_along_measures_the_way_in_along_the_walked_direction():
-    from agent.macro.driver import cap_along
-    assert cap_along("right", 0.0, 0.0, 100.0, 0.0, 30.0) == pytest.approx(85.0)  # straight: dist - r/2
-    # Turned 45 degrees off: the line passes 70.7 off the target, beyond the
-    # circle, so the cap is the closest approach.
-    assert cap_along("up_right", 0.0, 0.0, 100.0, 0.0, 30.0) == pytest.approx(70.71, abs=0.01)
-    assert cap_along(None, 0.0, 0.0, 100.0, 0.0, 30.0) == 0.0
+@pytest.mark.parametrize("legs,plate,transport", [
+    ([(-60.0, 0.0, 40), (20.0, 0.0, 30), (20.0, 150.0, 30)], (-84.0, 150.0), 0.005),
+    ([(60.0, 0.0, 30)], (120.0, -90.0), 0.034),
+])
+def test_movement_in_whole_game_updates_never_enters_a_trigger(monkeypatch, legs, plate, transport):
+    # Review (Codex, Antigravity): with movement in 60 Hz game updates, a
+    # short pulse that straddles an update boundary moves two whole updates
+    # (76 units at 3x and the fastest walk), past the guard's 70-unit step:
+    # these walks came 83-98 from a plate on 65f77c6.
+    start = (-500.0, 0.0) if len(legs) > 1 else (-300.0, 0.0)
+    macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=1 / 60, transport=transport,
+                                plate=plate, start=start, updates=60.0)
+    for x, y, r in legs:
+        macro.walk_to(x, y, radius=r, timeout=5.0)
+    assert state["closest"] > 100, state["closest"]
+
+
+def test_the_guard_step_covers_two_game_updates_at_the_fastest_walk():
+    from agent.env.navigation import SAFE_STEP
+    from agent.macro.driver import guard_step
+    assert guard_step(1.0) == SAFE_STEP  # 2 x 12.7 + 10 is less than a decision's walk
+    assert guard_step(3.0) == pytest.approx(2 * 760.0 * 3 / 60 + 10)
