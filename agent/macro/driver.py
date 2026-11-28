@@ -298,11 +298,17 @@ class Macro:
             # A hold towards a near target covers no more than what is left
             # (review: after each settle, full-length holds overshot a
             # 20-unit arrival radius again and again and the walk timed out).
-            reach = WALK_UNCHECKED if cap is None else max(HOLD_FLOOR, min(WALK_UNCHECKED, cap))
-            budget = reach / (WALK_FASTEST * max(1.0, seen["speed"]))
-            hold_until = seen["captured"] + budget
+            # Freshness uses the full budget from the frame's receipt; the cap
+            # limits the hold from the key press (review: a 15-unit cap timed
+            # from receipt expired before a frame read 8 ms late could be
+            # walked on, and he stood until the timeout).
+            unit_time = 1.0 / (WALK_FASTEST * max(1.0, seen["speed"]))
+            hold_until = seen["captured"] + WALK_UNCHECKED * unit_time
             if movement is not None and time.monotonic() >= hold_until:
                 movement = None  # the frame is already too old to walk on (review): stand
+            if cap is not None:
+                hold_until = min(hold_until, time.monotonic()
+                                 + max(HOLD_FLOOR, min(WALK_UNCHECKED, cap)) * unit_time)
             held = seen["held"]
             if movement is not None and held is not None and movement != held:
                 # Turning while a key is still held: he may already be well
@@ -339,6 +345,7 @@ class Macro:
             seen["held"] = movement
             if movement is not None:
                 seen["moved_at"], seen["last_held"] = time.monotonic(), movement
+            seen["stepped"] = movement is not None
             limit = min(time.monotonic() + tick, hold_until if movement is not None else end, end)
             left = limit - time.monotonic()
             if left > 0:
@@ -472,9 +479,15 @@ class Macro:
                         continue  # re-read the position before the next forward input
                 else:
                     stall_t = time.monotonic()
-                last_d = dist
+                seen["stepped"] = True  # a confirmed step or a settle counts as an attempt
                 step(_off_traps(world_dir_to_movement(x - hx, y - hy), obs, hx, hy, exit_state), obs, hx, hy, deadline,
                      cap=dist - radius / 2)
+                # Progress is measured only from forward moves actually sent: a
+                # stand on a stale frame is not a wall (review).
+                if seen["stepped"]:
+                    last_d = dist
+                else:
+                    last_d, stall_t = None, time.monotonic()
             return False
         finally:
             self.c.apply(Action())

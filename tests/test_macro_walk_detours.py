@@ -1,6 +1,19 @@
 import pytest
 from agent.macro.driver import Macro
 
+# The fake bridges stamp messages with receive times on this wall clock, and
+# walk_to reads it through time.time: pinned, so frame ages do not depend on
+# how long the test machine took (review: a test passed 4 runs in 20 on the
+# old code with real wall time).
+FAKE_WALL = 1024.0
+
+
+@pytest.fixture(autouse=True)
+def _pinned_wall_clock(monkeypatch):
+    import agent.macro.driver as driver
+    monkeypatch.setattr(driver.time, "time", lambda: FAKE_WALL)
+
+
 
 def make_macro(results):
     macro = Macro.__new__(Macro)  # no controller or bridge needed for this logic
@@ -1090,7 +1103,6 @@ def test_a_held_key_never_carries_him_past_the_checked_step_since_its_frame(monk
     # Review (Codex): the grace was timed from the key press, not from the
     # frame's capture; with a 20 ms old frame and a hitch at 3x he could walk
     # 73 units past the observed position, beyond the guard's 70.
-    import time as real_time
     import types
     import agent.macro.driver as driver
     speed, age, period, rate = 3.0, 0.035, 0.05, 1620.0  # 3x walk; frames every 50 ms (hitches), read 35 ms late
@@ -1106,7 +1118,7 @@ def test_a_held_key_never_carries_him_past_the_checked_step_since_its_frame(monk
         @property
         def latest_obs(self):
             f = latest_frame()
-            return types.SimpleNamespace(frame=f, t=real_time.time() - (clock[0] - f * period),
+            return types.SimpleNamespace(frame=f, t=FAKE_WALL - (clock[0] - f * period),
                                          data={"speed": speed, "obs": {"hero": {"x": history_x(f * period),
                                                                                 "y": 0.0}}})
 
@@ -1174,7 +1186,6 @@ def test_a_held_key_stays_inside_the_guard_step_with_transport_delay(monkeypatch
     # Review (Codex): the hold was timed from Python's receipt, after the game
     # captured and sent the frame; 8 ms of transport and a 50 ms hitch at 3x
     # carried him 77.8 units from the checked position.
-    import time as real_time
     import types
     import agent.macro.driver as driver
     speed, transport = 3.0, 0.008  # held continuously across frames at 35 ms (review); 2280 is a boon walk
@@ -1194,7 +1205,7 @@ def test_a_held_key_stays_inside_the_guard_step_with_transport_delay(monkeypatch
     def latest():
         f = max(0, int((clock[0] - transport) / period))
         received = f * period + transport
-        return types.SimpleNamespace(frame=f, t=real_time.time() - (clock[0] - received),
+        return types.SimpleNamespace(frame=f, t=FAKE_WALL - (clock[0] - received),
                                      data={"speed": speed, "obs": {"hero": {"x": history_x(f * period), "y": 0.0}}})
 
     macro = Macro.__new__(Macro)
@@ -1266,7 +1277,6 @@ def _tick_bridge(clock, gaps, reader_delay, hero_x):
     """A bridge whose frames follow the game's 60 Hz ticks at speed 3
     (gaps cycling through `gaps`), read `reader_delay` s after capture."""
     import itertools
-    import time as real_time
     import types
     times, t = [0.0], 0.0
     for gap in itertools.islice(itertools.cycle(gaps), 2000):
@@ -1275,7 +1285,7 @@ def _tick_bridge(clock, gaps, reader_delay, hero_x):
 
     def latest():
         f = max(k for k, c in enumerate(times) if c + reader_delay <= clock[0] or k == 0)
-        return types.SimpleNamespace(frame=f, t=real_time.time() - (clock[0] - (times[f] + reader_delay)),
+        return types.SimpleNamespace(frame=f, t=FAKE_WALL - (clock[0] - (times[f] + reader_delay)),
                                      data={"speed": 3.0, "obs": {"hero": {"x": hero_x(times[f]), "y": 0.0}}})
 
     return type("Bridge", (), {"latest_obs": property(lambda self: latest())})()
@@ -1328,7 +1338,6 @@ def test_a_turn_near_a_plate_with_late_frames_stays_out_of_its_trigger(monkeypat
     # passed 94 from a plate with a 100 trigger. Here he walks north-east past
     # a plate with late, irregular frames; he must never enter its trigger.
     import math
-    import time as real_time
     import types
     import agent.macro.driver as driver
     plate = (260.0, 60.0)
@@ -1355,7 +1364,7 @@ def test_a_turn_near_a_plate_with_late_frames_stays_out_of_its_trigger(monkeypat
     def latest():
         f = max(i for i, c in enumerate(captures) if c + transport <= clock[0] or i == 0)
         x, y = pos_at(captures[f])
-        return types.SimpleNamespace(frame=f, t=real_time.time() - (clock[0] - (captures[f] + transport)),
+        return types.SimpleNamespace(frame=f, t=FAKE_WALL - (clock[0] - (captures[f] + transport)),
                                      data={"speed": speed, "obs": {"hero": {"x": x, "y": y}, "traps": [
                                          {"name": "SpikeTrap", "x": plate[0], "y": plate[1], "disabled": False}]}})
 
@@ -1389,7 +1398,6 @@ def _plate_world(monkeypatch, *, speed, rate, captures_every, transport, plate, 
     every `captures_every` s and read `transport` s later. Returns (macro,
     state) with state["closest"] to the plate and state["pos"]."""
     import math
-    import time as real_time
     import types
     import agent.macro.driver as driver
     from agent.macro.rules import _SECTORS
@@ -1409,7 +1417,7 @@ def _plate_world(monkeypatch, *, speed, rate, captures_every, transport, plate, 
         x, y = pos_at(f * captures_every)
         rows = [{"name": "SpikeTrap", "x": plate[0], "y": plate[1], "disabled": False}] if traps else []
         return types.SimpleNamespace(
-            frame=f, t=real_time.time() - (state["clock"] - (f * captures_every + transport)),
+            frame=f, t=FAKE_WALL - (state["clock"] - (f * captures_every + transport)),
             data={"speed": speed, "obs": {"hero": {"x": x, "y": y}, "traps": rows}})
 
     macro = Macro.__new__(Macro)
@@ -1456,11 +1464,10 @@ def test_a_long_walk_beside_traps_out_of_reach_is_not_slowed(monkeypatch):
 
 def test_an_old_frame_does_not_start_a_confirmed_step(monkeypatch):
     # Review (Codex): a 1.05 s old first frame still issued a pulse.
-    import time as real_time
     import types
     import agent.macro.driver as driver
     sent = []
-    msg = types.SimpleNamespace(frame=1, t=real_time.time() - 1.05, data={"speed": 1.0, "obs": {
+    msg = types.SimpleNamespace(frame=1, t=FAKE_WALL - 1.05, data={"speed": 1.0, "obs": {
         "hero": {"x": 0.0, "y": 0.0}, "traps": [{"name": "SpikeTrap", "x": 150.0, "y": 0.0, "disabled": False}]}})
     macro = Macro.__new__(Macro)
     macro.bridge = type("Bridge", (), {"latest_obs": property(lambda self: msg)})()
@@ -1477,7 +1484,6 @@ def test_a_wall_near_a_trap_is_sidestepped_far_enough_to_pass(monkeypatch, speed
     # Review (Antigravity): near traps a 0.3 s sidestep allowed one or two
     # confirmed steps (about 54 units), and he ping-ponged on a 120-unit wall.
     import math
-    import time as real_time
     import types
     import agent.macro.driver as driver
     from agent.macro.rules import _SECTORS
@@ -1489,7 +1495,7 @@ def test_a_wall_near_a_trap_is_sidestepped_far_enough_to_pass(monkeypatch, speed
 
     def latest():
         state["frame"] = int(state["clock"] / (0.05 / speed))
-        return types.SimpleNamespace(frame=state["frame"], t=real_time.time(), data={"speed": speed, "obs": {
+        return types.SimpleNamespace(frame=state["frame"], t=FAKE_WALL, data={"speed": speed, "obs": {
             "hero": {"x": state["pos"][0], "y": state["pos"][1]},
             "traps": [{"name": "SpikeTrap", "x": plate[0], "y": plate[1], "disabled": False}]}})
 
@@ -1552,7 +1558,6 @@ def test_a_sidestep_that_comes_within_reach_of_a_trap_settles_and_goes_on(monkey
     # settled for 0.12 s but its 0.1 s budget had already run out, so it never
     # took a step and ping-ponged on the wall until the timeout.
     import math
-    import time as real_time
     import types
     import agent.macro.driver as driver
     from agent.macro.rules import _SECTORS
@@ -1564,7 +1569,7 @@ def test_a_sidestep_that_comes_within_reach_of_a_trap_settles_and_goes_on(monkey
 
     def latest():
         f = int(state["clock"] / (0.05 / speed))
-        return types.SimpleNamespace(frame=f, t=real_time.time(), data={"speed": speed, "obs": {
+        return types.SimpleNamespace(frame=f, t=FAKE_WALL, data={"speed": speed, "obs": {
             "hero": {"x": state["pos"][0], "y": state["pos"][1]},
             "traps": [{"name": "SpikeTrap", "x": plate[0], "y": plate[1], "disabled": False}]}})
 
@@ -1619,7 +1624,6 @@ def test_a_reader_pause_does_not_let_old_frames_settle_a_step(monkeypatch):
     # then drained queued frames every 3 ms; two pre-press frames authorised a
     # second pulse, 96.4 from a plate at (172, 0).
     import math
-    import time as real_time
     import types
     import agent.macro.driver as driver
     from agent.macro.rules import _SECTORS
@@ -1656,7 +1660,7 @@ def test_a_reader_pause_does_not_let_old_frames_settle_a_step(monkeypatch):
             st["delivered"] = captured
         f = st["delivered"]
         x, y = pos_at(f * every)
-        return types.SimpleNamespace(frame=f, t=real_time.time(), data={"speed": speed, "obs": {
+        return types.SimpleNamespace(frame=f, t=FAKE_WALL, data={"speed": speed, "obs": {
             "hero": {"x": x, "y": y}, "traps": [{"name": "SpikeTrap", "x": plate[0], "y": plate[1],
                                                  "disabled": False}]}})
 
@@ -1748,7 +1752,6 @@ def test_a_turn_settle_at_speed_3_does_not_use_up_the_sidestep(monkeypatch):
     # Review (Antigravity): a turn-before-trap settle inside a sidestep at 3x
     # outlasted its 0.1 s and no sidestep step was taken.
     import math
-    import time as real_time
     import types
     import agent.macro.driver as driver
     from agent.macro.rules import _SECTORS
@@ -1761,7 +1764,7 @@ def test_a_turn_settle_at_speed_3_does_not_use_up_the_sidestep(monkeypatch):
 
     def latest():
         f = int(st["clock"] / (0.05 / speed))
-        return types.SimpleNamespace(frame=f, t=real_time.time(), data={"speed": speed, "obs": {
+        return types.SimpleNamespace(frame=f, t=FAKE_WALL, data={"speed": speed, "obs": {
             "hero": {"x": st["pos"][0], "y": st["pos"][1]},
             "traps": [{"name": "SpikeTrap", "x": plate[0], "y": plate[1], "disabled": False}]}})
 
@@ -1831,3 +1834,14 @@ def test_a_leg_that_ends_at_once_keeps_the_previous_release_for_the_next_bend(mo
     macro.walk_to(20.0, 0.0, radius=30, timeout=5.0)
     macro.walk_to(20.0, 150.0, radius=30, timeout=5.0)
     assert state["closest"] > 100, state["closest"]
+
+
+@pytest.mark.parametrize("radius", [5.0, 10.0])
+def test_a_short_capped_hold_still_walks_on_a_frame_read_late(monkeypatch, radius):
+    # Review (Codex): at 3x a 15-unit cap timed from the frame's receipt
+    # expired 6.6 ms later, so a frame read 8 ms after receipt was refused and
+    # a 21-unit walk timed out 87 units away.
+    macro, state = _plate_world(monkeypatch, speed=3.0, rate=1620.0, captures_every=1 / 60, transport=0.06,
+                                plate=(260.0, 120.0), start=(-21.0, 4.0))
+    assert macro.walk_to(0.0, 0.0, radius=radius, timeout=2.5), state["pos"]
+    assert state["closest"] > 100
