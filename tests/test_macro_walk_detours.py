@@ -1969,10 +1969,20 @@ def test_a_forced_confirmed_step_near_a_bend_keeps_the_near_target_cap(monkeypat
     assert state["closest"] > 100, state["closest"]
 
 
-def test_a_sidestep_does_not_count_as_an_overshoot(monkeypatch):
-    # Review (Codex): at 3x with 35 ms frames and 5 ms delivery, the distance
-    # gained on a sidestep was read as an overshoot and the rest of a long
-    # walk went in confirmed steps until the timeout.
+@pytest.mark.parametrize("transport,wall_x", [(0.005, 150.0), (0.034, 200.0)])
+def test_a_sidestep_does_not_count_as_an_overshoot(monkeypatch, transport, wall_x):
+    # Review (Codex): the distance gained on a sidestep round a wall near the
+    # target was read as an overshoot and the rest of the walk went in
+    # confirmed steps until the timeout. (Without the reset: 3.0 s timeouts.)
+    macro, state = _plate_world(monkeypatch, speed=3.0, rate=1620.0, captures_every=1 / 60, transport=transport,
+                                plate=(300.0, -400.0))
+    _obstructed(monkeypatch, state, wall=(wall_x, wall_x + 20.0, -120.0, 120.0))
+    assert macro.walk_to(330.0, 0.0, radius=30, timeout=3.0), state["pos"]
+    assert state["closest"] > 100, state["closest"]
+
+
+def test_a_sidestep_replay_far_from_a_plate_arrives(monkeypatch):
+    # Review (Codex): the replay of the same finding, at 35 ms frames.
     macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=0.035, transport=0.005,
                                 plate=(-30.0, -256.0), start=(-1200.0, 0.0))
     assert macro.walk_to(151.0, -33.0, radius=30, timeout=2.5), state["pos"]
@@ -1985,9 +1995,48 @@ def test_a_settle_at_a_bend_is_not_read_as_a_wall(monkeypatch, start):
     # open-floor stall wait (0.13 s with frames), the settled frame was read
     # as a stall, and 90-degree sidesteps carried him to y=708 until the
     # timeout.
+    import agent.macro.driver as driver
     macro, state = _plate_world(monkeypatch, speed=3.0, rate=1620.0, captures_every=1 / 60, transport=0.034,
                                 plate=(137.0, 110.0), start=(start, 0.0), read_lag=0.008)
+    stalls = []
+    real = driver.blocking_pot
+    monkeypatch.setattr(driver, "blocking_pot", lambda *a: stalls.append(1) or real(*a))  # once per stall
+    assert macro.walk_to(-60.0, 0.0, radius=40, timeout=5.0)
+    assert macro.walk_to(20.0, 0.0, radius=30, timeout=5.0)
+    before = len(stalls)
+    assert macro.walk_to(20.0, 150.0, radius=30, timeout=5.0), state["pos"]
+    assert len(stalls) == before, "the bend settles without a wall sidestep (8-9 without the reset)"
+    assert state["closest"] > 100, state["closest"]
+
+
+def test_a_capped_pulse_reaches_the_circle_along_the_direction_walked(monkeypatch):
+    # Review (Codex): the cap was measured on the straight line, so after the
+    # trap guard turned the move aside the pulses stopped short of the
+    # arrival circle and the walk timed out (2.39 s on 6c38207).
+    macro, state = _plate_world(monkeypatch, speed=3.0, rate=1620.0, captures_every=0.025, transport=0.06,
+                                plate=(115.0, -88.0), start=(-500.0, 0.0), read_lag=0.008)
+    assert macro.walk_to(40.0, 0.0, radius=30, timeout=2.5), state["pos"]
+    assert state["closest"] > 100, state["closest"]
+
+
+def test_a_target_reachable_only_towards_a_plate_is_reached_by_a_short_safe_step(monkeypatch):
+    # Found while fixing the cap (it passed on 65f77c6 and failed with the cap
+    # alone). The guard judges a whole 70-unit step: at (50, 150) with the target 30
+    # off towards a plate 134 away, it turned every move to up or down and he
+    # bobbed beside the circle until the timeout. At rest, a capped pulse
+    # whose whole way stays outside the zone is taken.
+    macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=0.025, transport=0.06,
+                                plate=(-84.0, 150.0), start=(-500.0, 0.0))
     assert macro.walk_to(-60.0, 0.0, radius=40, timeout=5.0)
     assert macro.walk_to(20.0, 0.0, radius=30, timeout=5.0)
     assert macro.walk_to(20.0, 150.0, radius=30, timeout=5.0), state["pos"]
     assert state["closest"] > 100, state["closest"]
+
+
+def test_cap_along_measures_the_way_in_along_the_walked_direction():
+    from agent.macro.driver import cap_along
+    assert cap_along("right", 0.0, 0.0, 100.0, 0.0, 30.0) == pytest.approx(85.0)  # straight: dist - r/2
+    # Turned 45 degrees off: the line passes 70.7 off the target, beyond the
+    # circle, so the cap is the closest approach.
+    assert cap_along("up_right", 0.0, 0.0, 100.0, 0.0, 30.0) == pytest.approx(70.71, abs=0.01)
+    assert cap_along(None, 0.0, 0.0, 100.0, 0.0, 30.0) == 0.0
