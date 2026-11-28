@@ -279,6 +279,12 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         tried_npcs: dict = {}
         rec.start_capture()  # one capture for the whole run, before the House exit (review)
         budget_room = None  # the room being finished after the episode or time budget was used
+        # Under the time budget a room entered before the deadline still gets
+        # its fight: combat shows only after the entrance plays (up to 2.7 s
+        # in Tartarus, review), so a deadline in that gap must not leave the
+        # room unfought. A fight stops the run only once the room has had one.
+        budget_fought = False
+        visit_fought = False  # the current visit has had a combat episode
         visit_started = time.monotonic()
         while True:
             rec.poll()  # join finished room clips; raises for a broken one when clips are required
@@ -298,6 +304,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 # earlier escapes could end a later one before its first try).
                 visit_room = (room.get("name"), room.get("depth"))
                 visit_started = time.monotonic()
+                visit_fought = False
                 failed_doors.pop(room.get("name"), None)
                 shop_closes = 0
                 macro.new_visit()
@@ -320,8 +327,9 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 # for the episode budget (review: a fight that ended after
                 # the deadline left the room unfinished).
                 print("time budget used; finishing the room", flush=True)
-                budget_room = visit_room
-            if budget_room is not None and (visit_room != budget_room or room.get("combat") or hero.get("dead")
+                budget_room, budget_fought = visit_room, visit_fought
+            if budget_room is not None and (visit_room != budget_room or (room.get("combat") and budget_fought)
+                                            or hero.get("dead")
                                             or room.get("house") or o.get("house")):
                 print("episode budget used; stopping", flush=True)
                 break
@@ -488,6 +496,9 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     # and stop before any further fight (review).
                     print("episode budget used; finishing the room", flush=True)
                     budget_room = visit_room
+                visit_fought = True
+                if budget_room is not None and visit_room == budget_room:
+                    budget_fought = True  # this room has had its fight: a further one stops the run
                 if info["outcome"] not in ("cleared", "dead"):
                     print("episode truncated; stopping so the scene can be checked", flush=True)
                     break

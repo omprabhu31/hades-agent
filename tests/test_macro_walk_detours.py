@@ -260,7 +260,7 @@ def test_a_shop_screen_is_closed_not_interacted_with():
     assert taps == ["escape"]
 
 
-def _run_loop_on(monkeypatch, tmp_path, frames, rec=None, env=None, macro=None):
+def _run_loop_on(monkeypatch, tmp_path, frames, rec=None, env=None, macro=None, episode_fn=None):
     """Drive scripts.run_agent._loop over a list of (frame, obs) with fakes;
     return the macro calls and the printed lines."""
     import types
@@ -328,7 +328,7 @@ def _run_loop_on(monkeypatch, tmp_path, frames, rec=None, env=None, macro=None):
     args = types.SimpleNamespace(max_minutes=1, rooms=99, runs=0, speed=1.0, max_episodes=0, seed=0)
     rec = rec or types.SimpleNamespace(dir=tmp_path, start_visit=lambda room: None, end_visit=lambda: None,
                                        cut_clip=lambda: None, start_capture=lambda: None, poll=lambda: None)
-    ra._loop(args, Bridge(), rec, None, None, None)
+    ra._loop(args, Bridge(), rec, None, episode_fn, None)
     return calls, printed
 
 
@@ -2216,3 +2216,66 @@ def test_a_time_budget_used_up_stops_before_the_next_fight(monkeypatch, tmp_path
     assert printed.count("new_visit") == 2, printed  # and the run stopped in B, before its fight
     if expires == "before the door":
         assert "time budget used; finishing the room" in printed
+
+
+def _fight_rec(tmp_path, calls):
+    import types
+    return types.SimpleNamespace(dir=tmp_path, start_visit=lambda room: None, end_visit=lambda: None,
+                                 cut_clip=lambda: None, start_capture=lambda: None, poll=lambda: None,
+                                 start_episode=lambda i: calls.append("fight"), abort_episode=lambda: None,
+                                 end_episode=lambda record: None)
+
+
+class _FightEnv:
+    def reset(self, seed=None):
+        return None, {"raw_obs": {}}
+
+
+def _fight(env, obs, info, after_step):
+    return {"outcome": "cleared", "raw_obs": {}}, 0.0, 1
+
+
+def test_a_deadline_before_the_fight_shows_still_lets_the_room_be_fought(monkeypatch, tmp_path):
+    # Review (Grok): combat shows only after the room's entrance plays; a
+    # deadline in that gap latched the room and the run stopped before its
+    # fight, leaving it unfought and its door locked.
+    import scripts.run_agent as ra
+    clock = [0.0]
+    monkeypatch.setattr(ra.time, "monotonic", lambda: clock[0])
+
+    class Frames(list):
+        def __getitem__(self, i):
+            if i == 1:
+                clock[0] = 61.0  # just past the 1-minute deadline, between the entry and the fight
+            return super().__getitem__(i)
+
+    calls = []
+    frames = Frames([(100, _door_scene("A_Combat24", 8, lit=False)), (200, _door_scene("A_Combat24", 8, lit=False)),
+                     (300, _door_scene("A_Combat24", 8, combat=True, lit=False)),
+                     (400, _door_scene("A_Combat24", 8, lit=False))])
+    _, printed = _run_loop_on(monkeypatch, tmp_path, frames, rec=_fight_rec(tmp_path, calls), env=_FightEnv(),
+                              episode_fn=_fight)
+    assert "time budget used; finishing the room" in printed
+    assert calls == ["fight"], printed  # the room's fight is fought
+
+
+def test_after_the_room_has_fought_a_further_wave_stops_the_time_budget_run(monkeypatch, tmp_path):
+    import scripts.run_agent as ra
+    clock = [0.0]
+    monkeypatch.setattr(ra.time, "monotonic", lambda: clock[0])
+
+    class Frames(list):
+        def __getitem__(self, i):
+            if i == 2:
+                clock[0] = 61.0  # just past the 1-minute deadline, after the first fight
+            return super().__getitem__(i)
+
+    calls = []
+    frames = Frames([(100, _door_scene("A_Combat24", 8, combat=True, lit=False)),
+                     (200, _door_scene("A_Combat24", 8, lit=False)),
+                     (300, _door_scene("A_Combat24", 8, combat=True, lit=False)),
+                     (400, _door_scene("A_Combat24", 8, combat=True, lit=False))])
+    _, printed = _run_loop_on(monkeypatch, tmp_path, frames, rec=_fight_rec(tmp_path, calls), env=_FightEnv(),
+                              episode_fn=_fight)
+    assert calls == ["fight"], printed  # the second wave is not fought
+    assert "episode budget used; stopping" in printed
