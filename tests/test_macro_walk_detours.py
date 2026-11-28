@@ -2201,9 +2201,11 @@ def test_a_time_budget_used_up_stops_before_the_next_fight(monkeypatch, tmp_path
                 clock[0] = 1e6  # the deadline passes while he is still in A
             return super().__getitem__(i)
 
-    def take_door(budget=None):
+    def take_door(budget=None, before_press=None):
         if expires == "during the door walk":
             clock[0] = 1e6
+        if before_press is not None:
+            before_press()
         return {"reward": "Boon"}
 
     frames = Frames([(100, _door_scene("A_Combat24", 8, lit=False)), (200, _door_scene("A_Combat24", 8)),

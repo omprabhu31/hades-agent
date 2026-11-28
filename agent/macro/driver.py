@@ -973,7 +973,7 @@ class Macro:
                 return True
         return False
 
-    def take_door(self, budget: float | None = None) -> dict | None:
+    def take_door(self, budget: float | None = None, before_press=None) -> dict | None:
         """Walk to the chosen lit door and use it, within `budget` seconds
         (the caller's room watchdog; review: the fallbacks used to run past it)."""
         door = choose_door(self.obs())
@@ -1034,6 +1034,8 @@ class Macro:
                     walk(wx, wy, 90, 6)
                 walk(door["x"], door["y"], 120, 6)
         if close_enough() and (deadline is None or time.monotonic() < deadline):
+            if before_press is not None:
+                before_press()  # e.g. mark the room clip's end once there is footage (review)
             self.interact()
             return door
         return None

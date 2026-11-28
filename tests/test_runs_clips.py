@@ -469,3 +469,24 @@ def test_a_ctrl_c_during_the_stop_still_delivers_q_and_never_kills_a_finishing_f
     with pytest.raises(KeyboardInterrupt):
         capture.stop()
     assert b"q" in proc.stdin.data and not proc.killed and capture.returncode == 0
+
+
+def test_the_door_press_is_timed_after_the_wait_for_footage(tmp_path, monkeypatch):
+    # Review (Codex): a timestamp taken before the wait would pass the gap
+    # test too; with footage arriving during the wait, the press time (and
+    # so the next visit's start) must follow it.
+    rec = _recorder(tmp_path, monkeypatch)
+    rec.start_capture()
+
+    def wait_footage(self, timeout=3.0):
+        CLOCK[0] += 1.0  # footage arrives a second later
+        return True
+
+    monkeypatch.setattr(FakeCapture, "wait_footage", wait_footage, raising=False)
+    before = CLOCK[0]
+    rec.cut_clip()
+    rec.start_visit("RoomOpening")
+    CLOCK[0] += 10
+    rec.close()
+    row = _rows(rec)[0]
+    assert row["start"] == before + 1.0 and not row["gap"]

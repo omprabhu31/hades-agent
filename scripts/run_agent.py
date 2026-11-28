@@ -601,10 +601,13 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 continue
             if any(d.get("lit") for d in o.get("doors") or []):
                 start = room.get("name")
-                door = macro.take_door(budget=max(0.0, ROOM_STALL_S - (time.monotonic() - stall_since)))
+                # The clip boundary is marked just before the press, once the
+                # capture has footage, so the press and the transition are on
+                # the next clip (review: marked after the press, a restarted
+                # capture could miss them unnoticed).
+                door = macro.take_door(budget=max(0.0, ROOM_STALL_S - (time.monotonic() - stall_since)),
+                                       before_press=rec.cut_clip)
                 print("door", door and door.get("reward"), flush=True)
-                if door is not None:
-                    rec.cut_clip()  # the next room's clip will start here once the new room is seen
                 if door is None:
                     # Could not reach the exit. Give up rather than loop for
                     # minutes (live 2026-11-26: 26 attempts in one room).
