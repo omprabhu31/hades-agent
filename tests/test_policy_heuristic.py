@@ -629,7 +629,7 @@ def test_a_trap_redirected_orbit_step_into_a_wall_still_reverses():
     assert first != 3 and second != first  # it noticed and changed course
 
 
-def _walk_round(plates, steps=20):
+def _walk_round(plates, steps=40):
     import math as _m
     policy = HeuristicPolicy()
     hero = {"x": 100.0, "y": 200.0, "angle": 0.0, "hp": 50}
@@ -643,20 +643,31 @@ def _walk_round(plates, steps=20):
             hero["angle"] = angle
             hero["x"] += 50 * _m.cos(_m.radians(angle))
             hero["y"] -= 50 * _m.sin(_m.radians(angle))
-        path.append((round(hero["x"]), round(hero["y"]), move))
+        path.append((hero["x"], hero["y"], move))
         for x, y in plates:
             assert _m.hypot(hero["x"] - x, hero["y"] - y) > 100, path  # never in a trigger
     return path
+
+
+def _reaches_the_target(path):
+    import math as _m
+    return any(_m.hypot(x - 700, y - 200) <= 240 for x, y, _ in path)
 
 
 def test_the_skirt_takes_the_other_side_when_a_second_plate_closes_the_first():
     # Review layout: heading east; plates at (165, -10) and (0, 115) relative.
     path = _walk_round([(100 + 165, 200 - 10), (100, 200 + 115)])
     assert path[0][2] != 0  # a clear way exists (north)
-    assert max(x for x, _, _ in path) > 265  # and he gets past the first plate
+    assert _reaches_the_target(path), path
 
 
 def test_two_plates_along_the_flank_do_not_loop():
     # Review note: plates at (165, -10) and (100, 115) relative used to loop 7, 3.
     path = _walk_round([(100 + 165, 200 - 10), (100 + 100, 200 + 115)])
-    assert max(x for x, _, _ in path) > 265, path
+    assert _reaches_the_target(path), path
+
+
+def test_a_kept_sense_that_loops_between_plates_turns_round():
+    # Review layout: plates at (165, -10) and (310, 205) relative looped 5, 1.
+    path = _walk_round([(100 + 165, 200 - 10), (100 + 310, 200 + 205)])
+    assert _reaches_the_target(path), path

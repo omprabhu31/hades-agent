@@ -1,6 +1,7 @@
 """Scripted, sword-oriented baseline using only visible observations."""
 
 import math
+from collections import deque
 from dataclasses import dataclass
 
 import numpy as np
@@ -22,6 +23,7 @@ _WRINGER_GRAB_RANGE = 150.0
 _ADD_CLEAR_RANGE = 250.0
 _PLATE_TRIGGER = 110.0  # SpikeTrap AIAttackDistance 100, plus a margin
 _AXE_SWEEP = 160.0
+SKIRT_COMMIT = 6        # decisions spent going round after a detected loop
 _STEP = 60.0            # a decision's walk (~50 units) plus a margin  # boss rooms: adds this close are dealt with first
 
 # Visible charge poses and their approximate reach. The ranges are starting
@@ -224,6 +226,8 @@ class HeuristicPolicy:
         self._strafe_side = 1
         self._strafed = False
         self._skirt: tuple[int, tuple[float, float]] | None = None  # (sense, zone) while going round a plate
+        self._skirt_trail: deque = deque(maxlen=4)  # positions while skirting, for loop detection
+        self._skirt_commit = 0
         self._strafe_steps = 0
         self._strafe_move = 0
         self._failed_moves: set[int] = set()
@@ -595,13 +599,29 @@ class HeuristicPolicy:
         if self._skirt is not None and math.hypot(position[0] - self._skirt[1][0],
                                                   position[1] - self._skirt[1][1]) > 300:
             self._skirt = None  # well past that plate
-        if movement == 0 or not inside(*step(movement - 1)):
+        if self._skirt is not None:
+            # Every decision while going round counts for loop detection: a
+            # back-step and a free step forward alternate (review sweep).
+            self._skirt_trail.append(position)
+            if len(self._skirt_trail) >= 3 and math.dist(position, self._skirt_trail[-3]) < 30:
+                # Looping: go round the other way, and keep going round for
+                # a few decisions even when the way forward looks free.
+                self._skirt = (-self._skirt[0], self._skirt[1])
+                self._skirt_trail.clear()
+                self._skirt_commit = SKIRT_COMMIT
+        committed = self._skirt is not None and self._skirt_commit > 0 and movement != 0
+        if committed:
+            self._skirt_commit -= 1
+        if movement == 0 or (not committed and not inside(*step(movement - 1))):
             return movement
         # Go round the zone in its way on a tangent, in one sense chosen once
         # per plate (the side the heading leans), until well past it.
-        # The zone the step enters, not merely the closest (review 028).
+        # The zone the step enters, not merely the closest (review 028); while
+        # committed to going round, the zone being skirted.
         sx, sy = step(movement - 1)
         entered = [z for z in zones if math.hypot(sx - z[0], sy - z[1]) <= z[2]] or zones
+        if committed:
+            entered = [z for z in zones if (z[0], z[1]) == self._skirt[1]] or entered
         tx, ty, _ = min(entered, key=lambda t: math.hypot(position[0] - t[0], position[1] - t[1]) - t[2])
         to_zone = math.atan2(-(ty - position[1]), tx - position[0])
         if self._skirt is None:
@@ -614,12 +634,14 @@ class HeuristicPolicy:
         sense = self._skirt[0]
         # The chosen side first; if another zone closes it, the other side
         # (and keep that one from now on) rather than stand (review).
-        for side in (sense, -sense):
-            for offset in (110, 135, 90, 160):
-                sector = aim_sector(to_zone + side * math.radians(offset))
-                if sector + 1 not in walled and not inside(*step(sector)):
-                    self._skirt = (side, (tx, ty))
-                    return sector + 1
+        # Round the zone on either side before any step back: a back-step
+        # alternated with a free step forward (review sweep).
+        for side, offset in ((sense, 110), (sense, 90), (-sense, 110), (-sense, 90),
+                             (sense, 135), (-sense, 135), (sense, 160), (-sense, 160)):
+            sector = aim_sector(to_zone + side * math.radians(offset))
+            if sector + 1 not in walled and not inside(*step(sector)):
+                self._skirt = (side, (tx, ty))
+                return sector + 1
         return 0
 
     def _choose(
