@@ -279,6 +279,7 @@ class Macro:
                 return None
             if seen["settle"] is not None:
                 seen["moved_at"] = None  # settled: he is at rest where this frame shows him
+                seen["settled"] = True
             seen["frame"], seen["captured"], seen["settle"] = frame, captured, None
             hero = obs.get("hero") or {}
             if hero.get("x") is not None and hero.get("y") is not None:
@@ -477,13 +478,18 @@ class Macro:
             return False
         finally:
             self.c.apply(Action())
-            self._walk_released_held = seen.get("last_held")
             if seen["settle"] is not None:
                 self._walk_released_at = seen["settle"]["released"]  # still settling
+                self._walk_released_held = seen.get("last_held") or self.__dict__.get("_walk_released_held")
             elif seen.get("moved_at") is not None:
                 self._walk_released_at = time.monotonic()  # he may still be moving: the next walk settles first
-            else:
-                self._walk_released_at = None  # at rest: nothing to settle (review)
+                self._walk_released_held = seen.get("last_held")
+            elif seen.get("settled") or released is None or time.monotonic() - released >= 1.0:
+                self._walk_released_at, self._walk_released_held = None, None  # at rest: nothing to settle
+            # else: this walk neither moved nor settled (it returned on a
+            # stale frame): the previous walk's record stands (review: a leg
+            # that ended at once cleared it, and the next bend skipped its
+            # settle).
 
     def _snapshot(self) -> tuple[dict, int | None, float | None, float]:
         """(visible observation, frame number, game speed, capture time on the

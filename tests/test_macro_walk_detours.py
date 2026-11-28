@@ -1383,7 +1383,8 @@ def test_a_turn_near_a_plate_with_late_frames_stays_out_of_its_trigger(monkeypat
     assert closest[0] > 100, closest[0]
 
 
-def _plate_world(monkeypatch, *, speed, rate, captures_every, transport, plate, start=(0.0, 0.0), traps=True):
+def _plate_world(monkeypatch, *, speed, rate, captures_every, transport, plate, start=(0.0, 0.0), traps=True,
+                 clock0=0.0):
     """A fake game: the hero moves while a key is held; frames are captured
     every `captures_every` s and read `transport` s later. Returns (macro,
     state) with state["closest"] to the plate and state["pos"]."""
@@ -1392,7 +1393,7 @@ def _plate_world(monkeypatch, *, speed, rate, captures_every, transport, plate, 
     import types
     import agent.macro.driver as driver
     from agent.macro.rules import _SECTORS
-    state = {"clock": 0.0, "pos": list(start), "held": None, "closest": math.inf, "trail": [(0.0,) + tuple(start)]}
+    state = {"clock": clock0, "pos": list(start), "held": None, "closest": math.inf, "trail": [(0.0,) + tuple(start)]}
 
     def pos_at(t):
         best = state["trail"][0]
@@ -1802,9 +1803,11 @@ def test_a_hold_that_expires_near_a_trap_settles_before_the_next_input(monkeypat
     # Review (Antigravity): a hold released on its budget near a trap was
     # followed by an unchecked hold decided on a pre-release frame (92.8 from
     # a plate at (20, 200)).
+    # Starting at 0.06 s, so the first frame read was captured before the
+    # first hold's release (review: the earlier fixture never had one).
     macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=0.05, transport=0.06,
-                                plate=(20.0, 200.0), start=(-500.0, 0.0))
-    macro.walk_to(0.0, 75.0, radius=20, timeout=5.0)
+                                plate=(-120.0, 140.0), start=(-500.0, 0.0), clock0=0.06)
+    assert macro.walk_to(0.0, 75.0, radius=20, timeout=5.0), state["pos"]
     assert state["closest"] > 100, state["closest"]
 
 
@@ -1815,4 +1818,16 @@ def test_a_near_target_after_a_settle_is_reached_not_overshot(monkeypatch):
     macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=0.05, transport=0.06,
                                 plate=(40.0, 200.0), start=(-500.0, 0.0))
     assert macro.walk_to(0.0, 75.0, radius=20, timeout=5.0), state["pos"]
+    assert state["closest"] > 100, state["closest"]
+
+
+def test_a_leg_that_ends_at_once_keeps_the_previous_release_for_the_next_bend(monkeypatch):
+    # Review (Antigravity): a straight leg that returned on a stale frame
+    # without moving cleared the release record, and the next bend skipped
+    # its settle (97.2 from a plate at (137, 135)).
+    macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=1 / 60, transport=0.06,
+                                plate=(137.0, 135.0), start=(-1200.0, 0.0))
+    macro.walk_to(0.0, 0.0, radius=30, timeout=5.0)
+    macro.walk_to(20.0, 0.0, radius=30, timeout=5.0)
+    macro.walk_to(20.0, 150.0, radius=30, timeout=5.0)
     assert state["closest"] > 100, state["closest"]
