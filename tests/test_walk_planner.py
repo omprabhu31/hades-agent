@@ -498,6 +498,56 @@ def test_planned_dash_ignores_only_target_door_meshes(monkeypatch):
     assert events == [("dash",)]
 
 
+def _stalling_leg(monkeypatch, start_clock):
+    """A route of two legs; the first walks 50 units, the second makes no progress."""
+    from agent.macro import driver
+
+    grid = room(rectangle(-100, -100, -50, -50))
+    macro = Macro(None, None, None)
+    position = [(0, 0)]
+    clock = [start_clock]
+    macro.obs = lambda: {"room": {"name": "TestRoom"}, "hero": dict(zip(("x", "y"), position[-1])),
+                         "doors": [{"id": 9, "x": 100, "y": 200}]}
+    monkeypatch.setattr(planner, "load", lambda _: grid)
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    searches = []
+
+    def plan(start, *_args, **_kwargs):
+        searches.append(start)
+        return [planner.Leg((50, 0)), planner.Leg((400, 0))]
+
+    def walk(x, y, *, timeout, **_kwargs):
+        if (x, y) == (50, 0):
+            position.append((50, 0))
+            clock[0] += 1.0
+            return True
+        clock[0] += timeout  # the second leg uses its whole budget and does not move
+        return False
+
+    monkeypatch.setattr(grid, "plan", plan)
+    macro.walk_to = walk
+    return macro, clock, searches
+
+
+def test_final_leg_cut_short_by_the_deadline_does_not_blacklist(monkeypatch):
+    # Antigravity, review of 72c4b89: the first leg uses the budget, the last
+    # leg starts with 0.5 s left and cannot move; the target must stay plannable.
+    macro, clock, searches = _stalling_leg(monkeypatch, 0.0)
+    assert not macro._walk_geometry(400, 0, 35, 1.5)
+    assert len(searches) == 1
+    assert not macro._walk_geometry(400, 0, 35, clock[0] + 10)
+    assert len(searches) == 2
+
+
+def test_stalled_leg_with_budget_still_blacklists(monkeypatch):
+    # The same stall with a full 6 s leg budget well before the deadline is a
+    # real failure: the next call in the visit goes straight to the fallbacks.
+    macro, clock, searches = _stalling_leg(monkeypatch, 0.0)
+    assert not macro._walk_geometry(400, 0, 35, 30)
+    assert macro._walk_geometry(400, 0, 35, clock[0] + 30) is False
+    assert len(searches) == 1
+
+
 def test_geometry_timeout_with_progress_can_retry_in_same_visit(monkeypatch):
     from agent.macro import driver
 

@@ -42,6 +42,7 @@ HOLD_FLOOR = 15.0  # walk_to: shortest hold distance towards a near target
 SETTLE_LATENCY = 0.12  # walk_to: s after a key-up before a frame counts as captured after it (measured p99 under 70 ms)
 WALK_FASTEST = 760.0  # walk_to: hero units per game second at the fastest walk (540, +40% boons)
 TRAIL_FAIL_COOLDOWN = 10.0  # s: a trail leg that stalled is avoided this long, then tried again
+GEOMETRY_LEG_MIN_S = 2.0  # _walk_geometry: a leg with less budget than this cannot mark the target failed (as walk_planned)
 
 
 def ring_points(tx: float, ty: float, hx: float, hy: float, radius: float = 320.0, count: int = 8):
@@ -941,9 +942,15 @@ class Macro:
                     # A final approach may end at a point beside the target.
                     # Stop when the caller's interaction radius and sight both hold.
                     reach = radius if leg.point == target else min(radius, planner.WAYPOINT_RADIUS)
-                    if not self.walk_to(wx, wy, radius=reach, timeout=min(remaining, 6.0), until=arrived):
+                    budget = min(remaining, 6.0)
+                    if not self.walk_to(wx, wy, radius=reach, timeout=budget, until=arrived):
                         stopped = self.obs()
-                        if valid(stopped):
+                        # Remember the target as failed only for a real stall: the
+                        # leg had a usable budget and ended before the caller's
+                        # deadline without progress. A leg cut short by the
+                        # deadline says nothing about the route (review of 72c4b89).
+                        stalled = budget >= GEOMETRY_LEG_MIN_S and time.monotonic() < deadline
+                        if stalled and valid(stopped):
                             end = planner.transform(self._obs_xy(stopped), mirror)
                             if math.dist(here, leg.point) - math.dist(end, leg.point) < 5:
                                 failures.add(key)
