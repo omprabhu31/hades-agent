@@ -555,6 +555,14 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
             c.apply(Action())
             time.sleep(0.2)
         c.apply(Action())
+        samples = getattr(macro, "press_latency", None)
+        samples = sorted(samples) if isinstance(samples, list) else []
+        if samples:
+            # Evidence for walk_to's SETTLE_LATENCY bound (press to first
+            # frame showing movement, confirmed steps only).
+            q = {f"p{int(k * 100)}": samples[min(len(samples) - 1, int(k * len(samples)))] for k in (0.5, 0.9, 0.99)}
+            _run_log(rec, "walk_latency", n=len(samples), max=samples[-1], **q)
+            print("walk press-to-motion latency", len(samples), q, "max", samples[-1], flush=True)
     print("done; rooms left", rooms_left, "episodes", episode, flush=True)
     return 0
 

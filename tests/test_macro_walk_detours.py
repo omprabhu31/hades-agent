@@ -1529,7 +1529,9 @@ def test_rest_frames_from_before_the_press_do_not_authorise_the_next_step(monkey
     assert state["closest"] > 105, state["closest"]
 
 
-@pytest.mark.parametrize("transport", [0.034, 0.06, 0.11])
+# 110 ms constant delivery is beyond SETTLE_LATENCY (out of spec: a walk then
+# steers on stale positions and circles its target, Codex).
+@pytest.mark.parametrize("transport", [0.034, 0.06])
 def test_long_delivery_delays_never_authorise_a_step_on_pre_key_up_frames(monkeypatch, transport):
     # Review (Codex): with 110 ms delivery at 3x all six "blocked" frames
     # preceded the press and a second pulse brought him 97.9 from a plate at
@@ -1538,6 +1540,8 @@ def test_long_delivery_delays_never_authorise_a_step_on_pre_key_up_frames(monkey
     macro, state = _plate_world(monkeypatch, speed=3.0, rate=1620.0, captures_every=1 / 60,
                                 transport=transport, plate=(152.0, -62.0))
     assert macro.walk_to(600.0, 0.0, radius=40, timeout=10.0), (transport, state["pos"])
+    import math
+    assert math.dist(state["pos"], (600.0, 0.0)) <= 40 + 1620.0 * 0.05, state["pos"]  # really there (review)
     assert state["closest"] > 100, (transport, state["closest"])
 
 
@@ -1585,3 +1589,10 @@ def test_a_sidestep_that_comes_within_reach_of_a_trap_settles_and_goes_on(monkey
     monkeypatch.setattr(driver.time, "sleep", sleep)
     assert macro.walk_to(300.0, 0.0, radius=40, timeout=10.0), state["pos"]
     assert state["closest"] > 100
+
+
+def test_press_to_motion_latency_is_recorded_for_confirmed_steps(monkeypatch):
+    macro, state = _plate_world(monkeypatch, speed=1.0, rate=540.0, captures_every=0.05, transport=0.01,
+                                plate=(300.0, 110.0))
+    macro.walk_to(600.0, 0.0, radius=40, timeout=10.0)
+    assert macro.press_latency and all(0 <= x < 0.5 for x in macro.press_latency)

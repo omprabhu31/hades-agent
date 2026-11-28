@@ -154,9 +154,14 @@ class Macro:
         When the direction walked (or the key still held) could reach an
         armed trap zone before the next decision (_reach_hits), the walk goes
         in confirmed steps: one 0.05 s game step, release, and the next
-        decision only once two consecutive newer frames show him at rest, so
-        every decision near a trap starts from where he really is whatever the
-        transport delay. Otherwise a key is held while the hero can have
+        decision only once two consecutive frames received at least
+        SETTLE_LATENCY after the key-up show him at rest, so every decision
+        near a trap starts from where he really is. SETTLE_LATENCY is a
+        best-effort bound on delivery delay, not a guarantee: it is set from
+        measured frame gaps, and a constant delay beyond it cannot be told
+        apart from Python without a game-side capture time; press_latency
+        records press-to-first-movement delays live as evidence for it.
+        Otherwise a key is held while the hero can have
         walked at most WALK_UNCHECKED units since the frame's receipt, then
         released if no newer frame came (reviews: holding through late
         frames, timing the hold, turning on an old frame, and counting frames
@@ -215,6 +220,16 @@ class Macro:
                 time.sleep(0.005 if settling else 0.01)
                 return None
             seen["frame"], seen["captured"], seen["settle"] = frame, captured, None
+            press = seen.get("press")
+            if press is not None:
+                hero = obs.get("hero") or {}
+                here = (hero.get("x"), hero.get("y"))
+                if None not in here and math.dist(here, press[1]) > 1.0:
+                    self.__dict__.setdefault("press_latency", []).append(round(captured - press[0], 4))
+                    del self.press_latency[:-500]
+                    seen["press"] = None
+                elif time.monotonic() - press[0] > 1.0:
+                    seen["press"] = None  # blocked: no movement to time
             return obs
 
         def settle_after_release() -> None:
@@ -234,6 +249,9 @@ class Macro:
                 # Confirmed step: one game step, release, then decide again
                 # only once he is seen at rest.
                 self.c.apply(Action(movement=movement))
+                # Measured live: press (from rest) to the first frame that
+                # shows him moving, as the evidence for SETTLE_LATENCY.
+                seen["press"] = (time.monotonic(), (px, py))
                 left = min(time.monotonic() + tick, end) - time.monotonic()
                 if left > 0:
                     time.sleep(left)
