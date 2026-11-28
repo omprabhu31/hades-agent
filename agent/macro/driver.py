@@ -134,7 +134,7 @@ class Macro:
         # lasts one 0.05 s game step at the speed that frame reports (review:
         # at speed 3 a 0.05 s hold covered 81 units, past the trap guard's 70;
         # delayed frames let three inputs use one position).
-        seen = {"frame": None, "speed": 1.0}
+        seen = {"frame": None, "speed": 1.0, "sent_at": None, "hitch": False}
 
         def fresh() -> dict | None:
             # Position, frame and speed come from one bridge message (review:
@@ -142,12 +142,29 @@ class Macro:
             obs, frame, speed = self._snapshot()
             if speed:
                 seen["speed"] = speed
-            if frame is not None and seen["frame"] is not None and frame <= seen["frame"]:
-                self.c.apply(Action())  # no new frame: hold nothing while waiting
+            # Only the same frame number is stale: a lower one is the bridge's
+            # counter starting again (review).
+            if frame is not None and frame == seen["frame"]:
+                # No new frame yet. The last input is held a little longer, at
+                # most half a step past its own (some 40 units unconfirmed in
+                # all, inside the guard's 70-unit step), as frames come every
+                # 21.5 ms at speed 3 against 16.7 ms inputs; then released
+                # (reviews: releasing at once made him stop and re-accelerate;
+                # holding blindly carried him past the guard).
+                if seen["sent_at"] is not None and time.monotonic() < seen["sent_at"] + 1.5 * tick():
+                    time.sleep(min(0.005, seen["sent_at"] + 1.5 * tick() - time.monotonic()))
+                    return None
+                if seen["sent_at"] is not None:
+                    self.c.apply(Action())
+                    seen["sent_at"], seen["hitch"] = None, True
                 time.sleep(0.01)
                 return None
             seen["frame"] = frame
             return obs
+
+        def send(movement) -> None:
+            self.c.apply(Action(movement=movement))
+            seen["sent_at"] = time.monotonic() if movement is not None else None
 
         def tick() -> float:
             return 0.05 / max(1.0, seen["speed"])
@@ -160,6 +177,9 @@ class Macro:
                 obs = fresh()
                 if obs is None:
                     continue
+                if seen["hitch"]:
+                    # Released through a bridge hitch: not a wall (review).
+                    seen["hitch"], stall_t, last_d = False, time.monotonic(), None
                 hero = obs.get("hero") or {}
                 hx, hy = hero.get("x"), hero.get("y")
                 if hx is None or hy is None:
@@ -175,7 +195,7 @@ class Macro:
                         if pot is not None:
                             self.c.apply(Action(aim=self._aim_towards(hx, hy, pot["x"], pot["y"])))
                             self.c.tap("attack", hold_s=0.06)
-                            time.sleep(0.25)
+                            time.sleep(0.25 / max(1.0, seen["speed"]))
                             self._ensure_safe()
                         # Sidestep 90 degrees, alternating sides on repeated stalls,
                         # in short inputs each checked from a fresh position: a
@@ -194,7 +214,7 @@ class Macro:
                             sx, sy = sh.get("x"), sh.get("y")
                             if sx is None or sy is None:
                                 break
-                            self.c.apply(Action(movement=_off_traps(side, sobs, sx, sy, exit_state)))
+                            send(_off_traps(side, sobs, sx, sy, exit_state))
                             time.sleep(max(0.0, min(tick(), min(side_end, deadline) - time.monotonic())))
                         stalls += 1
                         stall_t = time.monotonic()
@@ -203,8 +223,7 @@ class Macro:
                 else:
                     stall_t = time.monotonic()
                 last_d = dist
-                self.c.apply(Action(movement=_off_traps(world_dir_to_movement(x - hx, y - hy), obs, hx, hy,
-                                                        exit_state)))
+                send(_off_traps(world_dir_to_movement(x - hx, y - hy), obs, hx, hy, exit_state))
                 time.sleep(tick())
             return False
         finally:
@@ -222,7 +241,8 @@ class Macro:
         speed = data.get("speed")
         return (data["obs"],
                 frame if isinstance(frame, int) and not isinstance(frame, bool) else None,
-                float(speed) if isinstance(speed, (int, float)) and speed > 0 else None)
+                float(speed) if isinstance(speed, (int, float)) and not isinstance(speed, bool) and speed > 0
+                else None)
 
     def _ensure_safe(self) -> None:
         check = getattr(self.c, "ensure_safe", None)

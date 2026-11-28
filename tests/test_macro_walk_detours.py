@@ -1010,3 +1010,37 @@ def test_a_frame_arriving_between_reads_is_not_used_twice(monkeypatch):
     monkeypatch.setattr(driver.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + max(s, 0.01)))
     macro.walk_to(500.0, 0.0, radius=30, timeout=0.3)
     assert used and len(used) == len(set(used)), used  # no frame decided two inputs
+
+
+@pytest.mark.parametrize("speed, period", [(1.0, 0.06), (1.0, 0.0667), (3.0, 0.0215)])
+def test_walking_is_not_released_when_frames_come_on_their_normal_cadence(monkeypatch, speed, period):
+    # Review (Antigravity): at speed 1 frames come every 50-67 ms and at speed
+    # 3 every 21.5 ms against 16.7 ms inputs; releasing on the first late
+    # check made him stop and re-accelerate on most steps.
+    import types
+    import agent.macro.driver as driver
+    clock = [0.0]
+
+    class Bridge:
+        @property
+        def latest_obs(self):
+            frame = int(clock[0] / period)
+            return types.SimpleNamespace(frame=frame, data={"speed": speed, "obs": {
+                "hero": {"x": 540.0 * speed * clock[0], "y": 0.0}}})  # walking east, unobstructed
+
+    macro = Macro.__new__(Macro)
+    macro.bridge = Bridge()
+    sent = []
+
+    class C:
+        def apply(self, action):
+            sent.append(action.movement)
+
+        def tap(self, *a, **k):
+            pass
+
+    macro.c = C()
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(driver.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + max(s, 0.001)))
+    macro.walk_to(100000.0, 0.0, radius=30, timeout=1.0)
+    assert sent and None not in sent[:-1], (speed, period, sent.count(None))  # only the final release
