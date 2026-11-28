@@ -1806,3 +1806,13 @@ def test_a_hold_that_expires_near_a_trap_settles_before_the_next_input(monkeypat
                                 plate=(20.0, 200.0), start=(-500.0, 0.0))
     macro.walk_to(0.0, 75.0, radius=20, timeout=5.0)
     assert state["closest"] > 100, state["closest"]
+
+
+def test_a_near_target_after_a_settle_is_reached_not_overshot(monkeypatch):
+    # Review (Codex): at 3x with 20 Hz frames and 60 ms delivery, full-length
+    # holds after each settle overshot a 20-unit radius again and again and
+    # the walk timed out (3.4 s on 893b598, a 5 s timeout on 2fb3532).
+    macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=0.05, transport=0.06,
+                                plate=(40.0, 200.0), start=(-500.0, 0.0))
+    assert macro.walk_to(0.0, 75.0, radius=20, timeout=5.0), state["pos"]
+    assert state["closest"] > 100, state["closest"]

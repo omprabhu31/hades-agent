@@ -29,6 +29,7 @@ WALK_REACH = WALK_UNCHECKED + 70.0  # walk_to: a held key's reach past its frame
 WALK_REACH_MARGIN = 20.0  # walk_to: margin round a trap zone for that reach
 SIDESTEP_CONFIRMED = 6  # walk_to: confirmed steps in a sidestep near traps (about 0.3 s of walking)
 TURN_SAMPLE = 150.0  # walk_to: spacing of points checked along the held direction before a turn
+HOLD_FLOOR = 15.0  # walk_to: shortest hold distance towards a near target
 SETTLE_LATENCY = 0.12  # walk_to: s after a key-up before a frame counts as captured after it (measured p99 under 70 ms)
 WALK_FASTEST = 760.0  # walk_to: hero units per game second at the fastest walk (540, +40% boons)
 TRAIL_FAIL_COOLDOWN = 10.0  # s: a trail leg that stalled is avoided this long, then tried again
@@ -290,10 +291,14 @@ class Macro:
             seen["settle"] = None if seen["frame"] is None else {
                 "last": seen["frame"], "prev": None, "released": time.monotonic(), "received": seen["captured"]}
 
-        def step(movement, obs, px, py, end) -> None:
+        def step(movement, obs, px, py, end, cap: float | None = None) -> None:
             """Send one input decided at (px, py) and hold it as long as is safe."""
             tick = 0.05 / max(1.0, seen["speed"])
-            budget = WALK_UNCHECKED / (WALK_FASTEST * max(1.0, seen["speed"]))
+            # A hold towards a near target covers no more than what is left
+            # (review: after each settle, full-length holds overshot a
+            # 20-unit arrival radius again and again and the walk timed out).
+            reach = WALK_UNCHECKED if cap is None else max(HOLD_FLOOR, min(WALK_UNCHECKED, cap))
+            budget = reach / (WALK_FASTEST * max(1.0, seen["speed"]))
             hold_until = seen["captured"] + budget
             if movement is not None and time.monotonic() >= hold_until:
                 movement = None  # the frame is already too old to walk on (review): stand
@@ -467,7 +472,8 @@ class Macro:
                 else:
                     stall_t = time.monotonic()
                 last_d = dist
-                step(_off_traps(world_dir_to_movement(x - hx, y - hy), obs, hx, hy, exit_state), obs, hx, hy, deadline)
+                step(_off_traps(world_dir_to_movement(x - hx, y - hy), obs, hx, hy, exit_state), obs, hx, hy, deadline,
+                     cap=dist - radius / 2)
             return False
         finally:
             self.c.apply(Action())
