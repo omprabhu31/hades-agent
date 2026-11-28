@@ -219,3 +219,28 @@ def test_live_ppo_withdraws_periodic_checkpoints_from_an_episode_on_a_broken_cli
     assert status == run_agent.CLIP_FAILED
     run, = (tmp_path / "runs").iterdir()
     assert not list((run / "checkpoints").glob("*.pt"))
+
+
+def test_live_ppo_returns_clip_failed_and_withdraws_checkpoints_when_a_clip_breaks_mid_run(tmp_path, macro_fakes,
+                                                                                         monkeypatch):
+    # Review (Grok): a room clip found broken on a later poll raised out of
+    # main, so the CLIP_FAILED status, and with it the checkpoint withdrawal,
+    # never happened.
+    checkpoint, events = macro_fakes
+    real_poll = runs.RunRecorder.poll
+
+    def poll(self):
+        if self.episodes and not self.clip_failures:
+            clip = self.episodes[0]["clip"]
+            self.verified[clip] = False
+            self.clip_failures.append(clip)
+            raise runs.ClipError(f"Room clip {clip} is broken")
+        return real_poll(self)
+
+    monkeypatch.setattr(runs.RunRecorder, "poll", poll)
+    status = train_ppo.main([str(checkpoint), "--episodes", "3", "--device", "cpu", "--speed", "3",
+                             "--checkpoint-every", "1", "--epochs", "1"])
+    assert status == run_agent.CLIP_FAILED
+    run, = (tmp_path / "runs").iterdir()
+    assert not list((run / "checkpoints").glob("*.pt"))
+    assert events[-1] == ("speed", 1.0)

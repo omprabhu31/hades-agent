@@ -202,7 +202,8 @@ def test_the_house_ends_the_visit_and_old_segments_are_deleted(tmp_path, monkeyp
     rec.wait_joins()
     rec.poll()  # prunes once the join is done
     assert _rows(rec)[0]["end"] == 1010.0
-    assert "seg000.mp4" in deleted and "seg034.mp4" not in deleted  # never the one being written
+    newest = FakeCapture.made[0].segments()[-1][1].name
+    assert "seg000.mp4" in deleted and newest not in deleted  # never the one being written
 
 
 def test_a_ctrl_c_during_the_final_stop_still_stops_the_capture(tmp_path, monkeypatch):
