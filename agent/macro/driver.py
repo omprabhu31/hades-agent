@@ -284,6 +284,13 @@ class Macro:
             if seen["settle"] is not None:
                 seen["moved_at"] = None  # settled: he is at rest where this frame shows him
                 seen["settled"] = True
+                if not seen["confirmed"]:
+                    # A settle after a held key takes longer than the open-floor
+                    # stall wait: progress is measured afresh, not read as a
+                    # wall (review: a settle near a bend started 90-degree
+                    # sidesteps that carried him 500 units off). Confirmed steps
+                    # against a wall keep their stall clock.
+                    seen["just_settled"] = True
             seen["frame"], seen["captured"], seen["settle"] = frame, captured, None
             hero = obs.get("hero") or {}
             if hero.get("x") is not None and hero.get("y") is not None:
@@ -310,9 +317,10 @@ class Macro:
             hold_until = seen["captured"] + WALK_UNCHECKED * unit_time
             if movement is not None and time.monotonic() >= hold_until:
                 movement = None  # the frame is already too old to walk on (review): stand
+            cap_until = math.inf
             if cap is not None:
-                hold_until = min(hold_until, time.monotonic()
-                                 + max(HOLD_FLOOR, min(WALK_UNCHECKED, cap)) * unit_time)
+                cap_until = time.monotonic() + max(HOLD_FLOOR, min(WALK_UNCHECKED, cap)) * unit_time
+                hold_until = min(hold_until, cap_until)
             held = seen["held"]
             if movement is not None and held is not None and movement != held:
                 # Turning while a key is still held: he may already be well
@@ -338,7 +346,10 @@ class Macro:
                 # frame that shows him moving, as evidence for SETTLE_LATENCY.
                 if seen["held"] is None:
                     seen["press"] = [time.monotonic(), (px, py), seen["frame"]]
-                left = min(time.monotonic() + tick, end) - time.monotonic()
+                # The near-target cap limits the pulse too (review: a forced
+                # confirmed step after a settle took a full tick past a near
+                # bend, again and again until the timeout).
+                left = min(time.monotonic() + tick, end, cap_until) - time.monotonic()
                 if left > 0:
                     time.sleep(left)
                 self.c.apply(Action())
@@ -399,6 +410,8 @@ class Macro:
                     if time.monotonic() - seen["hitch"] > 0.1 / max(1.0, seen["speed"]):
                         stall_t, last_d = time.monotonic(), None
                     seen["hitch"] = None
+                if seen.pop("just_settled", False):
+                    stall_t, last_d = time.monotonic(), None
                 hero = obs.get("hero") or {}
                 hx, hy = hero.get("x"), hero.get("y")
                 if hx is None or hy is None:
@@ -481,6 +494,10 @@ class Macro:
                         stalls += 1
                         stall_t = time.monotonic()
                         last_d = None  # measure progress afresh from the new position
+                        # and the overshoot afresh too: the detour's distance
+                        # is not an overshoot (review: repeated confirmed
+                        # steps after a sidestep timed out a long walk).
+                        closest = math.inf
                         continue  # re-read the position before the next forward input
                 else:
                     stall_t = time.monotonic()

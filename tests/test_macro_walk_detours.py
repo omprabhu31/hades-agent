@@ -1953,3 +1953,41 @@ def test_a_bend_after_an_overshoot_hidden_by_a_settle_still_converges(monkeypatc
     assert macro.walk_to(350.0, 0.0, radius=30, timeout=5.0), state["pos"]
     assert macro.walk_to(350.0, -250.0, radius=30, timeout=5.0), state["pos"]
     assert state["closest"] > 100, state["closest"]
+
+
+def test_a_forced_confirmed_step_near_a_bend_keeps_the_near_target_cap(monkeypatch):
+    # Review (Codex): at 3x with 25 ms frames and 34 ms delivery the final
+    # leg timed out (2.5 s) where it had taken 0.55 s: the confirmed step
+    # forced after a settle pulsed a full tick past the near target.
+    macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=0.025, transport=0.034,
+                                plate=(-84.0, 110.0))
+    assert macro.walk_to(-60.0, 0.0, radius=40, timeout=5.0)
+    assert macro.walk_to(20.0, 0.0, radius=30, timeout=5.0)
+    t0 = state["clock"]
+    assert macro.walk_to(26.0, 124.0, radius=30, timeout=2.5), state["pos"]
+    assert state["clock"] - t0 < 1.5, state["clock"] - t0
+    assert state["closest"] > 100, state["closest"]
+
+
+def test_a_sidestep_does_not_count_as_an_overshoot(monkeypatch):
+    # Review (Codex): at 3x with 35 ms frames and 5 ms delivery, the distance
+    # gained on a sidestep was read as an overshoot and the rest of a long
+    # walk went in confirmed steps until the timeout.
+    macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=0.035, transport=0.005,
+                                plate=(-30.0, -256.0), start=(-1200.0, 0.0))
+    assert macro.walk_to(151.0, -33.0, radius=30, timeout=2.5), state["pos"]
+    assert state["closest"] > 100, state["closest"]
+
+
+@pytest.mark.parametrize("start", [-500.0, -1200.0])
+def test_a_settle_at_a_bend_is_not_read_as_a_wall(monkeypatch, start):
+    # Review (Antigravity): a settle (at least 0.12 s) outlasted the 3x
+    # open-floor stall wait (0.13 s with frames), the settled frame was read
+    # as a stall, and 90-degree sidesteps carried him to y=708 until the
+    # timeout.
+    macro, state = _plate_world(monkeypatch, speed=3.0, rate=1620.0, captures_every=1 / 60, transport=0.034,
+                                plate=(137.0, 110.0), start=(start, 0.0), read_lag=0.008)
+    assert macro.walk_to(-60.0, 0.0, radius=40, timeout=5.0)
+    assert macro.walk_to(20.0, 0.0, radius=30, timeout=5.0)
+    assert macro.walk_to(20.0, 150.0, radius=30, timeout=5.0), state["pos"]
+    assert state["closest"] > 100, state["closest"]
