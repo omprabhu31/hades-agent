@@ -162,3 +162,4 @@
 - 2026-11-28 (Claude): timing fix signed off by Codex and Antigravity (df26695 + 512ed11 + 13cf78f); Codex's should-fix (press floor from key-down at any speed) applied after the sign-off with a test. The walk_to review chain is closed on this basis; the next live session measures diagonal presses (036) and re-baselines (035).
 - 2026-11-28 (Claude): ead5535 signed off by Codex and Antigravity; their notes (walk-level press test, comment) done in 3f68404. Lead handoff 017 brought up to date.
 - 2026-11-28 (Claude): room geometry (030) signed off by Antigravity and Grok; Grok's doc corrections added (remaining combat overlaps: 70% exits, 2% dashes, 27% unexplained; pots, lava and traps omitted from the export). Clips: Codex re-checking d988fc4; Grok checking d5e7440.
+- 2026-11-28 (Claude): room clips: Codex SIGN OFF on d17907f (its should-fix test added); Grok checking 7976690..d17907f.
