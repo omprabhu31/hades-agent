@@ -314,8 +314,17 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                          episode=episode, runs_started=runs_started, speed=a.speed, counts_as_milestone=a.speed == 1.0)
                 print("reached the Styx hub; stopping", flush=True)
                 break
-            if time.monotonic() >= deadline or rooms_left >= a.rooms:
+            if rooms_left >= a.rooms:
                 break
+            if time.monotonic() >= deadline:
+                if visit_room is None or room.get("house") or o.get("house"):
+                    break
+                if budget_room is None:
+                    # Finish this room (reward, door) so its clip is whole,
+                    # as for the episode budget (review: a fight that ended
+                    # after the deadline left the room unfinished).
+                    print("time budget used; finishing the room", flush=True)
+                    budget_room = visit_room
             # Progress is a change of what is on screen: room, House area,
             # open screens, boon menu, pickups or lit doors (review: resetting
             # on every handled screen let an unchanged overlay hold forever).

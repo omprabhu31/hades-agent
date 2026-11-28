@@ -147,9 +147,11 @@ def test_a_broken_clip_stops_a_clip_requiring_run_at_the_next_poll(tmp_path, mon
     CLOCK[0] += 10
     rec.start_visit("A_Combat05")
     CLOCK[0] += 3 * runs.SEGMENT_S
-    rec.poll()  # hands the clip to the join worker
-    rec.wait_joins()
+    # The worker may finish before the first poll returns: either poll may
+    # report it (review: the assertion was racy).
     with pytest.raises(runs.ClipError, match="is broken"):
+        rec.poll()  # hands the clip to the join worker
+        rec.wait_joins()
         rec.poll()
 
 
@@ -342,3 +344,26 @@ def test_the_house_exit_press_keeps_its_segments_until_the_first_room(tmp_path, 
     assert "seg029.mp4" not in deleted  # covers the press at 1060
     rec.close()
     assert _rows(rec)[0]["start"] == 1060.0
+
+
+def test_a_capture_restart_after_a_door_press_marks_the_next_visit_as_broken(tmp_path, monkeypatch):
+    # Review (Codex): a capture that restarted between the House exit press
+    # and the first room left that visit marked whole.
+    rec = _recorder(tmp_path, monkeypatch)
+    rec.start_capture()
+    rec.cut_clip()  # the House exit
+    FakeCapture.made[0].running = False  # ffmpeg dies during the transition
+    CLOCK[0] += 3
+    rec.poll()  # restarts the capture
+    rec.start_visit("RoomOpening")
+    CLOCK[0] += 10
+    rec.close()
+    assert _rows(rec)[0]["gap"] and not _rows(rec)[0]["ok"]
+
+
+def test_no_footage_before_the_first_input_stops_a_clip_requiring_run(tmp_path, monkeypatch):
+    rec = _recorder(tmp_path, monkeypatch)
+    rec.require_clips = True
+    monkeypatch.setattr(FakeCapture, "wait_footage", lambda self, timeout=3.0: False, raising=False)
+    with pytest.raises(runs.ClipError, match="recorded nothing"):
+        rec.start_capture()

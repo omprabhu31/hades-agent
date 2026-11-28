@@ -4,7 +4,7 @@ import hashlib
 import re
 from pathlib import Path
 
-from agent.runs import RunRecorder
+from agent.runs import ClipError, RunRecorder
 
 
 def validate_run_name(name: str) -> None:
@@ -29,4 +29,6 @@ def require_episode_clip(record: dict, recorder: RunRecorder) -> None:
     if clip:
         if recorder.recording(clip) or recorder.verified.get(clip):
             return
-    raise RuntimeError(f"Episode {record['episode']} has no recorded clip in {recorder.dir}")
+    # ClipError, so the run ends with CLIP_FAILED and PPO withdraws its
+    # checkpoints (review: a plain RuntimeError escaped main).
+    raise ClipError(f"Episode {record['episode']} has no recorded clip in {recorder.dir}")

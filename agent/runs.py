@@ -77,7 +77,7 @@ def probe_video(path: Path, strict: bool = False, min_seconds: float = 0.0) -> b
     try:
         r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
                             "stream=codec_type:format=duration", "-of", "default=noprint_wrappers=1", str(path)],
-                           capture_output=True, text=True, timeout=20)
+                           capture_output=True, text=True, timeout=20, start_new_session=True)
     except subprocess.TimeoutExpired:
         return False
     except OSError:
@@ -101,7 +101,8 @@ def join_segments(segments: list[Path], out: Path) -> bool:
     listing.write_text("".join(f"file '{seg}'\n" for seg in segments))
     try:
         r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0",
-                            "-i", str(listing), "-c", "copy", str(out)], capture_output=True, timeout=60)
+                            "-i", str(listing), "-c", "copy", str(out)], capture_output=True, timeout=60,
+                           start_new_session=True)  # a terminal Ctrl-C must not cut the join (review)
         return r.returncode == 0 and not r.stderr.strip()
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -137,7 +138,10 @@ class SegmentCapture:
              "-g", str(frames), "-keyint_min", str(frames), "-sc_threshold", "0",
              "-f", "segment", "-segment_time", str(SEGMENT_S), "-reset_timestamps", "1", "-strftime", "1",
              str(self.folder / "%s.mp4")],
-            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            # Its own session: a terminal Ctrl-C reaches the runner, which
+            # then stops the capture cleanly, not ffmpeg mid-segment (review).
+            start_new_session=True)
 
     def alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
@@ -211,6 +215,7 @@ class RunRecorder:
         self._visit: dict | None = None  # the visit being recorded: index, room, start, path
         self._pending: list[dict] = []  # visits over, waiting for their last segment to close
         self._door_at: float | None = None  # last door use in the current visit, not yet confirmed
+        self._door_gap = False  # the capture restarted after that door use: the next visit has a hole
         self._visits = 0
         self._stopping = False
         # Runs whose episodes must have clips (evaluation, PPO) set this from
@@ -226,9 +231,12 @@ class RunRecorder:
         if not self.clips or self._stopping:
             return
         if self._capture is not None and not self._capture.alive():
-            # ffmpeg died mid-run: the visits it covered have a hole.
+            # ffmpeg died mid-run: the visits it covered have a hole, and so
+            # does the visit a pending door press will open (review).
             for visit in ([self._visit] if self._visit else []) + self._pending:
                 visit["gap"] = True
+            if self._door_at is not None:
+                self._door_gap = True
             self._capture = None
         if self._capture is None:
             self._capture = SegmentCapture(self.dir / "clips" / "segments" / f"g{len(self._captures) + 1}")
@@ -241,12 +249,16 @@ class RunRecorder:
         before the first footage)."""
         self._ensure_capture()
         if self._capture is not None and hasattr(self._capture, "wait_footage"):
-            self._capture.wait_footage()
+            if not self._capture.wait_footage() and self.require_clips:
+                # No footage before the first input: the first room's entry
+                # would be missing from its clip (review).
+                raise ClipError(f"The screen capture recorded nothing in {self.dir}")
 
     def _open(self, room: str | None, at: float) -> None:
         self._visits += 1
-        self._visit = {"index": self._visits, "room": room, "start": at, "gap": False,
+        self._visit = {"index": self._visits, "room": room, "start": at, "gap": self._door_gap,
                        "path": self.dir / "clips" / f"room_{self._visits:04d}.mp4"}
+        self._door_gap = False
 
     def _close(self, at: float, partial: bool) -> None:
         if self._visit is not None:

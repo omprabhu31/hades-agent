@@ -175,8 +175,9 @@ def test_live_ppo_writes_no_final_checkpoint_if_the_last_clip_breaks_while_finis
 def test_live_ppo_stops_if_the_episode_clip_is_missing(tmp_path, macro_fakes, monkeypatch):
     checkpoint, events = macro_fakes
     monkeypatch.setattr(FakeClip, "alive", lambda _self: False)  # ffmpeg died
-    with pytest.raises(RuntimeError, match="no recorded clip"):
-        train_ppo.main([str(checkpoint), "--episodes", "1", "--device", "cpu", "--speed", "3"])
+    # Review (Codex): the missing clip ends the run with CLIP_FAILED, not an
+    # exception, so the cleanup and checkpoint withdrawal run.
+    assert train_ppo.main([str(checkpoint), "--episodes", "1", "--device", "cpu", "--speed", "3"]) == run_agent.CLIP_FAILED
     run, = (tmp_path / "runs").iterdir()
     assert (run / "episodes.jsonl").is_file()
     assert not (run / "train.jsonl").exists()

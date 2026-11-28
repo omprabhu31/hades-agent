@@ -2172,3 +2172,22 @@ def test_every_press_in_a_capped_walk_lasts_at_least_the_floor(monkeypatch, spee
     macro.walk_to(20.0, 150.0, radius=10, timeout=4.0)
     lengths = [end - start for start, end in presses if end is not None]
     assert lengths and min(lengths) >= MIN_PRESS_S - 1e-9, min(lengths)
+
+
+def test_a_time_budget_used_up_finishes_the_room_before_stopping(monkeypatch, tmp_path):
+    # Review (Codex): a fight that ended after --max-minutes left the room
+    # (reward, door) unfinished; the run now finishes it and stops at the
+    # next room.
+    import scripts.run_agent as ra
+    calls = {"n": 0}
+
+    def monotonic():
+        calls["n"] += 1
+        return 0.0 if calls["n"] == 1 else 1e6  # the deadline passes at once
+
+    monkeypatch.setattr(ra.time, "monotonic", monotonic)
+    frames = [(100, _scene("A_Combat24", 8, [])), (200, _scene("A_Combat24", 8, [])),
+              (300, _scene("A_Combat05", 9, [])), (400, _scene("A_Combat05", 9, []))]
+    _, printed = _run_loop_on(monkeypatch, tmp_path, frames)
+    assert "time budget used; finishing the room" in printed
+    assert printed.count("new_visit") == 2, printed  # it went on into the next room, then stopped
