@@ -91,6 +91,8 @@ MAX_DOOR_FAILURES = 6  # per room, before the run stops itself
 # Out of combat, no room may hold the run longer than this (live 2026-11-27:
 # 13 minutes walking for one unreachable pickup in A_Combat08A).
 ROOM_STALL_S = 240.0
+DIALOG_CLICKS_BEFORE_CHOICE = 6
+DIALOG_TOP_CHOICE = (960, 813)  # 1920x1080 UI: the first option of a three-choice dialogue (live probe)
 
 def policy_episode(policy):
     """Default combat episode: step the env with a policy acting on raw_obs.
@@ -208,6 +210,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
         env = HadesCombatEnv(bridge, c, window_size=(bounds.width, bounds.height), config=combat_cfg)
         macro = Macro(bridge, c, bounds)
         stall_place, stall_since = None, time.monotonic()
+        dialog_clicks = 0
         while True:
             if not running_game_pids():
                 print("Hades exited; stopping", flush=True)
@@ -398,12 +401,22 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                 while time.monotonic() - t0 < 4.0 and (bridge.policy_obs() or {}).get("boonMenu"):
                     time.sleep(0.2)
                 continue
+            if "Dialog" not in (o.get("screens") or ()):
+                dialog_clicks = 0
             if o.get("screens"):
                 # Dialogue advances with a left click (verified live); other
                 # overlays are logged so they can be handled explicitly later.
                 print("screen open", o["screens"], flush=True)
                 if "Dialog" in o["screens"]:
-                    macro.click_ui(1150, 850)  # on the text box, away from choices
+                    dialog_clicks += 1
+                    if dialog_clicks > DIALOG_CLICKS_BEFORE_CHOICE and dialog_clicks % 2 == 0:
+                        # Still open after several text-box clicks: a choice
+                        # is waiting (Sisyphus: Healing / Darkness / Obol).
+                        # The bridge does not export the choices yet; take
+                        # the top one (live 2026-11-28: 74 clicks on the box).
+                        macro.click_ui(*DIALOG_TOP_CHOICE)
+                    else:
+                        macro.click_ui(1150, 850)  # on the text box, away from choices
                 else:
                     macro.interact()
                 time.sleep(0.8)
