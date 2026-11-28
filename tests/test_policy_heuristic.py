@@ -691,3 +691,13 @@ def test_skirt_state_resets_when_its_plate_is_disabled():
                     {"name": "SpikeTrap", "x": 900, "y": 900, "disabled": False}]
     policy.act(obs)
     assert policy._skirt is None and policy._skirt_commit == 0 and not policy._skirt_trail
+
+
+def test_a_walled_dodge_step_does_not_bypass_the_skirt_commitment():
+    policy = HeuristicPolicy()
+    policy._walk_cue, policy._failed_moves = ("cue",), {3}  # north is a known wall this cue
+    policy.reflex_movement = True
+    policy._skirt, policy._skirt_commit = (1, (200.0, 200.0)), 4
+    obs = {"traps": [{"name": "SpikeTrap", "x": 200, "y": 200, "disabled": False}]}
+    move = policy._keep_off_traps(3, (0.0, 0.0), obs)
+    assert move != 3  # the commitment's detour, not the walled step

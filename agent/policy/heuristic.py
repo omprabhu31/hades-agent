@@ -617,7 +617,8 @@ class HeuristicPolicy:
                 self._skirt_commit = SKIRT_COMMIT
         # A dodge or escape whose own step is trap-clear is not overridden
         # by the commitment (review).
-        reflex_clear = self.reflex_movement and movement != 0 and not inside(*step(movement - 1))
+        reflex_clear = (self.reflex_movement and movement != 0 and movement not in walled
+                        and not inside(*step(movement - 1)))  # and not a known wall (review)
         committed = self._skirt is not None and self._skirt_commit > 0 and movement != 0 and not reflex_clear
         if committed:
             self._skirt_commit -= 1
