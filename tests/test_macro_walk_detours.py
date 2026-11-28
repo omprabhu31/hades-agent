@@ -1469,3 +1469,48 @@ def test_an_old_frame_does_not_start_a_confirmed_step(monkeypatch):
     monkeypatch.setattr(driver.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + max(s, 0.01)))
     macro.walk_to(0.0, 300.0, radius=40, timeout=0.5)
     assert all(m is None for m in sent)
+
+
+@pytest.mark.parametrize("speed, rate", [(1.0, 540.0), (3.0, 1620.0)])
+def test_a_wall_near_a_trap_is_sidestepped_far_enough_to_pass(monkeypatch, speed, rate):
+    # Review (Antigravity): near traps a 0.3 s sidestep allowed one or two
+    # confirmed steps (about 54 units), and he ping-ponged on a 120-unit wall.
+    import math
+    import time as real_time
+    import types
+    import agent.macro.driver as driver
+    from agent.macro.rules import _SECTORS
+    plate = (100.0, 260.0)  # south of the wall's open end: a sidestep south comes within reach of it
+    state = {"clock": 0.0, "pos": [0.0, 0.0], "held": None, "frame": 0, "closest": math.inf}
+
+    def blocked(x, y):
+        return 80.0 <= x <= 100.0 and -400.0 <= y <= 60.0  # a wall across the way; only the south end is open
+
+    def latest():
+        state["frame"] = int(state["clock"] / (0.05 / speed))
+        return types.SimpleNamespace(frame=state["frame"], t=real_time.time(), data={"speed": speed, "obs": {
+            "hero": {"x": state["pos"][0], "y": state["pos"][1]},
+            "traps": [{"name": "SpikeTrap", "x": plate[0], "y": plate[1], "disabled": False}]}})
+
+    macro = Macro.__new__(Macro)
+    macro.bridge = type("Bridge", (), {"latest_obs": property(lambda self: latest())})()
+    macro.c = type("C", (), {"apply": lambda self, a: state.__setitem__("held", a.movement),
+                             "tap": lambda self, *a, **kw: None})()
+
+    def sleep(dt):
+        dt = max(dt, 0.001)
+        n = max(1, int(dt / 0.001))
+        for _ in range(n):
+            state["clock"] += dt / n
+            if state["held"] is not None:
+                k = _SECTORS.index(state["held"])
+                nx = state["pos"][0] + math.cos(k * math.pi / 4) * rate * dt / n
+                ny = state["pos"][1] - math.sin(k * math.pi / 4) * rate * dt / n
+                if not blocked(nx, ny):
+                    state["pos"] = [nx, ny]
+            state["closest"] = min(state["closest"], math.dist(state["pos"], plate))
+
+    monkeypatch.setattr(driver.time, "monotonic", lambda: state["clock"])
+    monkeypatch.setattr(driver.time, "sleep", sleep)
+    assert macro.walk_to(300.0, 0.0, radius=40, timeout=10.0), state["pos"]
+    assert state["closest"] > 100

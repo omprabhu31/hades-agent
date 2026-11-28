@@ -27,6 +27,7 @@ TRAIL_SHARE = 0.5  # walk_planned: share of the budget a trail may use before th
 WALK_UNCHECKED = 90.0  # walk_to: units a held key may carry the hero past its frame's receipt
 WALK_REACH = WALK_UNCHECKED + 70.0  # walk_to: a held key's reach before the next decision (plus the guard's step)
 WALK_REACH_MARGIN = 20.0  # walk_to: margin round a trap zone for that reach
+SIDESTEP_CONFIRMED = 6  # walk_to: confirmed steps in a sidestep near traps (about 0.3 s of walking)
 WALK_FASTEST = 760.0  # walk_to: hero units per game second at the fastest walk (540, +40% boons)
 TRAIL_FAIL_COOLDOWN = 10.0  # s: a trail leg that stalled is avoided this long, then tried again
 
@@ -282,8 +283,14 @@ class Macro:
                         # in short inputs each on a fresh frame (review).
                         sign = 1 if (stalls % 2 == 0) else -1
                         side = world_dir_to_movement(-sign * (y - hy), sign * (x - hx))
+                        # 0.3 s of game time on open floor; near traps, where each
+                        # input is a confirmed step, as many steps as that covers
+                        # (review: the time limit allowed one or two, and he
+                        # ping-ponged on a wall wider than 50 units).
                         side_end = time.monotonic() + 0.3 / max(1.0, seen["speed"])
-                        while time.monotonic() < min(side_end, deadline):
+                        side_steps = 0
+                        while time.monotonic() < deadline and (
+                                time.monotonic() < side_end or 0 < side_steps < SIDESTEP_CONFIRMED):
                             sobs = fresh()
                             if sobs is None:
                                 continue
@@ -295,7 +302,12 @@ class Macro:
                                 break
                             if math.hypot(x - sx, y - sy) <= radius:
                                 return True  # arrived while stepping aside (review)
-                            step(_off_traps(side, sobs, sx, sy, exit_state), sobs, sx, sy, min(side_end, deadline))
+                            step(_off_traps(side, sobs, sx, sy, exit_state), sobs, sx, sy,
+                                 deadline if seen["confirmed"] else min(side_end, deadline))
+                            if seen["confirmed"]:
+                                side_steps += 1
+                            elif side_steps:
+                                break  # out of reach of traps again: back to the time limit
                         stalls += 1
                         stall_t = time.monotonic()
                         last_d = None  # measure progress afresh from the new position
