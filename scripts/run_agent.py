@@ -151,7 +151,7 @@ def policy_episode(policy):
 
 
 def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
-         extra_meta=None, extra_configs=None, on_episode_end=None) -> int:
+         extra_meta=None, extra_configs=None, on_episode_end=None, require_clips: bool = False) -> int:
     """Macro loop. Callers (eval, PPO) may inject a policy or a whole
     episode function, extra run metadata/configs, and a per-episode callback
     on_episode_end(record, recorder). Defaults reproduce the heuristic run."""
@@ -189,6 +189,7 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
     configs = {"combat": asdict(combat_cfg), **configs, **(extra_configs or {})}
     rec = RunRecorder(a.name, args={**vars(a), "policy": policy_name or "custom", **(extra_meta or {})},
                       configs=configs, seed=a.seed, bridge_log=str(bridge.path), clips=not a.no_clips)
+    rec.require_clips = require_clips and not a.no_clips  # evaluation and PPO, from the start (review)
     print("run dir", rec.dir, flush=True)
 
     walking: dict = {}
@@ -271,7 +272,9 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         close_retries = 0  # further Esc to the same opening
         visit_room = None  # (name, depth) of the room being visited
         tried_npcs: dict = {}
+        rec.start_capture()  # one capture for the whole run, before the House exit (review)
         while True:
+            rec.poll()  # join finished room clips; raises for a broken one when clips are required
             if not running_game_pids():
                 print("Hades exited; stopping", flush=True)
                 break
@@ -574,7 +577,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 door = macro.take_door(budget=max(0.0, ROOM_STALL_S - (time.monotonic() - stall_since)))
                 print("door", door and door.get("reward"), flush=True)
                 if door is not None:
-                    rec.cut_clip()  # the next room's clip starts during the transition
+                    rec.cut_clip()  # the next room's clip will start here once the new room is seen
                 if door is None:
                     # Could not reach the exit. Give up rather than loop for
                     # minutes (live 2026-11-26: 26 attempts in one room).

@@ -63,6 +63,7 @@ def main(argv: list[str] | None = None) -> int:
 
     status = run_live(
         args, episode_fn=collect_episode, on_episode_end=update_after_recording, policy_name="actor-critic-ppo",
+        require_clips=True,
         extra_meta={**reference, "device": str(device), "checkpoint_every": args.checkpoint_every,
                     "dataset": {"source": "online", "unit": "combat room", "on_policy": True}},
         extra_configs={"policy": asdict(policy.config), "ppo": asdict(config)},

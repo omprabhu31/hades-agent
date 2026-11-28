@@ -8,17 +8,21 @@ Every training or evaluation run gets its own directory, runs/<stamp>-<name>/:
   summary.json         aggregates, rewritten after every episode
   clips/room_NNNN.mp4  screen recording of each room visit, from the door
                        into the room to the door out (combat, reward, door);
-                       each episode's "clip" names the visit it happened in
-  clips/ep_NNNN.mp4    a combat-only clip, when no visit clip is running
-  clips.jsonl          one line per room clip: its room, whether it checked out (clean
-                       ffmpeg exit, a video stream) and whether the run stopped
-                       before the visit ended (partial)
+                       each episode's "clip" names the visit it happened in.
+                       One capture runs for the whole run in 2 s segments
+                       (clips/segments/, deleted once used); a visit's clip is
+                       joined from the segments between its confirmed room
+                       boundaries, with up to a segment of slack either side
+  clips.jsonl          one line per room clip: its room, start and end (wall
+                       time), whether it checked out (a video stream), and
+                       whether the run stopped before the visit ended (partial)
 `python -m scripts.compare_runs` tabulates runs side by side.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import platform
 import subprocess
@@ -57,38 +61,78 @@ def _sha256(path: Path) -> str | None:
         return None
 
 
-class ClipRecorder:
-    """Records the screen with ffmpeg while Hades is frontmost.
+SEGMENT_S = 2.0  # capture segment length; a clip's boundaries are this coarse
 
-    The whole display is captured (the game covers it during a run), the
-    menu bar cropped off, downscaled to 960 px wide at 15 fps.
+
+def probe_video(path: Path, strict: bool = False) -> bool:
+    """The file holds a video stream (ffprobe). A probe that errors or times
+    out fails; with no ffprobe installed only `strict` runs fail (review)."""
+    if not path.is_file() or path.stat().st_size == 0:
+        return False
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                            "stream=codec_type", "-of", "csv=p=0", str(path)],
+                           capture_output=True, text=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        return False
+    except OSError:
+        return not strict
+    return r.returncode == 0 and "video" in r.stdout
+
+
+def join_segments(segments: list[Path], out: Path) -> bool:
+    """Concatenate finished segments into one clip without re-encoding."""
+    if not segments:
+        return False
+    listing = out.with_suffix(".txt")
+    listing.write_text("".join(f"file '{seg}'\n" for seg in segments))
+    try:
+        r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0",
+                            "-i", str(listing), "-c", "copy", str(out)], capture_output=True, timeout=60)
+        return r.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    finally:
+        listing.unlink(missing_ok=True)
+
+
+class SegmentCapture:
+    """Records the screen with ffmpeg for the whole run, in SEGMENT_S pieces
+    named by the wall time they start (local time, to the second).
+
+    The whole display is captured (the game covers it during a run), the menu
+    bar cropped off, downscaled to 960 px wide at 15 fps, a key frame every
+    segment. One capture, never two: a second screen capture started while
+    one runs records nothing on this Mac (measured 2026-11-28).
     """
 
-    def __init__(self, path: Path) -> None:
-        self.path = path
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
         self.proc: subprocess.Popen | None = None
         self.returncode: int | None = None
 
     def start(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.folder.mkdir(parents=True, exist_ok=True)
+        frames = int(15 * SEGMENT_S)
         self.proc = subprocess.Popen(
             ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
              "-f", "avfoundation", "-capture_cursor", "1", "-framerate", "30",
              "-i", "Capture screen 0:none",
              "-vf", "crop=iw:ih-66:0:66,scale=960:-2,fps=15",
              "-c:v", "libx264", "-preset", "ultrafast", "-crf", "30", "-pix_fmt", "yuv420p",
-             str(self.path)],
+             "-g", str(frames), "-keyint_min", str(frames), "-sc_threshold", "0",
+             "-f", "segment", "-segment_time", str(SEGMENT_S), "-reset_timestamps", "1", "-strftime", "1",
+             str(self.folder / "%Y%m%d-%H%M%S.mp4")],
             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def alive(self) -> bool:
-        """ffmpeg is still recording."""
         return self.proc is not None and self.proc.poll() is None
 
     def stop(self) -> None:
         if self.proc is None:
             return
         try:
-            self.proc.communicate(b"q", timeout=10)  # 'q' lets ffmpeg finalise the mp4
+            self.proc.communicate(b"q", timeout=10)  # 'q' lets ffmpeg finish the last segment
         except (subprocess.TimeoutExpired, ValueError, OSError):
             self.proc.kill()
             try:
@@ -98,22 +142,15 @@ class ClipRecorder:
         self.returncode = self.proc.returncode
         self.proc = None
 
-    def verify(self, strict: bool = False) -> bool:
-        """A finished clip: ffmpeg exited cleanly and the file holds video
-        (review: a partial mp4 from an ffmpeg that died was accepted). A probe
-        that errors or times out fails; with no ffprobe installed only a run
-        that requires clips (`strict`) fails (review)."""
-        if self.returncode != 0 or not self.path.is_file() or self.path.stat().st_size == 0:
-            return False
-        try:
-            r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                                "stream=codec_type", "-of", "csv=p=0", str(self.path)],
-                               capture_output=True, text=True, timeout=20)
-        except subprocess.TimeoutExpired:
-            return False
-        except OSError:
-            return not strict
-        return r.returncode == 0 and "video" in r.stdout
+    def segments(self) -> list[tuple[float, Path]]:
+        """(start wall time, path), oldest first."""
+        rows = []
+        for path in self.folder.glob("*.mp4"):
+            try:
+                rows.append((time.mktime(time.strptime(path.stem, "%Y%m%d-%H%M%S")), path))
+            except ValueError:
+                continue
+        return sorted(rows)
 
 
 class RunRecorder:
@@ -139,123 +176,157 @@ class RunRecorder:
             for sub in ("agent", "scripts", "mod", "environment.yml"):
                 tar.add(ROOT / sub, arcname=sub,
                         filter=lambda ti: None if "__pycache__" in ti.name else ti)
-        self._clip: ClipRecorder | None = None
-        self._visit_clip: ClipRecorder | None = None
-        self._visit_room: str | None = None
+        self._capture: SegmentCapture | None = None
+        self._visit: dict | None = None  # the visit being recorded: index, room, start, path
+        self._pending: list[dict] = []  # visits over, waiting for their last segment to close
+        self._door_at: float | None = None  # last door use in the current visit, not yet confirmed
         self._visits = 0
-        # Set by runs whose episodes must have clips (evaluation, PPO): a visit
-        # clip that turns out broken when it is finished then stops the run.
+        self._stopping = False
+        # Runs whose episodes must have clips (evaluation, PPO) set this from
+        # the start (review): a clip that does not check out then stops the
+        # run, and main() reports CLIP_FAILED.
         self.require_clips = False
         self.clip_failures: list[str] = []
-        self.verified: dict[str, bool] = {}  # finished clips (relative path) -> checked out
+        self.verified: dict[str, bool] = {}  # joined clips (relative path) -> checked out
 
-    def _stop_and_verify(self, clip) -> bool:
-        clip.stop()
-        check = getattr(clip, "verify", None)
-        if check is None:
-            return clip.path.is_file() and clip.path.stat().st_size > 0
-        return bool(check(strict=self.require_clips))
+    # -- capture --------------------------------------------------------------
 
-    def _finish(self, clip, room: str | None, partial: bool) -> bool:
-        """Stop and check one visit clip; record it in clips.jsonl."""
-        ok = self._stop_and_verify(clip)
-        rel = str(clip.path.relative_to(self.dir))
-        self.verified[rel] = ok
-        with open(self.dir / "clips.jsonl", "a") as f:
-            f.write(json.dumps({"clip": rel, "room": room, "ok": ok, "partial": partial,
-                                "time": datetime.now(timezone.utc).isoformat()}) + "\n")
-        if not ok:
-            self.clip_failures.append(rel)
-        return ok
+    def _ensure_capture(self) -> None:
+        if not self.clips or self._stopping:
+            return
+        if self._capture is not None and not self._capture.alive():
+            # ffmpeg died mid-run: the visits it covered have a hole.
+            for visit in ([self._visit] if self._visit else []) + self._pending:
+                visit["gap"] = True
+            self._capture = None
+        if self._capture is None:
+            self._capture = SegmentCapture(self.dir / "clips" / "segments")
+            self._capture.start()
 
-    def _new_visit_clip(self, room: str | None) -> None:
-        if self.clips:
-            self._visits += 1
-            self._visit_clip = ClipRecorder(self.dir / "clips" / f"room_{self._visits:04d}.mp4")
-            self._visit_room = room
-            self._visit_clip.start()
+    def start_capture(self) -> None:
+        """Start the run's capture before anything happens (review: the House
+        exit and the first chamber's entry were before the first clip)."""
+        self._ensure_capture()
 
-    def _end_current(self, partial: bool) -> bool:
-        """Finish the running visit clip. The recorder keeps it until it is
-        finished, so an interrupt during the stop still leaves it to close()
-        (review)."""
-        clip = self._visit_clip
-        if clip is None:
-            return True
-        ok = self._finish(clip, self._visit_room, partial)
-        self._visit_clip, self._visit_room = None, None
-        return ok
+    # -- visits ---------------------------------------------------------------
+
+    def _open(self, room: str | None, at: float) -> None:
+        self._visits += 1
+        self._visit = {"index": self._visits, "room": room, "start": at, "gap": False,
+                       "path": self.dir / "clips" / f"room_{self._visits:04d}.mp4"}
+
+    def _close(self, at: float, partial: bool) -> None:
+        if self._visit is not None:
+            self._visit.update(end=at, partial=partial)
+            self._pending.append(self._visit)
+            self._visit = None
 
     def start_visit(self, room: str) -> None:
-        """A room visit begins. Its clip normally began already, when the last
-        door was used (cut_clip), so the arrival is on it: the room is only
-        named here. Otherwise (the first room, a door the runner did not take)
-        the last clip ends and a new one starts. Clips cover the whole visit,
-        walking, rewards and doors included (user, 2026-11-28: clips that
-        stopped with combat hid where he got stuck)."""
-        if self._visit_clip is not None and self._visit_room is None:
-            self._visit_room = room  # cut at the door: this is its room
-            return
-        ok = self._end_current(partial=False)
-        self._new_visit_clip(room)
-        self._check(ok)
+        """A new room visit is confirmed (its room is on screen). The last
+        visit ends, and this one starts, at the last door use if there was
+        one (so the transition and the entry belong to this room), else now.
+        Splitting only here, never at a door press that may have missed, keeps
+        a visit in one clip (review). Clips cover the whole visit (user,
+        2026-11-28: clips that stopped with combat hid where he got stuck)."""
+        self._ensure_capture()
+        at = self._door_at if self._door_at is not None else time.time()
+        self._door_at = None
+        self._close(at, partial=False)
+        if self.clips:
+            self._open(room, at)
+        self.poll()
 
     def cut_clip(self) -> None:
-        """The door was used: end this room's clip and start the next one now,
-        during the transition, so the next room's entry is on its own clip
-        (review: started on the first frame of the next room, the entry fell
-        between clips). Two screen captures cannot overlap on this Mac
-        (measured 2026-11-28: a second ffmpeg recorded nothing), so the stop
-        (about 0.5 s) comes first, while the door transition plays."""
-        if self._visit_clip is None:
-            return
-        ok = self._end_current(partial=False)
-        self._new_visit_clip(None)
-        self._check(ok)
-
-    def _check(self, ok: bool) -> None:
-        if not ok and self.require_clips:
-            raise RuntimeError(f"Room clip {self.clip_failures[-1]} is broken in {self.dir}")
-
-    def recording(self, clip: str) -> bool:
-        """`clip` (relative to the run) is the visit clip still being recorded
-        and its ffmpeg is still running."""
-        live = self._visit_clip
-        return (live is not None and str(live.path.relative_to(self.dir)) == clip
-                and bool(getattr(live, "alive", lambda: False)()))
+        """The door was used: remember when. The split itself waits for the
+        next room (start_visit), as the press may not have taken."""
+        self._door_at = time.time()
 
     def end_visit(self, partial: bool = False) -> None:
-        """End the visit clip. `partial`: the run stopped before the visit was
-        over (an episode budget or a stop), so it may end before the door."""
-        ok = self._end_current(partial)
-        if not partial:
-            self._check(ok)
+        """The visit is over without a new room (the House after a death, or
+        the end of the run when `partial`)."""
+        self._door_at = None
+        self._close(time.time(), partial)
+        self.poll()
+
+    def poll(self) -> None:
+        """Join the clips of finished visits whose footage is complete: a
+        segment starting after their end exists (or the capture has stopped).
+        Raises for a broken clip when clips are required."""
+        if self._capture is not None and not self._capture.alive() and not self._stopping:
+            self._ensure_capture()
+        if not self._pending:
+            self._prune()
+            return
+        segments = self._capture.segments() if self._capture is not None else []
+        done = []
+        for visit in self._pending:
+            closed = (self._capture is None or self._stopping
+                      or any(start > visit["end"] + SEGMENT_S for start, _ in segments))
+            if closed:
+                self._join(visit, segments)
+                done.append(visit)
+        self._pending = [v for v in self._pending if v not in done]
+        self._prune()
+        failed = [v for v in done if not self.verified.get(self._rel(v["path"]))]
+        if failed and self.require_clips:
+            raise RuntimeError(f"Room clip {self._rel(failed[0]['path'])} is broken in {self.dir}")
+
+    def _rel(self, path: Path) -> str:
+        return str(path.relative_to(self.dir))
+
+    def _join(self, visit: dict, segments: list[tuple[float, Path]]) -> None:
+        # A segment holds [its start, the next one's start); keep those that
+        # overlap the visit, with a segment of slack either side.
+        chosen = []
+        for i, (start, path) in enumerate(segments):
+            end = segments[i + 1][0] if i + 1 < len(segments) else math.inf
+            if end >= visit["start"] - SEGMENT_S and start <= visit["end"] + SEGMENT_S:
+                chosen.append(path)
+        ok = (not visit.get("gap") and join_segments(chosen, visit["path"])
+              and probe_video(visit["path"], strict=self.require_clips))
+        rel = self._rel(visit["path"])
+        self.verified[rel] = ok
+        if not ok:
+            self.clip_failures.append(rel)
+        with open(self.dir / "clips.jsonl", "a") as f:
+            f.write(json.dumps({"clip": rel, "room": visit["room"], "start": round(visit["start"], 2),
+                                "end": round(visit["end"], 2), "ok": ok, "partial": visit.get("partial", False),
+                                "gap": visit.get("gap", False), "segments": len(chosen),
+                                "time": datetime.now(timezone.utc).isoformat()}) + "\n")
+
+    def _prune(self) -> None:
+        """Delete segments no visit can still need."""
+        if self._capture is None:
+            return
+        keep_from = min([v["start"] for v in ([self._visit] if self._visit else []) + self._pending],
+                        default=time.time()) - 2 * SEGMENT_S
+        segments = self._capture.segments()
+        for i, (start, path) in enumerate(segments[:-1]):  # never the one being written
+            if segments[i + 1][0] < keep_from:
+                path.unlink(missing_ok=True)
+
+    def recording(self, clip: str) -> bool:
+        """`clip` belongs to the current or a waiting visit and the capture
+        is running."""
+        visits = ([self._visit] if self._visit else []) + self._pending
+        return (self._capture is not None and self._capture.alive()
+                and any(self._rel(v["path"]) == clip and not v.get("gap") for v in visits))
 
     def broken_episode_clips(self) -> list[str]:
-        """Clips named by episodes that did not check out once finished (or
-        were never finished)."""
-        return [e["clip"] for e in self.episodes if e.get("clip") and not self.verified.get(e["clip"])]
+        """Clips named by episodes, or room clips, that did not check out."""
+        named = [e["clip"] for e in self.episodes if e.get("clip") and not self.verified.get(e["clip"])]
+        return sorted(set(named) | (set(self.clip_failures) if self.require_clips else set()))
 
     def abort_episode(self) -> None:
-        """An episode that did not start (combat reset timed out): stop only
-        its own clip; the visit clip goes on (review)."""
-        if self._clip is not None:
-            self._clip.stop()
-            self._clip = None
+        """An episode that did not start (combat reset timed out): nothing to
+        stop, the room's recording goes on (review)."""
 
     def start_episode(self, index: int) -> None:
-        if self.clips and self._visit_clip is None:
-            self._clip = ClipRecorder(self.dir / "clips" / f"ep_{index:04d}.mp4")
-            self._clip.start()
-            self._t0 = time.time()
+        self._t0 = time.time()
 
     def end_episode(self, record: dict) -> None:
-        if self._clip is not None:
-            record["clip"] = str(self._clip.path.relative_to(self.dir))
-            self.verified[record["clip"]] = self._stop_and_verify(self._clip)
-            self._clip = None
-        elif self._visit_clip is not None:
-            record["clip"] = str(self._visit_clip.path.relative_to(self.dir))
+        if self._visit is not None:
+            record["clip"] = self._rel(self._visit["path"])
         self.episodes.append(record)
         with open(self.dir / "episodes.jsonl", "a") as f:
             f.write(json.dumps(record) + "\n")
@@ -281,12 +352,23 @@ class RunRecorder:
         (self.dir / "summary.json").write_text(json.dumps(summary, indent=1))
 
     def close(self) -> None:
-        """Never raises: it runs in the cleanup before the speed is restored.
-        A broken last clip is still recorded in clips.jsonl."""
-        if self._clip is not None:
-            self._clip.stop()
-            self._clip = None
+        """Stop the capture and join the last clips. Never raises for a broken
+        clip (it runs in the cleanup before the speed is restored); a Ctrl-C
+        during the stop gets one bounded retry, so ffmpeg is not left running
+        (review)."""
+        self._close(time.time(), partial=True)
+        self._stopping = True
+        if self._capture is not None:
+            try:
+                self._capture.stop()
+            except KeyboardInterrupt:
+                self._capture.stop()
+                raise
         try:
-            self.end_visit(partial=True)
+            require, self.require_clips = self.require_clips, False
+            try:
+                self.poll()
+            finally:
+                self.require_clips = require
         except Exception as e:  # noqa: BLE001 - cleanup must go on (rule 6)
-            print("could not finish the last room clip:", e, flush=True)
+            print("could not finish the last room clips:", e, flush=True)

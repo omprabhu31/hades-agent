@@ -64,6 +64,7 @@ def main(argv: list[str] | None = None) -> int:
             env.close()
 
     return run_live(args, episode_fn=evaluate_episode, on_episode_end=require_episode_clip, policy_name="actor-critic",
+                    require_clips=True,
                     extra_meta={**reference, "device": str(device), "greedy": args.greedy, "unstick": not args.no_unstick},
                     extra_configs={"policy": asdict(policy.config)})
 

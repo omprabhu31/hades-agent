@@ -325,7 +325,7 @@ def _run_loop_on(monkeypatch, tmp_path, frames, rec=None, env=None):
     monkeypatch.setattr("builtins.print", lambda *a, **k: printed.append(" ".join(map(str, a))))
     args = types.SimpleNamespace(max_minutes=1, rooms=99, runs=0, speed=1.0, max_episodes=0, seed=0)
     rec = rec or types.SimpleNamespace(dir=tmp_path, start_visit=lambda room: None, end_visit=lambda: None,
-                                       cut_clip=lambda: None)
+                                       cut_clip=lambda: None, start_capture=lambda: None, poll=lambda: None)
     ra._loop(args, Bridge(), rec, None, None, None)
     return calls, printed
 
@@ -793,7 +793,7 @@ def test_a_combat_reset_timeout_in_the_run_loop_keeps_the_room_clip(monkeypatch,
                                 end_visit=lambda: calls.append("end_visit"), cut_clip=lambda: calls.append("cut"),
                                 start_episode=lambda i: calls.append("start_episode"),
                                 abort_episode=lambda: calls.append("abort_episode"),
-                                close=lambda: calls.append("close"))
+                                close=lambda: calls.append("close"), start_capture=lambda: None, poll=lambda: None)
     fight = _scene("A_Combat24", 8, [])
     fight["room"]["combat"] = True
     frames = [(100, fight), (200, _scene("A_Combat24", 8, []))]
@@ -806,7 +806,8 @@ def test_the_run_loop_records_one_clip_per_room_visit_and_none_in_the_house(monk
     import types
     calls = []
     rec = types.SimpleNamespace(dir=tmp_path, start_visit=lambda room: calls.append(("start", room)),
-                                end_visit=lambda: calls.append(("end",)), cut_clip=lambda: calls.append(("cut",)))
+                                end_visit=lambda: calls.append(("end",)), cut_clip=lambda: calls.append(("cut",)),
+                                start_capture=lambda: None, poll=lambda: None)
     house = _scene("DeathArea", None, [])
     house["room"]["house"] = True
     frames = [(100, _scene("A_Combat24", 8, [])), (150, _scene("A_Combat24", 8, [])),

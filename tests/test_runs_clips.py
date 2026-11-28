@@ -1,224 +1,253 @@
-"""Room-visit clips: one per visit, and each episode names the clip it is on."""
-import agent.runs as runs
-
-
+"""Room-visit clips: one capture for the run, cut at confirmed room boundaries."""
 import json
+import subprocess
 
 import pytest
 
+import agent.runs as runs
 from agent.learn.records import require_episode_clip
 
 
-class FakeClip:
-    started: list = []
-    events: list = []
-    good = True  # what verify() reports once stopped
+class FakeCapture:
+    """Segments every SEGMENT_S of the fake clock from the start; the newest
+    one is still being written."""
+    made: list = []
 
-    def __init__(self, path):
-        self.path, self.running = path, False
+    def __init__(self, folder):
+        self.folder, self.running, self.t0 = folder, False, None
+        FakeCapture.made.append(self)
 
     def start(self):
-        self.running = True
-        FakeClip.started.append(self)
-        FakeClip.events.append(("start", self.path.name))
+        self.running, self.t0 = True, CLOCK[0]
 
     def alive(self):
         return self.running
 
     def stop(self):
         self.running = False
-        FakeClip.events.append(("stop", self.path.name))
 
-    def verify(self, strict=False):
-        return FakeClip.good
+    def segments(self):
+        if self.t0 is None:
+            return []
+        n = int((CLOCK[0] - self.t0) // runs.SEGMENT_S) + 1
+        return [(self.t0 + i * runs.SEGMENT_S, self.folder / f"seg{i:03d}.mp4") for i in range(n)]
 
 
-def _recorder(tmp_path, monkeypatch, clips=True):
-    FakeClip.started, FakeClip.events, FakeClip.good = [], [], True
+CLOCK = [1000.0]
+JOINED: list = []
+
+
+def _recorder(tmp_path, monkeypatch, clips=True, good=True):
+    FakeCapture.made, JOINED[:] = [], []
+    CLOCK[0] = 1000.0
     monkeypatch.setattr(runs, "RUNS", tmp_path)
-    monkeypatch.setattr(runs, "ClipRecorder", FakeClip)
+    monkeypatch.setattr(runs, "SegmentCapture", FakeCapture)
+    monkeypatch.setattr(runs.time, "time", lambda: CLOCK[0])
+
+    def join(segments, out):
+        JOINED.append((out.name, [p.name for p in segments]))
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"video")
+        return True
+
+    monkeypatch.setattr(runs, "join_segments", join)
+    monkeypatch.setattr(runs, "probe_video", lambda path, strict=False: good)
     return runs.RunRecorder("t", args={}, configs={}, seed=0, bridge_log=None, clips=clips)
 
 
-def test_a_visit_clip_covers_the_episode_and_runs_on_after_combat(tmp_path, monkeypatch):
+def _rows(rec):
+    return [json.loads(line) for line in (rec.dir / "clips.jsonl").read_text().splitlines()]
+
+
+def test_one_capture_runs_across_visits_and_doors(tmp_path, monkeypatch):
     rec = _recorder(tmp_path, monkeypatch)
+    rec.start_capture()
+    rec.start_visit("A_Combat03")
+    CLOCK[0] += 30
+    rec.cut_clip()
+    CLOCK[0] += 3  # the transition
+    rec.start_visit("A_Combat05")
+    CLOCK[0] += 30
+    rec.close()
+    assert len(FakeCapture.made) == 1, "never a second capture"
+    rows = _rows(rec)
+    assert [(r["clip"], r["room"], r["start"], r["end"]) for r in rows] == [
+        ("clips/room_0001.mp4", "A_Combat03", 1000.0, 1030.0),
+        ("clips/room_0002.mp4", "A_Combat05", 1030.0, 1063.0)]  # the transition belongs to the room entered
+    assert rows[1]["partial"] and not rows[0]["partial"]
+
+
+def test_a_missed_door_press_does_not_split_the_visit(tmp_path, monkeypatch):
+    # Review (Codex): take_door returned a door though the press did not take;
+    # the split came at that press and the real exit went to an unnamed clip.
+    rec = _recorder(tmp_path, monkeypatch)
+    rec.start_capture()
+    rec.start_visit("A_Combat03")
+    CLOCK[0] += 20
+    rec.cut_clip()  # missed
+    CLOCK[0] += 10
+    rec.cut_clip()  # taken
+    CLOCK[0] += 2
+    rec.start_visit("A_Combat05")
+    CLOCK[0] += 10
+    rec.close()
+    assert [(r["room"], r["start"], r["end"]) for r in _rows(rec)][0] == ("A_Combat03", 1000.0, 1030.0)
+
+
+def test_a_clip_is_joined_only_once_its_last_segment_has_closed(tmp_path, monkeypatch):
+    rec = _recorder(tmp_path, monkeypatch)
+    rec.start_capture()
+    rec.start_visit("A_Combat03")
+    CLOCK[0] += 10
+    rec.start_visit("A_Combat05")  # visit 1 ends at 1010, inside the segment being written
+    assert JOINED == []
+    CLOCK[0] += 2 * runs.SEGMENT_S + 0.5
+    rec.poll()
+    name, segments = JOINED[0]
+    assert name == "room_0001.mp4"
+    # Segments overlapping [start - SEGMENT_S, end + SEGMENT_S]: 998..1012.
+    assert segments == [f"seg{i:03d}.mp4" for i in range(0, 7)]
+
+
+def test_an_episode_names_its_visit_clip_and_is_accepted_while_recording(tmp_path, monkeypatch):
+    rec = _recorder(tmp_path, monkeypatch)
+    rec.start_capture()
     rec.start_visit("A_Combat03")
     rec.start_episode(1)
     record = {"episode": 1}
     rec.end_episode(record)
-    visit = FakeClip.started[0]
-    assert len(FakeClip.started) == 1, "no separate combat clip"
-    assert visit.running, "the clip goes on through the reward and the door"
     assert record["clip"] == "clips/room_0001.mp4"
-    rec.start_visit("A_Combat05")  # a room not reached by a door the runner took: a new clip
-    assert not visit.running and FakeClip.started[1].running
-    assert FakeClip.started[1].path.name == "room_0002.mp4"
-    rec.close()
-    assert not FakeClip.started[1].running
+    require_episode_clip(record, rec)
+    FakeCapture.made[0].running = False  # ffmpeg died
+    with pytest.raises(RuntimeError, match="no recorded clip"):
+        require_episode_clip(record, rec)
 
 
-def test_without_a_visit_clip_an_episode_records_its_own(tmp_path, monkeypatch):
+def test_a_dead_capture_is_restarted_and_its_visits_marked_broken(tmp_path, monkeypatch):
     rec = _recorder(tmp_path, monkeypatch)
-    rec.start_episode(3)
-    record = {}
-    rec.end_episode(record)
-    assert record["clip"] == "clips/ep_0003.mp4" and not FakeClip.started[0].running
+    rec.start_capture()
+    rec.start_visit("A_Combat03")
+    FakeCapture.made[0].running = False
+    CLOCK[0] += 5
+    rec.poll()
+    assert len(FakeCapture.made) == 2 and FakeCapture.made[1].running
+    rec.start_visit("A_Combat05")
+    CLOCK[0] += 10
+    rec.close()
+    rows = _rows(rec)
+    assert rows[0]["gap"] and not rows[0]["ok"] and rows[1]["ok"]
+
+
+def test_a_broken_clip_stops_a_clip_requiring_run_at_the_next_poll(tmp_path, monkeypatch):
+    rec = _recorder(tmp_path, monkeypatch, good=False)
+    rec.require_clips = True
+    rec.start_capture()
+    rec.start_visit("A_Combat03")
+    CLOCK[0] += 10
+    rec.start_visit("A_Combat05")
+    CLOCK[0] += 3 * runs.SEGMENT_S
+    with pytest.raises(RuntimeError, match="is broken"):
+        rec.poll()
+
+
+def test_a_last_clip_broken_while_finishing_is_reported_not_raised(tmp_path, monkeypatch):
+    # Review (Codex): with --episodes 1 ffmpeg was alive at the episode check
+    # and the clip failed when finished; the run still succeeded.
+    rec = _recorder(tmp_path, monkeypatch, good=False)
+    rec.require_clips = True
+    rec.start_capture()
+    rec.start_visit("A_Combat03")
+    rec.start_episode(1)
+    rec.end_episode({"episode": 1})
+    rec.close()  # never raises
+    assert rec.broken_episode_clips() == ["clips/room_0001.mp4"]
+
+
+def test_a_broken_room_clip_without_an_episode_still_counts_when_clips_are_required(tmp_path, monkeypatch):
+    # Review (Codex): a broken final clip of the Styx hub (no combat episode)
+    # escaped the check.
+    rec = _recorder(tmp_path, monkeypatch, good=False)
+    rec.require_clips = True
+    rec.start_capture()
+    rec.start_visit("D_Hub")
+    rec.close()
+    assert rec.broken_episode_clips() == ["clips/room_0001.mp4"]
+
+
+def test_a_broken_room_clip_does_not_stop_a_run_that_does_not_require_clips(tmp_path, monkeypatch):
+    rec = _recorder(tmp_path, monkeypatch, good=False)
+    rec.start_capture()
+    rec.start_visit("A_Combat03")
+    CLOCK[0] += 10
+    rec.start_visit("A_Combat05")
+    CLOCK[0] += 3 * runs.SEGMENT_S
+    rec.poll()
+    rec.close()
+    assert rec.broken_episode_clips() == [] and len(rec.clip_failures) == 2
+
+
+def test_the_house_ends_the_visit_and_old_segments_are_deleted(tmp_path, monkeypatch):
+    rec = _recorder(tmp_path, monkeypatch)
+    deleted = []
+    monkeypatch.setattr(runs.Path, "unlink", lambda self, missing_ok=False: deleted.append(self.name))
+    rec.start_capture()
+    rec.start_visit("A_Combat03")
+    CLOCK[0] += 10
+    rec.end_visit()  # died: the House
+    CLOCK[0] += 60
+    rec.poll()
+    assert _rows(rec)[0]["end"] == 1010.0
+    assert "seg000.mp4" in deleted and "seg034.mp4" not in deleted  # never the one being written
+
+
+def test_a_ctrl_c_during_the_final_stop_still_stops_the_capture(tmp_path, monkeypatch):
+    # Review (Codex): an interrupt on the first stop attempt left the capture.
+    rec = _recorder(tmp_path, monkeypatch)
+    rec.start_capture()
+    rec.start_visit("A_Combat03")
+    capture = FakeCapture.made[0]
+    calls = []
+
+    def stop():
+        calls.append(1)
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+        capture.running = False
+
+    capture.stop = stop
+    with pytest.raises(KeyboardInterrupt):
+        rec.close()
+    assert not capture.running and len(calls) == 2
 
 
 def test_no_clips_means_no_recording(tmp_path, monkeypatch):
     rec = _recorder(tmp_path, monkeypatch, clips=False)
+    rec.start_capture()
     rec.start_visit("A_Combat03")
     rec.start_episode(1)
     record = {}
     rec.end_episode(record)
-    assert FakeClip.started == [] and "clip" not in record
-
-
-def test_a_combat_reset_timeout_stops_only_the_episode_clip(tmp_path, monkeypatch):
-    # Review (Codex): the timeout called close(), which ended the room's clip,
-    # and the same visit never started another.
-    rec = _recorder(tmp_path, monkeypatch)
-    rec.start_visit("A_Combat03")
-    rec.start_episode(1)
-    rec.abort_episode()
-    assert FakeClip.started[0].running
-
-
-def test_the_last_room_clip_is_finished_and_checked_before_the_next_starts(tmp_path, monkeypatch):
-    # Two screen captures cannot overlap on this Mac (measured 2026-11-28).
-    rec = _recorder(tmp_path, monkeypatch)
-    rec.start_visit("A_Combat03")
-    rec.start_visit("A_Combat05")
-    assert FakeClip.events == [("start", "room_0001.mp4"), ("stop", "room_0001.mp4"),
-                               ("start", "room_0002.mp4")]
-    rows = [json.loads(line) for line in (rec.dir / "clips.jsonl").read_text().splitlines()]
-    assert rows[0]["clip"] == "clips/room_0001.mp4" and rows[0]["ok"] and not rows[0]["partial"]
-
-
-def test_a_run_that_stops_mid_visit_marks_the_last_clip_partial(tmp_path, monkeypatch):
-    rec = _recorder(tmp_path, monkeypatch)
-    rec.start_visit("A_Combat03")
     rec.close()
-    row = json.loads((rec.dir / "clips.jsonl").read_text())
-    assert row["partial"] and not FakeClip.started[0].running
+    assert FakeCapture.made == [] and "clip" not in record
 
 
-def test_an_episode_on_a_room_clip_whose_ffmpeg_died_is_refused(tmp_path, monkeypatch):
-    # Review (Codex): a partial mp4 left by a dead ffmpeg was accepted.
-    rec = _recorder(tmp_path, monkeypatch)
-    rec.start_visit("A_Combat03")
-    rec.start_episode(1)
-    record = {"episode": 1}
-    rec.end_episode(record)
-    FakeClip.started[0].running = False  # ffmpeg died
-    (rec.dir / record["clip"]).parent.mkdir(parents=True, exist_ok=True)
-    (rec.dir / record["clip"]).write_bytes(b"partial")
-    with pytest.raises(RuntimeError, match="no recorded clip"):
-        require_episode_clip(record, rec)
-
-
-def test_a_room_clip_found_broken_at_the_end_of_the_visit_stops_a_clip_requiring_run(tmp_path, monkeypatch):
-    # Review (Codex): a clip that failed after the episode check still let
-    # evaluation succeed.
-    rec = _recorder(tmp_path, monkeypatch)
-    rec.start_visit("A_Combat03")
-    rec.start_episode(1)
-    record = {"episode": 1}
-    rec.end_episode(record)
-    require_episode_clip(record, rec)  # still recording: accepted for now
-    FakeClip.good = False
-    with pytest.raises(RuntimeError, match="is broken"):
-        rec.start_visit("A_Combat05")
-    assert rec.clip_failures == ["clips/room_0001.mp4"]
-    assert FakeClip.started[-1].running, "the next room is still recorded, so the stop is clean"
-
-
-def test_a_broken_room_clip_does_not_stop_a_run_that_does_not_require_clips(tmp_path, monkeypatch):
-    rec = _recorder(tmp_path, monkeypatch)
-    rec.start_visit("A_Combat03")
-    FakeClip.good = False
-    rec.start_visit("A_Combat05")
-    rec.end_visit()
-    rec.close()
-    assert rec.clip_failures == ["clips/room_0001.mp4", "clips/room_0002.mp4"]
-
-
-def test_a_combat_only_clip_counts_only_once_it_checks_out(tmp_path, monkeypatch):
-    rec = _recorder(tmp_path, monkeypatch)
-    rec.start_episode(2)
-    FakeClip.good = False
-    record = {"episode": 2}
-    rec.end_episode(record)
-    with pytest.raises(RuntimeError, match="no recorded clip"):
-        require_episode_clip(record, rec)
-
-
-def test_a_door_cuts_the_clip_so_the_next_room_entry_is_on_its_own_clip(tmp_path, monkeypatch):
-    # Review (Codex): started on the first frame of the next room, its entry
-    # fell between two clips. The cut comes when the door is used.
-    rec = _recorder(tmp_path, monkeypatch)
-    rec.start_visit("A_Combat03")
-    rec.cut_clip()  # door used: the transition is on the next clip
-    assert FakeClip.events == [("start", "room_0001.mp4"), ("stop", "room_0001.mp4"), ("start", "room_0002.mp4")]
-    rec.start_visit("A_Combat05")  # arrival: the running clip is named, not restarted
-    assert len(FakeClip.started) == 2 and FakeClip.started[1].running
-    rec.start_visit("A_Combat07")
-    rows = [json.loads(line) for line in (rec.dir / "clips.jsonl").read_text().splitlines()]
-    assert [(r["clip"], r["room"]) for r in rows] == [("clips/room_0001.mp4", "A_Combat03"),
-                                                      ("clips/room_0002.mp4", "A_Combat05")]
-
-
-def test_an_interrupted_stop_leaves_the_clip_to_close(tmp_path, monkeypatch):
-    # Review (Codex): the handover dropped the running capture before it was
-    # stopped, so an interrupt there left ffmpeg running.
-    rec = _recorder(tmp_path, monkeypatch)
-    rec.start_visit("A_Combat03")
-    clip = FakeClip.started[0]
-    calls = []
-
-    def stop_once():
-        calls.append(1)
-        if len(calls) == 1:
-            raise KeyboardInterrupt
-        clip.running = False
-
-    clip.stop = stop_once
-    with pytest.raises(KeyboardInterrupt):
-        rec.cut_clip()
-    rec.close()
-    assert not clip.running and len(calls) == 2
-
-
-def test_broken_episode_clips_lists_the_clips_episodes_name(tmp_path, monkeypatch):
-    rec = _recorder(tmp_path, monkeypatch)
-    rec.start_visit("A_Combat03")
-    rec.start_episode(1)
-    rec.end_episode({"episode": 1})
-    FakeClip.good = False
-    rec.close()  # the last clip breaks while finishing
-    assert rec.broken_episode_clips() == ["clips/room_0001.mp4"]
-
-
-def test_verify_fails_on_a_probe_error_or_timeout(tmp_path, monkeypatch):
-    import subprocess
-    clip = runs.ClipRecorder(tmp_path / "c.mp4")
-    clip.path.write_bytes(b"x")
-    clip.returncode = 0
+def test_probe_video_fails_on_a_probe_error_or_timeout(tmp_path, monkeypatch):
+    path = tmp_path / "c.mp4"
+    path.write_bytes(b"x")
     monkeypatch.setattr(runs.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "bad"))
-    assert not clip.verify()
+    assert not runs.probe_video(path)
 
     def timeout(*a, **k):
         raise subprocess.TimeoutExpired("ffprobe", 20)
 
     monkeypatch.setattr(runs.subprocess, "run", timeout)
-    assert not clip.verify()
+    assert not runs.probe_video(path)
 
     def missing(*a, **k):
         raise FileNotFoundError("ffprobe")
 
     monkeypatch.setattr(runs.subprocess, "run", missing)
-    assert clip.verify() and not clip.verify(strict=True)
+    assert runs.probe_video(path) and not runs.probe_video(path, strict=True)
     monkeypatch.setattr(runs.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "video\n", ""))
-    assert clip.verify(strict=True)
-    clip.returncode = 255
-    assert not clip.verify()
+    assert runs.probe_video(path, strict=True)
+    assert not runs.probe_video(tmp_path / "missing.mp4")
