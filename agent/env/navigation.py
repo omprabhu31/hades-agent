@@ -90,9 +90,22 @@ def _keep_off_traps(move: int, position: tuple[float, float], zones: list) -> in
         end = (position[0] + dx * SAFE_STEP, position[1] + dy * SAFE_STEP)
         return any(_segment_distance((tx, ty), position, end) <= radius for tx, ty, radius in zones)
 
-    here = any(math.hypot(position[0] - tx, position[1] - ty) <= radius for tx, ty, radius in zones)
-    if here or not inside(move - 1):
-        return move  # already in a zone (the policy is stepping off) or a clear step
+    holding = [z for z in zones if math.hypot(position[0] - z[0], position[1] - z[1]) <= z[2]]
+    if holding:
+        # Already inside (a knock onto a plate): keep the move only if it gets
+        # further from that zone, else the step that gets furthest (review 028).
+        tx, ty, _ = min(holding, key=lambda z: math.hypot(position[0] - z[0], position[1] - z[1]) - z[2])
+
+        def out(sector: int) -> float:
+            dx, dy = _direction(sector)
+            return math.hypot(position[0] + dx * SAFE_STEP - tx, position[1] + dy * SAFE_STEP - ty)
+
+        here = math.hypot(position[0] - tx, position[1] - ty)
+        if out(move - 1) > here:
+            return move
+        return max(range(AIM_SECTORS), key=out) + 1
+    if not inside(move - 1):
+        return move  # a clear step
     for turn in (1, -1, 2, -2):
         sector = (move - 1 + turn) % AIM_SECTORS
         if not inside(sector):

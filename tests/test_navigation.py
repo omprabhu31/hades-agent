@@ -227,3 +227,10 @@ def test_the_final_guard_checks_the_whole_step():
     edge = {"hero": {"x": 0, "y": 0}, "room": {"name": "Room"},
             "traps": [{"name": "SpikeTrap", "x": 52, "y": 99, "disabled": False}]}
     assert nav.adjust([EAST, IDLE, 0], edge)[0] != EAST  # the step clips the trigger near x = 38
+
+
+def test_inside_a_trigger_the_final_guard_only_lets_him_out():
+    nav = Navigator({}, {})
+    knocked_on = {"hero": {"x": 0, "y": 0}, "room": {"name": "Room"},
+                  "traps": [{"name": "SpikeTrap", "x": 50, "y": 0, "disabled": False}]}
+    assert nav.adjust([EAST, IDLE, 0], knocked_on)[0] == WEST  # not deeper into it

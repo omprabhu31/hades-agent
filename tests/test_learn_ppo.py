@@ -110,3 +110,24 @@ def test_ppo_releases_input_when_a_step_callback_fails():
     with pytest.raises(RuntimeError, match="logging failed"):
         trainer.collect_episode(env, observation, fail)
     assert env.closed
+
+
+def test_rollout_records_the_action_the_env_sent_with_its_own_probability():
+    class Rerouting(FakeCombat):
+        def step(self, action):
+            observation, reward, terminated, truncated, info = super().step(action)
+            sent = [3, int(action[1]), int(action[2])]  # the navigator re-routed the movement
+            info["applied_action"] = sent
+            return observation, reward, terminated, truncated, info
+
+    seed_training(5)
+    policy = ActorCritic()
+    trainer = PPOTrainer(policy, PPOConfig(rollout_steps=8, batch_size=8), seed=5)
+    env = Rerouting(steps=4)
+    observation, _ = env.reset()
+    rollout, _ = trainer.collect_episode(env, observation)
+    assert all(int(a[0]) == 3 for a in rollout.actions)
+    obs = torch.zeros((1, OBSERVATION_SIZE))
+    for action, log_prob in zip(rollout.actions, rollout.log_probs):
+        expected, _, _ = policy.evaluate_actions(obs, torch.as_tensor(action).unsqueeze(0))
+        assert log_prob == pytest.approx(float(expected.item()), abs=1e-5)

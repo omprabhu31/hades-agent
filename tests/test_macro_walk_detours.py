@@ -184,3 +184,23 @@ def test_no_door_dash_outside_tartarus(monkeypatch):
     macro.walk_planned = lambda *a, **k: False
     macro.dash_towards = lambda *a: (_ for _ in ()).throw(AssertionError("dashed outside Tartarus"))
     assert macro.take_door() is None
+
+
+def test_door_dash_needs_a_known_landing(monkeypatch):
+    import agent.macro.driver as driver
+    macro = Macro.__new__(Macro)
+    macro.hero_xy = lambda: (0.0, 0.0)
+    macro.obs = lambda: {"room": {"name": "Room", "biome": "Tartarus"}}
+    monkeypatch.setattr(driver.walkgraph, "load", lambda: {"Room": {}})
+    sent = []
+
+    class C:
+        def apply(self, action):
+            sent.append(action)
+
+        def tap(self, *a, **k):
+            sent.append("dash")
+
+    macro.c = C()
+    macro.dash_towards(1000.0, 0.0)
+    assert "dash" not in sent  # unknown floor beyond: no blind dash

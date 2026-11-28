@@ -131,6 +131,11 @@ def _away(aim: int) -> int:
 _SPAWNER_PRIORITY = {"LightSpawner": 2}
 
 
+def _along(start: tuple[float, float], end: tuple[float, float], sector: int) -> float:
+    """Distance from start to end along a 0-based sector's direction."""
+    return (end[0] - start[0]) * math.cos(sector * SECTOR_ANGLE) - (end[1] - start[1]) * math.sin(sector * SECTOR_ANGLE)
+
+
 def _danger_rows(hazards: list[UnitRow]) -> list[UnitRow]:
     """Hazard rows that can hurt the hero; pots, rubble and decoration are not."""
     return [row for row in hazards
@@ -275,7 +280,7 @@ class HeuristicPolicy:
         self._attack_cooldown = max(0, self._attack_cooldown - 1)
         if button == DASH:
             self._dash_wait = self.config.dash_cooldown_steps
-            self._skirt_trail.clear()  # a dash bypasses the trap filter: not skirt movement (review)
+            self._reset_skirt()  # a dash bypasses the trap filter and moves him far: start afresh (review 028)
         self._dash_wait = max(0, self._dash_wait - 1)
         return np.array([movement, button, aim], dtype=np.int64)
 
@@ -370,6 +375,8 @@ class HeuristicPolicy:
         """The env sent a different button (the navigator's gap dash): track
         the dash charge and the held key as if this policy had pressed it
         (review: otherwise its next dodge was a held key and spent nothing)."""
+        if self._previous_button == ATTACK and button != ATTACK:
+            self._attack_cooldown = 0  # the swing was not taken (review 028)
         if button == DASH and self._previous_button != DASH:
             self._dash_wait = self.config.dash_cooldown_steps - 1
         self._previous_button = int(button)
@@ -439,6 +446,15 @@ class HeuristicPolicy:
                 del self._bolt_origins[key]
 
     def _windup_reflex_rows(self, targets, dangers, landing, boss_room, live_bolts, facing, position):
+        # Meg's beam is tracked even when a nearer wind-up takes this decision's
+        # reflex: the volley orbit must still follow (review 028: a closer add
+        # hid the beam for the whole volley).
+        for row in targets:
+            enemy = row[3]
+            if (enemy.get("windup") or {}).get("name") in _BEAM_CUES and row[0] <= _BEAM_REACH:
+                self._beam_left = _BEAM_VOLLEY_DECISIONS
+                self._beam_from = (enemy.get("id"), enemy.get("name"))
+                break
         for row in targets:
             distance, _, _, enemy = row
             windup = enemy.get("windup") or {}
@@ -555,7 +571,7 @@ class HeuristicPolicy:
             return movement  # a swing is due: let the ordinary decision face her
         if (self.infer_stalls and self._orbit_move and self._previous_move == self._orbit_move
                 and self._previous_position is not None
-                and math.dist(position, self._previous_position) < 5):
+                and _along(self._previous_position, position, self._orbit_move - 1) < 5):
             self._strafe_side = -self._strafe_side  # a wall stopped the orbit
         bearing = math.atan2(-(source["y"] - position[1]), source["x"] - position[0])
         self._orbit_move = aim_sector(bearing + self._strafe_side * math.pi / 2) + 1
@@ -605,9 +621,13 @@ class HeuristicPolicy:
                 if sector + 1 not in walled and not inside(*step(sector)):
                     return sector + 1
             return next((sector + 1 for sector in options if sector + 1 not in walled), away + 1)
-        if (self._skirt is not None and self._skirt_commit == 0
-                and math.hypot(position[0] - self._skirt[1][0], position[1] - self._skirt[1][1]) > 300):
-            self._reset_skirt()  # well past that plate (not in the middle of a committed detour)
+        if self._skirt is not None:
+            away_from = math.hypot(position[0] - self._skirt[1][0], position[1] - self._skirt[1][1])
+            if away_from > 450 or (self._skirt_commit == 0 and away_from > 300):
+                # Well past that plate; a commitment is kept through its
+                # detour but not 450 away from it (review 028).
+                self._reset_skirt()
+        looped = False
         if self._skirt is not None and not reflex_moving:
             # Every other decision while going round counts for loop detection
             # (a back-step and a free step forward alternate, review sweep).
@@ -616,7 +636,6 @@ class HeuristicPolicy:
             # checked before this position is saved (review). Standing through
             # a swing's recovery is not one.
             trail = [*self._skirt_trail, position]
-            looped = False
             for i in range(len(trail) - 3, -1, -1):
                 walked = sum(math.dist(a, b) for a, b in zip(trail[i:], trail[i + 1:]))
                 if math.dist(position, trail[i]) < 30 and walked > 40:
@@ -644,11 +663,11 @@ class HeuristicPolicy:
         # committed to going round, the zone being skirted.
         sx, sy = step(movement - 1)
         entered = [z for z in zones if math.hypot(sx - z[0], sy - z[1]) <= z[2]]
-        if committed and (not self.reflex_movement or not entered):
-            # The committed zone, except for a dodge whose step enters another
-            # one (review 028); a dodge entering none keeps the committed zone
-            # rather than picking any nearby plate (review).
-            entered = [z for z in zones if (z[0], z[1]) == self._skirt[1]] or entered
+        if committed and not entered:
+            # The step enters no zone: keep going round the committed one
+            # rather than any nearby plate. A step that does enter a zone goes
+            # round that one (review 028).
+            entered = [z for z in zones if (z[0], z[1]) == self._skirt[1]]
         entered = entered or zones
         tx, ty, _ = min(entered, key=lambda t: math.hypot(position[0] - t[0], position[1] - t[1]) - t[2])
         to_zone = math.atan2(-(ty - position[1]), tx - position[0])
@@ -675,6 +694,12 @@ class HeuristicPolicy:
         for side, offset in order:
             sector = aim_sector(to_zone + side * math.radians(offset))
             if sector + 1 not in walled and not inside(*step(sector)):
+                if looped:
+                    # The decision that broke the loop keeps its new sense and
+                    # commitment even when backing out goes the other way
+                    # (review 028: reverting here left the loop unbroken).
+                    self._skirt = (sense, (tx, ty))
+                    return sector + 1
                 if committed and side != sense:
                     self._skirt_commit = 0  # blocked on the committed side: end it, do not swing back
                 self._skirt = (side, (tx, ty))

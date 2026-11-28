@@ -190,6 +190,20 @@ class Macro:
                 break
         return bool(self.obs().get("screens"))
 
+    def _known_landing(self, hx: float, hy: float, x: float, y: float) -> bool:
+        """The dash's landing (250-400 along the line) is floor the hero has
+        stood on and clear of hazards in view (review 028: three blind dashes
+        could fall into a pit before the planned route was tried)."""
+        obs = self.obs()
+        edges = walkgraph.load().get((obs.get("room") or {}).get("name")) or {}
+        length = math.hypot(x - hx, y - hy)
+        if not edges or not length:
+            return False
+        ux, uy = (x - hx) / length, (y - hy) / length
+        blocked = walkgraph.hazard_cells(obs)
+        cells = walkgraph.cells_on_segment((hx + ux * 250, hy + uy * 250), (hx + ux * 400, hy + uy * 400))
+        return all(c in edges and c not in blocked for c in cells)
+
     def dash_towards(self, x: float, y: float) -> None:
         """Face the point and dash. Some exits sit across a gap the hero can
         only dash over (live 2026-11-27, A_Combat08A's east door: every walk
@@ -198,7 +212,7 @@ class Macro:
         if hx is None:
             return
         movement = world_dir_to_movement(x - hx, y - hy)
-        if movement is None:
+        if movement is None or not self._known_landing(hx, hy, x, y):
             return
         try:
             self.c.apply(Action(movement=movement))

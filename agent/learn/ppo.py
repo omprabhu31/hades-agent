@@ -88,7 +88,20 @@ class PPOTrainer:
                 # observation array. Info never contributes policy features.
                 rollout.observations.append(observation.copy())
                 action, log_prob, value = self.policy.decide(observation, generator=self.sampling)
+                sent_from = observation
                 observation, reward, terminated, truncated, info = env.step(action)
+                applied = info.get("applied_action")
+                if applied is not None and list(applied) != [int(a) for a in action]:
+                    # The env's navigator re-routed or added a gap dash: learn
+                    # from what was sent, with its probability under the policy
+                    # that sampled (review 028: the history encoder records the
+                    # sent action, so the pair must match).
+                    action = np.asarray(applied, dtype=np.int64)
+                    with torch.no_grad():
+                        lp, _, _ = self.policy.evaluate_actions(
+                            torch.as_tensor(sent_from, dtype=torch.float32, device=self.policy.device).unsqueeze(0),
+                            torch.as_tensor(action, device=self.policy.device).unsqueeze(0))
+                    log_prob = float(lp.item())
                 rollout.actions.append(action)
                 rollout.rewards.append(reward)
                 rollout.log_probs.append(log_prob)

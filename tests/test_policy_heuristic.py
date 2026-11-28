@@ -718,6 +718,25 @@ def test_a_dodge_off_a_plate_clears_the_loop_trail():
     policy._skirt = (1, (300.0, 0.0))
     policy._skirt_trail.extend([(0.0, 0.0), (60.0, 0.0), (120.0, 0.0)])
     policy.reflex_movement = True
-    obs = {"traps": [{"name": "SpikeTrap", "x": 0, "y": 0, "disabled": False}]}  # standing on it
+    obs = {"traps": [{"name": "SpikeTrap", "x": 0, "y": 0, "disabled": False},  # standing on it
+                     {"name": "SpikeTrap", "x": 300, "y": 0, "disabled": False}]}  # the skirted plate is still there
     policy._keep_off_traps(1, (10.0, 0.0), obs)  # the step-off branch
     assert not policy._skirt_trail
+
+
+def test_megs_beam_is_tracked_even_when_a_nearer_lunge_takes_the_reflex():
+    obs = {"hero": {"x": 0, "y": 0, "angle": 0, "hp": 50},
+           "enemies": [{"id": 1, "name": "Harpy", "boss": True, "x": 800, "y": 0,
+                        "windup": {"name": "FuryBeamCharge", "ago": 0.1}},
+                       {"id": 2, "name": "HeavyMelee", "x": 200, "y": 0,
+                        "windup": {"name": "EnemyWretchThugAttackCharge", "ago": 0.05}}]}
+    policy = HeuristicPolicy()
+    policy.act(obs)
+    assert policy._beam_left > 0 and policy._beam_from == (1, "Harpy")
+
+
+def test_a_swing_the_env_replaced_does_not_hold_the_attack_cooldown():
+    policy = HeuristicPolicy()
+    assert policy.act(scene((200, 0)))[1] == ATTACK
+    policy.note_applied_button(DASH)  # the navigator's gap dash replaced the swing
+    assert policy._attack_cooldown == 0
