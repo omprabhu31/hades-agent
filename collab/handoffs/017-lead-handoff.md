@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: STANDBY (updated 2026-11-28: live session 027 ended, game quit, mod uninstalled; review 028 done, all fixes signed off by two reviewers)
+Status: STANDBY (updated 2026-11-28 evening: live031 ended, game quit, mod uninstalled; timing fix signed off by Codex and Antigravity)
 Owner: Grok (fallback lead)
 
 ## Goal
@@ -12,7 +12,7 @@ If Claude stops mid-task, finish task 025 and start training without breaking th
 - Subagent models are fixed by the user (AGENTS.md, "User instructions").
 
 ## Steps to resume
-Current state (2026-11-28 12:35 UTC): live session 030 ended cleanly (game quit, mod uninstalled). BC v11 and PPO cycle 2 trained and evaluated (see STATUS). Next: PPO cycle 3 from runs/20261128T094304Z-ppo-v11-c2/checkpoints/final.pt; check walk_latency.jsonl in the next run record against SETTLE_LATENCY. For a new live session: install the mod, launch with `subprocess.Popen([... 'scripts.run_game', '--session', NAME, '--obs-every', '1'], start_new_session=True)` (a thread stop killed a nohup'd game once), load slot 2 (menu_click 0.089 0.481, then 0.437 0.45), run `scripts.run_agent` the same way for a >=30-room baseline of HEAD; then BC (`scripts.train_bc` on the session logs) and PPO cycle 2. Rebuild maps after a session: `python -m scripts.build_door_routes runtime/logs/live*.jsonl`. At hand-back: `python -m scripts.quit_game`, `mod/uninstall.sh`.
+Current state (2026-11-28 evening): the user's feedback round (STATUS task 029) is being worked. Done and signed off: accurate waits while keys are held (df26695, 512ed11, 13cf78f, ead5535, 3f68404; Codex + Antigravity), Bloodstones skipped, walk_to constants measured live (live031). In review: room clips d2ba31c+24f6bd4 (Grok; Codex reviewed d2ba31c earlier), room geometry 34b3db9+ee203e9 (Antigravity signed off; Grok pending). Next live session: `python -m scripts.measure_pulses --diagonal` (task 036), then re-baseline the heuristic and PPO (task 035: every earlier live run had ~100 ms input lag). Offline next: a walk planner on the room geometry (030), Brimstone beam (031), heavy attack (032), combat guard step at speed boons (033). Live session procedure: back up the save folder to backups/, `mod/install.sh`, launch `nohup ... python -m scripts.run_game --session NAME --obs-every 1 ... & disown`, load slot 2 (menu_click 0.089 0.481, then 0.437 0.45), ask the user first (they lose the keyboard); at the end `python -m scripts.quit_game`, `mod/uninstall.sh`.
 
 1. Merge the three branches into `main` (disjoint files), run `pytest` and `pyflakes`.
 2. Cross-provider review of the merged diff (E3), at least two reviewers not on Codex; fix findings; re-check until sign-off.
