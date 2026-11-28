@@ -268,3 +268,16 @@ def test_the_guard_breaks_clearance_ties_towards_the_requested_step():
            "traps": [{"name": "SpikeTrap", "x": 0, "y": 0, "disabled": False},
                      {"name": "SpikeTrap", "x": 140, "y": 0, "disabled": False}]}
     assert nav.adjust([7, IDLE, 0], obs)[0] == 7  # south asked, north equally clear: south kept
+
+
+def test_the_guard_does_not_step_from_one_plate_into_the_next():
+    import math
+    nav = Navigator({}, {})
+    obs = {"hero": {"x": 0, "y": 0}, "room": {"name": "Room"},
+           "traps": [{"name": "SpikeTrap", "x": 0, "y": 0, "disabled": False},
+                     {"name": "SpikeTrap", "x": 140, "y": 0, "disabled": False}]}
+    move = nav.adjust([EAST, IDLE, 0], obs)[0]
+    angle = math.radians((move - 1) * 45.0)
+    for walk in (35, 50, 70):
+        end = (walk * math.cos(angle), -walk * math.sin(angle))
+        assert math.dist(end, (140, 0)) > 100, (move, walk)

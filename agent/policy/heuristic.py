@@ -665,7 +665,22 @@ class HeuristicPolicy:
             # Ties go to the heading asked for.
             order = [(heading + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2, 3, -3, 4)]
             sectors = [s for s in order if s + 1 not in walled] or order
-            return max(sectors, key=clearance) + 1
+
+            def entry(sector):
+                # How far the whole step reaches into zones he is not in
+                # (negative: it enters one).
+                end = step(sector)
+                return round(min((_point_segment_distance((zx, zy), position, end) - radius
+                                  for zx, zy, radius in true_zones if (zx, zy) not in holding),
+                                 default=math.inf), 3)
+
+            # First, steps that enter no new zone (review 028: east from the
+            # middle of one plate into the next tied with north); the most
+            # clearance among those; else the shallowest entry.
+            fresh = [s for s in sectors if entry(s) > 0]
+            if fresh:
+                return max(fresh, key=clearance) + 1
+            return max(sectors, key=entry) + 1
         if self._skirt is not None:
             away_from = math.hypot(position[0] - self._skirt[1][0], position[1] - self._skirt[1][1])
             if away_from > 450 or (self._skirt_commit == 0 and away_from > 300):

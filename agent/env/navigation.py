@@ -114,11 +114,23 @@ def _keep_off_traps(move: int, position: tuple[float, float], zones: list) -> in
             # Rounded: floating-point noise must not break a tie (review 028).
             return round(min(math.hypot(x - zx, y - zy) - radius for zx, zy, radius in zones), 3)
 
+        def entry(sector: int) -> float:
+            # How far the whole step reaches into zones he is not in
+            # (negative: it enters one).
+            far = point(sector, SAFE_STEP)
+            return round(min((_segment_distance((zx, zy), position, far) - radius
+                              for zx, zy, radius in zones if (zx, zy) not in held), default=math.inf), 3)
+
         order = [(move - 1 + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2, 3, -3, 4)]
         for sector in order:
             if legal(sector):
                 return sector + 1
-        return max(order, key=clearance) + 1
+        # First, steps that enter no new zone; the most clearance among those;
+        # else the shallowest entry (review 028).
+        fresh = [s for s in order if entry(s) > 0]
+        if fresh:
+            return max(fresh, key=clearance) + 1
+        return max(order, key=entry) + 1
     if not inside(move - 1):
         return move  # a clear step
     for turn in (1, -1, 2, -2):
