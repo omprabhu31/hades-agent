@@ -2148,3 +2148,27 @@ def test_a_confirmed_press_is_never_shorter_than_one_and_a_half_updates():
     assert pulse_seconds(10.0) == pytest.approx(MIN_PRESS_S) == pytest.approx(1.5 / GAME_UPDATES)
     assert pulse_seconds(3.0) > MIN_PRESS_S
     assert guard_step(10.0) >= 10 * 760.0 * (MIN_PRESS_S + 0.005)  # the whole press at the fastest walk
+
+
+@pytest.mark.parametrize("speed", [3.0, 5.0])
+def test_every_press_in_a_capped_walk_lasts_at_least_the_floor(monkeypatch, speed):
+    # Review (Codex): check the presses walk_to actually sends, not only the
+    # helpers: a near target near a plate gives capped confirmed steps. At
+    # 5x the plain pulse would be 10 ms (fails on 512ed11). Above about 6x the
+    # unchecked hold itself is shorter than a game update: not supported.
+    from agent.macro.driver import MIN_PRESS_S
+    macro, state = _plate_world(monkeypatch, speed=speed, rate=756.0 * speed, captures_every=1 / 60, transport=0.034,
+                                plate=(137.0, 130.0), start=(-300.0, 0.0), updates=120.0, sampled=True)
+    presses, real = [], macro.c.apply
+
+    def apply(a):
+        if a.movement is not None and state["held"] is None:
+            presses.append([state["clock"], None])
+        elif a.movement is None and state["held"] is not None and presses and presses[-1][1] is None:
+            presses[-1][1] = state["clock"]
+        real(a)
+
+    macro.c = type("C", (), {"apply": lambda self, a: apply(a), "tap": lambda self, *a, **kw: None})()
+    macro.walk_to(20.0, 150.0, radius=10, timeout=4.0)
+    lengths = [end - start for start, end in presses if end is not None]
+    assert lengths and min(lengths) >= MIN_PRESS_S - 1e-9, min(lengths)

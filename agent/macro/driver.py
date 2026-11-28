@@ -69,7 +69,7 @@ def pulse_seconds(speed: float) -> float:
     """Real seconds a confirmed step holds its key: PULSE_GAME_S of game
     time. Measured live (live031): 50 ms at 1x moved 23-32 units, 16.7 ms at
     3x 25-39 units, both well inside guard_step."""
-    return max(PULSE_GAME_S / max(1.0, speed), MIN_PRESS_S)  # MIN_PRESS_S at 7.5x and up (review)
+    return max(PULSE_GAME_S / max(1.0, speed), MIN_PRESS_S)  # MIN_PRESS_S above 4x (review)
 
 
 def guard_step(speed: float) -> float:
