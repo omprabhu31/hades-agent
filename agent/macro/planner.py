@@ -1,0 +1,455 @@
+"""Local room navigation from visible terrain and observed dash landings."""
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+from functools import lru_cache
+from heapq import heappop, heappush
+from itertools import groupby
+import json
+import math
+
+import numpy as np
+
+from . import walkgraph
+
+GEOMETRY_DIR = walkgraph.GRAPH_FILE.parent / "geometry"
+CELL = 25.0
+HERO_RADIUS = 20.0  # provisional XY clearance, in bridge world units
+POT_RADIUS = 55.0  # same lateral clearance used by blocking_pot
+WAYPOINT_RADIUS = 15.0
+DASH_RADIUS = 20.0
+DOOR_MESH_RADIUS = 50.0  # Tartarus front meshes measured 21.5–39.4 units from the anchor
+LANE_WIDTH = 75.0  # planning buffer around a drawn firing axis
+LANE_LENGTH = {"SawTrap": 9999, "SpearTrap": 9999, "ArcherTrap": 9999, "DartTrapEmitter": 4000}
+SPIKE_CUBE_RADIUS = 210.0
+POLYGON_BIN = 250.0
+COVER = CELL / math.sqrt(2)  # cover the full cell, including its corners
+NEIGHBOURS = tuple((dx, dy, math.hypot(dx, dy) * CELL)
+                   for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy)
+
+
+@dataclass(frozen=True)
+class Leg:
+    point: tuple[float, float]
+    takeoff: tuple[float, float] | None = None
+
+
+def cell_at(x, y):
+    return int(x // CELL), int(y // CELL)
+
+
+def centre(cell):
+    return (cell[0] + 0.5) * CELL, (cell[1] + 0.5) * CELL
+
+
+def crossed_cells(a, b):
+    return walkgraph.cells_on_segment(a, b, CELL)
+
+
+def live_zones(obs):
+    from agent.env.observations import hazard_class
+
+    zones = list(dict.fromkeys([*walkgraph.trap_zones(obs),
+                                *walkgraph.hazard_zones(obs, include_plates=False)]))
+    for row in obs.get("breakables") or ():
+        name = row.get("name") or ""
+        x, y = row.get("x"), row.get("y")
+        if x is not None and y is not None and not row.get("disabled") and name.startswith("Breakable"):
+            zones.append((x, y, POT_RADIUS))
+
+    for key in ("traps", "enemies", "breakables"):
+        for row in obs.get(key) or ():
+            x, y = row.get("x"), row.get("y")
+            if row.get("disabled") or x is None or y is None or hazard_class(row) != "lane":
+                continue
+            name = row.get("name") or ""
+            if name.startswith("SpikeCube"):
+                zones.append((x, y, SPIKE_CUBE_RADIUS))
+                continue
+            length = next((length for prefix, length in LANE_LENGTH.items() if name.startswith(prefix)), None)
+            if length is None:
+                continue
+            angle = row.get("angle")
+            if angle is None:
+                # Trap rows generally only give position. Reserve the emitter
+                # footprint without guessing a direction from its name.
+                zones.append((x, y, LANE_WIDTH))
+            else:
+                theta = math.radians(angle)
+                zones.append((x, y, LANE_WIDTH, x + length * math.cos(theta), y - length * math.sin(theta)))
+    return zones
+
+
+def zone_gap(zone, a, b):
+    """Distance to a circle centre or the axis of a directional trap lane."""
+    x, y, _, *end = zone
+    start = x, y
+    if not end:
+        return walkgraph._segment_gap(start, a, b)
+    if segments_intersect(start, end, a, b):
+        return 0.0
+    return min(walkgraph._segment_gap(start, a, b), walkgraph._segment_gap(end, a, b),
+               walkgraph._segment_gap(a, start, end), walkgraph._segment_gap(b, start, end))
+
+
+def segments_intersect(a, b, c, d):
+    def side(p, q, r):
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+    return (all(max(min(p, q), min(r, s)) <= min(max(p, q), max(r, s))
+                for p, q, r, s in zip(a, b, c, d))
+            and side(a, b, c) * side(a, b, d) <= 0
+            and side(c, d, a) * side(c, d, b) <= 0)
+
+
+def transform_zones(zones, mirror):
+    return [(*transform((x, y), mirror), radius, *(transform(end, mirror) if end else ()))
+            for x, y, radius, *end in zones]
+
+
+def transform(point, mirror):
+    x, y = point
+    return (x if mirror is None else mirror - x), y
+
+
+def polygon_distance(x, y, vertices):
+    """Distance to a filled polygon, vectorised over grid centres."""
+    inside = np.zeros(np.broadcast_shapes(x.shape, y.shape), dtype=bool)
+    distance = np.full(inside.shape, np.inf)
+    ax, ay = vertices[-1]
+    for bx, by in vertices:
+        dx, dy = bx - ax, by - ay
+        if dy:
+            inside ^= ((ay > y) != (by > y)) & (x < ax + dx * (y - ay) / dy)
+        if dx or dy:
+            t = np.clip(((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy), 0, 1)
+            distance = np.minimum(distance, np.hypot(x - ax - t * dx, y - ay - t * dy))
+        ax, ay = bx, by
+    return np.where(inside, 0, distance)
+
+
+def pack_cells(cells):
+    """Store contiguous runs instead of one JSON row per occupied cell."""
+    runs = []
+    for x, column in groupby(sorted(cells), key=lambda cell: cell[0]):
+        start = end = None
+        for _, y in column:
+            if end is not None and y != end + 1:
+                runs.append((x, start, end))
+                start = None
+            if start is None:
+                start = y
+            end = y
+        runs.append((x, start, end))
+    return runs
+
+
+def unpack_cells(runs):
+    return {(x, y) for x, start, end in runs for y in range(start, end + 1)}
+
+
+class RoomGrid:
+    def __init__(self, geometry):
+        self.geometry = geometry
+        self.anchors = {int(key): xy for key, xy in geometry.get("anchors", {}).items()}
+        self.polygons = [item["vertices"] for key in ("blocking_polygons", "gap_polygons")
+                         for item in geometry[key]]
+        self._polygons = [item for key in ("blocking_polygons", "gap_polygons") for item in geometry[key]]
+        self._bounds = []
+        self._polygon_bins = defaultdict(list)
+        for i, item in enumerate(self._polygons):
+            xs, ys = zip(*item["vertices"])
+            left, right, top, bottom = min(xs), max(xs), min(ys), max(ys)
+            self._bounds.append((left, right, top, bottom))
+            for x in range(int(left // POLYGON_BIN), int(right // POLYGON_BIN) + 1):
+                for y in range(int(top // POLYGON_BIN), int(bottom // POLYGON_BIN) + 1):
+                    self._polygon_bins[x, y].append(i)
+        self._blocker_count = len(geometry["blocking_polygons"])
+        raster = geometry.get("planner_raster") or {}
+        if raster.get("parameters") == [CELL, HERO_RADIUS]:
+            self.cells = unpack_cells(raster["clearance"])
+            self.solid = unpack_cells(raster["solid"])
+        else:
+            self.cells, self.solid = self._raster()
+        self.dashes = ()
+        self._door_meshes = [item for item in geometry["blocking_polygons"]
+                             if "door" in item.get("kind", "").lower() and "position" in item]
+
+    def export_raster(self):
+        return {"parameters": [CELL, HERO_RADIUS],
+                "clearance": pack_cells(self.cells), "solid": pack_cells(self.solid)}
+
+    def alignment(self, doors, previous=None):
+        """Return (aligned, mirror sum). Retain a known orientation through missing anchors."""
+        anchors = [(row["x"], self.anchors[row["id"]][0]) for row in doors
+                   if row.get("id") in self.anchors and row.get("x") is not None and row.get("y") is not None
+                   and abs(row["y"] - self.anchors[row["id"]][1]) <= 0.06]
+        if anchors and all(abs(seen - stored) <= 0.06 for seen, stored in anchors):
+            return True, None
+        sums = [seen + stored for seen, stored in anchors]
+        if sums and max(sums) - min(sums) <= 0.12:
+            return True, sum(sums) / len(sums)
+        return previous or (False, None)
+
+    def _raster(self):
+        cells = set()
+        solid = set()
+        margin = HERO_RADIUS + COVER
+        for vertices in self.polygons:
+            xs, ys = zip(*vertices)
+            x0, y0 = cell_at(min(xs) - margin, min(ys) - margin)
+            x1, y1 = cell_at(max(xs) + margin, max(ys) + margin)
+            x = (np.arange(x0, x1 + 1)[:, None] + 0.5) * CELL
+            y = (np.arange(y0, y1 + 1)[None, :] + 0.5) * CELL
+            distance = polygon_distance(x, y, vertices)
+            cells.update((int(i) + x0, int(j) + y0) for i, j in np.argwhere(distance <= margin))
+            solid.update((int(i) + x0, int(j) + y0) for i, j in np.argwhere(distance <= COVER))
+        return cells, solid
+
+    def target_meshes(self, target, *, door=False):
+        """Ignore the target footprint for interaction sight, keeping gaps solid."""
+        meshes = {id(item) for item in self._intersecting_polygons(target, target, kind="wall")}
+        if door:
+            meshes.update(id(item) for item in self._door_meshes
+                          if math.dist(item["position"], target) <= DOOR_MESH_RADIUS)
+        return meshes
+
+    def has_sight(self, start, target, *, door=False, ignored=None):
+        """Interaction sight uses the solid footprint without walking clearance."""
+        if not self.solid.intersection(crossed_cells(start, target)):
+            return True
+        if ignored is None:
+            ignored = self.target_meshes(target, door=door)
+        return all(id(item) in ignored for item in self._intersecting_polygons(start, target))
+
+    def arrived(self, start, target, radius, *, door=False):
+        return math.dist(start, target) <= radius and self.has_sight(start, target, door=door)
+
+    def walk_clear(self, start, end, zones=(), *, escape=False):
+        cells = crossed_cells(start, end)
+        if escape and cells[0] in self.cells:
+            if self.solid.intersection(cells[1:]) or cells[-1] in self.cells:
+                return False
+        elif self.cells.intersection(cells):
+            return False
+        return all(zone_gap(zone, start, end) > zone[2] + WAYPOINT_RADIUS for zone in zones)
+
+    def _intersecting_polygons(self, a, b, *, kind=None):
+        candidates = {i for cell in walkgraph.cells_on_segment(a, b, POLYGON_BIN)
+                      for i in self._polygon_bins.get(cell, ())}
+        ax, ay = a
+        bx, by = b
+        for i in candidates:
+            if kind == "wall" and i >= self._blocker_count or kind == "gap" and i < self._blocker_count:
+                continue
+            left, right, top, bottom = self._bounds[i]
+            if max(ax, bx) < left or min(ax, bx) > right or max(ay, by) < top or min(ay, by) > bottom:
+                continue
+            item = self._polygons[i]
+            vertices = item["vertices"]
+            inside = False
+            previous = vertices[-1]
+            for current in vertices:
+                if segments_intersect(a, b, previous, current):
+                    yield item
+                    break
+                cx, cy = previous
+                dx, dy = current
+                if (cy > ay) != (dy > ay) and ax < cx + (dx - cx) * (ay - cy) / (dy - cy):
+                    inside = not inside
+                previous = current
+            else:
+                if inside:
+                    yield item
+
+    def dash_clear(self, start, end, *, ignored=()):
+        return all(id(item) in ignored for item in self._intersecting_polygons(start, end, kind="wall"))
+
+    def gap_crossing(self, start, end, *, ignored=()):
+        """Require free banks and penetration into a mapped gap, beyond a graze."""
+        if (cell_at(*start) in self.cells or cell_at(*end) in self.cells
+                or not self.dash_clear(start, end, ignored=ignored)):
+            return False
+        x = np.linspace(start[0], end[0], 21)
+        y = np.linspace(start[1], end[1], 21)
+        length = math.dist(start, end)
+        if not length:
+            return False
+        dx, dy = (end[1] - start[1]) * 10 / length, (start[0] - end[0]) * 10 / length
+        for gap in self._intersecting_polygons(start, end, kind="gap"):
+            interior = ((polygon_distance(x + dx, y + dy, gap["vertices"]) == 0)
+                        & (polygon_distance(x - dx, y - dy, gap["vertices"]) == 0))
+            if np.any(interior[:-2] & interior[1:-1] & interior[2:]):
+                return True
+        return False
+
+    def plan(self, start, target, radius, zones=(), *, allow_dash=True, approach=False, door=False):
+        """Plan to a free point in range with sight of the interaction target."""
+        if not self.cells:
+            return None
+        ignored = self.target_meshes(target, door=door) if approach else ()
+
+        def visible(point):
+            return self.has_sight(point, target, ignored=ignored)
+
+        if math.dist(start, target) <= radius and visible(start):
+            return []
+        start_cell = cell_at(*start)
+        target_cell = cell_at(*target)
+        dynamic = set()
+        for zone in zones:
+            x, y, size, *end = zone
+            margin = size + WAYPOINT_RADIUS + COVER
+            # Rasterise a lane in short pieces so the work scales with its
+            # length even for a diagonal crossing the whole room.
+            pieces = max(1, math.ceil(math.dist((x, y), end) / CELL)) if end else 1
+            for i in range(pieces):
+                a = (x + (end[0] - x) * i / pieces, y + (end[1] - y) * i / pieces) if end else (x, y)
+                b = (x + (end[0] - x) * (i + 1) / pieces, y + (end[1] - y) * (i + 1) / pieces) if end else a
+                x0, y0 = cell_at(min(a[0], b[0]) - margin, min(a[1], b[1]) - margin)
+                x1, y1 = cell_at(max(a[0], b[0]) + margin, max(a[1], b[1]) + margin)
+                dynamic.update((col, row) for col in range(x0, x1 + 1) for row in range(y0, y1 + 1)
+                               if (col, row) not in dynamic
+                               and (walkgraph._segment_gap(centre((col, row)), a, b) if end
+                                    else math.dist(centre((col, row)), a)) <= margin)
+
+        def free(cell):
+            return cell not in self.cells and cell not in dynamic
+
+        def clear(a, b):
+            return all(free(cell) for cell in crossed_cells(a, b))
+
+        if clear(start, target):
+            return [Leg(target)]
+
+        # The hero can be inside the clearance band at the end of combat.
+        def leave_clearance(a, b):
+            return all(cell == start_cell or (cell not in self.solid and cell not in dynamic)
+                       for cell in crossed_cells(a, b))
+
+        span = math.ceil(radius / CELL) + 1
+        tx, ty = target_cell
+        goals = {cell for i in range(tx - span, tx + span + 1) for j in range(ty - span, ty + span + 1)
+                 if free(cell := (i, j)) and math.dist(centre(cell), target) <= radius
+                 and (visible(centre(cell)) if approach else clear(centre(cell), target))}
+        if not goals:
+            return None
+
+        dash_links = {}
+        if allow_dash:
+            for a, b in self.dashes:
+                ca, cb = cell_at(*a), cell_at(*b)
+                if (free(ca) and free(cb) and self.gap_crossing(a, b, ignored=ignored if door else ())
+                        and all(zone_gap(zone, a, b) > zone[2] + DASH_RADIUS for zone in zones)):
+                    dash_links.setdefault(ca, []).append((cb, a, b))
+
+        def heuristic(cell):
+            return max(0.0, math.dist(centre(cell), target) - radius)
+
+        # Bound exploration to the endpoints' area plus detour space. Missing
+        # map boundaries and disconnected goals otherwise permit unbounded search.
+        sx, sy = start_cell
+        pad = 32
+        x0, x1 = min(sx, tx) - pad, max(sx, tx) + pad
+        y0, y1 = min(sy, ty) - pad, max(sy, ty) + pad
+        queue = [(heuristic(start_cell), 0, start_cell)]
+        costs = {start_cell: 0}
+        previous = {}
+        if not free(start_cell):
+            queue.clear()
+            for i in range(sx - 3, sx + 4):
+                for j in range(sy - 3, sy + 4):
+                    nxt = i, j
+                    point = centre(nxt)
+                    if free(nxt) and leave_clearance(start, point):
+                        distance = math.dist(start, point)
+                        costs[nxt] = distance
+                        previous[nxt] = start_cell, None
+                        heappush(queue, (distance + heuristic(nxt), distance, nxt))
+        while queue:
+            _, cost, cell = heappop(queue)
+            if cost != costs[cell]:
+                continue
+            if cell in goals and cell != start_cell:
+                break
+            x, y = cell
+            options = []
+            for dx, dy, distance in NEIGHBOURS:
+                nxt = x + dx, y + dy
+                if not (x0 <= nxt[0] <= x1 and y0 <= nxt[1] <= y1 and free(nxt)):
+                    continue
+                if dx and dy and not (free((x + dx, y)) and free((x, y + dy))):
+                    continue
+                if cell != start_cell or clear(start, centre(nxt)):
+                    options.append((nxt, distance, None))
+            for nxt, a, b in dash_links.get(cell, ()):
+                # Charge an extra walk-equivalent distance for the risk of a dash.
+                if cell != start_cell or clear(start, a):
+                    options.append((nxt, math.dist(a, b) + 200, Leg(b, a)))
+            for nxt, distance, dash in options:
+                new_cost = cost + distance
+                if new_cost < costs.get(nxt, math.inf):
+                    costs[nxt] = new_cost
+                    previous[nxt] = cell, dash
+                    heappush(queue, (new_cost + heuristic(nxt), new_cost, nxt))
+        else:
+            return None
+
+        goal = centre(cell)
+        points = []
+        while cell != start_cell:
+            parent, dash = previous[cell]
+            points.append(dash or Leg(centre(cell)))
+            cell = parent
+        points.reverse()
+        if points[-1].takeoff is not None and not self.arrived(points[-1].point, target, radius, door=door):
+            points.append(Leg(goal))
+        if not free(start_cell):
+            return [points[0], *simplify(points[0].point, points[1:], clear)]
+        return simplify(start, points, clear)
+
+
+def simplify(start, legs, clear):
+    """Combine walk legs with line of sight, keeping learned dash endpoints."""
+    result = []
+    pending = []
+    for leg in [*legs, None]:
+        if leg is not None and leg.takeoff is None:
+            pending.append(leg)
+            continue
+        if leg is not None:
+            pending.append(Leg(leg.takeoff))
+        index = 0
+        while index < len(pending):
+            far = len(pending) - 1
+            while far > index and not clear(start, pending[far].point):
+                far -= 1
+            result.append(pending[far])
+            start = pending[far].point
+            index = far + 1
+        pending.clear()
+        if leg is not None:
+            result.append(leg)
+            start = leg.point
+    return result
+
+
+@lru_cache(maxsize=12)
+def _load_grid(directory, room, stamp):
+    geometry = json.loads((directory / f"{room}.json").read_text())
+    if geometry["room"] != room:
+        return None
+    grid = RoomGrid(geometry)
+    grid.dashes = [(tuple(a), tuple(b)) for a, b in geometry.get("dash_edges", [])]
+    return grid
+
+
+def load(room, directory=GEOMETRY_DIR):
+    if not room or not room.replace("_", "").isalnum():
+        return None
+    try:
+        path = directory / f"{room}.json"
+        return _load_grid(directory, room, path.stat().st_mtime_ns)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
