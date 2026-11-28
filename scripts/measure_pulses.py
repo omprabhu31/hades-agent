@@ -112,7 +112,7 @@ def main() -> int:
         with Controller(QuartzBackend(wid)) as c:
             if a.approach:
                 c.apply(Action(movement=a.approach))
-                time.sleep(a.approach_s)
+                wait(a.approach_s)  # a key is held: spin (agent.input.timing)
                 c.apply(Action())
                 print("approached to", hero_at_rest(), flush=True)
             for speed in SPEEDS:
