@@ -582,6 +582,12 @@ class HeuristicPolicy:
             return movement
         if self._skirt is not None and all((z[0], z[1]) != self._skirt[1] for z in zones):
             self._reset_skirt()  # the plate it was going round is gone (disabled)
+        reflex_moving = self.reflex_movement and movement != 0
+        if reflex_moving:
+            # A dodge moves the hero in ways the skirt did not choose: the
+            # loop trail starts afresh after it, on every path below (review:
+            # two dodges read as a loop; a dodge off a plate returned early).
+            self._skirt_trail.clear()
 
         def inside(x, y):
             return any(math.hypot(x - tx, y - ty) <= radius for tx, ty, radius in zones)
@@ -602,11 +608,7 @@ class HeuristicPolicy:
         if (self._skirt is not None and self._skirt_commit == 0
                 and math.hypot(position[0] - self._skirt[1][0], position[1] - self._skirt[1][1]) > 300):
             self._reset_skirt()  # well past that plate (not in the middle of a committed detour)
-        if self.reflex_movement and movement != 0:
-            # A dodge moves the hero in ways the skirt did not choose: the
-            # trail starts afresh after it (review: two dodges read as a loop).
-            self._skirt_trail.clear()
-        elif self._skirt is not None:
+        if self._skirt is not None and not reflex_moving:
             # Every other decision while going round counts for loop detection
             # (a back-step and a free step forward alternate, review sweep).
             # Back near any saved position after real movement since: a loop

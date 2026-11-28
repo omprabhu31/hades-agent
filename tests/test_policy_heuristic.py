@@ -711,3 +711,13 @@ def test_dodges_do_not_count_as_a_skirt_loop():
     for position in [(0.0, 0.0), (60.0, 0.0), (0.0, 0.0)]:  # two dodges, there and back
         policy._keep_off_traps(1, position, obs)
     assert policy._skirt == (1, (300.0, 0.0)) and policy._skirt_commit == 0
+
+
+def test_a_dodge_off_a_plate_clears_the_loop_trail():
+    policy = HeuristicPolicy()
+    policy._skirt = (1, (300.0, 0.0))
+    policy._skirt_trail.extend([(0.0, 0.0), (60.0, 0.0), (120.0, 0.0)])
+    policy.reflex_movement = True
+    obs = {"traps": [{"name": "SpikeTrap", "x": 0, "y": 0, "disabled": False}]}  # standing on it
+    policy._keep_off_traps(1, (10.0, 0.0), obs)  # the step-off branch
+    assert not policy._skirt_trail
