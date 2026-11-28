@@ -303,11 +303,18 @@ class Macro:
                         # ping-ponged on a wall wider than 50 units).
                         side_end = time.monotonic() + 0.3 / max(1.0, seen["speed"])
                         side_steps = 0
+                        settling_start = False  # a settle begun before the first sidestep step
                         while time.monotonic() < deadline and (
-                                time.monotonic() < side_end or 0 < side_steps < SIDESTEP_CONFIRMED):
+                                settling_start or time.monotonic() < side_end or 0 < side_steps < SIDESTEP_CONFIRMED):
                             sobs = fresh()
                             if sobs is None:
                                 continue
+                            if settling_start:
+                                # The settle is not part of the sidestep: its time starts
+                                # now (review: at speed 3 a 0.1 s sidestep ended inside
+                                # the 0.12 s settle).
+                                settling_start = False
+                                side_end = time.monotonic() + 0.3 / max(1.0, seen["speed"])
                             if met(sobs):
                                 return True  # e.g. a use prompt on this very frame (review)
                             sh = sobs.get("hero") or {}
@@ -323,8 +330,7 @@ class Macro:
                                 seen["hold_until"], seen["held"] = None, None
                                 settle_after_release()
                                 if side_steps == 0:
-                                    # The settle is not part of the sidestep (review).
-                                    side_end = time.monotonic() + 0.3 / max(1.0, seen["speed"])
+                                    settling_start = True
                                 continue
                             step(_off_traps(side, sobs, sx, sy, exit_state), sobs, sx, sy,
                                  deadline if seen["confirmed"] else min(side_end, deadline))
