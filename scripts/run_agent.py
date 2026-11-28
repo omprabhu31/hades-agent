@@ -221,7 +221,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
     visits = HouseVisits()  # once-per-visit gift, Mirror and rack actions (review 016)
     known_keepsakes = None  # from the last rack survey; gifting waits for one (task 013)
     hud_hidden_since = None  # when the House HUD was first seen hidden
-    failed_doors: dict = {}  # room name -> door attempts that did not reach the door
+    failed_doors: dict = {}  # room name -> door attempts that did not reach the door, this visit only
     deadline = time.monotonic() + a.max_minutes * 60
     episode = 0
     with Controller(QuartzBackend(wid)) as c:
@@ -230,6 +230,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
         stall_place, stall_since = None, time.monotonic()
         dialog_clicks = 0
         closed_at = None  # bridge frame of the last Esc on a shop screen
+        shop_closes = 0    # shop screens closed during this room visit
+        visit_room = None  # (name, depth) of the room being visited
         tried_npcs: dict = {}
         while True:
             if not running_game_pids():
@@ -242,6 +244,13 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
             frame = None if latest is None else latest.frame
             o = bridge.policy_obs() or {}
             room, hero = o.get("room") or {}, o.get("hero") or {}
+            if room.get("name") and (room.get("name"), room.get("depth")) != visit_room:
+                # A new room visit starts with a fresh door budget (review: the
+                # budget keyed by name outlived the visit, so a room seen on
+                # earlier escapes could end a later one before its first try).
+                visit_room = (room.get("name"), room.get("depth"))
+                failed_doors.pop(room.get("name"), None)
+                shop_closes = 0
             if room.get("name") == "D_Hub" and o.get("screen") != "LoadScreen" and not hero.get("dead"):
                 _run_log(rec, "milestones", event="styx_hub_reached", room="D_Hub", depth=room.get("depth"),
                          episode=episode, runs_started=runs_started, speed=a.speed, counts_as_milestone=a.speed == 1.0)
@@ -448,15 +457,20 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                         continue
                     macro.close_screen()
                     closed_at = frame
-                    # Opened by an interact near the shop: step back so the next
-                    # door attempt does not reopen it from the same spot, and
-                    # count it against the room's door budget (review).
-                    macro.step_back()
-                    start = room.get("name")
-                    failed_doors[start] = failed_doors.get(start, 0) + 1
-                    if failed_doors[start] >= MAX_DOOR_FAILURES:
-                        print("a shop keeps opening in", start, "; stopping", flush=True)
-                        break
+                    shop_closes += 1
+                    if shop_closes > 1:
+                        # Reopened in the same visit (a pickup or door approach
+                        # next to the shop presses interact again): each
+                        # reopening counts against the room's door budget, so
+                        # a shop that keeps opening ends the run instead of
+                        # looping (review). No step back: the hero is frozen
+                        # while the screen fades, and a blind step can land on
+                        # a plate or lava (review).
+                        start = room.get("name")
+                        failed_doors[start] = failed_doors.get(start, 0) + 1
+                        if failed_doors[start] >= MAX_DOOR_FAILURES:
+                            print("a shop keeps opening in", start, "; stopping", flush=True)
+                            break
                 else:
                     macro.interact()
                 time.sleep(0.8)

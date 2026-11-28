@@ -1,3 +1,4 @@
+import pytest
 from agent.macro.driver import Macro
 
 
@@ -241,15 +242,11 @@ def test_a_shop_screen_is_closed_not_interacted_with():
     assert taps == ["escape"]
 
 
-def test_the_run_loop_closes_a_shop_once_and_steps_back(monkeypatch, tmp_path):
-    # Review (Codex): the dispatch itself, with a stale frame after the Esc.
+def _run_loop_on(monkeypatch, tmp_path, frames):
+    """Drive scripts.run_agent._loop over a list of (frame, obs) with fakes;
+    return the macro calls and the printed lines."""
     import types
     import scripts.run_agent as ra
-
-    store = {"room": {"name": "A_Combat24", "depth": 8, "combat": False}, "hero": {"x": 0, "y": 0, "angle": 0},
-             "screens": ["Store"], "doors": []}
-    clear = {**store, "screens": []}
-    frames = [(100, store), (104, store), (200, clear), (201, clear)]  # 104: stale, before the Esc took effect
     state = {"i": 0}
 
     class Bridge:
@@ -273,9 +270,6 @@ def test_the_run_loop_closes_a_shop_once_and_steps_back(monkeypatch, tmp_path):
         def close_screen(self):
             calls.append("esc")
 
-        def step_back(self):
-            calls.append("back")
-
         def interact(self):
             calls.append("interact")
 
@@ -298,6 +292,7 @@ def test_the_run_loop_closes_a_shop_once_and_steps_back(monkeypatch, tmp_path):
         def apply(self, *a):
             pass
 
+    printed = []
     monkeypatch.setattr(ra, "focus_game", lambda: (1, types.SimpleNamespace(width=1920, height=1080)))
     monkeypatch.setattr(ra.subprocess, "run", lambda *a, **k: None)
     monkeypatch.setattr(ra, "running_game_pids", lambda: [1] if state["i"] < len(frames) + 2 else [])
@@ -306,6 +301,55 @@ def test_the_run_loop_closes_a_shop_once_and_steps_back(monkeypatch, tmp_path):
     monkeypatch.setattr(ra, "HadesCombatEnv", lambda *a, **k: None)
     monkeypatch.setattr(ra, "Macro", FakeMacro)
     monkeypatch.setattr(ra.time, "sleep", lambda s: None)
+    monkeypatch.setattr("builtins.print", lambda *a, **k: printed.append(" ".join(map(str, a))))
     args = types.SimpleNamespace(max_minutes=1, rooms=99, runs=0, speed=1.0, max_episodes=0)
     ra._loop(args, Bridge(), types.SimpleNamespace(dir=tmp_path), None, None, None)
-    assert calls == ["esc", "back"]  # one Esc, no second one on the stale frame, never interact
+    return calls, printed
+
+
+def _scene(name, depth, screens):
+    return {"room": {"name": name, "depth": depth, "combat": False}, "hero": {"x": 0, "y": 0, "angle": 0},
+            "screens": screens, "doors": []}
+
+
+@pytest.mark.parametrize("screen", ["Store", "SellTraitMenu", "Market"])
+def test_the_run_loop_closes_a_shop_once_never_on_a_stale_frame(monkeypatch, tmp_path, screen):
+    # Review (Codex, Grok): the dispatch itself; 104 predates the Esc.
+    shop, clear = _scene("A_Combat24", 8, [screen]), _scene("A_Combat24", 8, [])
+    calls, _ = _run_loop_on(monkeypatch, tmp_path, [(100, shop), (104, shop), (200, clear), (201, clear)])
+    assert calls == ["esc"]  # one Esc, none on the stale frame, never interact
+
+
+def test_a_shop_opened_once_per_visit_never_ends_the_run(monkeypatch, tmp_path):
+    # Review (Codex): the budget keyed by room name outlived the visit.
+    # First visit: opened six times (five reopenings use five of six tries);
+    # then the House; second visit: opened twice. Carried over, the second
+    # visit's one reopening would make six and end the run.
+    frames, f = [], 0
+
+    def visit(times):
+        nonlocal f
+        for _ in range(times):
+            for scene in (_scene("A_PostBoss01", 14, ["SellTraitMenu"]), _scene("A_PostBoss01", 14, [])):
+                f += 100
+                frames.append((f, scene))
+
+    visit(6)
+    f += 100
+    frames.append((f, _scene("DeathArea", None, [])))
+    visit(2)
+    calls, printed = _run_loop_on(monkeypatch, tmp_path, frames)
+    assert calls.count("esc") == 8
+    assert not any("keeps opening" in line for line in printed)
+
+
+def test_a_shop_reopened_again_and_again_in_one_visit_ends_the_room(monkeypatch, tmp_path):
+    frames, f = [], 0
+    for _ in range(10):
+        for scene in (_scene("A_Combat24", 8, ["Store"]), _scene("A_Combat24", 8, [])):
+            f += 100
+            frames.append((f, scene))
+    calls, printed = _run_loop_on(monkeypatch, tmp_path, frames)
+    # The first close is free; six reopenings use the door budget.
+    assert calls.count("esc") == 7
+    assert any("keeps opening" in line for line in printed)
