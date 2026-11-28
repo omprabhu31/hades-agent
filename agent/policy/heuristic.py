@@ -26,6 +26,7 @@ _AXE_SWEEP = 160.0
 SKIRT_COMMIT = 6        # decisions spent going round after a detected loop
 _STEP = 60.0            # a decision's walk (~50 units) plus a margin
 _SHORT_STEP = 35.0      # the shortest walk a decision covers: escaping a zone is judged by it (review 028)
+_WALK_STEP = 50.0       # a typical decision's walk: the fallback's first test (review 028)
 
 # Visible charge poses and their approximate reach. The ranges are starting
 # points for live checks, based on the attacks in docs/knowledge/enemies_bosses.md.
@@ -677,6 +678,27 @@ class HeuristicPolicy:
             # First, steps that enter no new zone (review 028: east from the
             # middle of one plate into the next tied with north); the most
             # clearance among those; else the shallowest entry.
+            # A real walk (50) that leaves the zones he is in and stays out of
+            # the others comes first, even if the long planning stride would
+            # graze another plate (review 028: a three-plate pocket kept him
+            # walking east-west on one plate).
+            def walk_end(sector):
+                ux, uy = math.cos(sector * SECTOR_ANGLE), -math.sin(sector * SECTOR_ANGLE)
+                return position[0] + ux * _WALK_STEP, position[1] + uy * _WALK_STEP
+
+            def walk_clear(sector):
+                end = walk_end(sector)
+                return all((math.hypot(end[0] - zx, end[1] - zy) > radius) if (zx, zy) in holding
+                           else _point_segment_distance((zx, zy), position, end) > radius
+                           for zx, zy, radius in true_zones)
+
+            def walk_clearance(sector):
+                end = walk_end(sector)
+                return round(min(math.hypot(end[0] - zx, end[1] - zy) - radius for zx, zy, radius in true_zones), 3)
+
+            out = [s for s in sectors if walk_clear(s)]
+            if out:
+                return max(out, key=walk_clearance) + 1
             fresh = [s for s in sectors if entry(s) > 0]
             if fresh:
                 return max(fresh, key=clearance) + 1

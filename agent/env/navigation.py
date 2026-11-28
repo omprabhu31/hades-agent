@@ -70,6 +70,7 @@ def _direction(sector: int) -> tuple[float, float]:
 
 SAFE_STEP = 70.0  # a decision's walk, with boons, plus a margin
 SHORT_STEP = 35.0  # the shortest a decision walks: leaving a zone is judged by it (review 028)
+WALK_STEP = 50.0   # a typical decision's walk: the no-legal-step fallback's first test (review 028)
 GUARD_MARGIN = walkgraph.TRAP_MARGIN  # trap zones carry this margin over the true trigger
 
 
@@ -127,6 +128,21 @@ def _keep_off_traps(move: int, position: tuple[float, float], zones: list) -> in
                 return sector + 1
         # First, steps that enter no new zone; the most clearance among those;
         # else the shallowest entry (review 028).
+        def walk_clear(sector: int) -> bool:
+            # A real walk (50) leaves the zones he is in and stays out of the
+            # others (review 028: a three-plate pocket).
+            far = point(sector, WALK_STEP)
+            return all((math.hypot(far[0] - zx, far[1] - zy) > radius) if (zx, zy) in held
+                       else _segment_distance((zx, zy), position, far) > radius
+                       for zx, zy, radius in zones)
+
+        def walk_clearance(sector: int) -> float:
+            x, y = point(sector, WALK_STEP)
+            return round(min(math.hypot(x - zx, y - zy) - radius for zx, zy, radius in zones), 3)
+
+        out = [s for s in order if walk_clear(s)]
+        if out:
+            return max(out, key=walk_clearance) + 1
         fresh = [s for s in order if entry(s) > 0]
         if fresh:
             return max(fresh, key=clearance) + 1
