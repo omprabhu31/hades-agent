@@ -146,7 +146,7 @@ class Macro:
         deadline = time.monotonic() + timeout
         last_d, stall_t, stalls = None, time.monotonic(), 0
         exit_state: dict = {}  # a kept way off a plate, across this walk's inputs (review)
-        seen = {"frame": None, "speed": 1.0, "hold_until": None, "hitch": False}
+        seen = {"frame": None, "speed": 1.0, "hold_until": None, "hitch": None}
 
         def met(obs) -> bool:
             return until is not None and bool(until(obs))
@@ -164,7 +164,7 @@ class Macro:
                     return None
                 if seen["hold_until"] is not None:
                     self.c.apply(Action())
-                    seen["hold_until"], seen["hitch"] = None, True
+                    seen["hold_until"], seen["hitch"] = None, time.monotonic()  # when released
                 time.sleep(0.01)
                 return None
             seen["frame"], seen["captured"] = frame, captured
@@ -196,9 +196,14 @@ class Macro:
                     continue
                 if met(obs):
                     return True
-                if seen["hitch"]:
-                    # Released through a bridge hitch: not a wall (review).
-                    seen["hitch"], stall_t, last_d = False, time.monotonic(), None
+                if seen["hitch"] is not None:
+                    # Released through a bridge hitch long enough to stop him:
+                    # progress is measured afresh, not read as a wall. Brief
+                    # releases (frame jitter at speed 3) keep the stall clock,
+                    # or a wall would never be noticed (review).
+                    if time.monotonic() - seen["hitch"] > 0.1 / max(1.0, seen["speed"]):
+                        stall_t, last_d = time.monotonic(), None
+                    seen["hitch"] = None
                 hero = obs.get("hero") or {}
                 hx, hy = hero.get("x"), hero.get("y")
                 if hx is None or hy is None:

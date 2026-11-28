@@ -1256,3 +1256,43 @@ def test_until_follows_the_frame_the_walk_acts_on():
     macro.c = types.SimpleNamespace(apply=lambda action: sent.append(action.movement), tap=lambda *a, **k: None)
     assert macro.walk_to(500.0, 0.0, radius=30, timeout=1.0, until=lambda obs: obs.get("prompt"))
     assert all(m is None for m in sent)  # stopped on the first frame, no step taken
+
+
+def _tick_bridge(clock, gaps, reader_delay, hero_x):
+    """A bridge whose frames follow the game's 60 Hz ticks at speed 3
+    (gaps cycling through `gaps`), read `reader_delay` s after capture."""
+    import itertools
+    import time as real_time
+    import types
+    times, t = [0.0], 0.0
+    for gap in itertools.islice(itertools.cycle(gaps), 2000):
+        t += gap
+        times.append(t)
+
+    def latest():
+        f = max(k for k, c in enumerate(times) if c + reader_delay <= clock[0] or k == 0)
+        return types.SimpleNamespace(frame=f, t=real_time.time() - (clock[0] - (times[f] + reader_delay)),
+                                     data={"speed": 3.0, "obs": {"hero": {"x": hero_x(times[f]), "y": 0.0}}})
+
+    return type("Bridge", (), {"latest_obs": property(lambda self: latest())})()
+
+
+def test_at_speed_3_tick_jitter_neither_stutters_a_walk_nor_hides_a_wall(monkeypatch):
+    # Review (Antigravity): at speed 3 frames come 16.7 or 33.3 ms apart;
+    # releases on that jitter reset the stall clock, so walking into a wall
+    # never triggered a sidestep.
+    import agent.macro.driver as driver
+    gaps = [1 / 60, 1 / 60, 1 / 60, 2 / 60]
+    for wall in (False, True):
+        clock = [0.0]
+        macro = Macro.__new__(Macro)
+        macro.bridge = _tick_bridge(clock, gaps, 0.003, lambda t: 0.0 if wall else 1620.0 * t)
+        sent = []
+        macro.c = type("C", (), {"apply": lambda self, a: sent.append(a.movement), "tap": lambda self, *a, **k: None})()
+        monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(driver.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + max(s, 0.001)))
+        macro.walk_to(100000.0, 0.0, radius=30, timeout=2.0)
+        if wall:
+            assert any(m in ("up", "down") for m in sent)  # the wall was noticed: a sidestep
+        else:
+            assert None not in sent[:-1]  # no release while walking freely
