@@ -72,6 +72,26 @@ def trap_zones(obs: dict) -> list[tuple[float, float, float]]:
     return zones
 
 
+def ray_free_distance(position: tuple[float, float], direction: tuple[float, float],
+                      zones, limit: float) -> float:
+    """How far a ray from position along the unit direction runs before it
+    enters any of the zones (x, y, radius), capped at limit."""
+    px, py = position
+    dx, dy = direction
+    best = limit
+    for zx, zy, radius in zones:
+        fx, fy = px - zx, py - zy
+        b = fx * dx + fy * dy
+        c = fx * fx + fy * fy - radius * radius
+        disc = b * b - c
+        if disc < 0:
+            continue
+        t = -b - math.sqrt(disc)  # the first crossing into the circle
+        if 0 <= t < best:
+            best = t
+    return best
+
+
 PLATE_TRIGGER = 110.0  # SpikeTrap AIAttackDistance 100, plus a margin
 TRAP_MARGIN = 10.0     # planning margin carried by every trap zone over its true trigger
 AXE_SWEEP = 160.0

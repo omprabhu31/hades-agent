@@ -817,3 +817,37 @@ def test_three_plate_pocket_is_left_without_entering_another_plate():
             if min(_m.hypot(hero["x"] - x, hero["y"] - y) for x, y in plates) > 100:
                 break
         assert min(_m.hypot(hero["x"] - x, hero["y"] - y) for x, y in plates) > 100, (walk, hero)
+
+
+def test_the_escape_that_never_meets_the_next_plate_beats_one_that_does():
+    from agent.env.navigation import Navigator
+    obs = {"hero": {"x": 50.0, "y": -20.0, "angle": 0.0, "hp": 50}, "enemies": [{"x": 900.0, "y": -20.0}],
+           "traps": [{"name": "SpikeTrap", "x": 0, "y": 0, "disabled": False},
+                     {"name": "SpikeTrap", "x": 200, "y": 0, "disabled": False}],
+           "room": {"name": "R"}}
+    move = int(HeuristicPolicy().act(obs)[0])
+    assert move == 2  # north-east never meets the second plate; east meets it at 52
+    assert int(Navigator({}, {}).adjust([move, IDLE, 0], obs)[0]) == 2
+
+
+def test_a_short_step_keeps_a_certified_exit_instead_of_reversing():
+    import math as _m
+    from agent.env.navigation import Navigator
+    side = 190.0
+    plates = [(0.0, 0.0), (side, 0.0), (side / 2, side * _m.sqrt(3) / 2)]
+    traps = [{"name": "SpikeTrap", "x": x, "y": y, "disabled": False} for x, y in plates]
+    policy, nav = HeuristicPolicy(), Navigator({}, {})
+    hero = {"x": 50.0, "y": 95.0, "angle": 0.0, "hp": 50}
+    started = {i for i, (x, y) in enumerate(plates) if _m.hypot(50 - x, 95 - y) <= 100}
+    for k in range(10):
+        obs = {"hero": dict(hero), "enemies": [{"x": 900.0, "y": 0.0}], "traps": traps, "room": {"name": "R"}}
+        move = int(nav.adjust(policy.act(obs), obs, frame=2 * k)[0])
+        if move:
+            a = _m.radians((move - 1) * 45.0); hero["angle"] = (move - 1) * 45.0
+            hero["x"] += 35 * _m.cos(a); hero["y"] -= 35 * _m.sin(a)
+        for i, (x, y) in enumerate(plates):
+            if i not in started:
+                assert _m.hypot(hero["x"] - x, hero["y"] - y) > 100, (k, hero)
+        if min(_m.hypot(hero["x"] - x, hero["y"] - y) for x, y in plates) > 100:
+            break
+    assert min(_m.hypot(hero["x"] - x, hero["y"] - y) for x, y in plates) > 100, hero

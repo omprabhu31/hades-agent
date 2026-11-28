@@ -26,7 +26,9 @@ _AXE_SWEEP = 160.0
 SKIRT_COMMIT = 6        # decisions spent going round after a detected loop
 _STEP = 60.0            # a decision's walk (~50 units) plus a margin
 _SHORT_STEP = 35.0      # the shortest walk a decision covers: escaping a zone is judged by it (review 028)
-_WALK_STEP = 50.0       # a typical decision's walk: the fallback's first test (review 028)
+_EXIT_RUN_LIMIT = 300.0  # a kept way out is certified up to this far
+_EXIT_MARGIN = 1.0      # a kept way out must end short of the next trigger, never on its edge
+_WALK_STEP = 55.0       # a decision's walk (two frames at ~27 units each, plus a margin): the fallback's first test (review 028)
 
 # Visible charge poses and their approximate reach. The ranges are starting
 # points for live checks, based on the attacks in docs/knowledge/enemies_bosses.md.
@@ -244,6 +246,7 @@ class HeuristicPolicy:
         self._skirt: tuple[int, tuple[float, float]] | None = None  # (sense, zone) while going round a plate
         self._skirt_trail: deque = deque(maxlen=8)  # positions while skirting, for loop detection
         self._skirt_commit = 0
+        self._exit: tuple | None = None  # (sector, start, certified distance) while stepping off a zone
         self._strafe_steps = 0
         self._strafe_move = 0
         self._failed_moves: set[int] = set()
@@ -607,6 +610,7 @@ class HeuristicPolicy:
         zones = walkgraph.trap_zones(obs)
         if position is None or not zones:
             self._reset_skirt()
+            self._exit = None
             return movement
         if self._skirt is not None and all((z[0], z[1]) != self._skirt[1] for z in zones):
             self._reset_skirt()  # the plate it was going round is gone (disabled)
@@ -625,6 +629,8 @@ class HeuristicPolicy:
             return position[0] + ux * _STEP, position[1] + uy * _STEP
 
         walled = self._failed_moves if self._walk_cue is not None else set()
+        if not inside(*position):
+            self._exit = None
         if inside(*position):
             # Stepping off: a step is legal only if it ends outside every
             # plate's true trigger (zone radius minus the planning margin), so
@@ -635,6 +641,15 @@ class HeuristicPolicy:
             true_zones = [(zx, zy, radius - walkgraph.TRAP_MARGIN) for zx, zy, radius in zones]
             holding = {(zx, zy) for zx, zy, radius in true_zones
                        if math.hypot(position[0] - zx, position[1] - zy) <= radius}
+            if self._exit is not None:
+                sector, origin, run = self._exit
+                # The next step too must stay within the certified run; it is
+                # estimated from the last step seen (review 028).
+                last = (math.dist(position, self._previous_position)
+                        if self._previous_position is not None else _WALK_STEP)
+                if math.dist(position, origin) + max(last, _SHORT_STEP) < run - _EXIT_MARGIN and sector + 1 not in walled:
+                    return sector + 1  # still on the certified way out
+                self._exit = None
 
             def legal(sector):
                 # Out of the zones he is in after even a short walk (a decision
@@ -696,9 +711,22 @@ class HeuristicPolicy:
                 end = walk_end(sector)
                 return round(min(math.hypot(end[0] - zx, end[1] - zy) - radius for zx, zy, radius in true_zones), 3)
 
+            def free_run(sector, limit=_STEP):
+                # How far the ray stays out of every other trigger, up to the
+                # long stride for ranking: a heading that meets the next plate
+                # just past 50 must not beat one that never meets it (review 028).
+                direction = (math.cos(sector * SECTOR_ANGLE), -math.sin(sector * SECTOR_ANGLE))
+                others = [z for z in true_zones if (z[0], z[1]) not in holding]
+                return round(walkgraph.ray_free_distance(position, direction, others, limit), 3)
+
             out = [s for s in sectors if walk_clear(s)]
             if out:
-                return max(out, key=walk_clearance) + 1
+                best = max(out, key=lambda s: (free_run(s), walk_clearance(s)))
+                # Certified for its free run: kept until he is out or has
+                # walked that far (review 028: a 35-unit step stopped halfway
+                # and the next decision reversed).
+                self._exit = (best, position, free_run(best, _EXIT_RUN_LIMIT))  # the real free distance
+                return best + 1
             fresh = [s for s in sectors if entry(s) > 0]
             if fresh:
                 return max(fresh, key=clearance) + 1

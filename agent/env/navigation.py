@@ -70,11 +70,14 @@ def _direction(sector: int) -> tuple[float, float]:
 
 SAFE_STEP = 70.0  # a decision's walk, with boons, plus a margin
 SHORT_STEP = 35.0  # the shortest a decision walks: leaving a zone is judged by it (review 028)
-WALK_STEP = 50.0   # a typical decision's walk: the no-legal-step fallback's first test (review 028)
+EXIT_RUN_LIMIT = 300.0  # a kept way out is certified up to this far
+EXIT_MARGIN = 1.0  # a kept way out must end short of the next trigger, never on its edge
+WALK_STEP = 55.0   # a decision's walk (two frames at ~27 units each, plus a margin): the fallback's first test
 GUARD_MARGIN = walkgraph.TRAP_MARGIN  # trap zones carry this margin over the true trigger
 
 
-def _keep_off_traps(move: int, position: tuple[float, float], zones: list) -> int:
+def _keep_off_traps(move: int, position: tuple[float, float], zones: list, exit_state: dict | None = None,
+                    last_step: float | None = None) -> int:
     """Last check before input: a walk never ends a step inside an armed
     plate's trigger or an axe's sweep (review: the navigator and unstick act
     after the policy's own filter). Turns by 45 or 90 degrees, else stands."""
@@ -93,6 +96,18 @@ def _keep_off_traps(move: int, position: tuple[float, float], zones: list) -> in
         return any(_segment_distance((tx, ty), position, end) <= radius for tx, ty, radius in zones)
 
     holding = [z for z in zones if math.hypot(position[0] - z[0], position[1] - z[1]) <= z[2]]
+    if exit_state is not None and not holding:
+        exit_state.clear()
+    if holding and exit_state:
+        # Still inside, still within the distance the chosen way out was
+        # certified for: keep it (review 028: a short step stopped halfway,
+        # and a fresh check from there reversed).
+        # The next step too must stay within the run (estimated from the last
+        # step seen).
+        step = max(last_step if last_step is not None else WALK_STEP, SHORT_STEP)
+        if math.dist(position, exit_state["origin"]) + step < exit_state["run"] - EXIT_MARGIN:
+            return exit_state["sector"] + 1
+        exit_state.clear()
     if holding:
         # Already inside (a knock onto a plate): a step must take him out of
         # the zones he is in after even a short walk, and keep the whole step
@@ -140,9 +155,20 @@ def _keep_off_traps(move: int, position: tuple[float, float], zones: list) -> in
             x, y = point(sector, WALK_STEP)
             return round(min(math.hypot(x - zx, y - zy) - radius for zx, zy, radius in zones), 3)
 
+        others = [z for z in zones if (z[0], z[1]) not in held]
+
+        def free_run(sector: int, limit: float = SAFE_STEP) -> float:
+            # Capped at the long stride for ranking (review 028).
+            return round(walkgraph.ray_free_distance(position, _direction(sector), others, limit), 3)
+
         out = [s for s in order if walk_clear(s)]
         if out:
-            return max(out, key=walk_clearance) + 1
+            # Ranked by how far the ray stays out of other triggers, then by
+            # clearance at 50 (review 028).
+            best = max(out, key=lambda s: (free_run(s), walk_clearance(s)))
+            if exit_state is not None:
+                exit_state.update(sector=best, origin=position, run=free_run(best, EXIT_RUN_LIMIT))  # the real distance
+            return best + 1
         fresh = [s for s in order if entry(s) > 0]
         if fresh:
             return max(fresh, key=clearance) + 1
@@ -197,6 +223,7 @@ class Navigator:
         self._suppress = 0
         self._stalls = 0
         self._failed_anchors: set = set()
+        self._exit_state: dict = {}  # a certified way off a trap zone, kept while it holds
         self._next_gap_dash = -1
         self._route_from_trail = False
         self._route_anchor: tuple[float, float] = (0.0, 0.0)
@@ -290,7 +317,8 @@ class Navigator:
                     self._stalls = 0  # the detour's own stalls count from here
                     applied = _sector_towards(position, route[0]) + 1
         if button != DASH:
-            applied = _keep_off_traps(applied, position, walkgraph.trap_zones(obs))
+            last_step = None if self._last_position is None else math.dist(position, self._last_position)
+            applied = _keep_off_traps(applied, position, walkgraph.trap_zones(obs), self._exit_state, last_step)
         self.rerouted = applied != intent
         if button != IDLE:
             self._lock_until = frame + LOCK_FRAMES
