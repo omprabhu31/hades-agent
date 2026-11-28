@@ -227,6 +227,9 @@ def test_a_shop_screen_is_closed_not_interacted_with():
     # while the loop pressed interact, and the watchdog ended the run.
     from scripts.run_agent import overlay_response
     assert overlay_response(["Store"]) == "close"
+    assert overlay_response(["SellTraitMenu"]) == "close"
+    assert overlay_response(["Market"]) == "close"
+    assert overlay_response(["Dialog", "SellTraitMenu"]) == "dialog"
     assert overlay_response(["Dialog"]) == "dialog"
     assert overlay_response(["Dialog", "Store"]) == "dialog"
     assert overlay_response(["SomethingElse"]) == "interact"
@@ -322,9 +325,9 @@ def test_the_run_loop_closes_a_shop_once_never_on_a_stale_frame(monkeypatch, tmp
 
 def test_a_shop_opened_once_per_visit_never_ends_the_run(monkeypatch, tmp_path):
     # Review (Codex): the budget keyed by room name outlived the visit.
-    # First visit: opened six times (five reopenings use five of six tries);
-    # then the House; second visit: six again. Carried over, the budget or the
-    # free first close would reach six and end the run.
+    # First visit: opened six times (five reopenings, the most allowed); then
+    # the House; second visit: six again. Carried over, the count would pass
+    # the limit and end the run.
     frames, f = [], 0
 
     def visit(times):
@@ -350,7 +353,8 @@ def test_a_shop_reopened_again_and_again_in_one_visit_ends_the_room(monkeypatch,
             f += 100
             frames.append((f, scene))
     calls, printed = _run_loop_on(monkeypatch, tmp_path, frames)
-    # The first close is free; six reopenings use the door budget.
+    # The first opening and five reopenings are closed; the sixth reopening is
+    # closed too, then the run stops.
     assert calls.count("esc") == 7
     assert any("keeps opening" in line for line in printed)
 
@@ -379,3 +383,19 @@ def test_a_last_retry_that_closes_the_shop_does_not_stop_the_run(monkeypatch, tm
     calls, printed = _run_loop_on(monkeypatch, tmp_path, frames)
     assert calls.count("esc") == 11  # the first Esc and ten retries, the last one works
     assert not any("does not close" in line for line in printed)
+
+
+def test_the_door_budget_starts_afresh_on_each_visit(monkeypatch, tmp_path):
+    # Review (Codex, Grok): keyed by room name, failed door attempts outlived
+    # the visit, so earlier escapes could end a later visit early.
+    lit = {**_scene("A_Combat15", 5, []), "doors": [{"x": 900, "y": 0, "lit": True, "reward": "Boon"}]}
+    frames, f = [], 0
+    # The fake loop reads the last frame twice more before it ends: the second
+    # visit makes five misses in all, the first five; carried over, ten.
+    for scene in [lit] * 5 + [_scene("DeathArea", None, [])] + [lit] * 3:
+        f += 100
+        frames.append((f, scene))
+    _, printed = _run_loop_on(monkeypatch, tmp_path, frames)
+    assert not any("cannot reach a door" in line for line in printed)
+    _, printed = _run_loop_on(monkeypatch, tmp_path, [(100 * k, lit) for k in range(1, 8)])
+    assert any("cannot reach a door" in line for line in printed)  # six misses in one visit still stop

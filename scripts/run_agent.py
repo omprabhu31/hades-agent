@@ -101,6 +101,7 @@ DIALOG_TOP_CHOICE = (960, 813)  # 1920x1080 UI: the first option of a three-choi
 CLOSE_SCREENS = frozenset({"Store", "SellTraitMenu", "Market"})
 CLOSE_SETTLE_FRAMES = 10  # 0.5 s: a frame this soon after an Esc may predate it (review: a second Esc pauses)
 MAX_CLOSE_RETRIES = 10    # Esc sent to a shop that never closed, before the run stops
+MAX_SHOP_REOPENINGS = 5   # a shop opened again this many times in one room visit ends the run
 
 
 def overlay_response(screens) -> str:
@@ -476,19 +477,16 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                     closed_at = frame
                     shop_open, close_retries = True, 0
                     shop_closes += 1
-                    if shop_closes > 1:
-                        # Reopened in the same visit (a pickup or door approach
-                        # next to the shop presses interact again): each
-                        # reopening counts against the room's door budget, so
-                        # a shop that keeps opening ends the run instead of
-                        # looping (review). No step back: the hero is frozen
-                        # while the screen fades, and a blind step can land on
-                        # a plate or lava (review).
-                        start = room.get("name")
-                        failed_doors[start] = failed_doors.get(start, 0) + 1
-                        if failed_doors[start] >= MAX_DOOR_FAILURES:
-                            print("a shop keeps opening in", start, "; stopping", flush=True)
-                            break
+                    # Reopened in the same visit (a pickup or door approach next
+                    # to the shop presses interact again): counted on its own,
+                    # not against the door budget (review: a shop close plus
+                    # door misses ended a room that would have left), and the
+                    # run stops when the same visit keeps reopening it. No step
+                    # back: the hero is frozen while the screen fades, and a
+                    # blind step can land on a plate or lava (review).
+                    if shop_closes - 1 > MAX_SHOP_REOPENINGS:
+                        print("a shop keeps opening in", room.get("name"), "; stopping", flush=True)
+                        break
                 else:
                     macro.interact()
                 time.sleep(0.8)
