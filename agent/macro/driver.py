@@ -946,10 +946,13 @@ class Macro:
                     if not self.walk_to(wx, wy, radius=reach, timeout=budget, until=arrived):
                         stopped = self.obs()
                         # Remember the target as failed only for a real stall: the
-                        # leg had a usable budget and ended before the caller's
-                        # deadline without progress. A leg cut short by the
-                        # deadline says nothing about the route (review of 72c4b89).
-                        stalled = budget >= GEOMETRY_LEG_MIN_S and time.monotonic() < deadline
+                        # leg had a usable budget and made no progress. A leg that
+                        # started with less than that, cut short by the caller's
+                        # deadline, says nothing about the route (review of 72c4b89).
+                        # walk_to returns False on timeout, and the budget is the time
+                        # left whenever that is under 6 s, so the deadline itself
+                        # cannot tell a stall from a cut (review of 1d17368).
+                        stalled = budget >= GEOMETRY_LEG_MIN_S
                         if stalled and valid(stopped):
                             end = planner.transform(self._obs_xy(stopped), mirror)
                             if math.dist(here, leg.point) - math.dist(end, leg.point) < 5:

@@ -542,10 +542,13 @@ def test_final_leg_cut_short_by_the_deadline_does_not_blacklist(monkeypatch):
 def test_stalled_leg_with_budget_still_blacklists(monkeypatch):
     # The same stall with a full 6 s leg budget well before the deadline is a
     # real failure: the next call in the visit goes straight to the fallbacks.
-    macro, clock, searches = _stalling_leg(monkeypatch, 0.0)
-    assert not macro._walk_geometry(400, 0, 35, 30)
-    assert macro._walk_geometry(400, 0, 35, clock[0] + 30) is False
-    assert len(searches) == 1
+    # deadline 30: a full 6 s leg; deadline 6 (use_interactable's budget): the
+    # 5 s leg runs to the deadline, which is still a stall (review of 1d17368).
+    for deadline in (30, 6):
+        macro, clock, searches = _stalling_leg(monkeypatch, 0.0)
+        assert not macro._walk_geometry(400, 0, 35, deadline)
+        assert macro._walk_geometry(400, 0, 35, clock[0] + 30) is False
+        assert len(searches) == 1
 
 
 def test_geometry_timeout_with_progress_can_retry_in_same_visit(monkeypatch):
