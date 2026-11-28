@@ -69,7 +69,7 @@ def pulse_seconds(speed: float) -> float:
     """Real seconds a confirmed step holds its key: PULSE_GAME_S of game
     time. Measured live (live031): 50 ms at 1x moved 23-32 units, 16.7 ms at
     3x 25-39 units, both well inside guard_step."""
-    return PULSE_GAME_S / max(1.0, speed)
+    return max(PULSE_GAME_S / max(1.0, speed), MIN_PRESS_S)  # MIN_PRESS_S at 7.5x and up (review)
 
 
 def guard_step(speed: float) -> float:
@@ -394,7 +394,12 @@ class Macro:
                 # The near-target cap limits the pulse too (review: a forced
                 # confirmed step after a settle took a full tick past a near
                 # bend, again and again until the timeout).
-                left = min(time.monotonic() + pulse_seconds(seen["speed"]), end, cap_until) - time.monotonic()
+                # Timed from the key-down, never under MIN_PRESS_S (review: the
+                # floor was on the cap, timed before apply, so the press itself
+                # could be shorter and miss an update).
+                pressed_at = seen["moved_at"]
+                left = min(pressed_at + pulse_seconds(seen["speed"]),
+                           max(min(end, cap_until), pressed_at + MIN_PRESS_S)) - time.monotonic()
                 if left > 0:
                     _wait(left)
                 self.c.apply(Action())

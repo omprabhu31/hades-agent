@@ -2139,3 +2139,12 @@ def test_short_capped_presses_sampled_on_updates_still_arrive_without_a_wall_sid
     assert macro.walk_to(20.0, 150.0, radius=10, timeout=4.0), state["pos"]
     assert stalls == [], "no wall sidestep on open floor"
     assert state["closest"] > 100, state["closest"]
+
+
+def test_a_confirmed_press_is_never_shorter_than_one_and_a_half_updates():
+    # Review (Codex): at 10x the pulse would be 5 ms and could miss a 120 Hz
+    # update; the guard covers the longer floor.
+    from agent.macro.driver import GAME_UPDATES, MIN_PRESS_S, guard_step, pulse_seconds
+    assert pulse_seconds(10.0) == pytest.approx(MIN_PRESS_S) == pytest.approx(1.5 / GAME_UPDATES)
+    assert pulse_seconds(3.0) > MIN_PRESS_S
+    assert guard_step(10.0) >= 10 * 760.0 * (MIN_PRESS_S + 0.005)  # the whole press at the fastest walk

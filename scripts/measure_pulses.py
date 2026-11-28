@@ -143,6 +143,7 @@ def main() -> int:
                         end = hero_at_rest()
                         rows.append({"speed": speed, "kind": "pulse", "seconds": pulse, "direction": direction,
                                      "moved": round(math.dist(start, end), 1),
+                                     "dx": round(end[0] - start[0], 1), "dy": round(end[1] - start[1], 1),
                                      "press_call_ms": round((sent - t0) * 1000, 2),
                                      "held_ms": round((before_up - sent) * 1000, 2),
                                      "release_call_ms": round((released - before_up) * 1000, 2),
