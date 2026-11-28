@@ -88,6 +88,7 @@ class EpisodeMetrics:
 
 
 MAX_DOOR_FAILURES = 6  # per room, before the run stops itself
+CLIP_FAILED = 4  # exit status: a run that requires clips (evaluation, PPO) has an episode without a good one
 # Out of combat, no room may hold the run longer than this (live 2026-11-27:
 # 13 minutes walking for one unreachable pickup in A_Combat08A).
 ROOM_STALL_S = 240.0
@@ -192,20 +193,30 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
 
     walking: dict = {}
     try:
-        return _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking)
+        status = _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking)
     finally:
         try:
             _log_walk_latency(rec, walking.get("macro"))  # also on a stop or Ctrl-C (review)
         except Exception:  # noqa: BLE001 - evidence logging must never block the cleanup below (review)
             pass
         finally:
-            # Always: stop any clip, and never leave the game sped up (rule 6).
-            rec.close()
-            if a.speed != 1.0:
-                try:
-                    bridge.command("speed", value=1.0, timeout=5.0)
-                except Exception as e:  # game may already be gone
-                    print("could not restore speed 1.0:", e, flush=True)
+            # Always: stop any clip, and never leave the game sped up (rule 6),
+            # even if the clip's stop is interrupted (review).
+            try:
+                rec.close()
+            finally:
+                if a.speed != 1.0:
+                    try:
+                        bridge.command("speed", value=1.0, timeout=5.0)
+                    except Exception as e:  # game may already be gone
+                        print("could not restore speed 1.0:", e, flush=True)
+    broken = rec.broken_episode_clips() if rec.require_clips else []
+    if broken:
+        # Evaluation and PPO need a clip of every episode: a run whose last
+        # clip broke while finishing is not a success (review).
+        print("episode clips broken:", broken, flush=True)
+        return CLIP_FAILED
+    return status
 
 
 def _house_log(rec, runs_started, **fields) -> None:
@@ -562,6 +573,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 start = room.get("name")
                 door = macro.take_door(budget=max(0.0, ROOM_STALL_S - (time.monotonic() - stall_since)))
                 print("door", door and door.get("reward"), flush=True)
+                if door is not None:
+                    rec.cut_clip()  # the next room's clip starts during the transition
                 if door is None:
                     # Could not reach the exit. Give up rather than loop for
                     # minutes (live 2026-11-26: 26 attempts in one room).

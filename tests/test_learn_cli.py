@@ -141,6 +141,19 @@ def test_ppo_cli_updates_records_and_checkpoints_through_fake_macro(tmp_path, ma
     assert metadata["warm_start"]["checkpoint"] == str(checkpoint)
 
 
+def test_live_ppo_writes_no_final_checkpoint_if_the_last_clip_breaks_while_finishing(tmp_path, macro_fakes,
+                                                                                     monkeypatch):
+    # Review (Codex): ffmpeg alive at the episode check, then failing when the
+    # last room clip was finished, still published final.pt.
+    checkpoint, events = macro_fakes
+    monkeypatch.setattr(FakeClip, "stop", lambda _self: None)  # alive until stopped, then no file
+    status = train_ppo.main([str(checkpoint), "--episodes", "1", "--device", "cpu", "--speed", "3", "--epochs", "1"])
+    assert status == run_agent.CLIP_FAILED
+    run, = (tmp_path / "runs").iterdir()
+    assert not (run / "checkpoints" / "final.pt").exists()
+    assert events[-1] == ("speed", 1.0)
+
+
 def test_live_ppo_stops_if_the_episode_clip_is_missing(tmp_path, macro_fakes, monkeypatch):
     checkpoint, events = macro_fakes
     monkeypatch.setattr(FakeClip, "stop", lambda _self: None)

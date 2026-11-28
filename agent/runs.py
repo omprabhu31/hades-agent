@@ -6,12 +6,11 @@ Every training or evaluation run gets its own directory, runs/<stamp>-<name>/:
   code.tar.gz          snapshot of agent/, scripts/, mod/ as run (no git history yet)
   episodes.jsonl       one line per episode with outcome and metrics
   summary.json         aggregates, rewritten after every episode
-  clips/room_NNNN_<room>.mp4
-                       screen recording of each room visit, from entering
-                       the room to leaving it (combat, reward, door); each
-                       episode's "clip" names the visit it happened in
+  clips/room_NNNN.mp4  screen recording of each room visit, from the door
+                       into the room to the door out (combat, reward, door);
+                       each episode's "clip" names the visit it happened in
   clips/ep_NNNN.mp4    a combat-only clip, when no visit clip is running
-  clips.jsonl          one line per room clip: whether it checked out (clean
+  clips.jsonl          one line per room clip: its room, whether it checked out (clean
                        ffmpeg exit, a video stream) and whether the run stopped
                        before the visit ended (partial)
 `python -m scripts.compare_runs` tabulates runs side by side.
@@ -92,21 +91,28 @@ class ClipRecorder:
             self.proc.communicate(b"q", timeout=10)  # 'q' lets ffmpeg finalise the mp4
         except (subprocess.TimeoutExpired, ValueError, OSError):
             self.proc.kill()
-            self.proc.wait()
+            try:
+                self.proc.wait(timeout=5)  # bounded (review)
+            except subprocess.TimeoutExpired:
+                pass
         self.returncode = self.proc.returncode
         self.proc = None
 
-    def verify(self) -> bool:
+    def verify(self, strict: bool = False) -> bool:
         """A finished clip: ffmpeg exited cleanly and the file holds video
-        (review: a partial mp4 from an ffmpeg that died was accepted)."""
+        (review: a partial mp4 from an ffmpeg that died was accepted). A probe
+        that errors or times out fails; with no ffprobe installed only a run
+        that requires clips (`strict`) fails (review)."""
         if self.returncode != 0 or not self.path.is_file() or self.path.stat().st_size == 0:
             return False
         try:
             r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
                                 "stream=codec_type", "-of", "csv=p=0", str(self.path)],
                                capture_output=True, text=True, timeout=20)
-        except (OSError, subprocess.TimeoutExpired):
-            return True  # no ffprobe: the clean exit and the size have to do
+        except subprocess.TimeoutExpired:
+            return False
+        except OSError:
+            return not strict
         return r.returncode == 0 and "video" in r.stdout
 
 
@@ -143,10 +149,12 @@ class RunRecorder:
         self.clip_failures: list[str] = []
         self.verified: dict[str, bool] = {}  # finished clips (relative path) -> checked out
 
-    @staticmethod
-    def _stop_and_verify(clip) -> bool:
+    def _stop_and_verify(self, clip) -> bool:
         clip.stop()
-        return bool(getattr(clip, "verify", lambda: clip.path.is_file() and clip.path.stat().st_size > 0)())
+        check = getattr(clip, "verify", None)
+        if check is None:
+            return clip.path.is_file() and clip.path.stat().st_size > 0
+        return bool(check(strict=self.require_clips))
 
     def _finish(self, clip, room: str | None, partial: bool) -> bool:
         """Stop and check one visit clip; record it in clips.jsonl."""
@@ -160,21 +168,49 @@ class RunRecorder:
             self.clip_failures.append(rel)
         return ok
 
-    def start_visit(self, room: str) -> None:
-        """Start the clip of a room visit (ending the previous visit's): the
-        whole visit, so walking, rewards and doors are on it too (user,
-        2026-11-28: clips that stopped with combat hid where he got stuck).
-        The old capture stops first: a second screen capture started while
-        one runs records nothing on this Mac (measured 2026-11-28: ffmpeg
-        hung and was killed), so the handover costs ffmpeg's stop and start."""
-        old, old_room = self._visit_clip, self._visit_room
-        self._visit_clip, self._visit_room = None, room
-        ok = True if old is None else self._finish(old, old_room, partial=False)
+    def _new_visit_clip(self, room: str | None) -> None:
         if self.clips:
             self._visits += 1
-            safe = "".join(ch if ch.isalnum() or ch in "_-" else "_" for ch in room)[:40]
-            self._visit_clip = ClipRecorder(self.dir / "clips" / f"room_{self._visits:04d}_{safe}.mp4")
+            self._visit_clip = ClipRecorder(self.dir / "clips" / f"room_{self._visits:04d}.mp4")
+            self._visit_room = room
             self._visit_clip.start()
+
+    def _end_current(self, partial: bool) -> bool:
+        """Finish the running visit clip. The recorder keeps it until it is
+        finished, so an interrupt during the stop still leaves it to close()
+        (review)."""
+        clip = self._visit_clip
+        if clip is None:
+            return True
+        ok = self._finish(clip, self._visit_room, partial)
+        self._visit_clip, self._visit_room = None, None
+        return ok
+
+    def start_visit(self, room: str) -> None:
+        """A room visit begins. Its clip normally began already, when the last
+        door was used (cut_clip), so the arrival is on it: the room is only
+        named here. Otherwise (the first room, a door the runner did not take)
+        the last clip ends and a new one starts. Clips cover the whole visit,
+        walking, rewards and doors included (user, 2026-11-28: clips that
+        stopped with combat hid where he got stuck)."""
+        if self._visit_clip is not None and self._visit_room is None:
+            self._visit_room = room  # cut at the door: this is its room
+            return
+        ok = self._end_current(partial=False)
+        self._new_visit_clip(room)
+        self._check(ok)
+
+    def cut_clip(self) -> None:
+        """The door was used: end this room's clip and start the next one now,
+        during the transition, so the next room's entry is on its own clip
+        (review: started on the first frame of the next room, the entry fell
+        between clips). Two screen captures cannot overlap on this Mac
+        (measured 2026-11-28: a second ffmpeg recorded nothing), so the stop
+        (about 0.5 s) comes first, while the door transition plays."""
+        if self._visit_clip is None:
+            return
+        ok = self._end_current(partial=False)
+        self._new_visit_clip(None)
         self._check(ok)
 
     def _check(self, ok: bool) -> None:
@@ -186,17 +222,19 @@ class RunRecorder:
         and its ffmpeg is still running."""
         live = self._visit_clip
         return (live is not None and str(live.path.relative_to(self.dir)) == clip
-                and bool(getattr(live, "alive", lambda: True)()))
+                and bool(getattr(live, "alive", lambda: False)()))
 
     def end_visit(self, partial: bool = False) -> None:
         """End the visit clip. `partial`: the run stopped before the visit was
         over (an episode budget or a stop), so it may end before the door."""
-        if self._visit_clip is not None:
-            clip, room = self._visit_clip, self._visit_room
-            self._visit_clip = None
-            ok = self._finish(clip, room, partial)
-            if not partial:
-                self._check(ok)
+        ok = self._end_current(partial)
+        if not partial:
+            self._check(ok)
+
+    def broken_episode_clips(self) -> list[str]:
+        """Clips named by episodes that did not check out once finished (or
+        were never finished)."""
+        return [e["clip"] for e in self.episodes if e.get("clip") and not self.verified.get(e["clip"])]
 
     def abort_episode(self) -> None:
         """An episode that did not start (combat reset timed out): stop only

@@ -8,6 +8,7 @@ from agent.learn.live import add_live_arguments, run_live, validate_live_argumen
 from agent.learn.network import load_checkpoint, resolve_device, save_checkpoint, seed_training
 from agent.learn.ppo import PPOConfig, PPOTrainer
 from agent.learn.records import checkpoint_reference, require_episode_clip
+from scripts import run_agent
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -66,7 +67,9 @@ def main(argv: list[str] | None = None) -> int:
                     "dataset": {"source": "online", "unit": "combat room", "on_policy": True}},
         extra_configs={"policy": asdict(policy.config), "ppo": asdict(config)},
     )
-    if last_completed is not None:
+    if last_completed is not None and status == run_agent.CLIP_FAILED:
+        print("an episode clip is broken: final.pt not written", flush=True)
+    elif last_completed is not None:
         directory, metadata = last_completed
         final = directory / "final.pt"
         save_checkpoint(final, policy, metadata)

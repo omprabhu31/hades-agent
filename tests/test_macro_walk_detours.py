@@ -260,7 +260,7 @@ def test_a_shop_screen_is_closed_not_interacted_with():
     assert taps == ["escape"]
 
 
-def _run_loop_on(monkeypatch, tmp_path, frames, rec=None):
+def _run_loop_on(monkeypatch, tmp_path, frames, rec=None, env=None):
     """Drive scripts.run_agent._loop over a list of (frame, obs) with fakes;
     return the macro calls and the printed lines."""
     import types
@@ -319,12 +319,13 @@ def _run_loop_on(monkeypatch, tmp_path, frames, rec=None):
     monkeypatch.setattr(ra, "running_game_pids", lambda: [1] if state["i"] < len(frames) + 2 else [])
     monkeypatch.setattr(ra, "Controller", FakeController)
     monkeypatch.setattr(ra, "QuartzBackend", lambda *a: None)
-    monkeypatch.setattr(ra, "HadesCombatEnv", lambda *a, **k: None)
+    monkeypatch.setattr(ra, "HadesCombatEnv", lambda *a, **k: env)
     monkeypatch.setattr(ra, "Macro", FakeMacro)
     monkeypatch.setattr(ra.time, "sleep", lambda s: None)
     monkeypatch.setattr("builtins.print", lambda *a, **k: printed.append(" ".join(map(str, a))))
-    args = types.SimpleNamespace(max_minutes=1, rooms=99, runs=0, speed=1.0, max_episodes=0)
-    rec = rec or types.SimpleNamespace(dir=tmp_path, start_visit=lambda room: None, end_visit=lambda: None)
+    args = types.SimpleNamespace(max_minutes=1, rooms=99, runs=0, speed=1.0, max_episodes=0, seed=0)
+    rec = rec or types.SimpleNamespace(dir=tmp_path, start_visit=lambda room: None, end_visit=lambda: None,
+                                       cut_clip=lambda: None)
     ra._loop(args, Bridge(), rec, None, None, None)
     return calls, printed
 
@@ -778,12 +779,34 @@ def test_the_run_loop_resets_walking_memory_on_every_room_change(monkeypatch, tm
     assert printed.count("new_visit") == 3
 
 
+def test_a_combat_reset_timeout_in_the_run_loop_keeps_the_room_clip(monkeypatch, tmp_path):
+    # Review (Codex, Grok): the timeout branch called rec.close(), which ended
+    # the room's clip for the rest of the visit.
+    import types
+    calls = []
+
+    class Env:
+        def reset(self, seed=None):
+            raise TimeoutError
+
+    rec = types.SimpleNamespace(dir=tmp_path, start_visit=lambda room: calls.append("start_visit"),
+                                end_visit=lambda: calls.append("end_visit"), cut_clip=lambda: calls.append("cut"),
+                                start_episode=lambda i: calls.append("start_episode"),
+                                abort_episode=lambda: calls.append("abort_episode"),
+                                close=lambda: calls.append("close"))
+    fight = _scene("A_Combat24", 8, [])
+    fight["room"]["combat"] = True
+    frames = [(100, fight), (200, _scene("A_Combat24", 8, []))]
+    _run_loop_on(monkeypatch, tmp_path, frames, rec=rec, env=Env())
+    assert "abort_episode" in calls and "close" not in calls and "end_visit" not in calls, calls
+
+
 def test_the_run_loop_records_one_clip_per_room_visit_and_none_in_the_house(monkeypatch, tmp_path):
     # User (2026-11-28): clips run from entering a room to leaving it.
     import types
     calls = []
     rec = types.SimpleNamespace(dir=tmp_path, start_visit=lambda room: calls.append(("start", room)),
-                                end_visit=lambda: calls.append(("end",)))
+                                end_visit=lambda: calls.append(("end",)), cut_clip=lambda: calls.append(("cut",)))
     house = _scene("DeathArea", None, [])
     house["room"]["house"] = True
     frames = [(100, _scene("A_Combat24", 8, [])), (150, _scene("A_Combat24", 8, [])),
