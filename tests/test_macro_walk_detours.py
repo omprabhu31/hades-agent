@@ -239,3 +239,73 @@ def test_a_shop_screen_is_closed_not_interacted_with():
     macro.c = C()
     macro.close_screen()
     assert taps == ["escape"]
+
+
+def test_the_run_loop_closes_a_shop_once_and_steps_back(monkeypatch, tmp_path):
+    # Review (Codex): the dispatch itself, with a stale frame after the Esc.
+    import types
+    import scripts.run_agent as ra
+
+    store = {"room": {"name": "A_Combat24", "depth": 8, "combat": False}, "hero": {"x": 0, "y": 0, "angle": 0},
+             "screens": ["Store"], "doors": []}
+    clear = {**store, "screens": []}
+    frames = [(100, store), (104, store), (200, clear), (201, clear)]  # 104: stale, before the Esc took effect
+    state = {"i": 0}
+
+    class Bridge:
+        # Each pass reads the frame, then the observation of that same message.
+        @property
+        def latest_obs(self):
+            frame, obs = frames[min(state["i"], len(frames) - 1)]
+            return types.SimpleNamespace(frame=frame, data={"obs": obs})
+
+        def policy_obs(self):
+            obs = self.latest_obs.data["obs"]
+            state["i"] += 1
+            return obs
+
+    calls = []
+
+    class FakeMacro:
+        def __init__(self, *a):
+            pass
+
+        def close_screen(self):
+            calls.append("esc")
+
+        def step_back(self):
+            calls.append("back")
+
+        def interact(self):
+            calls.append("interact")
+
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+
+    class FakeController:
+        def __init__(self, *a):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def ensure_safe(self):
+            pass
+
+        def apply(self, *a):
+            pass
+
+    monkeypatch.setattr(ra, "focus_game", lambda: (1, types.SimpleNamespace(width=1920, height=1080)))
+    monkeypatch.setattr(ra.subprocess, "run", lambda *a, **k: None)
+    monkeypatch.setattr(ra, "running_game_pids", lambda: [1] if state["i"] < len(frames) + 2 else [])
+    monkeypatch.setattr(ra, "Controller", FakeController)
+    monkeypatch.setattr(ra, "QuartzBackend", lambda *a: None)
+    monkeypatch.setattr(ra, "HadesCombatEnv", lambda *a, **k: None)
+    monkeypatch.setattr(ra, "Macro", FakeMacro)
+    monkeypatch.setattr(ra.time, "sleep", lambda s: None)
+    args = types.SimpleNamespace(max_minutes=1, rooms=99, runs=0, speed=1.0, max_episodes=0)
+    ra._loop(args, Bridge(), types.SimpleNamespace(dir=tmp_path), None, None, None)
+    assert calls == ["esc", "back"]  # one Esc, no second one on the stale frame, never interact

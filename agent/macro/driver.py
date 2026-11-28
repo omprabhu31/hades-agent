@@ -231,6 +231,17 @@ class Macro:
         """Close the open overlay (Esc), e.g. a shop the hero walked into."""
         self.c.tap("escape", hold_s=0.08)
 
+    def step_back(self, seconds: float = 0.4) -> None:
+        """Walk briefly away from where the hero faces (the shop he just used)."""
+        hero = (self.obs() or {}).get("hero") or {}
+        facing = math.radians(hero.get("angle") or 0.0)
+        try:
+            # World y grows downwards: facing (cos, -sin), so away is (-cos, sin).
+            self.c.apply(Action(movement=world_dir_to_movement(-math.cos(facing), math.sin(facing))))
+            time.sleep(seconds)
+        finally:
+            self.c.apply(Action())
+
     def click_ui(self, x: float, y: float) -> None:
         u, v = ui_to_window(x, y, self.bounds.width, self.bounds.height)
         self.c.apply(Action(aim=(u, v)))

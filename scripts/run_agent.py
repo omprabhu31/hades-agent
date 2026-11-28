@@ -95,8 +95,11 @@ DIALOG_CLICKS_BEFORE_CHOICE = 6
 DIALOG_TOP_CHOICE = (960, 813)  # 1920x1080 UI: the first option of a three-choice dialogue (live probe)
 # Shop screens are closed (Esc), never bought from yet: live 2026-11-28 the Well
 # of Charon ("Store") stayed open for 240 s while the loop pressed interact,
-# and the watchdog ended the baseline run.
-CLOSE_SCREENS = frozenset({"Store"})
+# and the watchdog ended the baseline run. The Pool of Purging after Meg
+# (SellTraitMenu) and the House Broker (Market) take Cancel the same way
+# (review: SellTraitScripts.lua, MarketScreen.lua).
+CLOSE_SCREENS = frozenset({"Store", "SellTraitMenu", "Market"})
+CLOSE_SETTLE_FRAMES = 10  # 0.5 s: a frame this soon after an Esc may predate it (review: a second Esc pauses)
 
 
 def overlay_response(screens) -> str:
@@ -226,12 +229,17 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
         macro = Macro(bridge, c, bounds)
         stall_place, stall_since = None, time.monotonic()
         dialog_clicks = 0
+        closed_at = None  # bridge frame of the last Esc on a shop screen
         tried_npcs: dict = {}
         while True:
             if not running_game_pids():
                 print("Hades exited; stopping", flush=True)
                 break
             c.ensure_safe()  # honour STOP / mouse override in idle waits too
+            # The frame is read first, so the screens seen are at least as new
+            # as it: a shop frame is never dated later than it is (review).
+            latest = bridge.latest_obs
+            frame = None if latest is None else latest.frame
             o = bridge.policy_obs() or {}
             room, hero = o.get("room") or {}, o.get("hero") or {}
             if room.get("name") == "D_Hub" and o.get("screen") != "LoadScreen" and not hero.get("dead"):
@@ -435,7 +443,20 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                     else:
                         macro.click_ui(1150, 850)  # on the text box, away from choices
                 elif response == "close":
+                    if closed_at is not None and frame is not None and frame <= closed_at + CLOSE_SETTLE_FRAMES:
+                        time.sleep(0.2)  # may be a frame from before the Esc took effect
+                        continue
                     macro.close_screen()
+                    closed_at = frame
+                    # Opened by an interact near the shop: step back so the next
+                    # door attempt does not reopen it from the same spot, and
+                    # count it against the room's door budget (review).
+                    macro.step_back()
+                    start = room.get("name")
+                    failed_doors[start] = failed_doors.get(start, 0) + 1
+                    if failed_doors[start] >= MAX_DOOR_FAILURES:
+                        print("a shop keeps opening in", start, "; stopping", flush=True)
+                        break
                 else:
                     macro.interact()
                 time.sleep(0.8)
