@@ -834,7 +834,7 @@ def test_at_training_speed_each_walk_input_is_one_game_step(monkeypatch):
         macro = Macro.__new__(Macro)
         macro.obs = lambda: obs
         macro.hero_xy = lambda: (hero["x"], hero["y"])
-        macro._snapshot = lambda: (obs, None, speed)
+        macro._snapshot = lambda: (obs, None, speed, driver.time.monotonic())
         held = [None]
 
         class C:
@@ -1081,6 +1081,89 @@ def test_a_sidestep_stops_when_the_target_prompt_appears(monkeypatch):
     clock = [0.0]
     monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(driver.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + max(s, 0.01)))
-    prompt = lambda: abs(state["y"]) >= 20.0  # noqa: E731 - visible after one sidestep input
+    prompt = lambda obs: abs(obs["hero"]["y"]) >= 20.0  # noqa: E731 - on the frame after one sidestep input
     assert macro.walk_to(500.0, 0.0, radius=30, timeout=3.0, until=prompt)
     assert sum(m in ("up", "down") for m in sent) == 1  # stopped at once
+
+
+def test_a_held_key_never_carries_him_past_the_checked_step_since_its_frame(monkeypatch):
+    # Review (Codex): the grace was timed from the key press, not from the
+    # frame's capture; with a 20 ms old frame and a hitch at 3x he could walk
+    # 73 units past the observed position, beyond the guard's 70.
+    import time as real_time
+    import types
+    import agent.macro.driver as driver
+    speed, age, period, rate = 3.0, 0.035, 0.05, 1620.0  # 3x walk; frames every 50 ms (hitches), read 35 ms late
+    clock = [0.0]
+    used = [0.0]  # x of the frame the held key was decided on
+    worst = [0.0]
+    moving = []  # (start, end) times the key was held
+
+    def latest_frame():
+        return max(0, int((clock[0] - age) / period))
+
+    class Bridge:
+        @property
+        def latest_obs(self):
+            f = latest_frame()
+            return types.SimpleNamespace(frame=f, t=real_time.time() - (clock[0] - f * period),
+                                         data={"speed": speed, "obs": {"hero": {"x": history_x(f * period),
+                                                                                "y": 0.0}}})
+
+    def history_x(t):
+        # True x at time t: walking east at `rate` while the key was held.
+        x = 0.0
+        for a, b in moving:
+            if a >= t:
+                break
+            x += rate * (min(t, b if b is not None else t) - a)
+        return x
+
+    macro = Macro.__new__(Macro)
+    macro.bridge = Bridge()
+
+    class C:
+        def apply(self, action):
+            now = clock[0]
+            if moving and moving[-1][1] is None and action.movement != "right":
+                moving[-1] = (moving[-1][0], now)
+            if action.movement == "right" and not (moving and moving[-1][1] is None):
+                moving.append((now, None))
+            if action.movement is not None:
+                used[0] = macro.bridge.latest_obs.data["obs"]["hero"]["x"]
+
+        def tap(self, *a, **k):
+            pass
+
+    macro.c = C()
+
+    def sleep(s):
+        clock[0] += max(s, 0.001)
+        if moving and moving[-1][1] is None:
+            worst[0] = max(worst[0], history_x(clock[0]) - used[0])
+
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(driver.time, "sleep", sleep)
+    macro.walk_to(100000.0, 0.0, radius=30, timeout=1.0)
+    assert 0 < worst[0] <= 70.0, worst[0]
+
+
+def test_pickup_tries_start_afresh_on_each_room_visit():
+    # Live 2026-11-28 (ppo-v11-c2): the opening room's boon has the same id
+    # every escape; tries keyed by (room, id) ran out after a few escapes and
+    # the boon was never collected again.
+    macro = Macro.__new__(Macro)
+    boon = {"kind": "loot", "name": "AphroditeUpgrade", "id": 2000110, "blocking": True, "x": 100.0, "y": 0.0}
+    macro.obs = lambda: {"room": {"name": "RoomOpening", "depth": 1}, "pickups": [boon], "screens": []}
+    walks = []
+    macro.walk_with_detours = lambda *a, **k: walks.append(1) or True
+    macro.interact = lambda: None
+    import agent.macro.driver as driver
+    driver.time.sleep, real_sleep = (lambda s: None), driver.time.sleep
+    try:
+        for _ in range(10):  # ten escapes, one successful pickup each
+            macro.new_visit()
+            macro.collect_pickups()
+    finally:
+        driver.time.sleep = real_sleep
+    assert len(walks) == 10

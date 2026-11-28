@@ -110,7 +110,7 @@ def _walk(macro, bridge, target: dict) -> bool:
     try:
         return target.get("usePrompt") or macro.walk_to(
             target["x"], target["y"], radius=90, timeout=10,
-            until=lambda: _prompt_shown(bridge.policy_obs(), target["id"]))
+            until=lambda obs=None: _prompt_shown(obs if obs is not None else bridge.policy_obs(), target["id"]))
     except MacroError:
         return False
 
