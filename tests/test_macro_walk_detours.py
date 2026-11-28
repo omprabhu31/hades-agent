@@ -1514,3 +1514,16 @@ def test_a_wall_near_a_trap_is_sidestepped_far_enough_to_pass(monkeypatch, speed
     monkeypatch.setattr(driver.time, "sleep", sleep)
     assert macro.walk_to(300.0, 0.0, radius=40, timeout=10.0), state["pos"]
     assert state["closest"] > 100
+
+
+def test_rest_frames_from_before_the_press_do_not_authorise_the_next_step(monkeypatch):
+    # Review (Codex): at 3x with 34 ms transport, two still frames captured
+    # before the key went down authorised a second pulse after he had moved
+    # 37.8 units; with a plate at (152, -62) he came 97.9 from its centre.
+    # In this fake, deciding on pre-press frames carries him to 102.2 from a
+    # plate at (210, -100); deciding only on post-step frames keeps the
+    # guard's own margin (over 105).
+    macro, state = _plate_world(monkeypatch, speed=3.0, rate=1620.0, captures_every=1 / 60,
+                                transport=0.034, plate=(210.0, -100.0))
+    macro.walk_to(600.0, 0.0, radius=40, timeout=8.0)
+    assert state["closest"] > 105, state["closest"]
