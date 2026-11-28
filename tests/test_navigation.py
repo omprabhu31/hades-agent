@@ -291,3 +291,29 @@ def test_the_guard_does_not_step_from_one_plate_into_the_next():
     for walk in (35, 50, 70):
         end = (walk * math.cos(angle), -walk * math.sin(angle))
         assert math.dist(end, (140, 0)) > 100, (move, walk)
+
+
+def test_a_kept_way_out_is_dropped_after_knockback_across_the_plate():
+    from agent.macro import walkgraph
+    zones = [(0.0, 0.0, 100.0)]
+    order = list(range(8))
+    state = {"sector": 0, "robust": True, "held": [(0.0, 0.0)]}  # east, chosen near the east edge
+    # Knocked to the far west side: east would cross the whole plate (180).
+    # Re-planned: a westward sector that leaves within a short walk, not east.
+    assert walkgraph.step_off((-80.0, 0.0), zones, order, 70.0, state, 40.0) in (3, 4, 5)
+    assert state.get("sector") != 0
+
+
+def test_a_kept_way_out_is_dropped_when_he_is_on_a_different_plate():
+    from agent.macro import walkgraph
+    zones = [(0.0, 0.0, 100.0), (300.0, 0.0, 100.0)]
+    state = {"sector": 0, "robust": True, "held": [(0.0, 0.0)]}
+    # Now on the second plate's west edge: east would cross it.
+    assert walkgraph.step_off((210.0, 0.0), zones, list(range(8)), 70.0, state, 55.0) in (3, 4, 5)
+
+
+def test_an_exact_graze_of_another_plate_counts_as_meeting_it():
+    from agent.macro import walkgraph
+    import math
+    north = (math.cos(math.pi / 2), -1.0)  # 6e-17, not 0: an exact tangent read as a miss (review 028)
+    assert abs(walkgraph.ray_free_distance((100.0, 50.0), north, [(0.0, 0.0, 100.0)], 300.0) - 50.0) < 1e-6  # met at 50, not a 300 miss

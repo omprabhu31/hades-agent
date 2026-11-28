@@ -84,9 +84,11 @@ def ray_free_distance(position: tuple[float, float], direction: tuple[float, flo
         b = fx * dx + fy * dy
         c = fx * fx + fy * fy - radius * radius
         disc = b * b - c
-        if disc < 0:
+        if disc < -1e-6:
             continue
-        t = -b - math.sqrt(disc)  # the first crossing into the circle
+        # A graze counts: floating-point noise in a cardinal direction
+        # (cos(pi/2) = 6e-17) once read an exact tangent as a miss (review 028).
+        t = -b - math.sqrt(max(disc, 0.0))  # the first crossing into the circle
         if 0 <= t < best:
             best = t
     return best
@@ -146,11 +148,13 @@ def step_off(position: tuple[float, float], zones, order: list[int], long_step: 
        to the long stride, then by clearance;
     5. a step that enters no new zone, with the most clearance; else the
        shallowest entry.
-    A way out from 2-4 is kept in `exit_state` while the hero is still in a
-    zone, judged afresh from where he is now (review 028: a short step stopped
-    halfway and the next decision reversed; a stale origin was trusted after
-    knockback): a robust way while it stays robust, a walk while the next
-    step (the last one seen, at least a normal walk) stays out of the others.
+    A way out from 2-4 is kept in `exit_state` while the hero is still in the
+    same zones, judged afresh from where he is now under the bounds it was
+    chosen with (review 028: a short step stopped halfway and the next
+    decision reversed; a stale origin was trusted after knockback): a robust
+    way while it stays robust and leaves within two decisions, a walk while it
+    leaves within one and the next step (the last one seen, at least a normal
+    walk) stays out of the others.
     """
     held = [z for z in zones if math.hypot(position[0] - z[0], position[1] - z[1]) <= z[2]]
     others = [z for z in zones if z not in held]
@@ -158,7 +162,8 @@ def step_off(position: tuple[float, float], zones, order: list[int], long_step: 
         exit_state.clear()
 
     def direction(sector):
-        return math.cos(sector * _SECTOR_ANGLE), -math.sin(sector * _SECTOR_ANGLE)
+        # Rounded so that cardinal directions are exact (review 028).
+        return round(math.cos(sector * _SECTOR_ANGLE), 12), round(-math.sin(sector * _SECTOR_ANGLE), 12)
 
     def point(sector, length):
         dx, dy = direction(sector)
@@ -174,11 +179,18 @@ def step_off(position: tuple[float, float], zones, order: list[int], long_step: 
         out = leave(sector)
         return free(sector, EXIT_RUN_LIMIT) > (long_step if out < SHORT_STEP else out + long_step)
 
+    held_ids = sorted((z[0], z[1]) for z in held)
     if held and exit_state:
+        # Judged afresh with the bounds it was chosen under, and only while he
+        # is in the same zones: knockback across the plate, or a stride onto
+        # the next one, re-plans (review 028).
         sector = exit_state["sector"]
         step = max(last_step if last_step is not None else WALK_STEP, WALK_STEP)
-        if sector in order and (robust(sector) if exit_state["robust"]
-                                else free(sector, EXIT_RUN_LIMIT) > step + EXIT_MARGIN):
+        if exit_state["robust"]:
+            keep = leave(sector) <= EXIT_LEAVE_LIMIT and robust(sector)
+        else:
+            keep = leave(sector) < WALK_STEP and free(sector, EXIT_RUN_LIMIT) > step + EXIT_MARGIN
+        if sector in order and exit_state["held"] == held_ids and keep:
             return sector
         exit_state.clear()
 
@@ -188,7 +200,7 @@ def step_off(position: tuple[float, float], zones, order: list[int], long_step: 
 
     def commit(sector, kind):
         if held and exit_state is not None:
-            exit_state.update(sector=sector, robust=kind)
+            exit_state.update(sector=sector, robust=kind, held=held_ids)
         return sector
 
     wide = [s for s in order if leave(s) <= EXIT_LEAVE_LIMIT and robust(s)]
