@@ -194,14 +194,18 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
     try:
         return _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking)
     finally:
-        _log_walk_latency(rec, walking.get("macro"))  # also on a stop or Ctrl-C (review)
-        # Always: stop any clip, and never leave the game sped up (rule 6).
-        rec.close()
-        if a.speed != 1.0:
-            try:
-                bridge.command("speed", value=1.0, timeout=5.0)
-            except Exception as e:  # game may already be gone
-                print("could not restore speed 1.0:", e, flush=True)
+        try:
+            _log_walk_latency(rec, walking.get("macro"))  # also on a stop or Ctrl-C (review)
+        except Exception:  # noqa: BLE001 - evidence logging must never block the cleanup below (review)
+            pass
+        finally:
+            # Always: stop any clip, and never leave the game sped up (rule 6).
+            rec.close()
+            if a.speed != 1.0:
+                try:
+                    bridge.command("speed", value=1.0, timeout=5.0)
+                except Exception as e:  # game may already be gone
+                    print("could not restore speed 1.0:", e, flush=True)
 
 
 def _house_log(rec, runs_started, **fields) -> None:

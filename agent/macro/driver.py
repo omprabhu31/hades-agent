@@ -257,8 +257,10 @@ class Macro:
             return obs
 
         def settle_after_release() -> None:
+            # "received": the last receipt before the release, so a reader
+            # pause before the first settle frame is caught too (review).
             seen["settle"] = None if seen["frame"] is None else {
-                "last": seen["frame"], "prev": None, "released": time.monotonic()}
+                "last": seen["frame"], "prev": None, "released": time.monotonic(), "received": seen["captured"]}
 
         def step(movement, obs, px, py, end) -> None:
             """Send one input decided at (px, py) and hold it as long as is safe."""
