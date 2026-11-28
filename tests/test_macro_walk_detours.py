@@ -1601,3 +1601,83 @@ def test_press_to_motion_latency_is_the_first_moving_frame(monkeypatch, speed, r
                                 plate=(300.0, 110.0))
     macro.walk_to(600.0, 0.0, radius=40, timeout=10.0)
     assert macro.press_latency and all(0 < x <= bound for x in macro.press_latency), macro.press_latency[:5]
+
+
+def test_travel_while_a_frame_is_in_flight_counts_towards_a_trap(monkeypatch):
+    # Review (Codex): at 3x and 2268 units/s, frames every 35 ms delivered
+    # 60 ms late, a held key carried him to 75.5 from a plate at (291, 0): the
+    # reach check left out travel while the frame was in flight.
+    macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=0.035, transport=0.06,
+                                plate=(291.0, 0.0))
+    macro.walk_to(600.0, 0.0, radius=40, timeout=10.0)
+    assert state["closest"] > 100, state["closest"]
+
+
+def test_a_reader_pause_does_not_let_old_frames_settle_a_step(monkeypatch):
+    # Review (Codex): the reader paused from 6 to 141 ms after the first press,
+    # then drained queued frames every 3 ms; two pre-press frames authorised a
+    # second pulse, 96.4 from a plate at (172, 0).
+    import math
+    import time as real_time
+    import types
+    import agent.macro.driver as driver
+    from agent.macro.rules import _SECTORS
+    speed, rate, every = 3.0, 2268.0, 1 / 60
+    plate = (172.0, 0.0)
+    st = {"clock": 0.0, "pos": [0.0, 0.0], "held": None, "closest": math.inf, "trail": [(0.0, 0.0, 0.0)],
+          "first_press": None, "delivered": 0, "drain_at": None}
+
+    def pos_at(t):
+        best = st["trail"][0]
+        for row in st["trail"]:
+            if row[0] <= t:
+                best = row
+            else:
+                break
+        return best[1], best[2]
+
+    def latest():
+        now = st["clock"]
+        captured = int(now / every)
+        fp = st["first_press"]
+        if fp is not None and fp + 0.006 <= now < fp + 0.141:
+            pass  # the reader is paused: nothing new delivered
+        elif fp is not None and now >= fp + 0.141 and st["delivered"] < captured:
+            # draining the backlog one frame per 3 ms
+            if st["drain_at"] is None or now >= st["drain_at"] + 0.003:
+                st["delivered"] += 1
+                st["drain_at"] = now
+        else:
+            st["delivered"] = captured
+        f = st["delivered"]
+        x, y = pos_at(f * every)
+        return types.SimpleNamespace(frame=f, t=real_time.time(), data={"speed": speed, "obs": {
+            "hero": {"x": x, "y": y}, "traps": [{"name": "SpikeTrap", "x": plate[0], "y": plate[1],
+                                                 "disabled": False}]}})
+
+    macro = Macro.__new__(Macro)
+    macro.bridge = type("Bridge", (), {"latest_obs": property(lambda self: latest())})()
+
+    def apply(a):
+        if a.movement is not None and st["first_press"] is None:
+            st["first_press"] = st["clock"]
+        st["held"] = a.movement
+
+    macro.c = type("C", (), {"apply": lambda self, a: apply(a), "tap": lambda self, *a, **kw: None})()
+
+    def sleep(dt):
+        dt = max(dt, 0.001)
+        n = max(1, int(dt / 0.001))
+        for _ in range(n):
+            st["clock"] += dt / n
+            if st["held"] is not None:
+                k = _SECTORS.index(st["held"])
+                st["pos"][0] += math.cos(k * math.pi / 4) * rate * dt / n
+                st["pos"][1] -= math.sin(k * math.pi / 4) * rate * dt / n
+            st["trail"].append((st["clock"], st["pos"][0], st["pos"][1]))
+            st["closest"] = min(st["closest"], math.dist(st["pos"], plate))
+
+    monkeypatch.setattr(driver.time, "monotonic", lambda: st["clock"])
+    monkeypatch.setattr(driver.time, "sleep", sleep)
+    macro.walk_to(600.0, 0.0, radius=40, timeout=6.0)
+    assert st["closest"] > 100, st["closest"]

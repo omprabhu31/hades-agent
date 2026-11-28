@@ -25,7 +25,7 @@ TRAIL_STRETCH = 3.0  # walk_planned: a trail may be this many times the straight
 TRAIL_SLACK = 400.0  # ...plus this much
 TRAIL_SHARE = 0.5  # walk_planned: share of the budget a trail may use before the graph is tried
 WALK_UNCHECKED = 90.0  # walk_to: units a held key may carry the hero past its frame's receipt
-WALK_REACH = WALK_UNCHECKED + 70.0  # walk_to: a held key's reach before the next decision (plus the guard's step)
+WALK_REACH = WALK_UNCHECKED + 70.0  # walk_to: a held key's reach past its frame's receipt, plus the guard's step
 WALK_REACH_MARGIN = 20.0  # walk_to: margin round a trap zone for that reach
 SIDESTEP_CONFIRMED = 6  # walk_to: confirmed steps in a sidestep near traps (about 0.3 s of walking)
 SETTLE_LATENCY = 0.12  # walk_to: s after a key-up before a frame counts as captured after it (measured p99 under 70 ms)
@@ -54,7 +54,16 @@ def _off_traps(movement: str | None, obs: dict, hx: float, hy: float, exit_state
     return _SECTORS[sector - 1] if sector else None
 
 
-def _reach_hits(obs: dict, hx: float, hy: float, movement: str | None) -> bool:
+def walk_reach(speed: float) -> float:
+    """How far past a frame's captured position the hero can be before the
+    next decision: travel while the frame was in flight (up to
+    SETTLE_LATENCY at the fastest walk and the game speed; review: leaving it
+    out let a held key carry him 75 units from a plate at 3x with 60 ms
+    delivery), the unchecked hold, and the guard's step."""
+    return WALK_FASTEST * max(1.0, speed) * SETTLE_LATENCY + WALK_REACH
+
+
+def _reach_hits(obs: dict, hx: float, hy: float, movement: str | None, speed: float = 1.0) -> bool:
     """Whether walking `movement` from (hx, hy) could reach an armed trap zone
     in view before the next decision: within the unchecked distance plus the
     guard's step, with a margin. Only then is walking done in confirmed steps
@@ -63,7 +72,8 @@ def _reach_hits(obs: dict, hx: float, hy: float, movement: str | None) -> bool:
     if movement is None:
         return False
     k = _SECTORS.index(movement)
-    end = (hx + math.cos(k * math.pi / 4) * WALK_REACH, hy - math.sin(k * math.pi / 4) * WALK_REACH)
+    reach = walk_reach(speed)
+    end = (hx + math.cos(k * math.pi / 4) * reach, hy - math.sin(k * math.pi / 4) * reach)
     return any(walkgraph._segment_gap((zx, zy), (hx, hy), end) <= zr + WALK_REACH_MARGIN
                for zx, zy, zr in walkgraph.trap_zones(obs))
 
@@ -214,12 +224,22 @@ class Macro:
                     st.update(last=frame, prev=None)
                     settling = True
                 elif frame > st["last"] and None not in here and captured >= st["released"] + SETTLE_LATENCY:
-                    at_rest = st["prev"] is not None and math.dist(here, st["prev"]) < 1.0
-                    st["last"], st["prev"] = frame, here
-                    settling = not at_rest
+                    if st.get("received") is not None and captured - st["received"] > SETTLE_LATENCY:
+                        # A reader pause longer than the bound: frames drained
+                        # after it may be old, so the settle starts again from
+                        # this receipt (review).
+                        st.update(released=captured, prev=None, received=captured, last=frame)
+                        settling = True
+                    else:
+                        at_rest = st["prev"] is not None and math.dist(here, st["prev"]) < 1.0
+                        st["last"], st["prev"], st["received"] = frame, here, captured
+                        settling = not at_rest
                 else:
                     if frame > st["last"]:
                         st["last"] = frame  # too early to count: skipped
+                        if st.get("received") is not None and captured - st["received"] > SETTLE_LATENCY:
+                            st["released"] = captured  # a pause before the floor: start the floor again
+                        st["received"] = captured
                     settling = True
             # Only the same frame number is stale: a lower one is the bridge's
             # counter starting again (review).
@@ -247,8 +267,8 @@ class Macro:
             hold_until = seen["captured"] + budget
             if movement is not None and time.monotonic() >= hold_until:
                 movement = None  # the frame is already too old to walk on (review): stand
-            seen["confirmed"] = movement is not None and (_reach_hits(obs, px, py, movement)
-                                                          or _reach_hits(obs, px, py, seen["held"]))
+            seen["confirmed"] = movement is not None and (_reach_hits(obs, px, py, movement, seen["speed"])
+                                                          or _reach_hits(obs, px, py, seen["held"], seen["speed"]))
             if seen["confirmed"]:
                 # Confirmed step: one game step, release, then decide again
                 # only once he is seen at rest.
@@ -292,7 +312,7 @@ class Macro:
                 hx, hy = hero.get("x"), hero.get("y")
                 if hx is None or hy is None:
                     return False
-                if seen["hold_until"] is not None and _reach_hits(obs, hx, hy, seen["held"]):
+                if seen["hold_until"] is not None and _reach_hits(obs, hx, hy, seen["held"], seen["speed"]):
                     # The key held from open floor could now reach a trap: stop
                     # first, and decide once he is seen at rest (review).
                     self.c.apply(Action())
@@ -346,7 +366,7 @@ class Macro:
                                 break
                             if math.hypot(x - sx, y - sy) <= radius:
                                 return True  # arrived while stepping aside (review)
-                            if seen["hold_until"] is not None and _reach_hits(sobs, sx, sy, seen["held"]):
+                            if seen["hold_until"] is not None and _reach_hits(sobs, sx, sy, seen["held"], seen["speed"]):
                                 # As in the forward walk: stop and settle before
                                 # turning near a trap (review).
                                 self.c.apply(Action())
