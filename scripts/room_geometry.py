@@ -544,7 +544,8 @@ def write_preview(path, geometry, hero_points, doors):
 
     for x, y, blocked in sorted(hero_points, key=lambda point: point[2]):
         col, row = map(round, project(x, y))
-        pixels[row - 1:row + 2, col - 1:col + 2] = (244, 98, 94) if blocked else (103, 240, 191)
+        colour = (205, 144, 255) if blocked == 2 else (244, 98, 94) if blocked else (103, 240, 191)
+        pixels[row - 1:row + 2, col - 1:col + 2] = colour
     for x, y in doors:
         col, row = map(round, project(x, y))
         pixels[row - 3:row + 4, col - 3:col + 4] = (255, 214, 79)

@@ -129,24 +129,34 @@ directory. The macro loads and caches prepared maps on demand. The
 validation command above to include the observed door anchors and dash links
 that the macro needs.
 
-The planner uses 25-unit cells with 20 units of provisional hero clearance,
-the existing trap zones and 55 units around visible pots. Elevated polygons
-are excluded and ground-level attachments retain their blocking footprints.
-A visible door anchors the room orientation. A door attempt can stop at a
-clear point within 240 units, with the existing interaction check at 260.
-Unknown or unaligned rooms and failed plans use the existing walk, trail and
-detour fallbacks.
+The planner uses 25-unit cells with 20 units of provisional hero clearance.
+Elevated polygons are excluded and ground-level attachments retain their
+blocking footprints. A visible door anchors the room orientation. An approach
+must end within the requested interaction range with clear sight to the
+target's XY. The sight check uses the solid polygons at their original size. When a door
+centre lies inside a collision proxy, an observed position on walkable floor
+before a confirmed exit can serve as a door approach point. The replay reports
+those approaches separately from sight to the raw door coordinates.
+The macro checks each leg from the observed position and replans once if a
+corner or a new hazard blocks progress. After a failed route it uses the
+recorded trails, walk graph and other fallbacks for that target until the
+next visit.
 
-Dash links are directed. The replay pairs the logged marker for a visible dash
-with its observed trajectory and landing. It requires repeat observations
-across visits before using a take-off that overlaps a static blocker, and
-then offers that link only when the hero is already near the observed lip.
-The macro checks the live heading and obstacles before issuing the input,
-and checks the landing before continuing. The A_Combat08A link records the
-crossing without assigning any new gap polygons.
+Live obstacles include plates, axe sweeps, pots, lava and active blasts.
+Directional traps use the visible bearing when the row carries one, with
+a buffer around the emitter when the row gives only its position. SpikeCube
+uses a circular buffer. The bridge's trap rows currently omit facing, so
+the replay cannot reconstruct a full lane from those rows alone.
+
+Directed dash links require two free banks, a segment that penetrates a
+mapped gap and clearance from blocking polygons. One out-of-combat
+observation or matching observations across visits can certify a link. The
+macro checks the recorded segment, its live heading and hazard clearance
+before issuing the dash, and then verifies the landing. The A_Combat08A
+lip lacks a confirmed gap polygon in the current export.
 
 The replay reconstructs target opportunities from visible observations.
 There are no archived macro call records with exact target and start times.
-The PNGs show candidate blockers in grey, short gap candidates in blue,
-the archived track in mint, the planned route in red and the target in
-yellow. The A_Combat08A comparison starts near the observed dash lip.
+PNG legend and colours are grey for candidate blockers, blue for gap
+candidates, mint for the archived track, red for planned walk legs, violet
+for dash legs and yellow for the target.

@@ -361,29 +361,31 @@ _LAVA_CLEARANCE = 150.0
 _BLAST_CLEARANCE = 450.0  # the largest fuse blast (BlastCubeFusedRegenerating, heuristic._in_blast)
 
 
-def hazard_cells(obs: dict) -> set:
-    """Cells a route must not enter: near armed plates or lava in this view.
-
-    The graph holds every cell the hero once stood on, including plates he
-    walked while they were disabled and lava he crossed (review).
-    """
+def hazard_zones(obs: dict, *, include_plates=True, planner_fuses=False):
+    """Visible plates, lava and active blasts with the graph's clearances."""
     from agent.env.observations import hazard_class  # local: keeps walkgraph light
-    cells = set()
     for unit in [*(obs.get("traps") or []), *(obs.get("breakables") or []), *(obs.get("enemies") or [])]:
         kind = hazard_class(unit)
         if unit.get("x") is None or unit.get("y") is None or unit.get("disabled"):
             continue
         name = unit.get("name") or ""
-        lit = kind == "fuse" and (unit.get("fusing") or name.startswith(("BloodMine", "ImpulseMine")))
+        lit = kind == "fuse" and (unit.get("fusing") or name.startswith(("BloodMine", "ImpulseMine"))
+                                  or (planner_fuses and name.startswith("BlastCubeFused")))
         radius = (_PLATE_CLEARANCE if kind == "plate" else _LAVA_CLEARANCE if kind == "lava"
                   else _BLAST_CLEARANCE if lit else None)
-        if radius is None:
-            continue
-        cx, cy = cell(unit["x"], unit["y"])
+        if radius is not None and (include_plates or kind != "plate"):
+            yield unit["x"], unit["y"], radius
+
+
+def hazard_cells(obs: dict) -> set:
+    """Cells a route must not enter: near visible plates, lava or lit blasts."""
+    cells = set()
+    for x, y, radius in hazard_zones(obs):
+        cx, cy = cell(x, y)
         span = int(radius // CELL) + 1
         for i in range(cx - span, cx + span + 1):
             for j in range(cy - span, cy + span + 1):
-                if math.dist(centre((i, j)), (unit["x"], unit["y"])) <= radius:
+                if math.dist(centre((i, j)), (x, y)) <= radius:
                     cells.add((i, j))
     return cells
 

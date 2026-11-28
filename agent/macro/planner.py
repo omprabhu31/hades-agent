@@ -1,6 +1,7 @@
 """Local room navigation from visible terrain and observed dash landings."""
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 from functools import lru_cache
 from heapq import heappop, heappush
@@ -18,6 +19,11 @@ HERO_RADIUS = 20.0  # provisional XY clearance, in bridge world units
 POT_RADIUS = 55.0  # same lateral clearance used by blocking_pot
 WAYPOINT_RADIUS = 15.0
 DASH_RADIUS = 20.0
+DOOR_APPROACH_RADIUS = 25.0
+LANE_WIDTH = 75.0  # planning buffer around a drawn firing axis
+LANE_LENGTH = {"SawTrap": 9999, "SpearTrap": 9999, "ArcherTrap": 9999, "DartTrapEmitter": 4000}
+SPIKE_CUBE_RADIUS = 210.0
+POLYGON_BIN = 250.0
 COVER = CELL / math.sqrt(2)  # cover the full cell, including its corners
 NEIGHBOURS = tuple((dx, dy, math.hypot(dx, dy) * CELL)
                    for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy)
@@ -42,13 +48,64 @@ def crossed_cells(a, b):
 
 
 def live_zones(obs):
-    zones = walkgraph.trap_zones(obs)
+    from agent.env.observations import hazard_class
+
+    zones = list(dict.fromkeys([*walkgraph.trap_zones(obs),
+                                *walkgraph.hazard_zones(obs, include_plates=False, planner_fuses=True)]))
     for row in obs.get("breakables") or ():
         name = row.get("name") or ""
         x, y = row.get("x"), row.get("y")
         if x is not None and y is not None and not row.get("disabled") and name.startswith("Breakable"):
             zones.append((x, y, POT_RADIUS))
+
+    for key in ("traps", "enemies", "breakables"):
+        for row in obs.get(key) or ():
+            x, y = row.get("x"), row.get("y")
+            if row.get("disabled") or x is None or y is None or hazard_class(row) != "lane":
+                continue
+            name = row.get("name") or ""
+            if name.startswith("SpikeCube"):
+                zones.append((x, y, SPIKE_CUBE_RADIUS))
+                continue
+            length = next((length for prefix, length in LANE_LENGTH.items() if name.startswith(prefix)), None)
+            if length is None:
+                continue
+            angle = row.get("angle")
+            if angle is None:
+                # Trap rows generally only give position. Reserve the emitter
+                # footprint without guessing a direction from its name.
+                zones.append((x, y, LANE_WIDTH))
+            else:
+                theta = math.radians(angle)
+                zones.append((x, y, LANE_WIDTH, x + length * math.cos(theta), y - length * math.sin(theta)))
     return zones
+
+
+def zone_gap(zone, a, b):
+    """Distance to a circle centre or the axis of a directional trap lane."""
+    x, y, _, *end = zone
+    start = x, y
+    if not end:
+        return walkgraph._segment_gap(start, a, b)
+    if segments_intersect(start, end, a, b):
+        return 0.0
+    return min(walkgraph._segment_gap(start, a, b), walkgraph._segment_gap(end, a, b),
+               walkgraph._segment_gap(a, start, end), walkgraph._segment_gap(b, start, end))
+
+
+def segments_intersect(a, b, c, d):
+    def side(p, q, r):
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+    return (all(max(min(p, q), min(r, s)) <= min(max(p, q), max(r, s))
+                for p, q, r, s in zip(a, b, c, d))
+            and side(a, b, c) * side(a, b, d) <= 0
+            and side(c, d, a) * side(c, d, b) <= 0)
+
+
+def transform_zones(zones, mirror):
+    return [(*transform((x, y), mirror), radius, *(transform(end, mirror) if end else ()))
+            for x, y, radius, *end in zones]
 
 
 def transform(point, mirror):
@@ -98,6 +155,17 @@ class RoomGrid:
         self.anchors = {int(key): xy for key, xy in geometry.get("anchors", {}).items()}
         self.polygons = [item["vertices"] for key in ("blocking_polygons", "gap_polygons")
                          for item in geometry[key]]
+        self._polygons = [item for key in ("blocking_polygons", "gap_polygons") for item in geometry[key]]
+        self._bounds = []
+        self._polygon_bins = defaultdict(list)
+        for i, item in enumerate(self._polygons):
+            xs, ys = zip(*item["vertices"])
+            left, right, top, bottom = min(xs), max(xs), min(ys), max(ys)
+            self._bounds.append((left, right, top, bottom))
+            for x in range(int(left // POLYGON_BIN), int(right // POLYGON_BIN) + 1):
+                for y in range(int(top // POLYGON_BIN), int(bottom // POLYGON_BIN) + 1):
+                    self._polygon_bins[x, y].append(i)
+        self._blocker_count = len(geometry["blocking_polygons"])
         raster = geometry.get("planner_raster") or {}
         if raster.get("parameters") == [CELL, HERO_RADIUS]:
             self.cells = unpack_cells(raster["clearance"])
@@ -105,6 +173,7 @@ class RoomGrid:
         else:
             self.cells, self.solid = self._raster()
         self.dashes = ()
+        self.door_approaches = geometry.get("door_approaches") or {}
 
     def export_raster(self):
         return {"parameters": [CELL, HERO_RADIUS],
@@ -137,21 +206,113 @@ class RoomGrid:
             solid.update((int(i) + x0, int(j) + y0) for i, j in np.argwhere(distance <= COVER))
         return cells, solid
 
+    def has_sight(self, start, target):
+        """Interaction sight uses the solid footprint without walking clearance."""
+        return (not self.solid.intersection(crossed_cells(start, target))
+                or next(self._intersecting_polygons(start, target), None) is None)
+
+    def record_door_approach(self, door_id, target, point):
+        # A scripted exit can walk through collision proxies. Use only a
+        # visible position from before the exit, on walkable floor.
+        maximum = 260.0 - DOOR_APPROACH_RADIUS
+        if not math.dist(point, target) <= maximum or cell_at(*point) in self.cells:
+            return
+        if self.has_sight(target, target):
+            return  # Only needed when the raw interaction centre is embedded.
+        key = str(door_id)
+        old = self.door_approach(door_id, target)
+        if old is None or math.dist(point, target) < math.dist(old, target):
+            self.door_approaches[key] = target, point
+
+    def door_approach(self, door_id, target):
+        row = self.door_approaches.get(str(door_id))
+        return None if row is None or math.dist(row[0], target) > 1.0 else tuple(row[1])
+
+    def arrived(self, start, target, radius):
+        return math.dist(start, target) <= radius and self.has_sight(start, target)
+
+    def walk_clear(self, start, end, zones=(), *, escape=False):
+        cells = crossed_cells(start, end)
+        if escape and cells[0] in self.cells:
+            if self.solid.intersection(cells[1:]) or cells[-1] in self.cells:
+                return False
+        elif self.cells.intersection(cells):
+            return False
+        return all(zone_gap(zone, start, end) > zone[2] + WAYPOINT_RADIUS for zone in zones)
+
+    def _intersecting_polygons(self, a, b, *, kind=None):
+        candidates = {i for cell in walkgraph.cells_on_segment(a, b, POLYGON_BIN)
+                      for i in self._polygon_bins.get(cell, ())}
+        ax, ay = a
+        bx, by = b
+        for i in candidates:
+            if kind == "wall" and i >= self._blocker_count or kind == "gap" and i < self._blocker_count:
+                continue
+            left, right, top, bottom = self._bounds[i]
+            if max(ax, bx) < left or min(ax, bx) > right or max(ay, by) < top or min(ay, by) > bottom:
+                continue
+            item = self._polygons[i]
+            vertices = item["vertices"]
+            inside = False
+            previous = vertices[-1]
+            for current in vertices:
+                if segments_intersect(a, b, previous, current):
+                    yield item
+                    break
+                cx, cy = previous
+                dx, dy = current
+                if (cy > ay) != (dy > ay) and ax < cx + (dx - cx) * (ay - cy) / (dy - cy):
+                    inside = not inside
+                previous = current
+            else:
+                if inside:
+                    yield item
+
+    def dash_clear(self, start, end):
+        return next(self._intersecting_polygons(start, end, kind="wall"), None) is None
+
+    def gap_crossing(self, start, end):
+        """Require free banks and penetration into a mapped gap, beyond a graze."""
+        if (cell_at(*start) in self.cells or cell_at(*end) in self.cells
+                or not self.dash_clear(start, end)):
+            return False
+        x = np.linspace(start[0], end[0], 21)
+        y = np.linspace(start[1], end[1], 21)
+        length = math.dist(start, end)
+        if not length:
+            return False
+        dx, dy = (end[1] - start[1]) * 10 / length, (start[0] - end[0]) * 10 / length
+        for gap in self._intersecting_polygons(start, end, kind="gap"):
+            interior = ((polygon_distance(x + dx, y + dy, gap["vertices"]) == 0)
+                        & (polygon_distance(x - dx, y - dy, gap["vertices"]) == 0))
+            if np.any(interior[:-2] & interior[1:-1] & interior[2:]):
+                return True
+        return False
+
     def plan(self, start, target, radius, zones=(), *, allow_dash=True, approach=False):
-        """Plan to a free point within interaction range. None asks for legacy routing."""
+        """Plan to a free point in range with sight of the interaction target."""
         if not self.cells:
             return None
-        if math.dist(start, target) <= radius:
+        if self.arrived(start, target, radius):
             return []
         start_cell = cell_at(*start)
         target_cell = cell_at(*target)
         dynamic = set()
-        for x, y, size in zones:
+        for zone in zones:
+            x, y, size, *end = zone
             margin = size + WAYPOINT_RADIUS + COVER
-            x0, y0 = cell_at(x - margin, y - margin)
-            x1, y1 = cell_at(x + margin, y + margin)
-            dynamic.update((i, j) for i in range(x0, x1 + 1) for j in range(y0, y1 + 1)
-                           if math.dist((x, y), centre((i, j))) <= margin)
+            # Rasterise a lane in short pieces so the work scales with its
+            # length even for a diagonal crossing the whole room.
+            pieces = max(1, math.ceil(math.dist((x, y), end) / CELL)) if end else 1
+            for i in range(pieces):
+                a = (x + (end[0] - x) * i / pieces, y + (end[1] - y) * i / pieces) if end else (x, y)
+                b = (x + (end[0] - x) * (i + 1) / pieces, y + (end[1] - y) * (i + 1) / pieces) if end else a
+                x0, y0 = cell_at(min(a[0], b[0]) - margin, min(a[1], b[1]) - margin)
+                x1, y1 = cell_at(max(a[0], b[0]) + margin, max(a[1], b[1]) + margin)
+                dynamic.update((col, row) for col in range(x0, x1 + 1) for row in range(y0, y1 + 1)
+                               if (col, row) not in dynamic
+                               and (walkgraph._segment_gap(centre((col, row)), a, b) if end
+                                    else math.dist(centre((col, row)), a)) <= margin)
 
         def free(cell):
             return cell not in self.cells and cell not in dynamic
@@ -163,7 +324,6 @@ class RoomGrid:
             return [Leg(target)]
 
         # The hero can be inside the clearance band at the end of combat.
-        # Connect to nearby free cells without crossing another solid cell.
         def leave_clearance(a, b):
             return all(cell == start_cell or (cell not in self.solid and cell not in dynamic)
                        for cell in crossed_cells(a, b))
@@ -172,24 +332,17 @@ class RoomGrid:
         tx, ty = target_cell
         goals = {cell for i in range(tx - span, tx + span + 1) for j in range(ty - span, ty + span + 1)
                  if free(cell := (i, j)) and math.dist(centre(cell), target) <= radius
-                 and (approach or clear(centre(cell), target))}
+                 and (self.has_sight(centre(cell), target) if approach else clear(centre(cell), target))}
         if not goals:
             return None
 
         dash_links = {}
-        start_dashes = []
         if allow_dash:
             for a, b in self.dashes:
                 ca, cb = cell_at(*a), cell_at(*b)
-                if not free(cb) or any(
-                        walkgraph._segment_gap((x, y), a, b) <= size + DASH_RADIUS for x, y, size in zones):
-                    continue
-                if free(ca):
+                if (free(ca) and free(cb) and self.gap_crossing(a, b)
+                        and all(zone_gap(zone, a, b) > zone[2] + DASH_RADIUS for zone in zones)):
                     dash_links.setdefault(ca, []).append((cb, a, b))
-                elif math.dist(start, a) <= DASH_RADIUS:
-                    # Repeated dashes can authorise a take-off where the
-                    # static map misclassifies the lip. Only from the actual lip.
-                    start_dashes.append((cb, a, b))
 
         def heuristic(cell):
             return max(0.0, math.dist(centre(cell), target) - radius)
@@ -214,17 +367,11 @@ class RoomGrid:
                         costs[nxt] = distance
                         previous[nxt] = start_cell, None
                         heappush(queue, (distance + heuristic(nxt), distance, nxt))
-        for nxt, a, b in start_dashes:
-            distance = math.dist(start, b) + 200
-            if distance < costs.get(nxt, math.inf):
-                costs[nxt] = distance
-                previous[nxt] = start_cell, Leg(b, a)
-                heappush(queue, (distance + heuristic(nxt), distance, nxt))
         while queue:
             _, cost, cell = heappop(queue)
             if cost != costs[cell]:
                 continue
-            if cell in goals:
+            if cell in goals and cell != start_cell:
                 break
             x, y = cell
             options = []
@@ -249,12 +396,15 @@ class RoomGrid:
         else:
             return None
 
+        goal = centre(cell)
         points = []
         while cell != start_cell:
             parent, dash = previous[cell]
             points.append(dash or Leg(centre(cell)))
             cell = parent
         points.reverse()
+        if points[-1].takeoff is not None and not self.arrived(points[-1].point, target, radius):
+            points.append(Leg(goal))
         if not free(start_cell):
             return [points[0], *simplify(points[0].point, points[1:], clear)]
         return simplify(start, points, clear)

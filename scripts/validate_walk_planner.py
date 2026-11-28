@@ -124,25 +124,47 @@ def observed_dashes(grid, rows, mirror):
                     distance = math.dist(a, b)
                     angle = math.atan2(b[1] - a[1], b[0] - a[0])
                     sector = round(angle / (math.pi / 4))
-                    crossed = planner.crossed_cells(a, b)
                     if (215 <= distance <= 375 and abs(angle - sector * math.pi / 4) <= 0.12
-                            and crossed[-1] not in grid.cells and any(c in grid.solid for c in crossed[:-1])):
+                            and grid.gap_crossing(a, b)):
                         yield a, b, not before["combat"]
                     break
                 last = end
         old = fire
 
 
+def confirmed_door(rows):
+    """Identify a lit door at the last visible position before LeaveRoom."""
+    index = next((i for i, row in enumerate(rows) if row.get("exit")), None)
+    if index is None:
+        return None, None
+    row = rows[index]
+    if row["combat"] or not row["hud"] or row["screen"]:
+        return index, None
+    near = [d for d in row["doors"] if d.get("lit") and math.dist(row["xy"], (d["x"], d["y"])) <= 260]
+    return index, near[0] if len(near) == 1 else None
+
+
 def write_plot(path, grid, points, target, legs):
     track = [(x, y, False) for x, y in points]
     last = points[0]
     for leg in legs or ():
+        if leg.takeoff is not None:
+            count = max(1, math.ceil(math.dist(last, leg.takeoff) / 5))
+            track.extend((last[0] + (leg.takeoff[0] - last[0]) * i / count,
+                          last[1] + (leg.takeoff[1] - last[1]) * i / count, True)
+                         for i in range(count + 1))
+            last = leg.takeoff
         count = max(1, math.ceil(math.dist(last, leg.point) / 5))
+        style = 2 if leg.takeoff is not None else True
         track.extend((last[0] + (leg.point[0] - last[0]) * i / count,
-                      last[1] + (leg.point[1] - last[1]) * i / count, True)
+                      last[1] + (leg.point[1] - last[1]) * i / count, style)
                      for i in range(count + 1))
         last = leg.point
     room_geometry.write_preview(path, grid.geometry, track, [target])
+
+
+def reached_by_plan(grid, start, target, radius, legs):
+    return legs is not None and grid.arrived(legs[-1].point if legs else start, target, radius)
 
 
 class Replay:
@@ -152,7 +174,7 @@ class Replay:
         self.grids = {}
         self.placements = {}
         self.dashes = defaultdict(dict)
-        self.lip_dashes = defaultdict(list)
+        self.dash_evidence = defaultdict(list)
         self.stats = defaultdict(Counter)
         self.times = defaultdict(list)
         self.plots = {}
@@ -181,17 +203,20 @@ class Replay:
             return
         aligned, mirror = alignment(grid, rows)
         if aligned:
-            new_lips = []
-            for a, b, outside_combat in observed_dashes(grid, rows, mirror):
-                key = planner.cell_at(*a), planner.cell_at(*b)
-                if key[0] not in grid.cells:
+            exit_index, door = confirmed_door(rows)
+            if door is not None:
+                target = planner.transform((door["x"], door["y"]), mirror)
+                here = planner.transform(rows[exit_index]["xy"], mirror)
+                grid.record_door_approach(door["id"], target, here)
+            candidates = list(observed_dashes(grid, rows, mirror))
+            previous = self.dash_evidence[room]
+            for a, b, outside_combat in candidates:
+                repeated = any(math.dist(a, old_a) <= 20 and math.dist(b, old_b) <= 35
+                               for old_a, old_b in previous)
+                if outside_combat or repeated:
+                    key = planner.cell_at(*a), planner.cell_at(*b)
                     self.dashes[room].setdefault(key, (a, b))
-                elif outside_combat:
-                    if any(math.dist(a, old_a) <= 20 and math.dist(b, old_b) <= 35
-                           for old_a, old_b in self.lip_dashes[room]):
-                        self.dashes[room].setdefault(key, (a, b))
-                    new_lips.append((a, b))
-            self.lip_dashes[room].extend(new_lips)
+            previous.extend((a, b) for a, b, _ in candidates)
 
     def save(self):
         for room, grid in self.grids.items():
@@ -199,6 +224,7 @@ class Replay:
                 continue
             grid.dashes = tuple(self.dashes[room].values())
             grid.geometry.update(anchors=grid.anchors, dash_edges=grid.dashes,
+                                 door_approaches=grid.door_approaches,
                                  planner_raster=grid.export_raster())
             final = self.output / f"{room}.json"
             temp = final.with_suffix(".tmp")
@@ -226,16 +252,26 @@ class Replay:
         for row in rows:
             for door in row["doors"]:
                 seen.setdefault((door["id"], door["x"], door["y"]), row["zones"])
-        for (_, x, y), zones in seen.items():
+        for (door_id, x, y), zones in seen.items():
             counts["spawn_doors"] += 1
             target = planner.transform((x, y), mirror)
             # Spawn targets include unlit doors. Verify the approach up to the
             # distance the existing door interaction uses, before scripted exit.
             if grounded is not None:
                 counts["grounded_spawn_doors"] += 1
-                if grid.plan(grounded, target, 240, self.zones(zones, mirror), approach=True) is not None:
+                approach = grid.door_approach(door_id, target)
+                if approach is not None:
+                    counts["observed_approach_goals"] += 1
+                    zones_aligned = planner.transform_zones(zones, mirror)
+                    route = grid.plan(grounded, approach, planner.DOOR_APPROACH_RADIUS,
+                                      zones_aligned, approach=True)
+                    if reached_by_plan(grid, grounded, approach, planner.DOOR_APPROACH_RADIUS, route):
+                        counts["observed_approaches_reachable"] += 1
+                route = grid.plan(grounded, target, 240, planner.transform_zones(zones, mirror), approach=True)
+                if reached_by_plan(grid, grounded, target, 240, route):
                     counts["grounded_spawn_reachable"] += 1
-            if aligned and grid.plan(spawn, target, 240, self.zones(zones, mirror), approach=True) is not None:
+            route = grid.plan(spawn, target, 240, planner.transform_zones(zones, mirror), approach=True) if aligned else None
+            if aligned and reached_by_plan(grid, spawn, target, 240, route):
                 counts["spawn_reachable"] += 1
             else:
                 self.door_misses.add((room, x, y, aligned))
@@ -247,22 +283,6 @@ class Replay:
             door = min(rows[exit_index]["doors"], key=lambda d: math.dist(pos, (d["x"], d["y"])))
             if math.dist(pos, (door["x"], door["y"])) <= 260:
                 chosen = door["id"]
-        if aligned and chosen is not None:
-            door = next(d for d in rows[exit_index]["doors"] if d["id"] == chosen)
-            target = planner.transform((door["x"], door["y"]), mirror)
-            for i, row in enumerate(rows[:exit_index]):
-                start = planner.transform(row["xy"], mirror)
-                if row["combat"] or not any(planner.cell_at(*a) in grid.cells
-                                             and math.dist(a, start) <= planner.DASH_RADIUS for a, _ in grid.dashes):
-                    continue
-                counts["lip_attempts"] += 1
-                route = grid.plan(start, target, 240, self.zones(row["zones"], mirror), approach=True)
-                uses_dash = route is not None and any(leg.takeoff is not None for leg in route)
-                counts["lip_plans_with_dash"] += uses_dash
-                if uses_dash and room in STUCK:
-                    track = [planner.transform(r["xy"], mirror) for r in rows[i:exit_index + 1]]
-                    self.plots[room] = (True, True, math.inf), grid, track, target, route
-                break
         for kind, i, j, item, radius in arrivals(rows):
             start = planner.transform(rows[i]["xy"], mirror)
             target = planner.transform((item["x"], item["y"]), mirror)
@@ -272,14 +292,15 @@ class Replay:
             if not aligned:
                 continue
             counts["aligned"] += 1
-            zones = self.zones(rows[i]["zones"], mirror)
+            zones = planner.transform_zones(rows[i]["zones"], mirror)
             before = perf_counter()
             legs = grid.plan(start, target, radius, zones, approach=True)
             self.times[room].append(1000 * (perf_counter() - before))
             straight_blocked = any(c in grid.cells for c in planner.crossed_cells(start, target))
             counts["straight_blocked"] += straight_blocked
             track = [planner.transform(row["xy"], mirror) for row in rows[i:j + 1]]
-            if legs is not None:
+            routed = reached_by_plan(grid, start, target, radius, legs)
+            if routed:
                 counts["routed"] += 1
                 first = start
                 clear = True
@@ -288,7 +309,8 @@ class Replay:
                     first = leg.point
                 counts["straight_blocked_plan_clear"] += straight_blocked and clear
                 counts["plans_with_dash"] += any(leg.takeoff is not None for leg in legs)
-            reached = next((k for k, p in enumerate(track) if math.dist(p, target) <= radius), None)
+            reached = next((k for k, p in enumerate(track)
+                            if math.dist(p, target) <= radius and (kind != "door" or grid.has_sight(p, target))), None)
             if reached is not None and (kind != "door" or chosen == item["id"]):
                 counts["successful_trails"] += 1
                 trail = track[:reached + 1]
@@ -296,16 +318,20 @@ class Replay:
                 counts["free_trails"] += all(free)
                 counts["trail_samples"] += len(free)
                 counts["free_trail_samples"] += sum(free)
+            door_approach = grid.door_approach(item["id"], target) if kind == "door" and not routed else None
+            approach_routed = False
+            if door_approach is not None:
+                approach_route = grid.plan(start, door_approach, planner.DOOR_APPROACH_RADIUS, zones, approach=True)
+                approach_routed = reached_by_plan(grid, start, door_approach, planner.DOOR_APPROACH_RADIUS, approach_route)
+                if approach_routed:
+                    counts["routed_to_observed_approach"] += 1
+                    legs = approach_route
             if room in STUCK and kind == "door":
-                # Longest logged approach with a plan gives the clearest
-                # comparison. Trim after reaching range so it ends at the door.
-                priority = (legs is not None, straight_blocked, len(track))
+                # Prefer a comparison with a planned walk and a logged track
+                # from the same opportunity.
+                priority = (bool(legs) and (routed or approach_routed), straight_blocked, len(track))
                 if room not in self.plots or priority > self.plots[room][0]:
                     self.plots[room] = priority, grid, track if reached is None else track[:reached + 1], target, legs
-
-    @staticmethod
-    def zones(zones, mirror):
-        return [(*planner.transform((x, y), mirror), radius) for x, y, radius in zones]
 
     def report(self):
         combat, rest = Counter(), Counter()
@@ -327,6 +353,7 @@ class Replay:
             write_plot(self.output / f"{room}-walk.png", grid, track, target, legs)
         return dict(combat=combat, other=rest, stuck={room: self.stats[room] for room in STUCK},
                     dash_edges={room: len(edges) for room, edges in self.dashes.items()},
+                    gap_crossing_observations={room: len(edges) for room, edges in self.dash_evidence.items() if edges},
                     largest=largest, largest_cold_load_ms=cold_load_ms, milliseconds=timings, door_misses=sorted(self.door_misses),
                     rooms=self.stats)
 

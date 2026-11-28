@@ -103,3 +103,66 @@ decoded with `ffmpeg -v error -i "$file" -f null -`.
   and lands reliably on both orientations. The raw entrance misses and the
   12 other grounded combat door misses are open. No game launch, input, mod
   installation or save access took place during this handoff.
+
+### Review round 1
+
+- Door, pickup and fountain approaches require the caller's interaction radius
+  and sight to the target. The door fallback also checks sight before pressing.
+  Some door coordinates are inside their collision proxies. For those, the
+  planner can use a free position immediately before a confirmed exit, within
+  interaction range and matched to the same door ID and coordinates.
+- Geometry includes visible lava and active blasts at the walk graph's
+  clearances. SawTrap, SpearTrap, ArcherTrap and DartTrapEmitter use a visible
+  bearing when provided and an emitter buffer otherwise. SpikeCube uses a
+  circular buffer. Existing combat walk graph outputs are preserved.
+- Every new leg is checked from the observed position. A change in position or
+  hazards can trigger one correction. Failed targets then use trail and graph
+  fallbacks for the rest of the visit. The live-measured `walk_to` code and
+  constants are unchanged.
+- Dash export requires free take-off and landing, penetration into a mapped gap
+  and no blocking polygon intersection. It also requires a non-combat crossing
+  or matching evidence from distinct visits. Both planning and execution reject
+  wall crossings. **Zero of the prior 18 edges survived.** A_MiniBoss04,
+  A_Combat14 and A_Combat11 each had one qualifying geometric crossing during
+  combat without a confirming second visit. A_Combat08A has no validated gap
+  polygon, so the old lip link is no longer exported.
+
+The replay used the same two archived logs. Strict reach requires sight to the
+raw target. Routes to independently identified interaction positions from
+confirmed exit events are counted separately. These positions were extracted
+from the replay logs, so the additional routes measure coverage of the archived
+approach points and do not measure generalisation to unseen exits.
+
+| Combat replay metric | db0ce28 | Review round 1 |
+| --- | ---: | ---: |
+| Candidate routes to a raw target | 530/574 | 323/574 |
+| Additional routes to recorded door approach points | — | 102/574 |
+| Blocked straight segments with a fully clear plan to the raw target | 258/400 | 95/400 |
+| Entire successful trails clear | 81/228 | 41/115 |
+| Successful-trail frames clear | 116,258/156,752 | 100,847/121,170 |
+| Raw door targets reachable from the first recorded position | 32/194 | 5/194 |
+| Raw door targets reachable from grounded spawn | 167/179 | 12/179 |
+| Additional recorded approach points reachable from grounded spawn | — | 101/111 with points, 101/179 overall |
+
+| Room | Candidate routes, old → strict + recorded | Clear plans on blocked straight segments, old → strict | Grounded doors, old → strict + recorded |
+| --- | ---: | ---: | ---: |
+| A_Combat08A | 15/23 → 10 + 5 / 23 | 7/19 → 2/19 | 7/7 → 2 + 5 / 7 |
+| A_Combat07 | 18/18 → 9 + 0 / 18 | 8/12 → 1/12 | 5/5 → 0/5 |
+| A_Combat24 | 11/11 → 2 + 2 / 11 | 7/8 → 0/8 | 4/4 → 0 + 2 / 4 |
+
+Outside combat rooms, 6/7 old candidates became 0/7 strict and 5/7 via
+recorded door approaches. The revised A_Combat24 cache timings were 0.54 ms
+median, 1.44 ms p95 and 2.02 ms maximum. Cold load took 53.25 ms. The two-log
+replay took 45.88 s with 860,438,528 bytes of maximum resident memory.
+The three regenerated PNGs were opened and decoded with FFmpeg. A_Combat07
+shows the archived track without a planned door route. None of the three
+real PNGs has a certified dash leg. A synthetic test verifies violet dash
+legs and red walk legs.
+
+`python -m pytest -q tests` under the `hades` conda environment passed all
+539 tests in 6.45 s. `python -m pyflakes scripts agent tests` and
+`git diff --check` passed. Running the same planner test file against an
+archived `db0ce28` tree yielded 15 expected failures and 8 passes.
+No game run was performed. Grounded coverage remains incomplete, including
+A_Combat07 and two A_Combat24 doors, and unobserved directional lanes
+remain limited by the bridge's current trap rows.
