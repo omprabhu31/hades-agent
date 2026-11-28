@@ -204,3 +204,18 @@ def test_door_dash_needs_a_known_landing(monkeypatch):
     macro.c = C()
     macro.dash_towards(1000.0, 0.0)
     assert "dash" not in sent  # unknown floor beyond: no blind dash
+
+
+def test_door_dash_landing_is_checked_along_the_quantised_direction(monkeypatch):
+    import agent.macro.driver as driver
+    from agent.macro import walkgraph
+    # Known floor only due east; the door lies 20 degrees north of east, so
+    # the 8-way dash goes east and lands on that floor.
+    edges: dict = {}
+    walkgraph.add_path(edges, [(x, 25.0) for x in range(225, 451, 25)])
+    macro = Macro.__new__(Macro)
+    macro.obs = lambda: {"room": {"name": "Room"}}
+    monkeypatch.setattr(driver.walkgraph, "load", lambda: {"Room": edges})
+    import math
+    door = (25 + 1000 * math.cos(math.radians(20)), 25 - 1000 * math.sin(math.radians(20)))
+    assert macro._known_landing(25.0, 25.0, *door)

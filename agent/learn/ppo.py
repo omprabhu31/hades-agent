@@ -88,7 +88,7 @@ class PPOTrainer:
                 # observation array. Info never contributes policy features.
                 rollout.observations.append(observation.copy())
                 action, log_prob, value = self.policy.decide(observation, generator=self.sampling)
-                sent_from = observation
+                sent_from = rollout.observations[-1]  # the copy: an env may reuse its array (review 028)
                 observation, reward, terminated, truncated, info = env.step(action)
                 applied = info.get("applied_action")
                 if applied is not None and list(applied) != [int(a) for a in action]:

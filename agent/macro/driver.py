@@ -196,10 +196,12 @@ class Macro:
         could fall into a pit before the planned route was tried)."""
         obs = self.obs()
         edges = walkgraph.load().get((obs.get("room") or {}).get("name")) or {}
-        length = math.hypot(x - hx, y - hy)
-        if not edges or not length:
+        if not edges or (x == hx and y == hy):
             return False
-        ux, uy = (x - hx) / length, (y - hy) / length
+        # The dash runs along the 8-way movement actually sent, not the exact
+        # line to the door (up to 22.5 degrees apart; review 028).
+        sector = round(math.atan2(-(y - hy), x - hx) / (math.pi / 4)) % 8
+        ux, uy = math.cos(sector * math.pi / 4), -math.sin(sector * math.pi / 4)
         blocked = walkgraph.hazard_cells(obs)
         cells = walkgraph.cells_on_segment((hx + ux * 250, hy + uy * 250), (hx + ux * 400, hy + uy * 400))
         return all(c in edges and c not in blocked for c in cells)

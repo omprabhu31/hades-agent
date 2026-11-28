@@ -379,6 +379,7 @@ class HeuristicPolicy:
             self._attack_cooldown = 0  # the swing was not taken (review 028)
         if button == DASH and self._previous_button != DASH:
             self._dash_wait = self.config.dash_cooldown_steps - 1
+            self._reset_skirt()  # like a dash of its own (review 028)
         self._previous_button = int(button)
 
     def _note_stall(self, cue: tuple, position: tuple[float, float] | None) -> None:
