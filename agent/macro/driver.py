@@ -136,16 +136,18 @@ class Macro:
         # delayed frames let three inputs use one position).
         seen = {"frame": None, "speed": 1.0}
 
-        def fresh() -> bool:
-            frame, speed = self._frame_info()
+        def fresh() -> dict | None:
+            # Position, frame and speed come from one bridge message (review:
+            # read apart, a frame arriving between the reads was used twice).
+            obs, frame, speed = self._snapshot()
             if speed:
                 seen["speed"] = speed
             if frame is not None and seen["frame"] is not None and frame <= seen["frame"]:
                 self.c.apply(Action())  # no new frame: hold nothing while waiting
                 time.sleep(0.01)
-                return False
+                return None
             seen["frame"] = frame
-            return True
+            return obs
 
         def tick() -> float:
             return 0.05 / max(1.0, seen["speed"])
@@ -155,9 +157,9 @@ class Macro:
                 self._ensure_safe()  # sleeps below hold keys without sending input (review 026)
                 if until is not None and until():
                     return True
-                if not fresh():
+                obs = fresh()
+                if obs is None:
                     continue
-                obs = self.obs()
                 hero = obs.get("hero") or {}
                 hx, hy = hero.get("x"), hero.get("y")
                 if hx is None or hy is None:
@@ -185,9 +187,9 @@ class Macro:
                             # Held while frames are fresh; fresh() releases the key
                             # only when no new frame has come (review: releasing
                             # after every input made him stop and re-accelerate).
-                            if not fresh():
+                            sobs = fresh()
+                            if sobs is None:
                                 continue
-                            sobs = self.obs()
                             sh = sobs.get("hero") or {}
                             sx, sy = sh.get("x"), sh.get("y")
                             if sx is None or sy is None:
@@ -208,15 +210,18 @@ class Macro:
         finally:
             self.c.apply(Action())
 
-    def _frame_info(self) -> tuple[int | None, float | None]:
-        """Frame number and game speed of the newest bridge message, None
-        where unknown (training runs faster than 1.0). Read before the
-        observation, so the observation is at least as new as the frame."""
+    def _snapshot(self) -> tuple[dict, int | None, float | None]:
+        """(visible observation, frame number, game speed) from one bridge
+        message; frame and speed None where unknown (then the observation
+        comes from obs())."""
         latest = getattr(getattr(self, "bridge", None), "latest_obs", None)
-        frame = getattr(latest, "frame", None)
         data = getattr(latest, "data", None)
-        speed = data.get("speed") if isinstance(data, dict) else None
-        return (frame if isinstance(frame, int) and not isinstance(frame, bool) else None,
+        if not isinstance(data, dict) or not isinstance(data.get("obs"), dict):
+            return self.obs(), None, None
+        frame = getattr(latest, "frame", None)
+        speed = data.get("speed")
+        return (data["obs"],
+                frame if isinstance(frame, int) and not isinstance(frame, bool) else None,
                 float(speed) if isinstance(speed, (int, float)) and speed > 0 else None)
 
     def _ensure_safe(self) -> None:

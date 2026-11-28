@@ -834,7 +834,7 @@ def test_at_training_speed_each_walk_input_is_one_game_step(monkeypatch):
         macro = Macro.__new__(Macro)
         macro.obs = lambda: obs
         macro.hero_xy = lambda: (hero["x"], hero["y"])
-        macro._frame_info = lambda: (None, speed)
+        macro._snapshot = lambda: (obs, None, speed)
         held = [None]
 
         class C:
@@ -878,16 +878,18 @@ def _plate_walk(monkeypatch, *, speeds, frame_every):
     def speed():
         return speeds[min(state["frame"], len(speeds) - 1)]
 
+    def view():
+        return {"hero": dict(state["seen"]),  # the bridge's view, possibly old
+                "traps": [{"name": "SpikeTrap", "x": plate[0], "y": plate[1], "disabled": False}]}
+
     class Bridge:
         @property
         def latest_obs(self):
-            return types.SimpleNamespace(frame=state["frame"], data={"speed": speed()})
+            return types.SimpleNamespace(frame=state["frame"], data={"speed": speed(), "obs": view()})
 
     macro = Macro.__new__(Macro)
     macro.bridge = Bridge()
-    obs = lambda: {"hero": dict(state["seen"]),  # noqa: E731 - the bridge's view, possibly old
-                   "traps": [{"name": "SpikeTrap", "x": plate[0], "y": plate[1], "disabled": False}]}
-    macro.obs = obs
+    macro.obs = view
     macro.hero_xy = lambda: (state["seen"]["x"], state["seen"]["y"])
     held = [None]
 
@@ -952,7 +954,8 @@ def test_a_sidestep_is_held_through_fresh_frames_not_released_each_input(monkeyp
         @property
         def latest_obs(self):
             state["frame"] += 1  # always a new frame
-            return types.SimpleNamespace(frame=state["frame"], data={"speed": 1.0})
+            return types.SimpleNamespace(frame=state["frame"],
+                                         data={"speed": 1.0, "obs": {"hero": {"x": 0.0, "y": 0.0}}})
 
     macro = Macro.__new__(Macro)
     macro.bridge = Bridge()
@@ -972,3 +975,38 @@ def test_a_sidestep_is_held_through_fresh_frames_not_released_each_input(monkeyp
     monkeypatch.setattr(driver.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + max(s, 0.01)))
     macro.walk_to(500.0, 0.0, radius=30, timeout=2.0)
     assert None not in sent[:-1]  # only the final release in finally
+
+
+def test_a_frame_arriving_between_reads_is_not_used_twice(monkeypatch):
+    # Review (Codex): frame and position were read apart; a frame published
+    # between the reads was used for two inputs.
+    import types
+    import agent.macro.driver as driver
+    state = {"frame": 10, "published": False}
+
+    def message():
+        return types.SimpleNamespace(frame=state["frame"],
+                                     data={"speed": 3.0, "obs": {"hero": {"x": 0.0, "y": 0.0}, "f": state["frame"]}})
+
+    class Bridge:
+        @property
+        def latest_obs(self):
+            return message()
+
+        def policy_obs(self):
+            if not state["published"]:  # frame 11 arrives between the two reads, once
+                state["published"] = True
+                state["frame"] = 11
+            return message().data["obs"]
+
+    macro = Macro.__new__(Macro)
+    macro.bridge = Bridge()
+    macro.c = types.SimpleNamespace(apply=lambda action: None, tap=lambda *a, **k: None)
+    used = []
+    real = driver._off_traps
+    monkeypatch.setattr(driver, "_off_traps", lambda m, o, *a: used.append(o.get("f")) or real(m, o, *a))
+    clock = [0.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(driver.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + max(s, 0.01)))
+    macro.walk_to(500.0, 0.0, radius=30, timeout=0.3)
+    assert used and len(used) == len(set(used)), used  # no frame decided two inputs
