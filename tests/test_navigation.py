@@ -317,3 +317,46 @@ def test_an_exact_graze_of_another_plate_counts_as_meeting_it():
     import math
     north = (math.cos(math.pi / 2), -1.0)  # 6e-17, not 0: an exact tangent read as a miss (review 028)
     assert abs(walkgraph.ray_free_distance((100.0, 50.0), north, [(0.0, 0.0, 100.0)], 300.0) - 50.0) < 1e-6  # met at 50, not a 300 miss
+
+
+def test_a_slow_robust_way_out_beats_a_walk_a_long_stride_carries_onto_the_next_plate():
+    import math
+    from agent.macro import walkgraph
+    # Review 028 (Antigravity): a triangle of plates, side 190, turned 10
+    # degrees, hero at (50, 95). North-east leaves at 23 but meets the next
+    # plate at 56, so a 60-70 stride lands on it; south-west leaves at 120
+    # and never meets another plate.
+    side, c, s = 190.0, math.cos(math.radians(10)), math.sin(math.radians(10))
+    base = [(0.0, 0.0), (side, 0.0), (side / 2, side * math.sqrt(3) / 2)]
+    zones = [(x * c - y * s, x * s + y * c, 100.0) for x, y in base]
+    started = {i for i, z in enumerate(zones) if math.dist((50.0, 95.0), z[:2]) <= 100}
+    for long_step in (60.0, 70.0):
+        sector = walkgraph.step_off((50.0, 95.0), zones, list(range(8)), long_step, {}, None)
+        d = (math.cos(sector * math.pi / 4), -math.sin(sector * math.pi / 4))
+        for stride in (35.0, 55.0, 60.0, 70.0):
+            x, y = 50.0, 95.0
+            for _ in range(6):
+                x, y = x + stride * d[0], y + stride * d[1]
+                assert all(math.dist((x, y), z[:2]) > 100 for i, z in enumerate(zones) if i not in started), \
+                    (long_step, sector, stride)
+                if all(math.dist((x, y), z[:2]) > 100 for z in zones):
+                    break
+            assert all(math.dist((x, y), z[:2]) > 100 for z in zones), (long_step, sector, stride)
+
+
+def test_short_strides_leave_a_plate_instead_of_swinging_across_it():
+    import math
+    from agent.macro import walkgraph
+    # Review 028 (Antigravity): at (80, 95) no robust way leaves within 110
+    # and no walk is clear; the fallback swung east-west on the plate.
+    side = 190.0
+    zones = [(0.0, 0.0, 100.0), (side, 0.0, 100.0), (side / 2, side * math.sqrt(3) / 2, 100.0)]
+    position, state = (80.0, 95.0), {}
+    started = {i for i, z in enumerate(zones) if math.dist(position, z[:2]) <= 100}
+    for _ in range(12):
+        sector = walkgraph.step_off(position, zones, list(range(8)), 70.0, state, 35.0)
+        position = (position[0] + 35 * math.cos(sector * math.pi / 4), position[1] - 35 * math.sin(sector * math.pi / 4))
+        assert all(math.dist(position, z[:2]) > 100 for i, z in enumerate(zones) if i not in started)
+        if all(math.dist(position, z[:2]) > 100 for z in zones):
+            break
+    assert all(math.dist(position, z[:2]) > 100 for z in zones), position

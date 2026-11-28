@@ -144,17 +144,18 @@ def step_off(position: tuple[float, float], zones, order: list[int], long_step: 
        met it but left at 75);
     3. a normal walk (55) that is out, with no other zone within the long
        stride, ranked by clearance after the walk;
-    4. any other normal walk that is out and clear, ranked by its free run up
+    4. any other robust way out, the quickest;
+    5. any other normal walk that is out and clear, ranked by its free run up
        to the long stride, then by clearance;
-    5. a step that enters no new zone, with the most clearance; else the
+    6. a step that enters no new zone, with the most clearance; else the
        shallowest entry.
-    A way out from 2-4 is kept in `exit_state` while the hero is still in the
+    A way out from 2-5 is kept in `exit_state` while the hero is still in the
     same zones, judged afresh from where he is now under the bounds it was
     chosen with (review 028: a short step stopped halfway and the next
     decision reversed; a stale origin was trusted after knockback): a robust
-    way while it stays robust and leaves within two decisions, a walk while it
-    leaves within one and the next step (the last one seen, at least a normal
-    walk) stays out of the others.
+    way while it stays robust and leaves within what it was chosen for, a
+    walk while it leaves within one and the next step (the last one seen, at
+    least a normal walk) stays out of the others.
     """
     held = [z for z in zones if math.hypot(position[0] - z[0], position[1] - z[1]) <= z[2]]
     others = [z for z in zones if z not in held]
@@ -187,10 +188,10 @@ def step_off(position: tuple[float, float], zones, order: list[int], long_step: 
         sector = exit_state["sector"]
         step = max(last_step if last_step is not None else WALK_STEP, WALK_STEP)
         if exit_state["robust"]:
-            keep = leave(sector) <= EXIT_LEAVE_LIMIT and robust(sector)
+            keep = leave(sector) <= exit_state.get("leave_limit", EXIT_LEAVE_LIMIT) and robust(sector)
         else:
             keep = leave(sector) < WALK_STEP and free(sector, EXIT_RUN_LIMIT) > step + EXIT_MARGIN
-        if sector in order and exit_state["held"] == held_ids and keep:
+        if sector in order and exit_state.get("held") == held_ids and keep:
             return sector
         exit_state.clear()
 
@@ -200,7 +201,11 @@ def step_off(position: tuple[float, float], zones, order: list[int], long_step: 
 
     def commit(sector, kind):
         if held and exit_state is not None:
-            exit_state.update(sector=sector, robust=kind, held=held_ids)
+            # A robust way is kept while it leaves within what it was chosen
+            # for (at least two decisions): knockback back across the plate
+            # re-plans.
+            exit_state.update(sector=sector, robust=kind, held=held_ids,
+                              leave_limit=max(EXIT_LEAVE_LIMIT, leave(sector)))
         return sector
 
     wide = [s for s in order if leave(s) <= EXIT_LEAVE_LIMIT and robust(s)]
@@ -215,6 +220,16 @@ def step_off(position: tuple[float, float], zones, order: list[int], long_step: 
     safe = [s for s in walk if free(s, long_step + 1.0) > long_step]
     if safe:
         return commit(max(safe, key=lambda s: clearance(s, WALK_STEP)), False)
+    # A slower robust way out before a walk that a long stride could carry
+    # onto the next plate, and before steps that need not leave at all
+    # (review 028: 60-70 strides entered the next plate, and 35 strides
+    # swung between two chords of the plate). A plate fires 0.2 s after a
+    # unit enters it and then rests 2 s (SpikeTrap PreAttackDuration and
+    # PostAttackCooldown), so the plate he is on has usually fired already;
+    # a new one would fire afresh.
+    slow = [s for s in order if robust(s)]
+    if slow:
+        return commit(min(slow, key=lambda s: round(leave(s), 3)), True)
     if walk:
         return commit(max(walk, key=lambda s: (round(free(s, long_step), 3), clearance(s, WALK_STEP))), False)
 
