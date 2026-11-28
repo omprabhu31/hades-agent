@@ -464,6 +464,12 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         # Combat flag flickered off before a decision frame; not an episode.
                         rec.abort_episode()  # the room's clip goes on (review)
                         episode -= 1
+                        if budget_room is not None:
+                            # After the time budget a stalled combat start must
+                            # not retry for ever (review: a stale combat flag
+                            # kept the watchdog fresh).
+                            print("combat reset timed out after the budget; stopping", flush=True)
+                            break
                         print("combat reset timed out; continuing", flush=True)
                         continue
                     metrics = EpisodeMetrics(bridge.latest_obs)

@@ -2279,3 +2279,54 @@ def test_after_the_room_has_fought_a_further_wave_stops_the_time_budget_run(monk
                               episode_fn=_fight)
     assert calls == ["fight"], printed  # the second wave is not fought
     assert "episode budget used; stopping" in printed
+
+
+def _clock_frames(clock, at, frames):
+    class Frames(list):
+        def __getitem__(self, i):
+            if i == at:
+                clock[0] = 61.0  # just past the 1-minute deadline
+            return super().__getitem__(i)
+    return Frames(frames)
+
+
+def test_a_stalled_combat_start_after_the_deadline_does_not_retry_for_ever(monkeypatch, tmp_path):
+    # Review (Codex): with the bridge stuck on a combat frame, each reset
+    # timed out and was retried while the combat flag kept the watchdog fresh.
+    import scripts.run_agent as ra
+    clock = [0.0]
+    monkeypatch.setattr(ra.time, "monotonic", lambda: clock[0])
+
+    class StuckEnv:
+        resets = 0
+
+        def reset(self, seed=None):
+            StuckEnv.resets += 1
+            raise TimeoutError
+
+    calls = []
+    fight = _door_scene("A_Combat24", 8, combat=True, lit=False)
+    frames = _clock_frames(clock, 1, [(100, _door_scene("A_Combat24", 8, lit=False))] + [(200 + i, fight) for i in range(40)])
+    _, printed = _run_loop_on(monkeypatch, tmp_path, frames, rec=_fight_rec(tmp_path, calls), env=StuckEnv(),
+                              episode_fn=_fight)
+    assert "combat reset timed out after the budget; stopping" in printed
+    assert StuckEnv.resets == 1
+
+
+def test_one_visit_with_a_deadline_before_its_fight_then_a_second_wave(monkeypatch, tmp_path):
+    # Review (Codex): both events in one visit: the deadline passes before
+    # the fight shows (the fight is fought), then a second wave (not fought).
+    import scripts.run_agent as ra
+    clock = [0.0]
+    monkeypatch.setattr(ra.time, "monotonic", lambda: clock[0])
+    calls = []
+    frames = _clock_frames(clock, 1, [(100, _door_scene("A_Combat24", 8, lit=False)),
+                                      (200, _door_scene("A_Combat24", 8, lit=False)),
+                                      (300, _door_scene("A_Combat24", 8, combat=True, lit=False)),
+                                      (400, _door_scene("A_Combat24", 8, lit=False)),
+                                      (500, _door_scene("A_Combat24", 8, combat=True, lit=False)),
+                                      (600, _door_scene("A_Combat24", 8, combat=True, lit=False))])
+    _, printed = _run_loop_on(monkeypatch, tmp_path, frames, rec=_fight_rec(tmp_path, calls), env=_FightEnv(),
+                              episode_fn=_fight)
+    assert calls == ["fight"], printed
+    assert "episode budget used; stopping" in printed
