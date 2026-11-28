@@ -93,6 +93,21 @@ MAX_DOOR_FAILURES = 6  # per room, before the run stops itself
 ROOM_STALL_S = 240.0
 DIALOG_CLICKS_BEFORE_CHOICE = 6
 DIALOG_TOP_CHOICE = (960, 813)  # 1920x1080 UI: the first option of a three-choice dialogue (live probe)
+# Shop screens are closed (Esc), never bought from yet: live 2026-11-28 the Well
+# of Charon ("Store") stayed open for 240 s while the loop pressed interact,
+# and the watchdog ended the baseline run.
+CLOSE_SCREENS = frozenset({"Store"})
+
+
+def overlay_response(screens) -> str:
+    """How the run loop answers an open overlay: 'dialog' (click the text box
+    or a choice), 'close' (Esc) or 'interact'."""
+    screens = set(screens or ())
+    if "Dialog" in screens:
+        return "dialog"
+    if screens & CLOSE_SCREENS:
+        return "close"
+    return "interact"
 
 def policy_episode(policy):
     """Default combat episode: step the env with a policy acting on raw_obs.
@@ -408,7 +423,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                 # Dialogue advances with a left click (verified live); other
                 # overlays are logged so they can be handled explicitly later.
                 print("screen open", o["screens"], flush=True)
-                if "Dialog" in o["screens"]:
+                response = overlay_response(o["screens"])
+                if response == "dialog":
                     dialog_clicks += 1
                     if dialog_clicks > DIALOG_CLICKS_BEFORE_CHOICE and dialog_clicks % 2 == 0:
                         # Still open after several text-box clicks: a choice
@@ -418,6 +434,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                         macro.click_ui(*DIALOG_TOP_CHOICE)
                     else:
                         macro.click_ui(1150, 850)  # on the text box, away from choices
+                elif response == "close":
+                    macro.close_screen()
                 else:
                     macro.interact()
                 time.sleep(0.8)

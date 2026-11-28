@@ -219,3 +219,23 @@ def test_door_dash_landing_is_checked_along_the_quantised_direction(monkeypatch)
     import math
     door = (25 + 1000 * math.cos(math.radians(20)), 25 - 1000 * math.sin(math.radians(20)))
     assert macro._known_landing(25.0, 25.0, *door)
+
+
+def test_a_shop_screen_is_closed_not_interacted_with():
+    # Live 2026-11-28: the Well of Charon ("Store") stayed open for 240 s
+    # while the loop pressed interact, and the watchdog ended the run.
+    from scripts.run_agent import overlay_response
+    assert overlay_response(["Store"]) == "close"
+    assert overlay_response(["Dialog"]) == "dialog"
+    assert overlay_response(["Dialog", "Store"]) == "dialog"
+    assert overlay_response(["SomethingElse"]) == "interact"
+    macro = Macro.__new__(Macro)
+    taps = []
+
+    class C:
+        def tap(self, button, **k):
+            taps.append(button)
+
+    macro.c = C()
+    macro.close_screen()
+    assert taps == ["escape"]

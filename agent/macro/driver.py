@@ -227,6 +227,10 @@ class Macro:
     def interact(self) -> None:
         self.c.tap("interact", hold_s=0.08)
 
+    def close_screen(self) -> None:
+        """Close the open overlay (Esc), e.g. a shop the hero walked into."""
+        self.c.tap("escape", hold_s=0.08)
+
     def click_ui(self, x: float, y: float) -> None:
         u, v = ui_to_window(x, y, self.bounds.width, self.bounds.height)
         self.c.apply(Action(aim=(u, v)))
