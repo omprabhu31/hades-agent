@@ -226,7 +226,7 @@ class HeuristicPolicy:
         self._strafe_side = 1
         self._strafed = False
         self._skirt: tuple[int, tuple[float, float]] | None = None  # (sense, zone) while going round a plate
-        self._skirt_trail: deque = deque(maxlen=4)  # positions while skirting, for loop detection
+        self._skirt_trail: deque = deque(maxlen=8)  # positions while skirting, for loop detection
         self._skirt_commit = 0
         self._strafe_steps = 0
         self._strafe_move = 0
@@ -598,18 +598,25 @@ class HeuristicPolicy:
                 if sector + 1 not in walled and not inside(*step(sector)):
                     return sector + 1
             return next((sector + 1 for sector in options if sector + 1 not in walled), away + 1)
-        if self._skirt is not None and math.hypot(position[0] - self._skirt[1][0],
-                                                  position[1] - self._skirt[1][1]) > 300:
-            self._reset_skirt()  # well past that plate
-        if self._skirt is not None:
-            # Every decision while going round counts for loop detection: a
-            # back-step and a free step forward alternate (review sweep).
+        if (self._skirt is not None and self._skirt_commit == 0
+                and math.hypot(position[0] - self._skirt[1][0], position[1] - self._skirt[1][1]) > 300):
+            self._reset_skirt()  # well past that plate (not in the middle of a committed detour)
+        if self._skirt is not None and not self.reflex_movement:
+            # Every non-reflex decision while going round counts for loop
+            # detection (a back-step and a free step forward alternate, review
+            # sweep); a dodge near an old plate does not (review 028).
             self._skirt_trail.append(position)
-            trail = self._skirt_trail
-            # A loop needs movement on both legs: standing through a swing's
-            # recovery is not one (review).
-            if (len(trail) >= 3 and math.dist(position, trail[-3]) < 30
-                    and math.dist(trail[-3], trail[-2]) > 20 and math.dist(trail[-2], position) > 20):
+            trail = list(self._skirt_trail)
+            # Back near any recent position after real movement since: a
+            # loop of any period up to the trail (review 028 found 4-step
+            # cycles). Standing through a swing's recovery is not one.
+            looped = False
+            for i in range(len(trail) - 3, -1, -1):
+                walked = sum(math.dist(a, b) for a, b in zip(trail[i:], trail[i + 1:]))
+                if math.dist(position, trail[i]) < 30 and walked > 40:
+                    looped = True
+                    break
+            if looped:
                 # Looping: go round the other way, and keep going round for
                 # a few decisions even when the way forward looks free.
                 self._skirt = (-self._skirt[0], self._skirt[1])
@@ -630,7 +637,9 @@ class HeuristicPolicy:
         # committed to going round, the zone being skirted.
         sx, sy = step(movement - 1)
         entered = [z for z in zones if math.hypot(sx - z[0], sy - z[1]) <= z[2]] or zones
-        if committed:
+        if committed and not self.reflex_movement:
+            # A dodge that must be skirted goes round the zone it enters, not
+            # the old committed one (review 028).
             entered = [z for z in zones if (z[0], z[1]) == self._skirt[1]] or entered
         tx, ty, _ = min(entered, key=lambda t: math.hypot(position[0] - t[0], position[1] - t[1]) - t[2])
         to_zone = math.atan2(-(ty - position[1]), tx - position[0])
@@ -646,10 +655,19 @@ class HeuristicPolicy:
         # (and keep that one from now on) rather than stand (review).
         # Round the zone on either side before any step back: a back-step
         # alternated with a free step forward (review sweep).
-        for side, offset in ((sense, 110), (sense, 90), (-sense, 110), (-sense, 90),
-                             (sense, 135), (-sense, 135), (sense, 160), (-sense, 160)):
+        order = ((sense, 110), (sense, 90), (-sense, 110), (-sense, 90),
+                 (sense, 135), (-sense, 135), (sense, 160), (-sense, 160))
+        if committed:
+            # While committed, back away on the committed side before giving
+            # up on it: swinging to the other side re-entered the pocket the
+            # loop came from (review 028 sweep, case 154).
+            order = ((sense, 110), (sense, 90), (sense, 135), (sense, 160),
+                     (-sense, 110), (-sense, 90), (-sense, 135), (-sense, 160))
+        for side, offset in order:
             sector = aim_sector(to_zone + side * math.radians(offset))
             if sector + 1 not in walled and not inside(*step(sector)):
+                if committed and side != sense:
+                    self._skirt_commit = 0  # blocked on the committed side: end it, do not swing back
                 self._skirt = (side, (tx, ty))
                 return sector + 1
         if committed and not inside(*step(movement - 1)) and movement not in walled:
