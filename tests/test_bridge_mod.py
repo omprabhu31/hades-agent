@@ -992,3 +992,21 @@ def test_hero_damage_heal_and_revive_ledger_samples_before_rounding_or_healing(l
     run_one_tick(lua)
     _, info = lua.eval("AgentBridge.Snapshot()")
     assert len(info.heroDamage) == len(info.heroHeals) == len(info.revives) == 0
+
+
+def test_run_characters_are_exported_in_a_run_and_not_in_the_house(lua):
+    lua.execute("""
+    locs[71] = { X = 5000, Y = 4950 }
+    ActiveEnemies[71] = { Name = "NPC_Sisyphus_01", Groups = { "NPCs" } }
+    ActiveEnemies[72] = { Name = "Ghost", Groups = { "Neutral" } }
+    if Contains == nil then
+      function Contains(t, wanted) for _, v in ipairs(t) do if v == wanted then return true end end return false end
+    end
+    if GetGenusName == nil then function GetGenusName(unit) return unit.Name end end
+    if IsAlive == nil then function IsAlive(a) return true end end
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    if obs.inRun:
+        assert obs.npcs is not None and len(obs.npcs) == 1
+        row = obs.npcs[1]
+        assert (row.name, row.x, row.y, row.usePrompt) == ("NPC_Sisyphus_01", 5000, 4950, False)

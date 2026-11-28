@@ -675,7 +675,32 @@ function Sections.houseGifts(obs, info, run)
   obs.awardMenu = menu
 end
 
-local SectionOrder = { "hero", "room", "units", "interactables", "doors", "pickups", "screens", "house", "mirror", "houseGifts" }
+-- VISIBLE: characters met during a run (Sisyphus, Eurydice, Patroclus,
+-- Hermes's sprite is not a unit): drawn in the room, and a story room's
+-- exit stays locked until the hero talks to one (live 2026-11-27, A_Story01).
+-- Same NPC group test as the House characters above.
+function Sections.runCharacters(obs, info, run)
+  if obs.house ~= nil or obs.inRun ~= true or obs.screen == "PauseScreen" then return end
+  local prompts = (ScreenAnchors or {}).UsePrompts or {}
+  local rows = {}
+  for id, unit in pairs(ActiveEnemies or {}) do
+    if unit.Groups and Contains(unit.Groups, "NPCs") and IsAlive({ Id = id }) then
+      local row = houseObject(id)
+      if row then
+        row.name = GetGenusName(unit)
+        row.usePrompt = prompts[id] ~= nil
+        rows[#rows + 1] = row
+      end
+    end
+  end
+  if #rows > 0 then
+    table.sort(rows, function(a, b) return a.id < b.id end)
+    obs.npcs = rows
+  end
+end
+
+local SectionOrder = { "hero", "room", "units", "interactables", "doors", "pickups", "screens", "house", "mirror", "houseGifts",
+                       "runCharacters" }
 
 -- Builds the observation. Everything in obs is on screen for a human;
 -- hidden values go in info (reward and logging only, AGENTS.md rule 5).

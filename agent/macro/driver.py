@@ -167,6 +167,29 @@ class Macro:
         finally:
             self.c.apply(Action())
 
+    def seek_conversation(self, x: float, y: float, timeout: float = 20.0) -> bool:
+        """Walk towards (x, y) tapping interact until a screen opens.
+
+        Story rooms (A_Story01, Sisyphus) keep their exit locked until the
+        hero talks to the character, and the bridge has no in-run NPC rows
+        (live 2026-11-27: a run stood 240 s in A_Story01). The character
+        stands between the entrance and the exit, so walking to the exit
+        with interact pressed meets him; the run loop then reads the dialogue.
+        """
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.obs().get("screens"):
+                return True
+            self.walk_to(x, y, radius=150, timeout=0.6)
+            self.interact()
+            time.sleep(0.2)
+            if self.obs().get("screens"):
+                return True
+            hx, hy = self.hero_xy()
+            if hx is not None and math.hypot(x - hx, y - hy) <= 150:
+                break
+        return bool(self.obs().get("screens"))
+
     def dash_towards(self, x: float, y: float) -> None:
         """Face the point and dash. Some exits sit across a gap the hero can
         only dash over (live 2026-11-27, A_Combat08A's east door: every walk

@@ -15,6 +15,7 @@ Speed other than 1.0 is for training only (AGENTS.md rule 6).
 """
 import argparse
 import json
+import math
 import subprocess
 import time
 from dataclasses import asdict
@@ -416,6 +417,22 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                 continue
             if macro.use_interactable("fountain"):
                 time.sleep(0.8)
+                continue
+            doors = o.get("doors") or []
+            if (doors and not room.get("combat") and room.get("exitsUnlocked") is False
+                    and not any(d.get("lit") for d in doors) and not collectable_pickups(o)
+                    and not o.get("interactables") and "Story" in (room.get("name") or "")):
+                hx, hy = macro.hero_xy()
+                npcs = o.get("npcs") or []
+                if npcs:
+                    # The mod's in-run character rows: walk up and talk.
+                    npc = min(npcs, key=lambda n: math.hypot(n["x"] - (hx or 0), n["y"] - (hy or 0)))
+                    print("story room: talking to", npc.get("name"), flush=True)
+                    macro.seek_conversation(npc["x"], npc["y"], timeout=12)
+                else:
+                    exit_door = min(doors, key=lambda d: math.hypot(d["x"] - (hx or 0), d["y"] - (hy or 0)))
+                    print("story room: seeking the character", flush=True)
+                    macro.seek_conversation(exit_door["x"], exit_door["y"])
                 continue
             if any(d.get("lit") for d in o.get("doors") or []):
                 start = room.get("name")
