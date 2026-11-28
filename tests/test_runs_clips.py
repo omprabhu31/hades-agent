@@ -490,3 +490,34 @@ def test_the_door_press_is_timed_after_the_wait_for_footage(tmp_path, monkeypatc
     rec.close()
     row = _rows(rec)[0]
     assert row["start"] == before + 1.0 and not row["gap"]
+
+
+def test_take_door_presses_only_after_the_clip_boundary_waited_for_footage(tmp_path, monkeypatch):
+    # Review (Codex): drive the real Macro.take_door with rec.cut_clip and
+    # check the order of events: footage wait, boundary, then the press.
+    import agent.macro.driver as driver
+    from agent.macro.driver import Macro
+    rec = _recorder(tmp_path, monkeypatch)
+    rec.start_capture()
+    events = []
+
+    def wait_footage(self, timeout=3.0):
+        events.append("footage")
+        return True
+
+    monkeypatch.setattr(FakeCapture, "wait_footage", wait_footage, raising=False)
+    door = {"x": 100.0, "y": 0.0, "lit": True, "reward": "Boon"}
+    monkeypatch.setattr(driver, "choose_door", lambda obs: door)
+    macro = Macro.__new__(Macro)
+    macro.hero_xy = lambda: (0.0, 0.0)  # within reach of the door
+    macro.obs = lambda: {"room": {"name": "Room", "biome": "Tartarus"}}
+    macro.walk_to = lambda *a, **k: True
+    macro.interact = lambda: events.append("press")
+    events.clear()
+
+    def boundary():
+        rec.cut_clip()
+        events.append("boundary")
+
+    assert macro.take_door(before_press=boundary) is door
+    assert events == ["footage", "boundary", "press"]
