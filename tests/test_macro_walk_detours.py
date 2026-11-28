@@ -1434,14 +1434,15 @@ def test_a_turn_near_a_plate_with_late_frames_stays_out_of_its_trigger(monkeypat
 
 
 def _plate_world(monkeypatch, *, speed, rate, captures_every, transport, plate, start=(0.0, 0.0), traps=True,
-                 clock0=0.0, read_lag=0.0, updates=None):
+                 clock0=0.0, read_lag=0.0, updates=None, release_lag=0.0):
     """A fake game: the hero moves while a key is held; frames are captured
     every `captures_every` s and received `transport` s later, and the reader
     sees each one `read_lag` s after its receipt. With `updates` (per second)
     he moves only on game updates, a whole update's distance whenever a key
     was held at any time since the last one (the worst case for a short
-    pulse, review). Returns (macro, state) with state["closest"] to the plate
-    and state["pos"]."""
+    pulse, review). A key release takes effect `release_lag` s after it is
+    sent. Returns (macro, state) with state["closest"] to the plate and
+    state["pos"]."""
     import math
     import types
     import agent.macro.driver as driver
@@ -1467,14 +1468,24 @@ def _plate_world(monkeypatch, *, speed, rate, captures_every, transport, plate, 
 
     macro = Macro.__new__(Macro)
     macro.bridge = type("Bridge", (), {"latest_obs": property(lambda self: latest())})()
-    macro.c = type("C", (), {"apply": lambda self, a: state.__setitem__("held", a.movement),
-                             "tap": lambda self, *a, **kw: None})()
+
+    def apply(_self, a):
+        if a.movement is None and release_lag and state["held"] is not None:
+            state.setdefault("release_at", state["clock"] + release_lag)
+        else:
+            state.pop("release_at", None)
+            state["held"] = a.movement
+
+    macro.c = type("C", (), {"apply": apply, "tap": lambda self, *a, **kw: None})()
 
     def sleep(dt):
         dt = max(dt, 0.001)
         n = max(1, int(dt / 0.001))
         for _ in range(n):
             state["clock"] += dt / n
+            if state.get("release_at") is not None and state["clock"] >= state["release_at"]:
+                state["held"] = None
+                state.pop("release_at")
             if updates is None:
                 if state["held"] is not None:
                     k = _SECTORS.index(state["held"])
@@ -2069,16 +2080,44 @@ def test_movement_in_whole_game_updates_never_enters_a_trigger(monkeypatch, legs
     # short pulse that straddles an update boundary moves two whole updates
     # (76 units at 3x and the fastest walk), past the guard's 70-unit step:
     # these walks came 83-98 from a plate on 65f77c6.
+    # Both final legs time out here (the target sits beside the plate and
+    # the safe approach is slow); arrival is not asserted, but he must get
+    # close enough for the guarded approach to have been exercised (review).
+    import math
     start = (-500.0, 0.0) if len(legs) > 1 else (-300.0, 0.0)
     macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=1 / 60, transport=transport,
                                 plate=plate, start=start, updates=60.0)
     for x, y, r in legs:
         macro.walk_to(x, y, radius=r, timeout=5.0)
     assert state["closest"] > 100, state["closest"]
+    assert math.dist(state["pos"], legs[-1][:2]) < 70, state["pos"]
 
 
-def test_the_guard_step_covers_two_game_updates_at_the_fastest_walk():
+@pytest.mark.parametrize("release_lag,every,transport,plate,target", [
+    (0.003, 0.025, 0.005, (-84.0, 150.0), (26.0, 124.0)),
+    (0.005, 1 / 60, 0.06, (137.0, 150.0), (20.0, 150.0)),
+])
+def test_a_late_key_release_neither_enters_a_trigger_nor_stops_the_walk(monkeypatch, release_lag, every, transport,
+                                                                       plate, target):
+    # Review (Codex): a 16.7 ms confirmed pulse at 3x released a few ms late
+    # touched three 60 Hz updates (113 units) against an 86-unit guard; these
+    # came 95.0 and 89.1 from a plate on bb69ab3. Pulses above 1x now fit in
+    # one update with the release allowance.
+    macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=every, transport=transport,
+                                plate=plate, start=(-500.0, 0.0), updates=60.0, release_lag=release_lag)
+    assert macro.walk_to(-60.0, 0.0, radius=40, timeout=5.0)
+    assert macro.walk_to(20.0, 0.0, radius=30, timeout=5.0)
+    assert macro.walk_to(*target, radius=30, timeout=5.0), state["pos"]
+    assert state["closest"] > 100, state["closest"]
+
+
+def test_the_guard_step_covers_every_update_a_pulse_can_touch():
     from agent.env.navigation import SAFE_STEP
-    from agent.macro.driver import guard_step
-    assert guard_step(1.0) == SAFE_STEP  # 2 x 12.7 + 10 is less than a decision's walk
+    from agent.macro.driver import KEY_RELEASE_ALLOWANCE, guard_step, pulse_seconds
+    # 1x: a 50 ms pulse, 5 ms late, touches up to 5 updates of 12.7 units.
+    assert pulse_seconds(1.0) == pytest.approx(0.05)
+    assert guard_step(1.0) == pytest.approx(5 * 760.0 / 60 + 10)
+    # Above 1x the pulse fits in one update with the allowance: two updates.
+    assert pulse_seconds(3.0) + KEY_RELEASE_ALLOWANCE <= 1 / 60
     assert guard_step(3.0) == pytest.approx(2 * 760.0 * 3 / 60 + 10)
+    assert guard_step(2.0) == SAFE_STEP

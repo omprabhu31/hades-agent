@@ -25,7 +25,7 @@ TRAIL_STRETCH = 3.0  # walk_planned: a trail may be this many times the straight
 TRAIL_SLACK = 400.0  # ...plus this much
 TRAIL_SHARE = 0.5  # walk_planned: share of the budget a trail may use before the graph is tried
 WALK_UNCHECKED = 90.0  # walk_to: units a held key may carry the hero past its frame's receipt
-WALK_REACH = WALK_UNCHECKED + 70.0  # walk_to: a held key's reach past its frame's receipt, plus the guard's step
+WALK_REACH = WALK_UNCHECKED + 70.0  # walk_to: a held key's reach past its frame's receipt, plus the guard's step at 1x
 WALK_REACH_MARGIN = 20.0  # walk_to: margin round a trap zone for that reach
 SIDESTEP_CONFIRMED = 6  # walk_to: confirmed steps in a sidestep near traps (about 0.3 s of walking)
 TURN_SAMPLE = 150.0  # walk_to: spacing of points checked along the held direction before a turn
@@ -43,16 +43,34 @@ def ring_points(tx: float, ty: float, hx: float, hy: float, radius: float = 320.
 
 
 GAME_UPDATES = 60.0  # game updates per second; a held key moves him a whole update at a time
+PULSE_GAME_S = 0.05  # a confirmed step holds the key this long in game time
+# Assumed, not measured: how much later than sent a key release can take
+# effect. Live telemetry has press latency only (walk_latency.jsonl).
+KEY_RELEASE_ALLOWANCE = 0.005
+
+
+def pulse_seconds(speed: float) -> float:
+    """Real seconds a confirmed step holds its key: PULSE_GAME_S of game time,
+    but above 1x no longer than fits in one game update with the release
+    allowance, so a pulse touches at most two updates whatever their phase
+    (review: a 20 ms pulse at 2.5x touched three, 94.5 units against a
+    73.3-unit check; a 16.7 ms one at 3x with a 3 ms late release, 113 units)."""
+    pulse = PULSE_GAME_S / max(1.0, speed)
+    if speed > 1.0:
+        pulse = min(pulse, 1.0 / GAME_UPDATES - KEY_RELEASE_ALLOWANCE)
+    return pulse
 
 
 def guard_step(speed: float) -> float:
     """How far one input can carry him, for the trap guard: a decision's walk
-    (SAFE_STEP), or two whole game updates at the fastest walk, since even
-    the shortest pulse can straddle an update boundary (review: with movement
-    in 60 Hz updates, 3x confirmed pulses moved 76 units past a 70-unit check
-    and entered plate triggers)."""
+    (SAFE_STEP), or every game update a confirmed pulse can touch at the
+    fastest walk. A pulse of p seconds, released up to the allowance late,
+    touches at most ceil((p + allowance) x 60) + 1 updates whatever their
+    phase."""
     from agent.env.navigation import SAFE_STEP  # local: agent.env imports agent.macro
-    return max(SAFE_STEP, 2 * WALK_FASTEST * max(1.0, speed) / GAME_UPDATES + 10.0)
+    pulse = pulse_seconds(speed)
+    updates = math.ceil((pulse + KEY_RELEASE_ALLOWANCE) * GAME_UPDATES - 1e-9) + 1
+    return max(SAFE_STEP, updates * WALK_FASTEST * max(1.0, speed) / GAME_UPDATES + 10.0)
 
 
 def _off_traps(movement: str | None, obs: dict, hx: float, hy: float, exit_state: dict | None = None,
@@ -75,8 +93,8 @@ def walk_reach(speed: float) -> float:
     next decision: travel while the frame was in flight (up to
     SETTLE_LATENCY at the fastest walk and the game speed; review: leaving it
     out let a held key carry him 75 units from a plate at 3x with 60 ms
-    delivery), the unchecked hold, and the guard's step."""
-    return WALK_FASTEST * max(1.0, speed) * SETTLE_LATENCY + WALK_REACH
+    delivery), the unchecked hold, and the guard's step at that speed."""
+    return WALK_FASTEST * max(1.0, speed) * SETTLE_LATENCY + WALK_UNCHECKED + guard_step(speed)
 
 
 def _overshoot_hits(obs: dict, px: float, py: float, held: str | None, movement: str | None, speed: float) -> bool:
@@ -86,7 +104,7 @@ def _overshoot_hits(obs: dict, px: float, py: float, held: str | None, movement:
     if held is None or movement is None:
         return False
     k = _SECTORS.index(held)
-    ahead = walk_reach(speed) - 70.0  # in flight and held, without the guard's step
+    ahead = walk_reach(speed) - guard_step(speed)  # in flight and held, without the guard's step
     n = max(1, math.ceil(ahead / TURN_SAMPLE))
     return any(_reach_hits(obs, px + math.cos(k * math.pi / 4) * ahead * i / n,
                            py - math.sin(k * math.pi / 4) * ahead * i / n, movement, speed)
@@ -193,7 +211,7 @@ class Macro:
 
         Every input is decided on a bridge frame newer than the last one acted
         on, read as one message (position, frame number, speed), and passes
-        the navigator's trap guard (a 70-unit step from that position).
+        the navigator's trap guard (a step of guard_step(speed) from that position).
         When the direction walked (or the key still held) could reach an
         armed trap zone before the next decision (_reach_hits), the walk goes
         in confirmed steps: one 0.05 s game step, release, and the next
@@ -319,7 +337,7 @@ class Macro:
 
         def step(movement, obs, px, py, end, cap: float | None = None, confirm: bool = False) -> None:
             """Send one input decided at (px, py) and hold it as long as is safe."""
-            tick = 0.05 / max(1.0, seen["speed"])
+            tick = PULSE_GAME_S / max(1.0, seen["speed"])
             # A hold towards a near target covers no more than what is left
             # (review: after each settle, full-length holds overshot a
             # 20-unit arrival radius again and again and the walk timed out).
@@ -363,7 +381,7 @@ class Macro:
                 # The near-target cap limits the pulse too (review: a forced
                 # confirmed step after a settle took a full tick past a near
                 # bend, again and again until the timeout).
-                left = min(time.monotonic() + tick, end, cap_until) - time.monotonic()
+                left = min(time.monotonic() + pulse_seconds(seen["speed"]), end, cap_until) - time.monotonic()
                 if left > 0:
                     time.sleep(left)
                 self.c.apply(Action())
@@ -464,9 +482,13 @@ class Macro:
                         # ping-ponged on a wall wider than 50 units).
                         side_end = time.monotonic() + 0.3 / max(1.0, seen["speed"])
                         side_steps = 0
+                        # As many confirmed steps as cover the same ground with
+                        # the pulse in use (shorter above 1x, review).
+                        sidestep_steps = math.ceil(SIDESTEP_CONFIRMED * (PULSE_GAME_S / max(1.0, seen["speed"]))
+                                                   / pulse_seconds(seen["speed"]) - 1e-9)
                         settling_start = False  # a settle begun before the first sidestep step
                         while time.monotonic() < deadline and (
-                                settling_start or time.monotonic() < side_end or 0 < side_steps < SIDESTEP_CONFIRMED):
+                                settling_start or time.monotonic() < side_end or 0 < side_steps < sidestep_steps):
                             sobs = fresh()
                             if sobs is None:
                                 continue
