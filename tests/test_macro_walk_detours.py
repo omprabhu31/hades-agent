@@ -975,6 +975,10 @@ def test_a_sidestep_is_held_through_fresh_frames_not_released_each_input(monkeyp
     monkeypatch.setattr(driver.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + max(s, 0.01)))
     macro.walk_to(500.0, 0.0, radius=30, timeout=2.0)
     assert None not in sent[:-1]  # only the final release in finally
+    # It did sidestep: lateral inputs on consecutive fresh frames, no neutral
+    # input between them (review).
+    lateral = [k for k, m in enumerate(sent) if m in ("up", "down")]
+    assert len(lateral) >= 2 and any(b == a + 1 for a, b in zip(lateral, lateral[1:]))
 
 
 def test_a_frame_arriving_between_reads_is_not_used_twice(monkeypatch):
@@ -1044,3 +1048,39 @@ def test_walking_is_not_released_when_frames_come_on_their_normal_cadence(monkey
     monkeypatch.setattr(driver.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + max(s, 0.001)))
     macro.walk_to(100000.0, 0.0, radius=30, timeout=1.0)
     assert sent and None not in sent[:-1], (speed, period, sent.count(None))  # only the final release
+
+
+def test_a_sidestep_stops_when_the_target_prompt_appears(monkeypatch):
+    # Review (Codex): the sidestep ignored until() and the arrival radius, and
+    # could carry him past a use prompt seen for one frame.
+    import types
+    import agent.macro.driver as driver
+    state = {"frame": 0, "y": 0.0}
+
+    class Bridge:
+        @property
+        def latest_obs(self):
+            state["frame"] += 1
+            return types.SimpleNamespace(frame=state["frame"],
+                                         data={"speed": 1.0, "obs": {"hero": {"x": 0.0, "y": state["y"]}}})
+
+    macro = Macro.__new__(Macro)
+    macro.bridge = Bridge()
+    sent = []
+
+    class C:
+        def apply(self, action):
+            sent.append(action.movement)
+            if action.movement in ("up", "down"):
+                state["y"] += 20.0 if action.movement == "down" else -20.0
+
+        def tap(self, *a, **k):
+            pass
+
+    macro.c = C()
+    clock = [0.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(driver.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + max(s, 0.01)))
+    prompt = lambda: abs(state["y"]) >= 20.0  # noqa: E731 - visible after one sidestep input
+    assert macro.walk_to(500.0, 0.0, radius=30, timeout=3.0, until=prompt)
+    assert sum(m in ("up", "down") for m in sent) == 1  # stopped at once

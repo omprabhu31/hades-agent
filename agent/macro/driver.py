@@ -207,6 +207,8 @@ class Macro:
                             # Held while frames are fresh; fresh() releases the key
                             # only when no new frame has come (review: releasing
                             # after every input made him stop and re-accelerate).
+                            if until is not None and until():
+                                return True  # e.g. a use prompt seen mid-sidestep (review)
                             sobs = fresh()
                             if sobs is None:
                                 continue
@@ -214,6 +216,8 @@ class Macro:
                             sx, sy = sh.get("x"), sh.get("y")
                             if sx is None or sy is None:
                                 break
+                            if math.hypot(x - sx, y - sy) <= radius:
+                                return True  # arrived while stepping aside (review)
                             send(_off_traps(side, sobs, sx, sy, exit_state))
                             time.sleep(max(0.0, min(tick(), min(side_end, deadline) - time.monotonic())))
                         stalls += 1
