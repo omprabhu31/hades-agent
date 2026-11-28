@@ -1685,3 +1685,16 @@ def test_a_reader_pause_does_not_let_old_frames_settle_a_step(monkeypatch):
     monkeypatch.setattr(driver.time, "sleep", sleep)
     macro.walk_to(600.0, 0.0, radius=40, timeout=6.0)
     assert st["closest"] > 100, st["closest"]
+
+
+def test_turning_after_an_overshoot_does_not_step_onto_a_plate(monkeypatch):
+    # Review (Codex): at 3x with 60 Hz frames delivered 60 ms late, a route
+    # turned south at (625, 25) while he was already at (764, 25); the first
+    # step south came 94.2 from a plate at (764, 157).
+    import math
+    macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=1 / 60, transport=0.06,
+                                plate=(764.0, 157.0), start=(0.0, 25.0))
+    macro.walk_to(625.0, 25.0, radius=20, timeout=5.0)   # the leg that overshoots the bend
+    macro.walk_to(625.0, 75.0, radius=20, timeout=5.0)   # the next leg turns south
+    assert state["closest"] > 100, state["closest"]
+    assert math.dist(state["pos"], (625.0, 75.0)) < 200, state["pos"]

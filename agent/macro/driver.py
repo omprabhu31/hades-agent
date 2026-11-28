@@ -269,12 +269,29 @@ class Macro:
             hold_until = seen["captured"] + budget
             if movement is not None and time.monotonic() >= hold_until:
                 movement = None  # the frame is already too old to walk on (review): stand
+            held = seen["held"]
+            if movement is not None and held is not None and movement != held:
+                # Turning while a key is still held: he may already be well
+                # past the frame's position along the held direction. Check
+                # the new direction from there too, and if it could reach a
+                # trap, stop and settle before turning (review: overshooting
+                # a route bend under late frames, the first step of the next
+                # leg came 94 units from a plate).
+                k = _SECTORS.index(held)
+                ahead = walk_reach(seen["speed"]) - 70.0  # in flight and held, without the guard's step
+                ex, ey = px + math.cos(k * math.pi / 4) * ahead, py - math.sin(k * math.pi / 4) * ahead
+                if _reach_hits(obs, ex, ey, movement, seen["speed"]):
+                    self.c.apply(Action())
+                    seen["hold_until"], seen["held"] = None, None
+                    settle_after_release()
+                    return
             seen["confirmed"] = movement is not None and (_reach_hits(obs, px, py, movement, seen["speed"])
                                                           or _reach_hits(obs, px, py, seen["held"], seen["speed"]))
             if seen["confirmed"]:
                 # Confirmed step: one game step, release, then decide again
                 # only once he is seen at rest.
                 self.c.apply(Action(movement=movement))
+                seen["moved_at"] = time.monotonic()
                 # Measured live: press (from rest only, review) to the first
                 # frame that shows him moving, as evidence for SETTLE_LATENCY.
                 if seen["held"] is None:
@@ -289,11 +306,23 @@ class Macro:
             self.c.apply(Action(movement=movement))
             seen["hold_until"] = None if movement is None else hold_until
             seen["held"] = movement
+            if movement is not None:
+                seen["moved_at"] = time.monotonic()
             limit = min(time.monotonic() + tick, hold_until if movement is not None else end, end)
             left = limit - time.monotonic()
             if left > 0:
                 time.sleep(left)
 
+        # The previous walk may have ended with him still moving (a route
+        # bend reached on a late frame): its frames still in flight would put
+        # him where he no longer is, so this walk starts with a settle
+        # (review: the next leg's first step came 94 units from a plate).
+        released = self.__dict__.get("_walk_released_at")
+        if released is not None and time.monotonic() - released < 1.0:
+            _, frame0, _, received0 = self._snapshot()
+            if frame0 is not None:
+                seen["frame"] = frame0
+                seen["settle"] = {"last": frame0, "prev": None, "released": released, "received": received0}
         try:
             while time.monotonic() < deadline:
                 self._ensure_safe()  # sleeps below hold keys without sending input (review 026)
@@ -394,6 +423,10 @@ class Macro:
             return False
         finally:
             self.c.apply(Action())
+            if seen.get("moved_at") is not None and seen["settle"] is None:
+                self._walk_released_at = time.monotonic()  # he may still be moving: the next walk settles first
+            elif seen["settle"] is not None:
+                self._walk_released_at = seen["settle"]["released"]
 
     def _snapshot(self) -> tuple[dict, int | None, float | None, float]:
         """(visible observation, frame number, game speed, capture time on the
