@@ -1624,7 +1624,9 @@ def test_a_reader_pause_does_not_let_old_frames_settle_a_step(monkeypatch):
     from agent.macro.rules import _SECTORS
     speed, rate, every = 3.0, 2268.0, 1 / 60
     plate = (172.0, 0.0)
-    st = {"clock": 0.0, "pos": [0.0, 0.0], "held": None, "closest": math.inf, "trail": [(0.0, 0.0, 0.0)],
+    # Standing for 0.5 s first, so the frames in flight at the first press
+    # are steady-state captures from before it (review).
+    st = {"clock": 0.5, "pos": [0.0, 0.0], "held": None, "closest": math.inf, "trail": [(0.0, 0.0, 0.0)],
           "first_press": None, "delivered": 0, "drain_at": None}
 
     def pos_at(t):
@@ -1636,9 +1638,11 @@ def test_a_reader_pause_does_not_let_old_frames_settle_a_step(monkeypatch):
                 break
         return best[1], best[2]
 
+    transport = 0.06  # frames are delivered 60 ms after capture, so pre-press frames are in flight (review)
+
     def latest():
         now = st["clock"]
-        captured = int(now / every)
+        captured = max(0, int((now - transport) / every))
         fp = st["first_press"]
         if fp is not None and fp + 0.006 <= now < fp + 0.141:
             pass  # the reader is paused: nothing new delivered
