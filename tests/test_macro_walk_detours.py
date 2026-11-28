@@ -829,7 +829,7 @@ def test_at_training_speed_each_walk_input_is_one_game_step(monkeypatch):
         macro = Macro.__new__(Macro)
         macro.obs = lambda: obs
         macro.hero_xy = lambda: (hero["x"], hero["y"])
-        macro._sim_speed = lambda: speed
+        macro._frame_info = lambda: (None, speed)
         held = [None]
 
         class C:
@@ -856,3 +856,81 @@ def test_at_training_speed_each_walk_input_is_one_game_step(monkeypatch):
         monkeypatch.setattr(driver.time, "sleep", sleep)
         macro.walk_to(500.0, 0.0, radius=30, timeout=4.0)
         assert closest[0] > 100, (speed, closest[0])
+
+
+def _plate_walk(monkeypatch, *, speeds, frame_every):
+    """Walk east into a wall with a plate 180 south; the bridge reports a new
+    frame (position and speed) only every `frame_every` sleeps, and the speed
+    follows `speeds` (one per frame). Returns the closest the hero came."""
+    import math
+    import types
+    import agent.macro.driver as driver
+    from agent.macro.rules import _SECTORS
+    plate = (0.0, 180.0)
+    true = {"x": 0.0, "y": 0.0}
+    state = {"frame": 0, "sleeps": 0, "seen": dict(true)}
+
+    def speed():
+        return speeds[min(state["frame"], len(speeds) - 1)]
+
+    class Bridge:
+        @property
+        def latest_obs(self):
+            return types.SimpleNamespace(frame=state["frame"], data={"speed": speed()})
+
+    macro = Macro.__new__(Macro)
+    macro.bridge = Bridge()
+    obs = lambda: {"hero": dict(state["seen"]),  # noqa: E731 - the bridge's view, possibly old
+                   "traps": [{"name": "SpikeTrap", "x": plate[0], "y": plate[1], "disabled": False}]}
+    macro.obs = obs
+    macro.hero_xy = lambda: (state["seen"]["x"], state["seen"]["y"])
+    held = [None]
+
+    class C:
+        def apply(self, action):
+            held[0] = action.movement
+
+        def tap(self, *a, **k):
+            pass
+
+    macro.c = C()
+    clock = [0.0]
+    closest = [math.inf]
+
+    def sleep(s):
+        clock[0] += s
+        if held[0] is not None:
+            k = _SECTORS.index(held[0])
+            step = 540.0 * speed() * s
+            true["x"] = min(0.0, true["x"] + math.cos(k * math.pi / 4) * step)  # a wall east of x = 0
+            true["y"] -= math.sin(k * math.pi / 4) * step
+        closest[0] = min(closest[0], math.dist((true["x"], true["y"]), plate))
+        state["sleeps"] += 1
+        if state["sleeps"] % frame_every == 0:
+            state["frame"] += 1
+            state["seen"] = dict(true)
+
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(driver.time, "sleep", sleep)
+    macro.walk_to(500.0, 0.0, radius=30, timeout=4.0)
+    return closest[0]
+
+
+def test_walk_inputs_wait_for_a_fresh_frame(monkeypatch):
+    # Review (Codex): two delayed updates let three sidestep inputs use one
+    # position, 91 from a plate with a 100 trigger.
+    for speed in (1.0, 3.0):
+        for every in (2, 3, 4, 6):  # the old walk came to 45-99 from the plate with these delays
+            assert _plate_walk(monkeypatch, speeds=[speed], frame_every=every) > 100, (speed, every)
+
+
+def test_walk_input_length_follows_the_speed_of_each_frame(monkeypatch):
+    # Review (Codex): a 1x to 3x change in mid-walk kept 1x inputs.
+    assert _plate_walk(monkeypatch, speeds=[1.0] * 5 + [3.0], frame_every=1) > 100
+
+
+def test_an_empty_trap_view_ends_a_kept_way_off():
+    from agent.macro.driver import _off_traps
+    state = {"sector": 3, "robust": True, "held": [(0.0, 0.0)]}
+    assert _off_traps("up", {"traps": []}, 0.0, 0.0, state) == "up"
+    assert state == {}

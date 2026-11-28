@@ -40,6 +40,8 @@ def _off_traps(movement: str | None, obs: dict, hx: float, hy: float, exit_state
     off a checked line, entered a plate's trigger). None: stand."""
     zones = walkgraph.trap_zones(obs)
     if movement is None or not zones:
+        if exit_state is not None:
+            exit_state.clear()  # a stand or an empty view ends a kept way off (review)
         return movement
     from agent.env.navigation import _keep_off_traps  # local: agent.env imports agent.macro
     sector = _keep_off_traps(_SECTORS.index(movement) + 1, (hx, hy), zones, exit_state)
@@ -127,15 +129,34 @@ class Macro:
         """
         deadline = time.monotonic() + timeout
         last_d, stall_t, stalls = None, time.monotonic(), 0
-        # One input covers a 0.05 s game step: at speed 3 a 0.05 s wall-clock
-        # hold covered 81 units, past the trap guard's 70 (review).
-        tick = 0.05 / max(1.0, self._sim_speed())
         exit_state: dict = {}  # a kept way off a plate, across this walk's inputs (review)
+        # Every input is decided on a frame newer than the last input's, and
+        # lasts one 0.05 s game step at the speed that frame reports (review:
+        # at speed 3 a 0.05 s hold covered 81 units, past the trap guard's 70;
+        # delayed frames let three inputs use one position).
+        seen = {"frame": None, "speed": 1.0}
+
+        def fresh() -> bool:
+            frame, speed = self._frame_info()
+            if speed:
+                seen["speed"] = speed
+            if frame is not None and seen["frame"] is not None and frame <= seen["frame"]:
+                self.c.apply(Action())  # no new frame: hold nothing while waiting
+                time.sleep(0.01)
+                return False
+            seen["frame"] = frame
+            return True
+
+        def tick() -> float:
+            return 0.05 / max(1.0, seen["speed"])
+
         try:
             while time.monotonic() < deadline:
                 self._ensure_safe()  # sleeps below hold keys without sending input (review 026)
                 if until is not None and until():
                     return True
+                if not fresh():
+                    continue
                 obs = self.obs()
                 hero = obs.get("hero") or {}
                 hx, hy = hero.get("x"), hero.get("y")
@@ -158,14 +179,16 @@ class Macro:
                         sign = 1 if (stalls % 2 == 0) else -1
                         side = world_dir_to_movement(-sign * (y - hy), sign * (x - hx))
                         side_end = time.monotonic() + 0.3
-                        while time.monotonic() + tick <= min(side_end, deadline):
+                        while time.monotonic() + tick() <= min(side_end, deadline):
+                            if not fresh():
+                                continue
                             sobs = self.obs()
                             sh = sobs.get("hero") or {}
                             sx, sy = sh.get("x"), sh.get("y")
                             if sx is None or sy is None:
                                 break
                             self.c.apply(Action(movement=_off_traps(side, sobs, sx, sy, exit_state)))
-                            time.sleep(tick)
+                            time.sleep(tick())
                             self.c.apply(Action())  # released while the next frame arrives (review)
                         stalls += 1
                         stall_t = time.monotonic()
@@ -176,18 +199,21 @@ class Macro:
                 last_d = dist
                 self.c.apply(Action(movement=_off_traps(world_dir_to_movement(x - hx, y - hy), obs, hx, hy,
                                                         exit_state)))
-                time.sleep(tick)
+                time.sleep(tick())
             return False
         finally:
             self.c.apply(Action())
 
-    def _sim_speed(self) -> float:
-        """The game speed the bridge reports (training runs faster than 1.0)."""
-        try:
-            latest = self.bridge.latest_obs
-            return float((latest.data or {}).get("speed") or 1.0) if latest is not None else 1.0
-        except (AttributeError, TypeError, ValueError):
-            return 1.0
+    def _frame_info(self) -> tuple[int | None, float | None]:
+        """Frame number and game speed of the newest bridge message, None
+        where unknown (training runs faster than 1.0). Read before the
+        observation, so the observation is at least as new as the frame."""
+        latest = getattr(getattr(self, "bridge", None), "latest_obs", None)
+        frame = getattr(latest, "frame", None)
+        data = getattr(latest, "data", None)
+        speed = data.get("speed") if isinstance(data, dict) else None
+        return (frame if isinstance(frame, int) and not isinstance(frame, bool) else None,
+                float(speed) if isinstance(speed, (int, float)) and speed > 0 else None)
 
     def _ensure_safe(self) -> None:
         check = getattr(self.c, "ensure_safe", None)
