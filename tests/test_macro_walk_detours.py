@@ -362,11 +362,15 @@ def test_a_shop_reopened_again_and_again_in_one_visit_ends_the_room(monkeypatch,
 def test_a_missed_esc_is_retried_without_spending_the_door_budget(monkeypatch, tmp_path):
     # Review (Codex): a fresh frame still showing the same shop is a missed
     # Esc, not a reopening.
-    shop, clear = _scene("A_Combat24", 8, ["Store"]), _scene("A_Combat24", 8, [])
+    door = [{"x": 900, "y": 0, "lit": True, "reward": "Boon"}]
+    shop = {**_scene("A_Combat24", 8, ["Store"]), "doors": door}
+    clear = _scene("A_Combat24", 8, [])
     frames = [(100 * k, shop) for k in range(1, 8)] + [(900, clear), (1000, clear)]
     calls, printed = _run_loop_on(monkeypatch, tmp_path, frames)
     assert calls.count("esc") == 7
-    assert not any("stopping" in line and "shop" in line for line in printed)
+    # Neither the shop bounds nor the door budget (review); the fake game
+    # exiting at the end is the only stop.
+    assert not any("cannot reach a door" in line or ("stopping" in line and "shop" in line) for line in printed)
 
 
 def test_a_shop_that_never_closes_stops_the_run(monkeypatch, tmp_path):
@@ -397,8 +401,12 @@ def test_the_door_budget_starts_afresh_on_each_visit(monkeypatch, tmp_path):
         frames.append((f, scene))
     _, printed = _run_loop_on(monkeypatch, tmp_path, frames)
     assert not any("cannot reach a door" in line for line in printed)
-    _, printed = _run_loop_on(monkeypatch, tmp_path, [(100 * k, lit) for k in range(1, 8)])
-    assert any("cannot reach a door" in line for line in printed)  # six misses in one visit still stop
+    # Exactly at the limit (review): the fake reads the last frame twice more,
+    # so four lit frames are six misses and three are five.
+    _, printed = _run_loop_on(monkeypatch, tmp_path, [(100 * k, lit) for k in range(1, 5)])
+    assert any("cannot reach a door" in line for line in printed)  # six misses in one visit stop
+    _, printed = _run_loop_on(monkeypatch, tmp_path, [(100 * k, lit) for k in range(1, 4)])
+    assert not any("cannot reach a door" in line for line in printed)  # five do not
 
 
 def test_a_shop_reopening_does_not_use_the_door_budget(monkeypatch, tmp_path):
