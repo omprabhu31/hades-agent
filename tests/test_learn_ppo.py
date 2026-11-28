@@ -115,6 +115,10 @@ def test_ppo_releases_input_when_a_step_callback_fails():
 def test_rollout_records_the_action_the_env_sent_with_its_own_probability():
     class Rerouting(FakeCombat):
         def step(self, action):
+            # Reuses and changes its observation array in place, as a real
+            # env may: the probability must come from the pre-step copy
+            # (review 028).
+            self.observation[0] += 2.0
             observation, reward, terminated, truncated, info = super().step(action)
             sent = [3, int(action[1]), int(action[2])]  # the navigator re-routed the movement
             info["applied_action"] = sent
@@ -127,7 +131,12 @@ def test_rollout_records_the_action_the_env_sent_with_its_own_probability():
     observation, _ = env.reset()
     rollout, _ = trainer.collect_episode(env, observation)
     assert all(int(a[0]) == 3 for a in rollout.actions)
-    obs = torch.zeros((1, OBSERVATION_SIZE))
-    for action, log_prob in zip(rollout.actions, rollout.log_probs):
-        expected, _, _ = policy.evaluate_actions(obs, torch.as_tensor(action).unsqueeze(0))
+    for stored, action, log_prob in zip(rollout.observations, rollout.actions, rollout.log_probs):
+        act = torch.as_tensor(action).unsqueeze(0)
+        before = torch.as_tensor(np.asarray(stored), dtype=torch.float32).unsqueeze(0)
+        after = before.clone()
+        after[0, 0] += 2.0
+        expected, _, _ = policy.evaluate_actions(before, act)
+        post, _, _ = policy.evaluate_actions(after, act)
         assert log_prob == pytest.approx(float(expected.item()), abs=1e-5)
+        assert abs(float(post.item()) - float(expected.item())) > 1e-4  # the test can tell the two apart

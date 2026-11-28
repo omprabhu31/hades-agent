@@ -367,7 +367,8 @@ class HadesCombatEnv(gym.Env):
         if after is not None and outcome is None:
             # The navigator may re-route the movement or add a gap dash. The
             # history records what was sent (review: a forced dash must show
-            # in the dash recency); PPO still learns from its sampled action.
+            # in the dash recency), and so does PPO: it stores the sent action
+            # (info["applied_action"]) with its log-probability (review 028).
             applied = action if self._navigator is None else self._navigator.adjust(
                 action, after.visible, frame=after.frame, paused=self.navigation_paused)
             self.controller.apply(decode_action(applied, self.window_size))

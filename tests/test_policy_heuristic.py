@@ -731,7 +731,8 @@ def test_megs_beam_is_tracked_even_when_a_nearer_lunge_takes_the_reflex():
                        {"id": 2, "name": "HeavyMelee", "x": 200, "y": 0,
                         "windup": {"name": "EnemyWretchThugAttackCharge", "ago": 0.05}}]}
     policy = HeuristicPolicy()
-    policy.act(obs)
+    action = policy.act(obs)
+    assert action[1] == DASH  # the nearer lunge is dodged (the beam alone would walk)
     assert policy._beam_left > 0 and policy._beam_from == (1, "Harpy")
 
 
