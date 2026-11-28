@@ -1169,14 +1169,15 @@ def test_pickup_tries_start_afresh_on_each_room_visit():
     assert len(walks) == 10
 
 
-def test_a_held_key_stays_inside_the_guard_step_with_transport_delay(monkeypatch):
+@pytest.mark.parametrize("period, rate", [(0.058, 1620.0), (0.035, 1620.0), (0.035, 2280.0)])
+def test_a_held_key_stays_inside_the_guard_step_with_transport_delay(monkeypatch, period, rate):
     # Review (Codex): the hold was timed from Python's receipt, after the game
     # captured and sent the frame; 8 ms of transport and a 50 ms hitch at 3x
     # carried him 77.8 units from the checked position.
     import time as real_time
     import types
     import agent.macro.driver as driver
-    speed, transport, period, rate = 3.0, 0.008, 0.058, 1620.0
+    speed, transport = 3.0, 0.008  # held continuously across frames at 35 ms (review); 2280 is a boon walk
     clock = [0.0]
     used = [0.0]
     worst = [0.0]
@@ -1296,3 +1297,22 @@ def test_at_speed_3_tick_jitter_neither_stutters_a_walk_nor_hides_a_wall(monkeyp
             assert any(m in ("up", "down") for m in sent)  # the wall was noticed: a sidestep
         else:
             assert None not in sent[:-1]  # no release while walking freely
+
+
+@pytest.mark.parametrize("wall, long_gap", [(True, 0.045), (False, 0.15)])
+def test_brief_releases_keep_the_wall_clock_and_long_ones_reset_it(monkeypatch, wall, long_gap):
+    # Review (Antigravity): exercise the 0.1 s (game time) release guard.
+    # Against a wall, 45 ms gaps (a brief release) must still lead to a
+    # sidestep; walking freely, a 150 ms hitch must not be read as a wall.
+    import agent.macro.driver as driver
+    gaps = [1 / 60, 1 / 60, long_gap]
+    clock = [0.0]
+    macro = Macro.__new__(Macro)
+    macro.bridge = _tick_bridge(clock, gaps, 0.003, lambda t: 0.0 if wall else 1620.0 * t)
+    sent = []
+    macro.c = type("C", (), {"apply": lambda self, a: sent.append(a.movement), "tap": lambda self, *a, **k: None})()
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(driver.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + max(s, 0.001)))
+    macro.walk_to(100000.0, 0.0, radius=30, timeout=2.0)
+    sidestepped = any(m in ("up", "down") for m in sent)
+    assert sidestepped is wall
