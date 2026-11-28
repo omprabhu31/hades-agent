@@ -440,9 +440,18 @@ def test_planned_walk_follows_a_walked_trail_round_a_wall_the_graph_crosses(monk
     monkeypatch.setattr(driver.time, "monotonic", lambda: 0.0)
     tried = []
 
+    def crosses_wall(a, b):
+        # The wall: x from 250 to 300, below y = 100. Any walked segment that
+        # enters it fails, not just a waypoint inside it (review).
+        for k in range(21):
+            px, py = a[0] + (b[0] - a[0]) * k / 20, a[1] + (b[1] - a[1]) * k / 20
+            if 250 <= px <= 300 and py > 100:
+                return True
+        return False
+
     def walk_to(x, y, radius=90.0, timeout=10.0, until=None):
-        tried.append((round(x), round(y)))
-        if 250 <= x <= 300 and y > 100:  # the wall
+        tried.append(((position[0], position[1]), (x, y)))
+        if crosses_wall(position, (x, y)):
             return False
         position[:] = [x, y]
         return True
@@ -450,7 +459,7 @@ def test_planned_walk_follows_a_walked_trail_round_a_wall_the_graph_crosses(monk
     macro.walk_to = walk_to
     assert macro.walk_planned(625, 275, radius=30)
     assert position == [625, 275]
-    assert not any(250 <= x <= 300 and y > 100 for x, y in tried)  # never tried the wall
+    assert not any(crosses_wall(a, b) for a, b in tried)  # never walked into the wall
 
 
 def test_a_menu_of_refused_cards_still_gets_a_pick():
@@ -466,3 +475,74 @@ def test_a_menu_of_refused_cards_still_gets_a_pick():
     attack = {"name": "ZeusWeaponTrait", "rarity": "Common", "x": 955, "y": 590, "index": 2}
     macro.obs = lambda: {"boonMenu": {"subject": "StackUpgrade", "options": [dash, attack]}, "hero": {}, "room": {}}
     assert macro.pick_boon()["forced"] is False and clicks[-1] == (955, 590)  # the rules still choose when they can
+
+
+
+def _trail_macro(monkeypatch, trails, edges, obs, walk_to):
+    import agent.macro.driver as driver
+    macro = Macro.__new__(Macro)
+    macro.obs = lambda: obs
+    monkeypatch.setattr(driver.walkgraph, "load", lambda: {"Room": edges})
+    monkeypatch.setattr(driver.walkgraph, "load_trails", lambda: {"Room": trails})
+    monkeypatch.setattr(driver.time, "monotonic", lambda: 0.0)
+    macro.walk_to = walk_to
+    return macro
+
+
+def test_a_trail_far_longer_than_the_way_is_not_followed(monkeypatch):
+    # Review (Codex): a 34,688-unit trail used the whole budget.
+    from agent.macro import walkgraph
+    edges: dict = {}
+    walkgraph.add_path(edges, [(x, 25) for x in range(25, 526, 50)])
+    detour = [(25.0, 25.0)] + [(25.0, float(y)) for y in range(50, 3001, 25)] + [(525.0, 3000.0)] \
+        + [(525.0, float(y)) for y in range(2975, 24, -25)]
+    position = [25.0, 25.0]
+    went = []
+
+    def walk_to(x, y, radius=90.0, timeout=10.0, until=None):
+        went.append((round(x), round(y)))
+        position[:] = [x, y]
+        return True
+
+    macro = _trail_macro(monkeypatch, [detour], edges, {"room": {"name": "Room", "biome": "Tartarus"}}, walk_to)
+    macro.hero_xy = lambda: tuple(position)
+    assert macro.walk_planned(525, 25, radius=30)
+    assert max(y for _, y in went) < 100  # the straight graph way, not the 6000-unit trail
+
+
+def test_a_trail_leg_that_cuts_past_an_armed_plate_is_not_walked(monkeypatch):
+    # Review (Codex): two samples 104 from a plate, the walk between them closer.
+    from agent.macro import walkgraph
+    edges: dict = {}
+    walkgraph.add_path(edges, [(x, 400) for x in range(0, 401, 50)])  # a graph way well clear
+    trail = [(0.0, 104.0), (200.0, 104.0), (400.0, 104.0)]  # hugging a plate at (200, 0)
+    position = [0.0, 104.0]
+    went = []
+
+    def walk_to(x, y, radius=90.0, timeout=10.0, until=None):
+        went.append((round(x), round(y)))
+        position[:] = [x, y]
+        return True
+
+    obs = {"room": {"name": "Room", "biome": "Tartarus"},
+           "traps": [{"name": "SpikeTrap", "x": 200.0, "y": 0.0, "disabled": False}]}
+    macro = _trail_macro(monkeypatch, [trail], edges, obs, walk_to)
+    macro.hero_xy = lambda: tuple(position)
+    macro._walk_trail("Room", 400.0, 104.0, 30.0, 25.0)  # refused
+    assert went == []
+
+
+def test_trails_are_walked_backwards_only_where_floor_has_no_one_way_drops(monkeypatch):
+    trail = [(float(x), 0.0) for x in range(400, -1, -25)]  # recorded west-going
+    for biome, backwards in (("Tartarus", True), ("Asphodel", False)):
+        position = [0.0, 0.0]
+        went = []
+
+        def walk_to(x, y, radius=90.0, timeout=10.0, until=None):
+            went.append((round(x), round(y)))
+            position[:] = [x, y]
+            return True
+
+        macro = _trail_macro(monkeypatch, [trail], {}, {"room": {"name": "Room", "biome": biome}}, walk_to)
+        macro.hero_xy = lambda: tuple(position)
+        assert macro._walk_trail("Room", 400.0, 0.0, 30.0, 25.0) is backwards, biome

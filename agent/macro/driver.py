@@ -21,6 +21,9 @@ MAX_BLOCKING_PICKUP_TRIES = 6
 DOOR_DASHES = 3  # take_door: dashes towards a door the walk cannot reach
 MAX_REPLANS = 8  # walk_planned: links dropped and paths re-planned per call
 TRAIL_LEG = 50.0  # walk_planned: spacing of waypoints taken from a walked trail
+TRAIL_STRETCH = 3.0  # walk_planned: a trail may be this many times the straight distance...
+TRAIL_SLACK = 400.0  # ...plus this much
+TRAIL_SHARE = 0.5  # walk_planned: share of the budget a trail may use before the graph is tried
 
 
 def ring_points(tx: float, ty: float, hx: float, hy: float, radius: float = 320.0, count: int = 8):
@@ -391,10 +394,20 @@ class Macro:
         trails = walkgraph.load_trails().get(room) or []
         if hx is None or not trails:
             return False
+        obs = self.obs()
+        here = obs.get("room") or {}
+        # Trails are walked backwards only where the floor has no one-way
+        # drops (review): Tartarus and the House.
+        reverse = here.get("biome") == "Tartarus" or bool(here.get("house"))
+        # Bounded against the straight distance, and given only part of the
+        # budget, so the graph keeps time to try (review: a 34,688-unit trail
+        # in A_Combat03 used the whole 25 s; the graph reached it in 2 s).
         route = walkgraph.trail_route(trails, (hx, hy), (x, y), goal_radius=max(radius, 120.0),
-                                      blocked=walkgraph.hazard_cells(self.obs()))
+                                      blocked=walkgraph.hazard_cells(obs), reverse=reverse,
+                                      max_length=TRAIL_STRETCH * math.dist((hx, hy), (x, y)) + TRAIL_SLACK)
         if not route:
             return False
+        trail_deadline = time.monotonic() + TRAIL_SHARE * max(0.0, deadline - time.monotonic())
         # Trail points are one or two frames apart; legs of about a cell.
         legs, last = [], (hx, hy)
         for point in route:
@@ -402,12 +415,25 @@ class Macro:
                 legs.append(point)
                 last = point
         legs.append(route[-1])
-        for wx, wy in legs:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not self.walk_to(wx, wy, radius=30, timeout=min(2.5, remaining)):
+        legs.append((x, y))  # the final approach
+
+        def clear(a, b) -> bool:
+            # The leg as walked, not just its saved points, stays out of every
+            # armed trap zone in view (planning radius, a margin over the true
+            # trigger; review: an 8-way walk between two clear samples passed
+            # 95 from a plate).
+            return all(walkgraph._segment_gap((zx, zy), a, b) > zr for zx, zy, zr in walkgraph.trap_zones(self.obs()))
+
+        for i, (wx, wy) in enumerate(legs):
+            final = i == len(legs) - 1
+            remaining = trail_deadline - time.monotonic()
+            here_xy = self.hero_xy()
+            if remaining <= 0 or here_xy[0] is None or not clear(here_xy, (wx, wy)):
                 return False
-        remaining = deadline - time.monotonic()
-        return remaining > 0 and self.walk_to(x, y, radius=radius, timeout=min(6.0, remaining))
+            if not self.walk_to(wx, wy, radius=radius if final else 30,
+                                timeout=min(6.0 if final else 2.5, remaining)):
+                return False
+        return True
 
     def walk_with_detours(self, x: float, y: float, radius: float = 110.0, timeout: float = 20.0) -> bool:
         """walk_to, then try waypoints beside the straight line if it stalls.

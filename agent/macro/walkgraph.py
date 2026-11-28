@@ -475,7 +475,7 @@ def load_trails(path: Path = TRAIL_FILE) -> dict:
 def trail_route(trails: list, start: tuple[float, float], goal: tuple[float, float], *, near: float = 80.0,
                 goal_radius: float = 200.0, blocked=frozenset(), direction: tuple[float, float] | None = None,
                 min_progress: float = 0.0, max_length: float = math.inf,
-                avoid_anchors=frozenset()) -> list[tuple[float, float]]:
+                avoid_anchors=frozenset(), reverse: bool = True) -> list[tuple[float, float]]:
     """The shortest stretch of a walked trail from an anchor within `near` of
     `start` to a point within `goal_radius` of `goal`, as waypoints starting
     with the anchor; [] if none.
@@ -489,8 +489,9 @@ def trail_route(trails: list, start: tuple[float, float], goal: tuple[float, flo
     """
     best: list = []
     best_length = math.inf
-    # Tartarus floor has no one-way drops, so a trail can be walked back too.
-    for trail in [*trails, *(t[::-1] for t in trails)]:
+    # Tartarus floor has no one-way drops, so a trail can be walked back too;
+    # callers elsewhere pass reverse=False (review).
+    for trail in [*trails, *(t[::-1] for t in trails)] if reverse else trails:
         for i, anchor in enumerate(trail):
             approach = math.dist(anchor, start)
             if approach > near or cell(*anchor) in avoid_anchors or cell(*anchor) in blocked:
