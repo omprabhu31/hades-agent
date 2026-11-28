@@ -192,6 +192,10 @@ def blocking_pot(obs: dict, hx: float, hy: float, tx: float, ty: float) -> dict 
     return pot
 
 
+def door_in_range(here, target):
+    return None not in here and math.dist(here, target) < 260
+
+
 class Macro:
     def __init__(self, bridge, controller, window_bounds) -> None:
         self.bridge = bridge
@@ -687,22 +691,16 @@ class Macro:
         cells = walkgraph.cells_on_segment((hx + ux * 250, hy + uy * 250), (hx + ux * 400, hy + uy * 400))
         return all(c in edges and c not in blocked for c in cells)
 
-    def dash_towards(self, x: float, y: float, *, takeoff=None) -> None:
+    def dash_towards(self, x: float, y: float, *, takeoff=None, door_target=None) -> None:
         """Face the point and dash. Some exits sit across a gap the hero can
         only dash over (live 2026-11-27, A_Combat08A's east door: every walk
         failed, three dashes crossed)."""
-        obs = self.obs()
-        hx, hy = self.hero_xy() if takeoff is None else self._obs_xy(obs)
+        obs = self.obs() if takeoff is not None else None
+        hx, hy = self.hero_xy() if obs is None else self._obs_xy(obs)
         if hx is None or hy is None:
             return
         movement = world_dir_to_movement(x - hx, y - hy)
         if movement is None:
-            return
-        sector = round(math.atan2(-(y - hy), x - hx) / (math.pi / 4))
-        end = hx + 400 * math.cos(sector * math.pi / 4), hy - 400 * math.sin(sector * math.pi / 4)
-        grid, mirror = self._geometry_view(obs)
-        if grid is not None and not grid.dash_clear(planner.transform((hx, hy), mirror),
-                                                    planner.transform(end, mirror)):
             return
         if takeoff is None:
             if not self._known_landing(hx, hy, x, y):
@@ -713,17 +711,25 @@ class Macro:
                     or (obs.get("hero") or {}).get("dead")
                     or math.dist((hx, hy), takeoff) > planner.DASH_RADIUS):
                 return
-            if (grid is None or not grid.gap_crossing(planner.transform(takeoff, mirror),
-                                                      planner.transform((x, y), mirror))):
+            grid, mirror = self._geometry_view(obs)
+            if grid is None or movement != world_dir_to_movement(x - takeoff[0], y - takeoff[1]):
                 return
-            if movement != world_dir_to_movement(x - takeoff[0], y - takeoff[1]):
+            ignored = (grid.target_meshes(planner.transform(door_target, mirror), door=True)
+                       if door_target is not None else ())
+            launch, landing = planner.transform(takeoff, mirror), planner.transform((x, y), mirror)
+            if not grid.gap_crossing(launch, landing, ignored=ignored):
                 return
-            # Check the actual heading through the far end of base dash range.
+            # Check the controller heading over the measured link length.
+            sector = _SECTORS.index(movement)
+            length = math.dist(takeoff, (x, y))
+            end = hx + length * math.cos(sector * math.pi / 4), hy - length * math.sin(sector * math.pi / 4)
+            if not grid.dash_clear(planner.transform((hx, hy), mirror), planner.transform(end, mirror),
+                                   ignored=ignored):
+                return
             hazard_cells = walkgraph.hazard_cells(obs)
             if (any(planner.zone_gap(zone, (hx, hy), end) <= zone[2] + planner.DASH_RADIUS
                     for zone in planner.live_zones(obs))
-                    or any(cell in hazard_cells
-                           for cell in walkgraph.cells_on_segment((hx, hy), end))):
+                    or any(cell in hazard_cells for cell in walkgraph.cells_on_segment((hx, hy), end))):
                 return
             self._ensure_safe()
         try:
@@ -807,9 +813,8 @@ class Macro:
             deadline = time.monotonic() + 6
             routed = self._walk_geometry(target["x"], target["y"], 45, deadline,
                                          until=prompt_or_unavailable)
-            remaining = 6 if routed is None else deadline - time.monotonic()
-            if not routed and remaining > 0:
-                self.walk_to(target["x"], target["y"], radius=45, timeout=remaining, until=prompt_or_unavailable)
+            if not routed:
+                self.walk_to(target["x"], target["y"], radius=45, timeout=6, until=prompt_or_unavailable)
         current = eligible(self.obs(), target["id"])
         if not current or not current[0].get("usePrompt"):
             return False
@@ -864,17 +869,7 @@ class Macro:
         self._planner_alignment = visit, (aligned, mirror)
         return grid, mirror
 
-    def _approached(self, x, y, radius, *, confirmed_walk=False):
-        grid, mirror = self._geometry_view(self.obs())
-        if grid is None and confirmed_walk:
-            return True
-        hx, hy = self.hero_xy()
-        if hx is None or hy is None or math.dist((hx, hy), (x, y)) > radius:
-            return False
-        return grid is None or grid.has_sight(planner.transform((hx, hy), mirror),
-                                              planner.transform((x, y), mirror))
-
-    def _walk_geometry(self, x, y, radius, deadline, *, until=None):
+    def _walk_geometry(self, x, y, radius, deadline, *, until=None, door=False):
         """Try local geometry once per visit and target before falling back."""
         if deadline <= time.monotonic():
             return None
@@ -896,7 +891,7 @@ class Macro:
             if until is not None and until(current):
                 return True
             here = self._obs_xy(current)
-            return None not in here and grid.arrived(planner.transform(here, mirror), target, radius)
+            return None not in here and grid.arrived(planner.transform(here, mirror), target, radius, door=door)
 
         def valid(current):
             return (self._geometry_visit(current) == visit and not (current.get("room") or {}).get("combat")
@@ -916,7 +911,7 @@ class Macro:
                 break
             previous_start = start, zones
             legs = grid.plan(start, target, radius, zones, allow_dash=room.get("biome") == "Tartarus",
-                             approach=True)
+                             approach=True, door=door)
             if not legs:
                 break
             for i, leg in enumerate(legs):
@@ -933,8 +928,9 @@ class Macro:
                 wx, wy = planner.transform(leg.point, mirror)
                 if leg.takeoff is not None:
                     if remaining < 0.6:
-                        break
-                    self.dash_towards(wx, wy, takeoff=planner.transform(leg.takeoff, mirror))
+                        return False
+                    self.dash_towards(wx, wy, takeoff=planner.transform(leg.takeoff, mirror),
+                                      door_target=(x, y) if door else None)
                     hx, hy = self.hero_xy()
                     if hx is None or hy is None or math.dist((hx, hy), (wx, wy)) > 2 * planner.DASH_RADIUS:
                         failures.add(key)
@@ -946,16 +942,21 @@ class Macro:
                     # Stop when the caller's interaction radius and sight both hold.
                     reach = radius if leg.point == target else min(radius, planner.WAYPOINT_RADIUS)
                     if not self.walk_to(wx, wy, radius=reach, timeout=min(remaining, 6.0), until=arrived):
-                        failures.add(key)
+                        stopped = self.obs()
+                        if valid(stopped):
+                            end = planner.transform(self._obs_xy(stopped), mirror)
+                            if math.dist(here, leg.point) - math.dist(end, leg.point) < 5:
+                                failures.add(key)
                         return False
             current = self.obs()
             if (valid(current) and arrived(current)) or (until is not None and until(current)):
                 return True
-        failures.add(key)
+        if valid(self.obs()) and time.monotonic() < deadline:
+            failures.add(key)
         return False
 
     def walk_planned(self, x: float, y: float, radius: float = 110.0, total_timeout: float = 25.0) -> bool:
-        """Try local geometry, then paths over floor the hero has walked before.
+        """Follow a path over floor the hero has walked before (walkgraph).
 
         Bounded overall: each waypoint has 4 s, and a long path used to take
         minutes when its waypoints kept stalling (live 2026-11-27)."""
@@ -963,15 +964,8 @@ class Macro:
         room = (self.obs().get("room") or {}).get("name")
         if hx is None or not room:
             return False
-        deadline = time.monotonic() + total_timeout
-        if self._walk_geometry(x, y, radius, deadline):
-            return True
-        if time.monotonic() >= deadline:
-            return False
-        hx, hy = self.hero_xy()
-        if hx is None:
-            return False
         edges = walkgraph.load().get(room) or {}
+        deadline = time.monotonic() + total_timeout
         # The trail gets half the budget when the graph has a route to fall
         # back on, all of it when not (review: half cut a 1.1 s trail at 1.0 s
         # with no graph route).
@@ -1114,29 +1108,23 @@ class Macro:
         return True
 
     def walk_with_detours(self, x: float, y: float, radius: float = 110.0, timeout: float = 20.0) -> bool:
-        """Try local geometry, then walk_to and flanking waypoints.
+        """walk_to, then try waypoints beside the straight line if it stalls.
 
         Live 2026-11-27: after gifting Achilles in the Great Hall, the straight
         walk to the bedroom door stalled on the hall furniture for 30 minutes.
         """
-        deadline = time.monotonic() + timeout
-        routed = self._walk_geometry(x, y, radius, deadline)
-        if routed:
+        if self._walk_geometry(x, y, radius, time.monotonic() + timeout):
             return True
-        remaining = timeout if routed is None else deadline - time.monotonic()
-        if (routed is None and remaining > 0 and self.walk_to(x, y, radius=radius, timeout=remaining)
-                and self._approached(x, y, radius, confirmed_walk=True)):
+        if self.walk_to(x, y, radius=radius, timeout=timeout):
             return True
-        planned = (self.walk_planned(x, y, radius=radius) if routed is None
-                   else self.walk_planned(x, y, radius=radius, total_timeout=max(0, remaining)))
-        if planned and self._approached(x, y, radius, confirmed_walk=True):
+        if self.walk_planned(x, y, radius=radius):
             return True
         hx, hy = self.hero_xy()
         if hx is None:
             return False
         for wx, wy in detour_points(hx, hy, x, y):
             self.walk_to(wx, wy, radius=100, timeout=5)
-            if self.walk_to(x, y, radius=radius, timeout=8) and self._approached(x, y, radius, confirmed_walk=True):
+            if self.walk_to(x, y, radius=radius, timeout=8):
                 return True
         return False
 
@@ -1146,16 +1134,10 @@ class Macro:
         door = choose_door(self.obs())
         if door is None:
             return None
-        # Some door centres lie inside collision proxies. A recorded
-        # interaction point identifies the reachable side of such a door.
-        grid, mirror = self._geometry_view(self.obs())
-        target = planner.transform((door["x"], door["y"]), mirror)
-        observed = grid.door_approach(door.get("id"), target) if grid is not None else None
-        approach = planner.transform(observed, mirror) if observed is not None else (door["x"], door["y"])
-        arrival_radius = planner.DOOR_APPROACH_RADIUS if observed is not None else 260.0
-
+        # Doors in alcoves cannot always be reached to 120 units, but the use
+        # prompt works from further away; try whenever reasonably close.
         def close_enough() -> bool:
-            return self._approached(*approach, arrival_radius)
+            return door_in_range(self.hero_xy(), (door["x"], door["y"]))
 
         deadline = None if budget is None else time.monotonic() + budget
 
@@ -1167,13 +1149,9 @@ class Macro:
             return limit > 0 and self.walk_to(x, y, radius=radius, timeout=limit)
 
         limit = left(10.0)
-        geometry_radius = min(240.0, arrival_radius)
-        routed = self._walk_geometry(*approach, geometry_radius, time.monotonic() + limit) if limit else None
-        if routed is None:
-            walk(*approach, min(120, arrival_radius), 10)
-        planned_first = routed is False and not close_enough() and left(25.0) > 0
-        if planned_first:
-            self.walk_planned(*approach, radius=min(120, arrival_radius), total_timeout=left(25.0))
+        if not (limit > 0 and self._walk_geometry(door["x"], door["y"], 240,
+                                                 time.monotonic() + limit, door=True)):
+            walk(door["x"], door["y"], 120, 10)
         # Only in Tartarus: Asphodel's river tiles are not in the bridge rows, so
         # a blind dash there could land in lava (review).
         dashes = DOOR_DASHES if (self.obs().get("room") or {}).get("biome") == "Tartarus" else 0
@@ -1182,15 +1160,15 @@ class Macro:
             if close_enough() or left(1.0) < 1.0:
                 break
             self.dash_towards(door["x"], door["y"])
-            walk(*approach, min(120, arrival_radius), 3)
-        if not planned_first and not close_enough() and left(25.0) > 0:
-            self.walk_planned(*approach, radius=min(120, arrival_radius), total_timeout=left(25.0))
+            walk(door["x"], door["y"], 120, 3)
+        if not close_enough() and left(25.0) > 0:
+            self.walk_planned(door["x"], door["y"], radius=120, total_timeout=left(25.0))
         if not close_enough():
             hx, hy = self.hero_xy()
             if hx is not None:
                 for wx, wy in detour_points(hx, hy, door["x"], door["y"]):
                     walk(wx, wy, 100, 4)
-                    walk(*approach, min(120, arrival_radius), 6)
+                    walk(door["x"], door["y"], 120, 6)
                     if close_enough():
                         break
         if not close_enough():
@@ -1201,7 +1179,7 @@ class Macro:
             if hx is not None:
                 for wx, wy in ring_points(door["x"], door["y"], hx, hy):
                     walk(wx, wy, 100, 5)
-                    walk(*approach, min(120, arrival_radius), 6)
+                    walk(door["x"], door["y"], 120, 6)
                     if close_enough():
                         break
         if not close_enough():
@@ -1211,7 +1189,7 @@ class Macro:
             if hx is not None:
                 for wx, wy in door_route(room, door["x"], door["y"], hx, hy):
                     walk(wx, wy, 90, 6)
-                walk(*approach, min(120, arrival_radius), 6)
+                walk(door["x"], door["y"], 120, 6)
         if close_enough() and (deadline is None or time.monotonic() < deadline):
             if before_press is not None:
                 before_press()  # e.g. mark the room clip's end once there is footage (review)

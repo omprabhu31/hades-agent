@@ -361,7 +361,7 @@ _LAVA_CLEARANCE = 150.0
 _BLAST_CLEARANCE = 450.0  # the largest fuse blast (BlastCubeFusedRegenerating, heuristic._in_blast)
 
 
-def hazard_zones(obs: dict, *, include_plates=True, planner_fuses=False):
+def hazard_zones(obs: dict, *, include_plates=True):
     """Visible plates, lava and active blasts with the graph's clearances."""
     from agent.env.observations import hazard_class  # local: keeps walkgraph light
     for unit in [*(obs.get("traps") or []), *(obs.get("breakables") or []), *(obs.get("enemies") or [])]:
@@ -369,8 +369,7 @@ def hazard_zones(obs: dict, *, include_plates=True, planner_fuses=False):
         if unit.get("x") is None or unit.get("y") is None or unit.get("disabled"):
             continue
         name = unit.get("name") or ""
-        lit = kind == "fuse" and (unit.get("fusing") or name.startswith(("BloodMine", "ImpulseMine"))
-                                  or (planner_fuses and name.startswith("BlastCubeFused")))
+        lit = kind == "fuse" and (unit.get("fusing") or name.startswith(("BloodMine", "ImpulseMine")))
         radius = (_PLATE_CLEARANCE if kind == "plate" else _LAVA_CLEARANCE if kind == "lava"
                   else _BLAST_CLEARANCE if lit else None)
         if radius is not None and (include_plates or kind != "plate"):

@@ -19,7 +19,7 @@ HERO_RADIUS = 20.0  # provisional XY clearance, in bridge world units
 POT_RADIUS = 55.0  # same lateral clearance used by blocking_pot
 WAYPOINT_RADIUS = 15.0
 DASH_RADIUS = 20.0
-DOOR_APPROACH_RADIUS = 25.0
+DOOR_MESH_RADIUS = 50.0  # Tartarus front meshes measured 21.5–39.4 units from the anchor
 LANE_WIDTH = 75.0  # planning buffer around a drawn firing axis
 LANE_LENGTH = {"SawTrap": 9999, "SpearTrap": 9999, "ArcherTrap": 9999, "DartTrapEmitter": 4000}
 SPIKE_CUBE_RADIUS = 210.0
@@ -51,7 +51,7 @@ def live_zones(obs):
     from agent.env.observations import hazard_class
 
     zones = list(dict.fromkeys([*walkgraph.trap_zones(obs),
-                                *walkgraph.hazard_zones(obs, include_plates=False, planner_fuses=True)]))
+                                *walkgraph.hazard_zones(obs, include_plates=False)]))
     for row in obs.get("breakables") or ():
         name = row.get("name") or ""
         x, y = row.get("x"), row.get("y")
@@ -173,7 +173,8 @@ class RoomGrid:
         else:
             self.cells, self.solid = self._raster()
         self.dashes = ()
-        self.door_approaches = geometry.get("door_approaches") or {}
+        self._door_meshes = [item for item in geometry["blocking_polygons"]
+                             if "door" in item.get("kind", "").lower() and "position" in item]
 
     def export_raster(self):
         return {"parameters": [CELL, HERO_RADIUS],
@@ -206,30 +207,24 @@ class RoomGrid:
             solid.update((int(i) + x0, int(j) + y0) for i, j in np.argwhere(distance <= COVER))
         return cells, solid
 
-    def has_sight(self, start, target):
+    def target_meshes(self, target, *, door=False):
+        """Ignore the target footprint for interaction sight, keeping gaps solid."""
+        meshes = {id(item) for item in self._intersecting_polygons(target, target, kind="wall")}
+        if door:
+            meshes.update(id(item) for item in self._door_meshes
+                          if math.dist(item["position"], target) <= DOOR_MESH_RADIUS)
+        return meshes
+
+    def has_sight(self, start, target, *, door=False, ignored=None):
         """Interaction sight uses the solid footprint without walking clearance."""
-        return (not self.solid.intersection(crossed_cells(start, target))
-                or next(self._intersecting_polygons(start, target), None) is None)
+        if not self.solid.intersection(crossed_cells(start, target)):
+            return True
+        if ignored is None:
+            ignored = self.target_meshes(target, door=door)
+        return all(id(item) in ignored for item in self._intersecting_polygons(start, target))
 
-    def record_door_approach(self, door_id, target, point):
-        # A scripted exit can walk through collision proxies. Use only a
-        # visible position from before the exit, on walkable floor.
-        maximum = 260.0 - DOOR_APPROACH_RADIUS
-        if not math.dist(point, target) <= maximum or cell_at(*point) in self.cells:
-            return
-        if self.has_sight(target, target):
-            return  # Only needed when the raw interaction centre is embedded.
-        key = str(door_id)
-        old = self.door_approach(door_id, target)
-        if old is None or math.dist(point, target) < math.dist(old, target):
-            self.door_approaches[key] = target, point
-
-    def door_approach(self, door_id, target):
-        row = self.door_approaches.get(str(door_id))
-        return None if row is None or math.dist(row[0], target) > 1.0 else tuple(row[1])
-
-    def arrived(self, start, target, radius):
-        return math.dist(start, target) <= radius and self.has_sight(start, target)
+    def arrived(self, start, target, radius, *, door=False):
+        return math.dist(start, target) <= radius and self.has_sight(start, target, door=door)
 
     def walk_clear(self, start, end, zones=(), *, escape=False):
         cells = crossed_cells(start, end)
@@ -268,13 +263,13 @@ class RoomGrid:
                 if inside:
                     yield item
 
-    def dash_clear(self, start, end):
-        return next(self._intersecting_polygons(start, end, kind="wall"), None) is None
+    def dash_clear(self, start, end, *, ignored=()):
+        return all(id(item) in ignored for item in self._intersecting_polygons(start, end, kind="wall"))
 
-    def gap_crossing(self, start, end):
+    def gap_crossing(self, start, end, *, ignored=()):
         """Require free banks and penetration into a mapped gap, beyond a graze."""
         if (cell_at(*start) in self.cells or cell_at(*end) in self.cells
-                or not self.dash_clear(start, end)):
+                or not self.dash_clear(start, end, ignored=ignored)):
             return False
         x = np.linspace(start[0], end[0], 21)
         y = np.linspace(start[1], end[1], 21)
@@ -289,11 +284,16 @@ class RoomGrid:
                 return True
         return False
 
-    def plan(self, start, target, radius, zones=(), *, allow_dash=True, approach=False):
+    def plan(self, start, target, radius, zones=(), *, allow_dash=True, approach=False, door=False):
         """Plan to a free point in range with sight of the interaction target."""
         if not self.cells:
             return None
-        if self.arrived(start, target, radius):
+        ignored = self.target_meshes(target, door=door) if approach else ()
+
+        def visible(point):
+            return self.has_sight(point, target, ignored=ignored)
+
+        if math.dist(start, target) <= radius and visible(start):
             return []
         start_cell = cell_at(*start)
         target_cell = cell_at(*target)
@@ -332,7 +332,7 @@ class RoomGrid:
         tx, ty = target_cell
         goals = {cell for i in range(tx - span, tx + span + 1) for j in range(ty - span, ty + span + 1)
                  if free(cell := (i, j)) and math.dist(centre(cell), target) <= radius
-                 and (self.has_sight(centre(cell), target) if approach else clear(centre(cell), target))}
+                 and (visible(centre(cell)) if approach else clear(centre(cell), target))}
         if not goals:
             return None
 
@@ -340,7 +340,7 @@ class RoomGrid:
         if allow_dash:
             for a, b in self.dashes:
                 ca, cb = cell_at(*a), cell_at(*b)
-                if (free(ca) and free(cb) and self.gap_crossing(a, b)
+                if (free(ca) and free(cb) and self.gap_crossing(a, b, ignored=ignored if door else ())
                         and all(zone_gap(zone, a, b) > zone[2] + DASH_RADIUS for zone in zones)):
                     dash_links.setdefault(ca, []).append((cb, a, b))
 
@@ -403,7 +403,7 @@ class RoomGrid:
             points.append(dash or Leg(centre(cell)))
             cell = parent
         points.reverse()
-        if points[-1].takeoff is not None and not self.arrived(points[-1].point, target, radius):
+        if points[-1].takeoff is not None and not self.arrived(points[-1].point, target, radius, door=door):
             points.append(Leg(goal))
         if not free(start_cell):
             return [points[0], *simplify(points[0].point, points[1:], clear)]

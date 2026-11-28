@@ -132,15 +132,19 @@ that the macro needs.
 The planner uses 25-unit cells with 20 units of provisional hero clearance.
 Elevated polygons are excluded and ground-level attachments retain their
 blocking footprints. A visible door anchors the room orientation. An approach
-must end within the requested interaction range with clear sight to the
-target's XY. The sight check uses the solid polygons at their original size. When a door
-centre lies inside a collision proxy, an observed position on walkable floor
-before a confirmed exit can serve as a door approach point. The replay reports
-those approaches separately from sight to the raw door coordinates.
-The macro checks each leg from the observed position and replans once if a
-corner or a new hazard blocks progress. After a failed route it uses the
-recorded trails, walk graph and other fallbacks for that target until the
-next visit.
+uses a goal within interaction range and with sight to the target's XY.
+Sight disregards blocking footprints that contain the target and, for doors,
+door-named meshes placed within 50 world units of the target. In the replay,
+the matching front meshes were 21.5–39.4 units from their anchors. Both
+footprints keep their full walking clearance. Rebuild prepared maps to include
+the door mesh positions used by this check.
+
+The macro checks each leg from the observed position and can replan once
+around a corner or new hazard. On a failed geometry approach it tries the
+original straight walk, followed by the legacy fallbacks for that target.
+Door presses use the original distance of less than 260 world units. A
+stalled geometry approach is skipped for the rest of the visit. A walk
+that times out while making progress can try geometry again.
 
 Live obstacles include plates, axe sweeps, pots, lava and active blasts.
 Directional traps use the visible bearing when the row carries one, with

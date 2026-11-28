@@ -1,5 +1,7 @@
 import math
 
+import pytest
+
 from agent.macro import planner
 from agent.macro.driver import Macro
 
@@ -74,9 +76,11 @@ def test_live_pot_and_trap_change_the_route():
         start = leg.point
 
 
-def test_rejects_a_door_position_inside_solid_and_ignores_elevation():
+def test_approaches_embedded_pickup_and_ignores_elevation():
     grid = room(rectangle(390, -100, 430, 100), elevated=[rectangle(80, -200, 250, 200)])
-    assert grid.plan((0, 0), (410, 0), 120, approach=True) is None
+    route = grid.plan((0, 0), (410, 0), 120, approach=True)
+    assert_clear(grid, (0, 0), route)
+    assert grid.arrived(route[-1].point, (410, 0), 120)
     assert grid.plan((0, 0), (300, 0), 35, approach=True) == [planner.Leg((300, 0))]
 
 
@@ -136,11 +140,11 @@ def test_macro_replays_lip_dash_only_with_clear_live_landing(monkeypatch):
     monkeypatch.setattr(planner, "load", lambda _: grid)
     monkeypatch.setattr(driver, "_wait", lambda _: None)
 
-    # The live hazard lies past the recorded landing, within base dash reach.
-    obs["traps"] = [{"name": "SpikeTrap", "x": 410, "y": 0}]
+    obs["traps"] = [{"name": "SpikeTrap", "x": 295, "y": 0}]
     macro.dash_towards(310, 0, takeoff=(25, 0))
     assert taps == applied == []
     obs["traps"].clear()
+    grid = room(rectangle(380, -100, 405, 100), gaps=[rectangle(100, -100, 200, 100)])
     macro.dash_towards(310, 0, takeoff=(25, 0))
     assert taps == [("dash", 0.06)]
     assert applied[0].movement == "right"
@@ -159,17 +163,19 @@ def test_prepared_raster_round_trips(tmp_path):
 
 
 def test_arrival_radius_cannot_stop_on_the_far_side_of_a_wall():
-    grid = room(rectangle(20, -100, 70, 100))
     door = 0, 0
+    mesh = dict(rectangle(-40, -40, 10, 40), kind="TartarusDoor03b", position=door)
+    grid = room(mesh, rectangle(20, -300, 70, 300))
     for start in ((400, 0), (200, 0)):
-        legs = grid.plan(start, door, 240, approach=True)
+        legs = grid.plan(start, door, 240, approach=True, door=True)
         assert legs
         end = legs[-1].point
         assert math.dist(end, door) <= 240
-        assert grid.has_sight(end, door)
+        assert grid.has_sight(end, door, door=True)
+        assert end[0] < 20
 
 
-def test_door_falls_back_until_it_has_sight(monkeypatch):
+def test_door_fallback_presses_at_legacy_distance_without_sight(monkeypatch):
     from agent.macro import driver
 
     grid = room(rectangle(20, -100, 70, 100))
@@ -185,17 +191,12 @@ def test_door_falls_back_until_it_has_sight(monkeypatch):
         position.append((253, 0))
         return False
 
-    def fallback(*_args, **_kwargs):
-        events.append("trail")
-        position.append((-70, 0))
-        return True
-
     events = []
     macro.walk_to = failed_walk
-    macro.walk_planned = fallback
+    macro.walk_planned = lambda *_a, **_k: events.append("trail")
     macro.interact = lambda: events.append("press")
     assert macro.take_door() == door
-    assert events == ["trail", "press"]
+    assert events == ["press"]
 
 
 def test_final_leg_uses_interaction_range_and_sight(monkeypatch):
@@ -220,12 +221,12 @@ def test_lava_and_active_blasts_get_graph_clearance():
     zones = planner.live_zones({
         "traps": [{"name": "LavaTile", "x": 250, "y": 0}],
         "breakables": [{"name": "BlastCubeFused", "x": 550, "y": 0},
-                       {"name": "BlastCube", "x": 800, "y": 100}],
+                       {"name": "BlastCubeFused", "x": 800, "y": 100, "fusing": True}],
         "enemies": [{"name": "BloodMine", "x": 650, "y": 0},
                     {"name": "ImpulseMine", "x": 750, "y": 0},
                     {"name": "ImpulseMine", "x": 850, "y": 0, "disabled": True}],
     })
-    assert set(zones) == {(250, 0, 150), (550, 0, 450), (650, 0, 450), (750, 0, 450)}
+    assert set(zones) == {(250, 0, 150), (800, 100, 450), (650, 0, 450), (750, 0, 450)}
     grid = room(rectangle(-1000, -1000, -900, -900))
     start = (-300, 0)
     legs = grid.plan(start, (1350, 0), 35, zones, approach=True)
@@ -323,7 +324,7 @@ def test_corner_overshoot_replans_from_the_actual_stop(monkeypatch):
     assert searches == [position[0], overshoot]
 
 
-def test_replay_rejects_door_plan_end_without_sight(tmp_path):
+def test_replay_rejects_door_plan_end_without_sight():
     from scripts.validate_walk_planner import Replay
 
     grid = room(rectangle(20, -100, 70, 100))
@@ -391,39 +392,152 @@ def test_dash_gap_boundary_graze_is_not_a_crossing():
     assert not list(observed_dashes(grid, rows, None))
 
 
-def test_embedded_door_can_use_a_confirmed_approach_without_accepting_the_far_side(monkeypatch):
-    from collections import defaultdict
+def test_embedded_door_ignores_its_two_meshes_but_keeps_other_walls():
+    target = (20, 0)
+    rear = dict(rectangle(0, -100, 90, 100), kind="TartarusDoor03b", position=target)
+    front = dict(rectangle(-25, -100, -10, 100), kind="TartarusDoor03", position=(-15, 0))
+    other = dict(rectangle(100, -100, 125, 100), kind="TartarusDoor03", position=(110, 0))
+    grid = room(rear, front, other)
+    assert grid.has_sight((-100, 0), target, door=True)
+    assert not grid.has_sight((-100, 0), target)
+    assert not grid.has_sight((200, 0), target, door=True)
+    legs = grid.plan((-400, 0), target, 240, approach=True, door=True)
+    assert_clear(grid, (-400, 0), legs)
+    assert grid.arrived(legs[-1].point, target, 240, door=True)
+
+    gap = rectangle(-50, -100, -30, 100)
+    assert not room(rear, front, gaps=(gap,)).has_sight((-100, 0), target, door=True)
+
+
+def test_stale_recorded_door_approach_does_not_shrink_arrival(monkeypatch):
     from agent.macro import driver
-    from scripts.validate_walk_planner import Replay
 
-    grid = room(rectangle(0, -100, 90, 100))
-    door = {"id": 10, "x": 20, "y": 0, "lit": True}
-    anchor = {"id": 9, "x": 100, "y": 200}
-    approach = (-75, 0)
-    rows = [dict(xy=approach, exit=True, combat=False, hud=True, screen=False, fire=None,
-                 doors=[door, anchor])]
-    replay = Replay.__new__(Replay)
-    replay.grid = lambda *_args: grid
-    replay.dash_evidence = defaultdict(list)
-    replay.lip_dashes = defaultdict(list)
-    replay.prepare("TestRoom", rows)
-
+    door = {"id": 9, "x": 100, "y": 200, "lit": True}
+    base = room(rectangle(90, 190, 110, 210))
+    grid = planner.RoomGrid(dict(base.geometry, door_approaches={"9": [(100, 200), (100, 100)]}))
     macro = Macro(None, None, None)
-    position = [(175, 0)]
-    events = []
-    macro.obs = lambda: {"room": {"name": "TestRoom"}, "hero": dict(zip(("x", "y"), position[-1])),
-                         "doors": [door, anchor]}
+    macro.obs = lambda: {"room": {"name": "TestRoom"}, "doors": [door], "hero": {"x": 100, "y": 300}}
     monkeypatch.setattr(driver, "choose_door", lambda _: door)
     monkeypatch.setattr(planner, "load", lambda _: grid)
-
-    def route(x, y, radius, deadline):
-        assert (x, y) == approach
-        assert radius == 25
-        events.append("approach")
-        position.append(approach)
-        return True
-
-    macro._walk_geometry = route
+    events = []
+    macro.walk_to = lambda *a, **k: events.append("walk")
     macro.interact = lambda: events.append("press")
     assert macro.take_door() == door
-    assert events == ["approach", "press"]
+    assert events == ["press"]
+
+
+@pytest.mark.parametrize("operation", ["door", "pickup"])
+def test_failed_geometry_keeps_legacy_sequence_and_budgets(monkeypatch, operation):
+    from agent.macro import driver
+
+    door = {"id": 9, "x": 100, "y": 200, "lit": True}
+    grid = room(rectangle(90, 190, 110, 210))
+    monkeypatch.setattr(grid, "plan", lambda *a, **k: None)
+    monkeypatch.setattr(driver, "choose_door", lambda _: door)
+
+    def run(geometry):
+        monkeypatch.setattr(planner, "load", lambda _: geometry)
+        macro = Macro(None, None, None)
+        position = [(500, 200)]
+        macro.obs = lambda: {"room": {"name": "TestRoom", "biome": "Tartarus"}, "doors": [door],
+                             "hero": dict(zip(("x", "y"), position[-1]))}
+        calls = []
+
+        def record(kind, *args, **kwargs):
+            calls.append((kind, args, kwargs))
+            if (kind == "walk" and kwargs["timeout"] == 3) or kind == "trail":
+                position.append((200, 200))
+                return True
+            return False
+
+        macro.walk_to = lambda *a, **k: record("walk", *a, **k)
+        macro.walk_planned = lambda *a, **k: record("trail", *a, **k)
+        macro.dash_towards = lambda *a: record("dash", *a)
+        macro.interact = lambda: record("press")
+        assert macro.take_door() == door if operation == "door" else macro.walk_with_detours(100, 200, 110)
+        return calls
+
+    expected = run(None)
+    assert [call[0] for call in expected] == (["walk", "dash", "walk", "press"]
+                                               if operation == "door" else ["walk", "trail"])
+    assert run(grid) == expected
+
+
+def test_legacy_dash_uses_known_landing_even_with_polygon_on_ray(monkeypatch):
+    from agent.macro import driver
+    from types import SimpleNamespace
+
+    events = []
+    macro = Macro(None, SimpleNamespace(apply=lambda _: None, tap=lambda *a, **k: events.append(a)), None)
+    macro.obs = lambda: {"room": {"name": "TestRoom"}, "hero": {"x": 0, "y": 0},
+                         "doors": [{"id": 9, "x": 100, "y": 200}]}
+    grid = room(rectangle(100, -100, 200, 100))
+    monkeypatch.setattr(planner, "load", lambda _: grid)
+    monkeypatch.setattr(driver, "_wait", lambda _: None)
+    macro._known_landing = lambda *_: True
+    macro.dash_towards(300, 0)
+    assert events == [("dash",)]
+
+
+def test_planned_dash_ignores_only_target_door_meshes(monkeypatch):
+    from agent.macro import driver
+    from types import SimpleNamespace
+
+    events = []
+    door = (280, 0)
+    mesh = dict(rectangle(240, -40, 250, 40), kind="TartarusDoor03", position=(245, 0))
+    grid = room(mesh, gaps=[rectangle(100, -100, 200, 100)])
+    macro = Macro(None, SimpleNamespace(apply=lambda _: None, tap=lambda *a, **k: events.append(a)), None)
+    macro.obs = lambda: {"room": {"name": "TestRoom", "biome": "Tartarus"}, "hero": {"x": 0, "y": 0},
+                         "doors": [{"id": 9, "x": 100, "y": 200}]}
+    monkeypatch.setattr(planner, "load", lambda _: grid)
+    monkeypatch.setattr(driver, "_wait", lambda _: None)
+    macro.dash_towards(325, 0, takeoff=(0, 0))
+    assert not events
+    macro.dash_towards(325, 0, takeoff=(0, 0), door_target=door)
+    assert events == [("dash",)]
+
+
+def test_geometry_timeout_with_progress_can_retry_in_same_visit(monkeypatch):
+    from agent.macro import driver
+
+    grid = room(rectangle(-100, -100, -50, -50))
+    macro = Macro(None, None, None)
+    position = [(0, 0)]
+    clock = [0.0]
+    macro.obs = lambda: {"room": {"name": "TestRoom"}, "hero": dict(zip(("x", "y"), position[-1])),
+                         "doors": [{"id": 9, "x": 100, "y": 200}]}
+    monkeypatch.setattr(planner, "load", lambda _: grid)
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+
+    def walk(*_args, timeout, **_kwargs):
+        x, y = position[-1]
+        position.append((x + 50, y))
+        clock[0] += timeout
+        return False
+
+    macro.walk_to = walk
+    assert not macro._walk_geometry(400, 0, 35, 1)
+    assert not macro._walk_geometry(400, 0, 35, 2)
+    assert position[-1] == (100, 0)
+
+
+def test_replay_counts_archived_exit_and_trail_through_door_occlusion():
+    from collections import Counter, defaultdict
+    from scripts.validate_walk_planner import Replay
+
+    grid = room(rectangle(20, -100, 70, 100))
+    doors = [{"id": 9, "x": 100, "y": 200}, {"id": 10, "x": 0, "y": 0, "lit": True}]
+    rows = [dict(xy=(x, 0), time=i, hud=True, screen=False, combat=False, zones=(), picks=[],
+                 interactables=[], house_exits=[], doors=doors, poisoned=False, exit=i == 2)
+            for i, x in enumerate((400, 230, 220))]
+    replay = Replay.__new__(Replay)
+    replay.stats = defaultdict(Counter)
+    replay.times = defaultdict(list)
+    replay.plots = {}
+    replay.door_misses = set()
+    replay.grid = lambda *_args: grid
+    replay.replay("TestRoom", rows)
+    counts = replay.stats["TestRoom"]
+    assert counts["successful_trails"] == 1
+    assert counts["confirmed_exits_in_range"] == counts["confirmed_exits"] == 1
