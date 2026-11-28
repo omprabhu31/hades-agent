@@ -101,7 +101,7 @@ This writes `runtime/geometry/A_Combat08A.json` and `runtime/geometry/A_Combat08
 
 ## Path-planning implications
 
-Keep the export offline until the lead checks which polygons correspond to visible terrain and which active room objects retain collision. Rule 5 permits geometry the player can see or has already observed. A full map file includes off-screen placements, invisible logic and objects changed by scripts. The parser emits collision candidates only and should have no policy caller while that validation is outstanding.
+The research export needs live checks of which polygons correspond to visible terrain and which active room objects retain collision. Rule 5 permits geometry the player can see or has already observed. A full map file includes off-screen placements, invisible logic and objects changed by scripts. The parser emits collision candidates, which the out-of-combat planner below uses as a testable hypothesis.
 
 The cheapest next step for A_Combat08A is to extend the existing walk graph with explicit, directed dash edges learned from confirmed, visible dash traversals. This can use the existing door anchors and room-visit traces. It needs an observed landing and provides no coverage for an unvisited gap. A room-by-room visual check can then validate candidate static footprints. Engine probes could reduce that manual work if a read-only point query is exposed for visible terrain. The current Lua `IsLocationBlocked` callers pass object IDs, and the line-of-sight probe needs live validation. A screen-derived floor mask would observe the current arrangement directly, at the cost of camera calibration, occlusion handling and segmentation. [Existing graph](../../agent/macro/walkgraph.py), [geometry notes](../plan.md#L48)
 
@@ -111,3 +111,42 @@ The cheapest next step for A_Combat08A is to extend the existing walk graph with
 - Placements whose names are not in `Game/Obstacles/*.sjson` are omitted: breakable pots (1,255 across the 169 maps), lava tiles (702, `StopsUnits = false`), traps (`PhalanxTrap`, `SpikeTrap`, `AxeTrap` and others), whose definitions live in `Game/Units/Enemies.sjson`. Pots and traps are visible and block or hurt; a planner must take them from the bridge's live rows and must never treat a missing polygon as walkable floor.
 - 93 collision placements have scale 0 and no points and are skipped.
 - A planner must also mirror by the door axis (two thirds of mirrored combat samples take their axis from a single door), ignore `elevated_polygons`, not treat short proxies as proven dash lanes, and drop scripted states (`CollideWithObstacles = false` in the leave-room presentation near a hero exit; Contractor items in the House).
+
+## Out-of-combat planner
+
+Prepare the local maps before the live check. Run this from the checkout that
+will drive the game, using archived bridge logs from the local machine.
+
+```sh
+/opt/miniconda3/bin/conda run -n hades python -m scripts.validate_walk_planner \
+  runtime/logs/live029.jsonl runtime/logs/live030.jsonl
+```
+
+The command reads the installed maps and writes the planner maps, replay
+summary and three comparison PNGs to the ignored `runtime/geometry/`
+directory. The macro loads and caches prepared maps on demand. The
+`room_geometry` research CLI can also draw candidate footprints. Use the
+validation command above to include the observed door anchors and dash links
+that the macro needs.
+
+The planner uses 25-unit cells with 20 units of provisional hero clearance,
+the existing trap zones and 55 units around visible pots. Elevated polygons
+are excluded and ground-level attachments retain their blocking footprints.
+A visible door anchors the room orientation. A door attempt can stop at a
+clear point within 240 units, with the existing interaction check at 260.
+Unknown or unaligned rooms and failed plans use the existing walk, trail and
+detour fallbacks.
+
+Dash links are directed. The replay pairs the logged marker for a visible dash
+with its observed trajectory and landing. It requires repeat observations
+across visits before using a take-off that overlaps a static blocker, and
+then offers that link only when the hero is already near the observed lip.
+The macro checks the live heading and obstacles before issuing the input,
+and checks the landing before continuing. The A_Combat08A link records the
+crossing without assigning any new gap polygons.
+
+The replay reconstructs target opportunities from visible observations.
+There are no archived macro call records with exact target and start times.
+The PNGs show candidate blockers in grey, short gap candidates in blue,
+the archived track in mint, the planned route in red and the target in
+yellow. The A_Combat08A comparison starts near the observed dash lip.

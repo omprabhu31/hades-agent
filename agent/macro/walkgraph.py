@@ -27,20 +27,20 @@ def cell(x: float, y: float) -> tuple[int, int]:
     return int(x // CELL), int(y // CELL)
 
 
-def cells_on_segment(a: tuple[float, float], b: tuple[float, float]) -> list[tuple[int, int]]:
+def cells_on_segment(a: tuple[float, float], b: tuple[float, float], size: float = CELL) -> list[tuple[int, int]]:
     """Every cell the segment a-b passes through (grid traversal), in order,
     stopping at b (review: a corner on the endpoint ran past it). Through a
     corner both neighbouring cells count."""
     (x0, y0), (x1, y1) = a, b
-    cx, cy = cell(x0, y0)
-    end = cell(x1, y1)
+    cx, cy = (int(x0 // size), int(y0 // size))
+    end = (int(x1 // size), int(y1 // size))
     dx, dy = x1 - x0, y1 - y0
     step_x = 1 if dx > 0 else -1
     step_y = 1 if dy > 0 else -1
-    t_dx = abs(CELL / dx) if dx else math.inf
-    t_dy = abs(CELL / dy) if dy else math.inf
-    next_x = ((cx + (step_x > 0)) * CELL - x0) / dx if dx else math.inf
-    next_y = ((cy + (step_y > 0)) * CELL - y0) / dy if dy else math.inf
+    t_dx = abs(size / dx) if dx else math.inf
+    t_dy = abs(size / dy) if dy else math.inf
+    next_x = ((cx + (step_x > 0)) * size - x0) / dx if dx else math.inf
+    next_y = ((cy + (step_y > 0)) * size - y0) / dy if dy else math.inf
     out = [(cx, cy)]
     while (cx, cy) != end and min(next_x, next_y) < 1.0:
         if next_x < next_y:

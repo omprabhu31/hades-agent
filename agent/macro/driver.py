@@ -8,7 +8,7 @@ from agent.input.timing import wait as _spin_wait
 
 from agent.input import Action
 
-from . import walkgraph
+from . import planner, walkgraph
 from .rules import _SECTORS, boon_decision, choose_door, forced_choice, detour_points, door_route, ui_to_window, \
     world_dir_to_movement
 
@@ -687,19 +687,48 @@ class Macro:
         cells = walkgraph.cells_on_segment((hx + ux * 250, hy + uy * 250), (hx + ux * 400, hy + uy * 400))
         return all(c in edges and c not in blocked for c in cells)
 
-    def dash_towards(self, x: float, y: float) -> None:
+    def dash_towards(self, x: float, y: float, *, takeoff=None) -> None:
         """Face the point and dash. Some exits sit across a gap the hero can
         only dash over (live 2026-11-27, A_Combat08A's east door: every walk
         failed, three dashes crossed)."""
-        hx, hy = self.hero_xy()
-        if hx is None:
+        obs = self.obs() if takeoff is not None else None
+        if obs is None:
+            hx, hy = self.hero_xy()
+        else:
+            hero = obs.get("hero") or {}
+            hx, hy = hero.get("x"), hero.get("y")
+        if hx is None or hy is None:
             return
         movement = world_dir_to_movement(x - hx, y - hy)
-        if movement is None or not self._known_landing(hx, hy, x, y):
+        if movement is None:
             return
+        if takeoff is None:
+            if not self._known_landing(hx, hy, x, y):
+                return
+        else:
+            room = obs.get("room") or {}
+            if (room.get("combat") or room.get("biome") != "Tartarus" or obs.get("screens")
+                    or (obs.get("hero") or {}).get("dead")
+                    or math.dist((hx, hy), takeoff) > planner.DASH_RADIUS):
+                return
+            if movement != world_dir_to_movement(x - takeoff[0], y - takeoff[1]):
+                return
+            # Check the actual heading through the far end of base dash range.
+            sector = round(math.atan2(-(y - hy), x - hx) / (math.pi / 4))
+            end = hx + 400 * math.cos(sector * math.pi / 4), hy - 400 * math.sin(sector * math.pi / 4)
+            hazard_cells = walkgraph.hazard_cells(obs)
+            if (any(walkgraph._segment_gap((zx, zy), (hx, hy), end) <= zr + planner.DASH_RADIUS
+                    for zx, zy, zr in planner.live_zones(obs))
+                    or any(cell in hazard_cells
+                           for cell in walkgraph.cells_on_segment((hx, hy), end))):
+                return
+            self._ensure_safe()
         try:
             self.c.apply(Action(movement=movement))
-            _wait(0.15)
+            # A measured link starts at the current position. Hold direction
+            # through the dash without walking towards the lip beforehand.
+            if takeoff is None:
+                _wait(0.15)
             self.c.tap("dash", hold_s=0.06)
             _wait(0.45)
         finally:
@@ -772,7 +801,12 @@ class Macro:
         if not target.get("usePrompt"):
             if not approach:
                 return False
-            self.walk_to(target["x"], target["y"], radius=45, timeout=6, until=prompt_or_unavailable)
+            deadline = time.monotonic() + 6
+            routed = self._walk_geometry(target["x"], target["y"], 45, deadline,
+                                         until=prompt_or_unavailable)
+            remaining = 6 if routed is None else deadline - time.monotonic()
+            if not routed and remaining > 0:
+                self.walk_to(target["x"], target["y"], radius=45, timeout=remaining, until=prompt_or_unavailable)
         current = eligible(self.obs(), target["id"])
         if not current or not current[0].get("usePrompt"):
             return False
@@ -804,8 +838,66 @@ class Macro:
                     break  # a menu opened (boon choice); caller handles it
         return n
 
+    def _walk_geometry(self, x, y, radius, deadline, *, until=None):
+        """Try one local plan. None leaves the original fallback budget intact."""
+        if deadline <= time.monotonic():
+            return None
+        obs = self.obs()
+        room = obs.get("room") or {}
+        if room.get("combat") or obs.get("screens"):
+            return None
+        name = room.get("name")
+        grid = planner.load(name)
+        hero = obs.get("hero") or {}
+        if grid is None or hero.get("x") is None or hero.get("y") is None:
+            return None
+
+        visit = name, room.get("depth")
+        previous = getattr(self, "_planner_alignment", None)
+        aligned, mirror = grid.alignment(obs.get("doors") or (),
+                                         previous[1] if previous and previous[0] == visit else None)
+        if not aligned:
+            return None
+        self._planner_alignment = visit, (aligned, mirror)
+        start = planner.transform((hero["x"], hero["y"]), mirror)
+        target = planner.transform((x, y), mirror)
+        zones = [(*planner.transform((zx, zy), mirror), zr) for zx, zy, zr in planner.live_zones(obs)]
+        legs = grid.plan(start, target, radius, zones, allow_dash=room.get("biome") == "Tartarus",
+                         approach=True)
+        if not legs:
+            return None
+
+        for leg in legs:
+            current = self.obs()
+            if until is not None and until(current):
+                return True
+            current_room = current.get("room") or {}
+            if ((current_room.get("name"), current_room.get("depth")) != visit or current_room.get("combat")
+                    or current.get("screens") or (current.get("hero") or {}).get("dead")):
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            wx, wy = planner.transform(leg.point, mirror)
+            if leg.takeoff is not None:
+                if remaining < 0.6:
+                    return False
+                self.dash_towards(wx, wy, takeoff=planner.transform(leg.takeoff, mirror))
+                hx, hy = self.hero_xy()
+                if hx is None or math.dist((hx, hy), (wx, wy)) > 2 * planner.DASH_RADIUS:
+                    return False
+            else:
+                # Close to the actual waypoint before cutting the next corner.
+                reach = radius if leg.point == target else planner.WAYPOINT_RADIUS
+                if not self.walk_to(wx, wy, radius=reach, timeout=min(remaining, 6.0), until=until):
+                    return False
+        if until is not None and until(self.obs()):
+            return True
+        hx, hy = self.hero_xy()
+        return hx is not None and hy is not None and math.dist((hx, hy), (x, y)) <= radius
+
     def walk_planned(self, x: float, y: float, radius: float = 110.0, total_timeout: float = 25.0) -> bool:
-        """Follow a path over floor the hero has walked before (walkgraph).
+        """Try local geometry, then paths over floor the hero has walked before.
 
         Bounded overall: each waypoint has 4 s, and a long path used to take
         minutes when its waypoints kept stalling (live 2026-11-27)."""
@@ -813,8 +905,15 @@ class Macro:
         room = (self.obs().get("room") or {}).get("name")
         if hx is None or not room:
             return False
-        edges = walkgraph.load().get(room) or {}
         deadline = time.monotonic() + total_timeout
+        if self._walk_geometry(x, y, radius, deadline):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        hx, hy = self.hero_xy()
+        if hx is None:
+            return False
+        edges = walkgraph.load().get(room) or {}
         # The trail gets half the budget when the graph has a route to fall
         # back on, all of it when not (review: half cut a 1.1 s trail at 1.0 s
         # with no graph route).
@@ -871,6 +970,7 @@ class Macro:
         room change (review: a later visit at the same depth kept it)."""
         self._failed_trail_cells = {}  # cell -> time a trail leg stalled there
         self._trail_visit = None
+        self._planner_alignment = None
         # Pickup tries are per visit too: keyed by room and id they outlived
         # the visit, and the opening room's boon (the same id every escape)
         # was never collected after a few escapes; live 2026-11-28 the room
@@ -955,12 +1055,17 @@ class Macro:
         return True
 
     def walk_with_detours(self, x: float, y: float, radius: float = 110.0, timeout: float = 20.0) -> bool:
-        """walk_to, then try waypoints beside the straight line if it stalls.
+        """Try local geometry, then walk_to and flanking waypoints.
 
         Live 2026-11-27: after gifting Achilles in the Great Hall, the straight
         walk to the bedroom door stalled on the hall furniture for 30 minutes.
         """
-        if self.walk_to(x, y, radius=radius, timeout=timeout):
+        deadline = time.monotonic() + timeout
+        routed = self._walk_geometry(x, y, radius, deadline)
+        if routed:
+            return True
+        remaining = timeout if routed is None else deadline - time.monotonic()
+        if remaining > 0 and self.walk_to(x, y, radius=radius, timeout=remaining):
             return True
         if self.walk_planned(x, y, radius=radius):
             return True
@@ -994,7 +1099,14 @@ class Macro:
             limit = left(timeout)
             return limit > 0 and self.walk_to(x, y, radius=radius, timeout=limit)
 
-        walk(door["x"], door["y"], 120, 10)
+        limit = left(10.0)
+        routed = limit > 0 and self._walk_geometry(door["x"], door["y"], 240, time.monotonic() + limit)
+        if not routed:
+            walk(door["x"], door["y"], 120, 10)
+        # A straight fallback can reach an observed dash lip that the map
+        # could not connect to from the original start.
+        if not close_enough() and left(5.0) > 0:
+            self._walk_geometry(door["x"], door["y"], 240, time.monotonic() + left(5.0))
         # Only in Tartarus: Asphodel's river tiles are not in the bridge rows, so
         # a blind dash there could land in lava (review).
         dashes = DOOR_DASHES if (self.obs().get("room") or {}).get("biome") == "Tartarus" else 0
