@@ -51,7 +51,7 @@ def _recorder(tmp_path, monkeypatch, clips=True, good=True):
         return True
 
     monkeypatch.setattr(runs, "join_segments", join)
-    monkeypatch.setattr(runs, "probe_video", lambda path, strict=False: good)
+    monkeypatch.setattr(runs, "probe_video", lambda path, strict=False, min_seconds=0.0: good)
     return runs.RunRecorder("t", args={}, configs={}, seed=0, bridge_log=None, clips=clips)
 
 
@@ -103,6 +103,7 @@ def test_a_clip_is_joined_only_once_its_last_segment_has_closed(tmp_path, monkey
     assert JOINED == []
     CLOCK[0] += 2 * runs.SEGMENT_S + 0.5
     rec.poll()
+    rec.wait_joins()
     name, segments = JOINED[0]
     assert name == "room_0001.mp4"
     # Segments overlapping [start - SEGMENT_S, end + SEGMENT_S]: 998..1012.
@@ -146,7 +147,9 @@ def test_a_broken_clip_stops_a_clip_requiring_run_at_the_next_poll(tmp_path, mon
     CLOCK[0] += 10
     rec.start_visit("A_Combat05")
     CLOCK[0] += 3 * runs.SEGMENT_S
-    with pytest.raises(RuntimeError, match="is broken"):
+    rec.poll()  # hands the clip to the join worker
+    rec.wait_joins()
+    with pytest.raises(runs.ClipError, match="is broken"):
         rec.poll()
 
 
@@ -196,6 +199,8 @@ def test_the_house_ends_the_visit_and_old_segments_are_deleted(tmp_path, monkeyp
     rec.end_visit()  # died: the House
     CLOCK[0] += 60
     rec.poll()
+    rec.wait_joins()
+    rec.poll()  # prunes once the join is done
     assert _rows(rec)[0]["end"] == 1010.0
     assert "seg000.mp4" in deleted and "seg034.mp4" not in deleted  # never the one being written
 
@@ -248,8 +253,12 @@ def test_probe_video_fails_on_a_probe_error_or_timeout(tmp_path, monkeypatch):
 
     monkeypatch.setattr(runs.subprocess, "run", missing)
     assert runs.probe_video(path) and not runs.probe_video(path, strict=True)
-    monkeypatch.setattr(runs.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "video\n", ""))
+    good = "codec_type=video\nduration=6.000000\n"
+    monkeypatch.setattr(runs.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, good, ""))
     assert runs.probe_video(path, strict=True)
+    assert runs.probe_video(path, min_seconds=5.5) and not runs.probe_video(path, min_seconds=6.5)  # too short
+    monkeypatch.setattr(runs.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, good, "warn"))
+    assert not runs.probe_video(path)  # error output fails
     assert not runs.probe_video(tmp_path / "missing.mp4")
 
 
@@ -276,3 +285,59 @@ def test_stop_kills_ffmpeg_whatever_interrupts_the_wait(tmp_path):
     with pytest.raises(KeyboardInterrupt):
         capture.stop()
     assert not proc.alive and capture.proc is None and capture.returncode == -9
+
+
+def test_a_join_with_error_output_fails_even_with_exit_status_zero(tmp_path, monkeypatch):
+    # Review (Codex): concat skipped a truncated segment with a 0 exit.
+    monkeypatch.setattr(runs.subprocess, "run",
+                        lambda *a, **k: subprocess.CompletedProcess(a, 0, b"", b"Invalid data found"))
+    assert not runs.join_segments([tmp_path / "a.mp4"], tmp_path / "out.mp4")
+
+
+def test_the_clip_must_cover_the_visit(tmp_path, monkeypatch):
+    rec = _recorder(tmp_path, monkeypatch)
+    seen = []
+    monkeypatch.setattr(runs, "probe_video", lambda path, strict=False, min_seconds=0.0: seen.append(min_seconds) or True)
+    rec.start_capture()
+    rec.start_visit("A_Combat03")
+    CLOCK[0] += 30
+    rec.start_visit("A_Combat05")
+    CLOCK[0] += 10
+    rec.close()
+    assert seen[0] == pytest.approx(30 - 2 * runs.SEGMENT_S)
+
+
+def test_a_ctrl_c_during_the_final_stop_still_finishes_the_clips(tmp_path, monkeypatch):
+    # Review (Codex): the interrupt was re-raised before the last join.
+    rec = _recorder(tmp_path, monkeypatch)
+    rec.start_capture()
+    rec.start_visit("A_Combat03")
+    capture = FakeCapture.made[0]
+    real_stop = capture.stop
+    calls = []
+
+    def stop():
+        calls.append(1)
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+        real_stop()
+
+    capture.stop = stop
+    with pytest.raises(KeyboardInterrupt):
+        rec.close()
+    assert _rows(rec)[0]["clip"] == "clips/room_0001.mp4" and not capture.running
+
+
+def test_the_house_exit_press_keeps_its_segments_until_the_first_room(tmp_path, monkeypatch):
+    rec = _recorder(tmp_path, monkeypatch)
+    deleted = []
+    monkeypatch.setattr(runs.Path, "unlink", lambda self, missing_ok=False: deleted.append(self.name))
+    rec.start_capture()
+    CLOCK[0] += 60  # in the House
+    rec.cut_clip()  # the House exit
+    CLOCK[0] += 7   # a long transition
+    rec.poll()
+    rec.start_visit("RoomOpening")
+    assert "seg029.mp4" not in deleted  # covers the press at 1060
+    rec.close()
+    assert _rows(rec)[0]["start"] == 1060.0

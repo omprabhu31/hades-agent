@@ -64,24 +64,37 @@ def _sha256(path: Path) -> str | None:
 SEGMENT_S = 2.0  # capture segment length; a clip's boundaries are this coarse
 
 
-def probe_video(path: Path, strict: bool = False) -> bool:
-    """The file holds a video stream (ffprobe). A probe that errors or times
-    out fails; with no ffprobe installed only `strict` runs fail (review)."""
+class ClipError(RuntimeError):
+    """A room clip a clip-requiring run needs did not check out."""
+
+
+def probe_video(path: Path, strict: bool = False, min_seconds: float = 0.0) -> bool:
+    """The file holds a video stream at least `min_seconds` long (ffprobe).
+    A probe that errors or times out fails; with no ffprobe installed only
+    `strict` runs fail (review)."""
     if not path.is_file() or path.stat().st_size == 0:
         return False
     try:
         r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                            "stream=codec_type", "-of", "csv=p=0", str(path)],
+                            "stream=codec_type:format=duration", "-of", "default=noprint_wrappers=1", str(path)],
                            capture_output=True, text=True, timeout=20)
     except subprocess.TimeoutExpired:
         return False
     except OSError:
         return not strict
-    return r.returncode == 0 and "video" in r.stdout
+    if r.returncode != 0 or r.stderr.strip() or "codec_type=video" not in r.stdout:
+        return False
+    try:
+        duration = float(r.stdout.split("duration=")[1].split()[0])
+    except (IndexError, ValueError):
+        return min_seconds <= 0
+    return duration >= min_seconds
 
 
 def join_segments(segments: list[Path], out: Path) -> bool:
-    """Concatenate finished segments into one clip without re-encoding."""
+    """Concatenate finished segments into one clip without re-encoding. Any
+    error output fails the join, even with exit status 0 (review: a truncated
+    segment was skipped with a 0 exit and the clip came out short)."""
     if not segments:
         return False
     listing = out.with_suffix(".txt")
@@ -89,7 +102,7 @@ def join_segments(segments: list[Path], out: Path) -> bool:
     try:
         r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0",
                             "-i", str(listing), "-c", "copy", str(out)], capture_output=True, timeout=60)
-        return r.returncode == 0
+        return r.returncode == 0 and not r.stderr.strip()
     except (OSError, subprocess.TimeoutExpired):
         return False
     finally:
@@ -98,7 +111,8 @@ def join_segments(segments: list[Path], out: Path) -> bool:
 
 class SegmentCapture:
     """Records the screen with ffmpeg for the whole run, in SEGMENT_S pieces
-    named by the wall time they start (local time, to the second).
+    named by the epoch second they start (no time zone or DST; one folder per
+    capture, so a restart never mixes names).
 
     The whole display is captured (the game covers it during a run), the menu
     bar cropped off, downscaled to 960 px wide at 15 fps, a key frame every
@@ -122,7 +136,7 @@ class SegmentCapture:
              "-c:v", "libx264", "-preset", "ultrafast", "-crf", "30", "-pix_fmt", "yuv420p",
              "-g", str(frames), "-keyint_min", str(frames), "-sc_threshold", "0",
              "-f", "segment", "-segment_time", str(SEGMENT_S), "-reset_timestamps", "1", "-strftime", "1",
-             str(self.folder / "%Y%m%d-%H%M%S.mp4")],
+             str(self.folder / "%s.mp4")],
             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def alive(self) -> bool:
@@ -148,14 +162,22 @@ class SegmentCapture:
             self.proc = None
 
     def segments(self) -> list[tuple[float, Path]]:
-        """(start wall time, path), oldest first."""
+        """(start epoch time, path), oldest first."""
         rows = []
         for path in self.folder.glob("*.mp4"):
-            try:
-                rows.append((time.mktime(time.strptime(path.stem, "%Y%m%d-%H%M%S")), path))
-            except ValueError:
-                continue
+            if path.stem.isdigit():
+                rows.append((float(path.stem), path))
         return sorted(rows)
+
+    def wait_footage(self, timeout: float = 3.0) -> bool:
+        """Wait until the first segment holds data: capture starts about 1 s
+        after ffmpeg (measured), and the first input must be on the clip."""
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < timeout:
+            if any(path.stat().st_size > 0 for _, path in self.segments()):
+                return True
+            time.sleep(0.1)
+        return False
 
 
 class RunRecorder:
@@ -182,6 +204,10 @@ class RunRecorder:
                 tar.add(ROOT / sub, arcname=sub,
                         filter=lambda ti: None if "__pycache__" in ti.name else ti)
         self._capture: SegmentCapture | None = None
+        self._captures: list = []  # every capture of the run, one folder each
+        self._jobs: list = []  # (visit, future, segment paths) of joins in progress
+        self._unraised: list[str] = []  # broken clips not yet reported by poll()
+        self._worker = None  # one thread joins clips, off the input loop (review)
         self._visit: dict | None = None  # the visit being recorded: index, room, start, path
         self._pending: list[dict] = []  # visits over, waiting for their last segment to close
         self._door_at: float | None = None  # last door use in the current visit, not yet confirmed
@@ -205,15 +231,17 @@ class RunRecorder:
                 visit["gap"] = True
             self._capture = None
         if self._capture is None:
-            self._capture = SegmentCapture(self.dir / "clips" / "segments")
+            self._capture = SegmentCapture(self.dir / "clips" / "segments" / f"g{len(self._captures) + 1}")
+            self._captures.append(self._capture)
             self._capture.start()
 
     def start_capture(self) -> None:
-        """Start the run's capture before anything happens (review: the House
-        exit and the first chamber's entry were before the first clip)."""
+        """Start the run's capture before anything happens, and wait until it
+        records (review: the House exit and the first chamber's entry were
+        before the first footage)."""
         self._ensure_capture()
-
-    # -- visits ---------------------------------------------------------------
+        if self._capture is not None and hasattr(self._capture, "wait_footage"):
+            self._capture.wait_footage()
 
     def _open(self, room: str | None, at: float) -> None:
         self._visits += 1
@@ -242,8 +270,9 @@ class RunRecorder:
         self.poll()
 
     def cut_clip(self) -> None:
-        """The door was used: remember when. The split itself waits for the
-        next room (start_visit), as the press may not have taken."""
+        """A door (or the House exit) is about to be used: remember when. The
+        split itself waits for the next room (start_visit), as the press may
+        not take; a later press replaces this one."""
         self._door_at = time.time()
 
     def end_visit(self, partial: bool = False) -> None:
@@ -253,33 +282,36 @@ class RunRecorder:
         self._close(time.time(), partial)
         self.poll()
 
+    def _segments(self) -> list[tuple[float, Path]]:
+        rows = []
+        for capture in self._captures:
+            rows.extend(capture.segments())
+        return sorted(rows)
+
     def poll(self) -> None:
-        """Join the clips of finished visits whose footage is complete: a
-        segment starting after their end exists (or the capture has stopped).
-        Raises for a broken clip when clips are required."""
+        """Hand finished visits whose footage is complete (a segment starting
+        after their end exists, or the capture has stopped) to the join
+        worker, and record joins that are done. Raises ClipError for a broken
+        clip when clips are required."""
         if self._capture is not None and not self._capture.alive() and not self._stopping:
             self._ensure_capture()
-        if not self._pending:
-            self._prune()
-            return
-        segments = self._capture.segments() if self._capture is not None else []
-        done = []
+        segments = self._segments()
+        waiting = []
         for visit in self._pending:
             closed = (self._capture is None or self._stopping
                       or any(start > visit["end"] + SEGMENT_S for start, _ in segments))
             if closed:
-                self._join(visit, segments)
-                done.append(visit)
-        self._pending = [v for v in self._pending if v not in done]
+                self._submit(visit, segments)
+            else:
+                waiting.append(visit)
+        self._pending = waiting
+        self._collect(wait=False)
         self._prune()
-        failed = [v for v in done if not self.verified.get(self._rel(v["path"]))]
-        if failed and self.require_clips:
-            raise RuntimeError(f"Room clip {self._rel(failed[0]['path'])} is broken in {self.dir}")
+        if self._unraised and self.require_clips:
+            first, self._unraised = self._unraised[0], []
+            raise ClipError(f"Room clip {first} is broken in {self.dir}")
 
-    def _rel(self, path: Path) -> str:
-        return str(path.relative_to(self.dir))
-
-    def _join(self, visit: dict, segments: list[tuple[float, Path]]) -> None:
+    def _submit(self, visit: dict, segments: list[tuple[float, Path]]) -> None:
         # A segment holds [its start, the next one's start); keep those that
         # overlap the visit, with a segment of slack either side.
         chosen = []
@@ -287,27 +319,65 @@ class RunRecorder:
             end = segments[i + 1][0] if i + 1 < len(segments) else math.inf
             if end >= visit["start"] - SEGMENT_S and start <= visit["end"] + SEGMENT_S:
                 chosen.append(path)
-        ok = (not visit.get("gap") and join_segments(chosen, visit["path"])
-              and probe_video(visit["path"], strict=self.require_clips))
-        rel = self._rel(visit["path"])
-        self.verified[rel] = ok
-        if not ok:
-            self.clip_failures.append(rel)
-        with open(self.dir / "clips.jsonl", "a") as f:
-            f.write(json.dumps({"clip": rel, "room": visit["room"], "start": round(visit["start"], 2),
-                                "end": round(visit["end"], 2), "ok": ok, "partial": visit.get("partial", False),
-                                "gap": visit.get("gap", False), "segments": len(chosen),
-                                "time": datetime.now(timezone.utc).isoformat()}) + "\n")
+        # The clip must cover the visit, less the slack the first segment's
+        # late start and the segment grain allow (review: a truncated join
+        # passed for a visit 2 s longer than the clip).
+        need = max(0.0, visit["end"] - visit["start"] - 2 * SEGMENT_S)
+        strict = self.require_clips
+
+        def work(chosen=chosen, out=visit["path"], gap=visit.get("gap")):
+            return (not gap and join_segments(chosen, out) and probe_video(out, strict=strict, min_seconds=need))
+
+        if self._worker is None:
+            from concurrent.futures import ThreadPoolExecutor
+            self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="clip-join")
+        self._jobs.append((visit, self._worker.submit(work), chosen))
+
+    def _collect(self, wait: bool) -> list[str]:
+        """Record finished joins; with `wait`, all of them. Returns the
+        clips that failed."""
+        failed, still = [], []
+        for visit, future, chosen in self._jobs:
+            if not wait and not future.done():
+                still.append((visit, future, chosen))
+                continue
+            try:
+                ok = bool(future.result(timeout=120))
+            except Exception:  # noqa: BLE001 - a join that crashed or hung is a broken clip
+                ok = False
+            rel = self._rel(visit["path"])
+            self.verified[rel] = ok
+            if not ok:
+                self.clip_failures.append(rel)
+                self._unraised.append(rel)
+                failed.append(rel)
+            with open(self.dir / "clips.jsonl", "a") as f:
+                f.write(json.dumps({"clip": rel, "room": visit["room"], "start": round(visit["start"], 2),
+                                    "end": round(visit["end"], 2), "ok": ok, "partial": visit.get("partial", False),
+                                    "gap": visit.get("gap", False), "segments": len(chosen),
+                                    "time": datetime.now(timezone.utc).isoformat()}) + "\n")
+        self._jobs = still
+        return failed
+
+    def wait_joins(self) -> list[str]:
+        """Finish every join in progress (tests and close)."""
+        return self._collect(wait=True)
+
+    def _rel(self, path: Path) -> str:
+        return str(path.relative_to(self.dir))
 
     def _prune(self) -> None:
-        """Delete segments no visit can still need."""
-        if self._capture is None:
+        """Delete segments no visit, join or pending door press can still need."""
+        if not self._captures:
             return
-        keep_from = min([v["start"] for v in ([self._visit] if self._visit else []) + self._pending],
-                        default=time.time()) - 2 * SEGMENT_S
-        segments = self._capture.segments()
+        starts = [v["start"] for v in ([self._visit] if self._visit else []) + self._pending]
+        if self._door_at is not None:
+            starts.append(self._door_at)  # the House exit: kept until the first room is seen (review)
+        keep_from = min(starts, default=time.time()) - 2 * SEGMENT_S
+        in_use = {path for _, _, chosen in self._jobs for path in chosen}
+        segments = self._segments()
         for i, (start, path) in enumerate(segments[:-1]):  # never the one being written
-            if segments[i + 1][0] < keep_from:
+            if segments[i + 1][0] < keep_from and path not in in_use:
                 path.unlink(missing_ok=True)
 
     def recording(self, clip: str) -> bool:
@@ -357,23 +427,34 @@ class RunRecorder:
         (self.dir / "summary.json").write_text(json.dumps(summary, indent=1))
 
     def close(self) -> None:
-        """Stop the capture and join the last clips. Never raises for a broken
-        clip (it runs in the cleanup before the speed is restored); a Ctrl-C
-        during the stop gets one bounded retry, so ffmpeg is not left running
-        (review)."""
+        """Stop the capture and finish every clip. Never raises for a broken
+        clip (it runs in the cleanup before the speed is restored; failures
+        are in clip_failures and clips.jsonl). A Ctrl-C during it is held
+        until the clips are finished, then raised (review)."""
+        interrupted = None
         self._close(time.time(), partial=True)
         self._stopping = True
         if self._capture is not None:
             try:
                 self._capture.stop()
-            except KeyboardInterrupt:
+            except KeyboardInterrupt as e:
+                interrupted = e
                 self._capture.stop()
-                raise
-        try:
-            require, self.require_clips = self.require_clips, False
+            if (getattr(self._capture, "returncode", 0) or 0) not in (0, 255):
+                # ffmpeg ended abnormally: its last segments may be cut short.
+                for visit in self._pending:
+                    visit["gap"] = True
+        for _ in range(2):
             try:
-                self.poll()
-            finally:
-                self.require_clips = require
-        except Exception as e:  # noqa: BLE001 - cleanup must go on (rule 6)
-            print("could not finish the last room clips:", e, flush=True)
+                try:
+                    self.poll()
+                except ClipError:
+                    pass
+                self.wait_joins()
+                break
+            except KeyboardInterrupt as e:
+                interrupted = interrupted or e
+        if self._worker is not None:
+            self._worker.shutdown(wait=False)
+        if interrupted is not None:
+            raise interrupted

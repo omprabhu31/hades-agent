@@ -99,7 +99,7 @@ def macro_fakes(monkeypatch, tmp_path):
     FakeClip.joins = True
     monkeypatch.setattr(runs, "SegmentCapture", FakeClip)
     monkeypatch.setattr(runs, "join_segments", fake_join)
-    monkeypatch.setattr(runs, "probe_video", lambda path, strict=False: path.is_file())
+    monkeypatch.setattr(runs, "probe_video", lambda path, strict=False, min_seconds=0.0: path.is_file())
     monkeypatch.setattr(live, "running_game_pids", lambda: [42])
     monkeypatch.setattr(live, "require_training_slot", lambda slot: events.append(("slot", slot)))
     monkeypatch.setattr(live, "shutil", SimpleNamespace(copytree=lambda _src, dst: events.append(("backup", dst))))

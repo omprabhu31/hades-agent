@@ -30,7 +30,7 @@ from agent.macro.house import equip_keepsake, gift_nectar
 from agent.macro.house_route import HouseVisits, gift_done, mirror_done, rack_done, ready_for_action
 from agent.macro.mirror import spend_darkness
 from agent.policy import HeuristicConfig, HeuristicPolicy, UnstickConfig, UnstickPolicy
-from agent.runs import RunRecorder
+from agent.runs import ClipError, RunRecorder
 
 
 HOUSE_ROUTE = {"DeathArea": "DeathAreaBedroom", "DeathAreaBedroom": "RoomPreRun", "RoomPreRun": "run"}
@@ -195,6 +195,11 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
     walking: dict = {}
     try:
         status = _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking)
+    except ClipError as e:
+        # A broken room clip in a run that requires clips: stop, clean up,
+        # and report it as such (review: it escaped as an exception).
+        print("room clip broken:", e, flush=True)
+        status = CLIP_FAILED
     finally:
         try:
             _log_walk_latency(rec, walking.get("macro"))  # also on a stop or Ctrl-C (review)
@@ -273,6 +278,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         visit_room = None  # (name, depth) of the room being visited
         tried_npcs: dict = {}
         rec.start_capture()  # one capture for the whole run, before the House exit (review)
+        budget_room = None  # the room being finished after the episode budget was used
         while True:
             rec.poll()  # join finished room clips; raises for a broken one when clips are required
             if not running_game_pids():
@@ -297,6 +303,10 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     rec.start_visit(room.get("name"))  # a clip of the whole visit
             if room.get("house") or o.get("house"):
                 rec.end_visit()  # back in the House: the last visit is over
+            if budget_room is not None and (visit_room != budget_room or room.get("combat") or hero.get("dead")
+                                            or room.get("house") or o.get("house")):
+                print("episode budget used; stopping", flush=True)
+                break
             if not set(o.get("screens") or ()) & CLOSE_SCREENS:
                 shop_open = False
             if room.get("name") == "D_Hub" and o.get("screen") != "LoadScreen" and not hero.get("dead"):
@@ -398,6 +408,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     for wx, wy in house_waypoints(house.get("map"), nxt, hx, hy, ex["x"], ex["y"]):
                         macro.walk_with_detours(wx, wy, radius=150, timeout=10)
                     macro.walk_with_detours(ex["x"], ex["y"], radius=110, timeout=20)
+                    if want == "run":
+                        rec.cut_clip()  # the first chamber's clip starts at the House exit (review)
                     macro.interact()
                     if want == "run":
                         # Count a run only on a real non-House room, never on a
@@ -459,8 +471,10 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 if on_episode_end is not None:
                     on_episode_end(record, rec)
                 if a.max_episodes and episode >= a.max_episodes:
-                    print("episode budget used; stopping", flush=True)
-                    break
+                    # Finish this room (reward, door) so its clip is whole,
+                    # and stop before any further fight (review).
+                    print("episode budget used; finishing the room", flush=True)
+                    budget_room = visit_room
                 if info["outcome"] not in ("cleared", "dead"):
                     print("episode truncated; stopping so the scene can be checked", flush=True)
                     break
