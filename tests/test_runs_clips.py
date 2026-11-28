@@ -413,3 +413,59 @@ def test_a_new_door_press_on_the_new_capture_clears_the_gap(tmp_path, monkeypatc
     CLOCK[0] += 10
     rec.close()
     assert not _rows(rec)[0]["gap"] and _rows(rec)[0]["ok"]
+
+
+def test_a_door_press_waits_for_footage_from_a_restarted_capture(tmp_path, monkeypatch):
+    # Review (Codex): a retried House exit cleared the gap before the new
+    # capture had recorded anything, so the clip missed the press.
+    rec = _recorder(tmp_path, monkeypatch)
+    rec.start_capture()
+    rec.cut_clip()
+    FakeCapture.made[0].running = False
+    rec.poll()  # restarts the capture
+    monkeypatch.setattr(FakeCapture, "wait_footage", lambda self, timeout=3.0: False, raising=False)
+    rec.cut_clip()  # the new capture has no footage yet
+    rec.start_visit("RoomOpening")
+    CLOCK[0] += 10
+    rec.close()
+    assert _rows(rec)[0]["gap"]
+
+
+@pytest.mark.parametrize("q_sent", [False, True])
+def test_a_ctrl_c_during_the_stop_still_delivers_q_and_never_kills_a_finishing_ffmpeg(tmp_path, q_sent):
+    # Review (Codex): an interrupt before the 'q' reached ffmpeg left it
+    # running out the grace period and then killed.
+    class Stdin:
+        def __init__(self):
+            self.data, self.closed = b"q" if q_sent else b"", q_sent
+
+        def write(self, b):
+            self.data += b
+
+        def close(self):
+            self.closed = True
+
+    class Proc:
+        def __init__(self):
+            self.stdin, self.alive, self.returncode, self.killed = Stdin(), True, None, False
+
+        def communicate(self, data, timeout):
+            raise KeyboardInterrupt
+
+        def wait(self, timeout):
+            if b"q" in self.stdin.data:
+                self.alive, self.returncode = False, 0
+                return 0
+            raise subprocess.TimeoutExpired("ffmpeg", timeout)
+
+        def poll(self):
+            return None if self.alive else self.returncode
+
+        def kill(self):
+            self.killed, self.alive, self.returncode = True, False, -9
+
+    capture = runs.SegmentCapture(tmp_path)
+    capture.proc = proc = Proc()
+    with pytest.raises(KeyboardInterrupt):
+        capture.stop()
+    assert b"q" in proc.stdin.data and not proc.killed and capture.returncode == 0

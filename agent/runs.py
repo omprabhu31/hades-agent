@@ -156,10 +156,18 @@ class SegmentCapture:
         except (subprocess.TimeoutExpired, ValueError, OSError):
             pass
         except KeyboardInterrupt as e:
-            # A Ctrl-C during the stop: ffmpeg (in its own session) already
-            # has the 'q'; give it the rest of its grace period to finish the
-            # segment rather than killing it mid-write (review).
+            # A Ctrl-C during the stop: make sure ffmpeg (in its own session)
+            # has the 'q', which the interrupt may have pre-empted, then give
+            # it the rest of its grace period to finish the segment rather
+            # than killing it mid-write (review).
             interrupted = e
+            try:
+                stdin = getattr(self.proc, "stdin", None)
+                if stdin is not None and not stdin.closed:
+                    stdin.write(b"q")
+                    stdin.close()
+            except (OSError, ValueError):
+                pass
             try:
                 self.proc.wait(timeout=max(0.0, deadline - time.monotonic()))
             except (subprocess.TimeoutExpired, KeyboardInterrupt):
@@ -298,8 +306,15 @@ class RunRecorder:
         """A door (or the House exit) is about to be used: remember when. The
         split itself waits for the next room (start_visit), as the press may
         not take; a later press replaces this one."""
+        # The press is recorded only once the running capture has footage, so
+        # a capture that just restarted cannot miss it; the caller presses
+        # after this returns (review: a retry cleared the gap one second
+        # before the new capture recorded anything).
+        ready = True
+        if self._capture is not None and hasattr(self._capture, "wait_footage"):
+            ready = self._capture.wait_footage()
         self._door_at = time.time()
-        self._door_gap = False  # a new press: the capture running now covers it (review)
+        self._door_gap = not ready
 
     def end_visit(self, partial: bool = False) -> None:
         """The visit is over without a new room (the House after a death, or
