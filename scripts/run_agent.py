@@ -100,6 +100,7 @@ DIALOG_TOP_CHOICE = (960, 813)  # 1920x1080 UI: the first option of a three-choi
 # (review: SellTraitScripts.lua, MarketScreen.lua).
 CLOSE_SCREENS = frozenset({"Store", "SellTraitMenu", "Market"})
 CLOSE_SETTLE_FRAMES = 10  # 0.5 s: a frame this soon after an Esc may predate it (review: a second Esc pauses)
+MAX_CLOSE_RETRIES = 10    # Esc sent to a shop that never closed, before the run stops
 
 
 def overlay_response(screens) -> str:
@@ -230,7 +231,9 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
         stall_place, stall_since = None, time.monotonic()
         dialog_clicks = 0
         closed_at = None  # bridge frame of the last Esc on a shop screen
-        shop_closes = 0    # shop screens closed during this room visit
+        shop_closes = 0    # shop openings closed during this room visit
+        shop_open = False  # an Esc was sent and the shop has not been seen closed since
+        close_retries = 0  # further Esc to the same opening
         visit_room = None  # (name, depth) of the room being visited
         tried_npcs: dict = {}
         while True:
@@ -251,6 +254,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                 visit_room = (room.get("name"), room.get("depth"))
                 failed_doors.pop(room.get("name"), None)
                 shop_closes = 0
+            if not set(o.get("screens") or ()) & CLOSE_SCREENS:
+                shop_open = False
             if room.get("name") == "D_Hub" and o.get("screen") != "LoadScreen" and not hero.get("dead"):
                 _run_log(rec, "milestones", event="styx_hub_reached", room="D_Hub", depth=room.get("depth"),
                          episode=episode, runs_started=runs_started, speed=a.speed, counts_as_milestone=a.speed == 1.0)
@@ -457,6 +462,16 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                         continue
                     macro.close_screen()
                     closed_at = frame
+                    if shop_open:
+                        # The same opening on a fresh frame: the Esc was missed.
+                        # Retried, not charged as a reopening (review), but
+                        # bounded on its own.
+                        close_retries += 1
+                        if close_retries >= MAX_CLOSE_RETRIES:
+                            print("a shop does not close in", room.get("name"), "; stopping", flush=True)
+                            break
+                        continue
+                    shop_open, close_retries = True, 0
                     shop_closes += 1
                     if shop_closes > 1:
                         # Reopened in the same visit (a pickup or door approach

@@ -323,8 +323,8 @@ def test_the_run_loop_closes_a_shop_once_never_on_a_stale_frame(monkeypatch, tmp
 def test_a_shop_opened_once_per_visit_never_ends_the_run(monkeypatch, tmp_path):
     # Review (Codex): the budget keyed by room name outlived the visit.
     # First visit: opened six times (five reopenings use five of six tries);
-    # then the House; second visit: opened twice. Carried over, the second
-    # visit's one reopening would make six and end the run.
+    # then the House; second visit: six again. Carried over, the budget or the
+    # free first close would reach six and end the run.
     frames, f = [], 0
 
     def visit(times):
@@ -337,9 +337,9 @@ def test_a_shop_opened_once_per_visit_never_ends_the_run(monkeypatch, tmp_path):
     visit(6)
     f += 100
     frames.append((f, _scene("DeathArea", None, [])))
-    visit(2)
+    visit(6)
     calls, printed = _run_loop_on(monkeypatch, tmp_path, frames)
-    assert calls.count("esc") == 8
+    assert calls.count("esc") == 12
     assert not any("keeps opening" in line for line in printed)
 
 
@@ -353,3 +353,20 @@ def test_a_shop_reopened_again_and_again_in_one_visit_ends_the_room(monkeypatch,
     # The first close is free; six reopenings use the door budget.
     assert calls.count("esc") == 7
     assert any("keeps opening" in line for line in printed)
+
+
+def test_a_missed_esc_is_retried_without_spending_the_door_budget(monkeypatch, tmp_path):
+    # Review (Codex): a fresh frame still showing the same shop is a missed
+    # Esc, not a reopening.
+    shop, clear = _scene("A_Combat24", 8, ["Store"]), _scene("A_Combat24", 8, [])
+    frames = [(100 * k, shop) for k in range(1, 8)] + [(900, clear), (1000, clear)]
+    calls, printed = _run_loop_on(monkeypatch, tmp_path, frames)
+    assert calls.count("esc") == 7
+    assert not any("stopping" in line and "shop" in line for line in printed)
+
+
+def test_a_shop_that_never_closes_stops_the_run(monkeypatch, tmp_path):
+    shop = _scene("A_Combat24", 8, ["Store"])
+    calls, printed = _run_loop_on(monkeypatch, tmp_path, [(100 * k, shop) for k in range(1, 20)])
+    assert calls.count("esc") == 11  # the first Esc and ten retries
+    assert any("does not close" in line for line in printed)
