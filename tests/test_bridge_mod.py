@@ -1009,4 +1009,4 @@ def test_run_characters_are_exported_in_a_run_and_not_in_the_house(lua):
     if obs.inRun:
         assert obs.npcs is not None and len(obs.npcs) == 1
         row = obs.npcs[1]
-        assert (row.name, row.x, row.y, row.usePrompt) == ("NPC_Sisyphus_01", 5000, 4950, False)
+        assert (row.name, row.x, row.y, row.usePrompt) == (None, 5000, 4950, False)  # no internal name

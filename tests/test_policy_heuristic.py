@@ -557,3 +557,13 @@ def test_meg_beam_dashes_through_up_close_and_walks_across_far_away():
     assert policy.act(obs(200, 0.2))[1] == IDLE  # once per wind-up
     far = HeuristicPolicy().act(obs(800))
     assert far[1] == IDLE and far[0] in (3, 7)  # across the line
+
+
+def test_keeps_circling_meg_through_the_beam_volleys():
+    policy = HeuristicPolicy()
+    o = scene((800, 0))
+    o["enemies"][0].update(id=1, name="Harpy", boss=True, windup={"name": "FuryBeamCharge", "ago": 0.3})
+    policy.act(o)
+    o["enemies"][0].update(x=300, windup=None)  # the pose ends as the volleys start
+    moves = [int(policy.act(o)[0]) for _ in range(10)]
+    assert all(m in (3, 7) for m in moves)  # circling, not standing in line

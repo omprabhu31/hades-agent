@@ -211,6 +211,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
         macro = Macro(bridge, c, bounds)
         stall_place, stall_since = None, time.monotonic()
         dialog_clicks = 0
+        tried_npcs: dict = {}
         while True:
             if not running_game_pids():
                 print("Hades exited; stopping", flush=True)
@@ -438,10 +439,19 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end) -> int:
                 hx, hy = macro.hero_xy()
                 npcs = o.get("npcs") or []
                 if npcs:
-                    # The mod's in-run character rows: walk up and talk.
-                    npc = min(npcs, key=lambda n: math.hypot(n["x"] - (hx or 0), n["y"] - (hy or 0)))
-                    print("story room: talking to", npc.get("name"), flush=True)
-                    macro.seek_conversation(npc["x"], npc["y"], timeout=12)
+                    # The mod's in-run character rows: one with a drawn prompt
+                    # first, then ones not yet tried in this room, nearest
+                    # first (review: Bouldy can be nearer than Sisyphus).
+                    key = (room.get("name"), room.get("depth"))
+                    tried = tried_npcs.setdefault(key, set())
+
+                    def rank(n):
+                        return (not n.get("usePrompt"), n.get("id") in tried,
+                                math.hypot(n["x"] - (hx or 0), n["y"] - (hy or 0)))
+                    npc = min(npcs, key=rank)
+                    print("story room: approaching character", npc.get("id"), flush=True)
+                    if not macro.seek_conversation(npc["x"], npc["y"], timeout=12):
+                        tried.add(npc.get("id"))
                 else:
                     exit_door = min(doors, key=lambda d: math.hypot(d["x"] - (hx or 0), d["y"] - (hy or 0)))
                     print("story room: seeking the character", flush=True)

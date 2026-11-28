@@ -684,10 +684,11 @@ function Sections.runCharacters(obs, info, run)
   local prompts = (ScreenAnchors or {}).UsePrompts or {}
   local rows = {}
   for id, unit in pairs(ActiveEnemies or {}) do
-    if unit.Groups and Contains(unit.Groups, "NPCs") and IsAlive({ Id = id }) then
+    if unit.Groups and Contains(unit.Groups, "NPCs") and IsAlive({ Id = id }) and not unit.IsInvisible then
+      -- Position and drawn prompt only: the internal name can reveal a
+      -- character the game still labels "? ? ?" (Patroclus; review).
       local row = houseObject(id)
       if row then
-        row.name = GetGenusName(unit)
         row.usePrompt = prompts[id] ~= nil
         rows[#rows + 1] = row
       end

@@ -51,6 +51,10 @@ _BOSS_ROOM_REACH = {"EnemyWretchCasterAttackCharge": 1200}
 _BEAM_CUES = {"FuryBeamCharge"}
 _BEAM_REACH = 1200
 _BEAM_DASH_THROUGH = 280  # a dash this close ends past her
+# The pose ends when the volleys start: 15 volleys 0.25 s apart, each
+# re-aimed at the hero (EnemyAI.lua), so keep circling her for about 4 s
+# while still swinging (review).
+_BEAM_VOLLEY_DECISIONS = 40
 _WHIRL_RADIUS = {
     # No Hydra slam entry: its wind-up pose is an idle animation (WeaponData.lua:7403),
     # so the mod never exports one (review 026).
@@ -213,6 +217,8 @@ class HeuristicPolicy:
         self._previous_move = 0
         self._walk_cue: tuple | None = None
         self._bolt_origins: dict = {}
+        self._beam_left = 0
+        self._beam_from: tuple | None = None
         self._strafe_side = 1
         self._strafed = False
         self._skirt: tuple[int, tuple[float, float]] | None = None  # (sense, zone) while going round a plate
@@ -390,6 +396,8 @@ class HeuristicPolicy:
         self._note_stall(cue, position)
         away = (aim + _HALF_TURN) % AIM_SECTORS
         spent = self._dodge_cue is not None and self._dodge_cue[0] == cue and age >= self._dodge_cue[1]
+        self._beam_left = _BEAM_VOLLEY_DECISIONS  # the volleys follow the pose (review)
+        self._beam_from = (enemy.get("id"), enemy.get("name"))
         if (not spent and distance <= _BEAM_DASH_THROUGH and not self._dash_wait
                 and self._previous_button != DASH and self._dash_clear(aim, landing)):
             self._dodge_cue = cue, age, aim + 1
@@ -654,6 +662,12 @@ class HeuristicPolicy:
         elif distance > config.preferred_max or not facing_target:
             # Movement turns Zagreus if his body is still facing away.
             movement = toward
+        elif self._beam_left > 0 and (target[3].get("id"), target[3].get("name")) == self._beam_from:
+            # Meg's volleys: circle her (one sense) instead of standing in line.
+            self._beam_left -= 1
+            movement = (aim + _QUARTER_TURN * self._strafe_side) % AIM_SECTORS + 1
+            self._strafe_move = movement
+            self._strafed = True
         elif enemy_threat_class(target[3]) == "bomber" and self._attack_cooldown > 1:
             # Circle a bomber instead of standing still between swings. The
             # elite's cluster mortar fires only with the hero within 300, after
