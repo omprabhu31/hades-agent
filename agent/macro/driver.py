@@ -244,10 +244,17 @@ class Macro:
         hero = obs.get("hero") or {}
         choice, band, baseline = boon_decision(
             obs.get("boonMenu"), hero.get("traits"), hero=hero, biome=(obs.get("room") or {}).get("biome"))
+        forced = choice is None and baseline is not None
+        if forced:
+            # Every card is one the rules refuse (a Pom offering only Divine
+            # Dash, live 2026-11-28; an all-curse Chaos menu), but a boon menu
+            # cannot be closed without a pick: take the rarity-first card
+            # rather than stop the run.
+            choice = baseline
         if choice is None or choice.get("x") is None or choice.get("y") is None:
             return None
         self.click_ui(choice["x"], choice["y"])
-        return {**choice, "band": band, "rarity_first": baseline}
+        return {**choice, "band": band, "rarity_first": baseline, "forced": forced}
 
     def use_interactable(self, kind: str, *, approach: bool = True) -> bool:
         """Approach a ready fountain or cure pool and use its visible prompt."""

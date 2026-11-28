@@ -451,3 +451,18 @@ def test_planned_walk_follows_a_walked_trail_round_a_wall_the_graph_crosses(monk
     assert macro.walk_planned(625, 275, radius=30)
     assert position == [625, 275]
     assert not any(250 <= x <= 300 and y > 100 for x, y in tried)  # never tried the wall
+
+
+def test_a_menu_of_refused_cards_still_gets_a_pick():
+    # Live 2026-11-28 (eval-bc-v11b): a Pom offered only Divine Dash, the rules
+    # refuse it, and the run stopped; the menu cannot be closed without a pick.
+    macro = Macro.__new__(Macro)
+    dash = {"name": "AthenaRushTrait", "rarity": "Common", "x": 955, "y": 370, "index": 1}
+    macro.obs = lambda: {"boonMenu": {"subject": "StackUpgrade", "options": [dash]}, "hero": {}, "room": {}}
+    clicks = []
+    macro.click_ui = lambda x, y: clicks.append((x, y))
+    picked = macro.pick_boon()
+    assert clicks == [(955, 370)] and picked["forced"] and picked["band"] is None
+    attack = {"name": "ZeusWeaponTrait", "rarity": "Common", "x": 955, "y": 590, "index": 2}
+    macro.obs = lambda: {"boonMenu": {"subject": "StackUpgrade", "options": [dash, attack]}, "hero": {}, "room": {}}
+    assert macro.pick_boon()["forced"] is False and clicks[-1] == (955, 590)  # the rules still choose when they can
