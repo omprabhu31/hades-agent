@@ -7,7 +7,8 @@ import time
 from agent.input import Action
 
 from . import walkgraph
-from .rules import boon_decision, choose_door, forced_choice, detour_points, door_route, ui_to_window, world_dir_to_movement
+from .rules import _SECTORS, boon_decision, choose_door, forced_choice, detour_points, door_route, ui_to_window, \
+    world_dir_to_movement
 
 
 class MacroError(RuntimeError):
@@ -30,6 +31,18 @@ def ring_points(tx: float, ty: float, hx: float, hy: float, radius: float = 320.
     points = [(tx + radius * math.cos(2 * math.pi * k / count), ty + radius * math.sin(2 * math.pi * k / count))
               for k in range(count)]
     return sorted(points, key=lambda p: (p[0] - hx) ** 2 + (p[1] - hy) ** 2)
+
+
+def _off_traps(movement: str | None, obs: dict, hx: float, hy: float) -> str | None:
+    """The movement to send, kept off armed plates and axe sweeps in view by
+    the navigator's final guard (review: a stall sidestep, or an 8-way step
+    off a checked line, entered a plate's trigger). None: stand."""
+    zones = walkgraph.trap_zones(obs)
+    if movement is None or not zones:
+        return movement
+    from agent.env.navigation import _keep_off_traps  # local: agent.env imports agent.macro
+    sector = _keep_off_traps(_SECTORS.index(movement) + 1, (hx, hy), zones)
+    return _SECTORS[sector - 1] if sector else None
 
 
 def collectable_pickups(obs: dict) -> list[dict]:
@@ -137,14 +150,14 @@ class Macro:
                         # Sidestep 90 degrees, alternating sides on repeated stalls.
                         sign = 1 if (stalls % 2 == 0) else -1
                         side = world_dir_to_movement(-sign * (y - hy), sign * (x - hx))
-                        self.c.apply(Action(movement=side))
-                        time.sleep(0.3)
+                        self.c.apply(Action(movement=_off_traps(side, obs, hx, hy)))
+                        time.sleep(max(0.0, min(0.3, deadline - time.monotonic())))
                         stalls += 1
                         stall_t = time.monotonic()
                 else:
                     stall_t = time.monotonic()
                 last_d = dist
-                self.c.apply(Action(movement=world_dir_to_movement(x - hx, y - hy)))
+                self.c.apply(Action(movement=_off_traps(world_dir_to_movement(x - hx, y - hy), obs, hx, hy)))
                 time.sleep(0.05)
             return False
         finally:
@@ -337,7 +350,12 @@ class Macro:
             return False
         edges = walkgraph.load().get(room) or {}
         deadline = time.monotonic() + total_timeout
-        if self._walk_trail(room, x, y, radius, deadline):
+        # The trail gets half the budget when the graph has a route to fall
+        # back on, all of it when not (review: half cut a 1.1 s trail at 1.0 s
+        # with no graph route).
+        graph_route = walkgraph.plan(edges, hx, hy, x, y, spacing=walkgraph.CELL,
+                                     blocked=walkgraph.hazard_cells(self.obs()))
+        if self._walk_trail(room, x, y, radius, deadline, share=TRAIL_SHARE if graph_route else 1.0):
             return True
         for _ in range(MAX_REPLANS):
             hx, hy = self.hero_xy()
@@ -382,7 +400,8 @@ class Macro:
                 return False
         return False
 
-    def _walk_trail(self, room: str, x: float, y: float, radius: float, deadline: float) -> bool:
+    def _walk_trail(self, room: str, x: float, y: float, radius: float, deadline: float,
+                    share: float = TRAIL_SHARE) -> bool:
         """Follow a stretch of the hero's own walked trail towards (x, y), as
         the combat navigator does. Live 2026-11-28 (A_Combat08A): the cell
         graph linked across a low wall in front of the east door, the door
@@ -403,15 +422,19 @@ class Macro:
         # in A_Combat03 used the whole 25 s; the graph reached it in 2 s).
         # Stretches that stalled earlier in this room visit are not offered
         # again (review: take_door retries re-picked the same stalled stretch).
-        failed = self.__dict__.setdefault("_failed_trail_anchors", {}).setdefault(
-            (room, here.get("depth")), set())
+        visit = (room, here.get("depth"))
+        if self.__dict__.get("_trail_visit") != visit:
+            # A new room visit (the Macro lives for the whole session):
+            # forget stalls from earlier visits (review).
+            self._trail_visit, self._failed_trail_anchors = visit, set()
+        failed = self._failed_trail_anchors
         route = walkgraph.trail_route(trails, (hx, hy), (x, y), goal_radius=max(radius, 120.0),
                                       blocked=walkgraph.hazard_cells(obs), reverse=reverse, avoid_anchors=failed,
                                       max_length=TRAIL_STRETCH * math.dist((hx, hy), (x, y)) + TRAIL_SLACK)
         if not route:
             return False
         anchor = walkgraph.cell(*route[0])
-        trail_deadline = time.monotonic() + TRAIL_SHARE * max(0.0, deadline - time.monotonic())
+        trail_deadline = time.monotonic() + share * max(0.0, deadline - time.monotonic())
         # The saved trail is already thinned to about 40 units: every point is
         # a leg, so no corner is cut (review); the anchor is skipped when the
         # hero is already on it.
@@ -426,7 +449,8 @@ class Macro:
             # clear samples passed 95 from a plate), and its cells are free of
             # hazards that armed since the route was chosen (review).
             now = self.obs()
-            if any(c in walkgraph.hazard_cells(now) for c in walkgraph.cells_on_segment(a, b)):
+            hazards = walkgraph.hazard_cells(now)
+            if any(c in hazards for c in walkgraph.cells_on_segment(a, b)):
                 return False
             return all(walkgraph._segment_gap((zx, zy), a, b) > zr for zx, zy, zr in walkgraph.trap_zones(now))
 

@@ -566,6 +566,12 @@ def test_a_stalled_trail_leaves_the_graph_time_and_is_not_offered_again(monkeypa
     clock[0] = 100.0
     assert macro.walk_planned(625, 400, radius=30, total_timeout=25.0)
     assert len(trail_tries) == first  # the stalled stretch was not chosen again this visit
+    # A later visit (another depth) may use it again (review).
+    macro.obs = lambda: {"room": {"name": "Room", "biome": "Tartarus", "depth": 9}}
+    position[:] = [25.0, 400.0]
+    clock[0] = 200.0
+    macro.walk_planned(625, 400, radius=30, total_timeout=25.0)
+    assert len(trail_tries) > first
 
 
 def test_every_saved_trail_point_is_a_leg_so_corners_are_not_cut(monkeypatch):
@@ -608,3 +614,64 @@ def test_a_hazard_armed_on_the_next_leg_stops_the_trail(monkeypatch):
                         lambda obs: {driver.walkgraph.cell(200.0, 0.0)} if position[0] >= 120 else set())
     assert not macro._walk_trail("Room", 400.0, 0.0, 30.0, 25.0)
     assert max(x for x, _ in went) < 200
+
+
+def test_walk_to_never_sends_a_step_or_sidestep_into_an_armed_plate(monkeypatch):
+    # Review (Codex): a stall sidestep crossed a plate; an 8-way step off the
+    # checked line entered the trigger.
+    import agent.macro.driver as driver
+    from agent.input import Action
+    from agent.macro.rules import _SECTORS
+    plate = (0.0, 120.0)  # south of the hero; the target is east, past a wall
+    obs = {"hero": {"x": 0.0, "y": 0.0}, "traps": [{"name": "SpikeTrap", "x": plate[0], "y": plate[1],
+                                                   "disabled": False}]}
+    macro = Macro.__new__(Macro)
+    macro.obs = lambda: obs
+    sent = []
+
+    class C:
+        def apply(self, action):
+            sent.append(action.movement)
+
+        def tap(self, *a, **k):
+            pass
+
+    macro.c = C()
+    clock = [0.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(driver.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + max(s, 0.05)))
+    assert not macro.walk_to(500.0, 0.0, radius=30, timeout=3.0)  # a wall: he never moves, so he sidesteps
+    assert Action is not None and "down" not in sent  # the sidestep towards the plate was never sent
+    for movement in filter(None, sent):
+        k = _SECTORS.index(movement)
+        import math
+        end = (70 * math.cos(k * math.pi / 4), -70 * math.sin(k * math.pi / 4))
+        assert math.dist(end, plate) > 100, movement
+
+
+def test_a_trail_gets_the_whole_budget_when_the_graph_has_no_route(monkeypatch):
+    # Review (Codex): half the budget cut a 1.1 s trail at 1.0 s with no graph
+    # route to fall back on.
+    import agent.macro.driver as driver
+    trail = [(0.0, 0.0)] + [(float(x), 0.0) for x in range(40, 401, 40)]
+    position = [0.0, 0.0]
+    clock = [0.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+
+    def walk_to(x, y, radius=90.0, timeout=10.0, until=None):
+        clock[0] += 0.2
+        if clock[0] > 100.0 + 2.0:
+            return False
+        position[:] = [x, y]
+        return True
+
+    macro = Macro.__new__(Macro)
+    macro.obs = lambda: {"room": {"name": "Room", "biome": "Tartarus"}}
+    monkeypatch.setattr(driver.walkgraph, "load", lambda: {"Room": {}})  # no graph route
+    monkeypatch.setattr(driver.walkgraph, "load_trails", lambda: {"Room": [trail]})
+    macro.hero_xy = lambda: tuple(position)
+    macro.walk_to = walk_to
+    clock[0] = 100.0
+    # The route ends within 120 of the goal: seven legs and the approach at
+    # 0.2 s each, 1.6 s, more than half the 2 s budget but within all of it.
+    assert macro.walk_planned(400.0, 0.0, radius=30, total_timeout=2.0)
