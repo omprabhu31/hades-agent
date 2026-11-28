@@ -69,7 +69,7 @@ def _direction(sector: int) -> tuple[float, float]:
 
 
 SAFE_STEP = 70.0  # a decision's walk, with boons, plus a margin
-GUARD_MARGIN = 10.0  # walkgraph's trap zones carry 10 of margin over the trigger
+GUARD_MARGIN = walkgraph.TRAP_MARGIN  # trap zones carry this margin over the true trigger
 
 
 def _keep_off_traps(move: int, position: tuple[float, float], zones: list) -> int:
@@ -100,9 +100,19 @@ def _keep_off_traps(move: int, position: tuple[float, float], zones: list) -> in
             dx, dy = _direction(sector)
             return math.hypot(position[0] + dx * SAFE_STEP - tx, position[1] + dy * SAFE_STEP - ty)
 
-        here = math.hypot(position[0] - tx, position[1] - ty)
-        if out(move - 1) > here:
+        def legal(sector: int) -> bool:
+            # Ends outside every true trigger, not just further from this one
+            # (review 028: stepping off one plate onto the next).
+            dx, dy = _direction(sector)
+            x, y = position[0] + dx * SAFE_STEP, position[1] + dy * SAFE_STEP
+            return all(math.hypot(x - zx, y - zy) > radius for zx, zy, radius in zones)
+
+        if legal(move - 1):
             return move
+        for turn in (1, -1, 2, -2, 3, -3, 4):
+            sector = (move - 1 + turn) % AIM_SECTORS
+            if legal(sector):
+                return sector + 1
         return max(range(AIM_SECTORS), key=out) + 1
     if not inside(move - 1):
         return move  # a clear step

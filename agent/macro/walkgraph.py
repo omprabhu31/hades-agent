@@ -73,6 +73,7 @@ def trap_zones(obs: dict) -> list[tuple[float, float, float]]:
 
 
 PLATE_TRIGGER = 110.0  # SpikeTrap AIAttackDistance 100, plus a margin
+TRAP_MARGIN = 10.0     # planning margin carried by every trap zone over its true trigger
 AXE_SWEEP = 160.0
 
 

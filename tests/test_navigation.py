@@ -233,4 +233,22 @@ def test_inside_a_trigger_the_final_guard_only_lets_him_out():
     nav = Navigator({}, {})
     knocked_on = {"hero": {"x": 0, "y": 0}, "room": {"name": "Room"},
                   "traps": [{"name": "SpikeTrap", "x": 50, "y": 0, "disabled": False}]}
-    assert nav.adjust([EAST, IDLE, 0], knocked_on)[0] == WEST  # not deeper into it
+    move = nav.adjust([EAST, IDLE, 0], knocked_on)[0]
+    import math
+    angle = math.radians((move - 1) * 45.0)
+    end = (70 * math.cos(angle), -70 * math.sin(angle))
+    assert math.dist(end, (50, 0)) > 100  # the step gets him out, not deeper in
+    # A north command that would still end inside (86 from the plate) is turned too.
+    assert nav.adjust([NORTH, IDLE, 0], knocked_on)[0] != NORTH
+
+
+def test_the_guard_steps_off_one_plate_without_entering_the_next():
+    nav = Navigator({}, {})
+    pair = {"hero": {"x": 60, "y": 0}, "room": {"name": "Room"},
+            "traps": [{"name": "SpikeTrap", "x": 0, "y": 0, "disabled": False},
+                      {"name": "SpikeTrap", "x": 200, "y": 0, "disabled": False}]}
+    move = nav.adjust([EAST, IDLE, 0], pair)[0]
+    import math
+    angle = math.radians((move - 1) * 45.0)
+    end = (60 + 70 * math.cos(angle), -70 * math.sin(angle))
+    assert min(math.dist(end, p) for p in ((0, 0), (200, 0))) > 100

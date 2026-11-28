@@ -740,3 +740,20 @@ def test_a_swing_the_env_replaced_does_not_hold_the_attack_cooldown():
     assert policy.act(scene((200, 0)))[1] == ATTACK
     policy.note_applied_button(DASH)  # the navigator's gap dash replaced the swing
     assert policy._attack_cooldown == 0
+
+
+def test_stepping_off_one_plate_never_lands_on_the_next():
+    import math as _m
+    policy = HeuristicPolicy()
+    hero = {"x": 60.0, "y": 0.0, "angle": 0.0, "hp": 50}
+    plates = [(0.0, 0.0), (200.0, 0.0)]
+    traps = [{"name": "SpikeTrap", "x": x, "y": y, "disabled": False} for x, y in plates]
+    for _ in range(6):
+        move = int(policy.act({"hero": dict(hero), "enemies": [{"x": 900.0, "y": 0.0}], "traps": traps})[0])
+        if move:
+            a = _m.radians((move - 1) * 45.0); hero["angle"] = (move - 1) * 45.0
+            hero["x"] += 50 * _m.cos(a); hero["y"] -= 50 * _m.sin(a)
+        nearest = min(_m.hypot(hero["x"] - x, hero["y"] - y) for x, y in plates)
+        if nearest > 100:
+            break
+    assert min(_m.hypot(hero["x"] - x, hero["y"] - y) for x, y in plates) > 100  # off both, not ping-ponging

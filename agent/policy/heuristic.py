@@ -615,12 +615,26 @@ class HeuristicPolicy:
 
         walled = self._failed_moves if self._walk_cue is not None else set()
         if inside(*position):
+            # Stepping off: a step is legal only if it ends outside every
+            # plate's true trigger (zone radius minus the planning margin), so
+            # stepping off one cannot land on the next (review 028: a
+            # ping-pong between two plates). The asked-for step if legal, else
+            # the legal step nearest it (or nearest straight away), else the
+            # step that gets furthest from this plate.
+            def legal(sector):
+                x, y = step(sector)
+                return all(math.hypot(x - zx, y - zy) > radius - walkgraph.TRAP_MARGIN for zx, zy, radius in zones)
+
             tx, ty, _ = min(zones, key=lambda t: math.hypot(position[0] - t[0], position[1] - t[1]) - t[2])
             away = aim_sector(math.atan2(-(position[1] - ty), position[0] - tx))
-            options = [(away + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2)]
-            for sector in options:
-                if sector + 1 not in walled and not inside(*step(sector)):
+            heading = movement - 1 if movement else away
+            if movement and movement not in walled and legal(movement - 1):
+                return movement
+            for turn in (0, 1, -1, 2, -2, 3, -3, 4):
+                sector = (heading + turn) % AIM_SECTORS
+                if sector + 1 not in walled and legal(sector):
                     return sector + 1
+            options = [(away + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2)]
             return next((sector + 1 for sector in options if sector + 1 not in walled), away + 1)
         if self._skirt is not None:
             away_from = math.hypot(position[0] - self._skirt[1][0], position[1] - self._skirt[1][1])
