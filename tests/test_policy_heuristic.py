@@ -851,3 +851,73 @@ def test_a_short_step_keeps_a_certified_exit_instead_of_reversing():
         if min(_m.hypot(hero["x"] - x, hero["y"] - y) for x, y in plates) > 100:
             break
     assert min(_m.hypot(hero["x"] - x, hero["y"] - y) for x, y in plates) > 100, hero
+
+
+def _walk_out_of_triangle(start, strides, side=190.0):
+    """Policy and navigator together, walking the given stride pattern; returns
+    (entered a plate not started in, out of every plate)."""
+    import math as _m
+    from agent.env.navigation import Navigator
+    plates = [(0.0, 0.0), (side, 0.0), (side / 2, side * _m.sqrt(3) / 2)]
+    traps = [{"name": "SpikeTrap", "x": x, "y": y, "disabled": False} for x, y in plates]
+    policy, nav = HeuristicPolicy(), Navigator({}, {})
+    hero = {"x": start[0], "y": start[1], "angle": 0.0, "hp": 50}
+    started = {i for i, (x, y) in enumerate(plates) if _m.hypot(start[0] - x, start[1] - y) <= 100}
+    for k in range(12):
+        obs = {"hero": dict(hero), "enemies": [{"x": 900.0, "y": 90.0}], "traps": traps, "room": {"name": "R"}}
+        move = int(nav.adjust(policy.act(obs), obs, frame=2 * k)[0])
+        if move:
+            a = _m.radians((move - 1) * 45.0); hero["angle"] = (move - 1) * 45.0
+            stride = strides[k % len(strides)]
+            hero["x"] += stride * _m.cos(a); hero["y"] -= stride * _m.sin(a)
+        if any(_m.hypot(hero["x"] - x, hero["y"] - y) <= 100 for i, (x, y) in enumerate(plates) if i not in started):
+            return True, False
+        if min(_m.hypot(hero["x"] - x, hero["y"] - y) for x, y in plates) > 100:
+            return False, True
+    return False, False
+
+
+def test_a_short_step_then_a_normal_one_does_not_reach_the_next_plate():
+    # Review 028 (Antigravity): an east way out certified for 76 was kept
+    # after a 35-unit step, and the next 55-unit step entered the plate at 190.
+    for strides in ((35, 55), (55, 35), (35,), (55,)):
+        assert _walk_out_of_triangle((30.0, 55.0), strides) == (False, True), strides
+
+
+def test_a_way_out_that_never_meets_the_next_plate_beats_a_quick_one_that_nearly_does():
+    # Review 028 (Antigravity): north-east left at 54 but met the plate at 190
+    # at 58, so a 60-unit stride landed on it; south-west leaves at 75 and
+    # never meets another plate.
+    for strides in ((60,), (55,), (35,), (35, 55)):
+        assert _walk_out_of_triangle((55.0, 74.85), strides) == (False, True), strides
+
+
+def test_a_kept_way_out_ends_once_he_is_off_the_true_trigger_or_dashes():
+    policy = HeuristicPolicy()
+    traps = [{"name": "SpikeTrap", "x": 0.0, "y": 0.0, "disabled": False}]
+    # 105 from the plate: inside the planning margin, outside the true trigger.
+    policy._exit.update(sector=4, robust=True)
+    policy.act({"hero": {"x": 105.0, "y": 0.0, "angle": 0.0, "hp": 50}, "enemies": [{"x": 900.0, "y": 0.0}],
+                "traps": traps})
+    assert not policy._exit
+    policy._exit.update(sector=4, robust=True)
+    policy.note_applied_button(DASH)  # the navigator's gap dash
+    assert not policy._exit
+    policy = HeuristicPolicy()  # a fresh dash charge
+    policy.act(scene((50, 0)))
+    policy._exit.update(sector=4, robust=True)
+    assert policy.act(scene((50, 0), hp=30))[1] == DASH  # its own dodge after a hit
+    assert not policy._exit
+
+
+def test_the_navigator_drops_a_kept_way_out_on_a_dash_or_a_new_room():
+    from agent.env.navigation import Navigator
+    on_plate = {"hero": {"x": 60.0, "y": 0.0}, "room": {"name": "R"},
+                "traps": [{"name": "SpikeTrap", "x": 0, "y": 0, "disabled": False}]}
+    nav = Navigator({}, {})
+    nav._exit_state.update(sector=4, robust=True)
+    nav.adjust([1, DASH, 0], on_plate, frame=0)
+    assert not nav._exit_state
+    nav._exit_state.update(sector=4, robust=True)
+    nav.adjust([1, IDLE, 0], {**on_plate, "room": {"name": "S"}, "traps": []}, frame=2)
+    assert not nav._exit_state

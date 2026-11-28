@@ -250,8 +250,18 @@ def test_the_guard_steps_off_one_plate_without_entering_the_next():
     move = nav.adjust([EAST, IDLE, 0], pair)[0]
     import math
     angle = math.radians((move - 1) * 45.0)
-    end = (60 + 70 * math.cos(angle), -70 * math.sin(angle))
-    assert min(math.dist(end, p) for p in ((0, 0), (200, 0))) > 100
+    # Whatever the stride (one frame, two, a speed boon), walking that way
+    # leaves the first plate within two decisions and never meets the second
+    # (review 028: a way safe for one stride length only met the next plate).
+    for strides in ((35, 35, 35), (35, 55), (55, 55), (70, 70), (35, 70)):
+        x = y = travelled = 0.0
+        for stride in strides:
+            travelled += stride
+            x, y = 60 + travelled * math.cos(angle), -travelled * math.sin(angle)
+            assert math.dist((x, y), (200, 0)) > 100, (move, strides)
+            if math.dist((x, y), (0, 0)) > 100:
+                break
+        assert math.dist((x, y), (0, 0)) > 100, (move, strides)
 
 
 def test_the_guard_checks_the_whole_step_past_a_second_plate():

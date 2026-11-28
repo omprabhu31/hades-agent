@@ -25,10 +25,6 @@ _PLATE_TRIGGER = 110.0  # SpikeTrap AIAttackDistance 100, plus a margin
 _AXE_SWEEP = 160.0
 SKIRT_COMMIT = 6        # decisions spent going round after a detected loop
 _STEP = 60.0            # a decision's walk (~50 units) plus a margin
-_SHORT_STEP = 35.0      # the shortest walk a decision covers: escaping a zone is judged by it (review 028)
-_EXIT_RUN_LIMIT = 300.0  # a kept way out is certified up to this far
-_EXIT_MARGIN = 1.0      # a kept way out must end short of the next trigger, never on its edge
-_WALK_STEP = 55.0       # a decision's walk (two frames at ~27 units each, plus a margin): the fallback's first test (review 028)
 
 # Visible charge poses and their approximate reach. The ranges are starting
 # points for live checks, based on the attacks in docs/knowledge/enemies_bosses.md.
@@ -246,7 +242,7 @@ class HeuristicPolicy:
         self._skirt: tuple[int, tuple[float, float]] | None = None  # (sense, zone) while going round a plate
         self._skirt_trail: deque = deque(maxlen=8)  # positions while skirting, for loop detection
         self._skirt_commit = 0
-        self._exit: tuple | None = None  # (sector, start, certified distance) while stepping off a zone
+        self._exit: dict = {}  # a kept way off a trap zone (walkgraph.step_off)
         self._strafe_steps = 0
         self._strafe_move = 0
         self._failed_moves: set[int] = set()
@@ -295,6 +291,7 @@ class HeuristicPolicy:
         if button == DASH:
             self._dash_wait = self.config.dash_cooldown_steps
             self._reset_skirt()  # a dash bypasses the trap filter and moves him far: start afresh (review 028)
+            self._exit.clear()
         self._dash_wait = max(0, self._dash_wait - 1)
         return np.array([movement, button, aim], dtype=np.int64)
 
@@ -394,6 +391,7 @@ class HeuristicPolicy:
         if button == DASH and self._previous_button != DASH:
             self._dash_wait = self.config.dash_cooldown_steps - 1
             self._reset_skirt()  # like a dash of its own (review 028)
+            self._exit.clear()
         self._previous_button = int(button)
 
     def _note_stall(self, cue: tuple, position: tuple[float, float] | None) -> None:
@@ -610,7 +608,7 @@ class HeuristicPolicy:
         zones = walkgraph.trap_zones(obs)
         if position is None or not zones:
             self._reset_skirt()
-            self._exit = None
+            self._exit.clear()
             return movement
         if self._skirt is not None and all((z[0], z[1]) != self._skirt[1] for z in zones):
             self._reset_skirt()  # the plate it was going round is gone (disabled)
@@ -630,107 +628,24 @@ class HeuristicPolicy:
 
         walled = self._failed_moves if self._walk_cue is not None else set()
         if not inside(*position):
-            self._exit = None
+            self._exit.clear()
         if inside(*position):
-            # Stepping off: a step is legal only if it ends outside every
-            # plate's true trigger (zone radius minus the planning margin), so
-            # stepping off one cannot land on the next (review 028: a
-            # ping-pong between two plates). The asked-for step if legal, else
-            # the legal step nearest it (or nearest straight away), else the
-            # step that gets furthest from this plate.
+            # Stepping off, judged against every plate's true trigger (zone
+            # radius minus the planning margin), so that stepping off one
+            # cannot land on the next (review 028: a ping-pong between two
+            # plates). The rules are in walkgraph.step_off.
             true_zones = [(zx, zy, radius - walkgraph.TRAP_MARGIN) for zx, zy, radius in zones]
-            holding = {(zx, zy) for zx, zy, radius in true_zones
-                       if math.hypot(position[0] - zx, position[1] - zy) <= radius}
-            if self._exit is not None:
-                sector, origin, run = self._exit
-                # The next step too must stay within the certified run; it is
-                # estimated from the last step seen (review 028).
-                last = (math.dist(position, self._previous_position)
-                        if self._previous_position is not None else _WALK_STEP)
-                if math.dist(position, origin) + max(last, _SHORT_STEP) < run - _EXIT_MARGIN and sector + 1 not in walled:
-                    return sector + 1  # still on the certified way out
-                self._exit = None
-
-            def legal(sector):
-                # Out of the zones he is in after even a short walk (a decision
-                # can cover 35-50), and the whole longer step stays out of the
-                # others (review 028).
-                end = step(sector)
-                ux, uy = math.cos(sector * SECTOR_ANGLE), -math.sin(sector * SECTOR_ANGLE)
-                short = (position[0] + ux * _SHORT_STEP, position[1] + uy * _SHORT_STEP)
-                return all((math.hypot(short[0] - zx, short[1] - zy) > radius) if (zx, zy) in holding
-                           else _point_segment_distance((zx, zy), position, end) > radius
-                           for zx, zy, radius in true_zones)
-
-            def clearance(sector):
-                end = step(sector)
-                return round(min(math.hypot(end[0] - zx, end[1] - zy) - radius for zx, zy, radius in true_zones), 3)
-
             tx, ty, _ = min(zones, key=lambda t: math.hypot(position[0] - t[0], position[1] - t[1]) - t[2])
             away = aim_sector(math.atan2(-(position[1] - ty), position[0] - tx))
             heading = movement - 1 if movement else away
-            if movement and movement not in walled and legal(movement - 1):
-                return movement
-            for turn in (0, 1, -1, 2, -2, 3, -3, 4):
-                sector = (heading + turn) % AIM_SECTORS
-                if sector + 1 not in walled and legal(sector):
-                    return sector + 1
-            # No legal step: the one with the most clearance from every zone,
-            # not just this one (review 028: two plates 140-190 apart ping-
-            # ponged), preferring directions no wall has stopped.
-            # Ties go to the heading asked for.
+            # Directions no wall has stopped during this cue, the heading asked
+            # for first; all of them if every one has been stopped.
             order = [(heading + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2, 3, -3, 4)]
             sectors = [s for s in order if s + 1 not in walled] or order
-
-            def entry(sector):
-                # How far the whole step reaches into zones he is not in
-                # (negative: it enters one).
-                end = step(sector)
-                return round(min((_point_segment_distance((zx, zy), position, end) - radius
-                                  for zx, zy, radius in true_zones if (zx, zy) not in holding),
-                                 default=math.inf), 3)
-
-            # First, steps that enter no new zone (review 028: east from the
-            # middle of one plate into the next tied with north); the most
-            # clearance among those; else the shallowest entry.
-            # A real walk (50) that leaves the zones he is in and stays out of
-            # the others comes first, even if the long planning stride would
-            # graze another plate (review 028: a three-plate pocket kept him
-            # walking east-west on one plate).
-            def walk_end(sector):
-                ux, uy = math.cos(sector * SECTOR_ANGLE), -math.sin(sector * SECTOR_ANGLE)
-                return position[0] + ux * _WALK_STEP, position[1] + uy * _WALK_STEP
-
-            def walk_clear(sector):
-                end = walk_end(sector)
-                return all((math.hypot(end[0] - zx, end[1] - zy) > radius) if (zx, zy) in holding
-                           else _point_segment_distance((zx, zy), position, end) > radius
-                           for zx, zy, radius in true_zones)
-
-            def walk_clearance(sector):
-                end = walk_end(sector)
-                return round(min(math.hypot(end[0] - zx, end[1] - zy) - radius for zx, zy, radius in true_zones), 3)
-
-            def free_run(sector, limit=_STEP):
-                # How far the ray stays out of every other trigger, up to the
-                # long stride for ranking: a heading that meets the next plate
-                # just past 50 must not beat one that never meets it (review 028).
-                direction = (math.cos(sector * SECTOR_ANGLE), -math.sin(sector * SECTOR_ANGLE))
-                others = [z for z in true_zones if (z[0], z[1]) not in holding]
-                return round(walkgraph.ray_free_distance(position, direction, others, limit), 3)
-
-            out = [s for s in sectors if walk_clear(s)]
-            if out:
-                best = max(out, key=lambda s: (free_run(s), walk_clearance(s)))
-                # Certified for its free run: kept until he is out or has
-                # walked that far (review 028: a 35-unit step stopped halfway
-                # and the next decision reversed).
-                self._exit = (best, position, free_run(best, _EXIT_RUN_LIMIT))  # the real free distance
-                return best + 1
-            fresh = [s for s in sectors if entry(s) > 0]
-            if fresh:
-                return max(fresh, key=clearance) + 1
-            return max(sectors, key=entry) + 1
+            last = (math.dist(position, self._previous_position)
+                    if self._previous_position is not None else None)
+            # The rule the navigator's final guard uses too (review 028).
+            return walkgraph.step_off(position, true_zones, sectors, _STEP, self._exit, last) + 1
         if self._skirt is not None:
             away_from = math.hypot(position[0] - self._skirt[1][0], position[1] - self._skirt[1][1])
             if away_from > 450 or (self._skirt_commit == 0 and away_from > 300):

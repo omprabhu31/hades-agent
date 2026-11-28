@@ -92,6 +92,134 @@ def ray_free_distance(position: tuple[float, float], direction: tuple[float, flo
     return best
 
 
+SHORT_STEP = 35.0       # the shortest walk a decision covers
+WALK_STEP = 55.0        # a normal decision's walk (two frames at ~27 units, plus a margin)
+EXIT_RUN_LIMIT = 300.0  # how far a kept way out is certified
+EXIT_MARGIN = 1.0       # a kept way out must end short of the next trigger, never on its edge
+EXIT_LEAVE_LIMIT = 2 * WALK_STEP  # a multi-step way out leaves the plate within two decisions
+
+
+def _ray_leave(position, direction, zones) -> float:
+    """How far a ray from inside the zones runs before it is out of all of them."""
+    px, py = position
+    dx, dy = direction
+    out = 0.0
+    for zx, zy, radius in zones:
+        fx, fy = px - zx, py - zy
+        b = fx * dx + fy * dy
+        disc = b * b - (fx * fx + fy * fy - radius * radius)
+        out = max(out, -b + math.sqrt(max(disc, 0.0)))
+    return out
+
+
+def _segment_gap(p, a, b) -> float:
+    ax, ay = b[0] - a[0], b[1] - a[1]
+    length2 = ax * ax + ay * ay
+    t = 0.0 if not length2 else max(0.0, min(1.0, ((p[0] - a[0]) * ax + (p[1] - a[1]) * ay) / length2))
+    return math.dist(p, (a[0] + t * ax, a[1] + t * ay))
+
+
+def step_off(position: tuple[float, float], zones, order: list[int], long_step: float,
+             exit_state: dict | None = None, last_step: float | None = None) -> int:
+    """The 0-based sector to walk to get off the trap zones (true triggers,
+    (x, y, radius)) the hero stands in without entering another. Shared by the
+    heuristic's movement filter and the navigator's final guard (review 028:
+    two copies drifted apart). `order` lists the sectors allowed, the heading
+    asked for first; `long_step` is the longest stride planned for.
+
+    A way out is robust when no stride between the short walk and the long
+    stride can land in another zone before the hero is out: either the first
+    stride already leaves (it leaves within the short walk and the long stride
+    stays clear), or the window between leaving and meeting the next zone is
+    wider than the long stride. Strides vary (one or two frames, speed boons),
+    so a way that is safe only for one stride length can land on the next
+    plate (review 028: a 35-unit step then a 55-unit one).
+
+    In order of preference:
+    1. a robust step out on the first stride (the first such sector in `order`);
+    2. a robust way out that leaves within two decisions; the quickest wins
+       (review 028: a walk that met the next plate at 58 beat a way that never
+       met it but left at 75);
+    3. a normal walk (55) that is out, with no other zone within the long
+       stride, ranked by clearance after the walk;
+    4. any other normal walk that is out and clear, ranked by its free run up
+       to the long stride, then by clearance;
+    5. a step that enters no new zone, with the most clearance; else the
+       shallowest entry.
+    A way out from 2-4 is kept in `exit_state` while the hero is still in a
+    zone, judged afresh from where he is now (review 028: a short step stopped
+    halfway and the next decision reversed; a stale origin was trusted after
+    knockback): a robust way while it stays robust, a walk while the next
+    step (the last one seen, at least a normal walk) stays out of the others.
+    """
+    held = [z for z in zones if math.hypot(position[0] - z[0], position[1] - z[1]) <= z[2]]
+    others = [z for z in zones if z not in held]
+    if exit_state is not None and not held:
+        exit_state.clear()
+
+    def direction(sector):
+        return math.cos(sector * _SECTOR_ANGLE), -math.sin(sector * _SECTOR_ANGLE)
+
+    def point(sector, length):
+        dx, dy = direction(sector)
+        return position[0] + dx * length, position[1] + dy * length
+
+    def leave(sector):
+        return _ray_leave(position, direction(sector), held)
+
+    def free(sector, limit):
+        return ray_free_distance(position, direction(sector), others, limit)
+
+    def robust(sector):
+        out = leave(sector)
+        return free(sector, EXIT_RUN_LIMIT) > (long_step if out < SHORT_STEP else out + long_step)
+
+    if held and exit_state:
+        sector = exit_state["sector"]
+        step = max(last_step if last_step is not None else WALK_STEP, WALK_STEP)
+        if sector in order and (robust(sector) if exit_state["robust"]
+                                else free(sector, EXIT_RUN_LIMIT) > step + EXIT_MARGIN):
+            return sector
+        exit_state.clear()
+
+    for sector in order:
+        if leave(sector) < SHORT_STEP and robust(sector):
+            return sector
+
+    def commit(sector, kind):
+        if held and exit_state is not None:
+            exit_state.update(sector=sector, robust=kind)
+        return sector
+
+    wide = [s for s in order if leave(s) <= EXIT_LEAVE_LIMIT and robust(s)]
+    if wide:
+        return commit(min(wide, key=lambda s: round(leave(s), 3)), True)
+
+    def clearance(sector, length):
+        x, y = point(sector, length)
+        return round(min(math.hypot(x - zx, y - zy) - radius for zx, zy, radius in zones), 3)
+
+    walk = [s for s in order if leave(s) < WALK_STEP and free(s, WALK_STEP + 1.0) > WALK_STEP]
+    safe = [s for s in walk if free(s, long_step + 1.0) > long_step]
+    if safe:
+        return commit(max(safe, key=lambda s: clearance(s, WALK_STEP)), False)
+    if walk:
+        return commit(max(walk, key=lambda s: (round(free(s, long_step), 3), clearance(s, WALK_STEP))), False)
+
+    def entry(sector):
+        # How far the long stride reaches into zones he is not in (negative: it enters one).
+        far = point(sector, long_step)
+        return round(min((_segment_gap((zx, zy), position, far) - radius for zx, zy, radius in others),
+                         default=math.inf), 3)
+
+    fresh = [s for s in order if entry(s) > 0]
+    if fresh:
+        return max(fresh, key=lambda s: clearance(s, long_step))
+    return max(order, key=entry)
+
+
+_SECTOR_ANGLE = math.pi / 4  # agent.env.actions.SECTOR_ANGLE (eight sectors); not imported to keep walkgraph light
+
 PLATE_TRIGGER = 110.0  # SpikeTrap AIAttackDistance 100, plus a margin
 TRAP_MARGIN = 10.0     # planning margin carried by every trap zone over its true trigger
 AXE_SWEEP = 160.0

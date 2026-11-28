@@ -69,10 +69,6 @@ def _direction(sector: int) -> tuple[float, float]:
 
 
 SAFE_STEP = 70.0  # a decision's walk, with boons, plus a margin
-SHORT_STEP = 35.0  # the shortest a decision walks: leaving a zone is judged by it (review 028)
-EXIT_RUN_LIMIT = 300.0  # a kept way out is certified up to this far
-EXIT_MARGIN = 1.0  # a kept way out must end short of the next trigger, never on its edge
-WALK_STEP = 55.0   # a decision's walk (two frames at ~27 units each, plus a margin): the fallback's first test
 GUARD_MARGIN = walkgraph.TRAP_MARGIN  # trap zones carry this margin over the true trigger
 
 
@@ -82,6 +78,8 @@ def _keep_off_traps(move: int, position: tuple[float, float], zones: list, exit_
     plate's trigger or an axe's sweep (review: the navigator and unstick act
     after the policy's own filter). Turns by 45 or 90 degrees, else stands."""
     if not move or not zones:
+        if exit_state is not None:
+            exit_state.clear()  # a stand or an empty view ends any kept way out (review 028)
         return move
 
     # The true trigger (plate 100, axe 150), not the policy's planning margin:
@@ -96,83 +94,14 @@ def _keep_off_traps(move: int, position: tuple[float, float], zones: list, exit_
         return any(_segment_distance((tx, ty), position, end) <= radius for tx, ty, radius in zones)
 
     holding = [z for z in zones if math.hypot(position[0] - z[0], position[1] - z[1]) <= z[2]]
-    if exit_state is not None and not holding:
-        exit_state.clear()
-    if holding and exit_state:
-        # Still inside, still within the distance the chosen way out was
-        # certified for: keep it (review 028: a short step stopped halfway,
-        # and a fresh check from there reversed).
-        # The next step too must stay within the run (estimated from the last
-        # step seen).
-        step = max(last_step if last_step is not None else WALK_STEP, SHORT_STEP)
-        if math.dist(position, exit_state["origin"]) + step < exit_state["run"] - EXIT_MARGIN:
-            return exit_state["sector"] + 1
-        exit_state.clear()
-    if holding:
-        # Already inside (a knock onto a plate): a step must take him out of
-        # the zones he is in after even a short walk, and keep the whole step
-        # out of the others (review 028); else the step with the most clearance
-        # from every zone, ties going to the requested heading.
-        held = {(z[0], z[1]) for z in holding}
-
-        def point(sector: int, length: float) -> tuple[float, float]:
-            dx, dy = _direction(sector)
-            return position[0] + dx * length, position[1] + dy * length
-
-        def legal(sector: int) -> bool:
-            far, near = point(sector, SAFE_STEP), point(sector, SHORT_STEP)
-            return all((math.hypot(near[0] - zx, near[1] - zy) > radius) if (zx, zy) in held
-                       else _segment_distance((zx, zy), position, far) > radius
-                       for zx, zy, radius in zones)
-
-        def clearance(sector: int) -> float:
-            x, y = point(sector, SAFE_STEP)
-            # Rounded: floating-point noise must not break a tie (review 028).
-            return round(min(math.hypot(x - zx, y - zy) - radius for zx, zy, radius in zones), 3)
-
-        def entry(sector: int) -> float:
-            # How far the whole step reaches into zones he is not in
-            # (negative: it enters one).
-            far = point(sector, SAFE_STEP)
-            return round(min((_segment_distance((zx, zy), position, far) - radius
-                              for zx, zy, radius in zones if (zx, zy) not in held), default=math.inf), 3)
-
+    if not holding:
+        if exit_state is not None:
+            exit_state.clear()
+    else:
+        # Already inside (a knock onto a plate): the shared step-off rule,
+        # the same one the heuristic uses (review 028).
         order = [(move - 1 + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2, 3, -3, 4)]
-        for sector in order:
-            if legal(sector):
-                return sector + 1
-        # First, steps that enter no new zone; the most clearance among those;
-        # else the shallowest entry (review 028).
-        def walk_clear(sector: int) -> bool:
-            # A real walk (50) leaves the zones he is in and stays out of the
-            # others (review 028: a three-plate pocket).
-            far = point(sector, WALK_STEP)
-            return all((math.hypot(far[0] - zx, far[1] - zy) > radius) if (zx, zy) in held
-                       else _segment_distance((zx, zy), position, far) > radius
-                       for zx, zy, radius in zones)
-
-        def walk_clearance(sector: int) -> float:
-            x, y = point(sector, WALK_STEP)
-            return round(min(math.hypot(x - zx, y - zy) - radius for zx, zy, radius in zones), 3)
-
-        others = [z for z in zones if (z[0], z[1]) not in held]
-
-        def free_run(sector: int, limit: float = SAFE_STEP) -> float:
-            # Capped at the long stride for ranking (review 028).
-            return round(walkgraph.ray_free_distance(position, _direction(sector), others, limit), 3)
-
-        out = [s for s in order if walk_clear(s)]
-        if out:
-            # Ranked by how far the ray stays out of other triggers, then by
-            # clearance at 50 (review 028).
-            best = max(out, key=lambda s: (free_run(s), walk_clearance(s)))
-            if exit_state is not None:
-                exit_state.update(sector=best, origin=position, run=free_run(best, EXIT_RUN_LIMIT))  # the real distance
-            return best + 1
-        fresh = [s for s in order if entry(s) > 0]
-        if fresh:
-            return max(fresh, key=clearance) + 1
-        return max(order, key=entry) + 1
+        return walkgraph.step_off(position, zones, order, SAFE_STEP, exit_state, last_step) + 1
     if not inside(move - 1):
         return move  # a clear step
     for turn in (1, -1, 2, -2):
@@ -254,6 +183,7 @@ class Navigator:
             self._room, self._last_position, self._route, self._suppress = room, None, [], 0
             self._failed_anchors = set()
             self._last_move, self._last_intent, self._lock_until = 0, 0, -1
+            self._exit_state.clear()
         # Motion right after a swing, dash or hit (knockback) is not walking:
         # it neither shows a wall nor proves floor.
         if hurt:
@@ -305,6 +235,7 @@ class Navigator:
                     dash = self._gap_dash(edges, position, sector, blocked, frame)
                     if dash is not None:
                         self.rerouted = True
+                        self._exit_state.clear()
                         self._last_position, self._last_frame, self._last_hp = position, frame, hp
                         self._last_intent, self._last_move = intent, 0
                         self._lock_until = frame + LOCK_FRAMES
@@ -319,6 +250,8 @@ class Navigator:
         if button != DASH:
             last_step = None if self._last_position is None else math.dist(position, self._last_position)
             applied = _keep_off_traps(applied, position, walkgraph.trap_zones(obs), self._exit_state, last_step)
+        else:
+            self._exit_state.clear()  # a dash moves him far: a kept way out no longer applies (review 028)
         self.rerouted = applied != intent
         if button != IDLE:
             self._lock_until = frame + LOCK_FRAMES
