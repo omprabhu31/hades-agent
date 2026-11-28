@@ -2103,8 +2103,8 @@ def test_a_late_key_release_neither_enters_a_trigger_nor_stops_the_walk(monkeypa
                                                                        plate, target):
     # Review (Codex): a 16.7 ms confirmed pulse at 3x released a few ms late
     # touched three 60 Hz updates (113 units) against an 86-unit guard; these
-    # came 95.0 and 89.1 from a plate on bb69ab3. Pulses above 1x now fit in
-    # one update with the release allowance.
+    # came 95.0 and 89.1 from a plate on bb69ab3. The guard now covers every
+    # 120 Hz update a pulse can touch with the release allowance (live031).
     macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=every, transport=transport,
                                 plate=plate, start=(-500.0, 0.0), updates=120.0, release_lag=release_lag)
     assert macro.walk_to(-60.0, 0.0, radius=40, timeout=5.0)

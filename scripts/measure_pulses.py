@@ -29,7 +29,7 @@ from agent.input import Action, Controller
 from agent.input.timing import wait
 from agent.input.quartz import QuartzBackend, focus_game
 
-LOG = Path("runtime/logs") / (Path("runtime/logs/CURRENT").read_text().strip() + ".jsonl")
+LOG = Path("runtime/logs/unset.jsonl")  # set in main() from runtime/logs/CURRENT
 PULSES = (0.004, 0.008, 0.0117, 0.0167, 0.025, 0.05, 0.1)
 SPEEDS = (1.0, 3.0)
 
@@ -50,6 +50,16 @@ def last_obs():
 
 
 def hero_at_rest(timeout=3.0):
+    return _require(_hero_at_rest(timeout))
+
+
+def _require(here):
+    if here is None:
+        raise RuntimeError("No hero position in the bridge log: is the game running with the mod?")
+    return here
+
+
+def _hero_at_rest(timeout=3.0):
     """Hero position once two frames 0.15 s apart agree to within 1 unit."""
     t0 = time.time()
     prev = None
@@ -83,6 +93,8 @@ def wait_ack(seq, timeout=5.0):
 
 
 def main() -> int:
+    global LOG
+    LOG = Path("runtime/logs") / (Path("runtime/logs/CURRENT").read_text().strip() + ".jsonl")
     p = argparse.ArgumentParser()
     p.add_argument("--repeats", type=int, default=20)
     p.add_argument("--diagonal", action="store_true",
