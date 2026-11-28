@@ -24,9 +24,8 @@ MAX_REPLANS = 8  # walk_planned: links dropped and paths re-planned per call
 TRAIL_STRETCH = 3.0  # walk_planned: a trail may be this many times the straight distance...
 TRAIL_SLACK = 400.0  # ...plus this much
 TRAIL_SHARE = 0.5  # walk_planned: share of the budget a trail may use before the graph is tried
-WALK_GUARD_STEP = 120.0  # walk_to: the trap guard clears this long a step (combat's guard uses 70)
-WALK_UNCHECKED = 90.0  # walk_to: units a key may carry the hero past its frame's receipt (guard step less
-#                        a margin for the game-to-reader delay and the key release)
+WALK_NEAR_TRAPS = 250.0  # walk_to: within this of a trap zone's edge, walking is in confirmed steps
+WALK_UNCHECKED = 90.0  # walk_to: units a held key may carry the hero past its frame's receipt, away from traps
 WALK_FASTEST = 760.0  # walk_to: hero units per game second at the fastest walk (540, +40% boons)
 TRAIL_FAIL_COOLDOWN = 10.0  # s: a trail leg that stalled is avoided this long, then tried again
 
@@ -48,8 +47,13 @@ def _off_traps(movement: str | None, obs: dict, hx: float, hy: float, exit_state
             exit_state.clear()  # a stand or an empty view ends a kept way off (review)
         return movement
     from agent.env.navigation import _keep_off_traps  # local: agent.env imports agent.macro
-    sector = _keep_off_traps(_SECTORS.index(movement) + 1, (hx, hy), zones, exit_state, step=WALK_GUARD_STEP)
+    sector = _keep_off_traps(_SECTORS.index(movement) + 1, (hx, hy), zones, exit_state)
     return _SECTORS[sector - 1] if sector else None
+
+
+def _near_traps(obs: dict, hx: float, hy: float) -> bool:
+    """Whether any armed trap zone in view has its edge within WALK_NEAR_TRAPS."""
+    return any(math.hypot(hx - zx, hy - zy) - zr < WALK_NEAR_TRAPS for zx, zy, zr in walkgraph.trap_zones(obs))
 
 
 def collectable_pickups(obs: dict) -> list[dict]:
@@ -132,21 +136,23 @@ class Macro:
         prompt is on screen, which can happen well outside `radius` for large
         characters such as Cerberus).
 
-        Every input is decided on a bridge frame newer than the last input's,
-        read as one message (position, frame number, speed), and passes the
-        navigator's trap guard, here clearing a WALK_GUARD_STEP (120) step from
-        that position (combat's guard clears 70).
-        A key is held only while the hero can have walked at most
-        WALK_UNCHECKED units since that frame was captured, at the fastest
-        walk and the frame's game speed; with no newer frame by then it is
-        released (reviews: releasing on every late frame made him stop and
-        re-accelerate; holding blindly, or timing from the key press rather
-        than the frame, carried him past the guard).
+        Every input is decided on a bridge frame newer than the last one acted
+        on, read as one message (position, frame number, speed), and passes
+        the navigator's trap guard (a 70-unit step from that position).
+        Near traps (a zone edge within WALK_NEAR_TRAPS) the walk goes in
+        confirmed steps: one 0.05 s game step, release, and the next decision
+        only on a frame captured after the release (two frames on), so every
+        decision starts from where the hero really is. Away from traps a key
+        is held while the hero can have walked at most WALK_UNCHECKED units
+        since the frame's receipt, then released if no newer frame came
+        (reviews: holding through late frames, timing the hold, and turning on
+        an old frame each let a move outrun the guard near a plate).
         """
         deadline = time.monotonic() + timeout
         last_d, stall_t, stalls = None, time.monotonic(), 0
         exit_state: dict = {}  # a kept way off a plate, across this walk's inputs (review)
-        seen = {"frame": None, "speed": 1.0, "hold_until": None, "hitch": None}
+        seen = {"frame": None, "speed": 1.0, "captured": time.monotonic(), "hold_until": None,
+                "hitch": None, "settle": None}
 
         def met(obs) -> bool:
             return until is not None and bool(until(obs))
@@ -155,35 +161,44 @@ class Macro:
             obs, frame, speed, captured = self._snapshot()
             if speed:
                 seen["speed"] = speed
+            settling = seen["settle"] is not None and frame is not None and seen["frame"] is not None \
+                and seen["frame"] <= frame < seen["settle"]
             # Only the same frame number is stale: a lower one is the bridge's
             # counter starting again (review).
-            if frame is not None and frame == seen["frame"]:
+            if settling or (frame is not None and frame == seen["frame"]):
                 left = None if seen["hold_until"] is None else seen["hold_until"] - time.monotonic()
                 if left is not None and left > 0:
-                    time.sleep(min(0.005, left))  # still within the checked distance: hold
+                    time.sleep(min(0.005, left))  # still within the unchecked distance: hold
                     return None
                 if seen["hold_until"] is not None:
                     self.c.apply(Action())
                     seen["hold_until"], seen["hitch"] = None, time.monotonic()  # when released
-                time.sleep(0.01)
+                time.sleep(0.005 if settling else 0.01)
                 return None
-            seen["frame"], seen["captured"] = frame, captured
+            seen["frame"], seen["captured"], seen["settle"] = frame, captured, None
             return obs
 
-        def send(movement) -> None:
+        def step(movement, obs, px, py, end) -> None:
+            """Send one input decided at (px, py) and hold it as long as is safe."""
+            tick = 0.05 / max(1.0, seen["speed"])
+            if movement is not None and _near_traps(obs, px, py):
+                # Confirmed step: one game step, release, then wait for a frame
+                # captured after the release before deciding again.
+                self.c.apply(Action(movement=movement))
+                left = min(time.monotonic() + tick, end) - time.monotonic()
+                if left > 0:
+                    time.sleep(left)
+                self.c.apply(Action())
+                seen["hold_until"] = None
+                seen["settle"] = None if seen["frame"] is None else seen["frame"] + 2
+                return
             budget = WALK_UNCHECKED / (WALK_FASTEST * max(1.0, seen["speed"]))
             hold_until = seen["captured"] + budget
             if movement is not None and time.monotonic() >= hold_until:
-                # The frame is already too old to walk on (review): stand and
-                # wait for the next one.
-                movement = None
+                movement = None  # the frame is already too old to walk on (review): stand
             self.c.apply(Action(movement=movement))
             seen["hold_until"] = None if movement is None else hold_until
-
-        def hold() -> None:
-            # One 0.05 s game step at most, and never past the checked distance.
-            limit = min(time.monotonic() + 0.05 / max(1.0, seen["speed"]),
-                        seen["hold_until"] if seen["hold_until"] is not None else deadline, deadline)
+            limit = min(time.monotonic() + tick, hold_until if movement is not None else end, end)
             left = limit - time.monotonic()
             if left > 0:
                 time.sleep(left)
@@ -208,13 +223,23 @@ class Macro:
                 hx, hy = hero.get("x"), hero.get("y")
                 if hx is None or hy is None:
                     return False
+                if seen["hold_until"] is not None and _near_traps(obs, hx, hy):
+                    # Coming near traps with a key held from open floor: stop
+                    # first, and decide from a frame after the stop (review).
+                    self.c.apply(Action())
+                    seen["hold_until"] = None
+                    seen["settle"] = None if seen["frame"] is None else seen["frame"] + 2
+                    continue
                 dist = math.hypot(x - hx, y - hy)
                 if dist <= radius:
                     return True
-                if last_d is not None and last_d - dist < 5:
+                near = _near_traps(obs, hx, hy)
+                # Confirmed steps cover less ground per decision: a wall is
+                # judged over a longer wait there.
+                if last_d is not None and last_d - dist < (2 if near else 5):
                     # The stall wait and the sidestep are game time, as the inputs are
                     # (review: at speed 3 a 0.3 s sidestep was 0.9 s of walking).
-                    if time.monotonic() - stall_t > 0.4 / max(1.0, seen["speed"]):
+                    if time.monotonic() - stall_t > (0.8 if near else 0.4) / max(1.0, seen["speed"]):
                         pot = blocking_pot(obs, hx, hy, x, y)
                         if pot is not None:
                             self.c.apply(Action(aim=self._aim_towards(hx, hy, pot["x"], pot["y"])))
@@ -239,8 +264,7 @@ class Macro:
                                 break
                             if math.hypot(x - sx, y - sy) <= radius:
                                 return True  # arrived while stepping aside (review)
-                            send(_off_traps(side, sobs, sx, sy, exit_state))
-                            hold()
+                            step(_off_traps(side, sobs, sx, sy, exit_state), sobs, sx, sy, min(side_end, deadline))
                         stalls += 1
                         stall_t = time.monotonic()
                         last_d = None  # measure progress afresh from the new position
@@ -248,8 +272,7 @@ class Macro:
                 else:
                     stall_t = time.monotonic()
                 last_d = dist
-                send(_off_traps(world_dir_to_movement(x - hx, y - hy), obs, hx, hy, exit_state))
-                hold()
+                step(_off_traps(world_dir_to_movement(x - hx, y - hy), obs, hx, hy, exit_state), obs, hx, hy, deadline)
             return False
         finally:
             self.c.apply(Action())
@@ -267,10 +290,11 @@ class Macro:
         frame = getattr(latest, "frame", None)
         speed = data.get("speed")
         received = getattr(latest, "t", None)
-        # The message's wall-clock receive time, as an age: no later than now,
-        # and an implausible age (clock trouble) counts as now.
+        # The message's wall-clock receive time, as an age; an old frame keeps
+        # its age so it is not walked on (review: a 1.05 s old frame counted
+        # as fresh). A negative age (clock trouble) counts as now.
         age = time.time() - received if isinstance(received, (int, float)) else 0.0
-        captured = now - age if 0.0 <= age <= 1.0 else now
+        captured = now - age if age >= 0.0 else now
         return (data["obs"],
                 frame if isinstance(frame, int) and not isinstance(frame, bool) else None,
                 float(speed) if isinstance(speed, (int, float)) and not isinstance(speed, bool) and speed > 0

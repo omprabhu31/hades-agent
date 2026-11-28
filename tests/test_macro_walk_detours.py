@@ -1223,7 +1223,11 @@ def test_a_held_key_stays_inside_the_guard_step_with_transport_delay(monkeypatch
     monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(driver.time, "sleep", sleep)
     macro.walk_to(100000.0, 0.0, radius=30, timeout=1.0)
-    assert 0 < worst[0] <= getattr(driver, "WALK_GUARD_STEP", 70.0), worst[0]
+    # Open floor, no trap in view: a held key may outrun the last frame by the
+    # unchecked distance plus transport, but never by more than the margin
+    # that keeps traps out of reach (walking turns to confirmed steps within
+    # WALK_NEAR_TRAPS of a zone edge, and the guard step is 70).
+    assert 0 < worst[0] <= driver.WALK_NEAR_TRAPS - 70.0, worst[0]
 
 
 def test_a_trail_walk_does_not_reset_pickup_tries_within_a_visit(monkeypatch):
@@ -1316,3 +1320,65 @@ def test_brief_releases_keep_the_wall_clock_and_long_ones_reset_it(monkeypatch, 
     macro.walk_to(100000.0, 0.0, radius=30, timeout=2.0)
     sidestepped = any(m in ("up", "down") for m in sent)
     assert sidestepped is wall
+
+
+@pytest.mark.parametrize("speed, rate", [(1.0, 756.0), (3.0, 2268.0)])
+def test_a_turn_near_a_plate_with_late_frames_stays_out_of_its_trigger(monkeypatch, speed, rate):
+    # Review (Codex): at 3x with 8 ms transport and captures 0, 39 and 94 ms,
+    # a turn decided on an old frame while the previous key still moved him
+    # passed 94 from a plate with a 100 trigger. Here he walks north-east past
+    # a plate with late, irregular frames; he must never enter its trigger.
+    import math
+    import time as real_time
+    import types
+    import agent.macro.driver as driver
+    plate = (260.0, 60.0)
+    clock = [0.0]
+    pos = [0.0, 0.0]
+    held = [None]
+    trail = [(0.0, 0.0, 0.0)]  # (time, x, y)
+    captures = [0.0]
+    gaps = [0.039, 0.055, 0.021, 0.047]
+    k = 0
+    while captures[-1] < 10.0:
+        captures.append(captures[-1] + gaps[k % len(gaps)])
+        k += 1
+    transport = 0.008
+    closest = [math.inf]
+
+    def pos_at(t):
+        best = trail[0]
+        for row in trail:
+            if row[0] <= t:
+                best = row
+        return best[1], best[2]
+
+    def latest():
+        f = max(i for i, c in enumerate(captures) if c + transport <= clock[0] or i == 0)
+        x, y = pos_at(captures[f])
+        return types.SimpleNamespace(frame=f, t=real_time.time() - (clock[0] - (captures[f] + transport)),
+                                     data={"speed": speed, "obs": {"hero": {"x": x, "y": y}, "traps": [
+                                         {"name": "SpikeTrap", "x": plate[0], "y": plate[1], "disabled": False}]}})
+
+    macro = Macro.__new__(Macro)
+    macro.bridge = type("Bridge", (), {"latest_obs": property(lambda self: latest())})()
+    macro.c = type("C", (), {"apply": lambda self, a: held.__setitem__(0, a.movement),
+                             "tap": lambda self, *a, **kw: None})()
+    from agent.macro.rules import _SECTORS
+
+    def sleep(dt):
+        dt = max(dt, 0.001)
+        steps = max(1, int(dt / 0.001))
+        for _ in range(steps):
+            clock[0] += dt / steps
+            if held[0] is not None:
+                j = _SECTORS.index(held[0])
+                pos[0] += math.cos(j * math.pi / 4) * rate * dt / steps
+                pos[1] -= math.sin(j * math.pi / 4) * rate * dt / steps
+            trail.append((clock[0], pos[0], pos[1]))
+            closest[0] = min(closest[0], math.dist(pos, plate))
+
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(driver.time, "sleep", sleep)
+    macro.walk_to(700.0, -60.0, radius=40, timeout=6.0)
+    assert closest[0] > 100, closest[0]
