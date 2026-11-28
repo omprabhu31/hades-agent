@@ -130,6 +130,12 @@ def _hp_fraction(hero: dict) -> float | None:
     return None
 
 
+# The macro cannot buy from Charon yet (synthesis A7), so a shop door is
+# worth only its base score: live 2026-11-27 a run at 31/150 HP with 135
+# Obols would have walked into a shop it could not use before Meg.
+SHOP_BUYER = False
+
+
 def door_score(door: dict, obs: dict) -> int:
     reward = door.get("reward")
     reward = _RUN_PROGRESS_REWARDS.get(reward, reward)
@@ -151,7 +157,7 @@ def door_score(door: dict, obs: dict) -> int:
         # A regular gold door's nominal payout is 100 Obols (ConsumableData.lua:732).
         closes_budget = money is not None and any(money < price <= money + 100 for price in (125, 150, 200))
         return base + 22 * closes_budget
-    if reward == "Shop" and money is not None:
+    if reward == "Shop" and money is not None and SHOP_BUYER:
         if money >= 50 and hp is not None and hp <= 0.30:
             return 102
         if money >= 200 and low:

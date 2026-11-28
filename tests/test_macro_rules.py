@@ -6,7 +6,7 @@ import pytest
 from agent.macro import choose_boon_option, choose_door, ui_to_window, world_dir_to_movement
 from agent.macro import driver
 from agent.macro.driver import Macro, blocking_pot
-from agent.macro.rules import boon_decision, door_score
+from agent.macro.rules import DOOR_PRIORITY, boon_decision, door_score
 
 
 @pytest.mark.parametrize("dx,dy,want", [
@@ -185,7 +185,8 @@ def test_door_scores_cover_reward_store_and_adjust_to_hp_and_money():
     low = {"hero": {"hp": 30, "maxHp": 100, "money": 150}}
     assert door_score(food, full) < door_score(heart, full)
     assert door_score(food, low) > door_score(heart, low)
-    assert door_score(shop, low) > door_score(shop, full)
+    # No shop buyer yet: a shop door keeps its base score whatever the purse.
+    assert door_score(shop, low) == door_score(shop, full) == DOOR_PRIORITY["Shop"]
     assert door_score(gold, full) > door_score(gold, {})
     for reward in ("Boon", "Devotion", "HermesUpgrade", "StackUpgrade", "WeaponUpgrade", "SuperGemDrop",
                    "SuperLockKeyDrop", "SuperGiftDrop", "Shop", "Story", "Hidden", "BiomeExit"):
