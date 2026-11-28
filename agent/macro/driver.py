@@ -28,6 +28,7 @@ WALK_UNCHECKED = 90.0  # walk_to: units a held key may carry the hero past its f
 WALK_REACH = WALK_UNCHECKED + 70.0  # walk_to: a held key's reach past its frame's receipt, plus the guard's step
 WALK_REACH_MARGIN = 20.0  # walk_to: margin round a trap zone for that reach
 SIDESTEP_CONFIRMED = 6  # walk_to: confirmed steps in a sidestep near traps (about 0.3 s of walking)
+TURN_SAMPLE = 150.0  # walk_to: spacing of points checked along the held direction before a turn
 SETTLE_LATENCY = 0.12  # walk_to: s after a key-up before a frame counts as captured after it (measured p99 under 70 ms)
 WALK_FASTEST = 760.0  # walk_to: hero units per game second at the fastest walk (540, +40% boons)
 TRAIL_FAIL_COOLDOWN = 10.0  # s: a trail leg that stalled is avoided this long, then tried again
@@ -253,6 +254,8 @@ class Macro:
                     seen["hold_until"], seen["hitch"], seen["held"] = None, time.monotonic(), None  # released
                 time.sleep(0.005 if settling else 0.01)
                 return None
+            if seen["settle"] is not None:
+                seen["moved_at"] = None  # settled: he is at rest where this frame shows him
             seen["frame"], seen["captured"], seen["settle"] = frame, captured, None
             return obs
 
@@ -279,12 +282,17 @@ class Macro:
                 # leg came 94 units from a plate).
                 k = _SECTORS.index(held)
                 ahead = walk_reach(seen["speed"]) - 70.0  # in flight and held, without the guard's step
-                ex, ey = px + math.cos(k * math.pi / 4) * ahead, py - math.sin(k * math.pi / 4) * ahead
-                if _reach_hits(obs, ex, ey, movement, seen["speed"]):
+                # Every point he may be at along the held direction, sampled
+                # closer than a zone's reach width (review: only the two ends
+                # left a 100-unit blind spot at speed 3).
+                n = max(1, math.ceil(ahead / TURN_SAMPLE))
+                if any(_reach_hits(obs, px + math.cos(k * math.pi / 4) * ahead * i / n,
+                                   py - math.sin(k * math.pi / 4) * ahead * i / n, movement, seen["speed"])
+                       for i in range(1, n + 1)):
                     self.c.apply(Action())
                     seen["hold_until"], seen["held"] = None, None
                     settle_after_release()
-                    return
+                    return "settling"
             seen["confirmed"] = movement is not None and (_reach_hits(obs, px, py, movement, seen["speed"])
                                                           or _reach_hits(obs, px, py, seen["held"], seen["speed"]))
             if seen["confirmed"]:
@@ -319,8 +327,11 @@ class Macro:
         # (review: the next leg's first step came 94 units from a plate).
         released = self.__dict__.get("_walk_released_at")
         if released is not None and time.monotonic() - released < 1.0:
-            _, frame0, _, received0 = self._snapshot()
-            if frame0 is not None:
+            obs0, frame0, _, received0 = self._snapshot()
+            # Only where a trap is in view: on open floor the late frames
+            # cost nothing (review: settling every leg of a planned route
+            # made it 3-10x slower).
+            if frame0 is not None and walkgraph.trap_zones(obs0):
                 seen["frame"] = frame0
                 seen["settle"] = {"last": frame0, "prev": None, "released": released, "received": received0}
         try:
@@ -406,8 +417,14 @@ class Macro:
                                 if side_steps == 0:
                                     settling_start = True
                                 continue
-                            step(_off_traps(side, sobs, sx, sy, exit_state), sobs, sx, sy,
-                                 deadline if seen["confirmed"] else min(side_end, deadline))
+                            outcome = step(_off_traps(side, sobs, sx, sy, exit_state), sobs, sx, sy,
+                                           deadline if seen["confirmed"] else min(side_end, deadline))
+                            if outcome == "settling":
+                                # A turn into a trap's reach stopped him first: the
+                                # settle is not part of the sidestep (review).
+                                if side_steps == 0:
+                                    settling_start = True
+                                continue
                             if seen["confirmed"]:
                                 side_steps += 1
                             elif side_steps:
@@ -423,10 +440,12 @@ class Macro:
             return False
         finally:
             self.c.apply(Action())
-            if seen.get("moved_at") is not None and seen["settle"] is None:
+            if seen["settle"] is not None:
+                self._walk_released_at = seen["settle"]["released"]  # still settling
+            elif seen.get("moved_at") is not None:
                 self._walk_released_at = time.monotonic()  # he may still be moving: the next walk settles first
-            elif seen["settle"] is not None:
-                self._walk_released_at = seen["settle"]["released"]
+            else:
+                self._walk_released_at = None  # at rest: nothing to settle (review)
 
     def _snapshot(self) -> tuple[dict, int | None, float | None, float]:
         """(visible observation, frame number, game speed, capture time on the

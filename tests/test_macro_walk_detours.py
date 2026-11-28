@@ -1698,3 +1698,70 @@ def test_turning_after_an_overshoot_does_not_step_onto_a_plate(monkeypatch):
     macro.walk_to(625.0, 75.0, radius=20, timeout=5.0)   # the next leg turns south
     assert state["closest"] > 100, state["closest"]
     assert math.dist(state["pos"], (625.0, 75.0)) < 200, state["pos"]
+
+
+def test_open_floor_route_legs_do_not_settle_between_walks(monkeypatch):
+    # Review (Antigravity): settling before every leg of a planned route made
+    # open-floor routes 3-10x slower.
+    macro, state = _plate_world(monkeypatch, speed=1.0, rate=540.0, captures_every=1 / 60, transport=0.005,
+                                plate=(0.0, 5000.0), traps=False)
+    for x in range(40, 1601, 40):  # forty 40-unit legs east
+        macro.walk_to(float(x), 0.0, radius=20, timeout=2.5)
+    assert state["pos"][0] > 1500, state["pos"]
+    assert state["clock"] < 1600 / 540 * 1.6, state["clock"]  # walking pace, not a settle per leg
+
+
+@pytest.mark.parametrize("plate_x", [180.0, 200.0])
+def test_a_turn_with_a_key_held_is_checked_along_the_whole_way_ahead(monkeypatch, plate_x):
+    # Review (Antigravity): at 3x the turn check looked only at the frame's
+    # position and the far end of the held direction; a plate between them
+    # was missed (100.8 from its centre).
+    macro, state = _plate_world(monkeypatch, speed=3.0, rate=2268.0, captures_every=0.05, transport=0.06,
+                                plate=(plate_x, 157.0), start=(-500.0, 0.0))
+    macro.walk_to(0.0, 75.0, radius=20, timeout=5.0)
+    assert state["closest"] > 100, state["closest"]
+
+
+def test_a_turn_settle_at_speed_3_does_not_use_up_the_sidestep(monkeypatch):
+    # Review (Antigravity): a turn-before-trap settle inside a sidestep at 3x
+    # outlasted its 0.1 s and no sidestep step was taken.
+    import math
+    import time as real_time
+    import types
+    import agent.macro.driver as driver
+    from agent.macro.rules import _SECTORS
+    speed, rate = 3.0, 1620.0
+    plate = (360.0, 260.0)
+    st = {"clock": 0.0, "pos": [0.0, 0.0], "held": None, "closest": math.inf}
+
+    def blocked(x, y):
+        return 80.0 <= x <= 100.0 and y <= 60.0  # only the south end is open
+
+    def latest():
+        f = int(st["clock"] / (0.05 / speed))
+        return types.SimpleNamespace(frame=f, t=real_time.time(), data={"speed": speed, "obs": {
+            "hero": {"x": st["pos"][0], "y": st["pos"][1]},
+            "traps": [{"name": "SpikeTrap", "x": plate[0], "y": plate[1], "disabled": False}]}})
+
+    macro = Macro.__new__(Macro)
+    macro.bridge = type("Bridge", (), {"latest_obs": property(lambda self: latest())})()
+    macro.c = type("C", (), {"apply": lambda self, a: st.__setitem__("held", a.movement),
+                             "tap": lambda self, *a, **kw: None})()
+
+    def sleep(dt):
+        dt = max(dt, 0.001)
+        n = max(1, int(dt / 0.001))
+        for _ in range(n):
+            st["clock"] += dt / n
+            if st["held"] is not None:
+                k = _SECTORS.index(st["held"])
+                nx = st["pos"][0] + math.cos(k * math.pi / 4) * rate * dt / n
+                ny = st["pos"][1] - math.sin(k * math.pi / 4) * rate * dt / n
+                if not blocked(nx, ny):
+                    st["pos"] = [nx, ny]
+            st["closest"] = min(st["closest"], math.dist(st["pos"], plate))
+
+    monkeypatch.setattr(driver.time, "monotonic", lambda: st["clock"])
+    monkeypatch.setattr(driver.time, "sleep", sleep)
+    assert macro.walk_to(300.0, 0.0, radius=40, timeout=10.0), st["pos"]
+    assert st["closest"] > 100
