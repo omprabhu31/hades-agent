@@ -8,7 +8,7 @@ import numpy as np
 
 from agent.env.actions import AIM_SECTORS, ATTACK, CAST, DASH, IDLE, SPECIAL, SECTOR_ANGLE, aim_sector
 from agent.macro import walkgraph
-from agent.env.navigation import COMBAT_GUARD_STEP
+from agent.env.navigation import COMBAT_GUARD_STEP, CombatApproach
 from agent.env.observations import (
     SPECIAL_HISTORY_STEPS, UnitRow, enemy_threat_class,
     hazard_class, nearest_units, recent_beam_fire, unit_position, visible_hud,
@@ -284,6 +284,8 @@ class HeuristicPolicy:
         self.reset()
 
     def reset(self) -> None:
+        self._combat_approach = CombatApproach()
+        self._following_approach = False
         self._previous_hp: float | None = None
         self._damage_steps = 0
         self._previous_button = IDLE
@@ -337,7 +339,10 @@ class HeuristicPolicy:
         self.reflex_movement = False
         self._strafed = False
         self._beam_fire_escape = False
+        self._following_approach = False
         movement, button, aim = self._choose(raw_obs, hero, hud, position)
+        if not self._following_approach:
+            self._combat_approach.interrupt()
         self._orbited = False
         if self._walk_cue is not None and not self.reflex_movement and self._walk_cue[0] == "beam fire":
             self._walk_cue = None
@@ -1014,6 +1019,18 @@ class HeuristicPolicy:
                 and self._special_wait == 0 and self._attack_cooldown == 0
                 and self._nova_worthwhile(targets, fuses, aim)):
             return 0, SPECIAL, aim
+
+        if position is not None and not lava and not self._beam_left:
+            nearest = targets[0]
+            movement = self._combat_approach.move(
+                obs, position, nearest[3], config.attack_range, config.cast_max, infer_stalls=self.infer_stalls,
+            )
+            self._following_approach = True  # retain retry state when the route is unavailable
+            if movement is not None:
+                # The route already guards the full movement pulse. Keep both
+                # Unstick and live navigation from replacing it with a detour.
+                self.reflex_movement = True
+                return movement, IDLE, aim_sector(_bearing(nearest, facing))
 
         movement = 0
         if distance < config.retreat_below and facing_target and threat not in _HOLD_CLOSE:

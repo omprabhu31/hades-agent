@@ -18,6 +18,7 @@ CELL = 25.0
 HERO_RADIUS = 20.0  # provisional XY clearance, in bridge world units
 POT_RADIUS = 55.0  # same lateral clearance used by blocking_pot
 WAYPOINT_RADIUS = 15.0
+START_SNAP_CELLS = 4
 DASH_RADIUS = 20.0
 DOOR_MESH_RADIUS = 50.0  # Tartarus front meshes measured 21.5–39.4 units from the anchor
 LANE_WIDTH = 75.0  # planning buffer around a drawn firing axis
@@ -229,11 +230,15 @@ class RoomGrid:
     def walk_clear(self, start, end, zones=(), *, escape=False):
         cells = crossed_cells(start, end)
         if escape and cells[0] in self.cells:
-            if self.solid.intersection(cells[1:]) or cells[-1] in self.cells:
-                return False
-        elif self.cells.intersection(cells):
+            return cells[-1] not in self.cells and self.step_clear(start, end, zones)
+        if self.cells.intersection(cells):
             return False
         return all(zone_gap(zone, start, end) > zone[2] + WAYPOINT_RADIUS for zone in zones)
+
+    def step_clear(self, start, end, zones):
+        """Check a movement segment against physical polygons and current hazards."""
+        return (not any(self._intersecting_polygons(start, end))
+                and all(zone_gap(zone, start, end) > zone[2] + WAYPOINT_RADIUS for zone in zones))
 
     def _intersecting_polygons(self, a, b, *, kind=None):
         candidates = {i for cell in walkgraph.cells_on_segment(a, b, POLYGON_BIN)
@@ -323,7 +328,26 @@ class RoomGrid:
         if clear(start, target):
             return [Leg(target)]
 
-        # The hero can be inside the clearance band at the end of combat.
+        # Align a clearance-band start to the nearest free cell that can be
+        # reached without crossing real terrain or a current hazard.
+        entry = None
+        if start_cell in self.cells:
+            sx, sy = start_cell
+            nearby = ((x, y) for x in range(sx - START_SNAP_CELLS, sx + START_SNAP_CELLS + 1)
+                      for y in range(sy - START_SNAP_CELLS, sy + START_SNAP_CELLS + 1))
+            candidates = (centre(cell) for cell in nearby if free(cell))
+            entry = min((point for point in candidates if self.walk_clear(start, point, zones, escape=True)),
+                        key=lambda point: math.dist(start, point), default=None)
+            if entry is None:
+                return None
+            start = entry
+            start_cell = cell_at(*start)
+            if math.dist(start, target) <= radius and visible(start):
+                return [Leg(entry)]
+            if clear(start, target):
+                return [Leg(entry), Leg(target)]
+
+        # Keep the existing dynamic-start search for macro callers.
         def leave_clearance(a, b):
             return all(cell == start_cell or (cell not in self.solid and cell not in dynamic)
                        for cell in crossed_cells(a, b))
@@ -407,7 +431,8 @@ class RoomGrid:
             points.append(Leg(goal))
         if not free(start_cell):
             return [points[0], *simplify(points[0].point, points[1:], clear)]
-        return simplify(start, points, clear)
+        legs = simplify(start, points, clear)
+        return [Leg(entry), *legs] if entry is not None else legs
 
 
 def simplify(start, legs, clear):
