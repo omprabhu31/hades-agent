@@ -226,10 +226,36 @@ A poll cannot see these. `docs/game_state_reference.md` is right that nothing st
 The bridge exports a 0.15 s firing cue for the visible single-beam Brimstone shot.
 The encoder and heuristic use the same cue for regular and elite Brimstones. The
 heuristic keeps moving on the side of the initial bearing chosen by the first
-clear sidestep or trap exit, for as long as a clear step allows it. Doomstone's eight-ray volley
-needs a separate treatment. Observation schema v4 can encode optional rendered ray
-rows. Defer movement decisions based on those rows until an exporter can report the
-visible segments, including tracking, clipping and disappearance.
+clear sidestep or trap exit, for as long as a clear step allows it. Observation
+schema v4 can encode optional rendered ray rows. Actual segments, clipping and
+tracking still need a verified exporter.
+
+- **Elite Witch.** `LightRangedElite` shows `EnemyWretchCasterAttackCharge` for
+  a 0.25 s wind-up and fires three times 0.15 s apart. The weapon has spread 20
+  and inherits 1200 range (EnemyData.lua, EnemyWeapons.sjson). Start crossing
+  the initial bearing on the charge pose in any combat room and keep crossing
+  through 0.7 s after the last visible release cue. At close range, dash on the
+  release if the landing clears visible hazards and the charge has recovered.
+- **Doomstone.** `HeavyRangedWeaponSplitter` fires eight rays 45° apart at
+  0.25 s intervals and inherits a 2.5 s projectile lifetime (EnemyWeapons.sjson,
+  EnemyProjectiles.sjson). The visible enemy's `firedAgo` and facing establish a
+  candidate launch axis. Step into the gap between adjacent spokes and approach
+  or swing from inside it if the step clears the adjoining spokes. The model
+  treats all eight spokes as active for up to 43 decisions at the 0.1 s floor.
+  Fragment spawns share this generic cue. They can start a false response, so a
+  later fire cue from the same stationary source cannot rotate a running dodge.
+  Fragments target other eligible enemies and can track them (WeaponData.lua,
+  EnemyAI.lua). Their positions alone did not reconstruct those beam paths.
+- **Elite Inferno-Bomber.** The cluster can launch within 300 after 0.5 s
+  of `Enemy_BloodlessGrenadierIdle` (WeaponData.lua). EnemyWeapons.sjson
+  configures three bombs 120° apart. The idle pose is filtered out by the
+  bridge. The projectile inherits a 280 × 162.4 blast ellipse and a 0.3 s
+  touchdown fuse (EnemyProjectiles.sjson). A nearby visible fire cue with no
+  distinguishable projectile type therefore triggers movement away from the
+  recorded launch centre. Stay outside a 430-unit radius until 1.3 s after
+  release. Keep the existing response to the drawn lob charge pose. The
+  launch-centred estimate of cluster coverage comes from the log replay in
+  handoff 040.
 
 Use multi-decision tests that advance position and facing. Handoff 037 review round 3
 found four cases to reproduce when adding ray avoidance:

@@ -56,9 +56,24 @@ _LUNGE_REACH = {
     "Enemy_BloodlessGrenadierAttack_Charge": 1400,
 }
 # In a boss room the hero stays on the boss, so ranged adds keep firing from
-# afar: a Witch (LightRanged, Range 1200, 0.5 s charge drawn as this pose,
+# afar: a regular Witch (LightRanged, Range 1200, 0.5 s charge drawn as this pose,
 # EnemyData.lua BaseCaster) is answered by walking across the line (review).
 _BOSS_ROOM_REACH = {"EnemyWretchCasterAttackCharge": 1200}
+_ELITE_WITCH_CHARGE = "EnemyWretchCasterAttackCharge"
+_DOOMSTONE = "HeavyRangedSplitterMiniboss"
+_ELITE_BOMBER = "BloodlessGrenadierElite"
+# The splitter's eight staggered rays can persist for the last 0.25 s
+# interval times seven plus the inherited 2.5 s TotalFuse.
+_SPLITTER_DECISIONS = 43
+_SPLITTER_CLEARANCE = 50.0
+_SPLITTER_REACH = 3000.0
+# The bridge reports generic fire by a visible bomber. A near launch can
+# be a cluster (300-unit attack range); observed hits extend to about 410
+# from the launch point and 1.3 s after launch.
+_CLUSTER_LAUNCH_RANGE = 350.0
+_CLUSTER_CLEARANCE = 430.0
+_CLUSTER_WINDOW = 1.3
+
 # Meg's beam (WeaponData.lua HarpyBeam): FuryBeamCharge for 0.5 s, then five
 # beams 35 degrees apart for 15 ticks, turning after the hero; range 1200.
 # Live 2026-11-28 it did 64 of 77 damage in the second Meg fight.
@@ -295,6 +310,10 @@ class HeuristicPolicy:
         self._walk_cue: tuple | None = None
         self._bolt_origins: dict = {}
         self._beam_left = 0
+        self._witch_cues: dict[tuple, _BeamFireCue] = {}
+        self._cluster_launches: dict[tuple, tuple[tuple[float, float], float]] = {}
+        self._splitter_cue: tuple[tuple, tuple[float, float], float, int] | None = None
+        self._ranged_walk = False
         self._beam_from: tuple | None = None
         self._beam_fire_escape = False
         self._beam_fire_cues: dict[tuple, _BeamFireCue] = {}
@@ -329,7 +348,7 @@ class HeuristicPolicy:
         self._observe_sidestep(position)
         self.reflex_movement = False
         self._strafed = False
-        self._beam_fire_escape = False
+        self._beam_fire_escape = self._ranged_walk = False
         self._following_approach = False
         self.approach_pulse = False
         movement, button, aim = self._choose(raw_obs, hero, hud, position)
@@ -342,7 +361,7 @@ class HeuristicPolicy:
             movement = self._circle_beam_source(movement, button, raw_obs, position)
         if button != DASH:
             chosen = movement
-            if self._beam_fire_escape or self.approach_pulse:
+            if self._beam_fire_escape or (self._ranged_walk and movement) or self.approach_pulse:
                 self._skirt_trail.clear()
             else:
                 movement = self._keep_off_traps(movement, position, raw_obs)
@@ -559,6 +578,8 @@ class HeuristicPolicy:
             distance, _, _, enemy = row
             windup = enemy.get("windup") or {}
             name = windup.get("name")
+            if enemy.get("name") == "LightRangedElite" and name == _ELITE_WITCH_CHARGE:
+                continue  # the sustained volley reflex also covers the released shots
             if name in _BEAM_CUES and distance <= _BEAM_REACH:
                 return self._beam_dodge(row, windup, name, facing, position, dangers, landing)
             radius = _WHIRL_RADIUS.get(name, 0)
@@ -644,7 +665,7 @@ class HeuristicPolicy:
 
         self._dodge_cue = None
         self._whirl_cue = None
-        if self._walk_cue is not None and self._walk_cue[0] != "beam fire":
+        if self._walk_cue is not None and self._walk_cue[0] not in ("beam fire", "ranged"):
             self._walk_cue = None
         return None
 
@@ -907,6 +928,123 @@ class HeuristicPolicy:
             cue.side = 1 if offsets[chosen] > 0 else -1
         return chosen + 1
 
+    def _ranged_threats(self, position, facing, targets):
+        """Track visible poses and fire onset even when a closer attack wins."""
+        witches, clusters, splitter = {}, {}, None
+        threats = []
+        for row in targets:
+            distance, _, _, enemy = row
+            name = enemy.get("name")
+            key = (enemy.get("id"), name)
+            age = enemy.get("firedAgo")
+            if age is None:
+                age = math.inf
+            if name == "LightRangedElite":
+                pose = enemy.get("windup") or {}
+                charging = pose.get("name") == _ELITE_WITCH_CHARGE
+                cue = self._witch_cues.get(key)
+                if distance <= 1200 and (charging or age <= 0.15 or (cue and age <= 0.7)):
+                    if cue is None or (charging and cue.age != math.inf):
+                        angle = _bearing(row, facing)
+                        cue = _BeamFireCue(position, (math.sin(angle), math.cos(angle)), age)
+                    cue.age = math.inf if charging else age
+                    witches[key] = cue
+                    threats.append((row, key, cue, charging))
+            elif name == _ELITE_BOMBER and age <= _CLUSTER_WINDOW:
+                previous = self._cluster_launches.get(key)
+                if previous and age >= previous[1]:
+                    clusters[key] = previous[0], age
+                elif age <= 0.15 and distance <= _CLUSTER_LAUNCH_RANGE:
+                    clusters[key] = unit_position(enemy), age
+                if key in clusters:
+                    threats.append((row, key, clusters[key][0], False))
+            elif name == _DOOMSTONE and distance <= _SPLITTER_REACH and enemy.get("angle") is not None:
+                origin = unit_position(enemy)
+                previous = self._splitter_cue
+                if previous and previous[0] == key and math.dist(origin, previous[1]) <= COMBAT_GUARD_STEP:
+                    if previous[3] > 1:
+                        splitter = key, previous[1], previous[2], previous[3] - 1
+                elif age <= 0.15:
+                    splitter = key, origin, math.radians(enemy["angle"]), _SPLITTER_DECISIONS
+                if splitter:
+                    threats.append((row, key, splitter[2], False))
+        self._witch_cues, self._cluster_launches, self._splitter_cue = witches, clusters, splitter
+        return threats
+
+    def _evade_ranged(self, threats, obs, position, facing, targets, hazards, fuses):
+        if not threats:
+            if self._walk_cue and self._walk_cue[0] == "ranged":
+                self._walk_cue = None
+            return None
+        row, key, cue, charging = threats[0]
+        distance, _, _, enemy = row
+        aim = aim_sector(_bearing(row, facing))
+        self._note_stall(("ranged", key), position)
+        zones = walkgraph.trap_zones(obs)
+        ends = {move: _walk_endpoint(position, move, COMBAT_GUARD_STEP) for move in range(1, AIM_SECTORS + 1)}
+        clear = [move for move, end in ends.items() if move not in self._failed_moves
+                 and _beam_step_clear(position, end, zones, fuses)]
+        self.reflex_movement = True
+        # Only moving decisions skip the trap filter. A hold can still
+        # yield to a plate escape.
+        self._ranged_walk = True
+        if enemy.get("name") == "LightRangedElite":
+            start = cue.offset(position)
+            offsets = {move: cue.offset(end) for move, end in ends.items()}
+            walks = [move for move in clear if abs(offsets[move] - start) > 1e-6]
+            if cue.side:
+                same_side = [move for move in walks if cue.side * offsets[move] > 0]
+                walks = same_side or walks
+            move = min(walks, key=lambda move: (cue.step_rank(start, offsets[move]),
+                                                -abs(offsets[move] - start)), default=0)
+            if move:
+                cue.side = 1 if offsets[move] > 0 else -1
+            if (move and not charging and enemy.get("firedAgo", math.inf) <= 0.15 and distance <= 400
+                    and not self._dash_wait and self._previous_button != DASH
+                    and self._dash_clear(move - 1, _landing_rows(hazards))):
+                return move, DASH, aim
+            return move, IDLE, aim
+        if enemy.get("name") == _ELITE_BOMBER:
+            radius = math.dist(position, cue)
+            outward = [move for move in clear if math.dist(cue, ends[move]) > radius]
+            move = max(outward, key=lambda move: math.dist(cue, ends[move]), default=0)
+            if radius >= _CLUSTER_CLEARANCE:
+                move = 0
+            return move, IDLE, aim
+
+        return self._splitter_step(row, cue, aim, facing, position, clear, ends, targets, fuses)
+
+    def _splitter_step(self, row, cue, aim, facing, position, clear, ends, targets, fuses):
+        # Treat all eight spokes as live. The launch angle is a proxy for
+        # their orientation. An outward diagonal opens space between them,
+        # while an inward shortcut can cross the neighbouring spoke.
+        distance, _, _, enemy = row
+        origin = unit_position(enemy)
+        axes = [(math.sin(cue + index * math.pi / 4), math.cos(cue + index * math.pi / 4))
+                for index in range(4)]
+        x, y = origin
+        start = [(position[0] - x) * nx + (position[1] - y) * ny for nx, ny in axes]
+        distances = {move: [(ends[move][0] - x) * nx + (ends[move][1] - y) * ny for nx, ny in axes]
+                     for move in clear}
+        clearance = min(map(abs, start))
+        if clearance >= _SPLITTER_CLEARANCE:
+            clear = [move for move in clear if all(a * b > 0 for a, b in zip(start, distances[move]))
+                     and min(map(abs, distances[move])) >= _SPLITTER_CLEARANCE]
+            facing_target = abs(math.remainder(_bearing(row, facing) - facing, math.tau)) <= math.radians(
+                self.config.facing_tolerance)
+            if distance <= self.config.attack_range and facing_target:
+                wave = 1050 if self._piercing_wave else 0
+                attack = self._attack_cooldown == 0 and _safe_to_fire(
+                    fuses, targets, aim, line_range=wave, melee_facing=facing)
+                return 0, ATTACK if attack else IDLE, aim
+            toward = [move for move in clear if math.dist(origin, ends[move]) < distance]
+            return min(toward, key=lambda move: math.dist(origin, ends[move]), default=0), IDLE, aim
+
+        better = [move for move in clear if min(map(abs, distances[move])) > clearance]
+        same_gap = [move for move in better if all(a * b >= -1e-6 for a, b in zip(start, distances[move]))]
+        move = max(same_gap or better, key=lambda move: min(map(abs, distances[move])), default=0)
+        return move, IDLE, aim
+
     def _choose(
         self, obs: dict, hero: dict, hud: dict, position: tuple[float, float] | None,
     ) -> tuple[int, int, int]:
@@ -958,9 +1096,14 @@ class HeuristicPolicy:
                                           _landing_rows(hazards))
                 return move, DASH, aim
 
+        ranged = self._ranged_threats(position, facing, targets)
         dodge = self._windup_reflex(targets, hazards, facing, position)
         if dodge is not None:
             return dodge
+        if position is not None:
+            dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses)
+            if dodge is not None:
+                return dodge
         if not targets:
             return 0, IDLE, aim_sector(facing)
 

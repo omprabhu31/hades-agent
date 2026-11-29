@@ -1154,3 +1154,53 @@ def test_optional_beam_rows_do_not_change_heuristic_actions():
         np.testing.assert_array_equal(supplied.act({**obs, "beams": [ray]}), action)
         assert supplied.reflex_movement == plain.reflex_movement
         _apply_combat_walk(obs, action)
+
+
+def test_elite_witch_keeps_crossing_after_the_charge_pose_ends():
+    obs = scene((500, 0))
+    witch = obs["enemies"][0]
+    witch.update(id=1, name="LightRangedElite", angle=180)
+    policy = HeuristicPolicy()
+    for tick in range(6):
+        if tick < 2:
+            witch["windup"] = {"name": "EnemyWretchCasterAttackCharge", "ago": tick * 0.1}
+        else:
+            witch.pop("windup", None)
+            witch["firedAgo"] = (tick - 2) * 0.1
+        action = policy.act(obs)
+        _apply_combat_walk(obs, action)
+        assert 200 - obs["hero"]["y"] >= (tick + 1) * 35
+
+
+def test_doomstone_uses_the_gap_between_spokes_after_fire_onset():
+    obs = scene((180, 0))
+    stone = obs["enemies"][0]
+    stone.update(id=1, name="HeavyRangedSplitterMiniboss", angle=180)
+    policy = HeuristicPolicy()
+    clearances, buttons = [], []
+    for tick in range(8):
+        stone["firedAgo"] = tick * 0.1 if tick < 4 else (tick - 4) * 0.1
+        if tick == 4:
+            stone["angle"] = 202.5  # a later fire marker may be a fragment spawn
+        action = policy.act(obs)
+        _apply_combat_walk(obs, action)
+        buttons.append(action[1])
+        dx, dy = obs["hero"]["x"] - stone["x"], obs["hero"]["y"] - stone["y"]
+        clearances.append(min(abs(dx), abs(dy), abs(dx + dy) / math.sqrt(2),
+                              abs(dx - dy) / math.sqrt(2)))
+    assert min(clearances[1:]) >= 50
+    assert max(clearances) <= 130
+    assert ATTACK in buttons[2:]
+
+
+def test_elite_bomber_moves_away_from_untelegraphed_close_fire_then_resumes():
+    obs = scene((190, 0))
+    bomber = obs["enemies"][0]
+    bomber.update(id=1, name="BloodlessGrenadierElite")
+    policy = HeuristicPolicy()
+    for tick in range(12):
+        bomber["firedAgo"] = tick * 0.1
+        _apply_combat_walk(obs, policy.act(obs))
+        assert bomber["x"] - obs["hero"]["x"] >= min(190 + (tick + 1) * 54, 426)
+    bomber["firedAgo"] = 1.4
+    assert policy.act(obs)[0] == 1
