@@ -1,5 +1,5 @@
 # 047: Fight the enemy that is hitting you
-Status: OPEN (after 043 merges; edits agent/policy/heuristic.py)
+Status: OPEN (edits agent/policy/heuristic.py)
 Owner: Codex (GPT-6.2 Sol, medium)
 
 ## Goal
