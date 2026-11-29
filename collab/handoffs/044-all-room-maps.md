@@ -208,6 +208,13 @@ fails. No game instance was used.
   probe with padding increased to 100 cells found walking approaches to
   all three at the normal door radius. The shared search bound was left
   as-is because widening it changes search cost for other callers.
+- Replay of live029, live030 and the archived live032 kept all **435/435**
+  confirmed exits in range and **1,177/1,329** routed opportunities
+  (1,172 on the log-only baseline). No room regressed on routed
+  opportunities or spawn door reachability against that baseline.
+  Static dash plans fell from 22 to five, and the combat count for
+  blocked straight lines with an entirely walk-clear plan returned
+  from 630 to 639, matching the log-only baseline.
 - Pytest reported **724 passed, 13 skipped, 1 xfailed**. Pyflakes and
   `git diff --check` passed. In an archive of `1e1a7c2`, the new
   offset-takeoff, off-nominal-landing and A_Combat08B walk-first checks
