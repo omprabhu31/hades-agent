@@ -90,6 +90,7 @@ class EpisodeMetrics:
 
 
 MAX_DOOR_FAILURES = 6  # per room, before the run stops itself
+MAX_STORY_APPROACHES = 12  # character approaches per story room before the run stops itself
 DOOR_LOAD_WAIT_S = 60.0  # once a LoadScreen shows, wait this long for the next room before carrying on
 CLIP_FAILED = 4  # exit status: a run that requires clips (evaluation, PPO) has an episode without a good one
 # Out of combat, no room may hold the run longer than this (live 2026-11-27:
@@ -620,17 +621,27 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     key = (room.get("name"), room.get("depth"), runs_started)
                     if key not in tried_npcs:
                         tried_npcs.clear()  # a new room: nobody tried yet
-                    tried = tried_npcs.setdefault(key, set())
+                    tried = tried_npcs.setdefault(key, {})  # character id -> approaches made
 
                     def rank(n):
-                        # Untried first; a drawn prompt first among those
-                        # (review: a failed one with a prompt kept winning).
-                        return (n.get("id") in tried, not n.get("usePrompt"),
+                        # Fewest approaches first, so characters take turns
+                        # (reviews of eb1a2a5: a nearer failed Bouldy kept
+                        # winning over Sisyphus's unfinished ring search, and
+                        # Bouldy's dialogue opens every time without unlocking
+                        # the exit); a drawn prompt, then distance, break ties.
+                        return (tried.get(n.get("id"), 0), not n.get("usePrompt"),
                                 math.hypot(n["x"] - (hx or 0), n["y"] - (hy or 0)))
+                    if sum(tried.values()) >= MAX_STORY_APPROACHES:
+                        # Each dialogue counts as progress for the watchdog,
+                        # so alternating characters could loop for ever
+                        # (Claude review of 481d6b9).
+                        print("story room: exit still locked after", sum(tried.values()),
+                              "approaches; stopping", flush=True)
+                        break
                     npc = min(npcs, key=rank)
                     print("story room: approaching character", npc.get("id"), flush=True)
-                    if not macro.talk_to(npc.get("id"), npc["x"], npc["y"], timeout=12):
-                        tried.add(npc.get("id"))
+                    macro.talk_to(npc.get("id"), npc["x"], npc["y"], timeout=12)
+                    tried[npc.get("id")] = tried.get(npc.get("id"), 0) + 1  # success too
                 else:
                     exit_door = min(doors, key=lambda d: math.hypot(d["x"] - (hx or 0), d["y"] - (hy or 0)))
                     print("story room: seeking the character", flush=True)

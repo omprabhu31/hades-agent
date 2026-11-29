@@ -2500,3 +2500,121 @@ def test_talk_to_presses_only_on_his_prompt_and_needs_a_dialogue(monkeypatch):
     macro.interact = lambda: (presses.append(pos[-1]), screens.append("WellShop"))
     assert not macro.talk_to(370001, 0.0, 0.0, timeout=3)
     assert presses == []
+
+
+def test_talk_to_returns_on_another_overlay_without_spending_the_point(monkeypatch):
+    # Review of eb1a2a5: a well screen opened mid-search fell through to
+    # walk_to calls and advanced the ring cursor.
+    import math
+    macro, pos, screens, walks = _talk_fixture(monkeypatch, lambda p: p[0] < -20 and math.dist(p, (0, 0)) <= 70)
+    real_walk = macro.walk_to
+    opened = []
+
+    def walk(x, y, **k):
+        result = real_walk(x, y, **k)
+        if math.dist((x, y), (0, 0)) > 1 and not opened:
+            opened.append(True)
+            screens.append("WellShop")
+        return result
+
+    macro.walk_to = walk
+    assert not macro.talk_to(370001, 0.0, 0.0, timeout=12)
+    ring = [w for w in walks if math.dist(w, (0, 0)) > 1]
+    assert len(ring) == 1  # stopped at once
+    screens.clear()
+    assert macro.talk_to(370001, 0.0, 0.0, timeout=12)
+    ring = [w for w in walks if math.dist(w, (0, 0)) > 1]
+    assert ring[1] == ring[0]  # the interrupted point is tried again first
+
+
+def test_talk_to_lets_a_refused_ring_point_replan(monkeypatch):
+    # Review of eb1a2a5: a ring point the planner refused once was
+    # blacklisted for the visit although a later position routes to it.
+    macro, pos, screens, walks = _talk_fixture(monkeypatch, lambda p: False)
+    seen = []
+
+    def geometry(x, y, radius, deadline, until=None, door=False):
+        failures = macro.__dict__.setdefault("_geometry_failures", set())
+        key = (macro._geometry_visit(macro.obs()), x, y)
+        seen.append(key in failures)
+        failures.add(key)
+        return False
+
+    macro._walk_geometry = geometry
+    macro.talk_to(370001, 0.0, 0.0, timeout=12)
+    macro.talk_to(370001, 0.0, 0.0, timeout=12)
+    assert seen and not any(seen)
+
+
+def test_failed_story_characters_take_turns(monkeypatch, tmp_path):
+    # Review of eb1a2a5: once both had failed, the nearer Bouldy won every
+    # retry and Sisyphus's unfinished ring search never resumed.
+    calls = []
+
+    def talk_to(npc_id, x, y, timeout=None):
+        calls.append(npc_id)
+        return False
+
+    scene = _scene("A_Story01", 11, [])
+    scene["room"]["exitsUnlocked"] = False
+    scene["doors"] = [{"lit": False, "x": 900.0, "y": 0.0}]
+    scene["npcs"] = [{"id": 1, "x": 300.0, "y": 0.0, "usePrompt": False},
+                     {"id": 2, "x": 50.0, "y": 0.0, "usePrompt": False}]
+    frames = [(i, scene) for i in range(8)]
+    _run_loop_on(monkeypatch, tmp_path, frames, macro={"talk_to": talk_to, "hero_xy": lambda: (0.0, 0.0)})
+    assert calls[:4] == [2, 1, 2, 1]
+
+
+def test_a_chatty_character_does_not_keep_the_turn(monkeypatch, tmp_path):
+    # Claude review of eb1a2a5: Bouldy's dialogue opens on every press
+    # without unlocking the exit; counting only failures kept choosing him.
+    calls = []
+
+    def talk_to(npc_id, x, y, timeout=None):
+        calls.append(npc_id)
+        return npc_id == 2  # Bouldy always "succeeds"
+
+    scene = _scene("A_Story01", 11, [])
+    scene["room"]["exitsUnlocked"] = False
+    scene["doors"] = [{"lit": False, "x": 900.0, "y": 0.0}]
+    scene["npcs"] = [{"id": 1, "x": 300.0, "y": 0.0, "usePrompt": False},
+                     {"id": 2, "x": 50.0, "y": 0.0, "usePrompt": True}]
+    frames = [(i, scene) for i in range(8)]
+    _run_loop_on(monkeypatch, tmp_path, frames, macro={"talk_to": talk_to, "hero_xy": lambda: (0.0, 0.0)})
+    assert calls[:4] == [2, 1, 2, 1]
+
+
+def test_talk_to_stops_a_walk_when_a_screen_opens_mid_leg(monkeypatch):
+    # Review of c807fcb: a screen opening during a ring leg did not stop the
+    # walk; the leg's stop condition now ends on any screen.
+    macro, pos, screens, walks = _talk_fixture(monkeypatch, lambda p: False)
+    stops = []
+
+    def walk(x, y, radius=None, timeout=None, until=None):
+        walks.append((x, y))
+        screens.append("WellShop")
+        frame = macro.obs()
+        stops.append(until is not None and until(frame))
+        return False
+
+    macro.walk_to = walk
+    macro.talk_to(370001, 0.0, 0.0, timeout=12)
+    assert stops and stops[0]
+
+
+def test_a_story_room_that_never_unlocks_stops_the_run(monkeypatch, tmp_path):
+    # Claude review of 481d6b9: each dialogue resets the watchdog, so
+    # alternating characters could loop for ever; the run now stops.
+    import scripts.run_agent as ra
+    calls = []
+    scene = _scene("A_Story01", 11, [])
+    scene["room"]["exitsUnlocked"] = False
+    scene["doors"] = [{"lit": False, "x": 900.0, "y": 0.0}]
+    scene["npcs"] = [{"id": 1, "x": 300.0, "y": 0.0, "usePrompt": False},
+                     {"id": 2, "x": 50.0, "y": 0.0, "usePrompt": True}]
+    frames = [(i, scene) for i in range(ra.MAX_STORY_APPROACHES + 10)]
+    _, printed = _run_loop_on(monkeypatch, tmp_path, frames,
+                              macro={"talk_to": lambda *a, **k: calls.append(a[0]) or a[0] == 2,
+                                     "hero_xy": lambda: (0.0, 0.0)})
+    assert len(calls) == ra.MAX_STORY_APPROACHES
+    assert any("exit still locked" in line for line in printed), printed

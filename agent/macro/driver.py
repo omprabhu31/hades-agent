@@ -716,19 +716,40 @@ class Macro:
             _wait(0.3)
             return dialogue()
 
+        def stop(obs) -> bool:
+            # End a leg on his prompt, or on any screen opening mid-walk
+            # (review of c807fcb: a well screen appearing during a ring leg
+            # kept the walk sending input).
+            return prompt(obs) or bool(obs.get("screens"))
+
+        def overlay() -> bool:
+            screens = self.obs().get("screens") or ()
+            return bool(screens) and "Dialog" not in screens
+
         def approach(px, py, radius, cap) -> None:
             # Each leg is capped: a blocked walk would otherwise spend the
             # whole budget (the straight approach stops at his boulder).
             left = min(cap, deadline - time.monotonic())
-            if left <= 0:
+            if left <= 0 or overlay():
                 return
+            # A point the planner refused from an earlier position may route
+            # from here (review of eb1a2a5: the per-visit failure memory
+            # blacklisted the only usable ring point).
+            self.__dict__.setdefault("_geometry_failures", set()).discard(
+                (self._geometry_visit(self.obs()), px, py))
             # The planner's walk avoids lava, pits and traps where a map
             # exists (review: ring legs used only walk_to's trap guard).
-            if self._walk_geometry(px, py, radius, time.monotonic() + left, until=prompt) is None:
-                self.walk_to(px, py, radius=radius, timeout=left, until=prompt)
+            leg_end = time.monotonic() + left
+            if self._walk_geometry(px, py, radius, leg_end, until=stop) is None:
+                left = leg_end - time.monotonic()  # what the planner left of the cap (Claude review)
+                if overlay() or left <= 0:
+                    return
+                self.walk_to(px, py, radius=radius, timeout=left, until=stop)
 
         if press():
             return True
+        if overlay():
+            return False
         rings = self.__dict__.setdefault("_talk_rings", {})
         key = self._geometry_visit(self.obs()), npc_id
         if key not in rings:  # the straight approach once per visit; retries go round him
@@ -749,6 +770,11 @@ class Macro:
             approach(*points[index], 20, 2.0)
             if press():
                 return True
+            if overlay():
+                # Another screen opened (a well, a pickup): the run loop
+                # handles it; this point is not spent (review of eb1a2a5).
+                rings[key][1] = index
+                return False
         return dialogue()
 
     def _known_landing(self, hx: float, hy: float, x: float, y: float) -> bool:
