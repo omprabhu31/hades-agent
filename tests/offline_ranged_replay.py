@@ -1,35 +1,34 @@
-"""Project hit-window movement from bridge JSONL, without starting the game.
+"""Project decision-by-decision exposure from recorded volleys without running the game.
 
-Run with PYTHONPATH=. and pass the parent heuristic source and bridge log paths.
-The counterfactual uses sampled enemies, a fixed walk stride and an instantaneous
-dash. It measures clearance from geometric proxies, not engine collisions.
+Pass a parent heuristic source and bridge JSONL paths with PYTHONPATH=. The debug
+shot ledger labels evaluation windows and geometry. Only obs reaches either policy.
 """
 
 import argparse
-from collections import Counter, deque
+from bisect import bisect_right
+from collections import Counter
+from dataclasses import dataclass
 from datetime import datetime
 import json
 import math
 from pathlib import Path
-import types
 import sys
+import types
 
-from agent.env.actions import DASH
+from agent.env.actions import ATTACK, DASH
+from agent.env.navigation import combat_direction
 from agent.policy.heuristic import HeuristicPolicy
 
 
 WITCH = "LightRangedWeaponElite"
 STONE = "HeavyRangedWeaponSplitter"
 CLUSTER = "BloodlessGrenadierCluster"
-SOURCES = {
-    WITCH: "LightRangedElite",
-    STONE: "HeavyRangedSplitterMiniboss",
-    CLUSTER: "BloodlessGrenadierElite",
-}
 LOB = "BloodlessGrenadierRangedElite"
-OTHER = {"HeavyRangedSplitterFragment", LOB, "BloodlessGrenadierDeathDrop"}
-PROJECTILES = {STONE, CLUSTER, "BloodlessGrenadierRanged"}
-FILTER = tuple(s.encode() for s in SOURCES.keys() | SOURCES.values() | OTHER)
+DURATIONS = {WITCH: 0.7, STONE: 4.25, CLUSTER: 1.3, LOB: 1.6}
+SOURCES = {"LightRangedElite", "HeavyRangedSplitterMiniboss", "BloodlessGrenadierElite"}
+UNSCORED = {"HeavyRangedSplitterFragment", "BloodlessGrenadierDeathDrop"}
+FILTER = tuple(name.encode() for name in SOURCES | set(DURATIONS) | UNSCORED)
+STRIDES = {"walk": 54, "dash": 300}
 
 
 def point(unit):
@@ -40,9 +39,38 @@ def bearing(origin, dest):
     return math.atan2(origin[1] - dest[1], dest[0] - origin[0])
 
 
-def events(path):
-    """Yield the first copy of each relevant damage event and its lead-in."""
-    seen, frames, recent = set(), deque(), {}
+@dataclass
+class Volley:
+    weapon: str
+    owner: int
+    launched: float
+    origin: tuple
+    axis: float
+
+    def exposed(self, now, pos):
+        dx, dy = pos[0] - self.origin[0], pos[1] - self.origin[1]
+        if self.weapon in (CLUSTER, LOB):
+            return math.hypot(dx, dy / 0.58) <= 280
+        if self.weapon == WITCH:
+            along = dx * math.cos(self.axis) - dy * math.sin(self.axis)
+            cross = dx * math.sin(self.axis) + dy * math.cos(self.axis)
+            return -55 <= along <= 1255 and abs(cross) <= 55 + max(0, along) * math.tan(math.radians(20))
+        distance = math.hypot(dx, dy)
+        if distance > 3000:
+            return False
+        theta = bearing(self.origin, pos)
+        for index in range(8):
+            age = now - self.launched - 0.25 * index
+            offset = theta - self.axis - index * math.pi / 4
+            if 0 <= age <= 2.5 and distance * math.cos(offset) >= 0:
+                if distance * abs(math.sin(offset)) <= 55:
+                    return True
+        return False
+
+
+def encounters(path):
+    """Read successive stretches of relevant samples without crossing rooms."""
+    frames, volleys, latest, seen, hits = [], [], {}, set(), []
     room, last = None, -1
     with path.open("rb") as stream:
         for line in stream:
@@ -52,137 +80,178 @@ def events(path):
             if row["k"] != "obs":
                 continue
             obs = row["d"]["obs"]
-            hero = obs.get("hero") or {}
-            if "x" not in hero:
+            if "x" not in obs.get("hero", {}) or "y" not in obs["hero"]:
                 continue
             key = (obs.get("room", {}).get("name"), obs.get("room", {}).get("depth"))
             now = row["t"]
             if key != room or row["f"] <= last or (frames and now - frames[-1][0] > 0.4):
-                frames.clear()
-                recent.clear()
+                if frames:
+                    yield frames, volleys, hits
+                frames, volleys, latest, hits = [], [], {}, []
             if row["f"] <= last:
                 seen.clear()
             room, last = key, row["f"]
-            while frames and frames[0][0] < now - 5.0:
-                frames.popleft()
+            frames.append((now, obs))
             info = row["d"].get("info") or {}
-            for shot in info.get("shots", []):
-                if shot["name"] in PROJECTILES:
-                    recent[shot["name"]] = now - shot["age"], shot
             for hit in info.get("heroDamage", []):
                 identity = tuple(sorted(hit.items()))
                 weapon = hit.get("weapon")
-                if identity not in seen and (weapon in SOURCES or weapon in OTHER):
+                if identity not in seen and (weapon in DURATIONS or weapon in UNSCORED):
                     seen.add(identity)
-                    yield weapon, now, obs, recent, frames
-            frames.append((now, obs))
+                    hits.append((now, weapon, point(obs["hero"]), identity))
+            names = {enemy.get("id"): enemy.get("name") for enemy in obs.get("enemies", [])}
+            shots = sorted(info.get("shots", []), key=lambda shot: shot["age"], reverse=True)
+            for shot in shots:
+                age, owner, name = shot["age"], shot["owner"], shot["name"]
+                if age > 0.15:
+                    continue
+                if name == "LightRangedWeapon" and names.get(owner) == "LightRangedElite":
+                    weapon = WITCH
+                elif name == "BloodlessGrenadierRanged" and names.get(owner) == "BloodlessGrenadierElite":
+                    weapon = LOB
+                elif name in (STONE, CLUSTER):
+                    weapon = name
+                else:
+                    continue
+                launched = now - age
+                key = (weapon, owner)
+                previous = latest.get(key, -math.inf)
+                separation = 0.38 if weapon == WITCH else 0.14
+                if launched - previous <= separation:
+                    continue
+                if weapon == STONE and launched - previous <= 2.05:
+                    continue
+                latest[key] = launched
+                hero = min(frames[-8:], key=lambda frame: abs(frame[0] - launched))[1]["hero"]
+                origin = point(shot)
+                if weapon == LOB:
+                    origin = point(hero)
+                axis = math.radians(shot["angle"]) if shot.get("angle") is not None else bearing(origin, point(hero))
+                volleys.append(Volley(weapon, owner, launched, origin, axis))
+    if frames:
+        yield frames, volleys, hits
 
 
-def projection(weapon, now, obs, shots, frames):
-    if weapon == LOB and "BloodlessGrenadierRanged" in shots:
-        launched, _ = shots["BloodlessGrenadierRanged"]
-        if not frames or not 0.35 <= now - launched <= 1.6:
-            return None
-        _, launch_obs = min(frames, key=lambda frame: abs(frame[0] - launched))
-        x, y = point(launch_obs["hero"])
-        return launched - 0.08, lambda p: math.hypot(p[0] - x, (p[1] - y) / 0.58) <= 280
-    if weapon not in SOURCES:
-        return None
-    hit = point(obs["hero"])
-    enemies = [e for e in obs.get("enemies", []) if e["name"] == SOURCES[weapon]]
-    launched, shot = shots.get(weapon, (-math.inf, None))
-    if weapon == CLUSTER and 0 < now - launched <= 1.3:
-        centre = point(shot)
-        return launched - 0.08, lambda p: math.dist(centre, p) <= 430
-    if weapon == STONE and 0 < now - launched <= 4.25 and shot.get("angle") is not None and enemies:
-        stone = next((e for e in enemies if e["id"] == shot["owner"]), None)
-        if stone is None:
-            return None
-        origin = point(stone)
-        axis = math.radians(shot["angle"])
-
-        def inside(p):
-            offset = math.remainder(bearing(origin, p) - axis, math.pi / 4)
-            return math.dist(origin, p) * abs(math.sin(offset)) <= 55
-
-        return now - 0.45, inside
-    if weapon == WITCH and enemies:
-        source = min(enemies, key=lambda enemy: math.dist(hit, point(enemy)))
-        origin = point(source)
-        axis = bearing(origin, hit)
-
-        def inside(p):
-            # The ledger identifies the weapon but has no bolt path. Fit a
-            # contact line through the logged hit and the nearest visible witch.
-            return math.dist(origin, p) * abs(math.sin(bearing(origin, p) - axis)) <= 55
-
-        return now - 0.45, inside
-    return None
-
-
-def simulate(frames, start, policy_class):
+def simulate(frames, volley, policy_class):
     policy = policy_class(infer_stalls=False)
-    x = y = angle = None
+    hero = None
     next_decision = 0.0
+    exposure = attacks = evasions = decisions = 0
+    positions = {}
+    start = volley.launched - (0.25 if volley.weapon == WITCH else 0.08)
+    finish = volley.launched + DURATIONS[volley.weapon]
     for now, obs in frames:
-        if now < next_decision:
+        if now < next_decision or now < start - 1 or now > finish:
             continue
         next_decision = now + 0.099
         if now < start:
             policy.act(obs)
             continue
-        if x is None:
-            x, y = point(obs["hero"])
-            angle = obs["hero"].get("angle") or 0
-        move, button, _ = policy.act({**obs, "hero": {**obs["hero"], "x": x, "y": y, "angle": angle}})
+        if hero is None:
+            hero = obs["hero"].copy()
+        visible_hero = {**obs["hero"], **{key: hero[key] for key in ("x", "y", "angle") if key in hero}}
+        move, button, _ = policy.act({**obs, "hero": visible_hero})
         if move:
-            angle = (int(move) - 1) * 45
-            stride = 300 if button == DASH else 54
-            x += stride * math.cos(math.radians(angle))
-            y -= stride * math.sin(math.radians(angle))
-    return None if x is None else (x, y)
+            dx, dy = combat_direction(int(move) - 1)
+            stride = STRIDES["dash" if button == DASH else "walk"]
+            hero["x"] += dx * stride
+            hero["y"] += dy * stride
+            hero["angle"] = math.degrees(math.atan2(-dy, dx)) % 360
+        if now >= volley.launched:
+            positions[now] = point(hero)
+            decisions += 1
+            exposure += volley.exposed(now, point(hero))
+            attacks += int(button == ATTACK)
+            evasions += bool(move and policy.reflex_movement and not policy.approach_pulse)
+    return (decisions, exposure, attacks, evasions), positions
 
 
-def replay(path, baseline, since, until):
+def replay(path, baseline, previous, since, until, geometry):
     counts = Counter()
-    for weapon, now, obs, shots, frames in events(path):
-        if not since <= now < until:
-            continue
-        counts[weapon, "hits"] += 1
-        case = projection(weapon, now, obs, shots, frames)
-        if case is None:
-            continue
-        start, inside = case
-        if not frames or frames[0][0] > start or frames[-1][0] - start < 0.2:
-            continue
-        if not inside(point(obs["hero"])):
-            continue
-        old, new = (simulate(frames, start, cls) for cls in (baseline, HeuristicPolicy))
-        if old is None or new is None:
-            continue
-        counts[weapon, "scored"] += 1
-        counts[weapon, "baseline"] += inside(old)
-        counts[weapon, "new"] += inside(new)
-        counts[weapon, "avoided"] += inside(old) and not inside(new)
-        counts[weapon, "added"] += inside(new) and not inside(old)
+    names = ("decisions", "exposed", "attacks", "evading")
+    for frames, volleys, hits in encounters(path):
+        scored = {}
+        for now, weapon, _, _ in hits:
+            if since <= now < until:
+                counts[weapon, "hits"] += 1
+        for volley in volleys:
+            start = volley.launched
+            if not since <= start < until or frames[0][0] > start - 0.08:
+                continue
+            if frames[-1][0] < start + DURATIONS[volley.weapon] - 0.1:
+                continue
+            counts[volley.weapon, "volleys"] += 1
+            result, traces = {}, {}
+            for label, cls in (("parent", baseline), ("13508f6", previous), ("new", HeuristicPolicy)):
+                measures, traces[label] = simulate(frames, volley, cls)
+                result[label] = dict(zip(names, measures))
+                for metric, value in result[label].items():
+                    counts[volley.weapon, label, metric] += value
+            times = list(traces["parent"])
+            for hit_time, weapon, observed, identity in hits:
+                if weapon != volley.weapon or not start <= hit_time <= start + DURATIONS[weapon]:
+                    continue
+                if not volley.exposed(hit_time, observed):
+                    continue
+                index = bisect_right(times, hit_time) - 1
+                if index < 0 or hit_time - times[index] > 0.2:
+                    continue
+                key = (hit_time, weapon, identity)
+                if key not in scored or start > scored[key][0]:
+                    scored[key] = start, {label: volley.exposed(hit_time, trace[times[index]])
+                                          for label, trace in traces.items()}
+            if geometry:
+                geometry.write(json.dumps({"log": path.name, **vars(volley), "metrics": result}) + "\n")
+        for (_, weapon, _), (_, exposed) in scored.items():
+            counts[weapon, "scored_hits"] += 1
+            for label in ("parent", "13508f6", "new"):
+                counts[weapon, label, "hit_exposure"] += exposed[label]
     print(path.name)
-    for weapon in sorted(SOURCES.keys() | OTHER):
-        names = ("hits", "scored", "baseline", "new", "avoided", "added")
-        print(weapon, *(f"{name}={counts[weapon, name]}" for name in names))
+    for weapon in sorted(DURATIONS.keys() | UNSCORED):
+        print(weapon, f"hits={counts[weapon, 'hits']} scored_hits={counts[weapon, 'scored_hits']}"
+              f" volleys={counts[weapon, 'volleys']}")
+        if counts[weapon, "volleys"]:
+            for label in ("parent", "13508f6", "new"):
+                print(" ", label, *(f"{key}={counts[weapon, label, key]}" for key in (*names, "hit_exposure")))
+    return counts
+
+
+def load_policy(path, name):
+    module = types.ModuleType(name)
+    sys.modules[name] = module
+    exec(compile(path.read_text(), str(path), "exec"), module.__dict__)
+    return module.HeuristicPolicy
 
 
 def main():
-    args = argparse.ArgumentParser(description=__doc__)
-    args.add_argument("baseline", type=Path)
-    args.add_argument("logs", nargs="+", type=Path)
-    args.add_argument("--since", type=lambda value: datetime.fromisoformat(value).timestamp(), default=-math.inf)
-    args.add_argument("--until", type=lambda value: datetime.fromisoformat(value).timestamp(), default=math.inf)
-    paths = args.parse_args()
-    parent = types.ModuleType("parent_heuristic")
-    sys.modules[parent.__name__] = parent
-    exec(compile(paths.baseline.read_text(), str(paths.baseline), "exec"), parent.__dict__)
-    for path in paths.logs:
-        replay(path, parent.HeuristicPolicy, paths.since, paths.until)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("baseline", type=Path)
+    parser.add_argument("previous", type=Path)
+    parser.add_argument("logs", nargs="+", type=Path)
+    parser.add_argument("--geometry", type=argparse.FileType("w"))
+    parser.add_argument("--since", type=lambda value: datetime.fromisoformat(value).timestamp(), default=-math.inf)
+    parser.add_argument("--until", type=lambda value: datetime.fromisoformat(value).timestamp(), default=math.inf)
+    args = parser.parse_args()
+    baseline = load_policy(args.baseline, "parent_heuristic")
+    previous = load_policy(args.previous, "previous_heuristic")
+    if args.geometry:
+        args.geometry.write(json.dumps({
+            "decision_interval_s": 0.099, "strides": STRIDES, "durations_s": DURATIONS,
+            "witch_spread_degrees": 20, "witch_range": 1200, "ray_margin": 55,
+            "stone_ray_interval_s": 0.25, "stone_ray_lifetime_s": 2.5, "stone_ray_range": 3000,
+            "blast_radius": 280, "blast_y_scale": 0.58,
+        }) + "\n")
+    total = Counter()
+    for path in args.logs:
+        total.update(replay(path, baseline, previous, args.since, args.until, args.geometry))
+    print("Total")
+    for weapon in DURATIONS:
+        print(weapon, f"scored_hits={total[weapon, 'scored_hits']}")
+        for label in ("parent", "13508f6", "new"):
+            n, exposure, attack, evade = (total[weapon, label, key]
+                                         for key in ("decisions", "exposed", "attacks", "evading"))
+            print(label, n, exposure, attack, f"{evade / n:.1%}" if n else "n/a",
+                  f"hit_exposure={total[weapon, label, 'hit_exposure']}")
 
 
 if __name__ == "__main__":

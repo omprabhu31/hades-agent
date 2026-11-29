@@ -1,5 +1,5 @@
 # 040: Combat: survive the elite Witch volleys, the Doomstone and the Inferno-Bomber mini-bosses
-Status: OPEN (starts after 039 is merged; both edit agent/policy/heuristic.py)
+Status: IN PROGRESS (round-two implementation ready for independent review)
 Owner: Codex (GPT-6.2 Sol, medium)
 
 ## Goal
@@ -42,41 +42,45 @@ Cut the damage the heuristic takes from the two attacks that killed it most in l
 - `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` and `... python -m pyflakes scripts agent` are clean.
 
 ## Report
-Implementation on `040-ranged-killers`, based on `43aecd0`. The heuristic crosses an elite Witch's initial firing line through the volley, looks for a gap in Doomstone's inferred spokes, and backs off from a nearby elite Bomber launch. The new responses check visible trap and fuse hazards. CombatApproach, the bridge and observation v4 were left intact. The game session was untouched.
 
-In live032b/c, all 55 logged main Doomstone ray hits had a matching recent launch in the debug ledger. At impact, the median distance from the launch origin was 168 world units, the median bearing was 220° in world coordinates and the median angular distance from the nearest launch-pose spoke was 3.0°. Hits ranged from 0.89 to 3.24 s after the inferred onset. The eight spokes can coexist because each lasts up to 2.5 s and the final one starts 1.75 s after onset. At 168 units the midpoint between spokes is about 64 units from either ray, versus zero on the axis. The movement rule looks for at least 50 units of clearance and stays in the same gap when approaching. A fresh visible `firedAgo` can also come from a fragment spawn, so the rule retains the initial axis for the current stationary volley window. With the fragment itself as the source, the closest visible ally gave a median perpendicular error of 356 units at fragment hit frames. Individual fragment beams remain unresolved.
+Round two on `040-ranged-killers` merged main at `0d9b571` in `25ba044` without conflicts. The merged heuristic from main is byte-identical to the original `43aecd0` baseline. The branch was tested offline with the existing observation v4 and bridge. No game or save operations were needed.
 
-The cluster's Lua charge uses the ordinary idle graphic. The bridge rejects that pose and does not expose bomb reticle positions. The existing generic close fire cue supports a radial escape around the launch origin. Across live029/030/032, recorded cluster hits were within 407 units of the matching launch position and 1.29 s of launch on the replay clock. The heuristic uses 430 units and 1.3 s. A nearby ordinary lob can also trigger the escape.
+- **Doomstone.** The spoke proxy anchors to the visible enemy pose for a 4.25 s game-time window. A fresh fire cue can replace it after 0.3 s. The bridge exposes fire age for up to 2 s, so after it expires the heuristic advances at the 0.1 s decision floor. A visible HP drop can break a predicted safe hold. Safe turns, swings and ordinary combat fallback are covered by regressions. A fresh cue still can be a fragment spawn. On sampled live032 resets with age at most 0.15 s, the shot ledger labelled 296 fragment spawns and 38 main launches. Only two fragment spawns and one main launch coincided with a newly visible fragment entry. That was insufficient to filter the generic cue without suppressing actual volleys.
+- **Joint escape.** Walk and dash candidates are scored by their worst clearances across active Witch, Doomstone, Bomber and Brimstone cues. The walk guards use 039's 2:1 world diagonal for trap, fuse, lava and ranged checks. Dash candidates check three landing distances for the same movement geometry. Normal combat can take over when its next step clears the active hazards. A guarded retreat can swing at a target already within reach and facing tolerance.
+- **Witch and Bomber.** Witch release refreshes the axis from visible facing, with Spread 20 and a 105-unit clearance buffer in the policy. The cluster uses a 280 × 162.4 launch-centred ellipse. The drawn ordinary lob charge still gets its existing reflex. The actual centres of individual cluster bombs are unavailable to the policy.
 
-### Offline projection against the parent heuristic
+### Offline projection across volleys
 
-Cells show `avoided / newly exposed (scored of logged hits)`. The last column is a subset of live032. Deduplication uses the damage ledger fields. Both policies receive the recorded visible observations during warm-up, then each advances a simulated hero while enemies follow their logged positions. The replay uses 54 units per walk and 300 per dash on an approximately 0.1 s decision grid. It assumes a launch-pose spoke proxy for Doomstone, a contact line through the nearest visible Witch and the recorded hit, a launch-centred cluster circle and a lob ellipse centred on the logged hero position at launch. Source association, facing and projectile geometry are approximate. Walls, hitstun, attack interruptions, kills and changes to enemy targeting are absent from these projections.
+Each triple is **parent / 13508f6 / round two**. Parent is merged main `0d9b571`. The totals include live029, live030 and live032 through 13:48:27 UTC. Exposure is evaluated at every sampled decision in each complete volley window. Attack presses are emitted sword-attack actions. The evasion share counts moving reflex decisions and excludes tracked approach pulses. The final column counts decisions that project exposure at the time of a matched logged hit, using the same policy traces. Matching requires the recorded hero to lie within the geometric proxy at the hit timestamp.
 
-| Damage weapon | live029 | live030 | live032 before 13:48:27 UTC | live032b/c |
-|---|---:|---:|---:|---:|
-| `LightRangedWeaponElite` | 12 / 1 (21 of 22) | 38 / 4 (76 of 78) | 33 / 0 (50 of 51) | 21 / 0 (31 of 32) |
-| `HeavyRangedWeaponSplitter` | 42 / 8 (82 of 82) | 42 / 0 (83 of 85) | 113 / 2 (211 of 212) | 27 / 1 (54 of 55) |
-| `BloodlessGrenadierCluster` | 1 / 0 (2 of 2) | 12 / 0 (18 of 18) | 30 / 0 (36 of 36) | 10 / 0 (12 of 12) |
-| `BloodlessGrenadierRangedElite` | 0 / 0 (1 of 2) | 2 / 1 (11 of 23) | 7 / 0 (26 of 33) | 1 / 0 (2 of 5) |
-| `HeavyRangedSplitterFragment` | unscored (47) | unscored (13) | unscored (159) | unscored (27) |
-| `BloodlessGrenadierDeathDrop` | no hits | no hits | unscored (3) | unscored (1) |
+| Attacker or attack | Decisions per policy | Exposed decisions | Attack presses | Evading | Exposed at matched hit times |
+|---|---:|---:|---:|---:|---:|
+| Elite Witch | 2,006 | 1,744 / 961 / 918 | 271 / 16 / 66 | 3.2% / 88.3% / 78.4% | 81 / 29 / 20 of 95 |
+| Doomstone | 2,970 | 1,007 / 347 / 56 | 510 / 166 / 356 | 1.9% / 16.3% / 38.2% | 182 / 58 / 5 of 298 |
+| Elite Bomber cluster | 682 | 433 / 61 / 63 | 72 / 9 / 39 | 9.4% / 50.3% / 63.5% | 34 / 0 / 1 of 41 |
+| Elite Bomber lob | 4,549 | 2,323 / 2,373 / 2,303 | 537 / 240 / 366 | 16.2% / 30.8% / 40.9% | 23 / 22 / 20 of 41 |
 
-The exact rendered fragment beams, death-drop centres and live damage response remain open. Doomstone spoke predictions can be wrong if a spawn provides the initial fire cue. A guarded approach can also wait in a gap when no checked walking step can get closer.
+For the live032b/c window, exposure was 466 / 326 / 315 for Witch, 84 / 51 / 5 for Doomstone, 152 / 19 / 23 for cluster and 543 / 633 / 545 for lob. The cluster's projected exposure rose by two decisions overall from `13508f6`, while attack presses rose from 9 to 39. All four attacks still produced fewer attack presses than main in the replay.
+
+The evaluator uses the shot ledger for labels, source, launch angle and launch age. Each policy receives only recorded visible observations with simulated hero movement. The projection uses 54-unit walks, 300-unit instantaneous dashes, measured 2:1 diagonals and a 0.099 s sample floor. It uses a Witch cone with ±20° and 55 units of padding, eight Doomstone rays 0.25 s apart with 2.5 s lifetimes and 55 units of padding, and 280 × 162.4 Bomber ellipses. The cluster ellipse is centred on the recorded launch position. The lob ellipse is centred on the recorded hero at launch. Enemy positions and targeting follow the original frames. Walls, hitstun, changed kills, projectile clipping and attack interruptions are outside the simulated movement. Logged fragment and death-drop hits lack reliable geometry and are unscored. The geometry JSONL records the inputs and per-volley counts. These projections leave gameplay damage and actual attack effectiveness unverified.
 
 ### Verification
 
 ```sh
-git show 43aecd0:agent/policy/heuristic.py > runtime/040-parent.py
+git show 0d9b571:agent/policy/heuristic.py > runtime/040-main.py
+git show 13508f6:agent/policy/heuristic.py > runtime/040-previous.py
 repo=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
 /opt/miniconda3/bin/conda run -n hades env PYTHONPATH=. python tests/offline_ranged_replay.py \
-  --until 2026-11-29T13:48:27Z runtime/040-parent.py \
-  "$repo/runtime/logs/live029.jsonl" "$repo/runtime/logs/live030.jsonl" "$repo/runtime/logs/live032.jsonl"
+  runtime/040-main.py runtime/040-previous.py \
+  "$repo/runtime/logs/live029.jsonl" "$repo/runtime/logs/live030.jsonl" "$repo/runtime/logs/live032.jsonl" \
+  --until 2026-11-29T13:48:27Z --geometry runtime/040-round2-geometry.jsonl
 /opt/miniconda3/bin/conda run -n hades env PYTHONPATH=. python tests/offline_ranged_replay.py \
+  runtime/040-main.py runtime/040-previous.py runtime/040-032.jsonl \
   --since 2026-11-29T06:16:22Z --until 2026-11-29T06:54:30Z \
-  runtime/040-parent.py "$repo/runtime/logs/live032.jsonl"
+  --geometry runtime/040-round2-bc-geometry.jsonl
 /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests -rs
 /opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent tests
 git diff --check
 ```
 
-The three new movement regressions failed with the `43aecd0` heuristic and passed with the implementation. The full suite passed all 627 tests with read-only links to the local live032, A_Combat11 geometry and agent3 fixtures. Both replay commands completed. Pyflakes and the whitespace check passed. Independent review and gameplay validation are pending.
+Both replay commands completed. Pytest passed all 636 tests, with the existing read-only live032, A_Combat11 and agent3 fixture links. Copying the updated test file into an archived `13508f6` checkout and selecting the nine round-two cases produced nine expected failures. Pyflakes and the whitespace check passed. Logs, extracted frames, review outputs and geometry remain in the worktree's ignored `runtime/`. Independent review and live validation are pending.

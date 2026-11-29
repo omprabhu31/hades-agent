@@ -230,32 +230,34 @@ clear sidestep or trap exit, for as long as a clear step allows it. Observation
 schema v4 can encode optional rendered ray rows. Actual segments, clipping and
 tracking still need a verified exporter.
 
-- **Elite Witch.** `LightRangedElite` shows `EnemyWretchCasterAttackCharge` for
-  a 0.25 s wind-up and fires three times 0.15 s apart. The weapon has spread 20
-  and inherits 1200 range (EnemyData.lua, EnemyWeapons.sjson). Start crossing
-  the initial bearing on the charge pose in any combat room and keep crossing
-  through 0.7 s after the last visible release cue. At close range, dash on the
-  release if the landing clears visible hazards and the charge has recovered.
+- **Elite Witch.** `LightRangedElite` draws `EnemyWretchCasterAttackCharge` for
+  0.25 s and fires three times 0.15 s apart. It inherits 1200 range and has
+  Spread 20 (EnemyData.lua, EnemyWeapons.sjson). The heuristic starts crossing
+  at the charge, refreshes the line from the visible facing on release and
+  tracks the cue through 0.7 s after the latest release. It can swing at a
+  faced enemy within sword reach during the escape.
 - **Doomstone.** `HeavyRangedWeaponSplitter` fires eight rays 45° apart at
   0.25 s intervals and inherits a 2.5 s projectile lifetime (EnemyWeapons.sjson,
-  EnemyProjectiles.sjson). The visible enemy's `firedAgo` and facing establish a
-  candidate launch axis. Step into the gap between adjacent spokes and approach
-  or swing from inside it if the step clears the adjoining spokes. The model
-  treats all eight spokes as active for up to 43 decisions at the 0.1 s floor.
-  Fragment spawns share this generic cue. They can start a false response, so a
-  later fire cue from the same stationary source cannot rotate a running dodge.
-  Fragments target other eligible enemies and can track them (WeaponData.lua,
-  EnemyAI.lua). Their positions alone did not reconstruct those beam paths.
+  EnemyProjectiles.sjson). The visible fire cue and enemy facing give a
+  candidate axis. The heuristic guards the gap between spokes and can turn or
+  swing from it. The 4.25 s window covers the stagger and fuse. Generic fire
+  cues also mark fragment spawns, so the heuristic allows a fresh cue more
+  than 0.3 s into the pattern to replace the axis. New fragment entries can
+  arrive after the spawn cue and can coincide with a real volley. A visible HP
+  drop triggers a fresh escape attempt even when the predicted gap is safe.
+  Fragment positions alone still do not reconstruct their beam paths.
 - **Elite Inferno-Bomber.** The cluster can launch within 300 after 0.5 s
   of `Enemy_BloodlessGrenadierIdle` (WeaponData.lua). EnemyWeapons.sjson
-  configures three bombs 120° apart. The idle pose is filtered out by the
-  bridge. The projectile inherits a 280 × 162.4 blast ellipse and a 0.3 s
-  touchdown fuse (EnemyProjectiles.sjson). A nearby visible fire cue with no
-  distinguishable projectile type therefore triggers movement away from the
-  recorded launch centre. Stay outside a 430-unit radius until 1.3 s after
-  release. Keep the existing response to the drawn lob charge pose. The
-  launch-centred estimate of cluster coverage comes from the log replay in
-  handoff 040.
+  configures three bombs 120° apart. The bridge filters the idle pose and
+  omits bomb reticles. For 1.3 s after a nearby generic fire cue, approximate
+  the blast with the inherited 280 × 162.4 ellipse centred on the launch
+  position. The short axis offers a faster exit. The drawn lob still uses
+  its charge reflex.
+
+Overlapping cues share one movement choice, including a recent Brimstone
+line. Walking guards use the measured 2:1 world diagonal, with checks for
+visible traps, lit fuses and lava. Normal combat and routing resume when
+their proposed step clears the active hazards.
 
 Use multi-decision tests that advance position and facing. Handoff 037 review round 3
 found four cases to reproduce when adding ray avoidance:
