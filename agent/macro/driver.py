@@ -45,6 +45,9 @@ TRAIL_FAIL_COOLDOWN = 10.0  # s: a trail leg that stalled is avoided this long, 
 # Door walks end within this distance of the door centre (live032: A_Combat09
 # refused presses at 182-213 units and took one at 129; the legacy walk used 120).
 DOOR_WALK_RADIUS = 120
+TALK_RADIUS = 60  # talk_to closes to this (live032: no prompt at 118, prompt at 55)
+TALK_RING = 65  # then tries points this far round the character
+TALK_POINTS = 6
 # After a press that did not take the hero through (the run loop calls
 # take_door again in the same visit), only press from within this distance
 # (accepted at 129 in live032), so the route fallbacks run instead of a second
@@ -684,6 +687,70 @@ class Macro:
                 break
         return bool(self.obs().get("screens"))
 
+    def talk_to(self, npc_id, x: float, y: float, timeout: float = 12.0) -> bool:
+        """Open a story character's dialogue (the caller has its bridge row).
+
+        Live032 (A_Story01): the approach stopped 118 units from Sisyphus,
+        beside his boulder, where no prompt showed, and the run stood 240 s;
+        from 55 units on his far side the prompt showed. So: close in until
+        his own prompt is drawn, else try points round him, resuming at the
+        next untried point on a later call (review of beb7cce: a 12 s budget
+        could skip the only usable side on every retry). Interact is pressed
+        only while his prompt shows, and only a dialogue counts (review: a
+        press beside Bouldy or a well opened the wrong screen)."""
+        deadline = time.monotonic() + timeout
+
+        def prompt(obs=None) -> bool:
+            obs = obs if obs is not None else self.obs()
+            return any(n.get("id") == npc_id and n.get("usePrompt") for n in obs.get("npcs") or [])
+
+        def dialogue() -> bool:
+            return "Dialog" in (self.obs().get("screens") or ())
+
+        def press() -> bool:
+            if dialogue():
+                return True
+            if self.obs().get("screens") or not prompt():
+                return False
+            self.interact()
+            _wait(0.3)
+            return dialogue()
+
+        def approach(px, py, radius, cap) -> None:
+            # Each leg is capped: a blocked walk would otherwise spend the
+            # whole budget (the straight approach stops at his boulder).
+            left = min(cap, deadline - time.monotonic())
+            if left <= 0:
+                return
+            # The planner's walk avoids lava, pits and traps where a map
+            # exists (review: ring legs used only walk_to's trap guard).
+            if self._walk_geometry(px, py, radius, time.monotonic() + left, until=prompt) is None:
+                self.walk_to(px, py, radius=radius, timeout=left, until=prompt)
+
+        if press():
+            return True
+        rings = self.__dict__.setdefault("_talk_rings", {})
+        key = self._geometry_visit(self.obs()), npc_id
+        if key not in rings:  # the straight approach once per visit; retries go round him
+            approach(x, y, TALK_RADIUS, 4.0)
+            if press():
+                return True
+        hx, hy = self.hero_xy()
+        if hx is None:
+            return False
+        if key not in rings:
+            rings[key] = [ring_points(x, y, hx, hy, radius=TALK_RING, count=TALK_POINTS), 0]
+        points, start = rings[key]
+        for k in range(len(points)):
+            if time.monotonic() >= deadline:
+                break
+            index = (start + k) % len(points)
+            rings[key][1] = index + 1  # a later call resumes after this point
+            approach(*points[index], 20, 2.0)
+            if press():
+                return True
+        return dialogue()
+
     def _known_landing(self, hx: float, hy: float, x: float, y: float) -> bool:
         """The dash's landing (250-400 along the line) is floor the hero has
         stood on and clear of hazards in view (review 028: three blind dashes
@@ -1048,6 +1115,7 @@ class Macro:
         # watchdog then ended PPO cycle 2 in RoomOpening.
         self._pickup_tries = {}
         self._door_presses = {}
+        self._talk_rings = {}
 
     def _walk_trail(self, room: str, x: float, y: float, radius: float, deadline: float,
                     share: float = TRAIL_SHARE) -> bool:
