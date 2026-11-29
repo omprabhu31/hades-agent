@@ -21,7 +21,7 @@ from agent.macro.planner import GEOMETRY_DIR
 from agent.policy.heuristic import HeuristicPolicy
 
 
-LABELS = ("main", "15a5426", "new")
+LABELS = ("main", "a82b44c", "new")
 WITCH_LANE_HALF_WIDTH = 27.5
 WITCH = "LightRangedWeaponElite"
 STONE = "HeavyRangedWeaponSplitter"
@@ -190,7 +190,8 @@ def simulate(frames, volley, policy_class):
             if volley.weapon == WITCH:
                 lane_exposure += volley.lane_exposed(now, point(hero))
             attacks += int(button == ATTACK)
-            evasions += bool(move and policy.reflex_movement and not policy.approach_pulse)
+            evasions += bool(move and policy.reflex_movement and not policy.approach_pulse
+                             and not getattr(policy, "ranged_guard_only", False))
     return (decisions, exposure, lane_exposure, attacks, evasions), positions
 
 
@@ -219,14 +220,15 @@ def replay(path, baseline, previous, since, until, geometry):
             for hit_time, weapon, observed, identity in hits:
                 if weapon != volley.weapon or not start <= hit_time <= start + DURATIONS[weapon]:
                     continue
-                if not volley.exposed(hit_time, observed):
+                exposed_at_hit = volley.lane_exposed if weapon == WITCH else volley.exposed
+                if not exposed_at_hit(hit_time, observed):
                     continue
                 index = bisect_right(times, hit_time) - 1
                 if index < 0 or hit_time - times[index] > 0.2:
                     continue
                 key = (hit_time, weapon, identity)
                 if key not in scored or start > scored[key][0]:
-                    scored[key] = start, {label: volley.exposed(hit_time, trace[times[index]])
+                    scored[key] = start, {label: exposed_at_hit(hit_time, trace[times[index]])
                                           for label, trace in traces.items()}
             if geometry:
                 geometry.write(json.dumps({"log": path.name, **vars(volley), "metrics": result}) + "\n")

@@ -136,3 +136,53 @@ git diff --check
 ```
 
 The replay and single-pattern projection completed. Pytest passed **649 tests**. On an archive of `15a5426` with the updated test file, selecting the nine review cases yielded **nine expected failures**. Pyflakes and the whitespace check passed. Round-three independent review and live validation are pending.
+
+### Round four
+
+Merged main at `0d2b610` in `6adc5d8` before editing. Validation was offline and used observation layout v4. The policy consumes visible position, facing, poses, HP changes and generic fire age. The shot ledger is used only to score the replay.
+
+- **Bomber.** A drawn lob charge in the preceding second excludes the cluster reflex for that release. The existing lob sidestep still drives the charge. The 300-unit range decision is made once per fire cue, interpolating visible source and hero positions for a delayed sample. Large visible source movement in the preceding 0.4 s also excludes the stationary cluster wind-up. After an escape, safe normal movement resumes. When a normal turn would re-enter an active zone, the action aims in place.
+- **Doomstone and movement rewrites.** When terrain leaves no walk that improves clearance, try a terrain-checked dash. If no dash improves clearance, hold, with a swing if already faced and in range. Meg's orbit and the trap filter can only substitute a ranged-safe, terrain-safe step. Rejection retains the checked movement. The checked action also owns movement through the Unstick wrapper and navigator during an active cue.
+- **Damage dash.** When the direct retreat is blocked and the hero is clear of a ranged zone, test all available terrain-clear dash headings in order of alignment away from the nearest attacker. Check all sampled landings against the active zones. If already exposed, clearance improvement takes priority.
+
+#### Full-geometry offline projection
+
+Triples are **main `0d2b610` / `a82b44c` / this commit**. All policies used the same geometry and recorded door anchors. Logs are live029, live030 and live032 through 13:48:27 UTC on 29 November. Witch exposure and hit matching both use the 55-unit bolt lanes. Witch hit-time counts therefore use a narrower set of matched hits than the earlier cone-based report.
+
+| Attacker or attack | Decisions per policy | Projected exposed decisions | Attack presses | Projected exposure at matched hit times |
+|---|---:|---:|---:|---:|
+| Elite Witch | 1,999 | 572 / 64 / 78 | 256 / 129 / 111 | 27 / 0 / 0 of 60 |
+| Doomstone | 2,970 | 1,096 / 271 / 309 | 492 / 233 / 200 | 182 / 9 / 16 of 298 |
+| Elite Bomber cluster | 682 | 431 / 109 / 124 | 70 / 37 / 42 | 34 / 3 / 7 of 41 |
+| Elite Bomber lob | 4,549 | 2,291 / 2,471 / 2,340 | 533 / 412 / 529 | 22 / 28 / 20 of 41 |
+
+The full set contains 28 per-room geometry files. The runtime directory also includes `walk-validation.json`.
+
+| Geometry files | Rooms |
+|---|---|
+| Boss and miniboss | `A_Boss01`, `A_MiniBoss01`, `A_MiniBoss04` |
+| Combat | `A_Combat01`, `A_Combat02`, `A_Combat03`, `A_Combat04`, `A_Combat05`, `A_Combat06`, `A_Combat07`, `A_Combat08A`, `A_Combat09`, `A_Combat10`, `A_Combat11`, `A_Combat12`, `A_Combat13`, `A_Combat14`, `A_Combat15`, `A_Combat16`, `A_Combat18`, `A_Combat19`, `A_Combat20`, `A_Combat21`, `A_Combat24` |
+| Other | `A_PreBoss01`, `A_Shop01`, `RoomOpening`, `RoomSimple01` |
+
+The replay's nominal walks ignore wall collisions. It can give main credit for crossing a wall on a step that the branch's extra ranged terrain checks reject. The shared approach planner still uses geometry on all versions. A worktree-local control clipped walked strides against the aligned polygons for all three policies. The lob counts in that control were 2,325 / 2,513 / 2,371 exposed, 528 / 401 / 524 attack presses and 23 / 28 / 21 exposed at matched hit times. This control retains the fixed dash, targeting and timing assumptions.
+
+**Open acceptance criterion.** The cited live030 lob at 1795856163.253 in A_MiniBoss01 now projects 3 / 15 / 3 exposed decisions out of 15 and three attack presses on each version. Overall lob exposure still exceeds main by 49 decisions and the new policy produces four fewer attack presses. The wall-clipped control also misses the aggregate target. The replay traces show overlapping generic Bomber fire cues in several of the remaining divergent windows. In live032 at 1795935187.620, the ledger shows several `BaseCollisionWeapon` releases alongside a lob whose charge is absent from the sampled observations. Those labels can explain replay differences but are unavailable to the policy. The visible recent-motion filter improves the aggregate result marginally. Allowing at most 10 units of source motion instead of 30 in the same window gives 2,338 exposed and 528 presses, and increases cluster exposure from 124 to 127. The more tolerant threshold was kept. Actual damage and stationary aiming remain unverified in gameplay.
+
+#### Verification
+
+```sh
+git merge main
+git show 0d2b610:agent/policy/heuristic.py > runtime/040-main.py
+git show a82b44c:agent/policy/heuristic.py > runtime/040-a82b44c.py
+repo=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
+rsync -a --copy-links "$repo/runtime/geometry/" runtime/geometry/
+/opt/miniconda3/bin/conda run -n hades env PYTHONPATH=. python tests/offline_ranged_replay.py \
+  runtime/040-main.py runtime/040-a82b44c.py \
+  "$repo/runtime/logs/live029.jsonl" "$repo/runtime/logs/live030.jsonl" "$repo/runtime/logs/live032.jsonl" \
+  --until 2026-11-29T13:48:27Z --geometry runtime/040-round4-geometry.jsonl
+/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests -rs
+/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent tests
+git diff --check
+```
+
+The replay and wall-clipped control completed. Pytest passed **658 tests**. Running the ten selected regressions in a worktree-local archive of `a82b44c` with the updated test file produced **ten expected failures**. Pyflakes and the whitespace check passed. Replay output, geometry, extracts and fixtures are under ignored `runtime/` in this worktree.

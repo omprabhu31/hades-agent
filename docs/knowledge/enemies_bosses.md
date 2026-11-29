@@ -249,15 +249,19 @@ tracking still need a verified exporter.
 - **Elite Inferno-Bomber.** The cluster can launch within 300 after 0.5 s
   of `Enemy_BloodlessGrenadierIdle` (WeaponData.lua). EnemyWeapons.sjson
   configures three bombs 120° apart. The bridge filters the idle pose and
-  omits bomb reticles. For 1.3 s after a nearby generic fire cue, approximate
-  the blast with the inherited 280 × 162.4 ellipse centred on the launch
-  position. The short axis offers a faster exit. The drawn lob still uses
-  its charge reflex.
+  omits bomb reticles. The heuristic classifies a generic fire cue once,
+  at the estimated launch position. A recent drawn lob charge keeps the
+  existing sidestep and excludes the cluster reflex. Large recent source
+  movement also excludes the stationary cluster wind-up. For a possible
+  cluster, guard a 280 × 162.4 ellipse around the launch position for 1.3 s.
+  The short axis offers a faster exit.
 
 Overlapping cues share one movement choice, including a recent Brimstone
 line. Walking guards use the measured 2:1 world diagonal, with checks for
 visible traps, lit fuses and lava. Normal combat and routing resume when
-their proposed step clears the active hazards.
+their proposed step clears the active hazards. When a Doomstone spoke
+blocks every improving walk, try a terrain-checked dash or hold. If a
+combat turn would re-enter an active zone, aim in place.
 
 Use multi-decision tests that advance position and facing. Handoff 037 review round 3
 found four cases to reproduce when adding ray avoidance:
