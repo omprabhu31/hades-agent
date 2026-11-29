@@ -42,6 +42,9 @@ HOLD_FLOOR = 15.0  # walk_to: shortest hold distance towards a near target
 SETTLE_LATENCY = 0.12  # walk_to: s after a key-up before a frame counts as captured after it (measured p99 under 70 ms)
 WALK_FASTEST = 760.0  # walk_to: hero units per game second at the fastest walk (540, +40% boons)
 TRAIL_FAIL_COOLDOWN = 10.0  # s: a trail leg that stalled is avoided this long, then tried again
+# Door walks end within this distance of the door centre (live032: A_Combat09
+# refused presses at 182-213 units and took one at 129; the legacy walk used 120).
+DOOR_WALK_RADIUS = 120
 GEOMETRY_LEG_MIN_S = 2.0  # _walk_geometry: a leg with less budget than this cannot mark the target failed (as walk_planned)
 
 
@@ -1159,7 +1162,7 @@ class Macro:
             return limit > 0 and self.walk_to(x, y, radius=radius, timeout=limit)
 
         limit = left(10.0)
-        if not (limit > 0 and self._walk_geometry(door["x"], door["y"], 240,
+        if not (limit > 0 and self._walk_geometry(door["x"], door["y"], DOOR_WALK_RADIUS,
                                                  time.monotonic() + limit, door=True)):
             walk(door["x"], door["y"], 120, 10)
         # Only in Tartarus: Asphodel's river tiles are not in the bridge rows, so
