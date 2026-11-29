@@ -739,8 +739,10 @@ class Macro:
                 (self._geometry_visit(self.obs()), px, py))
             # The planner's walk avoids lava, pits and traps where a map
             # exists (review: ring legs used only walk_to's trap guard).
-            if self._walk_geometry(px, py, radius, time.monotonic() + left, until=stop) is None:
-                if overlay():
+            leg_end = time.monotonic() + left
+            if self._walk_geometry(px, py, radius, leg_end, until=stop) is None:
+                left = leg_end - time.monotonic()  # what the planner left of the cap (Claude review)
+                if overlay() or left <= 0:
                     return
                 self.walk_to(px, py, radius=radius, timeout=left, until=stop)
 

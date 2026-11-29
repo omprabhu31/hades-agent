@@ -2600,3 +2600,21 @@ def test_talk_to_stops_a_walk_when_a_screen_opens_mid_leg(monkeypatch):
     macro.walk_to = walk
     macro.talk_to(370001, 0.0, 0.0, timeout=12)
     assert stops and stops[0]
+
+
+def test_a_story_room_that_never_unlocks_stops_the_run(monkeypatch, tmp_path):
+    # Claude review of 481d6b9: each dialogue resets the watchdog, so
+    # alternating characters could loop for ever; the run now stops.
+    import scripts.run_agent as ra
+    calls = []
+    scene = _scene("A_Story01", 11, [])
+    scene["room"]["exitsUnlocked"] = False
+    scene["doors"] = [{"lit": False, "x": 900.0, "y": 0.0}]
+    scene["npcs"] = [{"id": 1, "x": 300.0, "y": 0.0, "usePrompt": False},
+                     {"id": 2, "x": 50.0, "y": 0.0, "usePrompt": True}]
+    frames = [(i, scene) for i in range(ra.MAX_STORY_APPROACHES + 10)]
+    _, printed = _run_loop_on(monkeypatch, tmp_path, frames,
+                              macro={"talk_to": lambda *a, **k: calls.append(a[0]) or a[0] == 2,
+                                     "hero_xy": lambda: (0.0, 0.0)})
+    assert len(calls) == ra.MAX_STORY_APPROACHES
+    assert any("exit still locked" in line for line in printed), printed
