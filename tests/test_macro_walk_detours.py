@@ -2563,3 +2563,22 @@ def test_failed_story_characters_take_turns(monkeypatch, tmp_path):
     frames = [(i, scene) for i in range(8)]
     _run_loop_on(monkeypatch, tmp_path, frames, macro={"talk_to": talk_to, "hero_xy": lambda: (0.0, 0.0)})
     assert calls[:4] == [2, 1, 2, 1]
+
+
+def test_a_chatty_character_does_not_keep_the_turn(monkeypatch, tmp_path):
+    # Claude review of eb1a2a5: Bouldy's dialogue opens on every press
+    # without unlocking the exit; counting only failures kept choosing him.
+    calls = []
+
+    def talk_to(npc_id, x, y, timeout=None):
+        calls.append(npc_id)
+        return npc_id == 2  # Bouldy always "succeeds"
+
+    scene = _scene("A_Story01", 11, [])
+    scene["room"]["exitsUnlocked"] = False
+    scene["doors"] = [{"lit": False, "x": 900.0, "y": 0.0}]
+    scene["npcs"] = [{"id": 1, "x": 300.0, "y": 0.0, "usePrompt": False},
+                     {"id": 2, "x": 50.0, "y": 0.0, "usePrompt": True}]
+    frames = [(i, scene) for i in range(8)]
+    _run_loop_on(monkeypatch, tmp_path, frames, macro={"talk_to": talk_to, "hero_xy": lambda: (0.0, 0.0)})
+    assert calls[:4] == [2, 1, 2, 1]

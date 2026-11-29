@@ -620,19 +620,20 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     key = (room.get("name"), room.get("depth"), runs_started)
                     if key not in tried_npcs:
                         tried_npcs.clear()  # a new room: nobody tried yet
-                    tried = tried_npcs.setdefault(key, {})  # character id -> failed approaches
+                    tried = tried_npcs.setdefault(key, {})  # character id -> approaches made
 
                     def rank(n):
-                        # Fewest failed approaches first, so failed characters
-                        # take turns (review of eb1a2a5: a nearer failed Bouldy
-                        # kept winning over Sisyphus's unfinished ring search);
-                        # a drawn prompt, then distance, break ties.
+                        # Fewest approaches first, so characters take turns
+                        # (reviews of eb1a2a5: a nearer failed Bouldy kept
+                        # winning over Sisyphus's unfinished ring search, and
+                        # Bouldy's dialogue opens every time without unlocking
+                        # the exit); a drawn prompt, then distance, break ties.
                         return (tried.get(n.get("id"), 0), not n.get("usePrompt"),
                                 math.hypot(n["x"] - (hx or 0), n["y"] - (hy or 0)))
                     npc = min(npcs, key=rank)
                     print("story room: approaching character", npc.get("id"), flush=True)
-                    if not macro.talk_to(npc.get("id"), npc["x"], npc["y"], timeout=12):
-                        tried[npc.get("id")] = tried.get(npc.get("id"), 0) + 1
+                    macro.talk_to(npc.get("id"), npc["x"], npc["y"], timeout=12)
+                    tried[npc.get("id")] = tried.get(npc.get("id"), 0) + 1  # success too
                 else:
                     exit_door = min(doors, key=lambda d: math.hypot(d["x"] - (hx or 0), d["y"] - (hy or 0)))
                     print("story room: seeking the character", flush=True)
