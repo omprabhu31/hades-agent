@@ -338,3 +338,23 @@ def test_a_card_the_game_refuses_is_set_aside_for_that_menu(monkeypatch):
     second = macro.pick_boon()
     assert first and second and first["name"] != second["name"]
     assert len(set(clicks)) == 2
+
+
+def test_refused_cards_are_bounded_and_a_closed_menu_starts_clean():
+    # Review of 19d3dd9: every card refused fell back to card 1 for ever,
+    # and a later menu with the same cards inherited the refusal.
+    from agent.macro.driver import Macro
+    macro = Macro(None, None, None)
+    menu = {"subject": "WeaponUpgrade", "options": [
+        {"index": i + 1, "name": name, "god": "WeaponUpgrade", "type": "Trait", "rarity": "Common",
+         "x": 955, "y": 370 + 220 * i, "locked": False, "duo": False}
+        for i, name in enumerate(("SwordDoubleDashAttackTrait", "SwordSecondaryAreaDamageTrait"))]}
+    macro.obs = lambda: {"room": {"name": "RoomOpening", "depth": 1}, "boonMenu": menu, "hero": {}}
+    macro.click_ui = lambda x, y: None
+    picks = [macro.pick_boon() for _ in range(6)]
+    names = [p and p["name"] for p in picks]
+    assert names[:4].count("SwordDoubleDashAttackTrait") == 2 and names[:4].count("SwordSecondaryAreaDamageTrait") == 2
+    assert names[4] is None  # every card refused twice: give up cleanly
+    macro.boon_menu_closed()
+    first_again = macro.pick_boon()
+    assert first_again is not None
