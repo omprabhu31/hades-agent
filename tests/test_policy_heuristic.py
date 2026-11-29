@@ -1585,3 +1585,83 @@ def test_bomber_lob_windup_sidestep_stays_clear_of_released_witch_bolt():
         assert action[0]
         _apply_ranged_move(obs, action)
         assert abs(obs["hero"]["y"] - witch["y"]) > 27.5
+
+
+@pytest.mark.parametrize(("enemy_name", "pose", "distance", "witch_position", "witch_angle", "radius"), [
+    ("BloodlessGrenadier", "Enemy_BloodlessGrenadierSelfDestruct_Charge", 150, (-200, 0), 180, 340),
+    ("Thug", "EnemyWretchThugAttackCharge", 150, (400, 225), 180, None),
+    ("Harpy", "FuryWhipWhirlCharge", 400, (-500, 50), 8, 550),
+])
+def test_windup_replacement_still_escapes_its_attacker(
+    enemy_name, pose, distance, witch_position, witch_angle, radius,
+):
+    obs = scene((distance, 0), witch_position)
+    enemy, witch = obs["enemies"]
+    enemy.update(id=1, name=enemy_name, angle=180, boss=enemy_name == "Harpy",
+                 windup={"name": pose, "ago": 0})
+    witch.update(id=2, name="LightRangedElite", angle=witch_angle, firedAgo=0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    action = policy.act(obs)
+    assert action[1] == DASH
+    _apply_ranged_move(obs, action)
+    hero = obs["hero"]
+    assert hero["x"] <= 100
+    if radius is not None:
+        assert math.hypot(hero["x"] - enemy["x"], hero["y"] - enemy["y"]) >= radius
+    else:
+        assert abs(hero["y"] - enemy["y"]) >= 55
+    radians = math.radians(witch_angle)
+    lane_gap = ((hero["x"] - witch["x"]) * math.sin(radians)
+                + (hero["y"] - witch["y"]) * math.cos(radians))
+    assert abs(lane_gap) >= 27.5
+    enemy.pop("windup")
+    witch["firedAgo"] = 0.1
+    _apply_ranged_move(obs, policy.act(obs))
+
+
+def test_lava_replacement_keeps_moving_towards_entry_side():
+    obs = scene((150, 0), (-200, 0))
+    enemy, witch = obs["enemies"]
+    enemy.update(id=1, name="Thug")
+    witch.update(id=2, name="LightRangedElite", angle=180, firedAgo=0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    # The hero's facing is east and no displacement establishes an entry
+    # vector. West is the backtrack, but the released bolt blocks that dash.
+    obs["hero"]["lava"] = True
+    witch["firedAgo"] = 0.1
+    action = policy.act(obs)
+    assert action[1] == DASH
+    _apply_ranged_move(obs, action)
+    assert obs["hero"]["x"] < 100
+    assert abs(obs["hero"]["y"] - witch["y"]) >= 27.5
+
+
+def test_cue_escape_off_the_walkable_grid_does_not_hold(monkeypatch):
+    obs = scene((500, 0))
+    witch = obs["enemies"][0]
+    witch.update(id=1, name="LightRangedElite", angle=180, firedAgo=0)
+    # A door-aligned map can still put the hero inside an obstructed cell.
+    _set_combat_walls(obs, monkeypatch, [
+        [(-100, 0), (300, 0), (300, 400), (-100, 400)],
+    ])
+    policy = HeuristicPolicy(infer_stalls=False)
+    action = policy.act(obs)
+    assert action[0]
+    assert not policy.ranged_guard_only
+    _apply_ranged_move(obs, action)
+    assert obs["hero"]["y"] != 200
+
+
+def test_overlapping_doomstone_gaps_allow_small_worst_gap_tradeoff():
+    obs = scene((154, 109), (-358, -87))
+    for index, (stone, angle) in enumerate(zip(obs["enemies"], (201, 83))):
+        stone.update(id=index, name="HeavyRangedSplitterMiniboss", angle=angle, firedAgo=0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    before = sorted(min(50, _stone_clearance({**obs, "enemies": [stone]})) for stone in obs["enemies"])
+    action = policy.act(obs)
+    assert action[0] and action[1] != DASH
+    _apply_ranged_move(obs, action)
+    after = sorted(min(50, _stone_clearance({**obs, "enemies": [stone]})) for stone in obs["enemies"])
+    assert before[0] - 2.5 <= after[0] < before[0]
+    assert after[1] > before[1]

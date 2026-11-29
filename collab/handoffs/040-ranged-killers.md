@@ -222,3 +222,46 @@ git diff --check
 ```
 
 The replay completed and pytest passed all 664 tests. In a worktree-local archive of `8aa01e8` with the updated test file, pytest with `-k 'uses_windup_range or lob_windup_sidestep'` failed both regressions as expected. Pyflakes and the whitespace check passed. The replay output and verification logs are under the worktree's ignored `runtime/`.
+
+### Round six
+
+Merged main `a2c6095` in `cdf4a75`. Wind-up reflexes now report the cue that triggered the move. A replacement excludes headings within 45° of that source, clears the cue's radius or line at all sampled dash landings, and makes progress out of the cue on a walk. Ranged clearance ranks the qualified headings, with alignment to the original heading breaking ties. Lava replacements continue towards the entry side and respect visible lava tiles. Lit-fuse replacements also clear the visible blast footprint. Both emergency paths retain the original escape if every replacement conflicts.
+
+If all eight walking headings fail the aligned terrain check, that pulse uses the visible hazards and ranged cues with terrain treated as unknown. This disables `ranged_guard_only` for the pulse and can choose a moving fallback for an otherwise stationary action. Already active movement reflexes retain their normal ownership. Overlapping Doomstone cues can trade up to 0.05 of the worst normalised gap for an improvement in the next gap when no walk improves the worst-first score. An exposed Witch or cluster can now use a checked dash when no walk passes the terrain and hazard checks, provided the dash is ready and improves clearance.
+
+The checked-action Unstick behaviour is unchanged on valid terrain. The regular Witch's drawn wind-up line constrains reflex replacements. A separate change to rank it in the joint zone set remains open. Observation layout v4 and the bridge are unchanged. Policy decisions use visible position, facing, poses, hazard rows and generic fire cues. The shot ledger labels the offline projection. The game and saves were outside this validation.
+
+#### Verification commands
+
+```sh
+git merge main
+git show main:agent/policy/heuristic.py > runtime/040-round6-main.py
+git show 4dd2533:agent/policy/heuristic.py > runtime/040-4dd2533.py
+sed 's/"a82b44c"/"4dd2533"/' tests/offline_ranged_replay.py > runtime/040-round6-replay.py
+/opt/miniconda3/bin/conda run -n hades env PYTHONPATH=. python runtime/040-round6-replay.py \
+  runtime/040-round6-main.py runtime/040-4dd2533.py runtime/040-round4-live{029,030,032}.jsonl \
+  --until 2026-11-29T13:48:27Z --geometry runtime/040-round6-final-geometry.jsonl
+/opt/miniconda3/bin/conda run -n hades env PYTHONPATH=. python runtime/040-round6-freeze.py
+/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests
+/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent tests
+git diff --check
+```
+
+The six new regressions cover the three attacker swaps, lava backtracking, an off-grid hero and the overlapping Doomstone trade-off. All 670 tests passed. Pyflakes and the whitespace check passed. The same regression file overlaid on a worktree-local archive of `4dd2533` produced six expected failures with `-k 'windup_replacement or lava_replacement or off_the_walkable_grid or worst_gap_tradeoff'`. Replay inputs and outputs remain in the worktree's ignored `runtime/`.
+
+#### Full-geometry offline projection
+
+Each triple is **main `a2c6095` / `4dd2533` / round six**. The policies shared 28 room geometries and the recorded door anchors from live029, live030 and live032 through 13:48:27 UTC. Witch counts use the released bolt lanes. As in the earlier comparison, the replay fixes enemy behaviour and uses nominal movement without collision resolution. Live damage remains unverified.
+
+| Attacker or attack | Decisions per policy | Projected exposed decisions | Attack presses | Projected exposure at matched hit times |
+|---|---:|---:|---:|---:|
+| Elite Witch | 1,999 | 572 / 80 / 58 | 256 / 111 / 108 | 27 / 0 / 1 of 60 |
+| Doomstone | 2,970 | 1,096 / 309 / 240 | 492 / 200 / 202 | 182 / 16 / 15 of 298 |
+| Elite Bomber cluster | 682 | 431 / 54 / 44 | 70 / 36 / 35 | 34 / 3 / 0 of 41 |
+| Elite Bomber lob | 4,549 | 2,291 / 2,336 / 2,340 | 533 / 527 / 527 | 22 / 20 / 20 of 41 |
+
+Compared with `4dd2533`, Witch exposure fell by 22 sampled decisions and rose by one matched hit. Lob exposure rose by four sampled decisions with the same attack and matched-hit counts.
+
+The recorded-frame audit fed all three Unstick-wrapped policies the same visible frames at the 0.099 s sample floor. It used the `4dd2533` cue tracker for the common mask, and tested the eight 105-unit walk segments from the actual logged hero position. Of 8,248 active-cue decisions, all headings failed the aligned terrain check in 166 decisions. Main/parent/round-six holds were **30 / 166 / 0** in those frames. Across all active-cue frames, zero-movement decisions including intentional attacks and safe holds were 3,249 / 5,287 / 5,142. This reproduces the review's all-blocked count. Main held in 30 such frames under this audit, compared with 32 in the earlier review.
+
+No disagreement with the three required changes. Independent review is pending.
