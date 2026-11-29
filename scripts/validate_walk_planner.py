@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict, Counter
+from collections import defaultdict, Counter, deque
 import json
 import math
 from pathlib import Path
@@ -17,6 +17,7 @@ from scripts import room_geometry
 
 
 STUCK = ("A_Combat08A", "A_Combat07", "A_Combat24")
+TARTARUS_OPENERS = ("RoomOpening", "RoomSimple01")
 
 
 def visits(path):
@@ -167,11 +168,112 @@ def reached_by_plan(grid, start, target, radius, legs, *, door=False):
     return legs is not None and grid.arrived(legs[-1].point if legs else start, target, radius, door=door)
 
 
+def enclosed_floor(grid):
+    """Infer candidate floor from closed authored wall and pit footprints."""
+    if not grid.solid or not grid.geometry["gap_polygons"]:
+        return ()
+    xs, ys = zip(*grid.solid)
+    x0, x1 = min(xs) - 1, max(xs) + 1
+    y0, y1 = min(ys) - 1, max(ys) + 1
+    exterior = {(x0, y0)}
+    pending = deque(exterior)
+    while pending:
+        x, y = pending.popleft()
+        for cell in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+            if (x0 <= cell[0] <= x1 and y0 <= cell[1] <= y1
+                    and cell not in exterior and cell not in grid.solid):
+                exterior.add(cell)
+                pending.append(cell)
+    return planner.pack_cells(
+        (x, y) for x in range(x0 + 1, x1) for y in range(y0 + 1, y1)
+        if (x, y) not in exterior and (x, y) not in grid.solid
+    )
+
+
+def write_map(output, room, geometry):
+    final = output / f"{room}.json"
+    temp = final.with_suffix(".tmp")
+    temp.write_text(json.dumps(geometry, allow_nan=False) + "\n")
+    temp.replace(final)
+
+
+def build_static(content, output, patterns):
+    definitions = room_geometry.load_definitions(content / "Game/Obstacles")
+    if not room_geometry.LAVA_TYPES <= definitions.keys():
+        raise room_geometry.GeometryFormatError("Asphodel lava unit definitions are required")
+    counts, failures = Counter(), {}
+    for pattern in patterns:
+        for path in sorted((content / "macOS/Maps").glob(pattern)):
+            room = path.stem
+            try:
+                geometry, placements = room_geometry._load_room(content, room, definitions)
+            except (OSError, room_geometry.GeometryFormatError) as exc:
+                failures[room] = str(exc)
+                continue
+            room_geometry.add_navigation_landmarks(geometry, placements)
+            if room == "B_Wrapping01":
+                # RoomPresentation.lua, EndWrapping: terrain changes before the departing boat lights.
+                removed = {"WaterStartingObjects", "WaterEndingObjectsDestroy"}
+                remaining = [p for p in placements if removed.isdisjoint(p.groups)]
+                after = room_geometry.build_geometry(room, remaining, definitions)
+                room_geometry.add_navigation_landmarks(after, remaining)
+                after["planner_raster"] = planner.RoomGrid(after).export_raster()
+                geometry["after_wrapping"] = after
+            grid = planner.RoomGrid(geometry)
+            geometry["planner_raster"] = grid.export_raster()
+            if not grid.lava_ids:
+                geometry["gap_floor"] = enclosed_floor(grid)
+            write_map(output, room, geometry)
+            counts["A" if room in TARTARUS_OPENERS else room[0]] += 1
+    return dict(counts=counts, failures=failures)
+
+
+def connectivity(output):
+    """Check authored starts against all placed exit interactions."""
+    counts = defaultdict(Counter)
+    exceptions, without_pairs = [], []
+    paths = [*output.glob("[A-D]_*.json"),
+             *(output / f"{room}.json" for room in TARTARUS_OPENERS if (output / f"{room}.json").is_file())]
+    for path in sorted(paths):
+        grid = planner.load(path.stem, output).after_wrapping
+        starts, exits = grid.geometry.get("starts", ()), grid.geometry.get("exits", {})
+        if not starts or not exits:
+            without_pairs.append(dict(room=path.stem, entrances=len(starts), exits=len(exits)))
+        for spawn, entrance in zip(starts, grid.geometry.get("entrances", starts)):
+            for door_id, point in exits.items():
+                boat = grid.boat_interactions.get(int(door_id))
+                start = spawn if boat else entrance
+                if boat and planner.cell_at(*spawn) in grid.cells:
+                    # The Asphodel entrance animation unloads off the boat.
+                    # Use the same nearest dry grid pose as handoff 043.
+                    sx, sy = planner.cell_at(*spawn)
+                    start = min((planner.centre((x, y))
+                                 for x in range(sx - 25, sx + 26) for y in range(sy - 25, sy + 26)
+                                 if (x, y) not in grid.cells), key=lambda p: math.dist(spawn, p))
+                target, radius = (boat[:2], boat[2]) if boat else (point, DOOR_WALK_RADIUS)
+                route = grid.plan(start, target, radius, allow_dash=not grid.lava_ids, approach=True,
+                                  door=True, tight=bool(grid.lava_ids), lava_crossing=True)
+                tally = counts["A" if path.stem in TARTARUS_OPENERS else path.stem[0]]
+                tally["pairs"] += 1
+                if reached_by_plan(grid, start, target, radius, route, door=True):
+                    crossings = sum(leg.takeoff is not None for leg in route)
+                    if crossings <= 2:
+                        tally[f"{crossings}_crossings"] += 1
+                        continue
+                    reason = f"planner used {crossings} crossings"
+                else:
+                    reason = "no route"
+                tally["exceptions"] += 1
+                exceptions.append(dict(room=path.stem, start=spawn, playable_start=start, door=int(door_id), reason=reason))
+    return dict(counts=counts, exceptions=exceptions, without_pairs=without_pairs)
+
+
 class Replay:
-    def __init__(self, content, output):
+    def __init__(self, content, output, static_rooms=()):
         self.content, self.output = content, output
         self.definitions = room_geometry.load_definitions(content / "Game/Obstacles")
         self.grids = {}
+        self.static_rooms = static_rooms
         self.placements = {}
         self.dashes = defaultdict(dict)
         self.dash_evidence = defaultdict(list)
@@ -191,6 +293,8 @@ class Replay:
                 for item in geometry["blocking_polygons"]:
                     if "door" in item["kind"].lower():
                         item["position"] = positions[item["id"]]
+                if room in self.static_rooms:
+                    geometry = json.loads((self.output / f"{room}.json").read_text())
                 self.grids[room] = planner.RoomGrid(geometry)
                 self.placements[room] = positions
         grid = self.grids[room]
@@ -224,10 +328,7 @@ class Replay:
             grid.dashes = tuple(self.dashes[room].values())
             grid.geometry.update(anchors=grid.anchors, dash_edges=grid.dashes,
                                  planner_raster=grid.export_raster())
-            final = self.output / f"{room}.json"
-            temp = final.with_suffix(".tmp")
-            temp.write_text(json.dumps(grid.geometry, allow_nan=False) + "\n")
-            temp.replace(final)
+            write_map(self.output, room, grid.geometry)
 
     def replay(self, room, rows):
         grid = self.grid(room, rows, False)
@@ -354,35 +455,32 @@ def main():
     parser.add_argument("--content", type=Path, default=room_geometry.GAME_CONTENT)
     parser.add_argument("--output", type=Path, default=planner.GEOMETRY_DIR)
     parser.add_argument("--asphodel", action="store_true", help="build Asphodel maps from static geometry")
+    parser.add_argument("--all-rooms", action="store_true", help="build static maps for all four biomes")
+    parser.add_argument("--sweep", action="store_true", help="check connectivity in the prepared output maps")
     args = parser.parse_args()
-    if args.asphodel:
-        definitions = room_geometry.load_definitions(args.content / "Game/Obstacles")
-        args.output.mkdir(parents=True, exist_ok=True)
-        maps = sorted((args.content / "macOS/Maps").glob("B_*.thing_bin"))
-        if not maps or not room_geometry.LAVA_TYPES <= definitions.keys():
-            parser.error("Asphodel maps and lava unit definitions are required")
-        for path in maps:
-            room = path.stem
-            geometry, placements = room_geometry._load_room(args.content, room, definitions)
-            if room == "B_Wrapping01":
-                # RoomPresentation.lua, EndWrapping: the scripted terrain
-                # change is visible by the time the departing boat is lit.
-                removed = {"WaterStartingObjects", "WaterEndingObjectsDestroy"}
-                after = room_geometry.build_geometry(
-                    room, [p for p in placements if removed.isdisjoint(p.groups)], definitions)
-                after["planner_raster"] = planner.RoomGrid(after).export_raster()
-                geometry["after_wrapping"] = after
-            geometry["planner_raster"] = planner.RoomGrid(geometry).export_raster()
-            final = args.output / f"{room}.json"
-            temp = final.with_suffix(".tmp")
-            temp.write_text(json.dumps(geometry, allow_nan=False) + "\n")
-            temp.replace(final)
-        print(f"Built {len(maps)} Asphodel maps in {args.output}")
-        return
-    if not args.logs:
-        parser.error("provide log paths or --asphodel")
+    if not (args.logs or args.asphodel or args.all_rooms or args.sweep):
+        parser.error("provide log paths, --asphodel, --all-rooms or --sweep")
     args.output.mkdir(parents=True, exist_ok=True)
-    replay = Replay(args.content, args.output)
+    static_rooms = set()
+    if args.asphodel or args.all_rooms:
+        prefixes = "ABCD" if args.all_rooms else "B"
+        patterns = [f"{prefix}_*.thing_bin" for prefix in prefixes]
+        if args.all_rooms:
+            patterns.extend(f"{room}.thing_bin" for room in TARTARUS_OPENERS)
+        report = build_static(args.content, args.output, patterns)
+        if any(not report["counts"][prefix] for prefix in prefixes):
+            parser.error("no supported maps found for one or more requested biomes")
+        print(json.dumps(report, indent=2), flush=True)
+        # Use only maps emitted by this build, even when reusing a directory.
+        static_rooms = {p.stem for pattern in patterns
+                        for p in (args.content / "macOS/Maps").glob(pattern)} - report["failures"].keys()
+    if args.sweep:
+        sweep = connectivity(args.output)
+        (args.output / "connectivity.json").write_text(json.dumps(sweep, indent=2) + "\n")
+        print(json.dumps(sweep, indent=2), flush=True)
+    if not args.logs:
+        return
+    replay = Replay(args.content, args.output, static_rooms)
     for path in args.logs:
         for room, rows in visits(path):
             replay.prepare(room, rows)
