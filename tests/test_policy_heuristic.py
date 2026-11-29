@@ -1689,3 +1689,40 @@ def test_off_grid_fallback_never_walks_into_a_mapped_pit(monkeypatch):
     _apply_ranged_move(obs, action)
     end = (obs["hero"]["x"], obs["hero"]["y"])
     assert not any(pit._intersecting_polygons(start, end, kind="gap"))
+
+
+def test_gap_step_clear_keeps_hero_width_and_lets_him_leave_a_pit():
+    # Review of 9c88ed2: a centreline test missed a pit edge 10 units off the
+    # path, and every heading failed for a hero whose centre was in a gap.
+    from agent.policy.heuristic import gap_step_clear
+    grid = planner.RoomGrid({"anchors": {"1": (0, 0)}, "blocking_polygons": [],
+                             "gap_polygons": [{"vertices": [(110, 0), (300, 0), (300, 170), (110, 170)]}]})
+    assert not gap_step_clear(grid, (100, 200), (100, 95))      # hero width clips the pit edge
+    assert gap_step_clear(grid, (60, 200), (60, 95))            # 50 off the edge: clear
+    inside = (150, 100)
+    assert gap_step_clear(grid, inside, (40, 100))              # moving out of the pit
+    assert not gap_step_clear(grid, inside, (250, 100))         # deeper in
+
+
+def test_unstick_does_not_rotate_into_a_vetoed_pit():
+    # Review of 9c88ed2: after six stationary decisions Unstick rotated a
+    # checked east walk to north, into the pit.
+    import numpy as np
+    from agent.policy import UnstickPolicy
+
+    class Base:
+        reflex_movement = False
+
+        def reset(self):
+            pass
+
+        def act(self, obs):
+            return np.array([1, 0, 0])
+
+        def movement_allowed(self, move):
+            return move not in (3,)  # north (sector 2 -> move 3) leads into the pit
+
+    policy = UnstickPolicy(Base())
+    obs = {"hero": {"x": 100.0, "y": 200.0}}
+    moves = [int(policy.act(obs)[0]) for _ in range(12)]
+    assert 3 not in moves

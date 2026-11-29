@@ -343,6 +343,31 @@ class _TimedRangedZone:
     age: float
 
 
+
+def gap_step_clear(grid, start, end):
+    """A mapped step keeps the hero's width out of every pit, or leaves the
+    pit he already overlaps (reviews of f49c3a7 and 9c88ed2: the all-blocked
+    fallback walked into a gap; a centreline test missed hero-width overlap
+    and rejected every way out for a hero whose centre was inside a gap)."""
+    xs = np.linspace(start[0], end[0], 11)
+    ys = np.linspace(start[1], end[1], 11)
+    reach = math.dist(start, end) + planner.HERO_RADIUS
+    for item in grid.geometry.get("gap_polygons") or ():
+        vertices = item["vertices"]
+        vx, vy = zip(*vertices)
+        if (min(vx) - reach > start[0] or max(vx) + reach < start[0]
+                or min(vy) - reach > start[1] or max(vy) + reach < start[1]):
+            continue
+        distance = planner.polygon_distance(xs, ys, vertices)
+        if distance[0] < planner.HERO_RADIUS:
+            # Already overlapping: only a step that moves out is allowed.
+            if distance[-1] <= distance[0]:
+                return False
+            continue
+        if float(distance.min()) < planner.HERO_RADIUS:
+            return False
+    return True
+
 class HeuristicPolicy:
     def __init__(self, config: HeuristicConfig | None = None, *, infer_stalls: bool = True) -> None:
         self.config = config or HeuristicConfig()
@@ -383,6 +408,7 @@ class HeuristicPolicy:
         self._lob_pose_elapsed: dict[tuple, float] = {}
         self._ranged_walk_check = None
         self._ranged_terrain_unknown = False
+        self._gap_veto = None
         self.ranged_guard_only = False
         self._splitter_cues: dict[tuple, list[_TimedRangedZone]] = {}
         self._ranged_walk = False
@@ -405,6 +431,12 @@ class HeuristicPolicy:
         self.approach_pulse = False
         self.reflex_movement = False  # the wrapper yields movement when a reflex is active
 
+    def movement_allowed(self, move: int) -> bool:
+        """Whether a wrapper (Unstick) may send this movement instead: false
+        for a step into a mapped pit while the ranged guard ignores wall
+        clearance (review of 9c88ed2)."""
+        return self._gap_veto is None or bool(self._gap_veto(move))
+
     def act(self, raw_obs: dict) -> np.ndarray:
         """Choose [movement, button, aim] from the env's visible raw_obs."""
         hero = raw_obs.get("hero", {})
@@ -425,6 +457,7 @@ class HeuristicPolicy:
         self.approach_pulse = False
         self._ranged_walk_check = None
         self._ranged_terrain_unknown = False
+        self._gap_veto = None
         movement, button, aim = self._choose(raw_obs, hero, hud, position)
         if not self._following_approach:
             self._combat_approach.interrupt()
@@ -1192,6 +1225,17 @@ class HeuristicPolicy:
         clearance = _BOLT_REFLEX_CLEARANCE if name in _BOSS_ROOM_REACH else _LUNGE_REFLEX_CLEARANCE
         return _RangedZone(origin, clearance, ((math.sin(angle), math.cos(angle)),), forward_reach=reach)
 
+    def _dash_clears_pits(self, obs, position, move) -> bool:
+        if position is None or not move:
+            return True
+        _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+        if not aligned:
+            return True
+        dx, dy = combat_direction(move - 1)
+        reach = self.config.dash_distance * _LANDING_FRACTIONS[-1]
+        end = position[0] + dx * reach, position[1] + dy * reach
+        return gap_step_clear(grid, planner.transform(position, mirror), planner.transform(end, mirror))
+
     def _evade_ranged(self, threats, obs, position, facing, targets, hazards, fuses, release_dash,
                       preferred=None, *, reflex=False, emergency=False, source=None, escape_zone=None):
         if not threats or position is None:
@@ -1221,11 +1265,8 @@ class HeuristicPolicy:
         )
 
         def no_gap(move, stride):
-            # Even with wall clearance unknown, never step across a mapped pit
-            # (fresh Codex review of f49c3a7: the all-blocked fallback walked
-            # north into a gap).
-            end = planner.transform(endpoint(move, stride), mirror)
-            return not any(grid._intersecting_polygons(mapped_start, end, kind="gap"))
+            # Even with wall clearance unknown, never step into a mapped pit.
+            return gap_step_clear(grid, mapped_start, planner.transform(endpoint(move, stride), mirror))
 
         def terrain_clear(move, stride):
             if not aligned:
@@ -1287,6 +1328,9 @@ class HeuristicPolicy:
 
         self._ranged_walk_check = walk_clear
         self._ranged_terrain_unknown = terrain_unknown
+        # Unstick may still rewrite the move while terrain is unknown; it must
+        # not turn it into a pit (review of 9c88ed2).
+        self._gap_veto = (lambda move: not move or no_gap(move, COMBAT_GUARD_STEP)) if terrain_unknown else None
 
         def heading_rank(move, rank):
             return (rank, math.cos((move - 1 - aim) * SECTOR_ANGLE),
@@ -1454,7 +1498,12 @@ class HeuristicPolicy:
             self.reflex_movement = True
             dodge = move, DASH, aim_sector(facing)
             source = unit_position(targets[0][3]) if targets else None
-            return check_reflex(dodge, emergency=True, source=source) or dodge
+            checked = check_reflex(dodge, emergency=True, source=source)
+            if checked is None and not self._dash_clears_pits(obs, position, move):
+                # The emergency keeps the backtrack, but never as a dash into a
+                # mapped pit; walk off the lava instead (review of 9c88ed2).
+                return move, IDLE, aim_sector(facing)
+            return checked or dodge
 
         for _, dx, dy, unit in fuses:
             if unit.get("fusing") and _in_blast(unit.get("name") or "", dx, dy):

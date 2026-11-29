@@ -66,7 +66,14 @@ class UnstickPolicy:
             if along < self.config.min_travel:
                 # Rotate the intended direction by 90 degrees (2 of 8 sectors).
                 sector = int(action[0]) - 1
-                self._escape_move = (sector + 2 * self._side) % 8 + 1
+                allowed = getattr(self.base, "movement_allowed", lambda move: True)
+                options = [(sector + 2 * side) % 8 + 1 for side in (self._side, -self._side)]
+                options = [move for move in options if allowed(move)]
+                if not options:
+                    # Both turns lead into a mapped pit (review of 9c88ed2).
+                    self._trail.clear()
+                    return action
+                self._escape_move = options[0]
                 self._side = -self._side
                 self._escape = self.config.escape_steps
                 self._trail.clear()
