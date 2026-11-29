@@ -622,3 +622,50 @@ def test_door_walk_closes_in_before_pressing_from_outside_the_use_range(monkeypa
     macro.interact = lambda: events.append(("press", math.dist(position[-1], (100, 200))))
     assert macro.take_door() == door
     assert events[0] == "walk" and events[-1] == ("press", 100)
+
+
+@pytest.mark.parametrize("room_name, reward, pressed", [
+    ("A_PostBoss01", "Story", True),       # the live032 stairs
+    ("A_Boss01", "BiomeExit", True),
+    ("A_Combat05", "Boon", False),         # an ordinary door: no far press (review of 0d99100)
+])
+def test_door_last_resort_press_when_every_approach_ends_short(monkeypatch, room_name, reward, pressed):
+    # Live032 (A_PostBoss01, after Meg): every walk ended 320-394 units from
+    # the stairs' door anchor while "Proceed" showed; nothing was pressed and
+    # the run stood 240 s. A press at 394 left the room.
+    from agent.macro import driver
+    door = {"id": 430000, "x": 0.0, "y": 0.0, "lit": True, "reward": reward}
+    macro = Macro(None, None, None)
+    macro.obs = lambda: {"room": {"name": room_name, "depth": 15, "biome": "Tartarus"},
+                         "doors": [door], "hero": {"x": 394.0, "y": 0.0}}
+    monkeypatch.setattr(driver, "choose_door", lambda _: door)
+    monkeypatch.setattr(planner, "load", lambda _: None)
+    monkeypatch.setattr(driver, "DOOR_DASHES", 0)
+    macro.walk_to = lambda *a, **k: False
+    macro.walk_planned = lambda *a, **k: False
+    presses = []
+    macro.interact = lambda: presses.append(True)
+    assert (macro.take_door(budget=60) == door) is pressed
+    assert presses == ([True] if pressed else [])
+
+
+def test_far_door_press_is_capped_per_visit(monkeypatch):
+    # Review of fa2a05e: the Pool of Purging could take each far press in a
+    # post-boss room and reopen until the shop cap ended the run.
+    from agent.macro import driver
+    door = {"id": 430000, "x": 0.0, "y": 0.0, "lit": True, "reward": "Story"}
+    macro = Macro(None, None, None)
+    macro.obs = lambda: {"room": {"name": "A_PostBoss01", "depth": 15, "biome": "Tartarus"},
+                         "doors": [door], "hero": {"x": 394.0, "y": 0.0}}
+    monkeypatch.setattr(driver, "choose_door", lambda _: door)
+    monkeypatch.setattr(planner, "load", lambda _: None)
+    monkeypatch.setattr(driver, "DOOR_DASHES", 0)
+    macro.walk_to = lambda *a, **k: False
+    macro.walk_planned = lambda *a, **k: False
+    presses = []
+    macro.interact = lambda: presses.append(True)
+    results = [macro.take_door(budget=60) for _ in range(4)]
+    assert presses == [True] * driver.MAX_FAR_PRESSES
+    assert results[driver.MAX_FAR_PRESSES:] == [None] * (4 - driver.MAX_FAR_PRESSES)
+    macro.new_visit()
+    assert macro.take_door(budget=60) == door
