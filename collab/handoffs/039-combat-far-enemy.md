@@ -86,3 +86,35 @@ Ran `/opt/miniconda3/bin/conda run -n hades env PYTHONPATH=. python runtime/revi
 | Tall wall disconnected within search bounds | 110 → 10 | 7.410 → 0.016 | 7.544 → 1.396 | 8.412 → 14.801 |
 
 Failed searches still incur a latency spike when the retry window opens. The highest decision time in the disconnected case was 23.256 ms after the fixes, compared with 11.172 ms in the baseline run. No disagreement with the required findings.
+
+### Review fixes against `43b973e`
+
+- Combat planning uses the plate's 100-unit trigger plus the existing 10-unit margin. Live032 frame 59904 passed SpikeTrap 410102 at 132.2 units without triggering it. Pots use their 55-unit body clearance. Combat routes check continuous hazard clearance, including the visible fuse ellipse. The planner can also search cell centres with exact hero-width edge checks when the conservative terrain raster closes a narrow walkway. The normal macro validator retains its padded zones.
+- The selected target keeps melee or cast priority when in range with sight. Only actual trap triggers and damaging areas can start a route escape. Failed escape headings are excluded and the route hands back to normal navigation after two stalls or when it cannot find a safe heading. Failed A* searches are reused for the same cells under the same observed zones and enemy. A clearance-band start can search the other reachable snap cells if its nearest one is disconnected.
+- The route checks the full 105-unit pulse and keeps its chosen heading through the teacher and the paused navigator on the same observation. The policy records that filtered movement for stall detection. At input time a fresh trap observation can still veto a pulse, and the navigator cannot substitute a different, unchecked heading. The teacher receives no acknowledgement of that post-policy veto, so it observes the resulting lack of progress on its next decision.
+- Recorded diagonal movement in A_Combat11 has a 2:1 horizontal-to-vertical ratio (frames 59805–59925). The route uses that ratio to check pulses and looks one pulse ahead at turns when a heading would reverse, revisit a recent position or lead into a dead end. Observation layout v4 and the action indices are unchanged.
+
+#### Offline verification
+
+From the implementation worktree, run `/opt/miniconda3/bin/conda run -n hades env PYTHONPATH=. python runtime/final039/project.py 50 A_Combat11` and repeat for `A_Combat15`. The helper advances the chosen direction by 50 world units per decision using the measured diagonal ratio. Each projection freezes the logged obstacles and selected target. The route regression additionally passes each decision through Navigator and checks the issued 105-unit pulse. The comparison uses an archive of `43b973e` and the same projection.
+
+| Room | Starts reaching melee range with sight, before → after | Decisions after | Minimum terrain clearance, including initial pose | Minimum terrain clearance after leaving initial overlap | Closest approach to SpikeTrap 410102 |
+|---|---:|---:|---:|---:|---:|
+| A_Combat11, LightSpawner | 0/8 → 8/8 | 41–49 | 18.44 | 20.00 | 117.95 |
+| A_Combat15, Lout | 6/6 → 6/6 | 40–54 | 18.74 | 20.93 | — |
+
+All eight A_Combat11 starts used routed movement to arrival. Three A_Combat15 starts used one normal movement decision each. The A_Combat11 starts were frames 56622, 56867, 57117, 57365, 57627, 58702, 58961 and 59234. A_Combat15 uses the six frames listed above. These results model fixed travel per decision. Live movement and damage remain unverified.
+
+The walk validator ran from both revisions with `/opt/miniconda3/bin/conda run -n hades python -m scripts.validate_walk_planner runtime/logs/live029.jsonl runtime/logs/live030.jsonl --output runtime/final039/validator-after` and the corresponding worktree-local `validator-before` directory. Both returned 494/578 routed combat opportunities, 243/404 routed blocked clearances, 167/179 grounded combat door approaches, 123/123 confirmed exits in range across all rooms, and zero dash-link plans.
+
+`/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` returned 605 passed and 1 skipped. The seven new regression tests failed against `43b973e` with the same local logs and maps, and all seven passed here. `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed. The game was untouched. Logs were read-only and validation outputs stayed inside the worktree.
+
+#### Live032 decision audit and cost
+
+Ran `/opt/miniconda3/bin/conda run -n hades env PYTHONPATH=. python runtime/final039/audit.py` in the implementation worktree and `../audit.py` from the baseline archive. The audit runs the teacher once per combat observation with enemies in the same 85,971-line prefix, with stall inference disabled. It records whether the mapped route returns a movement when the selected target has terrain sight and is within melee reach or the current cast window. This is a replay of logged observations.
+
+- Across 53,715 replayed decisions, 12,523 reached the route check with an in-range target and sight. Route overrides dropped from 535 to **0**.
+- For A_Combat11 (4,100 decisions), p95 went from 5.580 to 11.527 ms and max from 33.406 to 98.468 ms. These are wall-clock times for teacher decisions with the audit hooks. Exact clearance searches can still produce slower individual decisions.
+- Ran `/opt/miniconda3/bin/conda run -n hades env PYTHONPATH=. python runtime/final039/moving.py` with each revision. On the disconnected synthetic wall, the hero is fixed and the enemy alternates across a cell boundary for 110 decisions. The planner made 10 → 2 calls, p95 fell from 13.720 to 0.095 ms and max fell from 30.414 to 18.292 ms.
+
+No disagreement with the lead's decisions. The replay additionally identified the measured diagonal ratio and the need for continuous terrain checks at the pinch. No live run was performed.

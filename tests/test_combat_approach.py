@@ -1,8 +1,12 @@
 """Exercise the teacher's approach through a sequence of movement decisions."""
+import json
 import math
+from pathlib import Path
 
-from agent.env.actions import CAST, IDLE, SECTOR_ANGLE
-from agent.env.navigation import COMBAT_GUARD_STEP, SUPPRESS_DECISIONS
+import pytest
+
+from agent.env.actions import ATTACK, CAST, IDLE, SECTOR_ANGLE
+from agent.env.navigation import COMBAT_GUARD_STEP, SUPPRESS_DECISIONS, Navigator
 from agent.macro import planner
 from agent.policy import HeuristicPolicy, UnstickPolicy
 
@@ -57,10 +61,12 @@ def test_teacher_walks_around_wall_and_hazards_to_moving_enemy(monkeypatch):
         assert movement and button == IDLE and policy.reflex_movement
         movements.add(movement)
         angle = (movement - 1) * SECTOR_ANGLE
-        direction = math.cos(angle), -math.sin(angle)
+        direction = projected_direction(movement - 1)
         guarded = tuple(value + COMBAT_GUARD_STEP * delta for value, delta in zip(start, direction))
-        zones = planner.transform_zones(planner.live_zones(obs), 1000)
-        assert grid.step_clear(mapped, planner.transform(guarded, 1000), zones)
+        zones = planner.transform_zones(planner.combat_zones(obs)[0], 1000)
+        end = planner.transform(guarded, 1000)
+        assert grid.terrain_step_clear(mapped, end)
+        assert grid.zones_clear(mapped, end, zones, tight=True)
         hero.update(x=start[0] + 50 * direction[0], y=start[1] + 50 * direction[1], angle=math.degrees(angle))
     else:
         raise AssertionError("The approach did not reach melee range")
@@ -141,10 +147,15 @@ def test_approach_releases_committed_route_for_clear_cast(monkeypatch):
     ])
     obs["hero"]["castAmmo"] = 3
     policy = HeuristicPolicy()
-    assert policy.act(obs)[1] == IDLE and policy.reflex_movement
-    # The next decision is in the cast window with a clear line over the wall.
-    obs["hero"].update(x=240, y=200, angle=22)
-    assert policy.act(obs)[1] == CAST and not policy.reflex_movement
+    for step in range(30):
+        movement, button, _ = policy.act(obs)
+        if button == CAST:
+            assert step >= 2 and not policy.reflex_movement
+            break
+        assert movement and button == IDLE and policy.reflex_movement
+        advance(obs, movement)
+    else:
+        raise AssertionError("The route never opened a clear cast window")
 
 
 def test_route_lookahead_keeps_inflated_clearance(monkeypatch):
@@ -200,26 +211,6 @@ def test_snap_cannot_cross_narrow_seam():
     assert not grid.walk_clear(start, across, escape=True)
 
 
-def test_approach_walks_out_of_zone_buffer_without_entering_another(monkeypatch):
-    _, obs = combat_room(monkeypatch, [rectangle(300, -120, 400, 120)], [
-        ("PunchingBagUnit", 750, 0, {}),
-    ])
-    # East heads through the pot we overlap. The second pot limits northward movement.
-    obs["breakables"] = [{"name": "BreakablePot", "x": 55, "y": 0},
-                         {"name": "BreakablePot", "x": 0, "y": -85}]
-    policy = HeuristicPolicy()
-    start = (0, 0)
-    for _ in range(2):
-        movement, button, _ = policy.act(obs)
-        assert movement and button == IDLE and policy.reflex_movement
-        angle = (movement - 1) * SECTOR_ANGLE
-        end = (start[0] + 10 * math.cos(angle), start[1] - 10 * math.sin(angle))
-        assert math.dist(end, (55, 0)) > math.dist(start, (55, 0))
-        assert planner.zone_gap((0, -85, 55), start, end) > 70
-        obs["hero"].update(x=end[0], y=end[1], angle=math.degrees(angle))
-        start = end
-
-
 def test_approach_keeps_closing_on_brimstone_in_cast_range(monkeypatch):
     _, obs = combat_room(monkeypatch, [rectangle(100, -140, 180, 140)], [
         ("HeavyRanged", 557, 0, {}),
@@ -230,3 +221,165 @@ def test_approach_keeps_closing_on_brimstone_in_cast_range(monkeypatch):
     obs["hero"].update(x=80, y=192, angle=22)
     movement, button, _ = policy.act(obs)
     assert movement and button == IDLE and policy.reflex_movement
+
+def projected_direction(sector):
+    angle = sector * SECTOR_ANGLE
+    dx, dy = math.cos(angle), -math.sin(angle)
+    if sector % 2:
+        dy /= 2  # live032 frames 59805–59925
+        scale = math.hypot(dx, dy)
+        dx, dy = dx / scale, dy / scale
+    return dx, dy
+
+
+def advance(obs, movement, stride=50):
+    dx, dy = projected_direction(movement - 1)
+    hero = obs["hero"]
+    hero.update(x=hero["x"] + stride * dx, y=hero["y"] + stride * dy,
+                angle=math.degrees(math.atan2(-dy, dx)))
+    return hero["x"], hero["y"]
+
+
+def test_pots_do_not_interrupt_melee(monkeypatch):
+    for pots in [[(-60, 0)], [(-60, 0), (0, 60), (0, -60)]]:
+        _, obs = combat_room(monkeypatch, [rectangle(35, -150, 55, 150)], [
+            ("PunchingBagUnit", -190, 0, {}),
+        ])
+        obs["hero"]["angle"] = 180
+        obs["breakables"] = [dict(name="BreakablePot", x=x, y=y) for x, y in pots]
+        policy = HeuristicPolicy()
+        assert policy.act(obs)[1] == ATTACK
+        assert not policy.reflex_movement
+
+
+def test_trap_escape_clears_wall_at_input_and_remembers_failed_sectors(monkeypatch):
+    grid, obs = combat_room(monkeypatch, [rectangle(20, -150, 55, 150)], [
+        ("PunchingBagUnit", 750, 0, {}),
+    ])
+    obs["traps"] = [dict(name="SpikeTrap", x=-50, y=0)]
+    policy = HeuristicPolicy()
+    navigator = Navigator({}, {})
+    issued = set()
+    for _ in range(2):
+        action = policy.act(obs)
+        assert policy.reflex_movement
+        movement = navigator.adjust(action, obs, paused=policy.reflex_movement)[0]
+        assert movement and movement not in issued
+        issued.add(movement)
+        assert policy._combat_approach._last_move == ((0, 0), movement - 1)
+        angle = (movement - 1) * SECTOR_ANGLE
+        end = COMBAT_GUARD_STEP * math.cos(angle), -COMBAT_GUARD_STEP * math.sin(angle)
+        assert grid.terrain_step_clear((0, 0), end)
+        assert abs(end[0]) < 1e-6  # 20 units of continuous clearance from the wall
+    for _ in range(4):
+        policy.act(obs)
+        assert not policy.reflex_movement
+
+
+def test_escape_uses_trigger_and_blast_ellipse(monkeypatch):
+    _, obs = combat_room(monkeypatch, [rectangle(300, -100, 400, 100)], [
+        ("PunchingBagUnit", -800, 0, {}),
+    ])
+    obs["traps"] = [dict(name="SpikeTrap", x=105, y=0)]
+    obs["breakables"] = [dict(name="BlastCubeFused", x=0, y=250, fusing=True)]
+    policy = HeuristicPolicy()
+    assert tuple(policy.act(obs)) == (5, IDLE, 4)
+    assert not policy.reflex_movement
+
+
+def test_new_trap_invalidates_cached_route(monkeypatch):
+    grid, obs = combat_room(monkeypatch, [rectangle(300, -150, 400, 150)], [
+        ("PunchingBagUnit", 1000, 0, {}),
+    ])
+    policy = HeuristicPolicy()
+    movement, _, _ = policy.act(obs)
+    start = advance(obs, movement)
+    old_legs = policy._combat_approach._legs
+    # Put an armed plate along the upcoming pulse, outside the trigger
+    # and outside the planning margin at the current position.
+    x, y = old_legs[0].point
+    length = math.dist(start, (x, y))
+    trap = tuple(a + 112 * (b - a) / length for a, b in zip(start, (x, y)))
+    obs["traps"] = [dict(name="SpikeTrap", x=trap[0], y=trap[1])]
+    movement, _, _ = policy.act(obs)
+    assert movement and policy.reflex_movement
+    assert policy._combat_approach._legs and policy._combat_approach._legs != old_legs
+    finish = advance(obs, movement, COMBAT_GUARD_STEP)
+    assert grid.terrain_step_clear(start, finish)
+    assert planner.zone_gap((*trap, 110), start, finish) > 110
+
+
+def test_failed_search_is_cached_by_cells_hazards_and_enemy(monkeypatch):
+    grid, obs = combat_room(monkeypatch, [rectangle(300, -1500, 400, 1500)], [
+        ("PunchingBagUnit", 1000, 0, {}),
+    ])
+    plan = grid.plan
+    calls = []
+
+    def counted(*args, **kwargs):
+        calls.append(args)
+        return plan(*args, **kwargs)
+
+    monkeypatch.setattr(grid, "plan", counted)
+    policy = HeuristicPolicy(infer_stalls=False)
+    for step in range(30):
+        obs["hero"]["x"] = step % 10
+        policy.act(obs)
+        assert not policy.reflex_movement
+    assert len(calls) == 1
+    obs["enemies"][0]["id"] += 1
+    policy.act(obs)
+    assert len(calls) == 2
+    obs["traps"] = [dict(name="SpikeTrap", x=150, y=150)]
+    policy.act(obs)
+    assert len(calls) == 3
+
+def test_snap_tries_other_cells_when_nearest_is_disconnected():
+    grid = planner.RoomGrid({"blocking_polygons": [], "gap_polygons": []})
+    start = (12.5, 10)
+    nearest = (0, -1)
+    # A synthetic clearance raster with a one-cell pocket below the hero.
+    grid.cells = {(x, y) for x in (-1, 0, 1) for y in (-2, -1, 0) if (x, y) != nearest}
+    legs = grid.plan(start, (400, 12.5), 50, allow_dash=False)
+    assert legs and planner.cell_at(*legs[0].point) != nearest
+    assert math.dist(legs[-1].point, (400, 12.5)) <= 50
+
+
+def test_live032_spawner_route_respects_plate_and_terrain():
+    log = Path("runtime/logs/live032.jsonl")
+    grid = planner.load("A_Combat11")
+    if grid is None or not log.exists():
+        pytest.skip("requires local live032 and prepared A_Combat11 geometry")
+    frames = {56622, 56867, 57117, 57365, 57627, 58702, 58961, 59234}
+    for line in log.open():
+        if '"A_Combat11"' not in line:
+            continue
+        event = json.loads(line)
+        if event["k"] != "obs" or event["f"] not in frames:
+            continue
+        frames.remove(event["f"])
+        obs = event["d"]["obs"]
+        enemy = next(row for row in obs["enemies"] if row["name"] == "LightSpawner")
+        obs["enemies"] = [enemy]
+        target = enemy["x"], enemy["y"]
+        aligned, mirror = grid.alignment(obs["doors"])
+        assert aligned and mirror is None
+        policy = HeuristicPolicy()
+        nav = Navigator({}, {})
+        for _ in range(100):
+            start = obs["hero"]["x"], obs["hero"]["y"]
+            if math.dist(start, target) <= 240 and grid.has_sight(start, target, ignored=()):
+                break
+            action = policy.act(obs)
+            issued = nav.adjust(action, obs, paused=policy.reflex_movement)
+            assert action[0] and policy.reflex_movement and issued[0] == action[0]
+            dx, dy = projected_direction(issued[0] - 1)
+            guarded = start[0] + dx * COMBAT_GUARD_STEP, start[1] + dy * COMBAT_GUARD_STEP
+            assert grid.terrain_step_clear(start, guarded)
+            assert planner.zone_gap((4805.1, 8719.5, 110), start, guarded) > 110
+            advance(obs, issued[0])
+        else:
+            pytest.fail(f"Route from frame {event['f']} did not reach the spawner")
+        if not frames:
+            break
+    assert not frames

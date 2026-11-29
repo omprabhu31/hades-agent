@@ -8,6 +8,7 @@ import numpy as np
 
 from agent.env.actions import AIM_SECTORS, ATTACK, CAST, DASH, IDLE, SPECIAL, SECTOR_ANGLE, aim_sector
 from agent.macro import walkgraph
+from agent.macro.planner import blast_shape as _blast_shape
 from agent.env.navigation import COMBAT_GUARD_STEP, CombatApproach
 from agent.env.observations import (
     SPECIAL_HISTORY_STEPS, UnitRow, enemy_threat_class,
@@ -186,17 +187,6 @@ def _target_priority(row: UnitRow) -> int:
     return _KILL_PRIORITY.get(threat, 6)
 
 
-def _blast_shape(name: str) -> tuple[float, float]:
-    """Radius and Y scale of the visible fuse decal, with a circular fallback."""
-    if name.startswith("BlastCubeFused"):
-        return (450 if name.startswith("BlastCubeFusedRegenerating") else 400), 0.5
-    if name.startswith("BloodMine"):
-        return 300, 0.58
-    if name.startswith("ImpulseMine"):
-        return 300, 1.0
-    return 450, 1.0
-
-
 def _in_blast(name: str, dx: float, dy: float) -> bool:
     radius, y_scale = _blast_shape(name)
     return math.hypot(dx, dy / y_scale) <= radius
@@ -340,6 +330,7 @@ class HeuristicPolicy:
         self._strafed = False
         self._beam_fire_escape = False
         self._following_approach = False
+        self._approach_pulse = False
         movement, button, aim = self._choose(raw_obs, hero, hud, position)
         if not self._following_approach:
             self._combat_approach.interrupt()
@@ -350,7 +341,7 @@ class HeuristicPolicy:
             movement = self._circle_beam_source(movement, button, raw_obs, position)
         if button != DASH:
             chosen = movement
-            if self._beam_fire_escape:
+            if self._beam_fire_escape or self._approach_pulse:
                 self._skirt_trail.clear()
             else:
                 movement = self._keep_off_traps(movement, position, raw_obs)
@@ -358,6 +349,8 @@ class HeuristicPolicy:
                 self._strafe_move = movement  # the wall check compares the move actually sent (review)
             if self._orbited:
                 self._orbit_move = movement  # likewise for the orbit round Meg (review)
+        if self._following_approach:
+            self._combat_approach.record_move(position, movement if self._approach_pulse else 0)
         self._previous_position = position
         self._previous_move = int(movement)
         self._damage_steps = max(0, self._damage_steps - 1)
@@ -1032,6 +1025,7 @@ class HeuristicPolicy:
                 # The route already guards the full movement pulse. Keep both
                 # Unstick and live navigation from replacing it with a detour.
                 self.reflex_movement = True
+                self._approach_pulse = True
                 return movement, IDLE, aim
 
         movement = 0

@@ -19,6 +19,7 @@ knowledge, not hidden state.
 """
 from __future__ import annotations
 
+from collections import deque
 import math
 
 import numpy as np
@@ -68,6 +69,17 @@ def _direction(sector: int) -> tuple[float, float]:
     return math.cos(sector * SECTOR_ANGLE), -math.sin(sector * SECTOR_ANGLE)
 
 
+def combat_direction(sector: int) -> tuple[float, float]:
+    # Live032 frames 59805–59925: two-key moves travel two units in X
+    # for one in Y. Cardinal moves still follow their world axes.
+    x, y = _direction(sector)
+    if sector % 2:
+        y /= 2
+        length = math.hypot(x, y)
+        return x / length, y / length
+    return x, y
+
+
 SAFE_STEP = 70.0  # default for callers that supply their own movement pulses
 # Default 0.1 s of game time, at 760 u/s with a speed boon. Include one
 # 120 Hz update at 3x (19 units) for update phase and 10 units of margin.
@@ -76,7 +88,7 @@ GUARD_MARGIN = walkgraph.TRAP_MARGIN  # trap zones carry this margin over the tr
 
 
 def _keep_off_traps(move: int, position: tuple[float, float], zones: list, exit_state: dict | None = None,
-                    last_step: float | None = None, step: float = SAFE_STEP) -> int:
+                    last_step: float | None = None, step: float = SAFE_STEP, *, preserve_safe=False) -> int:
     """Last check before input: a walk never ends a step inside an armed
     plate's trigger or an axe's sweep (review: the navigator and unstick act
     after the policy's own filter). Turns by 45 or 90 degrees, else stands."""
@@ -92,7 +104,7 @@ def _keep_off_traps(move: int, position: tuple[float, float], zones: list, exit_
     def inside(sector: int) -> bool:
         # The whole step, not samples along it (review: a trigger edge
         # between two samples was missed).
-        dx, dy = _direction(sector)
+        dx, dy = (combat_direction if preserve_safe else _direction)(sector)
         end = (position[0] + dx * step, position[1] + dy * step)
         return any(_segment_distance((tx, ty), position, end) <= radius for tx, ty, radius in zones)
 
@@ -101,6 +113,19 @@ def _keep_off_traps(move: int, position: tuple[float, float], zones: list, exit_
         if exit_state is not None:
             exit_state.clear()
     else:
+        if preserve_safe:
+            dx, dy = combat_direction(move - 1)
+            end = position[0] + dx * step, position[1] + dy * step
+            for tx, ty, radius in zones:
+                centre = tx, ty
+                gap = _segment_distance(centre, position, end)
+                initial = math.dist(centre, position)
+                if gap <= radius and (gap < initial - 1e-6 or math.dist(centre, end) <= initial):
+                    break
+            else:
+                if exit_state is not None:
+                    exit_state.clear()
+                return move
         # Already inside (a knock onto a plate): the shared step-off rule,
         # the same one the heuristic uses (review 028).
         order = [(move - 1 + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2, 3, -3, 4)]
@@ -142,10 +167,17 @@ class CombatApproach:
 
     def __init__(self) -> None:
         self._view = None
+        self._failure_context = None
+        self._failure_zones = ()
+        self._failed_plans = set()
+        self._escape_key = None
+        self._escape_failed = set()
+        self._escape_exhausted = False
         self._route_key = None
         self._legs = ()
         self._retry = 0
         self._last_move = None
+        self._trail = deque(maxlen=8)
         self._stalls = 0
 
     def interrupt(self) -> None:
@@ -153,6 +185,7 @@ class CombatApproach:
         self._legs = ()
         self._retry = self._stalls = 0
         self._last_move = None
+        self._trail.clear()
 
     def move(self, obs, position, enemy, attack_range, can_cast, *, infer_stalls):
         room = obs.get("room") or {}
@@ -176,19 +209,34 @@ class CombatApproach:
             self.interrupt()
             return None
         start, goal = (planner.transform(point, mirror) for point in (position, target))
-        zones = tuple(sorted(planner.transform_zones(planner.live_zones(obs), mirror)))
         route_context = visit, grid, mirror
         enemy_key = enemy.get("id"), enemy.get("name")
-        route_key = route_context, enemy_key, goal, zones
-        if self._route_key is None or self._route_key[0] != route_context:
+        failure_context = route_context, enemy_key
+        if self._failure_context != failure_context:
+            self._failure_context = failure_context
+            self._failed_plans.clear()
+            self._retry = 0
+        if self._route_key is not None and self._route_key[0] != route_context:
             self.interrupt()
-        reach = max(attack_range * 0.75, attack_range - COMBAT_WALK_STEP)
-        inside_zone = any(planner.zone_gap(zone, start, start) <= zone[2] + planner.WAYPOINT_RADIUS
-                          for zone in zones)
-        if not inside_zone and ((distance <= attack_range or can_cast)
-                                and grid.has_sight(start, goal, ignored=())):
+
+        routes, hazards = planner.combat_zones(obs)
+        zones = tuple(sorted(planner.transform_zones(routes, mirror)))
+        inside = tuple(sorted(zone for zone in planner.transform_zones(hazards, mirror)
+                              if planner.zone_gap(zone, start, start) <= zone[2]))
+        inside_zone = bool(inside)
+        escape_key = route_context if inside else None
+        if self._escape_key != escape_key:
+            self._escape_key = escape_key
+            self._escape_failed.clear()
+            self._escape_exhausted = False
+            self._last_move = None if inside_zone else self._last_move
+
+        if (distance <= attack_range or can_cast) and grid.has_sight(start, goal, ignored=()):
             self.interrupt()
             return None
+
+        route_key = route_context, enemy_key, goal, zones
+        reach = max(attack_range * 0.75, attack_range - COMBAT_WALK_STEP)
         if self._legs and route_key != self._route_key:
             endpoint = self._legs[-1].point
             points = [start, *(leg.point for leg in self._legs)]
@@ -196,11 +244,12 @@ class CombatApproach:
             if (enemy_key != old_enemy or math.dist(endpoint, goal) > attack_range
                     or not grid.has_sight(endpoint, goal, ignored=())
                     or (zones != old_zones and any(
-                        not grid.zones_clear(a, b, zones, escape=i == 0)
+                        not grid.zones_clear(a, b, zones, escape=i == 0, tight=True)
                         for i, (a, b) in enumerate(zip(points, points[1:]))))):
                 self._legs = ()
         self._route_key = route_key
-        if not self._legs and not inside_zone and grid.walk_clear(start, goal, zones):
+        if (not self._legs and not inside_zone and grid.walk_clear(start, goal)
+                and grid.zones_clear(start, goal, zones, escape=True, tight=True)):
             self.interrupt()
             return None
         if self._retry and not inside_zone:
@@ -208,64 +257,119 @@ class CombatApproach:
             return None
         if infer_stalls and self._last_move:
             previous, sector = self._last_move
-            self._stalls = self._stalls + 1 if _progress(previous, position, sector) < STALL_UNITS else 0
+            stalled = _progress(previous, position, sector) < STALL_UNITS
+            self._stalls = self._stalls + 1 if stalled else 0
+            if inside_zone and stalled:
+                self._escape_failed.add(sector)
+        if inside_zone and (self._escape_exhausted or len(self._escape_failed) >= STALLS_TO_PLAN):
+            self._escape_exhausted = True
+            return self._fallback()
         if self._stalls >= STALLS_TO_PLAN and not inside_zone:
             return self._fallback()
 
         if self._legs:
-            waypoint = self._legs[0].point
             previous = planner.transform(self._last_move[0], mirror) if self._last_move else start
-            reached = (math.dist(start, waypoint) <= planner.WAYPOINT_RADIUS
-                       or _segment_distance(waypoint, previous, start) <= planner.WAYPOINT_RADIUS)
-            # Keep the upcoming turn only if the hero can still reach it.
-            if reached or not grid.walk_clear(start, waypoint, zones, escape=True):
-                self._legs = ()
+            while self._legs and _segment_distance(
+                    self._legs[0].point, previous, start) <= planner.WAYPOINT_RADIUS:
+                self._legs = self._legs[1:]
+            if self._legs:
+                waypoint = self._legs[0].point
+                if (not grid.terrain_step_clear(start, waypoint)
+                        or not grid.zones_clear(start, waypoint, zones, escape=True, tight=True)):
+                    self._legs = ()
         if not self._legs and not inside_zone:
-            self._legs = grid.plan(start, goal, reach, zones, allow_dash=False, approach=True)
+            plan_key = planner.cell_at(*start), planner.cell_at(*goal)
+            if zones != self._failure_zones:
+                self._failed_plans.clear()
+                self._failure_zones = zones
+            if plan_key in self._failed_plans:
+                return None
+            self._legs = grid.plan(start, goal, reach, zones, allow_dash=False, approach=True, tight=True)
             if not self._legs:
-                return self._fallback()
+                self._failed_plans.add(plan_key)
+                return None
 
-        steps = []
-        for sector in range(AIM_SECTORS):
-            dx, dy = _direction(sector)
-            end = position[0] + dx * COMBAT_GUARD_STEP, position[1] + dy * COMBAT_GUARD_STEP
-            end = planner.transform(end, mirror)
-            if grid.terrain_step_clear(start, end) and grid.zones_clear(start, end, zones, escape=True):
-                nominal = position[0] + dx * COMBAT_WALK_STEP, position[1] + dy * COMBAT_WALK_STEP
-                steps.append((planner.transform(nominal, mirror), sector))
+        directions = tuple(combat_direction(sector) for sector in range(AIM_SECTORS))
+        if mirror is not None:
+            directions = tuple((-dx, dy) for dx, dy in directions)
+
+        def safe_steps(point):
+            for sector, (dx, dy) in enumerate(directions):
+                if inside_zone and sector in self._escape_failed:
+                    continue
+                end = point[0] + dx * COMBAT_GUARD_STEP, point[1] + dy * COMBAT_GUARD_STEP
+                if grid.terrain_step_clear(point, end) and grid.zones_clear(
+                        point, end, zones, escape=True, tight=True):
+                    nominal = point[0] + dx * COMBAT_WALK_STEP, point[1] + dy * COMBAT_WALK_STEP
+                    yield nominal, sector
+
+        steps = list(safe_steps(start))
 
         if inside_zone:
             if not steps:
-                self._last_move = None
-                return 0  # Every pulse would move into a hazard or terrain.
-            stalled_sector = self._last_move[1] if self._stalls >= STALLS_TO_PLAN and self._last_move else None
-            _, sector = max(steps, key=lambda step: (step[1] != stalled_sector, min(
-                planner.zone_gap(zone, step[0], step[0]) - zone[2] for zone in zones)))
-            self._last_move = position, sector
+                self._escape_exhausted = True
+                return self._fallback()
+            _, sector = max(steps, key=lambda step: min(
+                planner.zone_gap(zone, step[0], step[0]) - zone[2] for zone in inside))
             return sector + 1
 
         # A fixed-length pulse can overshoot a nearby centre. Look through
         # that waypoint when the next leg is already visible and safe.
         waypoint = self._legs[0].point
         skip = 0
+        narrow = planner.cell_at(*waypoint) in grid.cells or planner.cell_at(*start) in grid.cells
         for i, leg in enumerate(self._legs[1:], 1):
-            if not grid.walk_clear(start, leg.point, zones):
+            if narrow:
+                clear = (grid.terrain_step_clear(start, leg.point)
+                         and grid.zones_clear(start, leg.point, zones, tight=True))
+            else:
+                clear = grid.walk_clear(start, leg.point, zones, tight=True)
+            if not clear:
                 break
             waypoint = leg.point
             skip = i
-        best = min(((_segment_distance(waypoint, start, end), math.dist(end, waypoint), sector)
-                    for end, sector in steps), default=None)
-        if best is None or best[0] >= math.dist(start, waypoint) - 1e-6:
+        ranked = sorted((_segment_distance(waypoint, start, end), math.dist(end, waypoint), sector)
+                        for end, sector in steps)
+        if not ranked:
             return self._fallback()
-        _, _, sector = best
+        gap, _, sector = ranked[0]
+        reverse = (self._last_move[1] + AIM_SECTORS // 2) % AIM_SECTORS if self._last_move else None
+        nominal = next(end for end, candidate in steps if candidate == sector)
+        trail = tuple(planner.transform(point, mirror) for point in self._trail)
+
+        def revisits(point):
+            return any(math.dist(point, seen) < STALL_UNITS for seen in trail)
+
+        dead_end = narrow and not any(_sector_gap(sector, following) != AIM_SECTORS // 2
+                                      for _, following in safe_steps(nominal))
+        if dead_end or revisits(nominal) or sector == reverse or gap >= math.dist(start, waypoint) - 1e-6:
+            # A safe pulse towards a corner can finish at a point from which
+            # the next pulse has to go sideways first. Check its continuation
+            # before issuing a reversal that would undo the previous pulse.
+            continuation = min(
+                ((revisits(end), revisits(end2), math.dist(end2, waypoint), math.dist(end, waypoint), candidate)
+                 for end, candidate in steps if candidate != reverse
+                 for end2, next_sector in safe_steps(end)
+                 if _sector_gap(candidate, next_sector) != AIM_SECTORS // 2),
+                default=None,
+            )
+            if continuation is not None:
+                *_, sector = continuation
+            elif dead_end or gap >= math.dist(start, waypoint) - 1e-6:
+                return self._fallback()
         self._legs = self._legs[skip:]
-        self._last_move = position, sector
         return sector + 1
+
+    def record_move(self, position, movement):
+        self._last_move = (position, movement - 1) if movement else None
+        if movement:
+            self._trail.append(position)
 
     def _fallback(self):
         self._legs = ()
         self._last_move = None
         self._stalls = 0
+        self._trail.clear()
         self._retry = SUPPRESS_DECISIONS
         return None
 
@@ -388,7 +492,11 @@ class Navigator:
                     applied = _sector_towards(position, route[0]) + 1
         if button != DASH:
             last_step = None if self._last_position is None else math.dist(position, self._last_position)
-            applied = _keep_off_traps(applied, position, walkgraph.trap_zones(obs), self._exit_state, last_step, step=COMBAT_GUARD_STEP)
+            guarded = _keep_off_traps(applied, position, walkgraph.trap_zones(obs), self._exit_state,
+                                      last_step, step=COMBAT_GUARD_STEP, preserve_safe=paused)
+            # A new trap in the input-time observation may veto a reflex
+            # pulse. A replacement direction has no terrain certificate.
+            applied = 0 if paused and guarded != applied else guarded
         else:
             self._exit_state.clear()  # a dash moves him far: a kept way out no longer applies (review 028)
         self.rerouted = applied != intent
