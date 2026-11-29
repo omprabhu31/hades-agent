@@ -226,10 +226,42 @@ A poll cannot see these. `docs/game_state_reference.md` is right that nothing st
 The bridge exports a 0.15 s firing cue for the visible single-beam Brimstone shot.
 The encoder and heuristic use the same cue for regular and elite Brimstones. The
 heuristic keeps moving on the side of the initial bearing chosen by the first
-clear sidestep or trap exit, for as long as a clear step allows it. Doomstone's eight-ray volley
-needs a separate treatment. Observation schema v4 can encode optional rendered ray
-rows. Defer movement decisions based on those rows until an exporter can report the
-visible segments, including tracking, clipping and disappearance.
+clear sidestep or trap exit, for as long as a clear step allows it. Observation
+schema v4 can encode optional rendered ray rows. Actual segments, clipping and
+tracking still need a verified exporter.
+
+- **Elite Witch.** `LightRangedElite` draws `EnemyWretchCasterAttackCharge` for
+  0.25 s and fires three times 0.15 s apart. It inherits 1200 range and has
+  Spread 20 (EnemyData.lua, EnemyWeapons.sjson). The heuristic starts crossing
+  at the charge, refreshes the line from the visible facing on release and
+  tracks the cue through 0.7 s after the latest release. It can swing at a
+  faced enemy within sword reach during the escape.
+- **Doomstone.** `HeavyRangedWeaponSplitter` fires eight rays 45° apart at
+  0.25 s intervals and inherits a 2.5 s projectile lifetime (EnemyWeapons.sjson,
+  EnemyProjectiles.sjson). The visible fire cue and enemy facing give a
+  candidate axis. The heuristic guards the gap between spokes and can turn or
+  swing from it. The 4.25 s window covers the stagger and fuse. Generic fire
+  cues also mark fragment spawns, so the heuristic allows a fresh cue more
+  than 0.3 s into the pattern to replace the axis. New fragment entries can
+  arrive after the spawn cue and can coincide with a real volley. A visible HP
+  drop triggers a fresh escape attempt even when the predicted gap is safe.
+  Fragment positions alone still do not reconstruct their beam paths.
+- **Elite Inferno-Bomber.** The cluster can launch within 300 after 0.5 s
+  of `Enemy_BloodlessGrenadierIdle` (WeaponData.lua). EnemyWeapons.sjson
+  configures three bombs 120° apart. The bridge filters the idle pose and
+  omits bomb reticles. The heuristic classifies a generic fire cue once,
+  at the estimated launch position. A recent drawn lob charge keeps the
+  existing sidestep and excludes the cluster reflex. Large recent source
+  movement also excludes the stationary cluster wind-up. For a possible
+  cluster, guard a 280 × 162.4 ellipse around the launch position for 1.3 s.
+  The short axis offers a faster exit.
+
+Overlapping cues share one movement choice, including a recent Brimstone
+line. Walking guards use the measured 2:1 world diagonal, with checks for
+visible traps, lit fuses and lava. Normal combat and routing resume when
+their proposed step clears the active hazards. When a Doomstone spoke
+blocks every improving walk, try a terrain-checked dash or hold. If a
+combat turn would re-enter an active zone, aim in place.
 
 Use multi-decision tests that advance position and facing. Handoff 037 review round 3
 found four cases to reproduce when adding ray avoidance:

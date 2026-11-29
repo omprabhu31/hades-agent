@@ -7,9 +7,10 @@ from dataclasses import dataclass
 import numpy as np
 
 from agent.env.actions import AIM_SECTORS, ATTACK, CAST, DASH, IDLE, SPECIAL, SECTOR_ANGLE, aim_sector
-from agent.macro import walkgraph
+from agent.macro import planner, walkgraph
 from agent.macro.planner import blast_shape as _blast_shape
-from agent.env.navigation import COMBAT_GUARD_STEP, CombatApproach
+from agent.env.navigation import COMBAT_GUARD_STEP, CombatApproach, combat_direction
+
 from agent.env.observations import (
     SPECIAL_HISTORY_STEPS, UnitRow, enemy_threat_class,
     hazard_class, nearest_units, recent_beam_fire, unit_position, visible_hud,
@@ -56,9 +57,42 @@ _LUNGE_REACH = {
     "Enemy_BloodlessGrenadierAttack_Charge": 1400,
 }
 # In a boss room the hero stays on the boss, so ranged adds keep firing from
-# afar: a Witch (LightRanged, Range 1200, 0.5 s charge drawn as this pose,
+# afar: a regular Witch (LightRanged, Range 1200, 0.5 s charge drawn as this pose,
 # EnemyData.lua BaseCaster) is answered by walking across the line (review).
 _BOSS_ROOM_REACH = {"EnemyWretchCasterAttackCharge": 1200}
+_ELITE_WITCH_CHARGE = "EnemyWretchCasterAttackCharge"
+_DOOMSTONE = "HeavyRangedSplitterMiniboss"
+_ELITE_BOMBER = "BloodlessGrenadierElite"
+# The splitter's eight staggered rays can persist for the last 0.25 s
+# interval times seven plus the inherited 2.5 s TotalFuse.
+_SPLITTER_WINDOW = 4.25
+_SPLITTER_REANCHOR = 0.3
+_DECISION_GAME_SECONDS = 0.1
+_SPLITTER_CLEARANCE = 50.0
+_SPLITTER_REACH = 3000.0
+# The bridge reports generic fire and omits the idle animation used by the
+# cluster wind-up. Recent stationary samples approximate its selection window.
+_CLUSTER_SELECTION_RANGE = 300.0
+_CLUSTER_WINDUP_TIME = 0.5
+_CLUSTER_MAX_SOURCE_STEP = 30.0
+_CLUSTER_SETTLE_TIME = 0.4  # the 0.5 s cluster wind-up is stationary
+_CLUSTER_CLEARANCE = 280.0
+_CLUSTER_Y_SCALE = 0.58
+_WITCH_SPREAD = math.tan(math.radians(20))
+_WITCH_CHARGE_CLEARANCE = 105.0
+# EnemyProjectiles.sjson, LightRangedWeapon: vertices at lateral ±24.
+# Pad to a 55-unit full lane for the rounded pose and projectile proxy.
+_BOLT_HALF_WIDTH = 27.5
+_BOLT_REFLEX_CLEARANCE = 150.0
+_LUNGE_REFLEX_CLEARANCE = 55.0
+_BOLT_REACH = 1200.0
+_JOINT_BEAM_WINDOW = 0.6  # let a four-pulse diagonal escape clear the 100-unit buffer
+_LAVA_CLEARANCE = 150.0  # also used by walkgraph for visible lava tile centres
+_RANGED_WALK_STRIDE = 54.0  # nominal movement; guard the full pulse separately
+_CLUSTER_WINDOW = 1.3
+_LOB_CHARGE = "Enemy_BloodlessGrenadierAttack_Charge"
+_LOB_CHARGE_MEMORY = 1.0
+
 # Meg's beam (WeaponData.lua HarpyBeam): FuryBeamCharge for 0.5 s, then five
 # beams 35 degrees apart for 15 ticks, turning after the hero; range 1200.
 # Live 2026-11-28 it did 64 of 77 damage in the second Meg fight.
@@ -265,6 +299,85 @@ class _BeamFireCue:
         return 0 if self.side * (end - start) > 1e-6 else 1
 
 
+@dataclass(frozen=True)
+class _RangedZone:
+    origin: tuple[float, float]
+    margin: float
+    normals: tuple[tuple[float, float], ...] = ()
+    spread: float = 0.0
+    y_scale: float = 1.0
+    forward_reach: float | None = None
+
+    def clearance(self, start, end):
+        """Minimum clearance along a step, in units of the hazard margin."""
+        ax, ay = start[0] - self.origin[0], start[1] - self.origin[1]
+        bx, by = end[0] - self.origin[0], end[1] - self.origin[1]
+        if not self.normals:
+            return _point_segment_distance((0, 0), (ax, ay / self.y_scale),
+                                           (bx, by / self.y_scale)) / self.margin
+        result = math.inf
+        for nx, ny in self.normals:
+            a, b = ax * nx + ay * ny, bx * nx + by * ny
+            if self.forward_reach is not None:
+                along_start, along_end = ax * ny - ay * nx, bx * ny - by * nx
+                lo, hi = -self.margin, self.forward_reach + self.margin
+                if max(along_start, along_end) < lo or min(along_start, along_end) > hi:
+                    continue
+                if along_end != along_start:
+                    entry, exit = sorted(((lo - along_start) / (along_end - along_start),
+                                          (hi - along_start) / (along_end - along_start)))
+                    delta = b - a
+                    a, b = a + delta * max(0.0, entry), a + delta * min(1.0, exit)
+            lateral = 0.0 if a * b <= 0 else min(abs(a), abs(b))
+            if self.spread:
+                reach = max(0.0, ax * ny - ay * nx, bx * ny - by * nx)
+                lateral -= reach * self.spread
+            result = min(result, lateral / self.margin)
+        return result
+
+
+@dataclass
+class _TimedRangedZone:
+    zone: _RangedZone
+    elapsed: float
+    age: float
+
+
+
+def gap_step_clear(grid, start, end):
+    """A mapped step keeps the hero's width out of every pit, or leaves the
+    pit he already overlaps (reviews of f49c3a7 and 9c88ed2: the all-blocked
+    fallback walked into a gap; a centreline test missed hero-width overlap
+    and rejected every way out for a hero whose centre was inside a gap)."""
+    # Every ~5 units, so a thin pit cannot slip between samples (review of 43a8bbe).
+    length = math.dist(start, end)
+    count = max(11, int(length / 5) + 2)
+    xs = np.linspace(start[0], end[0], count)
+    ys = np.linspace(start[1], end[1], count)
+    if length:
+        # One unit along first: the direction of the step out of a pit the
+        # hero already overlaps is decided right at the start.
+        ux, uy = (end[0] - start[0]) / length, (end[1] - start[1]) / length
+        xs = np.insert(xs, 1, start[0] + ux)
+        ys = np.insert(ys, 1, start[1] + uy)
+    reach = math.dist(start, end) + planner.HERO_RADIUS
+    for item in grid.geometry.get("gap_polygons") or ():
+        vertices = item["vertices"]
+        vx, vy = zip(*vertices)
+        if (min(vx) - reach > start[0] or max(vx) + reach < start[0]
+                or min(vy) - reach > start[1] or max(vy) + reach < start[1]):
+            continue
+        distance = planner.signed_polygon_distance(xs, ys, vertices)
+        if distance[0] < planner.HERO_RADIUS:
+            # Already overlapping: only a step that moves steadily out is
+            # allowed, not one that crosses the pit (review of 2be8ac7).
+            if distance[-1] <= distance[0] or bool(np.any(np.diff(distance) < -1e-6)):
+                return False
+            continue
+        if float(distance.min()) < planner.HERO_RADIUS:
+            return False
+    return True
+
 class HeuristicPolicy:
     def __init__(self, config: HeuristicConfig | None = None, *, infer_stalls: bool = True) -> None:
         self.config = config or HeuristicConfig()
@@ -295,6 +408,20 @@ class HeuristicPolicy:
         self._walk_cue: tuple | None = None
         self._bolt_origins: dict = {}
         self._beam_left = 0
+        self._witch_charges: dict[tuple, _TimedRangedZone] = {}
+        self._joint_beams: dict[tuple, _TimedRangedZone] = {}
+        self._witch_ages: dict[tuple, float] = {}
+        self._witch_bolts: dict[tuple, list[_TimedRangedZone]] = {}
+        self._cluster_launches: dict[tuple, tuple[float, float]] = {}
+        self._bomber_samples: dict[tuple, tuple[float, tuple[float, float], float]] = {}
+        self._bomber_ranges: dict[tuple, list[tuple[float, float]]] = {}
+        self._lob_pose_elapsed: dict[tuple, float] = {}
+        self._ranged_walk_check = None
+        self._ranged_terrain_unknown = False
+        self._gap_veto = None
+        self.ranged_guard_only = False
+        self._splitter_cues: dict[tuple, list[_TimedRangedZone]] = {}
+        self._ranged_walk = False
         self._beam_from: tuple | None = None
         self._beam_fire_escape = False
         self._beam_fire_cues: dict[tuple, _BeamFireCue] = {}
@@ -314,6 +441,12 @@ class HeuristicPolicy:
         self.approach_pulse = False
         self.reflex_movement = False  # the wrapper yields movement when a reflex is active
 
+    def movement_allowed(self, move: int) -> bool:
+        """Whether a wrapper (Unstick) may send this movement instead: false
+        for a step into a mapped pit while the ranged guard ignores wall
+        clearance (review of 9c88ed2)."""
+        return self._gap_veto is None or bool(self._gap_veto(move))
+
     def act(self, raw_obs: dict) -> np.ndarray:
         """Choose [movement, button, aim] from the env's visible raw_obs."""
         hero = raw_obs.get("hero", {})
@@ -329,27 +462,46 @@ class HeuristicPolicy:
         self._observe_sidestep(position)
         self.reflex_movement = False
         self._strafed = False
-        self._beam_fire_escape = False
+        self._beam_fire_escape = self._ranged_walk = False
         self._following_approach = False
         self.approach_pulse = False
+        self._ranged_walk_check = None
+        self._ranged_terrain_unknown = False
+        self._gap_veto = None
         movement, button, aim = self._choose(raw_obs, hero, hud, position)
         if not self._following_approach:
             self._combat_approach.interrupt()
         self._orbited = False
         if self._walk_cue is not None and not self.reflex_movement and self._walk_cue[0] == "beam fire":
             self._walk_cue = None
+        checked_move = movement
+        check_walk = self._ranged_walk_check
         if self._beam_left > 0:
+            orbit_state = self._orbit_move, self._strafe_side, self.reflex_movement
             movement = self._circle_beam_source(movement, button, raw_obs, position)
+            if movement != checked_move and check_walk is not None and not check_walk(movement):
+                movement = checked_move
+                self._orbit_move, self._strafe_side, self.reflex_movement = orbit_state
+                self._orbited = False
         if button != DASH:
             chosen = movement
-            if self._beam_fire_escape or self.approach_pulse:
+            if self._beam_fire_escape or (self._ranged_walk and movement) or self.approach_pulse:
                 self._skirt_trail.clear()
             else:
                 movement = self._keep_off_traps(movement, position, raw_obs)
+                if movement != chosen and check_walk is not None and not check_walk(movement):
+                    movement = chosen
+                    self._reset_skirt()
             if self._strafe_move and chosen == self._strafe_move:
                 self._strafe_move = movement  # the wall check compares the move actually sent (review)
             if self._orbited:
                 self._orbit_move = movement  # likewise for the orbit round Meg (review)
+        self._ranged_walk_check = None
+        # Unstick and the live navigator must retain the checked action.
+        self.ranged_guard_only = (
+            check_walk is not None and not self._ranged_terrain_unknown and not self.reflex_movement
+        )
+        self.reflex_movement |= self.ranged_guard_only
         if self._following_approach:
             self._combat_approach.record_move(position, movement if self.approach_pulse else 0)
         self._previous_position = position
@@ -531,7 +683,7 @@ class HeuristicPolicy:
     def _windup_reflex(
         self, targets: list[UnitRow], hazards: list[UnitRow], facing: float,
         position: tuple[float, float] | None,
-    ) -> tuple[int, int, int] | None:
+    ) -> tuple[tuple[int, int, int], UnitRow] | None:
         dangers, landing = _danger_rows(hazards), _landing_rows(hazards)
         boss_room = any(row[3].get("boss") for row in targets)
         # Every bolt cue still drawn keeps its state, even if a nearer attack
@@ -559,8 +711,10 @@ class HeuristicPolicy:
             distance, _, _, enemy = row
             windup = enemy.get("windup") or {}
             name = windup.get("name")
+            if enemy.get("name") == "LightRangedElite" and name == _ELITE_WITCH_CHARGE:
+                continue  # the sustained volley reflex also covers the released shots
             if name in _BEAM_CUES and distance <= _BEAM_REACH:
-                return self._beam_dodge(row, windup, name, facing, position, dangers, landing)
+                return self._beam_dodge(row, windup, name, facing, position, dangers, landing), row
             radius = _WHIRL_RADIUS.get(name, 0)
             reach = _LUNGE_REACH.get(name, 0) or (_BOSS_ROOM_REACH.get(name, 0) if boss_room else 0)
             if name in _BOSS_ROOM_REACH and reach and position is not None:
@@ -578,7 +732,8 @@ class HeuristicPolicy:
                     # counted a walk along the line).
                     ux, uy = origin[0] - line[0], origin[1] - line[1]
                     length = math.hypot(ux, uy) or 1.0
-                    done = abs((position[0] - line[0]) * uy - (position[1] - line[1]) * ux) / length >= 150
+                    offset = abs((position[0] - line[0]) * uy - (position[1] - line[1]) * ux) / length
+                    done = offset >= _BOLT_REFLEX_CLEARANCE
                 self._bolt_origins[key] = (origin, age, done, line)
                 if done:
                     continue
@@ -594,7 +749,7 @@ class HeuristicPolicy:
             self._note_stall(cue, position)
             if radius:
                 if distance > radius:
-                    return 0, IDLE, aim
+                    return (0, IDLE, aim), row
                 # One dash per wind-up: live 2026-11-27 this branch re-dashed
                 # every other decision while the pose lasted. Afterwards walk
                 # out of the radius.
@@ -612,9 +767,9 @@ class HeuristicPolicy:
                     fan = [(away + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2)]
                     walks = ([s + 1 for s in fan if self._dash_clear(s, landing)]
                              + [s + 1 for s in fan if not self._dash_clear(s, landing)])
-                    return self._walk_choice(walks), IDLE, aim
+                    return (self._walk_choice(walks), IDLE, aim), row
                 self._whirl_cue = cue, age
-                return move, DASH, aim
+                return (move, DASH, aim), row
 
             if self._dodge_cue is not None:
                 last_cue, last_age, move = self._dodge_cue
@@ -623,7 +778,7 @@ class HeuristicPolicy:
                     attack_axis = math.radians(enemy["angle"]) if enemy.get("angle") is not None else angle
                     others = [s + 1 for s in self._sidestep_order(attack_axis, away, dangers) if s + 1 != move]
                     self._dodge_cue = cue, age, move
-                    return self._walk_choice([move, *others]), IDLE, aim
+                    return (self._walk_choice([move, *others]), IDLE, aim), row
             attack_axis = math.radians(enemy["angle"]) if enemy.get("angle") is not None else angle
             # A dash never turns back into a wall this cue's walk found (review).
             order = self._untried(self._sidestep_order(attack_axis, away, dangers))
@@ -633,18 +788,18 @@ class HeuristicPolicy:
                 # No safe landing, or far enough to walk across the line. The
                 # cue is not stored, so distance and landing are re-read next
                 # decision (review: a Numbskull closing to 80 kept the walk).
-                return self._walk_choice(walks), IDLE, aim
+                return (self._walk_choice(walks), IDLE, aim), row
             if self._dash_wait or self._previous_button == DASH:
                 # Walk now, dash once the cooldown ends.
-                return self._walk_choice(walks), IDLE, aim
+                return (self._walk_choice(walks), IDLE, aim), row
             self._dodge_cue = cue, age, move
             if position is not None:
                 self._sidestep = position, move, 2
-            return move, DASH, aim
+            return (move, DASH, aim), row
 
         self._dodge_cue = None
         self._whirl_cue = None
-        if self._walk_cue is not None and self._walk_cue[0] != "beam fire":
+        if self._walk_cue is not None and self._walk_cue[0] not in ("beam fire", "ranged"):
             self._walk_cue = None
         return None
 
@@ -907,10 +1062,422 @@ class HeuristicPolicy:
             cue.side = 1 if offsets[chosen] > 0 else -1
         return chosen + 1
 
+    def _ranged_threats(self, position, facing, targets):
+        """Track visible poses and generic fire cues independently of movement."""
+        charges, witch_ages, bolts, clusters, splitters = {}, {}, {}, {}, {}
+        bomber_samples, bomber_ranges, lob_poses = {}, {}, {}
+        threats, release_dash = [], False
+        for row in targets:
+            distance, _, _, enemy = row
+            name = enemy.get("name")
+            key = (enemy.get("id"), name)
+            origin = unit_position(enemy)
+            age = enemy.get("firedAgo")
+            if age is None:
+                age = math.inf
+            if name == "LightRangedElite":
+                pose = enemy.get("windup") or {}
+                charging = pose.get("name") == _ELITE_WITCH_CHARGE
+                previous_age = self._witch_ages.get(key, math.inf)
+                interval = (age - previous_age if math.isfinite(age) and age > previous_age
+                            else _DECISION_GAME_SECONDS)
+                witch_ages[key] = age
+                active = self._witch_bolts.get(key, [])
+                for bolt in active:
+                    bolt.elapsed += interval
+                active = [bolt for bolt in active if bolt.elapsed <= 0.7]
+                if (not charging and age <= 0.15 and (key in self._witch_charges or age < previous_age)
+                        and distance <= _BOLT_REACH):
+                    angle = (math.radians(enemy["angle"]) if enemy.get("angle") is not None
+                             else _bearing(row, facing))
+                    normal = (math.sin(angle), math.cos(angle))
+                    zone = _RangedZone(origin, _BOLT_HALF_WIDTH, (normal,), forward_reach=_BOLT_REACH)
+                    active.append(_TimedRangedZone(zone, age, age))
+                    release_dash |= distance <= 400
+                if active:
+                    bolts[key] = active
+                    threats.extend(bolt.zone for bolt in active)
+                if charging and distance <= _BOLT_REACH:
+                    pose_age = pose.get("ago") or 0
+                    charge = self._witch_charges.get(key)
+                    if charge is None or pose_age < charge.age:
+                        angle = _bearing(row, facing)
+                        normal = (math.sin(angle), math.cos(angle))
+                        zone = _RangedZone(origin, _WITCH_CHARGE_CLEARANCE, (normal,), _WITCH_SPREAD)
+                        charge = _TimedRangedZone(zone, 0, pose_age)
+                    charge.age = pose_age
+                    charges[key] = charge
+                    threats.append(charge.zone)
+            elif name == _ELITE_BOMBER:
+                previous_age, previous_origin, quiet = self._bomber_samples.get(key, (math.inf, origin, math.inf))
+                interval = (age - previous_age if math.isfinite(age) and age > previous_age
+                            else _DECISION_GAME_SECONDS)
+                stationary = math.dist(previous_origin, origin) <= _CLUSTER_MAX_SOURCE_STEP
+                quiet = quiet + interval if stationary else 0.0
+                bomber_samples[key] = age, origin, quiet
+                samples = [(elapsed + interval, gap)
+                           for elapsed, gap in self._bomber_ranges.get(key, [])
+                           if stationary and elapsed + interval <= _CLUSTER_WINDUP_TIME + 0.15]
+                pose_elapsed = self._lob_pose_elapsed.get(key, math.inf) + interval
+                if (enemy.get("windup") or {}).get("name") == _LOB_CHARGE:
+                    pose_elapsed = 0.0
+                if pose_elapsed <= _LOB_CHARGE_MEMORY + 0.15:
+                    lob_poses[key] = pose_elapsed
+
+                # Classify each fire onset once, before simulated hero movement
+                # can cross the cluster's selection range in either direction.
+                launch = self._cluster_launches.get(key)
+                if age <= 0.15 and age < previous_age:
+                    lob = pose_elapsed - age <= _LOB_CHARGE_MEMORY
+                    fraction = min(1.0, age / _DECISION_GAME_SECONDS)
+                    launch_origin = origin
+                    launch_distance = distance
+                    if (position is not None and self._previous_position is not None
+                            and key in self._bomber_samples):
+                        launch_origin = tuple(a + fraction * (b - a) for a, b in zip(origin, previous_origin))
+                        launch_hero = tuple(a + fraction * (b - a)
+                                            for a, b in zip(position, self._previous_position))
+                        launch_distance = math.dist(launch_origin, launch_hero)
+                    # The nearest sample to selection can be half a decision
+                    # away. A release-only observation keeps the usual cap.
+                    in_range = launch_distance <= _CLUSTER_SELECTION_RANGE or any(
+                        age < elapsed <= age + _CLUSTER_WINDUP_TIME
+                        and gap <= _CLUSTER_SELECTION_RANGE + _RANGED_WALK_STRIDE / 2
+                        for elapsed, gap in samples
+                    )
+                    launch = (launch_origin if not lob and quiet >= _CLUSTER_SETTLE_TIME
+                              and in_range else None)
+                    samples = []
+                bomber_ranges[key] = [(0.0, distance), *samples]
+                if launch is not None and age <= _CLUSTER_WINDOW:
+                    clusters[key] = launch
+                    threats.append(_RangedZone(launch, _CLUSTER_CLEARANCE, y_scale=_CLUSTER_Y_SCALE))
+            elif name == _DOOMSTONE and distance <= _SPLITTER_REACH and enemy.get("angle") is not None:
+                patterns = self._splitter_cues.get(key, [])
+                latest = patterns[-1] if patterns else None
+                fresh = age <= 0.15 and (latest is None or age < latest.age)
+                if latest is not None:
+                    # After the bridge's fire age expires, use the decision floor.
+                    interval = (age - latest.age if math.isfinite(age) and age > latest.age
+                                else _DECISION_GAME_SECONDS)
+                    for cue in patterns:
+                        cue.elapsed += interval
+                        cue.age = age
+                patterns = [cue for cue in patterns if cue.elapsed <= _SPLITTER_WINDOW + 1e-6]
+                # Fragment spawns share the cue. Suppress near-duplicates,
+                # retaining any older spoke pattern for its own lifetime.
+                if fresh and (not patterns or latest.elapsed > _SPLITTER_REANCHOR + 1e-6
+                              or math.dist(origin, latest.zone.origin) > COMBAT_GUARD_STEP):
+                    axis = math.radians(enemy["angle"])
+                    angles = [axis + index * math.pi / 4 for index in range(4)]
+                    normals = tuple((math.sin(angle), math.cos(angle)) for angle in angles)
+                    patterns.append(_TimedRangedZone(_RangedZone(origin, _SPLITTER_CLEARANCE, normals), age, age))
+                if patterns:
+                    splitters[key] = patterns
+                    threats.extend(cue.zone for cue in patterns)
+        self._witch_charges, self._witch_ages, self._witch_bolts = charges, witch_ages, bolts
+        self._cluster_launches, self._splitter_cues = clusters, splitters
+        self._bomber_samples, self._bomber_ranges = bomber_samples, bomber_ranges
+        self._lob_pose_elapsed = lob_poses
+        beams = {}
+        for row in targets:
+            enemy = row[3]
+            key = (enemy.get("id"), enemy.get("name"))
+            beam = self._joint_beams.get(key)
+            if beam is not None:
+                beam.elapsed += _DECISION_GAME_SECONDS
+            if (threats or beam is not None) and recent_beam_fire(enemy):
+                age = enemy["beamFiredAgo"]
+                if beam is None or age < beam.age:
+                    cue = self._beam_fire_cues.get(key)
+                    angle = _bearing(row, facing)
+                    origin = cue.origin if cue else position
+                    normal = cue.normal if cue else (math.sin(angle), math.cos(angle))
+                    beam = _TimedRangedZone(_RangedZone(origin, 100.0, (normal,)), age, age)
+                beam.age = age
+            if beam is not None and beam.elapsed <= _JOINT_BEAM_WINDOW:
+                beams[key] = beam
+        self._joint_beams = beams
+        threats.extend(beam.zone for beam in beams.values())
+        return threats, release_dash
+
+    def _ranged_attack(self, targets, facing, fuses):
+        for row in targets:
+            angle = _bearing(row, facing)
+            if row[0] > self.config.attack_range:
+                break
+            if abs(math.remainder(angle - facing, math.tau)) > math.radians(self.config.facing_tolerance):
+                continue
+            aim = aim_sector(angle)
+            wave = 1050 if self._piercing_wave else 0
+            if _safe_to_fire(fuses, targets, aim, line_range=wave, melee_facing=facing):
+                return aim
+        return None
+
+    def _windup_escape_zone(self, row, facing):
+        """Geometry of the particular visible cue that triggered the reflex."""
+        enemy = row[3]
+        name = enemy["windup"]["name"]
+        origin = unit_position(enemy)
+        radius = _WHIRL_RADIUS.get(name)
+        if radius:
+            return _RangedZone(origin, radius)
+        angle = _bearing(row, facing)
+        reach = _LUNGE_REACH.get(name) or _BOSS_ROOM_REACH.get(name) or _BEAM_REACH
+        if name in _BOSS_ROOM_REACH:
+            hero_at_cast, _, _, origin = self._bolt_origins[enemy.get("id"), name]
+            if origin != hero_at_cast:
+                angle = math.atan2(origin[1] - hero_at_cast[1], hero_at_cast[0] - origin[0])
+        elif name not in _BEAM_CUES and enemy.get("angle") is not None:
+            angle = math.radians(enemy["angle"])
+        # Use a narrow buffer around the drawn lunge direction. Walking
+        # dodges may leave it over several pulses, unlike a dash landing.
+        clearance = _BOLT_REFLEX_CLEARANCE if name in _BOSS_ROOM_REACH else _LUNGE_REFLEX_CLEARANCE
+        return _RangedZone(origin, clearance, ((math.sin(angle), math.cos(angle)),), forward_reach=reach)
+
+    def _walk_clears_walls(self, obs, position, move, stride) -> bool:
+        _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+        if not aligned or position is None:
+            return True
+        dx, dy = combat_direction(move - 1)
+        end = position[0] + dx * stride, position[1] + dy * stride
+        # Walls only: the pit test is separate, and a segment starting inside
+        # a pit fails the combined test for every heading (review of 43a8bbe).
+        start, end = planner.transform(position, mirror), planner.transform(end, mirror)
+        return not any(grid._intersecting_polygons(start, end, kind="wall"))
+
+    def _dash_clears_pits(self, obs, position, move, *, reach=None) -> bool:
+        if position is None or not move:
+            return True
+        _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+        if not aligned:
+            return True
+        dx, dy = combat_direction(move - 1)
+        if reach is None:
+            reach = self.config.dash_distance * _LANDING_FRACTIONS[-1]
+        end = position[0] + dx * reach, position[1] + dy * reach
+        return gap_step_clear(grid, planner.transform(position, mirror), planner.transform(end, mirror))
+
+    def _evade_ranged(self, threats, obs, position, facing, targets, hazards, fuses, release_dash,
+                      preferred=None, *, reflex=False, emergency=False, source=None, escape_zone=None):
+        if not threats or position is None:
+            if self._walk_cue and self._walk_cue[0] == "ranged":
+                self._walk_cue = None
+            return None
+        room = obs.get("room") or {}
+        if not reflex:
+            self._note_stall(("ranged", room.get("name"), room.get("depth")), position)
+        _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+        mapped_start = planner.transform(position, mirror)
+        lava_zones = [(*unit_position(row[3]), _LAVA_CLEARANCE) for row in hazards
+                      if hazard_class(row[3]) == "lava" and not row[3].get("disabled")]
+        zones = [*walkgraph.trap_zones(obs), *lava_zones]
+
+        def endpoint(move, stride):
+            dx, dy = combat_direction(move - 1)
+            return position[0] + dx * stride, position[1] + dy * stride
+
+        def mapped_clear(move, stride):
+            return grid.terrain_step_clear(mapped_start, planner.transform(endpoint(move, stride), mirror))
+
+        # An aligned room can still put the observed hero inside mapped
+        # clearance. If every heading fails, ignore terrain for this pulse.
+        terrain_unknown = aligned and not any(
+            mapped_clear(move, COMBAT_GUARD_STEP) for move in range(1, AIM_SECTORS + 1)
+        )
+
+        def no_gap(move, stride):
+            # Even with wall clearance unknown, never step into a mapped pit.
+            return gap_step_clear(grid, mapped_start, planner.transform(endpoint(move, stride), mirror))
+
+        def terrain_clear(move, stride):
+            if not aligned:
+                return True
+            if terrain_unknown:
+                return no_gap(move, stride)
+            return mapped_clear(move, stride)
+
+        initial = [zone.clearance(position, position) for zone in threats]
+        start = tuple(sorted(min(1.0, gap) for gap in initial))
+        exposed = start[0] < 1
+
+        def score(end, *, guard_end=None):
+            # Rank worst clearance first. From safety guard the whole walk;
+            # when escaping, require progress at the nominal endpoint.
+            gaps = (zone.clearance(position, guard_end) if gap >= 1 and guard_end is not None
+                    else zone.clearance(end, end) for zone, gap in zip(threats, initial))
+            return tuple(sorted(min(1.0, gap) for gap in gaps))
+
+        damage = self._damage_steps == self.config.recent_damage_steps
+        close_damage = self._damage_steps and targets[0][0] < self.config.dash_range
+        aim = aim_sector(_bearing(targets[0], facing))
+        away = (aim + _HALF_TURN) % AIM_SECTORS
+        moves = [move for move in range(1, AIM_SECTORS + 1)
+                 if terrain_unknown or move not in self._failed_moves]
+
+        def dash_score(move):
+            if move not in moves:
+                return None
+            ends = [endpoint(move, self.config.dash_distance * fraction) for fraction in _LANDING_FRACTIONS]
+            if not terrain_clear(move, self.config.dash_distance * _LANDING_FRACTIONS[-1]):
+                return None
+            for end in ends:
+                if any(math.dist(end, centre[:2]) <= centre[2] for centre in landings):
+                    return None
+                if any(_in_blast(unit.get("name") or "", end[0] - position[0] - dx,
+                                 end[1] - position[1] - dy) for _, dx, dy, unit in landing_fuses):
+                    return None
+            return min(score(end) for end in ends)
+
+        landing_rows = _landing_rows(hazards)
+        landings = [(*unit_position(row[3]), _LANDING_CLEARANCE) for row in landing_rows
+                    if hazard_class(row[3]) == "plate"] + lava_zones
+        landing_fuses = [row for row in landing_rows if hazard_class(row[3]) == "fuse"]
+
+        def walk_score(move):
+            if move not in moves:
+                return None
+            end = endpoint(move, COMBAT_GUARD_STEP)
+            if terrain_clear(move, COMBAT_GUARD_STEP) and _beam_step_clear(position, end, zones, fuses):
+                return score(endpoint(move, _RANGED_WALK_STRIDE), guard_end=end)
+            return None
+
+        def walk_clear(move):
+            if not move:
+                return True
+            rank = walk_score(move)
+            return rank is not None and rank >= start
+
+        self._ranged_walk_check = walk_clear
+        self._ranged_terrain_unknown = terrain_unknown
+        # Unstick may still rewrite the move while terrain is unknown; it must
+        # not turn it into a pit (review of 9c88ed2).
+        self._gap_veto = (lambda move: not move or no_gap(move, COMBAT_GUARD_STEP)) if terrain_unknown else None
+
+        def heading_rank(move, rank):
+            return (rank, math.cos((move - 1 - aim) * SECTOR_ANGLE),
+                    math.cos((move - self._previous_move) * SECTOR_ANGLE))
+
+        if reflex:
+            move, button, reflex_aim = preferred
+            rank_move = dash_score if button == DASH else walk_score
+            if not move and not terrain_unknown:
+                return None
+            if move and (rank := rank_move(move)) is not None and rank >= start:
+                return None
+            reference = move or _away(reflex_aim)
+
+            def alignment(choice):
+                return math.cos((choice - reference) * SECTOR_ANGLE)
+
+            def preserves_escape(choice, *, dash):
+                if source is not None:
+                    sx, sy = source[0] - position[0], source[1] - position[1]
+                    dx, dy = combat_direction(choice - 1)
+                    if ((sx or sy) and sx * dx + sy * dy
+                            >= math.hypot(sx, sy) * math.hypot(dx, dy) * (math.sqrt(0.5) - 1e-9)):
+                        return False
+                if escape_zone is None:
+                    # With no visible lava edge, continue back towards the
+                    # entry side instead of guessing a different exit.
+                    return alignment(choice) > 1e-9
+                if dash:
+                    for fraction in _LANDING_FRACTIONS:
+                        end = endpoint(choice, self.config.dash_distance * fraction)
+                        if escape_zone.clearance(end, end) < 1:
+                            return False
+                    return True
+                end = endpoint(choice, _RANGED_WALK_STRIDE)
+                initial_gap = escape_zone.clearance(position, position)
+                if initial_gap >= 1:
+                    return escape_zone.clearance(position, endpoint(choice, COMBAT_GUARD_STEP)) >= 1
+                return escape_zone.clearance(end, end) > initial_gap + 1e-9
+
+            candidates = [(rank, alignment(choice), choice) for choice in moves
+                          if preserves_escape(choice, dash=button == DASH)
+                          and (rank := rank_move(choice)) is not None and rank >= start]
+            self._ranged_walk = True
+            if candidates:
+                return max(candidates)[-1], button, reflex_aim
+            if emergency:
+                # Keep the immediate escape when every heading conflicts.
+                return None
+            if button == DASH or terrain_unknown:
+                candidates = [(rank, alignment(choice), choice) for choice in moves
+                              if preserves_escape(choice, dash=False)
+                              and (rank := walk_score(choice)) is not None
+                              and (rank >= start or terrain_unknown)]
+                if candidates:
+                    return max(candidates)[-1], IDLE, reflex_aim
+            return 0, IDLE, reflex_aim
+
+        def escape_dash(*, prefer_away=False, allow_equal=False):
+            if self._dash_wait or self._previous_button == DASH:
+                return None
+            candidates = []
+            for move in moves:
+                rank = dash_score(move)
+                if rank is not None and (rank > start or (allow_equal and rank == start)):
+                    away_alignment = math.cos((move - 1 - away) * SECTOR_ANGLE)
+                    key = (away_alignment, rank) if prefer_away else (rank, away_alignment)
+                    candidates.append((key, move))
+            if candidates:
+                self.reflex_movement = self._ranged_walk = True
+                return max(candidates)[1], DASH, aim
+            return None
+
+        # A hit can expose an inaccurate spoke proxy even in a predicted gap.
+        stone_damage = damage and not close_damage and bool(self._splitter_cues)
+        if preferred is None:
+            if (exposed and (damage or close_damage or release_dash)) or stone_damage or close_damage:
+                dash = escape_dash(prefer_away=bool(close_damage and not exposed), allow_equal=not exposed)
+                if dash is not None:
+                    return dash
+            if not exposed:
+                return None
+
+        attack = self._ranged_attack(targets, facing, fuses)
+        if exposed:
+            clear = {move: rank for move in moves if (rank := walk_score(move)) is not None and rank > start}
+            if not clear and self._splitter_cues and len(start) > 1:
+                # A marginally worse worst spoke can be worth crossing if the
+                # next overlapping hazard opens up substantially.
+                clear = {move: rank for move in moves if (rank := walk_score(move)) is not None
+                         and rank[0] >= start[0] - 0.05 and rank[1] > start[1]}
+            if not clear and terrain_unknown:
+                clear = {move: rank for move in moves if (rank := walk_score(move)) is not None}
+            if clear:
+                move = max(clear, key=lambda move: heading_rank(move, clear[move]))
+                self.reflex_movement = self._ranged_walk = True
+                if attack is not None and self._attack_cooldown == 0:
+                    return move, ATTACK, attack
+                return move, IDLE, aim
+            if self._splitter_cues or not any(walk_score(move) is not None for move in moves):
+                dash = escape_dash()
+                if dash is not None:
+                    return dash
+            preferred_aim = aim
+        else:
+            move, button, preferred_aim = preferred
+            if (move and (dash_score(move) == start if button == DASH else walk_clear(move))
+                    or not move and not terrain_unknown):
+                return None
+            if terrain_unknown:
+                walks = [(heading_rank(move, rank), move) for move in moves
+                         if (rank := walk_score(move)) is not None]
+                if walks:
+                    self.reflex_movement = self._ranged_walk = True
+                    return max(walks)[1], button if button != DASH else IDLE, preferred_aim
+
+        # Aim from the current position if the route would enter a live zone.
+        self.reflex_movement = self._ranged_walk = True
+        if attack is not None and self._attack_cooldown == 0:
+            return 0, ATTACK, attack
+        return 0, IDLE, preferred_aim
+
     def _choose(
         self, obs: dict, hero: dict, hud: dict, position: tuple[float, float] | None,
     ) -> tuple[int, int, int]:
-        config = self.config
         facing = math.radians(hero.get("angle") or 0.0)
         hazards = nearest_units(hero, [*obs.get("traps", []), *obs.get("breakables", [])])
         targets = nearest_units(hero, [enemy for enemy in obs.get("enemies", [])
@@ -926,6 +1493,13 @@ class HeuristicPolicy:
                     cue.age = enemy["beamFiredAgo"]
                     active_cues[key] = cue
             self._beam_fire_cues = active_cues
+
+        ranged, release_dash = self._ranged_threats(position, facing, targets)
+
+        def check_reflex(action, *, emergency=False, source=None, escape_zone=None):
+            return self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses,
+                                      False, action, reflex=True, emergency=emergency,
+                                      source=source, escape_zone=escape_zone)
 
         lava = bool(hero.get("lava"))
         if lava and not self._on_lava:
@@ -944,7 +1518,25 @@ class HeuristicPolicy:
             if self._previous_button != DASH:
                 self._lava_escape = None
             self.reflex_movement = True
-            return move, DASH, aim_sector(facing)
+            dodge = move, DASH, aim_sector(facing)
+            source = unit_position(targets[0][3]) if targets else None
+            checked = check_reflex(dodge, emergency=True, source=source)
+            if checked is None and not self._dash_clears_pits(obs, position, move):
+                # The emergency keeps the backtrack, but never into a mapped
+                # pit: walk it if that is clear, else the nearest clear heading,
+                # else hold (reviews of 9c88ed2 and 2be8ac7).
+                stride = COMBAT_GUARD_STEP
+                turns = [(move - 1 + turn) % AIM_SECTORS + 1 for turn in (0, 1, -1, 2, -2, 3, -3, 4)]
+                pit_clear = [choice for choice in turns
+                             if self._dash_clears_pits(obs, position, choice, reach=stride)]
+                # Prefer a heading that also clears mapped walls (review of 06b9254).
+                for choice in pit_clear:
+                    if self._walk_clears_walls(obs, position, choice, stride):
+                        return choice, IDLE, aim_sector(facing)
+                if pit_clear:
+                    return pit_clear[0], IDLE, aim_sector(facing)
+                return 0, IDLE, aim_sector(facing)
+            return checked or dodge
 
         for _, dx, dy, unit in fuses:
             if unit.get("fusing") and _in_blast(unit.get("name") or "", dx, dy):
@@ -956,11 +1548,45 @@ class HeuristicPolicy:
                 # Dash out even if no landing is clear: the blast is worse.
                 move, _ = self._pick_dash([(away + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2)],
                                           _landing_rows(hazards))
-                return move, DASH, aim
+                dodge = move, DASH, aim
+                source = unit_position(unit)
+                radius, y_scale = _blast_shape(unit.get("name") or "")
+                blast = _RangedZone(source, radius, y_scale=y_scale)
+                return check_reflex(dodge, emergency=True, source=source, escape_zone=blast) or dodge
 
-        dodge = self._windup_reflex(targets, hazards, facing, position)
+        previous_dodge = self._dodge_cue, self._whirl_cue, self._sidestep
+        windup = self._windup_reflex(targets, hazards, facing, position)
+        if windup is not None:
+            dodge, source = windup
+            checked = check_reflex(dodge, source=unit_position(source[3]),
+                                   escape_zone=self._windup_escape_zone(source, facing) if ranged else None)
+            if checked is None:
+                return dodge
+            if dodge[1] == DASH:
+                if checked[1] != DASH:
+                    self._dodge_cue, self._whirl_cue, self._sidestep = previous_dodge
+                else:
+                    if self._dodge_cue is not previous_dodge[0]:
+                        self._dodge_cue = (*self._dodge_cue[:2], checked[0])
+                    if self._sidestep is not previous_dodge[2]:
+                        self._sidestep = (position, checked[0], self._sidestep[2])
+            return checked
+        dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, release_dash)
         if dodge is not None:
             return dodge
+        strafe = self._strafe_side, self._strafe_steps, self._strafe_move
+        preferred = self._choose_combat(obs, hero, hud, position, facing, targets, hazards, fuses, lava,
+                                        combined=bool(ranged))
+        if ranged:
+            dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, False, preferred)
+            if dodge is not None:
+                self._following_approach = self.approach_pulse = self._strafed = False
+                self._strafe_side, self._strafe_steps, self._strafe_move = strafe
+                return dodge
+        return preferred
+
+    def _choose_combat(self, obs, hero, hud, position, facing, targets, hazards, fuses, lava, *, combined):
+        config = self.config
         if not targets:
             return 0, IDLE, aim_sector(facing)
 
@@ -1004,7 +1630,7 @@ class HeuristicPolicy:
             return move, (DASH if clear and not self._dash_wait else IDLE), aim
 
         threat = enemy_threat_class(target[3])
-        if recent_beam_fire(target[3]) and distance > config.attack_range and position is not None:
+        if not combined and recent_beam_fire(target[3]) and distance > config.attack_range and position is not None:
             return self._beam_fire_move(obs, target, position, angle, aim, fuses), IDLE, aim
 
         if self._special_hold:

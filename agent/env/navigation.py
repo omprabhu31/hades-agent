@@ -196,24 +196,27 @@ class CombatApproach:
         self._paused_stride = None
         self._trail.clear()
 
+    def terrain_view(self, obs):
+        room = obs.get("room") or {}
+        visit = room.get("name"), room.get("depth")
+        grid = planner.load(visit[0])
+        if grid is None or not grid.cells:
+            self._view = None
+            return visit, None, (False, None)
+        previous = self._view[2] if self._view and self._view[:2] == (visit, grid) else None
+        alignment = grid.alignment(obs.get("doors") or (), previous)
+        self._view = visit, grid, alignment
+        return self._view
+
     def move(self, obs, position, enemy, attack_range, can_cast, *, infer_stalls):
         room = obs.get("room") or {}
         target = (enemy["x"], enemy["y"])
         distance = math.dist(position, target)
-        visit = room.get("name"), room.get("depth")
         if not room.get("combat") or obs.get("screens"):
             self.interrupt()
             self._view = None
             return None
-        grid = planner.load(visit[0])
-        if grid is None or not grid.cells:
-            self.interrupt()
-            self._view = None
-            return None
-        previous = self._view[2] if self._view and self._view[:2] == (visit, grid) else None
-        alignment = grid.alignment(obs.get("doors") or (), previous)
-        self._view = visit, grid, alignment
-        aligned, mirror = alignment
+        visit, grid, (aligned, mirror) = self.terrain_view(obs)
         if not aligned:
             self.interrupt()
             return None

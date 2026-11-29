@@ -6,6 +6,8 @@ import numpy as np
 import pytest
 
 from agent.env.actions import ATTACK, CAST, DASH, IDLE, SPECIAL
+from agent.env.navigation import combat_direction
+from agent.macro import planner
 from agent.policy import HeuristicConfig, HeuristicPolicy, UnstickConfig, UnstickPolicy
 
 
@@ -1154,3 +1156,631 @@ def test_optional_beam_rows_do_not_change_heuristic_actions():
         np.testing.assert_array_equal(supplied.act({**obs, "beams": [ray]}), action)
         assert supplied.reflex_movement == plain.reflex_movement
         _apply_combat_walk(obs, action)
+
+
+def _apply_ranged_move(obs, action, stride=54):
+    move, button, _ = action
+    if move:
+        dx, dy = combat_direction(move - 1)
+        stride = 300 if button == DASH else stride
+        obs["hero"]["x"] += stride * dx
+        obs["hero"]["y"] += stride * dy
+        obs["hero"]["angle"] = math.degrees(math.atan2(-dy, dx)) % 360
+
+
+def _stone_clearance(obs):
+    hero, stone = obs["hero"], obs["enemies"][0]
+    dx, dy = hero["x"] - stone["x"], hero["y"] - stone["y"]
+    angle = math.atan2(-dy, dx) - math.radians(stone["angle"])
+    return math.hypot(dx, dy) * abs(math.sin(math.remainder(angle, math.pi / 4)))
+
+
+def test_elite_witch_yields_to_approach_after_clearing_volley():
+    obs = scene((500, 0))
+    witch = obs["enemies"][0]
+    witch.update(id=1, name="LightRangedElite", angle=180)
+    policy = HeuristicPolicy()
+    for tick in range(8):
+        if tick < 2:
+            witch["windup"] = {"name": "EnemyWretchCasterAttackCharge", "ago": tick * 0.1}
+        else:
+            witch.pop("windup", None)
+            witch["firedAgo"] = (tick - 2) * 0.1
+        _apply_ranged_move(obs, policy.act(obs))
+    assert obs["hero"]["x"] > 200
+    assert abs(200 - obs["hero"]["y"]) >= 27.5
+
+
+def test_elite_witch_escape_swings_at_faced_target():
+    obs = scene((200, 0))
+    obs["enemies"][0].update(id=1, name="LightRangedElite", angle=180,
+                             windup={"name": "EnemyWretchCasterAttackCharge", "ago": 0})
+    move, button, _ = HeuristicPolicy().act(obs)
+    assert move in (3, 7)
+    assert button == ATTACK
+
+
+def test_doomstone_reanchors_when_a_real_volley_arrives_during_a_held_pattern():
+    obs = scene((-205, -125), facing=153)
+    stone = obs["enemies"][0]
+    stone.update(id=1, name="HeavyRangedSplitterMiniboss", angle=0)
+    policy = HeuristicPolicy()
+    for tick in range(4):
+        stone["firedAgo"] = tick * 0.1
+        _apply_ranged_move(obs, policy.act(obs))
+        assert _stone_clearance(obs) >= 50
+    hero = obs["hero"]
+    stone["angle"] = math.degrees(math.atan2(stone["y"] - hero["y"], hero["x"] - stone["x"]))
+    stone["firedAgo"] = 0
+    assert _stone_clearance(obs) < 1e-6
+    action = policy.act(obs)
+    _apply_ranged_move(obs, action)
+    assert action[0]
+    assert _stone_clearance(obs) >= 20
+
+
+def test_doomstone_aims_on_the_spot_when_the_turn_would_cross_a_spoke():
+    obs = scene((-204, -125))
+    stone = obs["enemies"][0]
+    stone.update(id=1, name="HeavyRangedSplitterMiniboss", angle=0)
+    policy = HeuristicPolicy()
+    for tick in range(5):
+        stone["firedAgo"] = tick * 0.1
+        assert tuple(policy.act(obs)) == (0, IDLE, 3)
+        assert _stone_clearance(obs) >= 50
+    # Once the observed hero faces the target, use the safe swing.
+    obs["hero"]["angle"] = 135
+    assert tuple(policy.act(obs)) == (0, ATTACK, 3)
+
+
+def test_doomstone_damage_breaks_out_of_a_believed_safe_gap():
+    obs = scene((-205, -125), facing=149)
+    stone = obs["enemies"][0]
+    stone.update(id=1, name="HeavyRangedSplitterMiniboss", angle=0, firedAgo=0)
+    policy = HeuristicPolicy()
+    policy.act(obs)
+    obs["hero"]["hp"] -= 2
+    stone["firedAgo"] = 0.1
+    move, button, _ = policy.act(obs)
+    assert move
+    assert button == DASH
+
+
+def test_two_bombers_escape_and_hold_clear_through_the_cue_lifetime():
+    obs = scene((200, 0), (-200, 0))
+    for index, enemy in enumerate(obs["enemies"]):
+        enemy.update(id=index + 1, name="BloodlessGrenadierElite")
+    policy = HeuristicPolicy()
+    for tick in range(14):
+        for enemy in obs["enemies"]:
+            enemy["firedAgo"] = tick / 10
+        action = policy.act(obs)
+        if tick >= 3:
+            assert not action[0]
+        _apply_ranged_move(obs, action)
+        if tick >= 2:
+            for enemy in obs["enemies"]:
+                dx = obs["hero"]["x"] - enemy["x"]
+                dy = obs["hero"]["y"] - enemy["y"]
+                assert math.hypot(dx, dy / 0.58) > 280
+    for enemy in obs["enemies"]:
+        enemy["firedAgo"] = 1.4
+    assert policy.act(obs)[0]
+    assert not policy.reflex_movement
+
+
+def test_joint_witch_brimstone_escape_leaves_both_lines():
+    obs = scene((500, 0), (0, 400))
+    witch, beam = obs["enemies"]
+    witch.update(id=1, name="LightRangedElite", angle=180)
+    beam.update(id=2, name="HeavyRanged", angle=90)
+    policy = HeuristicPolicy()
+    for tick in range(6):
+        if tick < 2:
+            witch["windup"] = {"name": "EnemyWretchCasterAttackCharge", "ago": tick / 10}
+            beam["beamFiredAgo"] = tick / 10
+        else:
+            witch.pop("windup", None)
+            beam.pop("beamFiredAgo", None)
+            witch["firedAgo"] = (tick - 2) / 10
+        _apply_ranged_move(obs, policy.act(obs))
+        if tick >= 4:
+            assert abs(obs["hero"]["x"] - 100) >= 100
+            assert abs(obs["hero"]["y"] - 200) >= 27.5
+
+
+def test_clear_witch_lane_yields_to_close_damage_dash():
+    obs = scene((20, 0), (500, -120))
+    obs["enemies"][1].update(id=1, name="LightRangedElite", angle=180, firedAgo=0)
+    policy = HeuristicPolicy()
+    policy.act(obs)
+    obs["hero"]["hp"] -= 5
+    obs["enemies"][1]["firedAgo"] = 0.1
+    assert tuple(policy.act(obs)[:2]) == (5, DASH)
+
+
+def test_released_witch_bolt_allows_approach_outside_the_lane():
+    obs = scene((500, -60))
+    obs["enemies"][0].update(id=1, name="LightRangedElite", angle=180, firedAgo=0)
+    policy = HeuristicPolicy()
+    assert tuple(policy.act(obs)[:2]) == (1, IDLE)
+    assert policy.ranged_guard_only
+
+
+def test_unstick_keeps_a_checked_approach_during_a_witch_volley():
+    obs = scene((500, -40))
+    witch = obs["enemies"][0]
+    witch.update(id=1, name="LightRangedElite", angle=180)
+    policy = UnstickPolicy(HeuristicPolicy(infer_stalls=False), UnstickConfig(window=3))
+    # The same stationary observations ordinarily trigger a north escape.
+    for _ in range(3):
+        action = policy.act(obs)
+    assert action[0] == 3
+    for tick in range(4):
+        witch["firedAgo"] = tick / 10
+        action = policy.act(obs)
+        assert tuple(action[:2]) == (1, IDLE)
+        _apply_ranged_move(obs, action)
+        assert obs["hero"]["y"] == 200
+
+
+@pytest.mark.parametrize("damage", [False, True])
+def test_witch_escape_checks_mapped_wall(damage, monkeypatch):
+    grid = planner.RoomGrid({
+        "anchors": {"1": (0, 0)},
+        "blocking_polygons": [{"vertices": [(-500, 140), (700, 140), (700, 175), (-500, 175)]}],
+        "gap_polygons": [],
+    })
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    obs = scene((500, 0))
+    obs.update(room={"name": "TestRoom", "depth": 2, "combat": True},
+               doors=[{"id": 1, "x": 0, "y": 0}])
+    policy = HeuristicPolicy(infer_stalls=False)
+    if damage:
+        policy.act(obs)
+        obs["hero"]["hp"] -= 5
+        obs["doors"] = []  # retain the same room alignment during the dash
+    obs["enemies"][0].update(id=1, name="LightRangedElite", angle=180,
+                             windup={"name": "EnemyWretchCasterAttackCharge", "ago": 0})
+    action = policy.act(obs)
+    assert action[1] == (DASH if damage else IDLE)
+    _apply_ranged_move(obs, action)
+    assert obs["hero"]["y"] > 200
+
+
+def test_ranged_stall_survives_threat_set_change():
+    obs = scene((500, 0), (700, 0))
+    witch, second = obs["enemies"]
+    for i, enemy in enumerate(obs["enemies"]):
+        enemy.update(id=i, name="LightRangedElite", angle=180)
+    policy = HeuristicPolicy()
+    witch["firedAgo"] = 0
+    first = policy.act(obs)[0]
+    assert first in (3, 7)
+    witch["firedAgo"] = 0.1
+    action = policy.act(obs)
+    assert action[0] == (7 if first == 3 else 3)
+    _apply_ranged_move(obs, action, stride=10)
+    witch["firedAgo"] = 0.2
+    second["firedAgo"] = 0
+    policy.act(obs)
+    assert first in policy._failed_moves
+
+
+def test_doomstone_fragment_reset_keeps_older_ray_until_expiry():
+    obs = scene((400, 0))
+    stone = obs["enemies"][0]
+    stone.update(id=1, name="HeavyRangedSplitterMiniboss", angle=0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(4):
+        stone["firedAgo"] = tick / 10
+        policy.act(obs)
+    stone.update(firedAgo=0, angle=22.5)
+    for tick in range(2):
+        stone["firedAgo"] = tick / 10
+        _apply_ranged_move(obs, policy.act(obs))
+    assert abs(obs["hero"]["y"] - 200) >= 50
+    for tick in range(2, 41):
+        stone["firedAgo"] = tick / 10 if tick <= 20 else None
+        policy.act(obs)
+    obs["hero"].update(x=100, y=200, angle=0)
+    assert policy.act(obs)[0] == 1  # the vertical clearance is no longer required
+
+
+def test_bomber_lob_outside_cluster_selection_range_keeps_approaching():
+    obs = scene((325, 0))
+    obs["enemies"][0].update(id=1, name="BloodlessGrenadierElite", firedAgo=0)
+    policy = HeuristicPolicy()
+    assert tuple(policy.act(obs)[:2]) == (1, IDLE)
+    assert not policy.reflex_movement
+
+
+def test_ranged_escape_avoids_visible_lava_tile():
+    obs = scene((500, 0))
+    obs["enemies"][0].update(id=1, name="LightRangedElite", angle=180,
+                             windup={"name": "EnemyWretchCasterAttackCharge", "ago": 0})
+    obs["traps"] = [{"name": "LavaTile", "x": 100, "y": 0}]
+    action = HeuristicPolicy().act(obs)
+    _apply_ranged_move(obs, action)
+    assert obs["hero"]["y"] > 200
+
+
+def test_fully_blocked_doomstone_escape_falls_back_to_a_swing():
+    obs = scene((200, 0))
+    obs["enemies"][0].update(id=1, name="HeavyRangedSplitterMiniboss", angle=0, firedAgo=0)
+    obs["traps"] = [{"name": "LavaTile", "x": 100 + x, "y": 200 + y}
+                    for x, y in ((100, 0), (-100, 0), (0, -100), (0, 100))]
+    _, button, _ = HeuristicPolicy().act(obs)
+    assert button == ATTACK
+
+
+def test_close_elite_bomber_keeps_the_drawn_lob_reflex_after_release():
+    obs = scene((203, 0))
+    bomber = obs["enemies"][0]
+    bomber.update(id=1, name="BloodlessGrenadierElite")
+    policy = HeuristicPolicy(infer_stalls=False)
+    ordinary = HeuristicPolicy(infer_stalls=False)
+    for tick in range(9):
+        if tick == 0:
+            bomber["windup"] = {"name": "Enemy_BloodlessGrenadierAttack_Charge", "ago": 0}
+        else:
+            bomber.pop("windup", None)
+            bomber["firedAgo"] = (tick - 2) / 10 if tick >= 2 else None
+            if tick == 2:
+                obs["hero"].update(x=100, y=200, angle=0)
+        normal_obs = {**obs, "enemies": [{**bomber, "name": "BloodlessGrenadier"}]}
+        action = policy.act(obs)
+        np.testing.assert_array_equal(action, ordinary.act(normal_obs))
+        if tick != 0:
+            _apply_ranged_move(obs, action)
+
+
+@pytest.mark.parametrize("first_age", [0.0, 0.1])
+def test_bomber_fire_outside_selection_range_stays_unclassified_after_approach(first_age):
+    obs = scene((325, 0))
+    bomber = obs["enemies"][0]
+    bomber.update(id=1, name="BloodlessGrenadierElite", firedAgo=0.5 if first_age else 0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    _apply_ranged_move(obs, policy.act(obs))
+    bomber["firedAgo"] = 0.1
+    assert tuple(policy.act(obs)[:2]) == (1, IDLE)
+    assert not policy.reflex_movement
+
+
+def _set_combat_walls(obs, monkeypatch, walls):
+    grid = planner.RoomGrid({
+        "anchors": {"1": (0, 0)},
+        "blocking_polygons": [{"vertices": vertices} for vertices in walls],
+        "gap_polygons": [],
+    })
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    obs.update(room={"name": "TestRoom", "depth": 2, "combat": True},
+               doors=[{"id": 1, "x": 0, "y": 0}])
+    return grid
+
+
+def test_doomstone_holds_in_a_terrain_blocked_spoke(monkeypatch):
+    obs = scene((270, -15))
+    stone = obs["enemies"][0]
+    stone.update(id=1, name="HeavyRangedSplitterMiniboss", angle=0)
+    _set_combat_walls(obs, monkeypatch, [
+        [(-500, 150), (800, 150), (800, 175), (-500, 175)],
+        [(-500, 225), (800, 225), (800, 250), (-500, 250)],
+    ])
+    policy = HeuristicPolicy(infer_stalls=False)
+    initial = _stone_clearance(obs)
+    for tick in range(6):
+        stone["firedAgo"] = tick / 10
+        action = policy.act(obs)
+        assert action[0] == 0
+        _apply_ranged_move(obs, action)
+        assert _stone_clearance(obs) >= initial
+
+
+def test_meg_orbit_cannot_replace_checked_witch_step():
+    obs = scene((650, 0), (350, -40))
+    meg, witch = obs["enemies"]
+    meg.update(id=1, name="Harpy", boss=True,
+               windup={"name": "FuryBeamCharge", "ago": 0})
+    witch.update(id=2, name="LightRangedElite", angle=180)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)  # arm the orbit, then observe the Witch's released bolt
+    meg.pop("windup")
+    for tick in range(4):
+        witch["firedAgo"] = tick / 10
+        action = policy.act(obs)
+        _apply_ranged_move(obs, action)
+        assert abs(obs["hero"]["y"] - witch["y"]) >= 27.5
+    assert obs["hero"]["x"] > 100
+
+
+def test_close_damage_dash_tries_a_terrain_clear_alternative(monkeypatch):
+    obs = scene((20, 0), (500, -150))
+    witch = obs["enemies"][1]
+    witch.update(id=2, name="LightRangedElite", angle=180, firedAgo=0)
+    grid = _set_combat_walls(obs, monkeypatch, [
+        [(40, 195), (70, 195), (70, 205), (40, 205)],
+    ])
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    obs["hero"]["hp"] -= 5
+    witch["firedAgo"] = 0.1
+    action = policy.act(obs)
+    assert action[1] == DASH
+    assert action[0] == 7  # the west and west-diagonal dashes fail the wall check
+    _apply_ranged_move(obs, action)
+    end = (obs["hero"]["x"], obs["hero"]["y"])
+    assert grid.terrain_step_clear((100, 200), end)
+    assert abs(end[1] - witch["y"]) >= 27.5
+
+
+def test_doomstone_dashes_when_the_only_walk_would_deepen_exposure(monkeypatch):
+    obs = scene((60, -30))
+    stone = obs["enemies"][0]
+    stone.update(id=1, name="HeavyRangedSplitterMiniboss", angle=0, firedAgo=0)
+    _set_combat_walls(obs, monkeypatch, [
+        [(-500, 150), (800, 150), (800, 175), (-500, 175)],
+        [(-500, 225), (800, 225), (800, 250), (-500, 250)],
+        [(40, 150), (75, 150), (75, 250), (40, 250)],
+    ])
+    policy = HeuristicPolicy(infer_stalls=False)
+    initial = _stone_clearance(obs)
+    action = policy.act(obs)
+    assert tuple(action[:2]) == (1, DASH)
+    _apply_ranged_move(obs, action)
+    assert _stone_clearance(obs) > initial
+    for tick in range(1, 4):
+        stone["firedAgo"] = tick / 10
+        action = policy.act(obs)
+        _apply_ranged_move(obs, action)
+        assert _stone_clearance(obs) >= initial
+
+
+def test_moving_bomber_fire_does_not_start_a_stationary_cluster():
+    obs = scene((260, 0))
+    bomber = obs["enemies"][0]
+    bomber.update(id=1, name="BloodlessGrenadierElite", firedAgo=0.5)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    bomber.update(x=300, firedAgo=0)
+    for tick in range(3):
+        bomber["firedAgo"] = tick / 10
+        action = policy.act(obs)
+        assert action[1] == (ATTACK if tick == 0 else IDLE)
+        assert not policy.reflex_movement
+        _apply_ranged_move(obs, action)
+
+
+def test_bomber_cluster_uses_windup_range_when_hero_retreats_before_release():
+    obs = scene()
+    bomber = {"id": 1, "name": "BloodlessGrenadierElite", "x": 4240.7, "y": 8338.4}
+    obs["enemies"] = [bomber]
+    policy = HeuristicPolicy(infer_stalls=False)
+    # Stationary live032 Bomber before the release at 1795936877.562.
+    for x, y, age in ((3996, 8182, 1.58), (3996, 8182, 1.68), (3980, 8185.3, 1.74),
+                      (3961.4, 8189.2, 1.80)):
+        obs["hero"].update(x=x, y=y, angle=333.4)
+        bomber.update(firedAgo=age, angle=134.9)
+        policy.act(obs)
+    obs["hero"].update(x=3947.7, y=8192.1)
+    bomber["angle"] = 172.2
+    for age in (0.04, 0.14, 0.24, 0.34):
+        bomber["firedAgo"] = age
+        _apply_ranged_move(obs, policy.act(obs))
+        assert math.hypot(obs["hero"]["x"] - bomber["x"],
+                          (obs["hero"]["y"] - bomber["y"]) / 0.58) > 280
+    assert policy.reflex_movement
+
+
+def test_bomber_lob_windup_sidestep_stays_clear_of_released_witch_bolt():
+    obs = scene((660, 30), (300, -80))
+    bomber, witch = obs["enemies"]
+    bomber.update(id=1, name="BloodlessGrenadierElite",
+                  windup={"name": "Enemy_BloodlessGrenadierAttack_Charge", "ago": 0})
+    witch.update(id=2, name="LightRangedElite", angle=180, firedAgo=0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(3):
+        bomber["windup"]["ago"] = witch["firedAgo"] = tick / 10
+        action = policy.act(obs)
+        assert action[0]
+        _apply_ranged_move(obs, action)
+        assert abs(obs["hero"]["y"] - witch["y"]) > 27.5
+
+
+@pytest.mark.parametrize(("enemy_name", "pose", "distance", "witch_position", "witch_angle", "radius"), [
+    ("BloodlessGrenadier", "Enemy_BloodlessGrenadierSelfDestruct_Charge", 150, (-200, 0), 180, 340),
+    ("Thug", "EnemyWretchThugAttackCharge", 150, (400, 225), 180, None),
+    ("Harpy", "FuryWhipWhirlCharge", 400, (-500, 50), 8, 550),
+])
+def test_windup_replacement_still_escapes_its_attacker(
+    enemy_name, pose, distance, witch_position, witch_angle, radius,
+):
+    obs = scene((distance, 0), witch_position)
+    enemy, witch = obs["enemies"]
+    enemy.update(id=1, name=enemy_name, angle=180, boss=enemy_name == "Harpy",
+                 windup={"name": pose, "ago": 0})
+    witch.update(id=2, name="LightRangedElite", angle=witch_angle, firedAgo=0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    action = policy.act(obs)
+    assert action[1] == DASH
+    _apply_ranged_move(obs, action)
+    hero = obs["hero"]
+    assert hero["x"] <= 100
+    if radius is not None:
+        assert math.hypot(hero["x"] - enemy["x"], hero["y"] - enemy["y"]) >= radius
+    else:
+        assert abs(hero["y"] - enemy["y"]) >= 55
+    radians = math.radians(witch_angle)
+    lane_gap = ((hero["x"] - witch["x"]) * math.sin(radians)
+                + (hero["y"] - witch["y"]) * math.cos(radians))
+    assert abs(lane_gap) >= 27.5
+    enemy.pop("windup")
+    witch["firedAgo"] = 0.1
+    _apply_ranged_move(obs, policy.act(obs))
+
+
+def test_lava_replacement_keeps_moving_towards_entry_side():
+    obs = scene((150, 0), (-200, 0))
+    enemy, witch = obs["enemies"]
+    enemy.update(id=1, name="Thug")
+    witch.update(id=2, name="LightRangedElite", angle=180, firedAgo=0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    # The hero's facing is east and no displacement establishes an entry
+    # vector. West is the backtrack, but the released bolt blocks that dash.
+    obs["hero"]["lava"] = True
+    witch["firedAgo"] = 0.1
+    action = policy.act(obs)
+    assert action[1] == DASH
+    _apply_ranged_move(obs, action)
+    assert obs["hero"]["x"] < 100
+    assert abs(obs["hero"]["y"] - witch["y"]) >= 27.5
+
+
+def test_cue_escape_off_the_walkable_grid_does_not_hold(monkeypatch):
+    obs = scene((500, 0))
+    witch = obs["enemies"][0]
+    witch.update(id=1, name="LightRangedElite", angle=180, firedAgo=0)
+    # A door-aligned map can still put the hero inside an obstructed cell.
+    _set_combat_walls(obs, monkeypatch, [
+        [(-100, 0), (300, 0), (300, 400), (-100, 400)],
+    ])
+    policy = HeuristicPolicy(infer_stalls=False)
+    action = policy.act(obs)
+    assert action[0]
+    assert not policy.ranged_guard_only
+    _apply_ranged_move(obs, action)
+    assert obs["hero"]["y"] != 200
+
+
+def test_overlapping_doomstone_gaps_allow_small_worst_gap_tradeoff():
+    obs = scene((154, 109), (-358, -87))
+    for index, (stone, angle) in enumerate(zip(obs["enemies"], (201, 83))):
+        stone.update(id=index, name="HeavyRangedSplitterMiniboss", angle=angle, firedAgo=0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    before = sorted(min(50, _stone_clearance({**obs, "enemies": [stone]})) for stone in obs["enemies"])
+    action = policy.act(obs)
+    assert action[0] and action[1] != DASH
+    _apply_ranged_move(obs, action)
+    after = sorted(min(50, _stone_clearance({**obs, "enemies": [stone]})) for stone in obs["enemies"])
+    assert before[0] - 2.5 <= after[0] < before[0]
+    assert after[1] > before[1]
+
+
+def test_off_grid_fallback_never_walks_into_a_mapped_pit(monkeypatch):
+    # Fresh Codex review of f49c3a7: with walls east, west and south and a
+    # mapped gap north, every terrain check failed and the fallback walked
+    # north into the gap. The fallback ignores wall clearance but not pits.
+    obs = scene((500, 0))
+    witch = obs["enemies"][0]
+    witch.update(id=1, name="LightRangedElite", angle=180, firedAgo=0)
+    grid = _set_combat_walls(obs, monkeypatch, [
+        [(130, 0), (220, 0), (220, 400), (130, 400)],
+        [(-20, 0), (70, 0), (70, 400), (-20, 400)],
+        [(-20, 230), (220, 230), (220, 400), (-20, 400)],
+    ])
+    gap = [(-20, 40), (220, 40), (220, 172), (-20, 172)]
+    grid.geometry["gap_polygons"] = [{"vertices": gap}]
+    pit = planner.RoomGrid(grid.geometry)
+    monkeypatch.setattr(planner, "load", lambda room: pit)
+    policy = HeuristicPolicy(infer_stalls=False)
+    start = (obs["hero"]["x"], obs["hero"]["y"])
+    action = policy.act(obs)
+    _apply_ranged_move(obs, action)
+    end = (obs["hero"]["x"], obs["hero"]["y"])
+    assert not any(pit._intersecting_polygons(start, end, kind="gap"))
+
+
+def test_gap_step_clear_keeps_hero_width_and_lets_him_leave_a_pit():
+    # Review of 9c88ed2: a centreline test missed a pit edge 10 units off the
+    # path, and every heading failed for a hero whose centre was in a gap.
+    from agent.policy.heuristic import gap_step_clear
+    grid = planner.RoomGrid({"anchors": {"1": (0, 0)}, "blocking_polygons": [],
+                             "gap_polygons": [{"vertices": [(110, 0), (300, 0), (300, 170), (110, 170)]}]})
+    assert not gap_step_clear(grid, (100, 200), (100, 95))      # hero width clips the pit edge
+    assert gap_step_clear(grid, (60, 200), (60, 95))            # 50 off the edge: clear
+    inside = (150, 100)
+    assert gap_step_clear(grid, inside, (40, 100))              # moving out of the pit
+    assert not gap_step_clear(grid, inside, (250, 100))         # deeper in
+
+
+def test_unstick_does_not_rotate_into_a_vetoed_pit():
+    # Review of 9c88ed2: after six stationary decisions Unstick rotated a
+    # checked east walk to north, into the pit.
+    import numpy as np
+    from agent.policy import UnstickPolicy
+
+    class Base:
+        reflex_movement = False
+
+        def reset(self):
+            pass
+
+        def act(self, obs):
+            return np.array([1, 0, 0])
+
+        def movement_allowed(self, move):
+            return move not in (3,)  # north (sector 2 -> move 3) leads into the pit
+
+    policy = UnstickPolicy(Base())
+    obs = {"hero": {"x": 100.0, "y": 200.0}}
+    moves = [int(policy.act(obs)[0]) for _ in range(12)]
+    assert 3 not in moves
+
+
+def test_gap_step_clear_rejects_crossing_a_pit_it_starts_beside():
+    # Review of 2be8ac7: from 10 units off a pit, a step across the whole pit
+    # ended further away and passed the overlap exception.
+    from agent.policy.heuristic import gap_step_clear
+    grid = planner.RoomGrid({"anchors": {"1": (0, 0)}, "blocking_polygons": [],
+                             "gap_polygons": [{"vertices": [(110, 0), (300, 0), (300, 200), (110, 200)]}]})
+    assert not gap_step_clear(grid, (100, 100), (350, 100))
+    assert gap_step_clear(grid, (100, 100), (40, 100))
+
+
+def test_unstick_rechecks_each_escape_step_against_the_veto():
+    # Review of 2be8ac7: later escape steps reused a heading the veto rejected.
+    import numpy as np
+    from agent.policy import UnstickPolicy
+    state = {"y": 200.0}
+
+    class Base:
+        reflex_movement = False
+
+        def reset(self):
+            pass
+
+        def act(self, obs):
+            return np.array([1, 0, 0])
+
+        def movement_allowed(self, move):
+            # North is always a pit; south is clear at first, then leads into one.
+            return move != 3 and not (move == 7 and state["y"] >= 250)
+
+    policy = UnstickPolicy(Base())
+    sent = []
+    for _ in range(20):
+        move = int(policy.act({"hero": {"x": 100.0, "y": state["y"]}})[0])
+        sent.append((move, state["y"]))
+        if move == 7:
+            state["y"] += 54
+    assert any(move == 7 for move, _ in sent)  # the escape did go south
+    assert all(not (move == 7 and y >= 250) for move, y in sent)
+
+
+def test_gap_step_clear_rejects_crossing_from_just_inside_a_pit():
+    # Review of 06b9254: from 5 units inside a pit's west edge, a step east
+    # across the pit passed because distance reads 0 everywhere inside.
+    from agent.policy.heuristic import gap_step_clear
+    grid = planner.RoomGrid({"anchors": {"1": (0, 0)}, "blocking_polygons": [],
+                             "gap_polygons": [{"vertices": [(110, 0), (170, 0), (170, 200), (110, 200)]}]})
+    assert not gap_step_clear(grid, (115, 100), (220, 100))
+    assert gap_step_clear(grid, (115, 100), (40, 100))
+
+
+def test_gap_step_clear_catches_a_thin_pit_between_samples():
+    # Review of 43a8bbe: an 11-sample test missed a 10-unit-wide pit.
+    from agent.policy.heuristic import gap_step_clear
+    grid = planner.RoomGrid({"anchors": {"1": (0, 0)}, "blocking_polygons": [],
+                             "gap_polygons": [{"vertices": [(110, 0), (120, 0), (120, 200), (110, 200)]}]})
+    assert not gap_step_clear(grid, (114, 100), (219, 100))

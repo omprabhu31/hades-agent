@@ -214,6 +214,23 @@ def polygon_distance(x, y, vertices):
     return np.where(inside, 0, distance)
 
 
+def signed_polygon_distance(x, y, vertices):
+    """Like polygon_distance, but negative inside: minus the distance to the
+    edge, so moving deeper into a pit lowers it (review of 06b9254)."""
+    inside = np.zeros(np.broadcast_shapes(np.shape(x), np.shape(y)), dtype=bool)
+    distance = np.full(inside.shape, np.inf)
+    ax, ay = vertices[-1]
+    for bx, by in vertices:
+        dx, dy = bx - ax, by - ay
+        if dy:
+            inside ^= ((ay > y) != (by > y)) & (x < ax + dx * (y - ay) / dy)
+        if dx or dy:
+            t = np.clip(((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy), 0, 1)
+            distance = np.minimum(distance, np.hypot(x - ax - t * dx, y - ay - t * dy))
+        ax, ay = bx, by
+    return np.where(inside, -distance, distance)
+
+
 def pack_cells(cells):
     """Store contiguous runs instead of one JSON row per occupied cell."""
     runs = []
