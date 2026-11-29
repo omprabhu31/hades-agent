@@ -53,6 +53,7 @@ TALK_POINTS = 6
 # (accepted at 129 in live032), so the route fallbacks run instead of a second
 # press from the permissive door_in_range distance (Antigravity review of 64b1545).
 DOOR_RETRY_PRESS = 130
+DOOR_LAST_RESORT = 450  # take_door's final press reach once every approach failed (biome exits)
 GEOMETRY_LEG_MIN_S = 2.0  # _walk_geometry: a leg with less budget than this cannot mark the target failed (as walk_planned)
 
 
@@ -1315,7 +1316,15 @@ class Macro:
         # every fallback failed to close in, a press is still the last resort
         # (alcove doors take presses from up to ~250); the run loop counts a
         # press that changes nothing as a failed attempt and stops after a few.
-        if (door_in_range(self.hero_xy(), (door["x"], door["y"]))
+        here = self.hero_xy()
+        # Biome exits: the stairs out of A_PostBoss01 show "Proceed" from
+        # 320-394 units of the door's anchor, and every walk ends there (live032:
+        # the run stood 240 s after beating Meg; a press at 394 left the room).
+        # After all fallbacks, press from up to DOOR_LAST_RESORT; a press that
+        # changes nothing is counted by the run loop, and a screen it opens is
+        # handled there.
+        reach = (None not in here and math.dist(here, (door["x"], door["y"])) <= DOOR_LAST_RESORT)
+        if ((door_in_range(here, (door["x"], door["y"])) or reach)
                 and (deadline is None or time.monotonic() < deadline)):
             if before_press is not None:
                 before_press()  # e.g. mark the room clip's end once there is footage (review)
