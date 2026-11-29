@@ -1220,8 +1220,19 @@ class HeuristicPolicy:
             mapped_clear(move, COMBAT_GUARD_STEP) for move in range(1, AIM_SECTORS + 1)
         )
 
+        def no_gap(move, stride):
+            # Even with wall clearance unknown, never step across a mapped pit
+            # (fresh Codex review of f49c3a7: the all-blocked fallback walked
+            # north into a gap).
+            end = planner.transform(endpoint(move, stride), mirror)
+            return not any(grid._intersecting_polygons(mapped_start, end, kind="gap"))
+
         def terrain_clear(move, stride):
-            return not aligned or terrain_unknown or mapped_clear(move, stride)
+            if not aligned:
+                return True
+            if terrain_unknown:
+                return no_gap(move, stride)
+            return mapped_clear(move, stride)
 
         initial = [zone.clearance(position, position) for zone in threats]
         start = tuple(sorted(min(1.0, gap) for gap in initial))

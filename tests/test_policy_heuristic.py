@@ -1665,3 +1665,27 @@ def test_overlapping_doomstone_gaps_allow_small_worst_gap_tradeoff():
     after = sorted(min(50, _stone_clearance({**obs, "enemies": [stone]})) for stone in obs["enemies"])
     assert before[0] - 2.5 <= after[0] < before[0]
     assert after[1] > before[1]
+
+
+def test_off_grid_fallback_never_walks_into_a_mapped_pit(monkeypatch):
+    # Fresh Codex review of f49c3a7: with walls east, west and south and a
+    # mapped gap north, every terrain check failed and the fallback walked
+    # north into the gap. The fallback ignores wall clearance but not pits.
+    obs = scene((500, 0))
+    witch = obs["enemies"][0]
+    witch.update(id=1, name="LightRangedElite", angle=180, firedAgo=0)
+    grid = _set_combat_walls(obs, monkeypatch, [
+        [(130, 0), (220, 0), (220, 400), (130, 400)],
+        [(-20, 0), (70, 0), (70, 400), (-20, 400)],
+        [(-20, 230), (220, 230), (220, 400), (-20, 400)],
+    ])
+    gap = [(-20, 40), (220, 40), (220, 172), (-20, 172)]
+    grid.geometry["gap_polygons"] = [{"vertices": gap}]
+    pit = planner.RoomGrid(grid.geometry)
+    monkeypatch.setattr(planner, "load", lambda room: pit)
+    policy = HeuristicPolicy(infer_stalls=False)
+    start = (obs["hero"]["x"], obs["hero"]["y"])
+    action = policy.act(obs)
+    _apply_ranged_move(obs, action)
+    end = (obs["hero"]["x"], obs["hero"]["y"])
+    assert not any(pit._intersecting_polygons(start, end, kind="gap"))
