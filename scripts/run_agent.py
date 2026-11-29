@@ -131,6 +131,7 @@ def policy_episode(policy):
             action = policy.act(info["raw_obs"])
             # A dodge or hazard escape steers itself; navigation must not
             # re-route it (review). The heuristic hears what was applied.
+            env.approach_pulse = bool(getattr(policy, "approach_pulse", False))
             env.navigation_paused = bool(getattr(policy, "reflex_movement", False))
             obs, r, term, trunc, info = env.step(action)
             reroutes += bool(info.get("rerouted"))

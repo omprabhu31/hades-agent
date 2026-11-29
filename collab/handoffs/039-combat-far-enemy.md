@@ -153,3 +153,44 @@ Ran `/opt/miniconda3/bin/conda run -n hades python -m scripts.validate_walk_plan
 The three new regression cases failed against the `90e618c` archive and passed with the fixes. Full checks used `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` (608 passed, 1 skipped), `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` (clean).
 
 Open issue from handoff 033: at 3× speed, extra lag can keep movement keys held long enough to exceed the 105-unit guard. This affects combat movement generally. Live movement, damage and input timing remain unverified. No game process, files or saves were modified. No disagreement with the lead's decisions.
+
+### Review fixes against `eaa0b9c`
+
+- Attack and cast sight checks use wall polygons. Walking and pulse clearance still reject mapped gaps. The same attack sight check covers new plan goals, existing route endpoints and release to the normal attack or cast.
+- The live runner passes the policy's approach flag through the combat environment to Navigator. That required a one-line runner change for the review instruction to pass the flag through. A trap can veto a newly unsafe route heading. Other paused reflexes can turn around a fresh trap as before, and the resulting heading still goes through the fresh fuse check.
+- Combat A* uses a **4× distance heuristic** with a budget of **384 heap pops per decision**, including stale heap entries. Route simplification yields after **48 shortcut checks**. Both operations retain their state when they yield. The policy holds position during a pending search and retains its estimated movement stride. Up to four searches can resume across cell jitter. A completed no-route search is the only result entered in the failed-plan cache. A cleared or changed route context invalidates old work. BC labels use the same deterministic decision budget. The macro planner retains its existing search weight and completion behaviour. Observation layout v4 is unchanged.
+
+#### Fixed-stride projections
+
+Ran `/opt/miniconda3/bin/conda run -n hades env PYTHONPATH=. python runtime/reviewfix039/project.py` and `/opt/miniconda3/bin/conda run -n hades env PYTHONPATH=. python runtime/reviewfix039/project15.py <stride> A_Combat15` for strides 40, 50 and 65. These are offline walk projections through the policy and Navigator with the logged enemy and hazards held fixed. They start with empty cast ammo to measure walking all the way to melee range. Each cell gives decisions including search pauses, followed by distance at arrival in world units.
+
+| Room and live032 frame | 40 units/decision | 50 units/decision | 65 units/decision |
+|---|---:|---:|---:|
+| A_Combat11 56943 | 63 / 228.5 | 60 / 230.3 | 55 / 201.0 |
+| A_Combat11 57963 | 56 / 237.7 | 49 / 206.6 | 42 / 197.7 |
+| A_Combat11 58982 | 59 / 221.0 | 58 / 218.8 | 38 / 194.4 |
+| A_Combat15 17284 | 52 / 216.4 | 43 / 200.5 | 34 / 216.3 |
+| A_Combat15 17383 | 67 / 213.8 | 54 / 210.5 | 44 / 187.2 |
+| A_Combat15 17783 | 71 / 212.4 | 60 / 202.8 | 47 / 194.2 |
+| A_Combat15 18283 | 66 / 205.7 | 59 / 204.0 | 42 / 214.1 |
+| A_Combat15 18783 | 67 / 215.7 | 55 / 239.5 | 45 / 188.6 |
+| A_Combat15 19283 | 93 / 208.8 | 57 / 208.7 | 45 / 225.3 |
+
+All 27 projections reached melee range with wall sight and used zero fallback steps. A_Combat11 also recorded zero simulated polygon collisions. The closest issued 105-unit segment passed 112.02 units from SpikeTrap 410102, outside its 110-unit routing radius.
+
+#### Audit, timing and checks
+
+- Ran `/opt/miniconda3/bin/conda run -n hades env PYTHONPATH=. python runtime/reviewfix039/audit.py` over 53,715 live032 combat decisions. The same audit against an archive of `eaa0b9c` used `PYTHONPATH=runtime/reviewfix039/baseline`. Of the eligible in-range checks, 848 had a pit with no wall, 527 had a wall, and 12,523 had clear terrain sight. Route movement overrides were **484 → 0** for pits, **471 → 456** for walls, and **0 → 0** for clear sight. The updated search also paused on **23** wall-blocked checks and zero pit-only or clear checks. The wall rule still forbids release through walls. This audit counts every in-range check controlled by the route, including cases where the legacy attack button would be cooling down, so its baseline is broader than the reviewer's 63 attack and cast presses.
+- Ran the same audit with argument `A_Combat11` for room-only replay timings and ran `/opt/miniconda3/bin/conda run -n hades env PYTHONPATH=. python runtime/reviewfix039/moving.py` for the disconnected fixture. The fixture keeps the hero fixed and alternates the target across a cell seam. It started two searches, one per target cell.
+
+| Timed decisions | Count | p95 (ms) | Max (ms) |
+|---|---:|---:|---:|
+| A_Combat11 room-only replay | 4,100 | 4.167 | 12.125 |
+| A_Combat11 within the full-log audit | 4,100 | 3.580 | 29.310 |
+| Disconnected synthetic map | 110 | 1.257 | 6.658 |
+
+The full-log audit measured one sample above 25 ms, at frame 57849. The fixed budgets limit search work per decision. Wall-clock time also depends on geometry and host scheduling.
+
+- Ran `/opt/miniconda3/bin/conda run -n hades python -m scripts.validate_walk_planner runtime/logs/live029.jsonl runtime/logs/live030.jsonl --output runtime/reviewfix039/validator`. It reported 494/578 routed combat opportunities, 243/404 clear routes for blocked direct combat paths, 167/179 grounded combat door approaches, 123/123 confirmed exits in range across all rooms and zero dash-link plans. The counts matched the previous validator. Audit, replay and validator outputs are worktree-local.
+- Ran `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` (612 passed, 1 skipped), `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` (clean). The two gap cases, trap reflex case, U-pocket case and dataset-label comparison all failed on the `eaa0b9c` archive as expected. The baseline U-pocket search never recovered within 200 decisions after the forced timeout.
+- No disagreement with the review decisions. The game and saves were untouched. Live input timing and performance remain unverified.

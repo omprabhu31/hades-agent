@@ -292,6 +292,7 @@ class HadesCombatEnv(gym.Env):
         # Per-episode visible history (previous actions, motion), task 009.
         self._encoder = HistoryEncoder()
         self._navigator = Navigator() if self.config.navigate else None
+        self.approach_pulse = False
         self.navigation_paused = False  # set by the caller while a reflex steers
 
     def _latest_snapshot(self) -> _Snapshot | None:
@@ -378,7 +379,8 @@ class HadesCombatEnv(gym.Env):
             # in the dash recency), and so does PPO: it stores the sent action
             # (info["applied_action"]) with its log-probability (review 028).
             applied = action if self._navigator is None else self._navigator.adjust(
-                action, after.visible, frame=after.frame, paused=self.navigation_paused)
+                action, after.visible, frame=after.frame, paused=self.navigation_paused,
+                approach_pulse=self.approach_pulse)
             self.controller.apply(decode_action(applied, self.window_size))
             applied_action = [int(value) for value in applied]
             self._encoder.record_action(applied)

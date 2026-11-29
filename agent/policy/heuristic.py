@@ -311,6 +311,7 @@ class HeuristicPolicy:
         self._failed_moves: set[int] = set()
         self._recovery_target: tuple | None = None
         self._piercing_wave = False
+        self.approach_pulse = False
         self.reflex_movement = False  # the wrapper yields movement when a reflex is active
 
     def act(self, raw_obs: dict) -> np.ndarray:
@@ -330,7 +331,7 @@ class HeuristicPolicy:
         self._strafed = False
         self._beam_fire_escape = False
         self._following_approach = False
-        self._approach_pulse = False
+        self.approach_pulse = False
         movement, button, aim = self._choose(raw_obs, hero, hud, position)
         if not self._following_approach:
             self._combat_approach.interrupt()
@@ -341,7 +342,7 @@ class HeuristicPolicy:
             movement = self._circle_beam_source(movement, button, raw_obs, position)
         if button != DASH:
             chosen = movement
-            if self._beam_fire_escape or self._approach_pulse:
+            if self._beam_fire_escape or self.approach_pulse:
                 self._skirt_trail.clear()
             else:
                 movement = self._keep_off_traps(movement, position, raw_obs)
@@ -350,7 +351,7 @@ class HeuristicPolicy:
             if self._orbited:
                 self._orbit_move = movement  # likewise for the orbit round Meg (review)
         if self._following_approach:
-            self._combat_approach.record_move(position, movement if self._approach_pulse else 0)
+            self._combat_approach.record_move(position, movement if self.approach_pulse else 0)
         self._previous_position = position
         self._previous_move = int(movement)
         self._damage_steps = max(0, self._damage_steps - 1)
@@ -1025,7 +1026,7 @@ class HeuristicPolicy:
                 # The route already guards the full movement pulse. Keep both
                 # Unstick and live navigation from replacing it with a detour.
                 self.reflex_movement = True
-                self._approach_pulse = True
+                self.approach_pulse = bool(movement)
                 return movement, IDLE, aim
 
         movement = 0

@@ -79,6 +79,10 @@ class UnstickPolicy:
     def reflex_movement(self) -> bool:
         return bool(getattr(self.base, "reflex_movement", False))
 
+    @property
+    def approach_pulse(self) -> bool:
+        return bool(getattr(self.base, "approach_pulse", False))
+
     def note_applied_movement(self, movement: int) -> None:
         """The env changed the movement after this wrapper (navigation).
         Progress is then measured along the movement actually sent (review:

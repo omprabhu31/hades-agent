@@ -8,7 +8,6 @@ from heapq import heappop, heappush
 from itertools import groupby
 import json
 import math
-from time import perf_counter
 
 import numpy as np
 
@@ -25,14 +24,13 @@ DOOR_MESH_RADIUS = 50.0  # Tartarus front meshes measured 21.5–39.4 units from
 LANE_WIDTH = 75.0  # planning buffer around a drawn firing axis
 LANE_LENGTH = {"SawTrap": 9999, "SpearTrap": 9999, "ArcherTrap": 9999, "DartTrapEmitter": 4000}
 SPIKE_CUBE_RADIUS = 210.0
+SEARCH_PENDING = object()
+# A long route can spend more time checking shortcuts than expanding nodes.
+COMBAT_SHORTCUT_CHECKS = 48
 POLYGON_BIN = 250.0
 COVER = CELL / math.sqrt(2)  # cover the full cell, including its corners
 NEIGHBOURS = tuple((dx, dy, math.hypot(dx, dy) * CELL)
                    for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy)
-
-
-class _PlanTimeout(Exception):
-    pass
 
 
 @dataclass(frozen=True)
@@ -429,47 +427,46 @@ class RoomGrid:
         return False
 
     def plan(self, start, target, radius, zones=(), *, allow_dash=True, approach=False, door=False,
-             tight=False, time_budget=None):
+             tight=False):
         """Plan to a free point in range with sight of the interaction target."""
-        deadline = None if time_budget is None else perf_counter() + time_budget
-        options = dict(allow_dash=allow_dash, approach=approach, door=door, tight=tight, deadline=deadline)
-        try:
-            if deadline is not None and tight and zones:
-                # The inflated raster can close a viable passage. Budgeted
-                # combat goes straight to exact clearance instead of paying
-                # for a second search when that happens.
-                return self._plan(start, target, radius, zones, narrow=True, **options)
-            legs = self._plan(start, target, radius, zones, **options)
-            if legs is None and tight and zones:
-                legs = self._plan(start, target, radius, zones, narrow=True, **options)
-            return legs
-        except _PlanTimeout:
-            return None
+        options = dict(allow_dash=allow_dash, approach=approach, door=door, tight=tight)
+        legs = next(self._plan(start, target, radius, zones, **options))
+        if legs is None and tight and zones:
+            legs = next(self._plan(start, target, radius, zones, narrow=True, **options))
+        return legs
+
+    def combat_search(self, start, target, radius, zones, expansion_budget):
+        """Yield a pending marker after each slice, then the completed result."""
+        return self._plan(start, target, radius, zones, allow_dash=False, approach=True,
+                          door=False, tight=True, narrow=bool(zones), expansion_budget=expansion_budget)
+
+    def attack_clear(self, start, target):
+        """Attack and cast lines can cross pits, but walls still occlude."""
+        return not self.solid.intersection(crossed_cells(start, target)) or self.dash_clear(start, target)
 
     def _plan(self, start, target, radius, zones, *, allow_dash, approach, door, tight,
-              narrow=False, deadline=None):
-        def check_budget():
-            if deadline is not None and perf_counter() >= deadline:
-                raise _PlanTimeout
-
-        check_budget()
+              narrow=False, expansion_budget=None):
+        combat = expansion_budget is not None
         if not self.cells:
-            return None
-        ignored = self.target_meshes(target, door=door) if approach else ()
+            yield None
+            return
+        ignored = self.target_meshes(target, door=door) if approach and not combat else ()
 
         def visible(point):
-            check_budget()
+            if combat:
+                return self.attack_clear(point, target)
             return self.has_sight(point, target, ignored=ignored)
 
         if math.dist(start, target) <= radius and visible(start):
-            return []
+            yield []
+            return
         start_cell = cell_at(*start)
         target_cell = cell_at(*target)
         # The exact edge checks already enforce clearance. A budgeted
         # search can use the cached solid raster as its cheap prefilter
         # and check endpoint clearance only where it needs it.
         if narrow:
-            blocked = self.solid if deadline is not None else self._centre_blockers
+            blocked = self.solid if combat else self._centre_blockers
         else:
             blocked = self.cells
         dynamic = set()
@@ -483,7 +480,6 @@ class RoomGrid:
             # length even for a diagonal crossing the whole room.
             pieces = max(1, math.ceil(math.dist((x, y), end) / CELL)) if end else 1
             for i in range(pieces):
-                check_budget()
                 a = (x + (end[0] - x) * i / pieces, y + (end[1] - y) * i / pieces) if end else (x, y)
                 b = (x + (end[0] - x) * (i + 1) / pieces, y + (end[1] - y) * (i + 1) / pieces) if end else a
                 x0, y0 = cell_at(min(a[0], b[0]) - margin, min(a[1], b[1]) - margin)
@@ -505,20 +501,19 @@ class RoomGrid:
         def endpoint_free(cell):
             if not free(cell):
                 return False
-            if narrow and deadline is not None and cell in self.cells:
-                check_budget()
+            if narrow and combat and cell in self.cells:
                 point = centre(cell)
                 return self.terrain_step_clear(point, point)
             return True
 
         def clear(a, b):
-            check_budget()
             terrain = (self.terrain_step_clear(a, b) if narrow
                        else all(free(cell) for cell in crossed_cells(a, b)))
             return terrain and (not tight or self.zones_clear(a, b, zones, tight=True))
 
         if clear(start, target):
-            return [Leg(target)]
+            yield [Leg(target)]
+            return
 
         # Align a clearance-band start to the nearest free cell that can be
         # reached without crossing real terrain or a current hazard.
@@ -531,7 +526,6 @@ class RoomGrid:
                                 key=lambda point: math.dist(start, point))
             entries = []
             for point in candidates:
-                check_budget()
                 if narrow:
                     reachable = (self.terrain_step_clear(start, point)
                                  and self.zones_clear(start, point, zones, escape=True, tight=True))
@@ -540,12 +534,15 @@ class RoomGrid:
                 if reachable:
                     entries.append(point)
             if not entries:
-                return None
+                yield None
+                return
             first = entries[0]
             if math.dist(first, target) <= radius and visible(first):
-                return [Leg(first)]
+                yield [Leg(first)]
+                return
             if clear(first, target):
-                return [Leg(first), Leg(target)]
+                yield [Leg(first), Leg(target)]
+                return
 
         # Keep the existing dynamic-start search for macro callers.
         def leave_clearance(a, b):
@@ -558,7 +555,8 @@ class RoomGrid:
                  if math.dist(centre(cell := (i, j)), target) <= radius and endpoint_free(cell)
                  and (visible(centre(cell)) if approach else clear(centre(cell), target))}
         if not goals:
-            return None
+            yield None
+            return
 
         dash_links = {}
         if allow_dash:
@@ -570,7 +568,7 @@ class RoomGrid:
 
         # A combat approach needs any safe route quickly. A heavier distance
         # estimate lets this search trade optimal path length for fewer visits.
-        weight = 4.0 if deadline is not None else 1.0
+        weight = 4.0 if combat else 1.0
 
         def heuristic(cell):
             return weight * max(0.0, math.dist(centre(cell), target) - radius)
@@ -587,7 +585,7 @@ class RoomGrid:
         if entries:
             queue.clear()
             for rank, point in enumerate(entries):
-                rank = 0 if deadline is not None else rank
+                rank = 0 if combat else rank
                 nxt = cell_at(*point)
                 distance = math.dist(start, point)
                 costs[nxt] = rank, distance
@@ -604,8 +602,12 @@ class RoomGrid:
                         costs[nxt] = 0, distance
                         previous[nxt] = start_cell, None
                         heappush(queue, (0, distance + heuristic(nxt), distance, nxt))
+        work = 0
         while queue:
-            check_budget()
+            if work == expansion_budget:
+                yield SEARCH_PENDING
+                work = 0
+            work += 1  # stale heap entries also consume a unit of work
             rank, _, cost, cell = heappop(queue)
             if (rank, cost) != costs[cell]:
                 continue
@@ -642,26 +644,34 @@ class RoomGrid:
                     previous[nxt] = cell, dash
                     heappush(queue, (rank, new_cost + heuristic(nxt), new_cost, nxt))
         else:
-            return None
+            yield None
+            return
 
         goal = centre(cell)
         points = []
         while cell != start_cell:
-            check_budget()
             parent, dash = previous[cell]
             points.append(dash or Leg(centre(cell)))
             cell = parent
         points.reverse()
         if points[-1].takeoff is not None and not self.arrived(points[-1].point, target, radius, door=door):
             points.append(Leg(goal))
+        prefix = []
         if entries or not free(start_cell):
-            return [points[0], *simplify(points[0].point, points[1:], clear)]
-        return simplify(start, points, clear)
+            prefix, points = points[:1], points[1:]
+            start = prefix[0].point
+        checks = COMBAT_SHORTCUT_CHECKS if combat else None
+        yield from _simplify(start, points, clear, checks=checks, prefix=prefix)
 
 
 def simplify(start, legs, clear):
     """Combine walk legs with line of sight, keeping learned dash endpoints."""
-    result = []
+    return next(_simplify(start, legs, clear))
+
+
+def _simplify(start, legs, clear, *, checks=None, prefix=()):
+    checked = 0
+    result = list(prefix)
     pending = []
     for leg in [*legs, None]:
         if leg is not None and leg.takeoff is None:
@@ -672,7 +682,13 @@ def simplify(start, legs, clear):
         index = 0
         while index < len(pending):
             far = len(pending) - 1
-            while far > index and not clear(start, pending[far].point):
+            while far > index:
+                if checked == checks:
+                    yield SEARCH_PENDING
+                    checked = 0
+                checked += 1
+                if clear(start, pending[far].point):
+                    break
                 far -= 1
             result.append(pending[far])
             start = pending[far].point
@@ -681,7 +697,7 @@ def simplify(start, legs, clear):
         if leg is not None:
             result.append(leg)
             start = leg.point
-    return result
+    yield result
 
 
 @lru_cache(maxsize=12)

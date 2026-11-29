@@ -5,10 +5,13 @@ import json
 import math
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from agent.env.actions import ATTACK, CAST, IDLE, SECTOR_ANGLE
-from agent.env.navigation import COMBAT_GUARD_STEP, SUPPRESS_DECISIONS, Navigator
+from agent.env import navigation
+from agent.env.navigation import COMBAT_GUARD_STEP, SUPPRESS_DECISIONS, Navigator, combat_direction
+from agent.learn.dataset import build_dataset
 from agent.macro import planner
 from agent.policy import HeuristicPolicy, UnstickPolicy
 
@@ -30,7 +33,6 @@ def test_clearance_snap_uses_nearest_reachable_cell():
 
 
 def test_teacher_walks_around_wall_and_hazards_to_moving_enemy(monkeypatch):
-    monkeypatch.setattr(planner, "perf_counter", lambda: 0, raising=False)
     grid = planner.RoomGrid({
         "anchors": {"1": (0, 0)},
         "blocking_polygons": [rectangle(350, -260, 550, 160)],
@@ -57,14 +59,16 @@ def test_teacher_walks_around_wall_and_hazards_to_moving_enemy(monkeypatch):
         start = (hero["x"], hero["y"])
         target = (enemy["x"], enemy["y"])
         mapped = planner.transform(start, 1000)
-        if math.dist(start, target) <= 240 and grid.has_sight(
-                mapped, planner.transform(target, 1000), ignored=()):
+        if math.dist(start, target) <= 240 and grid.attack_clear(mapped, planner.transform(target, 1000)):
             break
         movement, button, _ = policy.act(obs)
-        assert movement and button == IDLE and policy.reflex_movement
+        assert button == IDLE and policy.reflex_movement
+        if not movement:
+            assert policy.base._combat_approach._pending_plans
+            continue
         movements.add(movement)
         angle = (movement - 1) * SECTOR_ANGLE
-        direction = projected_direction(movement - 1)
+        direction = combat_direction(movement - 1)
         guarded = tuple(value + COMBAT_GUARD_STEP * delta for value, delta in zip(start, direction))
         zones = planner.transform_zones(planner.combat_zones(obs)[0], 1000)
         end = planner.transform(guarded, 1000)
@@ -96,15 +100,15 @@ def test_far_enemy_keeps_legacy_movement_when_map_has_no_route(monkeypatch):
         for x in (0, 50, 100, 150, 200):
             obs["hero"].update(x=x, angle=0)
             result.append(tuple(policy.act(obs)))
-            assert not policy.reflex_movement
         return result
 
-    assert moves(grid) == moves(None) == [(1, IDLE, 0)] * 5
+    assert moves(grid) == [(0, IDLE, 0)] * 5
+    assert moves(None) == [(1, IDLE, 0)] * 5
 
 
-def combat_room(monkeypatch, walls, enemies):
+def combat_room(monkeypatch, walls, enemies, *, gaps=()):
     grid = planner.RoomGrid({
-        "anchors": {"1": (0, 0)}, "blocking_polygons": walls, "gap_polygons": [],
+        "anchors": {"1": (0, 0)}, "blocking_polygons": walls, "gap_polygons": gaps,
     })
     monkeypatch.setattr(planner, "load", lambda room: grid)
     obs = {
@@ -182,11 +186,11 @@ def test_moving_enemy_keeps_valid_route_and_preserves_stall_retry(monkeypatch):
     calls = []
     legs = [planner.Leg((175, -225)), planner.Leg((525, -150)), planner.Leg((725, -50))]
 
-    def plan(*args, **kwargs):
+    def search(*args):
         calls.append(args)
-        return legs
+        yield legs
 
-    monkeypatch.setattr(grid, "plan", plan)
+    monkeypatch.setattr(grid, "combat_search", search)
     policy = HeuristicPolicy()
     for y in (24, 26, 24):
         obs["enemies"][0]["y"] = y
@@ -225,18 +229,8 @@ def test_approach_keeps_closing_on_brimstone_in_cast_range(monkeypatch):
     movement, button, _ = policy.act(obs)
     assert movement and button == IDLE and policy.reflex_movement
 
-def projected_direction(sector):
-    angle = sector * SECTOR_ANGLE
-    dx, dy = math.cos(angle), -math.sin(angle)
-    if sector % 2:
-        dy /= 2  # live032 frames 59805–59925
-        scale = math.hypot(dx, dy)
-        dx, dy = dx / scale, dy / scale
-    return dx, dy
-
-
 def advance(obs, movement, stride=50):
-    dx, dy = projected_direction(movement - 1)
+    dx, dy = combat_direction(movement - 1)
     hero = obs["hero"]
     hero.update(x=hero["x"] + stride * dx, y=hero["y"] + stride * dy,
                 angle=math.degrees(math.atan2(-dy, dx)))
@@ -266,7 +260,8 @@ def test_trap_escape_clears_wall_at_input_and_remembers_failed_sectors(monkeypat
     for _ in range(2):
         action = policy.act(obs)
         assert policy.reflex_movement
-        movement = navigator.adjust(action, obs, paused=policy.reflex_movement)[0]
+        movement = navigator.adjust(action, obs, paused=policy.reflex_movement,
+                              approach_pulse=policy.approach_pulse)[0]
         assert movement and movement not in issued
         issued.add(movement)
         assert policy._combat_approach._last_move == ((0, 0), movement - 1)
@@ -304,8 +299,14 @@ def test_new_trap_invalidates_cached_route(monkeypatch):
     length = math.dist(start, (x, y))
     trap = tuple(a + 112 * (b - a) / length for a, b in zip(start, (x, y)))
     obs["traps"] = [dict(name="SpikeTrap", x=trap[0], y=trap[1])]
-    movement, _, _ = policy.act(obs)
-    assert movement and policy.reflex_movement
+    for _ in range(10):
+        movement, _, _ = policy.act(obs)
+        assert policy.reflex_movement
+        if movement:
+            break
+        assert policy._combat_approach._pending_plans
+    else:
+        pytest.fail("The teacher did not replan around the armed trap")
     assert policy._combat_approach._legs and policy._combat_approach._legs != old_legs
     finish = advance(obs, movement, COMBAT_GUARD_STEP)
     assert grid.terrain_step_clear(start, finish)
@@ -322,57 +323,113 @@ def test_navigator_vetoes_fuse_seen_only_after_policy_call(monkeypatch):
 
     fresh = deepcopy(obs)
     x, y = advance(fresh, action[0], stride=30)
-    dx, dy = projected_direction(action[0] - 1)
+    dx, dy = combat_direction(action[0] - 1)
     offset = COMBAT_GUARD_STEP + 400 / math.hypot(dx, 2 * dy) - 10
     fuse = dict(name="BlastCubeFused", x=x + dx * offset, y=y + dy * offset, fusing=False)
     fresh["breakables"] = [fuse]
     nav = Navigator({}, {})
-    assert nav.adjust(action, fresh, paused=policy.reflex_movement)[0] == action[0]
+    flags = dict(paused=policy.reflex_movement, approach_pulse=policy.approach_pulse)
+    assert nav.adjust(action, fresh, **flags)[0] == action[0]
     fuse["fusing"] = True
     old_pose = {**fresh, "hero": obs["hero"]}
-    assert nav.adjust(action, old_pose, paused=policy.reflex_movement)[0] == action[0]
-    assert nav.adjust(action, fresh, paused=policy.reflex_movement)[0] == 0
+    assert nav.adjust(action, old_pose, **flags)[0] == action[0]
+    assert nav.adjust(action, fresh, **flags)[0] == 0
 
 
-def test_budget_exhaustion_uses_cached_fallback(monkeypatch):
-    grid, obs = combat_room(monkeypatch, [rectangle(300, -150, 400, 150)], [
-        ("PunchingBagUnit", 1000, 0, {}),
-    ])
+def test_non_route_reflex_turns_away_from_fresh_trap():
+    action = np.array([1, IDLE, 0])
+    obs = {"hero": {"x": 0, "y": 0}, "room": {"name": "TestRoom"},
+           "traps": [{"name": "SpikeTrap", "x": 150, "y": 40}]}
+    nav = Navigator({}, {})
+    assert list(nav.adjust(action, obs, paused=True)) == [2, IDLE, 0]
+    assert list(nav.adjust(action, obs, paused=True, approach_pulse=True)) == [0, IDLE, 0]
+    obs["breakables"] = [{"name": "BlastCubeFused", "fusing": True, "x": 70, "y": -225}]
+    assert list(nav.adjust(action, obs, paused=True)) == [0, IDLE, 0]
+
+
+@pytest.mark.parametrize("distance, button", [(225, ATTACK), (540, CAST)])
+def test_enemy_across_gap_can_be_hit_in_range(monkeypatch, distance, button):
+    grid, obs = combat_room(monkeypatch, [], [("PunchingBagUnit", distance, 0, {})],
+                            gaps=[rectangle(100, -150, 150, 150)])
+    assert not grid.has_sight((0, 0), (distance, 0), ignored=())
+    obs["hero"]["castAmmo"] = 3
+    policy = HeuristicPolicy()
+    assert policy.act(obs)[1] == button
+    assert not policy.reflex_movement
+
+
+def pocket(monkeypatch):
+    # Opening to the west, opposite the enemy. A straight fallback remains
+    # stuck at the closed end while a completed search heads out of the U.
+    return combat_room(monkeypatch, [
+        rectangle(-300, -250, 325, -200),
+        rectangle(-300, 200, 325, 250),
+        rectangle(275, -200, 325, 200),
+    ], [("PunchingBagUnit", 800, 0, {})])
+
+
+def test_budget_exhaustion_resumes_search_out_of_u_pocket(monkeypatch):
+    grid, obs = pocket(monkeypatch)
+    original = getattr(grid, "combat_search", None)
     calls = []
-    plan = grid.plan
 
-    def counted(*args, **kwargs):
+    def counted(*args):
         calls.append(args)
-        return plan(*args, **kwargs)
+        return original(*args)
 
-    monkeypatch.setattr(grid, "plan", counted)
-    # Advance the clock across the search deadline, independent of machine speed.
-    ticks = count()
-    monkeypatch.setattr(planner, "perf_counter", lambda: next(ticks) * 0.01, raising=False)
+    monkeypatch.setattr(grid, "combat_search", counted, raising=False)
+    monkeypatch.setattr(navigation, "COMBAT_PLAN_EXPANSIONS", 32, raising=False)
+    # Force a timeout on the old implementation.
+    clock = iter((0,))
+    monkeypatch.setattr(planner, "perf_counter", lambda: next(clock, 1), raising=False)
     policy = HeuristicPolicy(infer_stalls=False)
-    for _ in range(3):
-        assert tuple(policy.act(obs)) == (1, IDLE, 0)
-        assert not policy.reflex_movement
+    first = tuple(policy.act(obs))
+    failed_after_first = bool(policy._combat_approach._failed_plans)
+    for _ in range(199):
+        action = policy.act(obs)
+        if action[0] and policy.reflex_movement:
+            break
+    else:
+        pytest.fail("Search never found the route out of the U-pocket")
+    assert first == (0, IDLE, 0) and not failed_after_first
+    assert combat_direction(action[0] - 1)[0] < 0
     assert len(calls) == 1
+    assert not policy._combat_approach._failed_plans
+
+
+def test_dataset_route_labels_are_independent_of_clock(monkeypatch, tmp_path):
+    _, obs = pocket(monkeypatch)
+    capture = tmp_path / "pocket.jsonl"
+    capture.write_text("".join(json.dumps({"k": "obs", "f": frame, "d": {"obs": obs}}) + "\n"
+                               for frame in range(1, 201)))
+    monkeypatch.setattr(navigation, "COMBAT_PLAN_EXPANSIONS", 32, raising=False)
+    monkeypatch.setattr(planner, "perf_counter", lambda: 0, raising=False)
+    first = build_dataset([capture], frames_per_step=1)
+    ticks = count()
+    monkeypatch.setattr(planner, "perf_counter", lambda: next(ticks), raising=False)
+    second = build_dataset([capture], frames_per_step=1)
+    np.testing.assert_array_equal(first.actions, second.actions)
+    assert first.actions[0, 0] == 0
+    assert np.any(np.isin(first.actions[:, 0], (4, 5, 6)))
 
 
 def test_failed_search_is_cached_by_cells_hazards_and_enemy(monkeypatch):
     grid, obs = combat_room(monkeypatch, [rectangle(300, -1500, 400, 1500)], [
         ("PunchingBagUnit", 1000, 0, {}),
     ])
-    plan = grid.plan
+    plan = grid.combat_search
     calls = []
 
     def counted(*args, **kwargs):
         calls.append(args)
         return plan(*args, **kwargs)
 
-    monkeypatch.setattr(grid, "plan", counted)
+    monkeypatch.setattr(grid, "combat_search", counted)
     policy = HeuristicPolicy(infer_stalls=False)
     for step in range(30):
         obs["hero"]["x"] = step % 10
         policy.act(obs)
-        assert not policy.reflex_movement
+    assert not policy.reflex_movement
     assert len(calls) == 1
     obs["enemies"][0]["id"] += 1
     policy.act(obs)
@@ -401,8 +458,6 @@ def test_live032_spawner_route_respects_plate_and_terrain(stride, frames, monkey
     grid = planner.load("A_Combat11")
     if grid is None or not log.exists():
         pytest.skip("requires local live032 and prepared A_Combat11 geometry")
-    # This is a steering regression. The budget test controls deadline expiry.
-    monkeypatch.setattr(planner, "perf_counter", lambda: 0, raising=False)
     frames = set(frames)
     for line in log.open():
         if '"A_Combat11"' not in line:
@@ -414,6 +469,8 @@ def test_live032_spawner_route_respects_plate_and_terrain(stride, frames, monkey
         obs = event["d"]["obs"]
         enemy = next(row for row in obs["enemies"] if row["name"] == "LightSpawner")
         obs["enemies"] = [enemy]
+        # Project walking to melee range without repeatedly spending frozen cast ammo.
+        obs["hero"]["castAmmo"] = 0
         target = enemy["x"], enemy["y"]
         aligned, mirror = grid.alignment(obs["doors"])
         assert aligned and mirror is None
@@ -421,12 +478,16 @@ def test_live032_spawner_route_respects_plate_and_terrain(stride, frames, monkey
         nav = Navigator({}, {})
         for _ in range(100):
             start = obs["hero"]["x"], obs["hero"]["y"]
-            if math.dist(start, target) <= 240 and grid.has_sight(start, target, ignored=()):
+            if math.dist(start, target) <= 240 and grid.attack_clear(start, target):
                 break
             action = policy.act(obs)
-            issued = nav.adjust(action, obs, paused=policy.reflex_movement)
-            assert action[0] and policy.reflex_movement and issued[0] == action[0]
-            dx, dy = projected_direction(issued[0] - 1)
+            issued = nav.adjust(action, obs, paused=policy.reflex_movement,
+                              approach_pulse=policy.approach_pulse)
+            assert policy.reflex_movement and issued[0] == action[0]
+            if not issued[0]:
+                assert policy.base._combat_approach._pending_plans
+                continue
+            dx, dy = combat_direction(issued[0] - 1)
             guarded = start[0] + dx * COMBAT_GUARD_STEP, start[1] + dy * COMBAT_GUARD_STEP
             assert grid.terrain_step_clear(start, guarded)
             assert planner.zone_gap((4805.1, 8719.5, 110), start, guarded) > 110

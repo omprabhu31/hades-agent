@@ -160,7 +160,8 @@ def _sector_towards(origin: tuple[float, float], point: tuple[float, float]) -> 
 
 
 COMBAT_WALK_STEP = 50.0  # nominal travel before an observed walking pulse
-COMBAT_PLAN_SECONDS = 0.022
+COMBAT_PLAN_EXPANSIONS = 384
+MAX_PENDING_SEARCHES = 4
 
 
 class CombatApproach:
@@ -171,6 +172,7 @@ class CombatApproach:
         self._failure_context = None
         self._failure_zones = ()
         self._failed_plans = set()
+        self._pending_plans = {}
         self._escape_key = None
         self._escape_failed = set()
         self._escape_exhausted = False
@@ -178,14 +180,17 @@ class CombatApproach:
         self._legs = ()
         self._retry = 0
         self._last_move = None
+        self._paused_stride = None
         self._trail = deque(maxlen=8)
         self._stalls = 0
 
     def interrupt(self) -> None:
+        self._pending_plans.clear()
         self._route_key = None
         self._legs = ()
         self._retry = self._stalls = 0
         self._last_move = None
+        self._paused_stride = None
         self._trail.clear()
 
     def move(self, obs, position, enemy, attack_range, can_cast, *, infer_stalls):
@@ -216,6 +221,7 @@ class CombatApproach:
         if self._failure_context != failure_context:
             self._failure_context = failure_context
             self._failed_plans.clear()
+            self._pending_plans.clear()
             self._retry = 0
         if self._route_key is not None and self._route_key[0] != route_context:
             self.interrupt()
@@ -232,7 +238,7 @@ class CombatApproach:
             self._escape_exhausted = False
             self._last_move = None if inside_zone else self._last_move
 
-        if (distance <= attack_range or can_cast) and grid.has_sight(start, goal, ignored=()):
+        if (distance <= attack_range or can_cast) and grid.attack_clear(start, goal):
             self.interrupt()
             return None
 
@@ -243,7 +249,7 @@ class CombatApproach:
             points = [start, *(leg.point for leg in self._legs)]
             old_enemy, _, old_zones = self._route_key[1:]
             if (enemy_key != old_enemy or math.dist(endpoint, goal) > attack_range
-                    or not grid.has_sight(endpoint, goal, ignored=())
+                    or not grid.attack_clear(endpoint, goal)
                     or (zones != old_zones and any(
                         not grid.zones_clear(a, b, zones, escape=i == 0, tight=True)
                         for i, (a, b) in enumerate(zip(points, points[1:]))))):
@@ -256,8 +262,9 @@ class CombatApproach:
         if self._retry and not inside_zone:
             self._retry -= 1
             return None
-        stride = COMBAT_WALK_STEP
-        if infer_stalls and self._last_move:
+        paused_stride, self._paused_stride = self._paused_stride, None
+        stride = paused_stride or COMBAT_WALK_STEP
+        if infer_stalls and self._last_move and paused_stride is None:
             previous, sector = self._last_move
             stalled = _progress(previous, position, sector) < STALL_UNITS
             self._stalls = self._stalls + 1 if stalled else 0
@@ -289,14 +296,38 @@ class CombatApproach:
             plan_key = planner.cell_at(*start), planner.cell_at(*goal)
             if zones != self._failure_zones:
                 self._failed_plans.clear()
+                self._pending_plans.clear()
                 self._failure_zones = zones
             if plan_key in self._failed_plans:
                 return None
-            self._legs = grid.plan(start, goal, reach, zones, allow_dash=False, approach=True,
-                                   tight=True, time_budget=COMBAT_PLAN_SECONDS)
-            if not self._legs:
+            # Reuse work when the hero or enemy jitters within a cell.
+            # A few concurrent target cells cover an enemy crossing a seam.
+            pending = self._pending_plans.get(plan_key)
+            if pending is None:
+                if len(self._pending_plans) == MAX_PENDING_SEARCHES:
+                    del self._pending_plans[next(iter(self._pending_plans))]
+                search = grid.combat_search(start, goal, reach, zones, COMBAT_PLAN_EXPANSIONS)
+                pending = self._pending_plans[plan_key] = start, goal, search
+            origin, destination, search = pending
+            legs = next(search)
+            if legs is planner.SEARCH_PENDING:
+                # Let the same search resume without walking the hero into
+                # the obstacle or losing the stride measured before the wait.
+                self._paused_stride = stride
+                return 0
+            del self._pending_plans[plan_key]
+            if legs is None:
                 self._failed_plans.add(plan_key)
                 return None
+            if (not legs or (goal != destination and (
+                    math.dist(legs[-1].point, goal) > attack_range
+                    or not grid.attack_clear(legs[-1].point, goal)))
+                    or (start != origin and (
+                        not grid.terrain_step_clear(start, legs[0].point)
+                        or not grid.zones_clear(start, legs[0].point, zones, escape=True, tight=True)))):
+                return None
+            self._legs = legs
+            self._pending_plans.clear()
 
         directions = tuple(combat_direction(sector) for sector in range(AIM_SECTORS))
         if mirror is not None:
@@ -376,6 +407,8 @@ class CombatApproach:
         return sector + 1
 
     def record_move(self, position, movement):
+        if self._paused_stride is not None:
+            return
         self._last_move = (position, movement - 1) if movement else None
         if movement:
             self._trail.append(position)
@@ -417,7 +450,8 @@ class Navigator:
         self._last_waypoint: tuple[float, float] | None = None  # last waypoint reached or passed
         self.rerouted = False      # whether the last adjust changed the movement
 
-    def adjust(self, action, obs: dict, *, frame: int | None = None, paused: bool = False) -> np.ndarray:
+    def adjust(self, action, obs: dict, *, frame: int | None = None, paused: bool = False,
+               approach_pulse: bool = False) -> np.ndarray:
         """Return the action to apply: `action` with its movement possibly re-routed.
 
         `frame` is the bridge frame of `obs`; `paused` is set while the policy
@@ -508,10 +542,10 @@ class Navigator:
         if button != DASH:
             last_step = None if self._last_position is None else math.dist(position, self._last_position)
             guarded = _keep_off_traps(applied, position, walkgraph.trap_zones(obs), self._exit_state,
-                                      last_step, step=COMBAT_GUARD_STEP, preserve_safe=paused)
-            # A new trap in the input-time observation may veto a reflex
+                                      last_step, step=COMBAT_GUARD_STEP, preserve_safe=approach_pulse)
+            # A new trap in the input-time observation may veto a route
             # pulse. A replacement direction has no terrain certificate.
-            applied = 0 if paused and guarded != applied else guarded
+            applied = 0 if approach_pulse and guarded != applied else guarded
             if paused and applied:
                 # Reflex walks keep their direction only if it still clears
                 # visible fuse ellipses from the fresh input-time pose.
