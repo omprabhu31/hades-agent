@@ -12,7 +12,7 @@ import numpy as np
 
 from agent.env.observations import visible_hud
 from agent.macro import planner
-from agent.macro.driver import collectable_pickups, door_in_range
+from agent.macro.driver import DOOR_WALK_RADIUS, collectable_pickups, door_in_range
 from scripts import room_geometry
 
 
@@ -89,7 +89,7 @@ def arrivals(rows):
                     if item.get("ready") and not item.get("usePrompt")
                     and (item.get("kind") == "fountain" or
                          (item.get("kind") == "curePool" and row["poisoned"]))]
-        targets += [("door", item, 240) for item in row["doors"] if item.get("lit")]
+        targets += [("door", item, DOOR_WALK_RADIUS) for item in row["doors"] if item.get("lit")]
         targets += [("house_exit", item, 110) for item in row["house_exits"]]
         current = {(kind, item.get("id")): (item, radius) for kind, item, radius in targets
                    if item.get("x") is not None and item.get("y") is not None}
@@ -262,13 +262,13 @@ class Replay:
             # distance the existing door interaction uses, before scripted exit.
             if grounded is not None:
                 counts["grounded_spawn_doors"] += 1
-                route = grid.plan(grounded, target, 240, planner.transform_zones(zones, mirror),
+                route = grid.plan(grounded, target, DOOR_WALK_RADIUS, planner.transform_zones(zones, mirror),
                                   approach=True, door=True)
-                if reached_by_plan(grid, grounded, target, 240, route, door=True):
+                if reached_by_plan(grid, grounded, target, DOOR_WALK_RADIUS, route, door=True):
                     counts["grounded_spawn_reachable"] += 1
-            route = (grid.plan(spawn, target, 240, planner.transform_zones(zones, mirror),
+            route = (grid.plan(spawn, target, DOOR_WALK_RADIUS, planner.transform_zones(zones, mirror),
                                approach=True, door=True) if aligned else None)
-            if aligned and reached_by_plan(grid, spawn, target, 240, route, door=True):
+            if aligned and reached_by_plan(grid, spawn, target, DOOR_WALK_RADIUS, route, door=True):
                 counts["spawn_reachable"] += 1
             else:
                 self.door_misses.add((room, x, y, aligned))

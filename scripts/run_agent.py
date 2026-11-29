@@ -641,6 +641,15 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         rooms_left += 1
                         break
                     time.sleep(0.2)
+                else:
+                    # The press changed nothing (live032: A_Combat09 refused
+                    # presses from 213 units for minutes): a failed attempt
+                    # too (Antigravity review of 64b1545).
+                    print("door press refused in", start, flush=True)
+                    failed_doors[start] = failed_doors.get(start, 0) + 1
+                    if failed_doors[start] >= MAX_DOOR_FAILURES:
+                        print("cannot use a door in", start, "; stopping", flush=True)
+                        break
                 continue
             c.apply(Action())
             time.sleep(0.2)

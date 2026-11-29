@@ -583,7 +583,7 @@ def test_replay_counts_archived_exit_and_trail_through_door_occlusion():
     doors = [{"id": 9, "x": 100, "y": 200}, {"id": 10, "x": 0, "y": 0, "lit": True}]
     rows = [dict(xy=(x, 0), time=i, hud=True, screen=False, combat=False, zones=(), picks=[],
                  interactables=[], house_exits=[], doors=doors, poisoned=False, exit=i == 2)
-            for i, x in enumerate((400, 230, 220))]
+            for i, x in enumerate((400, 115, 110))]
     replay = Replay.__new__(Replay)
     replay.stats = defaultdict(Counter)
     replay.times = defaultdict(list)

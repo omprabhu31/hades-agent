@@ -45,6 +45,11 @@ TRAIL_FAIL_COOLDOWN = 10.0  # s: a trail leg that stalled is avoided this long, 
 # Door walks end within this distance of the door centre (live032: A_Combat09
 # refused presses at 182-213 units and took one at 129; the legacy walk used 120).
 DOOR_WALK_RADIUS = 120
+# After a press that did not take the hero through (the run loop calls
+# take_door again in the same visit), only press from within this distance
+# (accepted at 129 in live032), so the route fallbacks run instead of a second
+# press from the permissive door_in_range distance (Antigravity review of 64b1545).
+DOOR_RETRY_PRESS = 130
 GEOMETRY_LEG_MIN_S = 2.0  # _walk_geometry: a leg with less budget than this cannot mark the target failed (as walk_planned)
 
 
@@ -1042,6 +1047,7 @@ class Macro:
         # was never collected after a few escapes; live 2026-11-28 the room
         # watchdog then ended PPO cycle 2 in RoomOpening.
         self._pickup_tries = {}
+        self._door_presses = {}
 
     def _walk_trail(self, room: str, x: float, y: float, radius: float, deadline: float,
                     share: float = TRAIL_SHARE) -> bool:
@@ -1147,10 +1153,18 @@ class Macro:
         door = choose_door(self.obs())
         if door is None:
             return None
+        presses = self.__dict__.setdefault("_door_presses", {})
+        press_key = self._geometry_visit(self.obs()), door.get("id"), door["x"], door["y"]
+        retry = press_key in presses  # an earlier press this visit did not take him through
+
         # Doors in alcoves cannot always be reached to 120 units, but the use
-        # prompt works from further away; try whenever reasonably close.
+        # prompt works from further away; try whenever reasonably close. Once
+        # a press here was refused, only from close in (live032, A_Combat09).
         def close_enough() -> bool:
-            return door_in_range(self.hero_xy(), (door["x"], door["y"]))
+            here = self.hero_xy()
+            if retry:
+                return None not in here and math.dist(here, (door["x"], door["y"])) <= DOOR_RETRY_PRESS
+            return door_in_range(here, (door["x"], door["y"]))
 
         deadline = None if budget is None else time.monotonic() + budget
 
@@ -1164,7 +1178,7 @@ class Macro:
         limit = left(10.0)
         if not (limit > 0 and self._walk_geometry(door["x"], door["y"], DOOR_WALK_RADIUS,
                                                  time.monotonic() + limit, door=True)):
-            walk(door["x"], door["y"], 120, 10)
+            walk(door["x"], door["y"], DOOR_WALK_RADIUS, 10)
         # Only in Tartarus: Asphodel's river tiles are not in the bridge rows, so
         # a blind dash there could land in lava (review).
         dashes = DOOR_DASHES if (self.obs().get("room") or {}).get("biome") == "Tartarus" else 0
@@ -1173,15 +1187,15 @@ class Macro:
             if close_enough() or left(1.0) < 1.0:
                 break
             self.dash_towards(door["x"], door["y"])
-            walk(door["x"], door["y"], 120, 3)
+            walk(door["x"], door["y"], DOOR_WALK_RADIUS, 3)
         if not close_enough() and left(25.0) > 0:
-            self.walk_planned(door["x"], door["y"], radius=120, total_timeout=left(25.0))
+            self.walk_planned(door["x"], door["y"], radius=DOOR_WALK_RADIUS, total_timeout=left(25.0))
         if not close_enough():
             hx, hy = self.hero_xy()
             if hx is not None:
                 for wx, wy in detour_points(hx, hy, door["x"], door["y"]):
                     walk(wx, wy, 100, 4)
-                    walk(door["x"], door["y"], 120, 6)
+                    walk(door["x"], door["y"], DOOR_WALK_RADIUS, 6)
                     if close_enough():
                         break
         if not close_enough():
@@ -1192,7 +1206,7 @@ class Macro:
             if hx is not None:
                 for wx, wy in ring_points(door["x"], door["y"], hx, hy):
                     walk(wx, wy, 100, 5)
-                    walk(door["x"], door["y"], 120, 6)
+                    walk(door["x"], door["y"], DOOR_WALK_RADIUS, 6)
                     if close_enough():
                         break
         if not close_enough():
@@ -1202,10 +1216,16 @@ class Macro:
             if hx is not None:
                 for wx, wy in door_route(room, door["x"], door["y"], hx, hy):
                     walk(wx, wy, 90, 6)
-                walk(door["x"], door["y"], 120, 6)
-        if close_enough() and (deadline is None or time.monotonic() < deadline):
+                walk(door["x"], door["y"], DOOR_WALK_RADIUS, 6)
+        # The press itself keeps the permissive distance even on a retry: if
+        # every fallback failed to close in, a press is still the last resort
+        # (alcove doors take presses from up to ~250); the run loop counts a
+        # press that changes nothing as a failed attempt and stops after a few.
+        if (door_in_range(self.hero_xy(), (door["x"], door["y"]))
+                and (deadline is None or time.monotonic() < deadline)):
             if before_press is not None:
                 before_press()  # e.g. mark the room clip's end once there is footage (review)
+            presses[press_key] = presses.get(press_key, 0) + 1
             self.interact()
             return door
         return None

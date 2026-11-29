@@ -2330,3 +2330,63 @@ def test_one_visit_with_a_deadline_before_its_fight_then_a_second_wave(monkeypat
                               episode_fn=_fight)
     assert calls == ["fight"], printed
     assert "episode budget used; stopping" in printed
+
+
+def test_a_refused_door_press_counts_as_a_failed_attempt(monkeypatch, tmp_path):
+    # Live032 (A_Combat09): take_door pressed from 213 units, the game refused,
+    # and the loop pressed again every ~15 s for minutes, because only a None
+    # from take_door counted (Antigravity review of 64b1545).
+    import scripts.run_agent as ra
+    clock = [0.0]
+
+    def tick():
+        clock[0] += 0.1
+        return clock[0]
+
+    monkeypatch.setattr(ra.time, "monotonic", tick)
+    monkeypatch.setattr(ra, "MAX_DOOR_FAILURES", 2)
+    presses = []
+
+    def take_door(budget=None, before_press=None):
+        presses.append(budget)
+        return {"reward": "Boon"}
+
+    frames = [(i, _door_scene("A_Combat09", 4)) for i in range(2000)]
+    _, printed = _run_loop_on(monkeypatch, tmp_path, frames, macro={"take_door": take_door})
+    assert len(presses) == 2, printed
+    assert "cannot use a door in A_Combat09 ; stopping" in printed, printed
+
+
+def test_after_a_refused_press_the_door_walk_closes_in_before_pressing_again(monkeypatch):
+    # The second call in the same visit means the first press did nothing: the
+    # route fallbacks run (here walk_planned) instead of a second press from the
+    # permissive 260 (Antigravity review of 64b1545); a third visit resets.
+    from agent.macro import driver
+    macro = Macro(None, None, None)
+    door = {"id": 7, "x": 0.0, "y": 0.0, "lit": True}
+    position = [(200.0, 0.0)]
+    macro.obs = lambda: {"room": {"name": "A_Combat09", "depth": 4}, "doors": [door],
+                         "hero": dict(zip(("x", "y"), position[-1]))}
+    monkeypatch.setattr(driver, "choose_door", lambda _: door)
+    monkeypatch.setattr(driver.planner, "load", lambda _: None)  # no geometry: legacy sequence
+    monkeypatch.setattr(driver, "DOOR_DASHES", 0)
+    events = []
+    macro.walk_to = lambda *a, **k: False  # he cannot get closer by a straight walk
+
+    def planned(*a, **k):
+        events.append("planned")
+        position.append((100.0, 0.0))
+        return True
+
+    macro.walk_planned = planned
+    macro.interact = lambda: events.append(("press", position[-1][0]))
+    assert macro.take_door() == door
+    assert events == [("press", 200.0)]  # first try: the legacy permissive press
+    position.append((200.0, 0.0))
+    assert macro.take_door() == door
+    assert events[1:] == ["planned", ("press", 100.0)]
+    macro.new_visit()
+    position.append((200.0, 0.0))
+    events.clear()
+    assert macro.take_door() == door
+    assert events == [("press", 200.0)]
