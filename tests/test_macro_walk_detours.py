@@ -2420,32 +2420,83 @@ def test_a_slow_load_or_a_screen_after_the_press_is_not_a_refused_door(monkeypat
     assert not any("refused" in line or "cannot use a door" in line for line in printed), printed
 
 
-def test_seek_conversation_closes_in_and_circles_until_the_prompt(monkeypatch):
-    # Live032 (A_Story01): the walk stopped 118 units from Sisyphus, beside
-    # his boulder, where no prompt showed; the old loop gave up at 150 units
-    # and the run stood 240 s. The prompt showed from 55 units on his far side.
+def _talk_fixture(monkeypatch, prompt_at, clock=None):
+    """A character at the origin whose prompt shows only from `prompt_at`
+    points; walking straight at him stops 118 units out (his boulder)."""
     import math
     from agent.macro import driver
     macro = Macro(None, None, None)
-    sis = (0.0, 0.0)
     pos = [(118.0, 0.0)]
-    blocked_side = lambda p: p[0] > 40  # his boulder side: walking stops at 118, no prompt
-    opened = []
-    macro.obs = lambda: {"screens": ["Dialog"] if opened else [], "hero": dict(zip(("x", "y"), pos[-1]))}
+    screens = []
+    walks = []
 
-    def walk(x, y, radius=None, timeout=None, **_k):
-        # Walking straight at him stops at 118 (the boulder); points round
-        # him away from the boulder side are reachable.
-        if math.dist((x, y), sis) < 1 or blocked_side((x, y)):
-            return False
+    def obs():
+        shown = prompt_at(pos[-1])
+        return {"room": {"name": "A_Story01", "depth": 11}, "screens": list(screens),
+                "hero": dict(zip(("x", "y"), pos[-1])),
+                "npcs": [{"id": 370001, "x": 0.0, "y": 0.0, "usePrompt": shown},
+                         {"id": 506340, "x": 300.0, "y": 0.0, "usePrompt": False}]}
+
+    def walk(x, y, radius=None, timeout=None, until=None):
+        walks.append((round(x), round(y)))
+        if clock is not None:
+            clock[0] += timeout or 0
+        if math.dist((x, y), (0, 0)) < 1:
+            return False  # blocked at 118 by the boulder
         pos.append((x, y))
         return True
 
     def interact():
-        if math.dist(pos[-1], sis) <= 70 and not blocked_side(pos[-1]):
-            opened.append(True)
+        if prompt_at(pos[-1]):
+            screens.append("Dialog")
 
+    macro.obs = obs
     macro.walk_to = walk
     macro.interact = interact
+    macro._walk_geometry = lambda *a, **k: None  # no map: the straight walk
     monkeypatch.setattr(driver, "_wait", lambda s: None)
-    assert macro.seek_conversation(*sis, timeout=5)
+    if clock is not None:
+        monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    return macro, pos, screens, walks
+
+
+def test_talk_to_circles_until_his_prompt_shows(monkeypatch):
+    # Live032 (A_Story01): no prompt at 118 beside Sisyphus's boulder; the old
+    # approach gave up within 150 and the run stood 240 s.
+    import math
+    far_side = lambda p: p[0] < -20 and math.dist(p, (0, 0)) <= 70
+    macro, pos, screens, _ = _talk_fixture(monkeypatch, far_side)
+    assert macro.talk_to(370001, 0.0, 0.0, timeout=12)
+    assert screens == ["Dialog"] and far_side(pos[-1])
+
+
+def test_talk_to_resumes_at_the_next_ring_point(monkeypatch):
+    # Review of beb7cce: a budget that ran out before the last point made
+    # every retry repeat the same points.
+    import math
+    clock = [0.0]
+    last = []
+
+    def only_last_point(p):
+        return bool(last) and math.dist(p, last[0]) < 1
+
+    macro, pos, screens, walks = _talk_fixture(monkeypatch, only_last_point, clock)
+    hx, hy = pos[0]
+    from agent.macro.driver import ring_points, TALK_RING, TALK_POINTS
+    last.append(ring_points(0.0, 0.0, hx, hy, radius=TALK_RING, count=TALK_POINTS)[-1])
+    for _ in range(4):
+        if macro.talk_to(370001, 0.0, 0.0, timeout=4.5):
+            break
+    assert screens == ["Dialog"]
+    ring = [w for w in walks if math.dist(w, (0, 0)) > 1]
+    assert len(ring) == len(set(ring)) == TALK_POINTS  # each point once, none repeated
+
+
+def test_talk_to_presses_only_on_his_prompt_and_needs_a_dialogue(monkeypatch):
+    # Review of beb7cce: a press beside another character or a well could
+    # open the wrong screen and count as success.
+    macro, pos, screens, _ = _talk_fixture(monkeypatch, lambda p: False)
+    presses = []
+    macro.interact = lambda: (presses.append(pos[-1]), screens.append("WellShop"))
+    assert not macro.talk_to(370001, 0.0, 0.0, timeout=3)
+    assert presses == []

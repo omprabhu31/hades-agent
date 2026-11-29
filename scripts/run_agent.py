@@ -629,7 +629,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                 math.hypot(n["x"] - (hx or 0), n["y"] - (hy or 0)))
                     npc = min(npcs, key=rank)
                     print("story room: approaching character", npc.get("id"), flush=True)
-                    if not macro.seek_conversation(npc["x"], npc["y"], timeout=12):
+                    if not macro.talk_to(npc.get("id"), npc["x"], npc["y"], timeout=12):
                         tried.add(npc.get("id"))
                 else:
                     exit_door = min(doors, key=lambda d: math.hypot(d["x"] - (hx or 0), d["y"] - (hy or 0)))
