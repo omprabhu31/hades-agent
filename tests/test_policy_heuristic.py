@@ -7,6 +7,7 @@ import pytest
 
 from agent.env.actions import ATTACK, CAST, DASH, IDLE, SPECIAL
 from agent.env.navigation import combat_direction
+from agent.macro import planner
 from agent.policy import HeuristicConfig, HeuristicPolicy, UnstickConfig, UnstickPolicy
 
 
@@ -1157,7 +1158,6 @@ def test_optional_beam_rows_do_not_change_heuristic_actions():
         _apply_combat_walk(obs, action)
 
 
-
 def _apply_ranged_move(obs, action, stride=54):
     move, button, _ = action
     if move:
@@ -1188,7 +1188,7 @@ def test_elite_witch_yields_to_approach_after_clearing_volley():
             witch["firedAgo"] = (tick - 2) * 0.1
         _apply_ranged_move(obs, policy.act(obs))
     assert obs["hero"]["x"] > 200
-    assert abs(200 - obs["hero"]["y"]) >= 160
+    assert abs(200 - obs["hero"]["y"]) >= 27.5
 
 
 def test_elite_witch_escape_swings_at_faced_target():
@@ -1247,32 +1247,136 @@ def test_doomstone_damage_breaks_out_of_a_believed_safe_gap():
     assert button == DASH
 
 
-def test_two_bombers_escape_both_ellipses_via_the_short_axis():
-    obs = scene((190, 0), (-190, 0))
+def test_two_bombers_escape_and_hold_clear_through_the_cue_lifetime():
+    obs = scene((200, 0), (-200, 0))
     for index, enemy in enumerate(obs["enemies"]):
         enemy.update(id=index + 1, name="BloodlessGrenadierElite")
     policy = HeuristicPolicy()
-    for tick in range(4):
+    for tick in range(14):
         for enemy in obs["enemies"]:
-            enemy["firedAgo"] = tick * 0.1
-        _apply_ranged_move(obs, policy.act(obs))
-    assert abs(obs["hero"]["y"] - 200) >= 150
+            enemy["firedAgo"] = tick / 10
+        action = policy.act(obs)
+        if tick >= 3:
+            assert not action[0]
+        _apply_ranged_move(obs, action)
+        if tick >= 2:
+            for enemy in obs["enemies"]:
+                dx = obs["hero"]["x"] - enemy["x"]
+                dy = obs["hero"]["y"] - enemy["y"]
+                assert math.hypot(dx, dy / 0.58) > 280
     for enemy in obs["enemies"]:
-        assert math.hypot(obs["hero"]["x"] - enemy["x"], (obs["hero"]["y"] - enemy["y"]) / 0.58) > 280
+        enemy["firedAgo"] = 1.4
+    assert policy.act(obs)[0]
+    assert not policy.reflex_movement
 
 
 def test_joint_witch_brimstone_escape_leaves_both_lines():
-    obs = scene((500, 0), (0, 500))
+    obs = scene((500, 0), (0, 400))
     witch, beam = obs["enemies"]
     witch.update(id=1, name="LightRangedElite", angle=180)
     beam.update(id=2, name="HeavyRanged", angle=90)
     policy = HeuristicPolicy()
-    for tick in range(2):
-        witch["windup"] = {"name": "EnemyWretchCasterAttackCharge", "ago": tick * 0.1}
-        beam["beamFiredAgo"] = tick * 0.1
+    for tick in range(6):
+        if tick < 2:
+            witch["windup"] = {"name": "EnemyWretchCasterAttackCharge", "ago": tick / 10}
+            beam["beamFiredAgo"] = tick / 10
+        else:
+            witch.pop("windup", None)
+            beam.pop("beamFiredAgo", None)
+            witch["firedAgo"] = (tick - 2) / 10
         _apply_ranged_move(obs, policy.act(obs))
-    assert abs(obs["hero"]["x"] - 100) > 40
-    assert abs(obs["hero"]["y"] - 200) > 70
+        if tick >= 4:
+            assert abs(obs["hero"]["x"] - 100) >= 100
+            assert abs(obs["hero"]["y"] - 200) >= 27.5
+
+
+def test_clear_witch_lane_yields_to_close_damage_dash():
+    obs = scene((20, 0), (500, -120))
+    obs["enemies"][1].update(id=1, name="LightRangedElite", angle=180, firedAgo=0)
+    policy = HeuristicPolicy()
+    policy.act(obs)
+    obs["hero"]["hp"] -= 5
+    obs["enemies"][1]["firedAgo"] = 0.1
+    assert tuple(policy.act(obs)[:2]) == (5, DASH)
+
+
+def test_released_witch_bolt_allows_approach_outside_the_lane():
+    obs = scene((500, -60))
+    obs["enemies"][0].update(id=1, name="LightRangedElite", angle=180, firedAgo=0)
+    policy = HeuristicPolicy()
+    assert tuple(policy.act(obs)[:2]) == (1, IDLE)
+    assert not policy.reflex_movement
+
+
+@pytest.mark.parametrize("damage", [False, True])
+def test_witch_escape_checks_mapped_wall(damage, monkeypatch):
+    grid = planner.RoomGrid({
+        "anchors": {"1": (0, 0)},
+        "blocking_polygons": [{"vertices": [(-500, 140), (700, 140), (700, 175), (-500, 175)]}],
+        "gap_polygons": [],
+    })
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    obs = scene((500, 0))
+    obs.update(room={"name": "TestRoom", "depth": 2, "combat": True},
+               doors=[{"id": 1, "x": 0, "y": 0}])
+    policy = HeuristicPolicy(infer_stalls=False)
+    if damage:
+        policy.act(obs)
+        obs["hero"]["hp"] -= 5
+        obs["doors"] = []  # retain the same room alignment during the dash
+    obs["enemies"][0].update(id=1, name="LightRangedElite", angle=180,
+                             windup={"name": "EnemyWretchCasterAttackCharge", "ago": 0})
+    action = policy.act(obs)
+    assert action[1] == (DASH if damage else IDLE)
+    _apply_ranged_move(obs, action)
+    assert obs["hero"]["y"] > 200
+
+
+def test_ranged_stall_survives_threat_set_change():
+    obs = scene((500, 0), (700, 0))
+    witch, second = obs["enemies"]
+    for i, enemy in enumerate(obs["enemies"]):
+        enemy.update(id=i, name="LightRangedElite", angle=180)
+    policy = HeuristicPolicy()
+    witch["firedAgo"] = 0
+    first = policy.act(obs)[0]
+    assert first in (3, 7)
+    witch["firedAgo"] = 0.1
+    action = policy.act(obs)
+    assert action[0] == (7 if first == 3 else 3)
+    _apply_ranged_move(obs, action, stride=10)
+    witch["firedAgo"] = 0.2
+    second["firedAgo"] = 0
+    policy.act(obs)
+    assert first in policy._failed_moves
+
+
+def test_doomstone_fragment_reset_keeps_older_ray_until_expiry():
+    obs = scene((400, 0))
+    stone = obs["enemies"][0]
+    stone.update(id=1, name="HeavyRangedSplitterMiniboss", angle=0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(4):
+        stone["firedAgo"] = tick / 10
+        policy.act(obs)
+    stone.update(firedAgo=0, angle=22.5)
+    for tick in range(2):
+        stone["firedAgo"] = tick / 10
+        _apply_ranged_move(obs, policy.act(obs))
+    assert abs(obs["hero"]["y"] - 200) >= 50
+    for tick in range(2, 41):
+        stone["firedAgo"] = tick / 10 if tick <= 20 else None
+        policy.act(obs)
+    obs["hero"].update(x=100, y=200, angle=0)
+    assert policy.act(obs)[0] == 1  # the vertical clearance is no longer required
+
+
+def test_bomber_lob_outside_cluster_selection_range_keeps_approaching():
+    obs = scene((325, 0))
+    obs["enemies"][0].update(id=1, name="BloodlessGrenadierElite", firedAgo=0)
+    policy = HeuristicPolicy()
+    assert tuple(policy.act(obs)[:2]) == (1, IDLE)
+    assert not policy.reflex_movement
 
 
 def test_ranged_escape_avoids_visible_lava_tile():

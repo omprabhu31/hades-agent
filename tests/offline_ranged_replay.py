@@ -7,7 +7,7 @@ shot ledger labels evaluation windows and geometry. Only obs reaches either poli
 import argparse
 from bisect import bisect_right
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 import json
 import math
@@ -17,9 +17,12 @@ import types
 
 from agent.env.actions import ATTACK, DASH
 from agent.env.navigation import combat_direction
+from agent.macro.planner import GEOMETRY_DIR
 from agent.policy.heuristic import HeuristicPolicy
 
 
+LABELS = ("main", "15a5426", "new")
+WITCH_LANE_HALF_WIDTH = 27.5
 WITCH = "LightRangedWeaponElite"
 STONE = "HeavyRangedWeaponSplitter"
 CLUSTER = "BloodlessGrenadierCluster"
@@ -46,6 +49,19 @@ class Volley:
     launched: float
     origin: tuple
     axis: float
+    bolts: list[tuple[float, tuple[float, float], float]] = field(default_factory=list)
+
+    def lane_exposed(self, now, pos):
+        for launched, (x, y), axis in self.bolts:
+            if not 0 <= now - launched <= DURATIONS[WITCH]:
+                continue
+            dx, dy = pos[0] - x, pos[1] - y
+            along = dx * math.cos(axis) - dy * math.sin(axis)
+            cross = dx * math.sin(axis) + dy * math.cos(axis)
+            if -WITCH_LANE_HALF_WIDTH <= along <= 1200 + WITCH_LANE_HALF_WIDTH:
+                if abs(cross) <= WITCH_LANE_HALF_WIDTH:
+                    return True
+        return False
 
     def exposed(self, now, pos):
         dx, dy = pos[0] - self.origin[0], pos[1] - self.origin[1]
@@ -72,6 +88,7 @@ def encounters(path):
     """Read successive stretches of relevant samples without crossing rooms."""
     frames, volleys, latest, seen, hits = [], [], {}, set(), []
     room, last = None, -1
+    witch_volleys = {}
     with path.open("rb") as stream:
         for line in stream:
             if b'"obs"' not in line or not any(tag in line for tag in FILTER):
@@ -88,6 +105,7 @@ def encounters(path):
                 if frames:
                     yield frames, volleys, hits
                 frames, volleys, latest, hits = [], [], {}, []
+                witch_volleys = {}
             if row["f"] <= last:
                 seen.clear()
             room, last = key, row["f"]
@@ -116,7 +134,7 @@ def encounters(path):
                 launched = now - age
                 key = (weapon, owner)
                 previous = latest.get(key, -math.inf)
-                separation = 0.38 if weapon == WITCH else 0.14
+                separation = 0.06 if weapon == WITCH else 0.14
                 if launched - previous <= separation:
                     continue
                 if weapon == STONE and launched - previous <= 2.05:
@@ -127,7 +145,15 @@ def encounters(path):
                 if weapon == LOB:
                     origin = point(hero)
                 axis = math.radians(shot["angle"]) if shot.get("angle") is not None else bearing(origin, point(hero))
-                volleys.append(Volley(weapon, owner, launched, origin, axis))
+                if weapon == WITCH:
+                    active = witch_volleys.get(owner)
+                    if active is None or launched - active.launched > 0.38:
+                        active = Volley(weapon, owner, launched, origin, axis)
+                        witch_volleys[owner] = active
+                        volleys.append(active)
+                    active.bolts.append((launched, origin, axis))
+                else:
+                    volleys.append(Volley(weapon, owner, launched, origin, axis))
     if frames:
         yield frames, volleys, hits
 
@@ -136,7 +162,7 @@ def simulate(frames, volley, policy_class):
     policy = policy_class(infer_stalls=False)
     hero = None
     next_decision = 0.0
-    exposure = attacks = evasions = decisions = 0
+    exposure = lane_exposure = attacks = evasions = decisions = 0
     positions = {}
     start = volley.launched - (0.25 if volley.weapon == WITCH else 0.08)
     finish = volley.launched + DURATIONS[volley.weapon]
@@ -161,14 +187,16 @@ def simulate(frames, volley, policy_class):
             positions[now] = point(hero)
             decisions += 1
             exposure += volley.exposed(now, point(hero))
+            if volley.weapon == WITCH:
+                lane_exposure += volley.lane_exposed(now, point(hero))
             attacks += int(button == ATTACK)
             evasions += bool(move and policy.reflex_movement and not policy.approach_pulse)
-    return (decisions, exposure, attacks, evasions), positions
+    return (decisions, exposure, lane_exposure, attacks, evasions), positions
 
 
 def replay(path, baseline, previous, since, until, geometry):
     counts = Counter()
-    names = ("decisions", "exposed", "attacks", "evading")
+    names = ("decisions", "exposed", "lane_exposed", "attacks", "evading")
     for frames, volleys, hits in encounters(path):
         scored = {}
         for now, weapon, _, _ in hits:
@@ -182,12 +210,12 @@ def replay(path, baseline, previous, since, until, geometry):
                 continue
             counts[volley.weapon, "volleys"] += 1
             result, traces = {}, {}
-            for label, cls in (("parent", baseline), ("13508f6", previous), ("new", HeuristicPolicy)):
+            for label, cls in zip(LABELS, (baseline, previous, HeuristicPolicy)):
                 measures, traces[label] = simulate(frames, volley, cls)
                 result[label] = dict(zip(names, measures))
                 for metric, value in result[label].items():
                     counts[volley.weapon, label, metric] += value
-            times = list(traces["parent"])
+            times = list(traces[LABELS[0]])
             for hit_time, weapon, observed, identity in hits:
                 if weapon != volley.weapon or not start <= hit_time <= start + DURATIONS[weapon]:
                     continue
@@ -204,14 +232,14 @@ def replay(path, baseline, previous, since, until, geometry):
                 geometry.write(json.dumps({"log": path.name, **vars(volley), "metrics": result}) + "\n")
         for (_, weapon, _), (_, exposed) in scored.items():
             counts[weapon, "scored_hits"] += 1
-            for label in ("parent", "13508f6", "new"):
+            for label in LABELS:
                 counts[weapon, label, "hit_exposure"] += exposed[label]
     print(path.name)
     for weapon in sorted(DURATIONS.keys() | UNSCORED):
         print(weapon, f"hits={counts[weapon, 'hits']} scored_hits={counts[weapon, 'scored_hits']}"
               f" volleys={counts[weapon, 'volleys']}")
         if counts[weapon, "volleys"]:
-            for label in ("parent", "13508f6", "new"):
+            for label in LABELS:
                 print(" ", label, *(f"{key}={counts[weapon, label, key]}" for key in (*names, "hit_exposure")))
     return counts
 
@@ -238,6 +266,8 @@ def main():
         args.geometry.write(json.dumps({
             "decision_interval_s": 0.099, "strides": STRIDES, "durations_s": DURATIONS,
             "witch_spread_degrees": 20, "witch_range": 1200, "ray_margin": 55,
+            "witch_lane_width": 2 * WITCH_LANE_HALF_WIDTH,
+            "room_geometry_files": sorted(path.name for path in GEOMETRY_DIR.glob("*.json")),
             "stone_ray_interval_s": 0.25, "stone_ray_lifetime_s": 2.5, "stone_ray_range": 3000,
             "blast_radius": 280, "blast_y_scale": 0.58,
         }) + "\n")
@@ -247,10 +277,11 @@ def main():
     print("Total")
     for weapon in DURATIONS:
         print(weapon, f"scored_hits={total[weapon, 'scored_hits']}")
-        for label in ("parent", "13508f6", "new"):
-            n, exposure, attack, evade = (total[weapon, label, key]
-                                         for key in ("decisions", "exposed", "attacks", "evading"))
+        for label in LABELS:
+            n, exposure, lane, attack, evade = (total[weapon, label, key]
+                                               for key in ("decisions", "exposed", "lane_exposed", "attacks", "evading"))
             print(label, n, exposure, attack, f"{evade / n:.1%}" if n else "n/a",
+                  f"lane_exposure={lane}" if weapon == WITCH else "",
                   f"hit_exposure={total[weapon, label, 'hit_exposure']}")
 
 

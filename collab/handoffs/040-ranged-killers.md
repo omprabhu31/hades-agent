@@ -1,5 +1,5 @@
 # 040: Combat: survive the elite Witch volleys, the Doomstone and the Inferno-Bomber mini-bosses
-Status: IN PROGRESS (round-two implementation ready for independent review)
+Status: IN PROGRESS (round-three implementation ready for independent review)
 Owner: Codex (GPT-6.2 Sol, medium)
 
 ## Goal
@@ -84,3 +84,55 @@ git diff --check
 ```
 
 Both replay commands completed. Pytest passed all 636 tests, with the existing read-only live032, A_Combat11 and agent3 fixture links. Copying the updated test file into an archived `13508f6` checkout and selecting the nine round-two cases produced nine expected failures. Pyflakes and the whitespace check passed. Logs, extracted frames, review outputs and geometry remain in the worktree's ignored `runtime/`. Independent review and live validation are pending.
+
+### Round three
+
+Merged main `cb2ff29` in `21024bb`. The policy still uses observation v4, the existing bridge and visible inputs. Game and save operations were outside this offline check.
+
+- **Damage dash and terrain.** A clear lane yields to the existing close-damage dash. When the ranged dash scores tie, the nearest attacker's opposite bearing breaks the tie. Ranged moves use the same door-aligned terrain grid and segment check as CombatApproach, including the longest sampled dash segment. Walk stalls persist when the threat set changes in the same room visit.
+- **Witch.** The charge keeps its ±20° cone. Released bolts each hold their visible source and facing as a forward lane. `EnemyProjectiles.sjson` gives `LightRangedWeapon` lateral vertices of ±24 units and a 1,200-unit range. The policy and evaluator use a 55-unit full lane, including 3.5 units of padding on each side.
+- **Doomstone.** A qualifying fire reset adds a spoke pattern. Older patterns expire on their original 4.25 s lifetime. The existing 0.3 s guard filters closely repeated generic cues. A reported HP drop can still break a predicted safe gap.
+- **Bomber and Brimstone.** `WeaponData.lua` gives the cluster its idle animation and a 300-unit selection cap. Projectile identity is only in `info.shots`, so the policy applies that cap to the visible generic fire cue. Once clear, the policy accepts ordinary safe combat movement and holds when a route would return to a live zone. The joint Brimstone guard retains the initial bearing for 0.6 s so the hero has time to leave the 100-unit buffer after the fresh fire cue disappears. Rejected combat turns discard their strafe updates.
+
+#### Reviewer fixtures
+
+| Fixture | Round-three result |
+|---|---|
+| Melee attacker 20 units east and a released Witch lane clear of the hero | Visible HP drop produces a west dash, as on main. |
+| Witch firing straight west, hero 60 units off the lane | Hero walks east towards the Witch with the normal approach. |
+| Witch 500 units east and a mapped wall 25 units north | Both the walk and damage dash take the clear south side. The dash also works after the alignment anchor disappears. |
+| Doomstone cue resets 0.4 s into an older volley at a new angle | The hero clears the old spoke by at least 50 units within two pulses and can cross its former line after expiry. |
+| Two Bombers 200 units east and west | Hero leaves both ellipses by the third pulse, holds clear through the 1.3 s cue and resumes normal approach when it expires. |
+| Witch 500 units east, Brimstone 400 units south | Brimstone clearance reaches 102.3 units on the third pulse and stays there through the fixture. |
+| Bomber fire 325 units away | Hero approaches without the cluster dodge. |
+| Known blocked walk followed by a second Witch's cue | The blocked direction remains in the stall set. |
+
+#### Offline projection across volleys
+
+Each triple is **main `cb2ff29` / `15a5426` / round three**. Logs are live029, live030 and live032, through 13:48:27 UTC on 29 November. Counts are sampled decision endpoints within labelled windows. The Witch lane scores the union of actual shot-ledger bolt lanes within each volley window. The cone column retains the earlier ±20° first-shot proxy with 55-unit padding. The revised grouping gives 1,999 Witch decisions per policy. Hit-time matching uses the same cone, ray or ellipse proxy for all three policies. Evasion counts moving reflex decisions and excludes planned approach pulses.
+
+| Attacker or attack | Decisions per policy | Projected exposed decisions | Attack presses | Evade share | Projected exposure at matched hit times |
+|---|---:|---:|---:|---:|---:|
+| Elite Witch | 1,999 | Lane 595 / 21 / 49, cone 1,737 / 918 / 1,611 | 270 / 65 / 126 | 3.2% / 78.5% / 17.7% | 81 / 20 / 66 of 95 (cone) |
+| Doomstone | 2,970 | 1,007 / 56 / 125 | 510 / 356 / 284 | 1.9% / 38.2% / 10.0% | 182 / 5 / 7 of 298 |
+| Elite Bomber cluster | 682 | 433 / 63 / 101 | 72 / 39 / 41 | 9.4% / 63.5% / 27.9% | 34 / 1 / 2 of 41 |
+| Elite Bomber lob | 4,549 | 2,323 / 2,303 / 2,531 | 537 / 366 / 412 | 16.2% / 40.9% / 20.7% | 23 / 20 / 28 of 41 |
+
+In a separate Doomstone projection with round three held constant, retaining overlaps moved exposure from 130 to 125, attack presses from 291 to 284 and evading decisions from 267 to 296 of 2,970. The full round-three comparison has higher projected Doomstone exposure and fewer attacks than `15a5426`. The Witch and lob revisions recover attacks and reduce evasion, with higher projected exposure than `15a5426`. Ordinary lob exposure also exceeds main. The lob data therefore do not support an unchanged-exposure claim for the reduced evasion.
+
+The replay's room geometry set was **`A_Combat11.json` only**, SHA-256 `eff5bd2803cd753cab30ef8d98b6f97d1d6d1dd01d4bb91236cf483cb1f6a3d7`. All policies shared that set and the recorded door anchors. Geometry constrains candidate selection where aligned. The nominal 54-unit walk and instantaneous 300-unit dash do not simulate collision resolution, hitstun, enemy reactions to simulated movement or changes to kills. The danger geometry uses the window, width, duration, interval and reach values in the first row of `runtime/040-round3-geometry.jsonl`. Fragments and death drops remain unscored. The synthetic regression covers policy re-anchoring to a fragment cue. All replay artefacts are worktree-local.
+
+```sh
+git show main:agent/policy/heuristic.py > runtime/040-main.py
+git show 15a5426:agent/policy/heuristic.py > runtime/040-15a5426.py
+repo=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
+/opt/miniconda3/bin/conda run -n hades env PYTHONPATH=. python tests/offline_ranged_replay.py \
+  runtime/040-main.py runtime/040-15a5426.py \
+  "$repo/runtime/logs/live029.jsonl" "$repo/runtime/logs/live030.jsonl" "$repo/runtime/logs/live032.jsonl" \
+  --until 2026-11-29T13:48:27Z --geometry runtime/040-round3-geometry.jsonl
+/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests -rs
+/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent tests
+git diff --check
+```
+
+The replay and single-pattern projection completed. Pytest passed **649 tests**. On an archive of `15a5426` with the updated test file, selecting the nine review cases yielded **nine expected failures**. Pyflakes and the whitespace check passed. Round-three independent review and live validation are pending.

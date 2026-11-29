@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from agent.env.actions import AIM_SECTORS, ATTACK, CAST, DASH, IDLE, SPECIAL, SECTOR_ANGLE, aim_sector
-from agent.macro import walkgraph
+from agent.macro import planner, walkgraph
 from agent.macro.planner import blast_shape as _blast_shape
 from agent.env.navigation import COMBAT_GUARD_STEP, CombatApproach, combat_direction
 
@@ -73,11 +73,16 @@ _SPLITTER_REACH = 3000.0
 # The bridge reports generic fire by a visible bomber. A near launch can
 # be a cluster (300-unit attack range). Bomb centres are unavailable; use
 # the launch position and the inherited blast ellipse as a proxy.
-_CLUSTER_LAUNCH_RANGE = 350.0
+_CLUSTER_LAUNCH_RANGE = 300.0
 _CLUSTER_CLEARANCE = 280.0
 _CLUSTER_Y_SCALE = 0.58
 _WITCH_SPREAD = math.tan(math.radians(20))
-_BOLT_CLEARANCE = 105.0
+_WITCH_CHARGE_CLEARANCE = 105.0
+# EnemyProjectiles.sjson, LightRangedWeapon: vertices at lateral ±24.
+# Pad to a 55-unit full lane for the rounded pose and projectile proxy.
+_BOLT_HALF_WIDTH = 27.5
+_BOLT_REACH = 1200.0
+_JOINT_BEAM_WINDOW = 0.6  # let a four-pulse diagonal escape clear the 100-unit buffer
 _LAVA_CLEARANCE = 150.0  # also used by walkgraph for visible lava tile centres
 _RANGED_WALK_STRIDE = 54.0  # nominal movement; guard the full pulse separately
 _CLUSTER_WINDOW = 1.3
@@ -295,6 +300,7 @@ class _RangedZone:
     normals: tuple[tuple[float, float], ...] = ()
     spread: float = 0.0
     y_scale: float = 1.0
+    forward_reach: float | None = None
 
     def clearance(self, start, end):
         """Minimum clearance along a step, in units of the hazard margin."""
@@ -306,6 +312,16 @@ class _RangedZone:
         result = math.inf
         for nx, ny in self.normals:
             a, b = ax * nx + ay * ny, bx * nx + by * ny
+            if self.forward_reach is not None:
+                along_start, along_end = ax * ny - ay * nx, bx * ny - by * nx
+                lo, hi = -self.margin, self.forward_reach + self.margin
+                if max(along_start, along_end) < lo or min(along_start, along_end) > hi:
+                    continue
+                if along_end != along_start:
+                    entry, exit = sorted(((lo - along_start) / (along_end - along_start),
+                                          (hi - along_start) / (along_end - along_start)))
+                    delta = b - a
+                    a, b = a + delta * max(0.0, entry), a + delta * min(1.0, exit)
             lateral = 0.0 if a * b <= 0 else min(abs(a), abs(b))
             if self.spread:
                 reach = max(0.0, ax * ny - ay * nx, bx * ny - by * nx)
@@ -315,7 +331,7 @@ class _RangedZone:
 
 
 @dataclass
-class _SplitterCue:
+class _TimedRangedZone:
     zone: _RangedZone
     elapsed: float
     age: float
@@ -351,9 +367,12 @@ class HeuristicPolicy:
         self._walk_cue: tuple | None = None
         self._bolt_origins: dict = {}
         self._beam_left = 0
-        self._witch_cues: dict[tuple, _BeamFireCue] = {}
+        self._witch_charges: dict[tuple, _TimedRangedZone] = {}
+        self._joint_beams: dict[tuple, _TimedRangedZone] = {}
+        self._witch_ages: dict[tuple, float] = {}
+        self._witch_bolts: dict[tuple, list[_TimedRangedZone]] = {}
         self._cluster_launches: dict[tuple, tuple[tuple[float, float], float]] = {}
-        self._splitter_cues: dict[tuple, _SplitterCue] = {}
+        self._splitter_cues: dict[tuple, list[_TimedRangedZone]] = {}
         self._ranged_walk = False
         self._beam_from: tuple | None = None
         self._beam_fire_escape = False
@@ -971,8 +990,8 @@ class HeuristicPolicy:
 
     def _ranged_threats(self, position, facing, targets):
         """Track visible poses and generic fire cues independently of movement."""
-        witches, clusters, splitters = {}, {}, {}
-        threats, release_dash = {}, False
+        charges, witch_ages, bolts, clusters, splitters = {}, {}, {}, {}, {}
+        threats, release_dash = [], False
         for row in targets:
             distance, _, _, enemy = row
             name = enemy.get("name")
@@ -984,20 +1003,36 @@ class HeuristicPolicy:
             if name == "LightRangedElite":
                 pose = enemy.get("windup") or {}
                 charging = pose.get("name") == _ELITE_WITCH_CHARGE
-                cue = self._witch_cues.get(key)
-                if distance <= 1200 and (charging or age <= 0.15 or (cue and age <= 0.7)):
-                    release = not charging and age <= 0.15 and (
-                        cue is None or cue.age == math.inf or age < cue.age)
-                    if cue is None or (charging and cue.age != math.inf) or release:
+                previous_age = self._witch_ages.get(key, math.inf)
+                interval = (age - previous_age if math.isfinite(age) and age > previous_age
+                            else _DECISION_GAME_SECONDS)
+                witch_ages[key] = age
+                active = self._witch_bolts.get(key, [])
+                for bolt in active:
+                    bolt.elapsed += interval
+                active = [bolt for bolt in active if bolt.elapsed <= 0.7]
+                if (not charging and age <= 0.15 and (key in self._witch_charges or age < previous_age)
+                        and distance <= _BOLT_REACH):
+                    angle = (math.radians(enemy["angle"]) if enemy.get("angle") is not None
+                             else _bearing(row, facing))
+                    normal = (math.sin(angle), math.cos(angle))
+                    zone = _RangedZone(origin, _BOLT_HALF_WIDTH, (normal,), forward_reach=_BOLT_REACH)
+                    active.append(_TimedRangedZone(zone, age, age))
+                    release_dash |= distance <= 400
+                if active:
+                    bolts[key] = active
+                    threats.extend(bolt.zone for bolt in active)
+                if charging and distance <= _BOLT_REACH:
+                    pose_age = pose.get("ago") or 0
+                    charge = self._witch_charges.get(key)
+                    if charge is None or pose_age < charge.age:
                         angle = _bearing(row, facing)
-                        # The release can turn away from the charge's aim.
-                        if release and enemy.get("angle") is not None:
-                            angle = math.radians(enemy["angle"])
-                        cue = _BeamFireCue(origin, (math.sin(angle), math.cos(angle)), age)
-                    release_dash |= distance <= 400 and release
-                    cue.age = math.inf if charging else age
-                    witches[key] = cue
-                    threats[key] = _RangedZone(cue.origin, _BOLT_CLEARANCE, (cue.normal,), _WITCH_SPREAD)
+                        normal = (math.sin(angle), math.cos(angle))
+                        zone = _RangedZone(origin, _WITCH_CHARGE_CLEARANCE, (normal,), _WITCH_SPREAD)
+                        charge = _TimedRangedZone(zone, 0, pose_age)
+                    charge.age = pose_age
+                    charges[key] = charge
+                    threats.append(charge.zone)
             elif name == _ELITE_BOMBER and age <= _CLUSTER_WINDOW:
                 previous = self._cluster_launches.get(key)
                 if previous and age >= previous[1]:
@@ -1005,38 +1040,52 @@ class HeuristicPolicy:
                 elif age <= 0.15 and distance <= _CLUSTER_LAUNCH_RANGE:
                     clusters[key] = origin, age
                 if key in clusters:
-                    threats[key] = _RangedZone(clusters[key][0], _CLUSTER_CLEARANCE, y_scale=_CLUSTER_Y_SCALE)
+                    threats.append(_RangedZone(clusters[key][0], _CLUSTER_CLEARANCE, y_scale=_CLUSTER_Y_SCALE))
             elif name == _DOOMSTONE and distance <= _SPLITTER_REACH and enemy.get("angle") is not None:
-                cue = self._splitter_cues.get(key)
-                fresh = age <= 0.15 and (cue is None or age < cue.age)
-                if cue is not None:
-                    # Fire age is in world time. After it expires from the
-                    # bridge, advance using the runner's minimum decision interval.
-                    interval = (age - cue.age if math.isfinite(age) and age > cue.age
+                patterns = self._splitter_cues.get(key, [])
+                latest = patterns[-1] if patterns else None
+                fresh = age <= 0.15 and (latest is None or age < latest.age)
+                if latest is not None:
+                    # After the bridge's fire age expires, use the decision floor.
+                    interval = (age - latest.age if math.isfinite(age) and age > latest.age
                                 else _DECISION_GAME_SECONDS)
-                    cue.elapsed += interval
-                    cue.age = age
-                # Fragment spawns share the cue. A short refractory interval
-                # suppresses near-duplicates, but a later volley can take over.
-                if fresh and (cue is None or cue.elapsed > _SPLITTER_REANCHOR + 1e-6
-                              or math.dist(origin, cue.zone.origin) > COMBAT_GUARD_STEP):
+                    for cue in patterns:
+                        cue.elapsed += interval
+                        cue.age = age
+                patterns = [cue for cue in patterns if cue.elapsed <= _SPLITTER_WINDOW + 1e-6]
+                # Fragment spawns share the cue. Suppress near-duplicates,
+                # retaining any older spoke pattern for its own lifetime.
+                if fresh and (not patterns or latest.elapsed > _SPLITTER_REANCHOR + 1e-6
+                              or math.dist(origin, latest.zone.origin) > COMBAT_GUARD_STEP):
                     axis = math.radians(enemy["angle"])
                     angles = [axis + index * math.pi / 4 for index in range(4)]
                     normals = tuple((math.sin(angle), math.cos(angle)) for angle in angles)
-                    cue = _SplitterCue(_RangedZone(origin, _SPLITTER_CLEARANCE, normals), age, age)
-                if cue is not None and cue.elapsed <= _SPLITTER_WINDOW:
-                    splitters[key] = cue
-                    threats[key] = cue.zone
-        self._witch_cues, self._cluster_launches, self._splitter_cues = witches, clusters, splitters
-        if threats:
-            for row in targets:
-                enemy = row[3]
-                if recent_beam_fire(enemy):
-                    key = (enemy.get("id"), enemy.get("name"))
+                    patterns.append(_TimedRangedZone(_RangedZone(origin, _SPLITTER_CLEARANCE, normals), age, age))
+                if patterns:
+                    splitters[key] = patterns
+                    threats.extend(cue.zone for cue in patterns)
+        self._witch_charges, self._witch_ages, self._witch_bolts = charges, witch_ages, bolts
+        self._cluster_launches, self._splitter_cues = clusters, splitters
+        beams = {}
+        for row in targets:
+            enemy = row[3]
+            key = (enemy.get("id"), enemy.get("name"))
+            beam = self._joint_beams.get(key)
+            if beam is not None:
+                beam.elapsed += _DECISION_GAME_SECONDS
+            if (threats or beam is not None) and recent_beam_fire(enemy):
+                age = enemy["beamFiredAgo"]
+                if beam is None or age < beam.age:
+                    cue = self._beam_fire_cues.get(key)
                     angle = _bearing(row, facing)
-                    cue = self._beam_fire_cues.setdefault(
-                        key, _BeamFireCue(position, (math.sin(angle), math.cos(angle)), enemy["beamFiredAgo"]))
-                    threats[key] = _RangedZone(cue.origin, 100.0, (cue.normal,))
+                    origin = cue.origin if cue else position
+                    normal = cue.normal if cue else (math.sin(angle), math.cos(angle))
+                    beam = _TimedRangedZone(_RangedZone(origin, 100.0, (normal,)), age, age)
+                beam.age = age
+            if beam is not None and beam.elapsed <= _JOINT_BEAM_WINDOW:
+                beams[key] = beam
+        self._joint_beams = beams
+        threats.extend(beam.zone for beam in beams.values())
         return threats, release_dash
 
     def _ranged_attack(self, targets, facing, fuses):
@@ -1058,80 +1107,102 @@ class HeuristicPolicy:
             if self._walk_cue and self._walk_cue[0] == "ranged":
                 self._walk_cue = None
             return None
-        self._note_stall(("ranged", frozenset(threats)), position)
+        room = obs.get("room") or {}
+        self._note_stall(("ranged", room.get("name"), room.get("depth")), position)
+        _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+        mapped_start = planner.transform(position, mirror)
         lava_zones = [(*unit_position(row[3]), _LAVA_CLEARANCE) for row in hazards
                       if hazard_class(row[3]) == "lava" and not row[3].get("disabled")]
         zones = [*walkgraph.trap_zones(obs), *lava_zones]
-        active = tuple(threats.values())
 
         def endpoint(move, stride):
             dx, dy = combat_direction(move - 1)
             return position[0] + dx * stride, position[1] + dy * stride
 
-        def score(end, *, dash=False, guard_end=None):
-            # Improve the worst-covered hazard first. For a walk, a zone
-            # entered from safety also counts even if the endpoint clears it.
-            return tuple(sorted(min(1.0, zone.clearance(position, guard_end)
-                                    if not dash and guard_end is not None
-                                    and zone.clearance(position, position) >= 1
-                                    else zone.clearance(end, end)) for zone in active))
+        def terrain_clear(end):
+            return not aligned or grid.terrain_step_clear(mapped_start, planner.transform(end, mirror))
 
-        start = score(position)
+        initial = [zone.clearance(position, position) for zone in threats]
+        start = tuple(sorted(min(1.0, gap) for gap in initial))
+        exposed = start[0] < 1
+
+        def score(end, *, guard_end=None):
+            # Rank worst clearance first. From safety guard the whole walk;
+            # when escaping, require progress at the nominal endpoint.
+            gaps = (zone.clearance(position, guard_end) if gap >= 1 and guard_end is not None
+                    else zone.clearance(end, end) for zone, gap in zip(threats, initial))
+            return tuple(sorted(min(1.0, gap) for gap in gaps))
+
         damage = self._damage_steps == self.config.recent_damage_steps
         close_damage = self._damage_steps and targets[0][0] < self.config.dash_range
         aim = aim_sector(_bearing(targets[0], facing))
+        away = (aim + _HALF_TURN) % AIM_SECTORS
         moves = [move for move in range(1, AIM_SECTORS + 1) if move not in self._failed_moves]
-        if (damage or close_damage or release_dash) and not self._dash_wait and self._previous_button != DASH:
-            landings = [(*unit_position(row[3]), _LANDING_CLEARANCE) for row in _landing_rows(hazards)
-                        if hazard_class(row[3]) == "plate"]
-            landings.extend(lava_zones)
-            landing_fuses = [row for row in _landing_rows(hazards) if hazard_class(row[3]) == "fuse"]
-            candidates = {}
-            for move in moves:
-                ends = [endpoint(move, self.config.dash_distance * fraction) for fraction in _LANDING_FRACTIONS]
-                if all(not any(math.dist(end, zone[:2]) <= zone[2] for zone in landings)
-                       and not any(_in_blast(unit.get("name") or "", end[0] - position[0] - dx,
-                                             end[1] - position[1] - dy)
-                                   for _, dx, dy, unit in landing_fuses) for end in ends):
-                    candidates[move] = min(score(end, dash=True) for end in ends)
+
+        def dash_score(move):
+            if move not in moves:
+                return None
+            ends = [endpoint(move, self.config.dash_distance * fraction) for fraction in _LANDING_FRACTIONS]
+            if not terrain_clear(ends[-1]):
+                return None
+            for end in ends:
+                if any(math.dist(end, centre[:2]) <= centre[2] for centre in landings):
+                    return None
+                if any(_in_blast(unit.get("name") or "", end[0] - position[0] - dx,
+                                 end[1] - position[1] - dy) for _, dx, dy, unit in landing_fuses):
+                    return None
+            return min(score(end) for end in ends)
+
+        landing_rows = _landing_rows(hazards)
+        landings = [(*unit_position(row[3]), _LANDING_CLEARANCE) for row in landing_rows
+                    if hazard_class(row[3]) == "plate"] + lava_zones
+        landing_fuses = [row for row in landing_rows if hazard_class(row[3]) == "fuse"]
+        # A hit can expose an inaccurate spoke proxy even in a predicted gap.
+        stone_damage = damage and not close_damage and bool(self._splitter_cues)
+        try_dash = (exposed and (damage or close_damage or release_dash)) or stone_damage
+        if preferred is None and try_dash and not self._dash_wait and self._previous_button != DASH:
+            candidates = {move: rank for move in moves if (rank := dash_score(move)) is not None}
             if candidates:
-                move = max(candidates, key=candidates.get)
-                if candidates[move] > start or ((damage or close_damage) and candidates[move] == start
-                                                and start[0] >= 1):
+                move = max(candidates, key=lambda move: (
+                    candidates[move], math.cos((move - 1 - away) * SECTOR_ANGLE)))
+                if candidates[move] > start or (stone_damage and not exposed and candidates[move] == start):
                     self.reflex_movement = self._ranged_walk = True
                     return move, DASH, aim
 
-        if start[0] >= 1 and not damage and (preferred is None or not preferred[0]):
+        if not exposed and (preferred is None or not preferred[0]):
             return None
 
         ends = {move: endpoint(move, COMBAT_GUARD_STEP) for move in moves}
         clear = {move: score(endpoint(move, _RANGED_WALK_STRIDE), guard_end=end) for move, end in ends.items()
-                 if _beam_step_clear(position, end, zones, fuses)}
+                 if terrain_clear(end) and _beam_step_clear(position, end, zones, fuses)}
+        attack = self._ranged_attack(targets, facing, fuses)
+        if not exposed:
+            move, button, preferred_aim = preferred
+            safe = dash_score(move) if button == DASH else clear.get(move)
+            if safe and safe[0] >= 1:
+                return None
+            # Keep a sword turn if it improves facing and stays clear. When
+            # routing would re-enter a zone, hold position through the cue.
+            safe_turns = [move for move, rank in clear.items() if rank[0] >= 1
+                          and math.cos((move - 1 - preferred_aim) * SECTOR_ANGLE)
+                          > math.cos(preferred_aim * SECTOR_ANGLE - facing) + 1e-6]
+            turn_reach = self.config.attack_range
+            if self._splitter_cues:
+                turn_reach += _RANGED_WALK_STRIDE  # a guarded swing approach between spokes
+            move = 0
+            if attack is None and targets[0][0] <= turn_reach and safe_turns:
+                move = max(safe_turns, key=lambda step: math.cos((step - 1 - preferred_aim) * SECTOR_ANGLE))
+            self.reflex_movement = self._ranged_walk = True
+            if attack is not None and self._attack_cooldown == 0:
+                return 0, ATTACK, attack
+            return move, IDLE, preferred_aim
+
         if not clear:
             return None
-        if preferred is not None:
-            move, button, _ = preferred
-            end = endpoint(move, self.config.dash_distance) if move and button == DASH else ends.get(move)
-            if move in clear and end is not None and score(end, dash=button == DASH, guard_end=end)[0] >= 1:
-                return None
-
-        attack = self._ranged_attack(targets, facing, fuses)
-        if start[0] >= 1 and not damage and attack is not None:
-            self.reflex_movement = self._ranged_walk = True
-            return 0, ATTACK if self._attack_cooldown == 0 else IDLE, attack
-
-        # Prefer a safe turn toward a sword target or the routing direction.
-        # With overlapping zones, score all of them before any heading tie.
-        sword_targets = [row for row in targets if row[0] <= self.config.attack_range]
-        heading = (aim_sector(_bearing(sword_targets[0], facing)) if sword_targets else
-                   preferred[0] - 1 if preferred is not None and preferred[0] else aim)
         move = max(clear, key=lambda move: (
-            clear[move], math.cos((move - 1 - heading) * SECTOR_ANGLE),
+            clear[move], math.cos((move - 1 - aim) * SECTOR_ANGLE),
             math.cos((move - self._previous_move) * SECTOR_ANGLE)))
-        if clear[move] < start and start[0] >= 1 and not damage:
-            self.reflex_movement = self._ranged_walk = True
-            return 0, IDLE, aim
-        if clear[move] <= start and start[0] < 1 and not damage:
+        if clear[move] <= start:
             return None
         self.reflex_movement = self._ranged_walk = True
         if attack is not None and self._attack_cooldown == 0:
@@ -1195,12 +1266,14 @@ class HeuristicPolicy:
         dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, release_dash)
         if dodge is not None:
             return dodge
+        strafe = self._strafe_side, self._strafe_steps, self._strafe_move
         preferred = self._choose_combat(obs, hero, hud, position, facing, targets, hazards, fuses, lava,
                                         combined=bool(ranged))
         if ranged:
             dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, False, preferred)
             if dodge is not None:
-                self._following_approach = self.approach_pulse = False
+                self._following_approach = self.approach_pulse = self._strafed = False
+                self._strafe_side, self._strafe_steps, self._strafe_move = strafe
                 return dodge
         return preferred
 
