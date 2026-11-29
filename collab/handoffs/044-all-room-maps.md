@@ -143,39 +143,6 @@ under the same conda environment in a worktree-local archive of
 on this branch. A stubbed controller at the exact A_Combat08B takeoff
 accepted the planner's up-left dash input.
 
-### Round 2
-
-Merged local `main` through `9b96bf5`. The planner tries static gap links
-only after the ordinary route search fails. The driver settles after a
-walk, rechecks the room and alignment and validates the full 225–420
-unit span from the observed pose along the controller heading. It tries
-a precise walk to the launch pose if the first dispatch is rejected.
-After a safe landing anywhere along the validated span, it replans from
-the observed position. The offset-takeoff and off-nominal-landing tests
-both fail on `1e1a7c2` and pass on this branch.
-
-```sh
-/opt/miniconda3/bin/conda run -n hades python -m scripts.validate_walk_planner \
-  --all-rooms --sweep --output runtime/044-round2-static
-/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests/test_static_room_maps.py
-```
-
-The build reproduced **121 maps** (42/25/26/28), with the same six
-unsupported `D_Traversal*` files. The sweep found **200/215** pairs
-connected within two crossings in planner mode and **199/215** under
-the live driver's biome rules. The table above still gives the planner
-counts. For the live-rule counts, Styx has 32 walks, zero crossings
-and five exceptions. `D_Mini10` exit 545532 is the only extra exception.
-The sweep also still reports the optional `A_MiniBoss02` and `C_Story01`
-failures. Door approach geometry was left for follow-up.
-
-The eight static-map tests passed. For the archived `A_Combat08B` stall
-position, the default route now walks to door range and each segment
-passes the clearance check. With the static crossing search enabled
-directly, a one-dash route still reaches door range and a stubbed
-controller issues the up-left dash from its mapped launch pose. Actual
-landings and the walk remain to be checked in gameplay.
-
 ### Review follow-up
 
 Merged `main` through `9b96bf5` before the fixes. Dispatch now checks the
@@ -214,7 +181,9 @@ fails. No game instance was used.
   opportunities or spawn door reachability against that baseline.
   Static dash plans fell from 22 to five, and the combat count for
   blocked straight lines with an entirely walk-clear plan returned
-  from 630 to 639, matching the log-only baseline.
+  from 630 to 639, matching the log-only baseline. All 32 shared
+  Tartarus maps matched the historical blocking, gap and elevated
+  footprints and planner raster, with all historical anchors present.
 - Pytest reported **724 passed, 13 skipped, 1 xfailed**. Pyflakes and
   `git diff --check` passed. In an archive of `1e1a7c2`, the new
   offset-takeoff, off-nominal-landing and A_Combat08B walk-first checks
@@ -230,23 +199,3 @@ fails. No game instance was used.
 /opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent
 git diff --check
 ```
-
-```sh
-/opt/miniconda3/bin/conda run -n hades python -m scripts.validate_walk_planner \
-  --all-rooms "$main_logs/live029.jsonl" "$main_logs/live030.jsonl" \
-  runtime/live032.jsonl --output runtime/044-review-parity
-/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests
-/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent
-git diff --check
-```
-
-Replay preserved **435/435** confirmed exits in range and **1,177/1,329**
-routed opportunities (1,126/1,247 combat, 51/82 other). The log-only
-parent routed 1,172/1,329. Across all 35 replayed rooms, neither routed
-opportunities nor reachable spawn doors declined from round 1. The
-replay selected five dash routes, down from 22. All 32 shared historical
-Tartarus maps matched the new static build's ground, gap and elevated
-footprints and planner raster, with all historical anchors present.
-
-Full pytest passed with 724 passed, 13 skipped and one expected failure.
-Pyflakes and the diff check passed. The game was not launched or driven.
