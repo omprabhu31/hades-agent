@@ -279,3 +279,79 @@ Commands from the worktree, with audit helpers and outputs under ignored
 The game, saves and main checkout's maps were untouched. The exporter read
 the installed obstacle data and the replays read archived logs. Live combat
 and input timing remain unverified.
+
+### Review fixes against `d0e89b4`
+
+The combat approach keeps its forward frontier while fallback movement can
+still connect safely to its origin. If fallback turns beyond that connection,
+a search from the attack positions keeps a frontier that can connect to the
+hero's new cell on each slice. The three-hold budget and pending search
+survive short combat interruptions. A route or a new target identity resets
+the hold count. The optional failure-cache expansion was left for later.
+Failures still retain exact endpoint keys. A reverse search that ends with
+the hero away from its original start does not populate that cache.
+
+#### Closed-loop and room projections
+
+The two U-pocket fixtures use 50-unit pulses through HeuristicPolicy,
+UnstickPolicy and Navigator. The baseline hit the 300-decision cap in both
+fixtures. The wider pocket at budget 384 reached melee range with sight in
+**52 decisions**, including one applied fallback move. The original pocket at
+budget 32 reached melee range with sight in **56 decisions**, including eight
+applied fallback moves. A separate regression checks that a fallback turn
+switches to the reverse frontier once and sends later cell crossings to that
+same search.
+
+The SpikeCube fixture retained one search through 12 distant position
+updates and started 12 searches for nearby updates. Both held exactly three
+times. The 321 to 309 case retried the new exact target after the old search
+exhausted and selected a route. The same-cell hero-movement case passed.
+
+The 27 fixed-stride room projections matched the previous table's decisions
+and arrival distances for all starts and strides. All arrived within 240
+units with attack sight and zero fallback decisions. A_Combat11 had zero
+simulated polygon collisions and a minimum guarded plate clearance of
+112.02 units against the 110-unit routing radius.
+
+#### Verification commands
+
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` returned 622 passed and 1 skipped. The targeted run used `python -m pytest -q -s tests/test_combat_approach.py -k 'fallback_movement_does_not_starve or short_interrupt or pending_reverse_search or trap_jitter or exhausted_search_does_not_poison or dataset_route_labels'` in the same environment and returned 9 passed. All four new cases failed on the worktree-local `d0e89b4` archive.
+- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.
+- `PYTHONPATH=. /opt/miniconda3/bin/conda run -n hades python runtime/projectile039/project.py` and `project15.py <40|50|65> A_Combat15` from the same directory used the existing worktree maps.
+- `/opt/miniconda3/bin/conda run -n hades python -m scripts.validate_walk_planner runtime/logs/live029.jsonl runtime/logs/live030.jsonl --output runtime/pending039/validator` returned 494/578 routed combat opportunities, 243/404 routed blocked clearances, 167/179 grounded combat door approaches, 123/123 confirmed exits in range and zero dash-link plans. Per-room and aggregate counts matched the previous run.
+
+#### Live032 replay audit
+
+The audit used the same 85,971-line prefix, covering 53,715 eligible combat
+decisions. It ran with
+`PYTHONPATH=. /opt/miniconda3/bin/conda run -n hades python runtime/pending039/audit.py`
+and repeated with `HADES_AUDIT_FREEZE=1`. The `d0e89b4` run set
+`PYTHONPATH=runtime/pending039/baseline`.
+
+| Attack or cast window | Eligible | Movement overrides before → after | Holds before → after |
+|---|---:|---:|---:|
+| Clear | 12,523 | 0 → 0 | 0 → 0 |
+| Pit only | 848 | 0 → 0 | 0 → 0 |
+| Projectile-passable obstacles only | 168 | 0 → 0 | 0 → 0 |
+| Projectile blocker | 359 | 304 → 310 | 9 → 6 |
+
+Search starts fell from 4,992 to 3,523. Total search holds rose from 517 to
+538, including a decrease from 127 to 111 in A_Combat11. The longest
+consecutive search hold was 3 decisions in both replays. The longest streak
+with zero movement and an idle button was 10 decisions in both replays.
+
+| Replay setting | All rooms p95 / max (ms) | A_Combat11 p95 / max (ms) |
+|---|---:|---:|
+| Baseline, default GC | 4.151 / 46.317 | 2.706 / 22.048 |
+| Updated, default GC | 2.692 / 37.391 | 2.691 / 11.104 |
+| Updated, frozen GC | 2.693 / 36.241 | 2.744 / 32.587 |
+
+Replay decision costs include the audit hooks and vary with scheduling. The
+updated labels matched across both GC settings with SHA-256
+`0bec3b1442325f7ac441a52fbdf24b184f9d866946de5c04854d18f38170ff1b`.
+The BC label test also passed with different clock behaviour.
+
+Observation layout v4 is unchanged. The game process, installed files and
+saves were untouched. The validator read installed geometry definitions and
+wrote its results within the implementation worktree. Combat behaviour was
+verified offline. No disagreement with the lead's review decisions.

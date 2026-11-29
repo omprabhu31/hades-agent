@@ -187,8 +187,8 @@ class CombatApproach:
         self._stalls = 0
 
     def interrupt(self) -> None:
-        self._pending_plans.clear()
-        self._search_holds = 0
+        # A reflex invalidates steering history. The next approach checks
+        # whether the target and hazard context still match the search.
         self._route_key = None
         self._legs = ()
         self._retry = self._stalls = 0
@@ -225,6 +225,7 @@ class CombatApproach:
             self._failure_context = failure_context
             self._failed_plans.clear()
             self._pending_plans.clear()
+            self._search_holds = 0
             self._retry = 0
         if self._route_key is not None and self._route_key[0] != route_context:
             self.interrupt()
@@ -296,26 +297,38 @@ class CombatApproach:
                         or not grid.zones_clear(start, waypoint, zones, escape=True, tight=True)):
                     self._legs = ()
         if not self._legs and not inside_zone:
-            plan_key = planner.cell_at(*start), planner.cell_at(*goal)
-            relevant_zones = planner.search_zones(*plan_key, reach, zones)
-            search_context = reach, relevant_zones
-            # A search with zones uses exact edge clearance, so failures
-            # from that mode and the raster-only mode have separate keys.
-            failure_key = start, goal, search_context, bool(zones)
-            if failure_key in self._failed_plans:
-                return None
-            # Reuse work through movement within a cell and changes to zones
-            # outside the bounded search. A few cells cover seam crossings.
+            plan_key = planner.cell_at(*goal)
             pending = self._pending_plans.get(plan_key)
-            if pending is None or pending[0] != search_context:
+            start_cell = planner.cell_at(*start)
+            origin = pending[1][0] if pending else start
+            root_cell = planner.cell_at(*origin)
+            # Keep the forward frontier while the hero can still rejoin
+            # its origin. After losing sight of it, search from the target
+            # so subsequent fallback steps can join from either side.
+            def can_join(point):
+                return (grid.terrain_step_clear(start, point)
+                        and grid.zones_clear(start, point, zones, escape=True, tight=True))
+
+            reverse = bool(pending and (pending[3] or (start_cell != root_cell and not can_join(origin))))
+            search_context = reach, planner.search_zones(root_cell, plan_key, reach, zones)
+            if (pending is None or pending[0] != search_context or pending[3] != reverse
+                    or max(abs(a - b) for a, b in zip(start_cell, root_cell)) >= planner.SEARCH_PAD):
+                search_context = reach, planner.search_zones(start_cell, plan_key, reach, zones)
+                # Exact-edge and raster-only searches have separate failure keys.
+                failure_key = start, goal, search_context, bool(zones)
+                if failure_key in self._failed_plans:
+                    return None
                 self._pending_plans.pop(plan_key, None)
                 if len(self._pending_plans) == MAX_PENDING_SEARCHES:
                     del self._pending_plans[next(iter(self._pending_plans))]
-                search = grid.combat_search(start, goal, reach, zones, COMBAT_PLAN_EXPANSIONS)
-                pending = self._pending_plans[plan_key] = search_context, failure_key, search
-            _, original_key, search = pending
-            origin, destination = original_key[:2]
-            legs = next(search)
+                options = {"reverse": True} if reverse else {}
+                search = grid.combat_search(start, goal, reach, zones, COMBAT_PLAN_EXPANSIONS, **options)
+                pending = self._pending_plans[plan_key] = search_context, failure_key, search, reverse
+                legs = next(search)
+            else:
+                legs = pending[2].send(start)
+            _, failure_key, _, _ = pending
+            origin, destination = failure_key[:2]
             if legs is planner.SEARCH_PENDING:
                 if self._search_holds < MAX_SEARCH_HOLDS:
                     self._search_holds += 1
@@ -324,19 +337,22 @@ class CombatApproach:
                 return None
             del self._pending_plans[plan_key]
             if legs is None:
-                # Exhaustion describes the original exact positions, even
-                # when the search was last resumed from the same cells.
-                if len(self._failed_plans) == MAX_FAILED_SEARCHES:
-                    del self._failed_plans[next(iter(self._failed_plans))]
-                self._failed_plans[original_key] = None
+                # A reverse search tests the latest hero position. Its
+                # exhaustion only describes the cached endpoints if the
+                # hero is still at the origin used to define the bounds.
+                if not reverse or start == origin:
+                    if len(self._failed_plans) == MAX_FAILED_SEARCHES:
+                        del self._failed_plans[next(iter(self._failed_plans))]
+                    self._failed_plans[failure_key] = None
                 return None
-            if (not legs or (goal != destination and (
+            if not legs or (goal != destination and (
                     math.dist(legs[-1].point, goal) > attack_range
-                    or not grid.attack_clear(legs[-1].point, goal)))
-                    or (start != origin and (
-                        not grid.terrain_step_clear(start, legs[0].point)
-                        or not grid.zones_clear(start, legs[0].point, zones, escape=True, tight=True)))):
+                    or not grid.attack_clear(legs[-1].point, goal))):
                 return None
+            if (reverse or start != origin) and not can_join(legs[0].point):
+                if reverse or not can_join(origin):
+                    return None
+                legs = [planner.Leg(origin), *legs]
             self._legs = legs
             self._search_holds = 0
             self._pending_plans.clear()

@@ -397,6 +397,85 @@ def test_budget_exhaustion_resumes_search_out_of_u_pocket(monkeypatch):
     assert not policy._combat_approach._failed_plans
 
 
+@pytest.mark.parametrize("budget", [384, 32])
+def test_fallback_movement_does_not_starve_u_pocket_search(monkeypatch, budget):
+    if budget == 384:
+        grid, obs = combat_room(monkeypatch, [
+            rectangle(-600, -400, 325, -350),
+            rectangle(-600, 350, 325, 400),
+            rectangle(275, -350, 325, 350),
+        ], [("PunchingBagUnit", 800, 0, {})])
+    else:
+        grid, obs = pocket(monkeypatch)
+    monkeypatch.setattr(navigation, "COMBAT_PLAN_EXPANSIONS", budget)
+    policy = UnstickPolicy(HeuristicPolicy())
+    nav = Navigator({}, {})
+    fallback_moves = 0
+    for decision in range(300):
+        start = obs["hero"]["x"], obs["hero"]["y"]
+        if math.dist(start, (800, 0)) <= 240 and grid.attack_clear(start, (800, 0)):
+            break
+        action = policy.act(obs)
+        move, _, _ = nav.adjust(action, obs, paused=policy.reflex_movement,
+                                approach_pulse=policy.approach_pulse)
+        if move:
+            dx, dy = combat_direction(move - 1)
+            end = start[0] + 50 * dx, start[1] + 50 * dy
+            if not any(grid._intersecting_polygons(start, end)):
+                advance(obs, move, 50)
+                fallback_moves += not policy.reflex_movement
+    else:
+        pytest.fail(f"Budget {budget} did not reach the enemy within 300 decisions")
+    assert fallback_moves
+    print(f"Budget {budget}: arrived after {decision} decisions, {fallback_moves} applied fallback moves")
+
+
+def test_short_interrupt_keeps_pending_work_and_hold_budget(monkeypatch):
+    grid, obs = pocket(monkeypatch)
+    calls = []
+
+    def pending(*args):
+        calls.append(args)
+        while True:
+            yield planner.SEARCH_PENDING
+
+    monkeypatch.setattr(grid, "combat_search", pending)
+    approach = navigation.CombatApproach()
+    enemy = obs["enemies"][0]
+    for _ in range(navigation.MAX_SEARCH_HOLDS):
+        assert approach.move(obs, (0, 0), enemy, 240, False, infer_stalls=False) == 0
+        approach.interrupt()
+    assert approach.move(obs, (0, 0), enemy, 240, False, infer_stalls=False) is None
+    assert len(calls) == 1
+
+    enemy["id"] += 1
+    assert approach.move(obs, (0, 0), enemy, 240, False, infer_stalls=False) == 0
+    assert len(calls) == 2
+
+
+def test_pending_reverse_search_survives_fallback_cell_crossings(monkeypatch):
+    grid, obs = pocket(monkeypatch)
+    calls = []
+    updates = []
+
+    def pending(start, goal, *args, reverse=False):
+        calls.append((start, reverse))
+        while True:
+            updates.append((yield planner.SEARCH_PENDING))
+
+    monkeypatch.setattr(grid, "combat_search", pending)
+    approach = navigation.CombatApproach()
+    enemy = obs["enemies"][0]
+    for _ in range(navigation.MAX_SEARCH_HOLDS):
+        assert approach.move(obs, (0, 0), enemy, 240, False, infer_stalls=False) == 0
+
+    # Fallback can turn the corner out of sight of the old search origin.
+    for point in [(-225, 300), (-175, 300), (-125, 300)]:
+        assert approach.move(obs, point, enemy, 240, False, infer_stalls=False) is None
+    assert calls == [((0, 0), False), ((-225, 300), True)]
+    assert updates[-2:] == [(-175, 300), (-125, 300)]
+
+
 def test_dataset_route_labels_are_independent_of_clock(monkeypatch, tmp_path):
     _, obs = pocket(monkeypatch)
     capture = tmp_path / "pocket.jsonl"

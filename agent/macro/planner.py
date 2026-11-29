@@ -456,10 +456,11 @@ class RoomGrid:
             legs = next(self._plan(start, target, radius, zones, narrow=True, **options))
         return legs
 
-    def combat_search(self, start, target, radius, zones, expansion_budget):
-        """Yield a pending marker after each slice, then the completed result."""
+    def combat_search(self, start, target, radius, zones, expansion_budget, *, reverse=False):
+        """Yield after each slice. A reverse search accepts the latest hero position via send()."""
         return self._plan(start, target, radius, zones, allow_dash=False, approach=True,
-                          door=False, tight=True, narrow=bool(zones), expansion_budget=expansion_budget)
+                          door=False, tight=True, narrow=bool(zones), expansion_budget=expansion_budget,
+                          reverse=reverse)
 
     def attack_clear(self, start, target):
         """Check attack and cast sight against projectile-blocking obstacles."""
@@ -468,7 +469,7 @@ class RoomGrid:
                            for item in self._intersecting_polygons(start, target, kind="wall")))
 
     def _plan(self, start, target, radius, zones, *, allow_dash, approach, door, tight,
-              narrow=False, expansion_budget=None):
+              narrow=False, expansion_budget=None, reverse=False):
         combat = expansion_budget is not None
         if not self.cells:
             yield None
@@ -538,6 +539,18 @@ class RoomGrid:
             yield [Leg(target)]
             return
 
+        def goal_cells():
+            span = math.ceil(radius / CELL) + 1
+            tx, ty = target_cell
+            return {cell for i in range(tx - span, tx + span + 1) for j in range(ty - span, ty + span + 1)
+                    if math.dist(centre(cell := (i, j)), target) <= radius and endpoint_free(cell)
+                    and (visible(centre(cell)) if approach else clear(centre(cell), target))}
+
+        if reverse:
+            yield from self._combat_route(start, start_cell, target_cell, goal_cells(), zones,
+                                          free, clear, narrow, near_dynamic, expansion_budget)
+            return
+
         # Align a clearance-band start to the nearest free cell that can be
         # reached without crossing real terrain or a current hazard.
         entries = []
@@ -572,11 +585,8 @@ class RoomGrid:
             return all(cell == start_cell or (cell not in self.solid and cell not in dynamic)
                        for cell in crossed_cells(a, b))
 
-        span = math.ceil(radius / CELL) + 1
         tx, ty = target_cell
-        goals = {cell for i in range(tx - span, tx + span + 1) for j in range(ty - span, ty + span + 1)
-                 if math.dist(centre(cell := (i, j)), target) <= radius and endpoint_free(cell)
-                 and (visible(centre(cell)) if approach else clear(centre(cell), target))}
+        goals = goal_cells()
         if not goals:
             yield None
             return
@@ -684,6 +694,104 @@ class RoomGrid:
             start = prefix[0].point
         checks = COMBAT_SHORTCUT_CHECKS if combat else None
         yield from _simplify(start, points, clear, checks=checks, prefix=prefix)
+
+    def _combat_route(self, start, start_cell, target_cell, goals, zones, free,
+                      clear, narrow, near_dynamic, expansion_budget):
+        # Keep the original region and priority for the lifetime of the search.
+        # Only the local connection to the goal-rooted tree follows the hero.
+        sx, sy = start_cell
+        tx, ty = target_cell
+        x0, x1 = min(sx, tx) - SEARCH_PAD, max(sx, tx) + SEARCH_PAD
+        y0, y1 = min(sy, ty) - SEARCH_PAD, max(sy, ty) + SEARCH_PAD
+
+        def priority(cell, cost):
+            return cost + 4.0 * math.dist(centre(cell), start)
+
+        queue = []
+        costs = dict.fromkeys(goals, 0.0)
+        parents = {}
+        explored = set()
+        for cell in sorted(goals):
+            heappush(queue, (priority(cell, 0.0), 0.0, cell))
+
+        hero = start
+
+        def joinable(point):
+            cx, cy = cell_at(*point)
+            if (cx, cy) not in self.cells and free((cx, cy)):
+                candidates = [(cx, cy)]
+            else:
+                candidates = [(x, y)
+                              for x in range(cx - START_SNAP_CELLS, cx + START_SNAP_CELLS + 1)
+                              for y in range(cy - START_SNAP_CELLS, cy + START_SNAP_CELLS + 1)]
+            for cell in sorted(candidates, key=lambda cell: math.dist(point, centre(cell))):
+                if not free(cell):
+                    continue
+                end = centre(cell)
+                if narrow:
+                    reachable = (self.terrain_step_clear(point, end)
+                                 and self.zones_clear(point, end, zones, escape=True, tight=True))
+                else:
+                    reachable = self.walk_clear(point, end, zones, escape=True, tight=True)
+                if reachable:
+                    yield cell
+
+        # Each slice attempts to join from the latest observation before
+        # consuming more heap pops. A connection may already be explored.
+        while True:
+            entries = tuple(joinable(hero))
+            entry_cells = set(entries)
+            joined = next((cell for cell in entries if cell in explored), None)
+            for _ in range(expansion_budget):
+                if joined is not None or not queue:
+                    break
+                _, cost, cell = heappop(queue)
+                if cost != costs[cell]:
+                    continue
+                explored.add(cell)
+                if cell in entry_cells:
+                    joined = cell
+                    break
+                x, y = cell
+                for dx, dy, distance in NEIGHBOURS:
+                    nxt = x + dx, y + dy
+                    if not (x0 <= nxt[0] <= x1 and y0 <= nxt[1] <= y1 and free(nxt)):
+                        continue
+                    new_cost = cost + distance
+                    if new_cost >= costs.get(nxt, math.inf):
+                        continue
+                    if dx and dy:
+                        sides = (x + dx, y), (x, y + dy)
+                        if not narrow and not all(free(side) for side in sides):
+                            continue
+                    if narrow and (cell in self.cells or nxt in self.cells
+                                   or (dx and dy and any(side in self.cells for side in sides))):
+                        if not self.terrain_step_clear(centre(nxt), centre(cell)):
+                            continue
+                    if (cell in near_dynamic or nxt in near_dynamic) and not self.zones_clear(
+                            centre(cell), centre(nxt), zones, tight=True):
+                        continue
+                    costs[nxt] = new_cost
+                    parents[nxt] = cell
+                    heappush(queue, (priority(nxt, new_cost), new_cost, nxt))
+            if joined is not None:
+                break
+            if not queue:
+                yield None
+                return
+            updated = yield SEARCH_PENDING
+            if updated is not None:
+                hero = updated
+
+        points = [Leg(centre(joined))]
+        while joined in parents:
+            joined = parents[joined]
+            points.append(Leg(centre(joined)))
+        prefix = []
+        if cell_at(*hero) != cell_at(*points[0].point):
+            prefix, points = points[:1], points[1:]
+            hero = prefix[0].point
+        yield from _simplify(hero, points, clear, checks=COMBAT_SHORTCUT_CHECKS, prefix=prefix)
 
 
 def simplify(start, legs, clear):
