@@ -1776,3 +1776,11 @@ def test_gap_step_clear_rejects_crossing_from_just_inside_a_pit():
                              "gap_polygons": [{"vertices": [(110, 0), (170, 0), (170, 200), (110, 200)]}]})
     assert not gap_step_clear(grid, (115, 100), (220, 100))
     assert gap_step_clear(grid, (115, 100), (40, 100))
+
+
+def test_gap_step_clear_catches_a_thin_pit_between_samples():
+    # Review of 43a8bbe: an 11-sample test missed a 10-unit-wide pit.
+    from agent.policy.heuristic import gap_step_clear
+    grid = planner.RoomGrid({"anchors": {"1": (0, 0)}, "blocking_polygons": [],
+                             "gap_polygons": [{"vertices": [(110, 0), (120, 0), (120, 200), (110, 200)]}]})
+    assert not gap_step_clear(grid, (114, 100), (219, 100))

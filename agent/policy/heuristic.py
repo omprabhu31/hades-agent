@@ -349,8 +349,17 @@ def gap_step_clear(grid, start, end):
     pit he already overlaps (reviews of f49c3a7 and 9c88ed2: the all-blocked
     fallback walked into a gap; a centreline test missed hero-width overlap
     and rejected every way out for a hero whose centre was inside a gap)."""
-    xs = np.linspace(start[0], end[0], 11)
-    ys = np.linspace(start[1], end[1], 11)
+    # Every ~5 units, so a thin pit cannot slip between samples (review of 43a8bbe).
+    length = math.dist(start, end)
+    count = max(11, int(length / 5) + 2)
+    xs = np.linspace(start[0], end[0], count)
+    ys = np.linspace(start[1], end[1], count)
+    if length:
+        # One unit along first: the direction of the step out of a pit the
+        # hero already overlaps is decided right at the start.
+        ux, uy = (end[0] - start[0]) / length, (end[1] - start[1]) / length
+        xs = np.insert(xs, 1, start[0] + ux)
+        ys = np.insert(ys, 1, start[1] + uy)
     reach = math.dist(start, end) + planner.HERO_RADIUS
     for item in grid.geometry.get("gap_polygons") or ():
         vertices = item["vertices"]
@@ -1232,7 +1241,10 @@ class HeuristicPolicy:
             return True
         dx, dy = combat_direction(move - 1)
         end = position[0] + dx * stride, position[1] + dy * stride
-        return grid.terrain_step_clear(planner.transform(position, mirror), planner.transform(end, mirror))
+        # Walls only: the pit test is separate, and a segment starting inside
+        # a pit fails the combined test for every heading (review of 43a8bbe).
+        start, end = planner.transform(position, mirror), planner.transform(end, mirror)
+        return not any(grid._intersecting_polygons(start, end, kind="wall"))
 
     def _dash_clears_pits(self, obs, position, move, *, reach=None) -> bool:
         if position is None or not move:
