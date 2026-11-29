@@ -949,17 +949,35 @@ class Macro:
     def pick_boon(self) -> dict | None:
         obs = self.obs()
         hero = obs.get("hero") or {}
+        menu = obs.get("boonMenu")
+        # Live033: the game refused every click on one hammer card (Double
+        # Edge) although it was shown and not locked, and the loop picked it
+        # for 240 s; the next card was accepted at once. When the same menu is
+        # still open after a pick, that card is set aside for this menu.
+        options = (self._geometry_visit(obs),
+                   tuple(sorted(str(o.get("name")) for o in (menu or {}).get("options") or ())))
+        previous = getattr(self, "_last_pick", None)
+        if previous is not None and previous[0] == options:
+            refused = getattr(self, "_refused_picks", set()) | {previous[1]}
+        else:
+            refused = set()  # a new menu
+        self._refused_picks = refused
+        if menu and refused:
+            remaining = [o for o in menu.get("options") or () if o.get("name") not in refused]
+            if remaining:
+                menu = {**menu, "options": remaining}
         choice, band, baseline = boon_decision(
-            obs.get("boonMenu"), hero.get("traits"), hero=hero, biome=(obs.get("room") or {}).get("biome"))
+            menu, hero.get("traits"), hero=hero, biome=(obs.get("room") or {}).get("biome"))
         forced = choice is None and baseline is not None
         if forced:
             # Every card is one the rules refuse (a Pom offering only Divine
             # Dash, live 2026-11-28; an all-curse Chaos menu), but a boon menu
             # cannot be closed without a pick (UpgradeChoice.lua has no close
             # control; review): take the least harmful card.
-            choice = forced_choice(obs.get("boonMenu"), hero.get("traits"))
+            choice = forced_choice(menu, hero.get("traits"))
         if choice is None or choice.get("x") is None or choice.get("y") is None:
             return None
+        self._last_pick = options, choice.get("name")
         self.click_ui(choice["x"], choice["y"])
         return {**choice, "band": band, "rarity_first": baseline, "forced": forced}
 
