@@ -2582,3 +2582,21 @@ def test_a_chatty_character_does_not_keep_the_turn(monkeypatch, tmp_path):
     frames = [(i, scene) for i in range(8)]
     _run_loop_on(monkeypatch, tmp_path, frames, macro={"talk_to": talk_to, "hero_xy": lambda: (0.0, 0.0)})
     assert calls[:4] == [2, 1, 2, 1]
+
+
+def test_talk_to_stops_a_walk_when_a_screen_opens_mid_leg(monkeypatch):
+    # Review of c807fcb: a screen opening during a ring leg did not stop the
+    # walk; the leg's stop condition now ends on any screen.
+    macro, pos, screens, walks = _talk_fixture(monkeypatch, lambda p: False)
+    stops = []
+
+    def walk(x, y, radius=None, timeout=None, until=None):
+        walks.append((x, y))
+        screens.append("WellShop")
+        frame = macro.obs()
+        stops.append(until is not None and until(frame))
+        return False
+
+    macro.walk_to = walk
+    macro.talk_to(370001, 0.0, 0.0, timeout=12)
+    assert stops and stops[0]

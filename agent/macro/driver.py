@@ -716,6 +716,12 @@ class Macro:
             _wait(0.3)
             return dialogue()
 
+        def stop(obs) -> bool:
+            # End a leg on his prompt, or on any screen opening mid-walk
+            # (review of c807fcb: a well screen appearing during a ring leg
+            # kept the walk sending input).
+            return prompt(obs) or bool(obs.get("screens"))
+
         def overlay() -> bool:
             screens = self.obs().get("screens") or ()
             return bool(screens) and "Dialog" not in screens
@@ -733,10 +739,10 @@ class Macro:
                 (self._geometry_visit(self.obs()), px, py))
             # The planner's walk avoids lava, pits and traps where a map
             # exists (review: ring legs used only walk_to's trap guard).
-            if self._walk_geometry(px, py, radius, time.monotonic() + left, until=prompt) is None:
+            if self._walk_geometry(px, py, radius, time.monotonic() + left, until=stop) is None:
                 if overlay():
                     return
-                self.walk_to(px, py, radius=radius, timeout=left, until=prompt)
+                self.walk_to(px, py, radius=radius, timeout=left, until=stop)
 
         if press():
             return True
