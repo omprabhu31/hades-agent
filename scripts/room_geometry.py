@@ -232,8 +232,9 @@ def resolve_definitions(definitions):
             if "MaxCollisionZ" in definition:
                 fields["MaxCollisionZ"] = definition["MaxCollisionZ"]
             life = definition.get("Life", {})
-            if "DieOnCollision" in life:
-                fields["DieOnCollision"] = life["DieOnCollision"]
+            for key in ("DieOnCollision", "ProjectilesAlwaysPenetrate"):
+                if key in life:
+                    fields[key] = life[key]
             resolved[name] = fields
         return resolved[name]
 
@@ -309,6 +310,9 @@ def build_geometry(room, placements, definitions):
         if initial_z > max_collision_z:
             bucket = "elevated_polygons"
             item["max_collision_z"] = max_collision_z
+        if bucket == "blocking_polygons":
+            item["stops_projectiles"] = (fields.get("StopsProjectiles") is not False
+                                         and fields.get("ProjectilesAlwaysPenetrate") is not True)
         geometry[bucket].append(item)
     return geometry
 

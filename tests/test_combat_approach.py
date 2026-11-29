@@ -102,7 +102,7 @@ def test_far_enemy_keeps_legacy_movement_when_map_has_no_route(monkeypatch):
             result.append(tuple(policy.act(obs)))
         return result
 
-    assert moves(grid) == [(0, IDLE, 0)] * 5
+    assert moves(grid) == [(0, IDLE, 0)] * 3 + [(1, IDLE, 0)] * 2
     assert moves(None) == [(1, IDLE, 0)] * 5
 
 
@@ -413,7 +413,7 @@ def test_dataset_route_labels_are_independent_of_clock(monkeypatch, tmp_path):
     assert np.any(np.isin(first.actions[:, 0], (4, 5, 6)))
 
 
-def test_failed_search_is_cached_by_cells_hazards_and_enemy(monkeypatch):
+def test_failed_search_is_cached_by_exact_endpoints_hazards_and_enemy(monkeypatch):
     grid, obs = combat_room(monkeypatch, [rectangle(300, -1500, 400, 1500)], [
         ("PunchingBagUnit", 1000, 0, {}),
     ])
@@ -426,8 +426,7 @@ def test_failed_search_is_cached_by_cells_hazards_and_enemy(monkeypatch):
 
     monkeypatch.setattr(grid, "combat_search", counted)
     policy = HeuristicPolicy(infer_stalls=False)
-    for step in range(30):
-        obs["hero"]["x"] = step % 10
+    for _ in range(30):
         policy.act(obs)
     assert not policy.reflex_movement
     assert len(calls) == 1
@@ -437,6 +436,74 @@ def test_failed_search_is_cached_by_cells_hazards_and_enemy(monkeypatch):
     obs["traps"] = [dict(name="SpikeTrap", x=150, y=150)]
     policy.act(obs)
     assert len(calls) == 3
+
+@pytest.mark.parametrize("cast", [False, True])
+def test_projectile_passable_obstacle_keeps_in_range_attack(monkeypatch, cast):
+    ghost = dict(rectangle(90, -100, 110, 100), stops_projectiles=False)
+    grid, obs = combat_room(monkeypatch, [ghost], [
+        ("PunchingBagUnit", 400 if cast else 200, 0, {}),
+    ])
+    obs["hero"]["castAmmo"] = int(cast)
+    target = (obs["enemies"][0]["x"], 0)
+    assert not grid.walk_clear((0, 0), target)
+    assert HeuristicPolicy().act(obs)[1] == (CAST if cast else ATTACK)
+    _, obs = combat_room(monkeypatch, [ghost, rectangle(130, -100, 150, 100)], [
+        ("PunchingBagUnit", target[0], 0, {}),
+    ])
+    obs["hero"]["castAmmo"] = int(cast)
+    assert HeuristicPolicy().act(obs)[1] == IDLE
+
+
+@pytest.mark.parametrize("trap_x, expected_searches", [(5000, 1), (600, 12)])
+def test_trap_jitter_bounds_holds_and_preserves_unaffected_search(monkeypatch, trap_x, expected_searches):
+    grid, obs = combat_room(monkeypatch, [rectangle(300, -300, 400, 300)], [
+        ("PunchingBagUnit", 1000, 0, {}),
+    ])
+    calls = []
+
+    def pending(*args):
+        calls.append(args)
+        while True:
+            yield planner.SEARCH_PENDING
+
+    monkeypatch.setattr(grid, "combat_search", pending)
+    policy = HeuristicPolicy(infer_stalls=False)
+    holds = []
+    for step in range(12):
+        obs["traps"] = [dict(name="SpikeCube", x=trap_x, y=640 + 20 * (step % 2))]
+        policy.act(obs)
+        holds.append(policy.reflex_movement)
+    assert holds == [True] * 3 + [False] * 9
+    assert len(calls) == expected_searches
+
+
+@pytest.mark.parametrize("moving_endpoint", ["hero", "enemy"])
+def test_exhausted_search_does_not_poison_another_position_in_same_cell(monkeypatch, moving_endpoint):
+    grid, obs = combat_room(monkeypatch, [rectangle(190, -300, 212, 300)], [
+        ("PunchingBagUnit", 321, 0, {}),
+    ])
+    calls = []
+
+    def search(start, goal, *args):
+        calls.append((start, goal))
+        if start == (0, 0) and goal == (321, 0):
+            yield planner.SEARCH_PENDING
+            yield None
+        else:
+            yield [planner.Leg((0, -400)), planner.Leg((280, -180))]
+
+    monkeypatch.setattr(grid, "combat_search", search)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    if moving_endpoint == "hero":
+        obs["hero"]["x"] = 12
+    else:
+        obs["enemies"][0]["x"] = 309
+    policy.act(obs)  # the earlier search exhausts here
+    policy.act(obs)
+    assert len(calls) == 2
+    assert policy.reflex_movement
+
 
 def test_snap_tries_other_cells_when_nearest_is_disconnected():
     grid = planner.RoomGrid({"blocking_polygons": [], "gap_polygons": []})

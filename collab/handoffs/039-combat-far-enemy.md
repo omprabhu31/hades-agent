@@ -194,3 +194,88 @@ The full-log audit measured one sample above 25 ms, at frame 57849. The fixed bu
 - Ran `/opt/miniconda3/bin/conda run -n hades python -m scripts.validate_walk_planner runtime/logs/live029.jsonl runtime/logs/live030.jsonl --output runtime/reviewfix039/validator`. It reported 494/578 routed combat opportunities, 243/404 clear routes for blocked direct combat paths, 167/179 grounded combat door approaches, 123/123 confirmed exits in range across all rooms and zero dash-link plans. The counts matched the previous validator. Audit, replay and validator outputs are worktree-local.
 - Ran `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` (612 passed, 1 skipped), `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` (clean). The two gap cases, trap reflex case, U-pocket case and dataset-label comparison all failed on the `eaa0b9c` archive as expected. The baseline U-pocket search never recovered within 200 decisions after the forced timeout.
 - No disagreement with the review decisions. The game and saves were untouched. Live input timing and performance remain unverified.
+
+### Review fixes against `f6c7ab1`
+
+- The map exporter resolves inherited `Thing.StopsProjectiles` and `Life.ProjectilesAlwaysPenetrate` from the installed obstacle definitions. Combat sight skips projectile-passable polygons. Their walking footprints still apply. The new map field is additive and old maps use conservative wall sight. Rebuild the main checkout's maps with the [documented validator command](../../docs/knowledge/room_geometry.md#out-of-combat-planner) after merge. Observation layout v4 is unchanged.
+- Combat route simplification checks up to 400 shortcuts per decision. The approach holds for up to three decisions while a search is pending, then lets the heuristic, Unstick and Navigator act while the search continues or restarts. It keeps pending work through changes to zones outside the bounded search area. A completed failure caches the exact original positions and relevant zones, with separate keys for exact-edge and raster-only searches.
+- The default live heuristic runner warms the first available combat map and freezes the GC heap once at episode entry. New allocations remain eligible for collection, and the runner unfreezes on exit. The offline timing replay replicates that sequence.
+
+#### Offline verification
+
+The fixed-stride projection runs the teacher through Unstick and Navigator with
+logged hazards and the target held fixed. Every start reached 240 units with
+attack sight. Each cell shows decisions to arrival and final distance in world
+units. The last column shows stationary decisions before the first movement
+across all three strides, before and after. Both revisions used the same
+rebuilt maps.
+
+| Live032 start | 40 units/decision | 50 units/decision | 65 units/decision | Initial holds before → after |
+|---|---:|---:|---:|---:|
+| A_Combat11 56943 | 55 / 228.5 | 48 / 230.3 | 42 / 201.0 | 5 → 1 |
+| A_Combat11 57963 | 52 / 237.7 | 45 / 206.6 | 38 / 197.7 | 5 → 1 |
+| A_Combat11 58982 | 54 / 221.0 | 53 / 218.8 | 33 / 194.4 | 6 → 1 |
+| A_Combat15 17284 | 51 / 216.4 | 42 / 200.5 | 33 / 216.3 | 3 → 2 |
+| A_Combat15 17383 | 63 / 213.8 | 50 / 210.5 | 40 / 187.2 | 5 → 1 |
+| A_Combat15 17783 | 67 / 212.4 | 56 / 202.8 | 43 / 194.2 | 5 → 1 |
+| A_Combat15 18283 | 62 / 205.7 | 55 / 204.0 | 38 / 214.1 | 5 → 1 |
+| A_Combat15 18783 | 63 / 215.7 | 51 / 239.5 | 41 / 188.6 | 5 → 1 |
+| A_Combat15 19283 | 89 / 208.8 | 53 / 208.7 | 41 / 225.3 | 5 → 1 |
+
+All 27 projections used routed movement through to arrival. A_Combat11 had
+zero simulated wall collisions. The smallest distance from any issued 105-unit
+A_Combat11 route pulse to SpikeTrap 410102 was 112.02 units, outside the
+110-unit routing radius.
+
+The walk validator reported 494/578 routed combat opportunities, 243/404
+routed blocked clearances, 167/179 grounded combat door approaches, 123/123
+confirmed exits in range across all rooms and zero dash-link plans. Per-room
+counts matched the previous validator. Only timings differed in the summary.
+
+The override audit replays 53,715 combat decisions from the same 85,971-line
+live032 prefix. It classifies the selected target at the point where the
+approach policy has a melee or cast window. The cause comes from the exact
+polygons intersecting the attack segment in the rebuilt maps.
+
+| Cause | Eligible | Routed movement before → after | Search holds before → after |
+|---|---:|---:|---:|
+| Clear | 12,523 | 0 → 0 | 0 → 0 |
+| Pit only | 848 | 0 → 0 | 0 → 0 |
+| Projectile-passable obstacles only | 168 | 164 → 0 | 0 → 0 |
+| At least one projectile blocker | 359 | 292 → 304 | 23 → 9 |
+
+The 456 baseline movement overrides match the review total. Using exact
+segment intersections and resolved obstacle fields, the projectile-passable
+subset was 164, compared with the review's 174. All seven named obstacle
+definitions resolve as passable, including TartarusGhost01. There is no
+disagreement with the requested behaviour.
+
+Measured teacher decision cost for A_Combat11 (4,100 decisions per run):
+
+| Replay | GC | p95 (ms) | Max (ms) |
+|---|---|---:|---:|
+| Full log, baseline | Default | 3.747 | 37.928 |
+| Full log, updated | Default | 2.427 | 8.768 |
+| Full log, updated | Frozen after first map | 2.262 | 27.793 |
+| A_Combat11 only, updated | Default | 2.223 | 12.579 |
+| A_Combat11 only, updated | Frozen after map load | 2.226 | 8.531 |
+
+The frozen maximum was lower in the room-only replay and higher in the
+full-log replay. These wall-clock samples do not establish a reliable
+maximum-latency improvement from freezing. The 53,715 full-replay action
+labels had identical SHA-256 hashes under both GC settings
+(`f182f1c7ab1baa133c9827b2bf8911a52c6cde27c20d3deff27498fdd2f80134`).
+The BC dataset clock-independence regression also passed.
+
+Commands from the worktree, with audit helpers and outputs under ignored
+`runtime/projectile039/`:
+
+- `/opt/miniconda3/bin/conda run -n hades python -m scripts.validate_walk_planner runtime/logs/live029.jsonl runtime/logs/live030.jsonl --output runtime/projectile039/final/geometry`
+- `HADES_MAP_DIR=runtime/projectile039/final/geometry PYTHONPATH=. /opt/miniconda3/bin/conda run -n hades python runtime/projectile039/project.py` and the equivalent `project15.py <40|50|65> A_Combat15`.
+- `HADES_MAP_DIR=runtime/projectile039/final/geometry PYTHONPATH=. /opt/miniconda3/bin/conda run -n hades python runtime/projectile039/audit.py`, with `HADES_AUDIT_FREEZE=1` for the frozen heap and the optional `A_Combat11` argument for room-only timing. The baseline used the same flags and map inputs with `PYTHONPATH=runtime/projectile039/baseline` and ordinary GC.
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` returned 618 passed and 1 skipped. Seven targeted cases failed against the `f6c7ab1` archive as expected. One earlier full run overlapped the local map symlink swap and failed the 65-unit spawner test. Both spawner cases and the full suite passed after the maps settled.
+- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.
+
+The game, saves and main checkout's maps were untouched. The exporter read
+the installed obstacle data and the replays read archived logs. Live combat
+and input timing remain unverified.

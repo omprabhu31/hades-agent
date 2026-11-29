@@ -129,6 +129,11 @@ directory. The macro loads and caches prepared maps on demand. The
 validation command above to include the observed door anchors and dash links
 that the macro needs.
 
+Rebuild the main checkout's prepared maps after merging projectile clearance
+support. The validator command above adds the per-obstacle
+`stops_projectiles` flag. Older maps retain conservative wall behaviour until
+rebuilt.
+
 The planner uses 25-unit cells with 20 units of provisional hero clearance.
 Elevated polygons are excluded and ground-level attachments retain their
 blocking footprints. A visible door anchors the room orientation. An approach

@@ -162,6 +162,8 @@ def _sector_towards(origin: tuple[float, float], point: tuple[float, float]) -> 
 COMBAT_WALK_STEP = 50.0  # nominal travel before an observed walking pulse
 COMBAT_PLAN_EXPANSIONS = 384
 MAX_PENDING_SEARCHES = 4
+MAX_SEARCH_HOLDS = 3
+MAX_FAILED_SEARCHES = 32
 
 
 class CombatApproach:
@@ -170,9 +172,9 @@ class CombatApproach:
     def __init__(self) -> None:
         self._view = None
         self._failure_context = None
-        self._failure_zones = ()
-        self._failed_plans = set()
+        self._failed_plans = {}
         self._pending_plans = {}
+        self._search_holds = 0
         self._escape_key = None
         self._escape_failed = set()
         self._escape_exhausted = False
@@ -186,6 +188,7 @@ class CombatApproach:
 
     def interrupt(self) -> None:
         self._pending_plans.clear()
+        self._search_holds = 0
         self._route_key = None
         self._legs = ()
         self._retry = self._stalls = 0
@@ -294,30 +297,38 @@ class CombatApproach:
                     self._legs = ()
         if not self._legs and not inside_zone:
             plan_key = planner.cell_at(*start), planner.cell_at(*goal)
-            if zones != self._failure_zones:
-                self._failed_plans.clear()
-                self._pending_plans.clear()
-                self._failure_zones = zones
-            if plan_key in self._failed_plans:
+            relevant_zones = planner.search_zones(*plan_key, reach, zones)
+            search_context = reach, relevant_zones
+            # A search with zones uses exact edge clearance, so failures
+            # from that mode and the raster-only mode have separate keys.
+            failure_key = start, goal, search_context, bool(zones)
+            if failure_key in self._failed_plans:
                 return None
-            # Reuse work when the hero or enemy jitters within a cell.
-            # A few concurrent target cells cover an enemy crossing a seam.
+            # Reuse work through movement within a cell and changes to zones
+            # outside the bounded search. A few cells cover seam crossings.
             pending = self._pending_plans.get(plan_key)
-            if pending is None:
+            if pending is None or pending[0] != search_context:
+                self._pending_plans.pop(plan_key, None)
                 if len(self._pending_plans) == MAX_PENDING_SEARCHES:
                     del self._pending_plans[next(iter(self._pending_plans))]
                 search = grid.combat_search(start, goal, reach, zones, COMBAT_PLAN_EXPANSIONS)
-                pending = self._pending_plans[plan_key] = start, goal, search
-            origin, destination, search = pending
+                pending = self._pending_plans[plan_key] = search_context, failure_key, search
+            _, original_key, search = pending
+            origin, destination = original_key[:2]
             legs = next(search)
             if legs is planner.SEARCH_PENDING:
-                # Let the same search resume without walking the hero into
-                # the obstacle or losing the stride measured before the wait.
-                self._paused_stride = stride
-                return 0
+                if self._search_holds < MAX_SEARCH_HOLDS:
+                    self._search_holds += 1
+                    self._paused_stride = stride
+                    return 0
+                return None
             del self._pending_plans[plan_key]
             if legs is None:
-                self._failed_plans.add(plan_key)
+                # Exhaustion describes the original exact positions, even
+                # when the search was last resumed from the same cells.
+                if len(self._failed_plans) == MAX_FAILED_SEARCHES:
+                    del self._failed_plans[next(iter(self._failed_plans))]
+                self._failed_plans[original_key] = None
                 return None
             if (not legs or (goal != destination and (
                     math.dist(legs[-1].point, goal) > attack_range
@@ -327,6 +338,7 @@ class CombatApproach:
                         or not grid.zones_clear(start, legs[0].point, zones, escape=True, tight=True)))):
                 return None
             self._legs = legs
+            self._search_holds = 0
             self._pending_plans.clear()
 
         directions = tuple(combat_direction(sector) for sector in range(AIM_SECTORS))

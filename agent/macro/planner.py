@@ -26,7 +26,8 @@ LANE_LENGTH = {"SawTrap": 9999, "SpearTrap": 9999, "ArcherTrap": 9999, "DartTrap
 SPIKE_CUBE_RADIUS = 210.0
 SEARCH_PENDING = object()
 # A long route can spend more time checking shortcuts than expanding nodes.
-COMBAT_SHORTCUT_CHECKS = 48
+COMBAT_SHORTCUT_CHECKS = 400
+SEARCH_PAD = 32
 POLYGON_BIN = 250.0
 COVER = CELL / math.sqrt(2)  # cover the full cell, including its corners
 NEIGHBOURS = tuple((dx, dy, math.hypot(dx, dy) * CELL)
@@ -143,6 +144,26 @@ def segment_gap(a, b, c, d):
         return 0.0
     return min(walkgraph._segment_gap(a, c, d), walkgraph._segment_gap(b, c, d),
                walkgraph._segment_gap(c, a, b), walkgraph._segment_gap(d, a, b))
+
+
+def search_zones(start_cell, target_cell, radius, zones):
+    """Keep zones whose raster or buffer can reach the bounded search area."""
+    pad = max(SEARCH_PAD, math.ceil(radius / CELL) + 1)
+    lo = [(min(a, b) - pad) * CELL for a, b in zip(start_cell, target_cell)]
+    hi = [(max(a, b) + pad + 1) * CELL for a, b in zip(start_cell, target_cell)]
+    relevant = []
+    for zone in zones:
+        x, y, size, *end = zone
+        if len(end) == 2:
+            ex, ey = end
+            height = size
+        else:
+            ex, ey = x, y
+            height = size * end[0] if end else size
+        if (min(x, ex) - size - COVER <= hi[0] and max(x, ex) + size + COVER >= lo[0]
+                and min(y, ey) - height - COVER <= hi[1] and max(y, ey) + height + COVER >= lo[1]):
+            relevant.append(zone)
+    return tuple(relevant)
 
 
 def zone_gap(zone, a, b):
@@ -441,8 +462,10 @@ class RoomGrid:
                           door=False, tight=True, narrow=bool(zones), expansion_budget=expansion_budget)
 
     def attack_clear(self, start, target):
-        """Attack and cast lines can cross pits, but walls still occlude."""
-        return not self.solid.intersection(crossed_cells(start, target)) or self.dash_clear(start, target)
+        """Check attack and cast sight against projectile-blocking obstacles."""
+        return (not self.solid.intersection(crossed_cells(start, target))
+                or not any(item.get("stops_projectiles", True)
+                           for item in self._intersecting_polygons(start, target, kind="wall")))
 
     def _plan(self, start, target, radius, zones, *, allow_dash, approach, door, tight,
               narrow=False, expansion_budget=None):
@@ -576,9 +599,8 @@ class RoomGrid:
         # Bound exploration to the endpoints' area plus detour space. Missing
         # map boundaries and disconnected goals otherwise permit unbounded search.
         sx, sy = start_cell
-        pad = 32
-        x0, x1 = min(sx, tx) - pad, max(sx, tx) + pad
-        y0, y1 = min(sy, ty) - pad, max(sy, ty) + pad
+        x0, x1 = min(sx, tx) - SEARCH_PAD, max(sx, tx) + SEARCH_PAD
+        y0, y1 = min(sy, ty) - SEARCH_PAD, max(sy, ty) + SEARCH_PAD
         queue = [(0, heuristic(start_cell), 0, start_cell)]
         costs = {start_cell: (0, 0)}
         previous = {}
