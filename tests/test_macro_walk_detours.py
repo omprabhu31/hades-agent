@@ -2406,11 +2406,13 @@ def test_a_slow_load_or_a_screen_after_the_press_is_not_a_refused_door(monkeypat
     monkeypatch.setattr(ra.time, "monotonic", tick)
     monkeypatch.setattr(ra, "MAX_DOOR_FAILURES", 1)
     if after == "slow load":
-        # ~40 s of LoadScreen frames (well past 15 s), then the next room.
+        # 200 LoadScreen frames, ~20 s of the patched clock (past 15 s), then the next room.
         middle = [(i, {"screen": "LoadScreen", "screens": [], "doors": []}) for i in range(200)]
         tail = [(1000 + i, _door_scene("A_Combat05", 5, lit=False)) for i in range(50)]
     else:
-        middle = [(i, dict(_scene("A_Combat09", 4, ["Store"]), doors=[])) for i in range(5)]
+        # The Store stays open well past 15 s (Grok: five frames let the old
+        # wait see the next room and never reach the refused branch).
+        middle = [(i, dict(_scene("A_Combat09", 4, ["Store"]), doors=[])) for i in range(200)]
         tail = [(1000 + i, _door_scene("A_Combat05", 5, lit=False)) for i in range(50)]
     frames = [(-1, _door_scene("A_Combat09", 4))] + middle + tail
     _, printed = _run_loop_on(monkeypatch, tmp_path, frames,
