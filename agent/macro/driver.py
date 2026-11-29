@@ -45,6 +45,8 @@ TRAIL_FAIL_COOLDOWN = 10.0  # s: a trail leg that stalled is avoided this long, 
 # Door walks end within this distance of the door centre (live032: A_Combat09
 # refused presses at 182-213 units and took one at 129; the legacy walk used 120).
 DOOR_WALK_RADIUS = 120
+TALK_RADIUS = 60  # seek_conversation closes to this (live032: no prompt at 118, prompt at 55)
+TALK_RING = 65  # then tries points this far round the character
 # After a press that did not take the hero through (the run loop calls
 # take_door again in the same visit), only press from within this distance
 # (accepted at 129 in live032), so the route fallbacks run instead of a second
@@ -671,17 +673,34 @@ class Macro:
         with interact pressed meets him; the run loop then reads the dialogue.
         """
         deadline = time.monotonic() + timeout
+        best = math.inf
         while time.monotonic() < deadline:
             if self.obs().get("screens"):
                 return True
-            self.walk_to(x, y, radius=150, timeout=0.6)
+            self.walk_to(x, y, radius=TALK_RADIUS, timeout=0.6)
             self.interact()
             _wait(0.2)
             if self.obs().get("screens"):
                 return True
             hx, hy = self.hero_xy()
-            if hx is not None and math.hypot(x - hx, y - hy) <= 150:
+            if hx is None:
                 break
+            distance = math.hypot(x - hx, y - hy)
+            # Close enough, or no longer getting closer (blocked): try round him.
+            if distance <= TALK_RADIUS + 30 or distance > best - 10:
+                break
+            best = distance
+        # Live032 (A_Story01): Sisyphus showed no prompt from 118 units beside
+        # his boulder and the run stood 240 s; from 55 units on his other side
+        # the prompt showed and the dialogue opened. Try points round him.
+        hx, hy = self.hero_xy()
+        if hx is not None:
+            for px, py in ring_points(x, y, hx, hy, radius=TALK_RING, count=6):
+                if time.monotonic() >= deadline or self.obs().get("screens"):
+                    break
+                self.walk_to(px, py, radius=20, timeout=min(2.0, max(0.0, deadline - time.monotonic())))
+                self.interact()
+                _wait(0.3)
         return bool(self.obs().get("screens"))
 
     def _known_landing(self, hx: float, hy: float, x: float, y: float) -> bool:

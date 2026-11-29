@@ -2418,3 +2418,34 @@ def test_a_slow_load_or_a_screen_after_the_press_is_not_a_refused_door(monkeypat
     _, printed = _run_loop_on(monkeypatch, tmp_path, frames,
                               macro={"take_door": lambda budget=None, before_press=None: {"reward": "Boon"}})
     assert not any("refused" in line or "cannot use a door" in line for line in printed), printed
+
+
+def test_seek_conversation_closes_in_and_circles_until_the_prompt(monkeypatch):
+    # Live032 (A_Story01): the walk stopped 118 units from Sisyphus, beside
+    # his boulder, where no prompt showed; the old loop gave up at 150 units
+    # and the run stood 240 s. The prompt showed from 55 units on his far side.
+    import math
+    from agent.macro import driver
+    macro = Macro(None, None, None)
+    sis = (0.0, 0.0)
+    pos = [(118.0, 0.0)]
+    blocked_side = lambda p: p[0] > 40  # his boulder side: walking stops at 118, no prompt
+    opened = []
+    macro.obs = lambda: {"screens": ["Dialog"] if opened else [], "hero": dict(zip(("x", "y"), pos[-1]))}
+
+    def walk(x, y, radius=None, timeout=None, **_k):
+        # Walking straight at him stops at 118 (the boulder); points round
+        # him away from the boulder side are reachable.
+        if math.dist((x, y), sis) < 1 or blocked_side((x, y)):
+            return False
+        pos.append((x, y))
+        return True
+
+    def interact():
+        if math.dist(pos[-1], sis) <= 70 and not blocked_side(pos[-1]):
+            opened.append(True)
+
+    macro.walk_to = walk
+    macro.interact = interact
+    monkeypatch.setattr(driver, "_wait", lambda s: None)
+    assert macro.seek_conversation(*sis, timeout=5)
