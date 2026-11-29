@@ -1323,7 +1323,14 @@ class Macro:
         # After all fallbacks, press from up to DOOR_LAST_RESORT; a press that
         # changes nothing is counted by the run loop, and a screen it opens is
         # handled there.
-        reach = (None not in here and math.dist(here, (door["x"], door["y"])) <= DOOR_LAST_RESORT)
+        # Only for region exits (review of 0d99100: a far press elsewhere can
+        # open a nearby well or Pool instead). The stairs out of A_PostBoss01
+        # report "Story" (their next room has no reward type), so the room
+        # name counts as well as the BiomeExit label.
+        room_name = (self.obs().get("room") or {}).get("name") or ""
+        region_exit = door.get("reward") == "BiomeExit" or "PostBoss" in room_name
+        reach = (region_exit and None not in here
+                 and math.dist(here, (door["x"], door["y"])) <= DOOR_LAST_RESORT)
         if ((door_in_range(here, (door["x"], door["y"])) or reach)
                 and (deadline is None or time.monotonic() < deadline)):
             if before_press is not None:
