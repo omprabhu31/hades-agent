@@ -2618,3 +2618,24 @@ def test_a_story_room_that_never_unlocks_stops_the_run(monkeypatch, tmp_path):
                                      "hero_xy": lambda: (0.0, 0.0)})
     assert len(calls) == ra.MAX_STORY_APPROACHES
     assert any("exit still locked" in line for line in printed), printed
+
+
+def test_walk_holds_back_from_a_mapped_river_with_frames_in_flight(monkeypatch):
+    from agent.macro import planner
+
+    macro, state = _plate_world(monkeypatch, speed=1, rate=540, captures_every=1 / 60,
+                                transport=0.034, plate=(0, 0), traps=False)
+    grid = planner.RoomGrid({
+        "room": "B_Test", "blocking_polygons": [], "gap_polygons": [],
+        "lava_polygons": [{"id": 1, "vertices": [(170, -500), (500, -500), (500, 500), (170, 500)]}],
+    })
+    snapshot = macro._snapshot
+
+    def in_asphodel():
+        obs, frame, speed, captured = snapshot()
+        return {**obs, "room": {"name": "B_Test"}}, frame, speed, captured
+
+    macro._snapshot = in_asphodel
+    macro._geometry_view = lambda obs: (grid, None)
+    assert not macro.walk_to(700, 0, radius=30, timeout=1)
+    assert 25 < max(x for _, x, _ in state["trail"]) < 170

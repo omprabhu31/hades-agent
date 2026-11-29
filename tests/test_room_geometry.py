@@ -64,8 +64,9 @@ def test_placements_read_coordinates_angle_scale_and_overrides(horizontal, verti
     assert wall == geometry.Placement(
         123, "DummyWall", 40, 96, points, 2, 90, True,
         flip_horizontal=horizontal, flip_vertical=vertical, offset_z=25.5, attach_to_id=124,
+        groups=("Dummy group", ""),
     )
-    assert decal == geometry.Placement(124, "DummyDecal", 40, 96, (), 1, 0, False)
+    assert decal == geometry.Placement(124, "DummyDecal", 40, 96, (), 1, 0, False, groups=("Dummy group", ""))
     vertices = geometry.world_polygon(wall, {"RotateGeometry": True, "Scale": 0.5})
     for actual, target in zip(vertices, expected, strict=True):
         assert actual == pytest.approx(target)

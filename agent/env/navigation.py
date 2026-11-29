@@ -87,6 +87,113 @@ COMBAT_GUARD_STEP = 105.0
 GUARD_MARGIN = walkgraph.TRAP_MARGIN  # trap zones carry this margin over the true trigger
 
 
+class LavaView:
+    """Visible lava footprints in world coordinates for one observation."""
+
+    def __init__(self, obs, grid=None, mirror=None):
+        self.grid = grid
+        self.mirror = mirror
+        mapped_ids = grid.lava_ids if grid else ()
+        self.centres = [(row["x"], row["y"]) for row in planner.visible_lava(obs)
+                        if row.get("id") not in mapped_ids]
+
+    def intervals(self, start, end, *, live_only=False, live_margin=0):
+        intervals = []
+        if self.grid and not live_only:
+            intervals.extend(self.grid.lava_intervals(planner.transform(start, self.mirror),
+                                                       planner.transform(end, self.mirror)))
+        # A bridge row without a map gives a centre but no scale or orientation.
+        # Keep the existing conservative radius for these unmatched tiles.
+        radius = walkgraph._LAVA_CLEARANCE + live_margin
+        dx, dy = end[0] - start[0], end[1] - start[1]
+        length_sq = dx * dx + dy * dy
+        for x, y in self.centres:
+            sx, sy = start[0] - x, start[1] - y
+            offset = sx * sx + sy * sy - radius * radius
+            if not length_sq:
+                if offset <= 0:
+                    intervals.append((0.0, 1.0))
+                continue
+            along = sx * dx + sy * dy
+            discriminant = along * along - length_sq * offset
+            if discriminant >= 0:
+                width = math.sqrt(discriminant)
+                entry = max(0.0, (-along - width) / length_sq)
+                exit = min(1.0, (-along + width) / length_sq)
+                if entry <= exit:
+                    intervals.append((entry, exit))
+        merged = []
+        for entry, exit in sorted(intervals):
+            if merged and entry <= merged[-1][1] + 1e-8:
+                merged[-1] = merged[-1][0], max(merged[-1][1], exit)
+            else:
+                merged.append((entry, exit))
+        return merged
+
+    @staticmethod
+    def end(start, move, reach):
+        dx, dy = combat_direction(move - 1)
+        return start[0] + dx * reach, start[1] + dy * reach
+
+    def terrain_clear(self, start, end):
+        return not self.grid or self.grid.terrain_step_clear(
+            planner.transform(start, self.mirror), planner.transform(end, self.mirror), include_lava=False)
+
+    def landing_span(self, start, move, distance):
+        near = self.end(start, move, distance * planner.LAVA_DASH_FRACTIONS[0])
+        far = self.end(start, move, distance * planner.LAVA_DASH_FRACTIONS[-1])
+        return near, far
+
+    def landing_clear(self, near, far):
+        if self.intervals(near, far, live_only=True, live_margin=planner.HERO_RADIUS):
+            return False
+        return not self.grid or self.grid.lava_clearance(
+            planner.transform(near, self.mirror), planner.transform(far, self.mirror),
+            planner.HERO_RADIUS) >= planner.HERO_RADIUS
+
+    def dash_clear(self, start, move, distance):
+        near, far = self.landing_span(start, move, distance)
+        if not self.grid:
+            return not self.intervals(start, far) and self.landing_clear(near, far)
+        return (not self.intervals(near, far, live_only=True, live_margin=planner.HERO_RADIUS)
+                and self.grid.lava_dash_clear(*(planner.transform(point, self.mirror)
+                                                for point in (start, near, far))))
+
+    def walk_move(self, start, move, reach, *, zones=()):
+        if self.intervals(start, start):
+            escape = self.escape(start, reach, zones=zones)
+            return escape[1] if escape else move
+        return 0 if move and self.intervals(start, self.end(start, move, reach)) else move
+
+    def escapes(self, start, reach, *, zones=()):
+        """Shortest exits whose next pulse clears visible hazards."""
+        search = 2400.0
+        choices = []
+        for move in range(1, AIM_SECTORS + 1):
+            end = self.end(start, move, search)
+            intervals = self.intervals(start, end)
+            if not intervals or intervals[0][0] != 0 or intervals[0][1] == 1:
+                continue
+            distance = intervals[0][1] * search
+            if len(intervals) > 1 and intervals[1][0] * search <= max(distance + 5, reach):
+                continue
+            exit_point = self.end(start, move, distance + 5)
+            pulse = self.end(start, move, reach)
+            if (self.terrain_clear(start, exit_point)
+                    and planner.RoomGrid.zones_clear(start, pulse, zones, escape=True, tight=True)):
+                choices.append((distance, move))
+        return sorted(choices)
+
+    def escape(self, start, reach, *, zones=()):
+        return next(iter(self.escapes(start, reach, zones=zones)), None)
+
+
+def lava_escape_zones(obs):
+    """Visible triggers and blast ellipses shared by decision and input guards."""
+    return [*((x, y, r - GUARD_MARGIN) for x, y, r in walkgraph.trap_zones(obs)),
+            *planner.fuse_zones(obs), *planner._walk_obstacles(obs)]
+
+
 def _keep_off_traps(move: int, position: tuple[float, float], zones: list, exit_state: dict | None = None,
                     last_step: float | None = None, step: float = SAFE_STEP, *, preserve_safe=False) -> int:
     """Last check before input: a walk never ends a step inside an armed
@@ -204,7 +311,7 @@ class CombatApproach:
             self._view = None
             return visit, None, (False, None)
         previous = self._view[2] if self._view and self._view[:2] == (visit, grid) else None
-        alignment = grid.alignment(obs.get("doors") or (), previous)
+        alignment = grid.alignment(obs.get("doors") or (), previous, breakables=obs.get("breakables") or ())
         self._view = visit, grid, alignment
         return self._view
 
@@ -296,7 +403,7 @@ class CombatApproach:
                     self._legs[0].point, previous, start) <= planner.WAYPOINT_RADIUS:
                 self._legs = self._legs[1:]
             if self._legs:
-                waypoint = self._legs[0].point
+                waypoint = self._legs[0].takeoff or self._legs[0].point
                 # A fixed pulse can lose sight of a nearby waypoint at a
                 # corner. Keep it while guarded steering tries to reconnect.
                 corner = (planner.cell_at(*start) in grid.cells
@@ -317,7 +424,7 @@ class CombatApproach:
                 return (grid.terrain_step_clear(start, point)
                         and grid.zones_clear(start, point, zones, escape=True, tight=True))
 
-            reverse = bool(pending and (pending[3] or (start_cell != root_cell and not can_join(origin))))
+            reverse = bool(not grid.lava_ids and pending and (pending[3] or (start_cell != root_cell and not can_join(origin))))
             search_context = reach, planner.search_zones(root_cell, plan_key, reach, zones)
             if (pending is None or pending[0] != search_context or pending[3] != reverse
                     or max(abs(a - b) for a, b in zip(start_cell, root_cell)) >= planner.SEARCH_PAD):
@@ -357,7 +464,7 @@ class CombatApproach:
                     math.dist(legs[-1].point, goal) > attack_range
                     or not grid.attack_clear(legs[-1].point, goal))):
                 return None
-            if (reverse or start != origin) and not can_join(legs[0].point):
+            if (reverse or start != origin) and not can_join(legs[0].takeoff or legs[0].point):
                 if reverse or not can_join(origin):
                     return None
                 legs = [planner.Leg(origin), *legs]
@@ -391,10 +498,24 @@ class CombatApproach:
 
         # A fixed-length pulse can overshoot a nearby centre. Look through
         # that waypoint when the next leg is already visible and safe.
-        waypoint = self._legs[0].point
+        leg = self._legs[0]
+        waypoint = leg.takeoff or leg.point
+        if leg.takeoff is not None and math.dist(start, waypoint) <= planner.DASH_RADIUS:
+            origin, landing = (planner.transform(point, mirror) for point in (waypoint, leg.point))
+            move = min(range(1, AIM_SECTORS + 1),
+                       key=lambda choice: math.dist(LavaView.end(origin, choice, planner.LAVA_DASH_DISTANCE),
+                                                    landing))
+            view = LavaView(obs, grid, mirror)
+            far = planner.transform(view.end(position, move, planner.LAVA_DASH_DISTANCE *
+                                             planner.LAVA_DASH_FRACTIONS[-1]), mirror)
+            if view.dash_clear(position, move, planner.LAVA_DASH_DISTANCE) and grid.zones_clear(
+                    start, far, zones, escape=True, tight=True):
+                return move, DASH
         skip = 0
         narrow = planner.cell_at(*waypoint) in grid.cells or planner.cell_at(*start) in grid.cells
         for i, leg in enumerate(self._legs[1:], 1):
+            if self._legs[i - 1].takeoff is not None or leg.takeoff is not None:
+                break
             if narrow:
                 clear = (grid.terrain_step_clear(start, leg.point)
                          and grid.zones_clear(start, leg.point, zones, tight=True))
@@ -480,6 +601,7 @@ class Navigator:
         self._stalls = 0
         self._failed_anchors: set = set()
         self._exit_state: dict = {}  # a certified way off a trap zone, kept while it holds
+        self._lava_alignment = CombatApproach()
         self._next_gap_dash = -1
         self._route_from_trail = False
         self._route_anchor: tuple[float, float] = (0.0, 0.0)
@@ -504,6 +626,10 @@ class Navigator:
         if frame is None:
             frame = 0 if self._last_frame is None else self._last_frame + DEFAULT_FRAME_STEP
         position = (float(x), float(y))
+        lava = None
+        if room.startswith("B_") or any(planner.visible_lava(obs)):
+            _, grid, (aligned, mirror) = self._lava_alignment.terrain_view(obs)
+            lava = LavaView(obs, grid if aligned else None, mirror)
         hp = visible_hud(obs).get("hp")
         hurt = hp is not None and self._last_hp is not None and hp < self._last_hp
         edges = self._graphs.setdefault(room, {})
@@ -560,7 +686,8 @@ class Navigator:
                 route = self._plan(edges, position, sector, blocked, self._trails.get(self._room) or [])
                 if not route:
                     self._suppress = SUPPRESS_DECISIONS  # no route: do not search again every decision
-                    dash = self._gap_dash(edges, position, sector, blocked, frame)
+                    dash = (None if lava is not None
+                            else self._gap_dash(edges, position, sector, blocked, frame))
                     if dash is not None:
                         self.rerouted = True
                         self._exit_state.clear()
@@ -575,7 +702,16 @@ class Navigator:
                     self._route, self._route_intent, self._last_waypoint = route, sector, position
                     self._stalls = 0  # the detour's own stalls count from here
                     applied = _sector_towards(position, route[0]) + 1
-        if button != DASH:
+        wet_walk = lava is not None and button != DASH and lava.intervals(position, position)
+        if wet_walk and (applied or paused):
+            choices = lava.escapes(position, COMBAT_GUARD_STEP, zones=lava_escape_zones(obs))
+            if choices and applied not in {move for _, move in choices}:
+                applied = choices[0][1]
+            elif not choices and applied:
+                # Use the requested backtrack when the geometry has no exit,
+                # subject to the existing trap and fuse checks below.
+                wet_walk = False
+        if button != DASH and not wet_walk:
             last_step = None if self._last_position is None else math.dist(position, self._last_position)
             guarded = _keep_off_traps(applied, position, walkgraph.trap_zones(obs), self._exit_state,
                                       last_step, step=COMBAT_GUARD_STEP, preserve_safe=approach_pulse)
@@ -592,6 +728,25 @@ class Navigator:
                     applied = 0
         else:
             self._exit_state.clear()  # a dash moves him far: a kept way out no longer applies (review 028)
+        if lava is not None and applied:
+            reach = (planner.LAVA_DASH_DISTANCE * planner.LAVA_DASH_FRACTIONS[-1]
+                     if button == DASH else COMBAT_GUARD_STEP)
+            end = lava.end(position, applied, reach)
+            if button == DASH and (lava.intervals(position, end) or not lava.landing_clear(
+                    *lava.landing_span(position, applied, planner.LAVA_DASH_DISTANCE))):
+                mapped = lava.grid is not None and bool(lava.grid.lava_ids)
+                dry_start = not lava.intervals(position, position)
+                if ((mapped or dry_start)
+                        and not (lava.dash_clear(position, applied, planner.LAVA_DASH_DISTANCE)
+                                 and planner.RoomGrid.zones_clear(position, end, lava_escape_zones(obs),
+                                                                 escape=True, tight=True))):
+                    escape = (lava.escape(position, COMBAT_GUARD_STEP, zones=lava_escape_zones(obs))
+                              if not dry_start else None)
+                    applied, button = escape[1] if escape else 0, IDLE
+                    self._route = []
+            elif not wet_walk and not lava.intervals(position, position) and lava.intervals(position, end):
+                applied = 0
+                self._route = []
         self.rerouted = applied != intent
         if button != IDLE:
             self._lock_until = frame + LOCK_FRAMES
@@ -601,7 +756,7 @@ class Navigator:
         self._last_intent = intent
         self._last_move = 0 if button == DASH else applied
         out = action.copy()
-        out[0] = applied
+        out[0], out[1] = applied, button
         return out
 
     def _gap_dash(self, edges: dict, position: tuple[float, float], sector: int, blocked, frame: int) -> int | None:

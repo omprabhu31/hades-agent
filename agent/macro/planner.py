@@ -19,6 +19,13 @@ HERO_RADIUS = 20.0  # provisional XY clearance, in bridge world units
 POT_RADIUS = 55.0  # same lateral clearance used by blocking_pot
 WAYPOINT_RADIUS = 15.0
 START_SNAP_CELLS = 4
+LAVA_DASH_DISTANCE = 300.0
+# Live032's Asphodel dash samples displaced 259–387 units over 0.25 s.
+# Allow extra room for timing, shortened travel and post-dash drift.
+LAVA_DASH_FRACTIONS = (0.75, 1.0, 1.4)
+# At 540 units/s this allows about half a second of exposure before pulse delays.
+# Lava checks every 0.19 s and ramps consecutive damage within 0.8 s.
+MAX_LAVA_WALK = 250.0
 DASH_RADIUS = 20.0
 DOOR_MESH_RADIUS = 50.0  # Tartarus front meshes measured 21.5–39.4 units from the anchor
 LANE_WIDTH = 75.0  # planning buffer around a drawn firing axis
@@ -38,6 +45,7 @@ NEIGHBOURS = tuple((dx, dy, math.hypot(dx, dy) * CELL)
 class Leg:
     point: tuple[float, float]
     takeoff: tuple[float, float] | None = None
+    lava_walk: bool = False
 
 
 def cell_at(x, y):
@@ -50,6 +58,40 @@ def centre(cell):
 
 def crossed_cells(a, b):
     return walkgraph.cells_on_segment(a, b, CELL)
+
+
+LAVA_TYPES = {"LavaTile", "LavaTileTriangle01", "LavaTileTriangle02"}
+
+
+def is_lava_tile(row):
+    return row.get("name") in LAVA_TYPES and not row.get("disabled")
+
+
+def visible_lava(obs):
+    for key in ("traps", "breakables", "enemies"):
+        for row in obs.get(key) or ():
+            if is_lava_tile(row) and row.get("x") is not None and row.get("y") is not None:
+                yield row
+
+
+def convex_interval(start, end, vertices):
+    """Clip a segment to a convex tile, returning entry and exit fractions."""
+    area = sum(a[0] * b[1] - a[1] * b[0] for a, b in zip(vertices[-1:] + vertices[:-1], vertices))
+    sign = 1 if area > 0 else -1
+    entry, exit = 0.0, 1.0
+    for a, b in zip(vertices[-1:] + vertices[:-1], vertices):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        first = sign * (dx * (start[1] - a[1]) - dy * (start[0] - a[0]))
+        last = sign * (dx * (end[1] - a[1]) - dy * (end[0] - a[0]))
+        if first < 0 and last < 0:
+            return None
+        if first < 0:
+            entry = max(entry, first / (first - last))
+        elif last < 0:
+            exit = min(exit, first / (first - last))
+        if entry > exit:
+            return None
+    return entry, exit
 
 
 def live_zones(obs):
@@ -255,9 +297,13 @@ class RoomGrid:
     def __init__(self, geometry):
         self.geometry = geometry
         self.anchors = {int(key): xy for key, xy in geometry.get("anchors", {}).items()}
-        self.polygons = [item["vertices"] for key in ("blocking_polygons", "gap_polygons")
-                         for item in geometry[key]]
-        self._polygons = [item for key in ("blocking_polygons", "gap_polygons") for item in geometry[key]]
+        self.boat_interactions = {int(key): row for key, row in geometry.get("boat_interactions", {}).items()}
+        self.landmarks = {int(key): row for key, row in geometry.get("landmarks", {}).items()}
+        self._polygons = [*geometry["blocking_polygons"], *geometry["gap_polygons"],
+                          *geometry.get("lava_polygons", ())]
+        self.polygons = [item["vertices"] for item in self._polygons]
+        self._lava_start = len(geometry["blocking_polygons"]) + len(geometry["gap_polygons"])
+        self.lava_ids = {item["id"] for item in geometry.get("lava_polygons", ()) if "id" in item}
         self._bounds = []
         self._polygon_bins = defaultdict(list)
         for i, item in enumerate(self._polygons):
@@ -276,6 +322,7 @@ class RoomGrid:
             self.cells, self.solid = self._raster()
         self.dashes = ()
         self._terrain_edges = {}
+        self._lava_links = {}
         self._door_meshes = [item for item in geometry["blocking_polygons"]
                              if "door" in item.get("kind", "").lower() and "position" in item]
 
@@ -283,9 +330,22 @@ class RoomGrid:
         return {"parameters": [CELL, HERO_RADIUS],
                 "clearance": pack_cells(self.cells), "solid": pack_cells(self.solid)}
 
-    def alignment(self, doors, previous=None):
+    @property
+    def after_wrapping(self):
+        if not hasattr(self, "_after_wrapping"):
+            geometry = self.geometry.get("after_wrapping")
+            self._after_wrapping = RoomGrid(geometry) if geometry else self
+        return self._after_wrapping
+
+    def alignment(self, doors, previous=None, *, breakables=()):
         """Return (aligned, mirror sum). Retain a known orientation through missing anchors."""
-        anchors = [(row["x"], self.anchors[row["id"]][0]) for row in doors
+        pots = []
+        for row in breakables:
+            name, x, y = self.landmarks.get(row.get("id"), (None, None, None))
+            if (name is not None and name == row.get("name") and row.get("x") is not None
+                    and row.get("y") is not None and abs(row["y"] - y) <= 0.06):
+                pots.append((row["x"], x))
+        anchors = pots or [(row["x"], self.anchors[row["id"]][0]) for row in doors
                    if row.get("id") in self.anchors and row.get("x") is not None and row.get("y") is not None
                    and abs(row["y"] - self.anchors[row["id"]][1]) <= 0.06]
         if anchors and all(abs(seen - stored) <= 0.06 for seen, stored in anchors):
@@ -294,6 +354,14 @@ class RoomGrid:
         if sums and max(sums) - min(sums) <= 0.12:
             return True, sum(sums) / len(sums)
         return previous or (False, None)
+
+    def lava_intervals(self, start, end):
+        if self._lava_start == len(self._polygons):
+            return
+        for item in self._intersecting_polygons(start, end, kind="lava"):
+            interval = convex_interval(start, end, item["vertices"])
+            if interval is not None:
+                yield interval
 
     def _raster(self):
         cells = set()
@@ -338,10 +406,11 @@ class RoomGrid:
             return True
         if ignored is None:
             ignored = self.target_meshes(target, door=door)
-        return all(id(item) in ignored for item in self._intersecting_polygons(start, target))
+        return all(id(item) in ignored for item in self._intersecting_polygons(start, target, kind="physical"))
 
     def arrived(self, start, target, radius, *, door=False):
-        return math.dist(start, target) <= radius and self.has_sight(start, target, door=door)
+        return (math.dist(start, target) <= radius and self.has_sight(start, target, door=door)
+                and not any(self.lava_intervals(start, start)))
 
     def walk_clear(self, start, end, zones=(), *, escape=False, tight=False):
         cells = crossed_cells(start, end)
@@ -377,11 +446,11 @@ class RoomGrid:
         return (not any(self._intersecting_polygons(start, end))
                 and self.zones_clear(start, end, zones))
 
-    def terrain_step_clear(self, start, end):
+    def terrain_step_clear(self, start, end, *, include_lava=True):
         """Check a hero-width pulse, allowing outward motion from initial overlap."""
         if not self.cells.intersection(crossed_cells(start, end)):
             return True
-        if any(self._intersecting_polygons(start, end)):
+        if any(self._intersecting_polygons(start, end, kind=None if include_lava else "physical")):
             return False
         left, right = sorted((start[0], end[0]))
         top, bottom = sorted((start[1], end[1]))
@@ -390,6 +459,8 @@ class RoomGrid:
         candidates = {i for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)
                       for i in self._polygon_bins.get((x, y), ())}
         for i in candidates:
+            if not include_lava and i >= self._lava_start:
+                continue
             px0, px1, py0, py1 = self._bounds[i]
             if (px1 < left - HERO_RADIUS or px0 > right + HERO_RADIUS
                     or py1 < top - HERO_RADIUS or py0 > bottom + HERO_RADIUS):
@@ -421,7 +492,10 @@ class RoomGrid:
         ax, ay = a
         bx, by = b
         for i in candidates:
-            if kind == "wall" and i >= self._blocker_count or kind == "gap" and i < self._blocker_count:
+            if (kind == "wall" and i >= self._blocker_count
+                    or kind == "gap" and not self._blocker_count <= i < self._lava_start
+                    or kind == "physical" and i >= self._lava_start
+                    or kind == "lava" and i < self._lava_start):
                 continue
             left, right, top, bottom = self._bounds[i]
             if max(ax, bx) < left or min(ax, bx) > right or max(ay, by) < top or min(ay, by) > bottom:
@@ -464,20 +538,116 @@ class RoomGrid:
                 return True
         return False
 
+    def lava_clearance(self, start, end, limit):
+        """Distance from the landing segment to lava, capped at limit."""
+        left, right = sorted((start[0], end[0]))
+        top, bottom = sorted((start[1], end[1]))
+        x0, y0 = (math.floor(v / POLYGON_BIN) for v in (left - limit, top - limit))
+        x1, y1 = (math.floor(v / POLYGON_BIN) for v in (right + limit, bottom + limit))
+        candidates = {i for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)
+                      for i in self._polygon_bins.get((x, y), ()) if i >= self._lava_start}
+        if any(self.lava_intervals(start, end)):
+            return 0.0
+        for i in candidates:
+            px0, px1, py0, py1 = self._bounds[i]
+            if px1 < left - limit or px0 > right + limit or py1 < top - limit or py0 > bottom + limit:
+                continue
+            vertices = self.polygons[i]
+            limit = min(limit, *(segment_gap(start, end, a, b)
+                                 for a, b in zip(vertices[-1:] + vertices[:-1], vertices)))
+        return limit
+
+    def lava_dash_clear(self, start, near, far, zones=()):
+        """Validate the entire landing interval and the physical dash corridor."""
+        return (self.lava_clearance(near, far, HERO_RADIUS) >= HERO_RADIUS
+                and self.terrain_step_clear(near, far, include_lava=False)
+                and self.terrain_step_clear(start, far, include_lava=False)
+                and self.zones_clear(start, far, zones, escape=True, tight=True))
+
+    def _lava_crossings(self, cell, walking):
+        """Eight controller headings from a dry grid point."""
+        key = cell, walking
+        if key in self._lava_links:
+            return self._lava_links[key]
+        from agent.env.navigation import combat_direction
+
+        start = centre(cell)
+        links = []
+        if any(self.lava_intervals(start, start)):
+            self._lava_links[key] = links
+            return links
+        max_reach = 600 if walking else LAVA_DASH_DISTANCE * LAVA_DASH_FRACTIONS[0]
+        if not any(left - max_reach <= start[0] <= right + max_reach
+                   and top - max_reach <= start[1] <= bottom + max_reach
+                   for left, right, top, bottom in self._bounds[self._lava_start:]):
+            return links
+        for sector in range(8):
+            dx, dy = combat_direction(sector)
+            reach = 600 if walking else LAVA_DASH_DISTANCE * LAVA_DASH_FRACTIONS[-1]
+            far = start[0] + dx * reach, start[1] + dy * reach
+            intervals = tuple(self.lava_intervals(start, far))
+            if not intervals:
+                continue
+            width = (max(b for _, b in intervals) - min(a for a, _ in intervals)) * reach
+            if walking:
+                if width > MAX_LAVA_WALK:
+                    continue
+                # Find the first grid cell comfortably clear of the far bank.
+                distance = max(b for _, b in intervals) * reach + CELL
+                while distance <= reach:
+                    end = start[0] + dx * distance, start[1] + dy * distance
+                    if cell_at(*end) not in self.cells:
+                        break
+                    distance += CELL
+                else:
+                    continue
+                if not self.terrain_step_clear(start, end, include_lava=False):
+                    continue
+            else:
+                near = (start[0] + dx * LAVA_DASH_DISTANCE * LAVA_DASH_FRACTIONS[0],
+                        start[1] + dy * LAVA_DASH_DISTANCE * LAVA_DASH_FRACTIONS[0])
+                if not self.lava_dash_clear(start, near, far):
+                    continue
+                end = start[0] + dx * LAVA_DASH_DISTANCE, start[1] + dy * LAVA_DASH_DISTANCE
+                # Prefer routes whose full landing span sits deeper on the bank.
+                width += 2 * HERO_RADIUS - self.lava_clearance(near, far, 2 * HERO_RADIUS)
+            landing = cell_at(*end)
+            if self.walk_clear(end, centre(landing)):
+                links.append((landing, Leg(end, start, walking), width, end if walking else far))
+        self._lava_links[key] = links
+        return links
+
     def plan(self, start, target, radius, zones=(), *, allow_dash=True, approach=False, door=False,
-             tight=False):
+             tight=False, lava_crossing=False, goal_ok=None):
         """Plan to a free point in range with sight of the interaction target."""
-        options = dict(allow_dash=allow_dash, approach=approach, door=door, tight=tight)
+        options = dict(allow_dash=allow_dash, approach=approach, door=door, tight=tight, goal_ok=goal_ok)
         legs = next(self._plan(start, target, radius, zones, **options))
         if legs is None and tight and zones:
             legs = next(self._plan(start, target, radius, zones, narrow=True, **options))
+        if legs is None and lava_crossing and self.lava_ids:
+            for crossing in ("dash", "mixed"):
+                legs = next(self._plan(start, target, radius, zones, crossing=crossing, **options))
+                if legs is not None:
+                    break
         return legs
 
     def combat_search(self, start, target, radius, zones, expansion_budget, *, reverse=False):
         """Yield after each slice. A reverse search accepts the latest hero position via send()."""
-        return self._plan(start, target, radius, zones, allow_dash=False, approach=True,
-                          door=False, tight=True, narrow=bool(zones), expansion_budget=expansion_budget,
-                          reverse=reverse)
+        options = dict(allow_dash=False, approach=True, door=False, tight=True,
+                       expansion_budget=expansion_budget)
+        dry = self._plan(start, target, radius, zones, narrow=bool(zones), reverse=reverse, **options)
+        if not self.lava_ids or reverse:
+            return dry
+
+        def search():
+            for legs in dry:
+                if legs is not None:
+                    yield legs
+                    if legs is not SEARCH_PENDING:
+                        return
+            yield from self._plan(start, target, radius, zones, crossing="dash", **options)
+
+        return search()
 
     def attack_clear(self, start, target):
         """Check attack and cast sight against projectile-blocking obstacles."""
@@ -486,7 +656,7 @@ class RoomGrid:
                            for item in self._intersecting_polygons(start, target, kind="wall")))
 
     def _plan(self, start, target, radius, zones, *, allow_dash, approach, door, tight,
-              narrow=False, expansion_budget=None, reverse=False):
+              narrow=False, expansion_budget=None, reverse=False, crossing=None, goal_ok=None):
         combat = expansion_budget is not None
         if not self.cells:
             yield None
@@ -498,7 +668,8 @@ class RoomGrid:
                 return self.attack_clear(point, target)
             return self.has_sight(point, target, ignored=ignored)
 
-        if math.dist(start, target) <= radius and visible(start):
+        if ((goal_ok is None or goal_ok(start)) and math.dist(start, target) <= radius and visible(start)
+                and not any(self.lava_intervals(start, start))):
             yield []
             return
         start_cell = cell_at(*start)
@@ -552,7 +723,7 @@ class RoomGrid:
                        else all(free(cell) for cell in crossed_cells(a, b)))
             return terrain and (not tight or self.zones_clear(a, b, zones, tight=True))
 
-        if clear(start, target):
+        if (goal_ok is None or goal_ok(target)) and clear(start, target):
             yield [Leg(target)]
             return
 
@@ -561,6 +732,7 @@ class RoomGrid:
             tx, ty = target_cell
             return {cell for i in range(tx - span, tx + span + 1) for j in range(ty - span, ty + span + 1)
                     if math.dist(centre(cell := (i, j)), target) <= radius and endpoint_free(cell)
+                    and (goal_ok is None or goal_ok(centre(cell)))
                     and (visible(centre(cell)) if approach else clear(centre(cell), target))}
 
         if reverse:
@@ -590,10 +762,11 @@ class RoomGrid:
                 yield None
                 return
             first = entries[0]
-            if math.dist(first, target) <= radius and visible(first):
+            if ((goal_ok is None or goal_ok(first)) and math.dist(first, target) <= radius
+                    and visible(first)):
                 yield [Leg(first)]
                 return
-            if clear(first, target):
+            if (goal_ok is None or goal_ok(target)) and clear(first, target):
                 yield [Leg(first), Leg(target)]
                 return
 
@@ -634,7 +807,7 @@ class RoomGrid:
         if entries:
             queue.clear()
             for rank, point in enumerate(entries):
-                rank = 0 if combat else rank
+                rank = 0 if combat or crossing else rank
                 nxt = cell_at(*point)
                 distance = math.dist(start, point)
                 costs[nxt] = rank, distance
@@ -681,17 +854,43 @@ class RoomGrid:
                     if (cell in near_dynamic or nxt in near_dynamic) and not self.zones_clear(
                             centre(cell), centre(nxt), zones, tight=True):
                         continue
-                options.append((nxt, distance, None))
+                options.append((nxt, distance, None, 0))
             for nxt, a, b in dash_links.get(cell, ()):
                 # Charge an extra walk-equivalent distance for the risk of a dash.
                 if cell != start_cell or clear(start, a):
-                    options.append((nxt, math.dist(a, b) + 200, Leg(b, a)))
-            for nxt, distance, dash in options:
+                    options.append((nxt, math.dist(a, b) + 200, Leg(b, a), 0))
+            if crossing and cell not in self.cells:
+                bank = centre(cell)
+                if cell != start_cell or clear(start, bank):
+                    links = self._lava_crossings(cell, False)
+                    # The walking raster is conservative near an angled bank.
+                    # A neighbouring dry centre can still be a precise launch.
+                    for dx, dy, _ in NEIGHBOURS:
+                        launch_cell = cell[0] + dx, cell[1] + dy
+                        if launch_cell not in self.cells:
+                            continue
+                        launch = centre(launch_cell)
+                        if (self.terrain_step_clear(bank, launch, include_lava=False)
+                                and not any(self.lava_intervals(bank, launch))):
+                            links = [*links, *self._lava_crossings(launch_cell, False)]
+                    if crossing == "mixed":
+                        links = [*links, *self._lava_crossings(cell, True)]
+                    for nxt, leg, width, far in links:
+                        if (x0 <= nxt[0] <= x1 and y0 <= nxt[1] <= y1 and free(nxt)
+                                and self.zones_clear(bank, leg.takeoff, zones, tight=True)
+                                and self.zones_clear(leg.takeoff, far, zones, tight=True)):
+                            # Minimise walks first, then crossing count and channel width.
+                            penalty = (1000000 if leg.lava_walk else 0) + 10000 + width
+                            if cell_at(*leg.takeoff) in self.cells:
+                                penalty += HERO_RADIUS
+                            options.append((nxt, math.dist(bank, leg.point), leg, penalty))
+            for nxt, distance, dash, penalty in options:
+                new_rank = rank + penalty
                 new_cost = cost + distance
-                if (rank, new_cost) < costs.get(nxt, (math.inf, math.inf)):
-                    costs[nxt] = rank, new_cost
+                if (new_rank, new_cost) < costs.get(nxt, (math.inf, math.inf)):
+                    costs[nxt] = new_rank, new_cost
                     previous[nxt] = cell, dash
-                    heappush(queue, (rank, new_cost + heuristic(nxt), new_cost, nxt))
+                    heappush(queue, (new_rank, new_cost + heuristic(nxt), new_cost, nxt))
         else:
             yield None
             return
@@ -703,7 +902,9 @@ class RoomGrid:
             points.append(dash or Leg(centre(cell)))
             cell = parent
         points.reverse()
-        if points[-1].takeoff is not None and not self.arrived(points[-1].point, target, radius, door=door):
+        if points[-1].takeoff is not None and (
+                not self.arrived(points[-1].point, target, radius, door=door)
+                or (goal_ok is not None and not goal_ok(points[-1].point))):
             points.append(Leg(goal))
         prefix = []
         if entries or not free(start_cell):
@@ -824,7 +1025,7 @@ def _simplify(start, legs, clear, *, checks=None, prefix=()):
         if leg is not None and leg.takeoff is None:
             pending.append(leg)
             continue
-        if leg is not None:
+        if leg is not None and (not pending or pending[-1].point != leg.takeoff):
             pending.append(Leg(leg.takeoff))
         index = 0
         while index < len(pending):

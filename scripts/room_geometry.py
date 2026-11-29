@@ -25,6 +25,7 @@ GEOMETRY_DIR = Path("runtime/geometry")
 DEFAULT_LOGS = [Path(f"runtime/logs/live{run}.jsonl") for run in ("029", "030")]
 BRIDGE_TOLERANCE = 0.06  # The bridge rounds each coordinate to a tenth.
 DEFAULT_MAX_COLLISION_Z = 150.0  # ObstacleData constructor in the installed build.
+LAVA_TYPES = {"LavaTile", "LavaTileTriangle01", "LavaTileTriangle02"}
 GAP_TYPES = {
     "_Impassable_Tile64IsoUnitsOnly_Short",
     "_Impassable_Triangle01_UnitsOnly_Short",
@@ -80,6 +81,7 @@ class Placement:
     flip_vertical: bool = False
     offset_z: float = 0.0
     attach_to_id: int = 0
+    groups: tuple[str, ...] = ()
 
 
 def parse_placements(data):
@@ -120,9 +122,10 @@ def parse_placements(data):
             if flip_horizontal not in (0, 1) or flip_vertical not in (0, 1):
                 raise GeometryFormatError(f"unexpected flip flags {flip_horizontal}, {flip_vertical}")
             group_count, = reader.unpack("I")
+            groups = []
             for _ in range(group_count):
                 reader.skip(4)
-                reader.string()
+                groups.append(reader.string())
 
             reader.string()
             reader.skip(12)
@@ -142,7 +145,7 @@ def parse_placements(data):
             placements.append(Placement(
                 object_id, name, x, y, points, scale, angle, bool(collision),
                 flip_horizontal=bool(flip_horizontal), flip_vertical=bool(flip_vertical),
-                offset_z=offset_z, attach_to_id=attach_to_id,
+                offset_z=offset_z, attach_to_id=attach_to_id, groups=tuple(groups),
             ))
         except (GeometryFormatError, struct.error, UnicodeError) as exc:
             raise GeometryFormatError(f"record {index} at 0x{start:x}: {exc}") from exc
@@ -253,6 +256,11 @@ def load_definitions(directory):
         definitions.update((item["Name"], item) for item in root.get("Obstacles", []))
     if not definitions:
         raise GeometryFormatError(f"no obstacle definitions in {directory}")
+    units = directory.parent / "Units/Enemies.sjson"
+    if units.is_file():
+        root = parse_sjson(units.read_text(encoding="utf-8-sig"))
+        definitions.update((item["Name"], item) for item in root.get("Units", [])
+                           if item["Name"] in LAVA_TYPES)
     return resolve_definitions(definitions)
 
 
@@ -282,8 +290,28 @@ def build_geometry(room, placements, definitions):
         "status": "offline_candidates",
         "blocking_polygons": [], "gap_polygons": [], "elevated_polygons": [],
     }
+    if room.startswith("B_"):
+        geometry["lava_polygons"] = []
+        geometry["anchors"] = {p.object_id: (p.x, p.y) for p in placements
+                               if p.name.startswith("AsphodelBoat")}
+        geometry["boat_interactions"] = {
+            p.object_id: (p.x + (-1 if p.flip_horizontal else 1) * interact.get("OffsetX", 0),
+                          p.y + (-1 if p.flip_vertical else 1) * interact.get("OffsetY", 0),
+                          interact["Distance"])
+            for p in placements if p.name == "AsphodelBoat01b"
+            and "Distance" in (interact := definitions.get(p.name, {}).get("Interact", {}))
+        }
+        geometry["starts"] = [(p.x, p.y) for p in placements if p.name == "HeroStart"]
+        geometry["landmarks"] = {p.object_id: (p.name, p.x, p.y) for p in placements
+                                 if p.name.startswith("BreakableAsphodel")}
     for placement in placements:
         fields = definitions.get(placement.name)
+        if room.startswith("B_") and placement.name in LAVA_TYPES and fields:
+            vertices = world_polygon(placement, fields)
+            if placement.scale > 0 and len(vertices) >= 3:
+                geometry["lava_polygons"].append(
+                    {"id": placement.object_id, "kind": placement.name, "vertices": vertices})
+            continue
         if not placement.collision or fields is None or fields.get("StopsUnits") is False:
             continue
         if fields.get("DieOnCollision"):

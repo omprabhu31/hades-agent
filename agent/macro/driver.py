@@ -9,7 +9,7 @@ from agent.input.timing import wait as _spin_wait
 from agent.input import Action
 
 from . import planner, walkgraph
-from .rules import _SECTORS, boon_decision, choose_door, forced_choice, detour_points, door_route, ui_to_window, \
+from .rules import _SECTORS, boon_decision, choose_door, forced_choice, door_score, detour_points, door_route, ui_to_window, \
     world_dir_to_movement
 
 
@@ -229,7 +229,7 @@ class Macro:
         return h.get("x"), h.get("y")
 
     def walk_to(self, x: float, y: float, radius: float = 90.0, timeout: float = 10.0,
-                until=None) -> bool:
+                until=None, lava_walk=None, precise=False) -> bool:
         """Walk in a straight line (8 directions) until within radius.
 
         If progress stalls (a wall), sidestep with the neighbouring direction
@@ -364,7 +364,23 @@ class Macro:
             seen["settle"] = None if seen["frame"] is None else {
                 "last": seen["frame"], "prev": None, "released": time.monotonic(), "received": seen["captured"]}
 
-        def step(movement, obs, px, py, end, cap: float | None = None, confirm: bool = False) -> None:
+        def lava_view(obs):
+            room = (obs.get("room") or {}).get("name") or ""
+            if not room.startswith("B_") and not any(planner.visible_lava(obs)):
+                return None
+            from agent.env.navigation import LavaView
+            grid, mirror = self._geometry_view(obs)
+            return LavaView(obs, grid, mirror)
+
+        def lava_reach(view, start, movement, reach):
+            return bool(view and movement and view.intervals(
+                start, view.end(start, _SECTORS.index(movement) + 1, reach)))
+
+        def must_settle(obs, start):
+            return (lava_reach(lava_view(obs), start, seen["held"], walk_reach(seen["speed"]))
+                    or _reach_hits(obs, *start, seen["held"], seen["speed"]))
+
+        def step(movement, obs, px, py, end, cap: float | None = None, confirm: bool = False):
             """Send one input decided at (px, py) and hold it as long as is safe."""
             tick = PULSE_GAME_S / max(1.0, seen["speed"])
             # A hold towards a near target covers no more than what is left
@@ -376,8 +392,6 @@ class Macro:
             # walked on, and he stood until the timeout).
             unit_time = 1.0 / (WALK_FASTEST * max(1.0, seen["speed"]))
             hold_until = seen["captured"] + WALK_UNCHECKED * unit_time
-            if movement is not None and time.monotonic() >= hold_until:
-                movement = None  # the frame is already too old to walk on (review): stand
             cap_until = math.inf
             if cap is not None:
                 # At least MIN_PRESS_S, so the press spans a game update
@@ -385,6 +399,67 @@ class Macro:
                 cap_until = time.monotonic() + max(MIN_PRESS_S, max(HOLD_FLOOR, min(WALK_UNCHECKED, cap)) * unit_time)
                 hold_until = min(hold_until, cap_until)
             held = seen["held"]
+            here = px, py
+            view = lava_view(obs)
+            lava_near = lava_reach(view, here, movement, walk_reach(seen["speed"]))
+            if view:
+                move = _SECTORS.index(movement) + 1 if movement else 0
+                reach = guard_step(seen["speed"])
+                if precise and cap is not None and cap <= 110:
+                    hold = min(pulse_seconds(seen["speed"]), max(MIN_PRESS_S, max(HOLD_FLOOR, cap) * unit_time))
+                    updates = math.ceil((hold + KEY_RELEASE_ALLOWANCE) * GAME_UPDATES) + 1
+                    reach = min(reach, updates * WALK_FASTEST * max(1.0, seen["speed"]) / GAME_UPDATES + 10)
+                    confirm = True
+                from agent.env.navigation import lava_escape_zones
+                wet = bool(view.intervals(here, here))
+                if lava_walk is not None:
+                    launch, heading = lava_walk
+                    end_pos = view.end(here, heading, reach)
+                    # Every pulse stays on the planned crossing corridor,
+                    # with no sidestep into newly visible hazards.
+                    ahead = sum((goal - pos) * (end - pos) for goal, pos, end in zip((x, y), here, end_pos))
+                    move = heading if (ahead > 0
+                                       and walkgraph._segment_gap(here, launch, (x, y)) <= planner.DASH_RADIUS
+                                       and view.terrain_clear(here, end_pos)
+                                       and planner.RoomGrid.zones_clear(
+                                           here, end_pos, lava_escape_zones(obs), escape=True, tight=True)) else 0
+                    if move and not wet:
+                        remaining = ahead / reach
+                        projected = view.end(here, heading, remaining)
+                        water = view.intervals(here, projected)
+                        if water and (water[-1][1] - water[0][0]) * remaining > planner.MAX_LAVA_WALK:
+                            move = 0
+                    if not move and wet:
+                        escape = view.escape(here, reach, zones=lava_escape_zones(obs)) or view.escape(here, reach)
+                        move = escape[1] if escape else heading
+                    elif not move:
+                        return "crossing_blocked"
+                    lava_near = True
+                else:
+                    zones = lava_escape_zones(obs) if wet else ()
+                    original = move
+                    move = view.walk_move(here, move, reach, zones=zones)
+                    if not move and original and precise and cap is not None and cap <= 110:
+                        short_reach = ((math.ceil((MIN_PRESS_S + KEY_RELEASE_ALLOWANCE) * GAME_UPDATES) + 1)
+                                       * WALK_FASTEST * max(1.0, seen["speed"]) / GAME_UPDATES + 10)
+                        goal = x, y
+                        zones = lava_escape_zones(obs)
+                        choices = [(math.dist(goal, view.end(here, choice, short_reach / 2)), choice)
+                                   for choice in range(1, 9)
+                                   if view.walk_move(here, choice, short_reach)
+                                   and view.terrain_clear(here, view.end(here, choice, short_reach))
+                                   and planner.RoomGrid.zones_clear(
+                                       here, view.end(here, choice, short_reach),
+                                       zones, escape=True, tight=True)]
+                        if choices:
+                            distance, choice = min(choices)
+                            if distance < math.dist(here, goal):
+                                move = choice
+                                cap_until = time.monotonic() + MIN_PRESS_S
+                movement = _SECTORS[move - 1] if move else None
+                lava_near |= bool(move and wet)
+            if movement is not None and time.monotonic() >= hold_until:
+                movement = None  # the frame is already too old to walk on (review): stand
             if movement is not None and held is not None and movement != held:
                 # Turning while a key is still held: he may already be well
                 # past the frame's position along the held direction. Check
@@ -392,12 +467,13 @@ class Macro:
                 # trap, stop and settle before turning (review: overshooting
                 # a route bend under late frames, the first step of the next
                 # leg came 94 units from a plate).
-                if _overshoot_hits(obs, px, py, held, movement, seen["speed"]):
+                if (lava_near or must_settle(obs, here)
+                        or _overshoot_hits(obs, px, py, held, movement, seen["speed"])):
                     self.c.apply(Action())
                     seen["hold_until"], seen["held"] = None, None
                     settle_after_release()
                     return "settling"
-            seen["confirmed"] = movement is not None and (confirm
+            seen["confirmed"] = movement is not None and (confirm or lava_near
                                                           or _reach_hits(obs, px, py, movement, seen["speed"])
                                                           or _reach_hits(obs, px, py, seen["held"], seen["speed"]))
             if seen["confirmed"]:
@@ -484,7 +560,7 @@ class Macro:
                 hx, hy = hero.get("x"), hero.get("y")
                 if hx is None or hy is None:
                     return False
-                if seen["hold_until"] is not None and _reach_hits(obs, hx, hy, seen["held"], seen["speed"]):
+                if seen["hold_until"] is not None and must_settle(obs, (hx, hy)):
                     # The key held from open floor could now reach a trap: stop
                     # first, and decide once he is seen at rest (review).
                     self.c.apply(Action())
@@ -492,8 +568,17 @@ class Macro:
                     settle_after_release()
                     continue
                 dist = math.hypot(x - hx, y - hy)
-                if dist <= radius:
+                view = lava_view(obs)
+                wet = view and view.intervals((hx, hy), (hx, hy))
+                if dist <= radius and not wet:
                     return True
+                if lava_walk is not None or wet:
+                    # Distance to the original waypoint says nothing about an
+                    # emergency exit across the nearer bank.
+                    if step(world_dir_to_movement(x - hx, y - hy), obs, hx, hy, deadline) == "crossing_blocked":
+                        return False
+                    last_d, stall_t = None, time.monotonic()
+                    continue
                 near = seen["confirmed"]
                 # Confirmed steps cover less ground per decision: a wall is
                 # judged over a longer wait there.
@@ -542,7 +627,7 @@ class Macro:
                                 break
                             if math.hypot(x - sx, y - sy) <= radius:
                                 return True  # arrived while stepping aside (review)
-                            if seen["hold_until"] is not None and _reach_hits(sobs, sx, sy, seen["held"], seen["speed"]):
+                            if seen["hold_until"] is not None and must_settle(sobs, (sx, sy)):
                                 # As in the forward walk: stop and settle before
                                 # turning near a trap (review).
                                 self.c.apply(Action())
@@ -593,7 +678,7 @@ class Macro:
                 # overshot (moved away from the target): capping every leg made
                 # 40-unit route legs hold for less than a frame and slowed or
                 # timed out planned routes (review).
-                capped = seen.get("settled") or (last_d is not None and dist > last_d)
+                capped = (precise and dist < reach) or seen.get("settled") or (last_d is not None and dist > last_d)
                 # After a settle, a move the trap guard turned aside goes as a
                 # confirmed step: a full hold in the guard's direction carried
                 # him past the bend (review: a route bend beside a plate timed
@@ -965,15 +1050,59 @@ class Macro:
         grid = planner.load(visit[0])
         if grid is None or not grid.cells:
             return None, None
+        if visit[0] == "B_Wrapping01" and any(
+                door.get("lit") and door.get("id") in grid.boat_interactions for door in obs.get("doors") or ()):
+            grid = grid.after_wrapping
         previous = getattr(self, "_planner_alignment", None)
         aligned, mirror = grid.alignment(obs.get("doors") or (),
-                                         previous[1] if previous and previous[0] == visit else None)
+                                         previous[1] if previous and previous[0] == visit else None,
+                                         breakables=obs.get("breakables") or ())
         if not aligned:
             return None, None
         self._planner_alignment = visit, (aligned, mirror)
         return grid, mirror
 
-    def _walk_geometry(self, x, y, radius, deadline, *, until=None, door=False):
+    def _lava_dash_movement(self, obs, grid, mirror, leg):
+        from agent.env.navigation import LavaView
+
+        here = self._obs_xy(obs)
+        takeoff, landing = (planner.transform(point, mirror) for point in (leg.takeoff, leg.point))
+        movement = world_dir_to_movement(landing[0] - takeoff[0], landing[1] - takeoff[1])
+        move = _SECTORS.index(movement) + 1
+        view = LavaView(obs, grid, mirror)
+        far = view.end(here, move, planner.LAVA_DASH_DISTANCE * planner.LAVA_DASH_FRACTIONS[-1])
+        if (math.dist(here, takeoff) <= planner.DASH_RADIUS
+                and not view.intervals(here, here)
+                and view.dash_clear(here, move, planner.LAVA_DASH_DISTANCE)
+                and grid.zones_clear(here, far, planner.live_zones(obs), escape=True, tight=True)):
+            return movement
+        return None
+
+    def _lava_dash(self, visit, leg, mirror):
+        released = getattr(self, "_walk_released_at", None)
+        if released is not None:
+            remaining = SETTLE_LATENCY - (time.monotonic() - released)
+            if remaining > 0:
+                _wait(remaining)
+        obs = self.obs()
+        grid, current_mirror = self._geometry_view(obs)
+        if (self._geometry_visit(obs) != visit or (obs.get("room") or {}).get("combat")
+                or obs.get("screens") or (obs.get("hero") or {}).get("dead")
+                or grid is None or current_mirror != mirror or None in self._obs_xy(obs)):
+            return False
+        movement = self._lava_dash_movement(obs, grid, mirror, leg)
+        if movement is None:
+            return False
+        self._ensure_safe()
+        try:
+            self.c.apply(Action(movement=movement))
+            self.c.tap("dash", hold_s=0.06)
+        finally:
+            self.c.apply(Action())
+        _wait(0.45)
+        return True
+
+    def _walk_geometry(self, x, y, radius, deadline, *, until=None, door=False, boat=False, goal_ok=None):
         """Try local geometry once per visit and target before falling back."""
         if deadline <= time.monotonic():
             return None
@@ -984,18 +1113,26 @@ class Macro:
         visit = self._geometry_visit(obs)
         failures = self.__dict__.setdefault("_geometry_failures", set())
         key = visit, x, y
-        if key in failures:
+        if not boat and key in failures:
             return False
         grid, mirror = self._geometry_view(obs)
         if grid is None or None in self._obs_xy(obs):
             return None
         target = planner.transform((x, y), mirror)
 
+        def remember_failure():
+            if not boat:
+                failures.add(key)
+
         def arrived(current):
             if until is not None and until(current):
                 return True
             here = self._obs_xy(current)
-            return None not in here and grid.arrived(planner.transform(here, mirror), target, radius, door=door)
+            if None in here:
+                return False
+            mapped = planner.transform(here, mirror)
+            return ((goal_ok is None or goal_ok(mapped))
+                    and grid.arrived(mapped, target, radius, door=door))
 
         def valid(current):
             return (self._geometry_visit(current) == visit and not (current.get("room") or {}).get("combat")
@@ -1003,7 +1140,9 @@ class Macro:
                     and None not in self._obs_xy(current))
 
         previous_start = None
-        for _ in range(2):  # One correction if the hero settles short of a corner.
+        corrections = 2  # One correction if the hero settles short of a corner.
+        while corrections:
+            corrections -= 1
             obs = self.obs()
             if not valid(obs) or deadline <= time.monotonic():
                 break
@@ -1015,7 +1154,7 @@ class Macro:
                 break
             previous_start = start, zones
             legs = grid.plan(start, target, radius, zones, allow_dash=room.get("biome") == "Tartarus",
-                             approach=True, door=door)
+                             approach=True, door=door, tight=bool(grid.lava_ids), lava_crossing=True, goal_ok=goal_ok)
             if not legs:
                 break
             for i, leg in enumerate(legs):
@@ -1033,20 +1172,65 @@ class Macro:
                 if leg.takeoff is not None:
                     if remaining < 0.6:
                         return False
-                    self.dash_towards(wx, wy, takeoff=planner.transform(leg.takeoff, mirror),
-                                      door_target=(x, y) if door else None)
+                    if leg.lava_walk:
+                        launch = planner.transform(leg.takeoff, mirror)
+                        movement = world_dir_to_movement(wx - launch[0], wy - launch[1])
+                        if not self.walk_to(wx, wy, radius=planner.WAYPOINT_RADIUS, timeout=min(6, remaining),
+                                            lava_walk=(launch, _SECTORS.index(movement) + 1)):
+                            break
+                    elif grid.lava_ids:
+                        if not self._lava_dash(visit, leg, mirror):
+                            break
+                    else:
+                        self.dash_towards(wx, wy, takeoff=planner.transform(leg.takeoff, mirror),
+                                          door_target=(x, y) if door else None)
                     hx, hy = self.hero_xy()
                     if hx is None or hy is None or math.dist((hx, hy), (wx, wy)) > 2 * planner.DASH_RADIUS:
-                        failures.add(key)
+                        if grid.lava_ids:
+                            # The dash changed the starting bank or pose. Give
+                            # the onward route its own corner correction.
+                            if None not in (hx, hy) and math.dist((hx, hy), self._obs_xy(current)) > planner.DASH_RADIUS:
+                                corrections = 2
+                            break
+                        remember_failure()
                         return False
                 else:
-                    if not grid.walk_clear(here, leg.point, zones, escape=i == 0):
+                    launch = (grid.lava_ids and i + 1 < len(legs) and legs[i + 1].takeoff == leg.point)
+                    clear = grid.walk_clear(here, leg.point, zones, escape=i == 0, tight=bool(grid.lava_ids))
+                    if not clear and grid.lava_ids:
+                        clear = (grid.terrain_step_clear(here, leg.point, include_lava=False)
+                                 and not any(grid.lava_intervals(here, leg.point))
+                                 and grid.zones_clear(here, leg.point, zones, escape=i == 0, tight=True))
+                    if not clear:
                         break
                     # A final approach may end at a point beside the target.
                     # Stop when the caller's interaction radius and sight both hold.
                     reach = radius if leg.point == target else min(radius, planner.WAYPOINT_RADIUS)
+                    if door and grid.lava_ids and i == len(legs) - 1 and leg.point != target:
+                        # The waypoint tolerance must not end a boat approach
+                        # farther from the interaction centre than its use range.
+                        reach = min(reach, max(3.0, radius - math.dist(leg.point, target)))
+                    if goal_ok is not None and i == len(legs) - 1 and leg.point != target:
+                        # A retry pose must actually be reached: a 15-unit
+                        # waypoint tolerance stopped 14 units into a 27-unit leg,
+                        # short of the 20-unit separation, and the same waypoint
+                        # was planned again until the budget ran out (fresh
+                        # Codex review of 0cb5d5a).
+                        reach = min(reach, 3.0)
                     budget = min(remaining, 6.0)
-                    if not self.walk_to(wx, wy, radius=reach, timeout=budget, until=arrived):
+                    near_lava = grid.lava_ids and grid.lava_clearance(leg.point, leg.point, 60) < 60
+                    options = {"precise": True} if launch or near_lava else {}
+                    until_leg = arrived
+                    if launch and not legs[i + 1].lava_walk:
+                        dash_leg = legs[i + 1]
+
+                        def reached_dash_bank(current):
+                            return arrived(current) or (valid(current) and self._lava_dash_movement(
+                                current, grid, mirror, dash_leg))
+
+                        until_leg = reached_dash_bank
+                    if not self.walk_to(wx, wy, radius=8 if launch else reach,
+                                        timeout=budget, until=until_leg, **options):
                         stopped = self.obs()
                         # Remember the target as failed only for a real stall: the
                         # leg had a usable budget and made no progress. A leg that
@@ -1056,16 +1240,19 @@ class Macro:
                         # left whenever that is under 6 s, so the deadline itself
                         # cannot tell a stall from a cut (review of 1d17368).
                         stalled = budget >= GEOMETRY_LEG_MIN_S
-                        if stalled and valid(stopped):
-                            end = planner.transform(self._obs_xy(stopped), mirror)
-                            if math.dist(here, leg.point) - math.dist(end, leg.point) < 5:
-                                failures.add(key)
+                        if not valid(stopped):
+                            return False
+                        end = planner.transform(self._obs_xy(stopped), mirror)
+                        if stalled and math.dist(here, leg.point) - math.dist(end, leg.point) < 5:
+                            remember_failure()
+                        if grid.lava_ids and end != here:
+                            break
                         return False
             current = self.obs()
             if (valid(current) and arrived(current)) or (until is not None and until(current)):
                 return True
         if valid(self.obs()) and time.monotonic() < deadline:
-            failures.add(key)
+            remember_failure()
         return False
 
     def walk_planned(self, x: float, y: float, radius: float = 110.0, total_timeout: float = 25.0) -> bool:
@@ -1244,10 +1431,74 @@ class Macro:
                 return True
         return False
 
+    def _boat_goal(self, obs, door, mirror):
+        key = self._geometry_visit(obs), door["id"]
+        previous = getattr(self, "_boat_press_poses", {}).get(key)
+        if previous is None:
+            return None
+        previous = planner.transform(previous, mirror)
+        return lambda point: math.dist(point, previous) >= planner.HERO_RADIUS
+
+    def _boat_choice(self, obs):
+        """Prefer a dry route to any lit boat before considering crossings."""
+        grid, mirror = self._geometry_view(obs)
+        here = self._obs_xy(obs)
+        if grid is None or None in here or not grid.boat_interactions:
+            return None
+        boats = [door for door in obs.get("doors") or ()
+                 if door.get("lit") and door.get("reward") != "TrialUpgrade"
+                 and door.get("id") in grid.boat_interactions]
+        boats.sort(key=lambda door: (-door_score(door, obs), math.dist(here, (door["x"], door["y"]))))
+        start = planner.transform(here, mirror)
+        zones = planner.transform_zones(planner.live_zones(obs), mirror)
+        for door in boats:
+            x, y, radius = grid.boat_interactions[door["id"]]
+            target = x, y
+            route = grid.plan(start, target, radius, zones, allow_dash=False, approach=True, door=True, tight=True,
+                              goal_ok=self._boat_goal(obs, door, mirror))
+            candidate = door, planner.transform(target, mirror), radius
+            if route is not None:
+                return candidate
+        walking = None
+        for door in boats:
+            x, y, radius = grid.boat_interactions[door["id"]]
+            route = grid.plan(start, (x, y), radius, zones, allow_dash=False, approach=True,
+                              door=True, tight=True, lava_crossing=True, goal_ok=self._boat_goal(obs, door, mirror))
+            if route is not None:
+                candidate = door, planner.transform((x, y), mirror), radius
+                if not any(leg.lava_walk for leg in route):
+                    return candidate
+                if walking is None:
+                    walking = candidate
+        return walking
+
     def take_door(self, budget: float | None = None, before_press=None) -> dict | None:
         """Walk to the chosen lit door and use it, within `budget` seconds
         (the caller's room watchdog; review: the fallbacks used to run past it)."""
-        door = choose_door(self.obs())
+        obs = self.obs()
+        deadline = None if budget is None else time.monotonic() + budget
+
+        def left(cap: float) -> float:
+            return cap if deadline is None else max(0.0, min(cap, deadline - time.monotonic()))
+
+        asphodel = ((obs.get("room") or {}).get("name") or "").startswith("B_")
+        if asphodel:
+            from agent.env.navigation import LavaView
+            grid, mirror = self._geometry_view(obs)
+
+            def dry(current):
+                here = self._obs_xy(current)
+                view = LavaView(current, grid, mirror)
+                return None not in here and not view.intervals(here, here)
+
+            here = self._obs_xy(obs)
+            if None not in here and not dry(obs):
+                limit = left(4.0)
+                if limit <= 0 or not self.walk_to(*here, radius=0, timeout=limit, until=dry):
+                    return None
+                obs = self.obs()
+        boat = self._boat_choice(obs) if asphodel else None
+        door = boat[0] if boat else choose_door(obs)
         if door is None:
             return None
         presses = self.__dict__.setdefault("_door_presses", {})
@@ -1263,21 +1514,48 @@ class Macro:
                 return None not in here and math.dist(here, (door["x"], door["y"])) <= DOOR_RETRY_PRESS
             return door_in_range(here, (door["x"], door["y"]))
 
-        deadline = None if budget is None else time.monotonic() + budget
-
-        def left(cap: float) -> float:
-            return cap if deadline is None else max(0.0, min(cap, deadline - time.monotonic()))
-
         def walk(x, y, radius, timeout) -> bool:
             limit = left(timeout)
             return limit > 0 and self.walk_to(x, y, radius=radius, timeout=limit)
 
+        known_boat = asphodel and grid is not None and door.get("id") in grid.boat_interactions
+
+        def press_boat(current):
+            if before_press is not None:
+                before_press()
+            poses = self.__dict__.setdefault("_boat_press_poses", {})
+            poses[self._geometry_visit(current), door["id"]] = self._obs_xy(current)
+            presses[press_key] = presses.get(press_key, 0) + 1
+            self.interact()
+            return door
+
+        if boat is not None:
+            _, target, radius = boat
+            _, mirror = self._geometry_view(obs)
+            goal_ok = self._boat_goal(obs, door, mirror)
+            # Leave part of the caller's budget for the legacy approaches
+            # when the mapped route cannot be executed.
+            limit = left(20.0)
+            if deadline is not None:
+                limit = min(limit, max(0.0, left(math.inf) - 0.25))
+            if limit > 0 and self._walk_geometry(*target, radius, time.monotonic() + limit,
+                                                 door=True, boat=True, goal_ok=goal_ok):
+                current = self.obs()
+                if dry(current):
+                    mapped = planner.transform(self._obs_xy(current), mirror)
+                    if (left(1.0) > 0 and (goal_ok is None or goal_ok(mapped))
+                            and grid.arrived(mapped, planner.transform(target, mirror), radius, door=True)):
+                        return press_boat(current)
+
         limit = left(10.0)
-        if not (limit > 0 and self._walk_geometry(door["x"], door["y"], DOOR_WALK_RADIUS,
-                                                 time.monotonic() + limit, door=True)):
+        # A boat can be offshore. For a first attempt plan up to the
+        # existing interaction range so a dry bank is a valid destination.
+        room_name = (self.obs().get("room") or {}).get("name") or ""
+        approach_radius = 240 if room_name.startswith("B_") and not retry else DOOR_WALK_RADIUS
+        if not (limit > 0 and self._walk_geometry(door["x"], door["y"], approach_radius,
+                                                 time.monotonic() + limit, door=True, boat=known_boat)):
             walk(door["x"], door["y"], DOOR_WALK_RADIUS, 10)
-        # Only in Tartarus: Asphodel's river tiles are not in the bridge rows, so
-        # a blind dash there could land in lava (review).
+        # Only in Tartarus: these fallbacks rely on known gap landings.
         dashes = DOOR_DASHES if (self.obs().get("room") or {}).get("biome") == "Tartarus" else 0
         for _ in range(dashes):
             # Cheap first fallback: dash across a gap, then walk on.
@@ -1338,6 +1616,17 @@ class Macro:
         # the Pool or the Well can be the use target there, and each opening
         # is a screen the door count does not see (review of fa2a05e).
         reach = far and far_presses.get(press_key, 0) < MAX_FAR_PRESSES
+        if asphodel:
+            current = self.obs()
+            if not dry(current):
+                return None
+            here = self._obs_xy(current)
+        if known_boat:
+            goal_ok = self._boat_goal(current, door, mirror)
+            if goal_ok is not None and not goal_ok(planner.transform(here, mirror)):
+                return None
+            if door_in_range(here, (door["x"], door["y"])) and left(1.0) > 0:
+                return press_boat(current)
         if ((door_in_range(here, (door["x"], door["y"])) or reach)
                 and (deadline is None or time.monotonic() < deadline)):
             if before_press is not None:
