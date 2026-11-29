@@ -70,10 +70,10 @@ _SPLITTER_REANCHOR = 0.3
 _DECISION_GAME_SECONDS = 0.1
 _SPLITTER_CLEARANCE = 50.0
 _SPLITTER_REACH = 3000.0
-# The bridge reports generic fire by a visible bomber. A near launch can
-# be a cluster (300-unit attack range). Bomb centres are unavailable; use
-# the launch position and the inherited blast ellipse as a proxy.
-_CLUSTER_LAUNCH_RANGE = 300.0
+# The bridge reports generic fire and omits the idle animation used by the
+# cluster wind-up. Recent stationary samples approximate its selection window.
+_CLUSTER_SELECTION_RANGE = 300.0
+_CLUSTER_WINDUP_TIME = 0.5
 _CLUSTER_MAX_SOURCE_STEP = 30.0
 _CLUSTER_SETTLE_TIME = 0.4  # the 0.5 s cluster wind-up is stationary
 _CLUSTER_CLEARANCE = 280.0
@@ -377,6 +377,7 @@ class HeuristicPolicy:
         self._witch_bolts: dict[tuple, list[_TimedRangedZone]] = {}
         self._cluster_launches: dict[tuple, tuple[float, float]] = {}
         self._bomber_samples: dict[tuple, tuple[float, tuple[float, float], float]] = {}
+        self._bomber_ranges: dict[tuple, list[tuple[float, float]]] = {}
         self._lob_pose_elapsed: dict[tuple, float] = {}
         self._ranged_walk_check = None
         self.ranged_guard_only = False
@@ -1014,7 +1015,7 @@ class HeuristicPolicy:
     def _ranged_threats(self, position, facing, targets):
         """Track visible poses and generic fire cues independently of movement."""
         charges, witch_ages, bolts, clusters, splitters = {}, {}, {}, {}, {}
-        bomber_samples, lob_poses = {}, {}
+        bomber_samples, bomber_ranges, lob_poses = {}, {}, {}
         threats, release_dash = [], False
         for row in targets:
             distance, _, _, enemy = row
@@ -1061,8 +1062,12 @@ class HeuristicPolicy:
                 previous_age, previous_origin, quiet = self._bomber_samples.get(key, (math.inf, origin, math.inf))
                 interval = (age - previous_age if math.isfinite(age) and age > previous_age
                             else _DECISION_GAME_SECONDS)
-                quiet = quiet + interval if math.dist(previous_origin, origin) <= _CLUSTER_MAX_SOURCE_STEP else 0.0
+                stationary = math.dist(previous_origin, origin) <= _CLUSTER_MAX_SOURCE_STEP
+                quiet = quiet + interval if stationary else 0.0
                 bomber_samples[key] = age, origin, quiet
+                samples = [(elapsed + interval, gap)
+                           for elapsed, gap in self._bomber_ranges.get(key, [])
+                           if stationary and elapsed + interval <= _CLUSTER_WINDUP_TIME + 0.15]
                 pose_elapsed = self._lob_pose_elapsed.get(key, math.inf) + interval
                 if (enemy.get("windup") or {}).get("name") == _LOB_CHARGE:
                     pose_elapsed = 0.0
@@ -1083,8 +1088,17 @@ class HeuristicPolicy:
                         launch_hero = tuple(a + fraction * (b - a)
                                             for a, b in zip(position, self._previous_position))
                         launch_distance = math.dist(launch_origin, launch_hero)
+                    # The nearest sample to selection can be half a decision
+                    # away. A release-only observation keeps the usual cap.
+                    in_range = launch_distance <= _CLUSTER_SELECTION_RANGE or any(
+                        age < elapsed <= age + _CLUSTER_WINDUP_TIME
+                        and gap <= _CLUSTER_SELECTION_RANGE + _RANGED_WALK_STRIDE / 2
+                        for elapsed, gap in samples
+                    )
                     launch = (launch_origin if not lob and quiet >= _CLUSTER_SETTLE_TIME
-                              and launch_distance <= _CLUSTER_LAUNCH_RANGE else None)
+                              and in_range else None)
+                    samples = []
+                bomber_ranges[key] = [(0.0, distance), *samples]
                 if launch is not None and age <= _CLUSTER_WINDOW:
                     clusters[key] = launch
                     threats.append(_RangedZone(launch, _CLUSTER_CLEARANCE, y_scale=_CLUSTER_Y_SCALE))
@@ -1113,7 +1127,8 @@ class HeuristicPolicy:
                     threats.extend(cue.zone for cue in patterns)
         self._witch_charges, self._witch_ages, self._witch_bolts = charges, witch_ages, bolts
         self._cluster_launches, self._splitter_cues = clusters, splitters
-        self._bomber_samples, self._lob_pose_elapsed = bomber_samples, lob_poses
+        self._bomber_samples, self._bomber_ranges = bomber_samples, bomber_ranges
+        self._lob_pose_elapsed = lob_poses
         beams = {}
         for row in targets:
             enemy = row[3]
@@ -1150,13 +1165,13 @@ class HeuristicPolicy:
         return None
 
     def _evade_ranged(self, threats, obs, position, facing, targets, hazards, fuses, release_dash,
-                      preferred=None, *, check_only=False):
+                      preferred=None, *, reflex=False, emergency=False):
         if not threats or position is None:
             if self._walk_cue and self._walk_cue[0] == "ranged":
                 self._walk_cue = None
             return None
         room = obs.get("room") or {}
-        if not check_only:
+        if not reflex:
             self._note_stall(("ranged", room.get("name"), room.get("depth")), position)
         _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
         mapped_start = planner.transform(position, mirror)
@@ -1221,8 +1236,30 @@ class HeuristicPolicy:
             return rank is not None and rank >= start
 
         self._ranged_walk_check = walk_clear
-        if check_only:
-            return None
+
+        def heading_rank(move, rank):
+            return (rank, math.cos((move - 1 - aim) * SECTOR_ANGLE),
+                    math.cos((move - self._previous_move) * SECTOR_ANGLE))
+
+        if reflex:
+            move, button, reflex_aim = preferred
+            rank_move = dash_score if button == DASH else walk_score
+            if not move or ((rank := rank_move(move)) is not None and rank >= start):
+                return None
+            candidates = [heading_rank(choice, rank) + (choice,) for choice in moves
+                          if (rank := rank_move(choice)) is not None and rank >= start]
+            self._ranged_walk = True
+            if candidates:
+                return max(candidates)[-1], button, reflex_aim
+            if emergency:
+                # Keep the immediate escape when every heading conflicts.
+                return None
+            if button == DASH:
+                candidates = [heading_rank(choice, rank) + (choice,) for choice in moves
+                              if (rank := walk_score(choice)) is not None and rank > start]
+                if candidates:
+                    return max(candidates)[-1], IDLE, reflex_aim
+            return 0, IDLE, reflex_aim
 
         def escape_dash(*, prefer_away=False, allow_equal=False):
             if self._dash_wait or self._previous_button == DASH:
@@ -1253,9 +1290,7 @@ class HeuristicPolicy:
         if exposed:
             clear = {move: rank for move in moves if (rank := walk_score(move)) is not None and rank > start}
             if clear:
-                move = max(clear, key=lambda move: (
-                    clear[move], math.cos((move - 1 - aim) * SECTOR_ANGLE),
-                    math.cos((move - self._previous_move) * SECTOR_ANGLE)))
+                move = max(clear, key=lambda move: heading_rank(move, clear[move]))
                 self.reflex_movement = self._ranged_walk = True
                 if attack is not None and self._attack_cooldown == 0:
                     return move, ATTACK, attack
@@ -1295,6 +1330,12 @@ class HeuristicPolicy:
                     active_cues[key] = cue
             self._beam_fire_cues = active_cues
 
+        ranged, release_dash = self._ranged_threats(position, facing, targets)
+
+        def check_reflex(action, *, emergency=False):
+            return self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses,
+                                      False, action, reflex=True, emergency=emergency)
+
         lava = bool(hero.get("lava"))
         if lava and not self._on_lava:
             # Backtrack the path into the lava when the existing rows do not
@@ -1312,7 +1353,8 @@ class HeuristicPolicy:
             if self._previous_button != DASH:
                 self._lava_escape = None
             self.reflex_movement = True
-            return move, DASH, aim_sector(facing)
+            dodge = move, DASH, aim_sector(facing)
+            return check_reflex(dodge, emergency=True) or dodge
 
         for _, dx, dy, unit in fuses:
             if unit.get("fusing") and _in_blast(unit.get("name") or "", dx, dy):
@@ -1324,13 +1366,24 @@ class HeuristicPolicy:
                 # Dash out even if no landing is clear: the blast is worse.
                 move, _ = self._pick_dash([(away + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2)],
                                           _landing_rows(hazards))
-                return move, DASH, aim
+                dodge = move, DASH, aim
+                return check_reflex(dodge, emergency=True) or dodge
 
-        ranged, release_dash = self._ranged_threats(position, facing, targets)
+        previous_dodge = self._dodge_cue, self._whirl_cue, self._sidestep
         dodge = self._windup_reflex(targets, hazards, facing, position)
         if dodge is not None:
-            self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, False, check_only=True)
-            return dodge
+            checked = check_reflex(dodge)
+            if checked is None:
+                return dodge
+            if dodge[1] == DASH:
+                if checked[1] != DASH:
+                    self._dodge_cue, self._whirl_cue, self._sidestep = previous_dodge
+                else:
+                    if self._dodge_cue is not previous_dodge[0]:
+                        self._dodge_cue = (*self._dodge_cue[:2], checked[0])
+                    if self._sidestep is not previous_dodge[2]:
+                        self._sidestep = (position, checked[0], self._sidestep[2])
+            return checked
         dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, release_dash)
         if dodge is not None:
             return dodge

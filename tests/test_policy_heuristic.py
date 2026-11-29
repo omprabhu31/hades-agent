@@ -1549,3 +1549,39 @@ def test_moving_bomber_fire_does_not_start_a_stationary_cluster():
         assert action[1] == (ATTACK if tick == 0 else IDLE)
         assert not policy.reflex_movement
         _apply_ranged_move(obs, action)
+
+
+def test_bomber_cluster_uses_windup_range_when_hero_retreats_before_release():
+    obs = scene()
+    bomber = {"id": 1, "name": "BloodlessGrenadierElite", "x": 4240.7, "y": 8338.4}
+    obs["enemies"] = [bomber]
+    policy = HeuristicPolicy(infer_stalls=False)
+    # Stationary live032 Bomber before the release at 1795936877.562.
+    for x, y, age in ((3996, 8182, 1.58), (3996, 8182, 1.68), (3980, 8185.3, 1.74),
+                      (3961.4, 8189.2, 1.80)):
+        obs["hero"].update(x=x, y=y, angle=333.4)
+        bomber.update(firedAgo=age, angle=134.9)
+        policy.act(obs)
+    obs["hero"].update(x=3947.7, y=8192.1)
+    bomber["angle"] = 172.2
+    for age in (0.04, 0.14, 0.24, 0.34):
+        bomber["firedAgo"] = age
+        _apply_ranged_move(obs, policy.act(obs))
+        assert math.hypot(obs["hero"]["x"] - bomber["x"],
+                          (obs["hero"]["y"] - bomber["y"]) / 0.58) > 280
+    assert policy.reflex_movement
+
+
+def test_bomber_lob_windup_sidestep_stays_clear_of_released_witch_bolt():
+    obs = scene((660, 30), (300, -80))
+    bomber, witch = obs["enemies"]
+    bomber.update(id=1, name="BloodlessGrenadierElite",
+                  windup={"name": "Enemy_BloodlessGrenadierAttack_Charge", "ago": 0})
+    witch.update(id=2, name="LightRangedElite", angle=180, firedAgo=0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(3):
+        bomber["windup"]["ago"] = witch["firedAgo"] = tick / 10
+        action = policy.act(obs)
+        assert action[0]
+        _apply_ranged_move(obs, action)
+        assert abs(obs["hero"]["y"] - witch["y"]) > 27.5

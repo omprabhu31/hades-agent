@@ -186,3 +186,39 @@ git diff --check
 ```
 
 The replay and wall-clipped control completed. Pytest passed **658 tests**. Running the ten selected regressions in a worktree-local archive of `a82b44c` with the updated test file produced **ten expected failures**. Pyflakes and the whitespace check passed. Replay output, geometry, extracts and fixtures are under ignored `runtime/` in this worktree.
+
+### Round five
+
+Merged main at `5a96f1f` in `ffefb00`. The policy checks each elite Bomber's recent stationary samples for its closest distance during the half-second before release. The bridge omits the idle animation used by the cluster wind-up, so this window approximates the visible stationary phase. The range margin is 27 units, half the nominal 54-unit walking decision. A release without prior samples retains the 300-unit cap. The drawn lob exclusion and source-motion check still apply.
+
+A wind-up reflex walk or dash must pass the joint ranged guard. If its original heading fails, the guard ranks permitted headings using the existing clearance score and movement tie-breaks. It updates dash cue state to reflect the action sent. Urgent lava and lit-fuse escapes also check the joint guard, retaining the immediate escape if every heading conflicts. Observation layout v4 and the bridge are unchanged. The replay uses the shot ledger for scoring only.
+
+#### Full-geometry offline projection
+
+Triples are **main `5a96f1f` / `8aa01e8` / round five**. The replay used the same 28 room geometries and the same live029, live030 and live032 window as round four, through 13:48:27 UTC on 29 November. Witch exposure and matched hits use the bolt lanes.
+
+| Attacker or attack | Decisions per policy | Projected exposed decisions | Attack presses | Projected exposure at matched hit times |
+|---|---:|---:|---:|---:|
+| Elite Witch | 1,999 | 572 / 78 / 80 | 256 / 111 / 111 | 27 / 0 / 0 of 60 |
+| Doomstone | 2,970 | 1,096 / 309 / 309 | 492 / 200 / 200 | 182 / 16 / 16 of 298 |
+| Elite Bomber cluster | 682 | 431 / 124 / 54 | 70 / 42 / 36 | 34 / 7 / 3 of 41 |
+| Elite Bomber lob | 4,549 | 2,291 / 2,340 / 2,336 | 533 / 529 / 527 | 22 / 20 / 20 of 41 |
+
+The live032 cluster at 1795936877.562 projects 8 / 8 / 0 exposed decisions over 13 decisions, with 1 / 1 / 0 attack presses. Compared with `8aa01e8`, Witch lane exposure rose by two decisions out of 1,999 across two volleys. Matched Witch hit-time exposure remained zero. The cluster improvement comes with six fewer attack presses in its windows, including the one at the cited release. Lob windows had two fewer presses. Margins of 13.5, 27 and 54 units gave the same aggregate projection in the wind-up-only comparison before including emergency escapes. No sampling error was estimated, so the attack-count reductions are reported as measured trade-offs. The previously accepted aggregate lob exposure gap to main persists. Actual gameplay damage and effectiveness remain unverified.
+
+#### Verification
+
+```sh
+git merge --no-edit main
+git show main:agent/policy/heuristic.py > runtime/040-round5-main.py
+git show 8aa01e8:agent/policy/heuristic.py > runtime/040-8aa01e8.py
+sed 's/"a82b44c"/"8aa01e8"/' tests/offline_ranged_replay.py > runtime/040-round5-replay.py
+/opt/miniconda3/bin/conda run -n hades env PYTHONPATH=. python runtime/040-round5-replay.py \
+  runtime/040-round5-main.py runtime/040-8aa01e8.py runtime/040-round4-live{029,030,032}.jsonl \
+  --until 2026-11-29T13:48:27Z --geometry runtime/040-round5-geometry.jsonl
+/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests -rs
+/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent tests
+git diff --check
+```
+
+The replay completed and pytest passed all 664 tests. In a worktree-local archive of `8aa01e8` with the updated test file, pytest with `-k 'uses_windup_range or lob_windup_sidestep'` failed both regressions as expected. Pyflakes and the whitespace check passed. The replay output and verification logs are under the worktree's ignored `runtime/`.
