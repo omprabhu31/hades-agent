@@ -1020,17 +1020,19 @@ class HeuristicPolicy:
                 and self._nova_worthwhile(targets, fuses, aim)):
             return 0, SPECIAL, aim
 
+        can_cast = (threat not in _CLOSE_THREATS and (hud.get("castAmmo") or 0) > 0
+                    and config.cast_min < distance <= config.cast_max
+                    and _safe_to_fire(fuses, targets, aim, line_range=config.cast_max))
         if position is not None and not lava and not self._beam_left:
-            nearest = targets[0]
             movement = self._combat_approach.move(
-                obs, position, nearest[3], config.attack_range, config.cast_max, infer_stalls=self.infer_stalls,
+                obs, position, target[3], config.attack_range, can_cast, infer_stalls=self.infer_stalls,
             )
             self._following_approach = True  # retain retry state when the route is unavailable
             if movement is not None:
                 # The route already guards the full movement pulse. Keep both
                 # Unstick and live navigation from replacing it with a detour.
                 self.reflex_movement = True
-                return movement, IDLE, aim_sector(_bearing(nearest, facing))
+                return movement, IDLE, aim
 
         movement = 0
         if distance < config.retreat_below and facing_target and threat not in _HOLD_CLOSE:
@@ -1067,8 +1069,6 @@ class HeuristicPolicy:
                 # The swing would light an urn: step sideways to a new angle
                 # instead of standing idle in front of the target (review).
                 movement = (aim + _QUARTER_TURN) % AIM_SECTORS + 1
-        if (threat not in _CLOSE_THREATS and (hud.get("castAmmo") or 0) > 0
-                and config.cast_min < distance <= config.cast_max):
-            if _safe_to_fire(fuses, targets, aim, line_range=config.cast_max):
-                return movement, CAST, aim
+        if can_cast:
+            return movement, CAST, aim
         return movement, IDLE, aim

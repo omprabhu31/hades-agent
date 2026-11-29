@@ -44,3 +44,45 @@ Implementation commit `5dc7624` on `039-combat-far-enemy`, based on `e64f97b`.
 - Ran `/opt/miniconda3/bin/conda run -n hades python -m scripts.validate_walk_planner runtime/logs/live029.jsonl runtime/logs/live030.jsonl --output runtime/before` on the parent and repeated with `--output runtime/after` after the planner change. Combat opportunities with a route went from 489/578 to 495/578, including A_Combat08A from 15/23 to 19/23. Walking plans for blocked clearances stayed at 243/404, grounded combat door approaches stayed at 167/179, and confirmed exits in range stayed at 123/123 across combat and other rooms. Both had zero plans using dash links.
 - Ran `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` (591 passed, 1 skipped), `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` (both clean). Ran the three new tests against a local archive of the parent. The snap and multi-decision approach regressions failed as expected, and the no-route fallback test passed.
 - The initial validator invocation used its default output through a shared runtime symlink and rewrote 28 generated room-map JSON files in the main checkout before it was stopped. Those maps match the isolated parent validator's generated JSON byte for byte. Subsequent validator runs wrote only into the worktree's ignored output directories. The live process, game files, saves and logs were untouched. No disagreement with the implementation brief.
+
+### Review fixes against `3456207`
+
+- G1 and G2. Routing and aim use the teacher's selected target, including Brimstones and bosses. A blocked approach can start below 600 units and releases at a clear, usable cast window or at melee range with sight. Close threats still close to melee.
+- A1 and A3. Look-ahead uses the inflated walk raster and retires waypoints once it safely bypasses them. Walking pulses check a 20-unit radius against mapped polygon edges. Start escape permits strictly outward movement from edges the hero already overlaps. Every other edge must keep full clearance, so a snap cannot cross a narrow seam. The same check guards macro waypoints that use start escape.
+- A2. Within the same room and alignment, target motion preserves stall and retry state. A cached route survives target movement while its endpoint has attack reach and sight and its legs remain clear of changed hazards. A changed target identity drops the legs while preserving the retry budget.
+- A4. For each circle or lane buffer that already contains the hero, a guarded step must increase distance without dipping closer along the segment. The step must miss every other buffer. If every direction fails, the approach holds position for that decision. The full 105-unit pulse guard remains in place, including near a waypoint.
+
+#### Live032 offline projection
+
+Ran `/opt/miniconda3/bin/conda run -n hades env PYTHONPATH=. python runtime/review039/project-full.py 50` in the implementation worktree. The baseline helper in that same ignored directory used sources archived from `3456207`. Both used the same prepared geometry and the logged positions and hazards. The minima below are continuous segment-to-polygon distances in world units, including the initial position. The last column starts with the first full segment after the hero has reached 20 units of clearance.
+
+| Frame | Decisions before → after | Final range after | Minimum before → after | Minimum after initial clearance |
+|---|---:|---:|---:|---:|
+| 17284 | 41 → 44 | 221.6 | 22.32 → 22.32 | 22.32 |
+| 17383 | 51 → 54 | 231.9 | 5.53 → 18.74 | 40.95 |
+| 17783 | 55 → 57 | 234.6 | 18.90 → 19.99 | 41.41 |
+| 18283 | 50 → 54 | 223.9 | 4.35 → 18.96 | 39.70 |
+| 18783 | 49 → 52 | 220.1 | 14.63 → 19.14 | 33.06 |
+| 19283 | 54 → 58 | 232.1 | 12.60 → 20.93 | 20.93 |
+
+All six also reached melee range with sight at 40 units per pulse (54–72 decisions) and 65 (34–46 decisions). Three of the 65-unit projections used one legacy movement decision each before arrival. All 18 projections kept full clearance after leaving any initial overlap. These projections use fixed pulse lengths and fixed hazards. Live movement and combat remain unverified.
+
+#### Walk validator and checks
+
+Ran `/opt/miniconda3/bin/conda run -n hades python -m scripts.validate_walk_planner runtime/logs/live029.jsonl runtime/logs/live030.jsonl --output runtime/review039/validator-before` at `3456207`, and with `--output runtime/review039/validator-after` after the planner changes. Both completed successfully. The logs were read from the main checkout through the worktree's existing links. Both output directories are worktree-local and ignored by Git.
+
+- Combat opportunities with routes went from 495/578 to 494/578. A_Combat08A gained two, RoomOpening lost two and A_Combat21 lost one. The stricter escape check changes which starts qualify.
+- Plans for blocked straight clearances remained at 243/404. Grounded combat door approaches remained at 167/179 and confirmed exits within interaction range remained at 123/123. Both validator runs recorded zero plans using dash links.
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` passed with 599 passed and 1 skipped. The eight new regressions failed on the archive of `3456207`. `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.
+- Observation layout v4 is unchanged. The game was not launched or driven. No game files, saves or main-checkout geometry were modified during the review fixes.
+
+#### Decision cost with a moving enemy
+
+Ran `/opt/miniconda3/bin/conda run -n hades env PYTHONPATH=. python runtime/review039/moving.py` after the fixes and with `PYTHONPATH=runtime/review039/baseline` for the archived baseline. This times 110 full teacher decisions per synthetic room with a fixed hero, stall inference disabled and the enemy alternating between y=24 and y=26 across a planner cell boundary on every decision.
+
+| Synthetic geometry | Plans before → after | Median before → after (ms) | Mean before → after (ms) | p95 before → after (ms) |
+|---|---:|---:|---:|---:|
+| Short wall with detour | 110 → 1 | 1.339 → 0.067 | 1.836 → 0.103 | 3.891 → 0.240 |
+| Tall wall disconnected within search bounds | 110 → 10 | 7.410 → 0.016 | 7.544 → 1.396 | 8.412 → 14.801 |
+
+Failed searches still incur a latency spike when the retry window opens. The highest decision time in the disconnected case was 23.256 ms after the fixes, compared with 11.172 ms in the baseline run. No disagreement with the required findings.

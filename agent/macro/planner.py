@@ -82,16 +82,20 @@ def live_zones(obs):
     return zones
 
 
+def segment_gap(a, b, c, d):
+    if segments_intersect(a, b, c, d):
+        return 0.0
+    return min(walkgraph._segment_gap(a, c, d), walkgraph._segment_gap(b, c, d),
+               walkgraph._segment_gap(c, a, b), walkgraph._segment_gap(d, a, b))
+
+
 def zone_gap(zone, a, b):
     """Distance to a circle centre or the axis of a directional trap lane."""
     x, y, _, *end = zone
     start = x, y
     if not end:
         return walkgraph._segment_gap(start, a, b)
-    if segments_intersect(start, end, a, b):
-        return 0.0
-    return min(walkgraph._segment_gap(start, a, b), walkgraph._segment_gap(end, a, b),
-               walkgraph._segment_gap(a, start, end), walkgraph._segment_gap(b, start, end))
+    return segment_gap(start, end, a, b)
 
 
 def segments_intersect(a, b, c, d):
@@ -229,16 +233,52 @@ class RoomGrid:
 
     def walk_clear(self, start, end, zones=(), *, escape=False):
         cells = crossed_cells(start, end)
-        if escape and cells[0] in self.cells:
-            return cells[-1] not in self.cells and self.step_clear(start, end, zones)
         if self.cells.intersection(cells):
-            return False
-        return all(zone_gap(zone, start, end) > zone[2] + WAYPOINT_RADIUS for zone in zones)
+            if not (escape and cells[0] in self.cells and cells[-1] not in self.cells
+                    and self.terrain_step_clear(start, end)):
+                return False
+        return self.zones_clear(start, end, zones, escape=escape)
+
+    def zones_clear(self, start, end, zones, *, escape=False):
+        for zone in zones:
+            gap = zone_gap(zone, start, end)
+            if gap > zone[2] + WAYPOINT_RADIUS:
+                continue
+            initial = zone_gap(zone, start, start)
+            if (not escape or gap < initial - 1e-6
+                    or zone_gap(zone, end, end) <= initial):
+                return False
+        return True
 
     def step_clear(self, start, end, zones):
         """Check a movement segment against physical polygons and current hazards."""
         return (not any(self._intersecting_polygons(start, end))
-                and all(zone_gap(zone, start, end) > zone[2] + WAYPOINT_RADIUS for zone in zones))
+                and self.zones_clear(start, end, zones))
+
+    def terrain_step_clear(self, start, end):
+        """Check a hero-width pulse, allowing outward motion from initial overlap."""
+        if not self.cells.intersection(crossed_cells(start, end)):
+            return True
+        if any(self._intersecting_polygons(start, end)):
+            return False
+        left, right = sorted((start[0], end[0]))
+        top, bottom = sorted((start[1], end[1]))
+        x0, y0 = (math.floor(v / POLYGON_BIN) for v in (left - HERO_RADIUS, top - HERO_RADIUS))
+        x1, y1 = (math.floor(v / POLYGON_BIN) for v in (right + HERO_RADIUS, bottom + HERO_RADIUS))
+        candidates = {i for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)
+                      for i in self._polygon_bins.get((x, y), ())}
+        for i in candidates:
+            vertices = self.polygons[i]
+            for a, b in zip(vertices[-1:] + vertices[:-1], vertices):
+                gap = segment_gap(start, end, a, b)
+                if gap >= HERO_RADIUS:
+                    continue
+                # A segment edge is convex: the distance along the pulse
+                # cannot dip and recover when it is smallest at the start.
+                initial = walkgraph._segment_gap(start, a, b)
+                if gap < initial - 1e-6 or walkgraph._segment_gap(end, a, b) <= initial:
+                    return False
+        return True
 
     def _intersecting_polygons(self, a, b, *, kind=None):
         candidates = {i for cell in walkgraph.cells_on_segment(a, b, POLYGON_BIN)
