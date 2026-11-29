@@ -88,6 +88,7 @@ class EpisodeMetrics:
 
 
 MAX_DOOR_FAILURES = 6  # per room, before the run stops itself
+DOOR_LOAD_WAIT_S = 60.0  # once a LoadScreen shows, wait this long for the next room before carrying on
 CLIP_FAILED = 4  # exit status: a run that requires clips (evaluation, PPO) has an episode without a good one
 # Out of combat, no room may hold the run longer than this (live 2026-11-27:
 # 13 minutes walking for one unreachable pickup in A_Combat08A).
@@ -634,17 +635,27 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         break
                     continue
                 t0 = time.monotonic()
-                while time.monotonic() - t0 < 15:
+                loading = False  # a LoadScreen was seen: the press worked
+                outcome = "refused"
+                while time.monotonic() - t0 < (DOOR_LOAD_WAIT_S if loading else 15):
                     arrived = bridge.policy_obs() or {}
                     if (arrived.get("screen") != "LoadScreen"
                             and (arrived.get("room") or {}).get("name") not in (None, start)):
                         rooms_left += 1
+                        outcome = "left"
+                        break
+                    loading = loading or arrived.get("screen") == "LoadScreen"
+                    if not loading and (arrived.get("screens") or arrived.get("boonMenu")):
+                        # The press opened a screen (shop, Pool, dialogue, boon
+                        # menu): the main loop handles it, and shops have their
+                        # own budget; not a refused door (Antigravity review of 0662ad2).
+                        outcome = "screen"
                         break
                     time.sleep(0.2)
-                else:
+                if outcome == "refused" and not loading:
                     # The press changed nothing (live032: A_Combat09 refused
                     # presses from 213 units for minutes): a failed attempt
-                    # too (Antigravity review of 64b1545).
+                    # too (Antigravity review of 64b1545). A slow load is not.
                     print("door press refused in", start, flush=True)
                     failed_doors[start] = failed_doors.get(start, 0) + 1
                     if failed_doors[start] >= MAX_DOOR_FAILURES:

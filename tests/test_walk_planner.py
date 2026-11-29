@@ -613,6 +613,7 @@ def test_door_walk_closes_in_before_pressing_from_outside_the_use_range(monkeypa
     events = []
 
     def walk(x, y, radius=None, **_k):
+        assert radius == driver.DOOR_WALK_RADIUS
         events.append("walk")
         position.append((100, 300))
         return True

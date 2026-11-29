@@ -2390,3 +2390,29 @@ def test_after_a_refused_press_the_door_walk_closes_in_before_pressing_again(mon
     events.clear()
     assert macro.take_door() == door
     assert events == [("press", 200.0)]
+
+
+@pytest.mark.parametrize("after", ["slow load", "shop screen"])
+def test_a_slow_load_or_a_screen_after_the_press_is_not_a_refused_door(monkeypatch, tmp_path, after):
+    # Antigravity review of 0662ad2: a load longer than 15 s, or a press that
+    # opened a shop or dialogue, must not spend the door-failure budget.
+    import scripts.run_agent as ra
+    clock = [0.0]
+
+    def tick():
+        clock[0] += 0.1
+        return clock[0]
+
+    monkeypatch.setattr(ra.time, "monotonic", tick)
+    monkeypatch.setattr(ra, "MAX_DOOR_FAILURES", 1)
+    if after == "slow load":
+        # ~40 s of LoadScreen frames (well past 15 s), then the next room.
+        middle = [(i, {"screen": "LoadScreen", "screens": [], "doors": []}) for i in range(200)]
+        tail = [(1000 + i, _door_scene("A_Combat05", 5, lit=False)) for i in range(50)]
+    else:
+        middle = [(i, dict(_scene("A_Combat09", 4, ["Store"]), doors=[])) for i in range(5)]
+        tail = [(1000 + i, _door_scene("A_Combat05", 5, lit=False)) for i in range(50)]
+    frames = [(-1, _door_scene("A_Combat09", 4))] + middle + tail
+    _, printed = _run_loop_on(monkeypatch, tmp_path, frames,
+                              macro={"take_door": lambda budget=None, before_press=None: {"reward": "Boon"}})
+    assert not any("refused" in line or "cannot use a door" in line for line in printed), printed
