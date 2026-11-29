@@ -128,7 +128,7 @@ _DASH_WITHIN = {
 # near an armed plate. The dash covered a median 303 units in 0.25 s live
 # (75th percentile 380), so landing is checked at several fractions of it.
 _LANDING_CLEARANCE = 120.0
-_LANDING_FRACTIONS = planner.LAVA_DASH_FRACTIONS
+_LANDING_FRACTIONS = (0.75, 1.0, 1.3)
 _HALF_TURN = AIM_SECTORS // 2
 _QUARTER_TURN = AIM_SECTORS // 4
 
@@ -556,21 +556,39 @@ class HeuristicPolicy:
             return dry(move, COMBAT_GUARD_STEP) and (pit_veto is None or pit_veto(move))
 
         self._gap_veto = walk_dry
-        reach = self.config.dash_distance * _LANDING_FRACTIONS[-1] if button == DASH else COMBAT_GUARD_STEP
-        if (dry(movement, reach)
-                or (button == DASH and view.dash_clear(position, movement, self.config.dash_distance))):
+        reach = (self.config.dash_distance * planner.LAVA_DASH_FRACTIONS[-1]
+                 if button == DASH else COMBAT_GUARD_STEP)
+        if not movement:
+            return movement, button
+        if button == DASH:
+            near, far = view.landing_span(position, movement, self.config.dash_distance)
+            if ((dry(movement, reach) and view.landing_clear(near, far))
+                    or view.dash_clear(position, movement, self.config.dash_distance)):
+                return movement, button
+        elif dry(movement, reach):
             return movement, button
 
         self.reflex_movement = True
         self._following_approach = self.approach_pulse = False
         self._combat_approach.interrupt()
-        for turn in (0, 1, -1, 2, -2, 3, -3, 4):
+        turns = (0, 1, -1, 2, -2, 3, -3, 4)
+        zones = lava_escape_zones(obs)
+        if button == DASH:
+            distance = self.config.dash_distance
+            for turn in turns[1:]:
+                choice = (movement - 1 + turn) % AIM_SECTORS + 1
+                near, far = view.landing_span(position, choice, distance)
+                if (view.dash_clear(position, choice, distance)
+                        and planner.RoomGrid.zones_clear(near, far, zones, tight=True)
+                        and all(zone.clearance(near, far) >= 1 for zone in self._lava_ranged)):
+                    return choice, DASH
+        for turn in turns:
             choice = (movement - 1 + turn) % AIM_SECTORS + 1
             if (walk_dry(choice) and (check_walk is None or check_walk(choice))
                     and view.terrain_clear(position, view.end(position, choice, COMBAT_GUARD_STEP))
                     and planner.RoomGrid.zones_clear(
                         position, view.end(position, choice, COMBAT_GUARD_STEP),
-                        lava_escape_zones(obs), escape=True, tight=True)
+                        zones, escape=True, tight=True)
                     and (button != DASH or (abs(turn) <= 1 and self._lava_dodge_walk(position, choice)))):
                 return choice, IDLE if button == DASH else button
         return 0, IDLE if button == DASH else button
@@ -1378,7 +1396,8 @@ class HeuristicPolicy:
             dash_reach = self.config.dash_distance * _LANDING_FRACTIONS[-1]
             if (not terrain_clear(move, dash_reach)
                     or (self._lava_view is not None
-                        and self._lava_view.intervals(position, endpoint(move, dash_reach))
+                        and self._lava_view.intervals(position, endpoint(
+                            move, self.config.dash_distance * planner.LAVA_DASH_FRACTIONS[-1]))
                         and not self._lava_view.dash_clear(position, move, self.config.dash_distance))):
                 return None
             for end in ends:

@@ -212,3 +212,76 @@ to compare both policies on aligned terrain. Use the earlier
   in it is harmless. The simulator also cannot verify the boat's
   interaction offset, dash animation and duration, or the moving-platform
   exit in B_Wrapping01.
+
+### Third implementation pass after review
+
+Merged local main at `557d2ca` before editing. Boat selection requires a
+planned route. If none is available, or if a mapped approach fails during
+execution, the legacy door approaches run within the remaining budget.
+A wet start is walked to dry ground before route selection. A dash that
+changes the hero's pose gets a fresh route and its own corner correction.
+A known boat can retry from at least one hero radius away from the previous
+press, or selection can choose another reachable lit boat. Boat plans and
+fallbacks do not cache the target as failed. Observation layout v4 and the
+bridge are unchanged.
+
+The lava dash window is 225–420 units. The live032 Asphodel extract yielded
+23 distinct base RushWeapon events with a recent preceding pose. The
+maximum observed displacement during the 0.25 seconds after the first
+logged event ranged from 259 to 387 units (median 301). This measurement
+includes frame timing and possible walking after the dash. The window
+covers that sample and retains the 225-unit short-landing stress case.
+There is no measured hard bound for all dash lengths. Planning and
+dispatch check 20 units of clearance throughout the landing span.
+Planning prefers a deeper bank and can use a dry neighbouring grid centre
+as a launch when the walking raster conservatively blocks it. The macro
+checks the actual launch again after settling.
+
+Walking crosses at most 250 units of lava along the intended heading,
+including a recheck from the actual dry approach. At the unmodified
+540 units/s rate, 250 units takes 0.46 seconds of movement. The full lava
+tile projectile checks every 0.19 seconds, ramps consecutive hits within
+0.8 seconds and applies a temporary half-speed debuff. Stops between
+input pulses and the debuff can increase the time exposed. When a walk
+is vetoed while wet it heads for the nearest dry exit, preferring an exit
+that also clears visible hazards. Combat tries alternate dashes before
+downgrading a lava-vetoed dash to a walk.
+
+#### Review checks
+
+- The local 25-map sweep found 30 dry, 15 dash and two walking routes
+  among 49 authored entrance/boat pairs. Both missing pairs are the
+  B_Wrapping01 boat (515359). Its mapped post-platform dry pad is
+  walled off from both authored starts. The strict xfail covers only
+  this room's missing route assertion. The legacy fallback is available
+  there, and the actual post-platform geometry remains unverified.
+- The six nominal delayed-frame boat cases reached the same selected
+  boats as in the previous pass. Frame 581346 escaped and pressed
+  515349. With only 520280 lit at 582300, the 225- and 390-unit simulated
+  dashes both landed dry and reached the boat. The refused-press
+  simulation reached a different dry pose in range in all nine cases.
+  The fixtures model 60 Hz captures, 34 ms delay and 540 units/s.
+- Frame 582899 still reached dry ground in four 27-unit north walks.
+  The fusing BloodMine fixture selected a north dash, including through
+  the input-time navigator. Existing mine fixtures passed.
+- The nine recorded boat cases and six synthetic regressions failed
+  on archived `ccff247` with the same maps. Run
+  `python -m pytest -q tests/test_asphodel_crossings.py -k 'live032 or full_landing or wide_lava or outside_corridor or legacy_approach or fusing_blood_mine'`
+  from the archive with the updated test file and the worktree-local
+  geometry and log extract.
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests`
+  reported 724 passed, three skipped and one xfailed.
+  `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`
+  and `git diff --check` passed.
+- Projection command:
+  `PYTHONPATH=. /opt/miniconda3/bin/conda run -n hades python tests/offline_lava_replay.py runtime/asphodel.jsonl --parent runtime/round3-baseline`,
+  with an archive of `ccff247` and identical local maps.
+
+| Room | Combat decisions | Exposed, ccff247 → patched | Macro proxies | Exposed, recorded → patched guard |
+|---|---:|---:|---:|---:|
+| B_Intro | 0 | — | 76 | 28 → 26 |
+| B_Combat01 | 368 | 14 → 15 | 106 | 35 → 25 |
+| B_Combat05 | 178 | 54 → 55 | 17 | 2 → 2 |
+
+The projection counts a dry-to-dry dash over lava as exposed and omits
+generated macro routes. All verification was offline.

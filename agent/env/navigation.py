@@ -97,14 +97,14 @@ class LavaView:
         self.centres = [(row["x"], row["y"]) for row in planner.visible_lava(obs)
                         if row.get("id") not in mapped_ids]
 
-    def intervals(self, start, end):
+    def intervals(self, start, end, *, live_only=False, live_margin=0):
         intervals = []
-        if self.grid:
+        if self.grid and not live_only:
             intervals.extend(self.grid.lava_intervals(planner.transform(start, self.mirror),
                                                        planner.transform(end, self.mirror)))
         # A bridge row without a map gives a centre but no scale or orientation.
         # Keep the existing conservative radius for these unmatched tiles.
-        radius = walkgraph._LAVA_CLEARANCE
+        radius = walkgraph._LAVA_CLEARANCE + live_margin
         dx, dy = end[0] - start[0], end[1] - start[1]
         length_sq = dx * dx + dy * dy
         for x, y in self.centres:
@@ -139,10 +139,23 @@ class LavaView:
         return not self.grid or self.grid.terrain_step_clear(
             planner.transform(start, self.mirror), planner.transform(end, self.mirror), include_lava=False)
 
-    def dash_clear(self, start, move, distance):
+    def landing_span(self, start, move, distance):
         near = self.end(start, move, distance * planner.LAVA_DASH_FRACTIONS[0])
         far = self.end(start, move, distance * planner.LAVA_DASH_FRACTIONS[-1])
-        return (not self.intervals(near, far) and self.grid is not None
+        return near, far
+
+    def landing_clear(self, near, far):
+        if self.intervals(near, far, live_only=True, live_margin=planner.HERO_RADIUS):
+            return False
+        return not self.grid or self.grid.lava_clearance(
+            planner.transform(near, self.mirror), planner.transform(far, self.mirror),
+            planner.HERO_RADIUS) >= planner.HERO_RADIUS
+
+    def dash_clear(self, start, move, distance):
+        near, far = self.landing_span(start, move, distance)
+        if not self.grid:
+            return not self.intervals(start, far) and self.landing_clear(near, far)
+        return (not self.intervals(near, far, live_only=True, live_margin=planner.HERO_RADIUS)
                 and self.grid.lava_dash_clear(*(planner.transform(point, self.mirror)
                                                 for point in (start, near, far))))
 
@@ -719,7 +732,8 @@ class Navigator:
             reach = (planner.LAVA_DASH_DISTANCE * planner.LAVA_DASH_FRACTIONS[-1]
                      if button == DASH else COMBAT_GUARD_STEP)
             end = lava.end(position, applied, reach)
-            if button == DASH and lava.intervals(position, end):
+            if button == DASH and (lava.intervals(position, end) or not lava.landing_clear(
+                    *lava.landing_span(position, applied, planner.LAVA_DASH_DISTANCE))):
                 mapped = lava.grid is not None and bool(lava.grid.lava_ids)
                 dry_start = not lava.intervals(position, position)
                 if ((mapped or dry_start)
