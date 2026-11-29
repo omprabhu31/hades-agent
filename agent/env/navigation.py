@@ -222,10 +222,15 @@ class CombatApproach:
         enemy_key = enemy.get("id"), enemy.get("name")
         failure_context = route_context, enemy_key
         if self._failure_context != failure_context:
+            if self._failure_context is None or self._failure_context[0] != route_context:
+                # The hold allowance spans target switches within a room:
+                # two enemies trading places as the nearest reset it every
+                # decision and kept the hero still (review of 18e285d). It
+                # resets on a found route or a new room only.
+                self._search_holds = 0
             self._failure_context = failure_context
             self._failed_plans.clear()
             self._pending_plans.clear()
-            self._search_holds = 0
             self._retry = 0
         if self._route_key is not None and self._route_key[0] != route_context:
             self.interrupt()

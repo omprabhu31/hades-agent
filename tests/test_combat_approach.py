@@ -448,9 +448,31 @@ def test_short_interrupt_keeps_pending_work_and_hold_budget(monkeypatch):
     assert approach.move(obs, (0, 0), enemy, 240, False, infer_stalls=False) is None
     assert len(calls) == 1
 
+    # A new target in the same room starts its own search but gets no fresh
+    # holds: the allowance spans target switches (review of 18e285d).
     enemy["id"] += 1
-    assert approach.move(obs, (0, 0), enemy, 240, False, infer_stalls=False) == 0
+    assert approach.move(obs, (0, 0), enemy, 240, False, infer_stalls=False) is None
     assert len(calls) == 2
+
+
+def test_alternating_targets_cannot_hold_the_hero_still(monkeypatch):
+    # Review of 18e285d: two Louts trading places as the nearest each
+    # decision reset the hold allowance every time, so the hero issued no
+    # move in 300 decisions. Holds now total at most the cap per room.
+    grid, obs = pocket(monkeypatch)
+
+    def pending(*args, **kwargs):
+        while True:
+            yield planner.SEARCH_PENDING
+
+    monkeypatch.setattr(grid, "combat_search", pending)
+    approach = navigation.CombatApproach()
+    first = dict(obs["enemies"][0])
+    second = dict(first, id=first["id"] + 1, y=first["y"] + 1)
+    results = [approach.move(obs, (0, 0), (first, second)[i % 2], 240, False, infer_stalls=False)
+               for i in range(40)]
+    assert results.count(0) <= navigation.MAX_SEARCH_HOLDS
+    assert results[navigation.MAX_SEARCH_HOLDS:].count(None) == 40 - navigation.MAX_SEARCH_HOLDS
 
 
 def test_pending_reverse_search_survives_fallback_cell_crossings(monkeypatch):
