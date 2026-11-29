@@ -1,4 +1,6 @@
 """Exercise the teacher's approach through a sequence of movement decisions."""
+from copy import deepcopy
+from itertools import count
 import json
 import math
 from pathlib import Path
@@ -28,6 +30,7 @@ def test_clearance_snap_uses_nearest_reachable_cell():
 
 
 def test_teacher_walks_around_wall_and_hazards_to_moving_enemy(monkeypatch):
+    monkeypatch.setattr(planner, "perf_counter", lambda: 0, raising=False)
     grid = planner.RoomGrid({
         "anchors": {"1": (0, 0)},
         "blocking_polygons": [rectangle(350, -260, 550, 160)],
@@ -309,6 +312,50 @@ def test_new_trap_invalidates_cached_route(monkeypatch):
     assert planner.zone_gap((*trap, 110), start, finish) > 110
 
 
+def test_navigator_vetoes_fuse_seen_only_after_policy_call(monkeypatch):
+    _, obs = combat_room(monkeypatch, [rectangle(300, -150, 400, 150)], [
+        ("PunchingBagUnit", 1000, 0, {}),
+    ])
+    policy = UnstickPolicy(HeuristicPolicy())
+    action = policy.act(obs)
+    assert action[0] and policy.reflex_movement
+
+    fresh = deepcopy(obs)
+    x, y = advance(fresh, action[0], stride=30)
+    dx, dy = projected_direction(action[0] - 1)
+    offset = COMBAT_GUARD_STEP + 400 / math.hypot(dx, 2 * dy) - 10
+    fuse = dict(name="BlastCubeFused", x=x + dx * offset, y=y + dy * offset, fusing=False)
+    fresh["breakables"] = [fuse]
+    nav = Navigator({}, {})
+    assert nav.adjust(action, fresh, paused=policy.reflex_movement)[0] == action[0]
+    fuse["fusing"] = True
+    old_pose = {**fresh, "hero": obs["hero"]}
+    assert nav.adjust(action, old_pose, paused=policy.reflex_movement)[0] == action[0]
+    assert nav.adjust(action, fresh, paused=policy.reflex_movement)[0] == 0
+
+
+def test_budget_exhaustion_uses_cached_fallback(monkeypatch):
+    grid, obs = combat_room(monkeypatch, [rectangle(300, -150, 400, 150)], [
+        ("PunchingBagUnit", 1000, 0, {}),
+    ])
+    calls = []
+    plan = grid.plan
+
+    def counted(*args, **kwargs):
+        calls.append(args)
+        return plan(*args, **kwargs)
+
+    monkeypatch.setattr(grid, "plan", counted)
+    # Advance the clock across the search deadline, independent of machine speed.
+    ticks = count()
+    monkeypatch.setattr(planner, "perf_counter", lambda: next(ticks) * 0.01, raising=False)
+    policy = HeuristicPolicy(infer_stalls=False)
+    for _ in range(3):
+        assert tuple(policy.act(obs)) == (1, IDLE, 0)
+        assert not policy.reflex_movement
+    assert len(calls) == 1
+
+
 def test_failed_search_is_cached_by_cells_hazards_and_enemy(monkeypatch):
     grid, obs = combat_room(monkeypatch, [rectangle(300, -1500, 400, 1500)], [
         ("PunchingBagUnit", 1000, 0, {}),
@@ -345,12 +392,18 @@ def test_snap_tries_other_cells_when_nearest_is_disconnected():
     assert math.dist(legs[-1].point, (400, 12.5)) <= 50
 
 
-def test_live032_spawner_route_respects_plate_and_terrain():
+@pytest.mark.parametrize("stride, frames", [
+    (50, (56622, 56867, 57117, 57365, 57627, 58702, 58961, 59234)),
+    (65, (57963,)),
+])
+def test_live032_spawner_route_respects_plate_and_terrain(stride, frames, monkeypatch):
     log = Path("runtime/logs/live032.jsonl")
     grid = planner.load("A_Combat11")
     if grid is None or not log.exists():
         pytest.skip("requires local live032 and prepared A_Combat11 geometry")
-    frames = {56622, 56867, 57117, 57365, 57627, 58702, 58961, 59234}
+    # This is a steering regression. The budget test controls deadline expiry.
+    monkeypatch.setattr(planner, "perf_counter", lambda: 0, raising=False)
+    frames = set(frames)
     for line in log.open():
         if '"A_Combat11"' not in line:
             continue
@@ -364,7 +417,7 @@ def test_live032_spawner_route_respects_plate_and_terrain():
         target = enemy["x"], enemy["y"]
         aligned, mirror = grid.alignment(obs["doors"])
         assert aligned and mirror is None
-        policy = HeuristicPolicy()
+        policy = UnstickPolicy(HeuristicPolicy())
         nav = Navigator({}, {})
         for _ in range(100):
             start = obs["hero"]["x"], obs["hero"]["y"]
@@ -377,7 +430,7 @@ def test_live032_spawner_route_respects_plate_and_terrain():
             guarded = start[0] + dx * COMBAT_GUARD_STEP, start[1] + dy * COMBAT_GUARD_STEP
             assert grid.terrain_step_clear(start, guarded)
             assert planner.zone_gap((4805.1, 8719.5, 110), start, guarded) > 110
-            advance(obs, issued[0])
+            advance(obs, issued[0], stride)
         else:
             pytest.fail(f"Route from frame {event['f']} did not reach the spawner")
         if not frames:

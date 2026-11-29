@@ -118,3 +118,38 @@ Ran `/opt/miniconda3/bin/conda run -n hades env PYTHONPATH=. python runtime/fina
 - Ran `/opt/miniconda3/bin/conda run -n hades env PYTHONPATH=. python runtime/final039/moving.py` with each revision. On the disconnected synthetic wall, the hero is fixed and the enemy alternates across a cell boundary for 110 decisions. The planner made 10 → 2 calls, p95 fell from 13.720 to 0.095 ms and max fell from 30.414 to 18.292 ms.
 
 No disagreement with the lead's decisions. The replay additionally identified the measured diagonal ratio and the need for continuous terrain checks at the pinch. No live run was performed.
+
+### Review fixes against `90e618c`
+
+- The approach estimates steering stride from the last successful walking pulse and keeps a nearby waypoint when a fixed pulse briefly carries the hero out of sight of it at a corner. Every issued route heading keeps the 105-unit terrain and hazard check. A corner with only a reversal available can back out while the recent trail steers the next decision away from the same dead end. Repeated returns still hand back to normal navigation.
+- Before input, Navigator checks the selected reflex walk from the fresh hero position against armed traps and visible fuse ellipses. It vetoes a heading that enters a blast and preserves outward escape. The regression adds the fuse after the policy chooses its heading and verifies that only the fresh pose brings the pulse into range.
+- Combat A* has a cooperative 22 ms wall-clock budget. It checks the deadline during setup, expansion and route reconstruction. It uses exact clearance directly when hazards are present, with the prepared solid raster as a prefilter, and prioritises progress towards attack range over shortest path length. Budget exhaustion enters the existing failed-plan cache for the same start and target cells under the same observed hazards. Macro calls use their existing search settings. Observation layout v4 is unchanged.
+
+#### Wall-collision projection
+
+Ran `/opt/miniconda3/bin/conda run -n hades env PYTHONPATH=. python runtime/recheck039/project.py` in the worktree. For the baseline, ran the same helper with `PYTHONPATH=runtime/recheck039/baseline` against the archive of `90e618c`. The helper freezes the selected enemy and hazards, runs Unstick and Navigator, and blocks simulated motion across mapped polygons. Each result is decisions to reach melee range with terrain sight, followed by final distance in world units.
+
+| Live032 A_Combat11 frame | 40 units/decision | 50 units/decision | 65 units/decision |
+|---|---:|---:|---:|
+| 56943 | 54 / 192.4 | 45 / 230.3 | 39 / 201.0 |
+| 57963 | 51 / 237.7 | 44 / 206.6 | 37 / 197.7 |
+| 58982 | 53 / 221.0 | 52 / 218.8 | 32 / 194.4 |
+
+All nine projections finished with zero fallback decisions or simulated wall collisions. The closest point on any issued 105-unit segment to SpikeTrap 410102 was 112.02 units, against a 110-unit routing radius. On the baseline, frame 57963 at 65 units per decision remained 950.8 units away at the 200-decision limit and entered fallback on the sixth decision.
+
+#### Decision cost and checks
+
+Ran `/opt/miniconda3/bin/conda run -n hades env PYTHONPATH=. python runtime/recheck039/audit.py` and `/opt/miniconda3/bin/conda run -n hades env PYTHONPATH=. python runtime/final039/moving.py` from the worktree.
+
+| Timed decisions | Count | p95 (ms) | Max (ms) |
+|---|---:|---:|---:|
+| A_Combat11 logged replay, with audit hooks | 4,100 | 0.731 | 11.220 |
+| Disconnected synthetic map, moving target | 110 | 0.084 | 18.551 |
+
+The audit also recorded zero route overrides in 12,523 decisions with a target in range and sight. The disconnected fixture made two plans for two target cells. The budget test uses a controlled clock to verify that an exhausted search falls back and the same key is cached. Wall-clock measurements can vary with host scheduling.
+
+Ran `/opt/miniconda3/bin/conda run -n hades python -m scripts.validate_walk_planner runtime/logs/live029.jsonl runtime/logs/live030.jsonl --output runtime/recheck039/validator-after` in the worktree and repeated from the archive with `--output ../validator-before`. Both validators reported 494/578 routed combat opportunities, 243/404 routed blocked clearances, 167/179 grounded combat door approaches, 123/123 confirmed exits in range across all rooms and zero dash-link plans. The reported per-room counts also matched. Both output directories are worktree-local.
+
+The three new regression cases failed against the `90e618c` archive and passed with the fixes. Full checks used `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` (608 passed, 1 skipped), `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` (clean).
+
+Open issue from handoff 033: at 3× speed, extra lag can keep movement keys held long enough to exceed the 105-unit guard. This affects combat movement generally. Live movement, damage and input timing remain unverified. No game process, files or saves were modified. No disagreement with the lead's decisions.

@@ -159,7 +159,8 @@ def _sector_towards(origin: tuple[float, float], point: tuple[float, float]) -> 
     return aim_sector(math.atan2(-(point[1] - origin[1]), point[0] - origin[0]))
 
 
-COMBAT_WALK_STEP = 50.0  # nominal travel, used to steer between replans
+COMBAT_WALK_STEP = 50.0  # nominal travel before an observed walking pulse
+COMBAT_PLAN_SECONDS = 0.022
 
 
 class CombatApproach:
@@ -255,10 +256,13 @@ class CombatApproach:
         if self._retry and not inside_zone:
             self._retry -= 1
             return None
+        stride = COMBAT_WALK_STEP
         if infer_stalls and self._last_move:
             previous, sector = self._last_move
             stalled = _progress(previous, position, sector) < STALL_UNITS
             self._stalls = self._stalls + 1 if stalled else 0
+            if not stalled:
+                stride = min(COMBAT_GUARD_STEP, math.dist(previous, position))
             if inside_zone and stalled:
                 self._escape_failed.add(sector)
         if inside_zone and (self._escape_exhausted or len(self._escape_failed) >= STALLS_TO_PLAN):
@@ -274,7 +278,11 @@ class CombatApproach:
                 self._legs = self._legs[1:]
             if self._legs:
                 waypoint = self._legs[0].point
-                if (not grid.terrain_step_clear(start, waypoint)
+                # A fixed pulse can lose sight of a nearby waypoint at a
+                # corner. Keep it while guarded steering tries to reconnect.
+                corner = (planner.cell_at(*start) in grid.cells
+                          and math.dist(start, waypoint) <= 3 * stride)
+                if ((not corner and not grid.terrain_step_clear(start, waypoint))
                         or not grid.zones_clear(start, waypoint, zones, escape=True, tight=True)):
                     self._legs = ()
         if not self._legs and not inside_zone:
@@ -284,7 +292,8 @@ class CombatApproach:
                 self._failure_zones = zones
             if plan_key in self._failed_plans:
                 return None
-            self._legs = grid.plan(start, goal, reach, zones, allow_dash=False, approach=True, tight=True)
+            self._legs = grid.plan(start, goal, reach, zones, allow_dash=False, approach=True,
+                                   tight=True, time_budget=COMBAT_PLAN_SECONDS)
             if not self._legs:
                 self._failed_plans.add(plan_key)
                 return None
@@ -300,7 +309,7 @@ class CombatApproach:
                 end = point[0] + dx * COMBAT_GUARD_STEP, point[1] + dy * COMBAT_GUARD_STEP
                 if grid.terrain_step_clear(point, end) and grid.zones_clear(
                         point, end, zones, escape=True, tight=True):
-                    nominal = point[0] + dx * COMBAT_WALK_STEP, point[1] + dy * COMBAT_WALK_STEP
+                    nominal = point[0] + dx * stride, point[1] + dy * stride
                     yield nominal, sector
 
         steps = list(safe_steps(start))
@@ -342,21 +351,27 @@ class CombatApproach:
 
         dead_end = narrow and not any(_sector_gap(sector, following) != AIM_SECTORS // 2
                                       for _, following in safe_steps(nominal))
-        if dead_end or revisits(nominal) or sector == reverse or gap >= math.dist(start, waypoint) - 1e-6:
+        waypoint_blocked = not grid.terrain_step_clear(start, waypoint)
+        if (waypoint_blocked or dead_end or revisits(nominal) or sector == reverse
+                or gap >= math.dist(start, waypoint) - 1e-6):
             # A safe pulse towards a corner can finish at a point from which
             # the next pulse has to go sideways first. Check its continuation
             # before issuing a reversal that would undo the previous pulse.
             continuation = min(
                 ((revisits(end), revisits(end2), math.dist(end2, waypoint), math.dist(end, waypoint), candidate)
                  for end, candidate in steps if candidate != reverse
-                 for end2, next_sector in safe_steps(end)
-                 if _sector_gap(candidate, next_sector) != AIM_SECTORS // 2),
+                 for end2, following in safe_steps(end)
+                 if _sector_gap(candidate, following) != AIM_SECTORS // 2),
                 default=None,
             )
             if continuation is not None:
                 *_, sector = continuation
             elif dead_end or gap >= math.dist(start, waypoint) - 1e-6:
-                return self._fallback()
+                # If the corner only allows a reversal, back out once. The
+                # trail makes the next turn prefer an unvisited position.
+                visits = sum(math.dist(nominal, seen) < STALL_UNITS for seen in trail)
+                if not narrow or sector != reverse or len(steps) != 1 or visits >= 2:
+                    return self._fallback()
         self._legs = self._legs[skip:]
         return sector + 1
 
@@ -497,6 +512,14 @@ class Navigator:
             # A new trap in the input-time observation may veto a reflex
             # pulse. A replacement direction has no terrain certificate.
             applied = 0 if paused and guarded != applied else guarded
+            if paused and applied:
+                # Reflex walks keep their direction only if it still clears
+                # visible fuse ellipses from the fresh input-time pose.
+                dx, dy = combat_direction(applied - 1)
+                end = position[0] + dx * COMBAT_GUARD_STEP, position[1] + dy * COMBAT_GUARD_STEP
+                if not planner.RoomGrid.zones_clear(position, end, planner.fuse_zones(obs),
+                                                    escape=True, tight=True):
+                    applied = 0
         else:
             self._exit_state.clear()  # a dash moves him far: a kept way out no longer applies (review 028)
         self.rerouted = applied != intent
