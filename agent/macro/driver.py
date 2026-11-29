@@ -53,6 +53,7 @@ TALK_POINTS = 6
 # (accepted at 129 in live032), so the route fallbacks run instead of a second
 # press from the permissive door_in_range distance (Antigravity review of 64b1545).
 DOOR_RETRY_PRESS = 130
+MAX_FAR_PRESSES = 2  # last-resort far presses per door and visit
 DOOR_LAST_RESORT = 450  # take_door's final press reach once every approach failed (biome exits)
 GEOMETRY_LEG_MIN_S = 2.0  # _walk_geometry: a leg with less budget than this cannot mark the target failed (as walk_planned)
 
@@ -1143,6 +1144,7 @@ class Macro:
         self._pickup_tries = {}
         self._door_presses = {}
         self._talk_rings = {}
+        self._far_presses = {}
 
     def _walk_trail(self, room: str, x: float, y: float, radius: float, deadline: float,
                     share: float = TRAIL_SHARE) -> bool:
@@ -1329,13 +1331,20 @@ class Macro:
         # name counts as well as the BiomeExit label.
         room_name = (self.obs().get("room") or {}).get("name") or ""
         region_exit = door.get("reward") == "BiomeExit" or "PostBoss" in room_name
-        reach = (region_exit and None not in here
-                 and math.dist(here, (door["x"], door["y"])) <= DOOR_LAST_RESORT)
+        far_presses = self.__dict__.setdefault("_far_presses", {})
+        far = (region_exit and None not in here and not door_in_range(here, (door["x"], door["y"]))
+               and math.dist(here, (door["x"], door["y"])) <= DOOR_LAST_RESORT)
+        # At most MAX_FAR_PRESSES per door and visit: in the post-boss rooms
+        # the Pool or the Well can be the use target there, and each opening
+        # is a screen the door count does not see (review of fa2a05e).
+        reach = far and far_presses.get(press_key, 0) < MAX_FAR_PRESSES
         if ((door_in_range(here, (door["x"], door["y"])) or reach)
                 and (deadline is None or time.monotonic() < deadline)):
             if before_press is not None:
                 before_press()  # e.g. mark the room clip's end once there is footage (review)
             presses[press_key] = presses.get(press_key, 0) + 1
+            if reach and not door_in_range(here, (door["x"], door["y"])):
+                far_presses[press_key] = far_presses.get(press_key, 0) + 1
             self.interact()
             return door
         return None

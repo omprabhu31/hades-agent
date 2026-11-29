@@ -647,3 +647,25 @@ def test_door_last_resort_press_when_every_approach_ends_short(monkeypatch, room
     macro.interact = lambda: presses.append(True)
     assert (macro.take_door(budget=60) == door) is pressed
     assert presses == ([True] if pressed else [])
+
+
+def test_far_door_press_is_capped_per_visit(monkeypatch):
+    # Review of fa2a05e: the Pool of Purging could take each far press in a
+    # post-boss room and reopen until the shop cap ended the run.
+    from agent.macro import driver
+    door = {"id": 430000, "x": 0.0, "y": 0.0, "lit": True, "reward": "Story"}
+    macro = Macro(None, None, None)
+    macro.obs = lambda: {"room": {"name": "A_PostBoss01", "depth": 15, "biome": "Tartarus"},
+                         "doors": [door], "hero": {"x": 394.0, "y": 0.0}}
+    monkeypatch.setattr(driver, "choose_door", lambda _: door)
+    monkeypatch.setattr(planner, "load", lambda _: None)
+    monkeypatch.setattr(driver, "DOOR_DASHES", 0)
+    macro.walk_to = lambda *a, **k: False
+    macro.walk_planned = lambda *a, **k: False
+    presses = []
+    macro.interact = lambda: presses.append(True)
+    results = [macro.take_door(budget=60) for _ in range(4)]
+    assert presses == [True] * driver.MAX_FAR_PRESSES
+    assert results[driver.MAX_FAR_PRESSES:] == [None] * (4 - driver.MAX_FAR_PRESSES)
+    macro.new_visit()
+    assert macro.take_door(budget=60) == door
