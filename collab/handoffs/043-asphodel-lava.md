@@ -124,3 +124,91 @@ Live combat, boat interaction from a dry bank, and routing between isolated
 islands still need verification. The B_Combat01 samples lacking a dry
 walking route may need a separately validated bank-to-bank dash. The
 macro guard can stop on the first bank in that case.
+
+### Second implementation pass after review
+
+Merged local `main` at `a746a30` before editing. Macro routing tries dry
+walking, dash crossings, then routes with a walking crossing. Among
+crossing routes it minimises the number of walking crossings, then total
+crossings and channel width. A nominal 300-unit dash checks the entire
+225–390 unit landing interval and the intervening physical corridor. Macro
+inputs recheck this from the observed launch pose after the approach walk
+settles. CombatApproach can also route to a bank and dash towards an enemy
+on another island. The game was never launched or controlled for this work.
+
+Boat selection gives dry routes first priority across all lit boats. The
+exporter reads the boat's 190-unit interaction radius and XY offset from
+`Game/Obstacles/Asphodel.sjson`. Routing reflects the offset with the
+authored placement and observed room orientation. The same dry in-range
+position can be used after a refused press. A delayed-frame simulation at
+60 Hz, 34 ms transport and 540 units/s recorded these results:
+
+| live032 frame | Both boats lit | Only boat 520280 lit |
+|---:|---|---|
+| 582265 | 520284, dry walk | 520280, one dash |
+| 582300 | 520284, dry walk | 520280, one dash |
+| 582400 | 520280, dry walk | 520280, dry walk |
+
+All six cases pressed from a dry pose within the exported interaction
+radius and repeated the press from the same pose in the refused-press
+simulation. The dry alternative fit the 10 s budget in both relevant
+cases. The forced crossing cases ran with a 20 s budget. This simulates
+key delivery and a 300-unit dash, with no game interaction response.
+
+The wet escape probes terrain only as far as the dry edge plus 5 units.
+It retains the chosen heading while it remains equally safe, ranks
+candidates against the visible traps and active ranged zones, and tries
+another candidate when a later observation shows a trap or fuse in the
+way. The input-time navigator uses fresh traps and fuses. The heuristic
+holds the ranged cue history. An unresolved escape can still use the
+requested walk or entry-side backtrack. From frame 582899, four
+27-unit north walks through Unstick and Navigator moved from
+`(3774.3, 7316.3)` to `(3774.3, 7208.3)`, ending dry.
+
+The 25-map connectivity sweep found 47 of 49 authored entrance-bank to
+boat pairs: 30 dry routes, 15 with validated dash crossings, and two
+with a walking fallback. Seven of the dash routes used two crossings.
+The literal one-crossing guarantee is not supported by the mapped
+geometry. B_Wrapping01's two pairs remain unresolved and its map test
+is an expected failure. Its boat is part of a scripted moving-platform
+encounter. The boat-lit view removes the two groups that
+`RoomPresentation.lua` destroys during the exit sequence, but there is
+no recorded settled post-combat hero pose to verify connectivity there.
+The sweep covers authored boats and entrance banks. It does not
+establish reachability from every combat landing or for non-boat exits.
+
+#### Second-pass projection
+
+Same single-decision metric as above. The macro proxy compares the
+recorded heading with the current guard. It does not represent either
+revision's generated route or intentional crossings. A dry-to-dry
+dash over lava counts as exposed in this metric.
+
+| Room | Combat decisions | Combat exposed, `a55da96 → 45ea7f0 → revised` | Macro heading proxies | Macro exposed, recorded → revised guard |
+|---|---:|---:|---:|---:|
+| B_Intro | 0 | — | 76 | 28 → 26 |
+| B_Combat01 | 368 | 25 → 14 → 14 | 106 | 35 → 25 |
+| B_Combat05 | 178 | 70 → 53 → 54 | 17 | 2 → 2 |
+
+Run `PYTHONPATH=. /opt/miniconda3/bin/conda run -n hades python
+tests/offline_lava_replay.py runtime/asphodel.jsonl --parent
+runtime/round2-baseline` with an archive of `45ea7f0` unpacked under
+`runtime/round2-baseline`. Give that archive the same worktree-local maps
+to compare both policies on aligned terrain. Use the earlier
+`runtime/parent043` archive for `a55da96`.
+
+#### Checks and open work
+
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests`
+  returned 715 passed, three skipped and one expected failure.
+- The 14 second-pass behavioural cases failed on the archived
+  `45ea7f0` when run with
+  `python -m pytest -q tests/test_asphodel_crossings.py -k 'not connectivity'`.
+- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`
+  and `git diff --check` were clean.
+- `python -m scripts.validate_walk_planner --asphodel` rebuilt all 25 maps.
+  A repeat to a second worktree-local directory compared byte for byte.
+- Assumption for live verification: dashing over lava without landing
+  in it is harmless. The simulator also cannot verify the boat's
+  interaction offset, dash animation and duration, or the moving-platform
+  exit in B_Wrapping01.

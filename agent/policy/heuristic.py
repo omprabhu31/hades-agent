@@ -9,7 +9,7 @@ import numpy as np
 from agent.env.actions import AIM_SECTORS, ATTACK, CAST, DASH, IDLE, SPECIAL, SECTOR_ANGLE, aim_sector
 from agent.macro import planner, walkgraph
 from agent.macro.planner import blast_shape as _blast_shape
-from agent.env.navigation import COMBAT_GUARD_STEP, CombatApproach, LavaView, combat_direction
+from agent.env.navigation import COMBAT_GUARD_STEP, CombatApproach, LavaView, combat_direction, lava_escape_zones
 
 from agent.env.observations import (
     SPECIAL_HISTORY_STEPS, UnitRow, enemy_threat_class,
@@ -128,7 +128,7 @@ _DASH_WITHIN = {
 # near an armed plate. The dash covered a median 303 units in 0.25 s live
 # (75th percentile 380), so landing is checked at several fractions of it.
 _LANDING_CLEARANCE = 120.0
-_LANDING_FRACTIONS = (0.75, 1.0, 1.3)
+_LANDING_FRACTIONS = planner.LAVA_DASH_FRACTIONS
 _HALF_TURN = AIM_SECTORS // 2
 _QUARTER_TURN = AIM_SECTORS // 4
 
@@ -398,6 +398,7 @@ class HeuristicPolicy:
         self._special_wait = 0
         self._previous_position: tuple[float, float] | None = None
         self._on_lava = False
+        self._lava_exit_heading = None
         self._lava_escape: int | None = None
         self._sidestep: tuple[tuple[float, float], int, int] | None = None
         self._blocked_move: int | None = None
@@ -469,6 +470,7 @@ class HeuristicPolicy:
         self._ranged_terrain_unknown = False
         self._gap_veto = None
         self._lava_view = None
+        self._lava_ranged = ()
         self._leaving_lava = False
         room = (raw_obs.get("room") or {}).get("name") or ""
         if position is not None and (room.startswith("B_") or any(planner.visible_lava(raw_obs))):
@@ -503,7 +505,7 @@ class HeuristicPolicy:
             if self._orbited:
                 self._orbit_move = movement  # likewise for the orbit round Meg (review)
         if self._lava_view is not None and not self._leaving_lava:
-            movement, button = self._guard_lava(position, movement, button, check_walk)
+            movement, button = self._guard_lava(raw_obs, position, movement, button, check_walk)
         self._ranged_walk_check = None
         # Unstick and the live navigator must retain the checked action.
         self.ranged_guard_only = (
@@ -540,7 +542,7 @@ class HeuristicPolicy:
         self._dash_wait = max(0, self._dash_wait - 1)
         return np.array([movement, button, aim], dtype=np.int64)
 
-    def _guard_lava(self, position, movement, button, check_walk):
+    def _guard_lava(self, obs, position, movement, button, check_walk):
         view = self._lava_view
         if view.intervals(position, position):
             return movement, button  # the escape and legacy fallback handle initial overlap
@@ -555,7 +557,8 @@ class HeuristicPolicy:
 
         self._gap_veto = walk_dry
         reach = self.config.dash_distance * _LANDING_FRACTIONS[-1] if button == DASH else COMBAT_GUARD_STEP
-        if dry(movement, reach):
+        if (dry(movement, reach)
+                or (button == DASH and view.dash_clear(position, movement, self.config.dash_distance))):
             return movement, button
 
         self.reflex_movement = True
@@ -564,9 +567,23 @@ class HeuristicPolicy:
         for turn in (0, 1, -1, 2, -2, 3, -3, 4):
             choice = (movement - 1 + turn) % AIM_SECTORS + 1
             if (walk_dry(choice) and (check_walk is None or check_walk(choice))
-                    and view.terrain_clear(position, view.end(position, choice, COMBAT_GUARD_STEP))):
+                    and view.terrain_clear(position, view.end(position, choice, COMBAT_GUARD_STEP))
+                    and planner.RoomGrid.zones_clear(
+                        position, view.end(position, choice, COMBAT_GUARD_STEP),
+                        lava_escape_zones(obs), escape=True, tight=True)
+                    and (button != DASH or (abs(turn) <= 1 and self._lava_dodge_walk(position, choice)))):
                 return choice, IDLE if button == DASH else button
         return 0, IDLE if button == DASH else button
+
+    def _lava_dodge_walk(self, position, move):
+        end = LavaView.end(position, move, COMBAT_GUARD_STEP)
+        for zone in self._lava_ranged:
+            initial = zone.clearance(position, position)
+            if zone.clearance(position, end) < min(1.0, initial):
+                return False
+            if initial < 1 and zone.clearance(end, end) <= initial:
+                return False
+        return True
 
     def _observe_sidestep(self, position: tuple[float, float] | None) -> None:
         if self._sidestep is None:
@@ -1361,7 +1378,8 @@ class HeuristicPolicy:
             dash_reach = self.config.dash_distance * _LANDING_FRACTIONS[-1]
             if (not terrain_clear(move, dash_reach)
                     or (self._lava_view is not None
-                        and self._lava_view.intervals(position, endpoint(move, dash_reach)))):
+                        and self._lava_view.intervals(position, endpoint(move, dash_reach))
+                        and not self._lava_view.dash_clear(position, move, self.config.dash_distance))):
                 return None
             for end in ends:
                 if any(math.dist(end, centre[:2]) <= centre[2] for centre in landings):
@@ -1538,6 +1556,7 @@ class HeuristicPolicy:
             self._beam_fire_cues = active_cues
 
         ranged, release_dash = self._ranged_threats(position, facing, targets)
+        self._lava_ranged = ranged
 
         def check_reflex(action, *, emergency=False, source=None, escape_zone=None):
             return self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses,
@@ -1549,9 +1568,22 @@ class HeuristicPolicy:
         on_visible_lava = ((mapped_lava or bool(hero.get("lava"))) and view is not None
                            and bool(view.intervals(position, position)))
         if on_visible_lava:
-            escape = view.escape(position, COMBAT_GUARD_STEP)
-            if escape is not None:
-                distance, move = escape
+            choices = view.escapes(position, COMBAT_GUARD_STEP, zones=lava_escape_zones(obs))
+
+            def ranked(choice):
+                distance, move = choice
+                end = view.end(position, move, min(distance + 5, COMBAT_GUARD_STEP))
+                def clearance(zone):
+                    initial = zone.clearance(position, position)
+                    sweep = zone.clearance(position, end)
+                    return min(1.0, zone.clearance(end, end) if initial < 1 and sweep >= initial else sweep)
+
+                safety = tuple(sorted(clearance(zone) for zone in ranged))
+                return safety, move == self._lava_exit_heading, -distance
+
+            if choices:
+                distance, move = max(choices, key=ranked)
+                self._lava_exit_heading = move
                 self._on_lava, self._lava_escape = True, None
                 self._leaving_lava = self.reflex_movement = True
                 button = IDLE
@@ -1559,10 +1591,14 @@ class HeuristicPolicy:
                 end = view.end(position, move, reach)
                 if (_RANGED_WALK_STRIDE / 2 < distance < self.config.dash_distance * _LANDING_FRACTIONS[0]
                         and not self._dash_wait and self._previous_button != DASH
-                        and len(view.intervals(position, end)) == 1 and view.terrain_clear(position, end)
-                        and self._dash_clears_pits(obs, position, move)):
+                        and view.dash_clear(position, move, self.config.dash_distance)
+                        and planner.RoomGrid.zones_clear(position, end, lava_escape_zones(obs),
+                                                        escape=True, tight=True)
+                        and all(zone.clearance(position, end) >= 1 for zone in ranged)):
                     button = DASH
                 return move, button, aim_sector(facing)
+        else:
+            self._lava_exit_heading = None
 
         # The vignette can linger after leaving a tile. On an aligned map,
         # prefer the footprint, while retaining the emergency entry-side
@@ -1587,7 +1623,9 @@ class HeuristicPolicy:
             dodge = move, DASH, aim_sector(facing)
             source = unit_position(targets[0][3]) if targets else None
             checked = check_reflex(dodge, emergency=True, source=source)
-            if checked is None and not self._dash_clears_pits(obs, position, move):
+            unsafe_mapped_dash = (mapped_lava and on_visible_lava
+                                  and not view.dash_clear(position, move, self.config.dash_distance))
+            if checked is None and (unsafe_mapped_dash or not self._dash_clears_pits(obs, position, move)):
                 # The emergency keeps the backtrack, but never into a mapped
                 # pit: walk it if that is clear, else the nearest clear heading,
                 # else hold (reviews of 9c88ed2 and 2be8ac7).
@@ -1714,6 +1752,12 @@ class HeuristicPolicy:
                 obs, position, target[3], config.attack_range, can_cast, infer_stalls=self.infer_stalls,
             )
             self._following_approach = True  # retain retry state when the route is unavailable
+            if isinstance(movement, tuple):
+                if not self._dash_wait and self._previous_button != DASH:
+                    self.reflex_movement = True
+                    move, button = movement
+                    return move, button, aim
+                return 0, IDLE, aim
             if movement is not None:
                 # The route already guards the full movement pulse. Keep both
                 # Unstick and live navigation from replacing it with a detour.

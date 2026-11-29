@@ -139,14 +139,21 @@ class LavaView:
         return not self.grid or self.grid.terrain_step_clear(
             planner.transform(start, self.mirror), planner.transform(end, self.mirror), include_lava=False)
 
-    def walk_move(self, start, move, reach):
+    def dash_clear(self, start, move, distance):
+        near = self.end(start, move, distance * planner.LAVA_DASH_FRACTIONS[0])
+        far = self.end(start, move, distance * planner.LAVA_DASH_FRACTIONS[-1])
+        return (not self.intervals(near, far) and self.grid is not None
+                and self.grid.lava_dash_clear(*(planner.transform(point, self.mirror)
+                                                for point in (start, near, far))))
+
+    def walk_move(self, start, move, reach, *, zones=()):
         if self.intervals(start, start):
-            escape = self.escape(start, reach)
-            return escape[1] if escape else 0
+            escape = self.escape(start, reach, zones=zones)
+            return escape[1] if escape else move
         return 0 if move and self.intervals(start, self.end(start, move, reach)) else move
 
-    def escape(self, start, reach):
-        """Rank the straight, reachable exits by distance along each heading."""
+    def escapes(self, start, reach, *, zones=()):
+        """Shortest exits whose next pulse clears visible hazards."""
         search = 2400.0
         choices = []
         for move in range(1, AIM_SECTORS + 1):
@@ -155,15 +162,23 @@ class LavaView:
             if not intervals or intervals[0][0] != 0 or intervals[0][1] == 1:
                 continue
             distance = intervals[0][1] * search
-            # A shared polygon seam is not an exit. Require room to step off.
-            if len(intervals) > 1 and intervals[1][0] * search <= distance + 1:
+            if len(intervals) > 1 and intervals[1][0] * search <= max(distance + 5, reach):
                 continue
+            exit_point = self.end(start, move, distance + 5)
             pulse = self.end(start, move, reach)
-            exit_point = self.end(start, move, distance + 1)
-            if (self.terrain_clear(start, pulse) and self.terrain_clear(start, exit_point)
-                    and len(self.intervals(start, pulse)) == 1):
+            if (self.terrain_clear(start, exit_point)
+                    and planner.RoomGrid.zones_clear(start, pulse, zones, escape=True, tight=True)):
                 choices.append((distance, move))
-        return min(choices, default=None)
+        return sorted(choices)
+
+    def escape(self, start, reach, *, zones=()):
+        return next(iter(self.escapes(start, reach, zones=zones)), None)
+
+
+def lava_escape_zones(obs):
+    """Visible triggers and blast ellipses shared by decision and input guards."""
+    return [*((x, y, r - GUARD_MARGIN) for x, y, r in walkgraph.trap_zones(obs)),
+            *planner.fuse_zones(obs), *planner._walk_obstacles(obs)]
 
 
 def _keep_off_traps(move: int, position: tuple[float, float], zones: list, exit_state: dict | None = None,
@@ -375,7 +390,7 @@ class CombatApproach:
                     self._legs[0].point, previous, start) <= planner.WAYPOINT_RADIUS:
                 self._legs = self._legs[1:]
             if self._legs:
-                waypoint = self._legs[0].point
+                waypoint = self._legs[0].takeoff or self._legs[0].point
                 # A fixed pulse can lose sight of a nearby waypoint at a
                 # corner. Keep it while guarded steering tries to reconnect.
                 corner = (planner.cell_at(*start) in grid.cells
@@ -396,7 +411,7 @@ class CombatApproach:
                 return (grid.terrain_step_clear(start, point)
                         and grid.zones_clear(start, point, zones, escape=True, tight=True))
 
-            reverse = bool(pending and (pending[3] or (start_cell != root_cell and not can_join(origin))))
+            reverse = bool(not grid.lava_ids and pending and (pending[3] or (start_cell != root_cell and not can_join(origin))))
             search_context = reach, planner.search_zones(root_cell, plan_key, reach, zones)
             if (pending is None or pending[0] != search_context or pending[3] != reverse
                     or max(abs(a - b) for a, b in zip(start_cell, root_cell)) >= planner.SEARCH_PAD):
@@ -436,7 +451,7 @@ class CombatApproach:
                     math.dist(legs[-1].point, goal) > attack_range
                     or not grid.attack_clear(legs[-1].point, goal))):
                 return None
-            if (reverse or start != origin) and not can_join(legs[0].point):
+            if (reverse or start != origin) and not can_join(legs[0].takeoff or legs[0].point):
                 if reverse or not can_join(origin):
                     return None
                 legs = [planner.Leg(origin), *legs]
@@ -470,10 +485,24 @@ class CombatApproach:
 
         # A fixed-length pulse can overshoot a nearby centre. Look through
         # that waypoint when the next leg is already visible and safe.
-        waypoint = self._legs[0].point
+        leg = self._legs[0]
+        waypoint = leg.takeoff or leg.point
+        if leg.takeoff is not None and math.dist(start, waypoint) <= planner.DASH_RADIUS:
+            origin, landing = (planner.transform(point, mirror) for point in (waypoint, leg.point))
+            move = min(range(1, AIM_SECTORS + 1),
+                       key=lambda choice: math.dist(LavaView.end(origin, choice, planner.LAVA_DASH_DISTANCE),
+                                                    landing))
+            view = LavaView(obs, grid, mirror)
+            far = planner.transform(view.end(position, move, planner.LAVA_DASH_DISTANCE *
+                                             planner.LAVA_DASH_FRACTIONS[-1]), mirror)
+            if view.dash_clear(position, move, planner.LAVA_DASH_DISTANCE) and grid.zones_clear(
+                    start, far, zones, escape=True, tight=True):
+                return move, DASH
         skip = 0
         narrow = planner.cell_at(*waypoint) in grid.cells or planner.cell_at(*start) in grid.cells
         for i, leg in enumerate(self._legs[1:], 1):
+            if self._legs[i - 1].takeoff is not None or leg.takeoff is not None:
+                break
             if narrow:
                 clear = (grid.terrain_step_clear(start, leg.point)
                          and grid.zones_clear(start, leg.point, zones, tight=True))
@@ -660,7 +689,16 @@ class Navigator:
                     self._route, self._route_intent, self._last_waypoint = route, sector, position
                     self._stalls = 0  # the detour's own stalls count from here
                     applied = _sector_towards(position, route[0]) + 1
-        if button != DASH:
+        wet_walk = lava is not None and button != DASH and lava.intervals(position, position)
+        if wet_walk and (applied or paused):
+            choices = lava.escapes(position, COMBAT_GUARD_STEP, zones=lava_escape_zones(obs))
+            if choices and applied not in {move for _, move in choices}:
+                applied = choices[0][1]
+            elif not choices and applied:
+                # Use the requested backtrack when the geometry has no exit,
+                # subject to the existing trap and fuse checks below.
+                wet_walk = False
+        if button != DASH and not wet_walk:
             last_step = None if self._last_position is None else math.dist(position, self._last_position)
             guarded = _keep_off_traps(applied, position, walkgraph.trap_zones(obs), self._exit_state,
                                       last_step, step=COMBAT_GUARD_STEP, preserve_safe=approach_pulse)
@@ -677,13 +715,24 @@ class Navigator:
                     applied = 0
         else:
             self._exit_state.clear()  # a dash moves him far: a kept way out no longer applies (review 028)
-        if lava is not None and applied and not lava.intervals(position, position):
-            reach = GAP_DASH_LANDING[-1] if button == DASH else COMBAT_GUARD_STEP
-            if lava.intervals(position, lava.end(position, applied, reach)):
+        if lava is not None and applied:
+            reach = (planner.LAVA_DASH_DISTANCE * planner.LAVA_DASH_FRACTIONS[-1]
+                     if button == DASH else COMBAT_GUARD_STEP)
+            end = lava.end(position, applied, reach)
+            if button == DASH and lava.intervals(position, end):
+                mapped = lava.grid is not None and bool(lava.grid.lava_ids)
+                dry_start = not lava.intervals(position, position)
+                if ((mapped or dry_start)
+                        and not (lava.dash_clear(position, applied, planner.LAVA_DASH_DISTANCE)
+                                 and planner.RoomGrid.zones_clear(position, end, lava_escape_zones(obs),
+                                                                 escape=True, tight=True))):
+                    escape = (lava.escape(position, COMBAT_GUARD_STEP, zones=lava_escape_zones(obs))
+                              if not dry_start else None)
+                    applied, button = escape[1] if escape else 0, IDLE
+                    self._route = []
+            elif not wet_walk and not lava.intervals(position, position) and lava.intervals(position, end):
                 applied = 0
                 self._route = []
-                if button == DASH:
-                    button = IDLE
         self.rerouted = applied != intent
         if button != IDLE:
             self._lock_until = frame + LOCK_FRAMES

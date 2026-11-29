@@ -363,7 +363,15 @@ def main():
             parser.error("Asphodel maps and lava unit definitions are required")
         for path in maps:
             room = path.stem
-            geometry, _ = room_geometry._load_room(args.content, room, definitions)
+            geometry, placements = room_geometry._load_room(args.content, room, definitions)
+            if room == "B_Wrapping01":
+                # RoomPresentation.lua, EndWrapping: the scripted terrain
+                # change is visible by the time the departing boat is lit.
+                removed = {"WaterStartingObjects", "WaterEndingObjectsDestroy"}
+                after = room_geometry.build_geometry(
+                    room, [p for p in placements if removed.isdisjoint(p.groups)], definitions)
+                after["planner_raster"] = planner.RoomGrid(after).export_raster()
+                geometry["after_wrapping"] = after
             geometry["planner_raster"] = planner.RoomGrid(geometry).export_raster()
             final = args.output / f"{room}.json"
             temp = final.with_suffix(".tmp")
