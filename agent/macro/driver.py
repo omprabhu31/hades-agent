@@ -946,20 +946,51 @@ class Macro:
         self.c.tap("attack", hold_s=0.06)
 
     # -- composite steps ------------------------------------------------------
+    def boon_menu_closed(self) -> None:
+        """The run loop saw the menu close after a pick: the next menu starts
+        clean, even with the same cards (review of 19d3dd9)."""
+        self._last_pick = None
+        self._refused_picks = {}
+
     def pick_boon(self) -> dict | None:
         obs = self.obs()
         hero = obs.get("hero") or {}
+        menu = obs.get("boonMenu")
+        # Live033: the game refused every click on one hammer card (Double
+        # Edge) although it was shown and not locked, and the loop picked it
+        # for 240 s; the next card was accepted at once. When the same menu is
+        # still open after a pick, that card is set aside for this menu.
+        options = (self._geometry_visit(obs),
+                   tuple(sorted(str(o.get("name")) for o in (menu or {}).get("options") or ())))
+        previous = getattr(self, "_last_pick", None)
+        refused = dict(getattr(self, "_refused_picks", {})) if previous is not None and previous[0] == options else {}
+        if previous is not None and previous[0] == options:
+            refused[previous[1]] = refused.get(previous[1], 0) + 1
+        self._refused_picks = refused
+        if menu and refused:
+            # Untried cards first; when every unlocked card has been refused
+            # once, give each one more try (transient input loss), then stop
+            # (review of 19d3dd9: exhaustion fell back to card 1 for ever).
+            unlocked = [o for o in menu.get("options") or () if not o.get("locked")]
+            for limit in (1, 2):
+                remaining = [o for o in unlocked if refused.get(o.get("name"), 0) < limit]
+                if remaining:
+                    menu = {**menu, "options": remaining}
+                    break
+            else:
+                return None
         choice, band, baseline = boon_decision(
-            obs.get("boonMenu"), hero.get("traits"), hero=hero, biome=(obs.get("room") or {}).get("biome"))
+            menu, hero.get("traits"), hero=hero, biome=(obs.get("room") or {}).get("biome"))
         forced = choice is None and baseline is not None
         if forced:
             # Every card is one the rules refuse (a Pom offering only Divine
             # Dash, live 2026-11-28; an all-curse Chaos menu), but a boon menu
             # cannot be closed without a pick (UpgradeChoice.lua has no close
             # control; review): take the least harmful card.
-            choice = forced_choice(obs.get("boonMenu"), hero.get("traits"))
+            choice = forced_choice(menu, hero.get("traits"))
         if choice is None or choice.get("x") is None or choice.get("y") is None:
             return None
+        self._last_pick = options, choice.get("name")
         self.click_ui(choice["x"], choice["y"])
         return {**choice, "band": band, "rarity_first": baseline, "forced": forced}
 

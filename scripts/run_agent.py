@@ -546,6 +546,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 t0 = time.monotonic()
                 while time.monotonic() - t0 < 4.0 and (bridge.policy_obs() or {}).get("boonMenu"):
                     time.sleep(0.2)
+                if not (bridge.policy_obs() or {}).get("boonMenu"):
+                    macro.boon_menu_closed()
                 continue
             if "Dialog" not in (o.get("screens") or ()):
                 dialog_clicks = 0

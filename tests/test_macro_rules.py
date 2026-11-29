@@ -318,3 +318,43 @@ def test_forced_exchange_keeps_divine_dash_when_it_can():
     swaps_dash = {"index": 2, "name": "ZeusRushTrait", "rarity": "Epic", "replaces": {"name": "AthenaRushTrait"}}
     assert forced_choice({"subject": "ZeusUpgrade", "options": [swaps_dash, keeps]},
                          [{"name": "AthenaRushTrait"}]) is keeps
+
+
+def test_a_card_the_game_refuses_is_set_aside_for_that_menu(monkeypatch):
+    # Live033: every click on the Double Edge hammer card was refused although
+    # the card showed as unlocked; the loop picked it for 240 s. The second
+    # pick of the same open menu takes the next card.
+    from agent.macro.driver import Macro
+    macro = Macro(None, None, None)
+    menu = {"subject": "WeaponUpgrade", "options": [
+        {"index": 1, "name": "SwordDoubleDashAttackTrait", "god": "WeaponUpgrade", "type": "Trait",
+         "rarity": "Common", "x": 955, "y": 370, "locked": False, "duo": False},
+        {"index": 2, "name": "SwordSecondaryAreaDamageTrait", "god": "WeaponUpgrade", "type": "Trait",
+         "rarity": "Common", "x": 955, "y": 590, "locked": False, "duo": False}]}
+    macro.obs = lambda: {"room": {"name": "RoomOpening", "depth": 1}, "boonMenu": menu, "hero": {}}
+    clicks = []
+    macro.click_ui = lambda x, y: clicks.append(y)
+    first = macro.pick_boon()
+    second = macro.pick_boon()
+    assert first and second and first["name"] != second["name"]
+    assert len(set(clicks)) == 2
+
+
+def test_refused_cards_are_bounded_and_a_closed_menu_starts_clean():
+    # Review of 19d3dd9: every card refused fell back to card 1 for ever,
+    # and a later menu with the same cards inherited the refusal.
+    from agent.macro.driver import Macro
+    macro = Macro(None, None, None)
+    menu = {"subject": "WeaponUpgrade", "options": [
+        {"index": i + 1, "name": name, "god": "WeaponUpgrade", "type": "Trait", "rarity": "Common",
+         "x": 955, "y": 370 + 220 * i, "locked": False, "duo": False}
+        for i, name in enumerate(("SwordDoubleDashAttackTrait", "SwordSecondaryAreaDamageTrait"))]}
+    macro.obs = lambda: {"room": {"name": "RoomOpening", "depth": 1}, "boonMenu": menu, "hero": {}}
+    macro.click_ui = lambda x, y: None
+    picks = [macro.pick_boon() for _ in range(6)]
+    names = [p and p["name"] for p in picks]
+    assert names[:4].count("SwordDoubleDashAttackTrait") == 2 and names[:4].count("SwordSecondaryAreaDamageTrait") == 2
+    assert names[4] is None  # every card refused twice: give up cleanly
+    macro.boon_menu_closed()
+    first_again = macro.pick_boon()
+    assert first_again is not None
