@@ -1,4 +1,4 @@
-# 040: Combat: survive the elite Witch volleys and the Doomstone mini-boss
+# 040: Combat: survive the elite Witch volleys, the Doomstone and the Inferno-Bomber mini-bosses
 Status: OPEN (starts after 039 is merged; both edit agent/policy/heuristic.py)
 Owner: Codex (GPT-6.2 Sol, medium)
 
@@ -21,6 +21,9 @@ Cut the damage the heuristic takes from the two attacks that killed it most in l
   - Fragments (`HeavyRangedSplitterFragment`) break off. Their visible enemy entries (the fragments are enemies in `obs.enemies`) are in the log.
   - 037 deferred drawn-ray avoidance, because ray geometry is not readable from Lua. The attack onset is visible through the mod's fired-ago export.
   - Use the logged hero, Doomstone and fragment positions and the hit times to find where and when he was hit: distance, bearing relative to the stone, and time since fire onset. Derive a movement rule from that and the documented timing, and justify it.
+- **Elite Inferno-Bomber mini-boss** (A_MiniBoss01, `BloodlessGrenadierElite`). Over its four live032 visits it took 24-219 HP per visit; once the hero ended on 3 HP and died in the next room.
+  - Damage: `BloodlessGrenadierCluster` 300, `BloodlessGrenadierRangedElite` 132, `BloodlessGrenadierDeathDrop` 24.
+  - The lob sidestep exists (`Enemy_BloodlessGrenadierAttack_Charge`, reach 1400), but the cluster bombs still land. Find the cluster attack's data and its visible cue in the game scripts, then handle it in the same way.
 - **Hard rule 5:** policy input is visible information only. The fire onset, the drawn charge poses, positions and health bars are visible. AI timers are not.
 - **The heuristic is the BC teacher.** Obs layout v4 must not change unless that is unavoidable and argued.
 
