@@ -1886,7 +1886,8 @@ class HeuristicPolicy:
 
         movement = 0
         aimed_from_standstill = False
-        if adjacent is None and distance < config.retreat_below and facing_target and threat not in _HOLD_CLOSE:
+        if ((adjacent is None or threat == "bomber") and distance < config.retreat_below
+                and facing_target and threat not in _HOLD_CLOSE):
             movement = away
         elif adjacent is not None and not facing_target and position is not None:
             movement = self._turn_to_adjacent(obs, position, target, angle, aim, fuses)

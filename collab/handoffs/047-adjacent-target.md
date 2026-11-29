@@ -68,3 +68,23 @@ Both policies retained the same 36 targets in windows without adjacent attackers
 - The 12-decision simulation starting at live032 frame 830095 updates facing only after a movement pulse clears the planner's guard. At this pose every full walking pulse fails the guard. `d3dde7d` repeats sector 8 and emits zero attack presses. The revision emits sector 8 once and stationary attacks on decisions 2, 7 and 12. The simulation establishes the input sequence. Whether those clicks turn the hero and hit the Thug in play remains unverified.
 - In the 669-frame replay, the logged-facing comparison remains 3 → 3 attack presses and 384 → 384 in-range attacker decisions without a facing-qualified swing. The movement-facing projection is 28 → 64 presses and 360 → 356 decisions without a facing-qualified swing, compared with 352 before these review fixes. The broader replay retains the same 36 uncontested priority opportunities and the same 59 total opportunities per policy across live029, live030 and live032. The movement-facing projection scores swings using body facing and does not model cursor-driven turns.
 - Four new regression tests cover closing on the Brimstone after a stall, retention of focus across a pit and release across a wall, a turn that succeeds on the alternate heading, and the stationary attack with cooldown and fuse protection. All four fail when run against the policy from `d3dde7d` via `PYTHONPATH=. /opt/miniconda3/bin/conda run -n hades python runtime/047-review-parent-test.py`. The full suite passed (699 passed, 14 skipped). `python -m pyflakes scripts agent` in the `hades` env and `git diff --check` passed. The offline fixture and replay tools and outputs are under the worktree's ignored `runtime/`. Observation layout v4 is unchanged. No game interaction took place.
+
+### Bomber retreat and replay with stall inference after merging main at `4a43dd6`
+
+An adjacent Bomber now keeps the existing retreat inside 100 units while the hero is facing it. The tests cover the retreat and swing, the return to the boss after the add disappears, and redirection when the straight retreat would cross lava. All three cases fail on `cb814cf` because the hero stays in place.
+
+The 60-visit replay used the same 23,177 decisions, baseline selection criteria and kill proxy described above, with both policies running `infer_stalls=True`. Each policy compared its own previous movement request against the hero's displacement between logged decisions. Facing also came from the logs. Recorded movement can disagree with what either policy would have achieved, so the replay measures projected opportunities under this stall proxy.
+
+| Capture | Logged priority removals without adjacent attackers | Projected kill opportunities without adjacent attackers, main → 047 | Projected kill opportunities across all windows, main → 047 |
+| --- | ---: | ---: | ---: |
+| live029 | 24 | 6 → 6 | 12 → 12 |
+| live030 | 34 | 13 → 13 | 20 → 20 |
+| live032 | 20 | 17 → 17 | 26 → 26 |
+| Total | 78 | 36 → 36 | 58 → 58 |
+
+047 retained the same 36 uncontested opportunities. In live029, it gained the Doomstone fragment at frame 8864 and lost the elite Witch at frame 22141. Both windows included an adjacent attacker. The policy acquired new focus without an active cue on 22 decisions and held focus without an active cue on 1,229 decisions, including those acquisitions. Actual effects on kills and survival remain unverified.
+
+- `PYTHONPATH=. /opt/miniconda3/bin/conda run -n hades python runtime/047-bomber-parent-test.py` produced the expected three failures using the policy from `cb814cf`.
+- `PYTHONPATH=. /opt/miniconda3/bin/conda run --no-capture-output -n hades python runtime/047-stall-replay.py <main-runtime> live029 live030 live032` completed. The script and results are in the worktree's ignored `runtime/`.
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` passed (703 passed, 14 skipped). `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.
+- No disagreement with the review. Observation layout v4 is unchanged. No game interaction took place.
