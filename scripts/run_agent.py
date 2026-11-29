@@ -14,6 +14,7 @@ Usage: python -m scripts.run_agent [--rooms N] [--speed S]
 Speed other than 1.0 is for training only (AGENTS.md rule 6).
 """
 import argparse
+import gc
 import json
 import math
 import subprocess
@@ -25,6 +26,7 @@ from agent.bridge import LogTailBridge, running_game_pids
 from agent.env import CombatConfig, HadesCombatEnv, RewardConfig
 from agent.input import Action, Controller
 from agent.input.quartz import QuartzBackend, focus_game
+from agent.macro import planner
 from agent.macro.driver import Macro, collectable_pickups
 from agent.macro.house import equip_keepsake, gift_nectar
 from agent.macro.house_route import HouseVisits, gift_done, mirror_done, rack_done, ready_for_action
@@ -116,7 +118,7 @@ def overlay_response(screens) -> str:
         return "close"
     return "interact"
 
-def policy_episode(policy):
+def policy_episode(policy, *, prepare_geometry=None):
     """Default combat episode: step the env with a policy acting on raw_obs.
 
     An episode function receives (env, obs, info, after_step) right after
@@ -126,11 +128,14 @@ def policy_episode(policy):
     """
     def run(env, obs, info, after_step):
         policy.reset()
+        if prepare_geometry is not None:
+            prepare_geometry(info["raw_obs"])
         total, steps, reroutes, paused = 0.0, 0, 0, 0
         while True:
             action = policy.act(info["raw_obs"])
             # A dodge or hazard escape steers itself; navigation must not
             # re-route it (review). The heuristic hears what was applied.
+            env.approach_pulse = bool(getattr(policy, "approach_pulse", False))
             env.navigation_paused = bool(getattr(policy, "reflex_movement", False))
             obs, r, term, trunc, info = env.step(action)
             reroutes += bool(info.get("rerouted"))
@@ -179,6 +184,18 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
                               reward=RewardConfig(whiff_penalty=a.whiff_penalty, neutral_hp_penalty=a.trap_penalty,
                                                   dash_penalty=a.dash_penalty))
     policy_cfg = HeuristicConfig()
+    freeze_geometry = policy is None and episode_fn is None and gc.get_freeze_count() == 0
+    geometry_frozen = False
+
+    def prepare_geometry(obs):
+        nonlocal geometry_frozen
+        if not geometry_frozen and planner.load((obs.get("room") or {}).get("name")) is not None:
+            # Keep the long-lived startup heap out of full collections while
+            # normal GC continues to reclaim allocations from each decision.
+            gc.collect()
+            gc.freeze()
+            geometry_frozen = True
+
     if policy is None and episode_fn is None:
         policy = UnstickPolicy(HeuristicPolicy(policy_cfg), UnstickConfig())
         policy_name = "heuristic+unstick"
@@ -186,7 +203,7 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
     else:
         configs = {}
     if episode_fn is None:
-        episode_fn = policy_episode(policy)
+        episode_fn = policy_episode(policy, prepare_geometry=prepare_geometry if freeze_geometry else None)
     configs = {"combat": asdict(combat_cfg), **configs, **(extra_configs or {})}
     rec = RunRecorder(a.name, args={**vars(a), "policy": policy_name or "custom", **(extra_meta or {})},
                       configs=configs, seed=a.seed, bridge_log=str(bridge.path), clips=not a.no_clips)
@@ -202,6 +219,8 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
         print("room clip broken:", e, flush=True)
         status = CLIP_FAILED
     finally:
+        if geometry_frozen:
+            gc.unfreeze()
         try:
             _log_walk_latency(rec, walking.get("macro"))  # also on a stop or Ctrl-C (review)
         except Exception:  # noqa: BLE001 - evidence logging must never block the cleanup below (review)

@@ -8,7 +8,8 @@ import numpy as np
 
 from agent.env.actions import AIM_SECTORS, ATTACK, CAST, DASH, IDLE, SPECIAL, SECTOR_ANGLE, aim_sector
 from agent.macro import walkgraph
-from agent.env.navigation import COMBAT_GUARD_STEP
+from agent.macro.planner import blast_shape as _blast_shape
+from agent.env.navigation import COMBAT_GUARD_STEP, CombatApproach
 from agent.env.observations import (
     SPECIAL_HISTORY_STEPS, UnitRow, enemy_threat_class,
     hazard_class, nearest_units, recent_beam_fire, unit_position, visible_hud,
@@ -186,17 +187,6 @@ def _target_priority(row: UnitRow) -> int:
     return _KILL_PRIORITY.get(threat, 6)
 
 
-def _blast_shape(name: str) -> tuple[float, float]:
-    """Radius and Y scale of the visible fuse decal, with a circular fallback."""
-    if name.startswith("BlastCubeFused"):
-        return (450 if name.startswith("BlastCubeFusedRegenerating") else 400), 0.5
-    if name.startswith("BloodMine"):
-        return 300, 0.58
-    if name.startswith("ImpulseMine"):
-        return 300, 1.0
-    return 450, 1.0
-
-
 def _in_blast(name: str, dx: float, dy: float) -> bool:
     radius, y_scale = _blast_shape(name)
     return math.hypot(dx, dy / y_scale) <= radius
@@ -284,6 +274,8 @@ class HeuristicPolicy:
         self.reset()
 
     def reset(self) -> None:
+        self._combat_approach = CombatApproach()
+        self._following_approach = False
         self._previous_hp: float | None = None
         self._damage_steps = 0
         self._previous_button = IDLE
@@ -319,6 +311,7 @@ class HeuristicPolicy:
         self._failed_moves: set[int] = set()
         self._recovery_target: tuple | None = None
         self._piercing_wave = False
+        self.approach_pulse = False
         self.reflex_movement = False  # the wrapper yields movement when a reflex is active
 
     def act(self, raw_obs: dict) -> np.ndarray:
@@ -337,7 +330,11 @@ class HeuristicPolicy:
         self.reflex_movement = False
         self._strafed = False
         self._beam_fire_escape = False
+        self._following_approach = False
+        self.approach_pulse = False
         movement, button, aim = self._choose(raw_obs, hero, hud, position)
+        if not self._following_approach:
+            self._combat_approach.interrupt()
         self._orbited = False
         if self._walk_cue is not None and not self.reflex_movement and self._walk_cue[0] == "beam fire":
             self._walk_cue = None
@@ -345,7 +342,7 @@ class HeuristicPolicy:
             movement = self._circle_beam_source(movement, button, raw_obs, position)
         if button != DASH:
             chosen = movement
-            if self._beam_fire_escape:
+            if self._beam_fire_escape or self.approach_pulse:
                 self._skirt_trail.clear()
             else:
                 movement = self._keep_off_traps(movement, position, raw_obs)
@@ -353,6 +350,8 @@ class HeuristicPolicy:
                 self._strafe_move = movement  # the wall check compares the move actually sent (review)
             if self._orbited:
                 self._orbit_move = movement  # likewise for the orbit round Meg (review)
+        if self._following_approach:
+            self._combat_approach.record_move(position, movement if self.approach_pulse else 0)
         self._previous_position = position
         self._previous_move = int(movement)
         self._damage_steps = max(0, self._damage_steps - 1)
@@ -1015,6 +1014,21 @@ class HeuristicPolicy:
                 and self._nova_worthwhile(targets, fuses, aim)):
             return 0, SPECIAL, aim
 
+        can_cast = (threat not in _CLOSE_THREATS and (hud.get("castAmmo") or 0) > 0
+                    and config.cast_min < distance <= config.cast_max
+                    and _safe_to_fire(fuses, targets, aim, line_range=config.cast_max))
+        if position is not None and not lava and not self._beam_left:
+            movement = self._combat_approach.move(
+                obs, position, target[3], config.attack_range, can_cast, infer_stalls=self.infer_stalls,
+            )
+            self._following_approach = True  # retain retry state when the route is unavailable
+            if movement is not None:
+                # The route already guards the full movement pulse. Keep both
+                # Unstick and live navigation from replacing it with a detour.
+                self.reflex_movement = True
+                self.approach_pulse = bool(movement)
+                return movement, IDLE, aim
+
         movement = 0
         if distance < config.retreat_below and facing_target and threat not in _HOLD_CLOSE:
             movement = away
@@ -1050,8 +1064,6 @@ class HeuristicPolicy:
                 # The swing would light an urn: step sideways to a new angle
                 # instead of standing idle in front of the target (review).
                 movement = (aim + _QUARTER_TURN) % AIM_SECTORS + 1
-        if (threat not in _CLOSE_THREATS and (hud.get("castAmmo") or 0) > 0
-                and config.cast_min < distance <= config.cast_max):
-            if _safe_to_fire(fuses, targets, aim, line_range=config.cast_max):
-                return movement, CAST, aim
+        if can_cast:
+            return movement, CAST, aim
         return movement, IDLE, aim

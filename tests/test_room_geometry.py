@@ -100,13 +100,14 @@ def test_sjson_inheritance_and_export_filtering():
         {
           Name = "DummyChild"
           InheritFrom = "DummyWall"
-          Thing = { Tallness = 100.0 }
+          Thing = { Tallness = 100.0 StopsProjectiles = false }
         }
         {
           Name = "DummyRaised"
           InheritFrom = "DummyWall"
           MaxCollisionZ = 200
           Thing = { OffsetZ = 25 }
+          Life = { ProjectilesAlwaysPenetrate = true }
         }
         {
           Name = "DummyInheritedRaised"
@@ -156,7 +157,10 @@ def test_sjson_inheritance_and_export_filtering():
     result = geometry.build_geometry("DummyRoom", placements, definitions)
     blockers = result["blocking_polygons"]
     assert [item["id"] for item in blockers] == [1, 8, 10]
-    assert blockers[0] == {"id": 1, "kind": "DummyChild", "vertices": [(40, 96), (50, 96), (40, 106)]}
+    assert blockers[0] == {"id": 1, "kind": "DummyChild",
+                           "vertices": [(40, 96), (50, 96), (40, 106)], "stops_projectiles": False}
+    assert blockers[1]["stops_projectiles"] is True
+    assert blockers[2]["stops_projectiles"] is False
     assert blockers[1]["initial_z"] == 150
     assert blockers[2]["initial_z"] == 200
     elevated = result["elevated_polygons"]
