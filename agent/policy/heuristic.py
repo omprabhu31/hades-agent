@@ -38,6 +38,8 @@ _NOVA_HOLD = 4  # 0.4 s on the default decision grid, including a charge margin
 # (enemies_bosses.md, live029/030 attacker ledger).
 _CLOSE_THREATS = {"witch", "bomber", "numbskull", "brimstone"}
 _HOLD_CLOSE = _CLOSE_THREATS - {"bomber"}
+_ADJACENT_FIRE_WINDOW = 0.6  # include the existing post-swing punish window
+_STALL_DISPLACEMENT = 5.0  # same world-unit tolerance as the combat strafe
 
 # Visible charge poses and their approximate reach. The ranges are starting
 # points for live checks, based on the attacks in docs/knowledge/enemies_bosses.md.
@@ -219,6 +221,11 @@ def _target_priority(row: UnitRow) -> int:
     if threat == "wringer" and row[0] > _WRINGER_GRAB_RANGE:
         return 6
     return _KILL_PRIORITY.get(threat, 6)
+
+
+def _room_visit(obs: dict) -> tuple:
+    room = obs.get("room") or {}
+    return room.get("name"), room.get("depth")
 
 
 def _in_blast(name: str, dx: float, dy: float) -> bool:
@@ -438,6 +445,8 @@ class HeuristicPolicy:
         self._strafe_move = 0
         self._failed_moves: set[int] = set()
         self._recovery_target: tuple | None = None
+        self._adjacent_focus: tuple | None = None
+        self._adjacent_room: tuple | None = None
         self._piercing_wave = False
         self.approach_pulse = False
         self.reflex_movement = False  # the wrapper yields movement when a reflex is active
@@ -516,6 +525,7 @@ class HeuristicPolicy:
             self._combat_approach.record_move(position, movement if self.approach_pulse else 0)
         self._previous_position = position
         self._previous_move = int(movement)
+        self._adjacent_room = _room_visit(raw_obs)
         self._damage_steps = max(0, self._damage_steps - 1)
 
         # A held button emits one down event. Nova needs the hold to charge.
@@ -1555,6 +1565,28 @@ class HeuristicPolicy:
             return 0, ATTACK, attack
         return 0, IDLE, preferred_aim
 
+    def _adjacent_target(self, obs: dict, targets: list[UnitRow]) -> UnitRow | None:
+        if self._adjacent_room != _room_visit(obs):
+            self._adjacent_focus = None
+
+        # Use the sword's existing attack range, rather than the much longer
+        # distance from which a charged enemy can reach the hero.
+        in_reach = [row for row in targets if row[0] <= self.config.attack_range]
+        target = None
+        for row in in_reach:
+            enemy = row[3]
+            fired_ago = enemy.get("firedAgo")
+            if enemy.get("windup") or (fired_ago is not None and 0 <= fired_ago <= _ADJACENT_FIRE_WINDOW):
+                target = row
+                break
+            if (enemy.get("id"), enemy.get("name")) == self._adjacent_focus:
+                target = row
+        # Keep facing the attacker through the release and swing cooldown.
+        self._adjacent_focus = None
+        if target is not None and target[3].get("id") is not None:
+            self._adjacent_focus = target[3]["id"], target[3].get("name")
+        return target
+
     def _choose(
         self, obs: dict, hero: dict, hud: dict, position: tuple[float, float] | None,
     ) -> tuple[int, int, int]:
@@ -1562,6 +1594,7 @@ class HeuristicPolicy:
         hazards = nearest_units(hero, [*obs.get("traps", []), *obs.get("breakables", [])])
         targets = nearest_units(hero, [enemy for enemy in obs.get("enemies", [])
                                        if hazard_class(enemy) is None])
+        adjacent = self._adjacent_target(obs, targets)
         fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
 
         if self._beam_fire_cues:
@@ -1699,7 +1732,7 @@ class HeuristicPolicy:
             return dodge
         strafe = self._strafe_side, self._strafe_steps, self._strafe_move
         preferred = self._choose_combat(obs, hero, hud, position, facing, targets, hazards, fuses, lava,
-                                        combined=bool(ranged))
+                                        combined=bool(ranged), adjacent=adjacent)
         if ranged:
             dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, False, preferred)
             if dodge is not None:
@@ -1708,7 +1741,7 @@ class HeuristicPolicy:
                 return dodge
         return preferred
 
-    def _choose_combat(self, obs, hero, hud, position, facing, targets, hazards, fuses, lava, *, combined):
+    def _choose_combat(self, obs, hero, hud, position, facing, targets, hazards, fuses, lava, *, combined, adjacent):
         config = self.config
         if not targets:
             return 0, IDLE, aim_sector(facing)
@@ -1738,6 +1771,16 @@ class HeuristicPolicy:
                     and not enemy.get("windup")):
                 target = row
                 break
+        if (adjacent is None and targets[0][0] <= config.attack_range < target[0]
+                and self.infer_stalls and self._adjacent_room == _room_visit(obs)
+                and self._previous_move and position is not None and self._previous_position is not None
+                and math.dist(position, self._previous_position) < _STALL_DISPLACEMENT):
+            adjacent = targets[0]
+            enemy = adjacent[3]
+            if enemy.get("id") is not None:
+                self._adjacent_focus = enemy["id"], enemy.get("name")
+        if adjacent is not None:
+            target = adjacent
 
         distance = target[0]
         angle = _bearing(target, facing)
@@ -1785,7 +1828,7 @@ class HeuristicPolicy:
                 return movement, IDLE, aim
 
         movement = 0
-        if distance < config.retreat_below and facing_target and threat not in _HOLD_CLOSE:
+        if adjacent is None and distance < config.retreat_below and facing_target and threat not in _HOLD_CLOSE:
             movement = away
         elif distance > config.preferred_max or not facing_target:
             # Movement turns Zagreus if his body is still facing away.

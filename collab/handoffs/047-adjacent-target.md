@@ -34,4 +34,29 @@ When an enemy is in melee reach and attacking, the hero fights it, or gets out o
 - **Checks:** pytest and pyflakes are clean.
 
 ## Report
-(Codex fills in.)
+
+The ordinary kill order ranks Brimstone ahead of Thug. The combat approach then routes towards the selected enemy and may return before the sword swing check. The existing wind-up reflex could dodge a Thug, but the recovery target only applied from 0.25 to 0.6 seconds after firing.
+
+The heuristic now prioritises the nearest enemy with a visible wind-up or fire cue up to 0.6 seconds old within the configured sword reach (240 world units by default). It also switches to an in-range enemy if its previous movement displaced the hero by under 5 units in the same room and the ordinary target is out of range. Five units is the existing strafe stall tolerance. The focus persists until the enemy disappears or leaves reach, unless another in-range enemy shows an active cue. The policy turns towards the adjacent enemy and holds its ground when facing it at very short range. Existing dodge, path clearance, hazard and lava checks still apply. Observation layout v4 is unchanged.
+
+**Focused offline replay projection.** Main `52d388e` and this branch consumed 669 visible combat frames from the fatal live032n A_Combat02 visit (bridge frames 829595–830263), using the same room geometry. A decision counts as no swing when an enemy is in sword range with a current wind-up or recent fire cue and the policy emits no melee swing covering it within the normal facing tolerance.
+
+| Replay conditions | Attack presses, main → 047 | In-range attacker decisions without a swing, main → 047 |
+| --- | ---: | ---: |
+| Recorded position and facing, stall inference disabled | 3 → 3 | 384 → 384 |
+| Recorded position, facing updated from each policy's commanded movement, stall inference enabled | 28 → 64 | 360 → 352 |
+
+The logged hero usually faced north while the Thugs were south. Feeding through the recorded facing means a requested turn cannot change the next frame. The second projection assumes movement commands can turn the hero and uses logged displacement as a stall proxy. It keeps enemy positions, damage and deaths fixed. It cannot establish whether the hero can turn reliably at that position in play.
+
+**Wider offline replay projection.** The first 20 cleared combat visits of at least 30 frames in each capture yielded 23,177 decisions at a minimum spacing of 99 ms. Both policies used recorded facing and position, with stall inference disabled. A priority target was a target of rank 1–3. A logged removal following a hero hit within 0.6 seconds was the kill proxy. A policy retained that opportunity if it emitted an in-range, aligned swing or cast in the 0.65 seconds before the last logged hit, on a decision without an active in-range attacker. The no-adjacent column additionally requires that this entire window be clear of nearby attackers. An enemy counted as an adjacent attacker from its first in-range cue until it left reach or disappeared. The hit ledger was used only for scoring.
+
+| Capture | Logged priority removals without adjacent attackers | Projected kill opportunities without adjacent attackers, main → 047 | Projected kill opportunities across all windows, main → 047 |
+| --- | ---: | ---: | ---: |
+| live029 | 24 | 6 → 6 | 13 → 14 |
+| live030 | 34 | 13 → 13 | 20 → 20 |
+| live032 | 20 | 17 → 17 | 26 → 25 |
+| Total | 78 | 36 → 36 | 59 → 59 |
+
+Both policies retained the same 36 targets in windows without adjacent attackers. In windows with an adjacent attacker, 047 gained a projected Doomstone fragment opportunity in live029 and lost a projected LightSpawner opportunity in live032. These are contact projections against recorded removals. Actual hit, kill and survival changes remain unverified.
+
+**Verification.** `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` passed (694 passed, 14 skipped). `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed. `PYTHONPATH=. /opt/miniconda3/bin/conda run -n hades python runtime/047-parent-test.py` ran the four new cases with the parent policy from `b2ede97`; all four failed on the expected action. The projection command was `PYTHONPATH=. /opt/miniconda3/bin/conda run -n hades python runtime/047-replay.py <main-runtime> live032-target live029 live030 live032`. Replay tooling and outputs are local under the ignored `runtime/` directory. No game interaction took place.
