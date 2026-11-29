@@ -358,7 +358,7 @@ def gap_step_clear(grid, start, end):
         if (min(vx) - reach > start[0] or max(vx) + reach < start[0]
                 or min(vy) - reach > start[1] or max(vy) + reach < start[1]):
             continue
-        distance = planner.polygon_distance(xs, ys, vertices)
+        distance = planner.signed_polygon_distance(xs, ys, vertices)
         if distance[0] < planner.HERO_RADIUS:
             # Already overlapping: only a step that moves steadily out is
             # allowed, not one that crosses the pit (review of 2be8ac7).
@@ -1226,6 +1226,14 @@ class HeuristicPolicy:
         clearance = _BOLT_REFLEX_CLEARANCE if name in _BOSS_ROOM_REACH else _LUNGE_REFLEX_CLEARANCE
         return _RangedZone(origin, clearance, ((math.sin(angle), math.cos(angle)),), forward_reach=reach)
 
+    def _walk_clears_walls(self, obs, position, move, stride) -> bool:
+        _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+        if not aligned or position is None:
+            return True
+        dx, dy = combat_direction(move - 1)
+        end = position[0] + dx * stride, position[1] + dy * stride
+        return grid.terrain_step_clear(planner.transform(position, mirror), planner.transform(end, mirror))
+
     def _dash_clears_pits(self, obs, position, move, *, reach=None) -> bool:
         if position is None or not move:
             return True
@@ -1506,10 +1514,15 @@ class HeuristicPolicy:
                 # pit: walk it if that is clear, else the nearest clear heading,
                 # else hold (reviews of 9c88ed2 and 2be8ac7).
                 stride = COMBAT_GUARD_STEP
-                for turn in (0, 1, -1, 2, -2, 3, -3, 4):
-                    choice = (move - 1 + turn) % AIM_SECTORS + 1
-                    if self._dash_clears_pits(obs, position, choice, reach=stride):
+                turns = [(move - 1 + turn) % AIM_SECTORS + 1 for turn in (0, 1, -1, 2, -2, 3, -3, 4)]
+                pit_clear = [choice for choice in turns
+                             if self._dash_clears_pits(obs, position, choice, reach=stride)]
+                # Prefer a heading that also clears mapped walls (review of 06b9254).
+                for choice in pit_clear:
+                    if self._walk_clears_walls(obs, position, choice, stride):
                         return choice, IDLE, aim_sector(facing)
+                if pit_clear:
+                    return pit_clear[0], IDLE, aim_sector(facing)
                 return 0, IDLE, aim_sector(facing)
             return checked or dodge
 

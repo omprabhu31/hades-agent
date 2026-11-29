@@ -1766,3 +1766,13 @@ def test_unstick_rechecks_each_escape_step_against_the_veto():
             state["y"] += 54
     assert any(move == 7 for move, _ in sent)  # the escape did go south
     assert all(not (move == 7 and y >= 250) for move, y in sent)
+
+
+def test_gap_step_clear_rejects_crossing_from_just_inside_a_pit():
+    # Review of 06b9254: from 5 units inside a pit's west edge, a step east
+    # across the pit passed because distance reads 0 everywhere inside.
+    from agent.policy.heuristic import gap_step_clear
+    grid = planner.RoomGrid({"anchors": {"1": (0, 0)}, "blocking_polygons": [],
+                             "gap_polygons": [{"vertices": [(110, 0), (170, 0), (170, 200), (110, 200)]}]})
+    assert not gap_step_clear(grid, (115, 100), (220, 100))
+    assert gap_step_clear(grid, (115, 100), (40, 100))
