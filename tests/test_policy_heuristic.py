@@ -1726,3 +1726,43 @@ def test_unstick_does_not_rotate_into_a_vetoed_pit():
     obs = {"hero": {"x": 100.0, "y": 200.0}}
     moves = [int(policy.act(obs)[0]) for _ in range(12)]
     assert 3 not in moves
+
+
+def test_gap_step_clear_rejects_crossing_a_pit_it_starts_beside():
+    # Review of 2be8ac7: from 10 units off a pit, a step across the whole pit
+    # ended further away and passed the overlap exception.
+    from agent.policy.heuristic import gap_step_clear
+    grid = planner.RoomGrid({"anchors": {"1": (0, 0)}, "blocking_polygons": [],
+                             "gap_polygons": [{"vertices": [(110, 0), (300, 0), (300, 200), (110, 200)]}]})
+    assert not gap_step_clear(grid, (100, 100), (350, 100))
+    assert gap_step_clear(grid, (100, 100), (40, 100))
+
+
+def test_unstick_rechecks_each_escape_step_against_the_veto():
+    # Review of 2be8ac7: later escape steps reused a heading the veto rejected.
+    import numpy as np
+    from agent.policy import UnstickPolicy
+    state = {"y": 200.0}
+
+    class Base:
+        reflex_movement = False
+
+        def reset(self):
+            pass
+
+        def act(self, obs):
+            return np.array([1, 0, 0])
+
+        def movement_allowed(self, move):
+            # North is always a pit; south is clear at first, then leads into one.
+            return move != 3 and not (move == 7 and state["y"] >= 250)
+
+    policy = UnstickPolicy(Base())
+    sent = []
+    for _ in range(20):
+        move = int(policy.act({"hero": {"x": 100.0, "y": state["y"]}})[0])
+        sent.append((move, state["y"]))
+        if move == 7:
+            state["y"] += 54
+    assert any(move == 7 for move, _ in sent)  # the escape did go south
+    assert all(not (move == 7 and y >= 250) for move, y in sent)

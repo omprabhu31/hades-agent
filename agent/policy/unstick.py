@@ -45,6 +45,9 @@ class UnstickPolicy:
         pos = (hero.get("x"), hero.get("y"))
         if None in pos:
             return action
+        if self._escape > 0 and not getattr(self.base, "movement_allowed", lambda move: True)(self._escape_move):
+            # The cached escape heading now leads into a mapped pit (review of 2be8ac7).
+            self._escape = 0
         if self._escape > 0:
             self._escape -= 1
             action = action.copy()

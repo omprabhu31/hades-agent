@@ -360,8 +360,9 @@ def gap_step_clear(grid, start, end):
             continue
         distance = planner.polygon_distance(xs, ys, vertices)
         if distance[0] < planner.HERO_RADIUS:
-            # Already overlapping: only a step that moves out is allowed.
-            if distance[-1] <= distance[0]:
+            # Already overlapping: only a step that moves steadily out is
+            # allowed, not one that crosses the pit (review of 2be8ac7).
+            if distance[-1] <= distance[0] or bool(np.any(np.diff(distance) < -1e-6)):
                 return False
             continue
         if float(distance.min()) < planner.HERO_RADIUS:
@@ -1225,14 +1226,15 @@ class HeuristicPolicy:
         clearance = _BOLT_REFLEX_CLEARANCE if name in _BOSS_ROOM_REACH else _LUNGE_REFLEX_CLEARANCE
         return _RangedZone(origin, clearance, ((math.sin(angle), math.cos(angle)),), forward_reach=reach)
 
-    def _dash_clears_pits(self, obs, position, move) -> bool:
+    def _dash_clears_pits(self, obs, position, move, *, reach=None) -> bool:
         if position is None or not move:
             return True
         _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
         if not aligned:
             return True
         dx, dy = combat_direction(move - 1)
-        reach = self.config.dash_distance * _LANDING_FRACTIONS[-1]
+        if reach is None:
+            reach = self.config.dash_distance * _LANDING_FRACTIONS[-1]
         end = position[0] + dx * reach, position[1] + dy * reach
         return gap_step_clear(grid, planner.transform(position, mirror), planner.transform(end, mirror))
 
@@ -1500,9 +1502,15 @@ class HeuristicPolicy:
             source = unit_position(targets[0][3]) if targets else None
             checked = check_reflex(dodge, emergency=True, source=source)
             if checked is None and not self._dash_clears_pits(obs, position, move):
-                # The emergency keeps the backtrack, but never as a dash into a
-                # mapped pit; walk off the lava instead (review of 9c88ed2).
-                return move, IDLE, aim_sector(facing)
+                # The emergency keeps the backtrack, but never into a mapped
+                # pit: walk it if that is clear, else the nearest clear heading,
+                # else hold (reviews of 9c88ed2 and 2be8ac7).
+                stride = COMBAT_GUARD_STEP
+                for turn in (0, 1, -1, 2, -2, 3, -3, 4):
+                    choice = (move - 1 + turn) % AIM_SECTORS + 1
+                    if self._dash_clears_pits(obs, position, choice, reach=stride):
+                        return choice, IDLE, aim_sector(facing)
+                return 0, IDLE, aim_sector(facing)
             return checked or dodge
 
         for _, dx, dy, unit in fuses:
