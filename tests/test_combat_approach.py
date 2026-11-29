@@ -20,6 +20,86 @@ def rectangle(left, top, right, bottom):
     return {"vertices": [(left, top), (right, top), (right, bottom), (left, bottom)]}
 
 
+def adjacent_scene(monkeypatch):
+    grid = planner.RoomGrid({
+        "anchors": {"1": (0, 0)},
+        "blocking_polygons": [rectangle(-130, -60, -90, 15)],
+        "gap_polygons": [rectangle(-20, 100, 20, 130)],
+    })
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    obs = {
+        "room": {"name": "TestRoom", "depth": 2, "combat": True},
+        "hero": {"x": 0, "y": 0, "angle": 0},
+        "doors": [{"id": 1, "x": 0, "y": 0}],
+        "enemies": [{"id": 2, "name": "HeavyMelee", "x": -170, "y": 0},
+                    {"id": 3, "name": "HeavyRanged", "x": 600, "y": 0}],
+    }
+    return obs
+
+
+def test_adjacent_stall_leaves_enemy_behind_wall_and_closes_on_priority_target(monkeypatch):
+    obs = adjacent_scene(monkeypatch)
+    policy = HeuristicPolicy()
+    hero = obs["hero"]
+    for step in range(16):
+        move, button, aim = policy.act(obs)
+        if hero["x"] >= 360:
+            assert button == ATTACK and aim == 0
+            break
+        assert move == 1 and aim == 0
+        if step:  # The first movement pulse stalls.
+            hero["x"] += 30
+    else:
+        pytest.fail("The hero did not close on the Brimstone")
+
+
+def test_adjacent_stall_focus_drops_when_enemy_moves_behind_wall(monkeypatch):
+    obs = adjacent_scene(monkeypatch)
+    policy = HeuristicPolicy()
+    melee = obs["enemies"][0]
+    melee.update(x=0, y=170)  # The pit is between the hero and this position.
+    np.testing.assert_array_equal(policy.act(obs), [1, IDLE, 0])
+    np.testing.assert_array_equal(policy.act(obs), [7, IDLE, 6])
+    obs["hero"].update(y=20, angle=270)
+    np.testing.assert_array_equal(policy.act(obs), [0, ATTACK, 6])
+
+    melee.update(x=-170, y=0)
+    np.testing.assert_array_equal(policy.act(obs), [1, IDLE, 0])
+
+
+def test_adjacent_turn_tries_another_heading_after_first_pulse_stalls(monkeypatch):
+    obs = adjacent_scene(monkeypatch)
+    policy = HeuristicPolicy()
+    hero, melee = obs["hero"], obs["enemies"][0]
+    hero["angle"] = 180
+    melee.update(x=170, firedAgo=0.12)
+    np.testing.assert_array_equal(policy.act(obs), [1, IDLE, 0])
+
+    move, button, aim = policy.act(obs)  # Stalled, so position and facing are unchanged.
+    assert move in (2, 8) and button == IDLE and aim == 0
+    dx, dy = combat_direction(move - 1)
+    hero.update(x=20 * dx, y=20 * dy, angle=math.degrees(math.atan2(-dy, dx)))
+    np.testing.assert_array_equal(policy.act(obs), [0, ATTACK, 0])
+
+
+def test_adjacent_turn_uses_aimed_swing_when_no_facing_step_is_clear(monkeypatch):
+    obs = adjacent_scene(monkeypatch)
+    grid = planner.load(obs["room"]["name"])
+    monkeypatch.setattr(grid, "terrain_step_clear", lambda *_args: False)
+    policy = HeuristicPolicy()
+    obs["hero"]["angle"] = 180
+    obs["enemies"][0].update(x=170, firedAgo=0.12)
+    np.testing.assert_array_equal(policy.act(obs), [1, IDLE, 0])
+    np.testing.assert_array_equal(policy.act(obs), [0, ATTACK, 0])
+    for _ in range(4):
+        np.testing.assert_array_equal(policy.act(obs), [0, IDLE, 0])
+    np.testing.assert_array_equal(policy.act(obs), [0, ATTACK, 0])
+    for _ in range(4):
+        policy.act(obs)
+    obs["breakables"] = [{"name": "BlastCubeFused", "x": 100, "y": 0}]
+    np.testing.assert_array_equal(policy.act(obs), [0, IDLE, 0])
+
+
 def test_clearance_snap_uses_nearest_reachable_cell():
     grid = planner.RoomGrid({"blocking_polygons": [rectangle(50, -100, 100, 100)], "gap_polygons": []})
     # The inflated raster intersects this cell, although the point is outside

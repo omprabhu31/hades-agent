@@ -447,6 +447,9 @@ class HeuristicPolicy:
         self._recovery_target: tuple | None = None
         self._adjacent_focus: tuple | None = None
         self._adjacent_room: tuple | None = None
+        self._adjacent_turn_key: tuple | None = None
+        self._adjacent_turn_move = 0
+        self._adjacent_turn_blocked: set[int] = set()
         self._piercing_wave = False
         self.approach_pulse = False
         self.reflex_movement = False  # the wrapper yields movement when a reflex is active
@@ -470,6 +473,15 @@ class HeuristicPolicy:
 
         position = unit_position(hero)
         self._observe_sidestep(position)
+        recovering = self._dash_wait > self.config.dash_cooldown_steps - 3
+        if (self._adjacent_room != _room_visit(raw_obs) or position is None
+                or self._previous_position is None
+                or math.dist(position, self._previous_position) >= _STALL_DISPLACEMENT):
+            self._adjacent_turn_blocked.clear()
+        elif (self.infer_stalls and not recovering and self._adjacent_turn_move
+              and self._adjacent_turn_move == self._previous_move):
+            self._adjacent_turn_blocked.add(self._adjacent_turn_move)
+        self._adjacent_turn_move = 0
         self.reflex_movement = False
         self._strafed = False
         self._beam_fire_escape = self._ranged_walk = False
@@ -1565,7 +1577,13 @@ class HeuristicPolicy:
             return 0, ATTACK, attack
         return 0, IDLE, preferred_aim
 
-    def _adjacent_target(self, obs: dict, targets: list[UnitRow]) -> UnitRow | None:
+    def _adjacent_attack_clear(self, obs, position, row: UnitRow) -> bool:
+        _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+        return (not aligned or position is None
+                or grid.attack_clear(planner.transform(position, mirror),
+                                     planner.transform(unit_position(row[3]), mirror)))
+
+    def _adjacent_target(self, obs: dict, position, targets: list[UnitRow]) -> UnitRow | None:
         if self._adjacent_room != _room_visit(obs):
             self._adjacent_focus = None
 
@@ -1576,11 +1594,12 @@ class HeuristicPolicy:
         for row in in_reach:
             enemy = row[3]
             fired_ago = enemy.get("firedAgo")
-            if enemy.get("windup") or (fired_ago is not None and 0 <= fired_ago <= _ADJACENT_FIRE_WINDOW):
+            active = enemy.get("windup") or (fired_ago is not None and 0 <= fired_ago <= _ADJACENT_FIRE_WINDOW)
+            focused = (enemy.get("id"), enemy.get("name")) == self._adjacent_focus
+            if (active or focused) and self._adjacent_attack_clear(obs, position, row):
                 target = row
-                break
-            if (enemy.get("id"), enemy.get("name")) == self._adjacent_focus:
-                target = row
+                if active:
+                    break
         # Keep facing the attacker through the release and swing cooldown.
         self._adjacent_focus = None
         if target is not None and target[3].get("id") is not None:
@@ -1594,7 +1613,7 @@ class HeuristicPolicy:
         hazards = nearest_units(hero, [*obs.get("traps", []), *obs.get("breakables", [])])
         targets = nearest_units(hero, [enemy for enemy in obs.get("enemies", [])
                                        if hazard_class(enemy) is None])
-        adjacent = self._adjacent_target(obs, targets)
+        adjacent = self._adjacent_target(obs, position, targets)
         fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
 
         if self._beam_fire_cues:
@@ -1741,6 +1760,44 @@ class HeuristicPolicy:
                 return dodge
         return preferred
 
+    def _turn_to_adjacent(self, obs, position, target, angle, aim, fuses) -> int:
+        enemy = target[3]
+        key = _room_visit(obs), enemy.get("id"), enemy.get("name"), aim
+        if key != self._adjacent_turn_key:
+            self._adjacent_turn_key = key
+            self._adjacent_turn_blocked.clear()
+
+        if not self._adjacent_turn_blocked:
+            self._adjacent_turn_move = aim + 1
+            return aim + 1
+
+        # Try the best untried heading that faces the enemy and clears the
+        # whole pulse. Keep the aim on the enemy while waiting or turning.
+        _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+        start = planner.transform(position, mirror)
+        zones = walkgraph.trap_zones(obs)
+        tolerance = math.radians(self.config.facing_tolerance)
+        choices = []
+        for move in range(1, AIM_SECTORS + 1):
+            if move in self._adjacent_turn_blocked:
+                continue
+            dx, dy = combat_direction(move - 1)
+            error = abs(math.remainder(math.atan2(-dy, dx) - angle, math.tau))
+            if error > tolerance:
+                continue
+            end = position[0] + dx * COMBAT_GUARD_STEP, position[1] + dy * COMBAT_GUARD_STEP
+            if aligned and not grid.terrain_step_clear(start, planner.transform(end, mirror)):
+                continue
+            if not _beam_step_clear(position, end, zones, fuses):
+                continue
+            if self._lava_view is not None and self._lava_view.intervals(position, end):
+                continue
+            choices.append((error, move))
+
+        self.reflex_movement = True
+        self._adjacent_turn_move = min(choices)[1] if choices else 0
+        return self._adjacent_turn_move
+
     def _choose_combat(self, obs, hero, hud, position, facing, targets, hazards, fuses, lava, *, combined, adjacent):
         config = self.config
         if not targets:
@@ -1775,10 +1832,10 @@ class HeuristicPolicy:
                 and self.infer_stalls and self._adjacent_room == _room_visit(obs)
                 and self._previous_move and position is not None and self._previous_position is not None
                 and math.dist(position, self._previous_position) < _STALL_DISPLACEMENT):
-            adjacent = targets[0]
-            enemy = adjacent[3]
-            if enemy.get("id") is not None:
-                self._adjacent_focus = enemy["id"], enemy.get("name")
+            adjacent = next((row for row in targets if row[0] <= config.attack_range
+                             and self._adjacent_attack_clear(obs, position, row)), None)
+            if adjacent is not None and adjacent[3].get("id") is not None:
+                self._adjacent_focus = adjacent[3]["id"], adjacent[3].get("name")
         if adjacent is not None:
             target = adjacent
 
@@ -1828,8 +1885,14 @@ class HeuristicPolicy:
                 return movement, IDLE, aim
 
         movement = 0
+        aimed_from_standstill = False
         if adjacent is None and distance < config.retreat_below and facing_target and threat not in _HOLD_CLOSE:
             movement = away
+        elif adjacent is not None and not facing_target and position is not None:
+            movement = self._turn_to_adjacent(obs, position, target, angle, aim, fuses)
+            # The controller places the cursor before pressing Attack. When
+            # every facing step is blocked, try the aimed mouse attack in place.
+            aimed_from_standstill = movement == 0
         elif distance > config.preferred_max or not facing_target:
             # Movement turns Zagreus if his body is still facing away.
             movement = toward
@@ -1855,10 +1918,11 @@ class HeuristicPolicy:
             self._strafed = True
 
         wave_reach = 1050 if self._piercing_wave else 0
-        if distance <= config.attack_range and facing_target and self._attack_cooldown == 0:
+        if (distance <= config.attack_range and self._attack_cooldown == 0
+                and (facing_target or aimed_from_standstill)):
             if _safe_to_fire(fuses, targets, aim, line_range=wave_reach, melee_facing=facing):
                 return movement, ATTACK, aim
-            if movement == 0:
+            if movement == 0 and facing_target:
                 # The swing would light an urn: step sideways to a new angle
                 # instead of standing idle in front of the target (review).
                 movement = (aim + _QUARTER_TURN) % AIM_SECTORS + 1
