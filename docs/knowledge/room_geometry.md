@@ -201,12 +201,14 @@ two banks. It infers candidate floor by excluding the exterior of the
 authored collision enclosure. It tries the eight controller headings and
 requires a free takeoff, a clear wall corridor and hero clearance on
 enclosed floor over the full 225–420 unit landing span. It charges the
-usual dash cost and considers a crossing when walking fails or the direct
-line to the target crosses a mapped gap. Open contours and missing proxies
+usual dash cost and only considers a static crossing after the ordinary
+route search fails. The driver checks the same landing span from the
+observed takeoff, corrects an unsafe takeoff where possible and replans
+from a safe observed landing. Open contours and missing proxies
 can leave genuine crossings unrecognised. A floor mask inferred this way
 cannot account for scripted collision changes. Existing maps and measured
 dash links retain their prior checks.
 
-The connectivity sweep measures planned approaches. The current macro
-dispatches non-lava gap dashes in Tartarus only, so Elysium and Styx
-crossings found by the sweep are offline planner coverage.
+The connectivity sweep reports both planner coverage and coverage under
+the live driver’s crossing rules. The live driver enables non-lava gap
+dashes in Tartarus only. Both counts come from offline planning.

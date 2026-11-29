@@ -12,7 +12,7 @@ import numpy as np
 
 from agent.env.observations import visible_hud
 from agent.macro import planner
-from agent.macro.driver import DOOR_WALK_RADIUS, collectable_pickups, door_in_range
+from agent.macro.driver import DOOR_WALK_RADIUS, allows_geometry_gap_dash, collectable_pickups, door_in_range
 from scripts import room_geometry
 
 
@@ -230,8 +230,10 @@ def build_static(content, output, patterns):
 
 def connectivity(output):
     """Check authored starts against all placed exit interactions."""
-    counts = defaultdict(Counter)
-    exceptions, without_pairs = [], []
+    counts = {mode: defaultdict(Counter) for mode in ("planner", "live")}
+    exceptions = {mode: [] for mode in counts}
+    without_pairs = []
+    biomes = dict(A="Tartarus", B="Asphodel", C="Elysium", D="Styx")
     paths = [*output.glob("[A-D]_*.json"),
              *(output / f"{room}.json" for room in TARTARUS_OPENERS if (output / f"{room}.json").is_file())]
     for path in sorted(paths):
@@ -251,21 +253,29 @@ def connectivity(output):
                                  for x in range(sx - 25, sx + 26) for y in range(sy - 25, sy + 26)
                                  if (x, y) not in grid.cells), key=lambda p: math.dist(spawn, p))
                 target, radius = (boat[:2], boat[2]) if boat else (point, DOOR_WALK_RADIUS)
-                route = grid.plan(start, target, radius, allow_dash=not grid.lava_ids, approach=True,
-                                  door=True, tight=bool(grid.lava_ids), lava_crossing=True)
-                tally = counts["A" if path.stem in TARTARUS_OPENERS else path.stem[0]]
-                tally["pairs"] += 1
-                if reached_by_plan(grid, start, target, radius, route, door=True):
-                    crossings = sum(leg.takeoff is not None for leg in route)
-                    if crossings <= 2:
-                        tally[f"{crossings}_crossings"] += 1
-                        continue
-                    reason = f"planner used {crossings} crossings"
-                else:
-                    reason = "no route"
-                tally["exceptions"] += 1
-                exceptions.append(dict(room=path.stem, start=spawn, playable_start=start, door=int(door_id), reason=reason))
-    return dict(counts=counts, exceptions=exceptions, without_pairs=without_pairs)
+                biome = "A" if path.stem in TARTARUS_OPENERS else path.stem[0]
+                options = dict(approach=True, door=True, tight=bool(grid.lava_ids), lava_crossing=True)
+                route = grid.plan(start, target, radius, allow_dash=not grid.lava_ids, **options)
+                live_route = route
+                if (not allows_geometry_gap_dash(biomes[biome]) and not grid.lava_ids
+                        and any(leg.takeoff is not None for leg in route or ())):
+                    live_route = grid.plan(start, target, radius, allow_dash=False, **options)
+                for mode, candidate in (("planner", route), ("live", live_route)):
+                    tally = counts[mode][biome]
+                    tally["pairs"] += 1
+                    if reached_by_plan(grid, start, target, radius, candidate, door=True):
+                        crossings = sum(leg.takeoff is not None for leg in candidate)
+                        if crossings <= 2:
+                            tally[f"{crossings}_crossings"] += 1
+                            continue
+                        reason = f"planner used {crossings} crossings"
+                    else:
+                        reason = "no route"
+                    tally["exceptions"] += 1
+                    exceptions[mode].append(dict(room=path.stem, start=spawn, playable_start=start,
+                                                 door=int(door_id), reason=reason))
+    return dict(planner=dict(counts=counts["planner"], exceptions=exceptions["planner"]),
+                live=dict(counts=counts["live"], exceptions=exceptions["live"]), without_pairs=without_pairs)
 
 
 class Replay:

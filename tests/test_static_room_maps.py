@@ -1,6 +1,9 @@
+import time
+from types import SimpleNamespace
+
 import pytest
 
-from agent.macro import planner
+from agent.macro import driver, planner
 from scripts import room_geometry, validate_walk_planner
 
 
@@ -54,7 +57,59 @@ def test_static_gap_requires_enclosed_floor_throughout_landing_span(far_wall, cl
         assert sum(leg.takeoff is not None for leg in route) == 1
 
 
-def test_a_combat08b_routes_from_stall_with_static_map(tmp_path):
+@pytest.mark.parametrize("offset", [-12, 0], ids=["offset-takeoff", "off-nominal-landing"])
+def test_static_gap_dispatch_and_route_following(monkeypatch, offset):
+    launch = (337.5, 137.5)
+    target = (750, launch[1])
+    walls = [rectangle(0, 0, 900, 40), rectangle(0, 260, 900, 300),
+             rectangle(860, 0, 900, 300), rectangle(0, 0, 40, 300)]
+    geometry = dict(room="A_Test", blocking_polygons=walls, gap_polygons=[rectangle(400, 30, 540, 270)])
+    geometry["gap_floor"] = validate_walk_planner.enclosed_floor(planner.RoomGrid(geometry))
+    grid = planner.RoomGrid(geometry)
+    dash = next(leg for _, leg, _ in grid._static_gap_links(planner.cell_at(*launch))
+                if leg.point[1] == launch[1] and leg.point[0] > launch[0])
+    hero = (launch[0] + offset, launch[1])
+    landing = dash.point if offset else (launch[0] + 245, launch[1])
+    events, planned_from = [], []
+    real_plan = grid.plan
+
+    def plan(start, target, radius, zones, **options):
+        planned_from.append(start)
+        if len(planned_from) == 1:
+            return [planner.Leg(launch), dash, planner.Leg(target)]
+        return real_plan(start, target, radius, zones, **options)
+
+    def walk(x, y, *, radius, **kwargs):
+        nonlocal hero
+        if (x, y) == launch and radius >= abs(offset):
+            return True  # ordinary waypoint tolerance stops short
+        events.append(("walk", (x, y)))
+        hero = x, y
+        return True
+
+    def tap(key, **kwargs):
+        nonlocal hero
+        events.append((key, hero))
+        hero = landing
+
+    macro = driver.Macro(None, None, None)
+    macro.c = SimpleNamespace(apply=lambda action: None, tap=tap)
+    macro.obs = lambda: {"room": {"name": "A_Test", "biome": "Tartarus"},
+                         "hero": dict(zip(("x", "y"), hero))}
+    monkeypatch.setattr(macro, "_ensure_safe", lambda: None)
+    monkeypatch.setattr(macro, "_geometry_view", lambda obs: (grid, None))
+    monkeypatch.setattr(macro, "walk_to", walk)
+    monkeypatch.setattr(grid, "plan", plan)
+    monkeypatch.setattr(driver, "_wait", lambda _: None)
+
+    reached = macro._walk_geometry(*target, 30, time.monotonic() + 5)
+    expected = [("walk", launch)] if offset else []
+    assert events == [*expected, ("dash", launch), ("walk", target)]
+    assert reached
+    assert planned_from == [(launch[0] + offset, launch[1]), landing]
+
+
+def test_a_combat08b_prefers_the_walk_from_stall(tmp_path, monkeypatch):
     content = room_geometry.GAME_CONTENT
     if not (content / "macOS/Maps/A_Combat08B.thing_bin").is_file():
         pytest.skip("requires the installed macOS A_Combat08B map")
@@ -67,7 +122,30 @@ def test_a_combat08b_routes_from_stall_with_static_map(tmp_path):
     radius = validate_walk_planner.DOOR_WALK_RADIUS
     route = grid.plan(start, target, radius, approach=True, door=True)
     assert validate_walk_planner.reached_by_plan(grid, start, target, radius, route, door=True)
-    assert sum(leg.takeoff is not None for leg in route) == 1
+    assert all(leg.takeoff is None for leg in route)
+    here = start
+    for index, leg in enumerate(route):
+        assert grid.walk_clear(here, leg.point, escape=index == 0)
+        here = leg.point
+
+    # If a walk is unavailable, the static candidate is still usable.
+    fallback = next(grid._plan(start, target, radius, (), allow_dash=True, approach=True,
+                               door=True, tight=False, static_gaps=True))
+    assert validate_walk_planner.reached_by_plan(grid, start, target, radius, fallback, door=True)
+    dash, = [leg for leg in fallback if leg.takeoff is not None]
+    sent = []
+    macro = driver.Macro(None, None, None)
+    macro.c = SimpleNamespace(apply=lambda action: sent.append(action.movement),
+                              tap=lambda key, **kwargs: sent.append(key))
+    macro.obs = lambda: {"room": {"name": "A_Combat08B", "biome": "Tartarus"},
+                         "hero": dict(zip(("x", "y"), dash.takeoff)),
+                         "doors": [{"id": 430009, "x": 4186.1, "y": 7617.4}]}
+    monkeypatch.setattr(macro, "_ensure_safe", lambda: None)
+    monkeypatch.setattr(macro, "_geometry_view", lambda obs: (grid, None))
+    monkeypatch.setattr(driver, "_wait", lambda _: None)
+    assert macro.dash_towards(*dash.point, takeoff=dash.takeoff, door_target=target,
+                             static_view=(("A_Combat08B", None), None))
+    assert sent == ["up_left", "dash", None]
 
 
 def test_log_merge_keeps_static_anchors_and_adds_observed_links(tmp_path, monkeypatch):

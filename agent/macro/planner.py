@@ -47,6 +47,7 @@ class Leg:
     point: tuple[float, float]
     takeoff: tuple[float, float] | None = None
     lava_walk: bool = False
+    static_gap: bool = False
 
 
 def cell_at(x, y):
@@ -541,36 +542,53 @@ class RoomGrid:
                 return True
         return False
 
+    def static_gap_span(self, start, sector):
+        """Return the measured-distance window if this heading clears the gap."""
+        from agent.env.navigation import combat_direction
+
+        dx, dy = combat_direction(sector)
+        near, end, far = ((start[0] + dx * distance, start[1] + dy * distance)
+                          for distance in GAP_DASH_SPAN)
+        if (cell_at(*start) in self._gap_floor
+                and all(c in self._gap_floor for c in crossed_cells(near, far))
+                and self.gap_crossing(start, end)
+                and self.dash_clear(start, far)
+                and self.terrain_step_clear(near, near)
+                and self.terrain_step_clear(near, far)):
+            return near, end, far
+        return None
+
+    def static_gap_landed(self, point, near, far):
+        """Accept a dry landing within the validated distance window."""
+        length = math.dist(near, far)
+        dx, dy = (far[0] - near[0]) / length, (far[1] - near[1]) / length
+        x, y = point[0] - near[0], point[1] - near[1]
+        return (-1e-6 <= x * dx + y * dy <= length + 1e-6
+                and abs(x * dy - y * dx) <= HERO_RADIUS
+                and cell_at(*point) in self._gap_floor
+                and self.terrain_step_clear(point, point))
+
     def _static_gap_links(self, cell):
         if cell not in self._gap_floor:
             return ()
         if cell in self._gap_links:
             return self._gap_links[cell]
-        from agent.env.navigation import combat_direction
-
         start = centre(cell)
         links = []
         for sector in range(8):
-            dx, dy = combat_direction(sector)
-            near, end, far = (
-                (start[0] + dx * distance, start[1] + dy * distance)
-                for distance in GAP_DASH_SPAN
-            )
-            # The Tartarus macro also rejects walls on its legacy 45-degree
-            # dispatch ray. Preserve that check for newly generated links.
+            span = self.static_gap_span(start, sector)
+            if span is None:
+                continue
+            _, end, far = span
+            # Preserve the legacy Tartarus wall check on the dispatch ray.
             angle = -sector * math.pi / 4
             nominal = GAP_DASH_SPAN[1]
             legacy_end = (start[0] + nominal * math.cos(angle), start[1] + nominal * math.sin(angle))
-            if (cell_at(*end) not in self.cells
-                    and all(c in self._gap_floor for c in crossed_cells(near, far))
-                    and self.gap_crossing(start, end)
-                    and self.dash_clear(start, far)
-                    and (not self.geometry.get("room", "").startswith("A_")
-                         or self.dash_clear(start, legacy_end))
-                    and self.terrain_step_clear(near, near)
-                    and self.terrain_step_clear(near, far)
+            room = self.geometry.get("room", "")
+            tartarus = room.startswith("A_") or room in ("RoomOpening", "RoomSimple01")
+            if ((not tartarus or self.dash_clear(start, legacy_end))
                     and self.walk_clear(end, centre(cell_at(*end)))):
-                links.append((cell_at(*end), Leg(end, start), far))
+                links.append((cell_at(*end), Leg(end, start, static_gap=True), far))
         self._gap_links[cell] = links
         return links
 
@@ -660,13 +678,8 @@ class RoomGrid:
         legs = next(self._plan(start, target, radius, zones, **options))
         if legs is None and tight and zones:
             legs = next(self._plan(start, target, radius, zones, narrow=True, **options))
-        if allow_dash and self._gap_floor and not self.lava_ids:
-            # Keep the ordinary route unless a mapped gap makes it worth
-            # considering a shortcut. A successful short walk needs no dash.
-            if legs is None or (len(legs) > 1 and any(self._intersecting_polygons(start, target, kind="gap"))):
-                crossed = next(self._plan(start, target, radius, zones, static_gaps=True, **options))
-                if crossed is not None:
-                    legs = crossed
+        if legs is None and allow_dash and self._gap_floor and not self.lava_ids:
+            legs = next(self._plan(start, target, radius, zones, static_gaps=True, **options))
         if legs is None and lava_crossing and self.lava_ids:
             for crossing in ("dash", "mixed"):
                 legs = next(self._plan(start, target, radius, zones, crossing=crossing, **options))
