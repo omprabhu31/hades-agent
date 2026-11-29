@@ -364,6 +364,22 @@ class Macro:
             seen["settle"] = None if seen["frame"] is None else {
                 "last": seen["frame"], "prev": None, "released": time.monotonic(), "received": seen["captured"]}
 
+        def lava_view(obs):
+            room = (obs.get("room") or {}).get("name") or ""
+            if not room.startswith("B_") and not any(planner.visible_lava(obs)):
+                return None
+            from agent.env.navigation import LavaView
+            grid, mirror = self._geometry_view(obs)
+            return LavaView(obs, grid, mirror)
+
+        def lava_reach(view, start, movement, reach):
+            return bool(view and movement and view.intervals(
+                start, view.end(start, _SECTORS.index(movement) + 1, reach)))
+
+        def must_settle(obs, start):
+            return (lava_reach(lava_view(obs), start, seen["held"], walk_reach(seen["speed"]))
+                    or _reach_hits(obs, *start, seen["held"], seen["speed"]))
+
         def step(movement, obs, px, py, end, cap: float | None = None, confirm: bool = False) -> None:
             """Send one input decided at (px, py) and hold it as long as is safe."""
             tick = PULSE_GAME_S / max(1.0, seen["speed"])
@@ -376,8 +392,6 @@ class Macro:
             # walked on, and he stood until the timeout).
             unit_time = 1.0 / (WALK_FASTEST * max(1.0, seen["speed"]))
             hold_until = seen["captured"] + WALK_UNCHECKED * unit_time
-            if movement is not None and time.monotonic() >= hold_until:
-                movement = None  # the frame is already too old to walk on (review): stand
             cap_until = math.inf
             if cap is not None:
                 # At least MIN_PRESS_S, so the press spans a game update
@@ -385,6 +399,16 @@ class Macro:
                 cap_until = time.monotonic() + max(MIN_PRESS_S, max(HOLD_FLOOR, min(WALK_UNCHECKED, cap)) * unit_time)
                 hold_until = min(hold_until, cap_until)
             held = seen["held"]
+            here = px, py
+            view = lava_view(obs)
+            lava_near = lava_reach(view, here, movement, walk_reach(seen["speed"]))
+            if view:
+                move = _SECTORS.index(movement) + 1 if movement else 0
+                move = view.walk_move(here, move, guard_step(seen["speed"]))
+                movement = _SECTORS[move - 1] if move else None
+                lava_near |= bool(move and view.intervals(here, here))
+            if movement is not None and time.monotonic() >= hold_until:
+                movement = None  # the frame is already too old to walk on (review): stand
             if movement is not None and held is not None and movement != held:
                 # Turning while a key is still held: he may already be well
                 # past the frame's position along the held direction. Check
@@ -392,12 +416,13 @@ class Macro:
                 # trap, stop and settle before turning (review: overshooting
                 # a route bend under late frames, the first step of the next
                 # leg came 94 units from a plate).
-                if _overshoot_hits(obs, px, py, held, movement, seen["speed"]):
+                if (lava_near or must_settle(obs, here)
+                        or _overshoot_hits(obs, px, py, held, movement, seen["speed"])):
                     self.c.apply(Action())
                     seen["hold_until"], seen["held"] = None, None
                     settle_after_release()
                     return "settling"
-            seen["confirmed"] = movement is not None and (confirm
+            seen["confirmed"] = movement is not None and (confirm or lava_near
                                                           or _reach_hits(obs, px, py, movement, seen["speed"])
                                                           or _reach_hits(obs, px, py, seen["held"], seen["speed"]))
             if seen["confirmed"]:
@@ -484,7 +509,7 @@ class Macro:
                 hx, hy = hero.get("x"), hero.get("y")
                 if hx is None or hy is None:
                     return False
-                if seen["hold_until"] is not None and _reach_hits(obs, hx, hy, seen["held"], seen["speed"]):
+                if seen["hold_until"] is not None and must_settle(obs, (hx, hy)):
                     # The key held from open floor could now reach a trap: stop
                     # first, and decide once he is seen at rest (review).
                     self.c.apply(Action())
@@ -492,7 +517,8 @@ class Macro:
                     settle_after_release()
                     continue
                 dist = math.hypot(x - hx, y - hy)
-                if dist <= radius:
+                view = lava_view(obs)
+                if dist <= radius and not (view and view.intervals((hx, hy), (hx, hy))):
                     return True
                 near = seen["confirmed"]
                 # Confirmed steps cover less ground per decision: a wall is
@@ -542,7 +568,7 @@ class Macro:
                                 break
                             if math.hypot(x - sx, y - sy) <= radius:
                                 return True  # arrived while stepping aside (review)
-                            if seen["hold_until"] is not None and _reach_hits(sobs, sx, sy, seen["held"], seen["speed"]):
+                            if seen["hold_until"] is not None and must_settle(sobs, (sx, sy)):
                                 # As in the forward walk: stop and settle before
                                 # turning near a trap (review).
                                 self.c.apply(Action())
@@ -967,7 +993,8 @@ class Macro:
             return None, None
         previous = getattr(self, "_planner_alignment", None)
         aligned, mirror = grid.alignment(obs.get("doors") or (),
-                                         previous[1] if previous and previous[0] == visit else None)
+                                         previous[1] if previous and previous[0] == visit else None,
+                                         breakables=obs.get("breakables") or ())
         if not aligned:
             return None, None
         self._planner_alignment = visit, (aligned, mirror)
@@ -1015,7 +1042,7 @@ class Macro:
                 break
             previous_start = start, zones
             legs = grid.plan(start, target, radius, zones, allow_dash=room.get("biome") == "Tartarus",
-                             approach=True, door=door)
+                             approach=True, door=door, tight=bool(grid.lava_ids))
             if not legs:
                 break
             for i, leg in enumerate(legs):
@@ -1273,11 +1300,14 @@ class Macro:
             return limit > 0 and self.walk_to(x, y, radius=radius, timeout=limit)
 
         limit = left(10.0)
-        if not (limit > 0 and self._walk_geometry(door["x"], door["y"], DOOR_WALK_RADIUS,
+        # A boat can be offshore. For a first attempt plan up to the
+        # existing interaction range so a dry bank is a valid destination.
+        room_name = (self.obs().get("room") or {}).get("name") or ""
+        approach_radius = 240 if room_name.startswith("B_") and not retry else DOOR_WALK_RADIUS
+        if not (limit > 0 and self._walk_geometry(door["x"], door["y"], approach_radius,
                                                  time.monotonic() + limit, door=True)):
             walk(door["x"], door["y"], DOOR_WALK_RADIUS, 10)
-        # Only in Tartarus: Asphodel's river tiles are not in the bridge rows, so
-        # a blind dash there could land in lava (review).
+        # Only in Tartarus: these fallbacks rely on known gap landings.
         dashes = DOOR_DASHES if (self.obs().get("room") or {}).get("biome") == "Tartarus" else 0
         for _ in range(dashes):
             # Cheap first fallback: dash across a gap, then walk on.

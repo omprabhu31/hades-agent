@@ -1,5 +1,5 @@
 # 043: Asphodel: stay off lava in and out of combat
-Status: OPEN (starts after 040 is merged; both edit agent/policy/heuristic.py)
+Status: DONE (implementation and offline checks complete, live verification pending)
 Owner: Codex (GPT-6.2 Sol, medium)
 
 ## Goal
@@ -39,4 +39,88 @@ In Asphodel the hero stops taking lava damage, both while fighting and while wal
 - **Checks:** `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` and `... python -m pyflakes scripts agent` are clean.
 
 ## Report
-(Codex fills in.)
+Implemented on branch `043-asphodel-lava`, based on `a55da96`.
+
+### Diagnosis
+
+In `runtime/logs/live032.jsonl`, B_Combat05 has 143 frames with
+`info.hero.onLava`. The de-duplicated damage rows attribute 70 damage to the
+full lava tile, 24 to triangle 02 and 7 to a Bloodless melee attack. The last
+lava hit dealt 9 damage and left zero HP. The bridge allowlists
+`LavaTile`, `LavaTileTriangle01` and `LavaTileTriangle02`, but none appears in
+`obs.traps`, `obs.enemies` or `obs.breakables` across the three rooms.
+`LavaSplash` does appear. The river tiles are trap units without
+`ToggleTrap` and are excluded from the visible unit rows. Their debug shot
+records and the actual on-lava flag were used only for this diagnosis.
+
+The parent had no aligned B-room map. It could chase across the shoreline
+and its emergency reflex issued an entry-side dash only on a rising
+`hero.lava` vignette. At frame 582862 the vignette is up on a tile, and by
+582871 the hero is off the tile near the prior bank. He re-enters by frame
+582876 while the vignette is still up. The vignette drops at 582887 and
+stays false through the lethal hit at 582939. The final 14 of 22 logged lava
+hits in B_Combat05 therefore had no visible lava cue. The trace is
+consistent with a backtrack followed by re-entry with neither an avoidance
+boundary nor a new reflex trigger. It does not provide the exact actions sent.
+
+The installed `Game/Units/Enemies.sjson` defines a diamond (full tile)
+and two half-tile triangles. The matching definitions in
+`Game/Projectiles/EnemyProjectiles.sjson` use owner-matched point-in-polygon
+collision. The extractor applies authored scale, flips and rotation to the
+visible terrain footprint. In the replay, the sampled hero lies in a polygon
+of the weapon's shape at 5/5 B_Intro, 22/22 B_Combat01 and 20/22 B_Combat05
+de-duplicated lava hits. Hit records can arrive after the hero moves. All
+three rooms align from visible landmarks, with B_Combat05 mirrored.
+B_Combat05 has 33 full tiles, 16 triangle 01 tiles and 6 triangle 02 tiles.
+
+### Implementation and checks
+
+- Map export builds 25 `B_*` planner grids from the installed files alone.
+  Rebuild with `/opt/miniconda3/bin/conda run -n hades python -m scripts.validate_walk_planner --asphodel`.
+  It writes to the current checkout's `runtime/geometry` by default.
+- The heuristic and input-time navigator check movement against visible lava.
+  On a mapped tile the heuristic estimates the shortest clear exit among
+  the eight movement headings from each new pose. It can walk across
+  contiguous tiles and uses a dash when the estimated landing interval is
+  dry. The legacy cue-based escape remains available where geometry cannot
+  resolve the exit. The BC observation layout stays at v4.
+- Pickup and door routing can use the lava-aware grids. Macro walking
+  rechecks held and proposed inputs near the bank. For the first Asphodel
+  boat approach I used a 240-unit planning radius within the existing
+  260-unit interaction range. At live032 frame 580513 this yields a
+  four-leg dry B_Intro route. At B_Combat01 frame 582238 the pickup has a
+  one-leg route. At frames 582265 and 582300 the selected B_Combat01 boat
+  has no dry route found by this planner. A route exists from frame 582400.
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` returned
+  677 passed, 3 skipped. The three new tests fail on the archived parent:
+  it walks east into a tile, omits the northward escape when the vignette
+  is absent, and walks into a mapped river with delayed frames.
+- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`
+  and `git diff --check` are clean.
+
+### Offline projection
+
+Each combat decision starts from a recorded hero pose. The projection
+uses a 54-unit dry walk, 27-unit slowed walk or 300-unit dash. It scores
+a dry-to-wet sweep or a wet start that still ends wet or enters a second
+patch. Actions are sampled at least 0.099 recorded wall seconds apart.
+Non-combat rows approximate the requested direction from consecutive
+observed displacements, then apply the macro's lava guard. They do not
+simulate generated route plans. The data supports a directional comparison
+and does not establish live damage or survival.
+
+| Room | Combat decisions | Combat exposed, parent → patched | Macro heading proxies | Macro exposed, parent → patched |
+|---|---:|---:|---:|---:|
+| B_Intro | 0 | — | 76 | 28 → 26 |
+| B_Combat01 | 368 | 25 → 14 | 106 | 35 → 26 |
+| B_Combat05 | 178 | 70 → 53 | 17 | 2 → 3 |
+
+Reproduce by extracting the three rooms from `live032.jsonl` into
+`runtime/asphodel.jsonl`, using `git archive a55da96` to unpack the parent
+source into `runtime/parent043`, then running
+`PYTHONPATH=. /opt/miniconda3/bin/conda run -n hades python tests/offline_lava_replay.py runtime/asphodel.jsonl --parent runtime/parent043`.
+
+Live combat, boat interaction from a dry bank, and routing between isolated
+islands still need verification. The B_Combat01 samples lacking a dry
+walking route may need a separately validated bank-to-bank dash. The
+macro guard can stop on the first bank in that case.

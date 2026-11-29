@@ -350,10 +350,29 @@ class Replay:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("logs", nargs="+", type=Path)
+    parser.add_argument("logs", nargs="*", type=Path)
     parser.add_argument("--content", type=Path, default=room_geometry.GAME_CONTENT)
     parser.add_argument("--output", type=Path, default=planner.GEOMETRY_DIR)
+    parser.add_argument("--asphodel", action="store_true", help="build Asphodel maps from static geometry")
     args = parser.parse_args()
+    if args.asphodel:
+        definitions = room_geometry.load_definitions(args.content / "Game/Obstacles")
+        args.output.mkdir(parents=True, exist_ok=True)
+        maps = sorted((args.content / "macOS/Maps").glob("B_*.thing_bin"))
+        if not maps or not room_geometry.LAVA_TYPES <= definitions.keys():
+            parser.error("Asphodel maps and lava unit definitions are required")
+        for path in maps:
+            room = path.stem
+            geometry, _ = room_geometry._load_room(args.content, room, definitions)
+            geometry["planner_raster"] = planner.RoomGrid(geometry).export_raster()
+            final = args.output / f"{room}.json"
+            temp = final.with_suffix(".tmp")
+            temp.write_text(json.dumps(geometry, allow_nan=False) + "\n")
+            temp.replace(final)
+        print(f"Built {len(maps)} Asphodel maps in {args.output}")
+        return
+    if not args.logs:
+        parser.error("provide log paths or --asphodel")
     args.output.mkdir(parents=True, exist_ok=True)
     replay = Replay(args.content, args.output)
     for path in args.logs:

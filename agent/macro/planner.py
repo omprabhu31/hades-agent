@@ -52,6 +52,40 @@ def crossed_cells(a, b):
     return walkgraph.cells_on_segment(a, b, CELL)
 
 
+LAVA_TYPES = {"LavaTile", "LavaTileTriangle01", "LavaTileTriangle02"}
+
+
+def is_lava_tile(row):
+    return row.get("name") in LAVA_TYPES and not row.get("disabled")
+
+
+def visible_lava(obs):
+    for key in ("traps", "breakables", "enemies"):
+        for row in obs.get(key) or ():
+            if is_lava_tile(row) and row.get("x") is not None and row.get("y") is not None:
+                yield row
+
+
+def convex_interval(start, end, vertices):
+    """Clip a segment to a convex tile, returning entry and exit fractions."""
+    area = sum(a[0] * b[1] - a[1] * b[0] for a, b in zip(vertices[-1:] + vertices[:-1], vertices))
+    sign = 1 if area > 0 else -1
+    entry, exit = 0.0, 1.0
+    for a, b in zip(vertices[-1:] + vertices[:-1], vertices):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        first = sign * (dx * (start[1] - a[1]) - dy * (start[0] - a[0]))
+        last = sign * (dx * (end[1] - a[1]) - dy * (end[0] - a[0]))
+        if first < 0 and last < 0:
+            return None
+        if first < 0:
+            entry = max(entry, first / (first - last))
+        elif last < 0:
+            exit = min(exit, first / (first - last))
+        if entry > exit:
+            return None
+    return entry, exit
+
+
 def live_zones(obs):
     return list(dict.fromkeys([*walkgraph.trap_zones(obs),
                                *walkgraph.hazard_zones(obs, include_plates=False),
@@ -255,9 +289,12 @@ class RoomGrid:
     def __init__(self, geometry):
         self.geometry = geometry
         self.anchors = {int(key): xy for key, xy in geometry.get("anchors", {}).items()}
-        self.polygons = [item["vertices"] for key in ("blocking_polygons", "gap_polygons")
-                         for item in geometry[key]]
-        self._polygons = [item for key in ("blocking_polygons", "gap_polygons") for item in geometry[key]]
+        self.landmarks = {int(key): row for key, row in geometry.get("landmarks", {}).items()}
+        self._polygons = [*geometry["blocking_polygons"], *geometry["gap_polygons"],
+                          *geometry.get("lava_polygons", ())]
+        self.polygons = [item["vertices"] for item in self._polygons]
+        self._lava_start = len(geometry["blocking_polygons"]) + len(geometry["gap_polygons"])
+        self.lava_ids = {item["id"] for item in geometry.get("lava_polygons", ()) if "id" in item}
         self._bounds = []
         self._polygon_bins = defaultdict(list)
         for i, item in enumerate(self._polygons):
@@ -283,9 +320,15 @@ class RoomGrid:
         return {"parameters": [CELL, HERO_RADIUS],
                 "clearance": pack_cells(self.cells), "solid": pack_cells(self.solid)}
 
-    def alignment(self, doors, previous=None):
+    def alignment(self, doors, previous=None, *, breakables=()):
         """Return (aligned, mirror sum). Retain a known orientation through missing anchors."""
-        anchors = [(row["x"], self.anchors[row["id"]][0]) for row in doors
+        pots = []
+        for row in breakables:
+            name, x, y = self.landmarks.get(row.get("id"), (None, None, None))
+            if (name is not None and name == row.get("name") and row.get("x") is not None
+                    and row.get("y") is not None and abs(row["y"] - y) <= 0.06):
+                pots.append((row["x"], x))
+        anchors = pots or [(row["x"], self.anchors[row["id"]][0]) for row in doors
                    if row.get("id") in self.anchors and row.get("x") is not None and row.get("y") is not None
                    and abs(row["y"] - self.anchors[row["id"]][1]) <= 0.06]
         if anchors and all(abs(seen - stored) <= 0.06 for seen, stored in anchors):
@@ -294,6 +337,14 @@ class RoomGrid:
         if sums and max(sums) - min(sums) <= 0.12:
             return True, sum(sums) / len(sums)
         return previous or (False, None)
+
+    def lava_intervals(self, start, end):
+        if self._lava_start == len(self._polygons):
+            return
+        for item in self._intersecting_polygons(start, end, kind="lava"):
+            interval = convex_interval(start, end, item["vertices"])
+            if interval is not None:
+                yield interval
 
     def _raster(self):
         cells = set()
@@ -338,10 +389,11 @@ class RoomGrid:
             return True
         if ignored is None:
             ignored = self.target_meshes(target, door=door)
-        return all(id(item) in ignored for item in self._intersecting_polygons(start, target))
+        return all(id(item) in ignored for item in self._intersecting_polygons(start, target, kind="physical"))
 
     def arrived(self, start, target, radius, *, door=False):
-        return math.dist(start, target) <= radius and self.has_sight(start, target, door=door)
+        return (math.dist(start, target) <= radius and self.has_sight(start, target, door=door)
+                and not any(self.lava_intervals(start, start)))
 
     def walk_clear(self, start, end, zones=(), *, escape=False, tight=False):
         cells = crossed_cells(start, end)
@@ -377,11 +429,11 @@ class RoomGrid:
         return (not any(self._intersecting_polygons(start, end))
                 and self.zones_clear(start, end, zones))
 
-    def terrain_step_clear(self, start, end):
+    def terrain_step_clear(self, start, end, *, include_lava=True):
         """Check a hero-width pulse, allowing outward motion from initial overlap."""
         if not self.cells.intersection(crossed_cells(start, end)):
             return True
-        if any(self._intersecting_polygons(start, end)):
+        if any(self._intersecting_polygons(start, end, kind=None if include_lava else "physical")):
             return False
         left, right = sorted((start[0], end[0]))
         top, bottom = sorted((start[1], end[1]))
@@ -390,6 +442,8 @@ class RoomGrid:
         candidates = {i for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)
                       for i in self._polygon_bins.get((x, y), ())}
         for i in candidates:
+            if not include_lava and i >= self._lava_start:
+                continue
             px0, px1, py0, py1 = self._bounds[i]
             if (px1 < left - HERO_RADIUS or px0 > right + HERO_RADIUS
                     or py1 < top - HERO_RADIUS or py0 > bottom + HERO_RADIUS):
@@ -421,7 +475,10 @@ class RoomGrid:
         ax, ay = a
         bx, by = b
         for i in candidates:
-            if kind == "wall" and i >= self._blocker_count or kind == "gap" and i < self._blocker_count:
+            if (kind == "wall" and i >= self._blocker_count
+                    or kind == "gap" and not self._blocker_count <= i < self._lava_start
+                    or kind == "physical" and i >= self._lava_start
+                    or kind == "lava" and i < self._lava_start):
                 continue
             left, right, top, bottom = self._bounds[i]
             if max(ax, bx) < left or min(ax, bx) > right or max(ay, by) < top or min(ay, by) > bottom:
@@ -498,7 +555,8 @@ class RoomGrid:
                 return self.attack_clear(point, target)
             return self.has_sight(point, target, ignored=ignored)
 
-        if math.dist(start, target) <= radius and visible(start):
+        if (math.dist(start, target) <= radius and visible(start)
+                and not any(self.lava_intervals(start, start))):
             yield []
             return
         start_cell = cell_at(*start)

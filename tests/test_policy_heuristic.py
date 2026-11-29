@@ -1784,3 +1784,54 @@ def test_gap_step_clear_catches_a_thin_pit_between_samples():
     grid = planner.RoomGrid({"anchors": {"1": (0, 0)}, "blocking_polygons": [],
                              "gap_polygons": [{"vertices": [(110, 0), (120, 0), (120, 200), (110, 200)]}]})
     assert not gap_step_clear(grid, (114, 100), (219, 100))
+
+
+def _asphodel_lava_scene(monkeypatch, obs, tiles):
+    geometry = {
+        "room": "B_Test",
+        "blocking_polygons": [],
+        "gap_polygons": [],
+        "lava_polygons": [
+            {"id": i, "vertices": [(left, top), (right, top), (right, bottom), (left, bottom)]}
+            for i, (left, top, right, bottom) in enumerate(tiles)
+        ],
+        "landmarks": {1: ("BreakableAsphodel", -800, -800)},
+    }
+    grid = planner.RoomGrid(geometry)
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    # No door anchor yet, as during combat.
+    obs.update(room={"name": "B_Test", "depth": 18, "combat": True},
+               breakables=[{"id": 1, "name": "BreakableAsphodel", "x": -800, "y": -800}])
+    return obs
+
+
+def test_combat_walks_around_visible_lava_over_consecutive_decisions(monkeypatch):
+    obs = _asphodel_lava_scene(monkeypatch, scene((700, 0)), [(170, 165, 370, 235)])
+    policy = UnstickPolicy(HeuristicPolicy(infer_stalls=False))
+    for _ in range(8):
+        previous = (obs["hero"]["x"], obs["hero"]["y"])
+        _apply_ranged_move(obs, policy.act(obs))
+        current = (obs["hero"]["x"], obs["hero"]["y"])
+        for i in range(11):
+            x, y = (a + (b - a) * i / 10 for a, b in zip(previous, current))
+            assert not (170 <= x <= 370 and 165 <= y <= 235)
+    assert obs["hero"]["x"] > 370
+
+
+def test_lava_escape_rechecks_shortest_bank_across_a_tile_seam(monkeypatch):
+    obs = _asphodel_lava_scene(monkeypatch, scene((620, 0), facing=270),
+                               [(-350, 90, 500, 220), (-350, 220, 500, 850)])
+    policy = HeuristicPolicy(infer_stalls=False)
+    # Moving north to the boundary takes several slowed steps. The vignette
+    # is absent on entry and lingers after leaving, as seen in live032.
+    obs["hero"]["y"] = 245
+    policy._dash_wait = 10  # the preceding dash put him on lava
+    for tick in range(7):
+        obs["hero"]["lava"] = tick > 0
+        action = policy.act(obs)
+        assert tuple(action[:2]) == (3, IDLE)
+        _apply_ranged_move(obs, action, stride=25)
+    assert obs["hero"]["y"] == 70
+    for _ in range(3):
+        _apply_ranged_move(obs, policy.act(obs))
+        assert obs["hero"]["y"] < 90
