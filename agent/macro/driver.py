@@ -1210,6 +1210,13 @@ class Macro:
                         # The waypoint tolerance must not end a boat approach
                         # farther from the interaction centre than its use range.
                         reach = min(reach, max(3.0, radius - math.dist(leg.point, target)))
+                    if goal_ok is not None and i == len(legs) - 1 and leg.point != target:
+                        # A retry pose must actually be reached: a 15-unit
+                        # waypoint tolerance stopped 14 units into a 27-unit leg,
+                        # short of the 20-unit separation, and the same waypoint
+                        # was planned again until the budget ran out (fresh
+                        # Codex review of 0cb5d5a).
+                        reach = min(reach, 3.0)
                     budget = min(remaining, 6.0)
                     near_lava = grid.lava_ids and grid.lava_clearance(leg.point, leg.point, 60) < 60
                     options = {"precise": True} if launch or near_lava else {}
