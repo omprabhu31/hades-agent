@@ -946,6 +946,12 @@ class Macro:
         self.c.tap("attack", hold_s=0.06)
 
     # -- composite steps ------------------------------------------------------
+    def boon_menu_closed(self) -> None:
+        """The run loop saw the menu close after a pick: the next menu starts
+        clean, even with the same cards (review of 19d3dd9)."""
+        self._last_pick = None
+        self._refused_picks = {}
+
     def pick_boon(self) -> dict | None:
         obs = self.obs()
         hero = obs.get("hero") or {}
@@ -957,15 +963,22 @@ class Macro:
         options = (self._geometry_visit(obs),
                    tuple(sorted(str(o.get("name")) for o in (menu or {}).get("options") or ())))
         previous = getattr(self, "_last_pick", None)
+        refused = dict(getattr(self, "_refused_picks", {})) if previous is not None and previous[0] == options else {}
         if previous is not None and previous[0] == options:
-            refused = getattr(self, "_refused_picks", set()) | {previous[1]}
-        else:
-            refused = set()  # a new menu
+            refused[previous[1]] = refused.get(previous[1], 0) + 1
         self._refused_picks = refused
         if menu and refused:
-            remaining = [o for o in menu.get("options") or () if o.get("name") not in refused]
-            if remaining:
-                menu = {**menu, "options": remaining}
+            # Untried cards first; when every unlocked card has been refused
+            # once, give each one more try (transient input loss), then stop
+            # (review of 19d3dd9: exhaustion fell back to card 1 for ever).
+            unlocked = [o for o in menu.get("options") or () if not o.get("locked")]
+            for limit in (1, 2):
+                remaining = [o for o in unlocked if refused.get(o.get("name"), 0) < limit]
+                if remaining:
+                    menu = {**menu, "options": remaining}
+                    break
+            else:
+                return None
         choice, band, baseline = boon_decision(
             menu, hero.get("traits"), hero=hero, biome=(obs.get("room") or {}).get("biome"))
         forced = choice is None and baseline is not None
