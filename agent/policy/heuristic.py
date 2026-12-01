@@ -101,10 +101,14 @@ _LOB_CHARGE = "Enemy_BloodlessGrenadierAttack_Charge"
 _LOB_CHARGE_MEMORY = 1.0
 
 # Meg's beam (WeaponData.lua HarpyBeam): FuryBeamCharge for 0.5 s, then five
-# beams 35 degrees apart for 15 ticks, turning after the hero; range 1200.
+# projectiles 35 degrees apart for 15 ticks, turning after the hero.
 # Live 2026-11-28 it did 64 of 77 damage in the second Meg fight.
 _BEAM_CUES = {"FuryBeamCharge"}
-_BEAM_REACH = 1200
+_BEAM_REACH = 2000
+_MEG_BEAM_MARGIN = 45.0  # projectile width plus room to clear the lane
+_MEG_LUNGE_CUE = "FuryLungeCharge"
+_MEG_LUNGE_CHARGE = 0.82
+_MEG_LUNGE_RELEASE_STEPS = 3  # 0.3 s release on the default decision grid
 _BEAM_DASH_THROUGH = 280  # a dash this close ends past her
 # The pose ends when the volleys start: 15 volleys 0.25 s apart, each
 # re-aimed at the hero (EnemyAI.lua), so keep circling her for about 4 s
@@ -394,7 +398,7 @@ class HeuristicPolicy:
     def __init__(self, config: HeuristicConfig | None = None, *, infer_stalls: bool = True) -> None:
         self.config = config or HeuristicConfig()
         # Wall inference compares this policy's last movement with the hero's
-        # motion; off when replaying logs another policy produced.
+        # motion; turn it off when replay motion does not follow our choices.
         self.infer_stalls = infer_stalls
         self.reset()
 
@@ -426,6 +430,9 @@ class HeuristicPolicy:
         self._walk_cue: tuple | None = None
         self._bolt_origins: dict = {}
         self._beam_left = 0
+        self._meg_beam_steps = 0
+        self._meg_lunge: tuple[_RangedZone, int] | None = None
+        self._meg_source: tuple | None = None
         self._witch_charges: dict[tuple, _TimedRangedZone] = {}
         self._joint_beams: dict[tuple, _TimedRangedZone] = {}
         self._witch_ages: dict[tuple, float] = {}
@@ -867,6 +874,53 @@ class HeuristicPolicy:
         return ([s for s in sectors if s + 1 not in self._failed_moves]
                 + [s for s in sectors if s + 1 in self._failed_moves])
 
+    def _meg_lanes(self, obs, targets, position):
+        """Build contested lanes from Meg's visible attack pose and facing."""
+        meg = next((row[3] for row in targets if row[3].get("name") == "Harpy"), None)
+        key = (_room_visit(obs), meg.get("id")) if meg is not None else None
+        if key != self._meg_source:
+            self._meg_source = key
+            self._meg_beam_steps = 0
+            self._meg_lunge = None
+            self._beam_left = 0
+        if meg is None or meg.get("angle") is None or position is None:
+            return [], False
+
+        windup = meg.get("windup") or {}
+        cue = windup.get("name")
+        origin = unit_position(meg)
+        axis = math.radians(meg["angle"])
+        if cue in _BEAM_CUES:
+            self._meg_beam_steps = _BEAM_VOLLEY_DECISIONS
+        elif cue:
+            self._meg_beam_steps = 0
+        else:
+            self._meg_beam_steps = max(0, self._meg_beam_steps - 1)
+        if cue == _MEG_LUNGE_CUE:
+            if windup.get("ago", 0.0) >= _MEG_LUNGE_CHARGE - 2 * _DECISION_GAME_SECONDS:
+                remaining = _MEG_LUNGE_RELEASE_STEPS
+            else:
+                remaining = 0
+            self._meg_lunge = (_RangedZone(origin, _LUNGE_REFLEX_CLEARANCE,
+                                          ((math.sin(axis), math.cos(axis)),),
+                                          forward_reach=_LUNGE_REACH[cue]), remaining)
+        elif self._meg_lunge:
+            zone, remaining = self._meg_lunge
+            self._meg_lunge = (zone, remaining - 1) if remaining and not cue else None
+
+        lanes = []
+        if self._meg_beam_steps:
+            # Score the nearest of all five forward rays, including the gaps
+            # between adjacent rays. The fan turns with her during the volley.
+            rays = [axis + math.radians(35 * spoke) for spoke in range(-2, 3)]
+            lanes.append(_RangedZone(origin, _MEG_BEAM_MARGIN,
+                                     tuple((math.sin(ray), math.cos(ray)) for ray in rays),
+                                     forward_reach=_BEAM_REACH))
+        if self._meg_lunge:
+            lanes.append(self._meg_lunge[0])
+        dash = bool(self._meg_lunge or math.dist(position, origin) <= _BEAM_DASH_THROUGH)
+        return lanes, dash and any(lane.clearance(position, position) < 1 for lane in lanes)
+
     def _beam_dodge(self, row, windup, name, facing, position, dangers, landing):
         """Meg's beam fan: up close, dash through her once (the fan points
         forward from her and turns after the hero); otherwise, and after the
@@ -913,7 +967,8 @@ class HeuristicPolicy:
         # hid the beam for the whole volley).
         for row in targets:
             enemy = row[3]
-            if (enemy.get("windup") or {}).get("name") in _BEAM_CUES and row[0] <= _BEAM_REACH:
+            if ((enemy.get("windup") or {}).get("name") in _BEAM_CUES and row[0] <= _BEAM_REACH
+                    and not (enemy.get("name") == "Harpy" and enemy.get("angle") is not None)):
                 self._beam_left = _BEAM_VOLLEY_DECISIONS
                 self._beam_from = (enemy.get("id"), enemy.get("name"))
                 break
@@ -923,6 +978,9 @@ class HeuristicPolicy:
             name = windup.get("name")
             if enemy.get("name") == "LightRangedElite" and name == _ELITE_WITCH_CHARGE:
                 continue  # the sustained volley reflex also covers the released shots
+            if (enemy.get("name") == "Harpy" and enemy.get("angle") is not None
+                    and (name in _BEAM_CUES or name == _MEG_LUNGE_CUE)):
+                continue  # Meg's aimed lanes are scored with the other ranged threats.
             if name in _BEAM_CUES and distance <= _BEAM_REACH:
                 return self._beam_dodge(row, windup, name, facing, position, dangers, landing), row
             radius = _WHIRL_RADIUS.get(name, 0)
@@ -1744,6 +1802,9 @@ class HeuristicPolicy:
             self._beam_fire_cues = active_cues
 
         ranged, release_dash = self._ranged_threats(position, facing, targets)
+        meg_lanes, meg_dash = self._meg_lanes(obs, targets, position)
+        ranged.extend(meg_lanes)
+        release_dash |= meg_dash
         self._lava_ranged = ranged
 
         def check_reflex(action, *, emergency=False, source=None, escape_zone=None):

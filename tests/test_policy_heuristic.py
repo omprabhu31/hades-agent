@@ -1241,6 +1241,75 @@ def _apply_ranged_move(obs, action, stride=54):
         obs["hero"]["angle"] = math.degrees(math.atan2(-dy, dx)) % 360
 
 
+def test_meg_beam_escapes_a_side_spoke_past_engagement_range():
+    obs = scene((1500, 0))
+    meg = obs["enemies"][0]
+    # Meg faces 35 degrees off the hero. One flank projectile points west.
+    meg.update(id=1, name="Harpy", boss=True, angle=145)
+    policy = HeuristicPolicy()
+    gaps = []
+    for age in (0.3, 0.4, None, None, None, None):
+        meg["windup"] = None if age is None else {"name": "FuryBeamCharge", "ago": age}
+        _apply_ranged_move(obs, policy.act(obs))
+        gaps.append(abs(obs["hero"]["y"] - meg["y"]))
+    assert min(gaps) > 45
+
+
+def test_meg_beam_and_witch_leave_both_lanes_after_a_blocked_step():
+    obs = scene((1500, 0), (0, 500))
+    meg, witch = obs["enemies"]
+    meg.update(id=1, name="Harpy", boss=True, angle=145)
+    witch.update(id=2, name="LightRangedElite", angle=90)
+    policy = HeuristicPolicy()
+    moves = []
+    for tick in range(8):
+        if tick < 2:
+            meg["windup"] = {"name": "FuryBeamCharge", "ago": 0.3 + tick / 10}
+            witch["windup"] = {"name": "EnemyWretchCasterAttackCharge", "ago": 0.3 + tick / 10}
+        else:
+            meg["windup"] = witch["windup"] = None
+            witch["firedAgo"] = (tick - 2) / 10
+        action = policy.act(obs)
+        moves.append(action[0])
+        if tick:
+            _apply_ranged_move(obs, action)
+        if tick >= 2:
+            assert abs(obs["hero"]["x"] - witch["x"]) > 27.5
+            assert abs(obs["hero"]["y"] - meg["y"]) > 45
+    assert moves[0] != moves[1]
+
+
+def test_meg_lunge_can_be_punished_off_the_locked_lane():
+    obs = scene((200, 0))
+    meg = obs["enemies"][0]
+    meg.update(id=1, name="Harpy", boss=True, angle=130)
+    policy = HeuristicPolicy()
+    buttons = []
+    for age in (0.45, 0.55, 0.65, 0.75, None, None, None):
+        meg["windup"] = None if age is None else {"name": "FuryLungeCharge", "ago": age}
+        action = policy.act(obs)
+        buttons.append(action[1])
+        _apply_ranged_move(obs, action)
+    assert DASH not in buttons
+    assert buttons.count(ATTACK) >= 2
+
+
+def test_meg_lunge_lane_stays_guarded_when_the_charge_pose_ends():
+    obs = scene((80, -220))
+    meg = obs["enemies"][0]
+    meg.update(id=1, name="Harpy", boss=True, angle=230)
+    policy = HeuristicPolicy()
+    for age in (0.64, 0.74):
+        meg["windup"] = {"name": "FuryLungeCharge", "ago": age}
+        policy.act(obs)  # replay the same safe position before release
+    meg["windup"] = None
+    for _ in range(3):
+        _apply_ranged_move(obs, policy.act(obs))
+        dx, dy = obs["hero"]["x"] - meg["x"], obs["hero"]["y"] - meg["y"]
+        axis = math.radians(meg["angle"])
+        assert abs(dx * math.sin(axis) + dy * math.cos(axis)) >= 55
+
+
 def _stone_clearance(obs):
     hero, stone = obs["hero"], obs["enemies"][0]
     dx, dy = hero["x"] - stone["x"], hero["y"] - stone["y"]
