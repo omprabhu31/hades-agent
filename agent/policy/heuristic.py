@@ -524,6 +524,11 @@ class HeuristicPolicy:
     def _recover_movement(self, obs, position, movement, button, aim, check_walk):
         if self._leaving_lava or self._emergency_move or self._stall_windup is not None:
             return movement, button
+        if self._damage_dash and button == DASH and movement and movement not in self._stall_headings:
+            # A close hit's escape dash already passed _pick_dash's landing
+            # checks; walking instead leaves the hero in reach (Codex review
+            # of f2eeedb).
+            return movement, button
         if self._ranged_walk and movement and (button == DASH or movement not in self._stall_headings):
             # The ranged reflex can accept a small clearance trade-off which
             # the stricter check for substitute walks would reject.
@@ -593,6 +598,7 @@ class HeuristicPolicy:
         self._lava_ranged = ()
         self._leaving_lava = self._emergency_move = False
         self._stall_windup = None
+        self._damage_dash = False
         room = (raw_obs.get("room") or {}).get("name") or ""
         if position is not None and (room.startswith("B_") or any(planner.visible_lava(raw_obs))):
             _, grid, (aligned, mirror) = self._combat_approach.terrain_view(raw_obs)
@@ -2068,7 +2074,8 @@ class HeuristicPolicy:
             close_away = (aim_sector(_bearing(targets[0], facing)) + _HALF_TURN) % AIM_SECTORS
             move, clear = self._pick_dash(
                 [(close_away + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2)], _landing_rows(hazards))
-            return move, (DASH if clear and not self._dash_wait else IDLE), aim
+            self._damage_dash = bool(clear and not self._dash_wait)
+            return move, (DASH if self._damage_dash else IDLE), aim
 
         threat = enemy_threat_class(target[3])
         if (self._stall_origin is None and not combined and recent_beam_fire(target[3])

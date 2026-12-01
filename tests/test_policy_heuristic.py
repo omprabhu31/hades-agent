@@ -1757,6 +1757,25 @@ def test_stalled_combat_can_dash_on_a_failed_heading_to_escape_windup(monkeypatc
     assert button == DASH and move in (3, 7) and aim == 0
 
 
+def test_stalled_combat_keeps_the_close_damage_dash(monkeypatch):
+    # Codex review of f2eeedb: recovery turned the damage dash into a walk.
+    obs = scene((150, 0), hp=50)
+    obs["room"] = {"name": "TestRoom", "combat": True}
+    policy = HeuristicPolicy()
+    walks = iter([3, 7] * 6)
+    with monkeypatch.context() as frozen:
+        frozen.setattr(policy, "_choose", lambda *_: (next(walks), IDLE, 0))
+        for _ in range(12):
+            policy.act(obs)
+    assert policy._stall_origin is not None
+
+    hit = scene((90, 0), hp=40)
+    hit["room"] = obs["room"]
+    hit["enemies"][0].update(id=1, name="HeavyMelee")
+    move, button, _ = policy.act(hit)
+    assert button == DASH and move == 5
+
+
 def test_stalled_combat_keeps_the_vetted_doomstone_gap_tradeoff():
     obs = scene((0, 650))
     obs["room"] = {"name": "TestRoom", "combat": True}
