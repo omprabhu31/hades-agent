@@ -59,6 +59,77 @@ def test_attack_takes_precedence_even_if_a_configuration_overlaps_the_cast_band(
     assert policy.act(scene((200, 0), ammo=3))[1] == ATTACK
 
 
+@pytest.mark.parametrize("cue", [
+    {"windup": {"name": "VisibleAttackCharge", "ago": 0.2}},
+    {"firedAgo": 0.12},
+])
+def test_adjacent_attack_cue_interrupts_far_priority_until_melee_leaves_reach(cue):
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = scene((-80, 0), (600, 0))
+    melee, ranged = obs["enemies"]
+    melee.update(id=1, name="HeavyMelee")
+    ranged.update(id=2, name="HeavyRanged")
+    np.testing.assert_array_equal(policy.act(obs), [1, IDLE, 0])
+
+    melee.update(cue)
+    np.testing.assert_array_equal(policy.act(obs), [5, IDLE, 4])
+    for field in cue:
+        melee.pop(field)
+    obs["hero"]["angle"] = 180
+    np.testing.assert_array_equal(policy.act(obs), [0, ATTACK, 4])
+
+    melee["x"] = obs["hero"]["x"] - 241
+    np.testing.assert_array_equal(policy.act(obs), [1, IDLE, 0])
+    melee["x"] = obs["hero"]["x"] - 80
+    np.testing.assert_array_equal(policy.act(obs), [1, IDLE, 0])
+
+
+def test_stalled_pursuit_switches_to_melee_until_it_dies():
+    policy = HeuristicPolicy()
+    obs = scene((-120, 0), (600, 0))
+    melee, ranged = obs["enemies"]
+    melee.update(id=1, name="HeavyMelee")
+    ranged.update(id=2, name="HeavyRanged")
+    np.testing.assert_array_equal(policy.act(obs), [1, IDLE, 0])
+    obs["hero"]["x"] += 20
+    np.testing.assert_array_equal(policy.act(obs), [1, IDLE, 0])
+
+    np.testing.assert_array_equal(policy.act(obs), [5, IDLE, 4])
+    obs["hero"]["x"] -= 20
+    obs["hero"]["angle"] = 180
+    np.testing.assert_array_equal(policy.act(obs), [0, ATTACK, 4])
+    obs["enemies"] = [ranged]
+    np.testing.assert_array_equal(policy.act(obs), [1, IDLE, 0])
+
+
+def test_adjacent_thug_windup_still_dodges_and_early_release_can_be_punished():
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = scene((150, 0), (0, -600))
+    melee, ranged = obs["enemies"]
+    melee.update(id=1, name="HeavyMelee", windup={"name": "EnemyWretchThugAttackCharge", "ago": 0.1})
+    ranged.update(id=2, name="HeavyRanged")
+    assert policy.act(obs)[1] == DASH
+    melee.pop("windup")
+    melee["firedAgo"] = 0.12
+    np.testing.assert_array_equal(policy.act(obs), [0, ATTACK, 0])
+
+
+@pytest.mark.parametrize("boss", [False, True])
+def test_adjacent_bomber_retreats_while_swinging_at_close_range(boss):
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = scene((80, 0), (0, -600))
+    bomber, distant = obs["enemies"]
+    bomber.update(id=1, name="BloodlessGrenadierElite", firedAgo=0.20)
+    distant.update(id=2, name="Harpy" if boss else "HeavyRanged", boss=boss)
+
+    np.testing.assert_array_equal(policy.act(obs), [5, ATTACK, 0])
+    obs["hero"]["x"] -= 25
+    bomber["firedAgo"] = 0.30
+    assert tuple(policy.act(obs)[1:]) == (IDLE, 0)
+    obs["enemies"].remove(bomber)
+    np.testing.assert_array_equal(policy.act(obs), [3, IDLE, 2])
+
+
 def test_dashes_away_on_recent_visible_damage_and_then_lets_memory_expire():
     policy = HeuristicPolicy()
     np.testing.assert_array_equal(policy.act(scene((50, 0))), [5, ATTACK, 0])
@@ -1816,6 +1887,18 @@ def test_combat_walks_around_visible_lava_over_consecutive_decisions(monkeypatch
             x, y = (a + (b - a) * i / 10 for a, b in zip(previous, current))
             assert not (170 <= x <= 370 and 165 <= y <= 235)
     assert obs["hero"]["x"] > 370
+
+
+def test_adjacent_bomber_retreat_turns_away_from_lava(monkeypatch):
+    obs = _asphodel_lava_scene(monkeypatch, scene((80, 0)), [(40, 185, 65, 215)])
+    obs["enemies"][0].update(id=1, name="BloodlessGrenadierElite", firedAgo=0.20)
+    policy = HeuristicPolicy(infer_stalls=False)
+
+    move, button, aim = policy.act(obs)
+    assert (button, aim) == (ATTACK, 0)
+    assert not policy.movement_allowed(5)  # the direct retreat crosses lava
+    assert move and policy.movement_allowed(move)
+    assert combat_direction(move - 1)[0] < 0
 
 
 def test_lava_escape_rechecks_shortest_bank_across_a_tile_seam(monkeypatch):

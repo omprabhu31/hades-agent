@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from agent.env.actions import ATTACK, CAST, IDLE, SECTOR_ANGLE
+from agent.env.actions import ATTACK, CAST, IDLE, SECTOR_ANGLE, aim_sector
 from agent.env import navigation
 from agent.env.navigation import COMBAT_GUARD_STEP, SUPPRESS_DECISIONS, Navigator, combat_direction
 from agent.learn.dataset import build_dataset
@@ -18,6 +18,172 @@ from agent.policy import HeuristicPolicy, UnstickPolicy
 
 def rectangle(left, top, right, bottom):
     return {"vertices": [(left, top), (right, top), (right, bottom), (left, bottom)]}
+
+
+def adjacent_scene(monkeypatch):
+    grid = planner.RoomGrid({
+        "anchors": {"1": (0, 0)},
+        "blocking_polygons": [rectangle(-130, -60, -90, 15)],
+        "gap_polygons": [rectangle(-20, 100, 20, 130)],
+    })
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    obs = {
+        "room": {"name": "TestRoom", "depth": 2, "combat": True},
+        "hero": {"x": 0, "y": 0, "angle": 0},
+        "doors": [{"id": 1, "x": 0, "y": 0}],
+        "enemies": [{"id": 2, "name": "HeavyMelee", "x": -170, "y": 0},
+                    {"id": 3, "name": "HeavyRanged", "x": 600, "y": 0}],
+    }
+    return obs
+
+
+def test_adjacent_stall_leaves_enemy_behind_wall_and_closes_on_priority_target(monkeypatch):
+    obs = adjacent_scene(monkeypatch)
+    policy = HeuristicPolicy()
+    hero = obs["hero"]
+    for step in range(16):
+        move, button, aim = policy.act(obs)
+        if hero["x"] >= 360:
+            assert button == ATTACK and aim == 0
+            break
+        assert move == 1 and aim == 0
+        if step:  # The first movement pulse stalls.
+            hero["x"] += 30
+    else:
+        pytest.fail("The hero did not close on the Brimstone")
+
+
+def test_adjacent_stall_focus_drops_when_enemy_moves_behind_wall(monkeypatch):
+    obs = adjacent_scene(monkeypatch)
+    policy = HeuristicPolicy()
+    melee = obs["enemies"][0]
+    melee.update(x=0, y=170)  # The pit is between the hero and this position.
+    np.testing.assert_array_equal(policy.act(obs), [1, IDLE, 0])
+    np.testing.assert_array_equal(policy.act(obs), [7, IDLE, 6])
+    obs["hero"].update(y=20, angle=270)
+    np.testing.assert_array_equal(policy.act(obs), [0, ATTACK, 6])
+
+    melee.update(x=-170, y=0)
+    np.testing.assert_array_equal(policy.act(obs), [1, IDLE, 0])
+
+
+def test_adjacent_turn_tries_another_heading_after_first_pulse_stalls(monkeypatch):
+    obs = adjacent_scene(monkeypatch)
+    policy = HeuristicPolicy()
+    hero, melee = obs["hero"], obs["enemies"][0]
+    hero["angle"] = 180
+    melee.update(x=170, firedAgo=0.12)
+    np.testing.assert_array_equal(policy.act(obs), [1, IDLE, 0])
+
+    move, button, aim = policy.act(obs)  # Stalled, so position and facing are unchanged.
+    assert move in (2, 8) and button == IDLE and aim == 0
+    dx, dy = combat_direction(move - 1)
+    hero.update(x=20 * dx, y=20 * dy, angle=math.degrees(math.atan2(-dy, dx)))
+    np.testing.assert_array_equal(policy.act(obs), [0, ATTACK, 0])
+
+
+def test_adjacent_turn_uses_aimed_swing_when_no_facing_step_is_clear(monkeypatch):
+    obs = adjacent_scene(monkeypatch)
+    grid = planner.load(obs["room"]["name"])
+    monkeypatch.setattr(grid, "terrain_step_clear", lambda *_args: False)
+    policy = HeuristicPolicy()
+    obs["hero"]["angle"] = 180
+    obs["enemies"][0].update(x=170, firedAgo=0.12)
+    np.testing.assert_array_equal(policy.act(obs), [1, IDLE, 0])
+    np.testing.assert_array_equal(policy.act(obs), [0, ATTACK, 0])
+    for _ in range(4):
+        np.testing.assert_array_equal(policy.act(obs), [0, IDLE, 0])
+    np.testing.assert_array_equal(policy.act(obs), [0, ATTACK, 0])
+    for _ in range(4):
+        policy.act(obs)
+    obs["breakables"] = [{"name": "BlastCubeFused", "x": 100, "y": 0}]
+    for _ in range(8):
+        np.testing.assert_array_equal(policy.act(obs), [1, IDLE, 0])
+        assert not policy.reflex_movement
+
+
+@pytest.mark.parametrize(
+    ("facing", "thug_position", "pit", "walls", "fuse_positions"),
+    [
+        (135, (190, -40), (30, -115, 70, 115), [], [(-65, -27)]),
+        (135, (170, -40), (30, -60, 85, 60), [(-98, -80, -40, 146)], [(-131, -39), (141, 85)]),
+    ],
+)
+def test_fuse_recovery_reaches_an_aimed_swing_without_reversing(
+    monkeypatch, facing, thug_position, pit, walls, fuse_positions,
+):
+    grid = planner.RoomGrid({
+        "anchors": {"1": (0, 0)},
+        "blocking_polygons": [rectangle(*wall) for wall in walls],
+        "gap_polygons": [rectangle(*pit)],
+    })
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    hero = {"x": 0, "y": 0, "angle": facing}
+    thug = {"id": 2, "name": "HeavyMelee", "x": thug_position[0], "y": thug_position[1], "firedAgo": 0.1}
+    obs = {
+        "room": {"name": "TestRoom", "depth": 2, "combat": True},
+        "hero": hero,
+        "doors": [{"id": 1, "x": 0, "y": 0}],
+        "enemies": [thug],
+        "breakables": [{"name": "BlastCubeFused", "x": x, "y": y, "fusing": False} for x, y in fuse_positions],
+    }
+    policy = UnstickPolicy(HeuristicPolicy())
+    visits = {(0, 0)}
+    for _ in range(12):
+        move, button, aim = policy.act(obs)
+        start = hero["x"], hero["y"]
+        if button == ATTACK:
+            assert math.dist(start, thug_position) <= 240
+            assert aim == aim_sector(math.atan2(start[1] - thug_position[1], thug_position[0] - start[0]))
+            return
+        assert move != 0
+        dx, dy = combat_direction(move - 1)
+        guard = start[0] + COMBAT_GUARD_STEP * dx, start[1] + COMBAT_GUARD_STEP * dy
+        if grid.terrain_step_clear(start, guard):
+            end = start[0] + 54 * dx, start[1] + 54 * dy
+            rounded = tuple(round(value, 4) for value in end)
+            assert rounded not in visits
+            visits.add(rounded)
+            hero.update(x=end[0], y=end[1], angle=math.degrees(math.atan2(-dy, dx)))
+        thug["firedAgo"] += 0.1
+    pytest.fail("No aimed swing after 12 decisions")
+
+
+@pytest.mark.parametrize("fuse_x", [45, 100])
+def test_blocked_adjacent_turn_repositions_when_fuse_vetoes_swing(monkeypatch, fuse_x):
+    obs = adjacent_scene(monkeypatch)
+    grid = planner.RoomGrid({
+        "anchors": {"1": (0, 0)},
+        "blocking_polygons": [],
+        "gap_polygons": [rectangle(30, -115, 85, 115)],
+    })
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    hero, thug = obs["hero"], obs["enemies"][0]
+    hero["angle"] = 180
+    thug.update(x=170, firedAgo=0.12)
+    obs["breakables"] = [{"name": "BlastCubeFused", "x": fuse_x, "y": 0, "fusing": False}]
+    policy = UnstickPolicy(HeuristicPolicy())
+
+    for tick in range(20):
+        move, button, aim = policy.act(obs)
+        start = hero["x"], hero["y"]
+        if button == ATTACK:
+            assert aim == aim_sector(math.atan2(start[1], 170 - start[0]))
+            assert math.dist(start, (170, 0)) <= 240
+            assert grid.attack_clear(start, (170, 0))
+            assert math.hypot(start[0] - fuse_x, start[1] / 0.5) > 400
+            break
+        if move:
+            dx, dy = combat_direction(move - 1)
+            guard_end = start[0] + dx * COMBAT_GUARD_STEP, start[1] + dy * COMBAT_GUARD_STEP
+            if tick:
+                assert grid.terrain_step_clear(start, guard_end)
+            if grid.terrain_step_clear(start, guard_end):
+                hero.update(x=start[0] + 54 * dx, y=start[1] + 54 * dy,
+                            angle=math.degrees(math.atan2(-dy, dx)))
+        thug["firedAgo"] += 0.1
+    else:
+        pytest.fail(f"No safe swing after 20 decisions, hero at {start}")
 
 
 def test_clearance_snap_uses_nearest_reachable_cell():
@@ -665,3 +831,83 @@ def test_live032_spawner_route_respects_plate_and_terrain(stride, frames, monkey
         if not frames:
             break
     assert not frames
+
+
+def test_fallback_walk_avoids_a_lit_fuse_blast(monkeypatch):
+    # Fresh Codex review of 3bc6a4f: with the swing vetoed by an unlit urn and
+    # no qualifying detour, the fallback walked east into a lit blast (the
+    # navigator checks lit fuses only for paused movement).
+    obs = adjacent_scene(monkeypatch)
+    grid = planner.load(obs["room"]["name"])
+    monkeypatch.setattr(grid, "terrain_step_clear", lambda *_args: False)
+    policy = HeuristicPolicy()
+    obs["hero"]["angle"] = 180
+    obs["enemies"][0].update(x=220, firedAgo=0.12)
+    obs["breakables"] = [{"name": "BlastCubeFused", "x": 100, "y": 0, "fusing": False},
+                         {"name": "BlastCubeFused", "x": 450, "y": 0, "fusing": True}]
+    moves = [int(policy.act(obs)[0]) for _ in range(10)]
+    # The first decision is the ordinary approach walk (unchanged from main);
+    # every fallback after the vetoed swing must keep out of the lit blast.
+    assert 1 not in moves[1:]
+
+
+
+def test_navigator_stops_any_walk_into_a_lit_blast():
+    # Fresh Codex reviews of 71166be and a0e4f13: unpaused walks (Unstick
+    # substitutes, ordinary approaches) walked into a visible lit blast, and a
+    # detour heading bypassed the trap, lava and pit checks. Any walk into a
+    # lit blast stops for the decision; a clear walk is untouched.
+    action = np.array([1, IDLE, 0])
+    obs = {"hero": {"x": 0, "y": 0}, "room": {"name": "TestRoom"},
+           "breakables": [{"name": "BlastCubeFused", "fusing": True, "x": 450, "y": 0}]}
+    nav = Navigator({}, {})
+    assert int(nav.adjust(action, obs)[0]) == 0
+    assert int(nav.adjust(action, obs, paused=True)[0]) == 0
+    away = np.array([5, IDLE, 0])
+    assert int(Navigator({}, {}).adjust(away, obs)[0]) == 5
+
+
+
+def test_navigator_steps_off_a_plate_away_from_a_lit_blast():
+    # Claude review of a0e4f13: on an armed plate with a lit urn nearby, a
+    # blocked heading must not leave the hero standing on the plate.
+    obs = {"hero": {"x": -80, "y": -40}, "room": {"name": "TestRoom"},
+           "traps": [{"name": "SpikeTrap", "x": 0, "y": 0}],
+           "breakables": [{"name": "BlastCubeFused", "fusing": True, "x": -375, "y": -100}]}
+    for intent in range(1, 9):
+        move = int(Navigator({}, {}).adjust(np.array([intent, IDLE, 0]), obs)[0])
+        assert move, intent  # never stands on the plate
+
+
+
+def test_navigator_plate_escape_prefers_the_policy_request_when_it_clears_the_blast():
+    # Fresh Codex review of 8687336: on a plate with a saved exit east and an
+    # urn lit to the east, the clear westward request must win over a
+    # step-off that could head into unmapped hazards.
+    nav = Navigator({}, {})
+    obs = {"hero": {"x": 0, "y": 0}, "room": {"name": "TestRoom"},
+           "traps": [{"name": "SpikeTrap", "x": 0, "y": 0}]}
+    east = np.array([1, IDLE, 0])
+    nav.adjust(east, obs, paused=True)  # leaves a saved way off eastwards
+    obs["breakables"] = [{"name": "BlastCubeFused", "fusing": True, "x": 380, "y": 0}]
+    west = np.array([5, IDLE, 0])
+    assert int(nav.adjust(west, obs, paused=True)[0]) == 5
+
+
+
+def test_navigator_plate_escape_never_picks_a_mapped_pit(monkeypatch):
+    # Claude review of ccceec2: hero on a SpikeTrap at (0, 0), a lit urn at
+    # (-500, -200), a mapped pit west; step_off turned request 4 into 5 (west,
+    # into the pit). Approach pulses never get a replacement heading.
+    grid = planner.RoomGrid({"anchors": {"1": (0, 0)}, "blocking_polygons": [],
+                             "gap_polygons": [rectangle(-200, -60, -150, 150)]})
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    obs = {"hero": {"x": -80, "y": -40}, "room": {"name": "TestRoom"}, "doors": [{"id": 1, "x": 0, "y": 0}],
+           "traps": [{"name": "SpikeTrap", "x": 0, "y": 0}],
+           "breakables": [{"name": "BlastCubeFused", "fusing": True, "x": -500, "y": -200}]}
+    for kwargs in ({}, {"paused": True}):
+        move = int(Navigator({}, {}).adjust(np.array([4, IDLE, 0]), obs, **kwargs)[0])
+        if move:
+            dx, dy = combat_direction(move - 1)
+            end = -80 + dx * COMBAT_GUARD_STEP, -40 + dy * COMBAT_GUARD_STEP
+            assert grid.terrain_step_clear((-80, -40), end), (kwargs, move)

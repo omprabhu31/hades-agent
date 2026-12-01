@@ -718,14 +718,62 @@ class Navigator:
             # A new trap in the input-time observation may veto a route
             # pulse. A replacement direction has no terrain certificate.
             applied = 0 if approach_pulse and guarded != applied else guarded
-            if paused and applied:
-                # Reflex walks keep their direction only if it still clears
-                # visible fuse ellipses from the fresh input-time pose.
-                dx, dy = combat_direction(applied - 1)
-                end = position[0] + dx * COMBAT_GUARD_STEP, position[1] + dy * COMBAT_GUARD_STEP
-                if not planner.RoomGrid.zones_clear(position, end, planner.fuse_zones(obs),
-                                                    escape=True, tight=True):
-                    applied = 0
+            if applied:
+                # Every walk keeps out of visible lit fuse blasts at input
+                # time, not only reflex walks (fresh Codex review of 71166be:
+                # an Unstick substitute and an ordinary approach walked into a
+                # lit blast). The walk stops for this decision rather than
+                # detouring: a replacement heading would bypass the trap, lava
+                # and pit checks (review of a0e4f13). The policy re-decides on
+                # the next decision and a blast lasts moments.
+                fuse_zones = list(planner.fuse_zones(obs))
+
+                def fuse_clear(move):
+                    dx, dy = combat_direction(move - 1)
+                    end = position[0] + dx * COMBAT_GUARD_STEP, position[1] + dy * COMBAT_GUARD_STEP
+                    return planner.RoomGrid.zones_clear(position, end, fuse_zones, escape=True, tight=True)
+
+                if fuse_zones and not fuse_clear(applied):
+                    plates = [(tx, ty, radius - GUARD_MARGIN) for tx, ty, radius in walkgraph.trap_zones(obs)]
+                    if any(math.dist(position, (tx, ty)) <= radius for tx, ty, radius in plates):
+                        # Standing on an armed plate: never freeze there
+                        # (Claude review of a0e4f13). Step off by the shared
+                        # rule among the fuse-clear headings; if none clears
+                        # the blast, keep the way off the plate.
+                        # The policy's own request first when it clears the
+                        # blast: it carries the policy's terrain, pit and lava
+                        # checks, which a saved trap exit does not (fresh Codex
+                        # review of 8687336: the saved exit east was vetoed and
+                        # step_off then chose north into a mapped pit).
+                        # A replacement must also clear mapped walls, pits and
+                        # lava (Claude review of ccceec2: step_off chose a
+                        # heading into a mapped pit). An approach pulse never
+                        # gets a replacement heading: it has no terrain
+                        # certificate (the rule above). With no qualifying
+                        # heading the trap-guarded way off stands.
+                        _, tgrid, (taligned, tmirror) = self._lava_alignment.terrain_view(obs)
+
+                        def terrain_ok(move):
+                            dx, dy = combat_direction(move - 1)
+                            end = position[0] + dx * COMBAT_GUARD_STEP, position[1] + dy * COMBAT_GUARD_STEP
+                            if lava is not None and lava.intervals(position, end):
+                                return False
+                            if tgrid is None or not taligned:
+                                return True
+                            return tgrid.terrain_step_clear(planner.transform(position, tmirror),
+                                                            planner.transform(end, tmirror))
+
+                        base = intent if intent and fuse_clear(intent) else applied
+                        order = [] if approach_pulse else [
+                            (base - 1 + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2, 3, -3, 4)
+                            if fuse_clear((base - 1 + turn) % AIM_SECTORS + 1)
+                            and terrain_ok((base - 1 + turn) % AIM_SECTORS + 1)]
+                        if order:
+                            self._exit_state.clear()  # the vetoed saved exit no longer applies
+                            applied = walkgraph.step_off(position, plates, order, COMBAT_GUARD_STEP,
+                                                         self._exit_state, last_step) + 1
+                    else:
+                        applied = 0
         else:
             self._exit_state.clear()  # a dash moves him far: a kept way out no longer applies (review 028)
         if lava is not None and applied:
