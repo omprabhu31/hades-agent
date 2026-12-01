@@ -1,5 +1,5 @@
 # 048: A combat route that does not move the hero must give way
-Status: OPEN (review revisions implemented; ready for re-review)
+Status: DONE (merged aadda3c; signed off by Claude and fresh Codex)
 Owner: Codex (GPT-6.2 Sol, medium)
 
 ## Goal
