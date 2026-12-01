@@ -97,8 +97,56 @@ def test_adjacent_turn_uses_aimed_swing_when_no_facing_step_is_clear(monkeypatch
     for _ in range(4):
         policy.act(obs)
     obs["breakables"] = [{"name": "BlastCubeFused", "x": 100, "y": 0}]
-    np.testing.assert_array_equal(policy.act(obs), [0, IDLE, 0])
-    assert not policy.reflex_movement
+    for _ in range(8):
+        np.testing.assert_array_equal(policy.act(obs), [1, IDLE, 0])
+        assert not policy.reflex_movement
+
+
+@pytest.mark.parametrize(
+    ("facing", "thug_position", "pit", "walls", "fuse_positions"),
+    [
+        (135, (190, -40), (30, -115, 70, 115), [], [(-65, -27)]),
+        (135, (170, -40), (30, -60, 85, 60), [(-98, -80, -40, 146)], [(-131, -39), (141, 85)]),
+    ],
+)
+def test_fuse_recovery_reaches_an_aimed_swing_without_reversing(
+    monkeypatch, facing, thug_position, pit, walls, fuse_positions,
+):
+    grid = planner.RoomGrid({
+        "anchors": {"1": (0, 0)},
+        "blocking_polygons": [rectangle(*wall) for wall in walls],
+        "gap_polygons": [rectangle(*pit)],
+    })
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    hero = {"x": 0, "y": 0, "angle": facing}
+    thug = {"id": 2, "name": "HeavyMelee", "x": thug_position[0], "y": thug_position[1], "firedAgo": 0.1}
+    obs = {
+        "room": {"name": "TestRoom", "depth": 2, "combat": True},
+        "hero": hero,
+        "doors": [{"id": 1, "x": 0, "y": 0}],
+        "enemies": [thug],
+        "breakables": [{"name": "BlastCubeFused", "x": x, "y": y, "fusing": False} for x, y in fuse_positions],
+    }
+    policy = UnstickPolicy(HeuristicPolicy())
+    visits = {(0, 0)}
+    for _ in range(12):
+        move, button, aim = policy.act(obs)
+        start = hero["x"], hero["y"]
+        if button == ATTACK:
+            assert math.dist(start, thug_position) <= 240
+            assert aim == aim_sector(math.atan2(start[1] - thug_position[1], thug_position[0] - start[0]))
+            return
+        assert move != 0
+        dx, dy = combat_direction(move - 1)
+        guard = start[0] + COMBAT_GUARD_STEP * dx, start[1] + COMBAT_GUARD_STEP * dy
+        if grid.terrain_step_clear(start, guard):
+            end = start[0] + 54 * dx, start[1] + 54 * dy
+            rounded = tuple(round(value, 4) for value in end)
+            assert rounded not in visits
+            visits.add(rounded)
+            hero.update(x=end[0], y=end[1], angle=math.degrees(math.atan2(-dy, dx)))
+        thug["firedAgo"] += 0.1
+    pytest.fail("No aimed swing after 12 decisions")
 
 
 @pytest.mark.parametrize("fuse_x", [45, 100])

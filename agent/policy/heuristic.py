@@ -91,6 +91,7 @@ _BOLT_REACH = 1200.0
 _JOINT_BEAM_WINDOW = 0.6  # let a four-pulse diagonal escape clear the 100-unit buffer
 _LAVA_CLEARANCE = 150.0  # also used by walkgraph for visible lava tile centres
 _RANGED_WALK_STRIDE = 54.0  # nominal movement; guard the full pulse separately
+_FUSE_REPOSITION_PULSES = 7
 _CLUSTER_WINDOW = 1.3
 _LOB_CHARGE = "Enemy_BloodlessGrenadierAttack_Charge"
 _LOB_CHARGE_MEMORY = 1.0
@@ -450,6 +451,8 @@ class HeuristicPolicy:
         self._adjacent_turn_key: tuple | None = None
         self._adjacent_turn_move = self._adjacent_fuse_move = 0
         self._adjacent_turn_blocked: set[int] = set()
+        self._adjacent_fuse_key: tuple | None = None
+        self._adjacent_fuse_trail: deque = deque(maxlen=8)
         self._piercing_wave = False
         self.approach_pulse = False
         self.reflex_movement = False  # the wrapper yields movement when a reflex is active
@@ -540,6 +543,9 @@ class HeuristicPolicy:
         self._previous_position = position
         self._previous_move = int(movement)
         self._adjacent_room = _room_visit(raw_obs)
+        if self._adjacent_fuse_key is not None and self._adjacent_fuse_key[0] != self._adjacent_room:
+            self._adjacent_fuse_key = None
+            self._adjacent_fuse_trail.clear()
         self._damage_steps = max(0, self._damage_steps - 1)
 
         # A held button emits one down event. Nova needs the hold to charge.
@@ -1801,61 +1807,90 @@ class HeuristicPolicy:
         self.reflex_movement = bool(self._adjacent_turn_move)
         return self._adjacent_turn_move
 
-    def _step_around_adjacent_fuse(self, obs, position, target, targets, fuses, aim, facing, wave_reach) -> int:
+    def _step_around_adjacent_fuse(self, obs, position, target, targets, fuses, aim, wave_reach) -> int:
         key = _room_visit(obs), target[3].get("id"), target[3].get("name"), aim
         if self._adjacent_turn_key is None or key[:3] != self._adjacent_turn_key[:3]:
             self._adjacent_turn_blocked.clear()
         self._adjacent_turn_key = key
         _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
-        start = planner.transform(position, mirror)
-        enemy = planner.transform(unit_position(target[3]), mirror)
+        enemy = unit_position(target[3])
+        mapped_enemy = planner.transform(enemy, mirror)
         zones = walkgraph.trap_zones(obs)
-        blockers = []
-        for row in fuses:
-            if not _safe_to_fire([row], targets, aim, line_range=wave_reach, melee_facing=facing):
-                _, fx, fy, unit = row
-                blockers.append((fx, fy, *_blast_shape(unit.get("name") or "")))
         fuse_units = [row[3] for row in fuses]
         enemies = [row[3] for row in targets]
+        fuse_layout = frozenset((unit_position(unit), unit.get("name"), bool(unit.get("fusing")))
+                                for unit in fuse_units)
+        fuse_key = (*key[:3], fuse_layout)
+        if fuse_key != self._adjacent_fuse_key:
+            self._adjacent_fuse_key = fuse_key
+            self._adjacent_fuse_trail.clear()
 
-        def clearance(dx, dy):
-            return min(math.hypot(fx - dx, (fy - dy) / scale) / radius
-                       for fx, fy, radius, scale in blockers)
+        def can_swing(point):
+            if math.dist(point, enemy) > self.config.attack_range:
+                return False
+            if aligned and not grid.attack_clear(planner.transform(point, mirror), mapped_enemy):
+                return False
+            hero = {"x": point[0], "y": point[1]}
+            aim = aim_sector(math.atan2(point[1] - enemy[1], enemy[0] - point[0]))
+            return _safe_to_fire(nearest_units(hero, fuse_units), nearest_units(hero, enemies),
+                                 aim, line_range=wave_reach, melee_facing=aim * SECTOR_ANGLE)
 
-        initial_clearance = clearance(0, 0)
-        choices = []
-        for move in range(1, AIM_SECTORS + 1):
-            if move in self._adjacent_turn_blocked:
-                continue
-            if self._ranged_walk_check is not None and not self._ranged_walk_check(move):
-                continue
-            dx, dy = combat_direction(move - 1)
-            guard_end = position[0] + dx * COMBAT_GUARD_STEP, position[1] + dy * COMBAT_GUARD_STEP
-            if aligned and not grid.terrain_step_clear(start, planner.transform(guard_end, mirror)):
-                continue
-            if not _beam_step_clear(position, guard_end, zones, fuses):
-                continue
-            if self._lava_view is not None and self._lava_view.intervals(position, guard_end):
-                continue
+        def steps(start, first_move, seen):
+            mapped_start = planner.transform(start, mirror)
+            hero = {"x": start[0], "y": start[1]}
+            rows = fuses if not first_move else nearest_units(hero, fuse_units)
+            for move in range(1, AIM_SECTORS + 1):
+                if not first_move and (move in self._adjacent_turn_blocked or (
+                        self._ranged_walk_check is not None and not self._ranged_walk_check(move))):
+                    continue
+                dx, dy = combat_direction(move - 1)
+                end = start[0] + dx * _RANGED_WALK_STRIDE, start[1] + dy * _RANGED_WALK_STRIDE
+                location = round(end[0], 4), round(end[1], 4)
+                if location in seen or any(
+                        math.dist(end, recent) < _RANGED_WALK_STRIDE / 2 for recent in self._adjacent_fuse_trail):
+                    continue
+                guard = start[0] + dx * COMBAT_GUARD_STEP, start[1] + dy * COMBAT_GUARD_STEP
+                if aligned and not grid.terrain_step_clear(mapped_start, planner.transform(guard, mirror)):
+                    continue
+                if not _beam_step_clear(start, guard, zones, rows):
+                    continue
+                if self._lava_view is not None and self._lava_view.intervals(start, guard):
+                    continue
+                # An unlit fuse can be approached from outside its ellipse,
+                # but the full pulse must stay outside. A lit fuse is checked above.
+                for _, fx, fy, unit in rows:
+                    if unit.get("fusing"):
+                        continue
+                    radius, scale = _blast_shape(unit.get("name") or "")
+                    offset = (fx, fy / scale)
+                    guard_delta = (guard[0] - start[0], (guard[1] - start[1]) / scale)
+                    if math.hypot(*offset) > radius >= _point_segment_distance(offset, (0, 0), guard_delta):
+                        break
+                else:
+                    yield end, location, first_move or move
 
-            dx, dy = dx * _RANGED_WALK_STRIDE, dy * _RANGED_WALK_STRIDE
-            x, y = position[0] + dx, position[1] + dy
-            mapped_end = planner.transform((x, y), mirror)
-            distance = math.hypot(target[1] - dx, target[2] - dy)
-            in_reach = distance <= self.config.attack_range and (not aligned or grid.attack_clear(mapped_end, enemy))
-            angle = math.atan2(dy - target[2], target[1] - dx)
-            hero = {"x": x, "y": y}
-            can_swing = in_reach and _safe_to_fire(
-                nearest_units(hero, fuse_units), nearest_units(hero, enemies),
-                aim_sector(angle), line_range=wave_reach, melee_facing=angle,
-            )
-            # When a single pulse cannot open a swing, keep the target in
-            # reach where possible and make progress out of the blast.
-            gap = clearance(dx, dy)
-            if can_swing or gap > initial_clearance + 1e-9:
-                choices.append((can_swing, in_reach, -distance, gap, -move))
+        # Look a few pulses ahead so a locally better angle does not lead to
+        # a dead end. Apply only the first step, then replan from the observed pose.
+        frontier = [(position, 0)]
+        seen = {(round(position[0], 4), round(position[1], 4))}
+        move = 0
+        for _ in range(_FUSE_REPOSITION_PULSES):
+            next_frontier = []
+            for start, first_move in frontier:
+                for end, location, heading in steps(start, first_move, seen):
+                    seen.add(location)
+                    if can_swing(end):
+                        move = heading
+                        break
+                    next_frontier.append((end, heading))
+                if move:
+                    break
+            if move or not next_frontier:
+                break
+            frontier = next_frontier
 
-        move = -max(choices)[-1] if choices else 0
+        if move:
+            self._adjacent_fuse_trail.append(position)
         self._adjacent_turn_move = self._adjacent_fuse_move = move
         self.reflex_movement = self._ranged_walk = bool(move)
         return move
@@ -1928,6 +1963,21 @@ class HeuristicPolicy:
         can_cast = (threat not in _CLOSE_THREATS and (hud.get("castAmmo") or 0) > 0
                     and config.cast_min < distance <= config.cast_max
                     and _safe_to_fire(fuses, targets, aim, line_range=config.cast_max))
+        wave_reach = 1050 if self._piercing_wave else 0
+        turn_key = _room_visit(obs), target[3].get("id"), target[3].get("name")
+        repositioning = (
+            self._adjacent_fuse_move and self._previous_move == self._adjacent_fuse_move
+            and self._adjacent_turn_key is not None and self._adjacent_turn_key[:3] == turn_key
+        )
+        if repositioning and position is not None and fuses and not lava and not self._beam_left:
+            # A detour can briefly leave melee reach or cross behind a wall.
+            # Keep looking for the safe swing while this is still our target.
+            if distance <= config.attack_range and self._adjacent_attack_clear(obs, position, target):
+                adjacent = target
+            else:
+                movement = self._step_around_adjacent_fuse(obs, position, target, targets, fuses, aim, wave_reach)
+                if movement:
+                    return movement, IDLE, aim
         if position is not None and not lava and not self._beam_left:
             movement = self._combat_approach.move(
                 obs, position, target[3], config.attack_range, can_cast, infer_stalls=self.infer_stalls,
@@ -1946,18 +1996,12 @@ class HeuristicPolicy:
                 self.approach_pulse = bool(movement)
                 return movement, IDLE, aim
 
-        wave_reach = 1050 if self._piercing_wave else 0
         movement = 0
         aimed_from_standstill = False
         if ((adjacent is None or threat == "bomber") and distance < config.retreat_below
                 and facing_target and threat not in _HOLD_CLOSE):
             movement = away
         elif adjacent is not None and not facing_target and position is not None:
-            turn_key = _room_visit(obs), target[3].get("id"), target[3].get("name")
-            repositioning = (
-                self._adjacent_fuse_move and self._previous_move == self._adjacent_fuse_move
-                and self._adjacent_turn_key is not None and self._adjacent_turn_key[:3] == turn_key
-            )
             if not repositioning:
                 movement = self._turn_to_adjacent(obs, position, target, angle, aim, fuses)
             # The controller places the cursor before pressing Attack. Aim
@@ -1989,14 +2033,19 @@ class HeuristicPolicy:
 
         if (distance <= config.attack_range and self._attack_cooldown == 0
                 and (facing_target or aimed_from_standstill)):
-            if _safe_to_fire(fuses, targets, aim, line_range=wave_reach, melee_facing=facing):
+            # The controller aims the cursor before a stationary press. The
+            # engine turns Zagreus to it, even if the last walk faced elsewhere.
+            swing_facing = aim * SECTOR_ANGLE if movement == 0 and adjacent is not None else facing
+            if _safe_to_fire(fuses, targets, aim, line_range=wave_reach, melee_facing=swing_facing):
+                self._adjacent_fuse_trail.clear()
                 return movement, ATTACK, aim
             if movement == 0 and adjacent is not None and position is not None:
                 movement = self._step_around_adjacent_fuse(
-                    obs, position, target, targets, fuses, aim, facing, wave_reach,
+                    obs, position, target, targets, fuses, aim, wave_reach,
                 )
                 if movement:
                     return movement, IDLE, aim
+                movement = toward
             elif movement == 0 and facing_target:
                 # The swing would light an urn: step sideways to a new angle
                 # instead of standing idle in front of the target (review).

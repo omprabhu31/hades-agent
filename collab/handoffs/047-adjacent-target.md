@@ -98,3 +98,25 @@ A stalled adjacent turn still uses the fuse veto before an aimed stationary swin
 - `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` passed with 705 passed and 14 skipped. `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.
 - `PYTHONPATH=. /opt/miniconda3/bin/conda run -n hades python runtime/047-check-turn.py <main-runtime>` still swings on decisions 2, 7 and 12 at frame 830095. `PYTHONPATH=. /opt/miniconda3/bin/conda run --no-capture-output -n hades python runtime/047-stall-replay.py <main-runtime> live029 live030 live032` retains 36 of 36 uncontested opportunities and 58 total projected opportunities on each policy over 23,177 decisions. Outputs are worktree-local.
 - No disagreement with the P2 finding. The recovery uses observed positions, cues and the existing room map. Observation layout v4 is unchanged. All verification was offline.
+
+### Fuse-veto recovery follow-up after merging main at `e1f03ec`
+
+The recovery search and the stationary swing now use the same quantised cursor aim for the fuse veto. The controller sets the cursor before pressing Attack, and the game state reference describes how the engine drives aim from the cursor. See [game state reference](../../docs/game_state_reference.md#8-coordinate-system). Moving swings retain their existing body-facing guard.
+
+The recovery checks up to seven nominal walking pulses for a clear, in-range swing. It checks the full movement pulse against mapped terrain, visible traps, lit fuses and lava, and applies the live ranged guard to the first move. An unlit fuse can be approached from outside its blast ellipse as long as the pulse stays outside. The policy applies only the first move, replans from the observed pose and remembers recent attempted positions for the same target and fuse layout. A route can briefly leave melee reach. If no recovery move qualifies, the normal movement request towards the target lets Unstick and navigation intervene.
+
+Claude's seed-1 sweep ran 3,000 closed-loop scenes for 40 decisions each, stopping at the first attack press. The sweep labels a no-attack scene with only one visited position as stationary.
+
+| Revision | Attack | Ping-pong | Stationary / idle | Other no attack |
+| --- | ---: | ---: | ---: | ---: |
+| Main `e1f03ec` | 1,871 | 1,129 | 0 | 0 |
+| `6306b43` | 2,523 | 316 | 91 | 70 |
+| Follow-up | 2,971 | 29 | 0 | 0 |
+
+All 29 remaining oscillations occur in two-fuse scenes. In the inspected fallback traces, no safe swing route was found within the search horizon and the normal movement could still cycle. Every scene that produced an attack on main also produces one here. These runs measure issued inputs in the simulator. Live hit and recovery behaviour remain unverified.
+
+- `PYTHONPATH=.:tests python runtime/047-sweep/osc.py runtime/047-sweep/out_wt047.json` in the `hades` environment produced the follow-up row. The same sweep ran against worktree-local snapshots of both baselines. `trace.py . 18,261,433` and `nf.py` checked representative traces and the breakdown by fuse count. Trial 18 attacks on decision 4.
+- `python -m pytest -q tests/test_combat_approach.py -k 'without_reversing or aimed_swing'` failed all three checks against the `6306b43` snapshot, including both new closed-loop cases and the revised no-safe-step expectation.
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` passed with 715 passed and 14 skipped. `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.
+- The worktree-local replay scripts `047-check-turn.py`, `047-replay.py` and `047-stall-replay.py` reproduced attacks on decisions 2, 7 and 12 at frame 830095, 64 projected attacks across the 669-frame A_Combat02 visit, and all 36 uncontested and 58 total projected priority opportunities across the three captures.
+- No disagreement with the reviewers. The recovery uses visible observations and existing map checks. Observation layout v4 is unchanged. All checks were offline.
