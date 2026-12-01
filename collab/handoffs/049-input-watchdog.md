@@ -1,5 +1,5 @@
 # 049: Detect and recover lost game input during a run
-Status: OPEN
+Status: DONE (merged 0ae2999; signed off by Claude and fresh Codex)
 Owner: Codex (GPT-6.2 Sol, medium)
 
 ## Goal
