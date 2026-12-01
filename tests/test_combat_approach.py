@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from agent.env.actions import ATTACK, CAST, IDLE, SECTOR_ANGLE
+from agent.env.actions import ATTACK, CAST, IDLE, SECTOR_ANGLE, aim_sector
 from agent.env import navigation
 from agent.env.navigation import COMBAT_GUARD_STEP, SUPPRESS_DECISIONS, Navigator, combat_direction
 from agent.learn.dataset import build_dataset
@@ -98,6 +98,44 @@ def test_adjacent_turn_uses_aimed_swing_when_no_facing_step_is_clear(monkeypatch
         policy.act(obs)
     obs["breakables"] = [{"name": "BlastCubeFused", "x": 100, "y": 0}]
     np.testing.assert_array_equal(policy.act(obs), [0, IDLE, 0])
+    assert not policy.reflex_movement
+
+
+@pytest.mark.parametrize("fuse_x", [45, 100])
+def test_blocked_adjacent_turn_repositions_when_fuse_vetoes_swing(monkeypatch, fuse_x):
+    obs = adjacent_scene(monkeypatch)
+    grid = planner.RoomGrid({
+        "anchors": {"1": (0, 0)},
+        "blocking_polygons": [],
+        "gap_polygons": [rectangle(30, -115, 85, 115)],
+    })
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    hero, thug = obs["hero"], obs["enemies"][0]
+    hero["angle"] = 180
+    thug.update(x=170, firedAgo=0.12)
+    obs["breakables"] = [{"name": "BlastCubeFused", "x": fuse_x, "y": 0, "fusing": False}]
+    policy = UnstickPolicy(HeuristicPolicy())
+
+    for tick in range(20):
+        move, button, aim = policy.act(obs)
+        start = hero["x"], hero["y"]
+        if button == ATTACK:
+            assert aim == aim_sector(math.atan2(start[1], 170 - start[0]))
+            assert math.dist(start, (170, 0)) <= 240
+            assert grid.attack_clear(start, (170, 0))
+            assert math.hypot(start[0] - fuse_x, start[1] / 0.5) > 400
+            break
+        if move:
+            dx, dy = combat_direction(move - 1)
+            guard_end = start[0] + dx * COMBAT_GUARD_STEP, start[1] + dy * COMBAT_GUARD_STEP
+            if tick:
+                assert grid.terrain_step_clear(start, guard_end)
+            if grid.terrain_step_clear(start, guard_end):
+                hero.update(x=start[0] + 54 * dx, y=start[1] + 54 * dy,
+                            angle=math.degrees(math.atan2(-dy, dx)))
+        thug["firedAgo"] += 0.1
+    else:
+        pytest.fail(f"No safe swing after 20 decisions, hero at {start}")
 
 
 def test_clearance_snap_uses_nearest_reachable_cell():

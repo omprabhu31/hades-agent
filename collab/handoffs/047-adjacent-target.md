@@ -88,3 +88,13 @@ The 60-visit replay used the same 23,177 decisions, baseline selection criteria 
 - `PYTHONPATH=. /opt/miniconda3/bin/conda run --no-capture-output -n hades python runtime/047-stall-replay.py <main-runtime> live029 live030 live032` completed. The script and results are in the worktree's ignored `runtime/`.
 - `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` passed (703 passed, 14 skipped). `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.
 - No disagreement with the review. Observation layout v4 is unchanged. No game interaction took place.
+
+### Fuse-veto recovery after merging main at `9b96bf5`
+
+A stalled adjacent turn still uses the fuse veto before an aimed stationary swing. If the veto fires, the policy looks for a walking pulse that clears mapped walls and pits, visible traps and lit fuses, lava and the active ranged guard. It prefers an endpoint with a clear, in-range, fuse-safe swing. When that takes several pulses, it favours staying in sword reach while increasing clearance from the vetoing fuses. It rechecks the swing at the observed pose. The blocked-turn reflex releases movement control to UnstickPolicy when it has no move.
+
+- The closed-loop UnstickPolicy fixtures use a Thug 170 units east across a pit, Zagreus facing west, and an unlit fuse 45 or 100 units east. Both reach a clear, in-range swing from outside the blast footprint. With no safe step, the existing stationary-swing fixture now checks that the vetoed idle leaves the reflex flag clear.
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests/test_combat_approach.py -k 'fuse_vetoes_swing or aimed_swing'` failed all three checks on policy code identical to `7690631`. Both closed-loop poses stayed at the origin for 20 decisions. All three checks pass with the fix.
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` passed with 705 passed and 14 skipped. `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.
+- `PYTHONPATH=. /opt/miniconda3/bin/conda run -n hades python runtime/047-check-turn.py <main-runtime>` still swings on decisions 2, 7 and 12 at frame 830095. `PYTHONPATH=. /opt/miniconda3/bin/conda run --no-capture-output -n hades python runtime/047-stall-replay.py <main-runtime> live029 live030 live032` retains 36 of 36 uncontested opportunities and 58 total projected opportunities on each policy over 23,177 decisions. Outputs are worktree-local.
+- No disagreement with the P2 finding. The recovery uses observed positions, cues and the existing room map. Observation layout v4 is unchanged. All verification was offline.
