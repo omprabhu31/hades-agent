@@ -1,5 +1,5 @@
 # 048: A combat route that does not move the hero must give way
-Status: OPEN (047 merged at dc7cb4f; build on main)
+Status: OPEN (review revisions implemented; ready for re-review)
 Owner: Codex (GPT-6.2 Sol, medium)
 
 ## Goal
@@ -56,37 +56,22 @@ nearby DartTrap leaves the six-leg detour. The DartTrap can veto some
 headings. In the two-frame parent and archived live-code replays the
 Navigator vetoed zero protected approach pulses at the frozen pose.
 
-With stall inference enabled, both the parent and the archived live policy
-hit the two-stall route fallback 17 times with live legs and returned
-through an exhausted escape search 278 times with zero current stalls.
-The route-level detector therefore fired in the projection. Its fallback
-only drops the leg and delays another search, and Unstick discards its
-history on every reflex. The result was repeated requests from the same
-pose across route attempts, ordinary fallback movement and fresh reflexes.
-The bridge log contains observations and damage events. The exact inputs
-delivered in live033b and what physically stopped the first move remain
-unverified.
+With stall inference enabled, the heuristic looks for at least eight
+issued moves and no displacement above five units across ten decisions
+(about one second at the default cadence). A movement withheld by the
+policy trap filter or the Navigator contributes no attempt. Recovery
+records the stalled pose, drops the active route and pending search, and
+commits to a guarded alternative for up to 105 units of displacement.
+Three stationary attempts abandon the committed heading. A failed heading
+becomes eligible again after 15 decisions (about 1.5 seconds).
 
-### Implementation
-
-With stall inference enabled, the heuristic compares ten decisions from
-the same combat visit, about one second at the live decision cadence. It
-requires at least eight movement requests and no observed displacement
-greater than five units. A request vetoed by the Navigator still counts.
-Recovery records the stalled pose and repeated failed headings, drops the
-active route and pending search, and commits to a guarded alternative for
-up to 105 units of displacement. After three stationary attempts at a
-committed alternative it tries another. Melee and cast decisions remain
-available during recovery, and immediate lava and fuse escapes retain
-priority. The Navigator uses the same terrain and lava guard for trap
-replacements and the existing fuse-driven plate escapes. Observation
-layout v4 is unchanged.
-
-The closed-loop tests update hero position against a wall omitted from the
-policy map. They cover an ordinary blocked route, a movement veto and a
-reflex that keeps requesting the blocked heading. Each sequence commits to
-the open corridor and reaches melee attack range. A fourth regression
-exercises a pit next to an armed plate.
+Wind-up, lava and lit-fuse escapes retain priority. Ranged dashes stay
+available, and a ranged walk already accepted by 040 keeps its permitted
+clearance trade-off when its heading has no recorded failure. Recovery can
+cast from the current pose at another enemy in clear cast range if melee
+does not fire. The Navigator checks trap approaches, replacements and
+step-offs along the actual combat direction. Macro walking still uses
+its original direction model. Observation layout v4 is unchanged.
 
 ### Offline replay projections
 
@@ -98,23 +83,29 @@ checkout used for comparison. Recorded positions and enemy state stay fixed.
 | Policy | Decisions | Move requests | Applied movement | Attacks | Casts | Dashes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Main | 590 | 571 | 412 | 5 | 0 | 52 |
-| 048 | 590 | 116 | 106 | 7 | 0 | 40 |
+| First pass (43308b1) | 590 | 116 | 106 | 7 | 0 | 40 |
+| Reviewed revision | 590 | 349 | 334 | 7 | 13 | 40 |
 
-The first projected recovery is frame 4483, 22 bridge frames after the
-freeze starts. It requests and applies heading 6. With the hero still fixed,
-it exhausts the guarded alternatives and holds on 470 frozen samples. The
-counts measure input choices on the recorded observations. They do not
-measure displacement, damage or survival under the changed policy.
+The first projected recovery is at frame 4483, 22 bridge frames after the
+freeze starts. The revision chooses a stationary cast there and continues
+to probe movement across the frozen section. The replay preserves the
+recorded positions, health and ammo, so these are projected input choices
+rather than measured casts spent, damage or survival.
 
 ### Verification and open items
 
-- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests`:
-  761 passed, one existing expected failure, with local copies of the
-  recorded fixtures and prepared maps.
-- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`
-  and `git diff --check`: clean.
-- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests/test_combat_approach.py -k 'blocked_combat_movement or trap_exit'`:
-  four pass on this branch and all four fail on `66eaecf`.
-- Replay script and output are in the worktree's ignored `runtime/048/`.
-  Live movement after the first recovery and the cause of the original
-  immobilisation are open. The optional adjacent-fuse cache is deferred.
+- Targeted pytest checks cover the blocked route and blocked reflex, recovery
+  after 5, 28, 40 and 60 frozen decisions, a withheld walk, overlapping
+  Doomstone cues, the secondary cast, the wind-up dash and the trap diagonal.
+  The archived baseline at `43308b1` fails the 28-, 40- and 60-decision
+  freezes and all six other review regressions. The 5-decision control and
+  existing blocked-route, blocked-reflex and macro plate checks pass there.
+- Claude's seeded `osc.py` sweep reproduced 2,972 attacks and 28 oscillations
+  over 3,000 trials.
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` passed
+  with 769 passed and one existing expected failure.
+  `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`
+  and `git diff --check` were clean.
+- The replay, regression logs and sweep script/output are in the worktree's
+  ignored `runtime/048/`. No game was launched or driven. The optional
+  adjacent-fuse cache is deferred. No disagreement with the review findings.

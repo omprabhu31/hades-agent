@@ -377,7 +377,7 @@ def test_moving_enemy_keeps_valid_route_and_preserves_stall_retry(monkeypatch):
     assert len(calls) == 2
 
 
-@pytest.mark.parametrize("mode", ["route", "input-veto", "reflex"])
+@pytest.mark.parametrize("mode", ["route", "reflex"])
 def test_blocked_combat_movement_gives_way_and_reaches_attack_range(monkeypatch, mode):
     _, obs = combat_room(monkeypatch, [rectangle(140, -180, 250, 70)], [
         ("HeavyRanged", 390, 0, {}),
@@ -410,8 +410,6 @@ def test_blocked_combat_movement_gives_way_and_reaches_attack_range(monkeypatch,
             saw_route |= policy.approach_pulse
         applied = nav.adjust(action, obs, frame=2 * frame, paused=policy.reflex_movement,
                              approach_pulse=policy.approach_pulse)
-        if mode == "input-veto" and y < 120 and applied[0] != 7:
-            applied[0] = 0  # a last-moment input veto also counts as failed progress
         move, button, _ = applied
         policy.note_applied_movement(move)
         if button == ATTACK:
@@ -428,6 +426,63 @@ def test_blocked_combat_movement_gives_way_and_reaches_attack_range(monkeypatch,
         pytest.fail(f"No reachable attack after the blocked approach; hero {(x, y)}, moves {applied_moves}")
     assert applied_moves[:4] == [7] * 4
     assert saw_route == (mode != "reflex")
+
+
+@pytest.mark.parametrize("frozen_for", [5, 28, 40, 60])
+def test_combat_recovers_after_inputs_start_moving_hero(monkeypatch, frozen_for):
+    _, obs = combat_room(monkeypatch, [], [("HeavyRanged", 600, 0, {})])
+    policy = UnstickPolicy(HeuristicPolicy())
+    nav = Navigator({}, {})
+    for frame in range(frozen_for + 50):
+        action = policy.act(obs)
+        issued = nav.adjust(action, obs, frame=2 * frame, paused=policy.reflex_movement,
+                            approach_pulse=policy.approach_pulse)
+        move, button, _ = issued
+        policy.note_applied_movement(move)
+        if frame < frozen_for:
+            continue  # inputs are issued, but the hero cannot act or turn yet
+        if button == ATTACK:
+            hero = obs["hero"]
+            assert math.dist((hero["x"], hero["y"]), (600, 0)) <= 240
+            return
+        if move:
+            advance(obs, move, 32)
+    pytest.fail("No attack after movement resumed")
+
+
+def test_vetoed_walks_do_not_start_combat_recovery(monkeypatch):
+    _, obs = combat_room(monkeypatch, [], [("HeavyRanged", 600, 0, {})])
+    policy = HeuristicPolicy()
+    for _ in range(20):
+        move, _, _ = policy.act(obs)
+        assert move == 1
+        policy.note_applied_movement(0)  # a late input guard withheld the walk
+    for _ in range(20):
+        move, button, _ = policy.act(obs)
+        if button == ATTACK:
+            return
+        if move:
+            advance(obs, move, 32)
+    pytest.fail("No attack after the input guard released movement")
+
+
+def test_stalled_combat_casts_at_reachable_secondary_target(monkeypatch):
+    _, obs = combat_room(monkeypatch, [], [("HeavyRanged", 800, 0, {})])
+    policy = HeuristicPolicy()
+    for _ in range(10):
+        assert policy.act(obs)[0] == 1
+    obs["hero"]["castAmmo"] = 1
+    obs["enemies"].append(dict(id=2, name="HeavyMelee", x=0, y=400))
+    assert tuple(policy.act(obs)) == (0, CAST, 6)
+
+
+def test_navigator_trap_detour_clears_plate_along_actual_diagonal(monkeypatch):
+    _, obs = combat_room(monkeypatch, [], [])
+    obs["traps"] = [{"name": "SpikeTrap", "x": 170, "y": 0}]
+    move = int(Navigator({}, {}).adjust(np.array([1, IDLE, 0]), obs)[0])
+    assert move
+    end = advance(obs, move, COMBAT_GUARD_STEP)
+    assert planner.zone_gap((170, 0, 100), (0, 0), end) > 100
 
 
 def test_navigator_trap_exit_avoids_mapped_pit(monkeypatch):

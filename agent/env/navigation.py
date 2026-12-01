@@ -195,7 +195,8 @@ def lava_escape_zones(obs):
 
 
 def _keep_off_traps(move: int, position: tuple[float, float], zones: list, exit_state: dict | None = None,
-                    last_step: float | None = None, step: float = SAFE_STEP, *, preserve_safe=False, terrain_ok=None) -> int:
+                    last_step: float | None = None, step: float = SAFE_STEP, *, preserve_safe=False,
+                    terrain_ok=None, direction=_direction) -> int:
     """Last check before input: a walk never ends a step inside an armed
     plate's trigger or an axe's sweep (review: the navigator and unstick act
     after the policy's own filter). Turns by 45 or 90 degrees, else stands."""
@@ -211,7 +212,7 @@ def _keep_off_traps(move: int, position: tuple[float, float], zones: list, exit_
     def inside(sector: int) -> bool:
         # The whole step, not samples along it (review: a trigger edge
         # between two samples was missed).
-        dx, dy = (combat_direction if preserve_safe else _direction)(sector)
+        dx, dy = direction(sector)
         end = (position[0] + dx * step, position[1] + dy * step)
         return any(_segment_distance((tx, ty), position, end) <= radius for tx, ty, radius in zones)
 
@@ -221,7 +222,7 @@ def _keep_off_traps(move: int, position: tuple[float, float], zones: list, exit_
             exit_state.clear()
     else:
         if preserve_safe:
-            dx, dy = combat_direction(move - 1)
+            dx, dy = direction(move - 1)
             end = position[0] + dx * step, position[1] + dy * step
             for tx, ty, radius in zones:
                 centre = tx, ty
@@ -241,7 +242,7 @@ def _keep_off_traps(move: int, position: tuple[float, float], zones: list, exit_
             if exit_state is not None:
                 exit_state.clear()
             return 0
-        return walkgraph.step_off(position, zones, order, step, exit_state, last_step) + 1
+        return walkgraph.step_off(position, zones, order, step, exit_state, last_step, direction=direction) + 1
     if not inside(move - 1):
         return move  # a clear step
     for turn in (1, -1, 2, -2):
@@ -734,7 +735,7 @@ class Navigator:
 
             guarded = _keep_off_traps(applied, position, walkgraph.trap_zones(obs), self._exit_state,
                                       last_step, step=COMBAT_GUARD_STEP, preserve_safe=approach_pulse,
-                                      terrain_ok=terrain_ok)
+                                      terrain_ok=terrain_ok, direction=combat_direction)
             # A new trap in the input-time observation may veto a route
             # pulse. A replacement direction has no terrain certificate.
             applied = 0 if approach_pulse and guarded != applied else guarded
@@ -779,7 +780,7 @@ class Navigator:
                         if order:
                             self._exit_state.clear()  # the vetoed saved exit no longer applies
                             applied = walkgraph.step_off(position, plates, order, COMBAT_GUARD_STEP,
-                                                         self._exit_state, last_step) + 1
+                                                         self._exit_state, last_step, direction=combat_direction) + 1
                     else:
                         applied = 0
         else:

@@ -900,8 +900,10 @@ def test_the_escape_that_never_meets_the_next_plate_beats_one_that_does():
                      {"name": "SpikeTrap", "x": 200, "y": 0, "disabled": False}],
            "room": {"name": "R"}}
     move = int(HeuristicPolicy().act(obs)[0])
-    assert move == 2  # north-east never meets the second plate; east meets it at 52
-    assert int(Navigator({}, {}).adjust([move, IDLE, 0], obs)[0]) == 2
+    assert move == 2
+    # The shallower two-key movement crosses the second plate on this ray.
+    # The input guard takes the north exit, which stays clear of that plate.
+    assert int(Navigator({}, {}).adjust([move, IDLE, 0], obs)[0]) == 3
 
 
 def test_a_short_step_keeps_a_certified_exit_instead_of_reversing():
@@ -1736,6 +1738,36 @@ def test_overlapping_doomstone_gaps_allow_small_worst_gap_tradeoff():
     after = sorted(min(50, _stone_clearance({**obs, "enemies": [stone]})) for stone in obs["enemies"])
     assert before[0] - 2.5 <= after[0] < before[0]
     assert after[1] > before[1]
+
+
+def test_stalled_combat_can_dash_on_a_failed_heading_to_escape_windup(monkeypatch):
+    obs = scene((150, 0))
+    obs["room"] = {"name": "TestRoom", "combat": True}
+    policy = HeuristicPolicy()
+    # Both lateral headings failed before the visible wind-up began.
+    walks = iter([3, 7] * 5)
+    with monkeypatch.context() as frozen:
+        frozen.setattr(policy, "_choose", lambda *_: (next(walks), IDLE, 0))
+        for _ in range(10):
+            policy.act(obs)
+
+    obs["enemies"][0].update(id=1, name="HeavyMelee",
+                             windup={"name": "EnemyWretchThugAttackCharge", "ago": 0.1})
+    move, button, aim = policy.act(obs)
+    assert button == DASH and move in (3, 7) and aim == 0
+
+
+def test_stalled_combat_keeps_the_vetted_doomstone_gap_tradeoff():
+    obs = scene((0, 650))
+    obs["room"] = {"name": "TestRoom", "combat": True}
+    policy = HeuristicPolicy()
+    for _ in range(10):
+        assert policy.act(obs)[0] == 7
+
+    obs["enemies"] = scene((154, 109), (-358, -87))["enemies"]
+    for index, (stone, angle) in enumerate(zip(obs["enemies"], (201, 83))):
+        stone.update(id=index, name="HeavyRangedSplitterMiniboss", angle=angle, firedAgo=0)
+    np.testing.assert_array_equal(policy.act(obs), [1, ATTACK, 7])
 
 
 def test_off_grid_fallback_never_walks_into_a_mapped_pit(monkeypatch):
