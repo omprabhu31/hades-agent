@@ -852,17 +852,16 @@ def test_fallback_walk_avoids_a_lit_fuse_blast(monkeypatch):
 
 
 
-def test_navigator_turns_any_walk_out_of_a_lit_blast():
-    # Fresh Codex review of 71166be: Unstick substitutes and ordinary approach
-    # walks are not paused, and walked into a visible lit blast.
+def test_navigator_stops_any_walk_into_a_lit_blast():
+    # Fresh Codex reviews of 71166be and a0e4f13: unpaused walks (Unstick
+    # substitutes, ordinary approaches) walked into a visible lit blast, and a
+    # detour heading bypassed the trap, lava and pit checks. Any walk into a
+    # lit blast stops for the decision; a clear walk is untouched.
     action = np.array([1, IDLE, 0])
     obs = {"hero": {"x": 0, "y": 0}, "room": {"name": "TestRoom"},
            "breakables": [{"name": "BlastCubeFused", "fusing": True, "x": 450, "y": 0}]}
     nav = Navigator({}, {})
-    move = int(nav.adjust(action, obs)[0])
-    assert move != 1
-    if move:
-        dx, dy = combat_direction(move - 1)
-        end = dx * COMBAT_GUARD_STEP, dy * COMBAT_GUARD_STEP
-        assert planner.RoomGrid.zones_clear((0, 0), end, list(planner.fuse_zones(obs)), escape=True, tight=True)
-    assert int(nav.adjust(action, obs, paused=True)[0]) == 0  # reflex walks still stop
+    assert int(nav.adjust(action, obs)[0]) == 0
+    assert int(nav.adjust(action, obs, paused=True)[0]) == 0
+    away = np.array([5, IDLE, 0])
+    assert int(Navigator({}, {}).adjust(away, obs)[0]) == 5
