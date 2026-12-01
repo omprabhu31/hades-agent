@@ -26,6 +26,7 @@ from agent.bridge import LogTailBridge, running_game_pids
 from agent.env import CombatConfig, HadesCombatEnv, RewardConfig
 from agent.input import Action, Controller
 from agent.input.quartz import QuartzBackend, focus_game
+from agent.input.watchdog import CombatInputWatchdog
 from agent.macro import planner
 from agent.macro.driver import Macro, collectable_pickups
 from agent.macro.house import equip_keepsake, gift_nectar
@@ -93,6 +94,7 @@ MAX_DOOR_FAILURES = 6  # per room, before the run stops itself
 MAX_STORY_APPROACHES = 12  # character approaches per story room before the run stops itself
 DOOR_LOAD_WAIT_S = 60.0  # once a LoadScreen shows, wait this long for the next room before carrying on
 CLIP_FAILED = 4  # exit status: a run that requires clips (evaluation, PPO) has an episode without a good one
+INPUT_LOST = 5
 # Out of combat, no room may hold the run longer than this (live 2026-11-27:
 # 13 minutes walking for one unreachable pickup in A_Combat08A).
 ROOM_STALL_S = 240.0
@@ -285,8 +287,14 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
     failed_doors: dict = {}  # room name -> door attempts that did not reach the door, this visit only
     deadline = time.monotonic() + a.max_minutes * 60
     episode = 0
+
+    def log_input(event, **fields):
+        _run_log(rec, "inputs", event=event, **fields)
+
     with Controller(QuartzBackend(wid)) as c:
-        env = HadesCombatEnv(bridge, c, window_size=(bounds.width, bounds.height), config=combat_cfg)
+        watchdog = CombatInputWatchdog(c, focus_game, log_input)
+        env = HadesCombatEnv(bridge, c, window_size=(bounds.width, bounds.height),
+                             config=combat_cfg, input_watchdog=watchdog)
         macro = Macro(bridge, c, bounds)
         if walking is not None:
             walking["macro"] = macro
@@ -497,6 +505,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
 
                     def after_step(step):
                         metrics.update(bridge.latest_obs, dead=step.get("outcome") == "dead")
+                        if step.get("outcome") == "input_lost":
+                            return
                         current = bridge.policy_obs() or {}
                         current_room = current.get("room") or {}
                         if current_room.get("combat") and (current.get("hero") or {}).get("poisoned"):
@@ -505,7 +515,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
 
                     info, total, steps = episode_fn(env, obs, info, after_step)
                 finally:
-                    c.apply(Action())
+                    c.release_all()
                 record = {"episode": episode, "room": room.get("name"), "depth": room.get("depth"),
                           "outcome": info["outcome"], "return": round(total, 3), "steps": steps,
                           # Measurement only: the HUD (and so obs HP) hides when combat ends.
@@ -514,8 +524,13 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                           "max_hp": (info["raw_obs"].get("hero") or {}).get("maxHp"),
                           "navigation": info.get("navigation"),
                           **metrics.as_dict(), "time": datetime.now(timezone.utc).isoformat()}
+                if info["outcome"] == "input_lost":
+                    record["input_error"] = info["input_error"]
                 rec.end_episode(record)
                 print("episode", record, flush=True)
+                if info["outcome"] == "input_lost":
+                    print(info["input_error"] + "; stopping the agent run", flush=True)
+                    return INPUT_LOST
                 if on_episode_end is not None:
                     on_episode_end(record, rec)
                 if a.max_episodes and episode >= a.max_episodes:

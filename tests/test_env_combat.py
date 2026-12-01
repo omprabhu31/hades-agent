@@ -478,3 +478,76 @@ def test_ledger_penalties_are_off_by_default_and_reject_negative_values(harness)
         assert getattr(RewardConfig(), name) == 0.0
         with pytest.raises(ValueError, match=name):
             RewardConfig(**{name: -1})
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_combat_input_watchdog_replays_held_action_then_stops_if_needed(harness, recovers):
+    from agent.input.watchdog import CombatInputWatchdog
+
+    bridge, controller, clock = harness
+    events = []
+    focus_calls = []
+
+    def refocus():
+        focus_calls.append((bridge.latest_obs.frame, controller.releases))
+
+    watchdog = CombatInputWatchdog(controller, refocus, lambda event, **fields: events.append((event, fields)))
+    env = HadesCombatEnv(bridge, controller, config=CombatConfig(navigate=False), input_watchdog=watchdog)
+    bridge.publish(1, scene(enemies=[{"id": 1, "x": 202, "y": 200}]))
+    env.reset()
+
+    for frame in range(3, 141, 2):
+        enemy_x = 202 + frame if recovers else 202
+        hp = 40 if recovers else 40 - frame // 10
+        sample = scene(hp=hp, enemies=[{"id": 1, "x": enemy_x, "y": 200}])
+        if recovers and frame > 51:
+            sample["hero"]["x"] += frame - 51
+        ledger = {"heroFires": [{"id": 1, "weapon": "LastStandMetaUpgradeShield"}]} if frame == 39 else {}
+        clock.after(0.005, lambda: bridge.publish(frame, sample, ledger))
+        _, _, terminated, truncated, info = env.step(np.array([1, 1, 0]))
+
+        assert not terminated
+        if truncated:
+            break
+
+    recovery = [(event, row["frame"]) for event, row in events if event != "action"]
+    action = {"frame": 1, "movement": "right", "buttons": ["attack"], "aim": (0.640625, 0.5)}
+    assert events[0] == ("action", action)
+    assert events[26] == ("resync_action", {**action, "frame": 51})
+    assert controller.actions[24] == controller.actions[25]  # replay the held action
+    if recovers:
+        assert not truncated
+        assert recovery == [("resync", 51), ("resync_action", 51), ("recovered", 53)]
+        assert focus_calls == []
+        assert controller.releases == 2  # initial reset and re-sync
+    else:
+        assert truncated and info["outcome"] == "input_lost"
+        assert "RoomA at frame 131" in info["input_error"]
+        assert recovery == [("resync", 51), ("resync_action", 51), ("refocus", 91), ("input_lost", 131)]
+        assert focus_calls == [(91, 3)]
+        assert controller.releases == 5  # reset, three recovery releases, env cleanup
+        with pytest.raises(gym.error.ResetNeeded):
+            env.step(np.array([1, 1, 0]))
+
+
+@pytest.mark.parametrize("evidence", ["wall", "turn", "fire", "enemies_stationary", "petrified", "overlay"])
+def test_combat_input_watchdog_ignores_legitimate_inactivity(harness, evidence):
+    from agent.input.watchdog import CombatInputWatchdog
+
+    bridge, controller, _ = harness
+    events = []
+    watchdog = CombatInputWatchdog(controller, lambda: pytest.fail("Unexpected refocus"),
+                                    lambda event, **fields: events.append(event))
+    for frame in range(1, 141):
+        obs = scene(enemies=[{"id": 1, "x": 202 if evidence == "enemies_stationary" else 202 + frame, "y": 200}])
+        obs["hero"]["angle"] = frame % 10 if evidence == "turn" else 0
+        obs["hero"]["petrified"] = evidence == "petrified"
+        if evidence == "overlay":
+            obs["screens"] = ["Dialog"]
+        ledger = {"heroFires": [{"id": frame // 11, "weapon": "SwordWeapon"}]} if evidence == "fire" else {}
+        bridge.publish(frame, obs, ledger)
+        if frame > 1:
+            assert watchdog.check(bridge.latest_obs) is None
+        buttons = frozenset({"attack"}) if evidence != "wall" else frozenset()
+        watchdog.send(Action("right", buttons=buttons), bridge.latest_obs)
+    assert set(events) == {"action"}

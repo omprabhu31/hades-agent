@@ -17,6 +17,7 @@ import numpy as np
 
 from agent.bridge.game import BridgeMessage
 from agent.input import Action
+from agent.input.watchdog import CombatInputWatchdog
 
 from .actions import AIM_SECTORS, BUTTONS, MOVEMENTS, decode_action
 from .navigation import Navigator
@@ -276,6 +277,7 @@ class HadesCombatEnv(gym.Env):
         *,
         window_size: tuple[float, float] = (1920, 1080),
         config: CombatConfig | None = None,
+        input_watchdog: CombatInputWatchdog | None = None,
     ) -> None:
         if len(window_size) != 2 or any(not math.isfinite(side) or side <= 0 for side in window_size):
             raise ValueError("Window dimensions must be positive and finite")
@@ -283,6 +285,7 @@ class HadesCombatEnv(gym.Env):
         self.controller = controller
         self.window_size = window_size
         self.config = config or CombatConfig()
+        self.input_watchdog = input_watchdog
         self.action_space = gym.spaces.MultiDiscrete([len(MOVEMENTS), len(BUTTONS), AIM_SECTORS])
         self.observation_space = gym.spaces.Box(-1.0, 1.0, (OBSERVATION_SIZE,), np.float32)
         self._snapshot: _Snapshot | None = None
@@ -327,6 +330,8 @@ class HadesCombatEnv(gym.Env):
     def reset(self, *, seed: int | None = None, options: dict | None = None) -> tuple[np.ndarray, dict]:
         super().reset(seed=seed)
         self.close()
+        if self.input_watchdog is not None:
+            self.input_watchdog.reset()
         self._steps = 0
         self._pending_swings.clear()
         deadline = time.monotonic() + self.config.reset_timeout
@@ -373,6 +378,7 @@ class HadesCombatEnv(gym.Env):
         after = self._await_snapshot(_decision_frame, time.monotonic() + self.config.step_timeout)
         outcome = None if after is None else _outcome(before, after)
         applied_action = None
+        input_error = None
         if after is not None and outcome is None:
             # The navigator may re-route the movement or add a gap dash. The
             # history records what was sent (review: a forced dash must show
@@ -381,7 +387,11 @@ class HadesCombatEnv(gym.Env):
             applied = action if self._navigator is None else self._navigator.adjust(
                 action, after.visible, frame=after.frame, paused=self.navigation_paused,
                 approach_pulse=self.approach_pulse)
-            self.controller.apply(decode_action(applied, self.window_size))
+            decoded = decode_action(applied, self.window_size)
+            if self.input_watchdog is None:
+                self.controller.apply(decoded)
+            else:
+                self.input_watchdog.send(decoded, after.message)
             applied_action = [int(value) for value in applied]
             self._encoder.record_action(applied)
 
@@ -396,6 +406,10 @@ class HadesCombatEnv(gym.Env):
                 time.monotonic() + self.config.step_timeout,
             )
             outcome = None if after is None else _outcome(before, after)
+            if after is not None and outcome is None and self.input_watchdog is not None:
+                input_error = self.input_watchdog.check(after.message)
+                if input_error is not None:
+                    outcome = "input_lost"
 
         self._steps += 1
         if after is None:
@@ -411,11 +425,13 @@ class HadesCombatEnv(gym.Env):
             reward -= self._whiff_cost(before, after)
 
         terminated = outcome in ("cleared", "dead")
-        truncated = outcome in ("timeout", "step_limit", "room_changed")
+        truncated = outcome in ("timeout", "step_limit", "room_changed", "input_lost")
         self._snapshot = after
         if terminated or truncated:
             self.close()
         info = {"raw_obs": deepcopy(after.visible), "outcome": outcome, "applied_action": applied_action}
+        if input_error is not None:
+            info["input_error"] = input_error
         if self._navigator is not None and applied_action is not None:
             info["rerouted"] = self._navigator.rerouted
         return self._encoder.encode(after.visible, after.frame), float(reward), terminated, truncated, info

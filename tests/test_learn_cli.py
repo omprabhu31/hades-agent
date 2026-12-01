@@ -73,8 +73,11 @@ def macro_fakes(monkeypatch, tmp_path):
         def ensure_safe(self):
             pass
 
+        def release_all(self):
+            pass
+
     class Env:
-        def __init__(self, bridge, _controller, *, window_size, config):
+        def __init__(self, bridge, _controller, *, window_size, config, input_watchdog):
             self.bridge = bridge
             self.obs = np.zeros(OBSERVATION_SIZE, dtype=np.float32)
 

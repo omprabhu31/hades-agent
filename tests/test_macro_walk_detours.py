@@ -315,6 +315,9 @@ def _run_loop_on(monkeypatch, tmp_path, frames, rec=None, env=None, macro=None, 
         def apply(self, *a):
             pass
 
+        def release_all(self):
+            pass
+
     printed = []
     monkeypatch.setattr(ra, "focus_game", lambda: (1, types.SimpleNamespace(width=1920, height=1080)))
     monkeypatch.setattr(ra.subprocess, "run", lambda *a, **k: None)
