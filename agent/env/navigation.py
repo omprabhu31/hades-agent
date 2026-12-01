@@ -718,14 +718,30 @@ class Navigator:
             # A new trap in the input-time observation may veto a route
             # pulse. A replacement direction has no terrain certificate.
             applied = 0 if approach_pulse and guarded != applied else guarded
-            if paused and applied:
-                # Reflex walks keep their direction only if it still clears
-                # visible fuse ellipses from the fresh input-time pose.
-                dx, dy = combat_direction(applied - 1)
-                end = position[0] + dx * COMBAT_GUARD_STEP, position[1] + dy * COMBAT_GUARD_STEP
-                if not planner.RoomGrid.zones_clear(position, end, planner.fuse_zones(obs),
-                                                    escape=True, tight=True):
-                    applied = 0
+            if applied:
+                # Every walk keeps out of visible lit fuse blasts at input
+                # time. Reflex walks stop; other walks (approach, fallback,
+                # Unstick substitutes) take the nearest heading that clears
+                # (fresh Codex review of 71166be: an Unstick substitute and an
+                # ordinary approach walked into a lit blast).
+                fuses = list(planner.fuse_zones(obs))
+
+                def fuse_clear(move):
+                    dx, dy = combat_direction(move - 1)
+                    end = position[0] + dx * COMBAT_GUARD_STEP, position[1] + dy * COMBAT_GUARD_STEP
+                    return planner.RoomGrid.zones_clear(position, end, fuses, escape=True, tight=True)
+
+                if fuses and not fuse_clear(applied):
+                    if paused or approach_pulse:
+                        applied = 0
+                    else:
+                        traps = walkgraph.trap_zones(obs)
+                        applied = next(
+                            (move for move in ((applied - 1 + turn) % 8 + 1 for turn in (1, -1, 2, -2, 3, -3, 4))
+                             if fuse_clear(move)
+                             and _keep_off_traps(move, position, traps, {}, last_step,
+                                                 step=COMBAT_GUARD_STEP) == move),
+                            0)
         else:
             self._exit_state.clear()  # a dash moves him far: a kept way out no longer applies (review 028)
         if lava is not None and applied:

@@ -849,3 +849,20 @@ def test_fallback_walk_avoids_a_lit_fuse_blast(monkeypatch):
     # The first decision is the ordinary approach walk (unchanged from main);
     # every fallback after the vetoed swing must keep out of the lit blast.
     assert 1 not in moves[1:]
+
+
+
+def test_navigator_turns_any_walk_out_of_a_lit_blast():
+    # Fresh Codex review of 71166be: Unstick substitutes and ordinary approach
+    # walks are not paused, and walked into a visible lit blast.
+    action = np.array([1, IDLE, 0])
+    obs = {"hero": {"x": 0, "y": 0}, "room": {"name": "TestRoom"},
+           "breakables": [{"name": "BlastCubeFused", "fusing": True, "x": 450, "y": 0}]}
+    nav = Navigator({}, {})
+    move = int(nav.adjust(action, obs)[0])
+    assert move != 1
+    if move:
+        dx, dy = combat_direction(move - 1)
+        end = dx * COMBAT_GUARD_STEP, dy * COMBAT_GUARD_STEP
+        assert planner.RoomGrid.zones_clear((0, 0), end, list(planner.fuse_zones(obs)), escape=True, tight=True)
+    assert int(nav.adjust(action, obs, paused=True)[0]) == 0  # reflex walks still stop
