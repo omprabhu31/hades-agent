@@ -1,5 +1,5 @@
 # 048: A combat route that does not move the hero must give way
-Status: OPEN (047 merged at dc7cb4f; build on main)
+Status: OPEN (review revisions implemented; ready for re-review)
 Owner: Codex (GPT-6.2 Sol, medium)
 
 ## Goal
@@ -37,4 +37,75 @@ When a 039 combat route (CombatApproach) or any reflex keeps issuing moves while
 - **Checks:** pytest and pyflakes are clean.
 
 ## Report
-(Codex fills in.)
+
+### Diagnosis
+
+The live033b episode summary records 584 decisions in 58.9 game seconds,
+229 damage taken, zero damage dealt and zero kills. The bridge logged 1,179
+combat observations. Frames 4461–5599 kept the hero at (4263.8, 3293.4)
+for 64.642 seconds of bridge wall time. The two samples per decision explain
+why the original every-frame replay had roughly twice the live decision count.
+
+At frame 4821 the map aligns without mirroring. The map before and after 044
+has the same polygons, anchors and 42,632 blocked raster cells. The hero's
+cell (170, 131) is outside the blocked set, and the direct terrain segment
+to the Brimstone clears. A terrain-only plan to melee reach returns one
+walking leg. Adding the visible hazard zones yields six walking legs.
+The BloodMine at (4477.2, 3170) alone also yields six, and removing the
+nearby DartTrap leaves the six-leg detour. The DartTrap can veto some
+headings. In the two-frame parent and archived live-code replays the
+Navigator vetoed zero protected approach pulses at the frozen pose.
+
+With stall inference enabled, the heuristic looks for at least eight
+issued moves and no displacement above five units across ten decisions
+(about one second at the default cadence). A movement withheld by the
+policy trap filter or the Navigator contributes no attempt. Recovery
+records the stalled pose, drops the active route and pending search, and
+commits to a guarded alternative for up to 105 units of displacement.
+Three stationary attempts abandon the committed heading. A failed heading
+becomes eligible again after 15 decisions (about 1.5 seconds).
+
+Wind-up, lava and lit-fuse escapes retain priority. Ranged dashes stay
+available, and a ranged walk already accepted by 040 keeps its permitted
+clearance trade-off when its heading has no recorded failure. Recovery can
+cast from the current pose at another enemy in clear cast range if melee
+does not fire. The Navigator checks trap approaches, replacements and
+step-offs along the actual combat direction. Macro walking still uses
+its original direction model. Observation layout v4 is unchanged.
+
+### Offline replay projections
+
+The two-frame projection feeds every other recorded combat observation to
+the policy and projects applied actions through Unstick and Navigator.
+The parent `66eaecf` has the same agent, scripts and tests as the main
+checkout used for comparison. Recorded positions and enemy state stay fixed.
+
+| Policy | Decisions | Move requests | Applied movement | Attacks | Casts | Dashes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Main | 590 | 571 | 412 | 5 | 0 | 52 |
+| First pass (43308b1) | 590 | 116 | 106 | 7 | 0 | 40 |
+| Reviewed revision | 590 | 349 | 334 | 7 | 13 | 40 |
+
+The first projected recovery is at frame 4483, 22 bridge frames after the
+freeze starts. The revision chooses a stationary cast there and continues
+to probe movement across the frozen section. The replay preserves the
+recorded positions, health and ammo, so these are projected input choices
+rather than measured casts spent, damage or survival.
+
+### Verification and open items
+
+- Targeted pytest checks cover the blocked route and blocked reflex, recovery
+  after 5, 28, 40 and 60 frozen decisions, a withheld walk, overlapping
+  Doomstone cues, the secondary cast, the wind-up dash and the trap diagonal.
+  The archived baseline at `43308b1` fails the 28-, 40- and 60-decision
+  freezes and all six other review regressions. The 5-decision control and
+  existing blocked-route, blocked-reflex and macro plate checks pass there.
+- Claude's seeded `osc.py` sweep reproduced 2,972 attacks and 28 oscillations
+  over 3,000 trials.
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` passed
+  with 769 passed and one existing expected failure.
+  `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`
+  and `git diff --check` were clean.
+- The replay, regression logs and sweep script/output are in the worktree's
+  ignored `runtime/048/`. No game was launched or driven. The optional
+  adjacent-fuse cache is deferred. No disagreement with the review findings.

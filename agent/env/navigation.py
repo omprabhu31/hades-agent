@@ -195,7 +195,8 @@ def lava_escape_zones(obs):
 
 
 def _keep_off_traps(move: int, position: tuple[float, float], zones: list, exit_state: dict | None = None,
-                    last_step: float | None = None, step: float = SAFE_STEP, *, preserve_safe=False) -> int:
+                    last_step: float | None = None, step: float = SAFE_STEP, *, preserve_safe=False,
+                    terrain_ok=None, direction=_direction) -> int:
     """Last check before input: a walk never ends a step inside an armed
     plate's trigger or an axe's sweep (review: the navigator and unstick act
     after the policy's own filter). Turns by 45 or 90 degrees, else stands."""
@@ -211,7 +212,7 @@ def _keep_off_traps(move: int, position: tuple[float, float], zones: list, exit_
     def inside(sector: int) -> bool:
         # The whole step, not samples along it (review: a trigger edge
         # between two samples was missed).
-        dx, dy = (combat_direction if preserve_safe else _direction)(sector)
+        dx, dy = direction(sector)
         end = (position[0] + dx * step, position[1] + dy * step)
         return any(_segment_distance((tx, ty), position, end) <= radius for tx, ty, radius in zones)
 
@@ -221,7 +222,7 @@ def _keep_off_traps(move: int, position: tuple[float, float], zones: list, exit_
             exit_state.clear()
     else:
         if preserve_safe:
-            dx, dy = combat_direction(move - 1)
+            dx, dy = direction(move - 1)
             end = position[0] + dx * step, position[1] + dy * step
             for tx, ty, radius in zones:
                 centre = tx, ty
@@ -236,12 +237,17 @@ def _keep_off_traps(move: int, position: tuple[float, float], zones: list, exit_
         # Already inside (a knock onto a plate): the shared step-off rule,
         # the same one the heuristic uses (review 028).
         order = [(move - 1 + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2, 3, -3, 4)]
-        return walkgraph.step_off(position, zones, order, step, exit_state, last_step) + 1
+        order = [sector for sector in order if terrain_ok is None or terrain_ok(sector + 1)]
+        if not order:
+            if exit_state is not None:
+                exit_state.clear()
+            return 0
+        return walkgraph.step_off(position, zones, order, step, exit_state, last_step, direction=direction) + 1
     if not inside(move - 1):
         return move  # a clear step
     for turn in (1, -1, 2, -2):
         sector = (move - 1 + turn) % AIM_SECTORS
-        if not inside(sector):
+        if not inside(sector) and (terrain_ok is None or terrain_ok(sector + 1)):
             return sector + 1
     return 0
 
@@ -302,6 +308,11 @@ class CombatApproach:
         self._last_move = None
         self._paused_stride = None
         self._trail.clear()
+
+    def abandon_stalled_route(self) -> None:
+        """Discard the stalled leg and searches rooted at the failed pose."""
+        self._pending_plans.clear()
+        self._fallback()
 
     def terrain_view(self, obs):
         room = obs.get("room") or {}
@@ -713,8 +724,18 @@ class Navigator:
                 wet_walk = False
         if button != DASH and not wet_walk:
             last_step = None if self._last_position is None else math.dist(position, self._last_position)
+
+            def terrain_ok(move):
+                _, grid, (aligned, mirror) = self._lava_alignment.terrain_view(obs)
+                end = LavaView.end(position, move, COMBAT_GUARD_STEP)
+                if lava is not None and lava.intervals(position, end):
+                    return False
+                return not aligned or grid.terrain_step_clear(
+                    planner.transform(position, mirror), planner.transform(end, mirror))
+
             guarded = _keep_off_traps(applied, position, walkgraph.trap_zones(obs), self._exit_state,
-                                      last_step, step=COMBAT_GUARD_STEP, preserve_safe=approach_pulse)
+                                      last_step, step=COMBAT_GUARD_STEP, preserve_safe=approach_pulse,
+                                      terrain_ok=terrain_ok, direction=combat_direction)
             # A new trap in the input-time observation may veto a route
             # pulse. A replacement direction has no terrain certificate.
             applied = 0 if approach_pulse and guarded != applied else guarded
@@ -751,18 +772,6 @@ class Navigator:
                         # gets a replacement heading: it has no terrain
                         # certificate (the rule above). With no qualifying
                         # heading the trap-guarded way off stands.
-                        _, tgrid, (taligned, tmirror) = self._lava_alignment.terrain_view(obs)
-
-                        def terrain_ok(move):
-                            dx, dy = combat_direction(move - 1)
-                            end = position[0] + dx * COMBAT_GUARD_STEP, position[1] + dy * COMBAT_GUARD_STEP
-                            if lava is not None and lava.intervals(position, end):
-                                return False
-                            if tgrid is None or not taligned:
-                                return True
-                            return tgrid.terrain_step_clear(planner.transform(position, tmirror),
-                                                            planner.transform(end, tmirror))
-
                         base = intent if intent and fuse_clear(intent) else applied
                         order = [] if approach_pulse else [
                             (base - 1 + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2, 3, -3, 4)
@@ -771,7 +780,7 @@ class Navigator:
                         if order:
                             self._exit_state.clear()  # the vetoed saved exit no longer applies
                             applied = walkgraph.step_off(position, plates, order, COMBAT_GUARD_STEP,
-                                                         self._exit_state, last_step) + 1
+                                                         self._exit_state, last_step, direction=combat_direction) + 1
                     else:
                         applied = 0
         else:

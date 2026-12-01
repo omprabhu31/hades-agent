@@ -121,13 +121,20 @@ def _segment_gap(p, a, b) -> float:
     return math.dist(p, (a[0] + t * ax, a[1] + t * ay))
 
 
+def _step_off_direction(sector):
+    # Rounded so that cardinal directions are exact (review 028).
+    return round(math.cos(sector * _SECTOR_ANGLE), 12), round(-math.sin(sector * _SECTOR_ANGLE), 12)
+
+
 def step_off(position: tuple[float, float], zones, order: list[int], long_step: float,
-             exit_state: dict | None = None, last_step: float | None = None) -> int:
+             exit_state: dict | None = None, last_step: float | None = None, *,
+             direction=_step_off_direction) -> int:
     """The 0-based sector to walk to get off the trap zones (true triggers,
     (x, y, radius)) the hero stands in without entering another. Shared by the
     heuristic's movement filter and the navigator's final guard (review 028:
     two copies drifted apart). `order` lists the sectors allowed, the heading
-    asked for first; `long_step` is the longest stride planned for.
+    asked for first. `long_step` is the longest stride planned for and
+    `direction` maps sectors to unit vectors for the caller’s movement.
 
     A way out is robust when no stride between the short walk and the long
     stride can land in another zone before the hero is out: either the first
@@ -162,10 +169,6 @@ def step_off(position: tuple[float, float], zones, order: list[int], long_step: 
     others = [z for z in zones if z not in held]
     if exit_state is not None and not held:
         exit_state.clear()
-
-    def direction(sector):
-        # Rounded so that cardinal directions are exact (review 028).
-        return round(math.cos(sector * _SECTOR_ANGLE), 12), round(-math.sin(sector * _SECTOR_ANGLE), 12)
 
     def point(sector, length):
         dx, dy = direction(sector)
