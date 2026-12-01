@@ -524,10 +524,13 @@ class HeuristicPolicy:
     def _recover_movement(self, obs, position, movement, button, aim, check_walk):
         if self._leaving_lava or self._emergency_move or self._stall_windup is not None:
             return movement, button
-        if self._damage_dash and button == DASH and movement and movement not in self._stall_headings:
-            # A close hit's escape dash already passed _pick_dash's landing
-            # checks; walking instead leaves the hero in reach (Codex review
-            # of f2eeedb).
+        if (self._damage_dash and button == DASH and movement and movement not in self._stall_headings
+                and self._dash_clears_pits(obs, position, movement)):
+            # A close hit's escape dash already passed _pick_dash's landing,
+            # trap and fuse checks; walking instead leaves the hero in reach
+            # (Codex review of f2eeedb). _pick_dash does not check mapped
+            # pits, so a dash into one falls through to the checked walk
+            # (Codex review of 6697086).
             return movement, button
         if self._ranged_walk and movement and (button == DASH or movement not in self._stall_headings):
             # The ranged reflex can accept a small clearance trade-off which

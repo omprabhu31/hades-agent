@@ -1776,6 +1776,28 @@ def test_stalled_combat_keeps_the_close_damage_dash(monkeypatch):
     assert button == DASH and move == 5
 
 
+def test_stalled_combat_damage_dash_never_enters_a_mapped_pit(monkeypatch):
+    # Codex review of 6697086: the kept dash skipped the mapped-pit check.
+    obs = scene((150, 0), hp=50)
+    grid = _set_combat_walls(obs, monkeypatch, [])
+    grid.geometry["gap_polygons"] = [{"vertices": [(-400, 100), (60, 100), (60, 300), (-400, 300)]}]
+    pit = planner.RoomGrid(grid.geometry)
+    monkeypatch.setattr(planner, "load", lambda room: pit)
+    policy = HeuristicPolicy()
+    walks = iter([3, 7] * 6)
+    with monkeypatch.context() as frozen:
+        frozen.setattr(policy, "_choose", lambda *_: (next(walks), IDLE, 0))
+        for _ in range(12):
+            policy.act(obs)
+    assert policy._stall_origin is not None
+
+    hit = scene((90, 0), hp=40)
+    hit.update(room=obs["room"], doors=obs["doors"])
+    hit["enemies"][0].update(id=1, name="HeavyMelee")
+    move, button, _ = policy.act(hit)
+    assert not (button == DASH and move == 5)
+
+
 def test_stalled_combat_keeps_the_vetted_doomstone_gap_tradeoff():
     obs = scene((0, 650))
     obs["room"] = {"name": "TestRoom", "combat": True}
