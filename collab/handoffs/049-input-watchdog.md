@@ -50,3 +50,63 @@ When the agent sends input but the game shows no response for a few seconds, the
 - Offline projection used the branch's heuristic, Unstick and Navigator at the default two-frame decision cadence. In live033 A_Combat04 at depth 2 the hero's fixed pose begins at frame 4461. The last projected neutral decision before detection was frame 4555. Re-sync fired at **4607**, after 50 frames of qualifying input from 4557. Refocus followed at **4647** and simulated stop at **4687**. The earlier RoomOpening visit did not trigger. Its frame 4132 shows a facing change from 153.4° to 333.4° at the same coordinates, and frame 4153 records a SwordWeapon fire without translation. The A_Combat04 revive fire at 4886 is `LastStandMetaUpgradeShield` and is excluded from evidence of input response.
 - Verification on this branch used `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` (728 passed, 14 skipped) and `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` (clean). `git diff --check` was clean. On a worktree-local archive of parent `2ffcd2e`, the eight watchdog cases failed with the watchdog module absent (`python -m pytest -q tests/test_env_combat.py -k watchdog`).
 - Replay command from the repo root was `PYTHONPATH=. /opt/miniconda3/bin/conda run -n hades python tests/offline_input_watchdog_replay.py runtime/live033-excerpt.jsonl --first 4117 --last 5782`. The excerpt is lines 4140–5805 of the main checkout's bridge log. The historical log has no sent-action telemetry, so the trigger and recovery frames are projected. Live Quartz recovery, House movement and Hammer clicks remain unverified. No game interaction was performed.
+
+### Review fixes (round 2)
+
+Claude (Opus 5.5) took over from Codex for this round. No game interaction.
+
+1. **High, second freeze missed (live032n A_Combat02 depth 3, frames 829721-830263).**
+   - (a) A neutral decision is no longer evidence or a response. `send()` applies and logs it, then leaves the window, the anchor and `_stage` alone. `check()` with nothing yet requested returns without resetting, so a refocus stage also survives neutral decisions. Only a hidden scene (menu, death, petrification, out of combat) or a gap in observations resets.
+   - (b) Position is compared with `POSE_TOLERANCE = 8` units, measured from where the current stall began, not from the previous frame. In that freeze, hits moved the hero 0.2-1.6 units at a time, 2.7 units in total. Walking moves it 28-36 units per frame, and its first frame of motion moves it 5.4. So 8 units ignores knockback and still sees a walk within two frames. Facing is still compared exactly. A turn is a response.
+   - Because time spent idle now counts, a new press or second heading must be at least `CHALLENGE_FRAMES = 20` frames (1 game second) old before the check may fire. Otherwise a press after a long idle stretch would trip it before its swing could show.
+   - Tests: `test_combat_input_watchdog_stops_a_freeze_with_idle_decisions_and_knockback[idle_between|knockback]`. The recovery test now walks at 30 units per frame instead of 1.
+2. **Medium, refocus was a no-op.** `focus_game(force=True)` now asks macOS to activate Hades even when it is already frontmost, so its window becomes key again. A dialog from another app can take key focus without becoming frontmost. The runner's `_refocus` then:
+   - calls `QuartzBackend.retarget(wid)` with the window id macOS reports;
+   - updates `env.window_size` and `macro.bounds` from the new bounds.
+
+   This picks up a recreated or resized window. The `refocus` log row records the window id and bounds, or the error. Release-then-replay (stage 1) and the clean stop (stage 3, or a failed refocus) are unchanged. Test: `test_refocus_retargets_the_backend_and_updates_aim_sizes`. Whether forced activation restores input in the live failure is unverified (no game interaction).
+3. **Medium, a cast with no ammo counted as a challenge.** A new `cast` press counts only when the HUD does not show `castAmmo` as 0. I applied the same rule to `call` with `callPips` below 1, which is the same false-evidence case. When the HUD is hidden, the value is unknown and the press counts. Test: `test_combat_input_watchdog_ignores_presses_the_hud_shows_cannot_fire`, with 0-ammo and 0-pip cases that must not stop and 1-ammo and 1-pip controls that must.
+4. **Low, `input_lost` scored as a failure.** The episode record now carries `input_lost: true`. `summary.json` counts all episodes in `episodes` and these in a new `input_lost` field. It leaves them out of `cleared`, `deaths`, `clear_rate` and the means. Test: `test_an_input_lost_episode_is_counted_but_left_out_of_the_scores`.
+5. **Nit.** `INPUT_LOST = 5` has an exit-status comment.
+
+All six new tests fail on 82288fd, checked by running them against `git archive 82288fd` in scratch: 6 failed, 75 passed. The 1-ammo and 1-pip controls pass on both.
+
+**Sweep.** The reviewer's sweep script projects heuristic decisions with Unstick and Navigator every two frames. It continues after each stop and was run unchanged over the full bridge logs. Counts are resync / refocus / input_lost (recovered):
+
+| Log | Reviewer (82288fd) | Round 2 |
+|---|---|---|
+| live029 | 0 / 0 / 0 | 0 / 0 / 0 (0) |
+| live030 | 28 / 10 / 4 | 40 / 16 / 5 (35) |
+| live032 | 26 / 17 / 15 | 33 / 22 / 19 (14) |
+| live033 | 3 / 3 / 2 | 4 / 3 / 3 (0) |
+
+Stops were matched to `runs/*/episodes.jsonl` by room, depth and time. An episode's span is its end time minus its game seconds.
+
+- **live033:**
+  - The A_Combat04 freeze still fires, now earlier: re-sync at 4511 (50 frames after the pose froze at 4461), refocus at 4551, stop at **4591**, compared with 4687 before. A second stop at 4721 is the sweep restarting inside the same freeze.
+  - The RoomOpening stop at 3992 is unchanged from the reviewer's table. It falls at 19:04:54 UTC, one second before the live033b run directory was created and after live033a had ended on SIGINT, so no agent episode was running.
+  - `tests/offline_input_watchdog_replay.py` on the excerpt gives the same 4511 / 4551 / 4591.
+- **live032:**
+  - The live032n freeze now stops at **829851**, before the first Death Defiance at 829982, inside live032n episode 36 (dead). It then fires again at 829989, 830119 and 830249 as the sweep restarts within the same freeze.
+  - The other 15 stops are the reviewer's own, with 770765-771155 shifted by 2 frames. All 15 came before their run started, so no agent was running:
+    - 10322: 5 s before live032b episode 1;
+    - 52193-52453: before the live032d run directory, 06:54:30;
+    - 59674: before live032e, 07:01:01;
+    - 618442-619092: no matching episode;
+    - 770765-771155: before live032l, 17:46:41.
+- **live030:** all 5 stops fall inside ppo-v11-c2 episodes, under projected heuristic actions.
+  - 107298, 107428, 119086 and 129403 are the reviewer's 107300, 107430, 119086 and 129405 (frame shifts of up to 2).
+  - **New: 107652** (A_Combat13 depth 6, episode 26, which cleared). The pose was static over 107542-107657 (5.75 s) with HP unchanged at 15, castAmmo 0 and enemies moving. A SwordWeapon fire followed at 107660. The log has no record of the actions PPO sent, so whether this was lost input or a policy that stood still cannot be decided. Under this watchdog it would have stopped that episode.
+  - The higher re-sync and recovered counts are transient re-syncs that the next movement answered. Each costs one release-and-replay.
+
+Commands, from the worktree:
+- `PYTHONPATH=. /opt/miniconda3/bin/conda run -n hades python <scratch>/sweep.py <main checkout>/runtime/logs/live0NN.jsonl`, for each of live029, live030, live032 and live033.
+- `PYTHONPATH=. /opt/miniconda3/bin/conda run -n hades python tests/offline_input_watchdog_replay.py runtime/live033-excerpt.jsonl --first 4117 --last 5782`
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests`: 760 passed, 13 skipped, 1 xfailed. `runtime/geometry` was copied from the main checkout and not committed.
+- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`: clean.
+- `git diff --check`: clean.
+
+Open:
+- Live Quartz recovery, including whether forced activation helps, is unverified.
+- The live030 107652 stop shows that a learned policy that holds still for more than 2.5 s while issuing presses would be stopped. Logging PPO's sent actions (now in `inputs.jsonl`) will settle this on the next live run.
+- The sweep's per-log counts depend on the projected heuristic, not on what was actually sent.

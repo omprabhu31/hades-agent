@@ -250,3 +250,30 @@ def test_live_ppo_returns_clip_failed_and_withdraws_checkpoints_when_a_clip_brea
     run, = (tmp_path / "runs").iterdir()
     assert not list((run / "checkpoints").glob("*.pt"))
     assert events[-1] == ("speed", 1.0)
+
+
+def test_refocus_retargets_the_backend_and_updates_aim_sizes(monkeypatch):
+    from agent.input import Bounds
+
+    calls = []
+
+    class Backend:
+        def retarget(self, wid):
+            calls.append(("retarget", wid))
+
+    class Env:
+        window_size = (1920, 1080)
+
+    class Macro:
+        bounds = Bounds(0, 0, 1920, 1080)
+
+    def focus(force=False):
+        calls.append(("focus", force))
+        return 77, Bounds(10, 20, 1280, 720)
+
+    monkeypatch.setattr(run_agent, "focus_game", focus)
+    env, macro = Env(), Macro()
+    target = run_agent._refocus(Backend(), env, macro)
+    assert calls == [("focus", True), ("retarget", 77)]
+    assert env.window_size == (1280, 720) and macro.bounds == Bounds(10, 20, 1280, 720)
+    assert target == {"window": 77, "bounds": [10, 20, 1280, 720]}

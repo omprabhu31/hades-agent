@@ -501,7 +501,7 @@ def test_combat_input_watchdog_replays_held_action_then_stops_if_needed(harness,
         hp = 40 if recovers else 40 - frame // 10
         sample = scene(hp=hp, enemies=[{"id": 1, "x": enemy_x, "y": 200}])
         if recovers and frame > 51:
-            sample["hero"]["x"] += frame - 51
+            sample["hero"]["x"] += 30 * (frame - 51)  # walking pace, ~30 units per frame
         ledger = {"heroFires": [{"id": 1, "weapon": "LastStandMetaUpgradeShield"}]} if frame == 39 else {}
         clock.after(0.005, lambda: bridge.publish(frame, sample, ledger))
         _, _, terminated, truncated, info = env.step(np.array([1, 1, 0]))
@@ -551,3 +551,66 @@ def test_combat_input_watchdog_ignores_legitimate_inactivity(harness, evidence):
         buttons = frozenset({"attack"}) if evidence != "wall" else frozenset()
         watchdog.send(Action("right", buttons=buttons), bridge.latest_obs)
     assert set(events) == {"action"}
+
+
+def _frozen_hero_run(bridge, watchdog, decide, *, frames=240, nudge=False, hero=None):
+    """Publish a frozen hero under attack and send `decide(frame)` every
+    other frame, like the default decision cadence. Return the frames at
+    which the watchdog stopped the run."""
+    stops = []
+    for frame in range(1, frames + 1):
+        obs = scene(hp=40 - frame // 20, enemies=[{"id": 1, "x": 202 + frame, "y": 200}])
+        obs["hero"].update(hero or {})
+        if nudge:
+            # Knockback from each hit: about a unit, as in live032n A_Combat02.
+            obs["hero"]["x"] += 0.6 * ((frame // 15) % 3)
+        bridge.publish(frame, obs)
+        if frame % 2 == 0:
+            continue
+        if frame > 1 and (stop := watchdog.check(bridge.latest_obs)) is not None:
+            stops.append(frame)
+            watchdog.reset()
+        watchdog.send(decide(frame), bridge.latest_obs)
+    return stops
+
+
+@pytest.mark.parametrize("pattern", ["idle_between", "knockback"])
+def test_combat_input_watchdog_stops_a_freeze_with_idle_decisions_and_knockback(harness, pattern):
+    # live032n A_Combat02 depth 3 (frames 829721-830263): the policy mixed
+    # neutral decisions with moves and attacks, and hits nudged the frozen
+    # hero by under two units. Neither may hide the freeze (review round 2).
+    from agent.input.watchdog import CombatInputWatchdog
+
+    bridge, controller, _ = harness
+    events = []
+    watchdog = CombatInputWatchdog(controller, lambda: {"window": 1},
+                                   lambda event, **fields: events.append((event, fields.get("frame"))))
+
+    def decide(frame):
+        if pattern == "idle_between" and frame % 6 == 5:
+            return Action()  # a neutral decision between requests
+        return Action("right" if frame % 12 < 6 else "left", buttons=frozenset({"attack"}) if frame % 8 == 1 else frozenset())
+
+    stops = _frozen_hero_run(bridge, watchdog, decide, nudge=pattern == "knockback")
+    recovery = [(event, frame) for event, frame in events if event not in ("action", "resync_action")]
+    assert [event for event, _ in recovery[:3]] == ["resync", "refocus", "input_lost"]
+    assert stops and stops[0] <= 51 + 40 + 40 + 2
+
+
+@pytest.mark.parametrize(("button", "hud", "stops"), [
+    ("cast", {"castAmmo": 0}, False), ("cast", {"castAmmo": 1}, True),
+    ("call", {"callPips": 0}, False), ("call", {"callPips": 1}, True),
+])
+def test_combat_input_watchdog_ignores_presses_the_hud_shows_cannot_fire(harness, button, hud, stops):
+    # A cast with no ammo (or a call with no pip) never fires, so a learned
+    # policy that spams it against a wall must not look like lost input.
+    from agent.input.watchdog import CombatInputWatchdog
+
+    bridge, controller, _ = harness
+    watchdog = CombatInputWatchdog(controller, lambda: None, lambda event, **fields: None)
+
+    def decide(frame):
+        # One heading only (blocked by a wall); the press toggles on and off.
+        return Action("right", buttons=frozenset({button}) if frame % 4 == 1 else frozenset())
+
+    assert bool(_frozen_hero_run(bridge, watchdog, decide, hero=hud)) is stops

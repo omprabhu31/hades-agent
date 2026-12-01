@@ -94,7 +94,7 @@ MAX_DOOR_FAILURES = 6  # per room, before the run stops itself
 MAX_STORY_APPROACHES = 12  # character approaches per story room before the run stops itself
 DOOR_LOAD_WAIT_S = 60.0  # once a LoadScreen shows, wait this long for the next room before carrying on
 CLIP_FAILED = 4  # exit status: a run that requires clips (evaluation, PPO) has an episode without a good one
-INPUT_LOST = 5
+INPUT_LOST = 5  # exit status: combat input stayed unanswered after re-sync and refocus; the game is left open
 # Out of combat, no room may hold the run longer than this (live 2026-11-27:
 # 13 minutes walking for one unreachable pickup in A_Combat08A).
 ROOM_STALL_S = 240.0
@@ -273,6 +273,20 @@ def _log_walk_latency(rec, macro) -> None:
     print("walk press-to-motion latency", len(samples), q, "max", samples[-1], flush=True)
 
 
+def _refocus(backend, env, macro) -> dict:
+    """The input watchdog's second recovery step: re-activate Hades, then
+    point input at the window macOS now reports and update the sizes used to
+    aim, in case the game recreated or resized its window. Raises
+    InputStopped (the run stops cleanly) when Hades cannot be brought back."""
+    wid, bounds = focus_game(force=True)
+    backend.retarget(wid)
+    if env is not None:
+        env.window_size = (bounds.width, bounds.height)
+    if macro is not None:
+        macro.bounds = bounds
+    return {"window": wid, "bounds": [bounds.x, bounds.y, bounds.width, bounds.height]}
+
+
 def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict | None = None) -> int:
     # A macOS "Hades quit unexpectedly" report window sits above the game and
     # swallows mouse clicks aimed at it (seen in run clips 2026-11-26).
@@ -291,8 +305,14 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
     def log_input(event, **fields):
         _run_log(rec, "inputs", event=event, **fields)
 
-    with Controller(QuartzBackend(wid)) as c:
-        watchdog = CombatInputWatchdog(c, focus_game, log_input)
+    backend = QuartzBackend(wid)
+    with Controller(backend) as c:
+        env = macro = None
+
+        def refocus():
+            return _refocus(backend, env, macro)
+
+        watchdog = CombatInputWatchdog(c, refocus, log_input)
         env = HadesCombatEnv(bridge, c, window_size=(bounds.width, bounds.height),
                              config=combat_cfg, input_watchdog=watchdog)
         macro = Macro(bridge, c, bounds)
@@ -525,6 +545,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                           "navigation": info.get("navigation"),
                           **metrics.as_dict(), "time": datetime.now(timezone.utc).isoformat()}
                 if info["outcome"] == "input_lost":
+                    # Flagged so the run summary leaves it out of clear_rate.
+                    record["input_lost"] = True
                     record["input_error"] = info["input_error"]
                 rec.end_episode(record)
                 print("episode", record, flush=True)
