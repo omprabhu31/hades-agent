@@ -130,10 +130,59 @@ def _hp_fraction(hero: dict) -> float | None:
     return None
 
 
-# The macro cannot buy from Charon yet (synthesis A7), so a shop door is
-# worth only its base score: live 2026-11-27 a run at 31/150 HP with 135
-# Obols would have walked into a shop it could not use before Meg.
+# Shop doors keep their base score. The macro skips the wares in an A_Shop
+# room (driver.collectable_pickups), so a mid-Tartarus shop door gives it
+# nothing. It does buy in the pre-boss room, which a depth-12 Shop door leads
+# to: walking to a ware and pressing interact buys it, and in live032 the
+# macro spent 100-250 Obols in all 7 pre-boss shop visits, often on a
+# 150-Obol boon at very low HP. What it buys there is now limited by
+# ware_wanted below (handoff 045 round 2).
 SHOP_BUYER = False
+
+# At or below this HP fraction, priced boons, hammers, Hermes and Poms are
+# skipped so the Obols are kept for wares that may be food. The same line as
+# door_score's `low`. In live032 the pre-boss shop visits at 16, 31 and 38 of
+# 150 HP (11-25%) each spent 150 on a boon first, and 60/175 (34%) spent 250
+# on a boon and a Pom; the visits above it (53-94%) had HP to spare.
+SHOP_HOLD_HP = 0.45
+# Consumable names a future bridge export may give (handoff 051) that heal.
+_HEALING_WARES = {"RoomRewardHealDrop", "RoomRewardMaxHealthDrop"}
+
+
+def ware_room(name: str | None) -> bool:
+    """Rooms where Charon's wares stand on the floor as non-blocking pickups
+    (StoreScripts.lua SpawnStoreItemsInWorld; the Styx hub's shop too)."""
+    name = name or ""
+    return "_Shop" in name or "_PreBoss" in name or name == "D_Hub"
+
+
+def ware_unidentified(ware: dict) -> bool:
+    """The bridge names consumables only for Bloodstones, so a shop
+    consumable's drawn icon is not exported: it may be food, a Centaur Heart,
+    Darkness, a key, Gemstones, Nectar or the mystery bag."""
+    return ware.get("kind") == "consumable" and not ware.get("name")
+
+
+def ware_wanted(ware: dict, hero: dict | None) -> bool:
+    """Whether to buy a priced ware, from what is drawn: its kind and name,
+    the HP bar and the Obols in the HUD. Prices are not exported, so
+    affordability is left to the game, which refuses a purchase it cannot
+    afford; the driver presses each ware at most once per visit."""
+    hero = hero or {}
+    money = hero.get("money")
+    if money is not None and money <= 0:
+        return False
+    if ware_unidentified(ware) or ware.get("name") in _HEALING_WARES:
+        return True  # may be food or a Heart: worth trying at any HP
+    hp = _hp_fraction(hero)
+    return hp is not None and hp > SHOP_HOLD_HP
+
+
+def ware_order(ware: dict) -> int:
+    """Wares that may heal come before boons and the rest, so when low the
+    Obols go to food first and a purchase that restores HP can lift the hold
+    on the next decision."""
+    return 0 if ware_unidentified(ware) or ware.get("name") in _HEALING_WARES else 1
 
 
 def door_score(door: dict, obs: dict) -> int:

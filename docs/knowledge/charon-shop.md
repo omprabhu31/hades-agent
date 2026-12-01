@@ -4,34 +4,76 @@
 
 The three bridge logs contain 38 terminal deaths at depth 8 or deeper and 13 Meg entries. Twelve entries also ended in death, giving 39 rows below. The hero entered at or below 45% HP in 28 of 38 deaths and 7 of 13 Meg entries. Across the 39 rows, 18 had a skipped shop somewhere in the observed history, four had a skipped Centaur Heart, and none had a skipped heal door. Rows can share an earlier room. These are counts of histories, not independent door choices.
 
-Buying in shops the agent already enters is the most promising macro change. For example, live032 entered shops at 28/150 HP with 200 Obols (frame 525860), 63/150 with 202 Obols (frame 734922), and 28/125 with 205 Obols (frame 818405). Each left with the same Obols and gained only 3 HP between shop entry and next room entry. The first two runs later entered Meg at 19/150 and 66/150. The third died in depth 12 A_Combat17 at 28/125 entry HP. Shop stock in those visits remains unknown for consumables. Changing the shop door weight before buying works would leave those Obols unspent.
+Buying in the A_Shop rooms the agent already enters is the most promising change still open. The macro skips every ware there (`driver.collectable_pickups`). For example, live032 entered shops at 28/150 HP with 200 Obols (frame 525860), 63/150 with 202 Obols (frame 734922), and 28/125 with 205 Obols (frame 818405). Each left with the same Obols and gained only 3 HP between shop entry and next room entry. The first two runs later entered Meg at 19/150 and 66/150. The third died in depth 12 A_Combat17 at 28/125 entry HP. Shop stock in those visits remains unknown for consumables. Changing the shop door weight before buying works there would leave those Obols unspent.
+
+**Correction (round 2).** Round 1 said the macro cannot buy from Charon. That holds only for A_Shop rooms. In A_PreBoss01, which a depth-12 Shop door leads to, the skip did not apply (it matched only room names containing `_Shop`), so the macro walked to every ware and pressed interact, which buys it. It spent 100-250 Obols in all 7 of the 12 live032 pre-boss visits that had a shop, usually on the 150-Obol boon first, even at very low HP. The Meg rows' **Entry Obols** in the measurement table are therefore what was left after those purchases. See [Pre-boss purchases](#pre-boss-purchases-round-2).
 
 At the nominal Heat 0 values in `ConsumableData.lua`, a shop meal costs 50 Obols and restores 40% of max HP. If food had been offered at the displayed base price in those examples, a purchase would have added 60, 60 and 50 HP respectively at the shop, before later damage or healing, assuming no healing modifiers. A standard Centaur Heart costs 125 and adds 25 HP and max HP before modifiers. `StoreData.lua` `WorldShop` offers food and hearts among alternative stock, so neither gain can be booked from these logs. The full-HP Meg death at frame 61319 and deaths with no skipped survivability door show the limits of macro changes alone.
 
-## Bridge dependency
+## Pre-boss purchases (round 2)
 
-Charon's world shop has items on pedestals. It has no shop overlay to open before buying. In the game scripts, `StoreScripts.lua` `SpawnStoreItemInWorld` creates the floor objects. `UpdateCostText` draws the attached Obol price. `Interactables.lua` handles normal interact for `Loot` and `ConsumableItems`, checks the cost, and spends money. A boon or hammer purchase then goes through the existing upgrade choice menu. The Well of Charon uses a separate `Store` overlay and has different stock and interaction.
+### What the bridge exports for a ware
 
-The current bridge `Sections.pickups` exports id, position and blocking state. Loot may have a name, but consumables only have a name for Bloodstones. Neither row shape includes price or which buy prompt is drawn. At live032 frame 734922, `A_Shop01` exports Poseidon loot at (5264.3, 3967.6), Hermes loot at (5143.4, 3913.6), and an unnamed consumable at (5374.5, 4032.5), with `screens: []`. The three recordings contain no world-shop pickup shape with a price. The bridge's `boonMenu` only describes cards once the upgrade choice is already open.
+In the pre-boss room the three wares stand on fixed pedestals with fixed ids in live032: 2000086 at (10182.4, 6287.9), 2000087 at (10336.2, 6217.5) and 2000088 at (10019.8, 6362.2). Each row has `id`, `x`, `y`, `kind` and `blocking: false`. A `loot` row is named (`DionysusUpgrade`, `StackUpgrade`, `HermesUpgrade`, `WeaponUpgrade`). A `consumable` row has no name: the bridge names consumables only for Bloodstones. So the drawn icon of a shop consumable is not exported, and food cannot be told from a Centaur Heart, Darkness, a key, Gemstones, Nectar or the mystery bag. No price is exported. When the pre-boss room has no shop, it holds the previous door's reward as one `blocking: true` row.
 
-The minimum read-only bridge change for a buyer is a world-shop offer row with these fields:
+### The 12 live032 visits
 
-| Field | Visible source |
+Twelve visits reached A_PreBoss01: 7 with a shop, 5 with a door reward (a Pom twice, a Heart twice and a Poseidon boon). Every shop visit spent Obols: 100 (once), 150 (once), 175 (three times), 200 and 250. The boon was bought first in all five visits that offered one with enough Obols. In the three visits at or below 25% HP (16, 31 and 38 of 150), 150 went on a boon. Only one of those also found food (frame 797977, 31 → 91/150 for 50 Obols, after the boon). The 25-Obol consumables bought at frames 92797, 424143 and 533941 changed neither HP nor max HP. The review counted 8 spending visits. The log shows Obol drops in 7, the visits with a shop; the other 5 had no wares.
+
+### Rule
+
+From what is drawn (the ware's kind and name, the HP bar and the HUD Obols), `rules.ware_wanted` and `ware_order`:
+
+- An unnamed consumable may be food or a Heart, so it is tried at any HP, before any boon. A named `RoomRewardHealDrop` or `RoomRewardMaxHealthDrop` (a future export) is treated the same.
+- At or below 45% HP (`SHOP_HOLD_HP`, the same line as the door rules' `low`), boons, Hermes, Poms, hammers and other named wares are skipped, so the Obols are kept. If HP is not shown, they are skipped too.
+- With 0 Obols nothing is walked to.
+- Each ware is pressed at most once per visit. Prices are not exported, so affordability is left to the game, which refuses a ware the hero cannot afford, or food at full HP. A refused ware is not pressed again.
+- After each purchase the next ware is decided on a fresh frame, so food that lifts HP above 45% re-enables boons.
+
+The A_Shop rooms still skip every ware. Enabling the same rule there is a lead decision and is not part of this change.
+
+Why 45%: the three low visits spent 150 each on a boon and entered Meg at 19, 41 and 94 of 150; all three died there. A boon does not restore HP. With the rule, those Obols stay for food or a Heart in this room, or for the Asphodel shops. Above 45% (53-94% in these visits) the hero has the HP to spend on power. A higher line would also hold Obols at 53% (frame 572681), where the Pom bought is a reasonable buy.
+
+Food cannot be identified from current exports, so the rule cannot guarantee food is bought before a boon when both are consumables; it only ensures every consumable is tried before any boon. A 25-Obol consumable that is not food (Darkness) can still be bought when low. That costs 25, against 150 for a boon.
+
+### Projection over the 12 visits
+
+This is a projection on the recorded entry frames, not a replay: the game was not run. Prices and effects come only from purchases the macro made (an Obol drop and the ware vanishing). A ware never bought has unknown price and contents. It is marked (?) and projected as not bought, so those rows are conditional. Food is projected as 40% of max HP, capped. The difference is against the state on leaving the pre-boss room.
+
+| Entry frame | Entry HP | Entry Obols | Wares on entry | Bought (price, HP after) | Meg entry HP, Obols | Rule presses, in order | Projected HP, Obols on leaving | Difference from actual leaving |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 60578 | 141/150 | 225 | StackUpgrade, consumable, consumable | StackUpgrade (100, 141/150); consumable (50, 150/150) | 150/150, 75 | consumable (50, heal), consumable (?), StackUpgrade (100) | 150/150, 75 if (?) not bought | HP +0, max HP +0, Obols +0 |
+| 92797 | 38/150 | 244 | AphroditeUpgrade, HermesUpgrade, consumable | AphroditeUpgrade (150, 38/150); consumable (25, 38/150) | 41/150, 69 | consumable (25) | 38/150, 219 | HP +0, max HP +0, Obols +150 |
+| 424143 | 107/150 | 223 | ArtemisUpgrade, HermesUpgrade, consumable | ArtemisUpgrade (150, 107/150); consumable (25, 107/150) | 110/150, 48 | consumable (25), ArtemisUpgrade (150), HermesUpgrade (?) | 107/150, 48 if (?) not bought | HP +0, max HP +0, Obols +0 |
+| 452090 | 54/150 | 114 | no shop (reward: StackUpgrade) | — | 57/150, 114 | — | — | — |
+| 464288 | 95/175 | 258 | no shop (reward: StackUpgrade) | — | 98/175, 258 | — | — | — |
+| 533941 | 16/150 | 220 | DionysusUpgrade, StackUpgrade, consumable | DionysusUpgrade (150, 16/150); consumable (25, 16/150) | 19/150, 45 | consumable (25) | 16/150, 195 | HP +0, max HP +0, Obols +150 |
+| 557120 | 60/175 | 265 | AresUpgrade, StackUpgrade, consumable | AresUpgrade (150, 60/175); StackUpgrade (100, 60/175) | 63/175, 15 | consumable (?) | 60/175, 265 if (?) not bought | HP +0, max HP +0, Obols +250 |
+| 572681 | 93/175 | 133 | DionysusUpgrade, StackUpgrade, consumable | StackUpgrade (100, 93/175) | 96/175, 33 | consumable (?), DionysusUpgrade (?), StackUpgrade (100) | 93/175, 33 if (?) not bought | HP +0, max HP +0, Obols +0 |
+| 602370 | 30/150 | 237 | no shop (reward: consumable) | — | 58/175, 237 | — | — | — |
+| 736431 | 63/150 | 223 | no shop (reward: PoseidonUpgrade) | — | 66/150, 223 | — | — | — |
+| 797977 | 31/150 | 261 | DionysusUpgrade, consumable, consumable | DionysusUpgrade (150, 31/150); consumable (50, 91/150) | 94/150, 61 | consumable (?), consumable (50, heal), DionysusUpgrade (150) | 91/150, 61 if (?) not bought | HP +0, max HP +0, Obols +0 |
+| 809116 | 52/150 | 256 | no shop (reward: consumable) | — | 80/175, 256 | — | — | — |
+
+Of the 7 shop visits, the rule changes 3, all at or below 45% HP (frames 92797, 533941 and 557120). They keep 150, 150 and 250 Obols, conditional on the unknown consumable at 557120. HP does not change in any visit, because no food was shown to be on offer in those three. The other four visits project to the same leaving state, conditional on the (?) wares. At frame 797977 the order changes: the consumables come before the boon. If the unknown ware 2000088 was a Heart, the hero would leave with more HP and max HP and no boon. That cannot be computed from the log. The projected effect is Obols kept at low HP, not HP; this is a small, safe change, not a fix for the Meg deaths.
+
+## Bridge export proposal (task 051)
+
+The minimum read-only bridge change that lets the buyer identify food and prices. This is a proposal; mod/ is not changed.
+
+| Field | Source |
 | --- | --- |
-| `id`, `x`, `y` | Live, rendered floor item using the existing pickup location. |
-| `kind` | Icon or shown label, classified as food, Centaur Heart, boon, hammer, or other. An unidentified bag remains unidentified. |
-| `price` | The actual Obol amount used by the drawn `Shop_ItemCost` label. Capture it when the game creates the label and track its visible lifetime. Static list prices do not cover alternate, free or modified offers. |
-| `usePrompt` | The live on-screen purchase prompt tied to that id, using the same prompt anchors as `Sections.interactables`. |
+| `id`, `x`, `y` | The existing pickup row. |
+| `kind` | The ware's object name, which matches the drawn icon, e.g. `RoomRewardHealDrop`, `RoomRewardMaxHealthDrop`, `StackUpgrade`, `WeaponUpgrade`. The mystery bag (`BlindBoxLoot`) stays unidentified, since its contents are not drawn. |
+| `cost` | `Cost` from `CurrentRun.CurrentRoom.Store.SpawnedStoreItems` (StoreScripts.lua:458), for live, unbought wares with `Cost > 0`. Price multipliers are applied before the label is drawn (Interactables.lua:963-979), so this is the drawn Obol price. |
 
-Join live rendered labels to the spawned object's drawn identity and the existing pickup rows. `UpdateCostText` can be called with `textExists = true` during money HUD refresh. That call recolours a label and should never mark an unseen item as newly displayed. Stop publishing a row once its label or object disappears, the item is bought, or the room changes. Keep any observer state under the bridge's save-ignore mechanism. Do not expose stock generation, pre-spawn offers, hidden bag contents, or internal purchase requirements. If a price in another currency is displayed, identify it explicitly or omit that offer from this Obol-only buyer.
-
-Once those observations are available, the macro can rank affordable known offers by food when low, then heart, then boon or hammer. It can walk to the id, confirm that item's prompt, send ordinary interact and wait for a fresh frame with visible evidence of a purchase such as the Obol change and the item's disappearance or upgrade menu. Close the loop with a fake shop that advances walk, prompt, press and purchase frames, including an unaffordable offer and a stale frame. The existing boon menu path can handle card choice.
+Leave out any ware priced in health (`HealthCost`), and anything not drawn (stock generation, offers not yet spawned, the bag's contents). No `usePrompt` is needed: walking to the ware and pressing interact already buys it, as live032 shows. With `kind` and `cost`, `ware_wanted` can buy food first when low and skip wares above the HUD Obols.
 
 ## Door projection
 
 This is a replay of independent decisions on recorded snapshots. Of 313 completed live032 exits with a choice snapshot, the parent and new policy agree on 312. At frame 26066, depth 4 `A_Combat24`, the hero had 64/125 HP, 33 Obols and one Death Defiance. The agent took the Athena boon. The new policy selects the Centaur Heart door. If the new room were cleared and the standard Heart collected, the nominal pickup would add 25 HP and 25 max HP, before modifiers. Holding the decision snapshot HP fixed solely to illustrate the pickup gives 89/150 versus 64/125. The alternate room and its combat were never observed. The projected HP at the next room or at the later depth 10 death is therefore unknown.
 
-The 55% Tartarus threshold includes the observed 51.2% decision and limits the adjustment to near half health. Between 45% and 55%, the heart's 15-point bonus raises its base 74 to 89, one above an attack or dash boon at 88 and one below a hammer at 90, before the existing adjustments for no Death Defiance or low max HP. At 45% or below the existing 24-point heart bonus remains in effect. Tartarus Story keeps its existing 14-point healing bonus across the same band, scoring 100 so demonstrated Sisyphus healing stays ahead. At frame 55924 this preserves the Story choice at 75/150 HP, followed by entry to the pre-boss room at 141/150. The 31 live029 and 92 live030 decisions produced no changes. Shop valuation remains at the current policy until the buyer is possible.
+The 55% Tartarus threshold includes the observed 51.2% decision and limits the adjustment to near half health. Between 45% and 55%, the heart's 15-point bonus raises its base 74 to 89, one above an attack or dash boon at 88 and one below a hammer at 90, before the existing adjustments for no Death Defiance or low max HP. At 45% or below the existing 24-point heart bonus remains in effect. Tartarus Story's 14-point bonus was widened to the same band: before, it applied only at 45% HP or less; now it applies at 55% or less. So between 45% and 55% HP a Tartarus Story door scores 100 instead of 86. It now beats an attack or dash boon boosted for an empty slot (88), and ties a hammer when the hero has none yet (90 + 10), where the nearer door wins. This keeps Sisyphus's healing ahead of the Heart's new 89 (tested in `tests/test_macro_rules.py`, Story against a boosted boon at 67-83 of 150 HP). At frame 55924 this preserves the Story choice at 75/150 HP, followed by entry to the pre-boss room at 141/150. The 31 live029 and 92 live030 decisions produced no changes. Shop door weights are unchanged (`SHOP_BUYER` stays False), because the A_Shop rooms still skip every ware.
 
 ## Measurement method
 
@@ -41,11 +83,13 @@ From this worktree, with `source_checkout` set to the main checkout holding the 
 git show 08722df:agent/macro/rules.py > /tmp/hades045_main_rules.py
 PYTHONPATH=. /opt/miniconda3/bin/conda run -n hades python tests/offline_hp_economy_replay.py \
   "$source_checkout" /tmp/hades045_main_rules.py live029.jsonl live030.jsonl live032.jsonl
+PYTHONPATH=. /opt/miniconda3/bin/conda run -n hades python tests/offline_preboss_shop_projection.py \
+  "$source_checkout/runtime/logs/live032.jsonl"
 ```
 
 The replay streams JSONL and retains visit summaries. It uses the first observed HUD HP and Obols in each room, which can be after room-entry effects or mid-room when a recording starts there. It joins `runs/*/episodes.jsonl` for the three logs through their sibling `meta.json`, room, depth and UTC end time. All matching episode records joined. It also counts a bridge terminal `hero_died` without an episode, and counts a Meg room even if the combat did not end in death. The bridge can show 0 HP during a Death Defiance, so zero-HP frames alone are insufficient.
 
-Door history uses lit icons from the last recorded in-room frame before departure. The taken door is inferred from the single lit exit or the nearest lit door at the end of the approach within 260 units. The bridge leave event does not carry a door id. The replay also scores the first frame with a lit exit, no overlay and no blocking pickup, a proxy for the actual decision time. Parent scores matched all 436 inferred departures. A question mark marks an unknown icon or missing departure observation. Histories start at the first room available for that attempt. For space the table shortens `RoomRewardMaxHealthDrop` to **Heart**, `RoomRewardHealDrop` to **Heal**, and strips the `RoomReward` prefix from other basic rewards.
+Entry HP and Obols are the first HUD values in the room. For a Meg row the Obols are what was left after any pre-boss purchases. Door history uses lit icons from the last recorded in-room frame before departure. The taken door is inferred from the single lit exit or the nearest lit door at the end of the approach within 260 units. The bridge leave event does not carry a door id. The replay also scores the first frame with a lit exit, no overlay and no blocking pickup, a proxy for the actual decision time. Parent scores matched all 436 inferred departures. A question mark marks an unknown icon or missing departure observation. Histories start at the first room available for that attempt. For space the table shortens `RoomRewardMaxHealthDrop` to **Heart**, `RoomRewardHealDrop` to **Heal**, and strips the `RoomReward` prefix from other basic rewards.
 
 ## Measurement table
 
