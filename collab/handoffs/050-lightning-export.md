@@ -1,0 +1,48 @@
+# 050: Export Meg's lightning strike warnings from the mod
+Status: OPEN
+Owner: Codex (GPT-6.2 Sol, medium)
+
+## Goal
+The bridge observation shows where Meg's HarpyLightning strikes will land, as soon as their warnings are drawn on the floor and for as long as they stay visible. The policy (041 follow-up) can then step out of them.
+
+## Context
+- **Why:** HarpyLightning did 428 of the 1,163 damage taken across 12 live032 Meg fights, the largest share (handoff 041). Codex found that the policy sees neither the lightning pose nor the strike markers (041 Report, branch `t3/meg-heuristic-improvements`, commit ed29bc1).
+- **Game data, as cited in that Report:**
+  - `HarpyLightning` uses `FuryLightning` as its fire animation (`Scripts/WeaponData.lua:6186`).
+  - The 0.5 s pre-attack has no pose.
+  - The strike warning is the `FuryHellfirePreviewDecalDark` projectile graphic, with a 0.75 s fuse and a 300 by 150 damage ellipse (`Game/Projectiles/EnemyProjectiles.sjson:6983`).
+  - `ProcessAttackSlots` snapshots the target and randomly omits slots before firing (`Scripts/EnemyAI.lua:2462`).
+- **The mod today:** `mod/AgentBridge.lua` registers pre-attack poses and warnings for active enemies (around line 885). Named shot rows go into `info.shots`, for logging only (around line 292).
+- **Rule 5:** the warning decals are drawn on screen, so their centres, size and remaining visible time are visible information. Which slots were omitted *before* the decals appear is RNG and is hidden: export only decals that exist. The attack's internal timers are hidden too; the decal's own lifetime from its appearance is fine. When unsure, ask the lead.
+- **Rule 4:** the mod stays read-only. It must not change gameplay, damage, drops, RNG or difficulty. Hooks must observe, never alter. `mod/uninstall.sh` must still reverse everything.
+- **Rule 8:** any new global table must be listed in `SaveIgnores`.
+
+## What to do
+- Find a read-only way to see the warning projectiles or decals while they exist. Options include:
+  - wrapping the function that creates them, calling the original unchanged;
+  - an existing projectile or obstacle query;
+  - the `ProcessAttackSlots` path, if a hook there sees only the slots actually fired.
+
+  Cite the game code you rely on.
+- Export them in the observation, for example `obs["groundWarnings"]` with rows such as `{"kind": "HarpyLightning", "x", "y", "rx", "ry", "age"}`, in world coordinates. Prune each row when its decal disappears or its fuse ends.
+- Keep the existing observation fields unchanged. The Python side passes raw observations through: check agent/env and the bridge client for any schema or whitelist that needs the new key, without changing obs layout v4.
+- Do the same for any other drawn floor warning the hooks catch along the way, if it is cheap, and list each one. Lightning is the requirement.
+
+## Scope
+- **May edit:** mod/AgentBridge.lua, mod/test_bridge_mod.py (and other mod tests), the bridge client and env parsing in agent/env/ only if the new key needs plumbing, tests/, docs/knowledge/ (a note on the export).
+- **Must not touch:** agent/policy/ (a parallel task is editing heuristic.py), agent/macro/ (a parallel task, 045), scripts/run_agent.py, collab/STATUS.md, AGENTS.md.
+- **Hard rules:**
+  - Do not launch the game, install the mod or drive the game. The lead will verify it live later.
+  - Work in your own worktree and branch.
+  - Never commit runtime/, runs/ or backups/, or game files.
+  - No home paths in committed files.
+  - Quote game scripts only as short cited excerpts.
+
+## Acceptance criteria
+- **The hook:** described with citations, read-only, with a short argument that it cannot alter gameplay.
+- **Tests:** the existing mod tests (mod/test_bridge_mod.py) are extended so that the Lua around the new hook is checked statically, in the same way the current tests check the mod. Include a test that the export never runs with a hidden source, for example slots that never received a decal.
+- **Checks:** run `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests mod` and `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`; both must be clean.
+- **Live check plan:** a short plan for the lead's next live session, covering what to look for in the log to confirm that rows appear in the Meg fight and match the strikes.
+
+## Report
+(Codex fills in.)
