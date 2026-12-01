@@ -726,11 +726,27 @@ class Navigator:
                 # detouring: a replacement heading would bypass the trap, lava
                 # and pit checks (review of a0e4f13). The policy re-decides on
                 # the next decision and a blast lasts moments.
-                dx, dy = combat_direction(applied - 1)
-                end = position[0] + dx * COMBAT_GUARD_STEP, position[1] + dy * COMBAT_GUARD_STEP
-                if not planner.RoomGrid.zones_clear(position, end, list(planner.fuse_zones(obs)),
-                                                    escape=True, tight=True):
-                    applied = 0
+                fuse_zones = list(planner.fuse_zones(obs))
+
+                def fuse_clear(move):
+                    dx, dy = combat_direction(move - 1)
+                    end = position[0] + dx * COMBAT_GUARD_STEP, position[1] + dy * COMBAT_GUARD_STEP
+                    return planner.RoomGrid.zones_clear(position, end, fuse_zones, escape=True, tight=True)
+
+                if fuse_zones and not fuse_clear(applied):
+                    plates = [(tx, ty, radius - GUARD_MARGIN) for tx, ty, radius in walkgraph.trap_zones(obs)]
+                    if any(math.dist(position, (tx, ty)) <= radius for tx, ty, radius in plates):
+                        # Standing on an armed plate: never freeze there
+                        # (Claude review of a0e4f13). Step off by the shared
+                        # rule among the fuse-clear headings; if none clears
+                        # the blast, keep the way off the plate.
+                        order = [(applied - 1 + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2, 3, -3, 4)
+                                 if fuse_clear((applied - 1 + turn) % AIM_SECTORS + 1)]
+                        if order:
+                            applied = walkgraph.step_off(position, plates, order, COMBAT_GUARD_STEP,
+                                                         self._exit_state, last_step) + 1
+                    else:
+                        applied = 0
         else:
             self._exit_state.clear()  # a dash moves him far: a kept way out no longer applies (review 028)
         if lava is not None and applied:

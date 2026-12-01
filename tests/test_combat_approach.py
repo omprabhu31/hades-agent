@@ -865,3 +865,15 @@ def test_navigator_stops_any_walk_into_a_lit_blast():
     assert int(nav.adjust(action, obs, paused=True)[0]) == 0
     away = np.array([5, IDLE, 0])
     assert int(Navigator({}, {}).adjust(away, obs)[0]) == 5
+
+
+
+def test_navigator_steps_off_a_plate_away_from_a_lit_blast():
+    # Claude review of a0e4f13: on an armed plate with a lit urn nearby, a
+    # blocked heading must not leave the hero standing on the plate.
+    obs = {"hero": {"x": -80, "y": -40}, "room": {"name": "TestRoom"},
+           "traps": [{"name": "SpikeTrap", "x": 0, "y": 0}],
+           "breakables": [{"name": "BlastCubeFused", "fusing": True, "x": -375, "y": -100}]}
+    for intent in range(1, 9):
+        move = int(Navigator({}, {}).adjust(np.array([intent, IDLE, 0]), obs)[0])
+        assert move, intent  # never stands on the plate
