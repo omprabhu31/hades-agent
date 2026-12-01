@@ -877,3 +877,18 @@ def test_navigator_steps_off_a_plate_away_from_a_lit_blast():
     for intent in range(1, 9):
         move = int(Navigator({}, {}).adjust(np.array([intent, IDLE, 0]), obs)[0])
         assert move, intent  # never stands on the plate
+
+
+
+def test_navigator_plate_escape_prefers_the_policy_request_when_it_clears_the_blast():
+    # Fresh Codex review of 8687336: on a plate with a saved exit east and an
+    # urn lit to the east, the clear westward request must win over a
+    # step-off that could head into unmapped hazards.
+    nav = Navigator({}, {})
+    obs = {"hero": {"x": 0, "y": 0}, "room": {"name": "TestRoom"},
+           "traps": [{"name": "SpikeTrap", "x": 0, "y": 0}]}
+    east = np.array([1, IDLE, 0])
+    nav.adjust(east, obs, paused=True)  # leaves a saved way off eastwards
+    obs["breakables"] = [{"name": "BlastCubeFused", "fusing": True, "x": 380, "y": 0}]
+    west = np.array([5, IDLE, 0])
+    assert int(nav.adjust(west, obs, paused=True)[0]) == 5

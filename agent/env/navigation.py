@@ -740,9 +740,16 @@ class Navigator:
                         # (Claude review of a0e4f13). Step off by the shared
                         # rule among the fuse-clear headings; if none clears
                         # the blast, keep the way off the plate.
-                        order = [(applied - 1 + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2, 3, -3, 4)
-                                 if fuse_clear((applied - 1 + turn) % AIM_SECTORS + 1)]
+                        # The policy's own request first when it clears the
+                        # blast: it carries the policy's terrain, pit and lava
+                        # checks, which a saved trap exit does not (fresh Codex
+                        # review of 8687336: the saved exit east was vetoed and
+                        # step_off then chose north into a mapped pit).
+                        base = intent if intent and fuse_clear(intent) else applied
+                        order = [(base - 1 + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2, 3, -3, 4)
+                                 if fuse_clear((base - 1 + turn) % AIM_SECTORS + 1)]
                         if order:
+                            self._exit_state.clear()  # the vetoed saved exit no longer applies
                             applied = walkgraph.step_off(position, plates, order, COMBAT_GUARD_STEP,
                                                          self._exit_state, last_step) + 1
                     else:
