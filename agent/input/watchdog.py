@@ -35,14 +35,18 @@ INPUT_FIRES = frozenset({"RushWeapon", "RamWeapon", "RushWeaponGilgamesh"})
 # The cast. UnloadAmmoThread (Powers.lua) also fires it from the hero when a
 # Beowulf-loaded shield hits, after the press that threw or rushed, so a cast
 # fire answers only a window that requested a cast (review round 4).
-CAST_FIRE = "RangedWeapon"
+# The Hera and Beowulf aspects swap the cast press to a loading weapon
+# (LoadAmmoApplicator, SelfLoadAmmoApplicator; TraitData.lua), which fires
+# from the hero on that press (review round 5).
+CAST_FIRES = frozenset({"RangedWeapon", "LoadAmmoApplicator", "SelfLoadAmmoApplicator"})
 # Fires each Infernal Arm makes from an attack, special or dash-strike press:
 # its WeaponSets.lua HeroWeaponSets variants plus add-ons that fire with one
 # of them (TraitData.lua AddOnFireWeapons, PlayerWeapons.sjson AddOnFire and
 # SwapOnFire, Powers.lua OnWeaponFired/OnWeaponCharge functions). Left out
 # as automatic: SpearThrowImmolation (SpearImmolationThread, on a timer),
 # SpearWeaponThrowInvisibleReturn (RemoveSpearBase cleanup),
-# GunBombImmolation (every 0.5 s while a Lucifer bomb lives),
+# GunBombImmolation (every 0.5 s while a Lucifer bomb lives), GunBombWeapon
+# (fired from the hero by GunBombDetonate when a bomb dies; review round 5),
 # FistDetonationWeapon (a delayed Maim detonation), FistKillNova,
 # FistKillBuff, GunReloadSelf, ShieldRevengeEmpower, ShieldBarrier and
 # ShieldThrowEmpowerApplicator (on a bounce). Names that appear only in
@@ -69,7 +73,7 @@ WEAPON_FIRES = {
                    "FistNovaWave",         # AddOnFire of the special (FistSpecialWaveTrait)
                    "FistSpecialMiniDash",  # special fired (FistTeleportSpecialTrait)
                    "FistSpecialVacuum"),   # special charge (CheckVacuumNearbyEnemy)
-    "GunWeapon": ("GunWeapon", "GunGrenadeToss", "GunBombWeapon", "GunWeaponDash", "SniperGunWeapon",
+    "GunWeapon": ("GunWeapon", "GunGrenadeToss", "GunWeaponDash", "SniperGunWeapon",
                   "SniperGunWeaponDash",
                   "GunSlowWeapon", "GunVulnerabilityWeapon"),  # AddOnFire of the grenade (GunSlowGrenade)
 }
@@ -155,7 +159,10 @@ class CombatInputWatchdog:
         # A press the HUD shows cannot fire (no cast ammo, no call pip) gets
         # no visible response, so it does not challenge the input path.
         self._pressed |= bool(_usable(buttons - previous_buttons, sample))
-        self._cast |= "cast" in _usable(buttons & {"cast"}, sample)
+        # Only a fresh press asks for a cast fire. A cast held across
+        # decisions does not, or a delayed Beowulf unload after a later
+        # window opened would answer it (review round 5).
+        self._cast |= "cast" in _usable((buttons - previous_buttons) & {"cast"}, sample)
         # An attack held on an arm that repeats while held asks for a fire on
         # every swing, so it challenges the input path again after each
         # response (review round 3: holding one heading and the attack after
@@ -293,7 +300,7 @@ def _sample(message):
     ledger = (message.data.get("info") or {}).get("heroFires") or ()
     rows = [row for row in ledger if row.get("id") is not None]
     fires = (max((row["id"] for row in rows if _input_fire(row.get("weapon"), equipped)), default=None),
-             max((row["id"] for row in rows if row.get("weapon") == CAST_FIRE), default=None))
+             max((row["id"] for row in rows if row.get("weapon") in CAST_FIRES), default=None))
     enemies = {row["id"]: (row["x"], row["y"]) for row in obs.get("enemies") or ()
                if all(row.get(field) is not None for field in ("id", "x", "y"))}
     shown = obs.get("hud") is not False

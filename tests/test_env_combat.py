@@ -706,6 +706,8 @@ def test_combat_input_watchdog_does_not_count_a_held_charge_attack(harness):
     ("ShieldBarrier", "ShieldWeapon"),
     # A Beowulf unload fires the cast from the hero with no cast press.
     ("RangedWeapon", "ShieldWeapon"),
+    # Review round 5: GunBombDetonate fires it from the hero when a bomb dies.
+    ("GunBombWeapon", "GunWeapon"),
 ])
 def test_combat_input_watchdog_ignores_automatic_fires(harness, weapon, equipped):
     # Codex review round 3: fires the hero makes with no input (falling
@@ -732,6 +734,8 @@ def test_combat_input_watchdog_ignores_automatic_fires(harness, weapon, equipped
     # Review round 4: input fires missing from round 3.
     ("RushWeaponGilgamesh", "FistWeapon", "attack"), ("NPC_Thanatos_01_Assist", "SwordWeapon", "attack"),
     ("SpearRushWeapon", "SpearWeapon", "special"), ("FistNovaWave", "FistWeapon", "special"),
+    # Review round 5: the Hera and Beowulf aspects' cast press loads ammo.
+    ("LoadAmmoApplicator", "BowWeapon", "cast"), ("SelfLoadAmmoApplicator", "ShieldWeapon", "cast"),
 ])
 def test_combat_input_watchdog_counts_input_driven_fires(harness, weapon, equipped, button):
     bridge, controller, _ = harness
@@ -745,6 +749,31 @@ def test_combat_input_watchdog_counts_input_driven_fires(harness, weapon, equipp
                              hero={"weapon": equipped},
                              ledger=lambda frame: {"heroFires": [{"id": frame // 10, "weapon": weapon}]})
     assert stops == [] and _recovery(events) == []
+
+
+def test_combat_input_watchdog_held_cast_does_not_let_a_delayed_unload_answer():
+    # Codex review round 5: a cast held from the start kept asking for a cast
+    # fire after a shield throw had answered the window, so a later Beowulf
+    # unload (RangedWeapon, no cast press) erased the stall evidence and put
+    # the re-sync back from 53 to 91.
+    def run(unload):
+        bridge, controller = FakeBridge(), FakeController()
+        events = []
+
+        def ledger(frame):
+            rows = [{"id": 1, "weapon": "ShieldThrow"}] if frame >= 3 else []
+            if unload and frame >= 41:
+                rows.append({"id": 2, "weapon": "RangedWeapon"})
+            return {"heroFires": rows}
+
+        def decide(frame):
+            return Action("right" if frame % 12 < 6 else "left", buttons=frozenset({"cast"}))
+
+        _frozen_hero_run(bridge, _recovery_watchdog(controller, events), decide,
+                         hero={"weapon": "ShieldWeapon", "castAmmo": 1}, ledger=ledger)
+        return _recovery(events)[0]
+
+    assert run(unload=True) == run(unload=False)
 
 
 def test_combat_input_watchdog_resync_replays_only_the_current_request(harness):

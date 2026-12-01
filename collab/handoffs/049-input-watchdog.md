@@ -264,3 +264,17 @@ Claude (Opus 5.5). Addresses the fresh Codex and Claude reviews of 4c329f3. No g
 - The shield Bull Rush released by a re-sync's `release_all` (item 1).
 - Live Quartz recovery and forced activation are unverified.
 - The live030 107652 question from round 2 still stands.
+
+### Review fixes (round 5, lead)
+A fresh Codex review of a711e3b found three issues. The lead (Claude) fixed them.
+
+- **Lucifer bomb.** `GunBombWeapon` has been removed from the gun's response list. `GunBombDetonate` fires it from the hero when a bomb dies, so it could log `recovered` during a freeze.
+- **Held cast.** A cast fire now answers a window only after a *fresh* usable cast press. A cast held across decisions no longer lets a delayed Beowulf unload (`RangedWeapon`) clear the stall evidence.
+- **Cast loading.** `LoadAmmoApplicator` (Hera) and `SelfLoadAmmoApplicator` (Beowulf) now count as cast fires. These aspects swap the cast press to them (TraitData.lua).
+
+**Tests.** There are four new test cases:
+- `GunBombWeapon` is ignored;
+- two load-applicator cases count as responses;
+- with cast held, a delayed unload does not move the re-sync.
+
+All four fail on a711e3b. The suite gives 801 passed, 13 skipped, 1 xfailed, and pyflakes is clean.
