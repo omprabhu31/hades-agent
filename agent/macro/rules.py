@@ -143,6 +143,10 @@ def door_score(door: dict, obs: dict) -> int:
     hero = obs.get("hero") or {}
     hp = _hp_fraction(hero)
     low = hp is not None and hp <= 0.45
+    biome = (obs.get("room") or {}).get("biome")
+    # Near half health in Tartarus, secure the extra HP before heading into
+    # the later fights. Keep the existing emergency scores at 45% or less.
+    tartarus_buffer = biome == "Tartarus" and hp is not None and hp <= 0.55
     depleted = hero.get("lastStands") == 0
     money = hero.get("money")
     tray = hero.get("traits")
@@ -150,7 +154,10 @@ def door_score(door: dict, obs: dict) -> int:
 
     if reward == "RoomRewardMaxHealthDrop":
         small_health_pool = hero.get("maxHp") is not None and hero["maxHp"] < 100
-        return base + 24 * low + 8 * depleted + 8 * small_health_pool
+        # 89 beats an attack or dash boon (88) without beating a hammer (90)
+        # when the hero still has Death Defiance and at least 100 max HP.
+        bonus = 24 if low else 15 * tartarus_buffer
+        return base + bonus + 8 * depleted + 8 * small_health_pool
     if reward == "RoomRewardHealDrop":
         return base + 95 * low
     if reward == "RoomRewardMoneyDrop":
@@ -178,8 +185,7 @@ def door_score(door: dict, obs: dict) -> int:
         if god in _ATTACK_GODS and ("Melee" not in slots or god == "AthenaUpgrade" and "Rush" not in slots):
             return base + 20
     if reward == "Story":
-        biome = (obs.get("room") or {}).get("biome")
-        if biome == "Tartarus" and low:
+        if tartarus_buffer:
             return base + 14
         if biome == "Elysium" and (low or depleted):
             return base + 20

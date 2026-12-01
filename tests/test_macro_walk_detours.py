@@ -2642,3 +2642,38 @@ def test_walk_holds_back_from_a_mapped_river_with_frames_in_flight(monkeypatch):
     macro._geometry_view = lambda obs: (grid, None)
     assert not macro.walk_to(700, 0, radius=30, timeout=1)
     assert 25 < max(x for _, x, _ in state["trail"]) < 170
+
+
+@pytest.mark.parametrize(("hp", "other_reward", "expected"), [
+    (64, "Boon", "RoomRewardMaxHealthDrop"),
+    (70, "Boon", "Boon"),
+    (64, "Story", "Story"),
+])
+def test_tartarus_door_approach_commits_to_survival_choice(monkeypatch, hp, other_reward, expected):
+    macro = Macro(None, None, None)
+    obs = {
+        "room": {"name": "A_Combat24", "depth": 4, "biome": "Tartarus"},
+        "hero": {"x": 0, "y": 0, "hp": hp, "maxHp": 125, "lastStands": 1,
+                 "money": 150, "traits": []},
+        "doors": [
+            {"id": 1, "x": 700, "y": 0, "lit": True, "reward": "RoomRewardMaxHealthDrop"},
+            {"id": 2, "x": 300, "y": 0, "lit": True, "reward": other_reward, "god": "AthenaUpgrade"},
+            {"id": 3, "x": 200, "y": 0, "lit": True, "reward": "Shop"},
+        ],
+    }
+    macro.obs = lambda: obs
+    monkeypatch.setattr(macro, "_walk_geometry", lambda *args, **kwargs: False)
+
+    def walk(x, y, **kwargs):
+        obs["hero"].update(x=x, y=y)
+        return True
+
+    def interact():
+        reached = next(door for door in obs["doors"] if door["x"] == obs["hero"]["x"])
+        obs["room"] = {"name": "A_Combat13", "depth": 5, "reward": reached["reward"]}
+        obs["doors"] = []
+
+    monkeypatch.setattr(macro, "walk_to", walk)
+    monkeypatch.setattr(macro, "interact", interact)
+    assert macro.take_door()["reward"] == expected
+    assert obs["room"]["reward"] == expected
