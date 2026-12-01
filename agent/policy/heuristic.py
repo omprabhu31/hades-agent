@@ -1807,6 +1807,22 @@ class HeuristicPolicy:
         self.reflex_movement = bool(self._adjacent_turn_move)
         return self._adjacent_turn_move
 
+    def _guarded_heading(self, obs, position, preferred, fuses) -> int:
+        """The heading nearest `preferred` whose guard-length pulse stays out
+        of lit fuse blasts and armed traps; 0 when none does. The fallback
+        walk is not paused, so the navigator would not check lit fuses
+        (fresh Codex review of 3bc6a4f: it walked into a lit blast)."""
+        if not preferred or position is None:
+            return preferred
+        zones = walkgraph.trap_zones(obs)
+        for turn in (0, 1, -1, 2, -2, 3, -3, 4):
+            move = (preferred - 1 + turn) % AIM_SECTORS + 1
+            dx, dy = combat_direction(move - 1)
+            end = position[0] + dx * COMBAT_GUARD_STEP, position[1] + dy * COMBAT_GUARD_STEP
+            if _beam_step_clear(position, end, zones, fuses):
+                return move
+        return 0
+
     def _step_around_adjacent_fuse(self, obs, position, target, targets, fuses, aim, wave_reach) -> int:
         key = _room_visit(obs), target[3].get("id"), target[3].get("name"), aim
         if self._adjacent_turn_key is None or key[:3] != self._adjacent_turn_key[:3]:
@@ -2045,7 +2061,7 @@ class HeuristicPolicy:
                 )
                 if movement:
                     return movement, IDLE, aim
-                movement = toward
+                movement = self._guarded_heading(obs, position, toward, fuses)
             elif movement == 0 and facing_target:
                 # The swing would light an urn: step sideways to a new angle
                 # instead of standing idle in front of the target (review).

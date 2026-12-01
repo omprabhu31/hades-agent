@@ -831,3 +831,21 @@ def test_live032_spawner_route_respects_plate_and_terrain(stride, frames, monkey
         if not frames:
             break
     assert not frames
+
+
+def test_fallback_walk_avoids_a_lit_fuse_blast(monkeypatch):
+    # Fresh Codex review of 3bc6a4f: with the swing vetoed by an unlit urn and
+    # no qualifying detour, the fallback walked east into a lit blast (the
+    # navigator checks lit fuses only for paused movement).
+    obs = adjacent_scene(monkeypatch)
+    grid = planner.load(obs["room"]["name"])
+    monkeypatch.setattr(grid, "terrain_step_clear", lambda *_args: False)
+    policy = HeuristicPolicy()
+    obs["hero"]["angle"] = 180
+    obs["enemies"][0].update(x=220, firedAgo=0.12)
+    obs["breakables"] = [{"name": "BlastCubeFused", "x": 100, "y": 0, "fusing": False},
+                         {"name": "BlastCubeFused", "x": 450, "y": 0, "fusing": True}]
+    moves = [int(policy.act(obs)[0]) for _ in range(10)]
+    # The first decision is the ordinary approach walk (unchanged from main);
+    # every fallback after the vetoed swing must keep out of the lit blast.
+    assert 1 not in moves[1:]
