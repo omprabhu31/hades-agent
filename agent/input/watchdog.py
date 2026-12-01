@@ -21,7 +21,37 @@ MAX_GAP_FRAMES = 10  # A skipped transition or long observation gap breaks the e
 # within two frames.
 POSE_TOLERANCE = 8.0
 COMBAT_BUTTONS = frozenset({"attack", "special", "cast", "dash", "call"})
-AUTOMATIC_FIRES = frozenset({"DeathDefiance", "LastStandMetaUpgradeShield"})
+# Only fires that a button press causes are a response. The hero's fire ledger
+# also holds automatic fires with no input: RubbleFall (RoomPresentation.lua
+# fires it from the hero), Death Defiance's LastStandMetaUpgradeShield,
+# HeroTouchdown, AresKillBuff, DeathAreaWeakenAphrodite, EncounterStartBuff,
+# and boon add-ons such as ChainLightning (on damage). An allow-list keeps a
+# new automatic fire from masking a freeze. Cast is RangedWeapon, dash
+# RushWeapon (RamWeapon with a keepsake) (WeaponSets.lua HeroRushWeapons,
+# HeroRangedWeapons), and a call is a god's *ShoutWeapon.
+INPUT_FIRES = frozenset({"RangedWeapon", "RushWeapon", "RamWeapon"})
+# Attack, special and dash-strike variants of each Infernal Arm
+# (WeaponSets.lua HeroWeaponSets). Names that start with the arm's stem
+# (SwordWeaponArthur, SwordThrustWave) also come from its attack or special.
+WEAPON_FIRES = {
+    "SwordWeapon": ("SwordWeapon2", "SwordWeapon3", "SwordParry", "SwordWeaponDash", "SwordWeaponWave"),
+    "SpearWeapon": ("SpearWeapon2", "SpearWeapon3", "SpearWeaponSpin", "SpearWeaponSpin2", "SpearWeaponSpin3",
+                    "SpearWeaponThrow", "SpearThrowImmolation", "SpearWeaponDash", "SpearWeaponThrowReturn",
+                    "SpearWeaponThrowInvisibleReturn"),
+    "ShieldWeapon": ("ShieldWeaponRush", "ShieldThrow", "ShieldWeaponDash", "ChaosShieldThrow", "ShieldThrowDash"),
+    "BowWeapon": ("BowSplitShot", "BowWeaponDash", "ChargeBowWeapon1", "MaxChargeBowWeapon", "BowWeapon2"),
+    "FistWeapon": ("FistWeapon2", "FistWeapon3", "FistWeapon4", "FistWeapon5", "FistWeaponSpecial",
+                   "FistWeaponDash", "FistWeaponSpecialDash", "FistWeaponLandAreaAttack"),
+    "GunWeapon": ("GunGrenadeToss", "GunBombWeapon", "GunWeaponDash", "SniperGunWeapon", "SniperGunWeaponDash"),
+}
+# Arms whose attack fires again and again while the button stays held, so a
+# held attack keeps asking for a visible response. PlayerWeapons.sjson marks
+# Shield, Fist and Gun FullyAutomatic without FireOnRelease. The sword is
+# included on the lead's account that its combo repeats while held (its
+# sjson entry says FullyAutomatic = false; unverified live, see handoff 049).
+# Bow and Spear charge while held and fire on release or only after a charge,
+# so holding them is not a request for a fire.
+REPEATS_WHEN_HELD = frozenset({"SwordWeapon", "ShieldWeapon", "FistWeapon", "GunWeapon"})
 
 
 class CombatInputWatchdog:
@@ -37,6 +67,7 @@ class CombatInputWatchdog:
         self._stage = 0
         self._action = None
         self._previous = None
+        self._held_attack = False
         self._clear_window()
 
     def _clear_window(self):
@@ -60,6 +91,7 @@ class CombatInputWatchdog:
             return
         buttons = action.buttons & COMBAT_BUTTONS
         if not (action.movement or buttons):
+            self._held_attack = False  # applying it released the attack
             # A neutral decision asks for nothing, so it is neither evidence
             # nor a response; the window and any recovery stage carry on
             # (review: resetting here let a policy that idles between
@@ -74,8 +106,15 @@ class CombatInputWatchdog:
         # A press the HUD shows cannot fire (no cast ammo, no call pip) gets
         # no visible response, so it does not challenge the input path.
         self._pressed |= bool(_usable(buttons - previous_buttons, sample))
-        if self._challenged_at is None and (self._pressed or len(self._directions) > 1):
+        # An attack held on an arm that repeats while held asks for a fire on
+        # every swing, so it challenges the input path again after each
+        # response (review round 3: holding one heading and the attack after
+        # a first response never challenged, so a freeze was missed).
+        held = "attack" in buttons and sample[7] in REPEATS_WHEN_HELD
+        if self._challenged_at is None and (self._pressed or len(self._directions) > 1
+                                            or held and self._held_attack):
             self._challenged_at = frame
+        self._held_attack = held
         self._action = action
         if self._previous is None:
             self._previous = sample
@@ -86,12 +125,20 @@ class CombatInputWatchdog:
         previous = self._previous
         if previous is None:
             return None  # nothing requested since the last reset or refocus
-        if sample is None or not _continuous(previous, sample):
-            self.reset()
+        if sample is None or previous[1] != sample[1] or sample[0] < previous[0]:
+            self.reset()  # a hidden scene or another room starts afresh
             return None
-        frame, room, pose, fire, enemies, hp, _ = sample
-        _, _, _, old_fire, old_enemies, old_hp, _ = previous
         self._previous = sample
+        if sample[0] - previous[0] > MAX_GAP_FRAMES:
+            # A long gap in the same fight breaks the evidence, but not the
+            # recovery already under way (review round 3): the next request
+            # opens a new window at the current stage.
+            self._clear_window()
+            return None
+        if self._since is None:
+            return None  # nothing requested since the gap
+        frame, room, pose, fire, enemies, hp, _, _ = sample
+        _, _, _, old_fire, old_enemies, old_hp, _, _ = previous
         if _moved(self._anchor, pose) or (fire is not None and (old_fire is None or fire > old_fire)):
             if self._stage:
                 self.log("recovered", frame=frame, room=room)
@@ -101,10 +148,13 @@ class CombatInputWatchdog:
             if self._action.movement:
                 self._directions.add(self._action.movement)
             return None
-        # Some enemies attack from a fixed position once in range.
-        self._world_active |= (hp is not None and old_hp is not None and hp < old_hp
-                               or any(enemy in old_enemies and old_enemies[enemy] != xy
-                                      for enemy, xy in enemies.items()))
+        # Some enemies attack from a fixed position once in range. A recovery
+        # stage was entered on this evidence, so it carries over to the later
+        # stages; otherwise one hit against stationary enemies could start a
+        # re-sync that never escalates (review round 3).
+        self._world_active |= bool(self._stage) or (
+            hp is not None and old_hp is not None and hp < old_hp
+            or any(enemy in old_enemies and old_enemies[enemy] != xy for enemy, xy in enemies.items()))
         # Holding one heading into a wall can leave the hero facing that way.
         # A new combat press or a second requested heading makes this a probe
         # of input response, even if movement in the first heading was blocked.
@@ -122,6 +172,10 @@ class CombatInputWatchdog:
             self._clear_window()
             self.send(action, message, event="resync_action")
         elif self._stage == 1:
+            # Forced activation would undo a human who switched away from
+            # Hades since the last apply, so their override is checked first
+            # and raises InputStopped like any other (review round 3).
+            self.controller.ensure_safe()
             try:
                 target = self.focus()
             except InputStopped as exc:
@@ -158,10 +212,6 @@ def _usable(buttons, sample):
     return buttons
 
 
-def _continuous(previous, sample):
-    return previous[1] == sample[1] and 0 <= sample[0] - previous[0] <= MAX_GAP_FRAMES
-
-
 def _sample(message):
     obs = message.data.get("obs") or {}
     room = obs.get("room") or {}
@@ -171,11 +221,13 @@ def _sample(message):
             or obs.get("loading") or obs.get("screens") or obs.get("boonMenu")
             or obs.get("screen") not in (None, "InGameUI") or None in pose):
         return None
-    # Weapon activations are visible outcomes. The rolling ledger provides
-    # their IDs, so an expired entry or an automatic revive is not a response.
+    # Weapon activations are visible outcomes. `fire` is the newest ID in the
+    # rolling ledger among input-driven fires, so an expired entry or an
+    # automatic fire is not a response.
+    equipped = hero.get("weapon")
     fires = (message.data.get("info") or {}).get("heroFires") or ()
     fire = max((row["id"] for row in fires if row.get("id") is not None
-                and row.get("weapon") not in AUTOMATIC_FIRES), default=None)
+                and _input_fire(row.get("weapon"), equipped)), default=None)
     enemies = {row["id"]: (row["x"], row["y"]) for row in obs.get("enemies") or ()
                if all(row.get(field) is not None for field in ("id", "x", "y"))}
     shown = obs.get("hud") is not False
@@ -183,4 +235,15 @@ def _sample(message):
     # Ammo and call pips as the HUD draws them; unknown when it is hidden.
     ammo = {"cast": hero.get("castAmmo") if shown else None,
             "call": hero.get("callPips") if shown else None}
-    return message.frame, (room.get("name"), room.get("depth")), pose, fire, enemies, hp, ammo
+    return message.frame, (room.get("name"), room.get("depth")), pose, fire, enemies, hp, ammo, equipped
+
+
+def _input_fire(name, equipped):
+    if not isinstance(name, str):
+        return False
+    if name in INPUT_FIRES or name.endswith("ShoutWeapon"):
+        return True
+    # Unknown equipped arm: accept any arm's fires rather than miss a response.
+    arms = (equipped,) if equipped in WEAPON_FIRES else tuple(WEAPON_FIRES)
+    return any(name == arm or name in WEAPON_FIRES[arm] or name.startswith(arm.removesuffix("Weapon"))
+               for arm in arms)

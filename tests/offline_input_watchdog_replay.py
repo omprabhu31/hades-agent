@@ -23,6 +23,9 @@ class ReplayController:
     def release_all(self):
         pass
 
+    def ensure_safe(self):
+        pass
+
 
 def replay(path, first, last):
     policy = UnstickPolicy(HeuristicPolicy())

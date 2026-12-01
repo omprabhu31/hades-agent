@@ -110,3 +110,78 @@ Open:
 - Live Quartz recovery, including whether forced activation helps, is unverified.
 - The live030 107652 stop shows that a learned policy that holds still for more than 2.5 s while issuing presses would be stopped. Logging PPO's sent actions (now in `inputs.jsonl`) will settle this on the next live run.
 - The sweep's per-log counts depend on the projected heuristic, not on what was actually sent.
+
+### Review fixes (round 3)
+
+Claude (Opus 5.5). Addresses the Codex review of 82288fd (points still open at 62a943e) and the Claude lows. No game interaction.
+
+1. **P1, held input after a first response (`watchdog.py` `send`).**
+   - An attack held on an arm that repeats while held now challenges again after every response. A response clears the window. The next decision that still holds the attack re-arms the challenge, so a frozen hero must swing or move within `CHALLENGE_FRAMES` plus the detect window.
+   - A single held heading still never counts by itself.
+   - The repeating arms are `REPEATS_WHEN_HELD` = Sword, Shield, Fist and Gun. Shield, Fist and Gun are `FullyAutomatic = true` without `FireOnRelease` in `PlayerWeapons.sjson`. Bow fires on release and Spear charges while held, so holding either is ambiguous and is **not** counted. A new press still counts for them.
+   - **Caveat:** the Sword is included on the lead's statement that its combo repeats while held. Its `PlayerWeapons.sjson` entry says `FullyAutomatic = false` (`ChargeTimeFrames = 4`, `ForceReleaseOnSwap = true`). No logged run holds attack (the heuristic taps, and no run has `inputs.jsonl` yet), so I could not confirm the repeat from data.
+   - If the sword does not repeat, a policy that holds attack and stands still for at least 2.5 s against moving enemies would be re-synced and then stopped. The first live run with `inputs.jsonl` should check this, for example by holding attack in place and looking for repeated `SwordWeapon*` fires.
+   - The equipped arm comes from `obs.hero.weapon` (it is on screen) and is used only by the watchdog.
+   - **Codex's second point was still true at 62a943e.** `_world_active` was cleared at each stage change, so after one HP drop against stationary enemies, stage 1 waited for new evidence indefinitely.
+   - Now, once a stage has started, the scene counts as active for the later stages. Recovery or a full reset clears it.
+   - The sweep confirms the fix. In live033 A_Combat04, round 2's third re-sync at 4771 never escalated. It now refocuses at 4811 and stops at 4855, inside the same freeze.
+2. **P2, automatic fires (`_sample`, `_input_fire`).**
+   - `fire` (the newest ledger ID, not a count) now counts only input-driven fires. These are:
+     - the equipped arm and its `WeaponSets.HeroWeaponSets` variants;
+     - names starting with the arm's stem (`SwordWeaponArthur`, `SwordThrustWave`, which is the `AddOnFireWeapons` of the sword attack);
+     - `RangedWeapon` (cast), `RushWeapon` and `RamWeapon` (dash, `HeroRushWeapons`);
+     - `*ShoutWeapon` (call).
+   - If the equipped arm is unknown, any arm's fires count.
+   - Fire names in the four logs (grep of `heroFires`) were SwordWeapon, SwordWeapon2, SwordWeapon3, SwordWeaponDash, SwordThrustWave, RangedWeapon and RushWeapon, all counted. These were excluded:
+     - `RubbleFall`, which `RoomPresentation.lua:5274` fires from the hero, and `ObstacleData` rubble;
+     - `ChainLightning`, a Zeus `AddOnDamageWeapons`;
+     - `LightningDash`, which Zeus's dash fires next to RushWeapon, so the dash still counts;
+     - `AresKillBuff`, `DeathAreaWeakenAphrodite`, `HeroTouchdown`, `EncounterStartBuff` and `LastStandMetaUpgradeShield`.
+   - An allow-list was chosen so that an automatic fire not yet seen cannot mask a freeze. `AUTOMATIC_FIRES` was removed.
+3. **Claude low, a gap reset everything (`check`).**
+   - A gap of more than `MAX_GAP_FRAMES` in the same room, still in combat, now clears only the evidence window and keeps `_stage`. The next request opens a new window at that stage.
+   - A hidden scene, a room change or frames going backwards still reset fully.
+4. **Refocus overrides (checked).**
+   - The Hades-not-frontmost check (`QuartzBackend.window_bounds`, raised from `Controller._check_safety` on every apply) and the cursor-override check are unchanged.
+   - `focus_game(force=True)` still raises `InputStopped` (and the run stops) when Hades cannot be raised.
+   - One gap existed: a human who switched away in the ~0.1 s between the last apply and the stage-1 check would have had Hades pulled back by the forced activation.
+   - The watchdog now calls `controller.ensure_safe()` before `focus()`. A human override therefore raises `InputStopped` as it does everywhere else, and is not relabelled `input_lost`.
+   - `ReplayController` and the test `FakeController` gained `ensure_safe`.
+
+**Tests** (in `tests/test_env_combat.py`):
+- `..._stops_a_held_attack_after_a_first_swing`: resync 61, stop 141;
+- `..._ignores_automatic_fires[RubbleFall|AresKillBuff|DeathAreaWeakenAphrodite|HeroTouchdown|ChainLightning]`;
+- `..._keeps_the_stage_across_a_gap`;
+- `..._escalates_after_one_hit_from_stationary_enemies`.
+
+All eight fail on 62a943e (checked against `git archive 62a943e` with the new test file: 8 failed, 20 passed). Three more tests were added:
+- the controls `..._does_not_count_a_held_charge_attack` (Bow) and `..._counts_input_driven_fires[...]`, which pass on both;
+- `..._honours_a_human_override_before_refocus`.
+
+**Sweep.** The reviewer's script was copied to scratch and given an `ensure_safe` no-op. It was run over the full logs. Counts are resync / refocus / input_lost (recovered):
+
+| Log | Round 2 | Round 3 |
+|---|---|---|
+| live029 | 0 / 0 / 0 (0) | 1 / 0 / 0 (1) |
+| live030 | 40 / 16 / 5 (35) | 40 / 16 / 5 (35) |
+| live032 | 33 / 22 / 19 (14) | 32 / 22 / 19 (13) |
+| live033 | 4 / 3 / 3 (0) | 4 / 4 / 4 (0) |
+
+- **Stops:**
+  - live030: the same five stops as round 2 (107298, 107428, 107652, 119086, 129403).
+  - live032: the same 19 stops. The live032n freeze still stops at **829851**, before Death Defiance at 829982. Its restarts are now at 829987, 830117 and 830247, 2 frames earlier than round 2.
+  - live033: RoomOpening 3992 (no agent running, as in round 2), A_Combat04 **4591** (unchanged; the replay also gives 4511 / 4551 / 4591), 4721, and **new 4855**.
+- **The new live033 stop.** 4855 is the sweep's third restart inside the same A_Combat04 freeze. The pose is fixed from 4461 to past 4900 with no input fire and no gap. This was checked on `runtime/live033-excerpt.jsonl`. It falls in live033b episode 2 (A_Combat04, dead, 0 damage dealt, 58.9 game s), so an agent was running and the freeze was real. Round 2 missed it only because of the stage-1 stall fixed in item 1.
+- **live029 re-sync.** The new re-sync at 15810 (A_Combat07 depth 4) recovered at 15858 and costs one release-and-replay.
+- No new stop appears in a run that was not already explained.
+
+**Verification**, from the worktree with `runtime/geometry` present and not committed:
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests`: 775 passed, 13 skipped, 1 xfailed.
+- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`: clean.
+- `git diff --check`: clean.
+- `tests/offline_input_watchdog_replay.py` on the live033 excerpt: 4511 / 4551 / 4591.
+
+**Open:**
+- Whether the sword repeats while held is unverified (see item 1).
+- Live Quartz recovery and forced activation are unverified.
+- The live030 107652 question from round 2 still stands.
