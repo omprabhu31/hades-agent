@@ -13,6 +13,10 @@ from .rules import _SECTORS, boon_decision, choose_door, forced_choice, door_sco
     world_dir_to_movement
 
 
+def allows_geometry_gap_dash(biome):
+    return biome == "Tartarus"
+
+
 class MacroError(RuntimeError):
     pass
 
@@ -880,11 +884,18 @@ class Macro:
         cells = walkgraph.cells_on_segment((hx + ux * 250, hy + uy * 250), (hx + ux * 400, hy + uy * 400))
         return all(c in edges and c not in blocked for c in cells)
 
-    def dash_towards(self, x: float, y: float, *, takeoff=None, door_target=None) -> None:
+    def dash_towards(self, x: float, y: float, *, takeoff=None, door_target=None, static_view=None):
         """Face the point and dash. Some exits sit across a gap the hero can
         only dash over (live 2026-11-27, A_Combat08A's east door: every walk
-        failed, three dashes crossed)."""
+        failed, three dashes crossed). Return the validated span for a static
+        gap dash during the supplied room visit."""
+        static_gap = static_view is not None
+        if static_gap:
+            self._settle_after_walk()
+        span = None
         obs = self.obs() if takeoff is not None else None
+        if static_gap and self._geometry_visit(obs) != static_view[0]:
+            return
         hx, hy = self.hero_xy() if obs is None else self._obs_xy(obs)
         if hx is None or hy is None:
             return
@@ -896,7 +907,7 @@ class Macro:
                 return
         else:
             room = obs.get("room") or {}
-            if (room.get("combat") or room.get("biome") != "Tartarus" or obs.get("screens")
+            if (room.get("combat") or not allows_geometry_gap_dash(room.get("biome")) or obs.get("screens")
                     or (obs.get("hero") or {}).get("dead")
                     or math.dist((hx, hy), takeoff) > planner.DASH_RADIUS):
                 return
@@ -906,7 +917,7 @@ class Macro:
             ignored = (grid.target_meshes(planner.transform(door_target, mirror), door=True)
                        if door_target is not None else ())
             launch, landing = planner.transform(takeoff, mirror), planner.transform((x, y), mirror)
-            if not grid.gap_crossing(launch, landing, ignored=ignored):
+            if not static_gap and not grid.gap_crossing(launch, landing, ignored=ignored):
                 return
             # Check the controller heading over the measured link length.
             sector = _SECTORS.index(movement)
@@ -915,6 +926,17 @@ class Macro:
             if not grid.dash_clear(planner.transform((hx, hy), mirror), planner.transform(end, mirror),
                                    ignored=ignored):
                 return
+            if static_gap:
+                if mirror != static_view[1]:
+                    return
+                start = planner.transform((hx, hy), mirror)
+                mapped_sector = sector if mirror is None else (4 - sector) % 8
+                validated = grid.static_gap_span(start, mapped_sector)
+                if validated is None:
+                    return
+                near, _, far = validated
+                span = near, far
+                end = planner.transform(far, mirror)
             hazard_cells = walkgraph.hazard_cells(obs)
             if (any(planner.zone_gap(zone, (hx, hy), end) <= zone[2] + planner.DASH_RADIUS
                     for zone in planner.live_zones(obs))
@@ -928,9 +950,13 @@ class Macro:
             if takeoff is None:
                 _wait(0.15)
             self.c.tap("dash", hold_s=0.06)
-            _wait(0.45)
+            if not static_gap:
+                _wait(0.45)
         finally:
             self.c.apply(Action())
+        if static_gap:
+            _wait(0.45)
+        return span
 
     def interact(self) -> None:
         self.c.tap("interact", hold_s=0.08)
@@ -1109,12 +1135,15 @@ class Macro:
             return movement
         return None
 
-    def _lava_dash(self, visit, leg, mirror):
+    def _settle_after_walk(self):
         released = getattr(self, "_walk_released_at", None)
         if released is not None:
             remaining = SETTLE_LATENCY - (time.monotonic() - released)
             if remaining > 0:
                 _wait(remaining)
+
+    def _lava_dash(self, visit, leg, mirror):
+        self._settle_after_walk()
         obs = self.obs()
         grid, current_mirror = self._geometry_view(obs)
         if (self._geometry_visit(obs) != visit or (obs.get("room") or {}).get("combat")
@@ -1184,7 +1213,7 @@ class Macro:
             if (start, zones) == previous_start:
                 break
             previous_start = start, zones
-            legs = grid.plan(start, target, radius, zones, allow_dash=room.get("biome") == "Tartarus",
+            legs = grid.plan(start, target, radius, zones, allow_dash=allows_geometry_gap_dash(room.get("biome")),
                              approach=True, door=door, tight=bool(grid.lava_ids), lava_crossing=True, goal_ok=goal_ok)
             if not legs:
                 break
@@ -1212,6 +1241,40 @@ class Macro:
                     elif grid.lava_ids:
                         if not self._lava_dash(visit, leg, mirror):
                             break
+                    elif leg.static_gap:
+                        takeoff = planner.transform(leg.takeoff, mirror)
+                        door_target = (x, y) if door else None
+                        span = self.dash_towards(wx, wy, takeoff=takeoff,
+                                                 door_target=door_target, static_view=(visit, mirror))
+                        if span is None:
+                            # An ordinary waypoint can leave the hero short of
+                            # the heading's safe launch window.
+                            current = self.obs()
+                            if not valid(current) or deadline - time.monotonic() <= 0.6:
+                                break
+                            here = planner.transform(self._obs_xy(current), mirror)
+                            zones = planner.transform_zones(planner.live_zones(current), mirror)
+                            if not grid.walk_clear(here, leg.takeoff, zones):
+                                break
+                            self.walk_to(*takeoff, radius=3, timeout=min(2, deadline - time.monotonic() - 0.6),
+                                         until=arrived, precise=True)
+                            current = self.obs()
+                            if not valid(current) or deadline - time.monotonic() < 0.6:
+                                break
+                            if arrived(current):
+                                return True
+                            span = self.dash_towards(wx, wy, takeoff=takeoff,
+                                                     door_target=door_target, static_view=(visit, mirror))
+                        current = self.obs()
+                        if span is not None and valid(current):
+                            landed = planner.transform(self._obs_xy(current), mirror)
+                            if grid.static_gap_landed(landed, *span):
+                                corrections = 2
+                            else:
+                                remember_failure()
+                                return False
+                        # The next leg must start at the observed landing.
+                        break
                     else:
                         self.dash_towards(wx, wy, takeoff=planner.transform(leg.takeoff, mirror),
                                           door_target=(x, y) if door else None)

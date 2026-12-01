@@ -39,4 +39,163 @@ Every Tartarus room (and every Asphodel room, already done in 043) has a prepare
 - **Checks:** pytest and pyflakes are clean.
 
 ## Report
-(Codex fills in.)
+Implemented on `044-all-room-maps`. All work was offline. The installed
+game and main checkout were read-only.
+
+- The static command built **121 maps**. Tartarus has **42** (40 `A_*`
+  files plus `RoomOpening` and `RoomSimple01`), Asphodel **25**, Elysium
+  **26**, and Styx **28**. `D_Traversal01`–`D_Traversal06` have an older
+  binary layout and each failed the SGB1 magic check at byte 0.
+- In the static-only `A_Combat08B` map, visible door 430009 aligns
+  canonically. The route from (4806, 8017) dashes once, from
+  (4612.5, 8137.5) towards (4324.0, 7993.3), and ends in sight of the
+  door at (4162.5, 7712.5), inside the 120-unit walk radius.
+  This is a planner result. Game dispatch and the actual landing were
+  outside this offline check.
+- All 28 historical Tartarus maps match the static ground, gap and
+  elevated footprints and planner raster. The static build includes
+  every recorded authored door anchor in those maps.
+- The static connectivity sweep reached **200 of 215** pairs with at
+  most two crossings. The counts below include the two opening rooms
+  in Tartarus. Crossings include validated lava walks. Ordinary pairs
+  start at the matching authored HeroEnd, after the collision-disabled
+  entrance animation. Boat pairs use the handoff 043 dry-start proxy
+  when needed.
+
+| Biome | Pairs | Walk only | One crossing | Two crossings | Exceptions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Tartarus | 72 | 69 | 0 | 0 | 3 |
+| Asphodel | 51 | 30 | 8 | 9 | 4 |
+| Elysium | 55 | 51 | 0 | 0 | 4 |
+| Styx | 37 | 32 | 1 | 0 | 4 |
+
+All 15 exceptions returned no route. Repeated IDs denote separate
+authored entrances. The worktree's `runtime/geometry/connectivity.json`
+records each entrance and playable start.
+
+| Room | Exit IDs |
+| --- | --- |
+| A_MiniBoss02 | 488100, 488101 |
+| A_PostBoss01 | 430000 |
+| B_Boss03 | 506433 |
+| B_PostBoss01 | 534128 |
+| B_Wrapping01 | 515359 (both entrances) |
+| C_PostBoss01 | 430000 |
+| C_PreBoss01 | 515962 (both entrances) |
+| C_Story01 | 528520 |
+| D_Boss01 | 552590 |
+| D_Hub | 547460 |
+| D_Intro | 190002 |
+| D_Mini08 | 545531 |
+
+The existing dispatch path limits non-lava dashes to Tartarus. The
+static Elysium and Styx gap results apply to offline planning. The
+floor inference depends on the authored enclosure and explicit gap
+proxies. The unresolved sweep pairs and later-biome dispatch need
+follow-up before claiming full live connectivity.
+
+Build and sweep command
+
+```sh
+/opt/miniconda3/bin/conda run -n hades python -m scripts.validate_walk_planner \
+  --all-rooms --sweep --output runtime/geometry
+```
+
+Replay and checks
+
+The replay ran on `live029.jsonl`, `live030.jsonl` and a worktree-local
+snapshot of `live032.jsonl` (4,912,655,223 bytes). The parent `b2ede97`
+ran the same inputs with its log-only exporter. The implementation ran
+the same validator with the command below. The replay reconstructs target
+opportunities from archived observations. Here, `main_logs` is the main
+checkout's read-only `runtime/logs` directory.
+
+```sh
+/opt/miniconda3/bin/conda run -n hades python -m scripts.validate_walk_planner \
+  --all-rooms "$main_logs/live029.jsonl" "$main_logs/live030.jsonl" \
+  runtime/live032.jsonl --output runtime/044-parity
+```
+
+All **435 of 435** confirmed exits remained in range. Routed opportunities
+rose from **1,172 to 1,177 of 1,329**. Combat-room routing rose from
+1,121 to 1,126 of 1,247. Other-room routing stayed at 51 of 82.
+Across the 35 logged rooms, no room lost routed opportunities or
+reachable spawn doors. The replay selected 22 static dash routes.
+The combat count for blocked straight lines with an entirely walk-clear
+plan fell from 639 to 630. That diagnostic counts dash segments through
+the gap as blocked.
+The archived logs certified zero measured dash links under the existing
+acceptance rule. A synthetic regression confirms that a certified
+observed link and its door anchor survive the static merge.
+
+```sh
+/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests
+/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent
+git diff --check
+```
+
+Pytest passed with 720 passed, 13 skipped and one expected failure
+(the existing B_Wrapping01 connectivity case). Pyflakes and the diff
+check passed. The standalone `--asphodel` build also produced 25 maps
+without failures. Running `python -m pytest -q tests/test_static_room_maps.py`
+under the same conda environment in a worktree-local archive of
+`b2ede97` with the new tests yielded six failures. Those tests pass
+on this branch. A stubbed controller at the exact A_Combat08B takeoff
+accepted the planner's up-left dash input.
+
+### Review follow-up
+
+Merged `main` through `9b96bf5` before the fixes. Dispatch now checks the
+225–420 unit landing span from the settled, observed takeoff, on the
+actual eight-way input heading. If that fails, the driver tries a precise
+walk to the planned takeoff and checks again. After a dry landing within
+the validated window, it plans the remaining route from the observed
+position. Static gaps are considered only after the ordinary route search
+fails. No game instance was used.
+
+- `A_Combat08B` now selects a seven-leg walk from (4806, 8017) to
+  (4137.5, 7712.5), within range and sight of the lit door. Each segment
+  passes the driver's walk clearance check, including the initial
+  clearance-band escape. The one-crossing route is still available in
+  the fallback search. Stubbed dispatch from (4612.5, 8137.5) sent
+  up-left and dash after span validation. Walking and dashing here still
+  await live confirmation.
+- The build again produced 121 maps (42 Tartarus, 25 Asphodel, 26
+  Elysium, 28 Styx). The same six Styx traversal maps failed the SGB1
+  magic check.
+- The offline sweep found **200/215** reachable pairs with planner
+  crossings enabled and **199/215** using the live driver's crossing
+  rules. The original 15 planner exceptions still apply. The additional
+  live-driver exception is `D_Mini10`, door 545532. Styx reached 33/37
+  under planner rules and 32/37 under live-driver rules. Other biome
+  counts stayed as above.
+- `A_MiniBoss02` doors 488100 and 488101 and `C_Story01` door 528520
+  have nearby reachable floor with clear sight. The necessary detours
+  leave the planner's 32-cell padding around the endpoints. An offline
+  probe with padding increased to 100 cells found walking approaches to
+  all three at the normal door radius. The shared search bound was left
+  as-is because widening it changes search cost for other callers.
+- Replay of live029, live030 and the archived live032 kept all **435/435**
+  confirmed exits in range and **1,177/1,329** routed opportunities
+  (1,172 on the log-only baseline). No room regressed on routed
+  opportunities or spawn door reachability against that baseline.
+  Static dash plans fell from 22 to five, and the combat count for
+  blocked straight lines with an entirely walk-clear plan returned
+  from 630 to 639, matching the log-only baseline. All 32 shared
+  Tartarus maps matched the historical blocking, gap and elevated
+  footprints and planner raster, with all historical anchors present.
+- Pytest reported **724 passed, 13 skipped, 1 xfailed**. Pyflakes and
+  `git diff --check` passed. In an archive of `1e1a7c2`, the new
+  offset-takeoff, off-nominal-landing and A_Combat08B walk-first checks
+  all failed for the expected behaviour differences.
+
+```sh
+/opt/miniconda3/bin/conda run --no-capture-output -n hades python -m scripts.validate_walk_planner \
+  --all-rooms --sweep --output runtime/044-review-static
+/opt/miniconda3/bin/conda run --no-capture-output -n hades python -m scripts.validate_walk_planner \
+  --all-rooms "$main_logs/live029.jsonl" "$main_logs/live030.jsonl" \
+  runtime/live032.jsonl --output runtime/044-review-parity
+/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests
+/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent
+git diff --check
+```

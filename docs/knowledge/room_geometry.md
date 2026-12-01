@@ -115,7 +115,7 @@ The cheapest next step for A_Combat08A is to extend the existing walk graph with
 ## Out-of-combat planner
 
 Prepare the local maps before the live check. Run this from the checkout that
-will drive the game, using archived bridge logs from the local machine.
+will drive the game. The log-only command below reproduces the historical replay.
 
 ```sh
 /opt/miniconda3/bin/conda run -n hades python -m scripts.validate_walk_planner \
@@ -125,9 +125,8 @@ will drive the game, using archived bridge logs from the local machine.
 The command reads the installed maps and writes the planner maps, replay
 summary and three comparison PNGs to the ignored `runtime/geometry/`
 directory. The macro loads and caches prepared maps on demand. The
-`room_geometry` research CLI can also draw candidate footprints. Use the
-validation command above to include the observed door anchors and dash links
-that the macro needs.
+`room_geometry` research CLI can also draw candidate footprints. The
+static build below can merge these log-derived anchors and dash links.
 
 Rebuild the main checkout's prepared maps after merging projectile clearance
 support. The validator command above adds the per-obstacle
@@ -169,3 +168,47 @@ There are no archived macro call records with exact target and start times.
 PNG legend and colours are grey for candidate blockers, blue for gap
 candidates, mint for the archived track, red for planned walk legs, violet
 for dash legs and yellow for the target.
+
+### Static maps across the four biomes
+
+Run from the checkout that will use the maps.
+
+```sh
+/opt/miniconda3/bin/conda run -n hades python -m scripts.validate_walk_planner --all-rooms --sweep
+```
+
+The build scans the installed A, B, C and D placement files and the two
+Tartarus opening rooms. It prints the map counts and reports individual files whose format it cannot read.
+`--sweep` checks each authored entrance against every placed exit and writes
+`runtime/geometry/connectivity.json`. For ordinary entrances it starts at
+the closest authored HeroEnd, where the scripted move hands control back.
+For boat entrances it uses the authored start or a nearby dry pose, as in
+handoff 043. The sweep counts every planned gap or lava traversal and lists
+pairs with no route or more than two crossings.
+
+Add archived log paths to the build command to merge observed door anchors
+and measured dash links into the emitted maps and run the walk replay.
+`--asphodel` still builds the Asphodel set on its own.
+
+The static anchors come from the exit group and placed obstacle types
+defined as exits in `Scripts/ObstacleData.lua`. Matching visible door or
+breakable IDs can align a new room visit, including mirrored rooms. The
+export includes the visible static placement and omits rewards and room
+selection logic.
+
+For a static pit dash the planner needs a short collision proxy between
+two banks. It infers candidate floor by excluding the exterior of the
+authored collision enclosure. It tries the eight controller headings and
+requires a free takeoff, a clear wall corridor and hero clearance on
+enclosed floor over the full 225–420 unit landing span. It charges the
+usual dash cost and only considers a static crossing after the ordinary
+route search fails. The driver checks the same landing span from the
+observed takeoff, corrects an unsafe takeoff where possible and replans
+from a safe observed landing. Open contours and missing proxies
+can leave genuine crossings unrecognised. A floor mask inferred this way
+cannot account for scripted collision changes. Existing maps and measured
+dash links retain their prior checks.
+
+The connectivity sweep reports both planner coverage and coverage under
+the live driver’s crossing rules. The live driver enables non-lava gap
+dashes in Tartarus only. Both counts come from offline planning.
