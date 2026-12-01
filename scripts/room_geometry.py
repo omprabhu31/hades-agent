@@ -283,6 +283,34 @@ def world_polygon(placement, definition):
     return polygon
 
 
+# Scripts/ObstacleData.lua defines these as ExitDoor and its authored
+# descendants. Some placements join ExitDoors only at runtime.
+EXIT_TYPES = {
+    "ExitDoor", "TartarusDoor03b", "AsphodelBoat01b", "ElysiumExitDoor",
+    "StyxDoor01", "TravelDoor03", "StyxWarpDoor", "TravelDoor01",
+    "FinalBossExitDoor", "StyxWingDoor",
+}
+
+
+def add_navigation_landmarks(geometry, placements):
+    geometry["starts"] = [(p.x, p.y) for p in placements if p.name == "HeroStart"]
+    # RoomPresentation.lua, GatherRoomPresentationObjects selects the
+    # HeroEnd closest to each HeroStart for the collision-disabled intro.
+    ends = [(p.x, p.y) for p in sorted(placements, key=lambda p: p.object_id)
+            if p.name == "HeroEnd"]
+    geometry["entrances"] = [min(ends, key=lambda end: math.dist(start, end)) if ends else start
+                             for start in geometry["starts"]]
+    geometry["exits"] = {p.object_id: (p.x, p.y) for p in placements
+                         if p.name in EXIT_TYPES or "ExitDoors" in p.groups}
+    geometry.setdefault("anchors", {}).update(geometry["exits"])
+    geometry["landmarks"] = {p.object_id: (p.name, p.x, p.y) for p in placements
+                             if p.name.startswith("Breakable")}
+    positions = {p.object_id: (p.x, p.y) for p in placements}
+    for item in geometry["blocking_polygons"]:
+        if "door" in item["kind"].lower():
+            item["position"] = positions[item["id"]]
+
+
 def build_geometry(room, placements, definitions):
     """Export candidate static footprints, with conservative gap labels."""
     geometry = {

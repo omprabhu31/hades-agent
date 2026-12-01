@@ -23,6 +23,7 @@ LAVA_DASH_DISTANCE = 300.0
 # Live032's Asphodel dash samples displaced 259–387 units over 0.25 s.
 # Allow extra room for timing, shortened travel and post-dash drift.
 LAVA_DASH_FRACTIONS = (0.75, 1.0, 1.4)
+GAP_DASH_SPAN = (225.0, 322.5, 420.0)
 # At 540 units/s this allows about half a second of exposure before pulse delays.
 # Lava checks every 0.19 s and ramps consecutive damage within 0.8 s.
 MAX_LAVA_WALK = 250.0
@@ -46,6 +47,7 @@ class Leg:
     point: tuple[float, float]
     takeoff: tuple[float, float] | None = None
     lava_walk: bool = False
+    static_gap: bool = False
 
 
 def cell_at(x, y):
@@ -323,6 +325,8 @@ class RoomGrid:
         self.dashes = ()
         self._terrain_edges = {}
         self._lava_links = {}
+        self._gap_floor = unpack_cells(geometry.get("gap_floor", ()))
+        self._gap_links = {}
         self._door_meshes = [item for item in geometry["blocking_polygons"]
                              if "door" in item.get("kind", "").lower() and "position" in item]
 
@@ -538,6 +542,56 @@ class RoomGrid:
                 return True
         return False
 
+    def static_gap_span(self, start, sector):
+        """Return the measured-distance window if this heading clears the gap."""
+        from agent.env.navigation import combat_direction
+
+        dx, dy = combat_direction(sector)
+        near, end, far = ((start[0] + dx * distance, start[1] + dy * distance)
+                          for distance in GAP_DASH_SPAN)
+        if (cell_at(*start) in self._gap_floor
+                and all(c in self._gap_floor for c in crossed_cells(near, far))
+                and self.gap_crossing(start, end)
+                and self.dash_clear(start, far)
+                and self.terrain_step_clear(near, near)
+                and self.terrain_step_clear(near, far)):
+            return near, end, far
+        return None
+
+    def static_gap_landed(self, point, near, far):
+        """Accept a dry landing within the validated distance window."""
+        length = math.dist(near, far)
+        dx, dy = (far[0] - near[0]) / length, (far[1] - near[1]) / length
+        x, y = point[0] - near[0], point[1] - near[1]
+        return (-1e-6 <= x * dx + y * dy <= length + 1e-6
+                and abs(x * dy - y * dx) <= HERO_RADIUS
+                and cell_at(*point) in self._gap_floor
+                and self.terrain_step_clear(point, point))
+
+    def _static_gap_links(self, cell):
+        if cell not in self._gap_floor:
+            return ()
+        if cell in self._gap_links:
+            return self._gap_links[cell]
+        start = centre(cell)
+        links = []
+        for sector in range(8):
+            span = self.static_gap_span(start, sector)
+            if span is None:
+                continue
+            _, end, far = span
+            # Preserve the legacy Tartarus wall check on the dispatch ray.
+            angle = -sector * math.pi / 4
+            nominal = GAP_DASH_SPAN[1]
+            legacy_end = (start[0] + nominal * math.cos(angle), start[1] + nominal * math.sin(angle))
+            room = self.geometry.get("room", "")
+            tartarus = room.startswith("A_") or room in ("RoomOpening", "RoomSimple01")
+            if ((not tartarus or self.dash_clear(start, legacy_end))
+                    and self.walk_clear(end, centre(cell_at(*end)))):
+                links.append((cell_at(*end), Leg(end, start, static_gap=True), far))
+        self._gap_links[cell] = links
+        return links
+
     def lava_clearance(self, start, end, limit):
         """Distance from the landing segment to lava, capped at limit."""
         left, right = sorted((start[0], end[0]))
@@ -624,6 +678,8 @@ class RoomGrid:
         legs = next(self._plan(start, target, radius, zones, **options))
         if legs is None and tight and zones:
             legs = next(self._plan(start, target, radius, zones, narrow=True, **options))
+        if legs is None and allow_dash and self._gap_floor and not self.lava_ids:
+            legs = next(self._plan(start, target, radius, zones, static_gaps=True, **options))
         if legs is None and lava_crossing and self.lava_ids:
             for crossing in ("dash", "mixed"):
                 legs = next(self._plan(start, target, radius, zones, crossing=crossing, **options))
@@ -656,7 +712,7 @@ class RoomGrid:
                            for item in self._intersecting_polygons(start, target, kind="wall")))
 
     def _plan(self, start, target, radius, zones, *, allow_dash, approach, door, tight,
-              narrow=False, expansion_budget=None, reverse=False, crossing=None, goal_ok=None):
+              narrow=False, expansion_budget=None, reverse=False, crossing=None, static_gaps=False, goal_ok=None):
         combat = expansion_budget is not None
         if not self.cells:
             yield None
@@ -859,6 +915,14 @@ class RoomGrid:
                 # Charge an extra walk-equivalent distance for the risk of a dash.
                 if cell != start_cell or clear(start, a):
                     options.append((nxt, math.dist(a, b) + 200, Leg(b, a), 0))
+            if static_gaps and (cell != start_cell or clear(start, centre(cell))):
+                for nxt, leg, far in self._static_gap_links(cell):
+                    if (x0 <= nxt[0] <= x1 and y0 <= nxt[1] <= y1 and free(nxt)
+                            and clear(leg.point, centre(nxt))
+                            and self.zones_clear(leg.takeoff, far, zones, tight=True)
+                            and all(zone_gap(zone, leg.takeoff, far) > zone[2] + DASH_RADIUS
+                                    for zone in zones)):
+                        options.append((nxt, math.dist(leg.takeoff, leg.point) + 200, leg, 0))
             if crossing and cell not in self.cells:
                 bank = centre(cell)
                 if cell != start_cell or clear(start, bank):
