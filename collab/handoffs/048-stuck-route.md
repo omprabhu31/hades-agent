@@ -37,4 +37,84 @@ When a 039 combat route (CombatApproach) or any reflex keeps issuing moves while
 - **Checks:** pytest and pyflakes are clean.
 
 ## Report
-(Codex fills in.)
+
+### Diagnosis
+
+The live033b episode summary records 584 decisions in 58.9 game seconds,
+229 damage taken, zero damage dealt and zero kills. The bridge logged 1,179
+combat observations. Frames 4461–5599 kept the hero at (4263.8, 3293.4)
+for 64.642 seconds of bridge wall time. The two samples per decision explain
+why the original every-frame replay had roughly twice the live decision count.
+
+At frame 4821 the map aligns without mirroring. The map before and after 044
+has the same polygons, anchors and 42,632 blocked raster cells. The hero's
+cell (170, 131) is outside the blocked set, and the direct terrain segment
+to the Brimstone clears. A terrain-only plan to melee reach returns one
+walking leg. Adding the visible hazard zones yields six walking legs.
+The BloodMine at (4477.2, 3170) alone also yields six, and removing the
+nearby DartTrap leaves the six-leg detour. The DartTrap can veto some
+headings. In the two-frame parent and archived live-code replays the
+Navigator vetoed zero protected approach pulses at the frozen pose.
+
+With stall inference enabled, both the parent and the archived live policy
+hit the two-stall route fallback 17 times with live legs and returned
+through an exhausted escape search 278 times with zero current stalls.
+The route-level detector therefore fired in the projection. Its fallback
+only drops the leg and delays another search, and Unstick discards its
+history on every reflex. The result was repeated requests from the same
+pose across route attempts, ordinary fallback movement and fresh reflexes.
+The bridge log contains observations and damage events. The exact inputs
+delivered in live033b and what physically stopped the first move remain
+unverified.
+
+### Implementation
+
+With stall inference enabled, the heuristic compares ten decisions from
+the same combat visit, about one second at the live decision cadence. It
+requires at least eight movement requests and no observed displacement
+greater than five units. A request vetoed by the Navigator still counts.
+Recovery records the stalled pose and repeated failed headings, drops the
+active route and pending search, and commits to a guarded alternative for
+up to 105 units of displacement. After three stationary attempts at a
+committed alternative it tries another. Melee and cast decisions remain
+available during recovery, and immediate lava and fuse escapes retain
+priority. The Navigator uses the same terrain and lava guard for trap
+replacements and the existing fuse-driven plate escapes. Observation
+layout v4 is unchanged.
+
+The closed-loop tests update hero position against a wall omitted from the
+policy map. They cover an ordinary blocked route, a movement veto and a
+reflex that keeps requesting the blocked heading. Each sequence commits to
+the open corridor and reaches melee attack range. A fourth regression
+exercises a pit next to an armed plate.
+
+### Offline replay projections
+
+The two-frame projection feeds every other recorded combat observation to
+the policy and projects applied actions through Unstick and Navigator.
+The parent `66eaecf` has the same agent, scripts and tests as the main
+checkout used for comparison. Recorded positions and enemy state stay fixed.
+
+| Policy | Decisions | Move requests | Applied movement | Attacks | Casts | Dashes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Main | 590 | 571 | 412 | 5 | 0 | 52 |
+| 048 | 590 | 116 | 106 | 7 | 0 | 40 |
+
+The first projected recovery is frame 4483, 22 bridge frames after the
+freeze starts. It requests and applies heading 6. With the hero still fixed,
+it exhausts the guarded alternatives and holds on 470 frozen samples. The
+counts measure input choices on the recorded observations. They do not
+measure displacement, damage or survival under the changed policy.
+
+### Verification and open items
+
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests`:
+  761 passed, one existing expected failure, with local copies of the
+  recorded fixtures and prepared maps.
+- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`
+  and `git diff --check`: clean.
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests/test_combat_approach.py -k 'blocked_combat_movement or trap_exit'`:
+  four pass on this branch and all four fail on `66eaecf`.
+- Replay script and output are in the worktree's ignored `runtime/048/`.
+  Live movement after the first recovery and the cause of the original
+  immobilisation are open. The optional adjacent-fuse cache is deferred.

@@ -1,7 +1,7 @@
 """Scripted, sword-oriented baseline using only visible observations."""
 
 import math
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass
 
 import numpy as np
@@ -40,6 +40,9 @@ _CLOSE_THREATS = {"witch", "bomber", "numbskull", "brimstone"}
 _HOLD_CLOSE = _CLOSE_THREATS - {"bomber"}
 _ADJACENT_FIRE_WINDOW = 0.6  # include the existing post-swing punish window
 _STALL_DISPLACEMENT = 5.0  # same world-unit tolerance as the combat strafe
+_STALL_WINDOW = 10  # 1 s on the default 0.1 s combat decision grid
+_STALL_MIN_REQUESTS = 8  # allow for release decisions and brief search holds
+_ESCAPE_STALL_WINDOW = 3  # advance to the next heading if the committed step also fails
 
 # Visible charge poses and their approximate reach. The ranges are starting
 # points for live checks, based on the attacks in docs/knowledge/enemies_bosses.md.
@@ -397,6 +400,11 @@ class HeuristicPolicy:
     def reset(self) -> None:
         self._combat_approach = CombatApproach()
         self._following_approach = False
+        self._motion_trail = deque(maxlen=_STALL_WINDOW)
+        self._stall_origin = None
+        self._stall_headings = set()
+        self._escape_heading = 0
+        self._previous_request = 0
         self._previous_hp: float | None = None
         self._damage_steps = 0
         self._previous_button = IDLE
@@ -463,6 +471,94 @@ class HeuristicPolicy:
         clearance (review of 9c88ed2)."""
         return self._gap_veto is None or bool(self._gap_veto(move))
 
+    def _observe_motion(self, obs, position):
+        if (not self.infer_stalls or position is None or self._previous_position is None
+                or self._adjacent_room != _room_visit(obs) or not (obs.get("room") or {}).get("combat")
+                or obs.get("screens")):
+            self._motion_trail.clear()
+            self._stall_origin = None
+            self._stall_headings.clear()
+            self._escape_heading = 0
+            return
+        if self._stall_origin is not None and math.dist(position, self._stall_origin) >= COMBAT_GUARD_STEP:
+            self._stall_origin = None
+            self._stall_headings.clear()
+            self._escape_heading = 0
+            self._motion_trail.clear()
+        # A vetoed request also constitutes an attempt. Repeatedly asking the
+        # Navigator for a pulse it cannot send is another way to stand still.
+        heading = self._previous_move or self._previous_request
+        self._motion_trail.append((self._previous_position, heading))
+        if self._escape_heading and len(self._motion_trail) >= _ESCAPE_STALL_WINDOW:
+            recent = list(self._motion_trail)[-_ESCAPE_STALL_WINDOW:]
+            if all(move == self._escape_heading and math.dist(position, point) <= _STALL_DISPLACEMENT
+                   for point, move in recent):
+                self._stall_headings.add(self._escape_heading)
+                self._escape_heading = 0
+                self._motion_trail.clear()
+                return
+        if len(self._motion_trail) < _STALL_WINDOW:
+            return
+        if any(math.dist(position, point) > _STALL_DISPLACEMENT for point, _ in self._motion_trail):
+            return
+        requests = Counter(move for _, move in self._motion_trail if move)
+        if sum(requests.values()) < _STALL_MIN_REQUESTS:
+            return
+        if self._stall_origin is None:
+            self._stall_origin = position
+            self._combat_approach.abandon_stalled_route()
+            self._reset_skirt()
+            self._exit.clear()
+        # Keep isolated dodges available. A blocked committed recovery step
+        # is remembered along with any other heading tried repeatedly here.
+        self._stall_headings.update(move for move, count in requests.items() if count >= 2)
+        self._stall_headings.add(requests.most_common(1)[0][0])
+        if self._escape_heading in self._stall_headings:
+            self._escape_heading = 0
+        self._motion_trail.clear()
+
+    def _recover_movement(self, obs, position, movement, button, aim, check_walk):
+        if button in (CAST, SPECIAL) or (button == ATTACK and not self._ranged_walk):
+            return 0, button
+        if self._leaving_lava or self._emergency_move:
+            return movement, button
+        if (button == DASH and movement not in self._stall_headings
+                and (self._ranged_walk or self._stall_windup is not None)):
+            return movement, button
+        _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+        start = planner.transform(position, mirror)
+        zones, _ = planner.combat_zones(obs)
+        reference = movement or aim + 1
+        # A dodge prefers its original side. A stalled approach first tries
+        # moving across the failed route.
+        turns = (0, 1, -1, 2, -2, 3, -3, 4) if self.reflex_movement else (2, -2, 1, -1, 0, 3, -3, 4)
+        choices = [self._escape_heading, *((reference - 1 + turn) % AIM_SECTORS + 1 for turn in turns)]
+        for move in choices:
+            if not move or move in self._stall_headings or (check_walk is not None and not check_walk(move)):
+                continue
+            end = LavaView.end(position, move, COMBAT_GUARD_STEP)
+            if self._lava_view is not None and self._lava_view.intervals(position, end):
+                continue
+            if aligned and not grid.terrain_step_clear(start, planner.transform(end, mirror)):
+                continue
+            if not planner.RoomGrid.zones_clear(position, end, zones, escape=True, tight=True):
+                continue
+            if self._stall_windup is not None:
+                zone = self._stall_windup
+                initial = zone.clearance(position, position)
+                if zone.clearance(position, end) + 1e-9 < min(1, initial):
+                    continue
+            self._escape_heading = move
+            self.approach_pulse = True  # the Navigator may veto this checked walk
+            return move, IDLE if button == DASH else button
+        # When the map or hazards leave no vetted alternative, retain an
+        # urgent dodge. Otherwise hold for an opening without cycling back
+        # through the failed headings.
+        self._escape_heading = 0
+        if self._stall_windup is not None and movement not in self._stall_headings:
+            return movement, button
+        return 0, IDLE if button == DASH else button
+
     def act(self, raw_obs: dict) -> np.ndarray:
         """Choose [movement, button, aim] from the env's visible raw_obs."""
         hero = raw_obs.get("hero", {})
@@ -475,6 +571,7 @@ class HeuristicPolicy:
             self._piercing_wave = any(trait.get("name") == "SwordThrustWaveTrait" for trait in hud["traits"])
 
         position = unit_position(hero)
+        self._observe_motion(raw_obs, position)
         self._observe_sidestep(position)
         recovering = self._dash_wait > self.config.dash_cooldown_steps - 3
         if (self._adjacent_room != _room_visit(raw_obs) or position is None
@@ -495,12 +592,14 @@ class HeuristicPolicy:
         self._gap_veto = None
         self._lava_view = None
         self._lava_ranged = ()
-        self._leaving_lava = False
+        self._leaving_lava = self._emergency_move = False
+        self._stall_windup = None
         room = (raw_obs.get("room") or {}).get("name") or ""
         if position is not None and (room.startswith("B_") or any(planner.visible_lava(raw_obs))):
             _, grid, (aligned, mirror) = self._combat_approach.terrain_view(raw_obs)
             self._lava_view = LavaView(raw_obs, grid if aligned else None, mirror)
         movement, button, aim = self._choose(raw_obs, hero, hud, position)
+        requested = movement
         if not self._adjacent_turn_move:
             self._adjacent_fuse_move = 0
         if not self._following_approach:
@@ -532,6 +631,10 @@ class HeuristicPolicy:
                 self._orbit_move = movement  # likewise for the orbit round Meg (review)
         if self._lava_view is not None and not self._leaving_lava:
             movement, button = self._guard_lava(raw_obs, position, movement, button, check_walk)
+        if self._stall_origin is not None:
+            movement, button = self._recover_movement(raw_obs, position, movement, button, aim, check_walk)
+            self.reflex_movement = True  # keep the vetted recovery heading through the wrappers
+        self._previous_request = int(movement or (requested if self._stall_origin is None else 0))
         self._ranged_walk_check = None
         # Unstick and the live navigator must retain the checked action.
         self.ranged_guard_only = (
@@ -1695,6 +1798,7 @@ class HeuristicPolicy:
         if not lava:
             self._lava_escape = None
         if self._lava_escape is not None:
+            self._emergency_move = True
             move = self._lava_escape
             if self._previous_button != DASH:
                 self._lava_escape = None
@@ -1723,7 +1827,7 @@ class HeuristicPolicy:
 
         for _, dx, dy, unit in fuses:
             if unit.get("fusing") and _in_blast(unit.get("name") or "", dx, dy):
-                self.reflex_movement = True
+                self.reflex_movement = self._emergency_move = True
                 aim = aim_sector(math.atan2(-dy, dx)) if dx or dy else aim_sector(facing)
                 away = (aim + _HALF_TURN) % AIM_SECTORS
                 # A 300-unit dash at right angles also leaves a 300 blast, so
@@ -1741,8 +1845,9 @@ class HeuristicPolicy:
         windup = self._windup_reflex(targets, hazards, facing, position)
         if windup is not None:
             dodge, source = windup
-            checked = check_reflex(dodge, source=unit_position(source[3]),
-                                   escape_zone=self._windup_escape_zone(source, facing) if ranged else None)
+            if self._stall_origin is not None or ranged:
+                self._stall_windup = self._windup_escape_zone(source, facing)
+            checked = check_reflex(dodge, source=unit_position(source[3]), escape_zone=self._stall_windup)
             if checked is None:
                 return dodge
             if dodge[1] == DASH:
@@ -1949,6 +2054,9 @@ class HeuristicPolicy:
                              and self._adjacent_attack_clear(obs, position, row)), None)
             if adjacent is not None and adjacent[3].get("id") is not None:
                 self._adjacent_focus = adjacent[3]["id"], adjacent[3].get("name")
+        if self._stall_origin is not None:
+            adjacent = adjacent or next((row for row in targets if row[0] <= config.attack_range
+                                         and self._adjacent_attack_clear(obs, position, row)), None)
         if adjacent is not None:
             target = adjacent
 
@@ -1966,7 +2074,8 @@ class HeuristicPolicy:
             return move, (DASH if clear and not self._dash_wait else IDLE), aim
 
         threat = enemy_threat_class(target[3])
-        if not combined and recent_beam_fire(target[3]) and distance > config.attack_range and position is not None:
+        if (self._stall_origin is None and not combined and recent_beam_fire(target[3])
+                and distance > config.attack_range and position is not None):
             return self._beam_fire_move(obs, target, position, angle, aim, fuses), IDLE, aim
 
         if self._special_hold:
@@ -1985,7 +2094,8 @@ class HeuristicPolicy:
             self._adjacent_fuse_move and self._previous_move == self._adjacent_fuse_move
             and self._adjacent_turn_key is not None and self._adjacent_turn_key[:3] == turn_key
         )
-        if repositioning and position is not None and fuses and not lava and not self._beam_left:
+        if (self._stall_origin is None and repositioning and position is not None
+                and fuses and not lava and not self._beam_left):
             # A detour can briefly leave melee reach or cross behind a wall.
             # Keep looking for the safe swing while this is still our target.
             if distance <= config.attack_range and self._adjacent_attack_clear(obs, position, target):
@@ -1994,7 +2104,7 @@ class HeuristicPolicy:
                 movement = self._step_around_adjacent_fuse(obs, position, target, targets, fuses, aim, wave_reach)
                 if movement:
                     return movement, IDLE, aim
-        if position is not None and not lava and not self._beam_left:
+        if self._stall_origin is None and position is not None and not lava and not self._beam_left:
             movement = self._combat_approach.move(
                 obs, position, target[3], config.attack_range, can_cast, infer_stalls=self.infer_stalls,
             )
@@ -2018,7 +2128,7 @@ class HeuristicPolicy:
                 and facing_target and threat not in _HOLD_CLOSE):
             movement = away
         elif adjacent is not None and not facing_target and position is not None:
-            if not repositioning:
+            if not repositioning and self._stall_origin is None:
                 movement = self._turn_to_adjacent(obs, position, target, angle, aim, fuses)
             # The controller places the cursor before pressing Attack. Aim
             # from this pose if turning is blocked or would undo a fuse detour.
@@ -2066,6 +2176,6 @@ class HeuristicPolicy:
                 # The swing would light an urn: step sideways to a new angle
                 # instead of standing idle in front of the target (review).
                 movement = (aim + _QUARTER_TURN) % AIM_SECTORS + 1
-        if can_cast:
+        if can_cast and (self._stall_origin is None or self._adjacent_attack_clear(obs, position, target)):
             return movement, CAST, aim
         return movement, IDLE, aim

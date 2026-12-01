@@ -357,19 +357,89 @@ def test_moving_enemy_keeps_valid_route_and_preserves_stall_retry(monkeypatch):
         yield legs
 
     monkeypatch.setattr(grid, "combat_search", search)
-    policy = HeuristicPolicy()
-    for y in (24, 26, 24):
-        obs["enemies"][0]["y"] = y
-        policy.act(obs)
+    route = navigation.CombatApproach()
+
+    def step(y):
+        enemy = obs["enemies"][0]
+        enemy["y"] = y
+        move = route.move(obs, (0, 0), enemy, 240, False, infer_stalls=True)
+        route.record_move((0, 0), move)
+        return move
+
+    assert step(24)
+    assert step(26)
+    assert step(24) is None  # Two stationary decisions trigger suppression.
     assert len(calls) == 1
-    assert not policy.reflex_movement  # Two stationary decisions trigger suppression.
     for i in range(SUPPRESS_DECISIONS):
-        obs["enemies"][0]["y"] = 26 if i % 2 == 0 else 24
-        policy.act(obs)
-        assert not policy.reflex_movement
+        assert step(26 if i % 2 == 0 else 24) is None
     assert len(calls) == 1
-    policy.act(obs)
+    assert step(24)
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("mode", ["route", "input-veto", "reflex"])
+def test_blocked_combat_movement_gives_way_and_reaches_attack_range(monkeypatch, mode):
+    _, obs = combat_room(monkeypatch, [rectangle(140, -180, 250, 70)], [
+        ("HeavyRanged", 390, 0, {}),
+    ])
+    policy = HeuristicPolicy()
+    nav = Navigator({}, {})
+    hero = obs["hero"]
+    if mode == "reflex":
+        choose_combat = policy._choose
+
+        def blocked_reflex(raw_obs, hero, hud, position):
+            if position[1] < 120:
+                policy.reflex_movement = True
+                return 1, IDLE, 0
+            return choose_combat(raw_obs, hero, hud, position)
+
+        monkeypatch.setattr(policy, "_choose", blocked_reflex)
+    # The prepared map misses this barrier in front of the approach.
+    # A clear exit to the south requires a committed sidestep.
+    barriers = [
+        rectangle(1, -120, 28, 120), rectangle(-28, -120, 28, -1),
+        rectangle(-28, -120, -1, 120),
+    ]
+    x, y = 0, 0
+    applied_moves = []
+    saw_route = False
+    for frame in range(80):
+        action = policy.act(obs)
+        if frame < 10:
+            saw_route |= policy.approach_pulse
+        applied = nav.adjust(action, obs, frame=2 * frame, paused=policy.reflex_movement,
+                             approach_pulse=policy.approach_pulse)
+        if mode == "input-veto" and y < 120 and applied[0] != 7:
+            applied[0] = 0  # a last-moment input veto also counts as failed progress
+        move, button, _ = applied
+        policy.note_applied_movement(move)
+        if button == ATTACK:
+            assert y >= 0 and math.dist((x, y), (390, 0)) <= 240
+            break
+        if move:
+            dx, dy = combat_direction(move - 1)
+            end = (x + 32 * dx, y + 32 * dy)
+            if not any(planner.convex_interval((x, y), end, wall["vertices"]) for wall in barriers):
+                x, y = end
+                hero.update(x=x, y=y, angle=math.degrees(math.atan2(-dy, dx)))
+                applied_moves.append(move)
+    else:
+        pytest.fail(f"No reachable attack after the blocked approach; hero {(x, y)}, moves {applied_moves}")
+    assert applied_moves[:4] == [7] * 4
+    assert saw_route == (mode != "reflex")
+
+
+def test_navigator_trap_exit_avoids_mapped_pit(monkeypatch):
+    grid, obs = combat_room(monkeypatch, [], [], gaps=[rectangle(-195, -145, -105, 65)])
+    obs["hero"].update(x=-80, y=-40)
+    obs["traps"] = [{"name": "SpikeTrap", "x": 0, "y": 0}]
+    nav = Navigator({}, {})
+    for intent in (7, 8):
+        move = nav.adjust([intent, IDLE, 0], obs)[0]
+        assert move
+        end = navigation.LavaView.end((-80, -40), move, COMBAT_GUARD_STEP)
+        assert grid.terrain_step_clear((-80, -40), end)
 
 
 def test_snap_cannot_cross_narrow_seam():
