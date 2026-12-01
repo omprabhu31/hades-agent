@@ -25,37 +25,80 @@ COMBAT_BUTTONS = frozenset({"attack", "special", "cast", "dash", "call"})
 # also holds automatic fires with no input: RubbleFall (RoomPresentation.lua
 # fires it from the hero), Death Defiance's LastStandMetaUpgradeShield,
 # HeroTouchdown, AresKillBuff, DeathAreaWeakenAphrodite, EncounterStartBuff,
-# and boon add-ons such as ChainLightning (on damage). An allow-list keeps a
-# new automatic fire from masking a freeze. Cast is RangedWeapon, dash
-# RushWeapon (RamWeapon with a keepsake) (WeaponSets.lua HeroRushWeapons,
-# HeroRangedWeapons), and a call is a god's *ShoutWeapon.
-INPUT_FIRES = frozenset({"RangedWeapon", "RushWeapon", "RamWeapon"})
-# Attack, special and dash-strike variants of each Infernal Arm
-# (WeaponSets.lua HeroWeaponSets). Names that start with the arm's stem
-# (SwordWeaponArthur, SwordThrustWave) also come from its attack or special.
+# and boon add-ons such as ChainLightning (on damage). An explicit allow-list
+# keeps a new automatic fire from masking a freeze. Dash is RushWeapon
+# (RamWeapon with a keepsake, WeaponSets.lua HeroRushWeapons;
+# RushWeaponGilgamesh, WeaponData.lua CompleteObjectivesOnFire), a call is a
+# god's *ShoutWeapon, and a companion's NPC_*_Assist is fired from the hero
+# only by the Assist press (AssistScripts.lua DoAssist).
+INPUT_FIRES = frozenset({"RushWeapon", "RamWeapon", "RushWeaponGilgamesh"})
+# The cast. UnloadAmmoThread (Powers.lua) also fires it from the hero when a
+# Beowulf-loaded shield hits, after the press that threw or rushed, so a cast
+# fire answers only a window that requested a cast (review round 4).
+CAST_FIRE = "RangedWeapon"
+# Fires each Infernal Arm makes from an attack, special or dash-strike press:
+# its WeaponSets.lua HeroWeaponSets variants plus add-ons that fire with one
+# of them (TraitData.lua AddOnFireWeapons, PlayerWeapons.sjson AddOnFire and
+# SwapOnFire, Powers.lua OnWeaponFired/OnWeaponCharge functions). Left out
+# as automatic: SpearThrowImmolation (SpearImmolationThread, on a timer),
+# SpearWeaponThrowInvisibleReturn (RemoveSpearBase cleanup),
+# GunBombImmolation (every 0.5 s while a Lucifer bomb lives),
+# FistDetonationWeapon (a delayed Maim detonation), FistKillNova,
+# FistKillBuff, GunReloadSelf, ShieldRevengeEmpower, ShieldBarrier and
+# ShieldThrowEmpowerApplicator (on a bounce). Names that appear only in
+# ObjectiveData (SwordWeaponArthur, FistWeaponGilgamesh) are kept so that an
+# aspect variant still counts.
 WEAPON_FIRES = {
-    "SwordWeapon": ("SwordWeapon2", "SwordWeapon3", "SwordParry", "SwordWeaponDash", "SwordWeaponWave"),
-    "SpearWeapon": ("SpearWeapon2", "SpearWeapon3", "SpearWeaponSpin", "SpearWeaponSpin2", "SpearWeaponSpin3",
-                    "SpearWeaponThrow", "SpearThrowImmolation", "SpearWeaponDash", "SpearWeaponThrowReturn",
-                    "SpearWeaponThrowInvisibleReturn"),
-    "ShieldWeapon": ("ShieldWeaponRush", "ShieldThrow", "ShieldWeaponDash", "ChaosShieldThrow", "ShieldThrowDash"),
-    "BowWeapon": ("BowSplitShot", "BowWeaponDash", "ChargeBowWeapon1", "MaxChargeBowWeapon", "BowWeapon2"),
-    "FistWeapon": ("FistWeapon2", "FistWeapon3", "FistWeapon4", "FistWeapon5", "FistWeaponSpecial",
-                   "FistWeaponDash", "FistWeaponSpecialDash", "FistWeaponLandAreaAttack"),
-    "GunWeapon": ("GunGrenadeToss", "GunBombWeapon", "GunWeaponDash", "SniperGunWeapon", "SniperGunWeaponDash"),
+    "SwordWeapon": ("SwordWeapon", "SwordWeapon2", "SwordWeapon3", "SwordParry", "SwordWeaponDash",
+                    "SwordWeaponWave", "SwordWeaponArthur",
+                    "SwordThrustWave",        # AddOnFire of the attack (SwordThrustWaveTrait)
+                    "SwordNovaWave",          # AddOnFire of SwordParry (SwordSecondaryWaveTrait)
+                    "ConsecrationField",      # AddOnFire of SwordParry (Aspect of Arthur)
+                    "SwordSpecialMiniDash"),  # SwordParry charge (SwordBlinkTrait)
+    "SpearWeapon": ("SpearWeapon", "SpearWeapon2", "SpearWeapon3", "SpearWeaponSpin", "SpearWeaponSpin2",
+                    "SpearWeaponSpin3", "SpearWeaponThrow", "SpearWeaponDash",
+                    "SpearWeaponThrowReturn",  # SwapOnFire of the throw: the recall press
+                    "SpearRushWeapon"),        # Achilles: the second special press
+    "ShieldWeapon": ("ShieldWeapon", "ShieldWeaponRush", "ShieldThrow", "ShieldWeaponDash", "ChaosShieldThrow",
+                     "ShieldThrowDash"),
+    "BowWeapon": ("BowWeapon", "BowSplitShot", "BowWeaponDash", "ChargeBowWeapon1", "MaxChargeBowWeapon",
+                  "BowWeapon2",
+                  "BowAreaRepulse"),  # AddOnFire of the attack (BowBondBoostTrait)
+    "FistWeapon": ("FistWeapon", "FistWeapon2", "FistWeapon3", "FistWeapon4", "FistWeapon5", "FistWeaponSpecial",
+                   "FistWeaponDash", "FistWeaponSpecialDash", "FistWeaponLandAreaAttack", "FistWeaponGilgamesh",
+                   "FistNovaWave",         # AddOnFire of the special (FistSpecialWaveTrait)
+                   "FistSpecialMiniDash",  # special fired (FistTeleportSpecialTrait)
+                   "FistSpecialVacuum"),   # special charge (CheckVacuumNearbyEnemy)
+    "GunWeapon": ("GunWeapon", "GunGrenadeToss", "GunBombWeapon", "GunWeaponDash", "SniperGunWeapon",
+                  "SniperGunWeaponDash",
+                  "GunSlowWeapon", "GunVulnerabilityWeapon"),  # AddOnFire of the grenade (GunSlowGrenade)
 }
 # Arms whose attack fires again and again while the button stays held, so a
 # held attack keeps asking for a visible response. PlayerWeapons.sjson marks
-# Shield, Fist and Gun FullyAutomatic without FireOnRelease. The sword is
-# included on the lead's account that its combo repeats while held (its
-# sjson entry says FullyAutomatic = false; unverified live, see handoff 049).
-# Bow and Spear charge while held and fire on release or only after a charge,
-# so holding them is not a request for a fire.
-REPEATS_WHEN_HELD = frozenset({"SwordWeapon", "ShieldWeapon", "FistWeapon", "GunWeapon"})
+# Fist and Gun FullyAutomatic without FireOnRelease, and no trait turns that
+# off (FistHeavyAttackTrait's FullyAutomatic = false is commented out; the
+# Lucifer beam keeps a 0.13 s Cooldown and RefreshProjectileOnFire). Left out
+# (review round 4):
+# - Sword: FullyAutomatic = false and ForceReleaseOnSwap = true, so a held
+#   attack swings once. Holding it caused repeated false re-syncs.
+# - Shield: a held attack charges a Bull Rush that fires on release.
+# - Bow and Spear charge while held and fire on release or after a charge.
+REPEATS_WHEN_HELD = frozenset({"FistWeapon", "GunWeapon"})
+# Flurry Slash makes the sword's first two strikes FullyAutomatic, loops the
+# second into the first and turns ForceReleaseOnSwap off (TraitData.lua
+# SwordTwoComboTrait), so a held sword attack repeats with it. The boon is on
+# the HUD's trait tray. Aspect of Arthur (SwordConsecrationTrait) also sets
+# FullyAutomatic but keeps ForceReleaseOnSwap = true, so it is left out.
+REPEATING_SWORD_TRAITS = frozenset({"SwordTwoComboTrait"})
 
 
 class CombatInputWatchdog:
-    """Track the response to submitted actions, independently of the policy."""
+    """Track the response to submitted actions, independently of the policy.
+
+    Run-safety infrastructure, not policy input: the hidden fire ledger it
+    reads decides only whether to recover or stop, and nothing it computes
+    reaches an observation (AGENTS.md rule 5; lead's decision, review round 4).
+    """
 
     def __init__(self, controller, focus, log):
         self.controller = controller
@@ -65,7 +108,7 @@ class CombatInputWatchdog:
 
     def reset(self):
         self._stage = 0
-        self._action = None
+        self._applied = None  # the action the controller holds now, neutral or not
         self._previous = None
         self._held_attack = False
         self._clear_window()
@@ -76,6 +119,7 @@ class CombatInputWatchdog:
         self._world_active = False
         self._directions = set()
         self._pressed = False
+        self._cast = False  # a usable cast was requested in this window
         self._challenged_at = None
 
     def send(self, action, message, *, event="action"):
@@ -85,9 +129,15 @@ class CombatInputWatchdog:
         frame = message.frame
         self.log(event, frame=frame, movement=action.movement,
                  buttons=sorted(action.buttons), aim=action.aim)
+        # Presses are measured against what the controller held until now, so
+        # a release by a neutral decision makes the next request a new press
+        # (review round 4).
+        previous_buttons = self._applied.buttons if self._applied is not None else frozenset()
+        self._applied = action
         sample = _sample(message)
         if sample is None:
             self.reset()
+            self._applied = action  # the controller still holds it
             return
         buttons = action.buttons & COMBAT_BUTTONS
         if not (action.movement or buttons):
@@ -102,20 +152,19 @@ class CombatInputWatchdog:
             self._anchor = sample[2]
         if action.movement:
             self._directions.add(action.movement)
-        previous_buttons = self._action.buttons if self._action is not None else frozenset()
         # A press the HUD shows cannot fire (no cast ammo, no call pip) gets
         # no visible response, so it does not challenge the input path.
         self._pressed |= bool(_usable(buttons - previous_buttons, sample))
+        self._cast |= "cast" in _usable(buttons & {"cast"}, sample)
         # An attack held on an arm that repeats while held asks for a fire on
         # every swing, so it challenges the input path again after each
         # response (review round 3: holding one heading and the attack after
         # a first response never challenged, so a freeze was missed).
-        held = "attack" in buttons and sample[7] in REPEATS_WHEN_HELD
+        held = "attack" in buttons and sample[7]
         if self._challenged_at is None and (self._pressed or len(self._directions) > 1
                                             or held and self._held_attack):
             self._challenged_at = frame
         self._held_attack = held
-        self._action = action
         if self._previous is None:
             self._previous = sample
 
@@ -137,16 +186,17 @@ class CombatInputWatchdog:
             return None
         if self._since is None:
             return None  # nothing requested since the gap
-        frame, room, pose, fire, enemies, hp, _, _ = sample
-        _, _, _, old_fire, old_enemies, old_hp, _, _ = previous
-        if _moved(self._anchor, pose) or (fire is not None and (old_fire is None or fire > old_fire)):
+        frame, room, pose, fires, enemies, hp, _, _ = sample
+        _, _, _, old_fires, old_enemies, old_hp, _, _ = previous
+        if _moved(self._anchor, pose) or _fired(fires[0], old_fires[0]) or (
+                self._cast and _fired(fires[1], old_fires[1])):
             if self._stage:
                 self.log("recovered", frame=frame, room=room)
             self._stage = 0
             self._clear_window()
             self._since, self._anchor = frame, pose
-            if self._action.movement:
-                self._directions.add(self._action.movement)
+            if self._applied.movement:
+                self._directions.add(self._applied.movement)
             return None
         # Some enemies attack from a fixed position once in range. A recovery
         # stage was entered on this evidence, so it carries over to the later
@@ -163,15 +213,22 @@ class CombatInputWatchdog:
                 or self._challenged_at is None or frame - self._challenged_at < CHALLENGE_FRAMES):
             return None
 
-        self.controller.release_all()
         if self._stage == 0:
+            action = self._applied
+            if not (action.movement or action.buttons & COMBAT_BUTTONS):
+                # The policy has let go of everything. Replaying an older
+                # request would press a button it already released, so the
+                # re-sync waits for a current request (review round 4).
+                return None
+            self.controller.release_all()
+            self._applied = None  # released: the replay is a fresh press
             self.log("resync", frame=frame, room=room)
             self._stage = 1
-            action = self._action
-            self._action = None
             self._clear_window()
             self.send(action, message, event="resync_action")
-        elif self._stage == 1:
+            return None
+        self.controller.release_all()
+        if self._stage == 1:
             # Forced activation would undo a human who switched away from
             # Hades since the last apply, so their override is checked first
             # and raises InputStopped like any other (review round 3).
@@ -185,7 +242,7 @@ class CombatInputWatchdog:
             # Resume on the next normal decision, after the environment has
             # checked the scene again. No held inputs during window activation.
             self._stage = 2
-            self._action = self._previous = None
+            self._applied = self._previous = None
             self._clear_window()
         else:
             return self._stop(frame, room, "no response after controller re-sync and window refocus")
@@ -203,11 +260,18 @@ def _moved(anchor, pose):
                                    or math.dist(pose[:2], anchor[:2]) > POSE_TOLERANCE)
 
 
+def _fired(fire, old_fire):
+    return fire is not None and (old_fire is None or fire > old_fire)
+
+
 def _usable(buttons, sample):
     ammo = sample[6]
     if ammo.get("cast") is not None and ammo["cast"] <= 0:
         buttons = buttons - {"cast"}
-    if ammo.get("call") is not None and ammo["call"] < 1:
+    # The bridge sends callPips only while a Call boon gives the hero a gauge
+    # and the HUD is shown (AgentBridge.lua Sections.hero). With no pip on
+    # screen a call press cannot fire (review round 4).
+    if ammo.get("call") is None or ammo["call"] < 1:
         buttons = buttons - {"call"}
     return buttons
 
@@ -221,13 +285,15 @@ def _sample(message):
             or obs.get("loading") or obs.get("screens") or obs.get("boonMenu")
             or obs.get("screen") not in (None, "InGameUI") or None in pose):
         return None
-    # Weapon activations are visible outcomes. `fire` is the newest ID in the
-    # rolling ledger among input-driven fires, so an expired entry or an
-    # automatic fire is not a response.
+    # Weapon activations are visible outcomes. Each entry of `fires` is the
+    # newest ID in the rolling ledger among input-driven fires (attack,
+    # special, dash, call, assist) and among cast fires, so an expired entry
+    # or an automatic fire is not a response.
     equipped = hero.get("weapon")
-    fires = (message.data.get("info") or {}).get("heroFires") or ()
-    fire = max((row["id"] for row in fires if row.get("id") is not None
-                and _input_fire(row.get("weapon"), equipped)), default=None)
+    ledger = (message.data.get("info") or {}).get("heroFires") or ()
+    rows = [row for row in ledger if row.get("id") is not None]
+    fires = (max((row["id"] for row in rows if _input_fire(row.get("weapon"), equipped)), default=None),
+             max((row["id"] for row in rows if row.get("weapon") == CAST_FIRE), default=None))
     enemies = {row["id"]: (row["x"], row["y"]) for row in obs.get("enemies") or ()
                if all(row.get(field) is not None for field in ("id", "x", "y"))}
     shown = obs.get("hud") is not False
@@ -235,15 +301,25 @@ def _sample(message):
     # Ammo and call pips as the HUD draws them; unknown when it is hidden.
     ammo = {"cast": hero.get("castAmmo") if shown else None,
             "call": hero.get("callPips") if shown else None}
-    return message.frame, (room.get("name"), room.get("depth")), pose, fire, enemies, hp, ammo, equipped
+    return message.frame, (room.get("name"), room.get("depth")), pose, fires, enemies, hp, ammo, \
+        _repeats_when_held(equipped, hero.get("traits") if shown else None)
+
+
+def _repeats_when_held(equipped, tray):
+    if equipped in REPEATS_WHEN_HELD:
+        return True
+    # The sword repeats only with a boon the HUD's tray shows; a hidden tray
+    # is unknown, so it does not count.
+    return equipped == "SwordWeapon" and any(
+        isinstance(row, dict) and row.get("name") in REPEATING_SWORD_TRAITS for row in tray or ())
 
 
 def _input_fire(name, equipped):
     if not isinstance(name, str):
         return False
-    if name in INPUT_FIRES or name.endswith("ShoutWeapon"):
+    if name in INPUT_FIRES or name.endswith("ShoutWeapon") or (
+            name.startswith("NPC_") and name.endswith("_Assist")):
         return True
     # Unknown equipped arm: accept any arm's fires rather than miss a response.
     arms = (equipped,) if equipped in WEAPON_FIRES else tuple(WEAPON_FIRES)
-    return any(name == arm or name in WEAPON_FIRES[arm] or name.startswith(arm.removesuffix("Weapon"))
-               for arm in arms)
+    return any(name in WEAPON_FIRES[arm] for arm in arms)

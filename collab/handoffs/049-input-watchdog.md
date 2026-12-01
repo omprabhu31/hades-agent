@@ -119,8 +119,7 @@ Claude (Opus 5.5). Addresses the Codex review of 82288fd (points still open at 6
    - An attack held on an arm that repeats while held now challenges again after every response. A response clears the window. The next decision that still holds the attack re-arms the challenge, so a frozen hero must swing or move within `CHALLENGE_FRAMES` plus the detect window.
    - A single held heading still never counts by itself.
    - The repeating arms are `REPEATS_WHEN_HELD` = Sword, Shield, Fist and Gun. Shield, Fist and Gun are `FullyAutomatic = true` without `FireOnRelease` in `PlayerWeapons.sjson`. Bow fires on release and Spear charges while held, so holding either is ambiguous and is **not** counted. A new press still counts for them.
-   - **Caveat:** the Sword is included on the lead's statement that its combo repeats while held. Its `PlayerWeapons.sjson` entry says `FullyAutomatic = false` (`ChargeTimeFrames = 4`, `ForceReleaseOnSwap = true`). No logged run holds attack (the heuristic taps, and no run has `inputs.jsonl` yet), so I could not confirm the repeat from data.
-   - If the sword does not repeat, a policy that holds attack and stands still for at least 2.5 s against moving enemies would be re-synced and then stopped. The first live run with `inputs.jsonl` should check this, for example by holding attack in place and looking for repeated `SwordWeapon*` fires.
+   - **Caveat (corrected in round 4):** the Sword was included on the lead's statement that its combo repeats while held, against its `PlayerWeapons.sjson` entry (`FullyAutomatic = false`, `ForceReleaseOnSwap = true`). That was wrong, and so was this caveat's consequence. A held base sword swings once, so each later decision that still held it re-armed the challenge and caused **repeated false re-syncs**, not a stop (Claude reviewer of 4c329f3). With the shield, a held attack charges a Bull Rush, and the re-sync's `release_all` fired an **unrequested Bull Rush**. Round 4 removes both arms (see below).
    - The equipped arm comes from `obs.hero.weapon` (it is on screen) and is used only by the watchdog.
    - **Codex's second point was still true at 62a943e.** `_world_active` was cleared at each stage change, so after one HP drop against stationary enemies, stage 1 waited for new evidence indefinitely.
    - Now, once a stage has started, the scene counts as active for the later stages. Recovery or a full reset clears it.
@@ -183,5 +182,85 @@ All eight fail on 62a943e (checked against `git archive 62a943e` with the new te
 
 **Open:**
 - Whether the sword repeats while held is unverified (see item 1).
+- Live Quartz recovery and forced activation are unverified.
+- The live030 107652 question from round 2 still stands.
+
+### Review fixes (round 4)
+
+Claude (Opus 5.5). Addresses the fresh Codex and Claude reviews of 4c329f3. No game interaction; game scripts were read only.
+
+1. **P1, sword and shield do not repeat while held (`REPEATS_WHEN_HELD`).**
+   - The set is now Fist and Gun only. Both are `FullyAutomatic = true`, `FireOnRelease = false` in `PlayerWeapons.sjson`. No trait turns that off: `FistHeavyAttackTrait`'s `FullyAutomatic = false` is commented out in `TraitData.lua`, and the Lucifer beam (`GunLoadedGrenadeTrait`) keeps a 0.13 s `Cooldown` with `RefreshProjectileOnFire`.
+   - The base sword is `FullyAutomatic = false`, `ForceReleaseOnSwap = true`. The shield's held attack charges a Bull Rush. Neither counts as a repeated request any more. The round 3 caveat is corrected above.
+   - A held sword attack counts only with Flurry Slash (`SwordTwoComboTrait`) on the HUD's trait tray (`obs.hero.traits`, which the bridge sends only while the HUD is shown). That trait sets `FullyAutomatic = true` on SwordWeapon and SwordWeapon2, sets `ForceReleaseOnSwap = false`, and makes SwordWeapon2 `AddOnFire` SwordWeapon, so the combo loops.
+   - Aspect of Arthur (`SwordConsecrationTrait`) also sets `FullyAutomatic` but keeps `ForceReleaseOnSwap = true`, so whether it repeats is unclear. It is left out, with a test.
+   - A hidden tray counts as unknown, and unknown does not repeat.
+   - **Still open:** a re-sync's `release_all` while a shield attack is held still releases a charged Bull Rush. Round 4 makes a held shield attack alone no longer trigger a re-sync, but other evidence (a new press, a second heading) still can.
+2. **P1, a Call press before any Call boon (`_usable`).** A call press counts only when `callPips` is present and at least 1. The bridge omits `callPips` when there is no Call gauge or the HUD is hidden, so a missing field now means not usable.
+3. **P2, the re-sync replayed a released button (`send`, `check`).**
+   - `_applied` holds the action the controller holds now and is updated on every decision, neutral ones included. The stall evidence (`_since`, `_challenged_at` and the rest) stays separate.
+   - New presses are measured against `_applied`. A neutral decision that released the attack therefore makes the next attack a new press.
+   - At stage 0, if `_applied` is neutral, the re-sync is deferred until a current request arrives. Otherwise everything is released and only `_applied` is replayed. After `release_all`, `_applied` is cleared, so the replay counts as a fresh press.
+4. **Claude low, prefix matching (`_input_fire`, `WEAPON_FIRES`).** The prefix rule is gone. Each arm has an explicit allow-list, checked against `WeaponSets.lua`, `TraitData.lua` (`AddOnFireWeapons`, `OnWeaponFired`/`OnWeaponChargeFunctions`), `Powers.lua` and `PlayerWeapons.sjson`:
+   - **Added:**
+     - `SwordThrustWave`, `SwordNovaWave`, `ConsecrationField` and `SwordSpecialMiniDash`, which fire with an attack, a special or a special charge;
+     - `SpearRushWeapon`, Achilles' second special press (the throw's `SwapOnFire`);
+     - `BowAreaRepulse`;
+     - `FistNovaWave`, `FistSpecialMiniDash` and `FistSpecialVacuum`;
+     - `GunSlowWeapon` and `GunVulnerabilityWeapon`, which fire with the grenade;
+     - `RushWeaponGilgamesh`;
+     - `NPC_*_Assist`. `DoAssist` (`AssistScripts.lua`) fires it from the hero with `FireWeaponFromUnit({ Id = CurrentRun.Hero.ObjectId })`, so the bridge ledger records it. It fires only on the `Assist` control.
+   - **Excluded as automatic:** `FistDetonationWeapon`, `FistKillNova`, `FistKillBuff`, `GunReloadSelf`, `ShieldRevengeEmpower`, `ShieldBarrier` and `ShieldThrowEmpowerApplicator` (on a bounce).
+   - **Excluded against the brief's suggestion:** `GunBombImmolation`. `SetUpGunBombImmolation` fires it every 0.5 s while a Lucifer bomb lives.
+   - **Removed from round 3's `HeroWeaponSets` copy:**
+     - `SpearThrowImmolation`, fired on a timer by `SpearImmolationThread`;
+     - `SpearWeaponThrowInvisibleReturn`, fired by `RemoveSpearBase` cleanup.
+   - `SwordWeaponArthur` and `FistWeaponGilgamesh` appear only in `WeaponData`/`ObjectiveData` objective lists. They are kept so that an aspect variant still counts.
+   - **Inference:** I could not confirm from the binary `.ctrls` file which key is bound to `Assist`. Whichever key it is, an assist fire can only follow an `Assist` press, so counting it cannot mask a freeze.
+5. **P2, a delayed `RangedWeapon` (`CAST_FIRE`).**
+   - `UnloadAmmoThread` (`Powers.lua`) fires `RangedWeapon` from the hero with no cast press. It is reached from:
+     - `TryUnloadAmmo`, when a Beowulf-loaded volley hits;
+     - `ShieldFireClear`, after a Bull Rush.
+   - Both follow an attack or special press, but they can land in a later window. `TryRetaliateAmmo` also calls it but has no callers.
+   - It only matters with Aspect of Beowulf, but it is not negligible there. So `_sample` now keeps cast fires separate, and a cast fire clears a stage only when a usable cast was requested in the current window (`_cast`).
+   - **Rule 5 (lead's decision):** the watchdog is run-safety infrastructure, not policy input. Using the hidden fire ledger to decide whether to recover or stop is allowed under rule 5, the same as reward computation and logging. Nothing the watchdog computes enters an observation; `_sample` reads `info.heroFires` only inside the watchdog. This is stated in the class docstring.
+
+**Tests** (`tests/test_env_combat.py`). New and changed cases, 17 of which fail on 4c329f3 (checked with `git archive 4c329f3` plus the new test file: 17 failed, 34 passed):
+- `..._stops_a_held_attack_after_a_first_swing[FistWeapon|GunWeapon|SwordWeapon+Flurry]` (was the sword). Re-sync at 61, stop at 141.
+- `..._does_not_count_a_held_single_swing[base sword|sword+Arthur|shield]`. No re-sync and no release. Fails on 4c329f3.
+- `..._ignores_presses_the_hud_shows_cannot_fire[call, no callPips]`. Fails on 4c329f3.
+- `..._resync_replays_only_the_current_request`. Attack at 1, then neutral, then `left` from 151. The only re-sync is at 153 and replays `left` with no buttons. Fails on 4c329f3, which re-synced at 51 with the old attack.
+- `..._ignores_automatic_fires[...]` gained FistDetonationWeapon, FistKillNova, FistKillBuff, GunReloadSelf, GunBombImmolation, SpearThrowImmolation, SpearWeaponThrowInvisibleReturn, ShieldRevengeEmpower, ShieldBarrier and RangedWeapon with no cast press. All fail on 4c329f3.
+- `..._counts_input_driven_fires[...]` gained RushWeaponGilgamesh and NPC_Thanatos_01_Assist (both fail on 4c329f3), plus SpearRushWeapon and FistNovaWave. The RangedWeapon case now presses cast.
+
+**Sweep.** The reviewer's script was copied to scratch, given an `ensure_safe` no-op and not committed. It streamed the full logs from the main checkout. Counts are resync / refocus / input_lost (recovered):
+
+| Log | Round 3 | Round 4 |
+|---|---|---|
+| live029 | 1 / 0 / 0 (1) | 1 / 0 / 0 (1), identical events |
+| live030 | 40 / 16 / 5 (35) | 39 / 16 / 5 (34) |
+| live032 | 32 / 22 / 19 (13) | 32 / 22 / 18 (13) |
+| live033 | 4 / 4 / 4 (0) | 4 / 4 / 4 (0), identical events |
+
+- **live030 changes**, both from item 3:
+  - The re-sync at 104209 moved to 104217. The heuristic sent neutral decisions at 104207-104213, so the re-sync waited for the attack at 104215 and replayed that, not a released attack.
+  - The round 3 re-sync at 129859 (then recovered at 129863) is gone. Decisions at 129857-129863 were neutral, so the re-sync was deferred, and the hero answered before the next request.
+  - The five stops are unchanged.
+- **live032 changes:** all in the live032n A_Combat02 freeze, after its first stop.
+  - The first stop is still **829851**, before Death Defiance at 829982.
+  - The sweep's restarts inside the same freeze moved by 8-22 frames. Round 3 replayed a released attack during neutral stretches; for example, the heuristic sent neutral at 829905-829911, so the re-sync went from 829907 to 829915.
+  - The restarted stops are now 829995 and 830137. The third restart re-synced at 830189 and refocused at 830229, but the room ended (last decision 830263) before its stop at about 830269. That is the one fewer stop.
+  - Every other live032 event is identical to round 3.
+- **live033:** stops at RoomOpening 3992, A_Combat04 **4591** (unchanged), 4721 and 4855, as in round 3.
+
+**Verification**, from the worktree with `runtime/geometry` present and not committed:
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests`: 797 passed, 13 skipped, 1 xfailed.
+- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`: clean.
+- `git diff --check`: clean.
+
+**Open:**
+- Whether Flurry Slash repeats while held is inferred from `TraitData.lua`, not seen live.
+- Whether Aspect of Arthur repeats while held is unknown, so it is left out.
+- The shield Bull Rush released by a re-sync's `release_all` (item 1).
 - Live Quartz recovery and forced activation are unverified.
 - The live030 107652 question from round 2 still stands.

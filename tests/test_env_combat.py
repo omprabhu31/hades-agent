@@ -611,6 +611,7 @@ def test_combat_input_watchdog_stops_a_freeze_with_idle_decisions_and_knockback(
 @pytest.mark.parametrize(("button", "hud", "stops"), [
     ("cast", {"castAmmo": 0}, False), ("cast", {"castAmmo": 1}, True),
     ("call", {"callPips": 0}, False), ("call", {"callPips": 1}, True),
+    ("call", {}, False),  # no Call boon: the bridge sends no callPips (review round 4)
 ])
 def test_combat_input_watchdog_ignores_presses_the_hud_shows_cannot_fire(harness, button, hud, stops):
     # A cast with no ammo (or a call with no pip) never fires, so a learned
@@ -638,22 +639,48 @@ def _recovery(events):
     return [(event, frame) for event, frame in events if event not in ("action", "resync_action")]
 
 
-def test_combat_input_watchdog_stops_a_held_attack_after_a_first_swing(harness):
+@pytest.mark.parametrize(("weapon", "traits"), [
+    ("FistWeapon", None), ("GunWeapon", None),
+    ("SwordWeapon", [{"name": "SwordTwoComboTrait"}]),  # Flurry Slash on the tray
+])
+def test_combat_input_watchdog_stops_a_held_attack_after_a_first_swing(harness, weapon, traits):
     # Codex review round 3: the policy holds one heading and the attack. The
     # first swing answers, then the hero freezes. With no new press and one
-    # heading the freeze went unchallenged indefinitely; a sword attack held
-    # down asks for another swing, so it must count as a challenge again.
+    # heading the freeze went unchallenged indefinitely; an attack held on an
+    # arm that repeats while held asks for another swing, so it must count as
+    # a challenge again. Review round 4: only arms that do repeat.
     bridge, controller, _ = harness
     events = []
-    swing = [{"id": 7, "weapon": "SwordWeapon"}]
+    swing = [{"id": 7, "weapon": weapon}]
     stops = _frozen_hero_run(bridge, _recovery_watchdog(controller, events),
                              lambda frame: Action("right", buttons=frozenset({"attack"})),
-                             frames=500, hero={"weapon": "SwordWeapon"},
+                             frames=500, hero={"weapon": weapon, "traits": traits},
                              ledger=lambda frame: {"heroFires": swing} if frame >= 11 else {})
     recovery = _recovery(events)
     assert [event for event, _ in recovery[:3]] == ["resync", "refocus", "input_lost"]
     # The swing at frame 11 answers, and the attack still held then challenges.
     assert recovery[0] == ("resync", 61) and stops[0] == 141
+
+
+@pytest.mark.parametrize(("weapon", "hero"), [
+    ("SwordWeapon", {}),
+    ("SwordWeapon", {"traits": [{"name": "SwordConsecrationTrait"}]}),  # Arthur keeps ForceReleaseOnSwap
+    ("ShieldWeapon", {}),
+])
+def test_combat_input_watchdog_does_not_count_a_held_single_swing(harness, weapon, hero):
+    # Review round 4: PlayerWeapons.sjson gives the base sword FullyAutomatic
+    # = false and ForceReleaseOnSwap = true, so a held attack swings once;
+    # the shield's held attack charges a Bull Rush that fires on release.
+    # Counting either as a repeated request caused false re-syncs, and the
+    # re-sync's release fired an unrequested Bull Rush.
+    bridge, controller, _ = harness
+    events = []
+    swing = [{"id": 7, "weapon": weapon}]
+    stops = _frozen_hero_run(bridge, _recovery_watchdog(controller, events),
+                             lambda frame: Action("right", buttons=frozenset({"attack"})),
+                             frames=500, hero={"weapon": weapon, **hero},
+                             ledger=lambda frame: {"heroFires": swing} if frame >= 11 else {})
+    assert stops == [] and _recovery(events) == [] and controller.releases == 0
 
 
 def test_combat_input_watchdog_does_not_count_a_held_charge_attack(harness):
@@ -669,9 +696,18 @@ def test_combat_input_watchdog_does_not_count_a_held_charge_attack(harness):
     assert stops == [] and _recovery(events) == []
 
 
-@pytest.mark.parametrize("weapon", ["RubbleFall", "AresKillBuff", "DeathAreaWeakenAphrodite",
-                                    "HeroTouchdown", "ChainLightning"])
-def test_combat_input_watchdog_ignores_automatic_fires(harness, weapon):
+@pytest.mark.parametrize(("weapon", "equipped"), [
+    ("RubbleFall", "SwordWeapon"), ("AresKillBuff", "SwordWeapon"), ("DeathAreaWeakenAphrodite", "SwordWeapon"),
+    ("HeroTouchdown", "SwordWeapon"), ("ChainLightning", "SwordWeapon"),
+    # Review round 4: automatic fires that share the arm's name prefix.
+    ("FistDetonationWeapon", "FistWeapon"), ("FistKillNova", "FistWeapon"), ("FistKillBuff", "FistWeapon"),
+    ("GunReloadSelf", "GunWeapon"), ("GunBombImmolation", "GunWeapon"), ("SpearThrowImmolation", "SpearWeapon"),
+    ("SpearWeaponThrowInvisibleReturn", "SpearWeapon"), ("ShieldRevengeEmpower", "ShieldWeapon"),
+    ("ShieldBarrier", "ShieldWeapon"),
+    # A Beowulf unload fires the cast from the hero with no cast press.
+    ("RangedWeapon", "ShieldWeapon"),
+])
+def test_combat_input_watchdog_ignores_automatic_fires(harness, weapon, equipped):
     # Codex review round 3: fires the hero makes with no input (falling
     # rubble in live032 alert windows near frames 544589 and 803108) are not
     # a response to the attack the policy pressed.
@@ -683,26 +719,60 @@ def test_combat_input_watchdog_ignores_automatic_fires(harness, weapon):
                       buttons=frozenset({"attack"}) if frame % 8 == 1 else frozenset())
 
     stops = _frozen_hero_run(bridge, _recovery_watchdog(controller, events), decide,
-                             hero={"weapon": "SwordWeapon"},
+                             hero={"weapon": equipped},
                              ledger=lambda frame: {"heroFires": [{"id": frame // 10, "weapon": weapon}]})
     assert [event for event, _ in _recovery(events)[:3]] == ["resync", "refocus", "input_lost"]
     assert stops and stops[0] <= 51 + 40 + 40 + 2
 
 
-@pytest.mark.parametrize("weapon", ["SwordWeapon", "SwordWeaponDash", "RushWeapon", "RangedWeapon",
-                                    "AthenaShoutWeapon"])
-def test_combat_input_watchdog_counts_input_driven_fires(harness, weapon):
+@pytest.mark.parametrize(("weapon", "equipped", "button"), [
+    ("SwordWeapon", "SwordWeapon", "attack"), ("SwordWeaponDash", "SwordWeapon", "attack"),
+    ("SwordThrustWave", "SwordWeapon", "attack"), ("RushWeapon", "SwordWeapon", "attack"),
+    ("RangedWeapon", "SwordWeapon", "cast"), ("AthenaShoutWeapon", "SwordWeapon", "attack"),
+    # Review round 4: input fires missing from round 3.
+    ("RushWeaponGilgamesh", "FistWeapon", "attack"), ("NPC_Thanatos_01_Assist", "SwordWeapon", "attack"),
+    ("SpearRushWeapon", "SpearWeapon", "special"), ("FistNovaWave", "FistWeapon", "special"),
+])
+def test_combat_input_watchdog_counts_input_driven_fires(harness, weapon, equipped, button):
     bridge, controller, _ = harness
     events = []
 
     def decide(frame):
         return Action("right" if frame % 12 < 6 else "left",
-                      buttons=frozenset({"attack"}) if frame % 8 == 1 else frozenset())
+                      buttons=frozenset({button}) if frame % 8 == 1 else frozenset())
 
     stops = _frozen_hero_run(bridge, _recovery_watchdog(controller, events), decide,
-                             hero={"weapon": "SwordWeapon"},
+                             hero={"weapon": equipped},
                              ledger=lambda frame: {"heroFires": [{"id": frame // 10, "weapon": weapon}]})
     assert stops == [] and _recovery(events) == []
+
+
+def test_combat_input_watchdog_resync_replays_only_the_current_request(harness):
+    # Codex review round 4: after one attack request and then neutral
+    # decisions, the re-sync replayed the old attack, pressing a button the
+    # policy had already released. It now waits for a current request and
+    # replays only that.
+    bridge, controller, _ = harness
+    events = []
+    watchdog = _logging_watchdog(controller, events)
+
+    def decide(frame):
+        if frame == 1:
+            return Action("right", buttons=frozenset({"attack"}))
+        return Action("left") if frame >= 151 else Action()
+
+    _frozen_hero_run(bridge, watchdog, decide, frames=160)
+    resyncs = [(fields["frame"], fields["movement"], fields["buttons"])
+               for event, fields in events if event == "resync_action"]
+    assert [fields["frame"] for event, fields in events if event == "resync"] == [153]
+    assert resyncs == [(153, "left", [])]
+
+
+def _logging_watchdog(controller, events):
+    from agent.input.watchdog import CombatInputWatchdog
+
+    return CombatInputWatchdog(controller, lambda: {"window": 1},
+                               lambda event, **fields: events.append((event, fields)))
 
 
 def test_combat_input_watchdog_keeps_the_stage_across_a_gap(harness):
