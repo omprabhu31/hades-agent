@@ -11,7 +11,7 @@ from agent.bridge import BridgeMessage
 from agent.env import CombatConfig, HadesCombatEnv, RewardConfig, combat
 from agent.env.actions import decode_action
 from agent.env.observations import BASE_SIZE, encode_observation
-from agent.input import Action, Bounds, FakeBackend
+from agent.input import Action, Bounds, FakeBackend, InputStopped
 from agent.policy import HeuristicPolicy
 from scripts import run_baseline
 
@@ -46,6 +46,7 @@ class FakeController:
         self.actions = []
         self.releases = 0
         self.on_apply = None
+        self.override = None  # a human override reason, raised by ensure_safe
 
     def apply(self, action):
         self.actions.append(action)
@@ -54,6 +55,10 @@ class FakeController:
 
     def release_all(self):
         self.releases += 1
+
+    def ensure_safe(self):
+        if self.override is not None:
+            raise InputStopped(self.override)
 
 
 class FakeClock:
@@ -478,3 +483,375 @@ def test_ledger_penalties_are_off_by_default_and_reject_negative_values(harness)
         assert getattr(RewardConfig(), name) == 0.0
         with pytest.raises(ValueError, match=name):
             RewardConfig(**{name: -1})
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_combat_input_watchdog_replays_held_action_then_stops_if_needed(harness, recovers):
+    from agent.input.watchdog import CombatInputWatchdog
+
+    bridge, controller, clock = harness
+    events = []
+    focus_calls = []
+
+    def refocus():
+        focus_calls.append((bridge.latest_obs.frame, controller.releases))
+
+    watchdog = CombatInputWatchdog(controller, refocus, lambda event, **fields: events.append((event, fields)))
+    env = HadesCombatEnv(bridge, controller, config=CombatConfig(navigate=False), input_watchdog=watchdog)
+    bridge.publish(1, scene(enemies=[{"id": 1, "x": 202, "y": 200}]))
+    env.reset()
+
+    for frame in range(3, 141, 2):
+        enemy_x = 202 + frame if recovers else 202
+        hp = 40 if recovers else 40 - frame // 10
+        sample = scene(hp=hp, enemies=[{"id": 1, "x": enemy_x, "y": 200}])
+        if recovers and frame > 51:
+            sample["hero"]["x"] += 30 * (frame - 51)  # walking pace, ~30 units per frame
+        ledger = {"heroFires": [{"id": 1, "weapon": "LastStandMetaUpgradeShield"}]} if frame == 39 else {}
+        clock.after(0.005, lambda: bridge.publish(frame, sample, ledger))
+        _, _, terminated, truncated, info = env.step(np.array([1, 1, 0]))
+
+        assert not terminated
+        if truncated:
+            break
+
+    recovery = [(event, row["frame"]) for event, row in events if event != "action"]
+    action = {"frame": 1, "movement": "right", "buttons": ["attack"], "aim": (0.640625, 0.5)}
+    assert events[0] == ("action", action)
+    assert events[26] == ("resync_action", {**action, "frame": 51})
+    assert controller.actions[24] == controller.actions[25]  # replay the held action
+    if recovers:
+        assert not truncated
+        assert recovery == [("resync", 51), ("resync_action", 51), ("recovered", 53)]
+        assert focus_calls == []
+        assert controller.releases == 2  # initial reset and re-sync
+    else:
+        assert truncated and info["outcome"] == "input_lost"
+        assert "RoomA at frame 131" in info["input_error"]
+        assert recovery == [("resync", 51), ("resync_action", 51), ("refocus", 91), ("input_lost", 131)]
+        assert focus_calls == [(91, 3)]
+        assert controller.releases == 5  # reset, three recovery releases, env cleanup
+        with pytest.raises(gym.error.ResetNeeded):
+            env.step(np.array([1, 1, 0]))
+
+
+@pytest.mark.parametrize("evidence", ["wall", "turn", "fire", "enemies_stationary", "petrified", "overlay"])
+def test_combat_input_watchdog_ignores_legitimate_inactivity(harness, evidence):
+    from agent.input.watchdog import CombatInputWatchdog
+
+    bridge, controller, _ = harness
+    events = []
+    watchdog = CombatInputWatchdog(controller, lambda: pytest.fail("Unexpected refocus"),
+                                    lambda event, **fields: events.append(event))
+    for frame in range(1, 141):
+        obs = scene(enemies=[{"id": 1, "x": 202 if evidence == "enemies_stationary" else 202 + frame, "y": 200}])
+        obs["hero"]["angle"] = frame % 10 if evidence == "turn" else 0
+        obs["hero"]["petrified"] = evidence == "petrified"
+        if evidence == "overlay":
+            obs["screens"] = ["Dialog"]
+        ledger = {"heroFires": [{"id": frame // 11, "weapon": "SwordWeapon"}]} if evidence == "fire" else {}
+        bridge.publish(frame, obs, ledger)
+        if frame > 1:
+            assert watchdog.check(bridge.latest_obs) is None
+        buttons = frozenset({"attack"}) if evidence != "wall" else frozenset()
+        watchdog.send(Action("right", buttons=buttons), bridge.latest_obs)
+    assert set(events) == {"action"}
+
+
+def _frozen_hero_run(bridge, watchdog, decide, *, frames=240, nudge=False, hero=None,
+                     ledger=None, skip=(), hp=None, enemy_x=None):
+    """Publish a frozen hero under attack and send `decide(frame)` every
+    other frame, like the default decision cadence. `ledger(frame)` gives the
+    hidden fire ledger, frames in `skip` are never published, and `hp` and
+    `enemy_x` override the hero's HP and the enemy's position. Return the
+    frames at which the watchdog stopped the run."""
+    stops = []
+    for frame in range(1, frames + 1):
+        if frame in skip:
+            continue
+        x = enemy_x(frame) if enemy_x else 202 + frame
+        obs = scene(hp=hp(frame) if hp else 40 - frame // 20, enemies=[{"id": 1, "x": x, "y": 200}])
+        obs["hero"].update(hero or {})
+        if nudge:
+            # Knockback from each hit: about a unit, as in live032n A_Combat02.
+            obs["hero"]["x"] += 0.6 * ((frame // 15) % 3)
+        bridge.publish(frame, obs, ledger(frame) if ledger else None)
+        if frame % 2 == 0:
+            continue
+        if frame > 1 and (stop := watchdog.check(bridge.latest_obs)) is not None:
+            stops.append(frame)
+            watchdog.reset()
+        watchdog.send(decide(frame), bridge.latest_obs)
+    return stops
+
+
+@pytest.mark.parametrize("pattern", ["idle_between", "knockback"])
+def test_combat_input_watchdog_stops_a_freeze_with_idle_decisions_and_knockback(harness, pattern):
+    # live032n A_Combat02 depth 3 (frames 829721-830263): the policy mixed
+    # neutral decisions with moves and attacks, and hits nudged the frozen
+    # hero by under two units. Neither may hide the freeze (review round 2).
+    from agent.input.watchdog import CombatInputWatchdog
+
+    bridge, controller, _ = harness
+    events = []
+    watchdog = CombatInputWatchdog(controller, lambda: {"window": 1},
+                                   lambda event, **fields: events.append((event, fields.get("frame"))))
+
+    def decide(frame):
+        if pattern == "idle_between" and frame % 6 == 5:
+            return Action()  # a neutral decision between requests
+        return Action("right" if frame % 12 < 6 else "left", buttons=frozenset({"attack"}) if frame % 8 == 1 else frozenset())
+
+    stops = _frozen_hero_run(bridge, watchdog, decide, nudge=pattern == "knockback")
+    recovery = [(event, frame) for event, frame in events if event not in ("action", "resync_action")]
+    assert [event for event, _ in recovery[:3]] == ["resync", "refocus", "input_lost"]
+    assert stops and stops[0] <= 51 + 40 + 40 + 2
+
+
+@pytest.mark.parametrize(("button", "hud", "stops"), [
+    ("cast", {"castAmmo": 0}, False), ("cast", {"castAmmo": 1}, True),
+    ("call", {"callPips": 0}, False), ("call", {"callPips": 1}, True),
+    ("call", {}, False),  # no Call boon: the bridge sends no callPips (review round 4)
+])
+def test_combat_input_watchdog_ignores_presses_the_hud_shows_cannot_fire(harness, button, hud, stops):
+    # A cast with no ammo (or a call with no pip) never fires, so a learned
+    # policy that spams it against a wall must not look like lost input.
+    from agent.input.watchdog import CombatInputWatchdog
+
+    bridge, controller, _ = harness
+    watchdog = CombatInputWatchdog(controller, lambda: None, lambda event, **fields: None)
+
+    def decide(frame):
+        # One heading only (blocked by a wall); the press toggles on and off.
+        return Action("right", buttons=frozenset({button}) if frame % 4 == 1 else frozenset())
+
+    assert bool(_frozen_hero_run(bridge, watchdog, decide, hero=hud)) is stops
+
+
+def _recovery_watchdog(controller, events):
+    from agent.input.watchdog import CombatInputWatchdog
+
+    return CombatInputWatchdog(controller, lambda: {"window": 1},
+                               lambda event, **fields: events.append((event, fields.get("frame"))))
+
+
+def _recovery(events):
+    return [(event, frame) for event, frame in events if event not in ("action", "resync_action")]
+
+
+@pytest.mark.parametrize(("weapon", "traits"), [
+    ("FistWeapon", None), ("GunWeapon", None),
+    ("SwordWeapon", [{"name": "SwordTwoComboTrait"}]),  # Flurry Slash on the tray
+])
+def test_combat_input_watchdog_stops_a_held_attack_after_a_first_swing(harness, weapon, traits):
+    # Codex review round 3: the policy holds one heading and the attack. The
+    # first swing answers, then the hero freezes. With no new press and one
+    # heading the freeze went unchallenged indefinitely; an attack held on an
+    # arm that repeats while held asks for another swing, so it must count as
+    # a challenge again. Review round 4: only arms that do repeat.
+    bridge, controller, _ = harness
+    events = []
+    swing = [{"id": 7, "weapon": weapon}]
+    stops = _frozen_hero_run(bridge, _recovery_watchdog(controller, events),
+                             lambda frame: Action("right", buttons=frozenset({"attack"})),
+                             frames=500, hero={"weapon": weapon, "traits": traits},
+                             ledger=lambda frame: {"heroFires": swing} if frame >= 11 else {})
+    recovery = _recovery(events)
+    assert [event for event, _ in recovery[:3]] == ["resync", "refocus", "input_lost"]
+    # The swing at frame 11 answers, and the attack still held then challenges.
+    assert recovery[0] == ("resync", 61) and stops[0] == 141
+
+
+@pytest.mark.parametrize(("weapon", "hero"), [
+    ("SwordWeapon", {}),
+    ("SwordWeapon", {"traits": [{"name": "SwordConsecrationTrait"}]}),  # Arthur keeps ForceReleaseOnSwap
+    ("ShieldWeapon", {}),
+])
+def test_combat_input_watchdog_does_not_count_a_held_single_swing(harness, weapon, hero):
+    # Review round 4: PlayerWeapons.sjson gives the base sword FullyAutomatic
+    # = false and ForceReleaseOnSwap = true, so a held attack swings once;
+    # the shield's held attack charges a Bull Rush that fires on release.
+    # Counting either as a repeated request caused false re-syncs, and the
+    # re-sync's release fired an unrequested Bull Rush.
+    bridge, controller, _ = harness
+    events = []
+    swing = [{"id": 7, "weapon": weapon}]
+    stops = _frozen_hero_run(bridge, _recovery_watchdog(controller, events),
+                             lambda frame: Action("right", buttons=frozenset({"attack"})),
+                             frames=500, hero={"weapon": weapon, **hero},
+                             ledger=lambda frame: {"heroFires": swing} if frame >= 11 else {})
+    assert stops == [] and _recovery(events) == [] and controller.releases == 0
+
+
+def test_combat_input_watchdog_does_not_count_a_held_charge_attack(harness):
+    # A bow (or spear) attack held down charges and fires only on release, so
+    # holding it with one heading against a wall is not a request for a fire.
+    bridge, controller, _ = harness
+    events = []
+    swing = [{"id": 7, "weapon": "BowWeapon"}]
+    stops = _frozen_hero_run(bridge, _recovery_watchdog(controller, events),
+                             lambda frame: Action("right", buttons=frozenset({"attack"})),
+                             frames=500, hero={"weapon": "BowWeapon"},
+                             ledger=lambda frame: {"heroFires": swing} if frame >= 11 else {})
+    assert stops == [] and _recovery(events) == []
+
+
+@pytest.mark.parametrize(("weapon", "equipped"), [
+    ("RubbleFall", "SwordWeapon"), ("AresKillBuff", "SwordWeapon"), ("DeathAreaWeakenAphrodite", "SwordWeapon"),
+    ("HeroTouchdown", "SwordWeapon"), ("ChainLightning", "SwordWeapon"),
+    # Review round 4: automatic fires that share the arm's name prefix.
+    ("FistDetonationWeapon", "FistWeapon"), ("FistKillNova", "FistWeapon"), ("FistKillBuff", "FistWeapon"),
+    ("GunReloadSelf", "GunWeapon"), ("GunBombImmolation", "GunWeapon"), ("SpearThrowImmolation", "SpearWeapon"),
+    ("SpearWeaponThrowInvisibleReturn", "SpearWeapon"), ("ShieldRevengeEmpower", "ShieldWeapon"),
+    ("ShieldBarrier", "ShieldWeapon"),
+    # A Beowulf unload fires the cast from the hero with no cast press.
+    ("RangedWeapon", "ShieldWeapon"),
+    # Review round 5: GunBombDetonate fires it from the hero when a bomb dies.
+    ("GunBombWeapon", "GunWeapon"),
+])
+def test_combat_input_watchdog_ignores_automatic_fires(harness, weapon, equipped):
+    # Codex review round 3: fires the hero makes with no input (falling
+    # rubble in live032 alert windows near frames 544589 and 803108) are not
+    # a response to the attack the policy pressed.
+    bridge, controller, _ = harness
+    events = []
+
+    def decide(frame):
+        return Action("right" if frame % 12 < 6 else "left",
+                      buttons=frozenset({"attack"}) if frame % 8 == 1 else frozenset())
+
+    stops = _frozen_hero_run(bridge, _recovery_watchdog(controller, events), decide,
+                             hero={"weapon": equipped},
+                             ledger=lambda frame: {"heroFires": [{"id": frame // 10, "weapon": weapon}]})
+    assert [event for event, _ in _recovery(events)[:3]] == ["resync", "refocus", "input_lost"]
+    assert stops and stops[0] <= 51 + 40 + 40 + 2
+
+
+@pytest.mark.parametrize(("weapon", "equipped", "button"), [
+    ("SwordWeapon", "SwordWeapon", "attack"), ("SwordWeaponDash", "SwordWeapon", "attack"),
+    ("SwordThrustWave", "SwordWeapon", "attack"), ("RushWeapon", "SwordWeapon", "attack"),
+    ("RangedWeapon", "SwordWeapon", "cast"), ("AthenaShoutWeapon", "SwordWeapon", "attack"),
+    # Review round 4: input fires missing from round 3.
+    ("RushWeaponGilgamesh", "FistWeapon", "attack"), ("NPC_Thanatos_01_Assist", "SwordWeapon", "attack"),
+    ("SpearRushWeapon", "SpearWeapon", "special"), ("FistNovaWave", "FistWeapon", "special"),
+    # Review round 5: the Hera and Beowulf aspects' cast press loads ammo.
+    ("LoadAmmoApplicator", "BowWeapon", "cast"), ("SelfLoadAmmoApplicator", "ShieldWeapon", "cast"),
+])
+def test_combat_input_watchdog_counts_input_driven_fires(harness, weapon, equipped, button):
+    bridge, controller, _ = harness
+    events = []
+
+    def decide(frame):
+        return Action("right" if frame % 12 < 6 else "left",
+                      buttons=frozenset({button}) if frame % 8 == 1 else frozenset())
+
+    stops = _frozen_hero_run(bridge, _recovery_watchdog(controller, events), decide,
+                             hero={"weapon": equipped},
+                             ledger=lambda frame: {"heroFires": [{"id": frame // 10, "weapon": weapon}]})
+    assert stops == [] and _recovery(events) == []
+
+
+def test_combat_input_watchdog_held_cast_does_not_let_a_delayed_unload_answer():
+    # Codex review round 5: a cast held from the start kept asking for a cast
+    # fire after a shield throw had answered the window, so a later Beowulf
+    # unload (RangedWeapon, no cast press) erased the stall evidence and put
+    # the re-sync back from 53 to 91.
+    def run(unload):
+        bridge, controller = FakeBridge(), FakeController()
+        events = []
+
+        def ledger(frame):
+            rows = [{"id": 1, "weapon": "ShieldThrow"}] if frame >= 3 else []
+            if unload and frame >= 41:
+                rows.append({"id": 2, "weapon": "RangedWeapon"})
+            return {"heroFires": rows}
+
+        def decide(frame):
+            return Action("right" if frame % 12 < 6 else "left", buttons=frozenset({"cast"}))
+
+        _frozen_hero_run(bridge, _recovery_watchdog(controller, events), decide,
+                         hero={"weapon": "ShieldWeapon", "castAmmo": 1}, ledger=ledger)
+        return _recovery(events)[0]
+
+    assert run(unload=True) == run(unload=False)
+
+
+def test_combat_input_watchdog_resync_replays_only_the_current_request(harness):
+    # Codex review round 4: after one attack request and then neutral
+    # decisions, the re-sync replayed the old attack, pressing a button the
+    # policy had already released. It now waits for a current request and
+    # replays only that.
+    bridge, controller, _ = harness
+    events = []
+    watchdog = _logging_watchdog(controller, events)
+
+    def decide(frame):
+        if frame == 1:
+            return Action("right", buttons=frozenset({"attack"}))
+        return Action("left") if frame >= 151 else Action()
+
+    _frozen_hero_run(bridge, watchdog, decide, frames=160)
+    resyncs = [(fields["frame"], fields["movement"], fields["buttons"])
+               for event, fields in events if event == "resync_action"]
+    assert [fields["frame"] for event, fields in events if event == "resync"] == [153]
+    assert resyncs == [(153, "left", [])]
+
+
+def _logging_watchdog(controller, events):
+    from agent.input.watchdog import CombatInputWatchdog
+
+    return CombatInputWatchdog(controller, lambda: {"window": 1},
+                               lambda event, **fields: events.append((event, fields)))
+
+
+def test_combat_input_watchdog_keeps_the_stage_across_a_gap(harness):
+    # Claude review round 3: one long gap in the same fight cleared the whole
+    # state, so a stall that had reached re-sync started over from detection.
+    bridge, controller, _ = harness
+    events = []
+
+    def decide(frame):
+        return Action("right" if frame % 12 < 6 else "left", buttons=frozenset({"attack"}) if frame % 8 == 1 else frozenset())
+
+    stops = _frozen_hero_run(bridge, _recovery_watchdog(controller, events), decide,
+                             skip=range(61, 81))  # 20 frames, ten after the re-sync at 51
+    recovery = _recovery(events)
+    assert [event for event, _ in recovery[:3]] == ["resync", "refocus", "input_lost"]
+    assert recovery[0] == ("resync", 51) and recovery[1][1] < 51 + 30 + 40 + 20 + 2
+    assert stops
+
+
+def test_combat_input_watchdog_escalates_after_one_hit_from_stationary_enemies(harness):
+    # Codex review round 3: one hit against enemies that never move starts a
+    # re-sync; the later stages must not wait for fresh evidence forever.
+    bridge, controller, _ = harness
+    events = []
+
+    def decide(frame):
+        return Action("right" if frame % 12 < 6 else "left", buttons=frozenset({"attack"}) if frame % 8 == 1 else frozenset())
+
+    stops = _frozen_hero_run(bridge, _recovery_watchdog(controller, events), decide,
+                             hp=lambda frame: 40 if frame < 30 else 39, enemy_x=lambda frame: 202)
+    assert [event for event, _ in _recovery(events)[:3]] == ["resync", "refocus", "input_lost"]
+    assert stops
+
+
+def test_combat_input_watchdog_honours_a_human_override_before_refocus(harness):
+    # Forced activation must not pull Hades back in front of a human who
+    # switched away during the last decision interval.
+    bridge, controller, _ = harness
+    events = []
+    focus_calls = []
+    from agent.input.watchdog import CombatInputWatchdog
+
+    watchdog = CombatInputWatchdog(controller, lambda: focus_calls.append(1),
+                                   lambda event, **fields: events.append((event, fields.get("frame"))))
+
+    def decide(frame):
+        if frame == 89:
+            controller.override = "Hades is no longer the foreground application."
+        return Action("right" if frame % 12 < 6 else "left", buttons=frozenset({"attack"}) if frame % 8 == 1 else frozenset())
+
+    with pytest.raises(InputStopped, match="foreground"):
+        _frozen_hero_run(bridge, watchdog, decide)
+    assert [event for event, _ in _recovery(events)] == ["resync"] and focus_calls == []

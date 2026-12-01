@@ -521,3 +521,15 @@ def test_take_door_presses_only_after_the_clip_boundary_waited_for_footage(tmp_p
 
     assert macro.take_door(before_press=boundary) is door
     assert events == ["footage", "boundary", "press"]
+
+
+def test_an_input_lost_episode_is_counted_but_left_out_of_the_scores(tmp_path, monkeypatch):
+    rec = _recorder(tmp_path, monkeypatch, clips=False)
+    rec.end_episode({"episode": 1, "outcome": "cleared", "return": 2.0})
+    rec.end_episode({"episode": 2, "outcome": "dead", "return": -1.0})
+    rec.end_episode({"episode": 3, "outcome": "input_lost", "input_lost": True, "return": -9.0,
+                     "input_error": "Combat input lost in RoomA at frame 131: no response"})
+    summary = json.loads((rec.dir / "summary.json").read_text())
+    assert summary["episodes"] == 3 and summary["input_lost"] == 1
+    assert summary["clear_rate"] == 0.5 and summary["deaths"] == 1
+    assert summary["mean_return"] == 0.5

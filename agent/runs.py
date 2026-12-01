@@ -449,7 +449,9 @@ class RunRecorder:
         self.write_summary()
 
     def write_summary(self) -> None:
-        eps = self.episodes
+        # An episode cut short by lost input (run_agent INPUT_LOST) says
+        # nothing about the policy, so it is counted but not scored.
+        eps = [e for e in self.episodes if not (e.get("input_lost") or e.get("outcome") == "input_lost")]
         n = len(eps)
 
         def mean(key):
@@ -457,7 +459,7 @@ class RunRecorder:
             return round(sum(vals) / len(vals), 3) if vals else None
 
         summary = {
-            "episodes": n,
+            "episodes": len(self.episodes), "input_lost": len(self.episodes) - n,
             "cleared": sum(e.get("outcome") == "cleared" for e in eps),
             "deaths": sum(e.get("outcome") == "dead" for e in eps),
             "clear_rate": round(sum(e.get("outcome") == "cleared" for e in eps) / n, 3) if n else None,

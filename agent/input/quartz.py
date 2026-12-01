@@ -48,8 +48,13 @@ def find_game_window() -> tuple[int, Bounds]:
     return info["kCGWindowNumber"], _bounds(info)
 
 
-def focus_game() -> tuple[int, Bounds]:
-    """Activate Hades and wait for macOS to report it as frontmost."""
+def focus_game(force: bool = False) -> tuple[int, Bounds]:
+    """Activate Hades and wait for macOS to report it as frontmost.
+
+    With `force`, activation is requested even when Hades is already
+    frontmost, so its window is made key again (the input watchdog's refocus:
+    a dialog from another app can take key focus without becoming frontmost).
+    """
     from AppKit import NSApplicationActivateIgnoringOtherApps, NSRunningApplication, NSWorkspace
 
     pid = _find_game_window(on_screen_only=False)["kCGWindowOwnerPID"]
@@ -62,7 +67,7 @@ def focus_game() -> tuple[int, Bounds]:
         front = workspace.frontmostApplication()
         return front is not None and front.processIdentifier() == pid
 
-    if not is_front():
+    if force or not is_front():
         app.activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
         time.sleep(0.2)
     if not is_front():
@@ -106,6 +111,17 @@ class QuartzBackend:
         self._pid = self._window_info()["kCGWindowOwnerPID"]
         if not q.CGPreflightPostEventAccess():
             raise InputStopped("macOS Accessibility permission is required to post input events.")
+
+    def retarget(self, window_id: int) -> None:
+        """Send input to `window_id` from now on, for example after the game
+        recreated its window (a fullscreen toggle or display change)."""
+        previous = self._window_id
+        self._window_id = window_id
+        try:
+            self._pid = self._window_info()["kCGWindowOwnerPID"]
+        except InputStopped:
+            self._window_id = previous
+            raise
 
     def _window_info(self):
         q = self._q
