@@ -745,9 +745,29 @@ class Navigator:
                         # checks, which a saved trap exit does not (fresh Codex
                         # review of 8687336: the saved exit east was vetoed and
                         # step_off then chose north into a mapped pit).
+                        # A replacement must also clear mapped walls, pits and
+                        # lava (Claude review of ccceec2: step_off chose a
+                        # heading into a mapped pit). An approach pulse never
+                        # gets a replacement heading: it has no terrain
+                        # certificate (the rule above). With no qualifying
+                        # heading the trap-guarded way off stands.
+                        _, tgrid, (taligned, tmirror) = self._lava_alignment.terrain_view(obs)
+
+                        def terrain_ok(move):
+                            dx, dy = combat_direction(move - 1)
+                            end = position[0] + dx * COMBAT_GUARD_STEP, position[1] + dy * COMBAT_GUARD_STEP
+                            if lava is not None and lava.intervals(position, end):
+                                return False
+                            if tgrid is None or not taligned:
+                                return True
+                            return tgrid.terrain_step_clear(planner.transform(position, tmirror),
+                                                            planner.transform(end, tmirror))
+
                         base = intent if intent and fuse_clear(intent) else applied
-                        order = [(base - 1 + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2, 3, -3, 4)
-                                 if fuse_clear((base - 1 + turn) % AIM_SECTORS + 1)]
+                        order = [] if approach_pulse else [
+                            (base - 1 + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2, 3, -3, 4)
+                            if fuse_clear((base - 1 + turn) % AIM_SECTORS + 1)
+                            and terrain_ok((base - 1 + turn) % AIM_SECTORS + 1)]
                         if order:
                             self._exit_state.clear()  # the vetoed saved exit no longer applies
                             applied = walkgraph.step_off(position, plates, order, COMBAT_GUARD_STEP,

@@ -892,3 +892,22 @@ def test_navigator_plate_escape_prefers_the_policy_request_when_it_clears_the_bl
     obs["breakables"] = [{"name": "BlastCubeFused", "fusing": True, "x": 380, "y": 0}]
     west = np.array([5, IDLE, 0])
     assert int(nav.adjust(west, obs, paused=True)[0]) == 5
+
+
+
+def test_navigator_plate_escape_never_picks_a_mapped_pit(monkeypatch):
+    # Claude review of ccceec2: hero on a SpikeTrap at (0, 0), a lit urn at
+    # (-500, -200), a mapped pit west; step_off turned request 4 into 5 (west,
+    # into the pit). Approach pulses never get a replacement heading.
+    grid = planner.RoomGrid({"anchors": {"1": (0, 0)}, "blocking_polygons": [],
+                             "gap_polygons": [rectangle(-200, -60, -150, 150)]})
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    obs = {"hero": {"x": -80, "y": -40}, "room": {"name": "TestRoom"}, "doors": [{"id": 1, "x": 0, "y": 0}],
+           "traps": [{"name": "SpikeTrap", "x": 0, "y": 0}],
+           "breakables": [{"name": "BlastCubeFused", "fusing": True, "x": -500, "y": -200}]}
+    for kwargs in ({}, {"paused": True}):
+        move = int(Navigator({}, {}).adjust(np.array([4, IDLE, 0]), obs, **kwargs)[0])
+        if move:
+            dx, dy = combat_direction(move - 1)
+            end = -80 + dx * COMBAT_GUARD_STEP, -40 + dy * COMBAT_GUARD_STEP
+            assert grid.terrain_step_clear((-80, -40), end), (kwargs, move)
