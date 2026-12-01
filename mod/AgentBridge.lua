@@ -112,23 +112,25 @@ local GroundWarningWeapons = {
 -- These three projectile types have a visible floor graphic from spawn,
 -- with the same stationary footprint and fuse (EnemyProjectiles.sjson:6983-7093).
 local GroundWarningFuse = 0.75
-local PendingGroundWarnings, DrawnGroundWarnings = {}, {}
+-- Kept on AB (like AB.Fired) so every closure, including ones left by an
+-- earlier load of this file, reads the current tables at call time.
+AB.GroundWarnings = AB.GroundWarnings or { pending = {}, drawn = {} }
 
 local function groundWarnings()
-  local time = now()
-  for key, pending in pairs(PendingGroundWarnings) do
-    if time - pending.requested >= GroundWarningFuse then PendingGroundWarnings[key] = nil end
+  local time, state = now(), AB.GroundWarnings
+  for key, pending in pairs(state.pending) do
+    if time - pending.requested >= GroundWarningFuse then state.pending[key] = nil end
   end
   local rows, keep = {}, {}
-  for _, warning in ipairs(DrawnGroundWarnings) do
+  for _, warning in ipairs(state.drawn) do
     local age = time - warning.drawn
     if age >= 0 and age < GroundWarningFuse then
       keep[#keep + 1] = warning
       rows[#rows + 1] = { kind = warning.kind, x = round1(warning.x), y = round1(warning.y),
-                          rx = 300, ry = 150, age = age }
+                          rx = 300, ry = 150, age = math.floor(age * 100 + 0.5) / 100 }
     end
   end
-  DrawnGroundWarnings = keep
+  state.drawn = keep
   return rows
 end
 
@@ -1277,15 +1279,16 @@ local function stageGroundWarning(args, kind)
   local key = warningKey(args.Id, args.Weapon, expected)
   local request = { key = key, kind = kind, owner = args.Id, volley = expected,
                     x = x, y = y, requested = now() }
-  PendingGroundWarnings[key] = request
+  AB.GroundWarnings.pending[key] = request
   return request
 end
 
 local function publishGroundWarning(request)
-  if not request.fired or not request.accepted or PendingGroundWarnings[request.key] ~= request then return end
-  PendingGroundWarnings[request.key] = nil
+  local state = AB.GroundWarnings
+  if not request.fired or not request.accepted or state.pending[request.key] ~= request then return end
+  state.pending[request.key] = nil
   request.drawn = request.fired
-  DrawnGroundWarnings[#DrawnGroundWarnings + 1] = request
+  state.drawn[#state.drawn + 1] = request
 end
 
 observe("FireWeaponFromUnit", function(args)
@@ -1305,9 +1308,10 @@ end, nil, function(context, ok, args)
   if not context then return end
   if not context.scope then
     local warning = context.warning
-    if not warning or PendingGroundWarnings[warning.key] ~= warning then return end
+    local pending = AB.GroundWarnings.pending
+    if not warning or pending[warning.key] ~= warning then return end
     if not ok or weaponVolley(args) ~= warning.volley then
-      PendingGroundWarnings[warning.key] = nil
+      pending[warning.key] = nil
       return
     end
     warning.accepted = true
@@ -1415,7 +1419,7 @@ OnWeaponFired{ function(triggerArgs)
     local weapon, volley = triggerArgs.name, triggerArgs.Volley
     local kind = GroundWarningWeapons[weapon]
     if kind and kind == triggerArgs.ProjectileName and type(volley) == "number" then
-      local warning = PendingGroundWarnings[warningKey(owner.ObjectId, weapon, volley)]
+      local warning = AB.GroundWarnings.pending[warningKey(owner.ObjectId, weapon, volley)]
       if warning and not warning.fired and now() - warning.requested < GroundWarningFuse then
         warning.fired = now()
         publishGroundWarning(warning)
@@ -1447,23 +1451,26 @@ end }
 
 if OnProjectileDeath ~= nil then
   OnProjectileDeath{ function(args)
-    -- Combat.lua's death event includes the source, name and world position.
-    -- If strikes overlap, retire the oldest matching decal first.
-    local owner = args.AttackerTable and args.AttackerTable.ObjectId
-    if owner == nil or type(args.LocationX) ~= "number" or type(args.LocationY) ~= "number" then return end
-    for i, warning in ipairs(DrawnGroundWarnings) do
-      if warning.owner == owner and warning.kind == args.name
-        and math.abs(warning.x - args.LocationX) < 0.1 and math.abs(warning.y - args.LocationY) < 0.1 then
-        table.remove(DrawnGroundWarnings, i)
-        return
+    pcall(function()
+      -- Combat.lua's death event includes the source, name and world position.
+      -- If strikes overlap, retire the oldest matching decal first.
+      local owner = args.AttackerTable and args.AttackerTable.ObjectId
+      if owner == nil or type(args.LocationX) ~= "number" or type(args.LocationY) ~= "number" then return end
+      local drawn = AB.GroundWarnings.drawn
+      for i, warning in ipairs(drawn) do
+        if warning.owner == owner and warning.kind == args.name
+          and math.abs(warning.x - args.LocationX) < 0.1 and math.abs(warning.y - args.LocationY) < 0.1 then
+          table.remove(drawn, i)
+          return
+        end
       end
-    end
+    end)
   end }
 end
 
 OnAnyLoad{ function(triggerArgs)
   AB.Gen = AB.Gen + 1
-  PendingGroundWarnings, DrawnGroundWarnings = {}, {}
+  AB.GroundWarnings = { pending = {}, drawn = {} }
   AB.Fired, AB.Shots, AB.VisibleAttackers = {}, {}, {}  -- ids are per map
   AB.BeamFired = setmetatable({}, { __mode = "k" })
   resetCues()

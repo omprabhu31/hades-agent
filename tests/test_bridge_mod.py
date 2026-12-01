@@ -1101,6 +1101,8 @@ def test_ground_warning_tracks_confirmed_lightning_decal(lua, delivery):
                    "rx": 300, "ry": 150, "age": 0}
     lua.execute("_worldTime = 12.5")
     assert lua.eval("AgentBridge.Snapshot().groundWarnings[1].age") == 0.5
+    lua.execute("_worldTime = 12.3337")
+    assert lua.eval("AgentBridge.Snapshot().groundWarnings[1].age") == 0.33
     lua.execute("_worldTime = 12.75")
     assert len(lua.eval("AgentBridge.Snapshot().groundWarnings")) == 0
 
@@ -1164,3 +1166,60 @@ def test_ground_warning_retires_only_matching_decal_on_death_and_resets_on_load(
     run_one_tick(lua)
     assert len(lua.eval("AgentBridge.Snapshot().groundWarnings")) == 0
     assert lua.eval("SaveIgnores.AgentBridge") is True
+
+
+def test_ground_warning_needs_a_readable_volley(lua):
+    lua.execute("""
+      fireEnemy = ActiveEnemies[7]
+      fireEnemy.ObjectId = 7
+      locs[51] = { X = 13, Y = 23 }
+      local original = GetWeaponProperty
+      GetWeaponProperty = function(a)
+        if a.Property == "Volley" then return nil end
+        return original(a)
+      end
+      FireWeaponFromUnit({ Weapon = "HarpyLightning", Id = 7, DestinationId = 51,
+                           Projectile = "HarpyLightning" })
+      GetWeaponProperty = original
+      FireEvent(fireEnemy, "HarpyLightning", volleys.HarpyLightning, "HarpyLightning")
+      assert(next(AgentBridge.GroundWarnings.pending) == nil)
+    """)
+    assert len(lua.eval("AgentBridge.Snapshot().groundWarnings")) == 0
+
+
+def test_ground_warning_pending_request_expires_without_an_event(lua):
+    lua.globals().fireDelivery = "deferred"
+    lua.execute("""
+      _worldTime = 12
+      fireEnemy = ActiveEnemies[7]
+      fireEnemy.ObjectId = 7
+      locs[51] = { X = 13, Y = 23 }
+      FireWeaponFromUnit({ Weapon = "HarpyLightning", Id = 7, DestinationId = 51,
+                           Projectile = "HarpyLightning" })
+      assert(next(AgentBridge.GroundWarnings.pending) ~= nil)
+      _worldTime = 12.74
+      assert(#AgentBridge.Snapshot().groundWarnings == 0)
+      assert(next(AgentBridge.GroundWarnings.pending) ~= nil)
+      _worldTime = 12.75
+      assert(#AgentBridge.Snapshot().groundWarnings == 0)
+      assert(next(AgentBridge.GroundWarnings.pending) == nil)
+      FireEvent(fireEnemy, "HarpyLightning", queuedFires[1].volley, "HarpyLightning")
+    """)
+    assert len(lua.eval("AgentBridge.Snapshot().groundWarnings")) == 0
+
+
+def test_ground_warning_ignores_event_after_the_fuse_window(lua):
+    lua.globals().fireDelivery = "deferred"
+    lua.execute("""
+      _worldTime = 12
+      fireEnemy = ActiveEnemies[7]
+      fireEnemy.ObjectId = 7
+      locs[51] = { X = 13, Y = 23 }
+      FireWeaponFromUnit({ Weapon = "HarpyLightning", Id = 7, DestinationId = 51,
+                           Projectile = "HarpyLightning" })
+      -- No snapshot in between, so only the event handler's window check applies.
+      _worldTime = 12.8
+      FireEvent(fireEnemy, "HarpyLightning", queuedFires[1].volley, "HarpyLightning")
+      assert(next(AgentBridge.GroundWarnings.drawn) == nil)
+    """)
+    assert len(lua.eval("AgentBridge.Snapshot().groundWarnings")) == 0

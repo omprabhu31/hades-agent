@@ -77,3 +77,36 @@ row's age with the 0.75 s fuse. If decals appear in the clip without rows,
 compare the native launch event's volley with the weapon property around the
 fire call in a log-only probe. Native callback timing, coordinate agreement
 and independent review remain open.
+
+### Review fixes (round 2)
+
+Follow-up to the Claude review of `53198bc` (low and nit items).
+
+- Item 3: the pending and drawn tables now live in `AB.GroundWarnings`
+  (`{ pending, drawn }`), set with the `AB.X = AB.X or ...` pattern and
+  replaced on map load. Every reader goes through `AB.GroundWarnings` at
+  call time, so a closure from an earlier load of the file cannot keep
+  writing to orphaned tables.
+- Item 4: the `OnProjectileDeath` handler body runs inside `pcall`, like
+  the `OnWeaponFired` handler.
+- Item 6: `age` is rounded to 0.01 s, matching `ageOf`.
+- Item 5: new tests cover an unreadable volley (nothing staged, no row), a
+  pending request that expires at 0.75 s with no event (kept at 0.74 s,
+  pruned at 0.75 s, a late event then adds nothing), and an event that
+  arrives after the fuse window without an intervening snapshot (no row).
+  The fixture test also checks rounding (0.3337 s gives 0.33).
+- Items 1 and 2 (docs): `docs/knowledge/lightning_warnings.md` now says the
+  export is the damage footprint (300 × 150), right for avoidance, while the
+  decal art has `ScaleRadius = 200` and `StartScale = 0.9`
+  (`Fx.sjson:54702–54718`), with the drawn size to be confirmed live. The
+  live-check plan adds a first-volley-of-each-fight check and a drawn-edge
+  comparison.
+
+The mod remains read-only: the changes only move bridge-local state and
+wrap a handler.
+
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests mod`
+  passed with 799 passed and 14 skipped.
+- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`
+  passed.
+- `git diff --check` passed.
