@@ -1,0 +1,51 @@
+# Fury lightning warnings
+
+The raw bridge observation includes `groundWarnings`, a list of rows with
+`kind`, world coordinates `x` and `y`, ellipse radii `rx` and `ry` in world
+units, and `age` in seconds of game time since the launch event. The radii
+describe the strike footprint marked by the decal. An in-run snapshot with
+no tracked warning has an empty list.
+
+## Source and lifetime
+
+- `Scripts/WeaponData.lua:6186–6227` defines Megaera's lightning sequence.
+  `Scripts/EnemyAI.lua:2462–2525` skips the randomly omitted slots, then
+  fires at a temporary destination for each selected slot and destroys the
+  destination. The bridge reads its position inside the existing
+  `FireWeaponFromUnit` observer, before the game removes the target.
+- `Game/Weapons/EnemyWeapons.sjson:3520–3566` maps the allowlisted weapons to
+  their projectiles. The native `OnWeaponFired` event provides the owner,
+  weapon, volley and projectile name (see `Scripts/Combat.lua:90–110` and
+  `:2259–2313`). A position is exported only after the original call
+  succeeds, the weapon's volley advances and the matching event confirms
+  the expected projectile. Omitted slots and unsuccessful requests produce
+  no warning rows.
+- `Game/Projectiles/EnemyProjectiles.sjson:6983–7093` defines the stationary
+  `HarpyLightning` projectile, its `FuryHellfirePreviewDecalDark` graphic,
+  its 0.75 s fuse and its 300 × 150 strike radii. The same path covers
+  `HarpyLightningAlecto` (chase, enraged chase and summon) and
+  `HarpyLightningTisiphone` (line, cardinal and bombing run summon).
+  Megaera's cone variants use the original `HarpyLightning` graphic.
+- The bridge retires a matching decal on projectile death using the owner,
+  projectile name and position (`Scripts/Combat.lua:2807–2856`). It also
+  expires rows at 0.75 s and resets its private tables on map load. The hook
+  calls the original fire function once with its original arguments and
+  preserves its return values and errors. It reads engine state and writes
+  only bridge-local tables. `AgentBridge` remains covered by `SaveIgnores`.
+
+The live and tail clients both return the raw `obs` mapping. The v4 encoded
+vector does not use this field. The current policy does not act on it.
+
+## Live check
+
+In a normal-speed Meg fight, record the room clip and the bridge JSONL. Use
+the game-time order and clip to compare every new `HarpyLightning` row with
+a floor decal and its ensuing strike. Check fixed centres against the hero's
+position and the known slot spacing. Verify that no row precedes a visible
+decal, appears at an omitted slot, or persists after detonation or a map
+load. During an uninterrupted volley, check the age progression against
+the 0.75 s fuse. Check `info.shots` if the clip shows decals and rows are
+missing. In that case, inspect the native fire callback's volley and the
+weapon property before and after the call in a log-only probe. The Lua
+fixtures exercise callback ordering and cleanup, and engine timing and
+coordinate agreement still need this live check.

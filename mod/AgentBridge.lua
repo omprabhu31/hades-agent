@@ -98,6 +98,40 @@ local function liveId(id)
   return id ~= nil and IdExists ~= nil and IdExists({ Id = id }) == true
 end
 
+local GroundWarningWeapons = {
+  HarpyLightning = "HarpyLightning",
+  HarpyLightningCone = "HarpyLightning",
+  HarpyLightningConeRage = "HarpyLightning",
+  HarpyLightningChase = "HarpyLightningAlecto",
+  HarpyLightningChaseRage = "HarpyLightningAlecto",
+  SummonAlectoLightningChase = "HarpyLightningAlecto",
+  HarpyLightningLine = "HarpyLightningTisiphone",
+  HarpyLightningCardinal = "HarpyLightningTisiphone",
+  SummonTisiphoneBombingRun = "HarpyLightningTisiphone",
+}
+-- These three projectile types have a visible floor graphic from spawn,
+-- with the same stationary footprint and fuse (EnemyProjectiles.sjson:6983-7093).
+local GroundWarningFuse = 0.75
+local PendingGroundWarnings, DrawnGroundWarnings = {}, {}
+
+local function groundWarnings()
+  local time = now()
+  for key, pending in pairs(PendingGroundWarnings) do
+    if time - pending.requested >= GroundWarningFuse then PendingGroundWarnings[key] = nil end
+  end
+  local rows, keep = {}, {}
+  for _, warning in ipairs(DrawnGroundWarnings) do
+    local age = time - warning.drawn
+    if age >= 0 and age < GroundWarningFuse then
+      keep[#keep + 1] = warning
+      rows[#rows + 1] = { kind = warning.kind, x = round1(warning.x), y = round1(warning.y),
+                          rx = 300, ry = 150, age = age }
+    end
+  end
+  DrawnGroundWarnings = keep
+  return rows
+end
+
 -- These map types spawn with the full graphic (Game/Obstacles/Gameplay.sjson).
 -- Only the presentation calls change a fountain between full and empty.
 local FountainKinds = {
@@ -754,6 +788,7 @@ function AB.Snapshot()
     end
   end
   info.depth = run.RunDepthCache
+  obs.groundWarnings = groundWarnings()
   AB.HeroLedger(info)
   return obs, info
 end
@@ -1229,7 +1264,36 @@ local function weaponVolley(args)
   if ok and type(volley) == "number" then return volley end
 end
 
+local function warningKey(owner, weapon, volley)
+  return owner .. ":" .. weapon .. ":" .. volley
+end
+
+local function stageGroundWarning(args, kind)
+  if not args.Id or not liveId(args.DestinationId) then return end
+  local x, y = loc(args.DestinationId)
+  local volley = weaponVolley(args)
+  if type(x) ~= "number" or type(y) ~= "number" or volley == nil then return end
+  local expected = volley + 1
+  local key = warningKey(args.Id, args.Weapon, expected)
+  local request = { key = key, kind = kind, owner = args.Id, volley = expected,
+                    x = x, y = y, requested = now() }
+  PendingGroundWarnings[key] = request
+  return request
+end
+
+local function publishGroundWarning(request)
+  if not request.fired or not request.accepted or PendingGroundWarnings[request.key] ~= request then return end
+  PendingGroundWarnings[request.key] = nil
+  request.drawn = request.fired
+  DrawnGroundWarnings[#DrawnGroundWarnings + 1] = request
+end
+
 observe("FireWeaponFromUnit", function(args)
+  -- ProcessAttackSlots calls here only for a selected slot, then destroys
+  -- the destination (EnemyAI.lua:2479-2525). Copy its position before fire,
+  -- but wait for the matching native launch before exposing it.
+  local kind = GroundWarningWeapons[args.Weapon]
+  if kind then return { warning = stageGroundWarning(args, kind) } end
   local scope = AB.FireScopes[coroutine.running()]
   local hero = heroUnit()
   if not scope or not hero or args.Id ~= hero.ObjectId or type(args.Weapon) ~= "string" then return end
@@ -1239,6 +1303,17 @@ observe("FireWeaponFromUnit", function(args)
   return context
 end, nil, function(context, ok, args)
   if not context then return end
+  if not context.scope then
+    local warning = context.warning
+    if not warning or PendingGroundWarnings[warning.key] ~= warning then return end
+    if not ok or weaponVolley(args) ~= warning.volley then
+      PendingGroundWarnings[warning.key] = nil
+      return
+    end
+    warning.accepted = true
+    publishGroundWarning(warning)
+    return
+  end
   context.scope.request = context.previous
   local request = context.request
   if not ok or context.generation ~= AB.Gen or request.recorded or request.before == nil then return end
@@ -1337,6 +1412,15 @@ OnWeaponFired{ function(triggerArgs)
       recordFire(triggerArgs, "event")
       return
     end
+    local weapon, volley = triggerArgs.name, triggerArgs.Volley
+    local kind = GroundWarningWeapons[weapon]
+    if kind and kind == triggerArgs.ProjectileName and type(volley) == "number" then
+      local warning = PendingGroundWarnings[warningKey(owner.ObjectId, weapon, volley)]
+      if warning and not warning.fired and now() - warning.requested < GroundWarningFuse then
+        warning.fired = now()
+        publishGroundWarning(warning)
+      end
+    end
     local enemy = ActiveEnemies and ActiveEnemies[owner.ObjectId]
     local cues = enemy and AB.UnitCues[enemy]
     if cues then cues.pose, cues.fx, cues.warning = nil, nil, nil end
@@ -1361,8 +1445,25 @@ OnWeaponFired{ function(triggerArgs)
   end)
 end }
 
+if OnProjectileDeath ~= nil then
+  OnProjectileDeath{ function(args)
+    -- Combat.lua's death event includes the source, name and world position.
+    -- If strikes overlap, retire the oldest matching decal first.
+    local owner = args.AttackerTable and args.AttackerTable.ObjectId
+    if owner == nil or type(args.LocationX) ~= "number" or type(args.LocationY) ~= "number" then return end
+    for i, warning in ipairs(DrawnGroundWarnings) do
+      if warning.owner == owner and warning.kind == args.name
+        and math.abs(warning.x - args.LocationX) < 0.1 and math.abs(warning.y - args.LocationY) < 0.1 then
+        table.remove(DrawnGroundWarnings, i)
+        return
+      end
+    end
+  end }
+end
+
 OnAnyLoad{ function(triggerArgs)
   AB.Gen = AB.Gen + 1
+  PendingGroundWarnings, DrawnGroundWarnings = {}, {}
   AB.Fired, AB.Shots, AB.VisibleAttackers = {}, {}, {}  -- ids are per map
   AB.BeamFired = setmetatable({}, { __mode = "k" })
   resetCues()

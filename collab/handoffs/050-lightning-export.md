@@ -45,4 +45,35 @@ The bridge observation shows where Meg's HarpyLightning strikes will land, as so
 - **Live check plan:** a short plan for the lead's next live session, covering what to look for in the log to confirm that rows appear in the Meg fight and match the strikes.
 
 ## Report
-(Codex fills in.)
+Implemented `obs.groundWarnings` in `mod/AgentBridge.lua`. It pairs the
+temporary target's world coordinates with a successful fire call and the
+native launch event for the same owner, weapon, volley and projectile.
+Projectile death, fuse expiry and map load retire the rows. The same hook
+covers Megaera's cone variants, Alecto's chase variants and summon, and
+Tisiphone's line, cardinal and bombing run summon. Source citations and the
+read-only argument are in `docs/knowledge/lightning_warnings.md`.
+
+The streamed `live032.jsonl` contained 1,604 observation frames with recent
+`HarpyLightning` entries in `info.shots`. Those entries carry the shooter
+position. Both bridge clients pass the new raw field through, so there was
+no Python plumbing or v4 layout change.
+
+The Lua fixture in `tests/test_bridge_mod.py` checks live destinations,
+immediate and deferred confirmation, omitted and unfired slots, mismatched
+and duplicate events, unchanged original returns and errors, and removal on
+death, fuse expiry and map load.
+
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests mod`
+  passed with 796 passed and 14 skipped.
+- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`
+  passed.
+- `git diff --check` passed.
+
+For the lead's normal-speed live check, compare the Meg room clip with
+`obs.groundWarnings` in the JSONL. Check that each new row corresponds to
+a drawn decal at the same centre, that omitted slots have no rows, and
+that rows disappear at detonation or map load. Compare each uninterrupted
+row's age with the 0.75 s fuse. If decals appear in the clip without rows,
+compare the native launch event's volley with the weapon property around the
+fire call in a log-only probe. Native callback timing, coordinate agreement
+and independent review remain open.
