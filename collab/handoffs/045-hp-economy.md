@@ -92,3 +92,42 @@ Claude (Opus 5.5) took over from Codex, which ran out of usage. Branch `t3/hp-ec
 - Food cannot be identified until task 051's export; then `ware_wanted` should use `kind` and `cost`.
 - Whether to apply the same rule in A_Shop rooms (and then re-weight Shop doors) is a lead decision.
 - Keeping Obols at low HP has no measured HP benefit on these visits; it helps only if they are spent on food later.
+
+### Review fixes (round 3)
+
+A fresh Claude review of f20e406 requested changes. The fixes below are by Claude (Opus 5.5), on the same branch.
+
+- **Lead decision on the HP hold (findings 1-3).** The hold is dropped: `SHOP_HOLD_HP` is removed, and `ware_wanted` now refuses a ware only when the HUD shows 0 Obols. The reviewer's reasoning:
+  - The three pre-boss visits the hold changed (frames 92797, 533941 and 557120) all ended in Meg deaths, so the kept Obols were lost.
+  - If Meg is survived, the next shop the macro buys in is B_PreBoss01, so a boon bought before Meg is a small but certain gain.
+  - D_Hub sells no food (`StoreData.D_WorldShop`) and is the last shop before Hades, so kept Obols there are pure loss.
+  - The unnamed mystery bag (125) was bought while a 150 boon was refused.
+  - Kept: consumables first (`ware_order`), one press per ware per visit, and the 0-Obol check. Finding 4 agrees with consumables first: food is at least half of the WorldShop group-2 slot, and a non-food consumable there most often costs 25 Obols.
+- **Finding 5 (hidden HUD).** The bridge blanks HP and Obols when the HUD auto-hides. `ware_wanted` now treats hidden Obols as still wanted, so `collectable_pickups` keeps the wares on such a frame and the run loop does not move on to the doors. A ware with 0 Obols hidden can still be pressed once, which is bounded by the single press per ware.
+  - New test: the HUD hides every other frame, starting with the frame the run loop decides on.
+- **Finding 6 (press out of range).** One line in the note: a press made outside the ware's use range is never retried in that visit, because the use prompt is not checked before the press.
+- **Tests.** `tests/test_preboss_shop.py` now asserts consumables first, then boons at any HP. Changed or new tests:
+  - 16/150 HP: the consumable, then the boon, then the Pom refused once.
+  - 31/150 HP: both consumables, then the boon refused once.
+  - 38/150 HP: the boon, then the hammer refused once.
+  - D_Hub at low HP: the Heart, then the boon.
+  - The hidden-HUD test above.
+  - The pure-rule test.
+
+  Parent results:
+  - On f20e406, 5 of 19 fail: the 16/150 and 38/150 cases, D_Hub, hidden HUD and the pure-rule test.
+  - On 5a48549, with the new pure functions appended so the module imports, 9 of 19 fail, including every closed-loop test except the blocking-reward one.
+  - On this branch, all 19 pass.
+- **Projection** (`tests/offline_preboss_shop_projection.py`, unchanged script, rerun): under the round-3 rule all 7 shop visits project to the same leaving HP and Obols as recorded, conditional on wares never bought. In five of them only the order changes, with the consumable before the boon or Pom. The table and the note are updated. The projected change on these 12 visits is the purchase order only.
+
+**Verification** (in this worktree):
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests`: 854 passed, 1 skipped, 1 xfailed.
+- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`: clean.
+- `git diff --check`: clean.
+- The game was not launched or driven.
+
+**Open**
+- No live effect has been measured.
+- Food cannot be identified until task 051's export.
+- Whether to apply the rule in A_Shop rooms (and then re-weight Shop doors) is a lead decision.
+- A press outside use range is not retried (finding 6, documented, not changed).

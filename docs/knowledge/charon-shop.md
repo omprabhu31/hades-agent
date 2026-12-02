@@ -22,19 +22,26 @@ Twelve visits reached A_PreBoss01: 7 with a shop, 5 with a door reward (a Pom tw
 
 ### Rule
 
-From what is drawn (the ware's kind and name, the HP bar and the HUD Obols), `rules.ware_wanted` and `ware_order`:
+From what is drawn (the ware's kind and name, and the HUD Obols), `rules.ware_wanted` and `ware_order`:
 
-- An unnamed consumable may be food or a Heart, so it is tried at any HP, before any boon. A named `RoomRewardHealDrop` or `RoomRewardMaxHealthDrop` (a future export) is treated the same.
-- At or below 45% HP (`SHOP_HOLD_HP`, the same line as the door rules' `low`), boons, Hermes, Poms, hammers and other named wares are skipped, so the Obols are kept. If HP is not shown, they are skipped too.
-- With 0 Obols nothing is walked to.
+- An unnamed consumable may be food or a Heart, so every one is tried before any boon. A named `RoomRewardHealDrop` or `RoomRewardMaxHealthDrop` (a future export) is ordered the same.
+- Boons, Hermes, Poms and hammers come after the consumables, at any HP.
+- With 0 Obols shown nothing is walked to. Obols hidden with the HUD (the bridge blanks HP and Obols when it auto-hides) count as still wanted, so a hidden frame does not end the shopping.
 - Each ware is pressed at most once per visit. Prices are not exported, so affordability is left to the game, which refuses a ware the hero cannot afford, or food at full HP. A refused ware is not pressed again.
-- After each purchase the next ware is decided on a fresh frame, so food that lifts HP above 45% re-enables boons.
+- One purchase per step, decided on a fresh frame.
+- A press made outside the ware's use range is also never retried in that visit. The walk ends within 60 units, but the use prompt is not checked before the press.
 
 The A_Shop rooms still skip every ware. Enabling the same rule there is a lead decision and is not part of this change.
 
-Why 45%: the three low visits spent 150 each on a boon and entered Meg at 19, 41 and 94 of 150; all three died there. A boon does not restore HP. With the rule, those Obols stay for food or a Heart in this room, or for the Asphodel shops. Above 45% (53-94% in these visits) the hero has the HP to spend on power. A higher line would also hold Obols at 53% (frame 572681), where the Pom bought is a reasonable buy.
+**No HP hold (round 3, lead decision).** Round 2 skipped boons, hammers, Hermes and Poms at 45% HP or less. A review of f20e406 found no net gain from that hold:
+- The three visits it changed (frames 92797, 533941 and 557120) all ended in Meg deaths, so the kept Obols were lost.
+- If Meg is survived, the next shop the macro buys in is B_PreBoss01. A boon bought before Meg is a small but certain damage gain.
+- In D_Hub, the last shop before Hades, no food is sold (`StoreData.D_WorldShop`; its only healing ware is the unnamed Heart), so kept Obols are pure loss there.
+- The unnamed mystery bag (125) was bought at any HP while the hold refused a 150 boon.
 
-Food cannot be identified from current exports, so the rule cannot guarantee food is bought before a boon when both are consumables; it only ensures every consumable is tried before any boon. A 25-Obol consumable that is not food (Darkness) can still be bought when low. That costs 25, against 150 for a boon.
+The lead dropped the hold. What remains is the order: consumables first is positive in expectation, because food is at least half of the WorldShop group-2 slot (`StoreData.lua`, weight 2.5 of 5.0 at most), and a non-food consumable there most often costs 25 Obols (Darkness).
+
+Food still cannot be identified from current exports. The rule tries every consumable before any boon, but it cannot buy food before another consumable, or know whether food is on offer at all.
 
 ### Projection over the 12 visits
 
@@ -43,19 +50,19 @@ This is a projection on the recorded entry frames, not a replay: the game was no
 | Entry frame | Entry HP | Entry Obols | Wares on entry | Bought (price, HP after) | Meg entry HP, Obols | Rule presses, in order | Projected HP, Obols on leaving | Difference from actual leaving |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 60578 | 141/150 | 225 | StackUpgrade, consumable, consumable | StackUpgrade (100, 141/150); consumable (50, 150/150) | 150/150, 75 | consumable (50, heal), consumable (?), StackUpgrade (100) | 150/150, 75 if (?) not bought | HP +0, max HP +0, Obols +0 |
-| 92797 | 38/150 | 244 | AphroditeUpgrade, HermesUpgrade, consumable | AphroditeUpgrade (150, 38/150); consumable (25, 38/150) | 41/150, 69 | consumable (25) | 38/150, 219 | HP +0, max HP +0, Obols +150 |
+| 92797 | 38/150 | 244 | AphroditeUpgrade, HermesUpgrade, consumable | AphroditeUpgrade (150, 38/150); consumable (25, 38/150) | 41/150, 69 | consumable (25), AphroditeUpgrade (150), HermesUpgrade (?) | 38/150, 69 if (?) not bought | HP +0, max HP +0, Obols +0 |
 | 424143 | 107/150 | 223 | ArtemisUpgrade, HermesUpgrade, consumable | ArtemisUpgrade (150, 107/150); consumable (25, 107/150) | 110/150, 48 | consumable (25), ArtemisUpgrade (150), HermesUpgrade (?) | 107/150, 48 if (?) not bought | HP +0, max HP +0, Obols +0 |
 | 452090 | 54/150 | 114 | no shop (reward: StackUpgrade) | — | 57/150, 114 | — | — | — |
 | 464288 | 95/175 | 258 | no shop (reward: StackUpgrade) | — | 98/175, 258 | — | — | — |
-| 533941 | 16/150 | 220 | DionysusUpgrade, StackUpgrade, consumable | DionysusUpgrade (150, 16/150); consumable (25, 16/150) | 19/150, 45 | consumable (25) | 16/150, 195 | HP +0, max HP +0, Obols +150 |
-| 557120 | 60/175 | 265 | AresUpgrade, StackUpgrade, consumable | AresUpgrade (150, 60/175); StackUpgrade (100, 60/175) | 63/175, 15 | consumable (?) | 60/175, 265 if (?) not bought | HP +0, max HP +0, Obols +250 |
+| 533941 | 16/150 | 220 | DionysusUpgrade, StackUpgrade, consumable | DionysusUpgrade (150, 16/150); consumable (25, 16/150) | 19/150, 45 | consumable (25), DionysusUpgrade (150), StackUpgrade (?) | 16/150, 45 if (?) not bought | HP +0, max HP +0, Obols +0 |
+| 557120 | 60/175 | 265 | AresUpgrade, StackUpgrade, consumable | AresUpgrade (150, 60/175); StackUpgrade (100, 60/175) | 63/175, 15 | consumable (?), AresUpgrade (150), StackUpgrade (100) | 60/175, 15 if (?) not bought | HP +0, max HP +0, Obols +0 |
 | 572681 | 93/175 | 133 | DionysusUpgrade, StackUpgrade, consumable | StackUpgrade (100, 93/175) | 96/175, 33 | consumable (?), DionysusUpgrade (?), StackUpgrade (100) | 93/175, 33 if (?) not bought | HP +0, max HP +0, Obols +0 |
 | 602370 | 30/150 | 237 | no shop (reward: consumable) | — | 58/175, 237 | — | — | — |
 | 736431 | 63/150 | 223 | no shop (reward: PoseidonUpgrade) | — | 66/150, 223 | — | — | — |
 | 797977 | 31/150 | 261 | DionysusUpgrade, consumable, consumable | DionysusUpgrade (150, 31/150); consumable (50, 91/150) | 94/150, 61 | consumable (?), consumable (50, heal), DionysusUpgrade (150) | 91/150, 61 if (?) not bought | HP +0, max HP +0, Obols +0 |
 | 809116 | 52/150 | 256 | no shop (reward: consumable) | — | 80/175, 256 | — | — | — |
 
-Of the 7 shop visits, the rule changes 3, all at or below 45% HP (frames 92797, 533941 and 557120). They keep 150, 150 and 250 Obols, conditional on the unknown consumable at 557120. HP does not change in any visit, because no food was shown to be on offer in those three. The other four visits project to the same leaving state, conditional on the (?) wares. At frame 797977 the order changes: the consumables come before the boon. If the unknown ware 2000088 was a Heart, the hero would leave with more HP and max HP and no boon. That cannot be computed from the log. The projected effect is Obols kept at low HP, not HP; this is a small, safe change, not a fix for the Meg deaths.
+Under the round-3 rule every shop visit projects to the same leaving HP and Obols as recorded, conditional on the (?) wares. The order changes in five of the seven: the consumable is pressed before the boon or Pom. In these visits no non-food consumable cost more than 25, and the one food was already bought after the boon (frame 797977). At frame 797977 the leaving state differs only if the unknown second consumable was a Heart. Then the hero would leave with more HP and max HP and no boon. The log cannot show it. The round-2 hold had kept 150, 150 and 250 Obols in frames 92797, 533941 and 557120; those runs all died to Meg. In short, the projected change from main on these 12 visits is the purchase order only. Any gain depends on a visit where food and a boon are both on offer and the Obols cover only one, which these visits do not contain.
 
 ## Bridge export proposal (task 051)
 
@@ -67,7 +74,7 @@ The minimum read-only bridge change that lets the buyer identify food and prices
 | `kind` | The ware's object name, which matches the drawn icon, e.g. `RoomRewardHealDrop`, `RoomRewardMaxHealthDrop`, `StackUpgrade`, `WeaponUpgrade`. The mystery bag (`BlindBoxLoot`) stays unidentified, since its contents are not drawn. |
 | `cost` | `Cost` from `CurrentRun.CurrentRoom.Store.SpawnedStoreItems` (StoreScripts.lua:458), for live, unbought wares with `Cost > 0`. Price multipliers are applied before the label is drawn (Interactables.lua:963-979), so this is the drawn Obol price. |
 
-Leave out any ware priced in health (`HealthCost`), and anything not drawn (stock generation, offers not yet spawned, the bag's contents). No `usePrompt` is needed: walking to the ware and pressing interact already buys it, as live032 shows. With `kind` and `cost`, `ware_wanted` can buy food first when low and skip wares above the HUD Obols.
+Leave out any ware priced in health (`HealthCost`), and anything not drawn (stock generation, offers not yet spawned, the bag's contents). No `usePrompt` is needed: walking to the ware and pressing interact already buys it, as live032 shows. With `kind` and `cost`, the rule can buy food first when low and skip wares above the HUD Obols.
 
 ## Door projection
 

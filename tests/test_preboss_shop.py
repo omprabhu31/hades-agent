@@ -1,5 +1,6 @@
 """Closed-loop tests of what the macro buys from Charon's wares in the
-pre-boss room (handoff 045 round 2).
+pre-boss room (handoff 045 rounds 2 and 3: consumables that may heal first,
+then boons at any HP; each ware pressed once per visit).
 
 The fake room keeps each ware's price and contents to itself, as the bridge
 does: the macro sees only kind, name, position, HP and Obols. The positions
@@ -11,7 +12,7 @@ import pytest
 
 import agent.macro.driver as driver
 from agent.macro.driver import Macro, collectable_pickups
-from agent.macro.rules import SHOP_HOLD_HP, ware_order, ware_room, ware_wanted
+from agent.macro.rules import ware_order, ware_room, ware_wanted
 
 BAG, FOOD_SLOT, KIT_SLOT = (10182.4, 6287.9), (10336.2, 6217.5), (10019.8, 6362.2)
 
@@ -27,6 +28,8 @@ class FakePreBoss:
         self.screens = []
         self.presses = []  # (id, bought)
         self.bought = []
+        self.hide_hud = None  # n: every n-th frame from the first has HP and Obols blanked
+        self.frames = 0
 
     def obs(self):
         pickups = []
@@ -35,8 +38,13 @@ class FakePreBoss:
             if name:
                 row["name"] = name
             pickups.append(row)
+        hero = dict(self.hero)
+        self.frames += 1
+        if self.hide_hud and self.frames % self.hide_hud == 1:
+            # The HUD auto-hides and the bridge blanks what it no longer shows.
+            hero.update(hp=None, maxHp=None, money=None)
         return {"room": {"name": self.room, "depth": 13, "biome": "Tartarus", "combat": False},
-                "hero": dict(self.hero), "pickups": pickups, "screens": list(self.screens)}
+                "hero": hero, "pickups": pickups, "screens": list(self.screens)}
 
     def walk(self, x, y, **kwargs):
         self.hero.update(x=x, y=y)
@@ -88,53 +96,73 @@ def boon_ware(price=150):
     return (*BAG, "loot", "DionysusUpgrade", price, "boon")
 
 
-def test_low_hp_keeps_obols_from_a_boon_when_the_consumable_is_not_food(monkeypatch):
+def test_low_hp_buys_the_consumable_before_the_boon(monkeypatch):
     # live032 frame 533941: 16/150 HP and 220 Obols. The macro bought the
-    # 150-Obol boon and a 25-Obol consumable that did not heal, and entered
-    # Meg at 19/150 with 45 Obols. The parent buys the boon here.
+    # 150-Obol boon first, then a 25-Obol consumable that did not heal. The
+    # consumable now comes first, then the boon (no HP hold, round 3); the
+    # Pom is then too dear and is pressed once.
     room = FakePreBoss(16, 150, 220, {
         2000086: boon_ware(),
         2000088: (*KIT_SLOT, "loot", "StackUpgrade", 100, "boon"),
         2000087: (*FOOD_SLOT, "consumable", None, 25, None),
     })
     run_room(room, macro_for(room, monkeypatch))
-    assert room.bought == [2000087]
-    assert room.hero["money"] == 195 and room.hero["hp"] == 16
+    assert room.bought == [2000087, 2000086]
+    assert room.presses[-1] == (2000088, False) and room.presses.count((2000088, False)) == 1
+    assert room.hero["money"] == 45 and room.hero["hp"] == 16
 
 
 def test_low_hp_buys_the_possible_food_before_any_boon(monkeypatch):
     # live032 frame 797977: 31/150 HP and 261 Obols. The macro bought the
-    # boon (150) first, then food (50, HP 31 -> 91). Here food comes first,
-    # its heal lifts HP over the hold line, and only then is a boon bought.
+    # boon (150) first, then food (50, HP 31 -> 91). Here both consumables
+    # come first; the boon is then too dear and is pressed once.
     room = FakePreBoss(31, 150, 261, {
         2000086: boon_ware(),
         2000087: (*FOOD_SLOT, "consumable", None, 50, "heal"),
         2000088: (*KIT_SLOT, "consumable", None, 125, "heart"),
     })
-    macro = macro_for(room, monkeypatch)
-    order = []
-    original = room.interact
-
-    def interact():
-        order.append(round(room.hero["hp"] / room.hero["maxHp"], 3))
-        original()
-    room.interact = macro.interact = interact
-    run_room(room, macro)
-    assert room.bought[0] == 2000087  # food first, at 31/150
-    assert order[0] <= SHOP_HOLD_HP
-    assert room.bought == [2000087, 2000088]  # then the other consumable (a Heart)
-    assert 2000086 not in room.bought  # 86 Obols left: the boon is refused by price, not pressed twice
+    run_room(room, macro_for(room, monkeypatch))
+    assert room.bought == [2000087, 2000088]
+    assert room.presses[-1] == (2000086, False) and len(room.presses) == 3
     assert room.hero["hp"] == 116 and room.hero["maxHp"] == 175 and room.hero["money"] == 86
-    assert room.presses.count((2000086, False)) <= 1
 
 
-def test_low_hp_never_walks_to_a_boon_or_hammer(monkeypatch):
+def test_low_hp_buys_a_boon_and_presses_a_dear_hammer_once(monkeypatch):
+    # live032 frame 92797 shape: 38/150 HP and 244 Obols. With no hold the
+    # boon is bought; the 200-Obol hammer is then refused and not retried
+    # (the parent presses it three times).
     room = FakePreBoss(38, 150, 244, {
         2000086: (*BAG, "loot", "AphroditeUpgrade", 150, "boon"),
         2000088: (*KIT_SLOT, "loot", "WeaponUpgrade", 200, "boon"),
     })
     run_room(room, macro_for(room, monkeypatch))
-    assert room.presses == [] and room.hero["money"] == 244
+    assert room.presses == [(2000086, True), (2000088, False)]
+    assert room.hero["money"] == 94
+
+
+def test_the_styx_shop_buys_the_heart_then_a_boon_at_low_hp(monkeypatch):
+    # D_Hub sells no food (StoreData.D_WorldShop); kept Obols are lost after
+    # it, so a low hero buys there too (review of f20e406).
+    room = FakePreBoss(30, 150, 300, {
+        2000086: boon_ware(),
+        2000087: (*FOOD_SLOT, "consumable", None, 125, "heart"),
+    }, room="D_Hub")
+    run_room(room, macro_for(room, monkeypatch))
+    assert room.bought == [2000087, 2000086] and room.hero["money"] == 25
+
+
+def test_a_hud_that_hides_every_other_frame_does_not_end_the_shopping(monkeypatch):
+    # The HUD auto-hides and the bridge blanks HP and Obols (review of
+    # f20e406: on such a frame the round-2 rule dropped the boon and the run
+    # loop went on to the doors).
+    room = FakePreBoss(100, 150, 300, {
+        2000086: boon_ware(),
+        2000087: (*FOOD_SLOT, "consumable", None, 50, "heal"),
+    })
+    room.hide_hud = 2
+    run_room(room, macro_for(room, monkeypatch))
+    assert room.bought == [2000087, 2000086]
+    assert room.hero["money"] == 100 and room.hero["hp"] == 150
 
 
 def test_healthy_hero_still_buys_boons_after_the_consumables(monkeypatch):
@@ -189,13 +217,13 @@ def test_ware_rooms(name, expected):
     assert ware_room(name) is expected
 
 
-def test_ware_rule_uses_only_drawn_kind_name_hp_and_obols():
-    hero = {"hp": 60, "maxHp": 150, "money": 200}  # 40%
+def test_ware_rule_uses_only_drawn_kind_name_and_obols():
+    low = {"hp": 20, "maxHp": 150, "money": 200}
     unknown = {"kind": "consumable"}
     boon = {"kind": "loot", "name": "ZeusUpgrade"}
-    assert ware_wanted(unknown, hero) and not ware_wanted(boon, hero)
-    assert ware_wanted(boon, {**hero, "hp": 70})  # 46.7%
-    assert not ware_wanted(boon, {"money": 200})  # HP not shown: hold
-    # A named food or Heart (a future export, handoff 051) is wanted at any HP.
-    assert ware_wanted({"kind": "consumable", "name": "RoomRewardHealDrop"}, hero)
+    assert ware_wanted(unknown, low) and ware_wanted(boon, low)  # no HP hold
+    assert ware_wanted(boon, {"money": None}) and ware_wanted(boon, {})  # Obols hidden: still wanted
+    assert not ware_wanted(boon, {**low, "money": 0}) and not ware_wanted(unknown, {**low, "money": 0})
+    # A named food or Heart (a future export, handoff 051) also comes first.
+    assert ware_order({"kind": "consumable", "name": "RoomRewardHealDrop"}) == ware_order(unknown)
     assert ware_order(unknown) < ware_order(boon)

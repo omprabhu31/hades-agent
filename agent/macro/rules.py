@@ -135,16 +135,10 @@ def _hp_fraction(hero: dict) -> float | None:
 # nothing. It does buy in the pre-boss room, which a depth-12 Shop door leads
 # to: walking to a ware and pressing interact buys it, and in live032 the
 # macro spent 100-250 Obols in all 7 pre-boss shop visits, often on a
-# 150-Obol boon at very low HP. What it buys there is now limited by
-# ware_wanted below (handoff 045 round 2).
+# 150-Obol boon at very low HP. ware_order below now puts the wares that may
+# heal first (handoff 045 rounds 2 and 3).
 SHOP_BUYER = False
 
-# At or below this HP fraction, priced boons, hammers, Hermes and Poms are
-# skipped so the Obols are kept for wares that may be food. The same line as
-# door_score's `low`. In live032 the pre-boss shop visits at 16, 31 and 38 of
-# 150 HP (11-25%) each spent 150 on a boon first, and 60/175 (34%) spent 250
-# on a boon and a Pom; the visits above it (53-94%) had HP to spare.
-SHOP_HOLD_HP = 0.45
 # Consumable names a future bridge export may give (handoff 051) that heal.
 _HEALING_WARES = {"RoomRewardHealDrop", "RoomRewardMaxHealthDrop"}
 
@@ -164,24 +158,23 @@ def ware_unidentified(ware: dict) -> bool:
 
 
 def ware_wanted(ware: dict, hero: dict | None) -> bool:
-    """Whether to buy a priced ware, from what is drawn: its kind and name,
-    the HP bar and the Obols in the HUD. Prices are not exported, so
-    affordability is left to the game, which refuses a purchase it cannot
-    afford; the driver presses each ware at most once per visit."""
-    hero = hero or {}
-    money = hero.get("money")
-    if money is not None and money <= 0:
-        return False
-    if ware_unidentified(ware) or ware.get("name") in _HEALING_WARES:
-        return True  # may be food or a Heart: worth trying at any HP
-    hp = _hp_fraction(hero)
-    return hp is not None and hp > SHOP_HOLD_HP
+    """Whether to buy a priced ware: any ware, unless the HUD shows 0 Obols.
+
+    There is no HP hold (lead decision, handoff 045 round 3): a round-2 hold
+    at 45% HP kept Obols in 3 live032 pre-boss visits, but all 3 died to Meg,
+    so the Obols were lost, while a boon bought before Meg is a small but
+    certain gain; in D_Hub no food is sold at all. Prices are not exported,
+    so affordability is left to the game, which refuses a ware it cannot
+    afford; the driver presses each ware at most once per visit. Obols hidden
+    with the HUD (the bridge blanks them) do not end the shopping."""
+    money = (hero or {}).get("money")
+    return money is None or money > 0
 
 
 def ware_order(ware: dict) -> int:
-    """Wares that may heal come before boons and the rest, so when low the
-    Obols go to food first and a purchase that restores HP can lift the hold
-    on the next decision."""
+    """Wares that may heal come first: an unnamed consumable is food in at
+    least half of WorldShop's second slot (StoreData.lua), and when it is not
+    it is most often 25 Obols of Darkness. Boons, hammers, Hermes and Poms come after."""
     return 0 if ware_unidentified(ware) or ware.get("name") in _HEALING_WARES else 1
 
 
