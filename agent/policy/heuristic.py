@@ -121,9 +121,20 @@ _MEG_BEAM_SPREAD = math.tan(math.radians(2.5))
 # end of each projectile for the error in that estimate.
 _MEG_BEAM_CLOCK_SLACK = 1.3
 _MEG_MAX_DECISION = 0.5  # ignore pose samples further apart (a new pose)
+# She keeps turning towards the hero between ticks, so her facing after a
+# tick is off the shot by up to 17 degrees (live032: median 5, p90 14,
+# modulo the 35-degree spokes). In live032 each shot lay between her facings
+# at the samples either side of it, so score that wedge.
+_MEG_BEAM_TURN = 30.0
+_HERO_SPEED = 540.0  # Game/Units/PlayerUnits.sjson
 _MEG_LUNGE_CUE = "FuryLungeCharge"
 _MEG_LUNGE_CHARGE = 0.82
-_MEG_LUNGE_RELEASE = 0.3  # game seconds after the charge: 700 units at 3000/s plus the 0.2 s fuse
+# Game seconds after the 0.82 s charge: 700 units at 3000/s is about 0.23 s,
+# and the 0.2 s fuse ends inside that. In live032 the launch came 0.81-0.83 s
+# after the charge started (p90 of 141), and lunge hits showed up 0.03-0.23 s
+# after launch by shot age (20 hits). 0.35 s covers both, with half a
+# decision to spare for the step that starts just before the end.
+_MEG_LUNGE_RELEASE = 0.35
 # HarpyLunge (EnemyProjectiles.sjson:6327) is attached to Meg with an offset
 # box: X -30 to 125 along her facing, Y -50 to 150 across it. Live032 lunge
 # hits sat 34-184 units on the positive side of the (sin, cos) normal used by
@@ -344,6 +355,7 @@ class _RangedZone:
     spread: float = 0.0
     y_scale: float = 1.0
     forward_reach: float | None = None
+    near: float = 0.0  # with forward_reach: the along range starts here, not at the origin
 
     def clearance(self, start, end):
         """Minimum clearance along a step, in units of the hazard margin."""
@@ -357,7 +369,7 @@ class _RangedZone:
             a, b = ax * nx + ay * ny, bx * nx + by * ny
             if self.forward_reach is not None:
                 along_start, along_end = ax * ny - ay * nx, bx * ny - by * nx
-                lo, hi = -self.margin, self.forward_reach + self.margin
+                lo, hi = self.near - self.margin, self.forward_reach + self.margin
                 if max(along_start, along_end) < lo or min(along_start, along_end) > hi:
                     continue
                 if along_end != along_start:
@@ -405,21 +417,22 @@ class _MegVolley:
         return self.first + index * _MEG_BEAM_INTERVAL
 
     def lanes(self, now, step):
-        """Where each fired projectile can be over the next decision."""
+        """Where each fired projectile can be over the next decision: a
+        wedge between the facings that bound the shot, widened by the
+        spread, between the near and far ends of its travel."""
         zones = []
-        for fired, axis in self.shots:
+        for fired, low, high in self.shots:
             age = now - fired
             near = _MEG_BEAM_BARREL + _MEG_BEAM_SPEED * age
             far = _MEG_BEAM_BARREL + _MEG_BEAM_SPEED * (age * _MEG_BEAM_CLOCK_SLACK + step)
             if near > _BEAM_REACH:
                 continue
-            margin = _MEG_BEAM_MARGIN + far * _MEG_BEAM_SPREAD
+            centre, half = (low + high) / 2, (high - low) / 2
+            spread = math.tan(half) + _MEG_BEAM_SPREAD
             for spoke in range(-2, 3):
-                ray = axis + math.radians(35 * spoke)
-                forward = math.cos(ray), -math.sin(ray)
-                start = (self.origin[0] + forward[0] * near, self.origin[1] + forward[1] * near)
-                zones.append(_RangedZone(start, margin, ((math.sin(ray), math.cos(ray)),),
-                                         forward_reach=far - near))
+                ray = centre + math.radians(35 * spoke)
+                zones.append(_RangedZone(self.origin, _MEG_BEAM_MARGIN, ((math.sin(ray), math.cos(ray)),),
+                                         spread=spread, forward_reach=far, near=near))
         return zones
 
 
@@ -497,6 +510,7 @@ class HeuristicPolicy:
         self._meg_clock = 0.0
         self._meg_step = _DECISION_GAME_SECONDS
         self._meg_measured = False
+        self._meg_before: tuple[float, ...] = ()
         self._meg_pose: tuple[str, float] | None = None
         self._meg_volley: _MegVolley | None = None
         self._meg_lunge: tuple[_RangedZone, float] | None = None
@@ -959,6 +973,7 @@ class HeuristicPolicy:
             self._meg_source = key
             self._meg_volley = None
             self._meg_lunge = None
+            self._meg_before = ()
             self._beam_left = 0
         if meg is None or meg.get("angle") is None or position is None:
             return [], False
@@ -992,13 +1007,17 @@ class HeuristicPolicy:
         elif cue and volley is not None and volley.fired < _MEG_BEAM_TICKS:
             volley.fired = _MEG_BEAM_TICKS  # a new pose ends the volley; shots stay in flight
         if volley is not None:
+            bounds = [axis]
+            for angle in self._meg_before:
+                if abs(math.remainder(angle - axis, math.tau)) <= math.radians(_MEG_BEAM_TURN):
+                    bounds.append(axis + math.remainder(angle - axis, math.tau))
+            low, high = min(bounds), max(bounds)
             while volley.fired < _MEG_BEAM_TICKS and volley.tick(volley.fired) <= now + 1e-9:
-                # Her facing after a tick is where that tick's fan went.
-                volley.shots.append((volley.tick(volley.fired), axis))
+                volley.shots.append((volley.tick(volley.fired), low, high))
                 volley.fired += 1
             if volley.fired >= _MEG_BEAM_TICKS and all(
                     _MEG_BEAM_BARREL + _MEG_BEAM_SPEED * (now - fired) > _BEAM_REACH
-                    for fired, _ in volley.shots):
+                    for fired, _, _ in volley.shots):
                 volley = self._meg_volley = None
 
         if cue == _MEG_LUNGE_CUE:
@@ -1008,7 +1027,7 @@ class HeuristicPolicy:
             # drop it before the release (review of 56ba1c7).
             left = max(0.0, _MEG_LUNGE_CHARGE - ago) + _MEG_LUNGE_RELEASE
             if self._meg_lunge is not None:
-                left = max(left, self._meg_lunge[1])
+                left = max(left, self._meg_lunge[1] - step)
             self._meg_lunge = (_meg_lunge_zone(origin, axis), left)
         elif self._meg_lunge:
             zone, left = self._meg_lunge
@@ -1032,6 +1051,8 @@ class HeuristicPolicy:
             lanes.append(self._meg_lunge[0])
         exposed = any(lane.clearance(position, position) < 1 for lane in lanes)
         dash = bool(self._meg_lunge or math.dist(position, origin) <= _BEAM_DASH_THROUGH)
+        # Her facing now bounds a tick that fires before the next decision.
+        self._meg_before = (axis,)
         return lanes, dash and exposed
 
     def _beam_dodge(self, row, windup, name, facing, position, dangers, landing):
@@ -1656,6 +1677,13 @@ class HeuristicPolicy:
                           or self._lava_view.grid is None or row[3].get("id") not in self._lava_view.grid.lava_ids)]
         zones = [*walkgraph.trap_zones(obs), *lava_zones]
 
+        # A decision can span more than 0.1 s of game time (slow decisions or
+        # a faster game, measured from Meg's poses). Size the walk and its
+        # guard to how far the hero really walks in one decision (review of
+        # f5ff6e3: a 162-unit walk at 0.3 s crossed the lunge box).
+        walk_stride = max(_RANGED_WALK_STRIDE, _HERO_SPEED * self._meg_step)
+        walk_guard = walk_stride + COMBAT_GUARD_STEP - _RANGED_WALK_STRIDE
+
         def endpoint(move, stride):
             dx, dy = combat_direction(move - 1)
             return position[0] + dx * stride, position[1] + dy * stride
@@ -1726,10 +1754,10 @@ class HeuristicPolicy:
         def walk_score(move):
             if move not in moves:
                 return None
-            end = endpoint(move, COMBAT_GUARD_STEP)
-            if (terrain_clear(move, COMBAT_GUARD_STEP) and _beam_step_clear(position, end, zones, fuses)
+            end = endpoint(move, walk_guard)
+            if (terrain_clear(move, walk_guard) and _beam_step_clear(position, end, zones, fuses)
                     and (self._lava_view is None or not self._lava_view.intervals(position, end))):
-                return score(endpoint(move, _RANGED_WALK_STRIDE), guard_end=end)
+                return score(endpoint(move, walk_stride), guard_end=end)
             return None
 
         def walk_clear(move):
@@ -1777,10 +1805,10 @@ class HeuristicPolicy:
                         if escape_zone.clearance(end, end) < 1:
                             return False
                     return True
-                end = endpoint(choice, _RANGED_WALK_STRIDE)
+                end = endpoint(choice, walk_stride)
                 initial_gap = escape_zone.clearance(position, position)
                 if initial_gap >= 1:
-                    return escape_zone.clearance(position, endpoint(choice, COMBAT_GUARD_STEP)) >= 1
+                    return escape_zone.clearance(position, endpoint(choice, walk_guard)) >= 1
                 return escape_zone.clearance(end, end) > initial_gap + 1e-9
 
             candidates = [(rank, alignment(choice), choice) for choice in moves

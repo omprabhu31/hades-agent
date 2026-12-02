@@ -7,13 +7,20 @@ position. Both scorers are projections, not live damage:
 - HarpyBeam is closed loop. Meg re-aims at the simulated hero on every one
   of the 15 ticks (AIAngleTowardsPlayerWhileFiring, EnemyAI.lua:2380), so
   replaying the recorded shots would reward any change of path. Meg stays
-  where the pose started (RootOwnerWhileFiring). Each tick fires five
-  projectiles 35 degrees apart from 90 units out at 800 units/s, with a
-  uniform +-2.5 degree spread from a fixed seed. A hit is a projectile
-  passing within 45 units of the hero. No cover, i-frames or hit stun.
+  where the pose started (RootOwnerWhileFiring) and keeps turning to face
+  the hero at every decision; each tick aims where the hero was --lag
+  seconds earlier (0.1 s matches live032: her facing after a launch is off
+  the shot by a median of 5 degrees, p90 14, modulo the spokes). Each tick
+  fires five spokes 35 degrees apart from 90 units out at 800 units/s, each
+  at both edges of the +---spread degree spread. A tick hits when one of
+  its projectiles passes within 45 units of the hero's swept path (at most
+  one hit a tick). No cover, i-frames or hit stun.
 - HarpyLunge keeps the recorded lanes: the aim is locked when the charge
   starts. The offset box (EnemyProjectiles.sjson:6327) plus the hero's
-  footprint spans -78 to 875 along her facing and -75 to 200 across it.
+  footprint spans -78 to 875 along her facing and -75 to 200 across it,
+  for 0.3 s after launch. The box is the heuristic's own constant, so this
+  scorer checks the policy against its model, not independently; live032
+  lunge hits do fall inside the box and window.
 """
 import argparse
 from collections import Counter
@@ -21,7 +28,6 @@ from dataclasses import dataclass
 import json
 import math
 from pathlib import Path
-import random
 
 import numpy as np
 
@@ -40,7 +46,7 @@ DECISION = 0.1
 LUNGE_ALONG = (-78.0, 875.0)
 LUNGE_ACROSS = (-75.0, 200.0)
 BEAM_CHARGE, BEAM_TICKS, BEAM_INTERVAL = 0.5, 15, 0.25
-BEAM_BARREL, BEAM_SPEED, BEAM_RANGE, BEAM_SPREAD, BEAM_HIT = 90.0, 800.0, 2000.0, 2.5, 45.0
+BEAM_BARREL, BEAM_SPEED, BEAM_RANGE, BEAM_HIT = 90.0, 800.0, 2000.0, 45.0
 
 
 @dataclass(frozen=True)
@@ -76,6 +82,7 @@ class Walk:
 
 class RandomWalk:
     def __init__(self):
+        import random
         self.rng = random.Random(1)
 
     def act(self, obs):
@@ -172,7 +179,7 @@ def _bearing(origin, target):
     return math.degrees(math.atan2(-(target[1] - origin[1]), target[0] - origin[0])) % 360
 
 
-def simulate_beam(frames, shots, policy_type, grid, seed):
+def simulate_beam(frames, shots, policy_type, grid, *, spread=2.5, lag=0.1):
     """Beam: closed loop from the pose start, Meg re-aiming at the simulated hero."""
     first_shot = shots[0].time
     pose = None
@@ -194,7 +201,6 @@ def simulate_beam(frames, shots, policy_type, grid, seed):
     origin = point(meg_start)
     hero = pose_obs["hero"].copy()
     aim = meg_start.get("angle") if meg_start.get("angle") is not None else _bearing(origin, point(hero))
-    rng = random.Random(seed)
     policy = policy_type()
     counts = Counter()
     projectiles = []
@@ -203,15 +209,21 @@ def simulate_beam(frames, shots, policy_type, grid, seed):
     index = 0
     elapsed = 0.0
     end = BEAM_CHARGE + BEAM_TICKS * BEAM_INTERVAL + TAIL[BEAM]
+    history = []
     while elapsed < end:
+        history.append((elapsed, point(hero)))
+        if elapsed >= BEAM_CHARGE:
+            aim = _bearing(origin, point(hero))  # she keeps turning to face him
         while fired < BEAM_TICKS and BEAM_CHARGE + BEAM_INTERVAL * fired <= elapsed + 1e-9:
-            aim = _bearing(origin, point(hero))
+            seen = next((at for when, at in reversed(history) if when <= elapsed - lag + 1e-9), history[0][1])
+            target = _bearing(origin, seen)
             age = elapsed - BEAM_CHARGE - BEAM_INTERVAL * fired
             for spoke in range(-2, 3):
-                ray = math.radians(aim + 35 * spoke + rng.uniform(-BEAM_SPREAD, BEAM_SPREAD))
-                ux, uy = math.cos(ray), -math.sin(ray)
-                reach = BEAM_BARREL + BEAM_SPEED * age
-                projectiles.append([origin[0] + reach * ux, origin[1] + reach * uy, ux, uy, reach])
+                for edge in ((-spread, spread) if spread else (0.0,)):
+                    ray = math.radians(target + 35 * spoke + edge)
+                    ux, uy = math.cos(ray), -math.sin(ray)
+                    reach = BEAM_BARREL + BEAM_SPEED * age
+                    projectiles.append([origin[0] + reach * ux, origin[1] + reach * uy, ux, uy, reach, fired])
             fired += 1
         # Recorded context (other enemies, HUD, doors) at the same moment.
         while index + 1 < len(times) and times[index + 1] <= start + elapsed:
@@ -225,22 +237,28 @@ def simulate_beam(frames, shots, policy_type, grid, seed):
         enemies = [meg, *(enemy for enemy in obs.get("enemies", []) if enemy.get("name") != "Harpy")]
         visible = {**obs["hero"], "x": hero["x"], "y": hero["y"], "angle": hero.get("angle", 0)}
         move, button, _ = policy.act({**obs, "hero": visible, "enemies": enemies})
+        before = point(hero)
         _move(hero, obs, move, button, grid)
+        after = point(hero)
         counts["decisions"] += 1
         counts["attack_presses"] += button == ATTACK
         counts["dashes"] += button == DASH
+        ticks = set()
         for shot in list(projectiles):
             x0, y0 = shot[0], shot[1]
             shot[0] += BEAM_SPEED * DECISION * shot[2]
             shot[1] += BEAM_SPEED * DECISION * shot[3]
             shot[4] += BEAM_SPEED * DECISION
-            vx, vy = shot[0] - x0, shot[1] - y0
-            u = max(0.0, min(1.0, ((hero["x"] - x0) * vx + (hero["y"] - y0) * vy) / (vx * vx + vy * vy)))
-            if math.dist(point(hero), (x0 + u * vx, y0 + u * vy)) <= BEAM_HIT:
-                counts["hits"] += 1
-                projectiles.remove(shot)
-            elif shot[4] > BEAM_RANGE:
-                projectiles.remove(shot)
+            for f in (0.0, 0.25, 0.5, 0.75, 1.0):
+                at = before[0] + f * (after[0] - before[0]), before[1] + f * (after[1] - before[1])
+                if math.dist(at, (x0 + f * (shot[0] - x0), y0 + f * (shot[1] - y0))) <= BEAM_HIT:
+                    ticks.add(shot[5])
+                    projectiles.remove(shot)
+                    break
+            else:
+                if shot[4] > BEAM_RANGE:
+                    projectiles.remove(shot)
+        counts["hits"] += len(ticks)
         elapsed += DECISION
     return counts
 
@@ -249,11 +267,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("parent", type=Path)
     parser.add_argument("log", type=Path)
-    parser.add_argument("--previous", type=Path, help="another policy source to compare, e.g. round 1")
+    parser.add_argument("--previous", type=Path, nargs="*", default=[],
+                        help="other policy sources to compare, e.g. earlier rounds")
+    parser.add_argument("--spread", type=float, default=2.5, help="beam spread half-angle, degrees")
+    parser.add_argument("--lag", type=float, default=0.1, help="seconds between the hero's position and her aim")
     args = parser.parse_args()
     policies = {"parent": load_policy(args.parent, "parent_meg_heuristic")}
-    if args.previous:
-        policies["previous"] = load_policy(args.previous, "previous_meg_heuristic")
+    for number, path in enumerate(args.previous, start=1):
+        policies[f"prev{number}"] = load_policy(path, f"previous_meg_heuristic_{number}")
     policies["updated"] = HeuristicPolicy
     policies.update(CONTROLS)
     grid = planner.load("A_Boss01")
@@ -261,19 +282,20 @@ def main():
         parser.error("prepare runtime/geometry/A_Boss01.json before replay")
     totals = {weapon: {label: Counter() for label in policies} for weapon in LEAD}
     windows = Counter()
-    for fight, (frames, by_weapon) in enumerate(fights(args.log), start=1):
+    for frames, by_weapon in fights(args.log):
         for weapon, shots in by_weapon.items():
-            for number, group in enumerate(volleys(weapon, shots)):
+            for group in volleys(weapon, shots):
                 windows[weapon] += 1
                 for label, policy in policies.items():
                     if weapon == BEAM:
-                        counts = simulate_beam(frames, group, policy, grid, seed=fight * 100 + number)
+                        counts = simulate_beam(frames, group, policy, grid, spread=args.spread, lag=args.lag)
                     else:
                         counts = simulate(frames, group, weapon, policy, grid)
                     totals[weapon][label].update(counts)
     for weapon, rows in totals.items():
         damage = "hits" if weapon == BEAM else "exposed"
-        print(f"{weapon}: {windows[weapon]} windows ({'closed loop' if weapon == BEAM else 'recorded lanes'})")
+        model = f"closed loop, spread {args.spread}, lag {args.lag}" if weapon == BEAM else "recorded lanes"
+        print(f"{weapon}: {windows[weapon]} windows ({model})")
         for label, counts in rows.items():
             print(f"  {label:8s} decisions={counts['decisions']:5d} {damage}={counts[damage]:4d} "
                   f"attack_presses={counts['attack_presses']:4d} dashes={counts['dashes']:4d}")
