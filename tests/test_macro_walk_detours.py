@@ -2796,3 +2796,76 @@ def test_tartarus_door_approach_commits_to_survival_choice(monkeypatch, hp, othe
     monkeypatch.setattr(macro, "interact", interact)
     assert macro.take_door()["reward"] == expected
     assert obs["room"]["reward"] == expected
+
+
+def test_planned_walk_counts_its_setup_against_the_deadline(monkeypatch):
+    # Codex review of d6cc4a4: the planned stage started its own timer after
+    # the hero read and the graph load, so 0.4 s of setup ran past the shop
+    # deadline (the attempt ended at 8.4 s of an 8 s budget).
+    import agent.macro.driver as driver
+    clock = [0.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+
+    def slow_load():
+        clock[0] += 0.4
+        return {"A_PreBoss01": {}}
+    monkeypatch.setattr(driver.walkgraph, "load", slow_load)
+    macro = Macro.__new__(Macro)
+    macro.hero_xy = lambda: (0.0, 0.0)
+    macro.obs = lambda: {"room": {"name": "A_PreBoss01"}}
+    walks = []
+
+    def walk_to(*a, timeout=10.0, **k):
+        walks.append(timeout)
+        clock[0] += min(timeout, 7.0)  # the direct walk stalls for 7 s
+        return False
+    macro.walk_to = walk_to
+    macro._walk_geometry = lambda *a, **k: False
+    trail = []
+
+    def walk_trail(room, x, y, radius, deadline, share=1.0):
+        trail.append(deadline - clock[0])
+        clock[0] = max(clock[0], deadline)  # the trail uses all it is given
+        return False
+    macro._walk_trail = walk_trail
+    assert not macro.walk_with_detours(5000, 0, timeout=20.0, deadline=8.0)
+    assert trail == [pytest.approx(0.6)]  # 8 s - 7 s walk - 0.4 s setup
+    assert clock[0] <= 8.0 + 1e-9
+
+
+def test_planned_walk_alone_counts_its_setup(monkeypatch):
+    import agent.macro.driver as driver
+    clock = [0.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+
+    def slow_load():
+        clock[0] += 1.5
+        return {"A_PreBoss01": {}}
+    monkeypatch.setattr(driver.walkgraph, "load", slow_load)
+    macro = Macro.__new__(Macro)
+    macro.hero_xy = lambda: (0.0, 0.0)
+    macro.obs = lambda: {"room": {"name": "A_PreBoss01"}}
+    macro._walk_trail = lambda *a, **k: pytest.fail("no time was left for the trail")
+    assert not macro.walk_planned(5000, 0, total_timeout=1.0)
+
+
+def test_detour_stages_never_get_a_non_positive_timeout(monkeypatch):
+    # Codex review of d6cc4a4: the guard and the argument read the clock
+    # separately, so a clock crossing the deadline between them passed a
+    # negative timeout to walk_to.
+    import agent.macro.driver as driver
+    reads = iter([0.0, 7.0, 7.99, 8.01] + [8.01] * 50)
+    monkeypatch.setattr(driver.time, "monotonic", lambda: next(reads))
+    macro = Macro.__new__(Macro)
+    macro.hero_xy = lambda: (0.0, 0.0)
+    macro.obs = lambda: {}
+    timeouts = []
+
+    def walk_to(*a, timeout=10.0, **k):
+        timeouts.append(timeout)
+        return False
+    macro.walk_to = walk_to
+    macro._walk_geometry = lambda *a, **k: False
+    macro.walk_planned = lambda *a, total_timeout=25.0, **k: walk_to(timeout=total_timeout)
+    macro.walk_with_detours(5000, 0, timeout=20.0, deadline=8.0)
+    assert timeouts and all(t > 0 for t in timeouts)

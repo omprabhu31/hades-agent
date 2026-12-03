@@ -1475,17 +1475,25 @@ class Macro:
             remember_failure()
         return False
 
-    def walk_planned(self, x: float, y: float, radius: float = 110.0, total_timeout: float = 25.0) -> bool:
+    def walk_planned(self, x: float, y: float, radius: float = 110.0, total_timeout: float = 25.0,
+                     deadline: float | None = None) -> bool:
         """Follow a path over floor the hero has walked before (walkgraph).
 
         Bounded overall: each waypoint has 4 s, and a long path used to take
-        minutes when its waypoints kept stalling (live 2026-11-27)."""
+        minutes when its waypoints kept stalling (live 2026-11-27).
+
+        The budget starts before the hero read and the graph load, and an
+        absolute `deadline` (time.monotonic) caps it further (Codex review of
+        d6cc4a4: setup time ran past the shop deadline)."""
+        stop = time.monotonic() + total_timeout
+        deadline = stop if deadline is None else min(stop, deadline)
         hx, hy = self.hero_xy()
         room = (self.obs().get("room") or {}).get("name")
         if hx is None or not room:
             return False
         edges = walkgraph.load().get(room) or {}
-        deadline = time.monotonic() + total_timeout
+        if time.monotonic() >= deadline:
+            return False
         # The trail gets half the budget when the graph has a route to fall
         # back on, all of it when not (review: half cut a 1.1 s trail at 1.0 s
         # with no graph route).
@@ -1650,22 +1658,30 @@ class Macro:
                 return limit
             return min(limit, deadline - time.monotonic())
 
-        if left(timeout) <= 0:
+        # Each stage reads the clock once and passes that same value on, so a
+        # stage never starts with a non-positive timeout (Codex review of
+        # d6cc4a4: two reads either side of the deadline passed -0.01 s).
+        limit = left(timeout)
+        if limit <= 0:
             return False
-        if self._walk_geometry(x, y, radius, time.monotonic() + left(timeout)):
+        if self._walk_geometry(x, y, radius, time.monotonic() + limit):
             return True
-        if left(timeout) > 0 and self.walk_to(x, y, radius=radius, timeout=left(timeout)):
+        limit = left(timeout)
+        if limit > 0 and self.walk_to(x, y, radius=radius, timeout=limit):
             return True
-        if left(25.0) > 0 and self.walk_planned(x, y, radius=radius, total_timeout=left(25.0)):
+        limit = left(25.0)
+        if limit > 0 and self.walk_planned(x, y, radius=radius, total_timeout=limit, deadline=deadline):
             return True
         hx, hy = self.hero_xy()
         if hx is None:
             return False
         for wx, wy in detour_points(hx, hy, x, y):
-            if left(5) <= 0:
+            limit = left(5)
+            if limit <= 0:
                 return False
-            self.walk_to(wx, wy, radius=100, timeout=left(5))
-            if left(8) > 0 and self.walk_to(x, y, radius=radius, timeout=left(8)):
+            self.walk_to(wx, wy, radius=100, timeout=limit)
+            limit = left(8)
+            if limit > 0 and self.walk_to(x, y, radius=radius, timeout=limit):
                 return True
         return False
 
