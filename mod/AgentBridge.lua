@@ -1456,6 +1456,11 @@ if OnProjectileDeath ~= nil then
     pcall(function()
       -- Combat.lua's death event includes the source, name and world position.
       -- If strikes overlap, retire the oldest matching decal first.
+      -- A reload of this file leaves the earlier load's handler registered
+      -- too; both get the same event table, so only the first may retire a
+      -- row (Codex review 050, P3: one death removed two overlapping decals).
+      if AB.GroundWarnings.lastDeath == args then return end
+      AB.GroundWarnings.lastDeath = args
       local owner = args.AttackerTable and args.AttackerTable.ObjectId
       if owner == nil or type(args.LocationX) ~= "number" or type(args.LocationY) ~= "number" then return end
       local drawn = AB.GroundWarnings.drawn

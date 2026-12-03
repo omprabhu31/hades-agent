@@ -13,7 +13,7 @@ The bridge observation shows where Meg's HarpyLightning strikes will land, as so
   - The strike warning is the `FuryHellfirePreviewDecalDark` projectile graphic, with a 0.75 s fuse and a 300 by 150 damage ellipse (`Game/Projectiles/EnemyProjectiles.sjson:6983`).
   - `ProcessAttackSlots` snapshots the target and randomly omits slots before firing (`Scripts/EnemyAI.lua:2462`).
 - **The mod today:** `mod/AgentBridge.lua` registers pre-attack poses and warnings for active enemies (around line 885). Named shot rows go into `info.shots`, for logging only (around line 292).
-- **Rule 5:** the warning decals are drawn on screen, so their centres, size and remaining visible time are visible information. Which slots were omitted *before* the decals appear is RNG and is hidden: export only decals that exist. The attack's internal timers are hidden too; the decal's own lifetime from its appearance is fine. When unsure, ask the lead.
+- **Rule 5:** the warning decals are drawn on screen, so their centres, size and remaining visible time are visible information (superseded in round 3: the size is exported only once the drawn edge is measured live). Which slots were omitted *before* the decals appear is RNG and is hidden: export only decals that exist. The attack's internal timers are hidden too; the decal's own lifetime from its appearance is fine. When unsure, ask the lead.
 - **Rule 4:** the mod stays read-only. It must not change gameplay, damage, drops, RNG or difficulty. Hooks must observe, never alter. `mod/uninstall.sh` must still reverse everything.
 - **Rule 8:** any new global table must be listed in `SaveIgnores`.
 
@@ -24,7 +24,7 @@ The bridge observation shows where Meg's HarpyLightning strikes will land, as so
   - the `ProcessAttackSlots` path, if a hook there sees only the slots actually fired.
 
   Cite the game code you rely on.
-- Export them in the observation, for example `obs["groundWarnings"]` with rows such as `{"kind": "HarpyLightning", "x", "y", "rx", "ry", "age"}`, in world coordinates. Prune each row when its decal disappears or its fuse ends.
+- Export them in the observation, for example `obs["groundWarnings"]` with rows such as `{"kind": "HarpyLightning", "x", "y", "age"}` (superseded in round 3: no `rx`/`ry` until the drawn size is measured), in world coordinates. Prune each row when its decal disappears or its fuse ends.
 - Keep the existing observation fields unchanged. The Python side passes raw observations through: check agent/env and the bridge client for any schema or whitelist that needs the new key, without changing obs layout v4.
 - Do the same for any other drawn floor warning the hooks catch along the way, if it is cheap, and list each one. Lightning is the requirement.
 
@@ -95,7 +95,7 @@ Follow-up to the Claude review of `53198bc` (low and nit items).
   pruned at 0.75 s, a late event then adds nothing), and an event that
   arrives after the fuse window without an intervening snapshot (no row).
   The fixture test also checks rounding (0.3337 s gives 0.33).
-- Items 1 and 2 (docs): `docs/knowledge/lightning_warnings.md` now says the
+- Items 1 and 2 (docs; superseded in round 3, radii dropped): `docs/knowledge/lightning_warnings.md` now says the
   export is the damage footprint (300 × 150), right for avoidance, while the
   decal art has `ScaleRadius = 200` and `StartScale = 0.9`
   (`Fx.sjson:54702–54718`), with the drawn size to be confirmed live. The
@@ -118,3 +118,10 @@ wrap a handler.
   on-screen size is not established. Fixed: rows now carry only `kind`,
   `x`, `y` and `age`; `rx` and `ry` are added later only as the drawn size
   measured in the live check. Test and docs updated.
+
+### Review fixes (round 4, lead, 2026-12-03)
+
+Claude re-check of 75671f7: SIGN OFF (nits: stale radii in the brief and the round-2 report; marked superseded above). Fresh Codex re-check of 75671f7: CHANGES REQUESTED.
+- P3 fixed: a reload of the bridge left two death handlers over the same state, so one death retired two overlapping decals. The handler now skips an event table it has already seen (`AB.GroundWarnings.lastDeath`). New test `test_ground_warning_death_retires_one_row_after_a_reload` fails on 75671f7.
+- P1 (off-screen centres), lead decision: not fixed in 050. The bridge exports every world object in the room (enemies, projectiles, traps, pickups) without a camera check, a convention reviewed since 2026-11-26; a decal is drawn in the world the same way. A camera-view filter, if needed, belongs to all world exports at once and is recorded as a project follow-up. The live check adds: do any lightning rows fall outside the camera view in the Meg arena?
+- P2 (age starts at callback delivery), lead decision: native callback timing is unverified offline; the live check already compares age progression with the clip, and now also checks the first row's lag against the decal's appearance.

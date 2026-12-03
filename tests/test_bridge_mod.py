@@ -1168,6 +1168,32 @@ def test_ground_warning_retires_only_matching_decal_on_death_and_resets_on_load(
     assert lua.eval("SaveIgnores.AgentBridge") is True
 
 
+def test_ground_warning_death_retires_one_row_after_a_reload(lua, tmp_path):
+    # Codex review 050 (P3): a second load registers a second death handler
+    # over the same state; one death must still retire only one decal.
+    src = MOD.read_text().replace(
+        '"@@AGENT_RUNTIME@@/cmd.lua"', json.dumps(str(tmp_path / "cmd.lua")))
+    lua.execute(src)
+    lua.execute("""
+      assert(#projectileDeathHooks == 2)
+      fireEnemy = ActiveEnemies[7]
+      fireEnemy.ObjectId = 7
+      locs[51] = { X = 13, Y = 23 }
+      locs[52] = { X = 13, Y = 23 }
+      FireWeaponFromUnit({ Weapon = "HarpyLightningChase", Id = 7, DestinationId = 51,
+                           Projectile = "HarpyLightningAlecto" })
+      FireWeaponFromUnit({ Weapon = "HarpyLightningChase", Id = 7, DestinationId = 52,
+                           Projectile = "HarpyLightningAlecto" })
+      assert(#AgentBridge.Snapshot().groundWarnings == 2)
+      local death = { name = "HarpyLightningAlecto", AttackerTable = fireEnemy, LocationX = 13, LocationY = 23 }
+      for _, hook in ipairs(projectileDeathHooks) do hook(death) end
+      assert(#AgentBridge.Snapshot().groundWarnings == 1)
+      local second = { name = "HarpyLightningAlecto", AttackerTable = fireEnemy, LocationX = 13, LocationY = 23 }
+      for _, hook in ipairs(projectileDeathHooks) do hook(second) end
+      assert(#AgentBridge.Snapshot().groundWarnings == 0)
+    """)
+
+
 def test_ground_warning_needs_a_readable_volley(lua):
     lua.execute("""
       fireEnemy = ActiveEnemies[7]

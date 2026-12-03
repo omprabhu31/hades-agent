@@ -71,3 +71,11 @@ Two further checks belong to the same session:
   it with the 300 × 150 damage ellipse. Record the drawn radii and the
   ratio. Add `rx` and `ry` to the rows only as the drawn size, and only
   after this measurement.
+- **Camera view.** Note any row whose centre lies outside the camera view
+  when it appears. The bridge exports room objects without a camera check
+  (as for enemies and projectiles); if lightning lands off screen in the Meg
+  arena, a camera filter for every world export is the follow-up.
+- **Callback lag.** Age counts from the `OnWeaponFired` delivery. Compare
+  the clip frame where each decal appears with its first row; a lag of more
+  than one tick means age understates the decal's time on screen and expiry
+  runs late.
