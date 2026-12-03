@@ -106,3 +106,72 @@ kills remain unverified.
   exited cleanly. `git diff --check` passed.
 
 Independent review remains with the lead.
+
+### Round 2
+
+The lob escape ranks fully clearing dash landings by distance to the
+Bomber. The usual away fallback is available if none clear. Within 600
+units the hero closes during the charge and keeps the dash ready for
+release. A lob-only walk can take one extra pulse to favour an exit nearer
+the Bomber. Once clear, the policy can aim a stationary swing during a turn
+or continue the guarded approach. Attack presses from within an active
+280-unit blast estimate are suppressed, including when another cue
+controls movement.
+
+The replay checks each projected walk and dash against aligned room walls
+and gaps using the hero-width terrain check. A rejected pulse holds its
+starting position and keeps the attempted facing. Unaligned rooms still
+use nominal steps. The clamp does not simulate sliding, partial movement,
+lava, knockback or game collision resolution. The Bother fixture covers
+deferred confirmation, an impact at a different coordinate, retention
+through 1.99 s and retirement at 2.0 s after confirmation. It also passes
+on round one, which already implemented that behaviour. The bridge and
+observation layout required no changes in round two.
+
+The recorded lag check used each deduplicated elite lob hit and the latest
+same-weapon launch in the same encounter within the 1.6 s replay horizon.
+This association gave 60 lags (min 0.193 s, median 1.215 s, p75 1.320 s,
+max 1.573 s, with 28 above 1.25 s). It includes ambiguous launch matches
+that can account for differences from Antigravity's 57 associations.
+These are approximate wall-clock associations from snapshot timestamps
+and shot ages. They do not establish a safe game-time cutoff. On the
+clamped replay, shortening the hold to 0.95 s raised matched elite hit
+exposure from 1 to 9. Tightening X clearance to 290 while keeping 1.25 s
+raised it from 1 to 3. This round retains 315 and 1.25 s.
+
+Each cell below shows main `edfc2bf` → round one `5d11b74` → round two,
+using the same geometry and clamp for all three.
+
+| Attack | Exposed decisions | Exposed at matched hit times | Sword presses |
+|---|---:|---:|---:|
+| Ordinary Bomber lob | 46 → 19 → 18 | 0 → 0 → 0 of 0 | 11 → 8 → 13 |
+| Elite Bomber lob | 2881 → 891 → 659 | 27 → 2 → 1 of 42 | 623 → 397 → 683 |
+| Elite Bomber cluster | 89 → 41 → 44 | 0 → 0 → 0 of 56 | 53 → 54 → 57 |
+| Elite Witch, released lanes | 50 → 50 → 50 | 0 → 0 → 0 of 66 | 152 → 152 → 152 |
+| Doomstone | 302 → 302 → 302 | 21 → 21 → 21 of 278 | 261 → 261 → 261 |
+
+| Lob | In-range decisions | Aimed in-range presses | Windows with a press | Mean time to first press or window end |
+|---|---:|---:|---:|---:|
+| Ordinary | 25 → 21 → 41 | 6 → 5 → 10 | 4 → 4 → 5 of 7 | 1.197 → 1.313 → 0.948 s |
+| Elite | 2063 → 1208 → 2227 | 385 → 225 → 439 | 219 → 138 → 210 of 366 | 0.986 → 1.287 → 0.968 s |
+
+Cluster exposure remains below main and is three decisions higher than
+round one. On the separate Meg replay all three policies had 64 beam
+hits, 107 sword presses and 59 dashes, and zero lunge exposure, 111
+presses and 152 dashes. Ordinary lobs still have no logged hit sample.
+The sword metrics are proxies and actual kill time needs a live run.
+
+- `PYTHONPATH=. /opt/miniconda3/bin/conda run -n hades python tests/offline_ranged_replay.py /tmp/hades046-main.py /tmp/hades046-r1.py runtime/logs/live032.jsonl`
+  completed. The second source argument supplies round one under the
+  script's historical `a82b44c` label.
+- `/opt/miniconda3/bin/conda run -n hades python tests/offline_meg_replay.py /tmp/hades046-main.py runtime/logs/live032.jsonl --previous /tmp/hades046-r1.py`
+  completed.
+- The focused tests were also run on an archive of `5d11b74`. The new
+  nearest-exit, no-swing, terrain clamp and revised close-charge cases
+  failed there. The two long-range charge cases and the Bother timeout
+  passed on both revisions.
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests`
+  passed with 962 passed, 10 skipped and 1 xfailed.
+  `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`
+  and `git diff --check` were clean. The game was never launched and the
+  mod was never installed.

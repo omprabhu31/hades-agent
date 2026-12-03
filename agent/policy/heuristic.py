@@ -113,8 +113,10 @@ _FUSE_REPOSITION_PULSES = 7
 _CLUSTER_WINDOW = 1.3
 _LOB_CHARGE = "Enemy_BloodlessGrenadierAttack_Charge"
 _LOB_CHARGE_MEMORY = 1.0
+_LOB_APPROACH_RANGE = 600.0  # close under the charge and save the dash for release
 # Pad the 280-unit blast proxy for coarse release sampling and aim spread.
 # The hold window is a replay-tuned estimate from the visible launch cue.
+_LOB_BLAST_RADIUS = 280.0
 _LOB_CLEARANCE = 315.0
 _LOB_WINDOW = 1.25
 
@@ -180,7 +182,6 @@ _WHIRL_RADIUS = {
 _DASH_WITHIN = {
     "EnemyWretchSwarmerAttackCharge": 200,
     "EnemyWretchGluttonAttackCharge": 350,
-    "Enemy_BloodlessGrenadierAttack_Charge": 600,
     "EnemyWretchCasterAttackCharge": 0,  # a bolt: always walk across it
 }
 # A spike plate fires at a unit within 100 of it (SpikeTrap AIAttackDistance,
@@ -829,6 +830,10 @@ class HeuristicPolicy:
         if self._stall_origin is not None:
             movement, button = self._recover_movement(raw_obs, position, movement, button, aim, check_walk)
             self.reflex_movement = True  # keep the vetted recovery heading through the wrappers
+        if button == ATTACK and position is not None and any(
+                zone.clearance(position, position) <= _LOB_BLAST_RADIUS / zone.margin
+                for _, zone, _ in self._lob_zones):
+            button = IDLE
         self._ranged_walk_check = None
         # Unstick and the live navigator must retain the checked action.
         self.ranged_guard_only = (
@@ -1215,8 +1220,8 @@ class HeuristicPolicy:
             distance, _, _, enemy = row
             windup = enemy.get("windup") or {}
             name = windup.get("name")
-            if name == _LOB_CHARGE and enemy.get("name") in _BOMBERS and distance <= self.config.attack_range:
-                continue  # Stay in sword range and save the dodge for the visible release.
+            if name == _LOB_CHARGE and enemy.get("name") in _BOMBERS and distance <= _LOB_APPROACH_RANGE:
+                continue  # Close or swing during the charge and save the dash for the visible release.
             if enemy.get("name") == "LightRangedElite" and name == _ELITE_WITCH_CHARGE:
                 continue  # the sustained volley reflex also covers the released shots
             if (enemy.get("name") == "Harpy" and enemy.get("angle") is not None
@@ -1293,7 +1298,7 @@ class HeuristicPolicy:
             order = self._untried(self._sidestep_order(attack_axis, away, dangers))
             move, clear = self._pick_dash(order, landing, self._failed_moves)
             walks = [move, *(s + 1 for s in order if s + 1 != move)]
-            if not clear or distance > _DASH_WITHIN.get(name, math.inf):
+            if not clear or name == _LOB_CHARGE or distance > _DASH_WITHIN.get(name, math.inf):
                 # No safe landing, or far enough to walk across the line. The
                 # cue is not stored, so distance and landing are re-read next
                 # decision (review: a Numbskull closing to 80 kept the walk).
@@ -1960,17 +1965,20 @@ class HeuristicPolicy:
         lob_only = not self._cluster_launches and len(threats) == len(self._lob_zones)
         bomber = next((row for row in targets if row[3].get("name") in _BOMBERS), None) if lob_only else None
 
-        def escape_dash(*, prefer_away=False, allow_equal=False, close_to=None):
+        def escape_dash(*, prefer_away=False, allow_equal=False, close_to=None, require_in_range=False):
             if self._dash_wait or self._previous_button == DASH:
                 return None
             candidates = []
             for move in moves:
                 rank = dash_score(move)
-                if close_to is not None and (rank is None or rank[0] < 1 or math.dist(
-                        endpoint(move, self.config.dash_distance), close_to) > self.config.attack_range):
+                away_alignment = math.cos((move - 1 - away) * SECTOR_ANGLE)
+                if close_to is not None:
+                    if rank is not None and rank[0] >= 1:
+                        distance = math.dist(endpoint(move, self.config.dash_distance), close_to)
+                        if not require_in_range or distance <= self.config.attack_range:
+                            candidates.append(((-distance, away_alignment), move))
                     continue
                 if rank is not None and (rank > start or (allow_equal and rank == start)):
-                    away_alignment = math.cos((move - 1 - away) * SECTOR_ANGLE)
                     key = (away_alignment, rank) if prefer_away else (rank, away_alignment)
                     candidates.append((key, move))
             if candidates:
@@ -1982,7 +1990,8 @@ class HeuristicPolicy:
         stone_damage = damage and not close_damage and bool(self._splitter_cues)
         if preferred is None:
             if exposed and bomber is not None:
-                dash = escape_dash(close_to=unit_position(bomber[3]))
+                dash = escape_dash(close_to=unit_position(bomber[3]),
+                                   require_in_range=not (release_dash or close_damage or damage))
                 if dash is not None:
                     return dash
             if (exposed and (damage or close_damage or release_dash)) or stone_damage or close_damage:
@@ -2004,17 +2013,46 @@ class HeuristicPolicy:
                 clear = {move: rank for move in moves if (rank := walk_score(move)) is not None}
             if clear:
                 move = max(clear, key=lambda move: heading_rank(move, clear[move]))
+                if bomber is not None and len(threats) == 1:
+                    # One additional walk pulse can keep the escape on the
+                    # Bomber's side of the lob. The current pulse is checked
+                    # above and the next one will be checked again.
+                    zone = threats[0]
+                    dest = unit_position(bomber[3])
+                    exits = []
+                    for choice in clear:
+                        for steps in range(1, 7):
+                            end = endpoint(choice, steps * walk_stride)
+                            if zone.clearance(end, end) >= 1:
+                                exits.append((steps, math.dist(end, dest), choice))
+                                break
+                    if exits:
+                        shortest = min(exits)[0]
+                        move = min((distance, steps, choice) for steps, distance, choice in exits
+                                   if steps <= shortest + 1)[2]
                 self.reflex_movement = self._ranged_walk = True
                 if attack is not None and self._attack_cooldown == 0:
                     return move, ATTACK, attack
                 return move, IDLE, aim
             if self._splitter_cues or not any(walk_score(move) is not None for move in moves):
-                dash = escape_dash()
+                dash = escape_dash(close_to=unit_position(bomber[3])) if bomber is not None else None
+                if dash is None:
+                    dash = escape_dash()
                 if dash is not None:
                     return dash
             preferred_aim = aim
         else:
             move, button, preferred_aim = preferred
+            if (button == IDLE and bomber is not None and bomber[0] <= self.config.attack_range
+                    and self._attack_cooldown == 0 and preferred_aim == aim_sector(_bearing(bomber, facing))
+                    and self._adjacent_attack_clear(obs, position, bomber)):
+                wave = 1050 if self._piercing_wave else 0
+                if _safe_to_fire(fuses, targets, preferred_aim, line_range=wave,
+                                 melee_facing=preferred_aim * SECTOR_ANGLE):
+                    # Aim from safety instead of spending a pulse turning back
+                    # towards the Bomber after the escape.
+                    self.reflex_movement = self._ranged_walk = True
+                    return 0, ATTACK, preferred_aim
             if (move and (dash_score(move) == start if button == DASH else walk_clear(move))
                     or not move and not terrain_unknown):
                 return None
@@ -2034,16 +2072,6 @@ class HeuristicPolicy:
                         self.reflex_movement = self._ranged_walk = True
                         return choice, IDLE, preferred_aim
 
-        # A safe hold can aim the cursor and swing at a Bomber even when
-        # the escape movement left the hero facing away from it.
-        if (not exposed and attack is None and bomber is not None
-                and bomber[0] <= self.config.attack_range
-                and self._adjacent_attack_clear(obs, position, bomber)):
-            bomber_aim = aim_sector(_bearing(bomber, facing))
-            wave = 1050 if self._piercing_wave else 0
-            if _safe_to_fire(fuses, targets, bomber_aim, line_range=wave,
-                             melee_facing=bomber_aim * SECTOR_ANGLE):
-                attack = bomber_aim
         # Aim from the current position if the route would enter a live zone.
         self.reflex_movement = self._ranged_walk = True
         if attack is not None and self._attack_cooldown == 0:

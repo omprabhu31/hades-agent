@@ -2,6 +2,8 @@
 
 Pass a parent heuristic source and bridge JSONL paths with PYTHONPATH=. The debug
 shot ledger labels evaluation windows and geometry. Only obs reaches either policy.
+On aligned maps, a projected movement pulse that fails the wall and gap check
+holds its position. This does not model sliding or partial movement.
 """
 
 import argparse
@@ -16,8 +18,8 @@ import sys
 import types
 
 from agent.env.actions import ATTACK, DASH, aim_sector
-from agent.env.navigation import combat_direction
-from agent.macro.planner import GEOMETRY_DIR
+from agent.env.navigation import CombatApproach, combat_direction
+from agent.macro.planner import GEOMETRY_DIR, transform
 from agent.policy.heuristic import HeuristicPolicy
 
 
@@ -164,11 +166,12 @@ def encounters(path):
 
 def simulate(frames, volley, policy_class):
     policy = policy_class(infer_stalls=False)
+    terrain = CombatApproach()
     hero = None
     next_decision = 0.0
     exposure = lane_exposure = attacks = evasions = decisions = 0
     positions = {}
-    contact_presses = 0
+    in_range = contact_presses = 0
     first_contact = None
     start = volley.launched - (0.25 if volley.weapon == WITCH else 0.08)
     finish = volley.launched + DURATIONS[volley.weapon]
@@ -176,27 +179,33 @@ def simulate(frames, volley, policy_class):
         if now < next_decision or now < start - 1 or now > finish:
             continue
         next_decision = now + 0.099
+        _, grid, (aligned, mirror) = terrain.terrain_view(obs)
         if now < start:
             policy.act(obs)
             continue
         if hero is None:
             hero = obs["hero"].copy()
         visible_hero = {**obs["hero"], **{key: hero[key] for key in ("x", "y", "angle") if key in hero}}
-        move, button, aim = policy.act({**obs, "hero": visible_hero})
-        if volley.weapon in LOBS and now >= volley.launched and button == ATTACK:
+        projected_obs = {**obs, "hero": visible_hero}
+        move, button, aim = policy.act(projected_obs)
+        if volley.weapon in LOBS and now >= volley.launched:
             owner = next((enemy for enemy in obs.get("enemies", [])
                           if enemy.get("id") == volley.owner), None)
             origin = point(hero)
-            if (owner and math.dist(origin, point(owner)) <= policy.config.attack_range
-                    and int(aim) == aim_sector(bearing(origin, point(owner)))):
-                contact_presses += 1
-                if first_contact is None:
-                    first_contact = now - volley.launched
+            if owner and math.dist(origin, point(owner)) <= policy.config.attack_range:
+                in_range += 1
+                if button == ATTACK and int(aim) == aim_sector(bearing(origin, point(owner))):
+                    contact_presses += 1
+                    if first_contact is None:
+                        first_contact = now - volley.launched
         if move:
             dx, dy = combat_direction(int(move) - 1)
             stride = STRIDES["dash" if button == DASH else "walk"]
-            hero["x"] += dx * stride
-            hero["y"] += dy * stride
+            origin = point(hero)
+            end = origin[0] + dx * stride, origin[1] + dy * stride
+            if not aligned or grid.terrain_step_clear(transform(origin, mirror), transform(end, mirror),
+                                                      include_lava=False):
+                hero["x"], hero["y"] = end
             hero["angle"] = math.degrees(math.atan2(-dy, dx)) % 360
         if now >= volley.launched:
             positions[now] = point(hero)
@@ -207,7 +216,7 @@ def simulate(frames, volley, policy_class):
             attacks += int(button == ATTACK)
             evasions += bool(move and policy.reflex_movement and not policy.approach_pulse
                              and not getattr(policy, "ranged_guard_only", False))
-    return (decisions, exposure, lane_exposure, attacks, evasions), positions, contact_presses, first_contact
+    return (decisions, exposure, lane_exposure, attacks, evasions), positions, in_range, contact_presses, first_contact
 
 
 def replay(path, baseline, previous, since, until, geometry):
@@ -227,8 +236,9 @@ def replay(path, baseline, previous, since, until, geometry):
             counts[volley.weapon, "volleys"] += 1
             result, traces = {}, {}
             for label, cls in zip(LABELS, (baseline, previous, HeuristicPolicy)):
-                measures, traces[label], contacts, first_contact = simulate(frames, volley, cls)
+                measures, traces[label], in_range, contacts, first_contact = simulate(frames, volley, cls)
                 if volley.weapon in LOBS:
+                    counts[volley.weapon, label, "in_range"] += in_range
                     counts[volley.weapon, label, "contacts"] += contacts
                     counts[volley.weapon, label, "contact_windows"] += first_contact is not None
                     # Charge a no-contact window the full horizon so missed
@@ -311,7 +321,8 @@ def main():
             if weapon in LOBS and total[weapon, "volleys"]:
                 windows = total[weapon, "volleys"]
                 delay = total[weapon, label, "first_contact_s"] / windows
-                print(f"  bomber_aimed_in_range_presses={total[weapon, label, 'contacts']}"
+                print(f"  bomber_in_range_decisions={total[weapon, label, 'in_range']}"
+                      f" bomber_aimed_in_range_presses={total[weapon, label, 'contacts']}"
                       f" windows_with_press={total[weapon, label, 'contact_windows']}/{windows}"
                       f" mean_first_press_or_window_end_s={delay:.3f}")
 

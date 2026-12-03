@@ -269,11 +269,13 @@ tracking still need a verified exporter.
   around the launch position for 1.3 s. If a fresh cluster cue catches the
   hero inside, let the shared movement guard consider a dash.
 - **Inferno-Bomber lobs.** Ordinary and elite Bombers share the drawn charge.
-  Inside sword range the hero can swing during the charge and spend the
-  dodge at release. After release, guard a padded ellipse centred on the
-  hero's estimated position at the launch. Look for a safe landing or a
-  route back towards sword range. A matching newer cluster cue takes
-  precedence over an older lob estimate from the same enemy.
+  Within 600 units the hero can close or swing during the charge and save
+  the dash for release. After release, guard a padded ellipse centred on the
+  hero's estimated position at launch. Rank fully clearing dash landings by
+  distance to the Bomber. Walk towards an exit that keeps sword range when
+  it costs at most one extra pulse, then close again or swing from safety.
+  A newer cluster cue takes precedence over an older lob estimate from the
+  same enemy.
 
 Overlapping cues share one movement choice, including a recent Brimstone
 line. Walking guards use the measured 2:1 world diagonal, with checks for

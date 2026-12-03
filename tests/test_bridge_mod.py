@@ -1449,3 +1449,24 @@ def test_ground_warning_never_guesses_a_bomb_spread_or_an_undrawn_reticle(lua):
       end
     """)
     assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
+
+
+def test_bother_warning_with_shifted_impact_expires_from_launch_time(lua):
+    lua.globals().fireDelivery = "deferred"
+    lua.execute("""
+      _worldTime = 10
+      local owner = ActiveEnemies[7]
+      owner.ObjectId = 7
+      locs[51] = { X = 13, Y = 23 }
+      FireWeaponFromUnit({ Weapon = "GrenadierWeapon", Id = 7, DestinationId = 51 })
+      _worldTime = 10.25
+      FireEvent(owner, "GrenadierWeapon", 1, "GrenadierWeapon")
+      for _, hook in ipairs(projectileDeathHooks) do
+        hook({ name = "GrenadierWeapon", AttackerTable = owner, LocationX = 13, LocationY = 24 })
+      end
+      _worldTime = 12.24
+    """)
+    row, = lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings").values()
+    assert (row.kind, row.x, row.y, row.age) == ("GrenadierWeapon", 13, 23, 1.99)
+    lua.execute("_worldTime = 12.25")
+    assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0

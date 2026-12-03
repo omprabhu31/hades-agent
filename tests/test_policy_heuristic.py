@@ -333,12 +333,12 @@ def test_spawner_outranks_a_nearer_thug():
     assert _target_priority(spawner) < _target_priority(thug)
 
 
-@pytest.mark.parametrize(("distance", "button"), [(900, IDLE), (601, IDLE), (600, DASH), (400, DASH)])
-def test_bomber_throw_pose_draws_a_sidestep_walk_at_range_and_a_dash_up_close(distance, button):
+@pytest.mark.parametrize(("distance", "move"), [(900, 3), (601, 3), (600, 1), (400, 1)])
+def test_bomber_charge_saves_the_dash_for_release(distance, move):
     obs = {"hero": {"x": 0, "y": 0, "angle": 0, "hp": 50}, "hud": {"hp": 50, "maxHp": 50},
            "enemies": [{"id": 1, "name": "BloodlessGrenadierElite", "x": distance, "y": 0, "hpFrac": 1,
                         "windup": {"kind": "pose", "name": "Enemy_BloodlessGrenadierAttack_Charge", "ago": 0.1}}]}
-    np.testing.assert_array_equal(HeuristicPolicy().act(obs), [3, button, 0])  # always across the line
+    np.testing.assert_array_equal(HeuristicPolicy().act(obs), [move, IDLE, 0])
 
 
 def test_armed_plate_behind_the_hero_does_not_stop_the_attack():
@@ -2538,3 +2538,61 @@ def test_lob_guard_survives_shooter_removal_but_does_not_cross_rooms():
     assert policy.act(obs)[0]  # the hero is still standing at the inferred centre
     obs["room"]["depth"] += 1
     assert not policy.act(obs)[0]
+
+
+@pytest.mark.parametrize("blocker", ["blocking_polygons", "gap_polygons"])
+def test_ranged_replay_blocks_a_pulse_through_aligned_terrain(monkeypatch, blocker):
+    from offline_ranged_replay import ORDINARY_LOB, Volley, simulate
+
+    geometry = {"anchors": {"1": (0, 0)}, "blocking_polygons": [], "gap_polygons": []}
+    geometry[blocker] = [{"vertices": [(140, 150), (145, 150), (145, 250), (140, 250)]}]
+    grid = planner.RoomGrid(geometry)
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+
+    class WalkEast:
+        reflex_movement = approach_pulse = False
+        config = HeuristicConfig()
+
+        def __init__(self, *, infer_stalls):
+            pass
+
+        def act(self, obs):
+            return 1, IDLE, 0
+
+    obs = scene()
+    obs.update(room={"name": "A_Test", "depth": 4}, doors=[{"id": 1, "x": 0, "y": 0}])
+    volley = Volley(ORDINARY_LOB, 7, 1, (100, 200), 0)
+    result = simulate([(1, obs)], volley, WalkEast)
+    assert result[1][1] == (100, 200)
+
+
+def test_lob_dash_chooses_nearest_clear_landing_when_sword_range_is_unreachable():
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = scene((80, 0))
+    bomber = obs["enemies"][0]
+    bomber.update(id=1, name="BloodlessGrenadier", windup={"name": "Enemy_BloodlessGrenadierAttack_Charge"})
+    policy.act(obs)
+    del bomber["windup"]
+    # The previous sample is at release. The hero has stepped back before
+    # this sample, so both the straight retreat and the short-axis dash clear.
+    obs["hero"]["x"] -= 108
+    bomber["firedAgo"] = 0.1
+    move, button, _ = policy.act(obs)
+    assert button == DASH
+    assert move in (3, 7)  # each short-axis landing is closer than dashing straight away
+
+
+def test_lob_escape_walk_avoids_a_swing_from_inside_the_blast():
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = scene((200, 0))
+    bomber = obs["enemies"][0]
+    bomber.update(id=1, name="BloodlessGrenadier", windup={"name": "Enemy_BloodlessGrenadierAttack_Charge"})
+    policy.act(obs)
+    assert policy.act(obs)[1] == IDLE  # release the previous sword press
+    # A dash is still recharging when the lob is released and the sword is ready.
+    policy._dash_wait = 4
+    policy._attack_cooldown = 0
+    del bomber["windup"]
+    bomber["firedAgo"] = 0
+    move, button, _ = policy.act(obs)
+    assert move and button == IDLE
