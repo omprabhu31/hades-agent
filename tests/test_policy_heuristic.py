@@ -1247,7 +1247,7 @@ def _meg_bearing(meg, hero):
 
 
 def _run_meg_volley(policy, obs, *, start_ago=0.0, dt=0.1, lag=0.1, spread=2.5, root=0, before=None,
-                    blocked=0, moves=None, idle=False):
+                    blocked=0, moves=None, idle=False, times=None, missing=()):
     """Closed loop over one beam attack: Meg holds FuryBeamCharge for 0.5 s,
     then fires 15 ticks 0.25 s apart (each at the first decision at or after
     it). She keeps turning to face the hero at every decision, and each tick
@@ -1260,11 +1260,21 @@ def _run_meg_volley(policy, obs, *, start_ago=0.0, dt=0.1, lag=0.1, spread=2.5, 
     The hero walks 540 units/s. `root` holds the hero still for that many
     decisions after a swing; the first `blocked` moves do not happen. With
     `idle`, the first decision sees her without a pose, one decision before
-    the charge sample at `start_ago` (as in a live fight)."""
+    the charge sample at `start_ago` (as in a live fight). `times` replaces
+    the even cadence with explicit decision times (game seconds from the
+    pose onset), and the decisions at the indices in `missing` see no Meg."""
     meg, hero = obs["enemies"][0], obs["hero"]
-    shots, fired, t, held, history = [], 0, start_ago - dt if idle else start_ago, 0, []
+    if times is None:
+        times, t = [], start_ago - dt if idle else start_ago
+        while t < 0.5 + 15 * 0.25 + 2.6:
+            times.append(t)
+            t += dt
+    shots, fired, held, history = [], 0, 0, []
     hits = presses = 0
-    while t < 0.5 + 15 * 0.25 + 2.6:
+    enemies = obs["enemies"]
+    for index, t in enumerate(times):
+        dt = times[index + 1] - t if index + 1 < len(times) else dt
+        obs["enemies"] = [enemy for enemy in enemies if enemy is not meg] if index in missing else enemies
         meg["windup"] = {"name": "FuryBeamCharge", "ago": round(t, 3)} if 0 <= round(t, 6) < 0.5 else None
         history.append((t, hero["x"], hero["y"]))
         if t >= 0.5:
@@ -1312,7 +1322,7 @@ def _run_meg_volley(policy, obs, *, start_ago=0.0, dt=0.1, lag=0.1, spread=2.5, 
                 if shot[4] > 2000:
                     shots.remove(shot)
         hits += len(ticks)
-        t += dt
+    obs["enemies"] = enemies
     return hits, presses
 
 
@@ -1372,6 +1382,54 @@ def test_meg_beam_is_dodged_after_a_single_charge_sample(phase):
                             start_ago=phase, idle=True)[0]
             for distance in (250, 600) for heading in range(0, 360, 45)]
     assert sum(hits) <= 32, hits
+
+
+def _even(first, dt=0.1, hitch_after=None, hitch=0.0):
+    """Decision times from her pose onset: one idle decision, then an even
+    cadence from `first`, with one decision lengthened by `hitch`."""
+    times, t, index = [first - dt], first, 0
+    while t < 0.5 + 15 * 0.25 + 2.6:
+        times.append(round(t, 6))
+        t += dt + (hitch if index == hitch_after else 0.0)
+        index += 1
+    return times
+
+
+@pytest.mark.parametrize(("times", "limit"), [
+    ([-0.3, 0.4] + _even(0.5)[1:], 30),   # a 0.35 s gap before the only sample
+    ([-0.05, 0.45] + _even(0.55)[1:], 30),  # the only sample at 0.45 after a 0.5 s gap
+    ([-0.05, 0.1] + _even(0.5)[1:], 30),  # a sample at 0.1, then a 0.4 s gap
+    (_even(0.0, hitch_after=1, hitch=0.2), 50),  # one 0.3 s decision after two samples
+])
+def test_meg_beam_clock_survives_one_long_decision_at_full_speed(times, limit):
+    # Review of c8116bc: at 0.1 s per decision, one long decision in the
+    # charge set the beam clock about four times fast for the volley. Over
+    # these 24 scenes this policy takes 22, 24, 1 and 31 hits, b8a0d24 took
+    # 22, 24, 50 and 248, c8116bc 330, 303, 291 and 248, and a blind walk
+    # east 34, 48, 43 and 42.
+    hits = [_run_meg_volley(HeuristicPolicy(), _meg_ring(distance, heading), times=times)[0]
+            for distance in (250, 600, 900) for heading in range(0, 360, 45)]
+    assert sum(hits) <= limit, hits
+
+
+@pytest.mark.parametrize("missing", [2, 3])
+def test_meg_beam_clock_ignores_a_missed_observation(missing):
+    # Review of c8116bc: with Meg absent from one observation mid-charge
+    # (at 0.15 or 0.25, between samples at 0.05 and later), the stale sample made one 0.2 s
+    # decision and the clock ran fast. This policy takes 5 hits in both
+    # cases, b8a0d24 and c8116bc 68 and 69, and a blind walk east 48.
+    hits = [_run_meg_volley(HeuristicPolicy(), _meg_ring(distance, heading), times=_even(0.05),
+                            missing={missing})[0]
+            for distance in (250, 600, 900) for heading in range(0, 360, 45)]
+    assert sum(hits) <= 15, hits
+
+
+def test_meg_beam_bound_does_not_become_the_measured_decision_length():
+    # Review of c8116bc: a one-sample bound kept as the decision length
+    # sized the walk against every ranged threat in the room.
+    policy = HeuristicPolicy()
+    _run_meg_volley(policy, _meg_ring(400, 0), times=_even(0.25, 0.3))
+    assert policy._meg_step == pytest.approx(0.1)
 
 
 def test_meg_decision_length_does_not_carry_into_the_next_room():
