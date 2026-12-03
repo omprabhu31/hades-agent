@@ -1,6 +1,7 @@
 """Scripted decisions on synthetic scenes with visible values only."""
 
 import math
+import random
 
 import numpy as np
 import pytest
@@ -1246,7 +1247,7 @@ def _meg_bearing(meg, hero):
 
 
 def _run_meg_volley(policy, obs, *, start_ago=0.0, dt=0.1, lag=0.1, spread=2.5, root=0, before=None,
-                    blocked=0, moves=None):
+                    blocked=0, moves=None, idle=False):
     """Closed loop over one beam attack: Meg holds FuryBeamCharge for 0.5 s,
     then fires 15 ticks 0.25 s apart (each at the first decision at or after
     it). She keeps turning to face the hero at every decision, and each tick
@@ -1257,12 +1258,14 @@ def _run_meg_volley(policy, obs, *, start_ago=0.0, dt=0.1, lag=0.1, spread=2.5, 
     of the +-`spread` degree spread. A tick hits when one of its projectiles
     passes within 45 units of the hero's swept path (at most once a tick).
     The hero walks 540 units/s. `root` holds the hero still for that many
-    decisions after a swing; the first `blocked` moves do not happen."""
+    decisions after a swing; the first `blocked` moves do not happen. With
+    `idle`, the first decision sees her without a pose, one decision before
+    the charge sample at `start_ago` (as in a live fight)."""
     meg, hero = obs["enemies"][0], obs["hero"]
-    shots, fired, t, held, history = [], 0, start_ago, 0, []
+    shots, fired, t, held, history = [], 0, start_ago - dt if idle else start_ago, 0, []
     hits = presses = 0
     while t < 0.5 + 15 * 0.25 + 2.6:
-        meg["windup"] = {"name": "FuryBeamCharge", "ago": round(t, 3)} if t < 0.5 else None
+        meg["windup"] = {"name": "FuryBeamCharge", "ago": round(t, 3)} if 0 <= round(t, 6) < 0.5 else None
         history.append((t, hero["x"], hero["y"]))
         if t >= 0.5:
             meg["angle"] = _meg_bearing(meg, hero)
@@ -1340,6 +1343,54 @@ def test_meg_beam_volley_is_still_dodged_with_slow_decisions(dt):
     hits = [_run_meg_volley(HeuristicPolicy(), _meg_ring(400, heading), dt=dt)[0]
             for heading in range(0, 360, 45)]
     assert sum(hits) <= 12, hits
+
+
+@pytest.mark.parametrize("dt", [0.1, 0.2, 0.3])
+def test_meg_beam_is_dodged_from_a_random_pose_phase(dt):
+    # Review of b8a0d24: live decisions fall at any phase of her charge, and
+    # at 0.3 s a late first sample is the only one before she fires, so the
+    # cadence cannot be measured from two samples. The first decision sees
+    # her without the pose. Here this policy takes 4, 7 and 15 hits at 0.1,
+    # 0.2 and 0.3 s; b8a0d24 took 4, 7 and 35 (the 0.1 and 0.2 s cases never
+    # have a single sample, so they only guard against regressions), and a
+    # blind walk east takes 37, 29 and 23.
+    rng = random.Random(41)
+    hits = [_run_meg_volley(HeuristicPolicy(), _meg_ring(distance, heading), dt=dt,
+                            start_ago=rng.uniform(0, dt), idle=True)[0]
+            for distance in (400, 900) for heading in range(0, 360, 45)]
+    assert sum(hits) <= {0.1: 8, 0.2: 10, 0.3: 20}[dt], hits
+
+
+@pytest.mark.parametrize("phase", [0.2, 0.23, 0.26, 0.29])
+def test_meg_beam_is_dodged_after_a_single_charge_sample(phase):
+    # Review of b8a0d24: at 0.3 s per decision with one charge sample, the
+    # 0.1 s default clock registered the first tick at 1.15 s when it fired
+    # at 0.5 s. The release and the pose onset now bound the decision length.
+    # This policy takes 12, 20, 27 and 6 hits here, b8a0d24 took 120, 88, 98
+    # and 83, and a blind walk east takes 18, 21, 19 and 23.
+    hits = [_run_meg_volley(HeuristicPolicy(), _meg_ring(distance, heading), dt=0.3,
+                            start_ago=phase, idle=True)[0]
+            for distance in (250, 600) for heading in range(0, 360, 45)]
+    assert sum(hits) <= 32, hits
+
+
+def test_meg_decision_length_does_not_carry_into_the_next_room():
+    # Review of b8a0d24: after Meg at 0.3 s, a Witch fight at 0.1 s kept the
+    # 213-unit walk guard instead of 105.
+    policy = HeuristicPolicy()
+    obs = _meg_ring(400, 0)
+    obs["room"] = {"name": "A_Boss01", "depth": 10, "combat": True}
+    _run_meg_volley(policy, obs, dt=0.3)
+    assert policy._meg_step > 0.25
+    obs["enemies"][0]["windup"] = None
+    policy.act(obs)
+    assert policy._meg_step > 0.25  # same room: the measurement stands
+    witch = scene((500, 0))
+    witch["room"] = {"name": "A_PostBoss01", "depth": 11, "combat": True}
+    witch["enemies"][0].update(id=2, name="LightRangedElite", angle=180,
+                               windup={"name": "EnemyWretchCasterAttackCharge", "ago": 0.1})
+    policy.act(witch)
+    assert policy._meg_step == pytest.approx(0.1)
 
 
 def test_swings_at_rooted_meg_between_her_beam_ticks():

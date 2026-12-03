@@ -515,6 +515,9 @@ class HeuristicPolicy:
         self._meg_volley: _MegVolley | None = None
         self._meg_lunge: tuple[_RangedZone, float] | None = None
         self._meg_source: tuple | None = None
+        self._meg_room: tuple | None = None
+        self._meg_seen = False  # the last decision saw Meg (any pose or none)
+        self._meg_onset = 0.0  # lower bound on the decision length from a pose's first sample
         self._witch_charges: dict[tuple, _TimedRangedZone] = {}
         self._joint_beams: dict[tuple, _TimedRangedZone] = {}
         self._witch_ages: dict[tuple, float] = {}
@@ -967,15 +970,26 @@ class HeuristicPolicy:
         the hero is clear of every lane. Returns the lanes and whether a
         release dash is allowed.
         """
+        room = _room_visit(obs)
+        if room != self._meg_room:
+            # The decision length is measured per room, so a slow Meg fight
+            # does not size the walk guards of a later, faster fight (review
+            # of b8a0d24: a Witch at 0.1 s kept the 0.3 s guard).
+            self._meg_room = room
+            self._meg_step = _DECISION_GAME_SECONDS
+            self._meg_measured = False
+            self._meg_pose = None
         meg = next((row[3] for row in targets if row[3].get("name") == "Harpy"), None)
-        key = (_room_visit(obs), meg.get("id")) if meg is not None else None
+        key = (room, meg.get("id")) if meg is not None else None
         if key != self._meg_source:
             self._meg_source = key
             self._meg_volley = None
             self._meg_lunge = None
             self._meg_before = ()
             self._beam_left = 0
+            self._meg_seen = False
         if meg is None or meg.get("angle") is None or position is None:
+            self._meg_seen = False
             return [], False
 
         windup = meg.get("windup") or {}
@@ -984,15 +998,34 @@ class HeuristicPolicy:
         # Game time per decision, from how far her visible pose advanced
         # since the last decision (0.1 s at the floor; slower decisions or a
         # faster game make it longer).
-        if cue and self._meg_pose is not None and self._meg_pose[0] == cue:
-            delta = ago - self._meg_pose[1]
+        previous = self._meg_pose
+        if cue and previous is not None and previous[0] == cue:
+            delta = ago - previous[1]
             if _DECISION_GAME_SECONDS - 0.02 <= delta <= _MEG_MAX_DECISION:
                 measured = self._meg_step if self._meg_measured else delta
                 self._meg_step = max(_DECISION_GAME_SECONDS, 0.5 * measured + 0.5 * delta)
                 self._meg_measured = True
+        if cue and (previous is None or previous[0] != cue or ago < previous[1]):
+            # A new pose. If the last decision saw her without it, the pose
+            # began after that decision, so a decision lasts at least its age.
+            self._meg_onset = ago if self._meg_seen else 0.0
+        # The beam charge pose has cleared, so she has fired: at least the
+        # rest of the charge has passed since its last sample. With a single
+        # sample (about 0.3 s per decision, sampled late in the charge) the
+        # cadence cannot be measured yet, so take the larger of the two
+        # visible bounds as the decision length until two samples of one
+        # pose measure it (review of b8a0d24: a 0.1 s default registered the
+        # first tick at 1.15 s when it fired at 0.5 s).
+        released = (previous is not None and previous[0] in _BEAM_CUES and cue != previous[0])
+        if released and not self._meg_measured:
+            bound = max(_MEG_BEAM_CHARGE - previous[1], self._meg_onset)
+            self._meg_step = min(_MEG_MAX_DECISION, max(_DECISION_GAME_SECONDS, bound))
+        self._meg_seen = True
         self._meg_pose = (cue, ago) if cue else None
         step = self._meg_step
         self._meg_clock += step
+        if released and self._meg_volley is not None and not self._meg_volley.fired:
+            self._meg_clock = max(self._meg_clock, self._meg_volley.first)
         now = self._meg_clock
         origin = unit_position(meg)
         axis = math.radians(meg["angle"])

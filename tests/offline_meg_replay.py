@@ -1,4 +1,7 @@
-"""Project Meg exposure offline. Run with PYTHONPATH=. and a parent policy source.
+"""Project Meg exposure offline, given a parent policy source.
+
+Run from the repository root: `python tests/offline_meg_replay.py ...` (the
+script puts the repository root on the import path itself).
 
 Named shots in the log only label the attack windows and their geometry.
 The policies see recorded visible observations with the projected hero
@@ -21,6 +24,11 @@ position. Both scorers are projections, not live damage:
   for 0.3 s after launch. The box is the heuristic's own constant, so this
   scorer checks the policy against its model, not independently; live032
   lunge hits do fall inside the box and window.
+
+Some beam groups have no recorded FuryBeamCharge pose before the first shot
+(the pose was missed between log rows). By default the replay supplies the
+full charge pose for them; --recorded-cues keeps them without a pose, as
+recorded. Either way they are reported separately.
 """
 import argparse
 from collections import Counter
@@ -28,8 +36,11 @@ from dataclasses import dataclass
 import json
 import math
 from pathlib import Path
+import sys
 
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agent.env.actions import ATTACK, DASH, IDLE
 from agent.env.navigation import combat_direction
@@ -179,8 +190,10 @@ def _bearing(origin, target):
     return math.degrees(math.atan2(-(target[1] - origin[1]), target[0] - origin[0])) % 360
 
 
-def simulate_beam(frames, shots, policy_type, grid, *, spread=2.5, lag=0.1):
-    """Beam: closed loop from the pose start, Meg re-aiming at the simulated hero."""
+def simulate_beam(frames, shots, policy_type, grid, *, spread=2.5, lag=0.1, recorded_cues=False):
+    """Beam: closed loop from the pose start, Meg re-aiming at the simulated
+    hero. Counts carry `cue` = 1 when the log shows the charge pose; without
+    it, `recorded_cues` hides the pose instead of supplying it."""
     first_shot = shots[0].time
     pose = None
     for now, obs in frames:
@@ -191,13 +204,14 @@ def simulate_beam(frames, shots, policy_type, grid, *, spread=2.5, lag=0.1):
         if windup.get("name") == "FuryBeamCharge" and first_shot - now < 1.0:
             pose = now - (windup.get("ago") or 0.0), obs
             break
+    cue = pose is not None
     if pose is None:
         start = first_shot - BEAM_CHARGE
         pose = start, min(frames, key=lambda frame: abs(frame[0] - start))[1]
     start, pose_obs = pose
     meg_start = _meg(pose_obs)
     if meg_start is None:
-        return Counter()
+        return Counter(cue=int(cue))
     origin = point(meg_start)
     hero = pose_obs["hero"].copy()
     aim = meg_start.get("angle") if meg_start.get("angle") is not None else _bearing(origin, point(hero))
@@ -232,7 +246,7 @@ def simulate_beam(frames, shots, policy_type, grid, *, spread=2.5, lag=0.1):
         # Meg is rooted: keep her in view even where the recorded fight
         # ended inside the window (the recorded hero died).
         windup = ({"name": "FuryBeamCharge", "ago": round(elapsed, 3), "kind": "pose"}
-                  if elapsed < BEAM_CHARGE else None)
+                  if elapsed < BEAM_CHARGE and (cue or not recorded_cues) else None)
         meg = {**(_meg(obs) or meg_start), "x": origin[0], "y": origin[1], "angle": aim, "windup": windup}
         enemies = [meg, *(enemy for enemy in obs.get("enemies", []) if enemy.get("name") != "Harpy")]
         visible = {**obs["hero"], "x": hero["x"], "y": hero["y"], "angle": hero.get("angle", 0)}
@@ -260,6 +274,7 @@ def simulate_beam(frames, shots, policy_type, grid, *, spread=2.5, lag=0.1):
                     projectiles.remove(shot)
         counts["hits"] += len(ticks)
         elapsed += DECISION
+    counts["cue"] = int(cue)
     return counts
 
 
@@ -271,6 +286,8 @@ def main():
                         help="other policy sources to compare, e.g. earlier rounds")
     parser.add_argument("--spread", type=float, default=2.5, help="beam spread half-angle, degrees")
     parser.add_argument("--lag", type=float, default=0.1, help="seconds between the hero's position and her aim")
+    parser.add_argument("--recorded-cues", action="store_true",
+                        help="beam groups without a recorded charge pose get no pose")
     args = parser.parse_args()
     policies = {"parent": load_policy(args.parent, "parent_meg_heuristic")}
     for number, path in enumerate(args.previous, start=1):
@@ -281,14 +298,19 @@ def main():
     if grid is None:
         parser.error("prepare runtime/geometry/A_Boss01.json before replay")
     totals = {weapon: {label: Counter() for label in policies} for weapon in LEAD}
-    windows = Counter()
+    split = {cue: {label: Counter() for label in policies} for cue in (1, 0)}
+    windows, cue_groups = Counter(), Counter()
     for frames, by_weapon in fights(args.log):
         for weapon, shots in by_weapon.items():
             for group in volleys(weapon, shots):
                 windows[weapon] += 1
                 for label, policy in policies.items():
                     if weapon == BEAM:
-                        counts = simulate_beam(frames, group, policy, grid, spread=args.spread, lag=args.lag)
+                        counts = simulate_beam(frames, group, policy, grid, spread=args.spread, lag=args.lag,
+                                               recorded_cues=args.recorded_cues)
+                        split[counts["cue"]][label].update(counts)
+                        if label == "parent":
+                            cue_groups[counts["cue"]] += 1
                     else:
                         counts = simulate(frames, group, weapon, policy, grid)
                     totals[weapon][label].update(counts)
@@ -299,6 +321,13 @@ def main():
         for label, counts in rows.items():
             print(f"  {label:8s} decisions={counts['decisions']:5d} {damage}={counts[damage]:4d} "
                   f"attack_presses={counts['attack_presses']:4d} dashes={counts['dashes']:4d}")
+        if weapon == BEAM:
+            for cue, title in ((1, "with a recorded charge pose"),
+                               (0, "without one (" + ("no pose" if args.recorded_cues else "pose supplied") + ")")):
+                print(f"  {cue_groups[cue]} {BEAM} groups {title}:")
+                for label, counts in split[cue].items():
+                    print(f"    {label:8s} decisions={counts['decisions']:5d} hits={counts['hits']:4d} "
+                          f"attack_presses={counts['attack_presses']:4d}")
 
 
 if __name__ == "__main__":
