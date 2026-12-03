@@ -1,5 +1,5 @@
 # 045: Reach the late Tartarus rooms and Meg with more HP
-Status: OPEN
+Status: DONE
 Owner: Codex (GPT-6.2 Sol, medium)
 
 ## Goal
