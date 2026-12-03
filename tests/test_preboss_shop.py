@@ -446,3 +446,52 @@ def test_ware_rule_uses_only_drawn_kind_name_and_obols():
     assert not ware_wanted(boon, {"money": None})
     assert not ware_wanted(boon, {**low, "money": 199})
     assert ware_order(food) < ware_order(boon) < ware_order({**unknown, "cost": 125})
+
+
+def test_modern_ware_approach_runs_under_the_input_gate(monkeypatch):
+    # Grok review of 607977f: the modern approach called _walk_geometry and
+    # walk_to directly, outside the deadline gate, so a geometry dash could
+    # come after the ware walk's deadline.
+    room = FakePreBoss(150, 150, 300, {2000086: boon_ware()})
+    macro = macro_for(room, monkeypatch)
+    original = object()
+    macro.c = original
+    seen = []
+
+    def geometry(x, y, radius, until, **k):
+        seen.append((macro.c, macro._walk_stop_at, until))
+        return False
+    macro._walk_geometry = geometry
+
+    def walk(*a, **k):
+        seen.append((macro.c, macro._walk_stop_at, None))
+        return room.walk(*a, **k)
+    macro.walk_to = walk
+    macro.collect_pickups()
+    assert seen
+    for controller, stop, until in seen:
+        assert isinstance(controller, driver._StopGate) and stop is not None
+        assert until is None or until == stop
+    assert macro.c is original and macro.__dict__.get("_walk_stop_at") is None
+
+
+def test_nested_input_stop_keeps_the_earlier_deadline(monkeypatch):
+    # Antigravity review of 607977f: a nested walk used its own looser
+    # deadline for its stage budgets.
+    macro = Macro.__new__(Macro)
+    macro.c = object()
+    with macro._input_stop(5.0) as outer:
+        with macro._input_stop(9.0) as inner:
+            assert inner == 5.0 and macro._walk_stop_at == 5.0
+        assert outer == 5.0 and macro._walk_stop_at == 5.0
+    assert macro.__dict__.get("_walk_stop_at") is None
+
+
+def test_input_stop_restores_after_an_error():
+    macro = Macro.__new__(Macro)
+    original = object()
+    macro.c = original
+    with pytest.raises(RuntimeError):
+        with macro._input_stop(1.0):
+            raise RuntimeError("boom")
+    assert macro.c is original and macro.__dict__.get("_walk_stop_at") is None
