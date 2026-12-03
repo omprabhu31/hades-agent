@@ -17,6 +17,30 @@ def allows_geometry_gap_dash(biome):
     return biome == "Tartarus"
 
 
+
+class _StopGate:
+    """The macro's controller under a shop deadline: after `stop_at`
+    (time.monotonic) a press becomes a release and a tap is dropped, checked
+    right at the controller call. Releases always pass."""
+
+    def __init__(self, inner, stop_at: float):
+        self._inner, self._stop_at = inner, stop_at
+
+    def _past(self) -> bool:
+        return time.monotonic() >= self._stop_at
+
+    def apply(self, action: Action) -> None:
+        if self._past() and (action.movement is not None or action.buttons or action.aim is not None):
+            action = Action()
+        self._inner.apply(action)
+
+    def tap(self, button: str, hold_s: float = 0.08) -> None:
+        if not self._past():
+            self._inner.tap(button, hold_s=hold_s)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
 class MacroError(RuntimeError):
     pass
 
@@ -276,6 +300,12 @@ class Macro:
         after a release each let a move outrun the guard near a plate).
         """
         deadline = time.monotonic() + timeout
+        # An enclosing absolute stop (walk_with_detours with a shop deadline)
+        # caps every walk below it, so no stage can extend it with a stale
+        # relative timeout (Codex reviews of 74a0c49 to 05e859e).
+        stop_at = self.__dict__.get("_walk_stop_at")
+        if stop_at is not None:
+            deadline = min(deadline, stop_at)
         last_d, stall_t, stalls = None, time.monotonic(), 0
         closest = math.inf  # closest to the target this walk, from frames
         exit_state: dict = {}  # a kept way off a plate, across this walk's inputs (review)
@@ -478,6 +508,12 @@ class Macro:
                 lava_near |= bool(move and wet)
             if movement is not None and time.monotonic() >= hold_until:
                 movement = None  # the frame is already too old to walk on (review): stand
+            if movement is not None and stop_at is not None and time.monotonic() >= deadline:
+                # Under a shop deadline: no movement after it, even when the
+                # frame read that preceded it ran past (Codex review of
+                # 05e859e). Walks without one keep their old timing (review of
+                # 089016c).
+                movement = None
             if movement is not None and held is not None and movement != held:
                 # Turning while a key is still held: he may already be well
                 # past the frame's position along the held direction. Check
@@ -605,7 +641,7 @@ class Macro:
                     # (review: at speed 3 a 0.3 s sidestep was 0.9 s of walking).
                     if time.monotonic() - stall_t > (0.8 if near else 0.4) / max(1.0, seen["speed"]):
                         pot = blocking_pot(obs, hx, hy, x, y)
-                        if pot is not None:
+                        if pot is not None and not self._past_walk_stop():  # no swing after a shop deadline
                             self.c.apply(Action(aim=self._aim_towards(hx, hy, pot["x"], pot["y"])))
                             seen["hold_until"] = None  # movement released for the swing
                             self.c.tap("attack", hold_s=0.06)
@@ -957,12 +993,16 @@ class Macro:
                     or any(cell in hazard_cells for cell in walkgraph.cells_on_segment((hx, hy), end))):
                 return
             self._ensure_safe()
+        if self._past_walk_stop():
+            return None  # no dash after an enclosing deadline (Codex review of 05e859e)
         try:
             self.c.apply(Action(movement=movement))
             # A measured link starts at the current position. Hold direction
             # through the dash without walking towards the lip beforehand.
             if takeoff is None:
                 _wait(0.15)
+            if self._past_walk_stop():
+                return None  # the direction key took the last of it: release, no dash (review of 089016c)
             self.c.tap("dash", hold_s=0.06)
             if not static_gap:
                 _wait(0.45)
@@ -971,6 +1011,11 @@ class Macro:
         if static_gap:
             _wait(0.45)
         return span
+
+    def _past_walk_stop(self) -> bool:
+        """True once an enclosing walk_with_detours deadline has passed."""
+        stop_at = self.__dict__.get("_walk_stop_at")
+        return stop_at is not None and time.monotonic() >= stop_at
 
     def interact(self) -> None:
         self.c.tap("interact", hold_s=0.08)
@@ -1280,8 +1325,12 @@ class Macro:
         if movement is None:
             return False
         self._ensure_safe()
+        if self._past_walk_stop():
+            return False  # no dash after an enclosing deadline (Codex review of 05e859e)
         try:
             self.c.apply(Action(movement=movement))
+            if self._past_walk_stop():
+                return False  # released in the finally, no dash (review of 089016c)
             self.c.tap("dash", hold_s=0.06)
         finally:
             self.c.apply(Action())
@@ -1475,25 +1524,43 @@ class Macro:
             remember_failure()
         return False
 
-    def walk_planned(self, x: float, y: float, radius: float = 110.0, total_timeout: float = 25.0) -> bool:
+    def walk_planned(self, x: float, y: float, radius: float = 110.0, total_timeout: float = 25.0,
+                     deadline: float | None = None) -> bool:
         """Follow a path over floor the hero has walked before (walkgraph).
 
         Bounded overall: each waypoint has 4 s, and a long path used to take
-        minutes when its waypoints kept stalling (live 2026-11-27)."""
+        minutes when its waypoints kept stalling (live 2026-11-27).
+
+        `total_timeout` starts after the hero read and the graph load, as
+        before. An absolute `deadline` (time.monotonic), when given, caps the
+        whole call, setup included (Codex review of d6cc4a4: setup ran past
+        the shop deadline; review of 74a0c49: callers without a deadline keep
+        their old timing)."""
+        hard = deadline
         hx, hy = self.hero_xy()
         room = (self.obs().get("room") or {}).get("name")
         if hx is None or not room:
             return False
         edges = walkgraph.load().get(room) or {}
         deadline = time.monotonic() + total_timeout
+        if hard is not None:
+            deadline = min(deadline, hard)
         # The trail gets half the budget when the graph has a route to fall
         # back on, all of it when not (review: half cut a 1.1 s trail at 1.0 s
         # with no graph route).
+        if time.monotonic() >= deadline:
+            return False
         graph_route = walkgraph.plan(edges, hx, hy, x, y, spacing=walkgraph.CELL,
                                      blocked=walkgraph.hazard_cells(self.obs()))
+        if time.monotonic() >= deadline:  # planning may use up the rest (review of 74a0c49)
+            return False
         if self._walk_trail(room, x, y, radius, deadline, share=TRAIL_SHARE if graph_route else 1.0):
             return True
         for _ in range(MAX_REPLANS):
+            # A replan only while time is left, before and after the search
+            # (Codex review of b4f7fe0: a replan after the trail ran 0.4 s on).
+            if time.monotonic() >= deadline:
+                return False
             hx, hy = self.hero_xy()
             if hx is None:
                 return False
@@ -1501,7 +1568,7 @@ class Macro:
             # corners the graph routes round (live 2026-11-27, A_Combat08A).
             waypoints = walkgraph.plan(edges, hx, hy, x, y, spacing=walkgraph.CELL,
                                        blocked=walkgraph.hazard_cells(self.obs()))
-            if not waypoints:
+            if not waypoints or time.monotonic() >= deadline:
                 return False
             previous = (hx, hy)
             blocked = False
@@ -1645,27 +1712,59 @@ class Macro:
         shop passes its budget here (Codex review of 5affe9f: the stages ran
         past the shop deadline).
         """
-        def left(limit):
+        if deadline is not None:
+            # Every walk below this call stops at the deadline, whatever
+            # relative timeout it was handed (Codex review of 05e859e), and
+            # every input below it goes through a gate that turns a press
+            # after the deadline into a release (Codex reviews of 089016c and
+            # 344f625: checks placed before slow steps let presses through a
+            # few milliseconds late). Planning and searches can still start
+            # just after it; they send no input and take milliseconds.
+            outer = self.__dict__.get("_walk_stop_at")
+            stop = deadline if outer is None else min(outer, deadline)
+            controller = self.__dict__.get("c")
+            self._walk_stop_at = stop
+            if controller is not None:
+                self.c = _StopGate(controller, stop)
+            try:
+                return self._walk_with_detours(x, y, radius, timeout, deadline)
+            finally:
+                self._walk_stop_at = outer
+                if controller is not None:
+                    self.c = controller
+        return self._walk_with_detours(x, y, radius, timeout, deadline)
+
+    def _walk_with_detours(self, x, y, radius, timeout, deadline) -> bool:
+        def left(limit, now=None):
             if deadline is None:
                 return limit
-            return min(limit, deadline - time.monotonic())
+            return min(limit, deadline - (time.monotonic() if now is None else now))
 
-        if left(timeout) <= 0:
+        # Each stage reads the clock once and passes that same value on, so a
+        # stage never starts with a non-positive timeout or a deadline past
+        # the shop's (Codex reviews of d6cc4a4 and 74a0c49).
+        now = time.monotonic()
+        limit = left(timeout, now)
+        if limit <= 0:
             return False
-        if self._walk_geometry(x, y, radius, time.monotonic() + left(timeout)):
+        if self._walk_geometry(x, y, radius, now + limit):
             return True
-        if left(timeout) > 0 and self.walk_to(x, y, radius=radius, timeout=left(timeout)):
+        limit = left(timeout)
+        if limit > 0 and self.walk_to(x, y, radius=radius, timeout=limit):
             return True
-        if left(25.0) > 0 and self.walk_planned(x, y, radius=radius, total_timeout=left(25.0)):
+        limit = left(25.0)
+        if limit > 0 and self.walk_planned(x, y, radius=radius, total_timeout=limit, deadline=deadline):
             return True
         hx, hy = self.hero_xy()
         if hx is None:
             return False
         for wx, wy in detour_points(hx, hy, x, y):
-            if left(5) <= 0:
+            limit = left(5)
+            if limit <= 0:
                 return False
-            self.walk_to(wx, wy, radius=100, timeout=left(5))
-            if left(8) > 0 and self.walk_to(x, y, radius=radius, timeout=left(8)):
+            self.walk_to(wx, wy, radius=100, timeout=limit)
+            limit = left(8)
+            if limit > 0 and self.walk_to(x, y, radius=radius, timeout=limit):
                 return True
         return False
 

@@ -2796,3 +2796,357 @@ def test_tartarus_door_approach_commits_to_survival_choice(monkeypatch, hp, othe
     monkeypatch.setattr(macro, "interact", interact)
     assert macro.take_door()["reward"] == expected
     assert obs["room"]["reward"] == expected
+
+
+def test_planned_walk_counts_its_setup_against_the_deadline(monkeypatch):
+    # Codex review of d6cc4a4: the planned stage started its own timer after
+    # the hero read and the graph load, so 0.4 s of setup ran past the shop
+    # deadline (the attempt ended at 8.4 s of an 8 s budget).
+    import agent.macro.driver as driver
+    clock = [0.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+
+    def slow_load():
+        clock[0] += 0.4
+        return {"A_PreBoss01": {}}
+    monkeypatch.setattr(driver.walkgraph, "load", slow_load)
+    macro = Macro.__new__(Macro)
+    macro.hero_xy = lambda: (0.0, 0.0)
+    macro.obs = lambda: {"room": {"name": "A_PreBoss01"}}
+    walks = []
+
+    def walk_to(*a, timeout=10.0, **k):
+        walks.append(timeout)
+        clock[0] += min(timeout, 7.0)  # the direct walk stalls for 7 s
+        return False
+    macro.walk_to = walk_to
+    macro._walk_geometry = lambda *a, **k: False
+    trail = []
+
+    def walk_trail(room, x, y, radius, deadline, share=1.0):
+        trail.append(deadline - clock[0])
+        clock[0] = max(clock[0], deadline)  # the trail uses all it is given
+        return False
+    macro._walk_trail = walk_trail
+    assert not macro.walk_with_detours(5000, 0, timeout=20.0, deadline=8.0)
+    assert trail == [pytest.approx(0.6)]  # 8 s - 7 s walk - 0.4 s setup
+    assert clock[0] <= 8.0 + 1e-9
+
+
+
+def _slow_graph(monkeypatch, clock, seconds):
+    import agent.macro.driver as driver
+
+    def slow_load():
+        clock[0] += seconds
+        return {"A_PreBoss01": {}}
+    monkeypatch.setattr(driver.walkgraph, "load", slow_load)
+    macro = Macro.__new__(Macro)
+    macro.hero_xy = lambda: (0.0, 0.0)
+    macro.obs = lambda: {"room": {"name": "A_PreBoss01"}}
+    return macro
+
+
+def test_planned_walk_without_a_deadline_keeps_its_old_timing(monkeypatch):
+    # Codex review of 74a0c49: house routes and take_door pass no deadline;
+    # their allowance still starts after setup, as before.
+    import agent.macro.driver as driver
+    clock = [0.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    macro = _slow_graph(monkeypatch, clock, 1.5)
+    given = []
+    macro._walk_trail = lambda room, x, y, radius, deadline, share=1.0: given.append(deadline - clock[0])
+    macro.walk_planned(5000, 0, total_timeout=1.0)
+    assert given == [pytest.approx(1.0)]
+
+
+def test_planned_walk_stops_when_planning_uses_up_the_deadline(monkeypatch):
+    # Codex review of 74a0c49: graph planning ran to 8.1 s and the trail was
+    # still started against an 8 s deadline.
+    import agent.macro.driver as driver
+    clock = [7.5]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    macro = _slow_graph(monkeypatch, clock, 0.0)
+
+    def slow_plan(*a, **k):
+        clock[0] += 0.6
+        return []
+    monkeypatch.setattr(driver.walkgraph, "plan", slow_plan)
+    macro._walk_trail = lambda *a, **k: pytest.fail("the deadline had passed")
+    assert not macro.walk_planned(5000, 0, total_timeout=25.0, deadline=8.0)
+
+
+def test_detour_stages_never_get_a_non_positive_timeout(monkeypatch):
+    # Codex reviews of d6cc4a4 and 74a0c49: the guard and the argument read
+    # the clock separately, so a clock crossing the deadline between them
+    # passed a negative timeout to walk_to, or a geometry deadline past the
+    # shop's. Every clock read here advances 0.02 s.
+    import agent.macro.driver as driver
+    clock = [7.91]
+
+    def tick():
+        clock[0] += 0.02
+        return clock[0]
+    monkeypatch.setattr(driver.time, "monotonic", tick)
+    macro = Macro.__new__(Macro)
+    macro.hero_xy = lambda: (0.0, 0.0)
+    macro.obs = lambda: {}
+    timeouts, geometry = [], []
+
+    def walk_to(*a, timeout=10.0, **k):
+        timeouts.append(timeout)
+        return False
+    macro.walk_to = walk_to
+    macro._walk_geometry = lambda x, y, radius, until, **k: geometry.append(until) or False
+    macro.walk_planned = lambda *a, total_timeout=25.0, **k: walk_to(timeout=total_timeout)
+    macro.walk_with_detours(5000, 0, timeout=20.0, deadline=8.0)
+    assert timeouts and all(t > 0 for t in timeouts)
+    assert geometry and all(g <= 8.0 + 1e-9 for g in geometry)
+
+
+def _crossing_macro(monkeypatch, start):
+    """A macro whose every hero read takes 0.2 s of a fake clock, and whose
+    walk_to records the clock when it starts."""
+    import agent.macro.driver as driver
+    clock = [start]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(driver.walkgraph, "load", lambda: {"R": {}})
+    monkeypatch.setattr(driver.walkgraph, "hazard_cells", lambda obs: set())
+    macro = Macro.__new__(Macro)
+
+    def hero_xy():
+        clock[0] += 0.2
+        return (0.0, 0.0)
+    macro.hero_xy = hero_xy
+    macro.obs = lambda: {"room": {"name": "R"}}
+    starts = []
+
+    def walk_to(*a, timeout=10.0, **k):
+        starts.append(clock[0])
+        return False
+    macro.walk_to = walk_to
+    return macro, clock, starts
+
+
+def test_no_graph_replan_after_the_trail_used_the_deadline(monkeypatch):
+    # Codex review of b4f7fe0: the trail returned at 8.0 s and a replan ran on.
+    import agent.macro.driver as driver
+    macro, clock, starts = _crossing_macro(monkeypatch, 7.0)
+    plans = []
+    monkeypatch.setattr(driver.walkgraph, "plan", lambda *a, **k: plans.append(1) or [(50.0, 0.0)])
+
+    def trail(*a, **k):
+        clock[0] = 8.0
+        return False
+    macro._walk_trail = trail
+    assert not macro.walk_planned(5000, 0, total_timeout=25.0, deadline=8.0)
+    assert len(plans) == 1 and starts == []
+
+
+def _open_floor_walk(monkeypatch, *, start, read_cost):
+    """Walk east on open floor. Every bridge read costs `read_cost` seconds
+    of a fake clock. Returns the macro, the clock and the times at which a
+    movement key was pressed."""
+    import math
+    import types
+    import agent.macro.driver as driver
+    from agent.macro.rules import _SECTORS
+    clock = [start]
+    hero = {"x": 0.0, "y": 0.0}
+    frame = [0]
+
+    def view():
+        return {"hero": dict(hero)}
+
+    class Bridge:
+        @property
+        def latest_obs(self):
+            clock[0] += read_cost
+            frame[0] += 1
+            return types.SimpleNamespace(frame=frame[0], data={"speed": 1.0, "obs": view()})
+
+    macro = Macro.__new__(Macro)
+    macro.bridge = Bridge()
+    macro.obs = view
+    macro.hero_xy = lambda: (hero["x"], hero["y"])
+    held, pressed = [None], []
+
+    class C:
+        def apply(self, action):
+            held[0] = action.movement
+            if action.movement is not None:
+                pressed.append(clock[0])
+
+        def tap(self, *a, **k):
+            pressed.append(clock[0])
+
+    macro.c = C()
+
+    def sleep(s):
+        clock[0] += s
+        if held[0] is not None:
+            k = _SECTORS.index(held[0])
+            hero["x"] += math.cos(k * math.pi / 4) * 540.0 * s
+            hero["y"] -= math.sin(k * math.pi / 4) * 540.0 * s
+
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(driver.time, "sleep", sleep)
+    return macro, clock, pressed
+
+
+def test_walk_sends_no_movement_after_its_deadline(monkeypatch):
+    # Codex review of 05e859e: the loop checked the deadline, then the first
+    # frame read returned after it and a movement key was still sent.
+    macro, clock, pressed = _open_floor_walk(monkeypatch, start=0.0, read_cost=0.0)
+    frames = [0]
+
+    def late_snapshot():
+        # The first frame arrives fresh at 0.15 s, after the 0.1 s deadline.
+        clock[0] += 0.15
+        frames[0] += 1
+        return macro.obs(), frames[0], 1.0, clock[0]
+    macro._snapshot = late_snapshot
+    macro._walk_stop_at = 0.1  # a shop deadline
+    macro.walk_to(5000.0, 0.0, radius=30, timeout=4.0)
+    assert all(t < 0.1 for t in pressed)
+
+
+def test_walk_without_a_shop_deadline_keeps_its_old_timing(monkeypatch):
+    # Codex review of 089016c: the no-movement guard applies only under a
+    # shop deadline; a plain walk whose first frame comes late still walks.
+    macro, clock, pressed = _open_floor_walk(monkeypatch, start=0.0, read_cost=0.0)
+    frames = [0]
+
+    def late_snapshot():
+        clock[0] += 0.15
+        frames[0] += 1
+        return macro.obs(), frames[0], 1.0, clock[0]
+    macro._snapshot = late_snapshot
+    macro.walk_to(5000.0, 0.0, radius=30, timeout=0.1)
+    assert pressed
+
+
+def test_no_dash_tap_once_the_direction_key_passes_the_stop(monkeypatch):
+    # Codex review of 089016c: the stop was checked before the direction key,
+    # and the dash tap that followed came after the deadline.
+    import agent.macro.driver as driver
+    macro, clock, pressed = _open_floor_walk(monkeypatch, start=7.99, read_cost=0.0)
+    taps = []
+
+    class C:
+        def apply(self, action):
+            clock[0] += 0.02  # the controller's own checks take time
+
+        def tap(self, key, **k):
+            taps.append((key, clock[0]))
+    macro.c = C()
+    macro._known_landing = lambda *a: True
+    macro._ensure_safe = lambda: None
+    monkeypatch.setattr(driver, "_wait", lambda s: None)
+    macro._walk_stop_at = 8.0
+    macro.dash_towards(500.0, 0.0)
+    assert taps == []
+
+
+def test_an_enclosing_stop_caps_a_stale_walk_timeout(monkeypatch):
+    # Codex review of 05e859e: a geometry leg computed 0.1 s at 7.9 s, a
+    # check ran to 8.1 s, and the walk still had its full 0.1 s.
+    macro, clock, pressed = _open_floor_walk(monkeypatch, start=0.0, read_cost=0.01)
+    macro._walk_stop_at = 0.5
+    macro.walk_to(5000.0, 0.0, radius=30, timeout=4.0)
+    assert pressed and all(t < 0.5 for t in pressed)
+
+
+def test_walk_with_detours_sets_and_clears_the_stop(monkeypatch):
+    import agent.macro.driver as driver
+    monkeypatch.setattr(driver.time, "monotonic", lambda: 0.0)
+    macro, calls = make_macro([False] * 20)
+    seen = []
+    macro._walk_geometry = lambda *a, **k: seen.append(macro.__dict__.get("_walk_stop_at")) or False
+    macro.walk_with_detours(1000, 0, deadline=8.0)
+    assert seen == [8.0] and macro.__dict__.get("_walk_stop_at") is None
+    macro.walk_with_detours(1000, 0)
+    assert seen == [8.0, None]
+
+
+def test_no_dash_after_an_enclosing_stop(monkeypatch):
+    import agent.macro.driver as driver
+    macro, clock, pressed = _open_floor_walk(monkeypatch, start=9.0, read_cost=0.0)
+    macro._known_landing = lambda *a: True
+    macro._ensure_safe = lambda: None
+    macro._walk_stop_at = 8.0
+    assert macro.dash_towards(500.0, 0.0) is None
+    assert pressed == []
+    del macro._walk_stop_at
+    driver_wait = driver._wait
+    monkeypatch.setattr(driver, "_wait", lambda s: None)
+    macro.dash_towards(500.0, 0.0)
+    assert pressed  # without a stop the dash goes ahead
+    monkeypatch.setattr(driver, "_wait", driver_wait)
+
+
+def test_stop_gate_turns_late_presses_into_releases(monkeypatch):
+    # Codex review of 344f625: checks placed before slow steps (aiming, trap
+    # clearance) let a press through a few milliseconds after the deadline.
+    # The gate checks right at the controller call.
+    import agent.macro.driver as driver
+    from agent.input import Action
+    clock = [0.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    sent = []
+
+    class Inner:
+        def apply(self, action):
+            sent.append(("apply", action))
+
+        def tap(self, button, hold_s=0.08):
+            sent.append(("tap", button))
+
+        release_all = "passed through"
+    gate = driver._StopGate(Inner(), 0.5)
+    gate.apply(Action(movement="right"))
+    gate.tap("attack")
+    clock[0] = 0.51
+    gate.apply(Action(movement="right"))
+    gate.apply(Action(aim=(0.5, 0.5)))
+    gate.tap("attack")
+    gate.apply(Action())
+    assert sent == [("apply", Action(movement="right")), ("tap", "attack"),
+                    ("apply", Action()), ("apply", Action()), ("apply", Action())]
+    assert gate.release_all == "passed through"
+
+
+def test_walk_with_detours_gates_the_controller_only_under_a_deadline(monkeypatch):
+    import agent.macro.driver as driver
+    monkeypatch.setattr(driver.time, "monotonic", lambda: 0.0)
+    macro, calls = make_macro([False] * 20)
+    original = object()
+    macro.c = original
+    seen = []
+    macro._walk_geometry = lambda *a, **k: seen.append(macro.c) or False
+    macro.walk_with_detours(1000, 0, deadline=8.0)
+    assert isinstance(seen[0], driver._StopGate) and macro.c is original
+    macro.walk_with_detours(1000, 0)
+    assert seen[1] is original
+
+
+def test_pot_swing_after_a_slow_aim_is_dropped(monkeypatch):
+    # Codex review of 344f625: aiming began at 0.49 s, returned at 0.51 s,
+    # and the attack tap followed after a 0.5 s deadline.
+    import agent.macro.driver as driver
+    from agent.input import Action
+    clock = [0.49]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    taps = []
+
+    class Slow:
+        def apply(self, action):
+            if action.aim is not None:
+                clock[0] += 0.02
+
+        def tap(self, button, hold_s=0.08):
+            taps.append(button)
+    gate = driver._StopGate(Slow(), 0.5)
+    gate.apply(Action(aim=(0.4, 0.4)))
+    gate.tap("attack")
+    assert taps == []
