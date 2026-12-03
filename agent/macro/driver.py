@@ -1482,23 +1482,29 @@ class Macro:
         Bounded overall: each waypoint has 4 s, and a long path used to take
         minutes when its waypoints kept stalling (live 2026-11-27).
 
-        The budget starts before the hero read and the graph load, and an
-        absolute `deadline` (time.monotonic) caps it further (Codex review of
-        d6cc4a4: setup time ran past the shop deadline)."""
-        stop = time.monotonic() + total_timeout
-        deadline = stop if deadline is None else min(stop, deadline)
+        `total_timeout` starts after the hero read and the graph load, as
+        before. An absolute `deadline` (time.monotonic), when given, caps the
+        whole call, setup included (Codex review of d6cc4a4: setup ran past
+        the shop deadline; review of 74a0c49: callers without a deadline keep
+        their old timing)."""
+        hard = deadline
         hx, hy = self.hero_xy()
         room = (self.obs().get("room") or {}).get("name")
         if hx is None or not room:
             return False
         edges = walkgraph.load().get(room) or {}
-        if time.monotonic() >= deadline:
-            return False
+        deadline = time.monotonic() + total_timeout
+        if hard is not None:
+            deadline = min(deadline, hard)
         # The trail gets half the budget when the graph has a route to fall
         # back on, all of it when not (review: half cut a 1.1 s trail at 1.0 s
         # with no graph route).
+        if time.monotonic() >= deadline:
+            return False
         graph_route = walkgraph.plan(edges, hx, hy, x, y, spacing=walkgraph.CELL,
                                      blocked=walkgraph.hazard_cells(self.obs()))
+        if time.monotonic() >= deadline:  # planning may use up the rest (review of 74a0c49)
+            return False
         if self._walk_trail(room, x, y, radius, deadline, share=TRAIL_SHARE if graph_route else 1.0):
             return True
         for _ in range(MAX_REPLANS):
@@ -1653,18 +1659,19 @@ class Macro:
         shop passes its budget here (Codex review of 5affe9f: the stages ran
         past the shop deadline).
         """
-        def left(limit):
+        def left(limit, now=None):
             if deadline is None:
                 return limit
-            return min(limit, deadline - time.monotonic())
+            return min(limit, deadline - (time.monotonic() if now is None else now))
 
         # Each stage reads the clock once and passes that same value on, so a
-        # stage never starts with a non-positive timeout (Codex review of
-        # d6cc4a4: two reads either side of the deadline passed -0.01 s).
-        limit = left(timeout)
+        # stage never starts with a non-positive timeout or a deadline past
+        # the shop's (Codex reviews of d6cc4a4 and 74a0c49).
+        now = time.monotonic()
+        limit = left(timeout, now)
         if limit <= 0:
             return False
-        if self._walk_geometry(x, y, radius, time.monotonic() + limit):
+        if self._walk_geometry(x, y, radius, now + limit):
             return True
         limit = left(timeout)
         if limit > 0 and self.walk_to(x, y, radius=radius, timeout=limit):

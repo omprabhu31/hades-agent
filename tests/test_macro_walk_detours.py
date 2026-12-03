@@ -2833,39 +2833,72 @@ def test_planned_walk_counts_its_setup_against_the_deadline(monkeypatch):
     assert clock[0] <= 8.0 + 1e-9
 
 
-def test_planned_walk_alone_counts_its_setup(monkeypatch):
+
+def _slow_graph(monkeypatch, clock, seconds):
     import agent.macro.driver as driver
-    clock = [0.0]
-    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
 
     def slow_load():
-        clock[0] += 1.5
+        clock[0] += seconds
         return {"A_PreBoss01": {}}
     monkeypatch.setattr(driver.walkgraph, "load", slow_load)
     macro = Macro.__new__(Macro)
     macro.hero_xy = lambda: (0.0, 0.0)
     macro.obs = lambda: {"room": {"name": "A_PreBoss01"}}
-    macro._walk_trail = lambda *a, **k: pytest.fail("no time was left for the trail")
-    assert not macro.walk_planned(5000, 0, total_timeout=1.0)
+    return macro
+
+
+def test_planned_walk_without_a_deadline_keeps_its_old_timing(monkeypatch):
+    # Codex review of 74a0c49: house routes and take_door pass no deadline;
+    # their allowance still starts after setup, as before.
+    import agent.macro.driver as driver
+    clock = [0.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    macro = _slow_graph(monkeypatch, clock, 1.5)
+    given = []
+    macro._walk_trail = lambda room, x, y, radius, deadline, share=1.0: given.append(deadline - clock[0])
+    macro.walk_planned(5000, 0, total_timeout=1.0)
+    assert given == [pytest.approx(1.0)]
+
+
+def test_planned_walk_stops_when_planning_uses_up_the_deadline(monkeypatch):
+    # Codex review of 74a0c49: graph planning ran to 8.1 s and the trail was
+    # still started against an 8 s deadline.
+    import agent.macro.driver as driver
+    clock = [7.5]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    macro = _slow_graph(monkeypatch, clock, 0.0)
+
+    def slow_plan(*a, **k):
+        clock[0] += 0.6
+        return []
+    monkeypatch.setattr(driver.walkgraph, "plan", slow_plan)
+    macro._walk_trail = lambda *a, **k: pytest.fail("the deadline had passed")
+    assert not macro.walk_planned(5000, 0, total_timeout=25.0, deadline=8.0)
 
 
 def test_detour_stages_never_get_a_non_positive_timeout(monkeypatch):
-    # Codex review of d6cc4a4: the guard and the argument read the clock
-    # separately, so a clock crossing the deadline between them passed a
-    # negative timeout to walk_to.
+    # Codex reviews of d6cc4a4 and 74a0c49: the guard and the argument read
+    # the clock separately, so a clock crossing the deadline between them
+    # passed a negative timeout to walk_to, or a geometry deadline past the
+    # shop's. Every clock read here advances 0.02 s.
     import agent.macro.driver as driver
-    reads = iter([0.0, 7.0, 7.99, 8.01] + [8.01] * 50)
-    monkeypatch.setattr(driver.time, "monotonic", lambda: next(reads))
+    clock = [7.91]
+
+    def tick():
+        clock[0] += 0.02
+        return clock[0]
+    monkeypatch.setattr(driver.time, "monotonic", tick)
     macro = Macro.__new__(Macro)
     macro.hero_xy = lambda: (0.0, 0.0)
     macro.obs = lambda: {}
-    timeouts = []
+    timeouts, geometry = [], []
 
     def walk_to(*a, timeout=10.0, **k):
         timeouts.append(timeout)
         return False
     macro.walk_to = walk_to
-    macro._walk_geometry = lambda *a, **k: False
+    macro._walk_geometry = lambda x, y, radius, until, **k: geometry.append(until) or False
     macro.walk_planned = lambda *a, total_timeout=25.0, **k: walk_to(timeout=total_timeout)
     macro.walk_with_detours(5000, 0, timeout=20.0, deadline=8.0)
     assert timeouts and all(t > 0 for t in timeouts)
+    assert geometry and all(g <= 8.0 + 1e-9 for g in geometry)
