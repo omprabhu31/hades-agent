@@ -98,6 +98,44 @@ local function liveId(id)
   return id ~= nil and IdExists ~= nil and IdExists({ Id = id }) == true
 end
 
+local GroundWarningWeapons = {
+  HarpyLightning = "HarpyLightning",
+  HarpyLightningCone = "HarpyLightning",
+  HarpyLightningConeRage = "HarpyLightning",
+  HarpyLightningChase = "HarpyLightningAlecto",
+  HarpyLightningChaseRage = "HarpyLightningAlecto",
+  SummonAlectoLightningChase = "HarpyLightningAlecto",
+  HarpyLightningLine = "HarpyLightningTisiphone",
+  HarpyLightningCardinal = "HarpyLightningTisiphone",
+  SummonTisiphoneBombingRun = "HarpyLightningTisiphone",
+}
+-- These three projectile types have a visible floor graphic from spawn,
+-- with the same stationary footprint and fuse (EnemyProjectiles.sjson:6983-7093).
+local GroundWarningFuse = 0.75
+-- Kept on AB (like AB.Fired) so every closure, including ones left by an
+-- earlier load of this file, reads the current tables at call time.
+AB.GroundWarnings = AB.GroundWarnings or { pending = {}, drawn = {} }
+
+local function groundWarnings()
+  local time, state = now(), AB.GroundWarnings
+  for key, pending in pairs(state.pending) do
+    if time - pending.requested >= GroundWarningFuse then state.pending[key] = nil end
+  end
+  local rows, keep = {}, {}
+  for _, warning in ipairs(state.drawn) do
+    local age = time - warning.drawn
+    if age >= 0 and age < GroundWarningFuse then
+      keep[#keep + 1] = warning
+      -- No radii: the drawn decal's on-screen size is not yet mapped to the
+      -- damage footprint, so it counts as hidden until the live check (rule 5).
+      rows[#rows + 1] = { kind = warning.kind, x = round1(warning.x), y = round1(warning.y),
+                          age = math.floor(age * 100 + 0.5) / 100 }
+    end
+  end
+  state.drawn = keep
+  return rows
+end
+
 -- These map types spawn with the full graphic (Game/Obstacles/Gameplay.sjson).
 -- Only the presentation calls change a fountain between full and empty.
 local FountainKinds = {
@@ -754,6 +792,10 @@ function AB.Snapshot()
     end
   end
   info.depth = run.RunDepthCache
+  -- Logging only until the live check confirms each row is on screen (the
+  -- bridge has no camera check) and that the callback does not lag the decal
+  -- (Codex review 050, P1 and P2). Then it moves to obs for the policy.
+  info.groundWarnings = groundWarnings()
   AB.HeroLedger(info)
   return obs, info
 end
@@ -1229,7 +1271,37 @@ local function weaponVolley(args)
   if ok and type(volley) == "number" then return volley end
 end
 
+local function warningKey(owner, weapon, volley)
+  return owner .. ":" .. weapon .. ":" .. volley
+end
+
+local function stageGroundWarning(args, kind)
+  if not args.Id or not liveId(args.DestinationId) then return end
+  local x, y = loc(args.DestinationId)
+  local volley = weaponVolley(args)
+  if type(x) ~= "number" or type(y) ~= "number" or volley == nil then return end
+  local expected = volley + 1
+  local key = warningKey(args.Id, args.Weapon, expected)
+  local request = { key = key, kind = kind, owner = args.Id, volley = expected,
+                    x = x, y = y, requested = now() }
+  AB.GroundWarnings.pending[key] = request
+  return request
+end
+
+local function publishGroundWarning(request)
+  local state = AB.GroundWarnings
+  if not request.fired or not request.accepted or state.pending[request.key] ~= request then return end
+  state.pending[request.key] = nil
+  request.drawn = request.fired
+  state.drawn[#state.drawn + 1] = request
+end
+
 observe("FireWeaponFromUnit", function(args)
+  -- ProcessAttackSlots calls here only for a selected slot, then destroys
+  -- the destination (EnemyAI.lua:2479-2525). Copy its position before fire,
+  -- but wait for the matching native launch before exposing it.
+  local kind = GroundWarningWeapons[args.Weapon]
+  if kind then return { warning = stageGroundWarning(args, kind) } end
   local scope = AB.FireScopes[coroutine.running()]
   local hero = heroUnit()
   if not scope or not hero or args.Id ~= hero.ObjectId or type(args.Weapon) ~= "string" then return end
@@ -1239,6 +1311,18 @@ observe("FireWeaponFromUnit", function(args)
   return context
 end, nil, function(context, ok, args)
   if not context then return end
+  if not context.scope then
+    local warning = context.warning
+    local pending = AB.GroundWarnings.pending
+    if not warning or pending[warning.key] ~= warning then return end
+    if not ok or weaponVolley(args) ~= warning.volley then
+      pending[warning.key] = nil
+      return
+    end
+    warning.accepted = true
+    publishGroundWarning(warning)
+    return
+  end
   context.scope.request = context.previous
   local request = context.request
   if not ok or context.generation ~= AB.Gen or request.recorded or request.before == nil then return end
@@ -1337,6 +1421,15 @@ OnWeaponFired{ function(triggerArgs)
       recordFire(triggerArgs, "event")
       return
     end
+    local weapon, volley = triggerArgs.name, triggerArgs.Volley
+    local kind = GroundWarningWeapons[weapon]
+    if kind and kind == triggerArgs.ProjectileName and type(volley) == "number" then
+      local warning = AB.GroundWarnings.pending[warningKey(owner.ObjectId, weapon, volley)]
+      if warning and not warning.fired and now() - warning.requested < GroundWarningFuse then
+        warning.fired = now()
+        publishGroundWarning(warning)
+      end
+    end
     local enemy = ActiveEnemies and ActiveEnemies[owner.ObjectId]
     local cues = enemy and AB.UnitCues[enemy]
     if cues then cues.pose, cues.fx, cues.warning = nil, nil, nil end
@@ -1361,8 +1454,33 @@ OnWeaponFired{ function(triggerArgs)
   end)
 end }
 
+-- Registered once per Lua state: a reload of this file would otherwise add a
+-- second handler over the same AB.GroundWarnings, and one death would retire
+-- two overlapping decals (Codex review 050, P3). The handler reads only AB, so
+-- the first load's closure serves later loads too.
+if OnProjectileDeath ~= nil and not AB.GroundWarningDeathHook then
+  AB.GroundWarningDeathHook = true
+  OnProjectileDeath{ function(args)
+    pcall(function()
+      -- Combat.lua's death event includes the source, name and world position.
+      -- If strikes overlap, retire the oldest matching decal first.
+      local owner = args.AttackerTable and args.AttackerTable.ObjectId
+      if owner == nil or type(args.LocationX) ~= "number" or type(args.LocationY) ~= "number" then return end
+      local drawn = AB.GroundWarnings.drawn
+      for i, warning in ipairs(drawn) do
+        if warning.owner == owner and warning.kind == args.name
+          and math.abs(warning.x - args.LocationX) < 0.1 and math.abs(warning.y - args.LocationY) < 0.1 then
+          table.remove(drawn, i)
+          return
+        end
+      end
+    end)
+  end }
+end
+
 OnAnyLoad{ function(triggerArgs)
   AB.Gen = AB.Gen + 1
+  AB.GroundWarnings = { pending = {}, drawn = {} }
   AB.Fired, AB.Shots, AB.VisibleAttackers = {}, {}, {}  -- ids are per map
   AB.BeamFired = setmetatable({}, { __mode = "k" })
   resetCues()

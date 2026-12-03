@@ -1,0 +1,92 @@
+# Fury lightning warnings
+
+The bridge's logging-only `info` block includes `groundWarnings`, a list of rows with
+`kind`, world coordinates `x` and `y`, and `age` in seconds of game time since
+the launch event, rounded to 0.01 s. An in-run snapshot with no tracked
+warning has an empty list.
+
+The rows stay out of `obs`, so no policy can read them, until the live check
+below confirms two things the files cannot: every row is inside the camera
+view (the bridge has no camera check), and the native callback does not lag
+the decal's appearance (Codex review, 2026-12-03). Moving the field into
+`obs` is part of the 041 lightning work after that check.
+
+The rows carry no radii. The strike's *damage* footprint is 300 × 150 (from
+the projectile definition below), but the decal art
+`FuryHellfirePreviewDecalDark` has `ScaleRadius = 200` and `StartScale = 0.9`
+(`Game/Animations/Fx.sjson:54702–54718`), and how those map to an on-screen
+ellipse is not established from the files. Under rule 5 an unverified size
+counts as hidden, so the export omits it (Codex review, 2026-12-03). The live
+check below measures the drawn edge; radii are added only once they match
+what the screen shows.
+
+## Source and lifetime
+
+- `Scripts/WeaponData.lua:6186–6227` defines Megaera's lightning sequence.
+  `Scripts/EnemyAI.lua:2462–2525` skips the randomly omitted slots, then
+  fires at a temporary destination for each selected slot and destroys the
+  destination. The bridge reads its position inside the existing
+  `FireWeaponFromUnit` observer, before the game removes the target.
+- `Game/Weapons/EnemyWeapons.sjson:3520–3566` maps the allowlisted weapons to
+  their projectiles. The native `OnWeaponFired` event provides the owner,
+  weapon, volley and projectile name (see `Scripts/Combat.lua:90–110` and
+  `:2259–2313`). A position is exported only after the original call
+  succeeds, the weapon's volley advances and the matching event confirms
+  the expected projectile. Omitted slots and unsuccessful requests produce
+  no warning rows.
+- `Game/Projectiles/EnemyProjectiles.sjson:6983–7093` defines the stationary
+  `HarpyLightning` projectile, its `FuryHellfirePreviewDecalDark` graphic,
+  its 0.75 s fuse and its 300 × 150 strike radii. The same path covers
+  `HarpyLightningAlecto` (chase, enraged chase and summon) and
+  `HarpyLightningTisiphone` (line, cardinal and bombing run summon).
+  Megaera's cone variants use the original `HarpyLightning` graphic.
+- The bridge retires a matching decal on projectile death using the owner,
+  projectile name and position (`Scripts/Combat.lua:2807–2856`). It also
+  expires rows at 0.75 s and resets its private tables on map load. The hook
+  calls the original fire function once with its original arguments and
+  preserves its return values and errors. It reads engine state and writes
+  only bridge-local tables. `AgentBridge` remains covered by `SaveIgnores`.
+
+The field is in `info`, which is for logging and reward only; the v4
+encoded vector and the policy never see it.
+
+## Live check
+
+In a normal-speed Meg fight, record the room clip and the bridge JSONL. Use
+the game-time order and clip to compare every new `HarpyLightning` row with
+a floor decal and its ensuing strike. Check fixed centres against the hero's
+position and the known slot spacing. Verify that no row precedes a visible
+decal, appears at an omitted slot, or persists after detonation or a map
+load. During an uninterrupted volley, check the age progression against
+the 0.75 s fuse. Check `info.shots` if the clip shows decals and rows are
+missing. In that case, inspect the native fire callback's volley and the
+weapon property before and after the call in a log-only probe. The Lua
+fixtures exercise callback ordering and cleanup, and engine timing and
+coordinate agreement still need this live check.
+
+Two further checks belong to the same session:
+
+- **First volley of each fight.** Confirm that the first lightning volley
+  in each Meg fight (and each Alecto or Tisiphone fight, when available)
+  produces rows. The weapon may still be unreadable when the first volley
+  fires, for example while AutoEquip is setting it up, and an unreadable
+  volley produces no rows by design. If the first volley is missing while
+  later ones are present, log the `Volley` property around that first call.
+- **Drawn edge against the exported footprint.** On a few clip frames,
+  measure the decal's visible edge around the exported centre and compare
+  it with the 300 × 150 damage ellipse. Record the drawn radii and the
+  ratio. Add `rx` and `ry` to the rows only as the drawn size, and only
+  after this measurement.
+- **Camera view.** Note any row whose centre lies outside the camera view
+  when it appears. The bridge exports room objects without a camera check
+  (as for enemies and projectiles); if lightning lands off screen in the Meg
+  arena, a camera filter for every world export is the follow-up.
+- **Callback lag.** Age counts from the `OnWeaponFired` delivery. At speed
+  1.0, compare the clip frame where each decal appears with its first row;
+  a lag above 0.05 s means age understates the decal's time on screen and
+  expiry runs late.
+- **Strike retirement.** When two strikes resolve in one room, check that
+  each row disappears at its decal's detonation, not at the 0.75 s fuse.
+  Repeat this after a save load or a return to the main menu: the death
+  hook is registered once per Lua state, so if the engine cleared its
+  handler list while the bridge survived, rows would fall back to the fuse.
