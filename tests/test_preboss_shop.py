@@ -306,6 +306,27 @@ def test_legacy_preboss_keeps_the_detour_walk(monkeypatch):
     assert room.presses == [(2000087, True)] and room.hero["hp"] == 80
 
 
+def test_legacy_detour_walk_stays_inside_the_shop_budget(monkeypatch):
+    # Codex review of 5affe9f: the detour stages ran past the 8 s shop
+    # deadline through the real walk_with_detours.
+    room = FakePreBoss(20, 150, 100, {2000087: (*FOOD_SLOT, "consumable", None, 50, "heal")})
+    room.legacy = True
+    macro = macro_for(room, monkeypatch)
+    del macro.walk_with_detours  # the real method
+    clock, limits = [0.0], []
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+
+    def blocked(*a, timeout=10, **k):
+        limits.append(timeout)
+        clock[0] += timeout
+        return False
+    macro.walk_to = blocked
+    macro.walk_planned = lambda *a, total_timeout=25, **k: blocked(timeout=total_timeout)
+    macro.hero_xy = lambda: (room.hero["x"], room.hero["y"])
+    macro.collect_pickups()
+    assert clock[0] <= driver.SHOP_VISIT_S + 1e-9 and room.presses == []
+
+
 def test_stop_short_without_target_prompt_does_not_spend_a_press(monkeypatch):
     room = FakePreBoss(60, 150, 150, {2000086: boon_ware()})
     room.stop_short = True

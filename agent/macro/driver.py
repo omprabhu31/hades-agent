@@ -997,6 +997,10 @@ class Macro:
         the runner's room watchdog still counts (Claude review of 57d93a0)."""
         return self.__dict__.get("_nonware_seconds", 0.0)
 
+    def last_pass_pressed_ware(self) -> bool:
+        """Whether the last collect_pickups call pressed a ware."""
+        return bool(self.__dict__.get("_pressed_ware"))
+
     def pause_shop_budget(self, seconds: float) -> None:
         """Credit time the runner spent handling a boon overlay."""
         deadline = self.__dict__.get("_shop_deadline")
@@ -1115,6 +1119,7 @@ class Macro:
         """Approach shop candidates within a separate budget before leaving."""
         n = 0
         self._nonware_seconds = 0.0
+        self._pressed_ware = False
         obs = self.obs()
         room = (obs.get("room") or {}).get("name")
         tries = self.__dict__.setdefault("_pickup_tries", {})
@@ -1164,7 +1169,8 @@ class Macro:
                     # (Codex review of 57d93a0: a blocked direct approach left
                     # the meal unbought).
                     arrived = self.walk_with_detours(p["x"], p["y"], radius=radius,
-                                                     timeout=max(0.0, deadline - time.monotonic()))
+                                                     timeout=max(0.0, deadline - time.monotonic()),
+                                                     deadline=deadline)
                 if not arrived or time.monotonic() >= deadline:
                     current = self.obs()
                     continue
@@ -1191,6 +1197,7 @@ class Macro:
                 if deadline - time.monotonic() < 0.9:
                     continue
                 pressed[key] = pressed.get(key, 0) + 1
+                self._pressed_ware = True
                 self.interact()
                 _wait(0.8)
                 return n + 1  # choose the next ware with fresh HP and Obols
@@ -1622,24 +1629,39 @@ class Macro:
                 return False
         return True
 
-    def walk_with_detours(self, x: float, y: float, radius: float = 110.0, timeout: float = 20.0) -> bool:
+    def walk_with_detours(self, x: float, y: float, radius: float = 110.0, timeout: float = 20.0,
+                          deadline: float | None = None) -> bool:
         """walk_to, then try waypoints beside the straight line if it stalls.
 
         Live 2026-11-27: after gifting Achilles in the Great Hall, the straight
         walk to the bedroom door stalled on the hall furniture for 30 minutes.
+
+        `deadline` (time.monotonic) bounds the whole attempt, every stage
+        included; without it each stage keeps its own limit as before. The
+        shop passes its budget here (Codex review of 5affe9f: the stages ran
+        past the shop deadline).
         """
-        if self._walk_geometry(x, y, radius, time.monotonic() + timeout):
+        def left(limit):
+            if deadline is None:
+                return limit
+            return min(limit, deadline - time.monotonic())
+
+        if left(timeout) <= 0:
+            return False
+        if self._walk_geometry(x, y, radius, time.monotonic() + left(timeout)):
             return True
-        if self.walk_to(x, y, radius=radius, timeout=timeout):
+        if left(timeout) > 0 and self.walk_to(x, y, radius=radius, timeout=left(timeout)):
             return True
-        if self.walk_planned(x, y, radius=radius):
+        if left(25.0) > 0 and self.walk_planned(x, y, radius=radius, total_timeout=left(25.0)):
             return True
         hx, hy = self.hero_xy()
         if hx is None:
             return False
         for wx, wy in detour_points(hx, hy, x, y):
-            self.walk_to(wx, wy, radius=100, timeout=5)
-            if self.walk_to(x, y, radius=radius, timeout=8):
+            if left(5) <= 0:
+                return False
+            self.walk_to(wx, wy, radius=100, timeout=left(5))
+            if left(8) > 0 and self.walk_to(x, y, radius=radius, timeout=left(8)):
                 return True
         return False
 

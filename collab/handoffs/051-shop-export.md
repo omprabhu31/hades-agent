@@ -74,3 +74,11 @@ Round-4 re-checks of 57d93a0: Claude SIGN OFF (P3s: the runner credited ordinary
 - New tests (all fail on 57d93a0): `test_runner_pauses_the_shop_budget_for_its_post_purchase_wait` and `test_runner_counts_ordinary_pickup_walks_against_the_room` drive the real runner loop; `test_legacy_preboss_keeps_the_detour_walk`.
 - Not changed: boon-menu time still counts for the room watchdog, as for every post-combat boon menu on main (Claude P3, negligible).
 - Verification: 884 passed, 10 skipped, 1 xfailed; pyflakes clean.
+
+### Round 6 (lead, 2026-12-03)
+
+Codex re-check of 5affe9f: CHANGES REQUESTED. P2: the legacy detour stages (geometry, direct, planned, detours) each had their own limit, so a blocked meal ran 9 s past the 8 s budget. P3: an ordinary pickup in a room with wares extended the shop deadline and the door allowance by the 0.5 s wait. P3: the runner's boon-menu pause was not exercised.
+- `walk_with_detours` takes an optional overall `deadline`; the shop passes its budget. Other callers keep their per-stage limits.
+- The runner pauses the shop budget for the post-purchase wait only when the pass pressed a ware (`Macro.last_pass_pressed_ware`).
+- New tests: `test_legacy_detour_walk_stays_inside_the_shop_budget` (real `walk_with_detours`) and `test_runner_does_not_pause_the_shop_budget_after_an_ordinary_pickup` fail on 5affe9f; `test_runner_pauses_the_shop_budget_for_a_boon_menu` drives the runner's boon-menu branch (passes on 5affe9f too; it guards the path).
+- Verification: 887 passed, 10 skipped, 1 xfailed; pyflakes clean.

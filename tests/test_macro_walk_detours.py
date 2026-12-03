@@ -365,7 +365,7 @@ def test_runner_preserves_door_allowance_after_an_unsuccessful_shop_pass(monkeyp
     assert allowances == [ra.ROOM_STALL_S]
 
 
-def _shop_run(monkeypatch, tmp_path, collect_pickups, nonware=0.0):
+def _shop_run(monkeypatch, tmp_path, collect_pickups, nonware=0.0, pressed_ware=True):
     import scripts.run_agent as ra
 
     shop = _scene("A_PreBoss01", 13, [])
@@ -382,6 +382,7 @@ def _shop_run(monkeypatch, tmp_path, collect_pickups, nonware=0.0):
     _run_loop_on(monkeypatch, tmp_path, [(1, shop), (2, shop), (3, arrived), (4, arrived)],
                  macro={"collect_pickups": collect_pickups, "take_door": take_door,
                         "nonware_pickup_seconds": lambda: nonware,
+                        "last_pass_pressed_ware": lambda: pressed_ware,
                         "pause_shop_budget": pauses.append})
     return ra, allowances, pauses
 
@@ -419,6 +420,43 @@ def test_runner_counts_ordinary_pickup_walks_against_the_room(monkeypatch, tmp_p
 
     _ra, allowances, _pauses = _shop_run(monkeypatch, tmp_path, collect_pickups, nonware=2.0)
     assert calls and allowances == [ra.ROOM_STALL_S - 2.0 * len(calls)]
+
+
+def test_runner_does_not_pause_the_shop_budget_after_an_ordinary_pickup(monkeypatch, tmp_path):
+    # Codex review of 5affe9f: an ordinary pickup in a room with wares must
+    # not extend the shop deadline or the door allowance.
+    import scripts.run_agent as ra
+    clock, calls = [0.0], []
+    monkeypatch.setattr(ra.time, "monotonic", lambda: clock[0])
+
+    def collect_pickups():
+        calls.append(clock[0])
+        ra.time.sleep = lambda s: clock.__setitem__(0, clock[0] + s)
+        return 1 if len(calls) == 1 else 0
+
+    _ra, allowances, pauses = _shop_run(monkeypatch, tmp_path, collect_pickups, pressed_ware=False)
+    assert pauses == [] and allowances == [ra.ROOM_STALL_S - 0.5]
+
+
+def test_runner_pauses_the_shop_budget_for_a_boon_menu(monkeypatch, tmp_path):
+    # Codex review of 5affe9f: drive the runner's boon-menu branch itself.
+    import scripts.run_agent as ra
+    shop = _scene("A_PreBoss01", 13, [])
+    shop["wareLabels"] = True
+    shop["pickups"] = [{"id": 10, "x": 100, "y": 100, "kind": "consumable", "ware": True}]
+    menu = dict(shop, boonMenu={"subject": "ZeusUpgrade"})
+    clock, pauses = [0.0], []
+    monkeypatch.setattr(ra.time, "monotonic", lambda: clock[0])
+
+    def collect_pickups():
+        ra.time.sleep = lambda s: clock.__setitem__(0, clock[0] + s)
+        return 1
+
+    _run_loop_on(monkeypatch, tmp_path, [(1, shop), (2, menu), (3, shop), (4, shop)],
+                 macro={"collect_pickups": collect_pickups, "nonware_pickup_seconds": lambda: 0.0,
+                        "last_pass_pressed_ware": lambda: True, "pause_shop_budget": pauses.append})
+    assert 0.5 in pauses  # the post-purchase wait
+    assert any(p >= 0.8 for p in pauses)  # the boon menu, at least its opening wait
 
 
 @pytest.mark.parametrize("screen", ["Store", "SellTraitMenu", "Market"])
