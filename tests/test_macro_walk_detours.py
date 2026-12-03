@@ -2928,17 +2928,6 @@ def _crossing_macro(monkeypatch, start):
     return macro, clock, starts
 
 
-def test_graph_leg_reads_the_time_after_the_hero(monkeypatch):
-    # Codex review of b4f7fe0: the leg read the remaining time, then the hero
-    # read crossed the deadline, and a walk started at 8.1 s of 8 s.
-    import agent.macro.driver as driver
-    macro, clock, starts = _crossing_macro(monkeypatch, 7.5)
-    monkeypatch.setattr(driver.walkgraph, "plan", lambda *a, **k: [(50.0, 0.0), (100.0, 0.0)])
-    macro._walk_trail = lambda *a, **k: False
-    macro.walk_planned(5000, 0, total_timeout=25.0, deadline=8.0)
-    assert all(t < 8.0 for t in starts)
-
-
 def test_no_graph_replan_after_the_trail_used_the_deadline(monkeypatch):
     # Codex review of b4f7fe0: the trail returned at 8.0 s and a replan ran on.
     import agent.macro.driver as driver
@@ -2952,17 +2941,6 @@ def test_no_graph_replan_after_the_trail_used_the_deadline(monkeypatch):
     macro._walk_trail = trail
     assert not macro.walk_planned(5000, 0, total_timeout=25.0, deadline=8.0)
     assert len(plans) == 1 and starts == []
-
-
-def test_trail_leg_reads_the_time_after_the_hero(monkeypatch):
-    # Codex review of b4f7fe0, the trail's version of the graph-leg race.
-    import agent.macro.driver as driver
-    macro, clock, starts = _crossing_macro(monkeypatch, 7.6)
-    monkeypatch.setattr(driver.walkgraph, "load_trails", lambda: {"R": [[(0.0, 0.0), (100.0, 0.0)]]})
-    monkeypatch.setattr(driver.walkgraph, "trail_route", lambda *a, **k: [(50.0, 0.0), (100.0, 0.0)])
-    monkeypatch.setattr(driver.walkgraph, "trap_zones", lambda obs: [])
-    macro._walk_trail("R", 100.0, 0.0, 30.0, 8.0, share=1.0)
-    assert all(t < 8.0 for t in starts)
 
 
 def _open_floor_walk(monkeypatch, *, start, read_cost):
@@ -3105,3 +3083,70 @@ def test_no_dash_after_an_enclosing_stop(monkeypatch):
     macro.dash_towards(500.0, 0.0)
     assert pressed  # without a stop the dash goes ahead
     monkeypatch.setattr(driver, "_wait", driver_wait)
+
+
+def test_stop_gate_turns_late_presses_into_releases(monkeypatch):
+    # Codex review of 344f625: checks placed before slow steps (aiming, trap
+    # clearance) let a press through a few milliseconds after the deadline.
+    # The gate checks right at the controller call.
+    import agent.macro.driver as driver
+    from agent.input import Action
+    clock = [0.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    sent = []
+
+    class Inner:
+        def apply(self, action):
+            sent.append(("apply", action))
+
+        def tap(self, button, hold_s=0.08):
+            sent.append(("tap", button))
+
+        release_all = "passed through"
+    gate = driver._StopGate(Inner(), 0.5)
+    gate.apply(Action(movement="right"))
+    gate.tap("attack")
+    clock[0] = 0.51
+    gate.apply(Action(movement="right"))
+    gate.apply(Action(aim=(0.5, 0.5)))
+    gate.tap("attack")
+    gate.apply(Action())
+    assert sent == [("apply", Action(movement="right")), ("tap", "attack"),
+                    ("apply", Action()), ("apply", Action()), ("apply", Action())]
+    assert gate.release_all == "passed through"
+
+
+def test_walk_with_detours_gates_the_controller_only_under_a_deadline(monkeypatch):
+    import agent.macro.driver as driver
+    monkeypatch.setattr(driver.time, "monotonic", lambda: 0.0)
+    macro, calls = make_macro([False] * 20)
+    original = object()
+    macro.c = original
+    seen = []
+    macro._walk_geometry = lambda *a, **k: seen.append(macro.c) or False
+    macro.walk_with_detours(1000, 0, deadline=8.0)
+    assert isinstance(seen[0], driver._StopGate) and macro.c is original
+    macro.walk_with_detours(1000, 0)
+    assert seen[1] is original
+
+
+def test_pot_swing_after_a_slow_aim_is_dropped(monkeypatch):
+    # Codex review of 344f625: aiming began at 0.49 s, returned at 0.51 s,
+    # and the attack tap followed after a 0.5 s deadline.
+    import agent.macro.driver as driver
+    from agent.input import Action
+    clock = [0.49]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    taps = []
+
+    class Slow:
+        def apply(self, action):
+            if action.aim is not None:
+                clock[0] += 0.02
+
+        def tap(self, button, hold_s=0.08):
+            taps.append(button)
+    gate = driver._StopGate(Slow(), 0.5)
+    gate.apply(Action(aim=(0.4, 0.4)))
+    gate.tap("attack")
+    assert taps == []

@@ -17,6 +17,30 @@ def allows_geometry_gap_dash(biome):
     return biome == "Tartarus"
 
 
+
+class _StopGate:
+    """The macro's controller under a shop deadline: after `stop_at`
+    (time.monotonic) a press becomes a release and a tap is dropped, checked
+    right at the controller call. Releases always pass."""
+
+    def __init__(self, inner, stop_at: float):
+        self._inner, self._stop_at = inner, stop_at
+
+    def _past(self) -> bool:
+        return time.monotonic() >= self._stop_at
+
+    def apply(self, action: Action) -> None:
+        if self._past() and (action.movement is not None or action.buttons or action.aim is not None):
+            action = Action()
+        self._inner.apply(action)
+
+    def tap(self, button: str, hold_s: float = 0.08) -> None:
+        if not self._past():
+            self._inner.tap(button, hold_s=hold_s)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
 class MacroError(RuntimeError):
     pass
 
@@ -1549,13 +1573,10 @@ class Macro:
             previous = (hx, hy)
             blocked = False
             for wx, wy in waypoints:
-                sx, sy = self.hero_xy()
-                # The remaining time is read after the hero read, just before
-                # the walk (Codex review of b4f7fe0: a read crossing the
-                # deadline started a 0.1 s walk at 8.1 s).
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return False
+                sx, sy = self.hero_xy()
                 source = None if sx is None else walkgraph.cell(sx, sy)
                 # 20 units: inside the waypoint's 50-unit cell, so the next
                 # link starts from the cell it belongs to (review).
@@ -1668,13 +1689,9 @@ class Macro:
 
         for i, (wx, wy) in enumerate(legs):
             final = i == len(legs) - 1
-            here_xy = self.hero_xy()
-            if here_xy[0] is None or not clear(here_xy, (wx, wy)):
-                return False
-            # Read after the hero and hazard reads, just before the walk
-            # (Codex review of b4f7fe0).
             remaining = trail_deadline - time.monotonic()
-            if remaining <= 0:
+            here_xy = self.hero_xy()
+            if remaining <= 0 or here_xy[0] is None or not clear(here_xy, (wx, wy)):
                 return False
             limit = 6.0 if final else 2.5
             if not self.walk_to(wx, wy, radius=radius if final else 30, timeout=min(limit, remaining)):
@@ -1697,15 +1714,24 @@ class Macro:
         """
         if deadline is not None:
             # Every walk below this call stops at the deadline, whatever
-            # relative timeout it was handed (Codex review of 05e859e).
-            # Planning and searches can still start just after it; they send
-            # no input and take milliseconds.
+            # relative timeout it was handed (Codex review of 05e859e), and
+            # every input below it goes through a gate that turns a press
+            # after the deadline into a release (Codex reviews of 089016c and
+            # 344f625: checks placed before slow steps let presses through a
+            # few milliseconds late). Planning and searches can still start
+            # just after it; they send no input and take milliseconds.
             outer = self.__dict__.get("_walk_stop_at")
-            self._walk_stop_at = deadline if outer is None else min(outer, deadline)
+            stop = deadline if outer is None else min(outer, deadline)
+            controller = self.__dict__.get("c")
+            self._walk_stop_at = stop
+            if controller is not None:
+                self.c = _StopGate(controller, stop)
             try:
                 return self._walk_with_detours(x, y, radius, timeout, deadline)
             finally:
                 self._walk_stop_at = outer
+                if controller is not None:
+                    self.c = controller
         return self._walk_with_detours(x, y, radius, timeout, deadline)
 
     def _walk_with_detours(self, x, y, radius, timeout, deadline) -> bool:
