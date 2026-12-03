@@ -129,19 +129,32 @@ Until 6 kills on `Harpy`, the Tartarus boss room is `A_Boss01`, encounter `BossH
 
 | From | Added move | Damage and tell |
 | --- | --- | --- |
-| 100% | `HarpyLunge`, `HarpyWhipWhirl` | Lunge 13, reach 195, lunge speed 3000, lead 0.82 s, pose `FuryLungeCharge`, AI range 600, recover 1.2 s. Whirl 15, radius 550, lead 1.0 s, pose `FuryWhipWhirlCharge`, only if Zagreus is within 600, recover 0.3 s. |
-| 75% | one of `HarpyLightning`, `HarpyBeam` | Lightning: 5 waves, 3-4 circles each, 9 damage, radius 300 (scale Y 0.5), fuse 0.75 s, graphic `FuryHellfirePreviewDecalDark`. Beam: 15 shots of 4, every 0.25 s, shot speed 800, lead 0.5 s, pose `FuryBeamCharge`, she tracks during the volley. |
+| 100% | `HarpyLunge`, `HarpyWhipWhirl` | Lunge 13, projectile range 700, lead 0.82 s, pose `FuryLungeCharge`, AI range 600, recover 1.2 s. The hitbox rides on her and is offset: X -30 to 125 along her facing, Y -50 to 150 across it (live032 hits sat on the +Y side). Her facing in the pose is the lunge axis (153 of 154 live032 lunges). Whirl 15, radius 550, lead 1.0 s, pose `FuryWhipWhirlCharge`, only if Zagreus is within 600, recover 0.3 s. |
+| 75% | one of `HarpyLightning`, `HarpyBeam` | Lightning: 5 waves, 3-4 circles each, 9 damage, radius 300 (scale Y 0.5), fuse 0.75 s, graphic `FuryHellfirePreviewDecalDark`. Beam: 15 bursts at 0.25 s intervals, each with five 4-damage projectiles 35° apart. Speed 800, projectile range 2,000, AI engagement distance 1,200. The `FuryBeamCharge` pose lasts 0.5 s, then every tick re-aims the fan at the hero (`AIAngleTowardsPlayerWhileFiring`, `EnemyAI.lua:2380`). Barrel 90, spread 5°, and she is rooted while firing (`RootOwnerWhileFiring`). |
 | 50% | `HarpySpawns` | 6 adds from the Tartarus pool (Thug, Witch), max 5 alive. Lead 0, fire 0.5 s. |
 | 25% | the lightning or beam she did not roll earlier | She now has both. |
 
 Plan:
 
-1. Dodge on the pose, not after the fire. Lunge lead 0.82 s is a sideways dash. Whirl lead 1.0 s is "be outside 550" or dash through as the whirl starts; standing in the 90-180 band is inside the radius.
+1. Use the facing during the lunge pose to leave the offset lunge box (about -78 to 875 along and -75 to 200 across, with the hero's footprint). Keep moves out of it for the rest of the charge plus a 0.35 s release, to a game time fixed from the pose samples. In live032 the launch came 0.81-0.83 s into the charge, and hits came 0.03-0.23 s after launch. Attack from a clear position in reach. Move outside 550 for the whirl.
 2. Lightning circles exist only after `OnWeaponFired`. The decal is the tell, for 0.75 s. The shot log records the shooter, not the circle. Exporting the decal position is the missing piece (section 8).
-3. Beam volley: dash across her aim once, then the tracking shots miss behind you. Do not dash back into the line.
+3. Beam volley: the fan follows the hero, so her pose-time facing says little about where later shots go. She keeps turning between ticks, and in live032 her facing after a launch was off the shot by a median of 5° (p90 14°). Keep the fans already fired, each a wedge between her facings at the decisions either side of the tick (ticks timed from the pose), as travelling hazards, and step off the line through the hero just before each tick. Walking clears a re-aimed centre shot from about 170 units out; closer, only a dash does. Between ticks she is rooted, so swing from a clear spot.
 4. Adds are Thugs and Witches. Kill a Witch that is shooting. Leave Thugs if Megaera is in a 1.2 s lunge recovery; she is the bar.
 5. She is invulnerable during `FuryShieldedStart`. Stop spending the call and the cast on that animation.
 6. `firedAgo` on her, plus the 1.2 s lunge recovery, is the attack window. Two or three sword hits, then leave before the next charge.
+
+Geometry sources are `Scripts/WeaponData.lua:4432,5507`,
+`Game/Weapons/EnemyWeapons.sjson:3453` and
+`Game/Projectiles/EnemyProjectiles.sjson:6327,6913`. Meg's fan is a set of
+travelling projectiles. The heuristic reconstructs each fired fan from her
+facing and the pose timing, and scores where those projectiles can be over
+the next decision. Its clock is the elapsed bridge frames the env passes
+with each step (`elapsed_frames`). The seconds per frame are calibrated
+from visible pose ages: in live032 a frame was 0.052-0.054 s, not 0.05,
+and the bridge interval can change. Ticks are timed from the pose age at
+the charge samples. The walk checks are sized to 540 units/s times the
+lower median of the last five decision lengths in the room. If Meg is
+missing from one observation, the shots already fired keep their lanes.
 
 Alecto (`Harpy2`, 4600 HP, enrage multiplies her waits by 0.65) and Tisiphone (`Harpy3`, 5200 HP, speed 850, lasso reach about 1100 into a lunge) use the same stage machine with their own weapons. Build them after Megaera is consistent. Their Extreme Measures HP (4900 and 5600) is not Heat 0.
 

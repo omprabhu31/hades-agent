@@ -1,6 +1,7 @@
 """Scripted decisions on synthetic scenes with visible values only."""
 
 import math
+import random
 
 import numpy as np
 import pytest
@@ -1239,6 +1240,515 @@ def _apply_ranged_move(obs, action, stride=54):
         obs["hero"]["x"] += stride * dx
         obs["hero"]["y"] += stride * dy
         obs["hero"]["angle"] = math.degrees(math.atan2(-dy, dx)) % 360
+
+
+def _meg_bearing(meg, hero):
+    return math.degrees(math.atan2(-(hero["y"] - meg["y"]), hero["x"] - meg["x"])) % 360
+
+
+def _run_meg_volley(policy, obs, *, start_ago=0.0, dt=0.1, lag=0.1, spread=2.5, root=0, before=None,
+                    blocked=0, moves=None, idle=False, times=None, missing=(), frames=True,
+                    elapsed_first=None, frame_seconds=0.05):
+    """Closed loop over one beam attack: Meg holds FuryBeamCharge for 0.5 s,
+    then fires 15 ticks 0.25 s apart (each at the first decision at or after
+    it). She keeps turning to face the hero at every decision, and each tick
+    aims at where the hero was `lag` seconds earlier. With 0.1 s this matches
+    live032, where her facing after a launch was off the shot by a median of
+    5 degrees (p90 14, max 17, modulo the spokes). Five spokes 35 degrees
+    apart leave 90 units out at 800 units/s; each spoke fires at both edges
+    of the +-`spread` degree spread. A tick hits when one of its projectiles
+    passes within 45 units of the hero's swept path; each tick counts at
+    most once in the volley.
+    The hero walks 540 units/s. `root` holds the hero still for that many
+    decisions after a swing; the first `blocked` moves do not happen. With
+    `idle`, the first decision sees her without a pose, one decision before
+    the charge sample at `start_ago` (as in a live fight). `times` replaces
+    the even cadence with explicit decision times (game seconds from the
+    pose onset), and the decisions at the indices in `missing` see no Meg.
+    With `frames`, each decision after the first carries `elapsed_frames`
+    as the env adds it (decision times rounded to bridge frames of
+    `frame_seconds` of game time; live032 frames were 0.0514-0.0525 s);
+    `elapsed_first` gives the first decision one too (a later volley).
+    Pose ages are rounded to 0.01 s, as the bridge reports them."""
+    meg, hero = obs["enemies"][0], obs["hero"]
+    if times is None:
+        times, t = [], start_ago - dt if idle else start_ago
+        while t < 0.5 + 15 * 0.25 + 2.6:
+            times.append(t)
+            t += dt
+    if frames and frame_seconds != 0.05:
+        # Decisions fall on bridge frames: keep the first decision's phase
+        # and put the rest a whole number of frames after it.
+        times = [times[0] + round((t - times[0]) / frame_seconds) * frame_seconds for t in times]
+    shots, fired, held, history, ticks = [], 0, 0, [], set()
+    presses = 0
+    enemies = obs["enemies"]
+    for index, t in enumerate(times):
+        dt = times[index + 1] - t if index + 1 < len(times) else dt
+        obs["enemies"] = [enemy for enemy in enemies if enemy is not meg] if index in missing else enemies
+        obs.pop("elapsed_frames", None)
+        if frames and index:
+            obs["elapsed_frames"] = round((t - times[index - 1]) / frame_seconds)
+        elif frames and elapsed_first is not None:
+            obs["elapsed_frames"] = elapsed_first
+        meg["windup"] = {"name": "FuryBeamCharge", "ago": round(t, 2)} if 0 <= round(t, 6) < 0.5 else None
+        history.append((t, hero["x"], hero["y"]))
+        if t >= 0.5:
+            meg["angle"] = _meg_bearing(meg, hero)
+        while fired < 15 and 0.5 + 0.25 * fired <= t + 1e-9:
+            _, x, y = next((row for row in reversed(history) if row[0] <= t - lag + 1e-9), history[0])
+            aim = _meg_bearing(meg, {"x": x, "y": y})
+            age = t - 0.5 - 0.25 * fired
+            for spoke in range(-2, 3):
+                for edge in ((-spread, spread) if spread else (0.0,)):
+                    ray = math.radians(aim + 35 * spoke + edge)
+                    ux, uy = math.cos(ray), -math.sin(ray)
+                    reach = 90 + 800 * age
+                    shots.append([meg["x"] + reach * ux, meg["y"] + reach * uy, ux, uy, reach, fired])
+            fired += 1
+        if before is not None:
+            before(t)
+        action = policy.act(obs)
+        presses += action[1] == ATTACK
+        if moves is not None:
+            moves.append(int(action[0]))
+        if action[1] == ATTACK and root:
+            held = root
+        start = hero["x"], hero["y"]
+        if blocked:
+            blocked -= 1
+        elif held:
+            held -= 1
+        else:
+            _apply_ranged_move(obs, action, stride=540 * dt)
+        end = hero["x"], hero["y"]
+        for shot in list(shots):
+            x0, y0 = shot[0], shot[1]
+            shot[0] += 800 * dt * shot[2]
+            shot[1] += 800 * dt * shot[3]
+            shot[4] += 800 * dt
+            for f in (0.0, 0.25, 0.5, 0.75, 1.0):
+                hx, hy = start[0] + f * (end[0] - start[0]), start[1] + f * (end[1] - start[1])
+                if math.dist((hx, hy), (x0 + f * (shot[0] - x0), y0 + f * (shot[1] - y0))) <= 45:
+                    ticks.add(shot[5])
+                    shots.remove(shot)
+                    break
+            else:
+                if shot[4] > 2000:
+                    shots.remove(shot)
+    obs["enemies"] = enemies
+    obs.pop("elapsed_frames", None)
+    return len(ticks), presses
+
+
+def _meg_ring(distance, heading):
+    obs = scene()
+    angle = math.radians(heading)
+    obs["enemies"] = [{"id": 1, "name": "Harpy", "boss": True,
+                       "x": 100 + distance * math.cos(angle), "y": 200 - distance * math.sin(angle)}]
+    obs["enemies"][0]["angle"] = _meg_bearing(obs["enemies"][0], obs["hero"])
+    return obs
+
+
+@pytest.mark.parametrize("distance", [250, 600, 900, 1500])
+def test_meg_beam_is_dodged_while_she_keeps_turning(distance):
+    # Reviews of 56ba1c7 and f5ff6e3: the fan follows the hero and her facing
+    # after a tick is not the shot. Over these eight headings a blind walk
+    # east takes 6, 24, 21 and 26 hits; f5ff6e3 took 50, 28, 13 and 2.
+    hits = [_run_meg_volley(HeuristicPolicy(), _meg_ring(distance, heading))[0]
+            for heading in range(0, 360, 45)]
+    assert sum(hits) <= 8, hits
+
+
+def _even(first, dt=0.1, hitch_after=None, hitch=0.0, idle=True):
+    """Decision times from her pose onset: one idle decision, then an even
+    cadence from `first`, with one decision lengthened by `hitch`."""
+    times, t, index = [first - dt] if idle else [], first, 0
+    while t < 0.5 + 15 * 0.25 + 2.6:
+        times.append(round(t, 6))
+        t += dt + (hitch if index == hitch_after else 0.0)
+        index += 1
+    return times
+
+
+def _jittered(rng, first, dt, jitter):
+    times, t = [first - dt], first
+    while t < 0.5 + 15 * 0.25 + 2.6:
+        times.append(round(t, 6))
+        t += dt + rng.choice((-jitter, 0.0, jitter))
+    return times
+
+
+def _run_meg_two_volleys(policy, obs, first_dt, second_dt, phase=0.05, frame_seconds=0.05):
+    """A volley at `first_dt` per decision, then one at `second_dt` in the
+    same room (the decision length changes between volleys)."""
+    _run_meg_volley(policy, obs, times=_even(phase, first_dt), frame_seconds=frame_seconds)
+    obs["enemies"][0]["angle"] = _meg_bearing(obs["enemies"][0], obs["hero"])
+    return _run_meg_volley(policy, obs, times=_even(phase, second_dt), frame_seconds=frame_seconds,
+                           elapsed_first=round(second_dt / frame_seconds))
+
+
+def _meg_case(case, rng):
+    """Keyword arguments for one scene of a named beam case (handoff 041)."""
+    kind, *args = case
+    if kind == "even":  # even cadence, random phase, idle first
+        dt, = args
+        return {"times": _even(rng.uniform(0, dt), dt)}
+    if kind == "single":  # one charge sample at 0.3 s per decision
+        return {"times": _even(rng.uniform(0.2, 0.3), 0.3)}
+    if kind == "jitter":
+        dt, jitter = args
+        return {"times": _jittered(rng, rng.uniform(0, dt), dt, jitter)}
+    if kind == "times":
+        times, missing = args
+        return {"times": times, "missing": missing}
+    if kind == "two":
+        return {"two": args}
+    if kind == "frames":  # random phase, `count` bridge frames of `seconds` per decision
+        seconds, count = args
+        dt = seconds * count
+        return {"times": _even(rng.uniform(0, dt), dt), "frame_seconds": seconds}
+    raise ValueError(kind)
+
+
+# Every case raised in the reviews of 041, by name: (case, scene limit).
+MEG_CASES = {
+    "0.1 s, random phase": ("even", 0.1),
+    "0.15 s, random phase": ("even", 0.15),
+    "0.2 s, random phase": ("even", 0.2),
+    "0.3 s, random phase": ("even", 0.3),
+    "0.35 s, random phase": ("even", 0.35),
+    "0.4 s, random phase": ("even", 0.4),
+    "0.3 s, single charge sample": ("single",),
+    "0.15 +- 0.05 s jitter": ("jitter", 0.15, 0.05),
+    "0.1 +- 0.05 s jitter": ("jitter", 0.1, 0.05),
+    "0.1 s, 0.35 s gap before the only sample": ("times", [-0.3, 0.4] + _even(0.5, idle=False), ()),
+    "0.1 s, only sample at 0.45 after a 0.5 s gap": ("times", [-0.05, 0.45] + _even(0.55, idle=False), ()),
+    "0.1 s, sample at 0.1 then a 0.4 s gap": ("times", [-0.05, 0.1] + _even(0.5, idle=False), ()),
+    "0.1 s, 0.3 s decision after two samples": ("times", _even(0.0, hitch_after=1, hitch=0.2), ()),
+    "0.1 s, sample at age 0 then a 0.55 s gap": ("times", [-0.1, 0.0] + _even(0.55, idle=False), ()),
+    "0.1 s, Meg missing before the only sample": ("times", [-0.05, 0.05] + _even(0.55, idle=False), {0}),
+    "0.1 s, Meg missing at 0.15": ("times", _even(0.05), {2}),
+    "0.1 s, Meg missing at 0.25": ("times", _even(0.05), {3}),
+    "0.1 s then 0.2 s volleys": ("two", 0.1, 0.2),
+    "0.1 s then 0.3 s volleys": ("two", 0.1, 0.3),
+    "0.1 s, Meg missing during firing": ("times", _even(0.05), {9, 10}),
+    "2 frames of 0.0515 s, random phase": ("frames", 0.0515, 2),
+    "2 frames of 0.0525 s, random phase": ("frames", 0.0525, 2),
+    "2 frames at a 75 ms bridge interval": ("frames", 0.075, 2),
+    "4 frames of 0.0525 s, random phase": ("frames", 0.0525, 4),
+}
+
+
+def meg_case_hits(policy_type, name, distances=(250, 600, 900), headings=range(0, 360, 45), seed=41,
+                  frame_seconds=None):
+    """Total beam hits of a named case over its scenes. `frame_seconds`
+    sets the bridge frame length where the case does not."""
+    rng = random.Random(seed)
+    total = 0
+    for distance in distances:
+        for heading in headings:
+            kwargs = _meg_case(MEG_CASES[name], rng)
+            if frame_seconds is not None:
+                kwargs.setdefault("frame_seconds", frame_seconds)
+            obs = _meg_ring(distance, heading)
+            if "two" in kwargs:
+                total += _run_meg_two_volleys(policy_type(), obs, *kwargs["two"],
+                                              frame_seconds=kwargs.get("frame_seconds", 0.05))[0]
+            else:
+                total += _run_meg_volley(policy_type(), obs, **kwargs)[0]
+    return total
+
+
+# Limits on hits over the 24 scenes (250, 600 and 900 units, 8 headings),
+# at or just above this policy's and never above b8a0d24's in the 0.1 s
+# cases. Each comment gives b8a0d24 / 172a2b0 / 10b1b6d / this policy / a
+# blind walk east; `python tests/offline_meg_synthetic.py --scenes test`
+# prints the full table.
+MEG_LIMITS = {
+    "0.1 s, random phase": 12,  # 8 / 8 / 8 / 8 / 45
+    "0.15 s, random phase": 18,  # 13 / 13 / 13 / 13 / 41
+    "0.2 s, random phase": 16,  # 11 / 11 / 11 / 11 / 36
+    "0.3 s, random phase": 34,  # 68 / 22 / 30 / 30 / 38
+    "0.35 s, random phase": 36,  # 110 / 43 / 31 / 31 / 24
+    "0.4 s, random phase": 46,  # 93 / 80 / 42 / 42 / 23
+    "0.3 s, single charge sample": 31,  # 139 / 24 / 27 / 27 / 35
+    "0.15 +- 0.05 s jitter": 30,  # 39 / 60 / 25 / 25 / 38
+    "0.1 +- 0.05 s jitter": 24,  # 113 / 95 / 26 / 19 / 44
+    "0.1 s, 0.35 s gap before the only sample": 22,  # 22 / 22 / 13 / 18 / 32
+    "0.1 s, only sample at 0.45 after a 0.5 s gap": 24,  # 24 / 24 / 4 / 20 / 44
+    "0.1 s, sample at 0.1 then a 0.4 s gap": 8,  # 40 / 1 / 29 / 4 / 39
+    "0.1 s, 0.3 s decision after two samples": 36,  # 241 / 31 / 31 / 31 / 42
+    "0.1 s, sample at age 0 then a 0.55 s gap": 8,  # 60 / 310 / 47 / 4 / 33
+    "0.1 s, Meg missing before the only sample": 16,  # 30 / 235 / 6 / 12 / 34
+    "0.1 s, Meg missing at 0.15": 8,  # 68 / 5 / 5 / 5 / 44
+    "0.1 s, Meg missing at 0.25": 9,  # 69 / 5 / 6 / 6 / 44
+    "0.1 s then 0.2 s volleys": 16,  # 15 / 106 / 12 / 12 / 0 (second volley)
+    "0.1 s then 0.3 s volleys": 40,  # 70 / 169 / 34 / 34 / 0 (second volley)
+    "0.1 s, Meg missing during firing": 15,  # 324 / 324 / 12 / 11 / 44
+    "2 frames of 0.0515 s, random phase": 15,  # 10 / 21 / 29 / 11 / 48
+    "2 frames of 0.0525 s, random phase": 15,  # 15 / 10 / 11 / 11 / 45
+    "2 frames at a 75 ms bridge interval": 18,  # 13 / 13 / 75 / 13 / 41
+    "4 frames of 0.0525 s, random phase": 24,  # 20 / 20 / 20 / 19 / 42
+}
+
+
+@pytest.mark.parametrize("name", list(MEG_CASES))
+def test_meg_beam_is_dodged_in_every_reviewed_case(name):
+    # Reviews of b8a0d24, c8116bc and 172a2b0: every estimate of the decision
+    # length from her pose ages failed some case (one long decision, a missed
+    # observation, a zero-age sample, a cadence change, jitter). The clock now
+    # follows the bridge frames the env passes as elapsed_frames.
+    assert meg_case_hits(HeuristicPolicy, name) <= MEG_LIMITS[name]
+
+
+def test_an_early_long_decision_does_not_stretch_the_walk():
+    # Review of 10b1b6d: one 8-frame decision early in a room made the upper
+    # median 0.4 s, so the next walk check was about 216 units, in every
+    # ranged fight. A lasting slowdown still takes over.
+    policy = HeuristicPolicy()
+    obs = scene((500, 0))
+    obs["room"] = {"name": "A_Combat01", "depth": 2, "combat": True}
+    obs["enemies"][0].update(id=2, name="LightRangedElite", angle=180)
+    for elapsed in (None, 8, 2):
+        obs.pop("elapsed_frames", None)
+        if elapsed is not None:
+            obs["elapsed_frames"] = elapsed
+        policy.act(obs)
+    assert policy._decision_seconds == pytest.approx(0.1)
+    for _ in range(2):
+        obs["elapsed_frames"] = 6
+        policy.act(obs)
+    assert policy._decision_seconds == pytest.approx(0.3)
+
+
+@pytest.mark.parametrize(("seconds", "frames"), [(0.0515, 2), (0.0525, 2), (0.075, 2), (0.0525, 4)])
+def test_seconds_per_frame_are_calibrated_from_pose_ages(seconds, frames):
+    # Review of 10b1b6d: a bridge frame is one wait(Interval), which ends on
+    # the first render frame after it (live032: 0.0514-0.0525 s), and the
+    # interval can be changed. Pose ages give the ratio directly.
+    policy = HeuristicPolicy()
+    obs = scene((500, 0))
+    witch = obs["enemies"][0]
+    witch.update(id=2, name="LightRangedElite", angle=180)
+    for step in range(6):
+        if step:
+            obs["elapsed_frames"] = frames
+        witch["windup"] = {"name": "EnemyWretchCasterAttackCharge", "ago": round(0.03 + step * frames * seconds, 2)}
+        policy.act(obs)
+    assert policy.frame_seconds == pytest.approx(seconds, abs=0.0015)
+    policy.reset()  # a new room keeps the calibration
+    assert policy.frame_seconds == pytest.approx(seconds, abs=0.0015)
+
+
+def test_meg_lanes_stay_while_she_is_missing_during_firing():
+    # Review of 10b1b6d: one observation without Meg dropped every lane of
+    # the shots already in flight, and the hero walked into one.
+    policy = HeuristicPolicy()
+    obs = _meg_ring(600, 0)
+    _run_meg_volley(policy, obs, times=_even(0.05)[:12])  # through the fourth tick
+    lanes, _ = policy._meg_lanes({"room": obs.get("room")}, [], (obs["hero"]["x"], obs["hero"]["y"]))
+    assert lanes
+
+
+def test_meg_one_long_decision_does_not_stretch_the_walk():
+    # Review of c8116bc: a one-off long decision must not size the walk
+    # against every ranged threat; a lasting slowdown does within three.
+    policy = HeuristicPolicy()
+    _run_meg_volley(policy, _meg_ring(400, 0), times=_even(0.0, hitch_after=1, hitch=0.4))
+    assert policy._decision_seconds == pytest.approx(0.1)
+    _run_meg_volley(policy, _meg_ring(400, 0), times=_even(0.0, 0.3)[:4], elapsed_first=6)
+    assert policy._decision_seconds == pytest.approx(0.3)
+
+
+def test_meg_decision_length_does_not_carry_into_the_next_room():
+    # Review of b8a0d24: after Meg at 0.3 s, a Witch fight at 0.1 s kept the
+    # 213-unit walk guard instead of 105.
+    policy = HeuristicPolicy()
+    obs = _meg_ring(400, 0)
+    obs["room"] = {"name": "A_Boss01", "depth": 10, "combat": True}
+    _run_meg_volley(policy, obs, dt=0.3)
+    assert policy._decision_seconds > 0.25
+    obs["enemies"][0]["windup"] = None
+    policy.act(obs)
+    assert policy._decision_seconds > 0.25  # same room: the measurement stands
+    witch = scene((500, 0))
+    witch["room"] = {"name": "A_PostBoss01", "depth": 11, "combat": True}
+    witch["enemies"][0].update(id=2, name="LightRangedElite", angle=180,
+                               windup={"name": "EnemyWretchCasterAttackCharge", "ago": 0.1})
+    policy.act(witch)
+    assert policy._decision_seconds == pytest.approx(0.1)
+
+
+def test_meg_beam_without_frames_assumes_the_full_speed_step():
+    # Fallback for a raw_obs without elapsed_frames (old logs, the first
+    # decision of an episode): 0.1 s per decision, as before round 3.
+    hits = sum(_run_meg_volley(HeuristicPolicy(), _meg_ring(distance, heading), frames=False)[0]
+               for distance in (250, 600, 900) for heading in range(0, 360, 45))
+    assert hits <= 10
+
+
+def test_swings_at_rooted_meg_between_her_beam_ticks():
+    # She is rooted while firing (RootOwnerWhileFiring): swing from the gaps
+    # in melee range without standing in the next re-aimed fan.
+    hits = presses = 0
+    for heading in range(0, 360, 45):
+        h, p = _run_meg_volley(HeuristicPolicy(), _meg_ring(200, heading), root=3)
+        hits += h
+        presses += p
+    assert presses >= 30
+    assert hits <= 2 * 8
+
+
+def test_meg_beam_and_witch_leave_both_lanes_after_a_blocked_step():
+    obs = scene((1500, 0), (0, 500))
+    meg, witch = obs["enemies"]
+    meg.update(id=1, name="Harpy", boss=True, angle=145)
+    witch.update(id=2, name="LightRangedElite", angle=90)
+    moves = []
+
+    def witch_cue(t):
+        if t < 0.15:
+            witch["windup"] = {"name": "EnemyWretchCasterAttackCharge", "ago": 0.3 + t}
+        else:
+            witch["windup"] = None
+            witch["firedAgo"] = t - 0.2
+            if t < 1.0:
+                assert abs(obs["hero"]["x"] - witch["x"]) > 27.5
+
+    hits, _ = _run_meg_volley(HeuristicPolicy(), obs, start_ago=0.3, before=lambda t: witch_cue(t - 0.3),
+                              blocked=1, moves=moves)
+    assert moves[0] != moves[1]  # the blocked first step is not repeated
+    assert hits == 0  # and Meg's re-aimed fans miss while the Witch lane is kept
+
+
+def test_meg_lunge_can_be_punished_off_the_locked_lane():
+    obs = scene((200, 0))
+    meg = obs["enemies"][0]
+    meg.update(id=1, name="Harpy", boss=True, angle=130)
+    policy = HeuristicPolicy()
+    buttons = []
+    for age in (0.45, 0.55, 0.65, 0.75, None, None, None):
+        meg["windup"] = None if age is None else {"name": "FuryLungeCharge", "ago": age}
+        action = policy.act(obs)
+        buttons.append(action[1])
+        _apply_ranged_move(obs, action)
+    assert DASH not in buttons
+    assert buttons.count(ATTACK) >= 2
+
+
+def _lunge_box(obs, origin, angle):
+    """Hero position in HarpyLunge's frame: along her facing, and across it
+    on the +Y side of the offset hitbox (EnemyProjectiles.sjson:6327)."""
+    dx, dy = obs["hero"]["x"] - origin[0], obs["hero"]["y"] - origin[1]
+    axis = math.radians(angle)
+    return dx * math.cos(axis) - dy * math.sin(axis), dx * math.sin(axis) + dy * math.cos(axis)
+
+
+def _in_lunge_box(obs, origin, angle):
+    along, across = _lunge_box(obs, origin, angle)
+    return -78 <= along <= 875 and -75 <= across <= 200
+
+
+@pytest.mark.parametrize("across", [100, 170, -60])
+def test_meg_lunge_leaves_the_offset_hitbox(across):
+    # Live032: 14 of 18 matched lunge hits were 98-184 units off the lane
+    # centre, all on the +Y side; a symmetric 55-unit lane missed them.
+    angle = 180.0
+    obs = scene()
+    axis = math.radians(angle)
+    along = 450
+    meg = {"id": 1, "name": "Harpy", "boss": True, "angle": angle}
+    meg["x"] = 100 - along * math.cos(axis) - across * math.sin(axis)
+    meg["y"] = 200 + along * math.sin(axis) - across * math.cos(axis)
+    obs["enemies"] = [meg]
+    origin = meg["x"], meg["y"]
+    assert _in_lunge_box(obs, origin, angle)
+    policy = HeuristicPolicy()
+    for step in range(12):
+        t = step / 10
+        meg["windup"] = {"name": "FuryLungeCharge", "ago": t} if t < 0.82 else None
+        _apply_ranged_move(obs, policy.act(obs))
+        if 0.82 <= t <= 1.12:
+            assert not _in_lunge_box(obs, origin, angle), (t, _lunge_box(obs, origin, angle))
+
+
+@pytest.mark.parametrize("dt", [0.1, 0.2, 0.3])
+def test_meg_lunge_lane_stays_guarded_after_an_early_last_charge_sample(dt):
+    # Review of 56ba1c7: with only an early sample of the charge (slow
+    # decisions or a faster game), the lane must last through the release
+    # in game time. Here the hero is beside the box and Meg is in reach.
+    angle = 270.0  # facing south (+y)
+    obs = scene()
+    meg = {"id": 1, "name": "Harpy", "boss": True, "angle": angle, "x": 100 - 120, "y": 200 - 300}
+    obs["enemies"] = [meg]
+    origin = meg["x"], meg["y"]
+    assert not _in_lunge_box(obs, origin, angle)
+    policy = HeuristicPolicy()
+    t = 0.3
+    meg["windup"] = {"name": "FuryLungeCharge", "ago": 0.2}
+    policy.act(obs)
+    meg["windup"] = {"name": "FuryLungeCharge", "ago": 0.2 + dt}
+    obs["elapsed_frames"] = round(dt / 0.05)  # every later decision, as the env adds it
+    while t < 1.2:
+        _apply_ranged_move(obs, policy.act(obs), stride=540 * dt)
+        meg["windup"] = None  # the next sample is after the charge
+        if t + dt >= 0.82:
+            assert not _in_lunge_box(obs, origin, angle), (t, _lunge_box(obs, origin, angle))
+        t += dt
+
+
+def _run_meg_lunge(policy, obs, dt):
+    """Closed loop over one lunge aimed at the hero: the charge pose for
+    0.82 s, then she travels 700 units at 3000 units/s. True when the
+    hero's swept walk enters the offset box during the release."""
+    meg, hero = obs["enemies"][0], obs["hero"]
+    angle = meg["angle"]
+    origin = meg["x"], meg["y"]
+    axis = math.radians(angle)
+    t, inside = 0.0, False
+    while t < 2.0:
+        if t > 0:
+            obs["elapsed_frames"] = round(dt / 0.05)  # as the env adds it
+        meg["windup"] = {"name": "FuryLungeCharge", "ago": round(t, 3)} if t < 0.82 else None
+        if 0.82 <= t < 1.12:
+            reach = min(700.0, (t - 0.82 + dt) * 3000)
+            meg["x"], meg["y"] = origin[0] + reach * math.cos(axis), origin[1] - reach * math.sin(axis)
+        start = hero["x"], hero["y"]
+        _apply_ranged_move(obs, policy.act(obs), stride=540 * dt)
+        if 0.82 <= t < 1.12 + 1e-9:
+            for f in (0.0, 0.5, 1.0):
+                probe = {"hero": {"x": start[0] + f * (hero["x"] - start[0]),
+                                  "y": start[1] + f * (hero["y"] - start[1])}}
+                inside |= _in_lunge_box(probe, origin, angle)
+        t += dt
+    return inside
+
+
+@pytest.mark.parametrize("dt", [0.2, 0.3])
+def test_meg_lunge_box_is_kept_clear_with_slow_decisions(dt):
+    # Review of f5ff6e3: at 0.3 s per decision a 162-unit walk crossed the
+    # box past the 105-unit guard (18 of 60 scenes). The walk and its guard
+    # now follow the measured decision length.
+    entered = [(distance, heading) for distance in (150, 250, 400, 600) for heading in range(0, 360, 30)
+               if _run_meg_lunge(HeuristicPolicy(), _meg_ring(distance, heading), dt)]
+    assert not entered
+
+
+def test_meg_lunge_lane_is_released_after_the_release_window():
+    # Review of f5ff6e3: the lane did not count down while the pose showed,
+    # so it lasted to about 1.9 s and spent dashes on a phantom lane.
+    obs = _meg_ring(600, 0)
+    policy = HeuristicPolicy()
+    held = []
+    t = 0.0
+    while t < 1.6:
+        obs["enemies"][0]["windup"] = {"name": "FuryLungeCharge", "ago": round(t, 3)} if t < 0.82 else None
+        policy.act(obs)
+        held.append((round(t, 1), policy._meg_lunge is not None))
+        t += 0.1
+    assert all(on for when, on in held if when <= 1.1), held
+    assert not any(on for when, on in held if when >= 1.2), held
 
 
 def _stone_clearance(obs):

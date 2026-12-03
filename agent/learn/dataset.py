@@ -92,7 +92,9 @@ def build_dataset(
                 if last_decision is not None and frame < last_decision + frames_per_step:
                     continue
                 observations.append(encoder.encode(visible, frame))
-                action = teacher.act(visible)
+                # As the env does, pass the frames since the previous decision.
+                elapsed = {} if last_decision is None else {"elapsed_frames": frame - last_decision}
+                action = teacher.act({**visible, **elapsed})
                 encoder.record_action(action)
                 actions.append(action)
                 episode_ids.append(len(episodes) - 1)

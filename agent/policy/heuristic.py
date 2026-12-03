@@ -2,7 +2,7 @@
 
 import math
 from collections import Counter, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -74,6 +74,19 @@ _ELITE_BOMBER = "BloodlessGrenadierElite"
 _SPLITTER_WINDOW = 4.25
 _SPLITTER_REANCHOR = 0.3
 _DECISION_GAME_SECONDS = 0.1
+# A bridge frame is one wait(Interval) in mod/AgentBridge.lua: 0.05 s by
+# default, but each wait ends on the first render frame after it (live032:
+# 0.0514-0.0525 s) and the interval can be changed. Seconds per frame are
+# calibrated from visible pose ages (see _observe_frame), seeded here and
+# clamped to a plausible range.
+_FRAME_SECONDS = 0.05
+_FRAME_SECONDS_RANGE = (0.04, 0.1)
+_CALIBRATION_MIN_FRAMES = 2  # pose ages are rounded to 0.01 s
+_CALIBRATION_HISTORY = 20  # recent pose spans pooled into the estimate
+# The walk is sized from the lower median of the last few decision lengths,
+# so one or two long decisions do not stretch it and a lasting slowdown
+# does within three.
+_DECISION_HISTORY = 5
 _SPLITTER_CLEARANCE = 50.0
 _SPLITTER_REACH = 3000.0
 # The bridge reports generic fire and omits the idle animation used by the
@@ -101,10 +114,45 @@ _LOB_CHARGE = "Enemy_BloodlessGrenadierAttack_Charge"
 _LOB_CHARGE_MEMORY = 1.0
 
 # Meg's beam (WeaponData.lua HarpyBeam): FuryBeamCharge for 0.5 s, then five
-# beams 35 degrees apart for 15 ticks, turning after the hero; range 1200.
+# projectiles 35 degrees apart for 15 ticks, turning after the hero.
 # Live 2026-11-28 it did 64 of 77 damage in the second Meg fight.
 _BEAM_CUES = {"FuryBeamCharge"}
-_BEAM_REACH = 1200
+_BEAM_REACH = 2000
+_MEG_BEAM_MARGIN = 45.0  # projectile half-width 14 plus the hero's footprint
+# Game/Weapons/EnemyWeapons.sjson HarpyBeam and EnemyProjectiles.sjson
+# HarpyBeam: BarrelLength 90, Speed 800, Spread 5 degrees (taken as +-2.5).
+# WeaponData.lua HarpyBeam AIData: PreAttackDuration 0.5, FireTicks 15,
+# FireCooldown 0.25, AIAngleTowardsPlayerWhileFiring (EnemyAI.lua:2380):
+# every tick re-aims the five-projectile fan at the hero.
+_MEG_BEAM_CHARGE = 0.5
+_MEG_BEAM_TICKS = 15
+_MEG_BEAM_INTERVAL = 0.25
+_MEG_BEAM_BARREL = 90.0
+_MEG_BEAM_SPEED = 800.0
+_MEG_BEAM_SPREAD = math.tan(math.radians(2.5))
+# Pad the far end of each projectile's travel for the frame quantisation
+# of the clock and the game's own tick timing.
+_MEG_BEAM_CLOCK_SLACK = 1.3
+# She keeps turning towards the hero between ticks, so her facing after a
+# tick is off the shot by up to 17 degrees (live032: median 5, p90 14,
+# modulo the 35-degree spokes). In live032 each shot lay between her facings
+# at the samples either side of it, so score that wedge.
+_MEG_BEAM_TURN = 30.0
+_HERO_SPEED = 540.0  # Game/Units/PlayerUnits.sjson
+_MEG_LUNGE_CUE = "FuryLungeCharge"
+_MEG_LUNGE_CHARGE = 0.82
+# Game seconds after the 0.82 s charge: 700 units at 3000/s is about 0.23 s,
+# and the 0.2 s fuse ends inside that. In live032 the launch came 0.81-0.83 s
+# after the charge started (p90 of 141), and lunge hits showed up 0.03-0.23 s
+# after launch by shot age (20 hits). 0.35 s covers both, with half a
+# decision to spare for the step that starts just before the end.
+_MEG_LUNGE_RELEASE = 0.35
+# HarpyLunge (EnemyProjectiles.sjson:6327) is attached to Meg with an offset
+# box: X -30 to 125 along her facing, Y -50 to 150 across it. Live032 lunge
+# hits sat 34-184 units on the positive side of the (sin, cos) normal used by
+# _RangedZone, so +Y is that side. Pad by the hero's 24-48 unit footprint.
+_MEG_LUNGE_ALONG = (-78.0, 875.0)
+_MEG_LUNGE_ACROSS = (-75.0, 200.0)
 _BEAM_DASH_THROUGH = 280  # a dash this close ends past her
 # The pose ends when the volleys start: 15 volleys 0.25 s apart, each
 # re-aimed at the hero (EnemyAI.lua), so keep circling her for about 4 s
@@ -319,6 +367,7 @@ class _RangedZone:
     spread: float = 0.0
     y_scale: float = 1.0
     forward_reach: float | None = None
+    near: float = 0.0  # with forward_reach: the along range starts here, not at the origin
 
     def clearance(self, start, end):
         """Minimum clearance along a step, in units of the hazard margin."""
@@ -332,7 +381,7 @@ class _RangedZone:
             a, b = ax * nx + ay * ny, bx * nx + by * ny
             if self.forward_reach is not None:
                 along_start, along_end = ax * ny - ay * nx, bx * ny - by * nx
-                lo, hi = -self.margin, self.forward_reach + self.margin
+                lo, hi = self.near - self.margin, self.forward_reach + self.margin
                 if max(along_start, along_end) < lo or min(along_start, along_end) > hi:
                     continue
                 if along_end != along_start:
@@ -353,6 +402,50 @@ class _TimedRangedZone:
     zone: _RangedZone
     elapsed: float
     age: float
+
+
+def _meg_lunge_zone(origin, axis):
+    """Meg's offset lunge box as a symmetric lane around a shifted line."""
+    forward = math.cos(axis), -math.sin(axis)
+    normal = math.sin(axis), math.cos(axis)
+    (back, front), (left, right) = _MEG_LUNGE_ALONG, _MEG_LUNGE_ACROSS
+    margin = (right - left) / 2
+    centre = (left + right) / 2
+    start = back + margin  # _RangedZone pads the along range by the margin
+    shifted = (origin[0] + forward[0] * start + normal[0] * centre,
+               origin[1] + forward[1] * start + normal[1] * centre)
+    return _RangedZone(shifted, margin, (normal,), forward_reach=front - margin - start)
+
+
+@dataclass
+class _MegVolley:
+    """Meg's beam fans reconstructed from her pose timing and facing."""
+    origin: tuple[float, float]
+    first: float
+    fired: int = 0
+    shots: list = field(default_factory=list)
+
+    def tick(self, index):
+        return self.first + index * _MEG_BEAM_INTERVAL
+
+    def lanes(self, now, step):
+        """Where each fired projectile can be over the next decision: a
+        wedge between the facings that bound the shot, widened by the
+        spread, between the near and far ends of its travel."""
+        zones = []
+        for fired, low, high in self.shots:
+            age = now - fired
+            near = _MEG_BEAM_BARREL + _MEG_BEAM_SPEED * age
+            far = _MEG_BEAM_BARREL + _MEG_BEAM_SPEED * (age * _MEG_BEAM_CLOCK_SLACK + step)
+            if near > _BEAM_REACH:
+                continue
+            centre, half = (low + high) / 2, (high - low) / 2
+            spread = math.tan(half) + _MEG_BEAM_SPREAD
+            for spoke in range(-2, 3):
+                ray = centre + math.radians(35 * spoke)
+                zones.append(_RangedZone(self.origin, _MEG_BEAM_MARGIN, ((math.sin(ray), math.cos(ray)),),
+                                         spread=spread, forward_reach=far, near=near))
+        return zones
 
 
 
@@ -393,8 +486,15 @@ def gap_step_clear(grid, start, end):
 class HeuristicPolicy:
     def __init__(self, config: HeuristicConfig | None = None, *, infer_stalls: bool = True) -> None:
         self.config = config or HeuristicConfig()
+        # Seconds per bridge frame depend on the machine, the game speed and
+        # the bridge interval, not the room, so the calibration outlives
+        # reset() (called for every room).
+        self._frame_spans: deque[tuple[float, int]] = deque(maxlen=_CALIBRATION_HISTORY)
+        self._pose_spans: dict = {}  # pose -> (name, first age, frame count at it, last age, frames)
+        self._frame_count = 0
+        self.frame_seconds = _FRAME_SECONDS
         # Wall inference compares this policy's last movement with the hero's
-        # motion; off when replaying logs another policy produced.
+        # motion; turn it off when replay motion does not follow our choices.
         self.infer_stalls = infer_stalls
         self.reset()
 
@@ -426,6 +526,17 @@ class HeuristicPolicy:
         self._walk_cue: tuple | None = None
         self._bolt_origins: dict = {}
         self._beam_left = 0
+        # Game time from the bridge frame, and the recent decision lengths
+        # in this room (see _observe_frame).
+        self._game_now = 0.0
+        self._frame_room: tuple | None = None
+        self._decision_steps: deque[float] = deque(maxlen=_DECISION_HISTORY)
+        self._decision_seconds = _DECISION_GAME_SECONDS
+        self._meg_before: tuple[float, ...] = ()
+        self._meg_volley: _MegVolley | None = None
+        self._meg_lunge: tuple[_RangedZone, float] | None = None  # lane and the game time it ends
+        self._meg_source: tuple | None = None
+        self._meg_origin: tuple[float, float] | None = None
         self._witch_charges: dict[tuple, _TimedRangedZone] = {}
         self._joint_beams: dict[tuple, _TimedRangedZone] = {}
         self._witch_ages: dict[tuple, float] = {}
@@ -465,6 +576,71 @@ class HeuristicPolicy:
         self._piercing_wave = False
         self.approach_pulse = False
         self.reflex_movement = False  # the wrapper yields movement when a reflex is active
+
+    def _observe_frame(self, raw_obs: dict) -> None:
+        """Game time from `elapsed_frames`, the bridge frames since the last
+        decision that the env adds to raw_obs after a step (elapsed game
+        time, which the v4 encoder also takes; not a hidden timer).
+
+        A frame is not exactly 0.05 s (review of 10b1b6d), so seconds per
+        frame are calibrated from visible pose ages, which advance over the
+        same interval as the frames, so a hitch cannot bias them (see
+        _calibrate).
+        Without frames (the first decision of an episode, old logs,
+        scripted tests) a decision counts as 0.1 s, the normal-speed step
+        that every version before round 3 assumed. Decision lengths for the
+        walk are kept per room."""
+        room = _room_visit(raw_obs)
+        if room != self._frame_room:
+            self._frame_room = room
+            self._decision_steps.clear()
+        elapsed = raw_obs.get("elapsed_frames")
+        framed = type(elapsed) is int and elapsed >= 0
+        if framed:
+            self._frame_count += elapsed
+        self._calibrate(raw_obs, room, framed)
+        if framed:
+            seconds = elapsed * self.frame_seconds
+            if seconds > 0:
+                self._decision_steps.append(seconds)
+        else:
+            seconds = _DECISION_GAME_SECONDS
+        self._game_now += seconds
+        steps = sorted(self._decision_steps)
+        self._decision_seconds = (max(_DECISION_GAME_SECONDS, steps[(len(steps) - 1) // 2]) if steps
+                                  else _DECISION_GAME_SECONDS)
+
+    def _calibrate(self, raw_obs: dict, room: tuple, framed: bool) -> None:
+        """Seconds per frame from each visible pose's whole run of samples:
+        its age advance over the frames between its first and latest
+        sample, which keeps the 0.01 s rounding of pose ages small. The
+        estimate pools recent runs (total age over total frames)."""
+        low, high = _FRAME_SECONDS_RANGE
+        spans = {}
+        if framed:
+            for enemy in raw_obs.get("enemies") or []:
+                windup = enemy.get("windup") or {}
+                age = windup.get("ago")
+                if not (windup.get("name") and enemy.get("id") is not None and isinstance(age, (int, float))):
+                    continue
+                key, age = (room, enemy["id"]), float(age)
+                run = self._pose_spans.get(key)
+                if run is not None and run[0] == windup["name"] and age > run[3]:
+                    frames = self._frame_count - run[2]
+                    if low * frames <= age - run[1] <= high * frames:
+                        spans[key] = (run[0], run[1], run[2], age, frames)
+                        continue
+                spans[key] = (windup["name"], age, self._frame_count, age, 0)
+        # A run ends when its pose is no longer seen at the next decision.
+        for key, run in self._pose_spans.items():
+            if spans.get(key, (None, None, None))[:3] != run[:3] and run[4] >= _CALIBRATION_MIN_FRAMES:
+                self._frame_spans.append((run[3] - run[1], run[4]))
+        self._pose_spans = spans
+        runs = [*self._frame_spans, *((run[3] - run[1], run[4]) for run in spans.values()
+                                       if run[4] >= _CALIBRATION_MIN_FRAMES)]
+        frames = sum(count for _, count in runs)
+        if frames:
+            self.frame_seconds = min(high, max(low, sum(age for age, _ in runs) / frames))
 
     def movement_allowed(self, move: int) -> bool:
         """Whether a wrapper (Unstick) may send this movement instead: false
@@ -577,6 +753,7 @@ class HeuristicPolicy:
         if "traits" in hud:
             self._piercing_wave = any(trait.get("name") == "SwordThrustWaveTrait" for trait in hud["traits"])
 
+        self._observe_frame(raw_obs)
         position = unit_position(hero)
         self._observe_motion(raw_obs, position)
         self._observe_sidestep(position)
@@ -867,6 +1044,111 @@ class HeuristicPolicy:
         return ([s for s in sectors if s + 1 not in self._failed_moves]
                 + [s for s in sectors if s + 1 in self._failed_moves])
 
+    def _meg_lanes(self, obs, targets, position):
+        """Contested lanes from Meg's visible attack pose and facing.
+
+        The lunge is locked to her facing when the charge starts. The beam
+        fan is re-aimed at the hero on every tick, so lanes come from the
+        projectiles already fired (her facing at each tick), plus the line
+        through the hero just before the next tick. Meg is rooted while
+        firing, so between ticks the usual approach and swing still run when
+        the hero is clear of every lane. Returns the lanes and whether a
+        release dash is allowed.
+        """
+        room = _room_visit(obs)
+        meg = next((row[3] for row in targets if row[3].get("name") == "Harpy"), None)
+        key = (room, meg.get("id")) if meg is not None else None
+        if (key is not None or room != (self._meg_source or (None,))[0]) and key != self._meg_source:
+            # A new Meg or a new room. A single observation without her keeps
+            # the volley: its shots are still in flight (review of c8116bc).
+            self._meg_source = key
+            self._meg_volley = None
+            self._meg_lunge = None
+            self._meg_before = ()
+            self._beam_left = 0
+        if position is None:
+            return [], False
+        if meg is None or meg.get("angle") is None:
+            if self._meg_volley is None and self._meg_lunge is None:
+                return [], False
+            # She is missing from this observation but rooted while firing
+            # and turning to face the hero: keep scoring the shots already
+            # reconstructed, and the ticks still due, from where she was
+            # (review of 10b1b6d).
+            cue, ago = None, 0.0
+            origin = self._meg_volley.origin if self._meg_volley is not None else self._meg_origin
+            axis = math.atan2(-(position[1] - origin[1]), position[0] - origin[0])
+        else:
+            windup = meg.get("windup") or {}
+            cue = windup.get("name")
+            ago = windup.get("ago") or 0.0
+            origin = unit_position(meg)
+            axis = math.radians(meg["angle"])
+        self._meg_origin = origin
+        # Game time comes from the bridge frames (see _observe_frame), so the
+        # tick clock needs no estimate of the decision length (reviews of
+        # b8a0d24, c8116bc and 172a2b0: every estimate from her pose ages
+        # failed under hitches, missed samples or cadence changes).
+        now = self._game_now
+        step = self._decision_seconds
+
+        volley = self._meg_volley
+        if cue in _BEAM_CUES:
+            first = now + max(0.0, _MEG_BEAM_CHARGE - ago)
+            if volley is None or volley.fired:
+                volley = self._meg_volley = _MegVolley(origin, first)
+            else:
+                volley.first = first
+        elif cue and volley is not None and volley.fired < _MEG_BEAM_TICKS:
+            volley.fired = _MEG_BEAM_TICKS  # a new pose ends the volley; shots stay in flight
+        if volley is not None:
+            bounds = [axis]
+            for angle in self._meg_before:
+                if abs(math.remainder(angle - axis, math.tau)) <= math.radians(_MEG_BEAM_TURN):
+                    bounds.append(axis + math.remainder(angle - axis, math.tau))
+            low, high = min(bounds), max(bounds)
+            while volley.fired < _MEG_BEAM_TICKS and volley.tick(volley.fired) <= now + 1e-9:
+                volley.shots.append((volley.tick(volley.fired), low, high))
+                volley.fired += 1
+            if volley.fired >= _MEG_BEAM_TICKS and all(
+                    _MEG_BEAM_BARREL + _MEG_BEAM_SPEED * (now - fired) > _BEAM_REACH
+                    for fired, _, _ in volley.shots):
+                volley = self._meg_volley = None
+
+        if cue == _MEG_LUNGE_CUE:
+            # Keep the lane for the rest of the charge plus the release, to
+            # a game time fixed from the samples, so a slow decision or a
+            # faster game cannot drop it before the release (review of
+            # 56ba1c7).
+            until = now + max(0.0, _MEG_LUNGE_CHARGE - ago) + _MEG_LUNGE_RELEASE
+            if self._meg_lunge is not None:
+                until = max(until, self._meg_lunge[1])
+            self._meg_lunge = (_meg_lunge_zone(origin, axis), until)
+        elif self._meg_lunge:
+            zone, until = self._meg_lunge
+            self._meg_lunge = (zone, until) if until - now > 1e-9 and not cue else None
+
+        lanes = []
+        if volley is not None:
+            lanes.extend(volley.lanes(now, step))
+            if (volley.fired < _MEG_BEAM_TICKS
+                    and volley.tick(volley.fired) - now <= step + 1e-9):
+                # The next tick aims at wherever the hero is: be moving off
+                # the current line when it fires.
+                dx, dy = position[0] - origin[0], position[1] - origin[1]
+                distance = math.hypot(dx, dy)
+                if distance > 1e-6:
+                    lanes.append(_RangedZone(
+                        origin, _MEG_BEAM_MARGIN + distance * _MEG_BEAM_SPREAD,
+                        ((-dy / distance, dx / distance),), forward_reach=_BEAM_REACH))
+        if self._meg_lunge:
+            lanes.append(self._meg_lunge[0])
+        exposed = any(lane.clearance(position, position) < 1 for lane in lanes)
+        dash = bool(self._meg_lunge or math.dist(position, origin) <= _BEAM_DASH_THROUGH)
+        # Her facing now bounds a tick that fires before the next decision.
+        self._meg_before = (axis,)
+        return lanes, dash and exposed
+
     def _beam_dodge(self, row, windup, name, facing, position, dangers, landing):
         """Meg's beam fan: up close, dash through her once (the fan points
         forward from her and turns after the hero); otherwise, and after the
@@ -913,7 +1195,8 @@ class HeuristicPolicy:
         # hid the beam for the whole volley).
         for row in targets:
             enemy = row[3]
-            if (enemy.get("windup") or {}).get("name") in _BEAM_CUES and row[0] <= _BEAM_REACH:
+            if ((enemy.get("windup") or {}).get("name") in _BEAM_CUES and row[0] <= _BEAM_REACH
+                    and not (enemy.get("name") == "Harpy" and enemy.get("angle") is not None)):
                 self._beam_left = _BEAM_VOLLEY_DECISIONS
                 self._beam_from = (enemy.get("id"), enemy.get("name"))
                 break
@@ -923,6 +1206,9 @@ class HeuristicPolicy:
             name = windup.get("name")
             if enemy.get("name") == "LightRangedElite" and name == _ELITE_WITCH_CHARGE:
                 continue  # the sustained volley reflex also covers the released shots
+            if (enemy.get("name") == "Harpy" and enemy.get("angle") is not None
+                    and (name in _BEAM_CUES or name == _MEG_LUNGE_CUE)):
+                continue  # Meg's aimed lanes are scored with the other ranged threats.
             if name in _BEAM_CUES and distance <= _BEAM_REACH:
                 return self._beam_dodge(row, windup, name, facing, position, dangers, landing), row
             radius = _WHIRL_RADIUS.get(name, 0)
@@ -1485,6 +1771,13 @@ class HeuristicPolicy:
                           or self._lava_view.grid is None or row[3].get("id") not in self._lava_view.grid.lava_ids)]
         zones = [*walkgraph.trap_zones(obs), *lava_zones]
 
+        # A decision can span more than 0.1 s of game time (slow decisions or
+        # a faster game, measured from the bridge frames). Size the walk and its
+        # guard to how far the hero really walks in one decision (review of
+        # f5ff6e3: a 162-unit walk at 0.3 s crossed the lunge box).
+        walk_stride = max(_RANGED_WALK_STRIDE, _HERO_SPEED * self._decision_seconds)
+        walk_guard = walk_stride + COMBAT_GUARD_STEP - _RANGED_WALK_STRIDE
+
         def endpoint(move, stride):
             dx, dy = combat_direction(move - 1)
             return position[0] + dx * stride, position[1] + dy * stride
@@ -1522,8 +1815,16 @@ class HeuristicPolicy:
             return tuple(sorted(min(1.0, gap) for gap in gaps))
 
         damage = self._damage_steps == self.config.recent_damage_steps
-        close_damage = self._damage_steps and targets[0][0] < self.config.dash_range
-        aim = aim_sector(_bearing(targets[0], facing))
+        if targets:
+            close_damage = self._damage_steps and targets[0][0] < self.config.dash_range
+            aim = aim_sector(_bearing(targets[0], facing))
+        else:
+            # Only Meg's lanes, with her missing from this observation: aim
+            # where she was.
+            close_damage = False
+            origin = self._meg_origin or position
+            aim = aim_sector(math.atan2(-(origin[1] - position[1]), origin[0] - position[0])
+                             if origin != position else facing)
         away = (aim + _HALF_TURN) % AIM_SECTORS
         moves = [move for move in range(1, AIM_SECTORS + 1)
                  if terrain_unknown or move not in self._failed_moves]
@@ -1555,10 +1856,10 @@ class HeuristicPolicy:
         def walk_score(move):
             if move not in moves:
                 return None
-            end = endpoint(move, COMBAT_GUARD_STEP)
-            if (terrain_clear(move, COMBAT_GUARD_STEP) and _beam_step_clear(position, end, zones, fuses)
+            end = endpoint(move, walk_guard)
+            if (terrain_clear(move, walk_guard) and _beam_step_clear(position, end, zones, fuses)
                     and (self._lava_view is None or not self._lava_view.intervals(position, end))):
-                return score(endpoint(move, _RANGED_WALK_STRIDE), guard_end=end)
+                return score(endpoint(move, walk_stride), guard_end=end)
             return None
 
         def walk_clear(move):
@@ -1606,10 +1907,10 @@ class HeuristicPolicy:
                         if escape_zone.clearance(end, end) < 1:
                             return False
                     return True
-                end = endpoint(choice, _RANGED_WALK_STRIDE)
+                end = endpoint(choice, walk_stride)
                 initial_gap = escape_zone.clearance(position, position)
                 if initial_gap >= 1:
-                    return escape_zone.clearance(position, endpoint(choice, COMBAT_GUARD_STEP)) >= 1
+                    return escape_zone.clearance(position, endpoint(choice, walk_guard)) >= 1
                 return escape_zone.clearance(end, end) > initial_gap + 1e-9
 
             candidates = [(rank, alignment(choice), choice) for choice in moves
@@ -1744,6 +2045,9 @@ class HeuristicPolicy:
             self._beam_fire_cues = active_cues
 
         ranged, release_dash = self._ranged_threats(position, facing, targets)
+        meg_lanes, meg_dash = self._meg_lanes(obs, targets, position)
+        ranged.extend(meg_lanes)
+        release_dash |= meg_dash
         self._lava_ranged = ranged
 
         def check_reflex(action, *, emergency=False, source=None, escape_zone=None):

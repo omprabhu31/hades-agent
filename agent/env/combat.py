@@ -136,6 +136,18 @@ def _room_changed(before: _Snapshot, after: _Snapshot) -> bool:
     return any(key in old and key in new and old[key] != new[key] for key in ("name", "depth"))
 
 
+def _policy_view(snapshot: _Snapshot, before: _Snapshot | None = None) -> dict:
+    """The visible observation, plus after a step the bridge frames (0.05 s
+    of game time each) since the previous decision. That is elapsed game
+    time, which the history encoder already takes as input; the heuristic
+    times Meg's beam ticks with it (handoff 041). It is a difference, not
+    the absolute frame, so the same steps give the same info."""
+    view = deepcopy(snapshot.visible)
+    if before is not None:
+        view["elapsed_frames"] = max(0, snapshot.frame - before.frame)
+    return view
+
+
 def _decision_frame(snapshot: _Snapshot) -> bool:
     return _dead(snapshot) or (_combat(snapshot) is not None and not _paused(snapshot))
 
@@ -354,7 +366,7 @@ class HadesCombatEnv(gym.Env):
         self._encoder.reset()
         if self._navigator is not None:
             self._navigator.reset()
-        return self._encoder.encode(snapshot.visible, snapshot.frame), {"raw_obs": deepcopy(snapshot.visible)}
+        return self._encoder.encode(snapshot.visible, snapshot.frame), {"raw_obs": _policy_view(snapshot)}
 
     def step(self, action: np.ndarray) -> tuple[np.ndarray, float, bool, bool, dict]:
         before = self._snapshot
@@ -429,7 +441,7 @@ class HadesCombatEnv(gym.Env):
         self._snapshot = after
         if terminated or truncated:
             self.close()
-        info = {"raw_obs": deepcopy(after.visible), "outcome": outcome, "applied_action": applied_action}
+        info = {"raw_obs": _policy_view(after, before), "outcome": outcome, "applied_action": applied_action}
         if input_error is not None:
             info["input_error"] = input_error
         if self._navigator is not None and applied_action is not None:
