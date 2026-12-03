@@ -1,9 +1,9 @@
 # 050: Export Meg's lightning strike warnings from the mod
-Status: OPEN
+Status: DONE
 Owner: Codex (GPT-6.2 Sol, medium)
 
 ## Goal
-The bridge observation shows where Meg's HarpyLightning strikes will land, as soon as their warnings are drawn on the floor and for as long as they stay visible. The policy (041 follow-up) can then step out of them.
+The bridge observation shows where Meg's HarpyLightning strikes will land, as soon as their warnings are drawn on the floor and for as long as they stay visible. The policy (041 follow-up) can then step out of them. (Superseded in round 5: the rows are in the log-only `info` block until the live check; they move to `obs` afterwards.)
 
 ## Context
 - **Why:** HarpyLightning did 428 of the 1,163 damage taken across 12 live032 Meg fights, the largest share (handoff 041). Codex found that the policy sees neither the lightning pose nor the strike markers (041 Report, branch `t3/meg-heuristic-improvements`, commit ed29bc1).
@@ -24,7 +24,7 @@ The bridge observation shows where Meg's HarpyLightning strikes will land, as so
   - the `ProcessAttackSlots` path, if a hook there sees only the slots actually fired.
 
   Cite the game code you rely on.
-- Export them in the observation, for example `obs["groundWarnings"]` with rows such as `{"kind": "HarpyLightning", "x", "y", "age"}` (superseded in round 3: no `rx`/`ry` until the drawn size is measured), in world coordinates. Prune each row when its decal disappears or its fuse ends.
+- Export them in the observation, for example `obs["groundWarnings"]` (superseded in round 5: `info["groundWarnings"]` until the live check) with rows such as `{"kind": "HarpyLightning", "x", "y", "age"}` (superseded in round 3: no `rx`/`ry` until the drawn size is measured), in world coordinates. Prune each row when its decal disappears or its fuse ends.
 - Keep the existing observation fields unchanged. The Python side passes raw observations through: check agent/env and the bridge client for any schema or whitelist that needs the new key, without changing obs layout v4.
 - Do the same for any other drawn floor warning the hooks catch along the way, if it is cheap, and list each one. Lightning is the requirement.
 
@@ -45,7 +45,7 @@ The bridge observation shows where Meg's HarpyLightning strikes will land, as so
 - **Live check plan:** a short plan for the lead's next live session, covering what to look for in the log to confirm that rows appear in the Meg fight and match the strikes.
 
 ## Report
-Implemented `obs.groundWarnings` in `mod/AgentBridge.lua`. It pairs the
+Implemented `obs.groundWarnings` (superseded in round 5: now `info.groundWarnings`) in `mod/AgentBridge.lua`. It pairs the
 temporary target's world coordinates with a successful fire call and the
 native launch event for the same owner, weapon, volley and projectile.
 Projectile death, fuse expiry and map load retire the rows. The same hook
@@ -70,7 +70,7 @@ death, fuse expiry and map load.
 - `git diff --check` passed.
 
 For the lead's normal-speed live check, compare the Meg room clip with
-`obs.groundWarnings` in the JSONL. Check that each new row corresponds to
+`info.groundWarnings` (round 5; `obs` before) in the JSONL. Check that each new row corresponds to
 a drawn decal at the same centre, that omitted slots have no rows, and
 that rows disappear at detonation or map load. Compare each uninterrupted
 row's age with the 0.75 s fuse. If decals appear in the clip without rows,
@@ -132,3 +132,5 @@ Claude re-check of 83103b6: SIGN OFF (low: the reload guard relied on event-tabl
 - P1 resolved: the rows now go to `info.groundWarnings` (logging only) and never to `obs`. They move to `obs` in the 041 lightning work once the live check confirms they are on screen and on time. The round-4 lead decision to keep them in `obs` is withdrawn.
 - P2 (callback lag): a live-check item with a 0.05 s threshold at speed 1.0; it no longer affects any policy input.
 - P3 resolved without the identity guard: the death handler is registered once per Lua state (`AB.GroundWarningDeathHook`), so a reused event table retires each death correctly. The reload test now also reuses one table.
+
+Round 5 re-checks: fresh Codex and Claude both SIGN OFF a3bdefc. Claude's low finding (the once-per-state death hook would stay unregistered if the engine cleared its handler list while `AgentBridge` survived) is a live-check item: after a save load or a return to the main menu, the strike retirement check must still pass. Rows expire at the 0.75 s fuse either way.

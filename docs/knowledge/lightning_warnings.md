@@ -87,3 +87,6 @@ Two further checks belong to the same session:
   expiry runs late.
 - **Strike retirement.** When two strikes resolve in one room, check that
   each row disappears at its decal's detonation, not at the 0.75 s fuse.
+  Repeat this after a save load or a return to the main menu: the death
+  hook is registered once per Lua state, so if the engine cleared its
+  handler list while the bridge survived, rows would fall back to the fuse.
