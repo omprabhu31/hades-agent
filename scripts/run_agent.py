@@ -28,7 +28,7 @@ from agent.input import Action, Controller
 from agent.input.quartz import QuartzBackend, focus_game
 from agent.input.watchdog import CombatInputWatchdog
 from agent.macro import planner
-from agent.macro.driver import Macro, collectable_pickups
+from agent.macro.driver import Macro, collectable_pickups, is_ware
 from agent.macro.house import equip_keepsake, gift_nectar
 from agent.macro.house_route import HouseVisits, gift_done, mirror_done, rack_done, ready_for_action
 from agent.macro.mirror import spend_darkness
@@ -569,6 +569,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 stall_since = time.monotonic()  # the watchdog times the room after the fight (review)
                 continue
             if o.get("boonMenu"):
+                menu_started = time.monotonic()
                 print("boon menu", o["boonMenu"], flush=True)
                 time.sleep(0.8)  # the menu ignores input for its first 0.5 s
                 picked = macro.pick_boon()
@@ -585,6 +586,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     time.sleep(0.2)
                 if not (bridge.policy_obs() or {}).get("boonMenu"):
                     macro.boon_menu_closed()
+                macro.pause_shop_budget(time.monotonic() - menu_started)
                 continue
             if "Dialog" not in (o.get("screens") or ()):
                 dialog_clicks = 0
@@ -640,10 +642,29 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
             if macro.use_interactable("curePool"):
                 time.sleep(0.8)
                 continue
-            if collectable_pickups(o) and macro.collect_pickups() > 0:
-                print("collected", [(p["kind"], p.get("name")) for p in collectable_pickups(o)], flush=True)
-                time.sleep(0.5)
-                continue
+            pickups = collectable_pickups(o)
+            if pickups:
+                shopping = any(is_ware(p, o) for p in pickups)
+                started = time.monotonic()
+                collected = macro.collect_pickups()
+                # Only the ware part of the pass has its own allowance; walks
+                # to ordinary pickups still count for the room watchdog
+                # (Claude review of 57d93a0).
+                shop_seconds = time.monotonic() - started - (macro.nonware_pickup_seconds() or 0.0)
+                if collected > 0:
+                    print("collected", [(p["kind"], p.get("name")) for p in pickups], flush=True)
+                    settle = time.monotonic()
+                    time.sleep(0.5)
+                    if shopping and macro.last_pass_pressed_ware():
+                        # A boon menu may already be open during this wait; it
+                        # is not shopping time (Codex review of 57d93a0). Only
+                        # after a ware press (Codex review of 5affe9f).
+                        macro.pause_shop_budget(time.monotonic() - settle)
+                        shop_seconds += time.monotonic() - settle
+                if shopping:
+                    stall_since += max(0.0, shop_seconds)
+                if collected > 0:
+                    continue
             if macro.use_interactable("fountain"):
                 time.sleep(0.8)
                 continue

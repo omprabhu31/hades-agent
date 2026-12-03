@@ -377,6 +377,14 @@ function Sections.doors(obs, info, run)
   obs.doors = doors
 end
 
+-- Store variants reuse their base pickup graphics (ConsumableData.lua:900-966).
+local WareIconNames = {
+  StoreRewardMetaPointDrop = "RoomRewardMetaPointDrop",
+  StoreRewardLockKeyDrop = "LockKeyDrop",
+  StoreRewardGemDrop = "GemDrop",
+  StoreRewardConsolationDrop = "RoomRewardConsolationPrize",
+}
+
 -- Pickups lying in the room: boon/hammer/pom orbs (LootObjects,
 -- RoomManager.lua:2873) and consumables such as coins and hearts (group
 -- "ConsumableItems", Interactables.lua:952). Both are drawn with a label or
@@ -384,13 +392,50 @@ end
 -- game shows with the locked-door text.
 function Sections.pickups(obs, info, run)
   local items = {}
-  for id, loot in pairs(LootObjects or {}) do
-    local x, y = loc(id)
-    if x ~= nil then
-      items[#items + 1] = { id = id, kind = "loot", name = loot.Name, x = round1(x), y = round1(y),
-                            blocking = ActivatedObjects ~= nil and ActivatedObjects[id] ~= nil }
-    end
+  local room = run.CurrentRoom
+  local stock = room and room.Store and room.Store.SpawnedStoreItems
+  local storeIds = {}
+  for _, item in pairs(stock or {}) do storeIds[item.ObjectId] = true end
+  obs.wareLabels = true
+  local hero = obs.hero or {}
+  local ok, canReadPrices = pcall(function()
+    local camera = AB.WareCamera
+    return next(storeIds) ~= nil and AB.ExitingWareRoom ~= room
+      and type(LockCamera) == "function" and type(PanCamera) == "function"
+      and camera and camera.room == room and now() >= camera.settledAt
+      and not run.Hero.IsDead and obs.screen == "InGameUI"
+      and not next(ActiveScreens or {}) and IsInputAllowed({}) == true
+  end)
+
+  local function wareDetails(id, x, y, loot)
+    -- BaseLoot uses a 140-unit interaction radius (Gameplay.sjson:176-207).
+    -- Read the label only well inside that distance from the visible hero.
+    if (x - hero.x)^2 + (y - hero.y)^2 > 100^2 then return end
+    local label = AB.WareLabels[id]
+    if not liveId(id) or not label or label.room ~= room
+      or (loot and loot ~= label.object) or label.object.Purchased or label.object.HealthCost then return end
+    local kind = label.object.Name
+    if kind == "BlindBoxLoot" then kind = "ware" end
+    local prompts = (ScreenAnchors or {}).UsePrompts or {}
+    return WareIconNames[kind] or kind, label.cost, liveId(prompts[id])
   end
+
+  local function pickup(id, kind, name, loot)
+    local x, y = loc(id)
+    if x == nil then return end
+    local blocking = ActivatedObjects ~= nil and ActivatedObjects[id] ~= nil
+    local cost, usePrompt
+    local ware = storeIds[id]
+    if loot and (loot.Purchased or (not ware and loot.Cost and loot.Cost > 0)) then return end
+    if ware and ok and canReadPrices then
+      local read, icon, price, prompt = pcall(wareDetails, id, x, y, loot)
+      if read and icon then kind, cost, usePrompt = icon, price, prompt end
+    end
+    items[#items + 1] = { id = id, kind = kind, name = name, ware = ware, cost = cost, usePrompt = usePrompt,
+                          x = round1(x), y = round1(y), blocking = blocking }
+  end
+
+  for id, loot in pairs(LootObjects or {}) do pickup(id, "loot", loot.Name, loot) end
   -- Dropped Bloodstones (AmmoPack, RoomManager.lua:3038) are drawn on the
   -- floor; they are marked so the agent need not walk to them after combat:
   -- the game pulls every one back to Zagreus when he leaves the room
@@ -403,12 +448,7 @@ function Sections.pickups(obs, info, run)
   local okIds, ids = pcall(GetIds, { Name = "ConsumableItems" })
   if okIds and type(ids) == "table" then
     for _, id in ipairs(ids) do
-      local x, y = loc(id)
-      if x ~= nil then
-        items[#items + 1] = { id = id, kind = "consumable", name = ammo[id] and "AmmoPack" or nil,
-                              x = round1(x), y = round1(y),
-                              blocking = ActivatedObjects ~= nil and ActivatedObjects[id] ~= nil }
-      end
+      pickup(id, "consumable", ammo[id] and "AmmoPack" or nil)
     end
   end
   obs.pickups = items
@@ -920,7 +960,40 @@ hook("KillHero", "hero_died", function()
   AB.Petrified, AB.TargetMarkers = nil, {}
 end)
 hook("RecordRunCleared", "run_cleared")
-hook("LeaveRoom", "leave_room")
+hook("LeaveRoom", "leave_room", function(run)
+  -- The old room and its stock survive the exit pan and fade.
+  AB.ExitingWareRoom = run and run.CurrentRoom
+end)
+
+local function clearWareCamera()
+  local previous = AB.WareCamera
+  AB.WareCamera = nil
+  return previous
+end
+
+local function observeWareCamera(previous, args)
+  local run = CurrentRun
+  local hero = run and run.Hero
+  local ids = args.Ids
+  local target = args.Id
+  if ids ~= nil then
+    if type(ids) == "number" then target = ids
+    elseif type(ids) == "table" and #ids == 1 then target = ids[1]
+    else return end
+    if args.Id ~= nil and args.Id ~= target then return end
+  end
+  if hero and target == hero.ObjectId and (args.OffsetX or 0) == 0 and (args.OffsetY or 0) == 0 then
+    local duration = args.Duration or 0.3
+    if type(duration) ~= "number" or not (duration >= 0 and duration < math.huge) then return end
+    local settledAt = now() + duration
+    if previous and previous.room == run.CurrentRoom then
+      settledAt = math.max(previous.settledAt, settledAt)
+    end
+    AB.WareCamera = { room = run.CurrentRoom, settledAt = settledAt }
+  end
+end
+observe("LockCamera", clearWareCamera, observeWareCamera)
+observe("PanCamera", clearWareCamera, observeWareCamera)
 
 -- EnemyAI.lua draws these in AttackOnce and RamAILoop. An idle graphic is
 -- never a wind-up, even when the game also uses it in PreAttackAnimation.
@@ -966,6 +1039,7 @@ local function resetCues()
   AB.Petrified = nil
   AB.FountainReady, AB.DuoFrames, AB.ChaosTitles = {}, {}, {}
   AB.KeySubtitles, AB.UnlockLabels, AB.RerollLabels = {}, {}, {}
+  AB.WareLabels = {}
 end
 resetCues()
 
@@ -1115,7 +1189,22 @@ end
 observe("CreateTextBox", nil, readMenuText)
 observe("ModifyTextBox", nil, readMenuText)
 
+-- StoreScripts.lua:463-493 creates the world label on the first update.
+-- Later money UI updates only recolour it (UIScripts.lua:804-806).
+observe("UpdateCostText", nil, function(_, object, textExists)
+  if not textExists and type(object.Cost) == "number" and object.Cost > 0 then
+    AB.WareLabels[object.ObjectId] = {
+      room = CurrentRun.CurrentRoom, object = object, cost = object.Cost,
+    }
+  end
+end)
+
+observe("DestroyTextBox", nil, function(_, args)
+  if args.Id then AB.WareLabels[args.Id] = nil end
+end)
+
 local function forgetDrawnId(id)
+  AB.WareLabels[id] = nil
   AB.FountainReady[id], AB.DuoFrames[id], AB.ChaosTitles[id] = nil, nil, nil
   AB.KeySubtitles[id], AB.UnlockLabels[id], AB.RerollLabels[id] = nil, nil, nil
   local enemy = ActiveEnemies and ActiveEnemies[id]
@@ -1480,6 +1569,7 @@ end
 
 OnAnyLoad{ function(triggerArgs)
   AB.Gen = AB.Gen + 1
+  AB.ExitingWareRoom = nil
   AB.GroundWarnings = { pending = {}, drawn = {} }
   AB.Fired, AB.Shots, AB.VisibleAttackers = {}, {}, {}  -- ids are per map
   AB.BeamFired = setmetatable({}, { __mode = "k" })
