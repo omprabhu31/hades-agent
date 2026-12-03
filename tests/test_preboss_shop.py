@@ -1,6 +1,7 @@
 """Closed-loop tests of what the macro buys from Charon's wares in the
 pre-boss room (handoff 045 rounds 2 and 3: consumables that may heal first,
-then boons at any HP; each ware pressed once per visit).
+then boons at any HP; each ware pressed at most twice per visit, so one
+missed press is retried).
 
 The fake room keeps each ware's price and contents to itself, as the bridge
 does: the macro sees only kind, name, position, HP and Obols. The positions
@@ -108,14 +109,14 @@ def test_low_hp_buys_the_consumable_before_the_boon(monkeypatch):
     })
     run_room(room, macro_for(room, monkeypatch))
     assert room.bought == [2000087, 2000086]
-    assert room.presses[-1] == (2000088, False) and room.presses.count((2000088, False)) == 1
+    assert room.presses[-1] == (2000088, False) and room.presses.count((2000088, False)) == driver.MAX_WARE_PRESSES
     assert room.hero["money"] == 45 and room.hero["hp"] == 16
 
 
 def test_low_hp_buys_the_possible_food_before_any_boon(monkeypatch):
     # live032 frame 797977: 31/150 HP and 261 Obols. The macro bought the
     # boon (150) first, then food (50, HP 31 -> 91). Here both consumables
-    # come first; the boon is then too dear and is pressed once.
+    # come first; the boon is then too dear and is pressed MAX_WARE_PRESSES times.
     room = FakePreBoss(31, 150, 261, {
         2000086: boon_ware(),
         2000087: (*FOOD_SLOT, "consumable", None, 50, "heal"),
@@ -123,20 +124,20 @@ def test_low_hp_buys_the_possible_food_before_any_boon(monkeypatch):
     })
     run_room(room, macro_for(room, monkeypatch))
     assert room.bought == [2000087, 2000088]
-    assert room.presses[-1] == (2000086, False) and len(room.presses) == 3
+    assert room.presses[2:] == [(2000086, False)] * driver.MAX_WARE_PRESSES
     assert room.hero["hp"] == 116 and room.hero["maxHp"] == 175 and room.hero["money"] == 86
 
 
-def test_low_hp_buys_a_boon_and_presses_a_dear_hammer_once(monkeypatch):
+def test_low_hp_buys_a_boon_and_leaves_a_dear_hammer(monkeypatch):
     # live032 frame 92797 shape: 38/150 HP and 244 Obols. With no hold the
-    # boon is bought; the 200-Obol hammer is then refused and not retried
+    # boon is bought; the 200-Obol hammer is then refused and retried once
     # (the parent presses it three times).
     room = FakePreBoss(38, 150, 244, {
         2000086: (*BAG, "loot", "AphroditeUpgrade", 150, "boon"),
         2000088: (*KIT_SLOT, "loot", "WeaponUpgrade", 200, "boon"),
     })
     run_room(room, macro_for(room, monkeypatch))
-    assert room.presses == [(2000086, True), (2000088, False)]
+    assert room.presses == [(2000086, True)] + [(2000088, False)] * driver.MAX_WARE_PRESSES
     assert room.hero["money"] == 94
 
 
@@ -177,22 +178,39 @@ def test_healthy_hero_still_buys_boons_after_the_consumables(monkeypatch):
     assert room.hero["money"] == 75 and room.hero["hp"] == 150
 
 
-def test_an_unaffordable_ware_is_pressed_once_per_visit(monkeypatch):
+def test_an_unaffordable_ware_is_pressed_at_most_twice_per_visit(monkeypatch):
     # The parent walks and presses the same refused ware three times.
     room = FakePreBoss(140, 150, 40, {2000086: (*BAG, "consumable", None, 125, "boon")})
     macro = macro_for(room, monkeypatch)
     run_room(room, macro)
     run_room(room, macro)
-    assert room.presses == [(2000086, False)]
+    assert room.presses == [(2000086, False)] * driver.MAX_WARE_PRESSES
     macro.new_visit()  # the next escape's pre-boss room: the same ids, tried again
     run_room(room, macro)
-    assert room.presses == [(2000086, False)] * 2
+    assert room.presses == [(2000086, False)] * (2 * driver.MAX_WARE_PRESSES)
 
 
-def test_food_at_full_hp_is_refused_once_and_left(monkeypatch):
+def test_a_missed_press_on_food_is_retried(monkeypatch):
+    # Codex review 045 (P2): the game never received the first press (out of
+    # range, or the input dropped); the second press buys the meal.
+    room = FakePreBoss(20, 150, 50, {2000087: (*FOOD_SLOT, "consumable", None, 50, "heal")})
+    real, dropped = room.interact, []
+
+    def interact():
+        if not dropped:
+            dropped.append(True)
+            return
+        real()
+    macro = macro_for(room, monkeypatch)
+    macro.interact = interact
+    run_room(room, macro)
+    assert room.bought == [2000087] and room.hero["hp"] == 80 and room.hero["money"] == 0
+
+
+def test_food_at_full_hp_is_refused_and_left(monkeypatch):
     room = FakePreBoss(150, 150, 300, {2000087: (*FOOD_SLOT, "consumable", None, 50, "heal")})
     run_room(room, macro_for(room, monkeypatch))
-    assert room.presses == [(2000087, False)] and room.hero["money"] == 300
+    assert room.presses == [(2000087, False)] * driver.MAX_WARE_PRESSES and room.hero["money"] == 300
 
 
 def test_no_ware_is_walked_to_without_obols(monkeypatch):

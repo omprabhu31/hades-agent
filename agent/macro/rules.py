@@ -165,7 +165,7 @@ def ware_wanted(ware: dict, hero: dict | None) -> bool:
     so the Obols were lost, while a boon bought before Meg is a small but
     certain gain; in D_Hub no food is sold at all. Prices are not exported,
     so affordability is left to the game, which refuses a ware it cannot
-    afford; the driver presses each ware at most once per visit. Obols hidden
+    afford; the driver presses each ware at most MAX_WARE_PRESSES (2) times per visit. Obols hidden
     with the HUD (the bridge blanks them) do not end the shopping."""
     money = (hero or {}).get("money")
     return money is None or money > 0

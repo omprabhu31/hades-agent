@@ -22,6 +22,10 @@ class MacroError(RuntimeError):
 
 
 MAX_PICKUP_TRIES = 3
+# Presses per ware per visit. Prices and the use prompt are not exported, so a
+# refusal and a missed press look the same; one retry recovers a missed press
+# (Codex review 045, P2) at the cost of repeating a refusal once.
+MAX_WARE_PRESSES = 2
 # Pickups that block the exit get more tries, but not unlimited ones: live
 # 2026-11-27 (A_Combat08A) one unreachable item held a run for 13 minutes.
 MAX_BLOCKING_PICKUP_TRIES = 6
@@ -1084,16 +1088,16 @@ class Macro:
         obs = self.obs()
         room = (obs.get("room") or {}).get("name")
         tries = self.__dict__.setdefault("_pickup_tries", {})
-        # A ware is pressed once per visit: prices are not exported, and a
-        # second press on one the game refused (too dear, or food at full HP)
-        # would only repeat the refusal.
-        pressed = self.__dict__.setdefault("_ware_presses", set())
+        # Each ware is pressed at most MAX_WARE_PRESSES times per visit: a
+        # bought ware leaves the room, and further presses on one the game
+        # refused (too dear, or food at full HP) would only repeat the refusal.
+        pressed = self.__dict__.setdefault("_ware_presses", {})
         # Optional pickups are dropped after a few failed walks so one
         # unreachable item cannot hold the run (live 2026-11-27 stalls).
         rows = [p for p in collectable_pickups(obs)
                 if tries.get((room, p.get("id")), 0)
                 < (MAX_BLOCKING_PICKUP_TRIES if p.get("blocking") else MAX_PICKUP_TRIES)
-                and not (is_ware(p, obs) and (room, p.get("id")) in pressed)]
+                and not (is_ware(p, obs) and pressed.get((room, p.get("id")), 0) >= MAX_WARE_PRESSES)]
         for p in sorted(rows, key=lambda p: (not p.get("blocking"), ware_order(p) if is_ware(p, obs) else 0)):
             tries[(room, p.get("id"))] = tries.get((room, p.get("id")), 0) + 1
             # Detours: live 2026-11-27 a Darkness drop below a ledge in
@@ -1105,7 +1109,8 @@ class Macro:
                 if is_ware(p, obs):
                     # One purchase per call: HP and Obols change, so the next
                     # ware is decided on a fresh frame.
-                    pressed.add((room, p.get("id")))
+                    key = (room, p.get("id"))
+                    pressed[key] = pressed.get(key, 0) + 1
                     break
                 if (self.obs().get("screens") or []):
                     break  # a menu opened (boon choice); caller handles it
@@ -1442,7 +1447,7 @@ class Macro:
         # was never collected after a few escapes; live 2026-11-28 the room
         # watchdog then ended PPO cycle 2 in RoomOpening.
         self._pickup_tries = {}
-        self._ware_presses = set()  # the pre-boss wares have the same ids every escape
+        self._ware_presses = {}  # the pre-boss wares have the same ids every escape
         self._door_presses = {}
         self._talk_rings = {}
         self._far_presses = {}

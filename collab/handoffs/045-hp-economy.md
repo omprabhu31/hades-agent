@@ -131,3 +131,10 @@ A fresh Claude review of f20e406 requested changes. The fixes below are by Claud
 - Food cannot be identified until task 051's export.
 - Whether to apply the rule in A_Shop rooms (and then re-weight Shop doors) is a lead decision.
 - A press outside use range is not retried (finding 6, documented, not changed).
+
+### Review fixes (round 4, lead, 2026-12-03)
+
+Codex review of 089a689: CHANGES REQUESTED.
+- P2 fixed: a missed press used up the ware (a dropped first press on food left the hero at 20/150 HP where the parent bought it). The driver now allows `MAX_WARE_PRESSES = 2` per ware per visit, so one missed press is retried; a refused ware costs one repeated refusal. New test `test_a_missed_press_on_food_is_retried` (fails on 089a689); the once-per-visit tests now expect two presses. Telling a miss from a refusal properly needs the use prompt or price from 051.
+- P3 kept as a follow-up: the press cap resets per visit, so a refused ware in D_Hub could be pressed again after leaving and returning. The runner stops on arrival at D_Hub today.
+- P3 fixed: charon-shop.md now carries the "(?) not bought" condition into the prose (frame 557120: a 25-Obol consumable first leaves 240, enough for the boon but not then the Pom).
