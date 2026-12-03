@@ -130,53 +130,42 @@ def _hp_fraction(hero: dict) -> float | None:
     return None
 
 
-# Shop doors keep their base score. The macro skips the wares in an A_Shop
-# room (driver.collectable_pickups), so a mid-Tartarus shop door gives it
-# nothing. It does buy in the pre-boss room, which a depth-12 Shop door leads
-# to: walking to a ware and pressing interact buys it, and in live032 the
-# macro spent 100-250 Obols in all 7 pre-boss shop visits, often on a
-# 150-Obol boon at very low HP. ware_order below now puts the wares that may
-# heal first (handoff 045 rounds 2 and 3).
+# Keep the base door score until a live run measures regular shop stock
+# and purchases. The historical shop visits give no prices for unbought wares.
 SHOP_BUYER = False
 
-# Consumable names a future bridge export may give (handoff 051) that heal.
-_HEALING_WARES = {"RoomRewardHealDrop", "RoomRewardMaxHealthDrop"}
+_FOOD = "RoomRewardHealDrop"
+_HEART = "RoomRewardMaxHealthDrop"
 
 
 def ware_room(name: str | None) -> bool:
-    """Rooms where Charon's wares stand on the floor as non-blocking pickups
-    (StoreScripts.lua SpawnStoreItemsInWorld; the Styx hub's shop too)."""
+    """Rooms where Charon's wares stand on the floor."""
     name = name or ""
     return "_Shop" in name or "_PreBoss" in name or name == "D_Hub"
 
 
-def ware_unidentified(ware: dict) -> bool:
-    """The bridge names consumables only for Bloodstones, so a shop
-    consumable's drawn icon is not exported: it may be food, a Centaur Heart,
-    Darkness, a key, Gemstones, Nectar or the mystery bag."""
-    return ware.get("kind") == "consumable" and not ware.get("name")
-
-
 def ware_wanted(ware: dict, hero: dict | None) -> bool:
-    """Whether to buy a priced ware: any ware, unless the HUD shows 0 Obols.
-
-    There is no HP hold (lead decision, handoff 045 round 3): a round-2 hold
-    at 45% HP kept Obols in 3 live032 pre-boss visits, but all 3 died to Meg,
-    so the Obols were lost, while a boon bought before Meg is a small but
-    certain gain; in D_Hub no food is sold at all. Prices are not exported,
-    so affordability is left to the game, which refuses a ware it cannot
-    afford; the driver presses each ware at most MAX_WARE_PRESSES (2) times
-    per visit. Obols hidden with the HUD (the bridge blanks them) do not end
-    the shopping."""
-    money = (hero or {}).get("money")
-    return money is None or money > 0
+    """Buy from a drawn Obol price and a currently visible HUD balance."""
+    hero = hero or {}
+    cost, money = ware.get("cost"), hero.get("money")
+    if cost is None or cost <= 0 or money is None or cost > money:
+        return False
+    if ware.get("kind") == _FOOD:
+        hp, max_hp = hero.get("hp"), hero.get("maxHp")
+        return hp is not None and max_hp is not None and hp < max_hp
+    return True
 
 
 def ware_order(ware: dict) -> int:
-    """Wares that may heal come first: an unnamed consumable is food in at
-    least half of WorldShop's second slot (StoreData.lua), and when it is not
-    it is most often 25 Obols of Darkness. Boons, hammers, Hermes and Poms come after."""
-    return 0 if ware_unidentified(ware) or ware.get("name") in _HEALING_WARES else 1
+    """Give food first claim on Obols, followed by Hearts and run upgrades."""
+    kind = ware.get("kind") or ""
+    if kind == _FOOD:
+        return 0
+    if kind == _HEART:
+        return 1
+    if kind.endswith("Upgrade"):
+        return 2
+    return 3
 
 
 def door_score(door: dict, obs: dict) -> int:

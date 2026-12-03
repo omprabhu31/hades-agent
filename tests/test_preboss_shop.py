@@ -1,12 +1,4 @@
-"""Closed-loop tests of what the macro buys from Charon's wares in the
-pre-boss room (handoff 045 rounds 2 and 3: consumables that may heal first,
-then boons at any HP; each ware pressed at most twice per visit, so one
-missed press is retried).
-
-The fake room keeps each ware's price and contents to itself, as the bridge
-does: the macro sees only kind, name, position, HP and Obols. The positions
-and ids are the A_PreBoss01 pedestals from runtime/logs/live032.jsonl.
-"""
+"""Closed-loop Charon purchases with drawn ware labels and a visible HUD."""
 import math
 
 import pytest
@@ -31,11 +23,14 @@ class FakePreBoss:
         self.bought = []
         self.hide_hud = None  # n: every n-th frame from the first has HP and Obols blanked
         self.frames = 0
+        self.hide_balance = False
 
     def obs(self):
         pickups = []
-        for ware_id, (x, y, kind, name, _price, _effect) in self.wares.items():
-            row = {"id": ware_id, "x": x, "y": y, "kind": kind, "blocking": False}
+        for ware_id, (x, y, kind, name, price, effect) in self.wares.items():
+            drawn_kind = {"heal": "RoomRewardHealDrop", "heart": "RoomRewardMaxHealthDrop"}.get(effect)
+            row = {"id": ware_id, "x": x, "y": y, "kind": drawn_kind or name or kind,
+                   "cost": price, "blocking": False}
             if name:
                 row["name"] = name
             pickups.append(row)
@@ -44,6 +39,8 @@ class FakePreBoss:
         if self.hide_hud and self.frames % self.hide_hud == 1:
             # The HUD auto-hides and the bridge blanks what it no longer shows.
             hero.update(hp=None, maxHp=None, money=None)
+        if self.hide_balance:
+            hero["money"] = None
         return {"room": {"name": self.room, "depth": 13, "biome": "Tartarus", "combat": False},
                 "hero": hero, "pickups": pickups, "screens": list(self.screens)}
 
@@ -97,48 +94,27 @@ def boon_ware(price=150):
     return (*BAG, "loot", "DionysusUpgrade", price, "boon")
 
 
-def test_low_hp_buys_the_consumable_before_the_boon(monkeypatch):
-    # live032 frame 533941: 16/150 HP and 220 Obols. The macro bought the
-    # 150-Obol boon first, then a 25-Obol consumable that did not heal. The
-    # consumable now comes first, then the boon (no HP hold, round 3); the
-    # Pom is then too dear and is pressed MAX_WARE_PRESSES times.
+def test_dear_pom_is_never_pressed_after_buying_a_boon(monkeypatch):
     room = FakePreBoss(16, 150, 220, {
         2000086: boon_ware(),
         2000088: (*KIT_SLOT, "loot", "StackUpgrade", 100, "boon"),
-        2000087: (*FOOD_SLOT, "consumable", None, 25, None),
+        2000087: (*FOOD_SLOT, "consumable", "RoomRewardMetaPointDrop", 25, None),
     })
     run_room(room, macro_for(room, monkeypatch))
-    assert room.bought == [2000087, 2000086]
-    assert room.presses[-1] == (2000088, False) and room.presses.count((2000088, False)) == driver.MAX_WARE_PRESSES
+    assert room.presses == [(2000086, True), (2000087, True)]
     assert room.hero["money"] == 45 and room.hero["hp"] == 16
 
 
-def test_low_hp_buys_the_possible_food_before_any_boon(monkeypatch):
-    # live032 frame 797977: 31/150 HP and 261 Obols. The macro bought the
-    # boon (150) first, then food (50, HP 31 -> 91). Here both consumables
-    # come first; the boon is then too dear and is pressed MAX_WARE_PRESSES times.
+@pytest.mark.parametrize("name", ["A_PreBoss01", "A_Shop01", "C_Shop01"])
+def test_shop_buys_food_and_heart_before_boon(monkeypatch, name):
     room = FakePreBoss(31, 150, 261, {
         2000086: boon_ware(),
-        2000087: (*FOOD_SLOT, "consumable", None, 50, "heal"),
         2000088: (*KIT_SLOT, "consumable", None, 125, "heart"),
-    })
+        2000087: (*FOOD_SLOT, "consumable", None, 50, "heal"),
+    }, room=name)
     run_room(room, macro_for(room, monkeypatch))
-    assert room.bought == [2000087, 2000088]
-    assert room.presses[2:] == [(2000086, False)] * driver.MAX_WARE_PRESSES
+    assert room.presses == [(2000087, True), (2000088, True)]
     assert room.hero["hp"] == 116 and room.hero["maxHp"] == 175 and room.hero["money"] == 86
-
-
-def test_low_hp_buys_a_boon_and_leaves_a_dear_hammer(monkeypatch):
-    # live032 frame 92797 shape: 38/150 HP and 244 Obols. With no hold the
-    # boon is bought; the 200-Obol hammer is then refused and retried once
-    # (the parent presses it three times).
-    room = FakePreBoss(38, 150, 244, {
-        2000086: (*BAG, "loot", "AphroditeUpgrade", 150, "boon"),
-        2000088: (*KIT_SLOT, "loot", "WeaponUpgrade", 200, "boon"),
-    })
-    run_room(room, macro_for(room, monkeypatch))
-    assert room.presses == [(2000086, True)] + [(2000088, False)] * driver.MAX_WARE_PRESSES
-    assert room.hero["money"] == 94
 
 
 def test_the_styx_shop_buys_the_heart_then_a_boon_at_low_hp(monkeypatch):
@@ -178,16 +154,30 @@ def test_healthy_hero_still_buys_boons_after_the_consumables(monkeypatch):
     assert room.hero["money"] == 75 and room.hero["hp"] == 150
 
 
-def test_an_unaffordable_ware_is_pressed_at_most_twice_per_visit(monkeypatch):
-    # The parent walks and presses the same refused ware three times.
-    room = FakePreBoss(140, 150, 40, {2000086: (*BAG, "consumable", None, 125, "boon")})
+def test_a_price_change_during_the_walk_prevents_the_press(monkeypatch):
+    room = FakePreBoss(140, 150, 150, {2000086: boon_ware(125)})
     macro = macro_for(room, monkeypatch)
-    run_room(room, macro)
-    run_room(room, macro)
-    assert room.presses == [(2000086, False)] * driver.MAX_WARE_PRESSES
-    macro.new_visit()  # the next escape's pre-boss room: the same ids, tried again
-    run_room(room, macro)
-    assert room.presses == [(2000086, False)] * (2 * driver.MAX_WARE_PRESSES)
+
+    def walk(x, y, **kwargs):
+        room.wares[2000086] = boon_ware(151)
+        return room.walk(x, y, **kwargs)
+
+    macro.walk_with_detours = walk
+    assert macro.collect_pickups() == 0
+    assert room.presses == [] and not macro._ware_presses
+
+
+def test_hidden_balance_during_the_walk_prevents_the_press(monkeypatch):
+    room = FakePreBoss(140, 150, 150, {2000086: boon_ware(125)})
+    macro = macro_for(room, monkeypatch)
+
+    def walk(x, y, **kwargs):
+        room.hide_balance = True
+        return room.walk(x, y, **kwargs)
+
+    macro.walk_with_detours = walk
+    assert macro.collect_pickups() == 0
+    assert room.presses == [] and not macro._ware_presses
 
 
 def test_a_missed_press_on_food_is_retried(monkeypatch):
@@ -207,10 +197,10 @@ def test_a_missed_press_on_food_is_retried(monkeypatch):
     assert room.bought == [2000087] and room.hero["hp"] == 80 and room.hero["money"] == 0
 
 
-def test_food_at_full_hp_is_refused_and_left(monkeypatch):
+def test_food_at_full_hp_is_skipped(monkeypatch):
     room = FakePreBoss(150, 150, 300, {2000087: (*FOOD_SLOT, "consumable", None, 50, "heal")})
     run_room(room, macro_for(room, monkeypatch))
-    assert room.presses == [(2000087, False)] * driver.MAX_WARE_PRESSES and room.hero["money"] == 300
+    assert room.presses == [] and room.hero["money"] == 300
 
 
 def test_no_ware_is_walked_to_without_obols(monkeypatch):
@@ -237,11 +227,11 @@ def test_ware_rooms(name, expected):
 
 def test_ware_rule_uses_only_drawn_kind_name_and_obols():
     low = {"hp": 20, "maxHp": 150, "money": 200}
-    unknown = {"kind": "consumable"}
-    boon = {"kind": "loot", "name": "ZeusUpgrade"}
-    assert ware_wanted(unknown, low) and ware_wanted(boon, low)  # no HP hold
-    assert ware_wanted(boon, {"money": None}) and ware_wanted(boon, {})  # Obols hidden: still wanted
-    assert not ware_wanted(boon, {**low, "money": 0}) and not ware_wanted(unknown, {**low, "money": 0})
-    # A named food or Heart (a future export, handoff 051) also comes first.
-    assert ware_order({"kind": "consumable", "name": "RoomRewardHealDrop"}) == ware_order(unknown)
-    assert ware_order(unknown) < ware_order(boon)
+    unknown = {"kind": "ware"}
+    boon = {"kind": "ZeusUpgrade", "cost": 200}
+    food = {"kind": "RoomRewardHealDrop", "cost": 50}
+    assert not ware_wanted(unknown, low)
+    assert ware_wanted(boon, low) and ware_wanted(food, low)
+    assert not ware_wanted(boon, {"money": None})
+    assert not ware_wanted(boon, {**low, "money": 199})
+    assert ware_order(food) < ware_order(boon) < ware_order(unknown)

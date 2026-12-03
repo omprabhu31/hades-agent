@@ -377,6 +377,14 @@ function Sections.doors(obs, info, run)
   obs.doors = doors
 end
 
+-- Store variants reuse their base pickup graphics (ConsumableData.lua:900-966).
+local WareIconNames = {
+  StoreRewardMetaPointDrop = "RoomRewardMetaPointDrop",
+  StoreRewardLockKeyDrop = "LockKeyDrop",
+  StoreRewardGemDrop = "GemDrop",
+  StoreRewardConsolationDrop = "RoomRewardConsolationPrize",
+}
+
 -- Pickups lying in the room: boon/hammer/pom orbs (LootObjects,
 -- RoomManager.lua:2873) and consumables such as coins and hearts (group
 -- "ConsumableItems", Interactables.lua:952). Both are drawn with a label or
@@ -384,13 +392,34 @@ end
 -- game shows with the locked-door text.
 function Sections.pickups(obs, info, run)
   local items = {}
-  for id, loot in pairs(LootObjects or {}) do
+  local room = run.CurrentRoom
+  local stock = room and room.Store and room.Store.SpawnedStoreItems
+  local storeIds = {}
+  for _, item in pairs(stock or {}) do storeIds[item.ObjectId] = true end
+
+  local function pickup(id, kind, name, loot)
     local x, y = loc(id)
-    if x ~= nil then
-      items[#items + 1] = { id = id, kind = "loot", name = loot.Name, x = round1(x), y = round1(y),
-                            blocking = ActivatedObjects ~= nil and ActivatedObjects[id] ~= nil }
+    if x == nil then return end
+    local blocking = ActivatedObjects ~= nil and ActivatedObjects[id] ~= nil
+    local cost
+    if storeIds[id] then
+      local label = AB.WareLabels[id]
+      if not liveId(id) or not label or label.room ~= room
+        or (loot and loot ~= label.object) or label.object.Purchased or label.object.HealthCost then return end
+      cost = label.cost
+      -- The bag is priced; the item it unwraps is revealed only after purchase.
+      name = label.object.Name
+      name = WareIconNames[name] or name
+      if name == "BlindBoxLoot" then name = nil end
+      kind = name or "ware"
+    elseif loot and (loot.Purchased or (loot.Cost and loot.Cost > 0)) then
+      return
     end
+    items[#items + 1] = { id = id, kind = kind, name = name, cost = cost,
+                          x = round1(x), y = round1(y), blocking = blocking }
   end
+
+  for id, loot in pairs(LootObjects or {}) do pickup(id, "loot", loot.Name, loot) end
   -- Dropped Bloodstones (AmmoPack, RoomManager.lua:3038) are drawn on the
   -- floor; they are marked so the agent need not walk to them after combat:
   -- the game pulls every one back to Zagreus when he leaves the room
@@ -403,12 +432,7 @@ function Sections.pickups(obs, info, run)
   local okIds, ids = pcall(GetIds, { Name = "ConsumableItems" })
   if okIds and type(ids) == "table" then
     for _, id in ipairs(ids) do
-      local x, y = loc(id)
-      if x ~= nil then
-        items[#items + 1] = { id = id, kind = "consumable", name = ammo[id] and "AmmoPack" or nil,
-                              x = round1(x), y = round1(y),
-                              blocking = ActivatedObjects ~= nil and ActivatedObjects[id] ~= nil }
-      end
+      pickup(id, "consumable", ammo[id] and "AmmoPack" or nil)
     end
   end
   obs.pickups = items
@@ -966,6 +990,7 @@ local function resetCues()
   AB.Petrified = nil
   AB.FountainReady, AB.DuoFrames, AB.ChaosTitles = {}, {}, {}
   AB.KeySubtitles, AB.UnlockLabels, AB.RerollLabels = {}, {}, {}
+  AB.WareLabels = {}
 end
 resetCues()
 
@@ -1115,7 +1140,22 @@ end
 observe("CreateTextBox", nil, readMenuText)
 observe("ModifyTextBox", nil, readMenuText)
 
+-- StoreScripts.lua:463-493 creates the world label on the first update.
+-- Later money UI updates only recolour it (UIScripts.lua:804-806).
+observe("UpdateCostText", nil, function(_, object, textExists)
+  if not textExists and type(object.Cost) == "number" and object.Cost > 0 then
+    AB.WareLabels[object.ObjectId] = {
+      room = CurrentRun.CurrentRoom, object = object, cost = object.Cost,
+    }
+  end
+end)
+
+observe("DestroyTextBox", nil, function(_, args)
+  if args.Id then AB.WareLabels[args.Id] = nil end
+end)
+
 local function forgetDrawnId(id)
+  AB.WareLabels[id] = nil
   AB.FountainReady[id], AB.DuoFrames[id], AB.ChaosTitles[id] = nil, nil, nil
   AB.KeySubtitles[id], AB.UnlockLabels[id], AB.RerollLabels[id] = nil, nil, nil
   local enemy = ActiveEnemies and ActiveEnemies[id]

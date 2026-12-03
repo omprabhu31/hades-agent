@@ -39,6 +39,13 @@ function StopAnimation(a) end
 function Flash(a) end
 function CreateTextBox(a) end
 function ModifyTextBox(a) end
+function DestroyTextBox(a) end
+costCalls = 0
+function UpdateCostText(a, textExists)
+  costCalls = costCalls + 1
+  if a.Error then error(a.Error, 0) end
+  return a, nil, textExists
+end
 Color = { White = {}, CostUnaffordable = {}, Yellow = {} }
 WeaponData = { EnemyStrike = { AIData = { PreAttackAnimation = "ChargePose",
   IdleAnimation = "Passive", PreAttackFx = "TheseusSpinPreview", AttackWarningAnimation = "LobWarningDecal" } },
@@ -356,6 +363,72 @@ def test_pickups(lua):
         {"id": 50, "kind": "loot", "name": "ZeusUpgrade", "x": 1, "y": 1, "blocking": True},
         {"id": 51, "kind": "consumable", "x": 2, "y": 2, "blocking": False},
         {"id": 52, "kind": "consumable", "name": "AmmoPack", "x": 3, "y": 3, "blocking": False}]
+
+
+def test_world_shop_rows_follow_the_drawn_label_and_live_stock(lua):
+    run_one_tick(lua)
+    lua.execute("""
+      CurrentRun.CurrentRoom.Name = "A_Shop01"
+      CurrentRun.CurrentRoom.Store = { SpawnedStoreItems = {} }
+      local stock = CurrentRun.CurrentRoom.Store.SpawnedStoreItems
+      LootObjects = {}
+      function GetIds(a) if a.Name == "ConsumableItems" then return { 50, 51, 52, 53, 54, 55, 58 } end return {} end
+      function addWare(id, name, cost)
+        locs[id] = { X = 800 + 100 * (id - 50), Y = 1200 }
+        stock[#stock + 1] = { ObjectId = id, Cost = cost }
+        return { ObjectId = id, Name = name, Cost = cost }
+      end
+      -- Both the item and its label receive the game's rounded price.
+      food = addWare(50, "RoomRewardHealDrop", 63)
+      UpdateCostText(food)
+      bag = addWare(51, "BlindBoxLoot", 125)
+      bag.ReplaceWithRandomLoot = "HiddenBoon"
+      UpdateCostText(bag)
+      health = addWare(52, "ForbiddenShopItem", 25)
+      health.HealthCost = 10
+      UpdateCostText(health)
+      invisible = addWare(53, "RoomRewardMaxHealthDrop", 125)
+      UpdateCostText(invisible, true) -- recolour only: no label was created
+      UpdateCostText(addWare(54, "ForbiddenShopItem", 0))
+      UpdateCostText(addWare(55, "RoomRewardMaxHealthDrop", 125))
+      DestroyTextBox({ Id = 55 })
+      LootObjects[56] = addWare(56, "StackUpgrade", 80)
+      UpdateCostText(LootObjects[56])
+      LootObjects[57] = addWare(57, "WeaponUpgrade", 200)
+      UpdateCostText(LootObjects[57])
+      LootObjects[57].Purchased = true -- still alive during purchase animation
+      UpdateCostText(addWare(58, "StoreRewardMetaPointDrop", 25))
+      -- A stock option is not a spawned item.
+      CurrentRun.CurrentRoom.Store.StoreOptions = {{ Name = "ZeusUpgrade", Cost = 150 }}
+    """)
+
+    def rows():
+        obs, _ = lua.eval("AgentBridge.Snapshot()")
+        return {row.id: (row.kind, row.cost, row.name) for row in obs.pickups.values()}
+
+    assert rows() == {
+        50: ("RoomRewardHealDrop", 63, "RoomRewardHealDrop"),
+        51: ("ware", 125, None),
+        56: ("StackUpgrade", 80, "StackUpgrade"),
+        58: ("RoomRewardMetaPointDrop", 25, "RoomRewardMetaPointDrop"),
+    }
+    # Keep the stale stock entry and group id to model a purchased consumable.
+    lua.execute("Destroy({ Id = 50 }); locs[50] = { X = 10, Y = 10 }")
+    assert set(rows()) == {51, 56, 58}
+
+
+def test_price_observer_preserves_arguments_returns_and_errors(lua):
+    assert lua.eval("""
+      (function()
+        local ware = { ObjectId = 50, Cost = 63 }
+        local result = table.pack(UpdateCostText(ware, false))
+        local failure = {}
+        local ok, err = pcall(UpdateCostText, { Error = failure })
+        return AgentBridge.WareLabels ~= nil and AgentBridge.WareLabels[50].cost == 63 and costCalls == 2
+          and result.n == 3 and result[1] == ware and result[2] == nil and result[3] == false
+          and not ok and err == failure
+      end)()
+    """)
 
 
 def test_house_overrides_stale_room(lua):

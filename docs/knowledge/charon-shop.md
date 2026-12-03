@@ -64,23 +64,41 @@ This is a projection on the recorded entry frames, not a replay: the game was no
 
 Under the round-3 rule every shop visit projects to the same leaving HP and Obols as recorded, conditional on the (?) wares. The order changes in five of the seven: the consumable is pressed before the boon or Pom. In these visits no non-food consumable cost more than 25, and the one food was already bought after the boon (frame 797977). The "same leaving state" also assumes each (?) consumable was not bought: at frame 557120, for example, buying a 25-Obol consumable first leaves 240 Obols, enough for the 150-Obol boon but not then the 100-Obol Pom. At frame 797977 the leaving state differs if the unknown second consumable was bought at all: a 25-Obol one bought with the meal and boon would leave 36 Obols instead of 61, and a Heart would also change HP. Then the hero would leave with more HP and max HP and no boon. The log cannot show it. The round-2 hold had kept 150, 150 and 250 Obols in frames 92797, 533941 and 557120; those runs all died to Meg. In short, the projected change from main on these 12 visits is the purchase order only. Any gain depends on a visit where food and a boon are both on offer and the Obols cover only one, which these visits do not contain.
 
-## Bridge export proposal (task 051)
+## Charon's ware export and buying (task 051)
 
-The minimum read-only bridge change that lets the buyer identify food and prices. This is a proposal; mod/ is not changed.
+`RoomEvents.lua:1405-1410` spawns world stock. `StoreScripts.lua:418-458` records the spawned ids, and `StoreScripts.lua:463-493` creates the price label on the object when the final Obol cost is positive. The creation call has no approach or use-prompt check. `Interactables.lua:963-979` and `RoomManager.lua:2882-2891` apply price multipliers before drawing consumable and loot prices respectively. `UIScripts.lua:804-806` recolours existing labels when Obols change.
 
-| Field | Source |
-| --- | --- |
-| `id`, `x`, `y` | The existing pickup row. |
-| `kind` | The ware's object name, which matches the drawn icon, e.g. `RoomRewardHealDrop`, `RoomRewardMaxHealthDrop`, `StackUpgrade`, `WeaponUpgrade`. The mystery bag (`BlindBoxLoot`) stays unidentified, since its contents are not drawn. |
-| `cost` | `Cost` from `CurrentRun.CurrentRoom.Store.SpawnedStoreItems` (StoreScripts.lua:458), for live, unbought wares with `Cost > 0`. Price multipliers are applied before the label is drawn (Interactables.lua:963-979), so this is the drawn Obol price. |
+The bridge joins the price label's object to the current room's spawned stock and existing live pickup rows. Its `kind` describes the visible pickup and its `cost` is the label's price. Store variants that reuse the same resource graphic use their base pickup kind (`ConsumableData.lua:900-966`). The bag row carries its Obol price and the generic kind `ware`. The bought loot flag, object destruction and map changes retire stale rows. A health-priced or unlabelled ware is omitted. The bridge has no renderer viewport or occlusion check.
 
-Leave out any ware priced in health (`HealthCost`), and anything not drawn (stock generation, offers not yet spawned, the bag's contents). No `usePrompt` is needed: walking to the ware and pressing interact already buys it, as live032 shows. With `kind` and `cost`, the rule can buy food first when low and skip wares above the HUD Obols.
+The macro buys food while HP is below max, then Hearts, then run upgrades, then other stock. It checks the current ware and HUD balance again after walking. The two-press cap still allows a missed interaction to be retried. The buyer now runs in regular shop rooms because live032 already records visits there at low HP with at least 200 Obols. A separate door-score change needs evidence about what shops offer and what the macro can buy. Shop door scoring retains its base value.
+
+### live032 projection
+
+Seven of 12 pre-boss visits had shop stock. The table uses the 13 prices attributable to recorded purchases, identified by the Obol drop and subsequent disappearance of one pickup. The remaining eight slots have unknown prices and are omitted from the projection. Food is identified by observed healing. Each visit starts with the recorded entry state and applies the new affordability filter and purchase order to known stock. The projected leaving HP, max HP and Obols match the recorded values in all seven visits.
+
+| Entry frame | Projected known purchases in order (Obols) | Unknown slots | Projected leaving HP | Projected leaving Obols |
+| --- | --- | ---: | ---: | ---: |
+| 60578 | Food (50), Pom (100) | 1 | 150/150 | 75 |
+| 92797 | Boon (150), consumable (25) | 1 | 38/150 | 69 |
+| 424143 | Boon (150), consumable (25) | 1 | 107/150 | 48 |
+| 533941 | Boon (150), consumable (25) | 1 | 16/150 | 45 |
+| 557120 | Boon (150), Pom (100) | 1 | 60/175 | 15 |
+| 572681 | Pom (100) | 2 | 93/175 | 33 |
+| 797977 | Food (50), boon (150) | 1 | 91/150 | 61 |
+
+The meal moves first in two visits. Either visit could turn out differently if an unbought slot held an affordable Heart or another desired ware. The 17 regular shop visits contain 51 non-blocking ware slots and zero recorded prices. They provide no identifiable purchase, leaving HP or Obol projection. No live gain was measured.
+
+### Next live check
+
+1. After installing the reviewed mod and backing up the designated training save, capture a regular shop and a pre-boss room at normal speed. Compare each exported row with the on-screen icon and price on entry and on approach. Check labels at the edge of the viewport, while the HUD fades, and after reopening the room or resuming a save. If viewport clipping exposes unseen stock, gate the export before relying on it for policy.
+2. Check a discounted or marked-up label, an unaffordable adjacent ware, food below and at full HP, and a boon purchase that opens a menu. Confirm the target matches the game's selected interactable, spending matches the displayed price, and the purchased row disappears. If offered, check that the mystery bag only reveals its reward after purchase and that a health-priced option is omitted.
+3. Check the Styx shop through a lead-authorised session that continues past the runner's current arrival stop. Compare prices and icons, then record whether a leave and return should retain pending press caps. Keep the per-visit cap until that path is exercised.
 
 ## Door projection
 
 This is a replay of independent decisions on recorded snapshots. Of 313 completed live032 exits with a choice snapshot, the parent and new policy agree on 312. At frame 26066, depth 4 `A_Combat24`, the hero had 64/125 HP, 33 Obols and one Death Defiance. The agent took the Athena boon. The new policy selects the Centaur Heart door. If the new room were cleared and the standard Heart collected, the nominal pickup would add 25 HP and 25 max HP, before modifiers. Holding the decision snapshot HP fixed solely to illustrate the pickup gives 89/150 versus 64/125. The alternate room and its combat were never observed. The projected HP at the next room or at the later depth 10 death is therefore unknown.
 
-The 55% Tartarus threshold includes the observed 51.2% decision and limits the adjustment to near half health. Between 45% and 55%, the heart's 15-point bonus raises its base 74 to 89, one above an attack or dash boon at 88 and one below a hammer at 90, before the existing adjustments for no Death Defiance or low max HP. At 45% or below the existing 24-point heart bonus remains in effect. Tartarus Story's 14-point bonus was widened to the same band: before, it applied only at 45% HP or less; now it applies at 55% or less. So between 45% and 55% HP a Tartarus Story door scores 100 instead of 86. It now beats an attack or dash boon boosted for an empty slot (88), and ties a hammer when the hero has none yet (90 + 10), where the nearer door wins. This keeps Sisyphus's healing ahead of the Heart's new 89 (tested in `tests/test_macro_rules.py`, Story against a boosted boon at 67-83 of 150 HP). At frame 55924 this preserves the Story choice at 75/150 HP, followed by entry to the pre-boss room at 141/150. The 31 live029 and 92 live030 decisions produced no changes. Shop door weights are unchanged (`SHOP_BUYER` stays False), because the A_Shop rooms still skip every ware.
+The 55% Tartarus threshold includes the observed 51.2% decision and limits the adjustment to near half health. Between 45% and 55%, the heart's 15-point bonus raises its base 74 to 89, one above an attack or dash boon at 88 and one below a hammer at 90, before the existing adjustments for no Death Defiance or low max HP. At 45% or below the existing 24-point heart bonus remains in effect. Tartarus Story's 14-point bonus was widened to the same band: before, it applied only at 45% HP or less; now it applies at 55% or less. So between 45% and 55% HP a Tartarus Story door scores 100 instead of 86. It now beats an attack or dash boon boosted for an empty slot (88), and ties a hammer when the hero has none yet (90 + 10), where the nearer door wins. This keeps Sisyphus's healing ahead of the Heart's new 89 (tested in `tests/test_macro_rules.py`, Story against a boosted boon at 67-83 of 150 HP). At frame 55924 this preserves the Story choice at 75/150 HP, followed by entry to the pre-boss room at 141/150. The 31 live029 and 92 live030 decisions produced no changes. The 045 replay retains the Shop door weights used at the time.
 
 ## Measurement method
 
@@ -90,8 +108,10 @@ From this worktree, with `source_checkout` set to the main checkout holding the 
 git show 08722df:agent/macro/rules.py > /tmp/hades045_main_rules.py
 PYTHONPATH=. /opt/miniconda3/bin/conda run -n hades python tests/offline_hp_economy_replay.py \
   "$source_checkout" /tmp/hades045_main_rules.py live029.jsonl live030.jsonl live032.jsonl
-PYTHONPATH=. /opt/miniconda3/bin/conda run -n hades python tests/offline_preboss_shop_projection.py \
-  "$source_checkout/runtime/logs/live032.jsonl"
+projection_dir=$(mktemp -d)
+git archive 6376029 | tar -x -C "$projection_dir"
+(cd "$projection_dir" && PYTHONPATH=. /opt/miniconda3/bin/conda run -n hades python \
+  tests/offline_preboss_shop_projection.py "$source_checkout/runtime/logs/live032.jsonl")
 ```
 
 The replay streams JSONL and retains visit summaries. It uses the first observed HUD HP and Obols in each room, which can be after room-entry effects or mid-room when a recording starts there. It joins `runs/*/episodes.jsonl` for the three logs through their sibling `meta.json`, room, depth and UTC end time. All matching episode records joined. It also counts a bridge terminal `hero_died` without an episode, and counts a Meg room even if the combat did not end in death. The bridge can show 0 HP during a Death Defiance, so zero-HP frames alone are insufficient.
