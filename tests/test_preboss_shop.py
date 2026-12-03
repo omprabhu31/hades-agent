@@ -327,6 +327,36 @@ def test_legacy_detour_walk_stays_inside_the_shop_budget(monkeypatch):
     assert clock[0] <= driver.SHOP_VISIT_S + 1e-9 and room.presses == []
 
 
+def test_ordinary_pickup_walk_does_not_use_the_shop_budget(monkeypatch):
+    # Claude review of 5affe9f: after a purchase, a long walk to an ordinary
+    # drop used up the running shop budget and the next ware was skipped.
+    room = FakePreBoss(150, 150, 300, {
+        2000086: boon_ware(),
+        2000088: (*KIT_SLOT, "loot", "StackUpgrade", 100, "boon"),
+    })
+    macro = macro_for(room, monkeypatch)
+    clock = [0.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    assert macro.collect_pickups() == 1
+    room.screens = []
+    real_obs = room.obs
+
+    def with_drop():
+        obs = real_obs()
+        obs["pickups"].append({"id": 7, "x": 0.0, "y": 0.0, "kind": "consumable", "blocking": False})
+        return obs
+    macro.obs = with_drop
+
+    def slow_walk(x, y, **kwargs):
+        if (x, y) == (0.0, 0.0):
+            clock[0] += 9  # a long walk to the ordinary drop
+            return False
+        return room.walk(x, y, **kwargs)
+    macro.walk_with_detours = slow_walk
+    macro.collect_pickups()
+    assert room.presses == [(2000088, True), (2000086, True)]
+
+
 def test_stop_short_without_target_prompt_does_not_spend_a_press(monkeypatch):
     room = FakePreBoss(60, 150, 150, {2000086: boon_ware()})
     room.stop_short = True

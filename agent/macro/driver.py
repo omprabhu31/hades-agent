@@ -1211,7 +1211,11 @@ class Macro:
                     if self.obs().get("screens"):
                         break
             finally:
-                self._nonware_seconds += time.monotonic() - ordinary_started
+                spent = time.monotonic() - ordinary_started
+                self._nonware_seconds += spent
+                # Ordinary pickups are not shopping: give the time back to a
+                # shop budget already running (Claude review of 5affe9f).
+                self.pause_shop_budget(spent)
         return n
 
     @staticmethod
