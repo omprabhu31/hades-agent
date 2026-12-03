@@ -358,3 +358,18 @@ def test_refused_cards_are_bounded_and_a_closed_menu_starts_clean():
     macro.boon_menu_closed()
     first_again = macro.pick_boon()
     assert first_again is not None
+
+
+@pytest.mark.parametrize("hp, story", [(67, 100), (68, 100), (75, 100), (82, 100), (83, 86)])
+def test_tartarus_story_beats_a_boosted_boon_near_half_health(hp, story):
+    # Handoff 045 widened Story's +14 in Tartarus from 45% or less to 55% or
+    # less: at 50% Story scores 100 (it was 86) and beats an attack boon for
+    # an empty Attack slot (68 + 20 = 88). Above 55% it is 86 again.
+    obs = {"room": {"name": "A_Combat10", "depth": 6, "biome": "Tartarus"},
+           "hero": {"x": 0, "y": 0, "hp": hp, "maxHp": 150, "lastStands": 1, "money": 50, "traits": []},
+           "doors": [{"id": 1, "x": 100, "y": 0, "lit": True, "reward": "Boon", "god": "ZeusUpgrade"},
+                     {"id": 2, "x": 900, "y": 0, "lit": True, "reward": "Story"}]}
+    boon, story_door = obs["doors"]
+    assert door_score(boon, obs) == 88
+    assert door_score(story_door, obs) == story
+    assert choose_door(obs)["reward"] == ("Story" if story > 88 else "Boon")

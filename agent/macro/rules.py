@@ -130,10 +130,53 @@ def _hp_fraction(hero: dict) -> float | None:
     return None
 
 
-# The macro cannot buy from Charon yet (synthesis A7), so a shop door is
-# worth only its base score: live 2026-11-27 a run at 31/150 HP with 135
-# Obols would have walked into a shop it could not use before Meg.
+# Shop doors keep their base score. The macro skips the wares in an A_Shop
+# room (driver.collectable_pickups), so a mid-Tartarus shop door gives it
+# nothing. It does buy in the pre-boss room, which a depth-12 Shop door leads
+# to: walking to a ware and pressing interact buys it, and in live032 the
+# macro spent 100-250 Obols in all 7 pre-boss shop visits, often on a
+# 150-Obol boon at very low HP. ware_order below now puts the wares that may
+# heal first (handoff 045 rounds 2 and 3).
 SHOP_BUYER = False
+
+# Consumable names a future bridge export may give (handoff 051) that heal.
+_HEALING_WARES = {"RoomRewardHealDrop", "RoomRewardMaxHealthDrop"}
+
+
+def ware_room(name: str | None) -> bool:
+    """Rooms where Charon's wares stand on the floor as non-blocking pickups
+    (StoreScripts.lua SpawnStoreItemsInWorld; the Styx hub's shop too)."""
+    name = name or ""
+    return "_Shop" in name or "_PreBoss" in name or name == "D_Hub"
+
+
+def ware_unidentified(ware: dict) -> bool:
+    """The bridge names consumables only for Bloodstones, so a shop
+    consumable's drawn icon is not exported: it may be food, a Centaur Heart,
+    Darkness, a key, Gemstones, Nectar or the mystery bag."""
+    return ware.get("kind") == "consumable" and not ware.get("name")
+
+
+def ware_wanted(ware: dict, hero: dict | None) -> bool:
+    """Whether to buy a priced ware: any ware, unless the HUD shows 0 Obols.
+
+    There is no HP hold (lead decision, handoff 045 round 3): a round-2 hold
+    at 45% HP kept Obols in 3 live032 pre-boss visits, but all 3 died to Meg,
+    so the Obols were lost, while a boon bought before Meg is a small but
+    certain gain; in D_Hub no food is sold at all. Prices are not exported,
+    so affordability is left to the game, which refuses a ware it cannot
+    afford; the driver presses each ware at most MAX_WARE_PRESSES (2) times
+    per visit. Obols hidden with the HUD (the bridge blanks them) do not end
+    the shopping."""
+    money = (hero or {}).get("money")
+    return money is None or money > 0
+
+
+def ware_order(ware: dict) -> int:
+    """Wares that may heal come first: an unnamed consumable is food in at
+    least half of WorldShop's second slot (StoreData.lua), and when it is not
+    it is most often 25 Obols of Darkness. Boons, hammers, Hermes and Poms come after."""
+    return 0 if ware_unidentified(ware) or ware.get("name") in _HEALING_WARES else 1
 
 
 def door_score(door: dict, obs: dict) -> int:
@@ -143,6 +186,10 @@ def door_score(door: dict, obs: dict) -> int:
     hero = obs.get("hero") or {}
     hp = _hp_fraction(hero)
     low = hp is not None and hp <= 0.45
+    biome = (obs.get("room") or {}).get("biome")
+    # Near half health in Tartarus, secure the extra HP before heading into
+    # the later fights. Keep the existing emergency scores at 45% or less.
+    tartarus_buffer = biome == "Tartarus" and hp is not None and hp <= 0.55
     depleted = hero.get("lastStands") == 0
     money = hero.get("money")
     tray = hero.get("traits")
@@ -150,7 +197,10 @@ def door_score(door: dict, obs: dict) -> int:
 
     if reward == "RoomRewardMaxHealthDrop":
         small_health_pool = hero.get("maxHp") is not None and hero["maxHp"] < 100
-        return base + 24 * low + 8 * depleted + 8 * small_health_pool
+        # 89 beats an attack or dash boon (88) without beating a hammer (90)
+        # when the hero still has Death Defiance and at least 100 max HP.
+        bonus = 24 if low else 15 * tartarus_buffer
+        return base + bonus + 8 * depleted + 8 * small_health_pool
     if reward == "RoomRewardHealDrop":
         return base + 95 * low
     if reward == "RoomRewardMoneyDrop":
@@ -178,8 +228,7 @@ def door_score(door: dict, obs: dict) -> int:
         if god in _ATTACK_GODS and ("Melee" not in slots or god == "AthenaUpgrade" and "Rush" not in slots):
             return base + 20
     if reward == "Story":
-        biome = (obs.get("room") or {}).get("biome")
-        if biome == "Tartarus" and low:
+        if tartarus_buffer:
             return base + 14
         if biome == "Elysium" and (low or depleted):
             return base + 20
