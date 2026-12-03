@@ -1,17 +1,18 @@
 # Fury lightning warnings
 
 The raw bridge observation includes `groundWarnings`, a list of rows with
-`kind`, world coordinates `x` and `y`, ellipse radii `rx` and `ry` in world
-units, and `age` in seconds of game time since the launch event, rounded to
-0.01 s. An in-run snapshot with no tracked warning has an empty list.
+`kind`, world coordinates `x` and `y`, and `age` in seconds of game time since
+the launch event, rounded to 0.01 s. An in-run snapshot with no tracked
+warning has an empty list.
 
-The radii are the strike's *damage* footprint (300 × 150, from the
-projectile definition below), not the drawn size of the decal. The decal art
+The rows carry no radii. The strike's *damage* footprint is 300 × 150 (from
+the projectile definition below), but the decal art
 `FuryHellfirePreviewDecalDark` has `ScaleRadius = 200` and `StartScale = 0.9`
 (`Game/Animations/Fx.sjson:54702–54718`), and how those map to an on-screen
-ellipse is not established from the files. The damage footprint is the right
-quantity for avoidance; it is exported only because the decal marks that
-area on screen. The drawn size is to be confirmed in the live check.
+ellipse is not established from the files. Under rule 5 an unverified size
+counts as hidden, so the export omits it (Codex review, 2026-12-03). The live
+check below measures the drawn edge; radii are added only once they match
+what the screen shows.
 
 ## Source and lifetime
 
@@ -66,7 +67,7 @@ Two further checks belong to the same session:
   volley produces no rows by design. If the first volley is missing while
   later ones are present, log the `Volley` property around that first call.
 - **Drawn edge against the exported footprint.** On a few clip frames,
-  compare the decal's visible edge with the 300 × 150 ellipse around the
-  exported centre. Record the ratio. If the drawn edge differs materially
-  from the damage footprint, note it here; the export stays the damage
-  footprint either way.
+  measure the decal's visible edge around the exported centre and compare
+  it with the 300 × 150 damage ellipse. Record the drawn radii and the
+  ratio. Add `rx` and `ry` to the rows only as the drawn size, and only
+  after this measurement.

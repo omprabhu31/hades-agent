@@ -110,3 +110,11 @@ wrap a handler.
 - `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`
   passed.
 - `git diff --check` passed.
+
+### Review fixes (round 3, lead, 2026-12-03)
+
+- Codex review of b4bc8ce, P1 (rule 5): the rows exported the 300 × 150
+  damage radii from the projectile definition although the drawn decal's
+  on-screen size is not established. Fixed: rows now carry only `kind`,
+  `x`, `y` and `age`; `rx` and `ry` are added later only as the drawn size
+  measured in the live check. Test and docs updated.

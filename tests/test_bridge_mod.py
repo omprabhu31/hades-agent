@@ -1097,8 +1097,8 @@ def test_ground_warning_tracks_confirmed_lightning_decal(lua, delivery):
         lua.execute('FireEvent(fireEnemy, "HarpyLightning", queuedFires[1].volley, "HarpyLightning")')
     lua.execute("AgentBridge.Emit('obs', { obs = AgentBridge.Snapshot() })")
     row, = messages(lua)[-1].data["obs"]["groundWarnings"]
-    assert row == {"kind": "HarpyLightning", "x": 123.4, "y": 456.7,
-                   "rx": 300, "ry": 150, "age": 0}
+    # No radii until the drawn decal size is measured live (rule 5).
+    assert row == {"kind": "HarpyLightning", "x": 123.4, "y": 456.7, "age": 0}
     lua.execute("_worldTime = 12.5")
     assert lua.eval("AgentBridge.Snapshot().groundWarnings[1].age") == 0.5
     lua.execute("_worldTime = 12.3337")

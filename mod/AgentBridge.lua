@@ -126,8 +126,10 @@ local function groundWarnings()
     local age = time - warning.drawn
     if age >= 0 and age < GroundWarningFuse then
       keep[#keep + 1] = warning
+      -- No radii: the drawn decal's on-screen size is not yet mapped to the
+      -- damage footprint, so it counts as hidden until the live check (rule 5).
       rows[#rows + 1] = { kind = warning.kind, x = round1(warning.x), y = round1(warning.y),
-                          rx = 300, ry = 150, age = math.floor(age * 100 + 0.5) / 100 }
+                          age = math.floor(age * 100 + 0.5) / 100 }
     end
   end
   state.drawn = keep
