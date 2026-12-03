@@ -484,9 +484,11 @@ class Macro:
                 lava_near |= bool(move and wet)
             if movement is not None and time.monotonic() >= hold_until:
                 movement = None  # the frame is already too old to walk on (review): stand
-            if movement is not None and time.monotonic() >= deadline:
-                # No movement after the walk's deadline, even when the frame
-                # read that preceded it ran past (Codex review of 05e859e).
+            if movement is not None and stop_at is not None and time.monotonic() >= deadline:
+                # Under a shop deadline: no movement after it, even when the
+                # frame read that preceded it ran past (Codex review of
+                # 05e859e). Walks without one keep their old timing (review of
+                # 089016c).
                 movement = None
             if movement is not None and held is not None and movement != held:
                 # Turning while a key is still held: he may already be well
@@ -615,7 +617,7 @@ class Macro:
                     # (review: at speed 3 a 0.3 s sidestep was 0.9 s of walking).
                     if time.monotonic() - stall_t > (0.8 if near else 0.4) / max(1.0, seen["speed"]):
                         pot = blocking_pot(obs, hx, hy, x, y)
-                        if pot is not None:
+                        if pot is not None and not self._past_walk_stop():  # no swing after a shop deadline
                             self.c.apply(Action(aim=self._aim_towards(hx, hy, pot["x"], pot["y"])))
                             seen["hold_until"] = None  # movement released for the swing
                             self.c.tap("attack", hold_s=0.06)
@@ -975,6 +977,8 @@ class Macro:
             # through the dash without walking towards the lip beforehand.
             if takeoff is None:
                 _wait(0.15)
+            if self._past_walk_stop():
+                return None  # the direction key took the last of it: release, no dash (review of 089016c)
             self.c.tap("dash", hold_s=0.06)
             if not static_gap:
                 _wait(0.45)
@@ -1301,6 +1305,8 @@ class Macro:
             return False  # no dash after an enclosing deadline (Codex review of 05e859e)
         try:
             self.c.apply(Action(movement=movement))
+            if self._past_walk_stop():
+                return False  # released in the finally, no dash (review of 089016c)
             self.c.tap("dash", hold_s=0.06)
         finally:
             self.c.apply(Action())

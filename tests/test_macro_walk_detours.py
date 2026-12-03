@@ -3028,8 +3028,46 @@ def test_walk_sends_no_movement_after_its_deadline(monkeypatch):
         frames[0] += 1
         return macro.obs(), frames[0], 1.0, clock[0]
     macro._snapshot = late_snapshot
-    macro.walk_to(5000.0, 0.0, radius=30, timeout=0.1)
+    macro._walk_stop_at = 0.1  # a shop deadline
+    macro.walk_to(5000.0, 0.0, radius=30, timeout=4.0)
     assert all(t < 0.1 for t in pressed)
+
+
+def test_walk_without_a_shop_deadline_keeps_its_old_timing(monkeypatch):
+    # Codex review of 089016c: the no-movement guard applies only under a
+    # shop deadline; a plain walk whose first frame comes late still walks.
+    macro, clock, pressed = _open_floor_walk(monkeypatch, start=0.0, read_cost=0.0)
+    frames = [0]
+
+    def late_snapshot():
+        clock[0] += 0.15
+        frames[0] += 1
+        return macro.obs(), frames[0], 1.0, clock[0]
+    macro._snapshot = late_snapshot
+    macro.walk_to(5000.0, 0.0, radius=30, timeout=0.1)
+    assert pressed
+
+
+def test_no_dash_tap_once_the_direction_key_passes_the_stop(monkeypatch):
+    # Codex review of 089016c: the stop was checked before the direction key,
+    # and the dash tap that followed came after the deadline.
+    import agent.macro.driver as driver
+    macro, clock, pressed = _open_floor_walk(monkeypatch, start=7.99, read_cost=0.0)
+    taps = []
+
+    class C:
+        def apply(self, action):
+            clock[0] += 0.02  # the controller's own checks take time
+
+        def tap(self, key, **k):
+            taps.append((key, clock[0]))
+    macro.c = C()
+    macro._known_landing = lambda *a: True
+    macro._ensure_safe = lambda: None
+    monkeypatch.setattr(driver, "_wait", lambda s: None)
+    macro._walk_stop_at = 8.0
+    macro.dash_towards(500.0, 0.0)
+    assert taps == []
 
 
 def test_an_enclosing_stop_caps_a_stale_walk_timeout(monkeypatch):
