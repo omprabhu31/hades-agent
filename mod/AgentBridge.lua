@@ -403,7 +403,7 @@ function Sections.pickups(obs, info, run)
     return next(storeIds) ~= nil and AB.ExitingWareRoom ~= room
       and type(LockCamera) == "function" and type(PanCamera) == "function"
       and camera and camera.room == room and now() >= camera.settledAt
-      and not run.Hero.IsDead and (not obs.screen or obs.screen == "InGameUI")
+      and not run.Hero.IsDead and obs.screen == "InGameUI"
       and not next(ActiveScreens or {}) and IsInputAllowed({}) == true
   end)
 

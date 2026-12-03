@@ -93,6 +93,7 @@ def macro_for(room, monkeypatch):
     macro._walk_geometry = lambda *args, **kwargs: False
     macro.walk_to = room.walk
     macro.interact = room.interact
+    macro.wake_hud = lambda: None
     monkeypatch.setattr(driver, "_wait", lambda s: None)
     macro.new_visit()
     return macro
@@ -203,30 +204,73 @@ def test_mystery_bag_is_only_bought_in_preboss_and_styx_shops(monkeypatch):
         assert room.presses == expected
 
 
-def test_unreachable_meal_does_not_spend_the_exit_budget(monkeypatch):
-    room = FakePreBoss(20, 150, 50, {2000087: (*FOOD_SLOT, "consumable", None, 50, "heal")})
+def test_unreachable_meal_leaves_time_to_buy_a_reachable_boon(monkeypatch):
+    room = FakePreBoss(20, 150, 300, {
+        2000087: (*FOOD_SLOT, "consumable", None, 50, "heal"),
+        2000086: boon_ware(),
+    })
     macro = macro_for(room, monkeypatch)
-    exit_door = {"id": 2, "x": 10350, "y": 5900, "lit": True, "reward": "MetaPoint"}
     clock = [0.0]
-    timeouts = []
-    exits = []
 
-    def walk(x, y, *, timeout, until=None, **kwargs):
-        timeouts.append(timeout)
+    def walk(x, y, *, timeout, **kwargs):
         if (x, y) == FOOD_SLOT:
             clock[0] += timeout
             return False
-        room.walk(x, y)
-        return True
+        return room.walk(x, y)
 
-    macro.obs = lambda: {**room.obs(), "doors": [exit_door]}
     macro.walk_to = walk
-    macro.interact = lambda: exits.append((room.hero["x"], room.hero["y"]))
     monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
-    assert macro.collect_pickups() == 0
-    assert macro.take_door(budget=4) == exit_door
-    assert timeouts == [driver.SHOP_VISIT_S, 4]
-    assert exits == [(exit_door["x"], exit_door["y"])]
+    assert macro.collect_pickups() == 1
+    assert clock[0] == driver.WARE_WALK_S
+    assert room.presses == [(2000086, True)] and room.hero["money"] == 150
+
+
+def test_unreadable_meal_is_revisited_when_the_camera_settles(monkeypatch):
+    room = FakePreBoss(20, 150, 50, {2000087: (*FOOD_SLOT, "consumable", None, 50, "heal")})
+    macro = macro_for(room, monkeypatch)
+    clock = [0.0]
+
+    def obs():
+        snapshot = room.obs()
+        if clock[0] < 2:
+            for row in snapshot["pickups"]:
+                row.pop("cost", None)
+                row.pop("usePrompt", None)
+                row["kind"] = "consumable"
+        return snapshot
+
+    def wait(seconds):
+        clock[0] = round(clock[0] + seconds, 6)
+
+    macro.obs = obs
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(driver, "_wait", wait)
+    assert macro.collect_pickups() == 1
+    assert room.walks == [FOOD_SLOT, FOOD_SLOT] and room.presses == [(2000087, True)]
+
+
+def test_random_pom_is_bought_as_a_run_ware(monkeypatch):
+    room = FakePreBoss(150, 150, 50, {
+        2000087: (*FOOD_SLOT, "consumable", "StoreRewardRandomStack", 50, None),
+    }, room="B_Shop01")
+    run_room(room, macro_for(room, monkeypatch))
+    assert room.presses == [(2000087, True)] and room.hero["money"] == 0
+
+
+def test_boon_menu_time_does_not_take_the_remaining_shop_budget(monkeypatch):
+    room = FakePreBoss(150, 150, 300, {
+        2000086: boon_ware(),
+        2000088: (*KIT_SLOT, "loot", "StackUpgrade", 100, "boon"),
+    })
+    macro = macro_for(room, monkeypatch)
+    clock = [0.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    assert macro.collect_pickups() == 1 and room.screens == ["BoonMenu"]
+    clock[0] += 10
+    room.screens = []
+    macro.pause_shop_budget(10)
+    assert macro.collect_pickups() == 1
+    assert room.presses == [(2000088, True), (2000086, True)]
 
 
 def test_coarse_candidates_are_inspected_once_and_decided_on_arrival(monkeypatch):

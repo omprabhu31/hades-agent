@@ -340,6 +340,31 @@ def _scene(name, depth, screens):
             "screens": screens, "doors": []}
 
 
+def test_runner_preserves_door_allowance_after_an_unsuccessful_shop_pass(monkeypatch, tmp_path):
+    import scripts.run_agent as ra
+
+    shop = _scene("A_PreBoss01", 13, [])
+    shop["wareLabels"] = True
+    shop["pickups"] = [{"id": 10, "x": 100, "y": 100, "kind": "consumable", "ware": True}]
+    shop["doors"] = [{"id": 11, "x": 400, "y": 0, "lit": True, "reward": "Boon"}]
+    arrived = _scene("A_Boss01", 14, [])
+    clock = [0.0]
+    allowances = []
+
+    def collect_pickups():
+        clock[0] += 3
+        return 0
+
+    def take_door(*, budget, before_press):
+        allowances.append(budget)
+        return shop["doors"][0]
+
+    monkeypatch.setattr(ra.time, "monotonic", lambda: clock[0])
+    _run_loop_on(monkeypatch, tmp_path, [(1, shop), (2, arrived), (3, arrived)],
+                 macro={"collect_pickups": collect_pickups, "take_door": take_door})
+    assert allowances == [ra.ROOM_STALL_S]
+
+
 @pytest.mark.parametrize("screen", ["Store", "SellTraitMenu", "Market"])
 def test_the_run_loop_closes_a_shop_once_never_on_a_stale_frame(monkeypatch, tmp_path, screen):
     # Review (Codex, Grok): the dispatch itself; 104 predates the Esc.

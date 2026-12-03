@@ -171,7 +171,8 @@ def ware_wanted(ware: dict, hero: dict | None, room: str | None = None, *, appro
     if kind == _FOOD:
         needs_food = _needs_food(hero)
         return needs_food is True or (needs_food is None and approach)
-    return kind == _HEART or kind in _RUN_UPGRADES or (kind == "ware" and preboss_shop(room))
+    return (kind in {_HEART, "StoreRewardRandomStack"} or kind in _RUN_UPGRADES
+            or (kind == "ware" and preboss_shop(room)))
 
 
 def ware_approach_order(ware: dict) -> int:

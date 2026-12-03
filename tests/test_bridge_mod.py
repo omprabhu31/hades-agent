@@ -467,6 +467,16 @@ def test_world_ware_gate_only_hides_price_and_icon(ware_in_range, change):
     assert observed[70].name == "ZeusUpgrade"
 
 
+@pytest.mark.parametrize("query", ["return nil", "error('screen query failed')"])
+def test_unknown_screen_hides_ware_details_and_preserves_pickups(ware_in_range, query):
+    lua, rows = ware_in_range
+    assert rows()[50].cost == 50
+    lua.execute("GetTopScreenName = function() " + query + " end")
+    observed = rows()
+    assert observed[50].kind == "consumable" and observed[50].cost is None
+    assert observed[50].usePrompt is None and observed[70].name == "ZeusUpgrade"
+
+
 def test_a_hero_pan_extends_camera_settling_even_after_another_lock(ware_in_range):
     lua, rows = ware_in_range
     assert rows()[50].cost == 50

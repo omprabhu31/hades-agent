@@ -25,6 +25,7 @@ MAX_PICKUP_TRIES = 3
 # One retry recovers an affordable interact press that the game missed.
 MAX_WARE_PRESSES = 2
 SHOP_VISIT_S = 8.0
+WARE_WALK_S = 3.0
 WARE_APPROACH_RADIUS = 35
 # Pickups that block the exit get more tries, but not unlimited ones: live
 # 2026-11-27 (A_Combat08A) one unreachable item held a run for 13 minutes.
@@ -991,6 +992,12 @@ class Macro:
         self._last_pick = None
         self._refused_picks = {}
 
+    def pause_shop_budget(self, seconds: float) -> None:
+        """Credit time the runner spent handling a boon overlay."""
+        deadline = self.__dict__.get("_shop_deadline")
+        if deadline is not None:
+            self._shop_deadline = deadline + seconds
+
     def pick_boon(self) -> dict | None:
         obs = self.obs()
         hero = obs.get("hero") or {}
@@ -1120,7 +1127,10 @@ class Macro:
             return True, ware_approach_order(pickup), distance
 
         current = obs
-        while rows:
+        deferred = []
+        while rows or deferred:
+            if not rows:
+                rows, deferred = deferred, []
             here = self._obs_xy(current)
             p = min(rows, key=lambda pickup: priority(pickup, here))
             rows.remove(p)
@@ -1137,9 +1147,11 @@ class Macro:
                         continue
                     self.wake_hud()
                 tries[key] = tries.get(key, 0) + 1
-                arrived = self._walk_geometry(p["x"], p["y"], radius, deadline)
-                if not arrived and time.monotonic() < deadline:
-                    arrived = self.walk_to(p["x"], p["y"], radius=radius, timeout=deadline - time.monotonic())
+                walk_deadline = min(deadline, time.monotonic() + WARE_WALK_S)
+                arrived = self._walk_geometry(p["x"], p["y"], radius, walk_deadline)
+                left = walk_deadline - time.monotonic()
+                if not arrived and left > 0:
+                    arrived = self.walk_to(p["x"], p["y"], radius=radius, timeout=left)
                 if not arrived or time.monotonic() >= deadline:
                     current = self.obs()
                     continue
@@ -1150,8 +1162,15 @@ class Macro:
                 if ware is None:
                     continue
                 if modern:
-                    if ware.get("usePrompt") is not True or not ware_wanted(ware, current.get("hero"), room):
+                    hero = current.get("hero")
+                    if ware.get("cost") is not None and ware.get("kind") and not ware_wanted(
+                        ware, hero, room, approach=True
+                    ):
                         skipped.add(key)
+                        continue
+                    if ware.get("usePrompt") is not True or not ware_wanted(ware, hero, room):
+                        if tries[key] < MAX_PICKUP_TRIES:
+                            deferred.append(ware)
                         continue
                 elif ware not in collectable_pickups(current):
                     skipped.add(key)
