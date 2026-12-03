@@ -1093,18 +1093,21 @@ def test_ground_warning_tracks_confirmed_lightning_decal(lua, delivery):
       Destroy({ Id = 51 })
     """)
     if delivery == "deferred":
-        assert len(lua.eval("AgentBridge.Snapshot().groundWarnings")) == 0
+        assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
         lua.execute('FireEvent(fireEnemy, "HarpyLightning", queuedFires[1].volley, "HarpyLightning")')
-    lua.execute("AgentBridge.Emit('obs', { obs = AgentBridge.Snapshot() })")
-    row, = messages(lua)[-1].data["obs"]["groundWarnings"]
+    lua.execute("local o, i = AgentBridge.Snapshot(); AgentBridge.Emit('obs', { obs = o, info = i })")
+    data = messages(lua)[-1].data
+    # Logging only until the live check (Codex review 050): never in obs.
+    assert "groundWarnings" not in data["obs"]
+    row, = data["info"]["groundWarnings"]
     # No radii until the drawn decal size is measured live (rule 5).
     assert row == {"kind": "HarpyLightning", "x": 123.4, "y": 456.7, "age": 0}
     lua.execute("_worldTime = 12.5")
-    assert lua.eval("AgentBridge.Snapshot().groundWarnings[1].age") == 0.5
+    assert lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings[1].age") == 0.5
     lua.execute("_worldTime = 12.3337")
-    assert lua.eval("AgentBridge.Snapshot().groundWarnings[1].age") == 0.33
+    assert lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings[1].age") == 0.33
     lua.execute("_worldTime = 12.75")
-    assert len(lua.eval("AgentBridge.Snapshot().groundWarnings")) == 0
+    assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
 
 
 def test_ground_warning_omits_unfired_slots_and_unmatched_launches(lua):
@@ -1117,16 +1120,16 @@ def test_ground_warning_omits_unfired_slots_and_unmatched_launches(lua):
       -- 51 was an unused slot. 52 did not fire. Only 53 draws a decal.
       FireWeaponFromUnit({ Weapon = "HarpyLightning", Id = 7, DestinationId = 52, Skip = true })
       FireEvent(fireEnemy, "HarpyLightning", 1, "HarpyLightning")
-      assert(#AgentBridge.Snapshot().groundWarnings == 0)
+      assert(#select(2, AgentBridge.Snapshot()).groundWarnings == 0)
       fireDelivery = "deferred"
       FireWeaponFromUnit({ Weapon = "HarpyLightning", Id = 7, DestinationId = 53 })
       FireEvent(fireEnemy, "HarpyLightning", 2, "HarpyLightning")
       FireEvent(fireEnemy, "HarpyLightning", 1, "HarpyBeamSky")
-      assert(#AgentBridge.Snapshot().groundWarnings == 0)
+      assert(#select(2, AgentBridge.Snapshot()).groundWarnings == 0)
       FireEvent(fireEnemy, "HarpyLightning", 1, "HarpyLightning")
       FireEvent(fireEnemy, "HarpyLightning", 1, "HarpyLightning")
     """)
-    row, = lua.eval("AgentBridge.Snapshot().groundWarnings").values()
+    row, = lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings").values()
     assert (row.x, row.y) == (13, 23)
 
 
@@ -1143,7 +1146,7 @@ def test_ground_warning_observer_leaves_fire_error_intact(lua):
       assert(not ok and err == failure)
       FireEvent(fireEnemy, "HarpyLightning", 1, "HarpyLightning")
     """)
-    assert len(lua.eval("AgentBridge.Snapshot().groundWarnings")) == 0
+    assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
 
 
 def test_ground_warning_retires_only_matching_decal_on_death_and_resets_on_load(lua):
@@ -1156,41 +1159,46 @@ def test_ground_warning_retires_only_matching_decal_on_death_and_resets_on_load(
                            Projectile = "HarpyLightningAlecto" })
       FireWeaponFromUnit({ Weapon = "HarpyLightningChase", Id = 7, DestinationId = 52,
                            Projectile = "HarpyLightningAlecto" })
-      assert(#AgentBridge.Snapshot().groundWarnings == 2)
+      assert(#select(2, AgentBridge.Snapshot()).groundWarnings == 2)
       for _, hook in ipairs(projectileDeathHooks) do
         hook({ name = "HarpyLightningAlecto", AttackerTable = fireEnemy, LocationX = 13, LocationY = 23 })
       end
     """)
-    row, = lua.eval("AgentBridge.Snapshot().groundWarnings").values()
+    row, = lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings").values()
     assert (row.kind, row.x, row.y) == ("HarpyLightningAlecto", 14, 24)
     run_one_tick(lua)
-    assert len(lua.eval("AgentBridge.Snapshot().groundWarnings")) == 0
+    assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
     assert lua.eval("SaveIgnores.AgentBridge") is True
 
 
 def test_ground_warning_death_retires_one_row_after_a_reload(lua, tmp_path):
-    # Codex review 050 (P3): a second load registers a second death handler
-    # over the same state; one death must still retire only one decal.
+    # Codex review 050 (P3): a second load must not register a second death
+    # handler over the same state, and each death retires one decal even if
+    # the engine reuses one event table.
     src = MOD.read_text().replace(
         '"@@AGENT_RUNTIME@@/cmd.lua"', json.dumps(str(tmp_path / "cmd.lua")))
     lua.execute(src)
     lua.execute("""
-      assert(#projectileDeathHooks == 2)
+      assert(#projectileDeathHooks == 1)
       fireEnemy = ActiveEnemies[7]
       fireEnemy.ObjectId = 7
       locs[51] = { X = 13, Y = 23 }
       locs[52] = { X = 13, Y = 23 }
-      FireWeaponFromUnit({ Weapon = "HarpyLightningChase", Id = 7, DestinationId = 51,
-                           Projectile = "HarpyLightningAlecto" })
-      FireWeaponFromUnit({ Weapon = "HarpyLightningChase", Id = 7, DestinationId = 52,
-                           Projectile = "HarpyLightningAlecto" })
-      assert(#AgentBridge.Snapshot().groundWarnings == 2)
+      locs[53] = { X = 40, Y = 50 }
+      for _, id in ipairs({ 51, 52, 53 }) do
+        FireWeaponFromUnit({ Weapon = "HarpyLightningChase", Id = 7, DestinationId = id,
+                             Projectile = "HarpyLightningAlecto" })
+      end
+      local function count() return #select(2, AgentBridge.Snapshot()).groundWarnings end
+      assert(count() == 3)
       local death = { name = "HarpyLightningAlecto", AttackerTable = fireEnemy, LocationX = 13, LocationY = 23 }
       for _, hook in ipairs(projectileDeathHooks) do hook(death) end
-      assert(#AgentBridge.Snapshot().groundWarnings == 1)
-      local second = { name = "HarpyLightningAlecto", AttackerTable = fireEnemy, LocationX = 13, LocationY = 23 }
-      for _, hook in ipairs(projectileDeathHooks) do hook(second) end
-      assert(#AgentBridge.Snapshot().groundWarnings == 0)
+      assert(count() == 2)
+      for _, hook in ipairs(projectileDeathHooks) do hook(death) end
+      assert(count() == 1)
+      death.LocationX, death.LocationY = 40, 50  -- the same table, reused
+      for _, hook in ipairs(projectileDeathHooks) do hook(death) end
+      assert(count() == 0)
     """)
 
 
@@ -1210,7 +1218,7 @@ def test_ground_warning_needs_a_readable_volley(lua):
       FireEvent(fireEnemy, "HarpyLightning", volleys.HarpyLightning, "HarpyLightning")
       assert(next(AgentBridge.GroundWarnings.pending) == nil)
     """)
-    assert len(lua.eval("AgentBridge.Snapshot().groundWarnings")) == 0
+    assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
 
 
 def test_ground_warning_pending_request_expires_without_an_event(lua):
@@ -1224,14 +1232,14 @@ def test_ground_warning_pending_request_expires_without_an_event(lua):
                            Projectile = "HarpyLightning" })
       assert(next(AgentBridge.GroundWarnings.pending) ~= nil)
       _worldTime = 12.74
-      assert(#AgentBridge.Snapshot().groundWarnings == 0)
+      assert(#select(2, AgentBridge.Snapshot()).groundWarnings == 0)
       assert(next(AgentBridge.GroundWarnings.pending) ~= nil)
       _worldTime = 12.75
-      assert(#AgentBridge.Snapshot().groundWarnings == 0)
+      assert(#select(2, AgentBridge.Snapshot()).groundWarnings == 0)
       assert(next(AgentBridge.GroundWarnings.pending) == nil)
       FireEvent(fireEnemy, "HarpyLightning", queuedFires[1].volley, "HarpyLightning")
     """)
-    assert len(lua.eval("AgentBridge.Snapshot().groundWarnings")) == 0
+    assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
 
 
 def test_ground_warning_ignores_event_after_the_fuse_window(lua):
@@ -1248,4 +1256,4 @@ def test_ground_warning_ignores_event_after_the_fuse_window(lua):
       FireEvent(fireEnemy, "HarpyLightning", queuedFires[1].volley, "HarpyLightning")
       assert(next(AgentBridge.GroundWarnings.drawn) == nil)
     """)
-    assert len(lua.eval("AgentBridge.Snapshot().groundWarnings")) == 0
+    assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0

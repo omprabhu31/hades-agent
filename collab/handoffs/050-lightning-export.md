@@ -125,3 +125,10 @@ Claude re-check of 75671f7: SIGN OFF (nits: stale radii in the brief and the rou
 - P3 fixed: a reload of the bridge left two death handlers over the same state, so one death retired two overlapping decals. The handler now skips an event table it has already seen (`AB.GroundWarnings.lastDeath`). New test `test_ground_warning_death_retires_one_row_after_a_reload` fails on 75671f7.
 - P1 (off-screen centres), lead decision: not fixed in 050. The bridge exports every world object in the room (enemies, projectiles, traps, pickups) without a camera check, a convention reviewed since 2026-11-26; a decal is drawn in the world the same way. A camera-view filter, if needed, belongs to all world exports at once and is recorded as a project follow-up. The live check adds: do any lightning rows fall outside the camera view in the Meg arena?
 - P2 (age starts at callback delivery), lead decision: native callback timing is unverified offline; the live check already compares age progression with the clip, and now also checks the first row's lag against the decal's appearance.
+
+### Review fixes (round 5, lead, 2026-12-03)
+
+Claude re-check of 83103b6: SIGN OFF (low: the reload guard relied on event-table identity; the policy must not read the field before the live checks). Fresh Codex re-check of 83103b6: CHANGES REQUESTED, P1 blocking: rule 5 applies to raw `obs` even while the policy ignores the field; a camera check or a logging-only `info` export would resolve it.
+- P1 resolved: the rows now go to `info.groundWarnings` (logging only) and never to `obs`. They move to `obs` in the 041 lightning work once the live check confirms they are on screen and on time. The round-4 lead decision to keep them in `obs` is withdrawn.
+- P2 (callback lag): a live-check item with a 0.05 s threshold at speed 1.0; it no longer affects any policy input.
+- P3 resolved without the identity guard: the death handler is registered once per Lua state (`AB.GroundWarningDeathHook`), so a reused event table retires each death correctly. The reload test now also reuses one table.

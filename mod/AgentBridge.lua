@@ -792,7 +792,10 @@ function AB.Snapshot()
     end
   end
   info.depth = run.RunDepthCache
-  obs.groundWarnings = groundWarnings()
+  -- Logging only until the live check confirms each row is on screen (the
+  -- bridge has no camera check) and that the callback does not lag the decal
+  -- (Codex review 050, P1 and P2). Then it moves to obs for the policy.
+  info.groundWarnings = groundWarnings()
   AB.HeroLedger(info)
   return obs, info
 end
@@ -1451,16 +1454,16 @@ OnWeaponFired{ function(triggerArgs)
   end)
 end }
 
-if OnProjectileDeath ~= nil then
+-- Registered once per Lua state: a reload of this file would otherwise add a
+-- second handler over the same AB.GroundWarnings, and one death would retire
+-- two overlapping decals (Codex review 050, P3). The handler reads only AB, so
+-- the first load's closure serves later loads too.
+if OnProjectileDeath ~= nil and not AB.GroundWarningDeathHook then
+  AB.GroundWarningDeathHook = true
   OnProjectileDeath{ function(args)
     pcall(function()
       -- Combat.lua's death event includes the source, name and world position.
       -- If strikes overlap, retire the oldest matching decal first.
-      -- A reload of this file leaves the earlier load's handler registered
-      -- too; both get the same event table, so only the first may retire a
-      -- row (Codex review 050, P3: one death removed two overlapping decals).
-      if AB.GroundWarnings.lastDeath == args then return end
-      AB.GroundWarnings.lastDeath = args
       local owner = args.AttackerTable and args.AttackerTable.ObjectId
       if owner == nil or type(args.LocationX) ~= "number" or type(args.LocationY) ~= "number" then return end
       local drawn = AB.GroundWarnings.drawn

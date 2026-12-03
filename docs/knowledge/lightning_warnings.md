@@ -1,9 +1,15 @@
 # Fury lightning warnings
 
-The raw bridge observation includes `groundWarnings`, a list of rows with
+The bridge's logging-only `info` block includes `groundWarnings`, a list of rows with
 `kind`, world coordinates `x` and `y`, and `age` in seconds of game time since
 the launch event, rounded to 0.01 s. An in-run snapshot with no tracked
 warning has an empty list.
+
+The rows stay out of `obs`, so no policy can read them, until the live check
+below confirms two things the files cannot: every row is inside the camera
+view (the bridge has no camera check), and the native callback does not lag
+the decal's appearance (Codex review, 2026-12-03). Moving the field into
+`obs` is part of the 041 lightning work after that check.
 
 The rows carry no radii. The strike's *damage* footprint is 300 × 150 (from
 the projectile definition below), but the decal art
@@ -41,8 +47,8 @@ what the screen shows.
   preserves its return values and errors. It reads engine state and writes
   only bridge-local tables. `AgentBridge` remains covered by `SaveIgnores`.
 
-The live and tail clients both return the raw `obs` mapping. The v4 encoded
-vector does not use this field. The current policy does not act on it.
+The field is in `info`, which is for logging and reward only; the v4
+encoded vector and the policy never see it.
 
 ## Live check
 
@@ -75,7 +81,9 @@ Two further checks belong to the same session:
   when it appears. The bridge exports room objects without a camera check
   (as for enemies and projectiles); if lightning lands off screen in the Meg
   arena, a camera filter for every world export is the follow-up.
-- **Callback lag.** Age counts from the `OnWeaponFired` delivery. Compare
-  the clip frame where each decal appears with its first row; a lag of more
-  than one tick means age understates the decal's time on screen and expiry
-  runs late.
+- **Callback lag.** Age counts from the `OnWeaponFired` delivery. At speed
+  1.0, compare the clip frame where each decal appears with its first row;
+  a lag above 0.05 s means age understates the decal's time on screen and
+  expiry runs late.
+- **Strike retirement.** When two strikes resolve in one room, check that
+  each row disappears at its decal's detonation, not at the 0.75 s fuse.
