@@ -1,5 +1,5 @@
 # 046: Inferno-Bomber lobs and kill speed
-Status: OPEN
+Status: DONE
 Owner: Codex (GPT-6.2 Sol, medium)
 
 ## Goal
