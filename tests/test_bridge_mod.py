@@ -1403,3 +1403,70 @@ def test_ground_warning_ignores_event_after_the_fuse_window(lua):
       assert(next(AgentBridge.GroundWarnings.drawn) == nil)
     """)
     assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
+
+
+@pytest.mark.parametrize("delivery", ["inline", "deferred"])
+def test_ground_warning_tracks_one_confirmed_bother_lob(lua, delivery):
+    lua.globals().fireDelivery = delivery
+    lua.execute("""
+      _worldTime = 12
+      fireEnemy = ActiveEnemies[7]
+      fireEnemy.ObjectId = 7
+      locs[51] = { X = 13, Y = 23 }
+      request = { Weapon = "GrenadierWeapon", Id = 7, DestinationId = 51,
+                  Projectile = "GrenadierWeapon" }
+      local a, b, c = FireWeaponFromUnit(request)
+      assert(a == request and b == nil and c == "original")
+      assert(volleys.GrenadierWeapon == 1)
+      locs[51] = { X = 140, Y = 240 }
+    """)
+    if delivery == "deferred":
+        assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
+        lua.execute('FireEvent(fireEnemy, "GrenadierWeapon", 1, "GrenadierWeapon")')
+    lua.execute("local o, i = AgentBridge.Snapshot(); AgentBridge.Emit('obs', { obs = o, info = i })")
+    data = messages(lua)[-1].data
+    assert "groundWarnings" not in data["obs"]
+    assert data["info"]["groundWarnings"] == [{"kind": "GrenadierWeapon", "x": 13, "y": 23, "age": 0}]
+    lua.execute("""
+      for _, hook in ipairs(projectileDeathHooks) do
+        hook({ name = "GrenadierWeapon", AttackerTable = fireEnemy, LocationX = 13, LocationY = 23 })
+      end
+    """)
+    assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
+
+
+def test_ground_warning_never_guesses_a_bomb_spread_or_an_undrawn_reticle(lua):
+    lua.execute("""
+      ActiveEnemies[7].ObjectId = 7
+      locs[51] = { X = 13, Y = 23 }
+      for weapon, projectile in pairs({
+        GrenadierWeaponMiniboss = "GrenadierWeapon",
+        BloodlessGrenadierRanged = "BloodlessGrenadierRanged",
+        BloodlessGrenadierRangedElite = "BloodlessGrenadierRanged",
+        BloodlessGrenadierCluster = "BloodlessGrenadierCluster",
+      }) do
+        FireWeaponFromUnit({ Weapon = weapon, Id = 7, DestinationId = 51, Projectile = projectile })
+      end
+    """)
+    assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
+
+
+def test_bother_warning_with_shifted_impact_expires_from_launch_time(lua):
+    lua.globals().fireDelivery = "deferred"
+    lua.execute("""
+      _worldTime = 10
+      local owner = ActiveEnemies[7]
+      owner.ObjectId = 7
+      locs[51] = { X = 13, Y = 23 }
+      FireWeaponFromUnit({ Weapon = "GrenadierWeapon", Id = 7, DestinationId = 51 })
+      _worldTime = 10.25
+      FireEvent(owner, "GrenadierWeapon", 1, "GrenadierWeapon")
+      for _, hook in ipairs(projectileDeathHooks) do
+        hook({ name = "GrenadierWeapon", AttackerTable = owner, LocationX = 13, LocationY = 24 })
+      end
+      _worldTime = 12.24
+    """)
+    row, = lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings").values()
+    assert (row.kind, row.x, row.y, row.age) == ("GrenadierWeapon", 13, 23, 1.99)
+    lua.execute("_worldTime = 12.25")
+    assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
