@@ -101,7 +101,7 @@ def test_low_hp_buys_the_consumable_before_the_boon(monkeypatch):
     # live032 frame 533941: 16/150 HP and 220 Obols. The macro bought the
     # 150-Obol boon first, then a 25-Obol consumable that did not heal. The
     # consumable now comes first, then the boon (no HP hold, round 3); the
-    # Pom is then too dear and is pressed once.
+    # Pom is then too dear and is pressed MAX_WARE_PRESSES times.
     room = FakePreBoss(16, 150, 220, {
         2000086: boon_ware(),
         2000088: (*KIT_SLOT, "loot", "StackUpgrade", 100, "boon"),

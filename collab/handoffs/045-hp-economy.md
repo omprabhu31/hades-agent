@@ -103,7 +103,7 @@ A fresh Claude review of f20e406 requested changes. The fixes below are by Claud
   - D_Hub sells no food (`StoreData.D_WorldShop`) and is the last shop before Hades, so kept Obols there are pure loss.
   - The unnamed mystery bag (125) was bought while a 150 boon was refused.
   - Kept: consumables first (`ware_order`), one press per ware per visit, and the 0-Obol check. Finding 4 agrees with consumables first: food is at least half of the WorldShop group-2 slot, and a non-food consumable there most often costs 25 Obols.
-- **Finding 5 (hidden HUD).** The bridge blanks HP and Obols when the HUD auto-hides. `ware_wanted` now treats hidden Obols as still wanted, so `collectable_pickups` keeps the wares on such a frame and the run loop does not move on to the doors. A ware with 0 Obols hidden can still be pressed once, which is bounded by the single press per ware.
+- **Finding 5 (hidden HUD).** The bridge blanks HP and Obols when the HUD auto-hides. `ware_wanted` now treats hidden Obols as still wanted, so `collectable_pickups` keeps the wares on such a frame and the run loop does not move on to the doors. A ware with 0 Obols hidden can still be pressed once, which is bounded by the single press per ware (superseded in round 4: at most two presses).
   - New test: the HUD hides every other frame, starting with the frame the run loop decides on.
 - **Finding 6 (press out of range).** One line in the note: a press made outside the ware's use range is never retried in that visit, because the use prompt is not checked before the press.
 - **Tests.** `tests/test_preboss_shop.py` now asserts consumables first, then boons at any HP. Changed or new tests:
@@ -130,7 +130,7 @@ A fresh Claude review of f20e406 requested changes. The fixes below are by Claud
 - No live effect has been measured.
 - Food cannot be identified until task 051's export.
 - Whether to apply the rule in A_Shop rooms (and then re-weight Shop doors) is a lead decision.
-- A press outside use range is not retried (finding 6, documented, not changed).
+- A press outside use range is not retried (finding 6, documented, not changed; superseded in round 4: retried once).
 
 ### Review fixes (round 4, lead, 2026-12-03)
 

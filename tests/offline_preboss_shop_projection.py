@@ -104,7 +104,7 @@ def project(entry, wares, known):
             continue  # projected as not bought
         price, (kind, extra) = known[ware["id"]]
         if price > hero["money"]:
-            order[-1] = -ware["id"]  # refused by the game: pressed once
+            order[-1] = -ware["id"]  # refused by the game: no state change, however often pressed
             continue
         hero["money"] -= price
         if kind == "heal":
