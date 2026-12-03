@@ -1508,6 +1508,10 @@ class Macro:
         if self._walk_trail(room, x, y, radius, deadline, share=TRAIL_SHARE if graph_route else 1.0):
             return True
         for _ in range(MAX_REPLANS):
+            # A replan only while time is left, before and after the search
+            # (Codex review of b4f7fe0: a replan after the trail ran 0.4 s on).
+            if time.monotonic() >= deadline:
+                return False
             hx, hy = self.hero_xy()
             if hx is None:
                 return False
@@ -1515,15 +1519,18 @@ class Macro:
             # corners the graph routes round (live 2026-11-27, A_Combat08A).
             waypoints = walkgraph.plan(edges, hx, hy, x, y, spacing=walkgraph.CELL,
                                        blocked=walkgraph.hazard_cells(self.obs()))
-            if not waypoints:
+            if not waypoints or time.monotonic() >= deadline:
                 return False
             previous = (hx, hy)
             blocked = False
             for wx, wy in waypoints:
+                sx, sy = self.hero_xy()
+                # The remaining time is read after the hero read, just before
+                # the walk (Codex review of b4f7fe0: a read crossing the
+                # deadline started a 0.1 s walk at 8.1 s).
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return False
-                sx, sy = self.hero_xy()
                 source = None if sx is None else walkgraph.cell(sx, sy)
                 # 20 units: inside the waypoint's 50-unit cell, so the next
                 # link starts from the cell it belongs to (review).
@@ -1636,9 +1643,13 @@ class Macro:
 
         for i, (wx, wy) in enumerate(legs):
             final = i == len(legs) - 1
-            remaining = trail_deadline - time.monotonic()
             here_xy = self.hero_xy()
-            if remaining <= 0 or here_xy[0] is None or not clear(here_xy, (wx, wy)):
+            if here_xy[0] is None or not clear(here_xy, (wx, wy)):
+                return False
+            # Read after the hero and hazard reads, just before the walk
+            # (Codex review of b4f7fe0).
+            remaining = trail_deadline - time.monotonic()
+            if remaining <= 0:
                 return False
             limit = 6.0 if final else 2.5
             if not self.walk_to(wx, wy, radius=radius if final else 30, timeout=min(limit, remaining)):

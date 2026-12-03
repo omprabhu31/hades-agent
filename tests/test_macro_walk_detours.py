@@ -2902,3 +2902,64 @@ def test_detour_stages_never_get_a_non_positive_timeout(monkeypatch):
     macro.walk_with_detours(5000, 0, timeout=20.0, deadline=8.0)
     assert timeouts and all(t > 0 for t in timeouts)
     assert geometry and all(g <= 8.0 + 1e-9 for g in geometry)
+
+
+def _crossing_macro(monkeypatch, start):
+    """A macro whose every hero read takes 0.2 s of a fake clock, and whose
+    walk_to records the clock when it starts."""
+    import agent.macro.driver as driver
+    clock = [start]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(driver.walkgraph, "load", lambda: {"R": {}})
+    monkeypatch.setattr(driver.walkgraph, "hazard_cells", lambda obs: set())
+    macro = Macro.__new__(Macro)
+
+    def hero_xy():
+        clock[0] += 0.2
+        return (0.0, 0.0)
+    macro.hero_xy = hero_xy
+    macro.obs = lambda: {"room": {"name": "R"}}
+    starts = []
+
+    def walk_to(*a, timeout=10.0, **k):
+        starts.append(clock[0])
+        return False
+    macro.walk_to = walk_to
+    return macro, clock, starts
+
+
+def test_graph_leg_reads_the_time_after_the_hero(monkeypatch):
+    # Codex review of b4f7fe0: the leg read the remaining time, then the hero
+    # read crossed the deadline, and a walk started at 8.1 s of 8 s.
+    import agent.macro.driver as driver
+    macro, clock, starts = _crossing_macro(monkeypatch, 7.5)
+    monkeypatch.setattr(driver.walkgraph, "plan", lambda *a, **k: [(50.0, 0.0), (100.0, 0.0)])
+    macro._walk_trail = lambda *a, **k: False
+    macro.walk_planned(5000, 0, total_timeout=25.0, deadline=8.0)
+    assert all(t < 8.0 for t in starts)
+
+
+def test_no_graph_replan_after_the_trail_used_the_deadline(monkeypatch):
+    # Codex review of b4f7fe0: the trail returned at 8.0 s and a replan ran on.
+    import agent.macro.driver as driver
+    macro, clock, starts = _crossing_macro(monkeypatch, 7.0)
+    plans = []
+    monkeypatch.setattr(driver.walkgraph, "plan", lambda *a, **k: plans.append(1) or [(50.0, 0.0)])
+
+    def trail(*a, **k):
+        clock[0] = 8.0
+        return False
+    macro._walk_trail = trail
+    assert not macro.walk_planned(5000, 0, total_timeout=25.0, deadline=8.0)
+    assert len(plans) == 1 and starts == []
+
+
+def test_trail_leg_reads_the_time_after_the_hero(monkeypatch):
+    # Codex review of b4f7fe0, the trail's version of the graph-leg race.
+    import agent.macro.driver as driver
+    macro, clock, starts = _crossing_macro(monkeypatch, 7.6)
+    monkeypatch.setattr(driver.walkgraph, "load_trails", lambda: {"R": [[(0.0, 0.0), (100.0, 0.0)]]})
+    monkeypatch.setattr(driver.walkgraph, "trail_route", lambda *a, **k: [(50.0, 0.0), (100.0, 0.0)])
+    monkeypatch.setattr(driver.walkgraph, "trap_zones", lambda obs: [])
+    macro._walk_trail("R", 100.0, 0.0, 30.0, 8.0, share=1.0)
+    assert all(t < 8.0 for t in starts)
