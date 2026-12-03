@@ -295,6 +295,17 @@ def test_legacy_preboss_retries_with_unknown_prices(monkeypatch):
     assert room.presses == [(2000087, True), (2000086, False), (2000086, False)]
 
 
+def test_legacy_preboss_keeps_the_detour_walk(monkeypatch):
+    # Codex review of 57d93a0: with an old bridge, a blocked direct approach
+    # must still go round as 045's walk_with_detours did.
+    room = FakePreBoss(20, 150, 100, {2000087: (*FOOD_SLOT, "consumable", None, 50, "heal")})
+    room.legacy = True
+    macro = macro_for(room, monkeypatch)
+    macro.walk_to = lambda *a, **k: False  # the direct approach is blocked
+    run_room(room, macro)
+    assert room.presses == [(2000087, True)] and room.hero["hp"] == 80
+
+
 def test_stop_short_without_target_prompt_does_not_spend_a_press(monkeypatch):
     room = FakePreBoss(60, 150, 150, {2000086: boon_ware()})
     room.stop_short = True

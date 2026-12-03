@@ -365,6 +365,62 @@ def test_runner_preserves_door_allowance_after_an_unsuccessful_shop_pass(monkeyp
     assert allowances == [ra.ROOM_STALL_S]
 
 
+def _shop_run(monkeypatch, tmp_path, collect_pickups, nonware=0.0):
+    import scripts.run_agent as ra
+
+    shop = _scene("A_PreBoss01", 13, [])
+    shop["wareLabels"] = True
+    shop["pickups"] = [{"id": 10, "x": 100, "y": 100, "kind": "consumable", "ware": True}]
+    shop["doors"] = [{"id": 11, "x": 400, "y": 0, "lit": True, "reward": "Boon"}]
+    arrived = _scene("A_Boss01", 14, [])
+    allowances, pauses = [], []
+
+    def take_door(*, budget, before_press):
+        allowances.append(budget)
+        return shop["doors"][0]
+
+    _run_loop_on(monkeypatch, tmp_path, [(1, shop), (2, shop), (3, arrived), (4, arrived)],
+                 macro={"collect_pickups": collect_pickups, "take_door": take_door,
+                        "nonware_pickup_seconds": lambda: nonware,
+                        "pause_shop_budget": pauses.append})
+    return ra, allowances, pauses
+
+
+def test_runner_pauses_the_shop_budget_for_its_post_purchase_wait(monkeypatch, tmp_path):
+    # Codex review of 57d93a0: a boon menu already open during the runner's
+    # 0.5 s wait after a purchase had that wait charged to shopping.
+    import scripts.run_agent as ra
+    clock, calls = [0.0], []
+    monkeypatch.setattr(ra.time, "monotonic", lambda: clock[0])
+
+    def collect_pickups():
+        calls.append(clock[0])
+        # The wait advances game-side time only once the runner sleeps.
+        ra.time.sleep = lambda s: clock.__setitem__(0, clock[0] + s)
+        clock[0] += 1
+        return 1 if len(calls) == 1 else 0
+
+    _ra, allowances, pauses = _shop_run(monkeypatch, tmp_path, collect_pickups)
+    assert pauses[:1] == [0.5]
+    assert allowances == [ra.ROOM_STALL_S]
+
+
+def test_runner_counts_ordinary_pickup_walks_against_the_room(monkeypatch, tmp_path):
+    # Claude review of 57d93a0: only the ware part of a pickup pass has its
+    # own allowance; ordinary pickups still count for the room watchdog.
+    import scripts.run_agent as ra
+    clock, calls = [0.0], []
+    monkeypatch.setattr(ra.time, "monotonic", lambda: clock[0])
+
+    def collect_pickups():
+        calls.append(clock[0])
+        clock[0] += 3  # 1 s on wares, 2 s on an ordinary pickup
+        return 0
+
+    _ra, allowances, _pauses = _shop_run(monkeypatch, tmp_path, collect_pickups, nonware=2.0)
+    assert calls and allowances == [ra.ROOM_STALL_S - 2.0 * len(calls)]
+
+
 @pytest.mark.parametrize("screen", ["Store", "SellTraitMenu", "Market"])
 def test_the_run_loop_closes_a_shop_once_never_on_a_stale_frame(monkeypatch, tmp_path, screen):
     # Review (Codex, Grok): the dispatch itself; 104 predates the Esc.

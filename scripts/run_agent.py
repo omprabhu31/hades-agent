@@ -647,12 +647,21 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 shopping = any(is_ware(p, o) for p in pickups)
                 started = time.monotonic()
                 collected = macro.collect_pickups()
+                # Only the ware part of the pass has its own allowance; walks
+                # to ordinary pickups still count for the room watchdog
+                # (Claude review of 57d93a0).
+                shop_seconds = time.monotonic() - started - (macro.nonware_pickup_seconds() or 0.0)
                 if collected > 0:
                     print("collected", [(p["kind"], p.get("name")) for p in pickups], flush=True)
+                    settle = time.monotonic()
                     time.sleep(0.5)
+                    if shopping:
+                        # A boon menu may already be open during this wait; it
+                        # is not shopping time (Codex review of 57d93a0).
+                        macro.pause_shop_budget(time.monotonic() - settle)
+                        shop_seconds += time.monotonic() - settle
                 if shopping:
-                    # A bounded shop pass has its own allowance.
-                    stall_since += time.monotonic() - started
+                    stall_since += max(0.0, shop_seconds)
                 if collected > 0:
                     continue
             if macro.use_interactable("fountain"):

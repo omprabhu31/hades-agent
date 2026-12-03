@@ -992,6 +992,11 @@ class Macro:
         self._last_pick = None
         self._refused_picks = {}
 
+    def nonware_pickup_seconds(self) -> float:
+        """Time the last collect_pickups call spent on ordinary pickups, which
+        the runner's room watchdog still counts (Claude review of 57d93a0)."""
+        return self.__dict__.get("_nonware_seconds", 0.0)
+
     def pause_shop_budget(self, seconds: float) -> None:
         """Credit time the runner spent handling a boon overlay."""
         deadline = self.__dict__.get("_shop_deadline")
@@ -1109,6 +1114,7 @@ class Macro:
     def collect_pickups(self) -> int:
         """Approach shop candidates within a separate budget before leaving."""
         n = 0
+        self._nonware_seconds = 0.0
         obs = self.obs()
         room = (obs.get("room") or {}).get("name")
         tries = self.__dict__.setdefault("_pickup_tries", {})
@@ -1148,10 +1154,17 @@ class Macro:
                     self.wake_hud()
                 tries[key] = tries.get(key, 0) + 1
                 walk_deadline = min(deadline, time.monotonic() + WARE_WALK_S)
-                arrived = self._walk_geometry(p["x"], p["y"], radius, walk_deadline)
-                left = walk_deadline - time.monotonic()
-                if not arrived and left > 0:
-                    arrived = self.walk_to(p["x"], p["y"], radius=radius, timeout=left)
+                if modern:
+                    arrived = self._walk_geometry(p["x"], p["y"], radius, walk_deadline)
+                    left = walk_deadline - time.monotonic()
+                    if not arrived and left > 0:
+                        arrived = self.walk_to(p["x"], p["y"], radius=radius, timeout=left)
+                else:
+                    # An old bridge: 045's detour walk, within the shop budget
+                    # (Codex review of 57d93a0: a blocked direct approach left
+                    # the meal unbought).
+                    arrived = self.walk_with_detours(p["x"], p["y"], radius=radius,
+                                                     timeout=max(0.0, deadline - time.monotonic()))
                 if not arrived or time.monotonic() >= deadline:
                     current = self.obs()
                     continue
@@ -1182,12 +1195,16 @@ class Macro:
                 _wait(0.8)
                 return n + 1  # choose the next ware with fresh HP and Obols
             tries[key] = tries.get(key, 0) + 1
-            if self.walk_with_detours(p["x"], p["y"], radius=60, timeout=10):
-                self.interact()
-                n += 1
-                _wait(0.8)
-                if self.obs().get("screens"):
-                    break
+            ordinary_started = time.monotonic()
+            try:
+                if self.walk_with_detours(p["x"], p["y"], radius=60, timeout=10):
+                    self.interact()
+                    n += 1
+                    _wait(0.8)
+                    if self.obs().get("screens"):
+                        break
+            finally:
+                self._nonware_seconds += time.monotonic() - ordinary_started
         return n
 
     @staticmethod
