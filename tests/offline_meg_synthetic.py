@@ -59,6 +59,8 @@ def main():
                         help="other policy sources to compare, e.g. earlier rounds")
     parser.add_argument("--scenes", choices=SCENES, default="full")
     parser.add_argument("--only", help="run only rows whose label contains this text")
+    parser.add_argument("--frame-seconds", type=float, default=None,
+                        help="game seconds per bridge frame where a case does not set it (default 0.05)")
     args = parser.parse_args()
     policies = {"parent": load_policy(args.parent, "synthetic_parent")}
     for number, path in enumerate(args.previous, start=1):
@@ -67,14 +69,15 @@ def main():
     policies["walk_E"] = lambda: Walk(1)
     policies["still"] = Still
     distances, headings = SCENES[args.scenes]
-    print(f"{args.scenes} scenes | " + " | ".join(policies) + "   (beam hits; lunge scenes in the box)")
+    print(f"{args.scenes} scenes, frames {args.frame_seconds or 0.05} s unless the case says | " + " | ".join(policies) + "   (beam hits; lunge scenes in the box)")
     for name in [*scenes.MEG_CASES, *EXTRA]:
         if args.only and args.only not in name:
             continue
         if name in EXTRA:
             cells = [extra_row(policy, EXTRA[name], distances, headings) for policy in policies.values()]
         else:
-            cells = [scenes.meg_case_hits(policy, name, distances, headings) for policy in policies.values()]
+            cells = [scenes.meg_case_hits(policy, name, distances, headings, frame_seconds=args.frame_seconds)
+                     for policy in policies.values()]
         print(f"{name} | " + " | ".join(map(str, cells)), flush=True)
     for dt in (0.1, 0.2, 0.3):
         label = f"lunge box entries, {dt} s"

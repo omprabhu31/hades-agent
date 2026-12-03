@@ -147,6 +147,24 @@ def volleys(weapon, shots):
         yield group
 
 
+def measured_frame_seconds(frames):
+    """Game seconds per bridge frame in one fight: Meg's visible pose age
+    advance over the logged frames, pooled over every run of one pose."""
+    ages = frame_count = 0
+    run = None
+    for _, obs in frames:
+        windup = (_meg(obs) or {}).get("windup") or {}
+        frame, name, age = obs.get("_frame"), windup.get("name"), windup.get("ago")
+        if run and name == run[0] and age is not None and age > run[3] and type(frame) is int:
+            run = (run[0], run[1], run[2], age, frame)
+            continue
+        if run and run[4] - run[2] >= 2:
+            ages += run[3] - run[1]
+            frame_count += run[4] - run[2]
+        run = (name, age, frame, age, frame) if name and age is not None and type(frame) is int else None
+    return ages / frame_count if frame_count else 0.05
+
+
 def _meg(obs):
     return next((enemy for enemy in obs.get("enemies", []) if enemy.get("name") == "Harpy"), None)
 
@@ -198,10 +216,13 @@ def _bearing(origin, target):
     return math.degrees(math.atan2(-(target[1] - origin[1]), target[0] - origin[0])) % 360
 
 
-def simulate_beam(frames, shots, policy_type, grid, *, spread=2.5, lag=0.1, recorded_cues=False):
+def simulate_beam(frames, shots, policy_type, grid, *, spread=2.5, lag=0.1, recorded_cues=False,
+                  frame_seconds=0.05):
     """Beam: closed loop from the pose start, Meg re-aiming at the simulated
     hero. Counts carry `cue` = 1 when the log shows the charge pose; without
-    it, `recorded_cues` hides the pose instead of supplying it."""
+    it, `recorded_cues` hides the pose instead of supplying it. Each
+    decision is two bridge frames of `frame_seconds` of game time."""
+    decision = 2 * frame_seconds
     first_shot = shots[0].time
     pose = None
     for now, obs in frames:
@@ -261,7 +282,7 @@ def simulate_beam(frames, shots, policy_type, grid, *, spread=2.5, lag=0.1, reco
         visible = {**obs["hero"], "x": hero["x"], "y": hero["y"], "angle": hero.get("angle", 0)}
         view = {key: value for key, value in obs.items() if key != "_frame"}
         if counts["decisions"]:
-            view["elapsed_frames"] = round(DECISION / 0.05)  # as the env adds it
+            view["elapsed_frames"] = 2  # as the env adds it
         move, button, _ = policy.act({**view, "hero": visible, "enemies": enemies})
         before = point(hero)
         _move(hero, obs, move, button, grid)
@@ -271,9 +292,9 @@ def simulate_beam(frames, shots, policy_type, grid, *, spread=2.5, lag=0.1, reco
         counts["dashes"] += button == DASH
         for shot in list(projectiles):
             x0, y0 = shot[0], shot[1]
-            shot[0] += BEAM_SPEED * DECISION * shot[2]
-            shot[1] += BEAM_SPEED * DECISION * shot[3]
-            shot[4] += BEAM_SPEED * DECISION
+            shot[0] += BEAM_SPEED * decision * shot[2]
+            shot[1] += BEAM_SPEED * decision * shot[3]
+            shot[4] += BEAM_SPEED * decision
             for f in (0.0, 0.25, 0.5, 0.75, 1.0):
                 at = before[0] + f * (after[0] - before[0]), before[1] + f * (after[1] - before[1])
                 if math.dist(at, (x0 + f * (shot[0] - x0), y0 + f * (shot[1] - y0))) <= BEAM_HIT:
@@ -283,7 +304,7 @@ def simulate_beam(frames, shots, policy_type, grid, *, spread=2.5, lag=0.1, reco
             else:
                 if shot[4] > BEAM_RANGE:
                     projectiles.remove(shot)
-        elapsed += DECISION
+        elapsed += decision
     counts["hits"] = len(ticks)  # each tick at most once in the volley
     counts["cue"] = int(cue)
     return counts
@@ -297,6 +318,9 @@ def main():
                         help="other policy sources to compare, e.g. earlier rounds")
     parser.add_argument("--spread", type=float, default=2.5, help="beam spread half-angle, degrees")
     parser.add_argument("--lag", type=float, default=0.1, help="seconds between the hero's position and her aim")
+    parser.add_argument("--frame-seconds", default="0.05",
+                        help="game seconds per bridge frame in the closed-loop beam, or 'auto' to "
+                             "measure each fight's from Meg's pose ages against the logged frames")
     parser.add_argument("--recorded-cues", action="store_true",
                         help="beam groups without a recorded charge pose get no pose")
     args = parser.parse_args()
@@ -311,20 +335,25 @@ def main():
     totals = {weapon: {label: Counter() for label in policies} for weapon in LEAD}
     split = {cue: {label: Counter() for label in policies} for cue in (1, 0)}
     windows, cue_groups = Counter(), Counter()
+    seconds_per_frame = []
     for frames, by_weapon in fights(args.log):
+        frame_seconds = (measured_frame_seconds(frames) if args.frame_seconds == "auto"
+                         else float(args.frame_seconds))
+        seconds_per_frame.append(frame_seconds)
         for weapon, shots in by_weapon.items():
             for group in volleys(weapon, shots):
                 windows[weapon] += 1
                 for label, policy in policies.items():
                     if weapon == BEAM:
                         counts = simulate_beam(frames, group, policy, grid, spread=args.spread, lag=args.lag,
-                                               recorded_cues=args.recorded_cues)
+                                               recorded_cues=args.recorded_cues, frame_seconds=frame_seconds)
                         split[counts["cue"]][label].update(counts)
                         if label == "parent":
                             cue_groups[counts["cue"]] += 1
                     else:
                         counts = simulate(frames, group, weapon, policy, grid)
                     totals[weapon][label].update(counts)
+    print("seconds per frame by fight: " + ", ".join(f"{value:.4f}" for value in seconds_per_frame))
     for weapon, rows in totals.items():
         damage = "hits" if weapon == BEAM else "exposed"
         model = f"closed loop, spread {args.spread}, lag {args.lag}" if weapon == BEAM else "recorded lanes"

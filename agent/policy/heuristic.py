@@ -74,9 +74,18 @@ _ELITE_BOMBER = "BloodlessGrenadierElite"
 _SPLITTER_WINDOW = 4.25
 _SPLITTER_REANCHOR = 0.3
 _DECISION_GAME_SECONDS = 0.1
-_FRAME_SECONDS = 0.05  # one bridge frame of game time (agent/env/combat.py)
-# The walk is sized from the median of the last few decision lengths, so a
-# single hitch does not stretch it and a lasting slowdown does within three.
+# A bridge frame is one wait(Interval) in mod/AgentBridge.lua: 0.05 s by
+# default, but each wait ends on the first render frame after it (live032:
+# 0.0514-0.0525 s) and the interval can be changed. Seconds per frame are
+# calibrated from visible pose ages (see _observe_frame), seeded here and
+# clamped to a plausible range.
+_FRAME_SECONDS = 0.05
+_FRAME_SECONDS_RANGE = (0.04, 0.1)
+_CALIBRATION_MIN_FRAMES = 2  # pose ages are rounded to 0.01 s
+_CALIBRATION_HISTORY = 20  # recent pose spans pooled into the estimate
+# The walk is sized from the lower median of the last few decision lengths,
+# so one or two long decisions do not stretch it and a lasting slowdown
+# does within three.
 _DECISION_HISTORY = 5
 _SPLITTER_CLEARANCE = 50.0
 _SPLITTER_REACH = 3000.0
@@ -477,6 +486,13 @@ def gap_step_clear(grid, start, end):
 class HeuristicPolicy:
     def __init__(self, config: HeuristicConfig | None = None, *, infer_stalls: bool = True) -> None:
         self.config = config or HeuristicConfig()
+        # Seconds per bridge frame depend on the machine, the game speed and
+        # the bridge interval, not the room, so the calibration outlives
+        # reset() (called for every room).
+        self._frame_spans: deque[tuple[float, int]] = deque(maxlen=_CALIBRATION_HISTORY)
+        self._pose_spans: dict = {}  # pose -> (name, first age, frame count at it, last age, frames)
+        self._frame_count = 0
+        self.frame_seconds = _FRAME_SECONDS
         # Wall inference compares this policy's last movement with the hero's
         # motion; turn it off when replay motion does not follow our choices.
         self.infer_stalls = infer_stalls
@@ -520,6 +536,7 @@ class HeuristicPolicy:
         self._meg_volley: _MegVolley | None = None
         self._meg_lunge: tuple[_RangedZone, float] | None = None  # lane and the game time it ends
         self._meg_source: tuple | None = None
+        self._meg_origin: tuple[float, float] | None = None
         self._witch_charges: dict[tuple, _TimedRangedZone] = {}
         self._joint_beams: dict[tuple, _TimedRangedZone] = {}
         self._witch_ages: dict[tuple, float] = {}
@@ -563,27 +580,67 @@ class HeuristicPolicy:
     def _observe_frame(self, raw_obs: dict) -> None:
         """Game time from `elapsed_frames`, the bridge frames since the last
         decision that the env adds to raw_obs after a step (elapsed game
-        time, which the v4 encoder also takes; not a hidden timer). Without
-        it (the first decision of an episode, old logs, scripted tests) a
-        decision counts as 0.1 s, the env's two-frame step at normal speed,
-        which every version before round 3 assumed and which pose ages
-        cannot improve on safely (reviews of b8a0d24 to 172a2b0). Decision
-        lengths for the walk are kept per room."""
+        time, which the v4 encoder also takes; not a hidden timer).
+
+        A frame is not exactly 0.05 s (review of 10b1b6d), so seconds per
+        frame are calibrated from visible pose ages, which advance over the
+        same interval as the frames, so a hitch cannot bias them (see
+        _calibrate).
+        Without frames (the first decision of an episode, old logs,
+        scripted tests) a decision counts as 0.1 s, the normal-speed step
+        that every version before round 3 assumed. Decision lengths for the
+        walk are kept per room."""
         room = _room_visit(raw_obs)
         if room != self._frame_room:
             self._frame_room = room
             self._decision_steps.clear()
         elapsed = raw_obs.get("elapsed_frames")
-        if type(elapsed) is int and elapsed >= 0:
-            seconds = elapsed * _FRAME_SECONDS
+        framed = type(elapsed) is int and elapsed >= 0
+        if framed:
+            self._frame_count += elapsed
+        self._calibrate(raw_obs, room, framed)
+        if framed:
+            seconds = elapsed * self.frame_seconds
             if seconds > 0:
                 self._decision_steps.append(seconds)
         else:
             seconds = _DECISION_GAME_SECONDS
         self._game_now += seconds
         steps = sorted(self._decision_steps)
-        self._decision_seconds = (max(_DECISION_GAME_SECONDS, steps[len(steps) // 2]) if steps
+        self._decision_seconds = (max(_DECISION_GAME_SECONDS, steps[(len(steps) - 1) // 2]) if steps
                                   else _DECISION_GAME_SECONDS)
+
+    def _calibrate(self, raw_obs: dict, room: tuple, framed: bool) -> None:
+        """Seconds per frame from each visible pose's whole run of samples:
+        its age advance over the frames between its first and latest
+        sample, which keeps the 0.01 s rounding of pose ages small. The
+        estimate pools recent runs (total age over total frames)."""
+        low, high = _FRAME_SECONDS_RANGE
+        spans = {}
+        if framed:
+            for enemy in raw_obs.get("enemies") or []:
+                windup = enemy.get("windup") or {}
+                age = windup.get("ago")
+                if not (windup.get("name") and enemy.get("id") is not None and isinstance(age, (int, float))):
+                    continue
+                key, age = (room, enemy["id"]), float(age)
+                run = self._pose_spans.get(key)
+                if run is not None and run[0] == windup["name"] and age > run[3]:
+                    frames = self._frame_count - run[2]
+                    if low * frames <= age - run[1] <= high * frames:
+                        spans[key] = (run[0], run[1], run[2], age, frames)
+                        continue
+                spans[key] = (windup["name"], age, self._frame_count, age, 0)
+        # A run ends when its pose is no longer seen at the next decision.
+        for key, run in self._pose_spans.items():
+            if spans.get(key, (None, None, None))[:3] != run[:3] and run[4] >= _CALIBRATION_MIN_FRAMES:
+                self._frame_spans.append((run[3] - run[1], run[4]))
+        self._pose_spans = spans
+        runs = [*self._frame_spans, *((run[3] - run[1], run[4]) for run in spans.values()
+                                       if run[4] >= _CALIBRATION_MIN_FRAMES)]
+        frames = sum(count for _, count in runs)
+        if frames:
+            self.frame_seconds = min(high, max(low, sum(age for age, _ in runs) / frames))
 
     def movement_allowed(self, move: int) -> bool:
         """Whether a wrapper (Unstick) may send this movement instead: false
@@ -1009,20 +1066,31 @@ class HeuristicPolicy:
             self._meg_lunge = None
             self._meg_before = ()
             self._beam_left = 0
-        if meg is None or meg.get("angle") is None or position is None:
+        if position is None:
             return [], False
-
-        windup = meg.get("windup") or {}
-        cue = windup.get("name")
-        ago = windup.get("ago") or 0.0
+        if meg is None or meg.get("angle") is None:
+            if self._meg_volley is None and self._meg_lunge is None:
+                return [], False
+            # She is missing from this observation but rooted while firing
+            # and turning to face the hero: keep scoring the shots already
+            # reconstructed, and the ticks still due, from where she was
+            # (review of 10b1b6d).
+            cue, ago = None, 0.0
+            origin = self._meg_volley.origin if self._meg_volley is not None else self._meg_origin
+            axis = math.atan2(-(position[1] - origin[1]), position[0] - origin[0])
+        else:
+            windup = meg.get("windup") or {}
+            cue = windup.get("name")
+            ago = windup.get("ago") or 0.0
+            origin = unit_position(meg)
+            axis = math.radians(meg["angle"])
+        self._meg_origin = origin
         # Game time comes from the bridge frames (see _observe_frame), so the
         # tick clock needs no estimate of the decision length (reviews of
         # b8a0d24, c8116bc and 172a2b0: every estimate from her pose ages
         # failed under hitches, missed samples or cadence changes).
         now = self._game_now
         step = self._decision_seconds
-        origin = unit_position(meg)
-        axis = math.radians(meg["angle"])
 
         volley = self._meg_volley
         if cue in _BEAM_CUES:
@@ -1747,8 +1815,16 @@ class HeuristicPolicy:
             return tuple(sorted(min(1.0, gap) for gap in gaps))
 
         damage = self._damage_steps == self.config.recent_damage_steps
-        close_damage = self._damage_steps and targets[0][0] < self.config.dash_range
-        aim = aim_sector(_bearing(targets[0], facing))
+        if targets:
+            close_damage = self._damage_steps and targets[0][0] < self.config.dash_range
+            aim = aim_sector(_bearing(targets[0], facing))
+        else:
+            # Only Meg's lanes, with her missing from this observation: aim
+            # where she was.
+            close_damage = False
+            origin = self._meg_origin or position
+            aim = aim_sector(math.atan2(-(origin[1] - position[1]), origin[0] - position[0])
+                             if origin != position else facing)
         away = (aim + _HALF_TURN) % AIM_SECTORS
         moves = [move for move in range(1, AIM_SECTORS + 1)
                  if terrain_unknown or move not in self._failed_moves]

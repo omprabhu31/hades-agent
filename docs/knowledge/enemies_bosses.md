@@ -136,7 +136,7 @@ Until 6 kills on `Harpy`, the Tartarus boss room is `A_Boss01`, encounter `BossH
 
 Plan:
 
-1. Use the facing during the lunge pose to leave the offset lunge box (about -78 to 875 along and -75 to 200 across, with the hero's footprint). Keep moves out of it for the rest of the charge plus a 0.35 s release, counted down in game time from the last pose sample. In live032 the launch came 0.81-0.83 s into the charge, and hits came 0.03-0.23 s after launch. Attack from a clear position in reach. Move outside 550 for the whirl.
+1. Use the facing during the lunge pose to leave the offset lunge box (about -78 to 875 along and -75 to 200 across, with the hero's footprint). Keep moves out of it for the rest of the charge plus a 0.35 s release, to a game time fixed from the pose samples. In live032 the launch came 0.81-0.83 s into the charge, and hits came 0.03-0.23 s after launch. Attack from a clear position in reach. Move outside 550 for the whirl.
 2. Lightning circles exist only after `OnWeaponFired`. The decal is the tell, for 0.75 s. The shot log records the shooter, not the circle. Exporting the decal position is the missing piece (section 8).
 3. Beam volley: the fan follows the hero, so her pose-time facing says little about where later shots go. She keeps turning between ticks, and in live032 her facing after a launch was off the shot by a median of 5° (p90 14°). Keep the fans already fired, each a wedge between her facings at the decisions either side of the tick (ticks timed from the pose), as travelling hazards, and step off the line through the hero just before each tick. Walking clears a re-aimed centre shot from about 170 units out; closer, only a dash does. Between ticks she is rooted, so swing from a clear spot.
 4. Adds are Thugs and Witches. Kill a Witch that is shooting. Leave Thugs if Megaera is in a 1.2 s lunge recovery; she is the bar.
@@ -148,9 +148,13 @@ Geometry sources are `Scripts/WeaponData.lua:4432,5507`,
 `Game/Projectiles/EnemyProjectiles.sjson:6327,6913`. Meg's fan is a set of
 travelling projectiles. The heuristic reconstructs each fired fan from her
 facing and the pose timing, and scores where those projectiles can be over
-the next decision. It measures the game time per decision from how far
-her visible pose advanced between decisions, and sizes its walk checks to
-that (540 units/s).
+the next decision. Its clock is the elapsed bridge frames the env passes
+with each step (`elapsed_frames`). The seconds per frame are calibrated
+from visible pose ages: in live032 a frame was 0.052-0.054 s, not 0.05,
+and the bridge interval can change. Ticks are timed from the pose age at
+the charge samples. The walk checks are sized to 540 units/s times the
+lower median of the last five decision lengths in the room. If Meg is
+missing from one observation, the shots already fired keep their lanes.
 
 Alecto (`Harpy2`, 4600 HP, enrage multiplies her waits by 0.65) and Tisiphone (`Harpy3`, 5200 HP, speed 850, lasso reach about 1100 into a lunge) use the same stage machine with their own weapons. Build them after Megaera is consistent. Their Extreme Measures HP (4900 and 5600) is not Heat 0.
 
