@@ -276,6 +276,12 @@ class Macro:
         after a release each let a move outrun the guard near a plate).
         """
         deadline = time.monotonic() + timeout
+        # An enclosing absolute stop (walk_with_detours with a shop deadline)
+        # caps every walk below it, so no stage can extend it with a stale
+        # relative timeout (Codex reviews of 74a0c49 to 05e859e).
+        stop_at = self.__dict__.get("_walk_stop_at")
+        if stop_at is not None:
+            deadline = min(deadline, stop_at)
         last_d, stall_t, stalls = None, time.monotonic(), 0
         closest = math.inf  # closest to the target this walk, from frames
         exit_state: dict = {}  # a kept way off a plate, across this walk's inputs (review)
@@ -478,6 +484,10 @@ class Macro:
                 lava_near |= bool(move and wet)
             if movement is not None and time.monotonic() >= hold_until:
                 movement = None  # the frame is already too old to walk on (review): stand
+            if movement is not None and time.monotonic() >= deadline:
+                # No movement after the walk's deadline, even when the frame
+                # read that preceded it ran past (Codex review of 05e859e).
+                movement = None
             if movement is not None and held is not None and movement != held:
                 # Turning while a key is still held: he may already be well
                 # past the frame's position along the held direction. Check
@@ -957,6 +967,8 @@ class Macro:
                     or any(cell in hazard_cells for cell in walkgraph.cells_on_segment((hx, hy), end))):
                 return
             self._ensure_safe()
+        if self._past_walk_stop():
+            return None  # no dash after an enclosing deadline (Codex review of 05e859e)
         try:
             self.c.apply(Action(movement=movement))
             # A measured link starts at the current position. Hold direction
@@ -971,6 +983,11 @@ class Macro:
         if static_gap:
             _wait(0.45)
         return span
+
+    def _past_walk_stop(self) -> bool:
+        """True once an enclosing walk_with_detours deadline has passed."""
+        stop_at = self.__dict__.get("_walk_stop_at")
+        return stop_at is not None and time.monotonic() >= stop_at
 
     def interact(self) -> None:
         self.c.tap("interact", hold_s=0.08)
@@ -1280,6 +1297,8 @@ class Macro:
         if movement is None:
             return False
         self._ensure_safe()
+        if self._past_walk_stop():
+            return False  # no dash after an enclosing deadline (Codex review of 05e859e)
         try:
             self.c.apply(Action(movement=movement))
             self.c.tap("dash", hold_s=0.06)
@@ -1670,6 +1689,20 @@ class Macro:
         shop passes its budget here (Codex review of 5affe9f: the stages ran
         past the shop deadline).
         """
+        if deadline is not None:
+            # Every walk below this call stops at the deadline, whatever
+            # relative timeout it was handed (Codex review of 05e859e).
+            # Planning and searches can still start just after it; they send
+            # no input and take milliseconds.
+            outer = self.__dict__.get("_walk_stop_at")
+            self._walk_stop_at = deadline if outer is None else min(outer, deadline)
+            try:
+                return self._walk_with_detours(x, y, radius, timeout, deadline)
+            finally:
+                self._walk_stop_at = outer
+        return self._walk_with_detours(x, y, radius, timeout, deadline)
+
+    def _walk_with_detours(self, x, y, radius, timeout, deadline) -> bool:
         def left(limit, now=None):
             if deadline is None:
                 return limit

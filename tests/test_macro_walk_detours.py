@@ -2963,3 +2963,107 @@ def test_trail_leg_reads_the_time_after_the_hero(monkeypatch):
     monkeypatch.setattr(driver.walkgraph, "trap_zones", lambda obs: [])
     macro._walk_trail("R", 100.0, 0.0, 30.0, 8.0, share=1.0)
     assert all(t < 8.0 for t in starts)
+
+
+def _open_floor_walk(monkeypatch, *, start, read_cost):
+    """Walk east on open floor. Every bridge read costs `read_cost` seconds
+    of a fake clock. Returns the macro, the clock and the times at which a
+    movement key was pressed."""
+    import math
+    import types
+    import agent.macro.driver as driver
+    from agent.macro.rules import _SECTORS
+    clock = [start]
+    hero = {"x": 0.0, "y": 0.0}
+    frame = [0]
+
+    def view():
+        return {"hero": dict(hero)}
+
+    class Bridge:
+        @property
+        def latest_obs(self):
+            clock[0] += read_cost
+            frame[0] += 1
+            return types.SimpleNamespace(frame=frame[0], data={"speed": 1.0, "obs": view()})
+
+    macro = Macro.__new__(Macro)
+    macro.bridge = Bridge()
+    macro.obs = view
+    macro.hero_xy = lambda: (hero["x"], hero["y"])
+    held, pressed = [None], []
+
+    class C:
+        def apply(self, action):
+            held[0] = action.movement
+            if action.movement is not None:
+                pressed.append(clock[0])
+
+        def tap(self, *a, **k):
+            pressed.append(clock[0])
+
+    macro.c = C()
+
+    def sleep(s):
+        clock[0] += s
+        if held[0] is not None:
+            k = _SECTORS.index(held[0])
+            hero["x"] += math.cos(k * math.pi / 4) * 540.0 * s
+            hero["y"] -= math.sin(k * math.pi / 4) * 540.0 * s
+
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(driver.time, "sleep", sleep)
+    return macro, clock, pressed
+
+
+def test_walk_sends_no_movement_after_its_deadline(monkeypatch):
+    # Codex review of 05e859e: the loop checked the deadline, then the first
+    # frame read returned after it and a movement key was still sent.
+    macro, clock, pressed = _open_floor_walk(monkeypatch, start=0.0, read_cost=0.0)
+    frames = [0]
+
+    def late_snapshot():
+        # The first frame arrives fresh at 0.15 s, after the 0.1 s deadline.
+        clock[0] += 0.15
+        frames[0] += 1
+        return macro.obs(), frames[0], 1.0, clock[0]
+    macro._snapshot = late_snapshot
+    macro.walk_to(5000.0, 0.0, radius=30, timeout=0.1)
+    assert all(t < 0.1 for t in pressed)
+
+
+def test_an_enclosing_stop_caps_a_stale_walk_timeout(monkeypatch):
+    # Codex review of 05e859e: a geometry leg computed 0.1 s at 7.9 s, a
+    # check ran to 8.1 s, and the walk still had its full 0.1 s.
+    macro, clock, pressed = _open_floor_walk(monkeypatch, start=0.0, read_cost=0.01)
+    macro._walk_stop_at = 0.5
+    macro.walk_to(5000.0, 0.0, radius=30, timeout=4.0)
+    assert pressed and all(t < 0.5 for t in pressed)
+
+
+def test_walk_with_detours_sets_and_clears_the_stop(monkeypatch):
+    import agent.macro.driver as driver
+    monkeypatch.setattr(driver.time, "monotonic", lambda: 0.0)
+    macro, calls = make_macro([False] * 20)
+    seen = []
+    macro._walk_geometry = lambda *a, **k: seen.append(macro.__dict__.get("_walk_stop_at")) or False
+    macro.walk_with_detours(1000, 0, deadline=8.0)
+    assert seen == [8.0] and macro.__dict__.get("_walk_stop_at") is None
+    macro.walk_with_detours(1000, 0)
+    assert seen == [8.0, None]
+
+
+def test_no_dash_after_an_enclosing_stop(monkeypatch):
+    import agent.macro.driver as driver
+    macro, clock, pressed = _open_floor_walk(monkeypatch, start=9.0, read_cost=0.0)
+    macro._known_landing = lambda *a: True
+    macro._ensure_safe = lambda: None
+    macro._walk_stop_at = 8.0
+    assert macro.dash_towards(500.0, 0.0) is None
+    assert pressed == []
+    del macro._walk_stop_at
+    driver_wait = driver._wait
+    monkeypatch.setattr(driver, "_wait", lambda s: None)
+    macro.dash_towards(500.0, 0.0)
+    assert pressed  # without a stop the dash goes ahead
+    monkeypatch.setattr(driver, "_wait", driver_wait)
