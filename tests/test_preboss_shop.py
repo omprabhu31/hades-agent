@@ -24,6 +24,9 @@ class FakePreBoss:
         self.hide_hud = None  # n: every n-th frame from the first has HP and Obols blanked
         self.frames = 0
         self.hide_balance = False
+        self.hud_until_move = False
+        self.stop_short = False
+        self.legacy = False
 
     def obs(self):
         pickups = []
@@ -31,6 +34,11 @@ class FakePreBoss:
             drawn_kind = {"heal": "RoomRewardHealDrop", "heart": "RoomRewardMaxHealthDrop"}.get(effect)
             row = {"id": ware_id, "x": x, "y": y, "kind": drawn_kind or name or kind,
                    "cost": price, "blocking": False}
+            if self.legacy:
+                row["kind"] = kind
+                del row["cost"]
+            else:
+                row["usePrompt"] = math.dist((self.hero["x"], self.hero["y"]), (x, y)) < 1
             if name:
                 row["name"] = name
             pickups.append(row)
@@ -39,18 +47,25 @@ class FakePreBoss:
         if self.hide_hud and self.frames % self.hide_hud == 1:
             # The HUD auto-hides and the bridge blanks what it no longer shows.
             hero.update(hp=None, maxHp=None, money=None)
+        if self.hud_until_move:
+            hero.update(hp=None, maxHp=None, money=None)
         if self.hide_balance:
             hero["money"] = None
         return {"room": {"name": self.room, "depth": 13, "biome": "Tartarus", "combat": False},
                 "hero": hero, "pickups": pickups, "screens": list(self.screens)}
 
     def walk(self, x, y, **kwargs):
-        self.hero.update(x=x, y=y)
+        if (x, y) != (self.hero["x"], self.hero["y"]):
+            self.hud_until_move = False
+        self.hero.update(x=x + (20 if self.stop_short else 0), y=y)
         return True
 
     def interact(self):
         here = (self.hero["x"], self.hero["y"])
-        ware_id = next(i for i, w in self.wares.items() if math.dist(here, w[:2]) < 1)
+        ware_id = next((i for i, w in self.wares.items() if math.dist(here, w[:2]) < 1), None)
+        if ware_id is None:
+            self.presses.append((None, False))
+            return
         _x, _y, _kind, _name, price, effect = self.wares[ware_id]
         hp, max_hp = self.hero["hp"], self.hero["maxHp"]
         # The game refuses a ware it cannot afford, and food at full HP
@@ -101,8 +116,8 @@ def test_dear_pom_is_never_pressed_after_buying_a_boon(monkeypatch):
         2000087: (*FOOD_SLOT, "consumable", "RoomRewardMetaPointDrop", 25, None),
     })
     run_room(room, macro_for(room, monkeypatch))
-    assert room.presses == [(2000086, True), (2000087, True)]
-    assert room.hero["money"] == 45 and room.hero["hp"] == 16
+    assert room.presses == [(2000086, True)]
+    assert room.hero["money"] == 70 and room.hero["hp"] == 16
 
 
 @pytest.mark.parametrize("name", ["A_PreBoss01", "A_Shop01", "C_Shop01"])
@@ -132,7 +147,7 @@ def test_a_hud_that_hides_every_other_frame_does_not_end_the_shopping(monkeypatc
     # The HUD auto-hides and the bridge blanks HP and Obols (review of
     # f20e406: on such a frame the round-2 rule dropped the boon and the run
     # loop went on to the doors).
-    room = FakePreBoss(100, 150, 300, {
+    room = FakePreBoss(120, 150, 300, {
         2000086: boon_ware(),
         2000087: (*FOOD_SLOT, "consumable", None, 50, "heal"),
     })
@@ -142,16 +157,102 @@ def test_a_hud_that_hides_every_other_frame_does_not_end_the_shopping(monkeypatc
     assert room.hero["money"] == 100 and room.hero["hp"] == 150
 
 
-def test_healthy_hero_still_buys_boons_after_the_consumables(monkeypatch):
-    # live032 frame 60578: 141/150 HP and 225 Obols; the macro bought a Pom
-    # (100) and food (50).
-    room = FakePreBoss(141, 150, 225, {
-        2000088: (*KIT_SLOT, "loot", "StackUpgrade", 100, "boon"),
+def test_small_hp_deficit_preserves_obols_for_a_boon(monkeypatch):
+    room = FakePreBoss(148, 150, 190, {
+        2000086: boon_ware(),
         2000087: (*FOOD_SLOT, "consumable", None, 50, "heal"),
     })
     run_room(room, macro_for(room, monkeypatch))
-    assert room.bought == [2000087, 2000088]
-    assert room.hero["money"] == 75 and room.hero["hp"] == 150
+    assert room.bought == [2000086]
+    assert room.hero["money"] == 40 and room.hero["hp"] == 148
+
+
+def test_movement_reveals_balance_for_an_affordable_meal(monkeypatch):
+    room = FakePreBoss(20, 150, 50, {2000087: (*FOOD_SLOT, "consumable", None, 50, "heal")})
+    room.hud_until_move = True
+    run_room(room, macro_for(room, monkeypatch))
+    assert room.presses == [(2000087, True)]
+    assert room.hero["hp"] == 80 and room.hero["money"] == 0
+
+
+@pytest.mark.parametrize("name", ["A_Shop01", "A_PreBoss01", "D_Hub"])
+def test_meta_currency_and_gifts_are_never_bought(monkeypatch, name):
+    room = FakePreBoss(60, 150, 140, {
+        2000086: (*BAG, "consumable", "RoomRewardMetaPointDrop", 25, None),
+        2000087: (*FOOD_SLOT, "consumable", "GiftDrop", 100, None),
+        2000088: (*KIT_SLOT, "loot", "ZeusUpgrade", 150, "boon"),
+    }, room=name)
+    run_room(room, macro_for(room, monkeypatch))
+    assert room.presses == [] and room.hero["money"] == 140
+
+
+def test_mystery_bag_is_only_bought_in_preboss_and_styx_shops(monkeypatch):
+    stock = {
+        2000087: (*FOOD_SLOT, "ware", None, 125, "boon"),
+        2000086: boon_ware(),
+    }
+    for name in ("A_PreBoss01", "D_Hub", "A_Shop01"):
+        room = FakePreBoss(60, 150, 275, stock, room=name)
+        run_room(room, macro_for(room, monkeypatch))
+        expected = [(2000086, True)]
+        if name != "A_Shop01":
+            expected.append((2000087, True))
+        assert room.presses == expected
+
+
+def test_an_exit_approach_checks_wares_that_come_into_view(monkeypatch):
+    room = FakePreBoss(20, 150, 50, {2000087: (*FOOD_SLOT, "consumable", None, 50, "heal")})
+    macro = macro_for(room, monkeypatch)
+    exit_door = {"id": 2, "x": 10350, "y": 5900, "lit": True, "reward": "MetaPoint"}
+    visible = False
+    exits = []
+
+    def obs():
+        snapshot = room.obs()
+        if not visible:
+            snapshot["pickups"] = []
+        return {**snapshot, "wareLabels": True, "doors": [exit_door]}
+
+    def walk(x, y, *, until=None, **kwargs):
+        nonlocal visible
+        if (x, y) == (exit_door["x"], exit_door["y"]):
+            room.hero.update(x=10350, y=6380)
+            visible = True
+            if until is not None and until(obs()):
+                return True
+        return room.walk(x, y)
+
+    def interact():
+        if (room.hero["x"], room.hero["y"]) == (exit_door["x"], exit_door["y"]):
+            exits.append(room.hero["hp"])
+        else:
+            room.interact()
+
+    macro.obs = obs
+    macro.walk_to = walk
+    macro._walk_geometry = lambda *args, **kwargs: False
+    macro.interact = interact
+    assert collectable_pickups(obs()) == []
+    assert macro.take_door() == exit_door
+    assert room.presses == [(2000087, True)] and exits == [80]
+
+
+def test_legacy_preboss_retries_with_unknown_prices(monkeypatch):
+    room = FakePreBoss(20, 150, 100, {
+        2000086: boon_ware(),
+        2000087: (*FOOD_SLOT, "consumable", None, 50, "heal"),
+    })
+    room.legacy = True
+    run_room(room, macro_for(room, monkeypatch))
+    assert room.presses == [(2000087, True), (2000086, False), (2000086, False)]
+
+
+def test_stop_short_without_target_prompt_does_not_spend_a_press(monkeypatch):
+    room = FakePreBoss(60, 150, 150, {2000086: boon_ware()})
+    room.stop_short = True
+    macro = macro_for(room, monkeypatch)
+    assert macro.collect_pickups() == 0
+    assert room.presses == [] and not macro._ware_presses
 
 
 def test_a_price_change_during_the_walk_prevents_the_press(monkeypatch):
@@ -234,4 +335,4 @@ def test_ware_rule_uses_only_drawn_kind_name_and_obols():
     assert ware_wanted(boon, low) and ware_wanted(food, low)
     assert not ware_wanted(boon, {"money": None})
     assert not ware_wanted(boon, {**low, "money": 199})
-    assert ware_order(food) < ware_order(boon) < ware_order(unknown)
+    assert ware_order(food) < ware_order(boon) < ware_order({**unknown, "cost": 125})

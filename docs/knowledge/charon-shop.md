@@ -68,11 +68,13 @@ Under the round-3 rule every shop visit projects to the same leaving HP and Obol
 
 `RoomEvents.lua:1405-1410` spawns world stock. `StoreScripts.lua:418-458` records the spawned ids, and `StoreScripts.lua:463-493` creates the price label on the object when the final Obol cost is positive. The creation call has no approach or use-prompt check. `Interactables.lua:963-979` and `RoomManager.lua:2882-2891` apply price multipliers before drawing consumable and loot prices respectively. `UIScripts.lua:804-806` recolours existing labels when Obols change.
 
-The bridge joins the price label's object to the current room's spawned stock and existing live pickup rows. Its `kind` describes the visible pickup and its `cost` is the label's price. Store variants that reuse the same resource graphic use their base pickup kind (`ConsumableData.lua:900-966`). The bag row carries its Obol price and the generic kind `ware`. The bought loot flag, object destruction and map changes retire stale rows. A health-priced or unlabelled ware is omitted. The bridge has no renderer viewport or occlusion check.
+The bridge joins the price label's object to the current room's spawned stock and existing live pickup rows. Its `kind` describes the visible pickup and its `cost` is the label's price. Store variants that reuse the same resource graphic use their base pickup kind (`ConsumableData.lua:900-966`). The mystery bag has the generic kind `ware`. The bought loot flag, object destruction and map changes retire stale rows. A health-priced or unlabelled ware is omitted.
 
-The macro buys food while HP is below max, then Hearts, then run upgrades, then other stock. It checks the current ware and HUD balance again after walking. The two-press cap still allows a missed interaction to be retried. The buyer now runs in regular shop rooms because live032 already records visits there at low HP with at least 200 Obols. A separate door-score change needs evidence about what shops offer and what the macro can buy. Shop door scoring retains its base value.
+The shop export stops when `LeaveRoom` begins (`RoomManager.lua:4991`), before the exit pan and fade in `RoomPresentation.lua:1106-1182`. It also requires gameplay input, no active overlay and a settled, unoffset camera following the hero. The installed Lua scripts expose zoom (`EventPresentation.lua:2274)) and camera commands, with no position, viewport or world-to-screen query. The fallback box extends 600 world units horizontally and 400 vertically from the hero, with zoom at or below 1 when reported. Those extents leave margins against the nominal 1920 × 1080 layout for the 75-unit label offset, ordinary camera tether and edge clamping. Clamping at a wall shifts the view inwards, so the box can omit genuinely visible wares. Pixel scale and occlusion still require the live check. The macro also checks for wares that come into view on the normal walk towards the exit.
 
-### live032 projection
+**Lead decision.** Spend run Obols on the current escape in every world shop. Buy food once the deficit is at least 20% of max HP, then Centaur Hearts, boons, Poms and Daedalus hammers. Buy the mystery bag only in pre-boss rooms and Styx. Meta currencies and gifts are skipped. The threshold preserves at least half of a standard meal's 40% heal before modifiers (`ConsumableData.lua:602-626`). A blank HUD allows an approach, and movement can wake it (`UIScripts.lua:229-235`). A priced purchase requires visible Obols and, when exported, the intended ware's active use prompt (`UIScripts.lua:2007-2022,2182-2242`). The two-press cap still allows a missed interaction to be retried. An older bridge with no priced rows uses task 045's bounded pre-boss and Styx behaviour, where the buyer cannot identify prices or meta currencies. Shop doors retain their base value.
+
+### Round 1 projection (live032)
 
 Seven of 12 pre-boss visits had shop stock. The table uses the 13 prices attributable to recorded purchases, identified by the Obol drop and subsequent disappearance of one pickup. The remaining eight slots have unknown prices and are omitted from the projection. Food is identified by observed healing. Each visit starts with the recorded entry state and applies the new affordability filter and purchase order to known stock. The projected leaving HP, max HP and Obols match the recorded values in all seven visits.
 
@@ -88,10 +90,26 @@ Seven of 12 pre-boss visits had shop stock. The table uses the 13 prices attribu
 
 The meal moves first in two visits. Either visit could turn out differently if an unbought slot held an affordable Heart or another desired ware. The 17 regular shop visits contain 51 non-blocking ware slots and zero recorded prices. They provide no identifiable purchase, leaving HP or Obol projection. No live gain was measured.
 
+### Round 2 projection (live032)
+
+Apply the run-ware filter and 20% food threshold to the same seven visits and 13 attributable charges. Assume the 13 known wares come into view and the eight unknown wares are skipped. Four visits change from the recording and from the first projection.
+
+| Entry frame | Conditional leaving HP | Conditional leaving Obols | Difference from recording |
+| --- | ---: | ---: | --- |
+| 60578 | 141/150 | 125 | 9 less HP, 50 more Obols |
+| 92797 | 38/150 | 94 | 25 more Obols |
+| 424143 | 107/150 | 73 | 25 more Obols |
+| 533941 | 16/150 | 70 | 25 more Obols |
+| 557120 | 60/175 | 15 | Same HP and Obols |
+| 572681 | 93/175 | 33 | Same HP and Obols |
+| 797977 | 91/150 | 61 | Same HP and Obols |
+
+At frame 797977, the one qualifying meal still moves ahead of the boon. All seven first snapshots put every recorded ware outside the hero-centred box. The old log has no camera or prompt trace, so the revised approach and which wares it would reveal cannot be replayed. The 17 regular shop visits still provide no prices or measurable purchase outcomes.
+
 ### Next live check
 
-1. After installing the reviewed mod and backing up the designated training save, capture a regular shop and a pre-boss room at normal speed. Compare each exported row with the on-screen icon and price on entry and on approach. Check labels at the edge of the viewport, while the HUD fades, and after reopening the room or resuming a save. If viewport clipping exposes unseen stock, gate the export before relying on it for policy.
-2. Check a discounted or marked-up label, an unaffordable adjacent ware, food below and at full HP, and a boon purchase that opens a menu. Confirm the target matches the game's selected interactable, spending matches the displayed price, and the purchased row disappears. If offered, check that the mystery bag only reveals its reward after purchase and that a health-priced option is omitted.
+1. After installing the reviewed mod and backing up the designated training save, capture a regular shop and a pre-boss room at normal speed. Compare each exported row with the on-screen icon and price on entry and on approach. Check labels at both sides of the 600 × 400 half-extents, near clamps, at zoom changes, during the entrance and exit pans and fades, and after reopening the room or resuming a save. Verify the normal door approach reveals shop wares that were outside the box on entry, and check that entering the box never leaks a clipped or occluded label.
+2. Check a discounted or marked-up label, an unaffordable adjacent ware, food below and at full HP, and a boon purchase that opens a menu. Confirm the exported prompt matches the game's selected interactable, a short approach cannot spend, the HUD wakes on movement, spending matches the displayed price, and the purchased row disappears. If offered, check that the mystery bag only reveals its reward after purchase and that a health-priced option is omitted.
 3. Check the Styx shop through a lead-authorised session that continues past the runner's current arrival stop. Compare prices and icons, then record whether a leave and return should retain pending press caps. Keep the per-visit cap until that path is exercised.
 
 ## Door projection

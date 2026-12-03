@@ -104,6 +104,10 @@ end
 speeds = {}
 function AdjustSimulationSpeed(a) speeds[#speeds + 1] = a.Fraction end
 calls = {}
+function LeaveRoom(run, door) coroutine.yield() end
+function LockCamera(args) end
+function PanCamera(args) end
+function IsInputAllowed() return true end
 function StartRoom(run, room) calls[#calls + 1] = "StartRoom:" .. room.Name; return "orig" end
 function KillEnemy(v) calls[#calls + 1] = "KillEnemy" end
 secret = 0
@@ -369,16 +373,18 @@ def test_world_shop_rows_follow_the_drawn_label_and_live_stock(lua):
     run_one_tick(lua)
     lua.execute("""
       CurrentRun.CurrentRoom.Name = "A_Shop01"
+      topScreen = "InGameUI"
+      LockCamera({ Id = CurrentRun.Hero.ObjectId, Duration = 0 })
       CurrentRun.CurrentRoom.Store = { SpawnedStoreItems = {} }
       local stock = CurrentRun.CurrentRoom.Store.SpawnedStoreItems
       LootObjects = {}
       function GetIds(a) if a.Name == "ConsumableItems" then return { 50, 51, 52, 53, 54, 55, 58 } end return {} end
       function addWare(id, name, cost)
-        locs[id] = { X = 800 + 100 * (id - 50), Y = 1200 }
+        locs[id] = { X = 100 + 40 * (id - 50), Y = 160 }
         stock[#stock + 1] = { ObjectId = id, Cost = cost }
         return { ObjectId = id, Name = name, Cost = cost }
       end
-      -- Both the item and its label receive the game's rounded price.
+      -- Supply the final label amount; this fixture exercises its pass-through.
       food = addWare(50, "RoomRewardHealDrop", 63)
       UpdateCostText(food)
       bag = addWare(51, "BlindBoxLoot", 125)
@@ -415,6 +421,36 @@ def test_world_shop_rows_follow_the_drawn_label_and_live_stock(lua):
     # Keep the stale stock entry and group id to model a purchased consumable.
     lua.execute("Destroy({ Id = 50 }); locs[50] = { X = 10, Y = 10 }")
     assert set(rows()) == {51, 56, 58}
+
+
+@pytest.mark.parametrize("change", [
+    "co = coroutine.create(LeaveRoom); assert(coroutine.resume(co, CurrentRun, {}))",
+    "locs[50].Y = 600",
+    "PanCamera({ Id = 60, Duration = 1 })",
+])
+def test_world_ware_labels_require_visible_gameplay(lua, change):
+    lua.execute("""
+      locs[50] = { X = 90, Y = 30 }
+      liveIds[60] = true
+      ScreenAnchors = { UsePrompts = { [50] = 60 } }
+      topScreen = "InGameUI"
+      CurrentRun.CurrentRoom.Store = { SpawnedStoreItems = {{ ObjectId = 50, Cost = 50 }} }
+      function GetIds(a) return a.Name == "ConsumableItems" and { 50 } or {} end
+      LockCamera({ Id = CurrentRun.Hero.ObjectId, Duration = 0 })
+      UpdateCostText({ ObjectId = 50, Name = "RoomRewardHealDrop", Cost = 50 })
+    """)
+    lua.execute(change)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert list(obs.pickups.values()) == []
+    # The price and active target are visible again with the camera settled.
+    # A completed transition instead discards the previous room's labels.
+    lua.execute("""
+      locs[50].Y = 30
+      LockCamera({ Id = CurrentRun.Hero.ObjectId, Duration = 0 })
+    """)
+    if not change.startswith("co"):
+        obs, _ = lua.eval("AgentBridge.Snapshot()")
+        assert obs.pickups[1].cost == 50 and obs.pickups[1].usePrompt is True
 
 
 def test_price_observer_preserves_arguments_returns_and_errors(lua):

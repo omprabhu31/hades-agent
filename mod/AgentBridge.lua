@@ -396,17 +396,34 @@ function Sections.pickups(obs, info, run)
   local stock = room and room.Store and room.Store.SpawnedStoreItems
   local storeIds = {}
   for _, item in pairs(stock or {}) do storeIds[item.ObjectId] = true end
+  obs.wareLabels = true
+  local camera = AB.WareCamera
+  local hero = obs.hero or {}
+  local canSeeStock = next(storeIds) ~= nil and AB.ExitingWareRoom ~= room
+    and camera and camera.room == room and now() >= camera.settledAt
+    and not run.Hero.IsDead and (not obs.screen or obs.screen == "InGameUI")
+    and not next(ActiveScreens or {})
+    and IsInputAllowed({}) and hero.x ~= nil and hero.y ~= nil
+  if canSeeStock and GetCameraZoom ~= nil then
+    local zoom = GetCameraZoom({})
+    canSeeStock = type(zoom) == "number" and zoom > 0 and zoom <= 1
+  end
+  local prompts = (ScreenAnchors or {}).UsePrompts or {}
 
   local function pickup(id, kind, name, loot)
     local x, y = loc(id)
     if x == nil then return end
     local blocking = ActivatedObjects ~= nil and ActivatedObjects[id] ~= nil
-    local cost
+    local cost, usePrompt
     if storeIds[id] then
+      -- Keep well inside the normal hero-centred view, with room above
+      -- the pickup for the label. See docs/knowledge/charon-shop.md.
+      if not canSeeStock or math.abs(x - hero.x) > 600 or math.abs(y - hero.y) > 400 then return end
       local label = AB.WareLabels[id]
       if not liveId(id) or not label or label.room ~= room
         or (loot and loot ~= label.object) or label.object.Purchased or label.object.HealthCost then return end
       cost = label.cost
+      usePrompt = liveId(prompts[id])
       -- The bag is priced; the item it unwraps is revealed only after purchase.
       name = label.object.Name
       name = WareIconNames[name] or name
@@ -415,7 +432,7 @@ function Sections.pickups(obs, info, run)
     elseif loot and (loot.Purchased or (loot.Cost and loot.Cost > 0)) then
       return
     end
-    items[#items + 1] = { id = id, kind = kind, name = name, cost = cost,
+    items[#items + 1] = { id = id, kind = kind, name = name, cost = cost, usePrompt = usePrompt,
                           x = round1(x), y = round1(y), blocking = blocking }
   end
 
@@ -944,7 +961,26 @@ hook("KillHero", "hero_died", function()
   AB.Petrified, AB.TargetMarkers = nil, {}
 end)
 hook("RecordRunCleared", "run_cleared")
-hook("LeaveRoom", "leave_room")
+hook("LeaveRoom", "leave_room", function(run)
+  -- The old room and its stock survive the exit pan and fade.
+  AB.ExitingWareRoom = run and run.CurrentRoom
+end)
+
+local function observeWareCamera(_, args)
+  local run = CurrentRun
+  local hero = run and run.Hero
+  local ids = args.Ids
+  local target = args.Id or (ids and #ids == 1 and ids[1])
+  local previous = AB.WareCamera
+  AB.WareCamera = nil
+  if hero and target == hero.ObjectId and (args.OffsetX or 0) == 0 and (args.OffsetY or 0) == 0 then
+    local settledAt = now() + (args.Duration or 0.3)
+    if previous and previous.room == run.CurrentRoom then settledAt = previous.settledAt end
+    AB.WareCamera = { room = run.CurrentRoom, settledAt = settledAt }
+  end
+end
+observe("LockCamera", nil, observeWareCamera)
+observe("PanCamera", nil, observeWareCamera)
 
 -- EnemyAI.lua draws these in AttackOnce and RamAILoop. An idle graphic is
 -- never a wind-up, even when the game also uses it in PreAttackAnimation.
@@ -1520,6 +1556,7 @@ end
 
 OnAnyLoad{ function(triggerArgs)
   AB.Gen = AB.Gen + 1
+  AB.ExitingWareRoom = nil
   AB.GroundWarnings = { pending = {}, drawn = {} }
   AB.Fired, AB.Shots, AB.VisibleAttackers = {}, {}, {}  -- ids are per map
   AB.BeamFired = setmetatable({}, { __mode = "k" })

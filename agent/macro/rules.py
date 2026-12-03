@@ -136,36 +136,55 @@ SHOP_BUYER = False
 
 _FOOD = "RoomRewardHealDrop"
 _HEART = "RoomRewardMaxHealthDrop"
+_RUN_UPGRADES = {
+    "AphroditeUpgrade", "AresUpgrade", "ArtemisUpgrade", "AthenaUpgrade",
+    "DemeterUpgrade", "DionysusUpgrade", "HermesUpgrade", "PoseidonUpgrade",
+    "ZeusUpgrade", "TrialUpgrade", "StackUpgrade", "WeaponUpgrade",
+}
+
+
+def preboss_shop(name: str | None) -> bool:
+    return "_PreBoss" in (name or "") or name == "D_Hub"
 
 
 def ware_room(name: str | None) -> bool:
     """Rooms where Charon's wares stand on the floor."""
-    name = name or ""
-    return "_Shop" in name or "_PreBoss" in name or name == "D_Hub"
+    return "_Shop" in (name or "") or preboss_shop(name)
 
 
-def ware_wanted(ware: dict, hero: dict | None) -> bool:
-    """Buy from a drawn Obol price and a currently visible HUD balance."""
+def _needs_food(hero: dict) -> bool | None:
+    hp, max_hp = hero.get("hp"), hero.get("maxHp")
+    if hp is None or not max_hp:
+        return None
+    return 5 * (max_hp - hp) >= max_hp
+
+
+def ware_wanted(ware: dict, hero: dict | None, room: str | None = None, *, approach=False) -> bool:
+    """Allow an approach on a blank HUD and require a visible balance to buy."""
     hero = hero or {}
     cost, money = ware.get("cost"), hero.get("money")
-    if cost is None or cost <= 0 or money is None or cost > money:
+    if cost is None or cost <= 0 or (money is None and not approach):
         return False
-    if ware.get("kind") == _FOOD:
-        hp, max_hp = hero.get("hp"), hero.get("maxHp")
-        return hp is not None and max_hp is not None and hp < max_hp
-    return True
-
-
-def ware_order(ware: dict) -> int:
-    """Give food first claim on Obols, followed by Hearts and run upgrades."""
-    kind = ware.get("kind") or ""
+    if money is not None and cost > money:
+        return False
+    kind = ware.get("kind")
     if kind == _FOOD:
+        needs_food = _needs_food(hero)
+        return needs_food is True or (needs_food is None and approach)
+    return kind == _HEART or kind in _RUN_UPGRADES or (kind == "ware" and preboss_shop(room))
+
+
+def ware_order(ware: dict, hero: dict | None = None) -> int:
+    """Prioritise food with a real deficit, then Hearts and upgrades."""
+    kind = ware.get("kind")
+    if "cost" not in ware:
+        # Task 045 ordering for legacy observations.
+        return 0 if (kind == "consumable" and not ware.get("name")) or ware.get("name") in {_FOOD, _HEART} else 1
+    if kind == _FOOD and _needs_food(hero or {}) is not False:
         return 0
     if kind == _HEART:
         return 1
-    if kind.endswith("Upgrade"):
-        return 2
-    return 3
+    return 2 if kind in _RUN_UPGRADES else 3
 
 
 def door_score(door: dict, obs: dict) -> int:
