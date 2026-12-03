@@ -3,22 +3,23 @@
 Run from the repository root:
 
     python tests/offline_meg_synthetic.py runtime/meg-parent.py \
-        --previous runtime/meg-041r3.py runtime/meg-041r4.py
+        --previous runtime/meg-041r3.py runtime/meg-041r5.py [--scenes test]
 
-Each row runs the closed-loop beam volley (`_run_meg_volley`) or the
-lunge (`_run_meg_lunge`) from tests/test_policy_heuristic.py over Meg at
-150, 250, 400, 600 and 900 units and 12 bearings (60 scenes; the lunge uses
-150-600 units, 48 scenes). Unless the row says otherwise: lag 0.1, spread
-+-2.5 degrees at both edges, and the hero walks 540 units/s. Cells are beam
-hits (each tick counts at most once) or lunge scenes whose swept walk enters
-the box during the release. "Idle first" means one decision sees her
-without a pose before the first charge sample, as in a live fight. Phases
-are drawn from random.Random(7) in scene order, the same for every policy.
-These are projections, not live damage.
+Every beam row is a named case from MEG_CASES in
+tests/test_policy_heuristic.py, run in closed loop by `_run_meg_volley`:
+Meg re-aims each of her 15 ticks at the hero, lag 0.1, spread +-2.5 degrees
+at both edges, and each tick counts at most once in a volley. Decisions
+carry `elapsed_frames` as the env adds them; policies before round 6 ignore
+it. `--scenes full` (the default) puts Meg at 150, 250, 400, 600 and 900
+units and 12 bearings (60 scenes); `--scenes test` uses the 24 scenes the
+tests use (250, 600 and 900 units, 8 bearings). Random phases come from
+random.Random(41) in scene order, the same for every policy. The extra rows
+change the spread or lag at an even 0.1 s, and the lunge rows count scenes
+(150-600 units, 12 bearings) whose swept walk enters the box during the
+release. These are projections, not live damage.
 """
 import argparse
 from pathlib import Path
-import random
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,78 +31,25 @@ from offline_meg_replay import Still, Walk  # noqa: E402
 from offline_ranged_replay import load_policy  # noqa: E402
 import test_policy_heuristic as scenes  # noqa: E402
 
-DISTANCES = (150, 250, 400, 600, 900)
-HEADINGS = range(0, 360, 30)
-END = 0.5 + 15 * 0.25 + 2.6
+SCENES = {
+    "full": ((150, 250, 400, 600, 900), range(0, 360, 30)),
+    "test": ((250, 600, 900), range(0, 360, 45)),
+}
+EXTRA = {
+    "0.1 s, phase 0, spread +-5": {"spread": 5},
+    "0.1 s, phase 0, lag 0": {"lag": 0},
+}
 
 
-def even(first, dt, *, idle=True, hitch_after=None, hitch=0.0):
-    """Decision times from the pose onset: an even cadence starting at the
-    first charge sample, optionally one idle decision before it, and
-    optionally one decision lengthened by `hitch` after the sample at
-    index `hitch_after`."""
-    times = [first - dt] if idle else []
-    t, index = first, 0
-    while t < END:
-        times.append(round(t, 6))
-        t += dt + (hitch if index == hitch_after else 0.0)
-        index += 1
-    return times
-
-
-def _phase(low, high):
-    return lambda rng, dt: rng.uniform(low(dt), high(dt))
-
-
-# (label, dt, schedule(rng) -> (times, missing), extra keyword arguments)
-BEAM_ROWS = []
-for _dt in (0.1, 0.2, 0.3):
-    BEAM_ROWS.append((f"{_dt} s, random phase, idle first", _dt,
-                      lambda rng, dt=_dt: (even(rng.uniform(0, dt), dt), ()), {}))
-BEAM_ROWS += [
-    ("0.3 s, single sample (age 0.2-0.3), idle first", 0.3,
-     lambda rng: (even(rng.uniform(0.2, 0.3), 0.3), ()), {}),
-    ("0.2 s, late first sight (no idle)", 0.2,
-     lambda rng: (even(rng.uniform(0.3, 0.5), 0.2, idle=False), ()), {}),
-    ("0.3 s, late first sight (no idle)", 0.3,
-     lambda rng: (even(rng.uniform(0.2, 0.5), 0.3, idle=False), ()), {}),
-    # Uneven 0.1 s cadence (review of c8116bc): one long decision in the charge.
-    ("0.1 s, 0.35 s gap before the first sample", 0.1,
-     lambda rng: ([-0.3, 0.4] + even(0.5, 0.1, idle=False), ()), {}),
-    ("0.1 s, only sample at 0.45 after a 0.5 s gap", 0.1,
-     lambda rng: ([-0.05, 0.45] + even(0.55, 0.1, idle=False), ()), {}),
-    ("0.1 s, sample at 0.1 then a 0.4 s gap", 0.1,
-     lambda rng: ([-0.05, 0.1] + even(0.5, 0.1, idle=False), ()), {}),
-    ("0.1 s, random phase, one 0.3 s hitch in the charge", 0.1,
-     lambda rng: (even(rng.uniform(0, 0.1), 0.1, hitch_after=rng.randrange(0, 3), hitch=0.3), ()), {}),
-    ("0.1 s, phase 0, one 0.2 s hitch after two samples", 0.1,
-     lambda rng: (even(0.0, 0.1, hitch_after=1, hitch=0.2), ()), {}),
-    # Missed observation (review of c8116bc): Meg absent from one decision.
-    ("0.1 s, Meg missing at 0.15 (samples 0.05, 0.25)", 0.1,
-     lambda rng: (even(0.05, 0.1), {2}), {}),
-    ("0.1 s, random phase, Meg missing mid-charge", 0.1,
-     lambda rng: (even(rng.uniform(0, 0.1), 0.1), {rng.randrange(2, 5)}), {}),
-    ("0.1 s, phase 0, spread +-5", 0.1, lambda rng: (even(0.0, 0.1, idle=False), ()), {"spread": 5}),
-    ("0.1 s, phase 0, lag 0", 0.1, lambda rng: (even(0.0, 0.1, idle=False), ()), {"lag": 0}),
-]
-
-
-def beam_row(policy_type, schedule, dt, extra):
-    rng = random.Random(7)
-    hits = presses = 0
-    for distance in DISTANCES:
-        for heading in HEADINGS:
-            times, missing = schedule(rng)
-            h, p = scenes._run_meg_volley(policy_type(), scenes._meg_ring(distance, heading), dt=dt,
-                                          times=times, missing=missing, **extra)
-            hits += h
-            presses += p
-    return hits, presses
+def extra_row(policy_type, kwargs, distances, headings):
+    return sum(scenes._run_meg_volley(policy_type(), scenes._meg_ring(distance, heading),
+                                      times=scenes._even(0.0, idle=False), **kwargs)[0]
+               for distance in distances for heading in headings)
 
 
 def lunge_row(policy_type, dt):
     return sum(scenes._run_meg_lunge(policy_type(), scenes._meg_ring(distance, heading), dt)
-               for distance in (150, 250, 400, 600) for heading in HEADINGS)
+               for distance in (150, 250, 400, 600) for heading in range(0, 360, 30))
 
 
 def main():
@@ -109,6 +57,7 @@ def main():
     parser.add_argument("parent", type=Path)
     parser.add_argument("--previous", type=Path, nargs="*", default=[],
                         help="other policy sources to compare, e.g. earlier rounds")
+    parser.add_argument("--scenes", choices=SCENES, default="full")
     parser.add_argument("--only", help="run only rows whose label contains this text")
     args = parser.parse_args()
     policies = {"parent": load_policy(args.parent, "synthetic_parent")}
@@ -117,12 +66,16 @@ def main():
     policies["branch"] = HeuristicPolicy
     policies["walk_E"] = lambda: Walk(1)
     policies["still"] = Still
-    print("row | " + " | ".join(policies) + "   (beam: hits/attack presses)")
-    for label, dt, schedule, extra in BEAM_ROWS:
-        if args.only and args.only not in label:
+    distances, headings = SCENES[args.scenes]
+    print(f"{args.scenes} scenes | " + " | ".join(policies) + "   (beam hits; lunge scenes in the box)")
+    for name in [*scenes.MEG_CASES, *EXTRA]:
+        if args.only and args.only not in name:
             continue
-        cells = [beam_row(policy, schedule, dt, extra) for policy in policies.values()]
-        print(f"{label} | " + " | ".join(f"{h}/{p}" for h, p in cells), flush=True)
+        if name in EXTRA:
+            cells = [extra_row(policy, EXTRA[name], distances, headings) for policy in policies.values()]
+        else:
+            cells = [scenes.meg_case_hits(policy, name, distances, headings) for policy in policies.values()]
+        print(f"{name} | " + " | ".join(map(str, cells)), flush=True)
     for dt in (0.1, 0.2, 0.3):
         label = f"lunge box entries, {dt} s"
         if args.only and args.only not in label:

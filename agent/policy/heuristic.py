@@ -74,6 +74,10 @@ _ELITE_BOMBER = "BloodlessGrenadierElite"
 _SPLITTER_WINDOW = 4.25
 _SPLITTER_REANCHOR = 0.3
 _DECISION_GAME_SECONDS = 0.1
+_FRAME_SECONDS = 0.05  # one bridge frame of game time (agent/env/combat.py)
+# The walk is sized from the median of the last few decision lengths, so a
+# single hitch does not stretch it and a lasting slowdown does within three.
+_DECISION_HISTORY = 5
 _SPLITTER_CLEARANCE = 50.0
 _SPLITTER_REACH = 3000.0
 # The bridge reports generic fire and omits the idle animation used by the
@@ -117,15 +121,9 @@ _MEG_BEAM_INTERVAL = 0.25
 _MEG_BEAM_BARREL = 90.0
 _MEG_BEAM_SPEED = 800.0
 _MEG_BEAM_SPREAD = math.tan(math.radians(2.5))
-# The decision clock advances by the measured decision length; pad the far
-# end of each projectile for the error in that estimate.
+# Pad the far end of each projectile's travel for the frame quantisation
+# of the clock and the game's own tick timing.
 _MEG_BEAM_CLOCK_SLACK = 1.3
-_MEG_MAX_DECISION = 0.5  # ignore pose samples further apart (a new pose)
-# With one charge sample, the onset and release bounds agree within this
-# ratio at an even cadence (0.2-0.3 s at 0.3 s per decision); a single long
-# decision at 0.1 s puts them 4 times or more apart, so take the smaller.
-_MEG_BOUND_AGREE = 1.6
-_MEG_HITCH = 1.5  # a measured pose step this much over the estimate is a hitch
 # She keeps turning towards the hero between ticks, so her facing after a
 # tick is off the shot by up to 17 degrees (live032: median 5, p90 14,
 # modulo the 35-degree spokes). In live032 each shot lay between her facings
@@ -512,19 +510,16 @@ class HeuristicPolicy:
         self._walk_cue: tuple | None = None
         self._bolt_origins: dict = {}
         self._beam_left = 0
-        self._meg_clock = 0.0
-        self._meg_step = _DECISION_GAME_SECONDS
-        self._meg_measured = False
+        # Game time from the bridge frame, and the recent decision lengths
+        # in this room (see _observe_frame).
+        self._game_now = 0.0
+        self._frame_room: tuple | None = None
+        self._decision_steps: deque[float] = deque(maxlen=_DECISION_HISTORY)
+        self._decision_seconds = _DECISION_GAME_SECONDS
         self._meg_before: tuple[float, ...] = ()
-        self._meg_pose: tuple[str, float] | None = None
         self._meg_volley: _MegVolley | None = None
-        self._meg_lunge: tuple[_RangedZone, float] | None = None
+        self._meg_lunge: tuple[_RangedZone, float] | None = None  # lane and the game time it ends
         self._meg_source: tuple | None = None
-        self._meg_room: tuple | None = None
-        self._meg_seen = False  # the last decision saw Meg (any pose or none)
-        self._meg_onset = 0.0  # lower bound on the decision length from a pose's first sample
-        self._meg_beam_step = 0.0  # provisional beam-clock step from one charge sample (0: none)
-        self._meg_lane_ids: frozenset = frozenset()  # Meg's lanes this decision, for the walk length
         self._witch_charges: dict[tuple, _TimedRangedZone] = {}
         self._joint_beams: dict[tuple, _TimedRangedZone] = {}
         self._witch_ages: dict[tuple, float] = {}
@@ -564,6 +559,31 @@ class HeuristicPolicy:
         self._piercing_wave = False
         self.approach_pulse = False
         self.reflex_movement = False  # the wrapper yields movement when a reflex is active
+
+    def _observe_frame(self, raw_obs: dict) -> None:
+        """Game time from `elapsed_frames`, the bridge frames since the last
+        decision that the env adds to raw_obs after a step (elapsed game
+        time, which the v4 encoder also takes; not a hidden timer). Without
+        it (the first decision of an episode, old logs, scripted tests) a
+        decision counts as 0.1 s, the env's two-frame step at normal speed,
+        which every version before round 3 assumed and which pose ages
+        cannot improve on safely (reviews of b8a0d24 to 172a2b0). Decision
+        lengths for the walk are kept per room."""
+        room = _room_visit(raw_obs)
+        if room != self._frame_room:
+            self._frame_room = room
+            self._decision_steps.clear()
+        elapsed = raw_obs.get("elapsed_frames")
+        if type(elapsed) is int and elapsed >= 0:
+            seconds = elapsed * _FRAME_SECONDS
+            if seconds > 0:
+                self._decision_steps.append(seconds)
+        else:
+            seconds = _DECISION_GAME_SECONDS
+        self._game_now += seconds
+        steps = sorted(self._decision_steps)
+        self._decision_seconds = (max(_DECISION_GAME_SECONDS, steps[len(steps) // 2]) if steps
+                                  else _DECISION_GAME_SECONDS)
 
     def movement_allowed(self, move: int) -> bool:
         """Whether a wrapper (Unstick) may send this movement instead: false
@@ -676,6 +696,7 @@ class HeuristicPolicy:
         if "traits" in hud:
             self._piercing_wave = any(trait.get("name") == "SwordThrustWaveTrait" for trait in hud["traits"])
 
+        self._observe_frame(raw_obs)
         position = unit_position(hero)
         self._observe_motion(raw_obs, position)
         self._observe_sidestep(position)
@@ -978,87 +999,28 @@ class HeuristicPolicy:
         release dash is allowed.
         """
         room = _room_visit(obs)
-        if room != self._meg_room:
-            # The decision length is measured per room, so a slow Meg fight
-            # does not size the walk guards of a later, faster fight (review
-            # of b8a0d24: a Witch at 0.1 s kept the 0.3 s guard).
-            self._meg_room = room
-            self._meg_step = _DECISION_GAME_SECONDS
-            self._meg_measured = False
-            self._meg_pose = None
         meg = next((row[3] for row in targets if row[3].get("name") == "Harpy"), None)
         key = (room, meg.get("id")) if meg is not None else None
-        if key != self._meg_source:
+        if (key is not None or room != (self._meg_source or (None,))[0]) and key != self._meg_source:
+            # A new Meg or a new room. A single observation without her keeps
+            # the volley: its shots are still in flight (review of c8116bc).
             self._meg_source = key
             self._meg_volley = None
             self._meg_lunge = None
             self._meg_before = ()
             self._beam_left = 0
-            self._meg_seen = False
-            # A sample from before she left view is stale: measuring across
-            # the missed observation would count two decisions as one
-            # (review of c8116bc).
-            self._meg_pose = None
-            self._meg_beam_step = 0.0
-        self._meg_lane_ids = frozenset()
         if meg is None or meg.get("angle") is None or position is None:
-            self._meg_seen = False
-            self._meg_pose = None
             return [], False
 
         windup = meg.get("windup") or {}
         cue = windup.get("name")
         ago = windup.get("ago") or 0.0
-        # Game time per decision, from how far her visible pose advanced
-        # since the last decision (0.1 s at the floor; slower decisions or a
-        # faster game make it longer).
-        previous = self._meg_pose
-        if cue and previous is not None and previous[0] == cue:
-            delta = ago - previous[1]
-            if _DECISION_GAME_SECONDS - 0.02 <= delta <= _MEG_MAX_DECISION:
-                # A hitch only lengthens a decision, so a shorter sample
-                # wins at once, and once measured a sample over half as long
-                # again is a hitch and is ignored (one 0.3 s decision at
-                # 0.1 s otherwise ran the clock fast for the rest of the
-                # room). The game speed is fixed for a run and the estimate
-                # restarts in every room.
-                if not self._meg_measured or delta <= self._meg_step:
-                    self._meg_step = max(_DECISION_GAME_SECONDS, delta)
-                elif delta <= _MEG_HITCH * self._meg_step:
-                    self._meg_step = 0.5 * (self._meg_step + delta)
-                self._meg_measured = True
-        if cue and (previous is None or previous[0] != cue or ago < previous[1]):
-            # A new pose. If the last decision saw her without it, the pose
-            # began after that decision, so a decision lasts at least its age.
-            self._meg_onset = ago if self._meg_seen else 0.0
-        # The beam charge pose has cleared, so she has fired: at least the
-        # rest of the charge has passed since its last sample. With a single
-        # sample (about 0.3 s per decision, sampled late in the charge) the
-        # cadence cannot be measured, so the beam clock runs on a bound
-        # until the volley ends (review of b8a0d24: a 0.1 s default
-        # registered the first tick at 1.15 s when it fired at 0.5 s).
-        # Each bound holds only for its own decision, and one long decision
-        # (a hitch at 0.1 s) inflates only one of them, so take the smaller
-        # (review of c8116bc: the larger ran the clock about four times
-        # fast after one 0.35 s gap). The bound never becomes the measured
-        # length, which sizes the walk against every ranged threat.
-        released = (previous is not None and previous[0] in _BEAM_CUES and cue != previous[0])
-        if released and not self._meg_measured:
-            bound = _MEG_BEAM_CHARGE - previous[1]
-            if self._meg_onset > 0:
-                low, high = sorted((bound, self._meg_onset))
-                bound = high if high <= _MEG_BOUND_AGREE * low else low
-            self._meg_beam_step = min(_MEG_MAX_DECISION, max(_DECISION_GAME_SECONDS, bound))
-        elif cue in _BEAM_CUES or self._meg_measured:
-            self._meg_beam_step = 0.0
-        self._meg_seen = True
-        self._meg_pose = (cue, ago) if cue else None
-        step = self._meg_step
-        beam_step = self._meg_beam_step or step
-        self._meg_clock += beam_step
-        if released and self._meg_volley is not None and not self._meg_volley.fired:
-            self._meg_clock = max(self._meg_clock, self._meg_volley.first)
-        now = self._meg_clock
+        # Game time comes from the bridge frames (see _observe_frame), so the
+        # tick clock needs no estimate of the decision length (reviews of
+        # b8a0d24, c8116bc and 172a2b0: every estimate from her pose ages
+        # failed under hitches, missed samples or cadence changes).
+        now = self._game_now
+        step = self._decision_seconds
         origin = unit_position(meg)
         axis = math.radians(meg["angle"])
 
@@ -1084,27 +1046,25 @@ class HeuristicPolicy:
                     _MEG_BEAM_BARREL + _MEG_BEAM_SPEED * (now - fired) > _BEAM_REACH
                     for fired, _, _ in volley.shots):
                 volley = self._meg_volley = None
-                self._meg_beam_step = 0.0
 
         if cue == _MEG_LUNGE_CUE:
-            # Keep the lane for the rest of the charge plus the release,
-            # counted in game time from this sample with the measured
-            # decision length, so a slow decision or a faster game cannot
-            # drop it before the release (review of 56ba1c7).
-            left = max(0.0, _MEG_LUNGE_CHARGE - ago) + _MEG_LUNGE_RELEASE
+            # Keep the lane for the rest of the charge plus the release, to
+            # a game time fixed from the samples, so a slow decision or a
+            # faster game cannot drop it before the release (review of
+            # 56ba1c7).
+            until = now + max(0.0, _MEG_LUNGE_CHARGE - ago) + _MEG_LUNGE_RELEASE
             if self._meg_lunge is not None:
-                left = max(left, self._meg_lunge[1] - step)
-            self._meg_lunge = (_meg_lunge_zone(origin, axis), left)
+                until = max(until, self._meg_lunge[1])
+            self._meg_lunge = (_meg_lunge_zone(origin, axis), until)
         elif self._meg_lunge:
-            zone, left = self._meg_lunge
-            left -= step
-            self._meg_lunge = (zone, left) if left > 1e-9 and not cue else None
+            zone, until = self._meg_lunge
+            self._meg_lunge = (zone, until) if until - now > 1e-9 and not cue else None
 
         lanes = []
         if volley is not None:
-            lanes.extend(volley.lanes(now, beam_step))
+            lanes.extend(volley.lanes(now, step))
             if (volley.fired < _MEG_BEAM_TICKS
-                    and volley.tick(volley.fired) - now <= beam_step + 1e-9):
+                    and volley.tick(volley.fired) - now <= step + 1e-9):
                 # The next tick aims at wherever the hero is: be moving off
                 # the current line when it fires.
                 dx, dy = position[0] - origin[0], position[1] - origin[1]
@@ -1115,8 +1075,6 @@ class HeuristicPolicy:
                         ((-dy / distance, dx / distance),), forward_reach=_BEAM_REACH))
         if self._meg_lunge:
             lanes.append(self._meg_lunge[0])
-        if beam_step > step:
-            self._meg_lane_ids = frozenset(id(lane) for lane in lanes)
         exposed = any(lane.clearance(position, position) < 1 for lane in lanes)
         dash = bool(self._meg_lunge or math.dist(position, origin) <= _BEAM_DASH_THROUGH)
         # Her facing now bounds a tick that fires before the next decision.
@@ -1746,16 +1704,10 @@ class HeuristicPolicy:
         zones = [*walkgraph.trap_zones(obs), *lava_zones]
 
         # A decision can span more than 0.1 s of game time (slow decisions or
-        # a faster game, measured from Meg's poses). Size the walk and its
+        # a faster game, measured from the bridge frames). Size the walk and its
         # guard to how far the hero really walks in one decision (review of
         # f5ff6e3: a 162-unit walk at 0.3 s crossed the lunge box).
-        # A beam clock running on a one-sample bound sizes the walk only
-        # against Meg's own lanes, never against other ranged threats
-        # (review of c8116bc).
-        decision = self._meg_step
-        if self._meg_lane_ids and all(id(threat) in self._meg_lane_ids for threat in threats):
-            decision = max(decision, self._meg_beam_step)
-        walk_stride = max(_RANGED_WALK_STRIDE, _HERO_SPEED * decision)
+        walk_stride = max(_RANGED_WALK_STRIDE, _HERO_SPEED * self._decision_seconds)
         walk_guard = walk_stride + COMBAT_GUARD_STEP - _RANGED_WALK_STRIDE
 
         def endpoint(move, stride):

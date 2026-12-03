@@ -16,8 +16,10 @@ position. Both scorers are projections, not live damage:
   the shot by a median of 5 degrees, p90 14, modulo the spokes). Each tick
   fires five spokes 35 degrees apart from 90 units out at 800 units/s, each
   at both edges of the +---spread degree spread. A tick hits when one of
-  its projectiles passes within 45 units of the hero's swept path (at most
-  one hit a tick). No cover, i-frames or hit stun.
+  its projectiles passes within 45 units of the hero's swept path; each
+  tick counts at most once in the volley. No cover, i-frames or hit stun.
+- Every decision after the first carries `elapsed_frames` as the env adds
+  it: 2 frames in the closed-loop beam, the logged frames for the lunge.
 - HarpyLunge keeps the recorded lanes: the aim is locked when the charge
   starts. The offset box (EnemyProjectiles.sjson:6327) plus the hero's
   footprint spans -78 to 875 along her facing and -75 to 200 across it,
@@ -120,7 +122,7 @@ def fights(path):
             if frames and (now < frames[-1][0] or now - frames[-1][0] > 10):
                 yield frames, shots
                 frames, shots = [], {weapon: [] for weapon in LEAD}
-            frames.append((now, obs))
+            frames.append((now, {**obs, "_frame": row.get("f")}))
             info = row["d"]["info"]
             for shot in sorted(info.get("shots", []), key=lambda shot: -shot["age"]):
                 weapon = shot["name"]
@@ -169,6 +171,7 @@ def simulate(frames, shots, weapon, policy_type, grid):
     start, finish = shots[0].time - LEAD[weapon], shots[-1].time + TAIL[weapon]
     next_decision = start
     hero = None
+    last_frame = None
     counts = Counter()
     for now, obs in frames:
         if now < next_decision or now > finish:
@@ -177,7 +180,12 @@ def simulate(frames, shots, weapon, policy_type, grid):
         if hero is None:
             hero = obs["hero"].copy()
         visible = {**obs["hero"], **{key: hero[key] for key in ("x", "y", "angle") if key in hero}}
-        move, button, _ = policy.act({**obs, "hero": visible})
+        frame = obs.get("_frame")
+        view = {key: value for key, value in obs.items() if key != "_frame"}
+        if type(frame) is int and type(last_frame) is int:
+            view["elapsed_frames"] = max(0, frame - last_frame)  # as the env adds it
+        last_frame = frame
+        move, button, _ = policy.act({**view, "hero": visible})
         _move(hero, obs, move, button, grid)
         counts["decisions"] += 1
         counts["exposed"] += any(shot.exposed(now, point(hero)) for shot in shots)
@@ -224,6 +232,7 @@ def simulate_beam(frames, shots, policy_type, grid, *, spread=2.5, lag=0.1, reco
     elapsed = 0.0
     end = BEAM_CHARGE + BEAM_TICKS * BEAM_INTERVAL + TAIL[BEAM]
     history = []
+    ticks = set()
     while elapsed < end:
         history.append((elapsed, point(hero)))
         if elapsed >= BEAM_CHARGE:
@@ -250,14 +259,16 @@ def simulate_beam(frames, shots, policy_type, grid, *, spread=2.5, lag=0.1, reco
         meg = {**(_meg(obs) or meg_start), "x": origin[0], "y": origin[1], "angle": aim, "windup": windup}
         enemies = [meg, *(enemy for enemy in obs.get("enemies", []) if enemy.get("name") != "Harpy")]
         visible = {**obs["hero"], "x": hero["x"], "y": hero["y"], "angle": hero.get("angle", 0)}
-        move, button, _ = policy.act({**obs, "hero": visible, "enemies": enemies})
+        view = {key: value for key, value in obs.items() if key != "_frame"}
+        if counts["decisions"]:
+            view["elapsed_frames"] = round(DECISION / 0.05)  # as the env adds it
+        move, button, _ = policy.act({**view, "hero": visible, "enemies": enemies})
         before = point(hero)
         _move(hero, obs, move, button, grid)
         after = point(hero)
         counts["decisions"] += 1
         counts["attack_presses"] += button == ATTACK
         counts["dashes"] += button == DASH
-        ticks = set()
         for shot in list(projectiles):
             x0, y0 = shot[0], shot[1]
             shot[0] += BEAM_SPEED * DECISION * shot[2]
@@ -272,8 +283,8 @@ def simulate_beam(frames, shots, policy_type, grid, *, spread=2.5, lag=0.1, reco
             else:
                 if shot[4] > BEAM_RANGE:
                     projectiles.remove(shot)
-        counts["hits"] += len(ticks)
         elapsed += DECISION
+    counts["hits"] = len(ticks)  # each tick at most once in the volley
     counts["cue"] = int(cue)
     return counts
 
