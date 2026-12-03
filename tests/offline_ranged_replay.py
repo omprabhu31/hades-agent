@@ -15,7 +15,7 @@ from pathlib import Path
 import sys
 import types
 
-from agent.env.actions import ATTACK, DASH
+from agent.env.actions import ATTACK, DASH, aim_sector
 from agent.env.navigation import combat_direction
 from agent.macro.planner import GEOMETRY_DIR
 from agent.policy.heuristic import HeuristicPolicy
@@ -27,8 +27,10 @@ WITCH = "LightRangedWeaponElite"
 STONE = "HeavyRangedWeaponSplitter"
 CLUSTER = "BloodlessGrenadierCluster"
 LOB = "BloodlessGrenadierRangedElite"
-DURATIONS = {WITCH: 0.7, STONE: 4.25, CLUSTER: 1.3, LOB: 1.6}
-SOURCES = {"LightRangedElite", "HeavyRangedSplitterMiniboss", "BloodlessGrenadierElite"}
+ORDINARY_LOB = "BloodlessGrenadierRanged"
+LOBS = (LOB, ORDINARY_LOB)
+DURATIONS = {WITCH: 0.7, STONE: 4.25, CLUSTER: 1.3, LOB: 1.6, ORDINARY_LOB: 1.6}
+SOURCES = {"LightRangedElite", "HeavyRangedSplitterMiniboss", "BloodlessGrenadierElite", "BloodlessGrenadier"}
 UNSCORED = {"HeavyRangedSplitterFragment", "BloodlessGrenadierDeathDrop"}
 FILTER = tuple(name.encode() for name in SOURCES | set(DURATIONS) | UNSCORED)
 STRIDES = {"walk": 54, "dash": 300}
@@ -65,7 +67,7 @@ class Volley:
 
     def exposed(self, now, pos):
         dx, dy = pos[0] - self.origin[0], pos[1] - self.origin[1]
-        if self.weapon in (CLUSTER, LOB):
+        if self.weapon in (CLUSTER, *LOBS):
             return math.hypot(dx, dy / 0.58) <= 280
         if self.weapon == WITCH:
             along = dx * math.cos(self.axis) - dy * math.sin(self.axis)
@@ -127,6 +129,8 @@ def encounters(path):
                     weapon = WITCH
                 elif name == "BloodlessGrenadierRanged" and names.get(owner) == "BloodlessGrenadierElite":
                     weapon = LOB
+                elif name == ORDINARY_LOB and names.get(owner) == "BloodlessGrenadier":
+                    weapon = ORDINARY_LOB
                 elif name in (STONE, CLUSTER):
                     weapon = name
                 else:
@@ -142,7 +146,7 @@ def encounters(path):
                 latest[key] = launched
                 hero = min(frames[-8:], key=lambda frame: abs(frame[0] - launched))[1]["hero"]
                 origin = point(shot)
-                if weapon == LOB:
+                if weapon in LOBS:
                     origin = point(hero)
                 axis = math.radians(shot["angle"]) if shot.get("angle") is not None else bearing(origin, point(hero))
                 if weapon == WITCH:
@@ -164,6 +168,8 @@ def simulate(frames, volley, policy_class):
     next_decision = 0.0
     exposure = lane_exposure = attacks = evasions = decisions = 0
     positions = {}
+    contact_presses = 0
+    first_contact = None
     start = volley.launched - (0.25 if volley.weapon == WITCH else 0.08)
     finish = volley.launched + DURATIONS[volley.weapon]
     for now, obs in frames:
@@ -176,7 +182,16 @@ def simulate(frames, volley, policy_class):
         if hero is None:
             hero = obs["hero"].copy()
         visible_hero = {**obs["hero"], **{key: hero[key] for key in ("x", "y", "angle") if key in hero}}
-        move, button, _ = policy.act({**obs, "hero": visible_hero})
+        move, button, aim = policy.act({**obs, "hero": visible_hero})
+        if volley.weapon in LOBS and now >= volley.launched and button == ATTACK:
+            owner = next((enemy for enemy in obs.get("enemies", [])
+                          if enemy.get("id") == volley.owner), None)
+            origin = point(hero)
+            if (owner and math.dist(origin, point(owner)) <= policy.config.attack_range
+                    and int(aim) == aim_sector(bearing(origin, point(owner)))):
+                contact_presses += 1
+                if first_contact is None:
+                    first_contact = now - volley.launched
         if move:
             dx, dy = combat_direction(int(move) - 1)
             stride = STRIDES["dash" if button == DASH else "walk"]
@@ -192,7 +207,7 @@ def simulate(frames, volley, policy_class):
             attacks += int(button == ATTACK)
             evasions += bool(move and policy.reflex_movement and not policy.approach_pulse
                              and not getattr(policy, "ranged_guard_only", False))
-    return (decisions, exposure, lane_exposure, attacks, evasions), positions
+    return (decisions, exposure, lane_exposure, attacks, evasions), positions, contact_presses, first_contact
 
 
 def replay(path, baseline, previous, since, until, geometry):
@@ -212,7 +227,15 @@ def replay(path, baseline, previous, since, until, geometry):
             counts[volley.weapon, "volleys"] += 1
             result, traces = {}, {}
             for label, cls in zip(LABELS, (baseline, previous, HeuristicPolicy)):
-                measures, traces[label] = simulate(frames, volley, cls)
+                measures, traces[label], contacts, first_contact = simulate(frames, volley, cls)
+                if volley.weapon in LOBS:
+                    counts[volley.weapon, label, "contacts"] += contacts
+                    counts[volley.weapon, label, "contact_windows"] += first_contact is not None
+                    # Charge a no-contact window the full horizon so missed
+                    # opportunities cannot improve the mean.
+                    counts[volley.weapon, label, "first_contact_s"] += (
+                        first_contact if first_contact is not None else DURATIONS[volley.weapon]
+                    )
                 result[label] = dict(zip(names, measures))
                 for metric, value in result[label].items():
                     counts[volley.weapon, label, metric] += value
@@ -285,6 +308,12 @@ def main():
             print(label, n, exposure, attack, f"{evade / n:.1%}" if n else "n/a",
                   f"lane_exposure={lane}" if weapon == WITCH else "",
                   f"hit_exposure={total[weapon, label, 'hit_exposure']}")
+            if weapon in LOBS and total[weapon, "volleys"]:
+                windows = total[weapon, "volleys"]
+                delay = total[weapon, label, "first_contact_s"] / windows
+                print(f"  bomber_aimed_in_range_presses={total[weapon, label, 'contacts']}"
+                      f" windows_with_press={total[weapon, label, 'contact_windows']}/{windows}"
+                      f" mean_first_press_or_window_end_s={delay:.3f}")
 
 
 if __name__ == "__main__":

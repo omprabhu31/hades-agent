@@ -72,7 +72,7 @@ Elites from depth 2. Bloodless variants have `HealthBuffer = 0` on the base spaw
 | `FreezeShotUnit` | Gorgon | 150 | 280 | 300 / 400 | 2, homing speed 410 | 0.3, pose `EnemyMedusaHeadFire` | `FreezeStun` 6 s: no move, no attack, no dash. Icon `StatusIconPetrified`. Elite fires 5. |
 | `HitAndRunUnitElite` | Megagorgon | 1200 | 2000 | 300 | same 2 and the same stun | 0.5 | Mini-boss. Projectile is named `FreezeShotNonHoming` and its `Type` is still `HOMING`. |
 | `BloodlessSelfDestruct` | Slam-Dancer | 500 | 600 | 600 / 700 | 14, radius 340 | 0.5 default, pose `Enemy_BloodlessGrenadierSelfDestruct_Charge` | Dives from AI range 200. A reposition move does 0. |
-| `BloodlessGrenadier` | Inferno-Bomber | 500 | 700 | 400 / 550 | 12, radius 280, scaled 0.85 by 0.4 | 0.3, pose `...Attack_Charge` | `ReticleGraphic = BlastWarningDecal` on the landing spot. Cluster throws 3. |
+| `BloodlessGrenadier` | Inferno-Bomber | 500 | 700 | 400 / 550 | 12, radius 280, Y scaled by 0.58 | 0.3, pose `...Attack_Charge` | `GrenadierShadow` is attached to the projectile. Cluster throws 3. |
 | `BloodlessPitcher` | Burn-Flinger | 350 | 400 | 600 | 10, radius 200, homing, fuse 1.4 | 0.8-1.8 flash | Long bomb. Walk off the marker. Elite shortens the wind-up to 0.8-1.0 and adds a volley. |
 | `CrusherUnit` | Skull-Crusher | 420 | elite 500+1200 | 600 / 800 | touchdown 12, radius 380 | sky jump, then shadow | `SkyAttackerAI`: launch, hidden 0.8-1.5 s, shadow fade-in 1.0 s (`CrusherShadowFadeIn`), then `FallingCrusherShadow`. Grounded for 3.5 s (elite 2.0 s). That grounded window is the kill window. |
 | `BloodlessWaveFist` | Wave-Maker | 430 | 450 | 250 | 7, shot speed 150, range 1300, wide | 0.8 flash | He recoils (lunge -1200). Sidestep the wave. Elite chains a second. |
@@ -224,7 +224,7 @@ Not exported, and drawn:
 | Melee charge pose and white flash | On the unit, before `OnWeaponFired` | `AIData.PreAttackAnimation`, `PreAttackEndShake`, `PreAttackDuration`, `PreFireDuration` | Thug, Lout, Bone-Raker, shades, Megaera's lunge and whirl, Asterius's axe and rush, Hades's bident. `firedAgo` is late for all of these. |
 | Ground circle during `Fuse` | Projectile graphic, after the fire | `Thing.Graphic` plus `Fuse`, `DamageRadius` | `FuryHellfirePreviewDecalDark` (0.75 s, radius 300), `TheseusGodPowerPreviewDecal_*`, `HadesSpinPreview`, `TheseusSpinPreview`. |
 | Marker on Zagreus | Attached to the hero | `AIChargeTargetMarker` | `TheseusSpearTargetMarker`, `ShadeBowTargetMarker`. |
-| Bomb reticle | Landing point | `ReticleGraphic = BlastWarningDecal` | Inferno-Bomber, Bother, and the mini-boss volleys. Radius is the projectile's `DamageRadius` (280 or 410, then the X/Y scale). |
+| Bomb reticle | Landing point | `ReticleGraphic = BlastWarningDecal` | Bother and its mini-boss volley. The decal and damage footprint need separate measurements. Inferno-Bomber lobs and clusters attach `GrenadierShadow` instead. |
 | Mine | The mine unit | `FuseWarningAnimation`, `FuseDuration` 1.0, `FuseWarningWeapon` | `BloodMine` / `ImpulseMine`. Today they are nameless breakables. |
 | Beam | The beam itself | projectile `Type = BEAM`, `Range`, `Fuse`, `TotalFuse` | Brimstone, Snakestone, Doomstone, Hades cast beam. The graphic is both the tell and the hit. |
 | Skull-Crusher shadow | Under the landing spot | `PreAttackFx = FallingCrusherShadow`, `ShadowAnimationFadeInName` | 1.0 s fade-in, then the 3.5 s grounded punish. |
@@ -263,11 +263,17 @@ tracking still need a verified exporter.
   of `Enemy_BloodlessGrenadierIdle` (WeaponData.lua). EnemyWeapons.sjson
   configures three bombs 120° apart. The bridge filters the idle pose and
   omits bomb reticles. The heuristic classifies a generic fire cue once,
-  at the estimated launch position. A recent drawn lob charge keeps the
-  existing sidestep and excludes the cluster reflex. Large recent source
-  movement also excludes the stationary cluster wind-up. For a possible
-  cluster, guard a 280 × 162.4 ellipse around the launch position for 1.3 s.
-  The short axis offers a faster exit.
+  at the estimated launch position. A recent drawn lob charge excludes the
+  cluster reflex. Large recent source movement also excludes the stationary
+  cluster wind-up. For a possible cluster, guard a 280 × 162.4 ellipse
+  around the launch position for 1.3 s. If a fresh cluster cue catches the
+  hero inside, let the shared movement guard consider a dash.
+- **Inferno-Bomber lobs.** Ordinary and elite Bombers share the drawn charge.
+  Inside sword range the hero can swing during the charge and spend the
+  dodge at release. After release, guard a padded ellipse centred on the
+  hero's estimated position at the launch. Look for a safe landing or a
+  route back towards sword range. A matching newer cluster cue takes
+  precedence over an older lob estimate from the same enemy.
 
 Overlapping cues share one movement choice, including a recent Brimstone
 line. Walking guards use the measured 2:1 world diagonal, with checks for
@@ -314,7 +320,7 @@ Ranked by expected effect on a Heat 0 clear with the current sword heuristic. Ef
 1. Sidestep table for charge poses, and stop camping at 90-180 against Thug and Lout. The Thug's AI range is the heuristic's attack range. S, and it is the Tartarus death.
 2. Export the pre-fire pose and flash as a per-enemy flag, from the `AttackOnce` animations. M. Without it, rule 1 can only be distance-based.
 3. Kill order by `name`: Brimstone, Witch, Gorgon, Satyr, shield crystal, spawners, then nearest. S. The heuristic currently hits the nearest body.
-4. Treat `BloodMine` as a mine, not a breakable, and treat `BlastWarningDecal` as a dodge. M. Covers the Pest, the Bomber and the Bother.
+4. Treat `BloodMine` as a mine. Treat `BlastWarningDecal` as a dodge where the projectile defines it, including Bother grenades. For Inferno-Bombers, watch the throw pose and release.
 5. Megaera plan in section 7: lunge, whirl, lightning decal, ignore adds during her recovery. M. She is the only Tartarus boss for the first six kills.
 6. Use `firedAgo` as the punish window with the recover times above. S. The field is already on the observation.
 7. Export boss `hpFrac` thresholds into the macro so the policy changes kit at 75/50/25 and at the Hydra and Hades cuts. S, the fraction is already exported.

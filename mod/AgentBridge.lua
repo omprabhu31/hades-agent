@@ -108,10 +108,16 @@ local GroundWarningWeapons = {
   HarpyLightningLine = "HarpyLightningTisiphone",
   HarpyLightningCardinal = "HarpyLightningTisiphone",
   SummonTisiphoneBombingRun = "HarpyLightningTisiphone",
+  -- This single lob has an engine reticle and an auto-adjusted destination.
+  -- The spread volley has no one-to-one mapping from request to decal.
+  GrenadierWeapon = "GrenadierWeapon",
 }
 -- These three projectile types have a visible floor graphic from spawn,
 -- with the same stationary footprint and fuse (EnemyProjectiles.sjson:6983-7093).
 local GroundWarningFuse = 0.75
+-- Bound a missing death event for the Bother's moving projectile. This is
+-- a logging timeout, not the fuse or a measured reticle lifetime.
+local BotherWarningTimeout = 2.0
 -- Kept on AB (like AB.Fired) so every closure, including ones left by an
 -- earlier load of this file, reads the current tables at call time.
 AB.GroundWarnings = AB.GroundWarnings or { pending = {}, drawn = {} }
@@ -124,7 +130,8 @@ local function groundWarnings()
   local rows, keep = {}, {}
   for _, warning in ipairs(state.drawn) do
     local age = time - warning.drawn
-    if age >= 0 and age < GroundWarningFuse then
+    local timeout = warning.kind == "GrenadierWeapon" and BotherWarningTimeout or GroundWarningFuse
+    if age >= 0 and age < timeout then
       keep[#keep + 1] = warning
       -- No radii: the drawn decal's on-screen size is not yet mapped to the
       -- damage footprint, so it counts as hidden until the live check (rule 5).
@@ -1387,8 +1394,9 @@ end
 
 observe("FireWeaponFromUnit", function(args)
   -- ProcessAttackSlots calls here only for a selected slot, then destroys
-  -- the destination (EnemyAI.lua:2479-2525). Copy its position before fire,
-  -- but wait for the matching native launch before exposing it.
+  -- the destination (EnemyAI.lua:2479-2525),
+  -- and a Bother can target the live hero. Copy the requested destination
+  -- before fire, then require a matching native launch.
   local kind = GroundWarningWeapons[args.Weapon]
   if kind then return { warning = stageGroundWarning(args, kind) } end
   local scope = AB.FireScopes[coroutine.running()]

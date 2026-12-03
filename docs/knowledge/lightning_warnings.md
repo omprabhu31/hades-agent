@@ -90,3 +90,34 @@ Two further checks belong to the same session:
   Repeat this after a save load or a return to the main menu: the death
   hook is registered once per Lua state, so if the engine cleared its
   handler list while the bridge survived, rows would fall back to the fuse.
+
+## Bother grenade reticles
+
+The single-shot `GrenadierWeapon` request stages its target position. A
+successful original call, a matching volley increment and the native
+`GrenadierWeapon` projectile event publish one row with
+`kind = "GrenadierWeapon"`. Matching death retires the row. A two-second
+logging timeout bounds rows when the death coordinates differ or the event
+is missed. This timeout is an estimate. See
+`Game/Weapons/EnemyWeapons.sjson:1648–1672` and
+`Game/Projectiles/EnemyProjectiles.sjson:3132–3176`.
+
+The Bother mini-boss fires six grenades with spread from one request.
+That request's destination cannot locate the six individual reticles.
+Inferno-Bomber ordinary and elite lobs and clusters have no
+`BlastWarningDecal` in their definitions. The lob has a projectile-attached
+`GrenadierShadow`, and the elite and cluster inherit it
+(`EnemyProjectiles.sjson:3562–3655`, `Game/Animations/Fx.sjson:27201–27217`).
+The bridge omits warning rows for those attacks. In particular a cluster's
+three native trajectories cannot be recovered from the request destination.
+
+During a later normal-speed live check, compare a Bother room clip against
+the JSONL. Check that each logged centre matches a decal in view while the
+hero moves after release. Compare the first visible frame to the native
+callback timestamp, the last visible frame to row retirement, and measure
+the ellipse at several camera positions. Include consecutive throws,
+blocked and missed shots, and room transitions. Record mismatches and
+off-screen centres. Run a separate comparison for the Bother mini-boss and
+the Bomber shadow to establish which visible coordinates can be exported
+for each projectile. Keep all rows in `info` until confirmed, with drawn
+size omitted until measured.

@@ -2501,3 +2501,40 @@ def test_lava_escape_rechecks_shortest_bank_across_a_tile_seam(monkeypatch):
     for _ in range(3):
         _apply_ranged_move(obs, policy.act(obs))
         assert obs["hero"]["y"] < 90
+
+
+@pytest.mark.parametrize("name", ["BloodlessGrenadier", "BloodlessGrenadierElite"])
+def test_bomber_charge_can_be_punished_before_dodging_the_lob(name):
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = scene((200, 0))
+    bomber = obs["enemies"][0]
+    bomber.update(id=1, name=name, windup={"name": "Enemy_BloodlessGrenadierAttack_Charge", "ago": 0.1})
+    assert tuple(policy.act(obs)) == (0, ATTACK, 0)
+
+    del bomber["windup"]
+    bomber["firedAgo"] = 0
+    action = policy.act(obs)
+    assert action[1] == DASH
+    _apply_ranged_move(obs, action)
+    for tick in range(1, 10):
+        bomber["firedAgo"] = tick / 10
+        _apply_ranged_move(obs, policy.act(obs))
+        dx, dy = obs["hero"]["x"] - 100, obs["hero"]["y"] - 200
+        assert math.hypot(dx, dy / 0.58) > 280
+
+
+def test_lob_guard_survives_shooter_removal_but_does_not_cross_rooms():
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = scene((530, 0))
+    obs["room"] = {"name": "B_Test", "depth": 16}
+    bomber = obs["enemies"][0]
+    bomber.update(id=1, name="BloodlessGrenadier", windup={"name": "Enemy_BloodlessGrenadierAttack_Charge"})
+    policy.act(obs)
+    del bomber["windup"]
+    bomber["firedAgo"] = 0
+    policy.act(obs)
+
+    obs["enemies"] = []
+    assert policy.act(obs)[0]  # the hero is still standing at the inferred centre
+    obs["room"]["depth"] += 1
+    assert not policy.act(obs)[0]
