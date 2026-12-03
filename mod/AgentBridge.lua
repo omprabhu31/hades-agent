@@ -397,42 +397,41 @@ function Sections.pickups(obs, info, run)
   local storeIds = {}
   for _, item in pairs(stock or {}) do storeIds[item.ObjectId] = true end
   obs.wareLabels = true
-  local camera = AB.WareCamera
   local hero = obs.hero or {}
-  local canSeeStock = next(storeIds) ~= nil and AB.ExitingWareRoom ~= room
-    and camera and camera.room == room and now() >= camera.settledAt
-    and not run.Hero.IsDead and (not obs.screen or obs.screen == "InGameUI")
-    and not next(ActiveScreens or {})
-    and IsInputAllowed({}) and hero.x ~= nil and hero.y ~= nil
-  if canSeeStock and GetCameraZoom ~= nil then
-    local zoom = GetCameraZoom({})
-    canSeeStock = type(zoom) == "number" and zoom > 0 and zoom <= 1
+  local ok, canReadPrices = pcall(function()
+    local camera = AB.WareCamera
+    return next(storeIds) ~= nil and AB.ExitingWareRoom ~= room
+      and type(LockCamera) == "function" and type(PanCamera) == "function"
+      and camera and camera.room == room and now() >= camera.settledAt
+      and not run.Hero.IsDead and (not obs.screen or obs.screen == "InGameUI")
+      and not next(ActiveScreens or {}) and IsInputAllowed({}) == true
+  end)
+
+  local function wareDetails(id, x, y, loot)
+    -- BaseLoot uses a 140-unit interaction radius (Gameplay.sjson:176-207).
+    -- Read the label only well inside that distance from the visible hero.
+    if (x - hero.x)^2 + (y - hero.y)^2 > 100^2 then return end
+    local label = AB.WareLabels[id]
+    if not liveId(id) or not label or label.room ~= room
+      or (loot and loot ~= label.object) or label.object.Purchased or label.object.HealthCost then return end
+    local kind = label.object.Name
+    if kind == "BlindBoxLoot" then kind = "ware" end
+    local prompts = (ScreenAnchors or {}).UsePrompts or {}
+    return WareIconNames[kind] or kind, label.cost, liveId(prompts[id])
   end
-  local prompts = (ScreenAnchors or {}).UsePrompts or {}
 
   local function pickup(id, kind, name, loot)
     local x, y = loc(id)
     if x == nil then return end
     local blocking = ActivatedObjects ~= nil and ActivatedObjects[id] ~= nil
     local cost, usePrompt
-    if storeIds[id] then
-      -- Keep well inside the normal hero-centred view, with room above
-      -- the pickup for the label. See docs/knowledge/charon-shop.md.
-      if not canSeeStock or math.abs(x - hero.x) > 600 or math.abs(y - hero.y) > 400 then return end
-      local label = AB.WareLabels[id]
-      if not liveId(id) or not label or label.room ~= room
-        or (loot and loot ~= label.object) or label.object.Purchased or label.object.HealthCost then return end
-      cost = label.cost
-      usePrompt = liveId(prompts[id])
-      -- The bag is priced; the item it unwraps is revealed only after purchase.
-      name = label.object.Name
-      name = WareIconNames[name] or name
-      if name == "BlindBoxLoot" then name = nil end
-      kind = name or "ware"
-    elseif loot and (loot.Purchased or (loot.Cost and loot.Cost > 0)) then
-      return
+    local ware = storeIds[id]
+    if loot and (loot.Purchased or (not ware and loot.Cost and loot.Cost > 0)) then return end
+    if ware and ok and canReadPrices then
+      local read, icon, price, prompt = pcall(wareDetails, id, x, y, loot)
+      if read and icon then kind, cost, usePrompt = icon, price, prompt end
     end
-    items[#items + 1] = { id = id, kind = kind, name = name, cost = cost, usePrompt = usePrompt,
+    items[#items + 1] = { id = id, kind = kind, name = name, ware = ware, cost = cost, usePrompt = usePrompt,
                           x = round1(x), y = round1(y), blocking = blocking }
   end
 
@@ -966,21 +965,35 @@ hook("LeaveRoom", "leave_room", function(run)
   AB.ExitingWareRoom = run and run.CurrentRoom
 end)
 
-local function observeWareCamera(_, args)
+local function clearWareCamera()
+  local previous = AB.WareCamera
+  AB.WareCamera = nil
+  return previous
+end
+
+local function observeWareCamera(previous, args)
   local run = CurrentRun
   local hero = run and run.Hero
   local ids = args.Ids
-  local target = args.Id or (ids and #ids == 1 and ids[1])
-  local previous = AB.WareCamera
-  AB.WareCamera = nil
+  local target = args.Id
+  if ids ~= nil then
+    if type(ids) == "number" then target = ids
+    elseif type(ids) == "table" and #ids == 1 then target = ids[1]
+    else return end
+    if args.Id ~= nil and args.Id ~= target then return end
+  end
   if hero and target == hero.ObjectId and (args.OffsetX or 0) == 0 and (args.OffsetY or 0) == 0 then
-    local settledAt = now() + (args.Duration or 0.3)
-    if previous and previous.room == run.CurrentRoom then settledAt = previous.settledAt end
+    local duration = args.Duration or 0.3
+    if type(duration) ~= "number" or not (duration >= 0 and duration < math.huge) then return end
+    local settledAt = now() + duration
+    if previous and previous.room == run.CurrentRoom then
+      settledAt = math.max(previous.settledAt, settledAt)
+    end
     AB.WareCamera = { room = run.CurrentRoom, settledAt = settledAt }
   end
 end
-observe("LockCamera", nil, observeWareCamera)
-observe("PanCamera", nil, observeWareCamera)
+observe("LockCamera", clearWareCamera, observeWareCamera)
+observe("PanCamera", clearWareCamera, observeWareCamera)
 
 -- EnemyAI.lua draws these in AttackOnce and RamAILoop. An idle graphic is
 -- never a wind-up, even when the game also uses it in PreAttackAnimation.

@@ -174,6 +174,12 @@ def ware_wanted(ware: dict, hero: dict | None, room: str | None = None, *, appro
     return kind == _HEART or kind in _RUN_UPGRADES or (kind == "ware" and preboss_shop(room))
 
 
+def ware_approach_order(ware: dict) -> int:
+    """Keep the 045 consumable-first order when a price comes into range."""
+    kind = ware.get("kind")
+    return 1 if kind == "loot" or kind in _RUN_UPGRADES else 0
+
+
 def ware_order(ware: dict, hero: dict | None = None) -> int:
     """Prioritise food with a real deficit, then Hearts and upgrades."""
     kind = ware.get("kind")

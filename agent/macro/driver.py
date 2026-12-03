@@ -10,7 +10,7 @@ from agent.input import Action
 
 from . import planner, walkgraph
 from .rules import _SECTORS, boon_decision, choose_door, forced_choice, door_score, detour_points, door_route, ui_to_window, \
-    preboss_shop, ware_order, ware_room, ware_wanted, world_dir_to_movement
+    preboss_shop, ware_approach_order, ware_room, ware_wanted, world_dir_to_movement
 
 
 def allows_geometry_gap_dash(biome):
@@ -24,6 +24,8 @@ class MacroError(RuntimeError):
 MAX_PICKUP_TRIES = 3
 # One retry recovers an affordable interact press that the game missed.
 MAX_WARE_PRESSES = 2
+SHOP_VISIT_S = 8.0
+WARE_APPROACH_RADIUS = 35
 # Pickups that block the exit get more tries, but not unlimited ones: live
 # 2026-11-27 (A_Combat08A) one unreachable item held a run for 13 minutes.
 MAX_BLOCKING_PICKUP_TRIES = 6
@@ -159,14 +161,14 @@ def _reach_hits(obs: dict, hx: float, hy: float, movement: str | None, speed: fl
 
 def is_ware(pickup: dict, obs: dict) -> bool:
     """Identify priced wares and ambiguous rows from an older bridge."""
-    return "cost" in pickup or (
+    return pickup.get("ware") is True or "cost" in pickup or (
         not obs.get("wareLabels") and not pickup.get("blocking")
         and ware_room((obs.get("room") or {}).get("name"))
     )
 
 
 def collectable_pickups(obs: dict) -> list[dict]:
-    """Keep eligible priced wares on approach even when the HUD is hidden."""
+    """List coarse shop candidates before the price is readable."""
     hero = obs.get("hero") or {}
     room = (obs.get("room") or {}).get("name")
     rows = obs.get("pickups") or []
@@ -176,7 +178,7 @@ def collectable_pickups(obs: dict) -> list[dict]:
     return [
         p for p in rows
         if (p.get("name") != "AmmoPack" or p.get("blocking"))
-        and (not is_ware(p, obs) or ware_wanted(p, hero, room, approach=True)
+        and (not is_ware(p, obs) or p.get("ware") is True or "cost" in p
              or (legacy_shop and (money is None or money > 0)))
     ]
 
@@ -1080,80 +1082,93 @@ class Macro:
             self._used_fountains.add(target["id"])
         return True
 
-    def _pickup_obs(self) -> dict:
+    def _ware_at_arrival(self, ware_id, deadline: float) -> dict:
         obs = self.obs()
-        # If the HUD blinked off, give it time to reappear before shopping.
-        for _ in range(3):
-            if (obs.get("hero") or {}).get("money") is not None or not any(
-                p.get("cost") is not None for p in obs.get("pickups") or []
+        # A fresh frame can be needed for the HUD, prompt or camera to settle.
+        for _ in range(10):
+            ware = next((p for p in obs.get("pickups") or [] if p.get("id") == ware_id), None)
+            if ware is None or obs.get("screens") or (
+                ware.get("cost") is not None and ware.get("usePrompt")
+                and (obs.get("hero") or {}).get("money") is not None
             ):
                 break
-            _wait(0.1)
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            _wait(min(0.1, left))
             obs = self.obs()
         return obs
 
-    def collect_pickups(self, *, deadline=None) -> int:
-        """Walk to and use every pickup; returns how many were attempted."""
+    def collect_pickups(self) -> int:
+        """Approach shop candidates within a separate budget before leaving."""
         n = 0
         obs = self.obs()
         room = (obs.get("room") or {}).get("name")
         tries = self.__dict__.setdefault("_pickup_tries", {})
-        # Each ware gets at most one retry per visit.
         pressed = self.__dict__.setdefault("_ware_presses", {})
-        # Optional pickups are dropped after a few failed walks so one
-        # unreachable item cannot hold the run (live 2026-11-27 stalls).
+        skipped = self.__dict__.setdefault("_ware_skipped", set())
         rows = [p for p in collectable_pickups(obs)
                 if tries.get((room, p.get("id")), 0)
                 < (MAX_BLOCKING_PICKUP_TRIES if p.get("blocking") else MAX_PICKUP_TRIES)
-                and not (is_ware(p, obs) and pressed.get((room, p.get("id")), 0) >= MAX_WARE_PRESSES)]
-        hero = obs.get("hero") or {}
-        for p in sorted(rows, key=lambda p: (not p.get("blocking"), ware_order(p, hero) if is_ware(p, obs) else 0)):
-            timeout = 10 if deadline is None else min(10, deadline - time.monotonic())
-            if timeout <= 0:
-                break
-            priced = "cost" in p
-            ware_target = is_ware(p, obs)
-            tries[(room, p.get("id"))] = tries.get((room, p.get("id")), 0) + 1
-            # Detours: live 2026-11-27 a Darkness drop below a ledge in
-            # A_Combat03 held the straight walk for minutes.
-            if (priced and hero.get("money") is None and None not in self._obs_xy(obs)
-                    and math.dist(self._obs_xy(obs), (p["x"], p["y"])) <= 35):
-                self.wake_hud()
-            radius = 35 if priced else 60
-            if deadline is None:
-                arrived = self.walk_with_detours(p["x"], p["y"], radius=radius, timeout=timeout)
-            else:
-                arrived = (self._walk_geometry(p["x"], p["y"], radius, time.monotonic() + timeout)
-                           or self.walk_to(p["x"], p["y"], radius=radius,
-                                           timeout=max(0.0, deadline - time.monotonic())))
-            if arrived and (deadline is None or time.monotonic() < deadline):
-                if ware_target:
-                    current = self._pickup_obs()
-                    if ((current.get("room") or {}).get("name") != room
-                            or current.get("screens")):
-                        break
-                    ware = next((w for w in current.get("pickups") or []
-                                 if w.get("id") == p.get("id")), None)
-                    if ware is None:
+                and (room, p.get("id")) not in skipped
+                and pressed.get((room, p.get("id")), 0) < MAX_WARE_PRESSES]
+
+        def priority(pickup, here):
+            if not is_ware(pickup, obs):
+                return not pickup.get("blocking"), 0, 0
+            distance = math.dist(here, (pickup["x"], pickup["y"])) if None not in here else 0
+            return True, ware_approach_order(pickup), distance
+
+        current = obs
+        while rows:
+            here = self._obs_xy(current)
+            p = min(rows, key=lambda pickup: priority(pickup, here))
+            rows.remove(p)
+            key = (room, p.get("id"))
+            if is_ware(p, obs):
+                deadline = self.__dict__.setdefault("_shop_deadline", time.monotonic() + SHOP_VISIT_S)
+                if time.monotonic() >= deadline:
+                    continue
+                modern = obs.get("wareLabels") or p.get("ware") or "cost" in p
+                radius = WARE_APPROACH_RADIUS if modern else 60
+                if (modern and (current.get("hero") or {}).get("money") is None and None not in here
+                        and math.dist(here, (p["x"], p["y"])) <= radius):
+                    if deadline - time.monotonic() < 0.15:
                         continue
-                    if priced:
-                        if ware.get("usePrompt") is False or not ware_wanted(ware, current.get("hero"), room):
-                            continue
-                    elif ware not in collectable_pickups(current):
-                        continue
-                if deadline is not None and time.monotonic() >= deadline:
+                    self.wake_hud()
+                tries[key] = tries.get(key, 0) + 1
+                arrived = self._walk_geometry(p["x"], p["y"], radius, deadline)
+                if not arrived and time.monotonic() < deadline:
+                    arrived = self.walk_to(p["x"], p["y"], radius=radius, timeout=deadline - time.monotonic())
+                if not arrived or time.monotonic() >= deadline:
+                    current = self.obs()
+                    continue
+                current = self._ware_at_arrival(p["id"], deadline) if modern else self.obs()
+                if (current.get("room") or {}).get("name") != room or current.get("screens"):
                     break
+                ware = next((w for w in current.get("pickups") or [] if w.get("id") == p.get("id")), None)
+                if ware is None:
+                    continue
+                if modern:
+                    if ware.get("usePrompt") is not True or not ware_wanted(ware, current.get("hero"), room):
+                        skipped.add(key)
+                        continue
+                elif ware not in collectable_pickups(current):
+                    skipped.add(key)
+                    continue
+                if deadline - time.monotonic() < 0.9:
+                    continue
+                pressed[key] = pressed.get(key, 0) + 1
+                self.interact()
+                _wait(0.8)
+                return n + 1  # choose the next ware with fresh HP and Obols
+            tries[key] = tries.get(key, 0) + 1
+            if self.walk_with_detours(p["x"], p["y"], radius=60, timeout=10):
                 self.interact()
                 n += 1
                 _wait(0.8)
-                if ware_target:
-                    # One purchase per call: HP and Obols change, so the next
-                    # ware is decided on a fresh frame.
-                    key = (room, p.get("id"))
-                    pressed[key] = pressed.get(key, 0) + 1
+                if self.obs().get("screens"):
                     break
-                if (self.obs().get("screens") or []):
-                    break  # a menu opened (boon choice); caller handles it
         return n
 
     @staticmethod
@@ -1487,6 +1502,8 @@ class Macro:
         # was never collected after a few escapes; live 2026-11-28 the room
         # watchdog then ended PPO cycle 2 in RoomOpening.
         self._pickup_tries = {}
+        self.__dict__.pop("_shop_deadline", None)
+        self._ware_skipped = set()
         self._ware_presses = {}  # the pre-boss wares have the same ids every escape
         self._door_presses = {}
         self._talk_rings = {}
@@ -1711,39 +1728,8 @@ class Macro:
         # existing interaction range so a dry bank is a valid destination.
         room_name = (self.obs().get("room") or {}).get("name") or ""
         approach_radius = 240 if room_name.startswith("B_") and not retry else DOOR_WALK_RADIUS
-        shop = obs.get("wareLabels") and ware_room(room_name)
-        saw_ware = False
-
-        def newly_visible_wares(current):
-            # The runner checks pickups before taking a door. A ware outside
-            # the camera box then can become visible along the normal approach.
-            nonlocal saw_ware
-            tried = self.__dict__.get("_pickup_tries", {})
-            used = self.__dict__.get("_ware_presses", {})
-            found = any(
-                "cost" in p and tried.get((room_name, p["id"]), 0) < MAX_PICKUP_TRIES
-                and used.get((room_name, p["id"]), 0) < MAX_WARE_PRESSES
-                for p in collectable_pickups(current)
-            )
-            saw_ware = saw_ware or found
-            return found
-
-        stop_for_shop = newly_visible_wares if shop else None
         if not (limit > 0 and self._walk_geometry(door["x"], door["y"], approach_radius,
-                                                 time.monotonic() + limit, door=True, boat=known_boat,
-                                                 until=stop_for_shop)):
-            if shop:
-                self.walk_to(door["x"], door["y"], radius=DOOR_WALK_RADIUS, timeout=left(10),
-                             until=newly_visible_wares)
-            else:
-                walk(door["x"], door["y"], DOOR_WALK_RADIUS, 10)
-        if shop and (saw_ware or newly_visible_wares(self.obs())) and left(5) > 0:
-            # A shop menu takes control. The caller already handles screens
-            # opened during the door approach before resuming room decisions.
-            shop_deadline = time.monotonic() + left(5)
-            while self.collect_pickups(deadline=shop_deadline):
-                if self.obs().get("screens"):
-                    return door
+                                                 time.monotonic() + limit, door=True, boat=known_boat)):
             walk(door["x"], door["y"], DOOR_WALK_RADIUS, 10)
         # Only in Tartarus: these fallbacks rely on known gap landings.
         dashes = DOOR_DASHES if (self.obs().get("room") or {}).get("biome") == "Tartarus" else 0

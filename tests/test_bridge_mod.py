@@ -106,7 +106,7 @@ function AdjustSimulationSpeed(a) speeds[#speeds + 1] = a.Fraction end
 calls = {}
 function LeaveRoom(run, door) coroutine.yield() end
 function LockCamera(args) end
-function PanCamera(args) end
+function PanCamera(args) if args.Error then error(args.Error, 0) end end
 function IsInputAllowed() return true end
 function StartRoom(run, room) calls[#calls + 1] = "StartRoom:" .. room.Name; return "orig" end
 function KillEnemy(v) calls[#calls + 1] = "KillEnemy" end
@@ -380,7 +380,7 @@ def test_world_shop_rows_follow_the_drawn_label_and_live_stock(lua):
       LootObjects = {}
       function GetIds(a) if a.Name == "ConsumableItems" then return { 50, 51, 52, 53, 54, 55, 58 } end return {} end
       function addWare(id, name, cost)
-        locs[id] = { X = 100 + 40 * (id - 50), Y = 160 }
+        locs[id] = { X = 20 + 5 * (id - 50), Y = 30 }
         stock[#stock + 1] = { ObjectId = id, Cost = cost }
         return { ObjectId = id, Name = name, Cost = cost }
       end
@@ -413,24 +413,26 @@ def test_world_shop_rows_follow_the_drawn_label_and_live_stock(lua):
         return {row.id: (row.kind, row.cost, row.name) for row in obs.pickups.values()}
 
     assert rows() == {
-        50: ("RoomRewardHealDrop", 63, "RoomRewardHealDrop"),
+        50: ("RoomRewardHealDrop", 63, None),
         51: ("ware", 125, None),
+        52: ("consumable", None, None),
+        53: ("consumable", None, None),
+        54: ("consumable", None, None),
+        55: ("consumable", None, None),
         56: ("StackUpgrade", 80, "StackUpgrade"),
-        58: ("RoomRewardMetaPointDrop", 25, "RoomRewardMetaPointDrop"),
+        58: ("RoomRewardMetaPointDrop", 25, None),
     }
-    # Keep the stale stock entry and group id to model a purchased consumable.
-    lua.execute("Destroy({ Id = 50 }); locs[50] = { X = 10, Y = 10 }")
-    assert set(rows()) == {51, 56, 58}
+    # The consumed object disappears, even with a stale entry in spawned stock.
+    lua.execute("Destroy({ Id = 50 })")
+    assert set(rows()) == {51, 52, 53, 54, 55, 56, 58}
 
 
-@pytest.mark.parametrize("change", [
-    "co = coroutine.create(LeaveRoom); assert(coroutine.resume(co, CurrentRun, {}))",
-    "locs[50].Y = 600",
-    "PanCamera({ Id = 60, Duration = 1 })",
-])
-def test_world_ware_labels_require_visible_gameplay(lua, change):
+@pytest.fixture
+def ware_in_range(lua):
     lua.execute("""
       locs[50] = { X = 90, Y = 30 }
+      locs[70] = { X = 250, Y = 0 }
+      LootObjects = { [70] = { Name = "ZeusUpgrade" } }
       liveIds[60] = true
       ScreenAnchors = { UsePrompts = { [50] = 60 } }
       topScreen = "InGameUI"
@@ -439,18 +441,43 @@ def test_world_ware_labels_require_visible_gameplay(lua, change):
       LockCamera({ Id = CurrentRun.Hero.ObjectId, Duration = 0 })
       UpdateCostText({ ObjectId = 50, Name = "RoomRewardHealDrop", Cost = 50 })
     """)
-    lua.execute(change)
-    obs, _ = lua.eval("AgentBridge.Snapshot()")
-    assert list(obs.pickups.values()) == []
-    # The price and active target are visible again with the camera settled.
-    # A completed transition instead discards the previous room's labels.
-    lua.execute("""
-      locs[50].Y = 30
-      LockCamera({ Id = CurrentRun.Hero.ObjectId, Duration = 0 })
-    """)
-    if not change.startswith("co"):
+
+    def rows():
         obs, _ = lua.eval("AgentBridge.Snapshot()")
-        assert obs.pickups[1].cost == 50 and obs.pickups[1].usePrompt is True
+        assert not obs.errors
+        return {row.id: row for row in obs.pickups.values()}
+
+    return lua, rows
+
+
+@pytest.mark.parametrize("change", [
+    "co = coroutine.create(LeaveRoom); assert(coroutine.resume(co, CurrentRun, {}))",
+    "locs[50].X = 121",
+    "PanCamera({ Ids = 60, Duration = 1 })",
+    "PanCamera = nil; GetCameraZoom = nil",
+    "local err = {}; local ok, actual = pcall(PanCamera, { Id = 1, Error = err }); assert(not ok and err == actual)",
+    "IsInputAllowed = function() error('input query failed') end",
+])
+def test_world_ware_gate_only_hides_price_and_icon(ware_in_range, change):
+    lua, rows = ware_in_range
+    lua.execute(change)
+    observed = rows()
+    assert observed[50].kind == "consumable" and observed[50].cost is None
+    assert observed[50].ware is True and observed[50].usePrompt is None
+    assert observed[70].name == "ZeusUpgrade"
+
+
+def test_a_hero_pan_extends_camera_settling_even_after_another_lock(ware_in_range):
+    lua, rows = ware_in_range
+    assert rows()[50].cost == 50
+    lua.execute("PanCamera({ Id = 1, Duration = 2 }); _worldTime = 1; LockCamera({ Ids = 1, Duration = 0 })")
+    assert rows()[50].cost is None
+    lua.execute("_worldTime = 2; GetCameraZoom = nil")
+    assert rows()[50].cost == 50 and rows()[50].usePrompt is True
+    lua.execute("locs[50].X = 121")
+    assert rows()[50].cost is None
+    lua.execute("locs[50].X = 90")
+    assert rows()[50].cost == 50
 
 
 def test_price_observer_preserves_arguments_returns_and_errors(lua):

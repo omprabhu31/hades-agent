@@ -27,18 +27,18 @@ class FakePreBoss:
         self.hud_until_move = False
         self.stop_short = False
         self.legacy = False
+        self.walks = []
 
     def obs(self):
         pickups = []
         for ware_id, (x, y, kind, name, price, effect) in self.wares.items():
-            drawn_kind = {"heal": "RoomRewardHealDrop", "heart": "RoomRewardMaxHealthDrop"}.get(effect)
-            row = {"id": ware_id, "x": x, "y": y, "kind": drawn_kind or name or kind,
-                   "cost": price, "blocking": False}
-            if self.legacy:
-                row["kind"] = kind
-                del row["cost"]
-            else:
-                row["usePrompt"] = math.dist((self.hero["x"], self.hero["y"]), (x, y)) < 1
+            distance = math.dist((self.hero["x"], self.hero["y"]), (x, y))
+            row = {"id": ware_id, "x": x, "y": y, "kind": kind, "blocking": False}
+            if not self.legacy:
+                row["ware"] = True
+                if distance <= 100:
+                    drawn_kind = {"heal": "RoomRewardHealDrop", "heart": "RoomRewardMaxHealthDrop"}.get(effect)
+                    row.update(kind=drawn_kind or name or kind, cost=price, usePrompt=distance < 1)
             if name:
                 row["name"] = name
             pickups.append(row)
@@ -52,9 +52,10 @@ class FakePreBoss:
         if self.hide_balance:
             hero["money"] = None
         return {"room": {"name": self.room, "depth": 13, "biome": "Tartarus", "combat": False},
-                "hero": hero, "pickups": pickups, "screens": list(self.screens)}
+                "hero": hero, "pickups": pickups, "screens": list(self.screens), "wareLabels": not self.legacy}
 
     def walk(self, x, y, **kwargs):
+        self.walks.append((x, y))
         if (x, y) != (self.hero["x"], self.hero["y"]):
             self.hud_until_move = False
         self.hero.update(x=x + (20 if self.stop_short else 0), y=y)
@@ -89,6 +90,8 @@ def macro_for(room, monkeypatch):
     macro = Macro.__new__(Macro)
     macro.obs = room.obs
     macro.walk_with_detours = room.walk
+    macro._walk_geometry = lambda *args, **kwargs: False
+    macro.walk_to = room.walk
     macro.interact = room.interact
     monkeypatch.setattr(driver, "_wait", lambda s: None)
     macro.new_visit()
@@ -121,15 +124,15 @@ def test_dear_pom_is_never_pressed_after_buying_a_boon(monkeypatch):
 
 
 @pytest.mark.parametrize("name", ["A_PreBoss01", "A_Shop01", "C_Shop01"])
-def test_shop_buys_food_and_heart_before_boon(monkeypatch, name):
+def test_shop_inspects_nearer_consumables_before_boon(monkeypatch, name):
     room = FakePreBoss(31, 150, 261, {
         2000086: boon_ware(),
         2000088: (*KIT_SLOT, "consumable", None, 125, "heart"),
         2000087: (*FOOD_SLOT, "consumable", None, 50, "heal"),
     }, room=name)
     run_room(room, macro_for(room, monkeypatch))
-    assert room.presses == [(2000087, True), (2000088, True)]
-    assert room.hero["hp"] == 116 and room.hero["maxHp"] == 175 and room.hero["money"] == 86
+    assert room.presses == [(2000088, True), (2000087, True)]
+    assert room.hero["hp"] == 126 and room.hero["maxHp"] == 175 and room.hero["money"] == 86
 
 
 def test_the_styx_shop_buys_the_heart_then_a_boon_at_low_hp(monkeypatch):
@@ -196,45 +199,46 @@ def test_mystery_bag_is_only_bought_in_preboss_and_styx_shops(monkeypatch):
         run_room(room, macro_for(room, monkeypatch))
         expected = [(2000086, True)]
         if name != "A_Shop01":
-            expected.append((2000087, True))
+            expected.insert(0, (2000087, True))
         assert room.presses == expected
 
 
-def test_an_exit_approach_checks_wares_that_come_into_view(monkeypatch):
+def test_unreachable_meal_does_not_spend_the_exit_budget(monkeypatch):
     room = FakePreBoss(20, 150, 50, {2000087: (*FOOD_SLOT, "consumable", None, 50, "heal")})
     macro = macro_for(room, monkeypatch)
     exit_door = {"id": 2, "x": 10350, "y": 5900, "lit": True, "reward": "MetaPoint"}
-    visible = False
+    clock = [0.0]
+    timeouts = []
     exits = []
 
-    def obs():
-        snapshot = room.obs()
-        if not visible:
-            snapshot["pickups"] = []
-        return {**snapshot, "wareLabels": True, "doors": [exit_door]}
+    def walk(x, y, *, timeout, until=None, **kwargs):
+        timeouts.append(timeout)
+        if (x, y) == FOOD_SLOT:
+            clock[0] += timeout
+            return False
+        room.walk(x, y)
+        return True
 
-    def walk(x, y, *, until=None, **kwargs):
-        nonlocal visible
-        if (x, y) == (exit_door["x"], exit_door["y"]):
-            room.hero.update(x=10350, y=6380)
-            visible = True
-            if until is not None and until(obs()):
-                return True
-        return room.walk(x, y)
-
-    def interact():
-        if (room.hero["x"], room.hero["y"]) == (exit_door["x"], exit_door["y"]):
-            exits.append(room.hero["hp"])
-        else:
-            room.interact()
-
-    macro.obs = obs
+    macro.obs = lambda: {**room.obs(), "doors": [exit_door]}
     macro.walk_to = walk
-    macro._walk_geometry = lambda *args, **kwargs: False
-    macro.interact = interact
-    assert collectable_pickups(obs()) == []
-    assert macro.take_door() == exit_door
-    assert room.presses == [(2000087, True)] and exits == [80]
+    macro.interact = lambda: exits.append((room.hero["x"], room.hero["y"]))
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    assert macro.collect_pickups() == 0
+    assert macro.take_door(budget=4) == exit_door
+    assert timeouts == [driver.SHOP_VISIT_S, 4]
+    assert exits == [(exit_door["x"], exit_door["y"])]
+
+
+def test_coarse_candidates_are_inspected_once_and_decided_on_arrival(monkeypatch):
+    room = FakePreBoss(20, 150, 50, {
+        2000086: (*BAG, "consumable", "GiftDrop", 25, None),
+        2000087: (*FOOD_SLOT, "consumable", None, 50, "heal"),
+        2000088: (*KIT_SLOT, "consumable", "RoomRewardMetaPointDrop", 25, None),
+    })
+    assert all("cost" not in p for p in room.obs()["pickups"])
+    run_room(room, macro_for(room, monkeypatch))
+    assert room.walks == [KIT_SLOT, BAG, FOOD_SLOT]
+    assert room.presses == [(2000087, True)]
 
 
 def test_legacy_preboss_retries_with_unknown_prices(monkeypatch):
@@ -263,7 +267,7 @@ def test_a_price_change_during_the_walk_prevents_the_press(monkeypatch):
         room.wares[2000086] = boon_ware(151)
         return room.walk(x, y, **kwargs)
 
-    macro.walk_with_detours = walk
+    macro.walk_to = walk
     assert macro.collect_pickups() == 0
     assert room.presses == [] and not macro._ware_presses
 
@@ -276,7 +280,7 @@ def test_hidden_balance_during_the_walk_prevents_the_press(monkeypatch):
         room.hide_balance = True
         return room.walk(x, y, **kwargs)
 
-    macro.walk_with_detours = walk
+    macro.walk_to = walk
     assert macro.collect_pickups() == 0
     assert room.presses == [] and not macro._ware_presses
 
