@@ -1,6 +1,7 @@
 """Live macro actions: walking, interacting, menus. Uses the bridge + Controller."""
 from __future__ import annotations
 
+import contextlib
 import math
 import time
 
@@ -1205,10 +1206,13 @@ class Macro:
                 tries[key] = tries.get(key, 0) + 1
                 walk_deadline = min(deadline, time.monotonic() + WARE_WALK_S)
                 if modern:
-                    arrived = self._walk_geometry(p["x"], p["y"], radius, walk_deadline)
-                    left = walk_deadline - time.monotonic()
-                    if not arrived and left > 0:
-                        arrived = self.walk_to(p["x"], p["y"], radius=radius, timeout=left)
+                    # The same input gate as the detour walk (Grok review of
+                    # 607977f: a geometry dash here could come after it).
+                    with self._input_stop(walk_deadline):
+                        arrived = self._walk_geometry(p["x"], p["y"], radius, walk_deadline)
+                        left = walk_deadline - time.monotonic()
+                        if not arrived and left > 0:
+                            arrived = self.walk_to(p["x"], p["y"], radius=radius, timeout=left)
                 else:
                     # An old bridge: 045's detour walk, within the shop budget
                     # (Codex review of 57d93a0: a blocked direct approach left
@@ -1720,19 +1724,28 @@ class Macro:
             # 344f625: checks placed before slow steps let presses through a
             # few milliseconds late). Planning and searches can still start
             # just after it; they send no input and take milliseconds.
-            outer = self.__dict__.get("_walk_stop_at")
-            stop = deadline if outer is None else min(outer, deadline)
-            controller = self.__dict__.get("c")
-            self._walk_stop_at = stop
-            if controller is not None:
-                self.c = _StopGate(controller, stop)
-            try:
-                return self._walk_with_detours(x, y, radius, timeout, deadline)
-            finally:
-                self._walk_stop_at = outer
-                if controller is not None:
-                    self.c = controller
+            with self._input_stop(deadline) as stop:
+                return self._walk_with_detours(x, y, radius, timeout, stop)
         return self._walk_with_detours(x, y, radius, timeout, deadline)
+
+    @contextlib.contextmanager
+    def _input_stop(self, deadline: float):
+        """Within the block, no walk outlasts `deadline` (time.monotonic) and
+        no press reaches the controller after it; nested blocks keep the
+        earlier stop. Yields that stop. The stage budgets below use it too
+        (Antigravity review of 607977f: a looser inner deadline was used)."""
+        outer = self.__dict__.get("_walk_stop_at")
+        stop = deadline if outer is None else min(outer, deadline)
+        controller = self.__dict__.get("c")
+        self._walk_stop_at = stop
+        if controller is not None:
+            self.c = _StopGate(controller, stop)
+        try:
+            yield stop
+        finally:
+            self._walk_stop_at = outer
+            if controller is not None:
+                self.c = controller
 
     def _walk_with_detours(self, x, y, radius, timeout, deadline) -> bool:
         def left(limit, now=None):
