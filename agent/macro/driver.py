@@ -51,14 +51,15 @@ MAX_PICKUP_TRIES = 3
 MAX_WARE_PRESSES = 2
 SHOP_VISIT_S = 8.0
 WARE_WALK_S = 3.0
+# The A_Shop01 entrance is roughly 2,000 units from the counter; live052c
+# first saw a prompt after 4.9 s. Nearby wares use the shorter leg budget.
+SHOP_ENTRY_WALK_S = 5.25
 # Live 2026-12-04 (live052c and live052): ware pedestals keep the hero 51-82
 # units from a ware centre, depending on the shop, and the use prompt is drawn
-# at 51-99 units, one ware at a time. A fixed stop radius either never arrives
-# (35, and 75 in A_Shop01) or stops beside a neighbour's prompt. So the walk
-# plans to the 100-unit detail range (the bridge's label distance), then
-# closes in towards WARE_APPROACH_RADIUS and stops on the target's own prompt
-# or on a readable price that rules the ware out (review of 898f965).
+# at 51-99 units, one ware at a time. Leave room for the final waypoint
+# tolerance, then close in only if the target still needs its own prompt.
 WARE_DETAIL_RADIUS = 100
+WARE_PROMPT_GOAL = 97
 WARE_APPROACH_RADIUS = 40
 # Pickups that block the exit get more tries, but not unlimited ones: live
 # 2026-11-27 (A_Combat08A) one unreachable item held a run for 13 minutes.
@@ -1158,22 +1159,78 @@ class Macro:
             self._used_fountains.add(target["id"])
         return True
 
-    def _ware_at_arrival(self, ware_id, deadline: float) -> dict:
+    def _shop_front(self, obs):
+        """A_Shop01's counter runs along the visible row of pedestals."""
+        if self._geometry_visit(obs)[0] != "A_Shop01":
+            return None
+        counter = getattr(self, "_shop_counter", None)
+        if counter is None:
+            slots = sorted((w["x"], w["y"]) for w in obs.get("pickups") or ()
+                           if is_ware(w, obs))
+            if len(slots) < 2 or slots[0][0] == slots[-1][0]:
+                return None
+            (ax, ay), (bx, by) = slots[0], slots[-1]
+            counter = self._shop_counter = ax, ay, (by - ay) / (bx - ax)
+        x, y, slope = counter
+        # In either room orientation the customer floor is below the row.
+        return lambda point: point[1] >= y + slope * (point[0] - x)
+
+    @staticmethod
+    def _ware_ruled_out(ware, obs):
+        room = (obs.get("room") or {}).get("name")
+        return (ware.get("cost") is not None and bool(ware.get("kind"))
+                and not ware_wanted(ware, obs.get("hero"), room, approach=True))
+
+    def _ware_at_arrival(self, ware_id, visit, deadline: float) -> dict:
         obs = self.obs()
-        # A fresh frame can be needed for the HUD, prompt or camera to settle.
+        woke_hud = False
+        # Allow a fresh frame for the HUD, prompt or camera to settle.
         for _ in range(10):
-            ware = next((p for p in obs.get("pickups") or [] if p.get("id") == ware_id), None)
-            if ware is None or obs.get("screens") or (
-                ware.get("cost") is not None and ware.get("usePrompt")
-                and (obs.get("hero") or {}).get("money") is not None
-            ):
+            ware = next((p for p in obs.get("pickups") or () if p.get("id") == ware_id), None)
+            if (ware is None or self._geometry_visit(obs) != visit or obs.get("screens")
+                    or (obs.get("hero") or {}).get("dead") or self._ware_ruled_out(ware, obs)):
                 break
             left = deadline - time.monotonic()
             if left <= 0:
                 break
+            if ware.get("usePrompt") is True:
+                money = (obs.get("hero") or {}).get("money")
+                if money is not None and ware.get("cost") is not None:
+                    break
+                if money is None and not woke_hud and left >= 0.15:
+                    # Nudge into the pedestal so the HUD can redraw while
+                    # staying near the prompt. Recheck after releasing input.
+                    here = self._obs_xy(obs)
+                    if None not in here:
+                        movement = world_dir_to_movement(ware["x"] - here[0], ware["y"] - here[1])
+                        if movement:
+                            with self._input_stop(deadline):
+                                self.wake_hud(movement)
+                            woke_hud = True
+                            obs = self.obs()
+                            continue
             _wait(min(0.1, left))
             obs = self.obs()
         return obs
+
+    def _leave_shop_entrance(self, target, deadline, until):
+        """Walk off the pre-boss entrance footprint before retrying geometry."""
+        obs = self.obs()
+        if until(obs):
+            return
+        grid, mirror = self._geometry_view(obs)
+        if grid is None or None in self._obs_xy(obs):
+            return
+
+        def on_floor(frame):
+            here = self._obs_xy(frame)
+            return (None not in here
+                    and planner.cell_at(*planner.transform(here, mirror)) not in grid.cells)
+
+        left = deadline - time.monotonic()
+        if left > 0 and not on_floor(obs):
+            self.walk_to(*target, radius=WARE_APPROACH_RADIUS, timeout=min(0.6, left),
+                         until=lambda frame: until(frame) or on_floor(frame))
 
     def collect_pickups(self) -> int:
         """Approach shop candidates within a separate budget before leaving."""
@@ -1211,57 +1268,68 @@ class Macro:
                 if time.monotonic() >= deadline:
                     continue
                 modern = obs.get("wareLabels") or p.get("ware") or "cost" in p
-                radius = WARE_APPROACH_RADIUS if modern else 60
-                if (modern and (current.get("hero") or {}).get("money") is None and None not in here
-                        and math.dist(here, (p["x"], p["y"])) <= radius):
-                    if deadline - time.monotonic() < 0.15:
-                        continue
-                    self.wake_hud()
                 tries[key] = tries.get(key, 0) + 1
-                walk_deadline = min(deadline, time.monotonic() + WARE_WALK_S)
+                far_from_counter = (room == "A_Shop01" and None not in here
+                                    and math.dist(here, (p["x"], p["y"])) > 1200)
+                walk_budget = SHOP_ENTRY_WALK_S if far_from_counter else WARE_WALK_S
+                walk_deadline = min(deadline, time.monotonic() + walk_budget)
+                visit = self._geometry_visit(obs)
                 if modern:
-                    def decided(frame, ware_id=p.get("id")):
-                        # The target's own prompt is drawn, or its readable
-                        # price already rules it out: stop walking either way.
-                        row = next((w for w in frame.get("pickups") or [] if w.get("id") == ware_id), None)
-                        if row is None or frame.get("screens"):
-                            return True
-                        if row.get("usePrompt") is True:
-                            return True
-                        return (row.get("cost") is not None and bool(row.get("kind"))
-                                and not ware_wanted(row, frame.get("hero"), room, approach=True))
+                    target = p["x"], p["y"]
 
-                    # The same input gate as the detour walk (Grok review of
-                    # 607977f: a geometry dash here could come after it).
+                    def decided(frame):
+                        if (self._geometry_visit(frame) != visit or frame.get("screens")
+                                or (frame.get("hero") or {}).get("dead")):
+                            return True
+                        row = next((w for w in frame.get("pickups") or () if w.get("id") == p["id"]), None)
+                        return row is None or row.get("usePrompt") is True or self._ware_ruled_out(row, frame)
+
+                    front = self._shop_front(current)
+                    others = [(w["x"], w["y"]) for w in current.get("pickups") or ()
+                              if w.get("id") != p["id"] and is_ware(w, current)]
+
+                    def prompt_goal(point):
+                        distance = math.dist(point, target)
+                        return distance >= 51 and all(distance < math.dist(point, w) for w in others)
+
+                    tartarus_shop = room in {"A_Shop01", "A_PreBoss01"}
                     with self._input_stop(walk_deadline):
-                        arrived = self._walk_geometry(p["x"], p["y"], WARE_DETAIL_RADIUS, walk_deadline,
-                                                      until=decided)
+                        if room == "A_PreBoss01":
+                            self._leave_shop_entrance(target, walk_deadline, decided)
+                        arrived = decided(self.obs())
+                        if not arrived and (room != "A_Shop01" or front is not None):
+                            # A bad starting pose should not poison a later
+                            # approach after moving on to another pedestal.
+                            arrived = self._walk_geometry(
+                                *target, WARE_PROMPT_GOAL if tartarus_shop else WARE_DETAIL_RADIUS,
+                                walk_deadline, until=decided, retry=True, walk_ok=front,
+                                goal_ok=prompt_goal if tartarus_shop else None)
                         left = walk_deadline - time.monotonic()
-                        if not decided(self.obs()) and left > 0:
-                            arrived = self.walk_to(p["x"], p["y"], radius=radius, timeout=left,
-                                                   until=decided)
-                        arrived = bool(arrived) or decided(self.obs())
+                        if left > 0 and not decided(self.obs()):
+                            approached = self.walk_to(*target, radius=WARE_APPROACH_RADIUS,
+                                                      timeout=left, until=decided)
+                            arrived = arrived or approached
+                        arrived = arrived or decided(self.obs())
                 else:
                     # An old bridge: 045's detour walk, within the shop budget
                     # (Codex review of 57d93a0: a blocked direct approach left
                     # the meal unbought).
-                    arrived = self.walk_with_detours(p["x"], p["y"], radius=radius,
+                    arrived = self.walk_with_detours(p["x"], p["y"], radius=60,
                                                      timeout=max(0.0, deadline - time.monotonic()),
                                                      deadline=deadline)
                 if not arrived or time.monotonic() >= deadline:
                     current = self.obs()
                     continue
-                current = self._ware_at_arrival(p["id"], deadline) if modern else self.obs()
-                if (current.get("room") or {}).get("name") != room or current.get("screens"):
+                current = self._ware_at_arrival(p["id"], visit, deadline) if modern else self.obs()
+                if (self._geometry_visit(current) != visit or current.get("screens")
+                        or (current.get("hero") or {}).get("dead")):
                     break
                 ware = next((w for w in current.get("pickups") or [] if w.get("id") == p.get("id")), None)
                 if ware is None:
                     continue
                 if modern:
                     hero = current.get("hero")
-                    if ware.get("cost") is not None and ware.get("kind") and not ware_wanted(
-                        ware, hero, room, approach=True
-                    ):
+                    if self._ware_ruled_out(ware, current):
                         skipped.add(key)
                         continue
                     if ware.get("usePrompt") is not True or not ware_wanted(ware, hero, room):
@@ -1369,8 +1437,9 @@ class Macro:
         _wait(0.45)
         return True
 
-    def _walk_geometry(self, x, y, radius, deadline, *, until=None, door=False, boat=False, goal_ok=None):
-        """Try local geometry once per visit and target before falling back."""
+    def _walk_geometry(self, x, y, radius, deadline, *, until=None, door=False, boat=False, goal_ok=None,
+                       retry=False, walk_ok=None):
+        """Try local geometry, caching failed goals unless retries are enabled."""
         if deadline <= time.monotonic():
             return None
         obs = self.obs()
@@ -1380,15 +1449,21 @@ class Macro:
         visit = self._geometry_visit(obs)
         failures = self.__dict__.setdefault("_geometry_failures", set())
         key = visit, x, y
-        if not boat and key in failures:
+        if not (boat or retry) and key in failures:
             return False
         grid, mirror = self._geometry_view(obs)
         if grid is None or None in self._obs_xy(obs):
             return None
         target = planner.transform((x, y), mirror)
+        narrow = walk_ok is not None
+        if narrow:
+            world_goal_ok, world_walk_ok = goal_ok, walk_ok
+            if world_goal_ok is not None:
+                goal_ok = lambda point: world_goal_ok(planner.transform(point, mirror))
+            walk_ok = lambda point: world_walk_ok(planner.transform(point, mirror))
 
         def remember_failure():
-            if not boat:
+            if not (boat or retry):
                 failures.add(key)
 
         def arrived(current):
@@ -1399,6 +1474,7 @@ class Macro:
                 return False
             mapped = planner.transform(here, mirror)
             return ((goal_ok is None or goal_ok(mapped))
+                    and (walk_ok is None or walk_ok(mapped))
                     and grid.arrived(mapped, target, radius, door=door))
 
         def valid(current):
@@ -1420,8 +1496,10 @@ class Macro:
             if (start, zones) == previous_start:
                 break
             previous_start = start, zones
-            legs = grid.plan(start, target, radius, zones, allow_dash=allows_geometry_gap_dash(room.get("biome")),
-                             approach=True, door=door, tight=bool(grid.lava_ids), lava_crossing=True, goal_ok=goal_ok)
+            legs = grid.plan(start, target, radius, zones,
+                             allow_dash=not narrow and allows_geometry_gap_dash(room.get("biome")),
+                             approach=True, door=door, tight=bool(grid.lava_ids), lava_crossing=not narrow,
+                             goal_ok=goal_ok, narrow=narrow, walk_ok=walk_ok)
             if not legs:
                 break
             for i, leg in enumerate(legs):
@@ -1497,7 +1575,11 @@ class Macro:
                         return False
                 else:
                     launch = (grid.lava_ids and i + 1 < len(legs) and legs[i + 1].takeoff == leg.point)
-                    clear = grid.walk_clear(here, leg.point, zones, escape=i == 0, tight=bool(grid.lava_ids))
+                    if narrow:
+                        clear = (walk_ok(leg.point) and grid.terrain_step_clear(here, leg.point)
+                                 and grid.zones_clear(here, leg.point, zones, escape=i == 0, tight=True))
+                    else:
+                        clear = grid.walk_clear(here, leg.point, zones, escape=i == 0, tight=bool(grid.lava_ids))
                     if not clear and grid.lava_ids:
                         clear = (grid.terrain_step_clear(here, leg.point, include_lava=False)
                                  and not any(grid.lava_intervals(here, leg.point))
@@ -1520,7 +1602,7 @@ class Macro:
                         reach = min(reach, 3.0)
                     budget = min(remaining, 6.0)
                     near_lava = grid.lava_ids and grid.lava_clearance(leg.point, leg.point, 60) < 60
-                    options = {"precise": True} if launch or near_lava else {}
+                    options = {"precise": True} if launch or near_lava or narrow else {}
                     until_leg = arrived
                     walk_radius = 8 if launch else reach
                     if launch and not legs[i + 1].lava_walk:
@@ -1670,6 +1752,7 @@ class Macro:
         self._pickup_tries = {}
         self.__dict__.pop("_shop_deadline", None)
         self._ware_skipped = set()
+        self._shop_counter = None
         self._ware_presses = {}  # the pre-boss wares have the same ids every escape
         self._door_presses = {}
         self._talk_rings = {}

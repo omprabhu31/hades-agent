@@ -114,7 +114,7 @@ def macro_for(room, monkeypatch):
     macro._walk_geometry = lambda *args, **kwargs: False
     macro.walk_to = room.walk
     macro.interact = room.interact
-    macro.wake_hud = lambda: None
+    macro.wake_hud = lambda movement="down": None
     monkeypatch.setattr(driver, "_wait", lambda s: None)
     macro.new_visit()
     return macro
@@ -541,17 +541,108 @@ def test_shop_front_standoff_beyond_75_still_buys_the_pom(monkeypatch):
         2000086: (*SHOP_MID, "loot", "StackUpgrade", 100, "boon"),
     }, room="A_Shop01")
     room.pedestal = 80
-    run_room(room, macro_for(room, monkeypatch))
+    macro = macro_for(room, monkeypatch)
+
+    def no_counter_route(*args, **kwargs):
+        pytest.fail("a lone ware gives no counter line for a constrained route")
+
+    macro._walk_geometry = no_counter_route
+    run_room(room, macro)
     assert room.bought == [2000086] and room.hero["money"] == 82
 
 
 def test_neighbours_prompt_is_never_pressed(monkeypatch):
-    # Stopping beside a neighbour that holds the prompt must not buy it.
+    # At the intermediate pose both wares are within the detail radius, but
+    # only the nearer neighbour holds the drawn prompt.
     room = FakePreBoss(140, 150, 300, {
-        2000087: (*SHOP_LEFT, "consumable", "RoomRewardMetaPointDrop", 25, None),
+        2000087: (*SHOP_LEFT, "loot", "ZeusUpgrade", 400, "boon"),
         2000086: (*SHOP_MID, "loot", "StackUpgrade", 100, "boon"),
     }, room="A_Shop01")
-    room.pedestal = 80
-    run_room(room, macro_for(room, monkeypatch))
-    assert all(ware_id != 2000087 for ware_id, _ in room.presses)
-    assert room.bought == [2000086]
+    room.pedestal = 60
+    room.hero.update(x=SHOP_MID[0], y=SHOP_MID[1] + 300)
+    macro = macro_for(room, monkeypatch)
+    stops = []
+
+    def geometry(x, y, radius, deadline, *, until, **kwargs):
+        room.hero.update(x=SHOP_LEFT[0] + 60, y=SHOP_LEFT[1] + 60)
+        frame = room.obs()
+        assert {p["id"]: p.get("usePrompt") for p in frame["pickups"]} == {
+            2000087: True, 2000086: False,
+        }
+        assert not until(frame)
+        stops.append("neighbour")
+        return True
+
+    macro._walk_geometry = geometry
+    assert macro.collect_pickups() == 1
+    assert stops == ["neighbour"]
+    assert room.presses == [(2000086, True)]
+
+
+def test_target_prompt_wakes_hidden_balance_at_pedestal(monkeypatch):
+    room = FakePreBoss(38, 150, 244, {
+        2000087: (*FOOD_SLOT, "consumable", None, 50, "heal"),
+    })
+    room.pedestal = 82
+    room.hero.update(x=FOOD_SLOT[0], y=FOOD_SLOT[1] + room.pedestal)
+    room.hud_until_move = True
+    macro = macro_for(room, monkeypatch)
+    wakes = []
+
+    def wake(movement):
+        wakes.append(movement)
+        room.hud_until_move = False
+
+    macro.wake_hud = wake
+    assert macro.collect_pickups() == 1
+    assert len(wakes) == 1 and not room.walks
+    assert room.presses == [(2000087, True)]
+
+
+def test_readable_unaffordable_ware_does_not_wait_for_prompt(monkeypatch):
+    room = FakePreBoss(38, 150, 49, {
+        2000087: (*FOOD_SLOT, "consumable", None, 50, "heal"),
+    })
+    room.pedestal = 82
+    room.hero.update(x=FOOD_SLOT[0], y=FOOD_SLOT[1] + 99.5)
+    macro = macro_for(room, monkeypatch)
+    waits = []
+    monkeypatch.setattr(driver, "_wait", waits.append)
+    assert macro.collect_pickups() == 0
+    assert not waits and not room.walks and not room.presses
+
+
+def test_preboss_replans_after_direct_entrance_step(monkeypatch):
+    room = FakePreBoss(38, 150, 244, {
+        2000087: (*FOOD_SLOT, "consumable", None, 50, "heal"),
+    })
+    room.pedestal = 60
+    x, y = FOOD_SLOT
+    entrance = (x, y + 650)
+    room.hero.update(x=entrance[0], y=entrance[1])
+    macro = macro_for(room, monkeypatch)
+    grid = driver.planner.RoomGrid({
+        "blocking_polygons": [{"vertices": [(x - 50, y + 600), (x + 50, y + 600),
+                                            (x + 50, y + 700), (x - 50, y + 700)]}],
+        "gap_polygons": [],
+    })
+    macro._geometry_view = lambda obs: (grid, None)
+    macro._walk_geometry = Macro._walk_geometry.__get__(macro)
+    walks = []
+
+    def walk(wx, wy, *, until, **kwargs):
+        walks.append((wx, wy))
+        if len(walks) == 1:
+            room.hero.update(x=x, y=y + 500)
+            assert until(room.obs())
+        else:
+            room.hero.update(x=wx, y=wy)
+            assert until(room.obs())
+        return True
+
+    macro.walk_to = walk
+    assert macro.collect_pickups() == 1
+    assert len(walks) == 2 and walks[0] == FOOD_SLOT
+    assert 51 <= math.dist(walks[1], FOOD_SLOT) <= 97
+    assert room.presses == [(2000087, True)]
+    assert not macro._geometry_failures

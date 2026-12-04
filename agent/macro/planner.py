@@ -672,11 +672,16 @@ class RoomGrid:
         return links
 
     def plan(self, start, target, radius, zones=(), *, allow_dash=True, approach=False, door=False,
-             tight=False, lava_crossing=False, goal_ok=None):
-        """Plan to a free point in range with sight of the interaction target."""
-        options = dict(allow_dash=allow_dash, approach=approach, door=door, tight=tight, goal_ok=goal_ok)
-        legs = next(self._plan(start, target, radius, zones, **options))
-        if legs is None and tight and zones:
+             tight=False, lava_crossing=False, goal_ok=None, narrow=False, walk_ok=None):
+        """Plan to a free point in range with sight of the interaction target.
+
+        Narrow routes check exact clearance near terrain. A walk_ok predicate
+        may restrict waypoints to a convex region, such as a counter's front.
+        """
+        options = dict(allow_dash=allow_dash, approach=approach, door=door,
+                       tight=tight or narrow, goal_ok=goal_ok, walk_ok=walk_ok)
+        legs = next(self._plan(start, target, radius, zones, narrow=narrow, **options))
+        if legs is None and tight and zones and not narrow:
             legs = next(self._plan(start, target, radius, zones, narrow=True, **options))
         if legs is None and allow_dash and self._gap_floor and not self.lava_ids:
             legs = next(self._plan(start, target, radius, zones, static_gaps=True, **options))
@@ -712,7 +717,8 @@ class RoomGrid:
                            for item in self._intersecting_polygons(start, target, kind="wall")))
 
     def _plan(self, start, target, radius, zones, *, allow_dash, approach, door, tight,
-              narrow=False, expansion_budget=None, reverse=False, crossing=None, static_gaps=False, goal_ok=None):
+              narrow=False, expansion_budget=None, reverse=False, crossing=None, static_gaps=False, goal_ok=None,
+              walk_ok=None):
         combat = expansion_budget is not None
         if not self.cells:
             yield None
@@ -724,7 +730,8 @@ class RoomGrid:
                 return self.attack_clear(point, target)
             return self.has_sight(point, target, ignored=ignored)
 
-        if ((goal_ok is None or goal_ok(start)) and math.dist(start, target) <= radius and visible(start)
+        if ((goal_ok is None or goal_ok(start)) and (walk_ok is None or walk_ok(start))
+                and math.dist(start, target) <= radius and visible(start)
                 and not any(self.lava_intervals(start, start))):
             yield []
             return
@@ -764,7 +771,8 @@ class RoomGrid:
                             near_dynamic.add(cell)
 
         def free(cell):
-            return cell not in blocked and cell not in dynamic
+            return (cell not in blocked and cell not in dynamic
+                    and (walk_ok is None or walk_ok(centre(cell))))
 
         def endpoint_free(cell):
             if not free(cell):
@@ -777,7 +785,8 @@ class RoomGrid:
         def clear(a, b):
             terrain = (self.terrain_step_clear(a, b) if narrow
                        else all(free(cell) for cell in crossed_cells(a, b)))
-            return terrain and (not tight or self.zones_clear(a, b, zones, tight=True))
+            return (terrain and (walk_ok is None or walk_ok(b))
+                    and (not tight or self.zones_clear(a, b, zones, tight=True)))
 
         if (goal_ok is None or goal_ok(target)) and clear(start, target):
             yield [Leg(target)]

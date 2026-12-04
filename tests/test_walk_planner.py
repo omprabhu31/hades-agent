@@ -1,4 +1,5 @@
 import math
+import time
 
 import pytest
 
@@ -669,3 +670,45 @@ def test_far_door_press_is_capped_per_visit(monkeypatch):
     assert results[driver.MAX_FAR_PRESSES:] == [None] * (4 - driver.MAX_FAR_PRESSES)
     macro.new_visit()
     assert macro.take_door(budget=60) == door
+
+
+def test_shop_route_through_front_passage_keeps_shade_clearance():
+    # The narrow passage has hero-width clearance, but no full raster cell
+    # clearance. The unconstrained route can reach the back of the ware.
+    grid = room(rectangle(40, 35, 215, 90), rectangle(40, 150, 215, 230),
+                rectangle(240, 75, 275, 120))
+    start, ware = (-12.5, 112.5), (275, 25)
+
+    def front(p):
+        return p[1] >= 100
+
+    def goal(p):
+        return math.dist(p, ware) >= 51
+
+    # Keep the goal in the prompt band and every leg on the customer side.
+    legs = grid.plan(start, ware, 97, allow_dash=False, approach=True,
+                     narrow=True, walk_ok=front, goal_ok=goal)
+    assert legs and all(front(leg.point) for leg in legs)
+    assert 51 <= math.dist(legs[-1].point, ware) <= 97
+    for leg in legs:
+        assert grid.terrain_step_clear(start, leg.point)
+        start = leg.point
+
+
+def test_shop_entrance_miss_does_not_blacklist_geometry():
+    grid = room(rectangle(-50, -50, 50, 50))
+    macro = Macro.__new__(Macro)
+    hero = {"x": 0, "y": 0}
+    macro.obs = lambda: {"room": {"name": "A_PreBoss01"}, "hero": hero}
+    macro._geometry_view = lambda obs: (grid, None)
+
+    def walk(x, y, **kwargs):
+        hero.update(x=x, y=y)
+        return True
+
+    macro.walk_to = walk
+    deadline = time.monotonic() + 2
+    assert not macro._walk_geometry(400, 0, 100, deadline, retry=True)
+    assert not macro._geometry_failures
+    hero.update(x=100)
+    assert macro._walk_geometry(400, 0, 100, deadline, retry=True)
