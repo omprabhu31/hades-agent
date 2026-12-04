@@ -51,11 +51,15 @@ MAX_PICKUP_TRIES = 3
 MAX_WARE_PRESSES = 2
 SHOP_VISIT_S = 8.0
 WARE_WALK_S = 3.0
-# Live 2026-12-04 (live052c, two shop visits): the ware pedestal keeps the
-# hero at least 51 units from the ware centre and the use prompt is drawn
-# from 51 to 99 units, so a 35-unit stop never arrived and nothing was
-# bought. 75 is reachable and inside the drawn-prompt band.
-WARE_APPROACH_RADIUS = 75
+# Live 2026-12-04 (live052c and live052): ware pedestals keep the hero 51-82
+# units from a ware centre, depending on the shop, and the use prompt is drawn
+# at 51-99 units, one ware at a time. A fixed stop radius either never arrives
+# (35, and 75 in A_Shop01) or stops beside a neighbour's prompt. So the walk
+# plans to the 100-unit detail range (the bridge's label distance), then
+# closes in towards WARE_APPROACH_RADIUS and stops on the target's own prompt
+# or on a readable price that rules the ware out (review of 898f965).
+WARE_DETAIL_RADIUS = 100
+WARE_APPROACH_RADIUS = 40
 # Pickups that block the exit get more tries, but not unlimited ones: live
 # 2026-11-27 (A_Combat08A) one unreachable item held a run for 13 minutes.
 MAX_BLOCKING_PICKUP_TRIES = 6
@@ -1216,13 +1220,27 @@ class Macro:
                 tries[key] = tries.get(key, 0) + 1
                 walk_deadline = min(deadline, time.monotonic() + WARE_WALK_S)
                 if modern:
+                    def decided(frame, ware_id=p.get("id")):
+                        # The target's own prompt is drawn, or its readable
+                        # price already rules it out: stop walking either way.
+                        row = next((w for w in frame.get("pickups") or [] if w.get("id") == ware_id), None)
+                        if row is None or frame.get("screens"):
+                            return True
+                        if row.get("usePrompt") is True:
+                            return True
+                        return (row.get("cost") is not None and bool(row.get("kind"))
+                                and not ware_wanted(row, frame.get("hero"), room, approach=True))
+
                     # The same input gate as the detour walk (Grok review of
                     # 607977f: a geometry dash here could come after it).
                     with self._input_stop(walk_deadline):
-                        arrived = self._walk_geometry(p["x"], p["y"], radius, walk_deadline)
+                        arrived = self._walk_geometry(p["x"], p["y"], WARE_DETAIL_RADIUS, walk_deadline,
+                                                      until=decided)
                         left = walk_deadline - time.monotonic()
-                        if not arrived and left > 0:
-                            arrived = self.walk_to(p["x"], p["y"], radius=radius, timeout=left)
+                        if not decided(self.obs()) and left > 0:
+                            arrived = self.walk_to(p["x"], p["y"], radius=radius, timeout=left,
+                                                   until=decided)
+                        arrived = bool(arrived) or decided(self.obs())
                 else:
                     # An old bridge: 045's detour walk, within the shop budget
                     # (Codex review of 57d93a0: a blocked direct approach left

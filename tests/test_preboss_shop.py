@@ -34,6 +34,12 @@ class FakePreBoss:
 
     def obs(self):
         pickups = []
+        here = (self.hero["x"], self.hero["y"])
+        # The game draws one use prompt at a time (UIScripts.lua ActiveUseTarget):
+        # with a pedestal, the nearest ware within 51-99 units holds it.
+        in_band = sorted((math.dist(here, w[:2]), i) for i, w in self.wares.items()
+                         if 51 <= math.dist(here, w[:2]) <= 99)
+        prompt_id = in_band[0][1] if in_band else None
         for ware_id, (x, y, kind, name, price, effect) in self.wares.items():
             distance = math.dist((self.hero["x"], self.hero["y"]), (x, y))
             row = {"id": ware_id, "x": x, "y": y, "kind": kind, "blocking": False}
@@ -41,7 +47,7 @@ class FakePreBoss:
                 row["ware"] = True
                 if distance <= 100:
                     drawn_kind = {"heal": "RoomRewardHealDrop", "heart": "RoomRewardMaxHealthDrop"}.get(effect)
-                    prompt = (51 <= distance <= 99) if self.pedestal else distance < 1
+                    prompt = (ware_id == prompt_id) if self.pedestal else distance < 1
                     row.update(kind=drawn_kind or name or kind, cost=price, usePrompt=prompt)
             if name:
                 row["name"] = name
@@ -63,18 +69,22 @@ class FakePreBoss:
         if (x, y) != (self.hero["x"], self.hero["y"]):
             self.hud_until_move = False
         if self.pedestal:
-            # Stop on the approach side at the pedestal standoff; arrive only
-            # if that is within the requested radius.
+            # The hero ends on the approach side at the pedestal standoff
+            # whatever the walk returns; it arrives only if that is within the
+            # requested radius or the walk's stop condition holds there.
             self.hero.update(x=x, y=y + self.pedestal)
-            return self.pedestal <= kwargs.get("radius", 0)
+            until = kwargs.get("until")
+            return self.pedestal <= kwargs.get("radius", 0) or bool(until and until(self.obs()))
         self.hero.update(x=x + (20 if self.stop_short else 0), y=y)
         return True
 
     def interact(self):
         here = (self.hero["x"], self.hero["y"])
-        reach = 99 if self.pedestal else 1
-        near = sorted((math.dist(here, w[:2]), i) for i, w in self.wares.items())
-        ware_id = next((i for d, i in near if d <= reach), None)
+        if self.pedestal:
+            # Interact acts on the ware holding the drawn prompt, if any.
+            ware_id = next((r["id"] for r in self.obs()["pickups"] if r.get("usePrompt")), None)
+        else:
+            ware_id = next((i for i, w in self.wares.items() if math.dist(here, w[:2]) < 1), None)
         if ware_id is None:
             self.presses.append((None, False))
             return
@@ -469,8 +479,8 @@ def test_modern_ware_approach_runs_under_the_input_gate(monkeypatch):
     macro.c = original
     seen = []
 
-    def geometry(x, y, radius, until, **k):
-        seen.append((macro.c, macro._walk_stop_at, until))
+    def geometry(x, y, radius, deadline, **k):
+        seen.append((macro.c, macro._walk_stop_at, deadline))
         return False
     macro._walk_geometry = geometry
 
@@ -480,9 +490,9 @@ def test_modern_ware_approach_runs_under_the_input_gate(monkeypatch):
     macro.walk_to = walk
     macro.collect_pickups()
     assert seen
-    for controller, stop, until in seen:
+    for controller, stop, deadline in seen:
         assert isinstance(controller, driver._StopGate) and stop is not None
-        assert until is None or until == stop
+        assert deadline is None or deadline == stop
     assert macro.c is original and macro.__dict__.get("_walk_stop_at") is None
 
 
@@ -519,3 +529,29 @@ def test_pedestal_standoff_still_buys_the_meal_and_boon(monkeypatch):
     run_room(room, macro_for(room, monkeypatch))
     assert room.bought == [2000087, 2000086]
     assert room.hero["money"] == 44
+
+
+# A_Shop01 slots are about 130 units apart and its pedestals keep the hero
+# 76-82 units from the middle ware (live052, live052c).
+SHOP_LEFT, SHOP_MID, SHOP_RIGHT = (4900.0, 3950.0), (5030.0, 3950.0), (5160.0, 3950.0)
+
+
+def test_shop_front_standoff_beyond_75_still_buys_the_pom(monkeypatch):
+    room = FakePreBoss(140, 150, 182, {
+        2000086: (*SHOP_MID, "loot", "StackUpgrade", 100, "boon"),
+    }, room="A_Shop01")
+    room.pedestal = 80
+    run_room(room, macro_for(room, monkeypatch))
+    assert room.bought == [2000086] and room.hero["money"] == 82
+
+
+def test_neighbours_prompt_is_never_pressed(monkeypatch):
+    # Stopping beside a neighbour that holds the prompt must not buy it.
+    room = FakePreBoss(140, 150, 300, {
+        2000087: (*SHOP_LEFT, "consumable", "RoomRewardMetaPointDrop", 25, None),
+        2000086: (*SHOP_MID, "loot", "StackUpgrade", 100, "boon"),
+    }, room="A_Shop01")
+    room.pedestal = 80
+    run_room(room, macro_for(room, monkeypatch))
+    assert all(ware_id != 2000087 for ware_id, _ in room.presses)
+    assert room.bought == [2000086]
