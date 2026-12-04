@@ -73,7 +73,9 @@ volleys, queuedFires = {}, {}
 function FireWeaponFromUnit(a)
   if a.Skip then return end
   if fireDelivery == "queued" then
-    if not volleys[a.Weapon] and a.AutoEquip then volleys[a.Weapon] = 0 end
+    if not volleys[a.Weapon] and a.AutoEquip and not deferAutoEquipVolley then
+      volleys[a.Weapon] = 0
+    end
     queuedFires[#queuedFires + 1] = { weapon = a.Weapon }
     return
   end
@@ -1425,6 +1427,66 @@ def test_ground_warning_drops_ambiguous_requests_for_one_queued_volley(lua):
     info = lua.eval("select(2, AgentBridge.Snapshot())")
     assert len(info.groundWarnings) == 0
     assert info.groundWarningDiagnostics.HarpyLightning.ambiguousLaunch == 1
+
+
+def test_ground_warning_does_not_bind_later_slot_to_earlier_queued_launch(lua):
+    lua.globals().fireDelivery = "queued"
+    lua.execute("""
+      local enemy, weapon = ActiveEnemies[7], "HarpyLightning"
+      enemy.ObjectId = 7
+      local function request(id)
+        locs[id] = { X = id, Y = 50 }
+        FireWeaponFromUnit({ Weapon = weapon, Id = 7, DestinationId = id, AutoEquip = true })
+        Destroy({ Id = id })
+      end
+      local function launch(volley)
+        volleys[weapon] = volley
+        FireEvent(enemy, weapon, volley, weapon)
+      end
+
+      _worldTime = 12
+      request(51)
+      _worldTime = 12.01
+      request(52)
+      _worldTime = 12.02
+      launch(1)
+      _worldTime = 12.03
+      request(53)
+      -- Slot 2 fires after slot 3 was requested. Slot 3 never fires.
+      _worldTime = 12.04
+      launch(2)
+      assert(#select(2, AgentBridge.Snapshot()).groundWarnings == 0,
+             "slot 2's launch exposed slot 3's coordinates")
+
+      _worldTime = 12.8
+      request(54)
+      launch(3)
+    """)
+    info = lua.eval("select(2, AgentBridge.Snapshot())")
+    row, = info.groundWarnings.values()
+    assert (row.x, row.y) == (54, 50)
+    assert info.groundWarningDiagnostics.HarpyLightning.ambiguousLaunch == 2
+    assert info.groundWarningDiagnostics.HarpyLightning.quarantinedRequest == 1
+
+
+def test_ground_warning_tracks_first_autoequip_with_unreadable_volley_on_return(lua):
+    lua.globals().fireDelivery = "queued"
+    lua.globals().deferAutoEquipVolley = True
+    lua.execute("""
+      local enemy, weapon = ActiveEnemies[7], "HarpyLightning"
+      enemy.ObjectId = 7
+      locs[51] = { X = 13, Y = 23 }
+      FireWeaponFromUnit({ Weapon = weapon, Id = 7, DestinationId = 51, AutoEquip = true })
+      Destroy({ Id = 51 })
+      assert(volleys[weapon] == nil)
+      assert(#select(2, AgentBridge.Snapshot()).groundWarnings == 0)
+      volleys[weapon] = 1
+      FireEvent(enemy, weapon, volleys[weapon], weapon)
+    """)
+    info = lua.eval("select(2, AgentBridge.Snapshot())")
+    row, = info.groundWarnings.values()
+    assert (row.x, row.y) == (13, 23)
+    assert info.groundWarningDiagnostics.HarpyLightning.queuedOnReturn == 1
 
 
 def test_ground_warning_observer_leaves_fire_error_intact(lua):

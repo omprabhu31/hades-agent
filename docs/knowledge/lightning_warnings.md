@@ -37,8 +37,11 @@ what the screen shows.
   path stores the target and returns (`0x10025811f–0x1002581b8`).
   `GunWeapon::Fire` advances the volley later (`0x1002394bd`).
   The old bridge discarded queued requests before the event arrived.
-  Competing requests for one volley are dropped because the bridge
-  cannot determine which target the event confirms.
+  When competing requests claim one volley, the bridge suppresses warning
+  rows for that attacker and weapon until 0.75 s of game time pass without
+  a new request or matching launch. This keeps later targets in the burst
+  from being paired with earlier launches. An auto-equipped gun can leave
+  its first volley unreadable until the launch.
 - `Game/Projectiles/EnemyProjectiles.sjson:6983–7093` defines the stationary
   `HarpyLightning` projectile, its `FuryHellfirePreviewDecalDark` graphic,
   its 0.75 s fuse and its 300 × 150 strike radii. The same path covers
@@ -73,8 +76,8 @@ Two further checks belong to the same session:
 - **First volley of each fight.** Confirm that the first lightning volley
   in each Meg fight (and each Alecto or Tisiphone fight, when available)
   produces rows. The weapon may still be unreadable when the first volley
-  fires, for example while AutoEquip is setting it up. Check that the first
-  strike publishes when the gun first becomes readable on return.
+  fires, for example while AutoEquip is setting it up. Check that the
+  first matching launch still publishes the correct strike.
 - **Drawn edge against the exported footprint.** On a few clip frames,
   measure the decal's visible edge around the exported centre and compare
   it with the 300 × 150 damage ellipse. Record the drawn radii and the

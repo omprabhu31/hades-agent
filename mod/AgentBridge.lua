@@ -120,7 +120,7 @@ local GroundWarningFuse = 0.75
 local BotherWarningTimeout = 2.0
 -- Kept on AB (like AB.Fired) so every closure, including ones left by an
 -- earlier load of this file, reads the current tables at call time.
-AB.GroundWarnings = AB.GroundWarnings or { pending = {}, drawn = {} }
+AB.GroundWarnings = AB.GroundWarnings or { pending = {}, drawn = {}, blockedUntil = {} }
 
 local function countGroundWarning(weapon, stage)
   local state = AB.GroundWarnings
@@ -137,6 +137,9 @@ local function groundWarnings()
       countGroundWarning(pending.weapon, "requestExpired")
       state.pending[key] = nil
     end
+  end
+  for source, deadline in pairs(state.blockedUntil) do
+    if time >= deadline then state.blockedUntil[source] = nil end
   end
   local rows, keep = {}, {}
   for _, warning in ipairs(state.drawn) do
@@ -1440,16 +1443,28 @@ local function weaponVolley(args)
   if ok and type(volley) == "number" then return volley end
 end
 
-local function warningKey(owner, weapon, volley)
-  return owner .. ":" .. weapon .. ":" .. volley
+local function warningSource(owner, weapon)
+  return owner .. ":" .. weapon
+end
+
+local function warningBlocked(state, source, time)
+  local deadline = state.blockedUntil[source]
+  return deadline ~= nil and time < deadline
 end
 
 local function stageGroundWarning(args, kind)
   local weapon = args.Weapon
   countGroundWarning(weapon, "request")
+  local state, time = AB.GroundWarnings, now()
+  local source = args.Id and warningSource(args.Id, weapon)
+  if source and warningBlocked(state, source, time) then
+    state.blockedUntil[source] = time + GroundWarningFuse
+    countGroundWarning(weapon, "quarantinedRequest")
+    return
+  end
   local x, y
   if liveId(args.DestinationId) then x, y = loc(args.DestinationId) end
-  if not args.Id or type(x) ~= "number" or type(y) ~= "number" then
+  if not source or type(x) ~= "number" or type(y) ~= "number" then
     countGroundWarning(weapon, "missingDestination")
     return
   end
@@ -1460,23 +1475,26 @@ local function stageGroundWarning(args, kind)
     return
   end
   local expected = (volley or 0) + 1
-  local key = warningKey(args.Id, weapon, expected)
-  local pending = AB.GroundWarnings.pending
-  if pending[key] and now() - pending[key].requested < GroundWarningFuse then
-    pending[key].ambiguous = true
+  local key = source .. ":" .. expected
+  local pending = state.pending
+  if pending[key] and time - pending[key].requested < GroundWarningFuse then
+    -- Both requests can still be in flight. Suppress the whole source
+    -- until it is quiet so their launches cannot confirm later positions.
+    pending[key] = nil
+    state.blockedUntil[source] = time + GroundWarningFuse
     countGroundWarning(weapon, "ambiguousRequest")
     return
   end
-  local request = { key = key, kind = kind, owner = args.Id, weapon = weapon,
-                    before = volley, volley = expected, x = x, y = y, requested = now() }
+  local request = { key = key, source = source, kind = kind, owner = args.Id, weapon = weapon,
+                    before = volley, volley = expected, x = x, y = y, requested = time }
   pending[key] = request
   return request
 end
 
 local function publishGroundWarning(request)
   local state = AB.GroundWarnings
-  if request.ambiguous or not request.fired or not request.accepted
-    or state.pending[request.key] ~= request then return end
+  if not request.fired or not request.accepted or state.pending[request.key] ~= request
+    or warningBlocked(state, request.source, now()) then return end
   state.pending[request.key] = nil
   request.drawn = request.fired
   state.drawn[#state.drawn + 1] = request
@@ -1504,7 +1522,9 @@ end, nil, function(context, ok, args)
     local pending = AB.GroundWarnings.pending
     if not warning or pending[warning.key] ~= warning then return end
     local after = ok and weaponVolley(args) or nil
-    if not ok or (after ~= (warning.before or 0) and after ~= warning.volley) then
+    -- AutoEquip can leave the first volley unreadable until the launch.
+    local firstQueued = args.AutoEquip and warning.before == nil and after == nil
+    if not ok or (not firstQueued and after ~= (warning.before or 0) and after ~= warning.volley) then
       countGroundWarning(warning.weapon, not ok and "fireError" or "unexpectedVolleyAfter")
       pending[warning.key] = nil
       return
@@ -1618,20 +1638,26 @@ OnWeaponFired{ function(triggerArgs)
     local kind = GroundWarningWeapons[weapon]
     if kind then
       countGroundWarning(weapon, "launchEvent")
-      local pending = AB.GroundWarnings.pending
-      local key = type(volley) == "number" and warningKey(owner.ObjectId, weapon, volley)
+      local state, time = AB.GroundWarnings, now()
+      local pending = state.pending
+      local source = warningSource(owner.ObjectId, weapon)
+      local key = type(volley) == "number" and source .. ":" .. volley
       local warning = key and pending[key]
       if kind ~= triggerArgs.ProjectileName then
         countGroundWarning(weapon, "projectileMismatch")
       elseif not key then
         countGroundWarning(weapon, "missingEventVolley")
+      elseif warningBlocked(state, source, time) then
+        state.blockedUntil[source] = time + GroundWarningFuse
+        pending[key] = nil
+        countGroundWarning(weapon, "ambiguousLaunch")
       elseif not warning then
         countGroundWarning(weapon, "noMatchingRequest")
-      elseif now() - warning.requested >= GroundWarningFuse or warning.ambiguous then
-        countGroundWarning(weapon, warning.ambiguous and "ambiguousLaunch" or "lateLaunch")
+      elseif time - warning.requested >= GroundWarningFuse then
+        countGroundWarning(weapon, "lateLaunch")
         pending[key] = nil
       elseif not warning.fired then
-        warning.fired = now()
+        warning.fired = time
         publishGroundWarning(warning)
       end
     end
@@ -1687,7 +1713,7 @@ end
 OnAnyLoad{ function(triggerArgs)
   AB.Gen = AB.Gen + 1
   AB.ExitingWareRoom = nil
-  AB.GroundWarnings = { pending = {}, drawn = {} }
+  AB.GroundWarnings = { pending = {}, drawn = {}, blockedUntil = {} }
   AB.Fired, AB.Shots, AB.VisibleAttackers = {}, {}, {}  -- ids are per map
   AB.BeamFired = setmetatable({}, { __mode = "k" })
   resetCues()
