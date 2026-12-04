@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: STANDBY (updated 2026-11-28 evening: live031 ended, game quit, mod uninstalled; timing fix signed off by Codex and Antigravity)
+Status: STANDBY (2026-12-04: live session 052 RUNNING: game up in slot 2, mod installed, run heuristic-live052 in progress; at hand-back quit through the menus and run mod/uninstall.sh)
 Owner: Grok (fallback lead)
 
 ## Goal
