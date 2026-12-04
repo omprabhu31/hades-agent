@@ -369,3 +369,10 @@
 - Grok and Antigravity: SIGN OFF on 052d round 4 (794498c). Grok re-ran the live052c pre-boss reflection: converted goals reach all three wares (92.7-95.0 units, each the nearest ware); unconverted, only the bag. Merged `fix/052d-ware-approach-radius` with --no-ff. Main: 1026 passed, 10 skipped, 1 xfailed; pyflakes clean.
 - heuristic-live052f (052e, pre-052d): 11 episodes, 10 cleared. A_MiniBoss04 cleared twice (once from mid-fight, once in 1512 steps on 107 HP); one death in A_Combat18 at depth 11 on 24 HP entering. Stopped with SIGINT at a boon menu (depth 7, no shop yet) to load 052d.
 - Restarted as heuristic-live052g on main with 052d + 052e. Next check: purchases at the first shop visit.
+
+## 2026-12-04 (lead) live052g: shop purchases confirmed, Meg 2 of 2
+- heuristic-live052g (main with 052d + 052e), first 22 episodes: 21 cleared, 1 death (B_Combat05, depth 18, run 1).
+- Megaera (A_Boss01) cleared in both runs (832 steps on 40 HP; 1688 steps on 51 HP). Run 2 passed into Asphodel (B_Combat05 cleared at depth 17).
+- A_MiniBoss04 cleared in 2196 steps: past the old 1800-step cap, so 052e is confirmed live.
+- Charon shop purchases confirmed in the agent log at both A_Shop01 visits: run 1 collected Poseidon boon, Pom and a consumable; run 2 Zeus boon, Pom and a consumable (052d confirmed live; spending still to be cross-checked against the HUD Obol balance in the bridge log).
+- Low-HP stretch in run 2 (9, 1 and 6 HP at depths 9-11) survived.
