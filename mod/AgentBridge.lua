@@ -118,15 +118,38 @@ local GroundWarningFuse = 0.75
 -- Bound a missing death event for the Bother's moving projectile. This is
 -- a logging timeout, not the fuse or a measured reticle lifetime.
 local BotherWarningTimeout = 2.0
--- Kept on AB (like AB.Fired) so every closure, including ones left by an
--- earlier load of this file, reads the current tables at call time.
-AB.GroundWarnings = AB.GroundWarnings or { pending = {}, drawn = {} }
+local GroundWarningQueueLimit = 8
+-- Kept on AB so handlers always use the current room's queues.
+local function resetGroundWarnings(room)
+  local previous = AB.GroundWarnings
+  local state = { room = room, pending = {}, drawn = {}, diagnostics = {} }
+  if previous then
+    for source, counts in pairs(previous.diagnostics) do
+      local queue = previous.pending[source]
+      local dropped = queue and #queue or 0
+      if room == previous.room then dropped = dropped + (counts.droppedByReset or 0) end
+      if dropped > 0 then state.diagnostics[source] = { droppedByReset = dropped } end
+    end
+  end
+  AB.GroundWarnings = state
+  return state
+end
+
+local function groundWarningState()
+  local room = CurrentRun and CurrentRun.CurrentRoom
+  local state = AB.GroundWarnings
+  if not state or state.room ~= room then return resetGroundWarnings(room) end
+  return state
+end
+
+local function countGroundWarning(state, source, stage)
+  local counts = state.diagnostics[source] or {}
+  counts[stage] = (counts[stage] or 0) + 1
+  state.diagnostics[source] = counts
+end
 
 local function groundWarnings()
-  local time, state = now(), AB.GroundWarnings
-  for key, pending in pairs(state.pending) do
-    if time - pending.requested >= GroundWarningFuse then state.pending[key] = nil end
-  end
+  local time, state = now(), groundWarningState()
   local rows, keep = {}, {}
   for _, warning in ipairs(state.drawn) do
     local age = time - warning.drawn
@@ -140,7 +163,7 @@ local function groundWarnings()
     end
   end
   state.drawn = keep
-  return rows
+  return rows, state.diagnostics
 end
 
 -- These map types spawn with the full graphic (Game/Obstacles/Gameplay.sjson).
@@ -891,7 +914,7 @@ function AB.Snapshot()
   -- Logging only until the live check confirms each row is on screen (the
   -- bridge has no camera check) and that the callback does not lag the decal
   -- (Codex review 050, P1 and P2). Then it moves to obs for the policy.
-  info.groundWarnings = groundWarnings()
+  info.groundWarnings, info.groundWarningDiagnostics = groundWarnings()
   AB.HeroLedger(info)
   return obs, info
 end
@@ -1429,34 +1452,100 @@ local function weaponVolley(args)
   if ok and type(volley) == "number" then return volley end
 end
 
-local function warningKey(owner, weapon, volley)
-  return owner .. ":" .. weapon .. ":" .. volley
+local function warningSource(owner, weapon)
+  return owner .. ":" .. weapon
 end
 
 local function stageGroundWarning(args, kind)
-  if not args.Id or not liveId(args.DestinationId) then return end
-  local x, y = loc(args.DestinationId)
-  local volley = weaponVolley(args)
-  if type(x) ~= "number" or type(y) ~= "number" or volley == nil then return end
-  local expected = volley + 1
-  local key = warningKey(args.Id, args.Weapon, expected)
-  local request = { key = key, kind = kind, owner = args.Id, volley = expected,
-                    x = x, y = y, requested = now() }
-  AB.GroundWarnings.pending[key] = request
+  if not args.Id then return end
+  local state = groundWarningState()
+  local source = warningSource(args.Id, args.Weapon)
+  countGroundWarning(state, source, "request")
+  local queue = state.pending[source] or {}
+  state.pending[source] = queue
+  if queue.suppression or #queue >= GroundWarningQueueLimit then
+    -- Untracked requests may still launch. Keep this source suppressed
+    -- for the room because the remaining queue cannot prove it drained.
+    queue.suppression = queue.suppression or "overflow"
+    countGroundWarning(state, source, queue.suppression)
+    return
+  end
+  local x, y
+  if liveId(args.DestinationId) then x, y = loc(args.DestinationId) end
+  if type(x) ~= "number" or type(y) ~= "number" then
+    x, y = nil, nil
+    countGroundWarning(state, source, "missingDestination")
+  end
+  local before = weaponVolley(args)
+  if before == nil and not args.AutoEquip then
+    countGroundWarning(state, source, "missingVolleyBefore")
+  end
+  local tail = queue[#queue]
+  local expected = math.max(before or 0, tail and tail.expected or 0) + 1
+  local request = { state = state, source = source, kind = kind, owner = args.Id,
+                    before = before, expected = expected, x = x, y = y, requested = now(),
+                    readable = before ~= nil or args.AutoEquip == true }
+  queue[#queue + 1] = request
+  countGroundWarning(state, source, "queued")
   return request
 end
 
 local function publishGroundWarning(request)
-  local state = AB.GroundWarnings
-  if not request.fired or not request.accepted or state.pending[request.key] ~= request then return end
-  state.pending[request.key] = nil
+  local state = groundWarningState()
+  if state ~= request.state or not request.fired or not request.accepted then return end
+  if state.pending[request.source].suppression then return end
   request.drawn = request.fired
   state.drawn[#state.drawn + 1] = request
+  countGroundWarning(state, request.source, "published")
+end
+
+local function confirmGroundWarning(owner, weapon, kind, args)
+  local state = groundWarningState()
+  local source = warningSource(owner, weapon)
+  local volley = args.Volley
+  countGroundWarning(state, source, "launchEvent")
+  if kind ~= args.ProjectileName then
+    countGroundWarning(state, source, "projectileMismatch")
+    return
+  elseif type(volley) ~= "number" then
+    countGroundWarning(state, source, "missingEventVolley")
+    return
+  end
+  local queue = state.pending[source]
+  if queue and queue.lastVolley and volley <= queue.lastVolley then
+    countGroundWarning(state, source, "duplicateOrOlderLaunch")
+    return
+  end
+  local request = queue and table.remove(queue, 1)
+  if not request then
+    countGroundWarning(state, source, "noMatchingRequest")
+    return
+  end
+  queue.lastVolley = volley
+  countGroundWarning(state, source, "popped")
+
+  -- Volley numbers successful launches. An overlapping request can inherit
+  -- a dropped request's number, and the callback exposes no projectile ID.
+  -- FireWeaponFromUnit passes a zero target vector (Game.macOS:0x1003272f8)
+  -- for these weapons. PostFire can report it as TargetX = TargetY = 0.
+  local x, y = args.TargetX, args.TargetY
+  local hasTarget = type(x) == "number" and type(y) == "number" and (x ~= 0 or y ~= 0)
+  local targetMatches = hasTarget and request.x and math.abs(x - request.x) < 0.1
+    and math.abs(y - request.y) < 0.1
+  if queue.suppression or queue.desynchronised or #queue > 0 or not request.readable or not request.x
+    or volley ~= request.expected or (hasTarget and not targetMatches) then
+    queue.desynchronised = true
+    countGroundWarning(state, source, "desync")
+  else
+    request.fired = now()
+    publishGroundWarning(request)
+  end
+  if #queue == 0 then queue.desynchronised = nil end
 end
 
 observe("FireWeaponFromUnit", function(args)
   -- ProcessAttackSlots calls here only for a selected slot, then destroys
-  -- the destination (EnemyAI.lua:2479-2525),
+  -- the destination (EnemyAI.lua:2479-2530),
   -- and a Bother can target the live hero. Copy the requested destination
   -- before fire, then require a matching native launch.
   local kind = GroundWarningWeapons[args.Weapon]
@@ -1472,12 +1561,27 @@ end, nil, function(context, ok, args)
   if not context then return end
   if not context.scope then
     local warning = context.warning
-    local pending = AB.GroundWarnings.pending
-    if not warning or pending[warning.key] ~= warning then return end
-    if not ok or weaponVolley(args) ~= warning.volley then
-      pending[warning.key] = nil
+    local state = groundWarningState()
+    if not warning or warning.state ~= state then return end
+    local after = ok and weaponVolley(args) or nil
+    local before = warning.before or 0
+    -- AutoEquip can leave the first volley unreadable until the launch.
+    local firstQueued = args.AutoEquip and warning.before == nil and after == nil
+    if not ok or (not firstQueued and after ~= before and after ~= before + 1) then
+      local queue = state.pending[warning.source]
+      -- The native launch can survive a rejected observer result. A Lua
+      -- queue drain therefore cannot restore alignment before a room reset.
+      queue.suppression = queue.suppression or "suppressedAfterRejection"
+      for index, pending in ipairs(queue) do
+        if pending == warning then
+          table.remove(queue, index)
+          break
+        end
+      end
+      countGroundWarning(state, warning.source, not ok and "fireError" or "unexpectedVolleyAfter")
       return
     end
+    countGroundWarning(state, warning.source, after == before + 1 and "advancedOnReturn" or "queuedOnReturn")
     warning.accepted = true
     publishGroundWarning(warning)
     return
@@ -1580,15 +1684,9 @@ OnWeaponFired{ function(triggerArgs)
       recordFire(triggerArgs, "event")
       return
     end
-    local weapon, volley = triggerArgs.name, triggerArgs.Volley
+    local weapon = triggerArgs.name
     local kind = GroundWarningWeapons[weapon]
-    if kind and kind == triggerArgs.ProjectileName and type(volley) == "number" then
-      local warning = AB.GroundWarnings.pending[warningKey(owner.ObjectId, weapon, volley)]
-      if warning and not warning.fired and now() - warning.requested < GroundWarningFuse then
-        warning.fired = now()
-        publishGroundWarning(warning)
-      end
-    end
+    if kind then confirmGroundWarning(owner.ObjectId, weapon, kind, triggerArgs) end
     local enemy = ActiveEnemies and ActiveEnemies[owner.ObjectId]
     local cues = enemy and AB.UnitCues[enemy]
     if cues then cues.pose, cues.fx, cues.warning = nil, nil, nil end
@@ -1625,11 +1723,13 @@ if OnProjectileDeath ~= nil and not AB.GroundWarningDeathHook then
       -- If strikes overlap, retire the oldest matching decal first.
       local owner = args.AttackerTable and args.AttackerTable.ObjectId
       if owner == nil or type(args.LocationX) ~= "number" or type(args.LocationY) ~= "number" then return end
-      local drawn = AB.GroundWarnings.drawn
+      local state = groundWarningState()
+      local drawn = state.drawn
       for i, warning in ipairs(drawn) do
         if warning.owner == owner and warning.kind == args.name
           and math.abs(warning.x - args.LocationX) < 0.1 and math.abs(warning.y - args.LocationY) < 0.1 then
           table.remove(drawn, i)
+          countGroundWarning(state, warning.source, "projectileDeath")
           return
         end
       end
@@ -1640,7 +1740,7 @@ end
 OnAnyLoad{ function(triggerArgs)
   AB.Gen = AB.Gen + 1
   AB.ExitingWareRoom = nil
-  AB.GroundWarnings = { pending = {}, drawn = {} }
+  resetGroundWarnings(CurrentRun and CurrentRun.CurrentRoom)
   AB.Fired, AB.Shots, AB.VisibleAttackers = {}, {}, {}  -- ids are per map
   AB.BeamFired = setmetatable({}, { __mode = "k" })
   resetCues()
