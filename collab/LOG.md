@@ -395,3 +395,6 @@
 ## 2026-12-04 (lead) live session 053 started (scheduled 19:00 UTC, user-approved)
 - Saves backed up to backups/saves-<stamp>-live053; Profile1 hashes OK; mod installed; game session live053 launched, slot 2 loaded in the House.
 - eval-bc-v12b started: bc-v12b-all-s1, --episodes 36 --runs 12 --speed 1.0 --max-minutes 90 --seed 31 --device mps (sampled, with the unstick wrapper, as earlier BC evals). Heuristic baseline to follow under the same Mirror state, then PPO if BC is within noise.
+- eval-bc-v12b stopped after 4 episodes by the input safety stop ("Mouse override: the cursor moved away"); user confirmed via question to resume. The idle hero died; resumed as eval-bc-v12b-b (--episodes 33 --seed 32).
+- BC v12b result (both batches, opening rooms excluded): 31 combat rooms, 27 cleared (0.87), 4 deaths at depths 8, 9, 7, 10 (A_MiniBoss04 twice); damage taken 42.9/room (sd 57.8), 25.8 per cleared room; max depth 10; 5 runs, Meg not reached.
+- heuristic-live053 started (--runs 12 --rooms 36 --max-minutes 90), same Mirror state, as the like-for-like baseline.
