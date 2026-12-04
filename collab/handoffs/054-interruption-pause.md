@@ -1,5 +1,5 @@
 # 054: Pause and resume on interruptions instead of ending the run
-Status: OPEN
+Status: DONE (merged; verified live 2026-12-04)
 Owner: Codex
 
 ## Goal
@@ -42,3 +42,4 @@ Must not touch: `mod/`, `agent/policy/`, `agent/macro/planner.py`, saves, the ru
 - Offline regression tests cover process exit, terminal and retryable refocus errors, HID activity during and immediately after refocus, macro replanning, a fight ending during a pause, and the recorded summary and cycle metrics.
 - `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` reported 1,019 passed and 14 skipped in 15.21 seconds. `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` exited cleanly.
 - HID-idle probe **not run (game running)**. Synthetic HID idle behaviour and live recovery remain unverified. After Hades closes, run `PYTHONPATH=. /opt/miniconda3/bin/conda run -n hades python tests/probe_hid_idle.py`. The script checks that `Game.macOS` is absent before posting either cursor move.
+- Lead live verification (2026-12-04, session 053): pause-test-053 (interruption between rooms) logged `interrupted` then `resumed` after 22.1 s; bridge acked speed 0.1 then 1 (50 frames, about 2.5 game seconds, passed during the pause). pause-test-053c (mid-fight in A_Combat24) resumed after 21.8 s in the same room, which cleared; the episode is `interrupted: true` and summary.json shows interrupted 1, excluded from cleared/clear_rate. HID probe with the game closed: "HID idle did not reset" (3.520 s -> 3.632 s across a synthetic 1-pixel move).
