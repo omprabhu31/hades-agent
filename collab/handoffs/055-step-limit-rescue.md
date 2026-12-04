@@ -38,4 +38,11 @@ Must not touch: `mod/`, `agent/policy/` (other than importing), `agent/macro/pla
 - Commit on branch `fix/055-step-limit-rescue` only.
 
 ## Report
-(owner fills in: changes, verification, open issues, disagreements)
+- `scripts/run_agent.py` records the learned step-limit episode and runs its existing callback before handing the same room to the heuristic with unstick. The rescue uses the room's step limit as a cumulative cap across pauses, retains the room-visit clip, and sends only a cleared or dead outcome back to the normal post-combat flow. Heuristic-only runs still stop on truncation.
+- `agent/runs.py` adds the rescue outcome to the original episode row and counts rescue attempts in the run summary. The runner logs steps and outcome in `rescues.jsonl`. `scripts/compare_cycles.py` counts attempts while scoring the original outcome.
+- `tests/test_step_limit_rescue.py` exercises the macro loop, callback ordering, recording, clear rate, next-room continuation, failure, death and pause/resume with fakes.
+- Verification commands and results
+  - `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` passed with 1,026 passed and 14 skipped.
+  - `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` passed.
+  - `git diff --check` passed.
+- Live verification and independent review remain open. The optional early stagnation threshold was left out. All checks were offline.

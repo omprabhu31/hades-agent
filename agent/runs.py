@@ -5,6 +5,7 @@ Every training or evaluation run gets its own directory, runs/<stamp>-<name>/:
                        game build, mod hash, bridge log path
   code.tar.gz          snapshot of agent/, scripts/, mod/ as run (no git history yet)
   episodes.jsonl       one line per episode with outcome and metrics
+  rescues.jsonl        unscored heuristic attempts after learned step limits
   summary.json         aggregates, rewritten after every episode
   clips/room_NNNN.mp4  screen recording of each room visit, from the door
                        into the room to the door out (combat, reward, door);
@@ -456,6 +457,19 @@ class RunRecorder:
             f.write(json.dumps(record) + "\n")
         self.write_summary()
 
+    def record_rescue(self, record: dict, outcome: str) -> None:
+        # The scored episode was already written before the PPO update.
+        # Replace the log atomically so it always has one row per episode.
+        fields = {"rescued": True, "rescue_outcome": outcome}
+        path = self.dir / "episodes.jsonl"
+        pending = path.with_suffix(".tmp")
+        with pending.open("w") as handle:
+            for episode in self.episodes:
+                handle.write(json.dumps({**episode, **fields} if episode is record else episode) + "\n")
+        pending.replace(path)
+        record.update(fields)
+        self.write_summary()
+
     def write_summary(self) -> None:
         eps = [e for e in self.episodes if not (episode_input_lost(e) or episode_interrupted(e))]
         n = len(eps)
@@ -468,6 +482,7 @@ class RunRecorder:
             "episodes": len(self.episodes),
             "input_lost": sum(episode_input_lost(e) for e in self.episodes),
             "interrupted": sum(episode_interrupted(e) for e in self.episodes),
+            "rescued": sum(e.get("rescued", False) for e in self.episodes),
             "cleared": sum(e.get("outcome") == "cleared" for e in eps),
             "deaths": sum(e.get("outcome") == "dead" for e in eps),
             "clear_rate": round(sum(e.get("outcome") == "cleared" for e in eps) / n, 3) if n else None,
