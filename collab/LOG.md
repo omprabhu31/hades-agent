@@ -398,3 +398,6 @@
 - eval-bc-v12b stopped after 4 episodes by the input safety stop ("Mouse override: the cursor moved away"); user confirmed via question to resume. The idle hero died; resumed as eval-bc-v12b-b (--episodes 33 --seed 32).
 - BC v12b result (both batches, opening rooms excluded): 31 combat rooms, 27 cleared (0.87), 4 deaths at depths 8, 9, 7, 10 (A_MiniBoss04 twice); damage taken 42.9/room (sd 57.8), 25.8 per cleared room; max depth 10; 5 runs, Meg not reached.
 - heuristic-live053 started (--runs 12 --rooms 36 --max-minutes 90), same Mirror state, as the like-for-like baseline.
+- heuristic-live053 (baseline, same Mirror state): 35 combat rooms, 32 cleared (0.91), 3 deaths at depths 12, 12, 14; damage 27.7/room (sd 52.1), 21.3 per cleared room; max depth 14.
+- Comparison: BC v12b 27/31 (0.87), 42.9/room (sd 57.8), deaths at 7-10. Clear rate and damage differences are within noise at these sample sizes (damage difference ~15 with a standard error of ~14), though BC dies shallower. Per plan, PPO cycle ppo-v12b-c1 started from bc-v12b-all-s1: --episodes 70 --runs 20 --speed 3.0 --max-minutes 100 --seed 2 --trap-penalty 0.016 --dash-penalty 0.01.
+- User request (2026-12-04): calls and pop-ups (a WhatsApp call caused the 19:05 stop) must not stop the agent. Task 054 (pause-and-resume on human/foreign input) to be built offline in a worktree during PPO.
