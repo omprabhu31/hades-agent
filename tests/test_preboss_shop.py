@@ -28,9 +28,18 @@ class FakePreBoss:
         self.stop_short = False
         self.legacy = False
         self.walks = []
+        # Live 2026-12-04 (live052c): the ware pedestal stops the hero 51+
+        # units from the ware centre, and the prompt is drawn at 51-99 units.
+        self.pedestal = None  # standoff distance the hero cannot get inside
 
     def obs(self):
         pickups = []
+        here = (self.hero["x"], self.hero["y"])
+        # The game draws one use prompt at a time (UIScripts.lua ActiveUseTarget):
+        # with a pedestal, the nearest ware within 51-99 units holds it.
+        in_band = sorted((math.dist(here, w[:2]), i) for i, w in self.wares.items()
+                         if 51 <= math.dist(here, w[:2]) <= 99)
+        prompt_id = in_band[0][1] if in_band else None
         for ware_id, (x, y, kind, name, price, effect) in self.wares.items():
             distance = math.dist((self.hero["x"], self.hero["y"]), (x, y))
             row = {"id": ware_id, "x": x, "y": y, "kind": kind, "blocking": False}
@@ -38,7 +47,8 @@ class FakePreBoss:
                 row["ware"] = True
                 if distance <= 100:
                     drawn_kind = {"heal": "RoomRewardHealDrop", "heart": "RoomRewardMaxHealthDrop"}.get(effect)
-                    row.update(kind=drawn_kind or name or kind, cost=price, usePrompt=distance < 1)
+                    prompt = (ware_id == prompt_id) if self.pedestal else distance < 1
+                    row.update(kind=drawn_kind or name or kind, cost=price, usePrompt=prompt)
             if name:
                 row["name"] = name
             pickups.append(row)
@@ -58,12 +68,23 @@ class FakePreBoss:
         self.walks.append((x, y))
         if (x, y) != (self.hero["x"], self.hero["y"]):
             self.hud_until_move = False
+        if self.pedestal:
+            # The hero ends on the approach side at the pedestal standoff
+            # whatever the walk returns; it arrives only if that is within the
+            # requested radius or the walk's stop condition holds there.
+            self.hero.update(x=x, y=y + self.pedestal)
+            until = kwargs.get("until")
+            return self.pedestal <= kwargs.get("radius", 0) or bool(until and until(self.obs()))
         self.hero.update(x=x + (20 if self.stop_short else 0), y=y)
         return True
 
     def interact(self):
         here = (self.hero["x"], self.hero["y"])
-        ware_id = next((i for i, w in self.wares.items() if math.dist(here, w[:2]) < 1), None)
+        if self.pedestal:
+            # Interact acts on the ware holding the drawn prompt, if any.
+            ware_id = next((r["id"] for r in self.obs()["pickups"] if r.get("usePrompt")), None)
+        else:
+            ware_id = next((i for i, w in self.wares.items() if math.dist(here, w[:2]) < 1), None)
         if ware_id is None:
             self.presses.append((None, False))
             return
@@ -93,7 +114,7 @@ def macro_for(room, monkeypatch):
     macro._walk_geometry = lambda *args, **kwargs: False
     macro.walk_to = room.walk
     macro.interact = room.interact
-    macro.wake_hud = lambda: None
+    macro.wake_hud = lambda movement="down": None
     monkeypatch.setattr(driver, "_wait", lambda s: None)
     macro.new_visit()
     return macro
@@ -458,8 +479,8 @@ def test_modern_ware_approach_runs_under_the_input_gate(monkeypatch):
     macro.c = original
     seen = []
 
-    def geometry(x, y, radius, until, **k):
-        seen.append((macro.c, macro._walk_stop_at, until))
+    def geometry(x, y, radius, deadline, **k):
+        seen.append((macro.c, macro._walk_stop_at, deadline))
         return False
     macro._walk_geometry = geometry
 
@@ -469,9 +490,9 @@ def test_modern_ware_approach_runs_under_the_input_gate(monkeypatch):
     macro.walk_to = walk
     macro.collect_pickups()
     assert seen
-    for controller, stop, until in seen:
+    for controller, stop, deadline in seen:
         assert isinstance(controller, driver._StopGate) and stop is not None
-        assert until is None or until == stop
+        assert deadline is None or deadline == stop
     assert macro.c is original and macro.__dict__.get("_walk_stop_at") is None
 
 
@@ -495,3 +516,173 @@ def test_input_stop_restores_after_an_error():
         with macro._input_stop(1.0):
             raise RuntimeError("boom")
     assert macro.c is original and macro.__dict__.get("_walk_stop_at") is None
+
+
+def test_pedestal_standoff_still_buys_the_meal_and_boon(monkeypatch):
+    # live052c: the hero never got inside 51 units of a ware and the prompt
+    # was drawn at 51-99 units, so a 35-unit approach bought nothing.
+    room = FakePreBoss(38, 150, 244, {
+        2000086: boon_ware(),
+        2000087: (*FOOD_SLOT, "consumable", None, 50, "heal"),
+    })
+    room.pedestal = 55
+    run_room(room, macro_for(room, monkeypatch))
+    assert room.bought == [2000087, 2000086]
+    assert room.hero["money"] == 44
+
+
+# A_Shop01 slots are about 130 units apart and its pedestals keep the hero
+# 76-82 units from the middle ware (live052, live052c).
+SHOP_LEFT, SHOP_MID, SHOP_RIGHT = (4900.0, 3950.0), (5030.0, 3950.0), (5160.0, 3950.0)
+
+
+def test_shop_front_standoff_beyond_75_still_buys_the_pom(monkeypatch):
+    room = FakePreBoss(140, 150, 182, {
+        2000086: (*SHOP_MID, "loot", "StackUpgrade", 100, "boon"),
+    }, room="A_Shop01")
+    room.pedestal = 80
+    macro = macro_for(room, monkeypatch)
+
+    def no_counter_route(*args, **kwargs):
+        pytest.fail("a lone ware gives no counter line for a constrained route")
+
+    macro._walk_geometry = no_counter_route
+    run_room(room, macro)
+    assert room.bought == [2000086] and room.hero["money"] == 82
+
+
+def test_neighbours_prompt_is_never_pressed(monkeypatch):
+    # At the intermediate pose both wares are within the detail radius, but
+    # only the nearer neighbour holds the drawn prompt.
+    room = FakePreBoss(140, 150, 300, {
+        2000087: (*SHOP_LEFT, "loot", "ZeusUpgrade", 400, "boon"),
+        2000086: (*SHOP_MID, "loot", "StackUpgrade", 100, "boon"),
+    }, room="A_Shop01")
+    room.pedestal = 60
+    room.hero.update(x=SHOP_MID[0], y=SHOP_MID[1] + 300)
+    macro = macro_for(room, monkeypatch)
+    stops = []
+
+    def geometry(x, y, radius, deadline, *, until, **kwargs):
+        room.hero.update(x=SHOP_LEFT[0] + 60, y=SHOP_LEFT[1] + 60)
+        frame = room.obs()
+        assert {p["id"]: p.get("usePrompt") for p in frame["pickups"]} == {
+            2000087: True, 2000086: False,
+        }
+        assert not until(frame)
+        stops.append("neighbour")
+        return True
+
+    macro._walk_geometry = geometry
+    assert macro.collect_pickups() == 1
+    assert stops == ["neighbour"]
+    assert room.presses == [(2000086, True)]
+
+
+def test_target_prompt_wakes_hidden_balance_at_pedestal(monkeypatch):
+    room = FakePreBoss(38, 150, 244, {
+        2000087: (*FOOD_SLOT, "consumable", None, 50, "heal"),
+    })
+    room.pedestal = 82
+    room.hero.update(x=FOOD_SLOT[0], y=FOOD_SLOT[1] + room.pedestal)
+    room.hud_until_move = True
+    macro = macro_for(room, monkeypatch)
+    wakes = []
+
+    def wake(movement):
+        wakes.append(movement)
+        room.hud_until_move = False
+
+    macro.wake_hud = wake
+    assert macro.collect_pickups() == 1
+    assert len(wakes) == 1 and not room.walks
+    assert room.presses == [(2000087, True)]
+
+
+def test_readable_unaffordable_ware_does_not_wait_for_prompt(monkeypatch):
+    room = FakePreBoss(38, 150, 49, {
+        2000087: (*FOOD_SLOT, "consumable", None, 50, "heal"),
+    })
+    room.pedestal = 82
+    room.hero.update(x=FOOD_SLOT[0], y=FOOD_SLOT[1] + 99.5)
+    macro = macro_for(room, monkeypatch)
+    waits = []
+    monkeypatch.setattr(driver, "_wait", waits.append)
+    assert macro.collect_pickups() == 0
+    assert not waits and not room.walks and not room.presses
+
+
+def test_preboss_replans_after_direct_entrance_step(monkeypatch):
+    room = FakePreBoss(38, 150, 244, {
+        2000087: (*FOOD_SLOT, "consumable", None, 50, "heal"),
+    })
+    room.pedestal = 60
+    x, y = FOOD_SLOT
+    entrance = (x, y + 650)
+    room.hero.update(x=entrance[0], y=entrance[1])
+    macro = macro_for(room, monkeypatch)
+    grid = driver.planner.RoomGrid({
+        "blocking_polygons": [{"vertices": [(x - 50, y + 600), (x + 50, y + 600),
+                                            (x + 50, y + 700), (x - 50, y + 700)]}],
+        "gap_polygons": [],
+    })
+    macro._geometry_view = lambda obs: (grid, None)
+    macro._walk_geometry = Macro._walk_geometry.__get__(macro)
+    walks = []
+
+    def walk(wx, wy, *, until, **kwargs):
+        walks.append((wx, wy))
+        if len(walks) == 1:
+            room.hero.update(x=x, y=y + 500)
+            assert until(room.obs())
+        else:
+            room.hero.update(x=wx, y=wy)
+            assert until(room.obs())
+        return True
+
+    macro.walk_to = walk
+    assert macro.collect_pickups() == 1
+    assert len(walks) == 2 and walks[0] == FOOD_SLOT
+    assert 51 <= math.dist(walks[1], FOOD_SLOT) <= 97
+    assert room.presses == [(2000087, True)]
+    assert not macro._geometry_failures
+
+
+def test_mirrored_preboss_plans_to_the_target_ware(monkeypatch):
+    # Grok review of 79e3151: the prompt goal is in world coordinates, so a
+    # mirrored A_PreBoss01 must convert map points before testing it.
+    room = FakePreBoss(38, 150, 244, {
+        2000087: (*FOOD_SLOT, "consumable", None, 50, "heal"),
+        2000088: (*KIT_SLOT, "consumable", None, 999, "heal"),
+        2000089: (*BAG, "consumable", None, 999, "heal"),
+    })
+    room.pedestal = 60
+    x, y = FOOD_SLOT
+    room.hero.update(x=x, y=y + 650)
+    macro = macro_for(room, monkeypatch)
+    mirror = 2 * BAG[0] + 37.0
+    mx = mirror - x
+    grid = driver.planner.RoomGrid({
+        "blocking_polygons": [{"vertices": [(mx - 50, y + 600), (mx + 50, y + 600),
+                                            (mx + 50, y + 700), (mx - 50, y + 700)]}],
+        "gap_polygons": [],
+    })
+    macro._geometry_view = lambda obs: (grid, mirror)
+    macro._walk_geometry = Macro._walk_geometry.__get__(macro)
+    walks = []
+
+    def walk(wx, wy, *, until, **kwargs):
+        walks.append((wx, wy))
+        room.hero.update(x=x, y=y + 500) if len(walks) == 1 else room.hero.update(x=wx, y=wy)
+        assert until(room.obs())
+        return True
+
+    macro.walk_to = walk
+    assert macro.collect_pickups() == 1
+    # The geometry route (more than one leg) ends at a pose that draws the
+    # food's own prompt, not a neighbour's.
+    assert len(walks) >= 3
+    end = walks[-1]
+    assert 51 <= math.dist(end, FOOD_SLOT) <= 97
+    assert math.dist(end, FOOD_SLOT) < min(math.dist(end, KIT_SLOT), math.dist(end, BAG))
+    assert room.presses == [(2000087, True)]
