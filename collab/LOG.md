@@ -391,3 +391,7 @@
 - bc-v12b-all (live025, 025b, 027, 027b, 029 + session 052; 488 rooms, ~184k train / ~40k val), same recipe, seeds 1-3. Own held-out rooms (98 per seed): movement 0.709 ± 0.003, button 0.945 ± 0.003, aim 0.865 ± 0.008. All old observations are relabelled by the current teacher.
 - Like-for-like on the session-052 rooms held out by both models (4-7 rooms, 1.3k-3.3k samples per seed; small): v12 0.627 ± 0.011 / 0.921 ± 0.018 / 0.797 ± 0.014; v12b 0.651 ± 0.014 / 0.932 ± 0.018 / 0.839 ± 0.031; repeat-last-action 0.645 ± 0.012 / 0.777 ± 0.027 / 0.811 ± 0.017. Reading: more data helps a little; buttons are the clear learned gain; movement is no better than repeating the last action.
 - Candidate: bc-v12b-all-s1 (runs/20261204T143513Z-bc-v12b-all-s1). Next: live evaluation against the heuristic over >= 30 combat rooms at speed 1.0, then PPO from it; both need the game and the user's go-ahead. Records: runs/*bc-v12*, runs/20261204-bc-v12-comparison/.
+
+## 2026-12-04 (lead) live session 053 started (scheduled 19:00 UTC, user-approved)
+- Saves backed up to backups/saves-<stamp>-live053; Profile1 hashes OK; mod installed; game session live053 launched, slot 2 loaded in the House.
+- eval-bc-v12b started: bc-v12b-all-s1, --episodes 36 --runs 12 --speed 1.0 --max-minutes 90 --seed 31 --device mps (sampled, with the unstick wrapper, as earlier BC evals). Heuristic baseline to follow under the same Mirror state, then PPO if BC is within noise.
