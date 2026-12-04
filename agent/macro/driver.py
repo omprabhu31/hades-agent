@@ -1494,6 +1494,7 @@ class Macro:
                     near_lava = grid.lava_ids and grid.lava_clearance(leg.point, leg.point, 60) < 60
                     options = {"precise": True} if launch or near_lava else {}
                     until_leg = arrived
+                    walk_radius = 8 if launch else reach
                     if launch and not legs[i + 1].lava_walk:
                         dash_leg = legs[i + 1]
 
@@ -1502,7 +1503,10 @@ class Macro:
                                 current, grid, mirror, dash_leg))
 
                         until_leg = reached_dash_bank
-                    if not self.walk_to(wx, wy, radius=8 if launch else reach,
+                        # A pose a few units short can put the short dash
+                        # landing in lava. Wait for the launch check itself.
+                        walk_radius = 0
+                    if not self.walk_to(wx, wy, radius=walk_radius,
                                         timeout=budget, until=until_leg, **options):
                         stopped = self.obs()
                         # Remember the target as failed only for a real stall: the

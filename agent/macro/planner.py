@@ -1089,7 +1089,7 @@ def _simplify(start, legs, clear, *, checks=None, prefix=()):
         if leg is not None and leg.takeoff is None:
             pending.append(leg)
             continue
-        if leg is not None and (not pending or pending[-1].point != leg.takeoff):
+        if leg is not None and (pending[-1].point if pending else start) != leg.takeoff:
             pending.append(Leg(leg.takeoff))
         index = 0
         while index < len(pending):

@@ -2503,6 +2503,46 @@ def test_lava_escape_rechecks_shortest_bank_across_a_tile_seam(monkeypatch):
         assert obs["hero"]["y"] < 90
 
 
+def test_asphodel_route_retries_another_crusher_after_corner_loop(monkeypatch):
+    obs = _asphodel_lava_scene(monkeypatch, scene((0, -675), (-1200, 580), ammo=3),
+                               [(-90, -150, 150, 100)])
+    for object_id, enemy in enumerate(obs["enemies"], 2):
+        enemy.update(id=object_id, name="CrusherUnit")
+    policy = HeuristicPolicy()
+    # Replay the repeated lateral motion at a lava corner. Every walk is
+    # guarded but none puts the northern Crusher in range.
+    for tick in range(24):
+        obs["hero"].update(x=100 + (tick % 3 - 1) * 45, y=200 + tick % 2 * 35)
+        action = policy.act(obs)
+        if action[2] == 5:
+            break
+    assert action[2] == 5
+    # Once the alternate route reaches clear cast range, engage that Crusher.
+    obs["hero"].update(x=-640, y=580)
+    assert policy.act(obs)[1] == CAST
+
+
+def test_lava_vignette_on_mapped_dry_floor_sustains_escape(monkeypatch):
+    from agent.env.navigation import Navigator
+
+    obs = _asphodel_lava_scene(monkeypatch, scene((0, -675)), [(-300, 100, 65, 350)])
+    obs["enemies"][0].update(id=2, name="CrusherUnit")
+    policy = UnstickPolicy(HeuristicPolicy())
+    nav = Navigator({}, {})
+    obs["hero"].update(x=140, angle=180)
+    policy.act(obs)
+    obs["hero"].update(x=100, lava=True)
+    obs["breakables"].append({"id": 2, "name": "LavaSplash", "x": -190, "y": 200})
+    action = policy.act(obs)
+    assert tuple(nav.adjust(action, obs, paused=policy.reflex_movement)[:2]) == (1, DASH)
+    # The emitter goes away after firing, but the visible contact cue lasts.
+    obs["breakables"].pop()
+    obs["hero"]["x"] = 400
+    action = policy.act(obs)
+    assert policy.reflex_movement
+    assert tuple(nav.adjust(action, obs, paused=True)[:2]) == (1, IDLE)
+
+
 @pytest.mark.parametrize("name", ["BloodlessGrenadier", "BloodlessGrenadierElite"])
 def test_bomber_charge_can_be_punished_before_dodging_the_lob(name):
     policy = HeuristicPolicy(infer_stalls=False)
