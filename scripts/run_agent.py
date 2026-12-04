@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 
 from agent.bridge import LogTailBridge, running_game_pids
 from agent.env import CombatConfig, HadesCombatEnv, RewardConfig
+from agent.env.combat import step_limit
 from agent.input import Action, Controller
 from agent.input.controller import InputOverride, InputStopped
 from agent.input.quartz import FocusUnavailable, GameWindowNotFound, QuartzBackend, focus_game, hid_idle_seconds
@@ -130,7 +131,7 @@ def policy_episode(policy, *, prepare_geometry=None):
     returns (final_info, total_return, steps). PPO training plugs in its own
     function here (it can collect transitions and update between episodes).
     """
-    def run(env, obs, info, after_step):
+    def run(env, obs, info, after_step, *, max_steps=None):
         policy.reset()
         if prepare_geometry is not None:
             prepare_geometry(info["raw_obs"])
@@ -157,6 +158,8 @@ def policy_episode(policy, *, prepare_geometry=None):
             steps += 1
             if term or trunc:
                 return info, total, steps
+            if steps == max_steps:
+                return {**info, "outcome": "step_limit"}, total, steps
     return run
 
 
@@ -219,8 +222,10 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
         policy = UnstickPolicy(HeuristicPolicy(policy_cfg), UnstickConfig())
         policy_name = "heuristic+unstick"
         configs = {"policy": asdict(policy_cfg), "unstick": asdict(UnstickConfig())}
+        rescue_fn = None
     else:
-        configs = {}
+        rescue_fn = policy_episode(UnstickPolicy(HeuristicPolicy(policy_cfg), UnstickConfig()))
+        configs = {"rescue": {"policy": asdict(policy_cfg), "unstick": asdict(UnstickConfig())}}
     if episode_fn is None:
         episode_fn = policy_episode(policy, prepare_geometry=prepare_geometry if freeze_geometry else None)
     configs = {"combat": asdict(combat_cfg), **configs, **(extra_configs or {})}
@@ -231,7 +236,7 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
 
     walking: dict = {}
     try:
-        status = _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking)
+        status = _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking, rescue_fn=rescue_fn)
     except ClipError as e:
         # A broken room clip in a run that requires clips: stop, clean up,
         # and report it as such (review: it escaped as an exception).
@@ -397,7 +402,67 @@ class InterruptionPause:
         return paused_s
 
 
-def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict | None = None) -> int:
+def _rescue_room_state(obs, visit_room):
+    room = obs.get("room") or {}
+    if (obs.get("hero") or {}).get("dead"):
+        return "dead"
+    if (room.get("name"), room.get("depth")) != visit_room:
+        return "room_changed"
+    if room.get("combat") is False:
+        return "cleared"
+    return None
+
+
+def _rescue_room(env, bridge, controller, recorder, rescue_fn, record, visit_room, seed,
+                 limit, after_step, pause_for_override):
+    """Finish the current fight with a fresh policy and one cap across pauses."""
+    steps = 0
+    outcome = "stopped"
+    input_error = None
+
+    def count_step(info):
+        nonlocal steps
+        steps += 1
+        after_step(info)
+
+    try:
+        while True:
+            outcome = _rescue_room_state(bridge.policy_obs() or {}, visit_room)
+            if outcome is not None:
+                break
+            if steps >= limit:
+                outcome = "step_limit"
+                break
+            outcome = "stopped"
+            try:
+                controller.ensure_safe()
+                try:
+                    obs, initial = env.reset(seed=seed)
+                except TimeoutError:
+                    outcome = _rescue_room_state(bridge.policy_obs() or {}, visit_room) or "timeout"
+                    break
+                outcome = _rescue_room_state(initial["raw_obs"], visit_room)
+                if outcome is not None:
+                    break
+                outcome = "stopped"
+                info, _, _ = rescue_fn(env, obs, initial, count_step, max_steps=limit - steps)
+                outcome = info["outcome"]
+                input_error = info.get("input_error")
+                break
+            except InputOverride as error:
+                pause_for_override(error, episode=record["episode"], room=visit_room[0], phase="rescue")
+    finally:
+        controller.release_all()
+        recorder.record_rescue(record, outcome)
+        _run_log(recorder, "rescues", event="rescue", episode=record["episode"], room=visit_room[0],
+                 depth=visit_room[1], outcome=outcome, steps=steps, input_error=input_error)
+    if input_error:
+        print(input_error, flush=True)
+    return outcome
+
+
+def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict | None = None, *,
+          rescue_fn=None) -> int:
     # A macOS "Hades quit unexpectedly" report window sits above the game and
     # swallows mouse clicks aimed at it (seen in run clips 2026-11-26).
     subprocess.run(["pkill", "-x", "Problem Reporter"], capture_output=True)
@@ -652,8 +717,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         rec.end_episode(record)
                         return record
 
-                    def after_step(step):
-                        metrics.update(bridge.latest_obs, dead=step.get("outcome") == "dead")
+                    def guard_step(step):
                         if step.get("outcome") == "input_lost":
                             return
                         c.ensure_safe()
@@ -662,6 +726,10 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         if current_room.get("combat") and (current.get("hero") or {}).get("poisoned"):
                             # Use an in-range prompt; combat still owns movement.
                             macro.use_interactable("curePool", approach=False)
+
+                    def after_step(step):
+                        metrics.update(bridge.latest_obs, dead=step.get("outcome") == "dead")
+                        guard_step(step)
 
                     try:
                         while True:
@@ -720,7 +788,16 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     visit_fought = True
                     if budget_room is not None and visit_room == budget_room:
                         budget_fought = True  # this room has had its fight: a further one stops the run
-                    if record["outcome"] not in ("cleared", "dead", "interrupted"):
+                    outcome = record["outcome"]
+                    if rescue_fn is not None and outcome == "step_limit":
+                        outcome = _rescue_room_state(bridge.policy_obs() or {}, visit_room)
+                        if outcome is None:
+                            outcome = _rescue_room(env, bridge, c, rec, rescue_fn, record, visit_room,
+                                                   a.seed + episode, step_limit(combat_cfg, room),
+                                                   guard_step, pause_for_override)
+                        if outcome == "input_lost":
+                            return INPUT_LOST
+                    if outcome not in ("cleared", "dead", "interrupted"):
                         print("episode truncated; stopping so the scene can be checked", flush=True)
                         break
                     stall_since = time.monotonic()  # the watchdog times the room after the fight (review)
