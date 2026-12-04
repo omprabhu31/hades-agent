@@ -1,0 +1,38 @@
+# 054: Pause and resume on interruptions instead of ending the run
+Status: OPEN
+Owner: Codex
+
+## Goal
+A call or pop-up (for example an incoming WhatsApp call, which ended eval-bc-v12b on 2026-12-04) must not end a run. When a person moves the mouse or another app takes focus, the agent releases every input, slows the game, waits until the Mac has had no real human input for a while, brings Hades back to the front and carries on. A STOP file still ends the run at once.
+
+## Context
+- `agent/input/controller.py` `_check_safety`: any cursor drift beyond `_override_threshold` raises `InputStopped("Mouse override: ...")`, which ends the whole run (`scripts/run_agent.py` `_loop`, shared by `scripts/eval_policy.py` and `scripts/train_ppo.py`).
+- `agent/input/watchdog.py` `CombatInputWatchdog` (task 049) already recovers from lost key focus by refocusing (`_refocus` in run_agent.py, `focus_game(force=True)` in `agent/input/quartz.py`).
+- macOS reports the seconds since the last real hardware input with `CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGAnyInputEventType)`. Events the agent posts itself should not reset it. Verify this claim offline with a small script before relying on it (post a synthetic key or mouse move via the existing backend, then read the counter), and report what you find.
+- The mod's existing `speed` command accepts 0.1 to 10 (`mod/AgentBridge.lua`, `Commands.speed`). Use speed 0.1 while paused, and restore the run's own speed on resume. Do not change the mod.
+- Hard rules: visible information only for the policy; game speed may change, but milestone evaluations run at 1.0. A pause is not play, so mark any episode that contained a pause (for example `interrupted: true` and the paused seconds in the episode record) so results stay honest.
+
+## Scope
+May edit: `agent/input/controller.py`, `agent/input/watchdog.py`, `agent/input/quartz.py`, `scripts/run_agent.py`, `agent/env/combat.py` (episode record fields only), new tests under `tests/`.
+Must not touch: `mod/`, `agent/policy/`, `agent/macro/planner.py`, saves, the running game. Do not launch Hades or send input to it: the lead is running a live session.
+
+## Design (adjust with evidence if needed)
+1. A distinct exception or state for a human override (cursor drift, or Hades not frontmost), separate from the STOP file and SIGINT, which must still stop the run.
+2. On an override: release all held inputs, send speed 0.1 through the bridge, log an `interrupted` event, then wait. Resume when the HID idle time has been at least `--resume-idle-s` (default 20 s) and Hades can be refocused. Then reset the controller's expected cursor and the watchdog window, restore the speed, log `resumed` with the paused duration, and continue the same room. A STOP file seen while waiting ends the run as now.
+3. Repeated interruptions must not loop forever. Cap the total paused time per run (`--max-pause-minutes`, default 30), then stop cleanly as today.
+4. Applies to combat steps and to macro (non-combat) actions, in run_agent, eval_policy and train_ppo alike, because they share `_loop`. PPO must not learn from paused steps: exclude or truncate them, and say which you chose.
+
+## Acceptance criteria
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` passes. About 14 skips are expected in a worktree without runtime/.
+- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` is clean.
+- New tests with a fake backend and fake idle clock cover:
+  - drift, then wait, then resume in the same episode;
+  - a STOP file during the pause ends the run;
+  - the pause cap stops the run;
+  - speed 0.1 is sent and restored;
+  - the episode is marked interrupted;
+  - no input is sent while paused.
+- The report gives the result of the HID-idle check script.
+
+## Report
+(owner fills in: changes, verification, open issues, disagreements)
