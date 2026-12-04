@@ -23,17 +23,22 @@ what the screen shows.
 ## Source and lifetime
 
 - `Scripts/WeaponData.lua:6186–6227` defines Megaera's lightning sequence.
-  `Scripts/EnemyAI.lua:2462–2525` skips the randomly omitted slots, then
+  `Scripts/EnemyAI.lua:2462–2530` skips the randomly omitted slots, then
   fires at a temporary destination for each selected slot and destroys the
   destination. The bridge reads its position inside the existing
   `FireWeaponFromUnit` observer, before the game removes the target.
 - `Game/Weapons/EnemyWeapons.sjson:3520–3566` maps the allowlisted weapons to
   their projectiles. The native `OnWeaponFired` event provides the owner,
   weapon, volley and projectile name (see `Scripts/Combat.lua:90–110` and
-  `:2259–2313`). A position is exported only after the original call
-  succeeds, the weapon's volley advances and the matching event confirms
-  the expected projectile. Omitted slots and unsuccessful requests produce
-  no warning rows.
+  `:2259–2313`). A position is exported after the fire call returns
+  normally and the matching event confirms the expected projectile.
+  In the installed macOS build, `FireWeaponFromUnit` calls
+  `Weapon::RequestFire` (`Game.macOS` at `0x10032730d`). The queued
+  path stores the target and returns (`0x10025811f–0x1002581b8`).
+  `GunWeapon::Fire` advances the volley later (`0x1002394bd`).
+  The old bridge discarded queued requests before the event arrived.
+  Competing requests for one volley are dropped because the bridge
+  cannot determine which target the event confirms.
 - `Game/Projectiles/EnemyProjectiles.sjson:6983–7093` defines the stationary
   `HarpyLightning` projectile, its `FuryHellfirePreviewDecalDark` graphic,
   its 0.75 s fuse and its 300 × 150 strike radii. The same path covers
@@ -59,19 +64,17 @@ position and the known slot spacing. Verify that no row precedes a visible
 decal, appears at an omitted slot, or persists after detonation or a map
 load. During an uninterrupted volley, check the age progression against
 the 0.75 s fuse. Check `info.shots` if the clip shows decals and rows are
-missing. In that case, inspect the native fire callback's volley and the
-weapon property before and after the call in a log-only probe. The Lua
-fixtures exercise callback ordering and cleanup, and engine timing and
-coordinate agreement still need this live check.
+missing. Per-room counters in `info.groundWarningDiagnostics`
+show requests, queued returns, launch events and published rows by
+weapon, along with the reason for dropped requests or unmatched launches.
 
 Two further checks belong to the same session:
 
 - **First volley of each fight.** Confirm that the first lightning volley
   in each Meg fight (and each Alecto or Tisiphone fight, when available)
   produces rows. The weapon may still be unreadable when the first volley
-  fires, for example while AutoEquip is setting it up, and an unreadable
-  volley produces no rows by design. If the first volley is missing while
-  later ones are present, log the `Volley` property around that first call.
+  fires, for example while AutoEquip is setting it up. Check that the first
+  strike publishes when the gun first becomes readable on return.
 - **Drawn edge against the exported footprint.** On a few clip frames,
   measure the decal's visible edge around the exported centre and compare
   it with the 300 × 150 damage ellipse. Record the drawn radii and the
@@ -94,7 +97,7 @@ Two further checks belong to the same session:
 ## Bother grenade reticles
 
 The single-shot `GrenadierWeapon` request stages its target position. A
-successful original call, a matching volley increment and the native
+normal return from the original call and the matching native
 `GrenadierWeapon` projectile event publish one row with
 `kind = "GrenadierWeapon"`. Matching death retires the row. A two-second
 logging timeout bounds rows when the death coordinates differ or the event

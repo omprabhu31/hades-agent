@@ -72,6 +72,11 @@ end
 volleys, queuedFires = {}, {}
 function FireWeaponFromUnit(a)
   if a.Skip then return end
+  if fireDelivery == "queued" then
+    if not volleys[a.Weapon] and a.AutoEquip then volleys[a.Weapon] = 0 end
+    queuedFires[#queuedFires + 1] = { weapon = a.Weapon }
+    return
+  end
   volleys[a.Weapon] = (volleys[a.Weapon] or 0) + 1
   local owner = ActiveEnemies[a.Id] or CurrentRun.Hero
   if fireDelivery == "deferred" then
@@ -124,7 +129,10 @@ function TableLength(t) local n = 0 for _ in pairs(t) do n = n + 1 end return n 
 function IsEmpty(t) return next(t) == nil end
 function GetAngle(a) return 90 end
 function GetWeaponProperty(a)
-  if a.Property == "Volley" then return volleys[a.WeaponName] or 0 end
+  if a.Property == "Volley" then
+    if fireDelivery == "queued" then return volleys[a.WeaponName] end
+    return volleys[a.WeaponName] or 0
+  end
   return 2
 end
 function GetWeaponMaxAmmo(a) return 3 end
@@ -1265,7 +1273,8 @@ def test_ground_warning_omits_unfired_slots_and_unmatched_launches(lua):
       locs[53] = { X = 13, Y = 23 }
       -- 51 was an unused slot. 52 did not fire. Only 53 draws a decal.
       FireWeaponFromUnit({ Weapon = "HarpyLightning", Id = 7, DestinationId = 52, Skip = true })
-      FireEvent(fireEnemy, "HarpyLightning", 1, "HarpyLightning")
+      assert(#select(2, AgentBridge.Snapshot()).groundWarnings == 0)
+      _worldTime = 0.75  -- Expire the rejected request before the next attack.
       assert(#select(2, AgentBridge.Snapshot()).groundWarnings == 0)
       fireDelivery = "deferred"
       FireWeaponFromUnit({ Weapon = "HarpyLightning", Id = 7, DestinationId = 53 })
@@ -1277,6 +1286,60 @@ def test_ground_warning_omits_unfired_slots_and_unmatched_launches(lua):
     """)
     row, = lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings").values()
     assert (row.x, row.y) == (13, 23)
+
+
+@pytest.mark.parametrize("already_equipped", [False, True])
+def test_ground_warning_tracks_queued_gun_fire_after_target_is_destroyed(lua, already_equipped):
+    # EnemyAI.lua:2522-2530 creates a target, submits a fire request, then
+    # destroys the target. The native gun increments Volley on fire.
+    lua.globals().fireDelivery = "queued"
+    lua.globals().alreadyEquipped = already_equipped
+    lua.execute("""
+      _worldTime = 12
+      fireEnemy = ActiveEnemies[7]
+      fireEnemy.ObjectId = 7
+      local weapon = "HarpyLightning"
+      if alreadyEquipped then volleys[weapon] = 6 end
+      local before = volleys[weapon] or 0
+      locs[51] = { X = 123.44, Y = 456.74 }
+      FireWeaponFromUnit({ Weapon = weapon, Id = 7, DestinationId = 51, AutoEquip = true })
+      Destroy({ Id = 51 })
+      assert(volleys[weapon] == before)
+      assert(#select(2, AgentBridge.Snapshot()).groundWarnings == 0)
+      _worldTime = 12.02
+      volleys[weapon] = before + 1
+      FireEvent(fireEnemy, weapon, volleys[weapon], "HarpyLightning")
+      local o, i = AgentBridge.Snapshot()
+      AgentBridge.Emit("obs", { obs = o, info = i })
+    """)
+    data = messages(lua)[-1].data
+    assert "groundWarnings" not in data["obs"]
+    assert "groundWarningDiagnostics" not in data["obs"]
+    assert data["info"]["groundWarnings"] == [
+        {"kind": "HarpyLightning", "x": 123.4, "y": 456.7, "age": 0},
+    ]
+    assert data["info"]["groundWarningDiagnostics"]["HarpyLightning"] == {
+        "request": 1, "queuedOnReturn": 1, "launchEvent": 1, "published": 1,
+    }
+
+
+def test_ground_warning_drops_ambiguous_requests_for_one_queued_volley(lua):
+    lua.globals().fireDelivery = "queued"
+    lua.execute("""
+      fireEnemy = ActiveEnemies[7]
+      fireEnemy.ObjectId = 7
+      locs[51] = { X = 13, Y = 23 }
+      locs[52] = { X = 14, Y = 24 }
+      for _, id in ipairs({ 51, 52 }) do
+        FireWeaponFromUnit({ Weapon = "HarpyLightning", Id = 7, DestinationId = id, AutoEquip = true })
+        Destroy({ Id = id })
+      end
+      volleys.HarpyLightning = 1
+      FireEvent(fireEnemy, "HarpyLightning", 1, "HarpyLightning")
+    """)
+    info = lua.eval("select(2, AgentBridge.Snapshot())")
+    assert len(info.groundWarnings) == 0
+    assert info.groundWarningDiagnostics.HarpyLightning.ambiguousLaunch == 1
 
 
 def test_ground_warning_observer_leaves_fire_error_intact(lua):

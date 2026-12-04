@@ -122,10 +122,21 @@ local BotherWarningTimeout = 2.0
 -- earlier load of this file, reads the current tables at call time.
 AB.GroundWarnings = AB.GroundWarnings or { pending = {}, drawn = {} }
 
+local function countGroundWarning(weapon, stage)
+  local state = AB.GroundWarnings
+  state.diagnostics = state.diagnostics or {}
+  local counts = state.diagnostics[weapon] or {}
+  counts[stage] = (counts[stage] or 0) + 1
+  state.diagnostics[weapon] = counts
+end
+
 local function groundWarnings()
   local time, state = now(), AB.GroundWarnings
   for key, pending in pairs(state.pending) do
-    if time - pending.requested >= GroundWarningFuse then state.pending[key] = nil end
+    if time - pending.requested >= GroundWarningFuse then
+      countGroundWarning(pending.weapon, "requestExpired")
+      state.pending[key] = nil
+    end
   end
   local rows, keep = {}, {}
   for _, warning in ipairs(state.drawn) do
@@ -140,7 +151,7 @@ local function groundWarnings()
     end
   end
   state.drawn = keep
-  return rows
+  return rows, state.diagnostics
 end
 
 -- These map types spawn with the full graphic (Game/Obstacles/Gameplay.sjson).
@@ -842,7 +853,7 @@ function AB.Snapshot()
   -- Logging only until the live check confirms each row is on screen (the
   -- bridge has no camera check) and that the callback does not lag the decal
   -- (Codex review 050, P1 and P2). Then it moves to obs for the policy.
-  info.groundWarnings = groundWarnings()
+  info.groundWarnings, info.groundWarningDiagnostics = groundWarnings()
   AB.HeroLedger(info)
   return obs, info
 end
@@ -1372,29 +1383,47 @@ local function warningKey(owner, weapon, volley)
 end
 
 local function stageGroundWarning(args, kind)
-  if not args.Id or not liveId(args.DestinationId) then return end
-  local x, y = loc(args.DestinationId)
+  local weapon = args.Weapon
+  countGroundWarning(weapon, "request")
+  local x, y
+  if liveId(args.DestinationId) then x, y = loc(args.DestinationId) end
+  if not args.Id or type(x) ~= "number" or type(y) ~= "number" then
+    countGroundWarning(weapon, "missingDestination")
+    return
+  end
   local volley = weaponVolley(args)
-  if type(x) ~= "number" or type(y) ~= "number" or volley == nil then return end
-  local expected = volley + 1
-  local key = warningKey(args.Id, args.Weapon, expected)
-  local request = { key = key, kind = kind, owner = args.Id, volley = expected,
-                    x = x, y = y, requested = now() }
-  AB.GroundWarnings.pending[key] = request
+  -- ProcessAttackSlots can equip the gun as part of its first fire request.
+  if volley == nil and not args.AutoEquip then
+    countGroundWarning(weapon, "missingVolleyBefore")
+    return
+  end
+  local expected = (volley or 0) + 1
+  local key = warningKey(args.Id, weapon, expected)
+  local pending = AB.GroundWarnings.pending
+  if pending[key] and now() - pending[key].requested < GroundWarningFuse then
+    pending[key].ambiguous = true
+    countGroundWarning(weapon, "ambiguousRequest")
+    return
+  end
+  local request = { key = key, kind = kind, owner = args.Id, weapon = weapon,
+                    before = volley, volley = expected, x = x, y = y, requested = now() }
+  pending[key] = request
   return request
 end
 
 local function publishGroundWarning(request)
   local state = AB.GroundWarnings
-  if not request.fired or not request.accepted or state.pending[request.key] ~= request then return end
+  if request.ambiguous or not request.fired or not request.accepted
+    or state.pending[request.key] ~= request then return end
   state.pending[request.key] = nil
   request.drawn = request.fired
   state.drawn[#state.drawn + 1] = request
+  countGroundWarning(request.weapon, "published")
 end
 
 observe("FireWeaponFromUnit", function(args)
   -- ProcessAttackSlots calls here only for a selected slot, then destroys
-  -- the destination (EnemyAI.lua:2479-2525),
+  -- the destination (EnemyAI.lua:2479-2530),
   -- and a Bother can target the live hero. Copy the requested destination
   -- before fire, then require a matching native launch.
   local kind = GroundWarningWeapons[args.Weapon]
@@ -1412,10 +1441,15 @@ end, nil, function(context, ok, args)
     local warning = context.warning
     local pending = AB.GroundWarnings.pending
     if not warning or pending[warning.key] ~= warning then return end
-    if not ok or weaponVolley(args) ~= warning.volley then
+    local after = ok and weaponVolley(args) or nil
+    if not ok or (after ~= (warning.before or 0) and after ~= warning.volley) then
+      countGroundWarning(warning.weapon, not ok and "fireError" or "unexpectedVolleyAfter")
       pending[warning.key] = nil
       return
     end
+    -- FireWeaponFromUnit submits a native request. The gun can increment
+    -- Volley later, when it fires. Only the launch event confirms the strike.
+    countGroundWarning(warning.weapon, after == warning.volley and "advancedOnReturn" or "queuedOnReturn")
     warning.accepted = true
     publishGroundWarning(warning)
     return
@@ -1520,9 +1554,21 @@ OnWeaponFired{ function(triggerArgs)
     end
     local weapon, volley = triggerArgs.name, triggerArgs.Volley
     local kind = GroundWarningWeapons[weapon]
-    if kind and kind == triggerArgs.ProjectileName and type(volley) == "number" then
-      local warning = AB.GroundWarnings.pending[warningKey(owner.ObjectId, weapon, volley)]
-      if warning and not warning.fired and now() - warning.requested < GroundWarningFuse then
+    if kind then
+      countGroundWarning(weapon, "launchEvent")
+      local pending = AB.GroundWarnings.pending
+      local key = type(volley) == "number" and warningKey(owner.ObjectId, weapon, volley)
+      local warning = key and pending[key]
+      if kind ~= triggerArgs.ProjectileName then
+        countGroundWarning(weapon, "projectileMismatch")
+      elseif not key then
+        countGroundWarning(weapon, "missingEventVolley")
+      elseif not warning then
+        countGroundWarning(weapon, "noMatchingRequest")
+      elseif now() - warning.requested >= GroundWarningFuse or warning.ambiguous then
+        countGroundWarning(weapon, warning.ambiguous and "ambiguousLaunch" or "lateLaunch")
+        pending[key] = nil
+      elseif not warning.fired then
         warning.fired = now()
         publishGroundWarning(warning)
       end
@@ -1568,6 +1614,7 @@ if OnProjectileDeath ~= nil and not AB.GroundWarningDeathHook then
         if warning.owner == owner and warning.kind == args.name
           and math.abs(warning.x - args.LocationX) < 0.1 and math.abs(warning.y - args.LocationY) < 0.1 then
           table.remove(drawn, i)
+          countGroundWarning(warning.weapon, "projectileDeath")
           return
         end
       end
