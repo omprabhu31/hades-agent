@@ -37,11 +37,18 @@ what the screen shows.
   path stores the target and returns (`0x10025811f–0x1002581b8`).
   `GunWeapon::Fire` advances the volley later (`0x1002394bd`).
   The old bridge discarded queued requests before the event arrived.
-  When competing requests claim one volley, the bridge suppresses warning
-  rows for that attacker and weapon until 0.75 s of game time pass without
-  a new request or matching launch. This keeps later targets in the burst
-  from being paired with earlier launches. An auto-equipped gun can leave
-  its first volley unreadable until the launch.
+  The bridge keeps a FIFO per attacker and weapon until its launches
+  arrive or the room resets. Expected volleys advance with the queue.
+  To confirm overlapping requests, the launch must carry `TargetX` and
+  `TargetY` matching the head's copied destination. The installed build
+  populates those fields in the fire callback at
+  `Game.macOS:0x100253d85` and `0x100253dde`.
+  `Scripts/Powers.lua:41–42` also uses them as world coordinates.
+  The native volley advances only for successful shots, so a later target
+  can inherit the number of an omitted shot. A mismatch suppresses rows
+  until the queue drains or the room changes. The 0.75 s fuse applies
+  from launch, when the decal starts, and queue entries have no timer.
+  An auto-equipped gun can leave its first volley unreadable until launch.
 - `Game/Projectiles/EnemyProjectiles.sjson:6983–7093` defines the stationary
   `HarpyLightning` projectile, its `FuryHellfirePreviewDecalDark` graphic,
   its 0.75 s fuse and its 300 × 150 strike radii. The same path covers
@@ -67,9 +74,11 @@ position and the known slot spacing. Verify that no row precedes a visible
 decal, appears at an omitted slot, or persists after detonation or a map
 load. During an uninterrupted volley, check the age progression against
 the 0.75 s fuse. Check `info.shots` if the clip shows decals and rows are
-missing. Per-room counters in `info.groundWarningDiagnostics`
-show requests, queued returns, launch events and published rows by
-weapon, along with the reason for dropped requests or unmatched launches.
+missing. Per-room counters in `info.groundWarningDiagnostics` are keyed
+by attacker ID and weapon. Compare `queued`, `popped`, `published`,
+`desync` and `droppedByReset` to account for any missing rows. If overlaps
+are suppressed, check whether the fire callback supplied target coordinates
+and compare the launch positions with the clip.
 
 Two further checks belong to the same session:
 
