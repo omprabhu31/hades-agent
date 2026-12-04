@@ -413,43 +413,92 @@ function Sections.pickups(obs, info, run)
   local room = run.CurrentRoom
   local stock = room and room.Store and room.Store.SpawnedStoreItems
   local storeIds = {}
-  for _, item in pairs(stock or {}) do storeIds[item.ObjectId] = true end
+  local diagnostic
+  if room and (room.Store or room.ChosenRewardType == "Shop" or room.ChangeReward == "Shop"
+      or room.ForcedFirstReward == "Shop" or room.ForcedReward == "Shop") then
+    diagnostic = { items = {}, reward = room.ChangeReward or room.ChosenRewardType,
+                   labelsAtLoad = AB.WareLabelsAtLoad }
+    info.wares = diagnostic
+  end
+  for _, item in pairs(stock or {}) do
+    local row = { id = item.ObjectId, price = "pickup_not_seen" }
+    storeIds[item.ObjectId] = row
+    diagnostic.items[#diagnostic.items + 1] = row
+  end
   obs.wareLabels = true
   local hero = obs.hero or {}
-  local ok, canReadPrices = pcall(function()
+  local function priceGate()
     local camera = AB.WareCamera
-    return next(storeIds) ~= nil and AB.ExitingWareRoom ~= room
-      and type(LockCamera) == "function" and type(PanCamera) == "function"
-      and camera and camera.room == room and now() >= camera.settledAt
-      and not run.Hero.IsDead and obs.screen == "InGameUI"
-      and not next(ActiveScreens or {}) and IsInputAllowed({}) == true
-  end)
+    if next(storeIds) == nil then return "no_stock" end
+    if AB.ExitingWareRoom == room then return "leaving_room" end
+    if type(LockCamera) ~= "function" or type(PanCamera) ~= "function" then return "camera_api_missing" end
+    if not camera then return "camera_unobserved" end
+    if camera.room ~= room then return "camera_other_room" end
+    if not (now() >= camera.settledAt) then return "camera_settling" end
+    if run.Hero.IsDead then return "hero_dead" end
+    if obs.screen ~= "InGameUI" then return "world_screen_inactive" end
+    if next(ActiveScreens or {}) then return "overlay_open" end
+    local inputOk, allowed = pcall(IsInputAllowed, {})
+    if not inputOk then return "input_query_failed" end
+    if allowed ~= true then return "input_blocked_" .. type(allowed) end
+    return "ready"
+  end
+  local gate
+  if diagnostic then
+    local ok, status = pcall(priceGate)
+    gate = ok and status or "room_gate_query_failed"
+    diagnostic.gate = gate
+  end
 
   local function wareDetails(id, x, y, loot)
     -- BaseLoot uses a 140-unit interaction radius (Gameplay.sjson:176-207).
     -- Read the label only well inside that distance from the visible hero.
-    if (x - hero.x)^2 + (y - hero.y)^2 > 100^2 then return end
+    if hero.x == nil or hero.y == nil then return "hero_location_missing" end
+    if (x - hero.x)^2 + (y - hero.y)^2 > 100^2 then return "out_of_range" end
     local label = AB.WareLabels[id]
-    if not liveId(id) or not label or label.room ~= room
-      or (loot and loot ~= label.object) or label.object.Purchased or label.object.HealthCost then return end
+    if not liveId(id) then return "pickup_id_not_live" end
+    if not label then return "label_missing" end
+    if label.room ~= room then return "label_other_room" end
+    if loot and loot ~= label.object then return "label_object_mismatch" end
+    if label.object.Purchased then return "purchased" end
+    if label.object.HealthCost then return "health_cost" end
     local kind = label.object.Name
+    if not kind then return "icon_missing" end
     if kind == "BlindBoxLoot" then kind = "ware" end
     local prompts = (ScreenAnchors or {}).UsePrompts or {}
-    return WareIconNames[kind] or kind, label.cost, liveId(prompts[id])
+    local promptId = prompts[id]
+    local promptOk, prompt = pcall(liveId, promptId)
+    local promptStatus = "drawn"
+    if not promptOk then promptStatus = "query_failed"
+    elseif not promptId then promptStatus = "anchor_missing"
+    elseif not prompt then promptStatus = "anchor_not_live" end
+    return "shown", WareIconNames[kind] or kind, label.cost, promptOk and prompt, promptStatus
   end
 
   local function pickup(id, kind, name, loot)
+    local ware = storeIds[id]
     local x, y = loc(id)
-    if x == nil then return end
+    if x == nil then
+      if ware then ware.price = "pickup_location_missing" end
+      return
+    end
     local blocking = ActivatedObjects ~= nil and ActivatedObjects[id] ~= nil
     local cost, usePrompt
-    local ware = storeIds[id]
-    if loot and (loot.Purchased or (not ware and loot.Cost and loot.Cost > 0)) then return end
-    if ware and ok and canReadPrices then
-      local read, icon, price, prompt = pcall(wareDetails, id, x, y, loot)
-      if read and icon then kind, cost, usePrompt = icon, price, prompt end
+    if loot and loot.Purchased then
+      if ware then ware.price = "purchased" end
+      return
     end
-    items[#items + 1] = { id = id, kind = kind, name = name, ware = ware, cost = cost, usePrompt = usePrompt,
+    if loot and not ware and loot.Cost and loot.Cost > 0 then return end
+    if ware then
+      ware.price = gate
+      if gate == "ready" then
+        local read, status, icon, price, prompt, promptStatus = pcall(wareDetails, id, x, y, loot)
+        ware.price = read and status or "detail_query_failed"
+        ware.prompt = promptStatus
+        if read and icon then kind, cost, usePrompt = icon, price, prompt end
+      end
+    end
+    items[#items + 1] = { id = id, kind = kind, name = name, ware = ware and true, cost = cost, usePrompt = usePrompt,
                           x = round1(x), y = round1(y), blocking = blocking }
   end
 
@@ -966,7 +1015,20 @@ local function hook(name, kind, describe)
 end
 
 hook("StartNewRun", "run_start")
-hook("StartRoom", "room_start", function(run, room) return { room = room and room.Name } end)
+local function resetWare()
+  AB.WareLabels = {}
+  AB.WareLabelsAtLoad = nil
+  AB.WareCamera = nil
+end
+resetWare()
+observe("LoadMap", resetWare)
+observe("RestoreUnlockRoomExits", resetWare)
+hook("StartRoom", "room_start", function(run, room)
+  -- Shop stock is drawn during StartRoom, before its first presentation wait
+  -- and potentially before our own OnAnyLoad callback runs.
+  resetWare()
+  return { room = room and room.Name }
+end)
 hook("DoUnlockRoomExits", "room_cleared", function(run, room) return { room = room and room.Name } end)
 hook("KillEnemy", "enemy_killed", function(victim)
   if victim then
@@ -1057,7 +1119,6 @@ local function resetCues()
   AB.Petrified = nil
   AB.FountainReady, AB.DuoFrames, AB.ChaosTitles = {}, {}, {}
   AB.KeySubtitles, AB.UnlockLabels, AB.RerollLabels = {}, {}, {}
-  AB.WareLabels = {}
 end
 resetCues()
 
@@ -1219,6 +1280,7 @@ end)
 
 observe("DestroyTextBox", nil, function(_, args)
   if args.Id then AB.WareLabels[args.Id] = nil end
+  for _, id in pairs(args.Ids or {}) do AB.WareLabels[id] = nil end
 end)
 
 local function forgetDrawnId(id)
@@ -1629,6 +1691,14 @@ OnAnyLoad{ function(triggerArgs)
   AB.Fired, AB.Shots, AB.VisibleAttackers = {}, {}, {}  -- ids are per map
   AB.BeamFired = setmetatable({}, { __mode = "k" })
   resetCues()
+  -- RoomManager registers its load handler before this bridge. Preserve new
+  -- labels it already drew and count them for the shop diagnostics.
+  local labels = 0
+  local room = CurrentRun and CurrentRun.CurrentRoom
+  for _, label in pairs(AB.WareLabels) do
+    if label.room == room then labels = labels + 1 end
+  end
+  AB.WareLabelsAtLoad = labels
   resetLedger()
   AB.SpeedDirty = AB.Speed ~= 1.0  -- re-apply after every map load
   thread(AB.Loop, AB.Gen)
