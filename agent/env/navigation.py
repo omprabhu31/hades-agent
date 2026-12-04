@@ -581,6 +581,20 @@ class CombatApproach:
         if movement:
             self._trail.append(position)
 
+    def route_progress(self, position, enemy):
+        """Distance gained along the route that issued the previous pulse."""
+        if (not self._legs or self._last_move is None or self._route_key is None
+                or self._route_key[1] != (enemy.get("id"), enemy.get("name"))):
+            return None
+        _, _, mirror = self._route_key[0]
+        first = self._legs[0]
+        waypoint = first.takeoff or first.point
+        before = planner.transform(self._last_move[0], mirror)
+        after = planner.transform(position, mirror)
+        # The remaining legs are identical at both poses, so their lengths
+        # cancel. Use the current waypoint even on a detour away from the enemy.
+        return math.dist(before, waypoint) - math.dist(after, waypoint)
+
     def _fallback(self):
         self._legs = ()
         self._last_move = None
