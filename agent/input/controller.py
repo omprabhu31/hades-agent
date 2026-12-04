@@ -87,6 +87,10 @@ class InputStopped(RuntimeError):
     """Input stopped because the game or the user took control away."""
 
 
+class InputOverride(InputStopped):
+    """A human interruption that a live runner can recover from."""
+
+
 class Backend(Protocol):
     def window_bounds(self) -> Bounds: ...
     def cursor_position(self) -> Point: ...
@@ -223,16 +227,26 @@ class Controller:
         """
         self._check_safety()
 
-    def _check_safety(self) -> tuple[Bounds, Point]:
+    def check_stop(self) -> None:
+        """Check terminal requests without inspecting focus or cursor drift."""
         if self._stop_reason is not None:
             raise InputStopped(self._stop_reason)
         if self._stop_file.exists():
             raise InputStopped(f"Stop file present: {self._stop_file}")
+
+    def reset_cursor(self) -> None:
+        """Accept the current cursor and allow the next action to aim afresh."""
+        self.check_stop()
+        self._expected_cursor = self._backend.cursor_position()
+        self._last_aim = None
+
+    def _check_safety(self) -> tuple[Bounds, Point]:
+        self.check_stop()
         cursor = self._backend.cursor_position()
         if self._expected_cursor is None:
             self._expected_cursor = cursor
         elif math.dist(cursor, self._expected_cursor) > self._override_threshold:
-            raise InputStopped("Mouse override: the cursor moved away from the controller position")
+            raise InputOverride("Mouse override: the cursor moved away from the controller position")
         return self._backend.window_bounds(), cursor
 
     def _press(self, binding: Binding, bounds: Bounds, cursor: Point) -> None:
@@ -259,7 +273,7 @@ class Controller:
         raise error
 
     def _release_after_error(self, error: BaseException) -> None:
-        if isinstance(error, InputStopped):
+        if isinstance(error, InputStopped) and not isinstance(error, InputOverride):
             self._stop_reason = str(error)
         try:
             self.release_all()

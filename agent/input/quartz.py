@@ -3,12 +3,22 @@
 import math
 import time
 
-from .controller import Bounds, InputStopped, MouseButton, Point
+from .controller import Bounds, InputOverride, InputStopped, MouseButton, Point
 from .timing import wait
 
 
 class GameWindowNotFound(InputStopped):
     """There is no visible Hades window to control."""
+
+
+class FocusUnavailable(InputStopped):
+    """Hades could not become frontmost because another app still has focus."""
+
+
+def hid_idle_seconds() -> float:
+    import Quartz as q
+
+    return q.CGEventSourceSecondsSinceLastEventType(q.kCGEventSourceStateHIDSystemState, q.kCGAnyInputEventType)
 
 
 def _bounds(info) -> Bounds:
@@ -48,7 +58,7 @@ def find_game_window() -> tuple[int, Bounds]:
     return info["kCGWindowNumber"], _bounds(info)
 
 
-def focus_game(force: bool = False) -> tuple[int, Bounds]:
+def focus_game(force: bool = False, *, check_stop=None) -> tuple[int, Bounds]:
     """Activate Hades and wait for macOS to report it as frontmost.
 
     With `force`, activation is requested even when Hades is already
@@ -68,24 +78,38 @@ def focus_game(force: bool = False) -> tuple[int, Bounds]:
         return front is not None and front.processIdentifier() == pid
 
     if force or not is_front():
+        if check_stop is not None:
+            check_stop()
         app.activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
-        time.sleep(0.2)
+        for _ in range(4):
+            if check_stop is not None:
+                check_stop()
+            time.sleep(0.05)
     if not is_front():
         # Recent macOS ignores activation requests from background processes;
         # System Events (Accessibility) can still raise the game.
         import subprocess
-        try:
-            subprocess.run(
-                ["osascript", "-e",
-                 f'tell application "System Events" to set frontmost of '
-                 f'(first process whose unix id is {int(pid)}) to true'],
-                capture_output=True, timeout=5,
-            )
-        except subprocess.TimeoutExpired as e:
-            raise InputStopped("System Events did not respond while raising Hades.") from e
+        if check_stop is not None:
+            check_stop()
+        command = ["osascript", "-e", f'tell application "System Events" to set frontmost of '
+                   f'(first process whose unix id is {int(pid)}) to true']
+        with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:
+            activation_deadline = time.monotonic() + 5.0
+            try:
+                while process.poll() is None:
+                    if check_stop is not None:
+                        check_stop()
+                    if time.monotonic() >= activation_deadline:
+                        raise InputStopped("System Events did not respond while raising Hades.")
+                    time.sleep(0.05)
+            finally:
+                if process.poll() is None:
+                    process.kill()
     # Switching Spaces takes longer than a plain activation.
     deadline = time.monotonic() + 3.0
     while time.monotonic() < deadline:
+        if check_stop is not None:
+            check_stop()
         frontmost = workspace.frontmostApplication()
         if frontmost is not None and frontmost.processIdentifier() == pid:
             try:
@@ -95,7 +119,12 @@ def focus_game(force: bool = False) -> tuple[int, Bounds]:
                 continue
             return info["kCGWindowNumber"], _bounds(info)
         time.sleep(0.02)
-    raise InputStopped("Could not bring Hades to the foreground.")
+    if check_stop is not None:
+        check_stop()
+    if is_front():
+        return find_game_window()  # Propagate a missing window after allowing time to switch Spaces.
+    _find_game_window(on_screen_only=False)  # Distinguish lost focus from a closed game.
+    raise FocusUnavailable("Could not bring Hades to the foreground.")
 
 
 class QuartzBackend:
@@ -133,7 +162,7 @@ class QuartzBackend:
     def window_bounds(self) -> Bounds:
         frontmost = self._workspace.frontmostApplication()
         if frontmost is None or frontmost.processIdentifier() != self._pid:
-            raise InputStopped("Hades is no longer the foreground application.")
+            raise InputOverride("Hades is no longer the foreground application.")
         return _bounds(self._window_info())
 
     def cursor_position(self) -> Point:
@@ -161,7 +190,7 @@ class QuartzBackend:
         deadline = time.monotonic() + 0.05
         while math.dist(self.cursor_position(), point) > 2.0:
             if time.monotonic() >= deadline:
-                raise InputStopped("Cursor did not reach the requested point in the Hades window.")
+                raise InputOverride("Cursor did not reach the requested point in the Hades window.")
             # Spins: other keys may be held while the cursor moves, and a
             # sleep then wakes late and extends them (review).
             wait(0.002, sleep=time.sleep)

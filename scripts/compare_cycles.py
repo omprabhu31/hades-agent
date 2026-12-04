@@ -12,7 +12,7 @@ import json
 import sys
 from collections import defaultdict
 
-from agent.runs import RUNS
+from agent.runs import RUNS, episode_input_lost, episode_interrupted
 
 
 def load_groups():
@@ -35,14 +35,19 @@ def load_groups():
 
 
 def summarise(eps):
-    core = [e for e in eps if e["room"] != "RoomOpening"]
-    if not core:
+    scored = [e for e in eps if not (episode_input_lost(e) or episode_interrupted(e))]
+    interrupted = sum(episode_interrupted(e) for e in eps)
+    core = [e for e in scored if e["room"] != "RoomOpening"]
+    if not core and not interrupted:
         return None
-    mean = lambda k: round(sum(e[k] or 0 for e in core) / len(core), 2)
-    return {"episodes": len(eps), "combat_rooms": len(core),
-            "clear_rate": round(sum(e["outcome"] == "cleared" for e in core) / len(core), 3),
+
+    def mean(key):
+        return round(sum(e[key] or 0 for e in core) / len(core), 2) if core else None
+
+    return {"episodes": len(eps), "interrupted": interrupted, "combat_rooms": len(core),
+            "clear_rate": round(sum(e["outcome"] == "cleared" for e in core) / len(core), 3) if core else None,
             "damage_taken_per_room": mean("damage_taken"), "damage_dealt_per_room": mean("damage_dealt"),
-            "kills_per_room": mean("kills"), "death_depths": [e["depth"] for e in eps if e["outcome"] == "dead"],
+            "kills_per_room": mean("kills"), "death_depths": [e["depth"] for e in scored if e["outcome"] == "dead"],
             "speeds": sorted({e["_speed"] for e in eps if e["_speed"] is not None})}
 
 
@@ -52,11 +57,15 @@ def main():
     out = {g: summarise(groups[g]) for g in wanted if g in groups}
     out = {g: s for g, s in out.items() if s}
     (RUNS / "cycles.json").write_text(json.dumps(out, indent=1))
-    head = f"{'group':30s} {'speed':6s} {'rooms':>5s} {'clear':>6s} {'taken':>6s} {'dealt':>6s} {'kills':>6s}  deaths at depth"
+    head = (f"{'group':30s} {'speed':6s} {'rooms':>5s} {'interrupts':>10s} "
+            f"{'clear':>6s} {'taken':>6s} {'dealt':>6s} {'kills':>6s}  deaths at depth")
     print(head)
     for g, s in out.items():
-        print(f"{g:30s} {','.join(map(str, s['speeds'])):6s} {s['combat_rooms']:5d} {s['clear_rate']:6.2f} "
-              f"{s['damage_taken_per_room']:6.1f} {s['damage_dealt_per_room']:6.0f} {s['kills_per_room']:6.1f}  {s['death_depths']}")
+        stats = (f"{s['clear_rate']:6.2f} {s['damage_taken_per_room']:6.1f} "
+                 f"{s['damage_dealt_per_room']:6.0f} {s['kills_per_room']:6.1f}"
+                 if s["combat_rooms"] else "      -      -      -      -")
+        print(f"{g:30s} {','.join(map(str, s['speeds'])):6s} {s['combat_rooms']:5d} "
+              f"{s['interrupted']:10d} {stats}  {s['death_depths']}")
 
 
 if __name__ == "__main__":

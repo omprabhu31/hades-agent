@@ -1,0 +1,371 @@
+import json
+import signal
+from types import SimpleNamespace
+
+import pytest
+
+from agent import runs
+from agent.input import Action, Bounds, Controller, FakeBackend, InputStopped
+from agent.input.controller import InputOverride
+from agent.input.quartz import FocusUnavailable, GameWindowNotFound
+from agent.learn import live
+from scripts import compare_cycles, eval_policy, run_agent, train_ppo
+
+
+class Clock:
+    now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class SpeedBridge:
+    def __init__(self, slow_timeout=False, restore_timeout=False):
+        self.speeds = []
+        self.slow_timeout = slow_timeout
+        self.restore_timeout = restore_timeout
+
+    def command(self, name, *, value, timeout, check_stop):
+        assert name == "speed"
+        assert timeout > 0
+        check_stop()
+        self.speeds.append(value)
+        if (self.slow_timeout and value == 0.1) or (self.restore_timeout and value != 0.1):
+            raise TimeoutError("no ack for speed")
+
+
+@pytest.fixture
+def rig(monkeypatch, tmp_path):
+    backend = FakeBackend(Bounds(0, 0, 200, 200))
+    stop = tmp_path / "STOP"
+    controller = Controller(backend, stop_file=stop)
+    args = SimpleNamespace(speed=1.0, resume_idle_s=0.3, max_pause_minutes=0.02)
+    clock = Clock()
+    events = []
+    cleanup = {}
+    monkeypatch.setattr(run_agent, "time", clock)
+    monkeypatch.setattr(run_agent, "hid_idle_seconds", clock.monotonic)
+    monkeypatch.setattr(run_agent, "running_game_pids", lambda: [1])
+
+    def refocus(check_stop):
+        check_stop()
+        events.append("refocus")
+        return {}
+
+    def make(bridge):
+        watchdog = SimpleNamespace(reset=lambda: events.append("watchdog reset"))
+        return run_agent.InterruptionPause(args, controller, bridge, refocus, watchdog,
+                                           lambda event, **_: events.append(event), cleanup)
+
+    return SimpleNamespace(backend=backend, stop=stop, controller=controller, args=args, clock=clock,
+                           events=events, cleanup=cleanup, make=make)
+
+
+def test_drift_releases_input_without_sending_more_until_resume(rig, monkeypatch):
+    bridge = SpeedBridge(slow_timeout=True)
+    pause = rig.make(bridge)
+    backend = rig.backend
+    with rig.controller as c:
+        c.apply(Action("up"))
+        backend.cursor = (10, 10)
+        with pytest.raises(InputOverride) as override:
+            c.apply(Action("right"))
+        expected = [("key_down", 0x0D), ("key_up", 0x0D)]
+        assert backend.events == expected
+
+        def idle():
+            assert backend.events == expected
+            return rig.clock.now
+
+        monkeypatch.setattr(run_agent, "hid_idle_seconds", idle)
+        assert pause.wait(override.value) >= 0.3
+        assert backend.events == expected
+        c.apply(Action("right"))
+        assert backend.events[-1] == ("key_down", 0x02)
+
+    assert bridge.speeds == [0.1, 1.0]
+    assert rig.events == ["interrupted", "pause_speed_unacknowledged", "refocus", "watchdog reset", "resumed"]
+
+
+def test_stop_file_during_pause(rig, monkeypatch):
+    bridge = SpeedBridge()
+
+    def idle():
+        rig.stop.touch()
+        return 0.0
+
+    monkeypatch.setattr(run_agent, "hid_idle_seconds", idle)
+    with pytest.raises(InputStopped, match="Stop file"):
+        rig.make(bridge).wait(InputOverride("foreground"))
+    assert bridge.speeds == [0.1]
+    assert rig.backend.events == []
+    assert rig.events == ["interrupted", "pause_stopped"]
+
+
+def test_pause_cap_is_cumulative(rig, monkeypatch):
+    bridge = SpeedBridge()
+    pause = rig.make(bridge)
+    pause.wait(InputOverride("foreground"))
+    monkeypatch.setattr(run_agent, "hid_idle_seconds", lambda: 0.0)
+    with pytest.raises(run_agent.PauseStopped, match="time limit"):
+        pause.wait(InputOverride("foreground"))
+    assert pause.total_s == pytest.approx(rig.args.max_pause_minutes * 60)
+    assert bridge.speeds == [0.1, 1.0, 0.1]
+    assert rig.backend.events == []
+
+
+def test_sigint_during_pause(rig, monkeypatch):
+    bridge = SpeedBridge()
+
+    def idle():
+        signal.raise_signal(signal.SIGINT)
+
+    monkeypatch.setattr(run_agent, "hid_idle_seconds", idle)
+    with rig.controller, pytest.raises(KeyboardInterrupt, match="SIGINT"):
+        rig.make(bridge).wait(InputOverride("foreground"))
+    assert bridge.speeds == [0.1]
+    assert rig.backend.events == []
+    assert rig.events[-1] == "pause_stopped"
+
+
+def test_quartz_focus_loss_is_an_override():
+    from agent.input.quartz import QuartzBackend
+
+    backend = QuartzBackend.__new__(QuartzBackend)
+    backend._workspace = SimpleNamespace(frontmostApplication=lambda: None)
+    with pytest.raises(InputOverride, match="foreground"):
+        backend.window_bounds()
+
+
+def test_missing_restore_ack_stops_before_resuming(rig):
+    bridge = SpeedBridge(restore_timeout=True)
+    with pytest.raises(run_agent.PauseStopped, match="restored game speed"):
+        rig.make(bridge).wait(InputOverride("foreground"))
+    assert bridge.speeds == [0.1, 1.0]
+    assert rig.backend.events == []
+    assert rig.cleanup["pause_speed_pending"]
+    assert rig.events[-1] == "pause_stopped"
+
+
+@pytest.mark.parametrize("ends_during_pause", [False, True])
+def test_combat_resumes_same_record_and_skips_training_callback(rig, monkeypatch, tmp_path, ends_during_pause):
+    class Bridge(SpeedBridge):
+        latest_obs = SimpleNamespace(frame=1, data={})
+
+        def policy_obs(self):
+            combat = not records and not (ends_during_pause and self.speeds == [0.1, 1.0])
+            return {"room": {"name": "A_Combat01", "depth": 1, "combat": combat}}
+
+    class Env:
+        def reset(self, *, seed):
+            seeds.append(seed)
+            return object(), {"raw_obs": {}}
+
+    class Recorder:
+        dir = tmp_path
+
+        def start_episode(self, index):
+            started.append(index)
+
+        def end_episode(self, record):
+            records.append(record)
+
+        def __getattr__(self, name):
+            return lambda *args: None
+
+    started, records, seeds, updates = [], [], [], []
+    bridge = Bridge()
+    controller = rig.controller
+    backend = rig.backend
+    backend.retarget = lambda wid: None
+    monkeypatch.setattr(run_agent, "Controller", lambda backend: controller)
+    monkeypatch.setattr(run_agent, "QuartzBackend", lambda wid: backend)
+    monkeypatch.setattr(run_agent, "focus_game", lambda **kwargs: (1, backend.bounds))
+    monkeypatch.setattr(run_agent, "running_game_pids", lambda: [1] if not records else [])
+    monkeypatch.setattr(run_agent, "HadesCombatEnv", lambda *args, **kwargs: Env())
+    monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(new_visit=lambda: None))
+    monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
+    vars(rig.args).update(max_minutes=1, max_episodes=0, rooms=1, seed=0)
+
+    def episode_fn(*_):
+        if len(seeds) == 1:
+            controller.apply(Action("up"))
+            backend.cursor = (10, 10)
+            controller.apply(Action("right"))
+        controller.apply(Action("right"))
+        return {"outcome": "cleared", "raw_obs": {}}, 2.0, 1
+
+    assert run_agent._loop(rig.args, bridge, Recorder(), None, episode_fn, lambda *a: updates.append(a)) == 0
+    assert seeds == ([1] if ends_during_pause else [1, 1])
+    assert started == [1]
+    assert len(records) == 1
+    assert records[0]["outcome"] == ("interrupted" if ends_during_pause else "cleared")
+    assert records[0]["interrupted"] is True
+    assert records[0]["paused_seconds"] >= 0.3
+    assert records[0]["return"] is None
+    assert updates == []
+    assert bridge.speeds == [0.1, 1.0]
+
+
+@pytest.mark.parametrize("entrypoint", [eval_policy, train_ppo])
+def test_learned_entrypoints_forward_pause_flags(entrypoint, monkeypatch):
+    monkeypatch.setattr(entrypoint, "resolve_device", lambda _: "cpu")
+    monkeypatch.setattr(entrypoint, "checkpoint_reference", lambda _: {})
+    monkeypatch.setattr(entrypoint, "seed_training", lambda _: None)
+    policy = SimpleNamespace(config=run_agent.HeuristicConfig())
+    monkeypatch.setattr(entrypoint, "load_checkpoint", lambda *_: (policy, None))
+    if entrypoint is train_ppo:
+        monkeypatch.setattr(entrypoint, "PPOTrainer", lambda *_, **__: None)
+    monkeypatch.setattr(live, "running_game_pids", lambda: [1])
+    monkeypatch.setattr(live, "require_training_slot", lambda _: None)
+    monkeypatch.setattr(live.shutil, "copytree", lambda *_: None)
+    forwarded = []
+    monkeypatch.setattr(run_agent, "main", lambda argv, **_: forwarded.extend(argv) or 0)
+
+    assert entrypoint.main(["test.pt", "--resume-idle-s", "7", "--max-pause-minutes", "2"]) == 0
+    assert forwarded[forwarded.index("--resume-idle-s") + 1] == "7.0"
+    assert forwarded[forwarded.index("--max-pause-minutes") + 1] == "2.0"
+
+
+def test_game_quits_while_waiting_for_idle(rig, monkeypatch):
+    bridge = SpeedBridge()
+    pause = rig.make(bridge)
+    monkeypatch.setattr(run_agent, "running_game_pids", lambda: [1] if rig.clock.now < 0.15 else [])
+    with pytest.raises(run_agent.PauseStopped, match="Hades exited"):
+        pause.wait(InputOverride("foreground"))
+    assert pause.total_s <= 0.3 + 1e-9
+    assert bridge.speeds == [0.1]
+    assert rig.events == ["interrupted", "pause_stopped"]
+
+
+@pytest.mark.parametrize("error", [GameWindowNotFound("window gone"), run_agent.PauseStopped("cap"),
+                                   InputStopped("STOP"), KeyboardInterrupt()])
+def test_terminal_refocus_error_propagates_without_retry(rig, error):
+    pause = rig.make(SpeedBridge())
+
+    def refocus(check):
+        raise error
+
+    pause.refocus = refocus
+    with pytest.raises(type(error)) as actual:
+        pause.wait(InputOverride("foreground"))
+    assert actual.value is error
+    assert pause.total_s == pytest.approx(0.3)
+
+
+@pytest.mark.parametrize("activity_during_focus", [False, True])
+def test_hid_activity_during_or_just_after_refocus_delays_resume(rig, monkeypatch, activity_during_focus):
+    bridge = SpeedBridge()
+    pause = rig.make(bridge)
+    last_activity = 0.0
+    attempts = []
+    monkeypatch.setattr(run_agent, "hid_idle_seconds", lambda: rig.clock.now - last_activity)
+
+    def refocus(check):
+        nonlocal last_activity
+        check()
+        attempts.append(rig.clock.now)
+        assert bridge.speeds == [0.1]
+        if len(attempts) == 1:
+            last_activity = rig.clock.now
+            if activity_during_focus:
+                check()
+                pytest.fail("refocus must be interrupted when HID idleness drops")
+        return {}
+
+    pause.refocus = refocus
+    pause.wait(InputOverride("foreground"))
+    assert len(attempts) == 2
+    assert attempts[1] - attempts[0] >= rig.args.resume_idle_s
+    assert bridge.speeds == [0.1, 1.0]
+
+
+def test_focus_unavailable_can_be_retried(rig):
+    pause = rig.make(SpeedBridge())
+    refocus = pause.refocus
+
+    def temporarily_unavailable(check):
+        pause.refocus = refocus
+        raise FocusUnavailable("another app still has focus")
+
+    pause.refocus = temporarily_unavailable
+    assert pause.wait(InputOverride("foreground")) == pytest.approx(0.4)
+    assert rig.events == ["interrupted", "refocus", "watchdog reset", "resumed"]
+
+
+def test_run_recorder_and_cycle_summary_exclude_interrupted_and_input_lost(monkeypatch, tmp_path):
+    monkeypatch.setattr(runs, "RUNS", tmp_path)
+    monkeypatch.setattr(runs, "GAME_RES", tmp_path / "game")
+    recorder = runs.RunRecorder("summary", {}, {}, 0, None, clips=False)
+    sample = {"room": "A_Combat01", "depth": 1, "return": 2, "damage_taken": 3,
+              "damage_dealt": 8, "kills": 2, "game_seconds": 9, "_speed": 1.0}
+    recorder.end_episode({**sample, "outcome": "cleared"})
+    recorder.end_episode({**sample, "outcome": "dead", "depth": 2})
+    recorder.end_episode({**sample, "outcome": "cleared", "interrupted": True, "return": 99,
+                          "damage_taken": 99, "damage_dealt": 99, "kills": 99, "game_seconds": 99})
+    recorder.end_episode({"room": "A_Combat01", "outcome": "interrupted", "_speed": 1.0})
+    recorder.end_episode({**sample, "outcome": "dead", "depth": 8, "input_lost": True})
+    summary = json.loads((recorder.dir / "summary.json").read_text())
+    assert summary["episodes"] == 5
+    assert summary["interrupted"] == 2
+    assert summary["input_lost"] == 1
+    assert summary["cleared"] == summary["deaths"] == 1
+    assert summary["clear_rate"] == 0.5
+    for key in ("return", "damage_taken", "damage_dealt", "kills", "game_seconds"):
+        assert summary[f"mean_{key}"] == sample[key]
+
+    cycle = compare_cycles.summarise(recorder.episodes)
+    assert cycle["episodes"] == 5
+    assert cycle["interrupted"] == cycle["combat_rooms"] == 2
+    assert cycle["clear_rate"] == 0.5
+    assert cycle["death_depths"] == [2]
+    assert cycle["damage_dealt_per_room"] == 8
+    assert cycle["kills_per_room"] == 2
+    interrupted_only = compare_cycles.summarise([recorder.episodes[3]])
+    assert interrupted_only["interrupted"] == 1
+    assert interrupted_only["clear_rate"] is None
+
+
+def test_macro_replans_from_new_screen_after_pause(rig, monkeypatch, tmp_path):
+    class Bridge(SpeedBridge):
+        latest_obs = SimpleNamespace(frame=1, data={})
+
+        def policy_obs(self):
+            screens = ["Dialog"] if not self.speeds else ["Store"]
+            return {"room": {"name": "A_Combat01", "depth": 1, "combat": False}, "screens": screens}
+
+    bridge = Bridge()
+    actions = []
+    backend = rig.backend
+    backend.retarget = lambda wid: None
+
+    def click_dialog(*_):
+        actions.append("dialog")
+        backend.cursor = (10, 10)
+        rig.controller.apply(Action(aim=(0.9, 0.9)))
+
+    def close_shop():
+        actions.append("shop")
+        assert bridge.speeds == [0.1, 1.0]
+        rig.controller.tap("escape", hold_s=0)
+
+    monkeypatch.setattr(run_agent, "Controller", lambda backend: rig.controller)
+    monkeypatch.setattr(run_agent, "QuartzBackend", lambda wid: backend)
+    monkeypatch.setattr(run_agent, "focus_game", lambda **kwargs: (1, backend.bounds))
+    monkeypatch.setattr(run_agent, "running_game_pids", lambda: [] if actions == ["dialog", "shop"] else [1])
+    monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_agent, "HadesCombatEnv", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
+        new_visit=lambda: None, click_ui=click_dialog, close_screen=close_shop))
+    rec = SimpleNamespace(dir=tmp_path, start_capture=lambda: None, poll=lambda: None, start_visit=lambda _: None)
+    vars(rig.args).update(max_minutes=1, max_episodes=0, rooms=1, seed=0)
+
+    assert run_agent._loop(rig.args, bridge, rec, None, None, None) == 0
+    assert actions == ["dialog", "shop"]
+    assert backend.events == [("key_down", 0x35), ("key_up", 0x35)]
+    events = [json.loads(line) for line in (tmp_path / "inputs.jsonl").read_text().splitlines()]
+    assert [event["event"] for event in events] == ["interrupted", "resumed"]
+    assert all(event["room"] == "A_Combat01" for event in events)

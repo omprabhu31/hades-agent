@@ -35,4 +35,10 @@ Must not touch: `mod/`, `agent/policy/`, `agent/macro/planner.py`, saves, the ru
 - The report gives the result of the HID-idle check script.
 
 ## Report
-(owner fills in: changes, verification, open issues, disagreements)
+
+- Implemented on `fix/054-interruption-pause` in `caee4af`. The shared runner releases inputs, requests speed 0.1, waits for HID idleness, refocuses Hades and requires the original speed acknowledgement before resuming. The two pause flags are available in the heuristic, evaluation and PPO CLIs.
+- Round 1 fixes distinguish a transient focus failure from a missing window or a terminal stop. Process checks detect a game exit during a pause. New HID activity cancels an activation attempt and the runner waits again. The normal loop exit explicitly releases all inputs without a focus or cursor check.
+- Macro play replans from the latest observation. Combat keeps its episode and clip and starts from a fresh observation when the room is still active. PPO discards the whole interrupted episode. The run and cycle summaries count interruptions and exclude them from scored metrics.
+- Offline regression tests cover process exit, terminal and retryable refocus errors, HID activity during and immediately after refocus, macro replanning, a fight ending during a pause, and the recorded summary and cycle metrics.
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` reported 1,019 passed and 14 skipped in 15.21 seconds. `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` exited cleanly.
+- HID-idle probe **not run (game running)**. Synthetic HID idle behaviour and live recovery remain unverified. After Hades closes, run `PYTHONPATH=. /opt/miniconda3/bin/conda run -n hades python tests/probe_hid_idle.py`. The script checks that `Game.macOS` is absent before posting either cursor move.
