@@ -26,7 +26,7 @@ from agent.bridge import LogTailBridge, running_game_pids
 from agent.env import CombatConfig, HadesCombatEnv, RewardConfig
 from agent.input import Action, Controller
 from agent.input.controller import InputOverride, InputStopped
-from agent.input.quartz import QuartzBackend, focus_game, hid_idle_seconds
+from agent.input.quartz import FocusUnavailable, GameWindowNotFound, QuartzBackend, focus_game, hid_idle_seconds
 from agent.input.watchdog import CombatInputWatchdog
 from agent.macro import planner
 from agent.macro.driver import Macro, collectable_pickups, is_ware
@@ -237,7 +237,7 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
         # and report it as such (review: it escaped as an exception).
         print("room clip broken:", e, flush=True)
         status = CLIP_FAILED
-    except PauseStopped as e:
+    except (PauseStopped, GameWindowNotFound) as e:
         print(e, flush=True)
         status = INPUT_LOST
     finally:
@@ -255,7 +255,8 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
             finally:
                 if a.speed != 1.0 or walking.get("pause_speed_pending"):
                     try:
-                        bridge.command("speed", value=1.0, timeout=5.0)
+                        if running_game_pids():
+                            bridge.command("speed", value=1.0, timeout=5.0)
                     except Exception as e:  # game may already be gone
                         print("could not restore speed 1.0:", e, flush=True)
     broken = rec.broken_episode_clips() if rec.require_clips else []
@@ -308,7 +309,11 @@ def _refocus(backend, env, macro, check_stop=None) -> dict:
 
 
 class PauseStopped(InputStopped):
-    """The interruption budget expired or the run speed could not be restored."""
+    """The game exited, the pause budget expired or the run speed was not confirmed."""
+
+
+class HumanActivityResumed(RuntimeError):
+    """HID activity resumed during an activation attempt."""
 
 
 class InterruptionPause:
@@ -330,13 +335,25 @@ class InterruptionPause:
         deadline = started + self.limit_s - self.total_s
         self.count += 1
         self.log("interrupted", reason=str(reason), **context)
+        next_game_check = started
 
         def remaining():
+            nonlocal next_game_check
             self.controller.check_stop()
-            left = deadline - time.monotonic()
+            now = time.monotonic()
+            if now >= next_game_check:
+                if not running_game_pids():
+                    raise PauseStopped("Hades exited during an interruption")
+                next_game_check = now + 0.25
+            left = deadline - now
             if left <= 0:
                 raise PauseStopped("Total interruption time limit reached")
             return left
+
+        def check_activation():
+            remaining()
+            if hid_idle_seconds() < self.idle_s:
+                raise HumanActivityResumed
 
         try:
             self.controller.release_all()
@@ -351,15 +368,12 @@ class InterruptionPause:
                 remaining()
                 if time.monotonic() - started >= self.idle_s and hid_idle_seconds() >= self.idle_s:
                     try:
-                        target = self.refocus(remaining)
-                    except InputStopped:
-                        # Another app may still be holding focus. Retry within
-                        # the same pause budget.
+                        target = self.refocus(check_activation)
+                        check_activation()
+                    except (FocusUnavailable, HumanActivityResumed):
                         pass
                     else:
-                        remaining()
-                        if hid_idle_seconds() >= self.idle_s:
-                            break
+                        break
                 time.sleep(min(0.1, remaining()))
             self.controller.reset_cursor()
             self.watchdog.reset()
@@ -902,6 +916,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 # macro input that may now target a different menu or room.
                 pause_for_override(error, room=visit_room[0] if visit_room else None)
 
+        c.release_all()  # Neutral input without a fresh focus or cursor check on exit.
     print("done; rooms left", rooms_left, "episodes", episode, flush=True)
     return 0
 

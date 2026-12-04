@@ -205,6 +205,14 @@ class SegmentCapture:
         return False
 
 
+def episode_interrupted(episode: dict) -> bool:
+    return episode.get("interrupted") is True or episode.get("outcome") == "interrupted"
+
+
+def episode_input_lost(episode: dict) -> bool:
+    return bool(episode.get("input_lost")) or episode.get("outcome") == "input_lost"
+
+
 class RunRecorder:
     def __init__(self, name: str, args: dict, configs: dict, seed: int, bridge_log: str | None,
                  clips: bool = True) -> None:
@@ -449,9 +457,7 @@ class RunRecorder:
         self.write_summary()
 
     def write_summary(self) -> None:
-        # An episode cut short by lost input (run_agent INPUT_LOST) says
-        # nothing about the policy, so it is counted but not scored.
-        eps = [e for e in self.episodes if not (e.get("input_lost") or e.get("outcome") == "input_lost")]
+        eps = [e for e in self.episodes if not (episode_input_lost(e) or episode_interrupted(e))]
         n = len(eps)
 
         def mean(key):
@@ -459,7 +465,9 @@ class RunRecorder:
             return round(sum(vals) / len(vals), 3) if vals else None
 
         summary = {
-            "episodes": len(self.episodes), "input_lost": len(self.episodes) - n,
+            "episodes": len(self.episodes),
+            "input_lost": sum(episode_input_lost(e) for e in self.episodes),
+            "interrupted": sum(episode_interrupted(e) for e in self.episodes),
             "cleared": sum(e.get("outcome") == "cleared" for e in eps),
             "deaths": sum(e.get("outcome") == "dead" for e in eps),
             "clear_rate": round(sum(e.get("outcome") == "cleared" for e in eps) / n, 3) if n else None,

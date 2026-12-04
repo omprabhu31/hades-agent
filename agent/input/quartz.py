@@ -11,6 +11,10 @@ class GameWindowNotFound(InputStopped):
     """There is no visible Hades window to control."""
 
 
+class FocusUnavailable(InputStopped):
+    """Hades could not become frontmost because another app still has focus."""
+
+
 def hid_idle_seconds() -> float:
     import Quartz as q
 
@@ -115,7 +119,12 @@ def focus_game(force: bool = False, *, check_stop=None) -> tuple[int, Bounds]:
                 continue
             return info["kCGWindowNumber"], _bounds(info)
         time.sleep(0.02)
-    raise InputStopped("Could not bring Hades to the foreground.")
+    if check_stop is not None:
+        check_stop()
+    if is_front():
+        return find_game_window()  # Propagate a missing window after allowing time to switch Spaces.
+    _find_game_window(on_screen_only=False)  # Distinguish lost focus from a closed game.
+    raise FocusUnavailable("Could not bring Hades to the foreground.")
 
 
 class QuartzBackend:
