@@ -28,6 +28,9 @@ class FakePreBoss:
         self.stop_short = False
         self.legacy = False
         self.walks = []
+        # Live 2026-12-04 (live052c): the ware pedestal stops the hero 51+
+        # units from the ware centre, and the prompt is drawn at 51-99 units.
+        self.pedestal = None  # standoff distance the hero cannot get inside
 
     def obs(self):
         pickups = []
@@ -38,7 +41,8 @@ class FakePreBoss:
                 row["ware"] = True
                 if distance <= 100:
                     drawn_kind = {"heal": "RoomRewardHealDrop", "heart": "RoomRewardMaxHealthDrop"}.get(effect)
-                    row.update(kind=drawn_kind or name or kind, cost=price, usePrompt=distance < 1)
+                    prompt = (51 <= distance <= 99) if self.pedestal else distance < 1
+                    row.update(kind=drawn_kind or name or kind, cost=price, usePrompt=prompt)
             if name:
                 row["name"] = name
             pickups.append(row)
@@ -58,12 +62,19 @@ class FakePreBoss:
         self.walks.append((x, y))
         if (x, y) != (self.hero["x"], self.hero["y"]):
             self.hud_until_move = False
+        if self.pedestal:
+            # Stop on the approach side at the pedestal standoff; arrive only
+            # if that is within the requested radius.
+            self.hero.update(x=x, y=y + self.pedestal)
+            return self.pedestal <= kwargs.get("radius", 0)
         self.hero.update(x=x + (20 if self.stop_short else 0), y=y)
         return True
 
     def interact(self):
         here = (self.hero["x"], self.hero["y"])
-        ware_id = next((i for i, w in self.wares.items() if math.dist(here, w[:2]) < 1), None)
+        reach = 99 if self.pedestal else 1
+        near = sorted((math.dist(here, w[:2]), i) for i, w in self.wares.items())
+        ware_id = next((i for d, i in near if d <= reach), None)
         if ware_id is None:
             self.presses.append((None, False))
             return
@@ -495,3 +506,16 @@ def test_input_stop_restores_after_an_error():
         with macro._input_stop(1.0):
             raise RuntimeError("boom")
     assert macro.c is original and macro.__dict__.get("_walk_stop_at") is None
+
+
+def test_pedestal_standoff_still_buys_the_meal_and_boon(monkeypatch):
+    # live052c: the hero never got inside 51 units of a ware and the prompt
+    # was drawn at 51-99 units, so a 35-unit approach bought nothing.
+    room = FakePreBoss(38, 150, 244, {
+        2000086: boon_ware(),
+        2000087: (*FOOD_SLOT, "consumable", None, 50, "heal"),
+    })
+    room.pedestal = 55
+    run_room(room, macro_for(room, monkeypatch))
+    assert room.bought == [2000087, 2000086]
+    assert room.hero["money"] == 44

@@ -51,7 +51,11 @@ MAX_PICKUP_TRIES = 3
 MAX_WARE_PRESSES = 2
 SHOP_VISIT_S = 8.0
 WARE_WALK_S = 3.0
-WARE_APPROACH_RADIUS = 35
+# Live 2026-12-04 (live052c, two shop visits): the ware pedestal keeps the
+# hero at least 51 units from the ware centre and the use prompt is drawn
+# from 51 to 99 units, so a 35-unit stop never arrived and nothing was
+# bought. 75 is reachable and inside the drawn-prompt band.
+WARE_APPROACH_RADIUS = 75
 # Pickups that block the exit get more tries, but not unlimited ones: live
 # 2026-11-27 (A_Combat08A) one unreachable item held a run for 13 minutes.
 MAX_BLOCKING_PICKUP_TRIES = 6
