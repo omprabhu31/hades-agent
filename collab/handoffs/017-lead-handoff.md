@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: STANDBY (2026-12-04: live session 052 RUNNING: game up in slot 2, mod installed, run heuristic-live052 in progress; at hand-back quit through the menus and run mod/uninstall.sh)
+Status: STANDBY (2026-12-04: live session 052 ENDED: game quit through its menus, mod uninstalled, Profile1 verified. See collab/STATUS.md top line for results and next steps; next live session needs the user's go-ahead)
 Owner: Grok (fallback lead)
 
 ## Goal

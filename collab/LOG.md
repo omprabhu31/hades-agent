@@ -376,3 +376,8 @@
 - A_MiniBoss04 cleared in 2196 steps: past the old 1800-step cap, so 052e is confirmed live.
 - Charon shop purchases confirmed in the agent log at both A_Shop01 visits: run 1 collected Poseidon boon, Pom and a consumable; run 2 Zeus boon, Pom and a consumable (052d confirmed live; spending still to be cross-checked against the HUD Obol balance in the bridge log).
 - Low-HP stretch in run 2 (9, 1 and 6 HP at depths 9-11) survived.
+
+## 2026-12-04 (lead) live session 052 ended
+- heuristic-live052g finished (run budget of 3 used): 40 of 44 combat rooms cleared. Run 1: Megaera cleared, died B_Combat05 (depth 18). Run 2: Megaera cleared, Asphodel to B_MiniBoss01 (depth 20, died). Run 3: A_Boss02 (Alecto) died at depth 14. Run 4: A_Boss03 (Tisiphone) died at depth 14 after entering on 12 HP.
+- Session totals (052 to 052g, opening rooms excluded): 140 combat rooms, 126 cleared, 11 dead, 3 step-limit (A_MiniBoss04, all before 052e). Fury rooms 5 of 10.
+- Hand-back: Esc > Quit > OK checked by screenshot at each step, then quit_game --from-menu ("Hades quit cleanly"); mod/uninstall.sh; grep -c AgentBridge RoomManager.lua = 0; Profile1 shasum -c all OK (6 files).
