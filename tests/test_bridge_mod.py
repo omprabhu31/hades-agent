@@ -1538,6 +1538,34 @@ def test_ground_warning_removes_rejected_requests_immediately(lua, failure):
     assert len(info.groundWarnings) == 0
 
 
+def test_ground_warning_rejection_stays_suppressed_after_native_launch_drains_fifo(lua):
+    lua.globals().fireDelivery = "queued"
+    lua.execute("""
+      local getWeaponProperty = GetWeaponProperty
+      local reads = 0
+      volleys.HarpyLightning = 0
+      GetWeaponProperty = function(args)
+        reads = reads + 1
+        if reads == 2 then return nil end
+        return getWeaponProperty(args)
+      end
+      RequestLightning(51, 12)
+      assert(#AgentBridge.GroundWarnings.pending["7:HarpyLightning"] == 0)
+      RequestLightning(52, 12.01)
+      LaunchQueuedLightning(1, 12.02)
+      RequestLightning(53, 12.03)
+      LaunchQueuedLightning(2, 12.04)
+      assert(#select(2, AgentBridge.Snapshot()).groundWarnings == 0,
+             "slot 52's launch exposed slot 53's coordinates")
+
+      CurrentRun.CurrentRoom = { Name = "A_Boss01" }
+      RequestLightning(54, 12.05)
+      LaunchQueuedLightning(4, 12.06)
+    """)
+    row, = lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings").values()
+    assert (row.x, row.y) == (54, 50)
+
+
 def test_ground_warning_caps_pending_and_suppresses_source_until_reset(lua):
     lua.globals().fireDelivery = "queued"
     lua.execute("""

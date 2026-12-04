@@ -1463,11 +1463,11 @@ local function stageGroundWarning(args, kind)
   countGroundWarning(state, source, "request")
   local queue = state.pending[source] or {}
   state.pending[source] = queue
-  if queue.overflowed or #queue >= GroundWarningQueueLimit then
+  if queue.suppression or #queue >= GroundWarningQueueLimit then
     -- Untracked requests may still launch. Keep this source suppressed
     -- for the room because the remaining queue cannot prove it drained.
-    queue.overflowed = true
-    countGroundWarning(state, source, "overflow")
+    queue.suppression = queue.suppression or "overflow"
+    countGroundWarning(state, source, queue.suppression)
     return
   end
   local x, y
@@ -1493,6 +1493,7 @@ end
 local function publishGroundWarning(request)
   local state = groundWarningState()
   if state ~= request.state or not request.fired or not request.accepted then return end
+  if state.pending[request.source].suppression then return end
   request.drawn = request.fired
   state.drawn[#state.drawn + 1] = request
   countGroundWarning(state, request.source, "published")
@@ -1531,7 +1532,7 @@ local function confirmGroundWarning(owner, weapon, kind, args)
   local hasTarget = type(x) == "number" and type(y) == "number" and (x ~= 0 or y ~= 0)
   local targetMatches = hasTarget and request.x and math.abs(x - request.x) < 0.1
     and math.abs(y - request.y) < 0.1
-  if queue.overflowed or queue.desynchronised or #queue > 0 or not request.readable or not request.x
+  if queue.suppression or queue.desynchronised or #queue > 0 or not request.readable or not request.x
     or volley ~= request.expected or (hasTarget and not targetMatches) then
     queue.desynchronised = true
     countGroundWarning(state, source, "desync")
@@ -1568,13 +1569,12 @@ end, nil, function(context, ok, args)
     local firstQueued = args.AutoEquip and warning.before == nil and after == nil
     if not ok or (not firstQueued and after ~= before and after ~= before + 1) then
       local queue = state.pending[warning.source]
+      -- The native launch can survive a rejected observer result. A Lua
+      -- queue drain therefore cannot restore alignment before a room reset.
+      queue.suppression = queue.suppression or "suppressedAfterRejection"
       for index, pending in ipairs(queue) do
         if pending == warning then
           table.remove(queue, index)
-          -- A rejected call could have reached the native queue before
-          -- raising or leaving the volley unreadable. Suppress until a
-          -- launch drains the remaining requests or the room resets.
-          queue.desynchronised = true
           break
         end
       end

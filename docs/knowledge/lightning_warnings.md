@@ -50,9 +50,10 @@ what the screen shows.
   outstanding request and the queue is synchronised. Zero or missing
   target coordinates are treated as absent, and a nonzero target must
   agree with the copied destination. Overlap suppresses rows until the
-  queue drains. Rejected requests are removed immediately. At most eight
-  requests are retained per attacker and weapon. Overflow suppresses
-  that source until the room resets.
+  queue drains. Rejected requests are removed immediately, but a native
+  launch can still follow. Rejection and overflow both suppress that
+  attacker and weapon until the room resets. Each queue holds at most
+  eight requests.
 - `Game/Projectiles/EnemyProjectiles.sjson:6983–7093` defines the stationary
   `HarpyLightning` projectile, its `FuryHellfirePreviewDecalDark` graphic,
   its 0.75 s fuse and its 300 × 150 strike radii. The same path covers
