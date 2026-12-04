@@ -22,6 +22,7 @@ def add_live_arguments(parser: argparse.ArgumentParser, *, name: str) -> None:
     parser.add_argument("--runs", type=int, default=3, help="maximum new escape attempts from the House")
     parser.add_argument("--speed", type=float, default=1.0, help="use 1.0 for milestone evaluation")
     parser.add_argument("--max-minutes", type=float, default=30.0, help="stop between rooms after this long")
+    run_agent.add_pause_arguments(parser)
     parser.add_argument("--slot", type=int, choices=(2, 3, 4), default=2)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", choices=("auto", "cpu", "mps"), default="auto")
@@ -53,6 +54,7 @@ def run_live(args: argparse.Namespace, *, extra_meta: dict, **options) -> int:
     return run_agent.main(
         ["--max-episodes", str(args.episodes), "--rooms", str(sys.maxsize), "--runs", str(args.runs),
          "--speed", str(args.speed), "--max-minutes", str(args.max_minutes), "--seed", str(args.seed),
+         "--resume-idle-s", str(args.resume_idle_s), "--max-pause-minutes", str(args.max_pause_minutes),
          "--name", args.name, "--whiff-penalty", str(args.whiff_penalty),
          "--trap-penalty", str(args.trap_penalty), "--dash-penalty", str(args.dash_penalty)],
         extra_meta={"slot": args.slot, "save_backup": str(backup), **extra_meta},

@@ -25,7 +25,8 @@ from datetime import datetime, timezone
 from agent.bridge import LogTailBridge, running_game_pids
 from agent.env import CombatConfig, HadesCombatEnv, RewardConfig
 from agent.input import Action, Controller
-from agent.input.quartz import QuartzBackend, focus_game
+from agent.input.controller import InputOverride, InputStopped
+from agent.input.quartz import QuartzBackend, focus_game, hid_idle_seconds
 from agent.input.watchdog import CombatInputWatchdog
 from agent.macro import planner
 from agent.macro.driver import Macro, collectable_pickups, is_ware
@@ -159,6 +160,20 @@ def policy_episode(policy, *, prepare_geometry=None):
     return run
 
 
+def _positive_duration(value):
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError("duration must be positive and finite")
+    return seconds
+
+
+def add_pause_arguments(parser):
+    parser.add_argument("--resume-idle-s", type=_positive_duration, default=20.0,
+                        help="seconds of Mac input idleness before resuming")
+    parser.add_argument("--max-pause-minutes", type=_positive_duration, default=30.0,
+                        help="total interruption time allowed during the run")
+
+
 def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
          extra_meta=None, extra_configs=None, on_episode_end=None, require_clips: bool = False) -> int:
     """Macro loop. Callers (eval, PPO) may inject a policy or a whole
@@ -169,6 +184,7 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
     p.add_argument("--runs", type=int, default=0, help="new runs to start from the House")
     p.add_argument("--speed", type=float, default=1.0)
     p.add_argument("--max-minutes", type=float, default=10.0)
+    add_pause_arguments(p)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--name", default="heuristic")
     p.add_argument("--no-clips", action="store_true")
@@ -221,6 +237,9 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
         # and report it as such (review: it escaped as an exception).
         print("room clip broken:", e, flush=True)
         status = CLIP_FAILED
+    except PauseStopped as e:
+        print(e, flush=True)
+        status = INPUT_LOST
     finally:
         if geometry_frozen:
             gc.unfreeze()
@@ -234,7 +253,7 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
             try:
                 rec.close()
             finally:
-                if a.speed != 1.0:
+                if a.speed != 1.0 or walking.get("pause_speed_pending"):
                     try:
                         bridge.command("speed", value=1.0, timeout=5.0)
                     except Exception as e:  # game may already be gone
@@ -273,18 +292,95 @@ def _log_walk_latency(rec, macro) -> None:
     print("walk press-to-motion latency", len(samples), q, "max", samples[-1], flush=True)
 
 
-def _refocus(backend, env, macro) -> dict:
+def _refocus(backend, env, macro, check_stop=None) -> dict:
     """The input watchdog's second recovery step: re-activate Hades, then
     point input at the window macOS now reports and update the sizes used to
     aim, in case the game recreated or resized its window. Raises
     InputStopped (the run stops cleanly) when Hades cannot be brought back."""
-    wid, bounds = focus_game(force=True)
+    options = {} if check_stop is None else {"check_stop": check_stop}
+    wid, bounds = focus_game(force=True, **options)
     backend.retarget(wid)
     if env is not None:
         env.window_size = (bounds.width, bounds.height)
     if macro is not None:
         macro.bounds = bounds
     return {"window": wid, "bounds": [bounds.x, bounds.y, bounds.width, bounds.height]}
+
+
+class PauseStopped(InputStopped):
+    """The interruption budget expired or the run speed could not be restored."""
+
+
+class InterruptionPause:
+    def __init__(self, args, controller, bridge, refocus, watchdog, log, cleanup):
+        self.idle_s = getattr(args, "resume_idle_s", 20.0)
+        self.limit_s = getattr(args, "max_pause_minutes", 30.0) * 60
+        self.speed = args.speed
+        self.controller = controller
+        self.bridge = bridge
+        self.refocus = refocus
+        self.watchdog = watchdog
+        self.log = log
+        self.cleanup = cleanup
+        self.total_s = 0.0
+        self.count = 0
+
+    def wait(self, reason, **context):
+        started = time.monotonic()
+        deadline = started + self.limit_s - self.total_s
+        self.count += 1
+        self.log("interrupted", reason=str(reason), **context)
+
+        def remaining():
+            self.controller.check_stop()
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise PauseStopped("Total interruption time limit reached")
+            return left
+
+        try:
+            self.controller.release_all()
+            timeout = min(5.0, remaining())
+            # Even if the acknowledgement is lost, the game may have slowed.
+            self.cleanup["pause_speed_pending"] = True
+            try:
+                self.bridge.command("speed", value=0.1, timeout=timeout, check_stop=remaining)
+            except TimeoutError:
+                self.log("pause_speed_unacknowledged", **context)
+            while True:
+                remaining()
+                if time.monotonic() - started >= self.idle_s and hid_idle_seconds() >= self.idle_s:
+                    try:
+                        target = self.refocus(remaining)
+                    except InputStopped:
+                        # Another app may still be holding focus. Retry within
+                        # the same pause budget.
+                        pass
+                    else:
+                        remaining()
+                        if hid_idle_seconds() >= self.idle_s:
+                            break
+                time.sleep(min(0.1, remaining()))
+            self.controller.reset_cursor()
+            self.watchdog.reset()
+            try:
+                self.bridge.command("speed", value=self.speed, timeout=min(5.0, remaining()),
+                                    check_stop=remaining)
+            except (TimeoutError, OSError, RuntimeError) as error:
+                if isinstance(error, InputStopped):
+                    raise
+                raise PauseStopped(f"Could not confirm restored game speed: {error}") from error
+            self.cleanup["pause_speed_pending"] = False
+            remaining()
+        except BaseException as error:
+            self.log("pause_stopped", reason=str(error), paused_seconds=time.monotonic() - started, **context)
+            raise
+        finally:
+            paused_s = time.monotonic() - started
+            self.total_s += paused_s
+
+        self.log("resumed", paused_seconds=paused_s, target=target, **context)
+        return paused_s
 
 
 def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict | None = None) -> int:
@@ -309,15 +405,17 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
     with Controller(backend) as c:
         env = macro = None
 
-        def refocus():
-            return _refocus(backend, env, macro)
+        def refocus(check_stop=None):
+            return _refocus(backend, env, macro, check_stop)
 
         watchdog = CombatInputWatchdog(c, refocus, log_input)
         env = HadesCombatEnv(bridge, c, window_size=(bounds.width, bounds.height),
                              config=combat_cfg, input_watchdog=watchdog)
         macro = Macro(bridge, c, bounds)
-        if walking is not None:
-            walking["macro"] = macro
+        if walking is None:
+            walking = {}
+        walking["macro"] = macro
+        pause = InterruptionPause(a, c, bridge, refocus, watchdog, log_input, walking)
         stall_place, stall_since = None, time.monotonic()
         dialog_clicks = 0
         closed_at = None  # bridge frame of the last Esc on a shop screen
@@ -335,426 +433,475 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         budget_fought = False
         visit_fought = False  # the current visit has had a combat episode
         visit_started = time.monotonic()
+
+        def pause_for_override(error, **context):
+            nonlocal deadline, stall_since
+            seconds = pause.wait(error, **context)
+            deadline += seconds
+            stall_since += seconds
+
         while True:
-            rec.poll()  # join finished room clips; raises for a broken one when clips are required
-            if not running_game_pids():
-                print("Hades exited; stopping", flush=True)
-                break
-            c.ensure_safe()  # honour STOP / mouse override in idle waits too
-            # The frame is read first, so the screens seen are at least as new
-            # as it: a shop frame is never dated later than it is (review).
-            latest = bridge.latest_obs
-            frame = None if latest is None else latest.frame
-            o = bridge.policy_obs() or {}
-            room, hero = o.get("room") or {}, o.get("hero") or {}
-            if room.get("name") and (room.get("name"), room.get("depth")) != visit_room:
-                # A new room visit starts with a fresh door budget (review: the
-                # budget keyed by name outlived the visit, so a room seen on
-                # earlier escapes could end a later one before its first try).
-                visit_room = (room.get("name"), room.get("depth"))
-                visit_started = time.monotonic()
-                visit_fought = False
-                failed_doors.pop(room.get("name"), None)
-                shop_closes = 0
-                macro.new_visit()
-                if not (room.get("house") or o.get("house")):
-                    rec.start_visit(room.get("name"))  # a clip of the whole visit
-            if room.get("house") or o.get("house"):
-                rec.end_visit()  # back in the House: the last visit is over
-            # A confirmed Styx arrival is logged before any budget stop (review).
-            if room.get("name") == "D_Hub" and o.get("screen") != "LoadScreen" and not hero.get("dead"):
-                _run_log(rec, "milestones", event="styx_hub_reached", room="D_Hub", depth=room.get("depth"),
-                         episode=episode, runs_started=runs_started, speed=a.speed, counts_as_milestone=a.speed == 1.0)
-                print("reached the Styx hub; stopping", flush=True)
-                break
-            if time.monotonic() >= deadline and budget_room is None:
-                if visit_room is None or room.get("house") or o.get("house") or visit_started >= deadline:
-                    # In the House, or in a room entered after the deadline
-                    # (the departing visit ended at its door, review): stop.
+            try:
+                rec.poll()  # join finished room clips; raises for a broken one when clips are required
+                if not running_game_pids():
+                    print("Hades exited; stopping", flush=True)
                     break
-                # Finish this room (reward, door) so its clip is whole, as
-                # for the episode budget (review: a fight that ended after
-                # the deadline left the room unfinished).
-                print("time budget used; finishing the room", flush=True)
-                budget_room, budget_fought = visit_room, visit_fought
-            if budget_room is not None and (visit_room != budget_room or (room.get("combat") and budget_fought)
-                                            or hero.get("dead")
-                                            or room.get("house") or o.get("house")):
-                print("episode budget used; stopping", flush=True)
-                break
-            if not set(o.get("screens") or ()) & CLOSE_SCREENS:
-                shop_open = False
-            if rooms_left >= a.rooms:
-                break
-            # Progress is a change of what is on screen: room, House area,
-            # open screens, boon menu, pickups or lit doors (review: resetting
-            # on every handled screen let an unchanged overlay hold forever).
-            place = (room.get("name"), room.get("depth"), (o.get("house") or {}).get("map"),
-                     tuple(o.get("screens") or ()), bool(o.get("boonMenu")), len(o.get("pickups") or ()),
-                     sum(1 for d in o.get("doors") or () if d.get("lit")))
-            if place != stall_place or room.get("combat"):
-                stall_place, stall_since = place, time.monotonic()
-            elif time.monotonic() - stall_since > ROOM_STALL_S:
-                print("stuck in", place, "for", int(time.monotonic() - stall_since), "s out of combat; stopping",
-                      flush=True)
-                break
-            house = o.get("house") or {}
-            visits.observe(house.get("map") if room.get("house") else None)
-            if room.get("house"):
-                screens = o.get("screens") or []
-
-                def do_rack():
-                    nonlocal known_keepsakes
-                    rack = equip_keepsake(macro, bridge)
-                    print("keepsake", rack, flush=True)
-                    if "owned" in rack:
-                        known_keepsakes = set(rack["owned"])
-                    visits.record("rack", rack_done(rack))
-                    _house_log(rec, runs_started, visit=visits.visit, keepsake=rack)
-
-                def do_mirror():
-                    purchases = spend_darkness(macro, bridge)
-                    print("mirror purchases", purchases, flush=True)
-                    visits.record("mirror", mirror_done(purchases))
-                    # Darkness after the visit, from a fresh frame (review 012).
-                    after = ((bridge.policy_obs() or {}).get("house") or {}).get("darkness")
-                    _house_log(rec, runs_started, visit=visits.visit, mirror=purchases,
-                               darkness_before=house.get("darkness"), darkness_after=after)
-
-                # An already-open rack or Mirror goes to its own handler, which can
-                # resume from the open menu; once that visit's action is used, close it.
-                if "AwardMenu" in screens or "MetaUpgrade" in screens:
-                    action = "rack" if "AwardMenu" in screens else "mirror"
-                    if visits.pending(action):
-                        (do_rack if action == "rack" else do_mirror)()
-                    else:
-                        c.tap("escape")  # both menus bind Cancel to close
-                        time.sleep(0.8)
-                    continue
-                if screens:
-                    pass  # dialogue in the House: handled by the overlay branch below
-                elif runs_started >= a.runs:
-                    print("in the House and run budget used; stopping", flush=True)
+                c.ensure_safe()  # honour STOP / mouse override in idle waits too
+                # The frame is read first, so the screens seen are at least as new
+                # as it: a shop frame is never dated later than it is (review).
+                latest = bridge.latest_obs
+                frame = None if latest is None else latest.frame
+                o = bridge.policy_obs() or {}
+                room, hero = o.get("room") or {}, o.get("hero") or {}
+                if room.get("name") and (room.get("name"), room.get("depth")) != visit_room:
+                    # A new room visit starts with a fresh door budget (review: the
+                    # budget keyed by name outlived the visit, so a room seen on
+                    # earlier escapes could end a later one before its first try).
+                    visit_room = (room.get("name"), room.get("depth"))
+                    visit_started = time.monotonic()
+                    visit_fought = False
+                    failed_doors.pop(room.get("name"), None)
+                    shop_closes = 0
+                    macro.new_visit()
+                    if not (room.get("house") or o.get("house")):
+                        rec.start_visit(room.get("name"))  # a clip of the whole visit
+                if room.get("house") or o.get("house"):
+                    rec.end_visit()  # back in the House: the last visit is over
+                # A confirmed Styx arrival is logged before any budget stop (review).
+                if room.get("name") == "D_Hub" and o.get("screen") != "LoadScreen" and not hero.get("dead"):
+                    _run_log(rec, "milestones", event="styx_hub_reached", room="D_Hub", depth=room.get("depth"),
+                             episode=episode, runs_started=runs_started, speed=a.speed, counts_as_milestone=a.speed == 1.0)
+                    print("reached the Styx hub; stopping", flush=True)
                     break
-                elif not ready_for_action(o):
-                    # Wait for a stable frame before reserving an action. A
-                    # hidden HUD in a plain House frame only means the hero is
-                    # idle, so after a second a short step brings it back.
-                    if not o.get("hud") and o.get("screen") in (None, "InGameUI"):
-                        hud_hidden_since = hud_hidden_since or time.monotonic()
-                        if time.monotonic() - hud_hidden_since > 1.0:
-                            macro.wake_hud()
-                            hud_hidden_since = None
-                    time.sleep(0.2)
-                    continue
-                else:
-                    if house.get("map") == "RoomPreRun" and visits.pending("rack"):
-                        do_rack()  # Verify current ownership before the courtyard gift.
+                if time.monotonic() >= deadline and budget_room is None:
+                    if visit_room is None or room.get("house") or o.get("house") or visit_started >= deadline:
+                        # In the House, or in a room entered after the deadline
+                        # (the departing visit ended at its door, review): stop.
+                        break
+                    # Finish this room (reward, door) so its clip is whole, as
+                    # for the episode budget (review: a fight that ended after
+                    # the deadline left the room unfinished).
+                    print("time budget used; finishing the room", flush=True)
+                    budget_room, budget_fought = visit_room, visit_fought
+                if budget_room is not None and (visit_room != budget_room or (room.get("combat") and budget_fought)
+                                                or hero.get("dead")
+                                                or room.get("house") or o.get("house")):
+                    print("episode budget used; stopping", flush=True)
+                    break
+                if not set(o.get("screens") or ()) & CLOSE_SCREENS:
+                    shop_open = False
+                if rooms_left >= a.rooms:
+                    break
+                # Progress is a change of what is on screen: room, House area,
+                # open screens, boon menu, pickups or lit doors (review: resetting
+                # on every handled screen let an unchanged overlay hold forever).
+                place = (room.get("name"), room.get("depth"), (o.get("house") or {}).get("map"),
+                         tuple(o.get("screens") or ()), bool(o.get("boonMenu")), len(o.get("pickups") or ()),
+                         sum(1 for d in o.get("doors") or () if d.get("lit")))
+                if place != stall_place or room.get("combat"):
+                    stall_place, stall_since = place, time.monotonic()
+                elif time.monotonic() - stall_since > ROOM_STALL_S:
+                    print("stuck in", place, "for", int(time.monotonic() - stall_since), "s out of combat; stopping",
+                          flush=True)
+                    break
+                house = o.get("house") or {}
+                visits.observe(house.get("map") if room.get("house") else None)
+                if room.get("house"):
+                    screens = o.get("screens") or []
+
+                    def do_rack():
+                        nonlocal known_keepsakes
+                        rack = equip_keepsake(macro, bridge)
+                        print("keepsake", rack, flush=True)
+                        if "owned" in rack:
+                            known_keepsakes = set(rack["owned"])
+                        visits.record("rack", rack_done(rack))
+                        _house_log(rec, runs_started, visit=visits.visit, keepsake=rack)
+
+                    def do_mirror():
+                        purchases = spend_darkness(macro, bridge)
+                        print("mirror purchases", purchases, flush=True)
+                        visits.record("mirror", mirror_done(purchases))
+                        # Darkness after the visit, from a fresh frame (review 012).
+                        after = ((bridge.policy_obs() or {}).get("house") or {}).get("darkness")
+                        _house_log(rec, runs_started, visit=visits.visit, mirror=purchases,
+                                   darkness_before=house.get("darkness"), darkness_after=after)
+
+                    # An already-open rack or Mirror goes to its own handler, which can
+                    # resume from the open menu; once that visit's action is used, close it.
+                    if "AwardMenu" in screens or "MetaUpgrade" in screens:
+                        action = "rack" if "AwardMenu" in screens else "mirror"
+                        if visits.pending(action):
+                            (do_rack if action == "rack" else do_mirror)()
+                        else:
+                            c.tap("escape")  # both menus bind Cancel to close
+                            time.sleep(0.8)
                         continue
-                    if house.get("map") in ("DeathArea", "RoomPreRun") and visits.pending("gift"):
-                        gift = gift_nectar(macro, bridge, known_keepsakes=known_keepsakes)
-                        print("gift", gift, flush=True)
-                        if "nectar_before" in gift:
-                            known_keepsakes = None  # re-survey before another gift
-                        visits.record("gift", gift_done(gift))
-                        _house_log(rec, runs_started, visit=visits.visit, gift=gift)
+                    if screens:
+                        pass  # dialogue in the House: handled by the overlay branch below
+                    elif runs_started >= a.runs:
+                        print("in the House and run budget used; stopping", flush=True)
+                        break
+                    elif not ready_for_action(o):
+                        # Wait for a stable frame before reserving an action. A
+                        # hidden HUD in a plain House frame only means the hero is
+                        # idle, so after a second a short step brings it back.
+                        if not o.get("hud") and o.get("screen") in (None, "InGameUI"):
+                            hud_hidden_since = hud_hidden_since or time.monotonic()
+                            if time.monotonic() - hud_hidden_since > 1.0:
+                                macro.wake_hud()
+                                hud_hidden_since = None
+                        time.sleep(0.2)
                         continue
-                    if house.get("map") == "DeathAreaBedroom" and visits.pending("mirror"):
-                        do_mirror()  # permanent upgrades before each run (docs/plan.md Stage A)
-                        continue
-                    # Route out of the House (DeathLoopData.lua): Great Hall ->
-                    # Zagreus's bedroom -> courtyard (RoomPreRun) -> new-run door.
-                    nxt = HOUSE_ROUTE.get(house.get("map"), "DeathArea")
-                    want = "run" if nxt == "run" else "room"
-                    exits = [e for e in house.get("exits") or []
-                             if e.get("kind") == want and (want == "run" or e.get("to") == nxt)]
-                    if not exits:
-                        print("House: no exit of kind", want, house, flush=True)
-                        time.sleep(1.0)
-                        continue
-                    hx, hy = macro.hero_xy()
-                    ex = min(exits, key=lambda e: (e["x"] - hx) ** 2 + (e["y"] - hy) ** 2)
-                    print("House:", house.get("map"), "->", want, flush=True)
-                    for wx, wy in house_waypoints(house.get("map"), nxt, hx, hy, ex["x"], ex["y"]):
-                        macro.walk_with_detours(wx, wy, radius=150, timeout=10)
-                    macro.walk_with_detours(ex["x"], ex["y"], radius=110, timeout=20)
-                    if want == "run":
-                        rec.cut_clip()  # the first chamber's clip starts at the House exit (review)
-                    macro.interact()
-                    if want == "run":
-                        # Count a run only on a real non-House room, never on a
-                        # loading frame (which has no room at all).
-                        t0 = time.monotonic()
-                        while time.monotonic() - t0 < 25:
-                            o2 = bridge.policy_obs() or {}
-                            r2 = o2.get("room") or {}
-                            if r2.get("name") and not r2.get("house") and o2.get("screen") != "LoadScreen":
-                                runs_started += 1
-                                print("new run started", runs_started, flush=True)
-                                break
-                            time.sleep(0.2)
                     else:
-                        t0 = time.monotonic()
-                        while time.monotonic() - t0 < 15:
-                            if ((bridge.policy_obs() or {}).get("house") or {}).get("map") != house.get("map"):
-                                break
-                            time.sleep(0.2)
-                    continue
-            if hero.get("dead"):
-                time.sleep(0.5)  # death presentation, then the House loads
-                continue
-            if room.get("combat"):
-                episode += 1
-                rec.start_episode(episode)
-                try:
-                    try:
-                        obs, info = env.reset(seed=a.seed + episode)
-                    except TimeoutError:
-                        # Combat flag flickered off before a decision frame; not an episode.
-                        rec.abort_episode()  # the room's clip goes on (review)
-                        episode -= 1
-                        if budget_room is not None:
-                            # After the time budget a stalled combat start must
-                            # not retry for ever (review: a stale combat flag
-                            # kept the watchdog fresh).
-                            print("combat reset timed out after the budget; stopping", flush=True)
-                            break
-                        print("combat reset timed out; continuing", flush=True)
+                        if house.get("map") == "RoomPreRun" and visits.pending("rack"):
+                            do_rack()  # Verify current ownership before the courtyard gift.
+                            continue
+                        if house.get("map") in ("DeathArea", "RoomPreRun") and visits.pending("gift"):
+                            gift = gift_nectar(macro, bridge, known_keepsakes=known_keepsakes)
+                            print("gift", gift, flush=True)
+                            if "nectar_before" in gift:
+                                known_keepsakes = None  # re-survey before another gift
+                            visits.record("gift", gift_done(gift))
+                            _house_log(rec, runs_started, visit=visits.visit, gift=gift)
+                            continue
+                        if house.get("map") == "DeathAreaBedroom" and visits.pending("mirror"):
+                            do_mirror()  # permanent upgrades before each run (docs/plan.md Stage A)
+                            continue
+                        # Route out of the House (DeathLoopData.lua): Great Hall ->
+                        # Zagreus's bedroom -> courtyard (RoomPreRun) -> new-run door.
+                        nxt = HOUSE_ROUTE.get(house.get("map"), "DeathArea")
+                        want = "run" if nxt == "run" else "room"
+                        exits = [e for e in house.get("exits") or []
+                                 if e.get("kind") == want and (want == "run" or e.get("to") == nxt)]
+                        if not exits:
+                            print("House: no exit of kind", want, house, flush=True)
+                            time.sleep(1.0)
+                            continue
+                        hx, hy = macro.hero_xy()
+                        ex = min(exits, key=lambda e: (e["x"] - hx) ** 2 + (e["y"] - hy) ** 2)
+                        print("House:", house.get("map"), "->", want, flush=True)
+                        for wx, wy in house_waypoints(house.get("map"), nxt, hx, hy, ex["x"], ex["y"]):
+                            macro.walk_with_detours(wx, wy, radius=150, timeout=10)
+                        macro.walk_with_detours(ex["x"], ex["y"], radius=110, timeout=20)
+                        if want == "run":
+                            rec.cut_clip()  # the first chamber's clip starts at the House exit (review)
+                        macro.interact()
+                        if want == "run":
+                            # Count a run only on a real non-House room, never on a
+                            # loading frame (which has no room at all).
+                            t0 = time.monotonic()
+                            while time.monotonic() - t0 < 25:
+                                o2 = bridge.policy_obs() or {}
+                                r2 = o2.get("room") or {}
+                                if r2.get("name") and not r2.get("house") and o2.get("screen") != "LoadScreen":
+                                    runs_started += 1
+                                    print("new run started", runs_started, flush=True)
+                                    break
+                                time.sleep(0.2)
+                        else:
+                            t0 = time.monotonic()
+                            while time.monotonic() - t0 < 15:
+                                if ((bridge.policy_obs() or {}).get("house") or {}).get("map") != house.get("map"):
+                                    break
+                                time.sleep(0.2)
                         continue
-                    metrics = EpisodeMetrics(bridge.latest_obs)
+                if hero.get("dead"):
+                    time.sleep(0.5)  # death presentation, then the House loads
+                    continue
+                if room.get("combat"):
+                    episode += 1
+                    rec.start_episode(episode)
+                    pause_start = pause.total_s
+                    pause_count = pause.count
+                    metrics = None
+                    info, total, steps = None, None, None
+
+                    def record_episode():
+                        interrupted = pause.count != pause_count
+                        return_value = None if interrupted else round(total, 3)
+                        raw = info["raw_obs"] if info is not None else bridge.policy_obs() or {}
+                        record = {"episode": episode, "room": room.get("name"), "depth": room.get("depth"),
+                                  "outcome": "interrupted" if info is None else info["outcome"],
+                                  "return": return_value, "steps": None if interrupted else steps,
+                                  # Measurement only: the HUD hides when combat ends.
+                                  "hp_end": ((bridge.latest_obs.data.get("info") or {}).get("heroHealth")
+                                             if bridge.latest_obs else None),
+                                  "max_hp": (raw.get("hero") or {}).get("maxHp"),
+                                  "navigation": None if interrupted else info.get("navigation"),
+                                  **(metrics.as_dict() if metrics is not None else {}),
+                                  "time": datetime.now(timezone.utc).isoformat()}
+                        if interrupted:
+                            record.update(interrupted=True, paused_seconds=round(pause.total_s - pause_start, 3))
+                        if record["outcome"] == "input_lost":
+                            record.update(input_lost=True, input_error=info["input_error"])
+                        rec.end_episode(record)
+                        return record
 
                     def after_step(step):
                         metrics.update(bridge.latest_obs, dead=step.get("outcome") == "dead")
                         if step.get("outcome") == "input_lost":
                             return
+                        c.ensure_safe()
                         current = bridge.policy_obs() or {}
                         current_room = current.get("room") or {}
                         if current_room.get("combat") and (current.get("hero") or {}).get("poisoned"):
                             # Use an in-range prompt; combat still owns movement.
                             macro.use_interactable("curePool", approach=False)
 
-                    info, total, steps = episode_fn(env, obs, info, after_step)
-                finally:
-                    c.release_all()
-                record = {"episode": episode, "room": room.get("name"), "depth": room.get("depth"),
-                          "outcome": info["outcome"], "return": round(total, 3), "steps": steps,
-                          # Measurement only: the HUD (and so obs HP) hides when combat ends.
-                          "hp_end": ((bridge.latest_obs.data.get("info") or {}).get("heroHealth")
-                                     if bridge.latest_obs else None),
-                          "max_hp": (info["raw_obs"].get("hero") or {}).get("maxHp"),
-                          "navigation": info.get("navigation"),
-                          **metrics.as_dict(), "time": datetime.now(timezone.utc).isoformat()}
-                if info["outcome"] == "input_lost":
-                    # Flagged so the run summary leaves it out of clear_rate.
-                    record["input_lost"] = True
-                    record["input_error"] = info["input_error"]
-                rec.end_episode(record)
-                print("episode", record, flush=True)
-                if info["outcome"] == "input_lost":
-                    print(info["input_error"] + "; stopping the agent run", flush=True)
-                    return INPUT_LOST
-                if on_episode_end is not None:
-                    on_episode_end(record, rec)
-                if a.max_episodes and episode >= a.max_episodes:
-                    # Finish this room (reward, door) so its clip is whole,
-                    # and stop before any further fight (review).
-                    print("episode budget used; finishing the room", flush=True)
-                    budget_room = visit_room
-                visit_fought = True
-                if budget_room is not None and visit_room == budget_room:
-                    budget_fought = True  # this room has had its fight: a further one stops the run
-                if info["outcome"] not in ("cleared", "dead"):
-                    print("episode truncated; stopping so the scene can be checked", flush=True)
-                    break
-                stall_since = time.monotonic()  # the watchdog times the room after the fight (review)
-                continue
-            if o.get("boonMenu"):
-                menu_started = time.monotonic()
-                print("boon menu", o["boonMenu"], flush=True)
-                time.sleep(0.8)  # the menu ignores input for its first 0.5 s
-                picked = macro.pick_boon()
-                _run_log(rec, "boons", room=room.get("name"), depth=room.get("depth"),
-                         subject=o["boonMenu"].get("subject"), choice=picked)
-                print("picked", picked, flush=True)
-                if picked is None and (bridge.policy_obs() or {}).get("boonMenu"):
-                    print("no eligible boon card; stopping", flush=True)
-                    break
-                # The menu takes a moment to close after a pick; only click
-                # again if it is still open after that (seen as double picks).
-                t0 = time.monotonic()
-                while time.monotonic() - t0 < 4.0 and (bridge.policy_obs() or {}).get("boonMenu"):
-                    time.sleep(0.2)
-                if not (bridge.policy_obs() or {}).get("boonMenu"):
-                    macro.boon_menu_closed()
-                macro.pause_shop_budget(time.monotonic() - menu_started)
-                continue
-            if "Dialog" not in (o.get("screens") or ()):
-                dialog_clicks = 0
-            if o.get("screens"):
-                # Dialogue advances with a left click (verified live); other
-                # overlays are logged so they can be handled explicitly later.
-                print("screen open", o["screens"], flush=True)
-                response = overlay_response(o["screens"])
-                if response == "dialog":
-                    dialog_clicks += 1
-                    if dialog_clicks > DIALOG_CLICKS_BEFORE_CHOICE and dialog_clicks % 2 == 0:
-                        # Still open after several text-box clicks: a choice
-                        # is waiting (Sisyphus: Healing / Darkness / Obol).
-                        # The bridge does not export the choices yet; take
-                        # the top one (live 2026-11-28: 74 clicks on the box).
-                        macro.click_ui(*DIALOG_TOP_CHOICE)
-                    else:
-                        macro.click_ui(1150, 850)  # on the text box, away from choices
-                elif response == "close":
-                    if closed_at is not None and frame is not None and frame <= closed_at + CLOSE_SETTLE_FRAMES:
-                        time.sleep(0.2)  # may be a frame from before the Esc took effect
-                        continue
-                    if shop_open:
-                        # The same opening on a fresh frame: the Esc was missed.
-                        # Retried, not charged as a reopening (review), but
-                        # bounded on its own; the bound is checked before the
-                        # next Esc, so a last retry that works is seen (review).
-                        if close_retries >= MAX_CLOSE_RETRIES:
-                            print("a shop does not close in", room.get("name"), "; stopping", flush=True)
+                    try:
+                        while True:
+                            try:
+                                obs, initial = env.reset(seed=a.seed + episode)
+                            except TimeoutError:
+                                if pause.count == pause_count:
+                                    # Combat flickered off before the first decision.
+                                    rec.abort_episode()
+                                    episode -= 1
+                                    if budget_room is not None:
+                                        print("combat reset timed out after the budget; stopping", flush=True)
+                                        break
+                                    print("combat reset timed out; continuing", flush=True)
+                                break
+                            if metrics is None:
+                                metrics = EpisodeMetrics(bridge.latest_obs)
+                            try:
+                                info, total, steps = episode_fn(env, obs, initial, after_step)
+                            except InputOverride as error:
+                                pause_for_override(error, episode=episode, room=room.get("name"))
+                                current = bridge.policy_obs() or {}
+                                current_room = current.get("room") or {}
+                                if (not current_room.get("combat") or (current.get("hero") or {}).get("dead")
+                                        or (current_room.get("name"), current_room.get("depth")) != visit_room):
+                                    break
+                                # Keep the episode and clip open, but collect from a
+                                # fresh observation. The old rollout crossed a gap.
+                                continue
                             break
-                        close_retries += 1
+                    except (KeyboardInterrupt, OSError, RuntimeError):
+                        if pause.count != pause_count:
+                            record_episode()
+                        raise
+                    finally:
+                        c.release_all()
+
+                    if info is None and pause.count == pause_count:
+                        if budget_room is not None:
+                            break
+                        continue
+                    record = record_episode()
+                    print("episode", record, flush=True)
+                    if record["outcome"] == "input_lost":
+                        print(info["input_error"] + "; stopping the agent run", flush=True)
+                        return INPUT_LOST
+                    # A pause invalidates the whole PPO episode, including any
+                    # fresh segment collected after resuming.
+                    if on_episode_end is not None and not record.get("interrupted"):
+                        on_episode_end(record, rec)
+                    if a.max_episodes and episode >= a.max_episodes:
+                        # Finish this room (reward, door) so its clip is whole,
+                        # and stop before any further fight (review).
+                        print("episode budget used; finishing the room", flush=True)
+                        budget_room = visit_room
+                    visit_fought = True
+                    if budget_room is not None and visit_room == budget_room:
+                        budget_fought = True  # this room has had its fight: a further one stops the run
+                    if record["outcome"] not in ("cleared", "dead", "interrupted"):
+                        print("episode truncated; stopping so the scene can be checked", flush=True)
+                        break
+                    stall_since = time.monotonic()  # the watchdog times the room after the fight (review)
+                    continue
+                if o.get("boonMenu"):
+                    menu_started = time.monotonic()
+                    print("boon menu", o["boonMenu"], flush=True)
+                    time.sleep(0.8)  # the menu ignores input for its first 0.5 s
+                    picked = macro.pick_boon()
+                    _run_log(rec, "boons", room=room.get("name"), depth=room.get("depth"),
+                             subject=o["boonMenu"].get("subject"), choice=picked)
+                    print("picked", picked, flush=True)
+                    if picked is None and (bridge.policy_obs() or {}).get("boonMenu"):
+                        print("no eligible boon card; stopping", flush=True)
+                        break
+                    # The menu takes a moment to close after a pick; only click
+                    # again if it is still open after that (seen as double picks).
+                    t0 = time.monotonic()
+                    while time.monotonic() - t0 < 4.0 and (bridge.policy_obs() or {}).get("boonMenu"):
+                        time.sleep(0.2)
+                    if not (bridge.policy_obs() or {}).get("boonMenu"):
+                        macro.boon_menu_closed()
+                    macro.pause_shop_budget(time.monotonic() - menu_started)
+                    continue
+                if "Dialog" not in (o.get("screens") or ()):
+                    dialog_clicks = 0
+                if o.get("screens"):
+                    # Dialogue advances with a left click (verified live); other
+                    # overlays are logged so they can be handled explicitly later.
+                    print("screen open", o["screens"], flush=True)
+                    response = overlay_response(o["screens"])
+                    if response == "dialog":
+                        dialog_clicks += 1
+                        if dialog_clicks > DIALOG_CLICKS_BEFORE_CHOICE and dialog_clicks % 2 == 0:
+                            # Still open after several text-box clicks: a choice
+                            # is waiting (Sisyphus: Healing / Darkness / Obol).
+                            # The bridge does not export the choices yet; take
+                            # the top one (live 2026-11-28: 74 clicks on the box).
+                            macro.click_ui(*DIALOG_TOP_CHOICE)
+                        else:
+                            macro.click_ui(1150, 850)  # on the text box, away from choices
+                    elif response == "close":
+                        if closed_at is not None and frame is not None and frame <= closed_at + CLOSE_SETTLE_FRAMES:
+                            time.sleep(0.2)  # may be a frame from before the Esc took effect
+                            continue
+                        if shop_open:
+                            # The same opening on a fresh frame: the Esc was missed.
+                            # Retried, not charged as a reopening (review), but
+                            # bounded on its own; the bound is checked before the
+                            # next Esc, so a last retry that works is seen (review).
+                            if close_retries >= MAX_CLOSE_RETRIES:
+                                print("a shop does not close in", room.get("name"), "; stopping", flush=True)
+                                break
+                            close_retries += 1
+                            macro.close_screen()
+                            closed_at = frame
+                            continue
                         macro.close_screen()
                         closed_at = frame
+                        shop_open, close_retries = True, 0
+                        shop_closes += 1
+                        # Reopened in the same visit (a pickup or door approach next
+                        # to the shop presses interact again): counted on its own,
+                        # not against the door budget (review: a shop close plus
+                        # door misses ended a room that would have left), and the
+                        # run stops when the same visit keeps reopening it. No step
+                        # back: the hero is frozen while the screen fades, and a
+                        # blind step can land on a plate or lava (review).
+                        if shop_closes - 1 > MAX_SHOP_REOPENINGS:
+                            print("a shop keeps opening in", room.get("name"), "; stopping", flush=True)
+                            break
+                    else:
+                        macro.interact()
+                    time.sleep(0.8)
+                    continue
+                if macro.use_interactable("curePool"):
+                    time.sleep(0.8)
+                    continue
+                pickups = collectable_pickups(o)
+                if pickups:
+                    shopping = any(is_ware(p, o) for p in pickups)
+                    started = time.monotonic()
+                    collected = macro.collect_pickups()
+                    # Only the ware part of the pass has its own allowance; walks
+                    # to ordinary pickups still count for the room watchdog
+                    # (Claude review of 57d93a0).
+                    shop_seconds = time.monotonic() - started - (macro.nonware_pickup_seconds() or 0.0)
+                    if collected > 0:
+                        print("collected", [(p["kind"], p.get("name")) for p in pickups], flush=True)
+                        settle = time.monotonic()
+                        time.sleep(0.5)
+                        if shopping and macro.last_pass_pressed_ware():
+                            # A boon menu may already be open during this wait; it
+                            # is not shopping time (Codex review of 57d93a0). Only
+                            # after a ware press (Codex review of 5affe9f).
+                            macro.pause_shop_budget(time.monotonic() - settle)
+                            shop_seconds += time.monotonic() - settle
+                    if shopping:
+                        stall_since += max(0.0, shop_seconds)
+                    if collected > 0:
                         continue
-                    macro.close_screen()
-                    closed_at = frame
-                    shop_open, close_retries = True, 0
-                    shop_closes += 1
-                    # Reopened in the same visit (a pickup or door approach next
-                    # to the shop presses interact again): counted on its own,
-                    # not against the door budget (review: a shop close plus
-                    # door misses ended a room that would have left), and the
-                    # run stops when the same visit keeps reopening it. No step
-                    # back: the hero is frozen while the screen fades, and a
-                    # blind step can land on a plate or lava (review).
-                    if shop_closes - 1 > MAX_SHOP_REOPENINGS:
-                        print("a shop keeps opening in", room.get("name"), "; stopping", flush=True)
-                        break
-                else:
-                    macro.interact()
-                time.sleep(0.8)
-                continue
-            if macro.use_interactable("curePool"):
-                time.sleep(0.8)
-                continue
-            pickups = collectable_pickups(o)
-            if pickups:
-                shopping = any(is_ware(p, o) for p in pickups)
-                started = time.monotonic()
-                collected = macro.collect_pickups()
-                # Only the ware part of the pass has its own allowance; walks
-                # to ordinary pickups still count for the room watchdog
-                # (Claude review of 57d93a0).
-                shop_seconds = time.monotonic() - started - (macro.nonware_pickup_seconds() or 0.0)
-                if collected > 0:
-                    print("collected", [(p["kind"], p.get("name")) for p in pickups], flush=True)
-                    settle = time.monotonic()
-                    time.sleep(0.5)
-                    if shopping and macro.last_pass_pressed_ware():
-                        # A boon menu may already be open during this wait; it
-                        # is not shopping time (Codex review of 57d93a0). Only
-                        # after a ware press (Codex review of 5affe9f).
-                        macro.pause_shop_budget(time.monotonic() - settle)
-                        shop_seconds += time.monotonic() - settle
-                if shopping:
-                    stall_since += max(0.0, shop_seconds)
-                if collected > 0:
+                if macro.use_interactable("fountain"):
+                    time.sleep(0.8)
                     continue
-            if macro.use_interactable("fountain"):
-                time.sleep(0.8)
-                continue
-            doors = o.get("doors") or []
-            if (doors and not room.get("combat") and room.get("exitsUnlocked") is False
-                    and not any(d.get("lit") for d in doors) and not collectable_pickups(o)
-                    and not o.get("interactables") and "Story" in (room.get("name") or "")):
-                hx, hy = macro.hero_xy()
-                npcs = o.get("npcs") or []
-                if npcs:
-                    # The mod's in-run character rows: one with a drawn prompt
-                    # first, then ones not yet tried in this room, nearest
-                    # first (review: Bouldy can be nearer than Sisyphus).
-                    key = (room.get("name"), room.get("depth"), runs_started)
-                    if key not in tried_npcs:
-                        tried_npcs.clear()  # a new room: nobody tried yet
-                    tried = tried_npcs.setdefault(key, {})  # character id -> approaches made
+                doors = o.get("doors") or []
+                if (doors and not room.get("combat") and room.get("exitsUnlocked") is False
+                        and not any(d.get("lit") for d in doors) and not collectable_pickups(o)
+                        and not o.get("interactables") and "Story" in (room.get("name") or "")):
+                    hx, hy = macro.hero_xy()
+                    npcs = o.get("npcs") or []
+                    if npcs:
+                        # The mod's in-run character rows: one with a drawn prompt
+                        # first, then ones not yet tried in this room, nearest
+                        # first (review: Bouldy can be nearer than Sisyphus).
+                        key = (room.get("name"), room.get("depth"), runs_started)
+                        if key not in tried_npcs:
+                            tried_npcs.clear()  # a new room: nobody tried yet
+                        tried = tried_npcs.setdefault(key, {})  # character id -> approaches made
 
-                    def rank(n):
-                        # Fewest approaches first, so characters take turns
-                        # (reviews of eb1a2a5: a nearer failed Bouldy kept
-                        # winning over Sisyphus's unfinished ring search, and
-                        # Bouldy's dialogue opens every time without unlocking
-                        # the exit); a drawn prompt, then distance, break ties.
-                        return (tried.get(n.get("id"), 0), not n.get("usePrompt"),
-                                math.hypot(n["x"] - (hx or 0), n["y"] - (hy or 0)))
-                    if sum(tried.values()) >= MAX_STORY_APPROACHES:
-                        # Each dialogue counts as progress for the watchdog,
-                        # so alternating characters could loop for ever
-                        # (Claude review of 481d6b9).
-                        print("story room: exit still locked after", sum(tried.values()),
-                              "approaches; stopping", flush=True)
-                        break
-                    npc = min(npcs, key=rank)
-                    print("story room: approaching character", npc.get("id"), flush=True)
-                    macro.talk_to(npc.get("id"), npc["x"], npc["y"], timeout=12)
-                    tried[npc.get("id")] = tried.get(npc.get("id"), 0) + 1  # success too
-                else:
-                    exit_door = min(doors, key=lambda d: math.hypot(d["x"] - (hx or 0), d["y"] - (hy or 0)))
-                    print("story room: seeking the character", flush=True)
-                    macro.seek_conversation(exit_door["x"], exit_door["y"])
-                continue
-            if any(d.get("lit") for d in o.get("doors") or []):
-                start = room.get("name")
-                # The clip boundary is marked just before the press, once the
-                # capture has footage, so the press and the transition are on
-                # the next clip (review: marked after the press, a restarted
-                # capture could miss them unnoticed).
-                door = macro.take_door(budget=max(0.0, ROOM_STALL_S - (time.monotonic() - stall_since)),
-                                       before_press=rec.cut_clip)
-                print("door", door and door.get("reward"), flush=True)
-                if door is None:
-                    # Could not reach the exit. Give up rather than loop for
-                    # minutes (live 2026-11-26: 26 attempts in one room).
-                    failed_doors[start] = failed_doors.get(start, 0) + 1
-                    if failed_doors[start] >= MAX_DOOR_FAILURES:
-                        print("cannot reach a door in", start, "; stopping", flush=True)
-                        break
+                        def rank(n):
+                            # Fewest approaches first, so characters take turns
+                            # (reviews of eb1a2a5: a nearer failed Bouldy kept
+                            # winning over Sisyphus's unfinished ring search, and
+                            # Bouldy's dialogue opens every time without unlocking
+                            # the exit); a drawn prompt, then distance, break ties.
+                            return (tried.get(n.get("id"), 0), not n.get("usePrompt"),
+                                    math.hypot(n["x"] - (hx or 0), n["y"] - (hy or 0)))
+                        if sum(tried.values()) >= MAX_STORY_APPROACHES:
+                            # Each dialogue counts as progress for the watchdog,
+                            # so alternating characters could loop for ever
+                            # (Claude review of 481d6b9).
+                            print("story room: exit still locked after", sum(tried.values()),
+                                  "approaches; stopping", flush=True)
+                            break
+                        npc = min(npcs, key=rank)
+                        print("story room: approaching character", npc.get("id"), flush=True)
+                        macro.talk_to(npc.get("id"), npc["x"], npc["y"], timeout=12)
+                        tried[npc.get("id")] = tried.get(npc.get("id"), 0) + 1  # success too
+                    else:
+                        exit_door = min(doors, key=lambda d: math.hypot(d["x"] - (hx or 0), d["y"] - (hy or 0)))
+                        print("story room: seeking the character", flush=True)
+                        macro.seek_conversation(exit_door["x"], exit_door["y"])
                     continue
-                t0 = time.monotonic()
-                loading = False  # a LoadScreen was seen: the press worked
-                outcome = "refused"
-                while time.monotonic() - t0 < (DOOR_LOAD_WAIT_S if loading else 15):
-                    arrived = bridge.policy_obs() or {}
-                    if (arrived.get("screen") != "LoadScreen"
-                            and (arrived.get("room") or {}).get("name") not in (None, start)):
-                        rooms_left += 1
-                        outcome = "left"
-                        break
-                    loading = loading or arrived.get("screen") == "LoadScreen"
-                    if not loading and (arrived.get("screens") or arrived.get("boonMenu")):
-                        # The press opened a screen (shop, Pool, dialogue, boon
-                        # menu): the main loop handles it, and shops have their
-                        # own budget; not a refused door (Antigravity review of 0662ad2).
-                        outcome = "screen"
-                        break
-                    time.sleep(0.2)
-                if outcome == "refused" and not loading:
-                    # The press changed nothing (live032: A_Combat09 refused
-                    # presses from 213 units for minutes): a failed attempt
-                    # too (Antigravity review of 64b1545). A slow load is not.
-                    print("door press refused in", start, flush=True)
-                    failed_doors[start] = failed_doors.get(start, 0) + 1
-                    if failed_doors[start] >= MAX_DOOR_FAILURES:
-                        print("cannot use a door in", start, "; stopping", flush=True)
-                        break
-                continue
-            c.apply(Action())
-            time.sleep(0.2)
-        c.apply(Action())
+                if any(d.get("lit") for d in o.get("doors") or []):
+                    start = room.get("name")
+                    # The clip boundary is marked just before the press, once the
+                    # capture has footage, so the press and the transition are on
+                    # the next clip (review: marked after the press, a restarted
+                    # capture could miss them unnoticed).
+                    door = macro.take_door(budget=max(0.0, ROOM_STALL_S - (time.monotonic() - stall_since)),
+                                           before_press=rec.cut_clip)
+                    print("door", door and door.get("reward"), flush=True)
+                    if door is None:
+                        # Could not reach the exit. Give up rather than loop for
+                        # minutes (live 2026-11-26: 26 attempts in one room).
+                        failed_doors[start] = failed_doors.get(start, 0) + 1
+                        if failed_doors[start] >= MAX_DOOR_FAILURES:
+                            print("cannot reach a door in", start, "; stopping", flush=True)
+                            break
+                        continue
+                    t0 = time.monotonic()
+                    loading = False  # a LoadScreen was seen: the press worked
+                    outcome = "refused"
+                    while time.monotonic() - t0 < (DOOR_LOAD_WAIT_S if loading else 15):
+                        arrived = bridge.policy_obs() or {}
+                        if (arrived.get("screen") != "LoadScreen"
+                                and (arrived.get("room") or {}).get("name") not in (None, start)):
+                            rooms_left += 1
+                            outcome = "left"
+                            break
+                        loading = loading or arrived.get("screen") == "LoadScreen"
+                        if not loading and (arrived.get("screens") or arrived.get("boonMenu")):
+                            # The press opened a screen (shop, Pool, dialogue, boon
+                            # menu): the main loop handles it, and shops have their
+                            # own budget; not a refused door (Antigravity review of 0662ad2).
+                            outcome = "screen"
+                            break
+                        time.sleep(0.2)
+                    if outcome == "refused" and not loading:
+                        # The press changed nothing (live032: A_Combat09 refused
+                        # presses from 213 units for minutes): a failed attempt
+                        # too (Antigravity review of 64b1545). A slow load is not.
+                        print("door press refused in", start, flush=True)
+                        failed_doors[start] = failed_doors.get(start, 0) + 1
+                        if failed_doors[start] >= MAX_DOOR_FAILURES:
+                            print("cannot use a door in", start, "; stopping", flush=True)
+                            break
+                    continue
+                c.apply(Action())
+                time.sleep(0.2)
+            except InputOverride as error:
+                # Re-plan from the next observation instead of replaying a
+                # macro input that may now target a different menu or room.
+                pause_for_override(error, room=visit_room[0] if visit_room else None)
+
     print("done; rooms left", rooms_left, "episodes", episode, flush=True)
     return 0
 

@@ -71,11 +71,15 @@ class LogTailBridge:
                 raise TimeoutError("no new observation")
             time.sleep(0.01)
 
-    def command(self, cmd: str, timeout: float = 10.0, **fields) -> dict:
+    def command(self, cmd: str, timeout: float = 10.0, *, check_stop=None, **fields) -> dict:
+        if check_stop is not None:
+            check_stop()
         seq = send_command(cmd, **fields)
         reply = "pong" if cmd == "ping" else "ack"
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
+            if check_stop is not None:
+                check_stop()
             self.poll()
             for m in self.messages:
                 if m.kind == reply and (m.data or {}).get("seq") == seq:
