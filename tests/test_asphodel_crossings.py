@@ -253,6 +253,30 @@ def test_dash_enforces_clearance_along_full_landing_span():
     assert not grid.lava_dash_clear((-30, 12.5), (195, 12.5), (390, 12.5))
 
 
+def test_macro_aborts_an_invalid_launch_at_the_bank(monkeypatch):
+    from test_macro_walk_detours import FAKE_WALL, _plate_world
+
+    grid = island_grid(160)
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    monkeypatch.setattr("agent.macro.driver.time.time", lambda: FAKE_WALL)
+    macro, state = _plate_world(monkeypatch, speed=1, rate=540, captures_every=1 / 60,
+                                transport=0.034, plate=(0, 0), start=(7.5, 12.5), traps=False)
+    snapshot = macro._snapshot
+
+    def with_room():
+        obs, frame, speed, captured = snapshot()
+        obs.update(room={"name": "B_Test", "biome": "Asphodel"},
+                   doors=[{"id": 10, "x": 425, "y": 12.5}])
+        return obs, frame, speed, captured
+
+    macro._snapshot = with_room
+    macro.obs = lambda: with_room()[0]
+    # The live launch validation rejects the crossing after it was planned.
+    monkeypatch.setattr(macro, "_lava_dash_movement", lambda *args: None)
+    assert not macro._walk_geometry(425, 12.5, 30, 10.0)
+    assert state["clock"] < 2.0
+
+
 def test_wide_lava_channel_has_no_walking_crossing():
     grid = island_grid(260)
     assert grid.plan((12.5, 12.5), (425, 12.5), 30, allow_dash=False,

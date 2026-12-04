@@ -272,7 +272,7 @@ class Macro:
         return h.get("x"), h.get("y")
 
     def walk_to(self, x: float, y: float, radius: float = 90.0, timeout: float = 10.0,
-                until=None, lava_walk=None, precise=False) -> bool:
+                until=None, lava_walk=None, precise=False, abort=None) -> bool:
         """Walk in a straight line (8 directions) until within radius.
 
         If progress stalls (a wall), sidestep with the neighbouring direction
@@ -280,6 +280,8 @@ class Macro:
         `until(obs)` is true on the frame being acted on (e.g. the target's use
         prompt is on screen, which can happen well outside `radius` for large
         characters such as Cerberus).
+        An optional `abort(obs)` ends the walk unsuccessfully from a fresh
+        frame with movement released.
 
         Every input is decided on a bridge frame newer than the last one acted
         on, read as one message (position, frame number, speed), and passes
@@ -601,6 +603,8 @@ class Macro:
                     continue
                 if met(obs):
                     return True
+                if abort is not None and seen["held"] is None and abort(obs):
+                    return False
                 if seen["hitch"] is not None:
                     # Released through a bridge hitch long enough to stop him:
                     # progress is measured afresh, not read as a wall. Brief
@@ -676,6 +680,8 @@ class Macro:
                                 side_end = time.monotonic() + 0.3 / max(1.0, seen["speed"])
                             if met(sobs):
                                 return True  # e.g. a use prompt on this very frame (review)
+                            if abort is not None and seen["held"] is None and abort(sobs):
+                                return False
                             sh = sobs.get("hero") or {}
                             sx, sy = sh.get("x"), sh.get("y")
                             if sx is None or sy is None:
@@ -1497,12 +1503,28 @@ class Macro:
                     walk_radius = 8 if launch else reach
                     if launch and not legs[i + 1].lava_walk:
                         dash_leg = legs[i + 1]
+                        bank_since = None
 
                         def reached_dash_bank(current):
                             return arrived(current) or (valid(current) and self._lava_dash_movement(
                                 current, grid, mirror, dash_leg))
 
+                        def abort_dash_bank(current):
+                            nonlocal bank_since
+                            if not valid(current):
+                                return True
+                            distance = math.dist(self._obs_xy(current), (wx, wy))
+                            if distance <= 1.0:
+                                return True  # settled at the planned point and launch still fails
+                            now = time.monotonic()
+                            if bank_since is None and distance <= planner.DASH_RADIUS:
+                                bank_since = now
+                            # Allow several confirmed nudges from a short
+                            # or overshot pose before replanning the bank.
+                            return bank_since is not None and now - bank_since >= 1.0
+
                         until_leg = reached_dash_bank
+                        options["abort"] = abort_dash_bank
                         # A pose a few units short can put the short dash
                         # landing in lava. Wait for the launch check itself.
                         walk_radius = 0

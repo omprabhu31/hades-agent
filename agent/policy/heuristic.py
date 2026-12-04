@@ -44,6 +44,8 @@ _STALL_WINDOW = 10  # 1 s on the default 0.1 s combat decision grid
 _STALL_MIN_MOVES = 8  # allow for release decisions and brief search holds
 _STALL_HEADING_RETRY = 15  # retry after 1.5 s at the default decision cadence
 _ESCAPE_STALL_WINDOW = 3  # advance to the next heading if the committed step also fails
+_CRUSHER_APPROACH_PULSES = 16
+_CRUSHER_RETRY_COOLDOWN = 64  # combat decisions before revisiting a failed approach
 
 # Visible charge poses and their approximate reach. The ranges are starting
 # points for live checks, based on the attacks in docs/knowledge/enemies_bosses.md.
@@ -509,6 +511,8 @@ class HeuristicPolicy:
         self._following_approach = False
         self._approach_progress = None
         self._approach_retry_target = None
+        self._crusher_retry_visit = None
+        self._crusher_retry_after = {}
         self._previous_approach_pulse = False
         self._motion_trail = deque(maxlen=_STALL_WINDOW)
         self._stall_origin = None
@@ -2186,11 +2190,9 @@ class HeuristicPolicy:
             self._lava_bank_exit = False
         elif was_on_mapped_lava:
             self._lava_bank_exit = True
-        if mapped_lava and hero.get("lava") and not on_visible_lava and not self._lava_bank_exit:
-            # The vignette also shows exposure to temporary magma on mapped
-            # dry floor. Keep moving out even after the splash emitter vanishes.
-            return self._leave_unmapped_lava(obs, position, facing)
-        self._unmapped_lava_heading = None
+        unmapped_lava = mapped_lava and hero.get("lava") and not on_visible_lava and not self._lava_bank_exit
+        if not unmapped_lava:
+            self._unmapped_lava_heading = None
 
         # The vignette can linger after leaving a tile. On an aligned map,
         # prefer the footprint, while retaining the emergency entry-side
@@ -2272,6 +2274,13 @@ class HeuristicPolicy:
         dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, release_dash)
         if dodge is not None:
             return dodge
+        if unmapped_lava:
+            # A fuse, wind-up or released projectile can demand another
+            # direction while the vignette from temporary magma lingers.
+            escape = self._leave_unmapped_lava(obs, position, facing)
+            if escape is not None:
+                self._leaving_lava = self.reflex_movement = True
+                return escape
         strafe = self._strafe_side, self._strafe_steps, self._strafe_move
         preferred = self._choose_combat(obs, hero, hud, position, facing, targets, hazards, fuses, lava,
                                         combined=bool(ranged), adjacent=adjacent)
@@ -2295,8 +2304,6 @@ class HeuristicPolicy:
             )
         heading = self._unmapped_lava_heading
         moves = [(heading - 1 + turn) % AIM_SECTORS + 1 for turn in (0, 1, -1, 2, -2, 3, -3, 4)]
-        self._leaving_lava = self.reflex_movement = True
-        self._on_lava, self._lava_escape = True, None
 
         def clear(end):
             return (view.terrain_clear(position, end) and not view.intervals(position, end)
@@ -2307,16 +2314,19 @@ class HeuristicPolicy:
                             for zone in self._lava_ranged))
 
         if not self._dash_wait and self._previous_button != DASH:
+            blasts = tuple(planner.fuse_zones(obs))
             for move in moves:
                 near, far = view.landing_span(position, move, self.config.dash_distance)
-                if clear(far) and view.landing_clear(near, far):
+                if (clear(far) and view.landing_clear(near, far)
+                        and planner.RoomGrid.zones_clear(near, far, blasts, tight=True)
+                        and all(zone.clearance(near, far) >= 1 for zone in self._lava_ranged)):
                     self._unmapped_lava_heading = move
                     return move, DASH, aim
         for move in moves:
             if clear(view.end(position, move, COMBAT_GUARD_STEP)):
                 self._unmapped_lava_heading = move
                 return move, IDLE, aim
-        return 0, IDLE, aim
+        return None
 
     def _turn_to_adjacent(self, obs, position, target, angle, aim, fuses) -> int:
         self._adjacent_fuse_move = 0
@@ -2481,7 +2491,7 @@ class HeuristicPolicy:
             if (self.infer_stalls and self._lava_view is not None
                     and self._lava_view.grid is not None and self._lava_view.grid.lava_ids
                     and (target[3].get("name") or "").startswith("CrusherUnit")):
-                target = self._retry_lava_approach(obs, targets, target, config)
+                target = self._retry_lava_approach(obs, position, targets, target, hud, facing, fuses)
         # Give the attacker we just dodged a brief opening after the active
         # swing, when it is close enough to punish.
         for row in targets:
@@ -2640,38 +2650,63 @@ class HeuristicPolicy:
             return movement, CAST, aim
         return movement, IDLE, aim
 
-    def _retry_lava_approach(self, obs, targets, target, config):
-        """Try another dormant Crusher if a checked route loops at a bank."""
+    def _retry_lava_approach(self, obs, position, targets, target, hud, facing, fuses):
+        """Defer stalled approaches while retaining viable attack opportunities."""
         visit = _room_visit(obs)
+        if self._crusher_retry_visit != visit:
+            self._crusher_retry_visit = visit
+            self._crusher_retry_after.clear()
+            self._approach_progress = self._approach_retry_target = None
+
         peers = [row for row in targets if (row[3].get("name") or "").startswith("CrusherUnit")
                  and _target_priority(row) == _target_priority(target) and not row[3].get("windup")]
         if target not in peers:
-            self._approach_progress = self._approach_retry_target = None
             return target
-        if target[0] <= config.cast_max:
-            self._approach_progress = self._approach_retry_target = None
-            return target
-        if self._approach_retry_target is not None:
-            target = next((row for row in peers
-                           if (visit, row[3].get("id")) == self._approach_retry_target), target)
-        distance, _, _, enemy = target
-        key = visit, enemy.get("id")
+
+        config = self.config
+        for row in peers:
+            distance = row[0]
+            can_cast = ((hud.get("castAmmo") or 0) > 0 and config.cast_min < distance <= config.cast_max
+                        and _safe_to_fire(fuses, targets, aim_sector(_bearing(row, facing)),
+                                          line_range=config.cast_max))
+            if ((distance <= config.attack_range or can_cast)
+                    and self._adjacent_attack_clear(obs, position, row)):
+                self._approach_progress = self._approach_retry_target = None
+                self._crusher_retry_after.pop(row[3].get("id"), None)
+                return row
+
+        now = self._motion_decision
+        cooldowns = {key: until for key, until in self._crusher_retry_after.items() if until > now}
+        self._crusher_retry_after = cooldowns
+
+        def next_peer(rows):
+            return min(rows, key=lambda row: cooldowns.get(row[3].get("id"), 0))
+
+        target = next((row for row in peers if row[3].get("id") == self._approach_retry_target),
+                      next_peer(peers))
+        enemy = target[3]
+        key = enemy.get("id")
         enemy_position = unit_position(enemy)
         progress = self._approach_progress
-        if (len(peers) < 2 or distance <= config.cast_max or progress is None
-                or progress[0] != key or distance <= progress[1] - COMBAT_GUARD_STEP
-                or math.dist(enemy_position, progress[2]) >= COMBAT_GUARD_STEP):
-            self._approach_progress = key, distance, enemy_position, 0
+        if (progress is None or progress[0] != key
+                or math.dist(enemy_position, progress[1]) >= COMBAT_GUARD_STEP):
+            self._approach_progress = key, enemy_position, 0.0, 0
         elif self._previous_approach_pulse:
-            _, best, original_enemy_position, attempts = progress
-            # Waypoint steering can make local progress while repeatedly
-            # coming back to the same corner. Allow a detour before retrying.
-            if attempts >= 15:
-                target = next(row for row in peers if row is not target)
-                key = visit, target[3].get("id")
-                self._approach_retry_target = key
-                self._approach_progress = key, target[0], unit_position(target[3]), 0
+            _, original_enemy_position, gained, attempts = progress
+            advance = self._combat_approach.route_progress(position, enemy)
+            if advance is None:
+                advance = math.dist(self._previous_position, enemy_position) - target[0]
+            gained += advance
+            attempts += 1
+            if gained >= COMBAT_GUARD_STEP:
+                self._approach_progress = key, enemy_position, 0.0, 0
+            elif attempts >= _CRUSHER_APPROACH_PULSES and len(peers) > 1:
+                cooldowns[key] = now + _CRUSHER_RETRY_COOLDOWN
+                target = next_peer([row for row in peers if row is not target])
+                key = target[3].get("id")
+                self._approach_progress = key, unit_position(target[3]), 0.0, 0
                 self._combat_approach.interrupt()
             else:
-                self._approach_progress = key, best, original_enemy_position, attempts + 1
+                self._approach_progress = key, original_enemy_position, gained, attempts
+        self._approach_retry_target = key
         return target
