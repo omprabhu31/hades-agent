@@ -38,17 +38,21 @@ what the screen shows.
   `GunWeapon::Fire` advances the volley later (`0x1002394bd`).
   The old bridge discarded queued requests before the event arrived.
   The bridge keeps a FIFO per attacker and weapon until its launches
-  arrive or the room resets. Expected volleys advance with the queue.
-  To confirm overlapping requests, the launch must carry `TargetX` and
-  `TargetY` matching the head's copied destination. The installed build
-  populates those fields in the fire callback at
-  `Game.macOS:0x100253d85` and `0x100253dde`.
-  `Scripts/Powers.lua:41–42` also uses them as world coordinates.
-  The native volley advances only for successful shots, so a later target
-  can inherit the number of an omitted shot. A mismatch suppresses rows
-  until the queue drains or the room changes. The 0.75 s fuse applies
-  from launch, when the decal starts, and queue entries have no timer.
-  An auto-equipped gun can leave its first volley unreadable until launch.
+  arrive or the room resets. At `Game.macOS:0x1003272f8` the
+  `FireWeaponFromUnit` binding zeroes the target vector before
+  `Weapon::RequestFire`; the Fury lightning and single-shot Bother
+  definitions do not set `FireFromObstacle` or `FireToObstacle`.
+  `PostFire` can therefore report `TargetX = 0` and `TargetY = 0`
+  (`0x100253d85` and `0x100253dde`). The callback supplies a projectile
+  name and volley, with no spawned projectile ID. See
+  `docs/game_state_reference.md` §3 for the projectile API limits.
+  A matching volley confirms a position when there is exactly one
+  outstanding request and the queue is synchronised. Zero or missing
+  target coordinates are treated as absent, and a nonzero target must
+  agree with the copied destination. Overlap suppresses rows until the
+  queue drains. Rejected requests are removed immediately. At most eight
+  requests are retained per attacker and weapon. Overflow suppresses
+  that source until the room resets.
 - `Game/Projectiles/EnemyProjectiles.sjson:6983–7093` defines the stationary
   `HarpyLightning` projectile, its `FuryHellfirePreviewDecalDark` graphic,
   its 0.75 s fuse and its 300 × 150 strike radii. The same path covers
@@ -76,9 +80,9 @@ load. During an uninterrupted volley, check the age progression against
 the 0.75 s fuse. Check `info.shots` if the clip shows decals and rows are
 missing. Per-room counters in `info.groundWarningDiagnostics` are keyed
 by attacker ID and weapon. Compare `queued`, `popped`, `published`,
-`desync` and `droppedByReset` to account for any missing rows. If overlaps
-are suppressed, check whether the fire callback supplied target coordinates
-and compare the launch positions with the clip.
+`desync`, `overflow` and `droppedByReset` to account for missing rows.
+Check whether each tick includes a single-outstanding launch and compare
+the exported centres with the clip.
 
 Two further checks belong to the same session:
 

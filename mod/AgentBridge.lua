@@ -118,6 +118,7 @@ local GroundWarningFuse = 0.75
 -- Bound a missing death event for the Bother's moving projectile. This is
 -- a logging timeout, not the fuse or a measured reticle lifetime.
 local BotherWarningTimeout = 2.0
+local GroundWarningQueueLimit = 8
 -- Kept on AB so handlers always use the current room's queues.
 local function resetGroundWarnings(room)
   local previous = AB.GroundWarnings
@@ -1462,6 +1463,13 @@ local function stageGroundWarning(args, kind)
   countGroundWarning(state, source, "request")
   local queue = state.pending[source] or {}
   state.pending[source] = queue
+  if queue.overflowed or #queue >= GroundWarningQueueLimit then
+    -- Untracked requests may still launch. Keep this source suppressed
+    -- for the room because the remaining queue cannot prove it drained.
+    queue.overflowed = true
+    countGroundWarning(state, source, "overflow")
+    return
+  end
   local x, y
   if liveId(args.DestinationId) then x, y = loc(args.DestinationId) end
   if type(x) ~= "number" or type(y) ~= "number" then
@@ -1474,7 +1482,6 @@ local function stageGroundWarning(args, kind)
   end
   local tail = queue[#queue]
   local expected = math.max(before or 0, tail and tail.expected or 0) + 1
-  if tail then queue.needsTarget = true end
   local request = { state = state, source = source, kind = kind, owner = args.Id,
                     before = before, expected = expected, x = x, y = y, requested = now(),
                     readable = before ~= nil or args.AutoEquip == true }
@@ -1516,24 +1523,23 @@ local function confirmGroundWarning(owner, weapon, kind, args)
   queue.lastVolley = volley
   countGroundWarning(state, source, "popped")
 
-  -- Native Volley numbers successful launches, so a dropped or overwritten
-  -- request can leave its number available to another target. When requests
-  -- overlap, use the target reported by the launch to verify the FIFO head.
+  -- Volley numbers successful launches. An overlapping request can inherit
+  -- a dropped request's number, and the callback exposes no projectile ID.
+  -- FireWeaponFromUnit passes a zero target vector (Game.macOS:0x1003272f8)
+  -- for these weapons. PostFire can report it as TargetX = TargetY = 0.
   local x, y = args.TargetX, args.TargetY
-  local hasTarget = type(x) == "number" and type(y) == "number"
+  local hasTarget = type(x) == "number" and type(y) == "number" and (x ~= 0 or y ~= 0)
   local targetMatches = hasTarget and request.x and math.abs(x - request.x) < 0.1
     and math.abs(y - request.y) < 0.1
-  if queue.desynchronised or request.rejected or not request.readable or not request.x
-    or volley ~= request.expected or ((queue.needsTarget or hasTarget) and not targetMatches) then
+  if queue.overflowed or queue.desynchronised or #queue > 0 or not request.readable or not request.x
+    or volley ~= request.expected or (hasTarget and not targetMatches) then
     queue.desynchronised = true
     countGroundWarning(state, source, "desync")
   else
     request.fired = now()
     publishGroundWarning(request)
   end
-  if #queue == 0 then
-    queue.desynchronised, queue.needsTarget = nil, nil
-  end
+  if #queue == 0 then queue.desynchronised = nil end
 end
 
 observe("FireWeaponFromUnit", function(args)
@@ -1561,7 +1567,17 @@ end, nil, function(context, ok, args)
     -- AutoEquip can leave the first volley unreadable until the launch.
     local firstQueued = args.AutoEquip and warning.before == nil and after == nil
     if not ok or (not firstQueued and after ~= before and after ~= before + 1) then
-      warning.rejected = true
+      local queue = state.pending[warning.source]
+      for index, pending in ipairs(queue) do
+        if pending == warning then
+          table.remove(queue, index)
+          -- A rejected call could have reached the native queue before
+          -- raising or leaving the volley unreadable. Suppress until a
+          -- launch drains the remaining requests or the room resets.
+          queue.desynchronised = true
+          break
+        end
+      end
       countGroundWarning(state, warning.source, not ok and "fireError" or "unexpectedVolleyAfter")
       return
     end

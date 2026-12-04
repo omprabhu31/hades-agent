@@ -66,7 +66,7 @@ function FinishTargetMarker(enemy)
 end
 function FireEvent(owner, name, volley, projectile, x, y)
   local args = { OwnerTable = owner, name = name, Volley = volley, ProjectileName = projectile,
-                 TargetX = x, TargetY = y }
+                 TargetX = x or 0, TargetY = y or 0 }
   for _, h in ipairs(firedHooks) do h(args) end
   return args
 end
@@ -74,12 +74,11 @@ volleys, queuedFires = {}, {}
 function FireWeaponFromUnit(a)
   if a.Skip then return end
   if fireDelivery == "queued" then
+    if a.Error then error(a.Error, 0) end
     if not volleys[a.Weapon] and a.AutoEquip and not deferAutoEquipVolley then
       volleys[a.Weapon] = 0
     end
-    local target = locs[a.DestinationId]
-    queuedFires[#queuedFires + 1] = { weapon = a.Weapon, owner = ActiveEnemies[a.Id],
-                                      x = target and target.X, y = target and target.Y }
+    queuedFires[#queuedFires + 1] = { weapon = a.Weapon, owner = ActiveEnemies[a.Id] }
     return
   end
   volleys[a.Weapon] = (volleys[a.Weapon] or 0) + 1
@@ -108,7 +107,7 @@ function LaunchQueuedLightning(index, time)
   local weapon = request.weapon
   _worldTime = time
   volleys[weapon] = (volleys[weapon] or 0) + 1
-  FireEvent(request.owner, weapon, volleys[weapon], weapon, request.x, request.y)
+  FireEvent(request.owner, weapon, volleys[weapon], weapon)
 end
 function CheckPlayerOnFirePowers(args)
   if args.name == "SwordWeapon" then
@@ -1306,7 +1305,8 @@ def test_beam_fire_exports_only_the_short_visible_cue(lua):
     assert obs.beams is None and obs.shots is None
     assert info.shots[1].name == "HeavyRangedWeapon"
     assert lua.eval("TableLength(fireEnemy) == savedFields and fireEnemy.beamFiredAgo == nil")
-    assert lua.eval("TableLength(event) == 4 and event.OwnerTable == fireEnemy")
+    assert lua.eval("TableLength(event) == 6 and event.OwnerTable == fireEnemy")
+    assert lua.eval("event.TargetX == 0 and event.TargetY == 0")
     lua.execute("_worldTime = 10.2")
     assert lua.eval("AgentBridge.Snapshot().enemies[1].beamFiredAgo") is None
     lua.execute("fireEnemy.IsInvisible = true")
@@ -1427,7 +1427,7 @@ def test_ground_warning_tracks_queued_gun_fire_after_target_is_destroyed(lua, al
     }
 
 
-def test_ground_warning_drops_overlapping_requests_without_launch_target(lua):
+def test_ground_warning_drops_overlapping_requests_with_zero_launch_target(lua):
     lua.globals().fireDelivery = "queued"
     lua.execute("""
       RequestLightning(51, 12)
@@ -1442,7 +1442,7 @@ def test_ground_warning_drops_overlapping_requests_without_launch_target(lua):
 
 
 @pytest.mark.parametrize("earlier_overlap", [False, True])
-def test_ground_warning_keeps_late_launch_with_its_own_slot(lua, earlier_overlap):
+def test_ground_warning_does_not_reassign_late_launch_to_another_slot(lua, earlier_overlap):
     lua.globals().fireDelivery = "queued"
     lua.globals().earlierOverlap = earlier_overlap
     lua.execute("""
@@ -1458,32 +1458,103 @@ def test_ground_warning_keeps_late_launch_with_its_own_slot(lua, earlier_overlap
       LaunchQueuedLightning(1, 12.82)
     """)
     info = lua.eval("select(2, AgentBridge.Snapshot())")
-    row, = info.groundWarnings.values()
-    assert (row.x, row.y, row.age) == (51, 50, 0)
+    assert len(info.groundWarnings) == 0
+    assert info.groundWarningDiagnostics["7:HarpyLightning"].desync == 1
 
 
-def test_ground_warning_keeps_four_overlapping_launches_in_order(lua):
+def test_ground_warning_recovers_after_four_overlapping_launches_drain(lua):
     lua.globals().fireDelivery = "queued"
     lua.execute("""
-      local function check(expected)
-        local rows = select(2, AgentBridge.Snapshot()).groundWarnings
-        assert(#rows == expected)
-        for i, row in ipairs(rows) do assert(row.x == 50 + i and row.y == 50) end
-      end
       RequestLightning(51, 12)
       RequestLightning(52, 12.025)
-      check(0)
       LaunchQueuedLightning(1, 12.04)
-      check(1)
       RequestLightning(53, 12.05)
       LaunchQueuedLightning(2, 12.065)
-      check(2)
       RequestLightning(54, 12.075)
       LaunchQueuedLightning(3, 12.09)
-      check(3)
       LaunchQueuedLightning(4, 12.115)
-      check(4)
+      local info = select(2, AgentBridge.Snapshot())
+      assert(#info.groundWarnings == 0)
+      assert(info.groundWarningDiagnostics["7:HarpyLightning"].desync == 4)
+      RequestLightning(55, 12.12)
+      LaunchQueuedLightning(5, 12.16)
     """)
+    row, = lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings").values()
+    assert (row.x, row.y) == (55, 50)
+
+
+@pytest.mark.parametrize("target", ["zero", "missing"])
+def test_ground_warning_accepts_single_launch_without_native_target(lua, target):
+    lua.globals().fireDelivery = "queued"
+    lua.globals().omitTarget = target == "missing"
+    lua.execute("""
+      RequestLightning(51, 12)
+      assert(#select(2, AgentBridge.Snapshot()).groundWarnings == 0)
+      if omitTarget then
+        volleys.HarpyLightning = 1
+        for _, hook in ipairs(firedHooks) do
+          hook({ OwnerTable = ActiveEnemies[7], name = "HarpyLightning",
+                 Volley = 1, ProjectileName = "HarpyLightning" })
+        end
+      else
+        LaunchQueuedLightning(1, 12.04)
+      end
+    """)
+    row, = lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings").values()
+    assert (row.x, row.y) == (51, 50)
+
+
+@pytest.mark.parametrize("failure", ["fireError", "unexpectedVolleyAfter"])
+def test_ground_warning_removes_rejected_requests_immediately(lua, failure):
+    lua.globals().fireDelivery = "queued"
+    lua.globals().failure = failure
+    lua.execute("""
+      local getWeaponProperty = GetWeaponProperty
+      volleys.HarpyLightning = 0
+      if failure == "unexpectedVolleyAfter" then
+        local reads = 0
+        GetWeaponProperty = function(args)
+          reads = reads + 1
+          if reads == 2 then return nil end
+          return getWeaponProperty(args)
+        end
+      end
+    """)
+    if failure == "fireError":
+        lua.execute("""
+          for id = 51, 55 do
+            locs[id] = { X = id, Y = 50 }
+            local ok = pcall(FireWeaponFromUnit, {
+              Weapon = "HarpyLightning", Id = 7, DestinationId = id, Error = "fire error",
+            })
+            assert(not ok)
+          end
+        """)
+    else:
+        lua.execute("RequestLightning(51, 12)")
+    assert lua.eval('#AgentBridge.GroundWarnings.pending["7:HarpyLightning"]') == 0
+    info = lua.eval("select(2, AgentBridge.Snapshot())")
+    assert info.groundWarningDiagnostics["7:HarpyLightning"][failure] >= 1
+    assert len(info.groundWarnings) == 0
+
+
+def test_ground_warning_caps_pending_and_suppresses_source_until_reset(lua):
+    lua.globals().fireDelivery = "queued"
+    lua.execute("""
+      for id = 51, 62 do RequestLightning(id, 12) end
+      assert(#AgentBridge.GroundWarnings.pending["7:HarpyLightning"] == 8)
+      for i = 1, 12 do LaunchQueuedLightning(i, 12) end
+      RequestLightning(63, 12)
+      LaunchQueuedLightning(13, 12)
+      local info = select(2, AgentBridge.Snapshot())
+      assert(#info.groundWarnings == 0)
+      assert(info.groundWarningDiagnostics["7:HarpyLightning"].overflow == 5)
+      CurrentRun.CurrentRoom = { Name = "A_Boss01" }
+      RequestLightning(64, 12)
+      LaunchQueuedLightning(14, 12)
+    """)
+    row, = lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings").values()
+    assert (row.x, row.y) == (64, 50)
 
 
 def test_ground_warning_suppresses_launches_after_a_silently_dropped_slot(lua):
