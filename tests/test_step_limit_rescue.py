@@ -35,6 +35,9 @@ def test_step_limit_rescue(rig, monkeypatch, tmp_path, case, expected_outcome, e
                     "doors": [] if self.combat or self.dead else [{"lit": True}]}
 
     class Env:
+        def close(self):
+            rig.controller.release_all()
+
         def reset(self, *, seed):
             seeds.append(seed)
             return None, {"raw_obs": bridge.policy_obs()}
@@ -128,3 +131,53 @@ def test_step_limit_rescue(rig, monkeypatch, tmp_path, case, expected_outcome, e
         assert (event["event"], event["episode"], event["outcome"], event["steps"]) == (
             "rescue", 1, expected_outcome, expected_steps,
         )
+
+
+class _FlagPolicy:
+    """Leaves both navigation flags raised on its last step."""
+    approach_pulse = True
+    reflex_movement = True
+
+    def reset(self):
+        pass
+
+    def act(self, obs):
+        return [0, 0]
+
+
+class _FlagEnv:
+    def __init__(self, end_after):
+        self.approach_pulse = False
+        self.navigation_paused = False
+        self.closed = 0
+        self.steps = 0
+        self.end_after = end_after
+        self.seen = []
+
+    def step(self, action):
+        self.steps += 1
+        self.seen.append((self.approach_pulse, self.navigation_paused))
+        done = self.end_after is not None and self.steps >= self.end_after
+        return None, 0.0, done, False, {"raw_obs": {}, "outcome": "cleared" if done else None}
+
+    def close(self):
+        self.closed += 1
+
+
+def test_policy_episode_clears_navigation_flags_after_the_episode():
+    from scripts.run_agent import policy_episode
+
+    env = _FlagEnv(end_after=2)
+    policy_episode(_FlagPolicy())(env, None, {"raw_obs": {}}, lambda info: None)
+    assert env.seen == [(True, True), (True, True)]
+    assert (env.approach_pulse, env.navigation_paused) == (False, False)
+
+
+def test_capped_policy_episode_releases_inputs_and_clears_flags():
+    from scripts.run_agent import policy_episode
+
+    env = _FlagEnv(end_after=None)
+    info, _, steps = policy_episode(_FlagPolicy())(env, None, {"raw_obs": {}}, lambda info: None, max_steps=3)
+    assert steps == 3 and info["outcome"] == "step_limit"
+    assert env.closed == 1
+    assert (env.approach_pulse, env.navigation_paused) == (False, False)

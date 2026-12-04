@@ -136,30 +136,37 @@ def policy_episode(policy, *, prepare_geometry=None):
         if prepare_geometry is not None:
             prepare_geometry(info["raw_obs"])
         total, steps, reroutes, paused = 0.0, 0, 0, 0
-        while True:
-            action = policy.act(info["raw_obs"])
-            # A dodge or hazard escape steers itself; navigation must not
-            # re-route it (review). The heuristic hears what was applied.
-            env.approach_pulse = bool(getattr(policy, "approach_pulse", False))
-            env.navigation_paused = bool(getattr(policy, "reflex_movement", False))
-            obs, r, term, trunc, info = env.step(action)
-            reroutes += bool(info.get("rerouted"))
-            paused += env.navigation_paused
-            info["navigation"] = {"rerouted_steps": reroutes, "paused_steps": paused}
-            applied = info.get("applied_action")
-            note = getattr(policy, "note_applied_movement", None)
-            if note is not None and applied is not None:
-                note(applied[0])
-            note = getattr(policy, "note_applied_button", None)
-            if note is not None and applied is not None and int(applied[1]) != int(action[1]):
-                note(applied[1])
-            after_step(info)
-            total += r
-            steps += 1
-            if term or trunc:
-                return info, total, steps
-            if steps == max_steps:
-                return {**info, "outcome": "step_limit"}, total, steps
+        try:
+            while True:
+                action = policy.act(info["raw_obs"])
+                # A dodge or hazard escape steers itself; navigation must not
+                # re-route it (review). The heuristic hears what was applied.
+                env.approach_pulse = bool(getattr(policy, "approach_pulse", False))
+                env.navigation_paused = bool(getattr(policy, "reflex_movement", False))
+                obs, r, term, trunc, info = env.step(action)
+                reroutes += bool(info.get("rerouted"))
+                paused += env.navigation_paused
+                info["navigation"] = {"rerouted_steps": reroutes, "paused_steps": paused}
+                applied = info.get("applied_action")
+                note = getattr(policy, "note_applied_movement", None)
+                if note is not None and applied is not None:
+                    note(applied[0])
+                note = getattr(policy, "note_applied_button", None)
+                if note is not None and applied is not None and int(applied[1]) != int(action[1]):
+                    note(applied[1])
+                after_step(info)
+                total += r
+                steps += 1
+                if term or trunc:
+                    return info, total, steps
+                if steps == max_steps:
+                    env.close()  # a capped rescue ends mid-room: release like a truncation
+                    return {**info, "outcome": "step_limit"}, total, steps
+        finally:
+            # The env outlives this episode: a rescue's reflex or approach flag
+            # must not steer the next learned episode's navigation (review 055).
+            env.approach_pulse = False
+            env.navigation_paused = False
     return run
 
 
