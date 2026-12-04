@@ -410,3 +410,4 @@
 - Three-way (speed 1.0, same Mirror state): heuristic 32/35 (0.91), 27.7/room; BC v12b 27/31 (0.87), 42.9/room; PPO c1 28/32 (0.88), 32.8/room. Within noise; PPO dies later than BC (depths 9-14 vs 7-10).
 - 054 live check: pause-test-053 (between rooms) and pause-test-053c (mid-fight, A_Combat24) both paused on a synthetic cursor move plus Finder activation and resumed after 21.8-22.1 s idle; speed acks 0.1 then 1; interrupted episode excluded from the summary. pause-test-053b's interruption landed at run start before the first step (not marked, as expected).
 - Hand-back: Esc > Quit > OK by screenshot, quit_game --from-menu, mod/uninstall.sh, RoomManager.lua grep 0, Profile1 shasum OK (6). HID probe (game closed): synthetic cursor moves do not reset HID idle.
+- 2026-12-04 (lead): User said go ahead with next steps (overnight). 055 step-limit rescue delegated to Codex; then a longer PPO cycle and evaluation live in slot 2.
