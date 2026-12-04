@@ -1,5 +1,5 @@
 # 055: Finish a step-limited room with the heuristic instead of ending the run
-Status: OPEN
+Status: DONE (merged 703742d; Grok and Antigravity signed off after one fix round)
 Owner: Codex
 
 ## Goal
