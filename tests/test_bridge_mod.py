@@ -108,7 +108,11 @@ function LeaveRoom(run, door) coroutine.yield() end
 function LockCamera(args) end
 function PanCamera(args) if args.Error then error(args.Error, 0) end end
 function IsInputAllowed() return true end
-function StartRoom(run, room) calls[#calls + 1] = "StartRoom:" .. room.Name; return "orig" end
+function StartRoom(run, room)
+  calls[#calls + 1] = "StartRoom:" .. room.Name
+  if startRoomPresentation then startRoomPresentation(run, room) end
+  return "orig"
+end
 function KillEnemy(v) calls[#calls + 1] = "KillEnemy" end
 secret = 0
 function DangerousGameFn() secret = secret + 1 end
@@ -488,6 +492,87 @@ def test_a_hero_pan_extends_camera_settling_even_after_another_lock(ware_in_rang
     assert rows()[50].cost is None
     lua.execute("locs[50].X = 90")
     assert rows()[50].cost == 50
+
+
+def test_shop_labels_survive_load_callback_after_room_start(lua):
+    lua.execute("""
+      topScreen = "LoadScreen"
+      CurrentRun.CurrentRoom = { Name = "A_Shop01", ChosenRewardType = "Shop" }
+      locs[50] = { X = 80, Y = 30 }
+      function GetIds(a) return a.Name == "ConsumableItems" and { 50 } or {} end
+      function startRoomPresentation(run, room)
+        -- The unthreaded shop reward spawns before the presentation's wait.
+        local ware = { ObjectId = 50, Name = "RoomRewardHealDrop", Cost = 63 }
+        UpdateCostText(ware)
+        room.Store = { SpawnedStoreItems = {{ ObjectId = 50, Cost = 63 }} }
+        coroutine.yield()
+        LockCamera({ Id = run.Hero.ObjectId, Duration = 2 })
+      end
+      local start = coroutine.create(StartRoom)
+      assert(coroutine.resume(start, CurrentRun, CurrentRun.CurrentRoom))
+      -- RoomManager's load handler is registered before the bridge's.
+      for _, h in ipairs(loadHooks) do h({ name = "A_Shop01" }) end
+      assert(coroutine.resume(start))
+      topScreen = "InGameUI"
+      liveIds[60] = true
+      ScreenAnchors = { UsePrompts = { [50] = 60 } }
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.pickups[1].cost is None
+    lua.execute("_worldTime = 2")
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert (obs.pickups[1].kind, obs.pickups[1].cost, obs.pickups[1].usePrompt) == (
+        "RoomRewardHealDrop", 63, True,
+    )
+    assert obs.wares is None
+    assert info.wares.labelsAtLoad == 1 and info.wares.gate == "ready"
+    assert info.wares["items"][1].price == "shown" and info.wares["items"][1].prompt == "drawn"
+
+    # A new visit can reuse a room table and object ID. A recolour alone
+    # cannot revive the label from the previous visit.
+    lua.execute("""
+      function startRoomPresentation(run, room)
+        UpdateCostText({ ObjectId = 50, Name = "RoomRewardHealDrop", Cost = 63 }, true)
+        LockCamera({ Id = run.Hero.ObjectId, Duration = 0 })
+      end
+      StartRoom(CurrentRun, CurrentRun.CurrentRoom)
+    """)
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert obs.pickups[1].cost is None and obs.pickups[1].usePrompt is None
+    assert info.wares["items"][1].price == "label_missing"
+
+
+@pytest.mark.parametrize(("change", "gate", "price", "prompt"), [
+    ("GetIds = function() return {} end", "ready", "pickup_not_seen", None),
+    ("IsInputAllowed = function() return false end", "input_blocked_boolean", "input_blocked_boolean", None),
+    ("IsInputAllowed = function() error('blocked') end", "input_query_failed", "input_query_failed", None),
+    ("PanCamera({ Id = 60 })", "camera_unobserved", "camera_unobserved", None),
+    ("locs[50].X = 121", "ready", "out_of_range", None),
+    ("DestroyTextBox({ Ids = { 50 } })", "ready", "label_missing", None),
+    ("ScreenAnchors.UsePrompts[50] = nil", "ready", "shown", "anchor_missing"),
+    ("liveIds[60] = nil", "ready", "shown", "anchor_not_live"),
+])
+def test_shop_diagnostics_are_log_only(ware_in_range, change, gate, price, prompt):
+    lua, _ = ware_in_range
+    lua.execute(change)
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    if price != "pickup_not_seen":
+        row = next(row for row in obs.pickups.values() if row.id == 50)
+        assert bool(row.usePrompt) is False
+        assert row.cost == (50 if price == "shown" else None)
+    assert obs.wares is None
+    assert info.wares.gate == gate
+    assert info.wares["items"][1].price == price
+    assert info.wares["items"][1].prompt == prompt
+
+
+def test_preboss_room_with_a_regular_reward_reports_no_stock(lua):
+    lua.execute("""
+      CurrentRun.CurrentRoom = { Name = "A_PreBoss01", ForcedFirstReward = "Shop", ChosenRewardType = "StackUpgrade" }
+    """)
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert obs.wares is None
+    assert info.wares.gate == "no_stock" and info.wares.reward == "StackUpgrade"
 
 
 def test_price_observer_preserves_arguments_returns_and_errors(lua):
