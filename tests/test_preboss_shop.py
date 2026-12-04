@@ -646,3 +646,43 @@ def test_preboss_replans_after_direct_entrance_step(monkeypatch):
     assert 51 <= math.dist(walks[1], FOOD_SLOT) <= 97
     assert room.presses == [(2000087, True)]
     assert not macro._geometry_failures
+
+
+def test_mirrored_preboss_plans_to_the_target_ware(monkeypatch):
+    # Grok review of 79e3151: the prompt goal is in world coordinates, so a
+    # mirrored A_PreBoss01 must convert map points before testing it.
+    room = FakePreBoss(38, 150, 244, {
+        2000087: (*FOOD_SLOT, "consumable", None, 50, "heal"),
+        2000088: (*KIT_SLOT, "consumable", None, 999, "heal"),
+        2000089: (*BAG, "consumable", None, 999, "heal"),
+    })
+    room.pedestal = 60
+    x, y = FOOD_SLOT
+    room.hero.update(x=x, y=y + 650)
+    macro = macro_for(room, monkeypatch)
+    mirror = 2 * BAG[0] + 37.0
+    mx = mirror - x
+    grid = driver.planner.RoomGrid({
+        "blocking_polygons": [{"vertices": [(mx - 50, y + 600), (mx + 50, y + 600),
+                                            (mx + 50, y + 700), (mx - 50, y + 700)]}],
+        "gap_polygons": [],
+    })
+    macro._geometry_view = lambda obs: (grid, mirror)
+    macro._walk_geometry = Macro._walk_geometry.__get__(macro)
+    walks = []
+
+    def walk(wx, wy, *, until, **kwargs):
+        walks.append((wx, wy))
+        room.hero.update(x=x, y=y + 500) if len(walks) == 1 else room.hero.update(x=wx, y=wy)
+        assert until(room.obs())
+        return True
+
+    macro.walk_to = walk
+    assert macro.collect_pickups() == 1
+    # The geometry route (more than one leg) ends at a pose that draws the
+    # food's own prompt, not a neighbour's.
+    assert len(walks) >= 3
+    end = walks[-1]
+    assert 51 <= math.dist(end, FOOD_SLOT) <= 97
+    assert math.dist(end, FOOD_SLOT) < min(math.dist(end, KIT_SLOT), math.dist(end, BAG))
+    assert room.presses == [(2000087, True)]

@@ -1303,7 +1303,7 @@ class Macro:
                             arrived = self._walk_geometry(
                                 *target, WARE_PROMPT_GOAL if tartarus_shop else WARE_DETAIL_RADIUS,
                                 walk_deadline, until=decided, retry=True, walk_ok=front,
-                                goal_ok=prompt_goal if tartarus_shop else None)
+                                goal_ok=prompt_goal if tartarus_shop else None, world_goal=True)
                         left = walk_deadline - time.monotonic()
                         if left > 0 and not decided(self.obs()):
                             approached = self.walk_to(*target, radius=WARE_APPROACH_RADIUS,
@@ -1438,8 +1438,12 @@ class Macro:
         return True
 
     def _walk_geometry(self, x, y, radius, deadline, *, until=None, door=False, boat=False, goal_ok=None,
-                       retry=False, walk_ok=None):
-        """Try local geometry, caching failed goals unless retries are enabled."""
+                       retry=False, walk_ok=None, world_goal=False):
+        """Try local geometry, caching failed goals unless retries are enabled.
+
+        `walk_ok` is always in world coordinates. `goal_ok` is in map coordinates
+        (the boat callers build it with the mirror) unless `world_goal` is set or
+        `walk_ok` is given, in which case it is converted like `walk_ok`."""
         if deadline <= time.monotonic():
             return None
         obs = self.obs()
@@ -1456,10 +1460,13 @@ class Macro:
             return None
         target = planner.transform((x, y), mirror)
         narrow = walk_ok is not None
+        if goal_ok is not None and (narrow or world_goal):
+            # Grok review of 79e3151: A_PreBoss01 passes a world-space goal
+            # without walk_ok, so a mirrored room compared map with world points.
+            world_goal_ok = goal_ok
+            goal_ok = lambda point: world_goal_ok(planner.transform(point, mirror))
         if narrow:
-            world_goal_ok, world_walk_ok = goal_ok, walk_ok
-            if world_goal_ok is not None:
-                goal_ok = lambda point: world_goal_ok(planner.transform(point, mirror))
+            world_walk_ok = walk_ok
             walk_ok = lambda point: world_walk_ok(planner.transform(point, mirror))
 
         def remember_failure():
