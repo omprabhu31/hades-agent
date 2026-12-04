@@ -78,6 +78,12 @@ class RewardConfig:
 class CombatConfig:
     frames_per_step: int = 2
     max_steps: int = 1800  # three minutes at two 0.05 s frames per step
+    # Boss and mini-boss rooms run longer: live 2026-12-04 (live052b, live052d)
+    # two of four A_MiniBoss04 fights (the splitting Brimstone mini-boss, 43
+    # and 44+ kills) were still being won when the 3-minute limit stopped the
+    # runner and the unattended hero died. Ten minutes for any room whose name
+    # contains "Boss" (A_MiniBoss*, A_Boss*, and later bosses).
+    boss_max_steps: int = 6000
     reset_timeout: float = 60.0  # wall seconds, including manual room entry
     step_timeout: float = 3.0    # wall seconds
     poll_interval: float = 0.005
@@ -87,7 +93,7 @@ class CombatConfig:
     reward: RewardConfig = RewardConfig()
 
     def __post_init__(self) -> None:
-        for value in (self.frames_per_step, self.max_steps):
+        for value in (self.frames_per_step, self.max_steps, self.boss_max_steps):
             if not isinstance(value, int) or value < 1:
                 raise ValueError("Frame and step counts must be positive integers")
         for value in (self.reset_timeout, self.step_timeout, self.poll_interval):
@@ -128,6 +134,12 @@ def _paused(snapshot: _Snapshot) -> bool:
     # Any engine menu on top (pause, the corrupted-save notice seen live as
     # "ExitConfirmDialog", ...) swallows input, so it is not a decision frame.
     return snapshot.visible.get("screen") not in (None, "InGameUI")
+
+
+def step_limit(config: "CombatConfig", room: dict | None) -> int:
+    """Steps allowed in this room: longer for boss and mini-boss rooms."""
+    name = (room or {}).get("name") or ""
+    return config.boss_max_steps if "Boss" in name else config.max_steps
 
 
 def _room_changed(before: _Snapshot, after: _Snapshot) -> bool:
@@ -431,7 +443,7 @@ class HadesCombatEnv(gym.Env):
         elif outcome == "room_changed":
             reward = -self.config.reward.time_penalty
         else:
-            if outcome is None and self._steps >= self.config.max_steps:
+            if outcome is None and self._steps >= step_limit(self.config, before.visible.get("room")):
                 outcome = "step_limit"
             reward = _combat_reward(before, after, outcome, self.config.reward)
             reward -= self._whiff_cost(before, after)
