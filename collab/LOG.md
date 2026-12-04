@@ -381,3 +381,6 @@
 - heuristic-live052g finished (run budget of 3 used): 40 of 44 combat rooms cleared. Run 1: Megaera cleared, died B_Combat05 (depth 18). Run 2: Megaera cleared, Asphodel to B_MiniBoss01 (depth 20, died). Run 3: A_Boss02 (Alecto) died at depth 14. Run 4: A_Boss03 (Tisiphone) died at depth 14 after entering on 12 HP.
 - Session totals (052 to 052g, opening rooms excluded): 140 combat rooms, 126 cleared, 11 dead, 3 step-limit (A_MiniBoss04, all before 052e). Fury rooms 5 of 10.
 - Hand-back: Esc > Quit > OK checked by screenshot at each step, then quit_game --from-menu ("Hades quit cleanly"); mod/uninstall.sh; grep -c AgentBridge RoomManager.lua = 0; Profile1 shasum -c all OK (6 files).
+
+## 2026-12-04 (lead) README updated
+- README status rewritten for 4 December (session 052 results, Megaera, Charon shop, next steps). Correction: Megaera was 5 of 8 in session 052 (2/2, 1/3, 0/1, 2/2), not 5 of 7 as first written in STATUS.

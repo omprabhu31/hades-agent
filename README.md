@@ -4,46 +4,47 @@ An agent that learns to play [Hades](https://www.supergiantgames.com/games/hades
 
 This is a hobby project. It is not affiliated with or endorsed by Supergiant Games, and it needs your own copy of the game.
 
-## Status (27 November 2026)
+## Status (4 December 2026)
 
-**The agent plays full escape attempts on its own and now builds up permanent upgrades between them, but it has not yet cleared Tartarus.** It fights, picks boons and hammers, clicks through dialogue, collects rewards and chooses doors. After a death it walks through the House of Hades, where it:
+**The agent now clears Tartarus regularly and has beaten Megaera, the first boss, several times. It has reached the Asphodel mini-boss, but has not yet beaten the other two Furies or got past Asphodel.** It plays full escape attempts on its own: it fights, picks boons and hammers, clicks through dialogue, collects rewards, buys from Charon's shop, chooses doors, and between attempts walks through the House of Hades to buy Mirror of Night upgrades, give gifts and equip keepsakes.
 
-- buys Mirror of Night upgrades;
-- gives Nectar to Cerberus, and equips the keepsake he gives back;
-- starts the next attempt.
-
-The furthest it has got is chamber depth 7, where it reached the first mini-boss. Reinforcement learning runs but has not yet produced a measurable improvement over the hand-written policy.
+Megaera was first beaten on 29 November 2026 (Heat 0, normal speed, no God Mode).
 
 | Milestone | State |
 |---|---|
 | Read the game state (visible information only) | Done |
 | Drive the game with synthetic keyboard and mouse | Done |
 | Play rooms, boons, doors, dialogue, the House, unattended | Done |
-| Permanent upgrades: Mirror of Night, Nectar gifts, keepsakes | Done (verified in the game) |
+| Permanent upgrades: Mirror of Night, Nectar gifts, keepsakes | Done |
+| Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
-| Learning pipeline (behaviour cloning, then PPO) | Running; no reliable gain yet |
-| Clear Tartarus, beat Megaera | Not yet |
+| Clear Tartarus, beat Megaera | Done (5 of 8 attempts in the latest session) |
+| Beat Alecto and Tisiphone (the other Furies) | Not yet |
+| Clear Asphodel, Elysium and the Styx | Not yet (deepest: the Asphodel mini-boss, depth 20) |
+| Learning pipeline (behaviour cloning, then PPO) | Running; matches the hand-written policy, no reliable gain yet |
 | Beat Hades at Heat 0 | Not yet |
 
-### Latest results
+### Latest results (live session, 4 December 2026)
 
-Combat chambers only (the easy opening chamber is excluded), all at normal game speed.
+Hand-written policy, normal game speed, Heat 0, no God Mode, over several batches while fixes were merged. Combat chambers only; the easy opening chamber is excluded.
 
-| Policy | Permanent upgrades | Chambers | Cleared | Damage taken per chamber | Kills per chamber | Died at depth |
+| Batch | Chambers | Cleared | Deaths | Cut off by the time limit | Fury fights won | Deepest |
 |---|---|---|---|---|---|---|
-| Hand-written baseline | none | 10 | 60% | 21.3 | 3.9 | 3, 3, 3, 4 |
-| PPO cycle 1 (evaluation) | none | 7 | 71% | 14.3 | 5.6 | 5, 4 |
-| PPO cycle 2 (evaluation) | none | 7 | 57% | 21.0 | 8.3 | 2, 5, 3 |
-| Hand-written, with upgrades | Death Defiance, Chthonic Vitality, Shadow Presence, Old Spiked Collar | 19 | 84% | 19.6 | 7.5 | 6, 7, 7 |
+| Whole session | 140 | 126 (90%) | 11 | 3 | 5 of 10 | depth 20 (Asphodel mini-boss) |
+| Final batch, all fixes merged | 44 | 40 (91%) | 4 | 0 | 2 of 4 (Megaera 2 of 2) | depth 20 |
 
-The last row reached deeper chambers mainly because of the permanent upgrades, not a better policy. With 7 to 19 chambers per row, the differences are within noise. Policies will be compared with at least 30 chambers each, under the same upgrades, before any improvement is claimed.
+In the final batch the agent beat Megaera in both runs that reached her and bought goods from Charon at both shop visits. It lost once each to Alecto and Tisiphone; the Tisiphone attempt started on 12 HP.
+
+Fixes made during this session: longer time limits in boss and mini-boss rooms (one mini-boss fight was being cut off), walking up to each shop item until its own "use" prompt shows, handling the Tartarus crushers and Asphodel lava, walking right up to doors, and passing Megaera's drawn lightning warnings to the agent.
+
+Earlier comparison of policies (28 November 2026, 32 chambers each): hand-written 91% cleared, behaviour cloning 88%, PPO started from the cloned policy 91%. These are within noise of each other.
 
 ### What is being worked on next
 
-1. **Cloned policy against the hand-written one.** The cloned policy now sees recent actions, its own and enemies' movement, recent hits, and which visible enemies just attacked. On held-out chambers it agrees with the hand-written policy 85% of the time on movement, 92% on buttons and 94% on aim. Next is a live comparison over at least 30 chambers each, then PPO starting from it.
-2. **Wasted attacks.** The hand-written policy swings whenever an enemy is roughly in range. The reward has no direct cost for a swing that hits nothing, so an optional penalty for that will be tested in its own PPO cycle.
-3. **Getting around obstacles.** Movement between points is a straight line with sidesteps. A door behind an obstacle once held the agent for 14 minutes; it now tries detours, and stops itself if it still can't reach the door.
-4. **The first bosses**, starting with Megaera.
+1. **Retrain the learned policies** on games from the improved hand-written policy, then compare them live over at least 30 chambers each.
+2. **Alecto and Tisiphone**, the other two Furies at the end of Tartarus.
+3. **Asphodel**: its enemies, lava and mini-bosses.
+4. Smaller items: making the clean-quit script confirm that the pause menu opened, and a detour fallback for narrow corridors.
 
 ## Scope
 
@@ -55,7 +56,7 @@ The first goal is to beat the game end to end. That includes the permanent boost
 Hades (macOS build, one instance)
   │  mod/AgentBridge.lua: read-only Lua mod, ~20 observations per second of game time
   │     game → Python: JSON lines on the game's stdout
-  │     Python → game: a small command file the mod polls (only "speed" and "ping")
+  │     Python → game: a small command file the mod polls (only "speed", "interval" and "ping")
   ▼
 agent/bridge   parse the stream, attach to the running game, send commands
 agent/input    Quartz keyboard and mouse events, with safety stops (STOP file, human mouse movement)
@@ -72,7 +73,9 @@ agent/runs.py  per-run records: parameters, code snapshot, metrics, screen-recor
 - health bars as fractions;
 - the HUD numbers, and only while the HUD is shown;
 - door reward icons, and only once the doors are lit;
-- the boon cards on screen.
+- the boon cards on screen;
+- shop items, their prices and the "use" prompt, as drawn;
+- attack warnings that are drawn on the floor, such as Megaera's lightning.
 
 Exact enemy health, unrevealed rewards and similar hidden values are used only to compute rewards and metrics, never as policy input. This is tested.
 
@@ -92,7 +95,7 @@ python -m scripts.make_report                 # runs/report.html: comparison tab
 python -m scripts.quit_game                   # always quit through the game menus
 ```
 
-Learned policies: `scripts/train_bc.py`, `scripts/train_ppo.py` and `scripts/eval_policy.py`. Checks: `python -m pytest -q tests` (163 tests) and `python -m pyflakes scripts agent`.
+Learned policies: `scripts/train_bc.py`, `scripts/train_ppo.py` and `scripts/eval_policy.py`. Checks: `python -m pytest -q tests` (over 1,000 tests) and `python -m pyflakes scripts agent`.
 
 Use a spare save slot. The mod never changes gameplay, and `mod/uninstall.sh` restores the original game script.
 
@@ -100,4 +103,4 @@ Use a spare save slot. The mod never changes gameplay, and `mod/uninstall.sh` re
 
 - `docs/plan.md` has the plan and known gaps. `collab/STATUS.md` has the detailed status and how to resume.
 - `docs/game_state_reference.md` documents where each piece of on-screen state lives in the game's Lua scripts. It quotes short excerpts for reference. The game and its scripts are © Supergiant Games.
-- Built with several AI coding agents working together: Claude Code leads, Codex and Grok implement and review. Briefs and reviews are in `collab/`.
+- Built with several AI coding agents working together: Claude Code leads; Codex, Grok and Antigravity implement and review, and every fix is reviewed and signed off by two agents other than its author. Briefs and reviews are in `collab/`.
