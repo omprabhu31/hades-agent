@@ -856,3 +856,20 @@ def test_combat_input_watchdog_honours_a_human_override_before_refocus(harness):
     with pytest.raises(InputStopped, match="foreground"):
         _frozen_hero_run(bridge, watchdog, decide)
     assert [event for event, _ in _recovery(events)] == ["resync"] and focus_calls == []
+
+
+def test_boss_room_runs_past_the_normal_limit(harness):
+    # live052b/052d: A_MiniBoss04 was truncated at 1,800 steps while being won.
+    bridge, controller, clock = harness
+    for name, limit in (("A_Combat12", 3), ("A_MiniBoss04", 5)):
+        bridge.publish(bridge.latest_obs.frame + 1 if bridge.latest_obs else 1, scene(name=name))
+
+        def apply(name=name):
+            frame = bridge.latest_obs.frame + 2
+            clock.after(0.01, lambda: bridge.publish(frame, scene(name=name)))
+
+        controller.on_apply = apply
+        env = HadesCombatEnv(bridge, controller, config=CombatConfig(max_steps=3, boss_max_steps=5))
+        env.reset()
+        outcomes = [env.step(np.array([0, 0, 0]))[4]["outcome"] for _ in range(limit)]
+        assert outcomes[:-1] == [None] * (limit - 1) and outcomes[-1] == "step_limit", (name, outcomes)
