@@ -355,3 +355,7 @@
 - Codex round-2 re-review: SIGN OFF on 9c6a8c6 (no open findings; matcher selects exactly the 20 boss/mini-boss rooms across all RoomData files). With Antigravity's sign-off, merged `fix/052e-boss-step-limit` with --no-ff.
 - On main: pytest 1017 passed, 10 skipped, 1 xfailed; pyflakes clean.
 - 052d still awaiting Grok. Agent restart deferred until 052d lands or the current batch (heuristic-live052e) ends.
+
+## 2026-12-04 (lead) live052e results; live052f started
+- heuristic-live052e (pre-052e code): 12 episodes. Run 1 continued: A_MiniBoss04 cleared (1492 steps), then 4 rooms cleared, died at A_Boss01 (Meg) at depth 14. Run 2: 5 rooms cleared, then A_MiniBoss04 hit the old 1800-step limit (hero on 60/125 HP), so the batch stopped.
+- Restarted as heuristic-live052f on main e8dfb43 (includes 052e) with the hero mid-fight in A_MiniBoss04. 052d still awaiting Grok.
