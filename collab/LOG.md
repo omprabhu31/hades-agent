@@ -364,3 +364,8 @@
 - Grok round-3 review of 79e3151: CHANGES REQUESTED. P2: the ware prompt goal is in world coordinates, but `_walk_geometry` converted goal_ok only when walk_ok was set, so a mirrored A_PreBoss01 compared map points with world wares. P3 (wake_hud step into the pedestal) left as is; the press still needs the target's own prompt.
 - Lead fix 794498c: `_walk_geometry(world_goal=True)` from the ware walk; boat callers keep map-space goals. New test test_mirrored_preboss_plans_to_the_target_ware fails on 79e3151, passes on 794498c. Worktree: 984 passed, 14 skipped; pyflakes clean.
 - Re-reviews sent to Grok and Antigravity.
+
+## 2026-12-04 (lead) 052d merged; live052f results; live052g started
+- Grok and Antigravity: SIGN OFF on 052d round 4 (794498c). Grok re-ran the live052c pre-boss reflection: converted goals reach all three wares (92.7-95.0 units, each the nearest ware); unconverted, only the bag. Merged `fix/052d-ware-approach-radius` with --no-ff. Main: 1026 passed, 10 skipped, 1 xfailed; pyflakes clean.
+- heuristic-live052f (052e, pre-052d): 11 episodes, 10 cleared. A_MiniBoss04 cleared twice (once from mid-fight, once in 1512 steps on 107 HP); one death in A_Combat18 at depth 11 on 24 HP entering. Stopped with SIGINT at a boon menu (depth 7, no shop yet) to load 052d.
+- Restarted as heuristic-live052g on main with 052d + 052e. Next check: purchases at the first shop visit.
