@@ -136,6 +136,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = CombatConfig(
             frames_per_step=args.frames_per_step, max_steps=args.max_steps,
+            boss_max_steps=None,  # --max-steps caps every episode, boss rooms too
             game_speed=args.speed, reset_timeout=args.reset_timeout,
         )
     except ValueError as error:

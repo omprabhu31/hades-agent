@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 import time
 
 from agent.input.timing import wait
@@ -81,9 +82,10 @@ class CombatConfig:
     # Boss and mini-boss rooms run longer: live 2026-12-04 (live052b, live052d)
     # two of four A_MiniBoss04 fights (the splitting Brimstone mini-boss, 43
     # and 44+ kills) were still being won when the 3-minute limit stopped the
-    # runner and the unattended hero died. Ten minutes for any room whose name
-    # contains "Boss" (A_MiniBoss*, A_Boss*, and later bosses).
-    boss_max_steps: int = 6000
+    # runner and the unattended hero died. Ten minutes in mini-boss and boss
+    # rooms (A_MiniBoss01, B_Boss01, D_Boss01, ...); None applies max_steps
+    # everywhere, as an explicit cap does (Codex review of 92a0532).
+    boss_max_steps: int | None = 6000
     reset_timeout: float = 60.0  # wall seconds, including manual room entry
     step_timeout: float = 3.0    # wall seconds
     poll_interval: float = 0.005
@@ -93,7 +95,8 @@ class CombatConfig:
     reward: RewardConfig = RewardConfig()
 
     def __post_init__(self) -> None:
-        for value in (self.frames_per_step, self.max_steps, self.boss_max_steps):
+        for value in (self.frames_per_step, self.max_steps,
+                      self.max_steps if self.boss_max_steps is None else self.boss_max_steps):
             if not isinstance(value, int) or value < 1:
                 raise ValueError("Frame and step counts must be positive integers")
         for value in (self.reset_timeout, self.step_timeout, self.poll_interval):
@@ -136,10 +139,18 @@ def _paused(snapshot: _Snapshot) -> bool:
     return snapshot.visible.get("screen") not in (None, "InGameUI")
 
 
+# Mini-boss and boss rooms by name family (A_MiniBoss01, B_Boss02, D_Boss01).
+# PreBoss/PostBoss rooms and debug templates such as BaseStyxMiniBoss do not
+# match (Codex review of 92a0532).
+_BOSS_ROOM = re.compile(r"^[A-Z]_(?:MiniBoss|Boss)\d+$")
+
+
 def step_limit(config: "CombatConfig", room: dict | None) -> int:
     """Steps allowed in this room: longer for boss and mini-boss rooms."""
     name = (room or {}).get("name") or ""
-    return config.boss_max_steps if "Boss" in name else config.max_steps
+    if config.boss_max_steps is not None and _BOSS_ROOM.match(name):
+        return config.boss_max_steps
+    return config.max_steps
 
 
 def _room_changed(before: _Snapshot, after: _Snapshot) -> bool:
