@@ -359,3 +359,8 @@
 ## 2026-12-04 (lead) live052e results; live052f started
 - heuristic-live052e (pre-052e code): 12 episodes. Run 1 continued: A_MiniBoss04 cleared (1492 steps), then 4 rooms cleared, died at A_Boss01 (Meg) at depth 14. Run 2: 5 rooms cleared, then A_MiniBoss04 hit the old 1800-step limit (hero on 60/125 HP), so the batch stopped.
 - Restarted as heuristic-live052f on main e8dfb43 (includes 052e) with the hero mid-fight in A_MiniBoss04. 052d still awaiting Grok.
+
+## 2026-12-04 (lead) 052d round 4
+- Grok round-3 review of 79e3151: CHANGES REQUESTED. P2: the ware prompt goal is in world coordinates, but `_walk_geometry` converted goal_ok only when walk_ok was set, so a mirrored A_PreBoss01 compared map points with world wares. P3 (wake_hud step into the pedestal) left as is; the press still needs the target's own prompt.
+- Lead fix 794498c: `_walk_geometry(world_goal=True)` from the ware walk; boat callers keep map-space goals. New test test_mirrored_preboss_plans_to_the_target_ware fails on 79e3151, passes on 794498c. Worktree: 984 passed, 14 skipped; pyflakes clean.
+- Re-reviews sent to Grok and Antigravity.
