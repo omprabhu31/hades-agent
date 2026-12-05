@@ -169,6 +169,7 @@ _ALECTO_RAGE_ESCAPE = 235.0
 _ALECTO_RAGE_HOLD = 0.9  # game seconds from the sampled pose, covers the next burst
 _ALECTO_LIGHTNING_RADIUS = 330.0  # 300 x 150 blast plus hero clearance
 _ALECTO_LIGHTNING_FUSE = 0.75
+_ALECTO_FAST_CHARGE_FACTOR = 0.65  # Harpy2 EnragedWaitMultiplier in EnemyData.lua
 _ALECTO_POSES = {
     "Fury2BeamCharge": (0.5, 0.2),  # short whip arc
     "Fury2LungeCharge": (0.7, 0.35),
@@ -1211,15 +1212,19 @@ class HeuristicPolicy:
         now = self._game_now
         threats = []
         urgent = []
+        windup = (boss or {}).get("windup") or {}
+        pose = windup.get("name")
+        zone = None
         if boss is not None:
             origin = unit_position(boss)
-            windup = boss.get("windup") or {}
-            pose = windup.get("name")
             if pose == "AlectoRageBuild_Start":
                 self._alecto_rage_until = now + _ALECTO_RAGE_HOLD
             raging = now < self._alecto_rage_until
             spacing = _RangedZone(origin, _ALECTO_RAGE_ESCAPE if raging else _ALECTO_RAGE_SPACING)
-            threats.append(spacing)
+            # Only a rage hold or an escape from point-blank range needs
+            # spacing. A permanent zone blocks turns and trap detours.
+            if raging or spacing.clearance(position, position) < 1:
+                threats.append(spacing)
             if raging:
                 urgent.append(spacing)
             age = windup.get("ago") or 0.0
@@ -1236,18 +1241,21 @@ class HeuristicPolicy:
                         # in the policy observation. Clear its departure lane.
                         zone = _RangedZone(origin, 200.0, ((math.sin(axis), math.cos(axis)),),
                                            forward_reach=440.0)
-                else:
-                    zone = None
                 if zone is not None:
-                    release = now + max(0.0, charge - age)
-                    self._alecto_release = zone, release, release + tail
+                    # React at the earliest plausible release using the visible
+                    # pose's age. Keep the lane through the normal release tail.
+                    release = now + charge * _ALECTO_FAST_CHARGE_FACTOR - age
+                    end = now + max(0.0, charge - age) + tail
+                    self._alecto_release = zone, release, end
 
         if self._alecto_release is not None:
-            zone, release, end = self._alecto_release
-            if now < end:
-                threats.append(zone)
+            active_zone, release, end = self._alecto_release
+            # A replacement pose cancels the old lane. If the pose simply
+            # vanishes, retain the tail only once the attack could have fired.
+            if now < end and (zone is not None or (not pose and now >= release)):
+                threats.append(active_zone)
                 if now + 2 * self._decision_seconds >= release:
-                    urgent.append(zone)
+                    urgent.append(active_zone)
             else:
                 self._alecto_release = None
         # Dormant: the env does not put groundWarnings in the visible view.

@@ -68,12 +68,25 @@ All individual samples with at least 12 new raw damage are below. Distances are 
 
 For the nine Megaera deaths, the same raw ledger totals 335 for whip whirl, 321 for lightning, 286 for lunge and 196 for beam, with 102 from adds and spikes.
 
-The heuristic keeps space from Alecto at point-blank range, widens that spacing after the brief rage-start pose, and guards the whip arc, the saw departure lane and the lunge through release. It walks out of drawn lightning circles without starting a sword swing and can dash as the strike nears. The new avoidance uses the existing joint hazard guard, including trap and terrain checks. The combat environment forwards only the visible Alecto floor decal fields already exported by the bridge. Reference geometry and timing come from `WeaponData.lua` (HarpyLungeAlecto, HarpyWhipArc, HarpyWhipShot, HarpyBuildRage), `EnemyWeapons.sjson` (HarpyBuildRageBlast) and `EnemyProjectiles.sjson` (HarpyLungeAlecto, HarpyWhipArc, HarpyWhipShot, HarpyLightningAlecto).
+The heuristic keeps space from Alecto at point-blank range, widens that spacing after the brief rage-start pose, and guards the whip arc, the saw departure lane and the lunge through release. The new avoidance uses the existing joint hazard guard, including trap and terrain checks. The lightning step-off was prototyped offline. Commit `6938420` removed the policy's access to the bridge warning ledger, so the step-off is dormant pending live verification of the export under rule 5. Reference geometry and timing come from `WeaponData.lua` (HarpyLungeAlecto, HarpyWhipArc, HarpyWhipShot, HarpyBuildRage), `EnemyWeapons.sjson` (HarpyBuildRageBlast) and `EnemyProjectiles.sjson` (HarpyLungeAlecto, HarpyWhipArc, HarpyWhipShot, HarpyLightningAlecto).
 
-Offline checks cover the trimmed recorded observations and the environment's decal forwarding. A six-frame probe with the local room map compared parent and new actions on the full recorded observations. The parent chose a stationary swing for rage start, arc, early lightning, late lightning and saw charge. The updated policy walked out of early lightning and requested a dash for the four imminent releases. Both requested a dash on the lunge frame, with different headings.
+The initial implementation's six-frame offline probe used the local room map and included two lightning frames with the prototype warning input. Those two decisions apply only to the prototype. Both versions requested a dash on the sampled lunge frame, with different headings.
 
 - `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` passed with 1,042 tests and 19 fixture-related skips in an empty worktree runtime.
 - The same suite with read-only main-checkout fixtures and the five required Asphodel frames extracted locally passed with 1,084 tests and one expected failure for B_Wrapping01 boat connectivity.
 - `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed. An additional lint run over the two test files reported the pre-existing unused `stop` assignment in `test_env_combat.py:582`.
 
 Live damage, dash timing, win rate and the trade-off between spacing and time to kill need gameplay validation. The first rage volley can start between decisions and the bridge provides no in-flight saw positions to the policy, so the saw response ends after departure. The current BC log reader uses the recorded observation payload and does not forward the separate drawn decals. The pose and spacing changes apply to its existing inputs. Independent review remains with the lead.
+
+### Antigravity review follow-up
+
+- P1-1 and P1-2. The 120-unit zone now activates only while the hero is inside it. The wider zone still covers the visible rage pose and its brief hold. A full-frame replay with the room map restored main's turns at `live052c:128013`, `128067` and `128133`, and its southward spike detour at `128175`. The previous revision stood still on each frame.
+- P2. Harpy2's 0.65 multiplier in `EnemyData.lua` and its application in `EnemyAI.lua` establish the earliest plausible charge release. The heuristic uses that timing for every visible Alecto attack pose and keeps coverage through the normal release tail. At `session056b:35223`, the visible lunge charge was 0.43 seconds old. The previous revision walked and the fix requests a dash on the same heading. The recorded hit landed on frame 35224.
+- P3. A replacement pose clears the old lane. A missing pose clears it before the earliest release, with a bounded tail afterwards because the attack could already have fired. Regression tests cover disappearance during charge and rage replacement on either side of the possible release. The lightning step-off remains dormant.
+
+Seven new cases failed on `6938420` before the changes. The final targeted tests also cover rage replacing a charge after it could have fired. Against main (`ec1e29a`), a separate replay matched the action and reflex flag on all 500 Megaera and all 500 non-boss Tartarus combat observations tested.
+
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` passed with 1,049 tests and 19 fixture-related skips in the empty worktree runtime. With read-only main-checkout fixtures and a local five-frame Asphodel extract, the suite had 1,091 passes and one expected failure.
+- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.
+
+The offline replay verifies requested actions. Live damage, survival and win-rate effects remain unverified.
