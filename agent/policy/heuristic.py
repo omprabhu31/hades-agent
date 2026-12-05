@@ -1250,6 +1250,10 @@ class HeuristicPolicy:
                     urgent.append(zone)
             else:
                 self._alecto_release = None
+        # Dormant: the env does not put groundWarnings in the visible view.
+        # The bridge keeps them in the logging ledger until a live check shows
+        # each row is on screen and its age matches the drawn decal (rule 5;
+        # Grok review of 058). Kept so a verified export can enable it.
         for warning in obs.get("groundWarnings", ()):
             if warning.get("kind") != "HarpyLightningAlecto":
                 continue

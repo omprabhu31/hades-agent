@@ -342,14 +342,6 @@ class HadesCombatEnv(gym.Env):
         # the vector and reward always describe the same frame.
         if visible is None or self.bridge.latest_obs is not message:
             return None
-        if (visible.get("room") or {}).get("name") == "A_Boss02":
-            # The bridge confirms these decals are drawn before exporting them.
-            # Keep the rest of the event and reward ledger out of the policy.
-            warnings = [{field: row[field] for field in ("kind", "x", "y", "age")}
-                        for row in (message.data.get("info") or {}).get("groundWarnings", [])
-                        if row.get("kind") == "HarpyLightningAlecto"]
-            if warnings:
-                visible = {**visible, "groundWarnings": warnings}
         return _Snapshot(message.frame, visible, message)
 
     def _await_snapshot(
