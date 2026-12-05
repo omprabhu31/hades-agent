@@ -100,8 +100,9 @@ TALK_STALL_DISTANCE = 10.0
 # (accepted at 129 in live032), so the route fallbacks run instead of a second
 # press from the permissive door_in_range distance (Antigravity review of 64b1545).
 DOOR_RETRY_PRESS = 130
-MAX_FAR_PRESSES = 2  # last-resort far presses per door and visit
-DOOR_LAST_RESORT = 450  # take_door's final press reach once every approach failed (biome exits)
+MAX_FAR_PRESSES = 2  # far presses per region exit and visit
+REGION_EXIT_APPROACH = 395  # live032 reached the stairs' prompt at 394 units
+DOOR_LAST_RESORT = 450  # final region-exit press reach after the close approaches
 GEOMETRY_LEG_MIN_S = 2.0  # _walk_geometry: a leg with less budget than this cannot mark the target failed (as walk_planned)
 
 
@@ -2114,8 +2115,63 @@ class Macro:
         if door is None:
             return None
         presses = self.__dict__.setdefault("_door_presses", {})
-        press_key = self._geometry_visit(self.obs()), door.get("id"), door["x"], door["y"]
+        visit = self._geometry_visit(obs)
+        target = door["x"], door["y"]
+        press_key = visit, door.get("id"), *target
         retry = press_key in presses  # an earlier press this visit did not take him through
+        postboss = "PostBoss" in (visit[0] or "")
+        region_exit = door.get("reward") == "BiomeExit" or postboss
+        far_presses = self.__dict__.setdefault("_far_presses", {})
+        known_boat = asphodel and grid is not None and door.get("id") in grid.boat_interactions
+        exit_grid, exit_mirror = self._geometry_view(obs) if postboss and not known_boat else (None, None)
+
+        def away_from_services(point):
+            return not (postboss and exit_grid is not None and exit_grid.travel_service_near(
+                planner.transform(point, exit_mirror), DOOR_LAST_RESORT))
+
+        def exit_reach(current, radius):
+            here = self._obs_xy(current)
+            if (self._geometry_visit(current) != visit or current.get("screens") or current.get("boonMenu")
+                    or current.get("screen") not in (None, "InGameUI")
+                    or (current.get("room") or {}).get("combat") or (current.get("hero") or {}).get("dead")
+                    or None in here or not any(d.get("lit") and d.get("id") == door.get("id")
+                                               and (d.get("x"), d.get("y")) == target
+                                               for d in current.get("doors") or ())):
+                return False
+            distance = math.dist(here, target)
+            if distance > radius or (asphodel and not dry(current)):
+                return False
+            if door_in_range(here, target):
+                return True
+            # The aligned map covers services whose prompts the bridge omits.
+            if ((postboss and exit_grid is None) or not away_from_services(here)
+                    or far_presses.get(press_key, 0) >= MAX_FAR_PRESSES):
+                return False
+            for key in ("interactables", "pickups", "npcs", "doors"):
+                for row in current.get(key) or ():
+                    if key == "pickups" and row.get("name") == "AmmoPack":
+                        continue
+                    if key == "doors" and (row.get("id") == door.get("id") or not row.get("lit")):
+                        continue
+                    point = row.get("x"), row.get("y")
+                    if row.get("usePrompt") or ((key == "doors" or row.get("blocking"))
+                                               and None not in point and math.dist(here, point) <= distance):
+                        return False
+            return True
+
+        def press_region_exit(ready):
+            if left(1.0) <= 0 or not ready(self.obs()):
+                return None
+            if before_press is not None:
+                before_press()
+            current = self.obs()
+            if left(1.0) <= 0 or not ready(current):
+                return None
+            presses[press_key] = presses.get(press_key, 0) + 1
+            if not door_in_range(self._obs_xy(current), target):
+                far_presses[press_key] = far_presses.get(press_key, 0) + 1
+            self.interact()
+            return door
 
         # Doors in alcoves cannot always be reached to 120 units, but the use
         # prompt works from further away; try whenever reasonably close. Once
@@ -2130,8 +2186,6 @@ class Macro:
             limit = left(timeout)
             return limit > 0 and self.walk_to(x, y, radius=radius, timeout=limit)
 
-        known_boat = asphodel and grid is not None and door.get("id") in grid.boat_interactions
-
         def press_boat(current):
             if before_press is not None:
                 before_press()
@@ -2142,7 +2196,7 @@ class Macro:
             return door
 
         if boat is not None:
-            _, target, radius, crossing = boat
+            _, boat_target, radius, crossing = boat
             _, mirror = self._geometry_view(obs)
             goal_ok = self._boat_goal(obs, door, mirror)
             # Leave part of the caller's budget for the legacy approaches
@@ -2150,24 +2204,48 @@ class Macro:
             limit = left(20.0)
             if deadline is not None:
                 limit = min(limit, max(0.0, left(math.inf) - 0.25))
-            if limit > 0 and self._walk_boat(target, radius, time.monotonic() + limit, goal_ok, crossing=crossing):
+            if limit > 0 and self._walk_boat(boat_target, radius, time.monotonic() + limit, goal_ok, crossing=crossing):
                 current = self.obs()
                 if dry(current):
                     mapped = planner.transform(self._obs_xy(current), mirror)
                     if (left(1.0) > 0 and (goal_ok is None or goal_ok(mapped))
-                            and grid.arrived(mapped, planner.transform(target, mirror), radius, door=True)):
+                            and grid.arrived(mapped, planner.transform(boat_target, mirror), radius, door=True)):
                         return press_boat(current)
+
+        # The stairs' anchor can lie inside solid tiles. Plan to their use
+        # range on the first attempt. A refused press still gets a closer
+        # approach on the next attempt, and the far-press cap still applies.
+        early_exit = exit_grid is not None and not retry
+
+        def at_exit(current):
+            return exit_reach(current, REGION_EXIT_APPROACH) and exit_grid.arrived(
+                planner.transform(self._obs_xy(current), exit_mirror),
+                planner.transform(target, exit_mirror), REGION_EXIT_APPROACH, door=True)
 
         limit = left(10.0)
         # A boat can be offshore. For a first attempt plan up to the
         # existing interaction range so a dry bank is a valid destination.
         room_name = (self.obs().get("room") or {}).get("name") or ""
         approach_radius = 240 if room_name.startswith("B_") and not retry else DOOR_WALK_RADIUS
-        if not (limit > 0 and self._walk_at_crossing_speed(
+        approach = {}
+        if early_exit:
+            approach_radius = REGION_EXIT_APPROACH
+            approach = dict(until=at_exit, goal_ok=away_from_services, world_goal=True, retry=True)
+        reached = limit > 0 and self._walk_at_crossing_speed(
                 lambda until: self._walk_geometry(door["x"], door["y"], approach_radius, until,
-                                                  door=True, boat=known_boat),
-                time.monotonic() + limit, slow=self._lava_room())):
-            walk(door["x"], door["y"], DOOR_WALK_RADIUS, 10)
+                                                  door=True, boat=known_boat, **approach),
+                time.monotonic() + limit, slow=self._lava_room())
+        if early_exit and press_region_exit(at_exit):
+            return door
+        if not reached or (early_exit and not close_enough()):
+            if early_exit:
+                limit = left(10.0)
+                if limit > 0:
+                    self.walk_to(*target, radius=DOOR_WALK_RADIUS, timeout=limit, until=at_exit)
+                    if press_region_exit(at_exit):
+                        return door
+            else:
+                walk(*target, DOOR_WALK_RADIUS, 10)
         # Only in Tartarus: these fallbacks rely on known gap landings.
         dashes = DOOR_DASHES if (self.obs().get("room") or {}).get("biome") == "Tartarus" else 0
         for _ in range(dashes):
@@ -2210,25 +2288,6 @@ class Macro:
         # (alcove doors take presses from up to ~250); the run loop counts a
         # press that changes nothing as a failed attempt and stops after a few.
         here = self.hero_xy()
-        # Biome exits: the stairs out of A_PostBoss01 show "Proceed" from
-        # 320-394 units of the door's anchor, and every walk ends there (live032:
-        # the run stood 240 s after beating Meg; a press at 394 left the room).
-        # After all fallbacks, press from up to DOOR_LAST_RESORT; a press that
-        # changes nothing is counted by the run loop, and a screen it opens is
-        # handled there.
-        # Only for region exits (review of 0d99100: a far press elsewhere can
-        # open a nearby well or Pool instead). The stairs out of A_PostBoss01
-        # report "Story" (their next room has no reward type), so the room
-        # name counts as well as the BiomeExit label.
-        room_name = (self.obs().get("room") or {}).get("name") or ""
-        region_exit = door.get("reward") == "BiomeExit" or "PostBoss" in room_name
-        far_presses = self.__dict__.setdefault("_far_presses", {})
-        far = (region_exit and None not in here and not door_in_range(here, (door["x"], door["y"]))
-               and math.dist(here, (door["x"], door["y"])) <= DOOR_LAST_RESORT)
-        # At most MAX_FAR_PRESSES per door and visit: in the post-boss rooms
-        # the Pool or the Well can be the use target there, and each opening
-        # is a screen the door count does not see (review of fa2a05e).
-        reach = far and far_presses.get(press_key, 0) < MAX_FAR_PRESSES
         if asphodel:
             current = self.obs()
             if not dry(current):
@@ -2240,13 +2299,14 @@ class Macro:
                 return None
             if door_in_range(here, (door["x"], door["y"])) and left(1.0) > 0:
                 return press_boat(current)
-        if ((door_in_range(here, (door["x"], door["y"])) or reach)
-                and (deadline is None or time.monotonic() < deadline)):
+        if door_in_range(here, target) and left(1.0) > 0:
             if before_press is not None:
                 before_press()  # e.g. mark the room clip's end once there is footage (review)
             presses[press_key] = presses.get(press_key, 0) + 1
-            if reach and not door_in_range(here, (door["x"], door["y"])):
-                far_presses[press_key] = far_presses.get(press_key, 0) + 1
             self.interact()
             return door
+        # The stairs may report "Story". Other BiomeExit doors keep their
+        # normal approach and can use this press only after the fallbacks.
+        if region_exit and not known_boat:
+            return press_region_exit(lambda current: exit_reach(current, DOOR_LAST_RESORT))
         return None

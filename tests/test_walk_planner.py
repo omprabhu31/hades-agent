@@ -597,17 +597,18 @@ def test_replay_counts_archived_exit_and_trail_through_door_occlusion():
     assert counts["confirmed_exits_in_range"] == counts["confirmed_exits"] == 1
 
 
-def test_door_walk_closes_in_before_pressing_from_outside_the_use_range(monkeypatch):
+@pytest.mark.parametrize("room_name,reward", [("TestRoom", "Boon"), ("A_Boss01", "BiomeExit")])
+def test_door_walk_closes_in_before_pressing_from_outside_the_use_range(monkeypatch, room_name, reward):
     # Live032 (A_Combat09): the planner stopped 213 units from a lit door
     # because a 240 arrival radius was met with clear sight, and the game
     # refused every press there (also at 182; accepted at 129).
     from agent.macro import driver
 
-    door = {"id": 9, "x": 100, "y": 200, "lit": True}
+    door = {"id": 9, "x": 100, "y": 200, "lit": True, "reward": reward}
     grid = room(rectangle(900, 900, 950, 950))
     macro = Macro(None, None, None)
     position = [(100, 413)]
-    macro.obs = lambda: {"room": {"name": "TestRoom"}, "doors": [door],
+    macro.obs = lambda: {"room": {"name": room_name}, "doors": [door],
                          "hero": dict(zip(("x", "y"), position[-1]))}
     monkeypatch.setattr(driver, "choose_door", lambda _: door)
     monkeypatch.setattr(planner, "load", lambda _: grid)
@@ -626,14 +627,13 @@ def test_door_walk_closes_in_before_pressing_from_outside_the_use_range(monkeypa
 
 
 @pytest.mark.parametrize("room_name, reward, pressed", [
-    ("A_PostBoss01", "Story", True),       # the live032 stairs
+    ("A_PostBoss01", "Story", False),      # no map to rule out the Well and Pool
     ("A_Boss01", "BiomeExit", True),
     ("A_Combat05", "Boon", False),         # an ordinary door: no far press (review of 0d99100)
 ])
 def test_door_last_resort_press_when_every_approach_ends_short(monkeypatch, room_name, reward, pressed):
-    # Live032 (A_PostBoss01, after Meg): every walk ended 320-394 units from
-    # the stairs' door anchor while "Proceed" showed; nothing was pressed and
-    # the run stood 240 s. A press at 394 left the room.
+    # Live032 observed the stairs accept a press at 394. In a post-boss room
+    # the aligned map is needed to rule out use targets missing from the bridge.
     from agent.macro import driver
     door = {"id": 430000, "x": 0.0, "y": 0.0, "lit": True, "reward": reward}
     macro = Macro(None, None, None)
@@ -651,12 +651,11 @@ def test_door_last_resort_press_when_every_approach_ends_short(monkeypatch, room
 
 
 def test_far_door_press_is_capped_per_visit(monkeypatch):
-    # Review of fa2a05e: the Pool of Purging could take each far press in a
-    # post-boss room and reopen until the shop cap ended the run.
+    # The cap applies to any region exit, including outside post-boss rooms.
     from agent.macro import driver
-    door = {"id": 430000, "x": 0.0, "y": 0.0, "lit": True, "reward": "Story"}
+    door = {"id": 430000, "x": 0.0, "y": 0.0, "lit": True, "reward": "BiomeExit"}
     macro = Macro(None, None, None)
-    macro.obs = lambda: {"room": {"name": "A_PostBoss01", "depth": 15, "biome": "Tartarus"},
+    macro.obs = lambda: {"room": {"name": "A_Boss01", "depth": 15, "biome": "Tartarus"},
                          "doors": [door], "hero": {"x": 394.0, "y": 0.0}}
     monkeypatch.setattr(driver, "choose_door", lambda _: door)
     monkeypatch.setattr(planner, "load", lambda _: None)

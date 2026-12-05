@@ -416,6 +416,15 @@ class RoomGrid:
         return (math.dist(start, target) <= radius and self.has_sight(start, target, door=door)
                 and not any(self.lava_intervals(start, start)))
 
+    def travel_service_near(self, point, radius):
+        """Conservatively exclude the Well, Pool and keepsake display area."""
+        x, y = point
+        for item, (left, right, top, bottom) in zip(self._polygons, self._bounds):
+            if item.get("kind") in {"ChallengeSwitchBase", "GiftRack"}:
+                if math.hypot(max(left - x, x - right, 0), max(top - y, y - bottom, 0)) <= radius:
+                    return True
+        return False
+
     def walk_clear(self, start, end, zones=(), *, escape=False, tight=False):
         cells = crossed_cells(start, end)
         if self.cells.intersection(cells):
