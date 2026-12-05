@@ -162,6 +162,18 @@ _MEG_LUNGE_RELEASE = 0.35
 # _RangedZone, so +Y is that side. Pad by the hero's 24-48 unit footprint.
 _MEG_LUNGE_ALONG = (-78.0, 875.0)
 _MEG_LUNGE_ACROSS = (-75.0, 200.0)
+# The ten rage bolts can overlap near their source before the one-frame
+# AlectoRageBuild_Start pose is sampled (live052c 128010-128011).
+_ALECTO_RAGE_SPACING = 120.0
+_ALECTO_RAGE_ESCAPE = 235.0
+_ALECTO_RAGE_HOLD = 0.9  # game seconds from the sampled pose, covers the next burst
+_ALECTO_LIGHTNING_RADIUS = 330.0  # 300 x 150 blast plus hero clearance
+_ALECTO_LIGHTNING_FUSE = 0.75
+_ALECTO_POSES = {
+    "Fury2BeamCharge": (0.5, 0.2),  # short whip arc
+    "Fury2LungeCharge": (0.7, 0.35),
+    "AlectoWhipShotCharge": (1.0, 0.6),  # guard the saw's departure, then it homes
+}
 _BEAM_DASH_THROUGH = 280  # a dash this close ends past her
 # The pose ends when the volleys start: 15 volleys 0.25 s apart, each
 # re-aimed at the hero (EnemyAI.lua), so keep circling her for about 4 s
@@ -551,6 +563,10 @@ class HeuristicPolicy:
         self._meg_volley: _MegVolley | None = None
         self._meg_lunge: tuple[_RangedZone, float] | None = None  # lane and the game time it ends
         self._meg_source: tuple | None = None
+        self._alecto_source: tuple | None = None
+        self._alecto_release: tuple[_RangedZone, float, float] | None = None
+        self._alecto_rage_until = 0.0
+        self._alecto_under_lightning = False
         self._meg_origin: tuple[float, float] | None = None
         self._witch_charges: dict[tuple, _TimedRangedZone] = {}
         self._joint_beams: dict[tuple, _TimedRangedZone] = {}
@@ -801,6 +817,7 @@ class HeuristicPolicy:
         self._leaving_lava = self._emergency_move = False
         self._stall_windup = None
         self._damage_dash = False
+        self._alecto_under_lightning = False
         room = (raw_obs.get("room") or {}).get("name") or ""
         if position is not None and (room.startswith("B_") or any(planner.visible_lava(raw_obs))):
             _, grid, (aligned, mirror) = self._combat_approach.terrain_view(raw_obs)
@@ -840,9 +857,9 @@ class HeuristicPolicy:
         if self._stall_origin is not None:
             movement, button = self._recover_movement(raw_obs, position, movement, button, aim, check_walk)
             self.reflex_movement = True  # keep the vetted recovery heading through the wrappers
-        if button == ATTACK and position is not None and any(
-                zone.clearance(position, position) <= _LOB_BLAST_RADIUS / zone.margin
-                for _, zone, _ in self._lob_zones):
+        if button == ATTACK and (self._alecto_under_lightning or (
+                position is not None and any(zone.clearance(position, position) <= _LOB_BLAST_RADIUS / zone.margin
+                                             for _, zone, _ in self._lob_zones))):
             button = IDLE
         self._ranged_walk_check = None
         # Unstick and the live navigator must retain the checked action.
@@ -1175,6 +1192,78 @@ class HeuristicPolicy:
         self._meg_before = (axis,)
         return lanes, dash and exposed
 
+    def _alecto_threats(self, obs, targets, position):
+        """Score Alecto's visible poses and ground decals with other hazards."""
+        room = _room_visit(obs)
+        if (obs.get("room") or {}).get("name") != "A_Boss02":
+            self._alecto_source = self._alecto_release = None
+            self._alecto_rage_until = 0.0
+            return [], False
+
+        boss = next((row[3] for row in targets if row[3].get("name") == "Harpy2"), None)
+        key = (room, boss.get("id")) if boss is not None else None
+        if key is not None and key != self._alecto_source:
+            self._alecto_source = key
+            self._alecto_release = None
+            self._alecto_rage_until = 0.0
+        if position is None:
+            return [], False
+        now = self._game_now
+        threats = []
+        urgent = []
+        if boss is not None:
+            origin = unit_position(boss)
+            windup = boss.get("windup") or {}
+            pose = windup.get("name")
+            if pose == "AlectoRageBuild_Start":
+                self._alecto_rage_until = now + _ALECTO_RAGE_HOLD
+            raging = now < self._alecto_rage_until
+            spacing = _RangedZone(origin, _ALECTO_RAGE_ESCAPE if raging else _ALECTO_RAGE_SPACING)
+            threats.append(spacing)
+            if raging:
+                urgent.append(spacing)
+            age = windup.get("ago") or 0.0
+            if pose in _ALECTO_POSES:
+                charge, tail = _ALECTO_POSES[pose]
+                if pose == "Fury2BeamCharge":
+                    zone = _RangedZone(origin, 400.0)
+                elif boss.get("angle") is not None:
+                    axis = math.radians(boss["angle"])
+                    if pose == "Fury2LungeCharge":
+                        zone = _meg_lunge_zone(origin, axis)  # inherits HarpyLunge's geometry
+                    else:
+                        # A homing saw has no reliable position after launch
+                        # in the policy observation. Clear its departure lane.
+                        zone = _RangedZone(origin, 200.0, ((math.sin(axis), math.cos(axis)),),
+                                           forward_reach=440.0)
+                else:
+                    zone = None
+                if zone is not None:
+                    release = now + max(0.0, charge - age)
+                    self._alecto_release = zone, release, release + tail
+
+        if self._alecto_release is not None:
+            zone, release, end = self._alecto_release
+            if now < end:
+                threats.append(zone)
+                if now + 2 * self._decision_seconds >= release:
+                    urgent.append(zone)
+            else:
+                self._alecto_release = None
+        for warning in obs.get("groundWarnings", ()):
+            if warning.get("kind") != "HarpyLightningAlecto":
+                continue
+            origin = unit_position(warning)
+            age = warning.get("age", -1)
+            if origin is not None and 0 <= age < _ALECTO_LIGHTNING_FUSE:
+                zone = _RangedZone(origin, _ALECTO_LIGHTNING_RADIUS, y_scale=0.5)
+                threats.append(zone)
+                # A sword swing can root the hero while the circle is underfoot.
+                self._alecto_under_lightning |= zone.clearance(position, position) < 1
+                if age + 2 * self._decision_seconds >= _ALECTO_LIGHTNING_FUSE:
+                    urgent.append(zone)
+        return threats, any(zone.clearance(position, position) < 1 for zone in urgent)
+
     def _beam_dodge(self, row, windup, name, facing, position, dangers, landing):
         """Meg's beam fan: up close, dash through her once (the fan points
         forward from her and turns after the hero); otherwise, and after the
@@ -1237,6 +1326,9 @@ class HeuristicPolicy:
             if (enemy.get("name") == "Harpy" and enemy.get("angle") is not None
                     and (name in _BEAM_CUES or name == _MEG_LUNGE_CUE)):
                 continue  # Meg's aimed lanes are scored with the other ranged threats.
+            if (self._alecto_source is not None and enemy.get("name") == "Harpy2"
+                    and name == "Fury2LungeCharge" and enemy.get("angle") is not None):
+                continue  # Alecto's lunge lane is scored with the other ranged threats.
             if name in _BEAM_CUES and distance <= _BEAM_REACH:
                 return self._beam_dodge(row, windup, name, facing, position, dangers, landing), row
             radius = _WHIRL_RADIUS.get(name, 0)
@@ -1860,8 +1952,7 @@ class HeuristicPolicy:
             close_damage = self._damage_steps and targets[0][0] < self.config.dash_range
             aim = aim_sector(_bearing(targets[0], facing))
         else:
-            # Only Meg's lanes, with her missing from this observation: aim
-            # where she was.
+            # Meg can briefly disappear while her shots are in flight.
             close_damage = False
             origin = self._meg_origin or position
             aim = aim_sector(math.atan2(-(origin[1] - position[1]), origin[0] - position[0])
@@ -2141,6 +2232,9 @@ class HeuristicPolicy:
         meg_lanes, meg_dash = self._meg_lanes(obs, targets, position)
         ranged.extend(meg_lanes)
         release_dash |= meg_dash
+        alecto_threats, alecto_dash = self._alecto_threats(obs, targets, position)
+        ranged.extend(alecto_threats)
+        release_dash |= alecto_dash
         self._lava_ranged = ranged
 
         def check_reflex(action, *, emergency=False, source=None, escape_zone=None):

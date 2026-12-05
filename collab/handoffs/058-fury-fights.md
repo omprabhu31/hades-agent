@@ -41,4 +41,39 @@ Must not touch: `mod/`, `agent/learn/`, `agent/macro/`, `scripts/run_agent.py`, 
 - Commit on branch `fix/058-fury-fights` only. Fill in the Report below, including the cause table.
 
 ## Report
-(owner fills in: cause table with evidence, changes, verification, open issues)
+I streamed the seven bridge logs by room and matched the eight Alecto visits to episode end times. I counted each distinct `heroDamage` row once, grouping the new rows by weapon and the first frame that reported them. The totals below are raw logged damage, including overkill. Episode totals measure decreases in HP between their own samples.
+
+| Cause | Fights hit | Frames with new damage | Raw damage | Frame evidence |
+| --- | ---: | ---: | ---: | --- |
+| Alecto rage blast | 8 | 58 | 473 | `live052c:128010–128011`, hero at (5256, 4579.2), 51 units from Harpy2 and stationary. `AlectoRageBuild_Start` was visible for a sampled frame just before ten 4-damage rows. At `live053:82829`, ten more landed from 31 units during stationary sword use with no immediately preceding rage pose in the export. |
+| Alecto chase lightning, both versions | 7 | 41 | 324 | `live052c:128568–128579`, drawn decal centred at the stationary hero (5362.4, 4645.1). The sword continued to fire, and the third consecutive 9-damage strike landed at 128579. A warning was present in one of the four most recent samples for 38 of the 41 damage frames, including the damage frame. |
+| Alecto homing saw, both versions | 5 | 29 | 205 | `live052c:128645–128653`, the hero stood about 208 units away on the bearing of `AlectoWhipShotCharge`, then took 7 and 14 damage after launch. `live053:83325–83348` contains seven further 7-damage hits while the hero moved round the west side, after the matching launch had aged out of the shot ledger. |
+| Spike plates | 5 | 30 | 150 | The five affected visits used PPO. For example, `session055:106113–106978` accounts for 45 spike damage. The heuristic escape reuses the existing spike and terrain checks. |
+| Alecto lunge | 5 | 10 | 126 | `session055:2467–2469` shows `Fury2LungeCharge` at age 0.69, with the hero moving east along the attack lane and swinging just before a 13-damage hit. |
+| Alecto whip arc | 7 | 18 | 118 | `live052c:128205–128206`, hero stationary about 59 units from Harpy2 with the `Fury2BeamCharge` pose at age 0.48. The launched attack was `HarpyWhipArc`, which dealt 7. |
+| Lout and Alecto rage follow-up beams | 4 | 7 | 41 | Lout melee did 24 in the two heuristic fights. Alecto's lunge and whip follow-up beams did 17 across the c3 win and c3b death. |
+
+All individual samples with at least 12 new raw damage are below. Distances are rounded world units from the preceding visible Alecto position to the current hero position. Motion uses successive observed positions. Sword, Cast and Dash refer to recent hero weapon fires in the previous 0.5 game seconds. A recent fire describes what happened on screen, without identifying a held key.
+
+| Fight | Frame evidence for each large damage sample and repeated attacks |
+| --- | --- |
+| live052g, room 0045, `live052c:127682–128794` | 128011 rage blast 40 at 51 units, stationary, recent sword, rage start at 128010. 128653 and 128689 saw 14 each at 235 and 234 units, moving after the charges at 128645 and 128680. 128751 rage blast 40 at 42 units, stationary, recent sword, following an earlier whip-arc pose. |
+| live053, room 0037, `live053:82349–83348` | Rage blast 12 at 82624, closing with a recent sword press at 52 units. Rage blast 40 at 82829 and 28 at 82873, stationary at 31 and 50 units with recent sword. Closest recorded poses were whip arc at 82600 and 82806. The saw hit seven times over the moving final sequence at 83325–83348. |
+| c2, room 0003, `session055:1969–2617` | 2469 lunge 13 following the pose at 2467, moving with recent sword. 2591 rage blast 12 at 42 units, stationary with recent sword, after the rage start at 2578. |
+| c2, room 0089, `session055:106113–106978` | Lunge 13 at each of 106639, 106901 and 106978, moving after visible charges at 106637, 106900 and 106976. Recent sword for the first, dash and dash-strike for the last. 106756 rage blast 16 and lightning 9 at 52 units, stationary with recent sword. Rage start at 106705. |
+| c2, room 0117, `session055:135449–136335` | Five separate 9-damage lightning hits. At 135920 the hero stood at (5768.3, 4856.9). The final strike at 136335 hit while moving south at (6738.3, 4714.5). |
+| c3, room 0007, `session056:3795–4981`, cleared | No individual sample reached 12. Seven 6-damage chase strikes at 4414–4558 and six more enraged strikes at 4833–4981. The hero was stationary in the frames before 4461 and 4833, and moving during 4480 and 4850. |
+| c3b, room 0033, `session056b:34447–35522` | 34782 lunge 13 after 34780, moving with recent sword. 35224 lunge 13 and rage beam 4 after 35223, moving with no hero fire in the previous half second. 35405 rage blast 12 from 57 units, almost stationary with recent sword, after the rage start at 35404. 35515 lunge 13 after 35512, moving with recent dash and sword. |
+| eval c3b, room 0048, `session056b:156281–157299` | 156492 and 156603 lunge 13 each, moving after poses at 156488 and 156601, with recent cast and sword respectively. 157060 rage blast 40 at 41 units, moving with recent dash and sword, following an earlier whip-arc pose. |
+
+For the nine Megaera deaths, the same raw ledger totals 335 for whip whirl, 321 for lightning, 286 for lunge and 196 for beam, with 102 from adds and spikes.
+
+The heuristic keeps space from Alecto at point-blank range, widens that spacing after the brief rage-start pose, and guards the whip arc, the saw departure lane and the lunge through release. It walks out of drawn lightning circles without starting a sword swing and can dash as the strike nears. The new avoidance uses the existing joint hazard guard, including trap and terrain checks. The combat environment forwards only the visible Alecto floor decal fields already exported by the bridge. Reference geometry and timing come from `WeaponData.lua` (HarpyLungeAlecto, HarpyWhipArc, HarpyWhipShot, HarpyBuildRage), `EnemyWeapons.sjson` (HarpyBuildRageBlast) and `EnemyProjectiles.sjson` (HarpyLungeAlecto, HarpyWhipArc, HarpyWhipShot, HarpyLightningAlecto).
+
+Offline checks cover the trimmed recorded observations and the environment's decal forwarding. A six-frame probe with the local room map compared parent and new actions on the full recorded observations. The parent chose a stationary swing for rage start, arc, early lightning, late lightning and saw charge. The updated policy walked out of early lightning and requested a dash for the four imminent releases. Both requested a dash on the lunge frame, with different headings.
+
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` passed with 1,042 tests and 19 fixture-related skips in an empty worktree runtime.
+- The same suite with read-only main-checkout fixtures and the five required Asphodel frames extracted locally passed with 1,084 tests and one expected failure for B_Wrapping01 boat connectivity.
+- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed. An additional lint run over the two test files reported the pre-existing unused `stop` assignment in `test_env_combat.py:582`.
+
+Live damage, dash timing, win rate and the trade-off between spacing and time to kill need gameplay validation. The first rage volley can start between decisions and the bridge provides no in-flight saw positions to the policy, so the saw response ends after departure. The current BC log reader uses the recorded observation payload and does not forward the separate drawn decals. The pose and spacing changes apply to its existing inputs. Independent review remains with the lead.

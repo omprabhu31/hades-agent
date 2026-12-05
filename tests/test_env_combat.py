@@ -873,3 +873,21 @@ def test_boss_room_runs_past_the_normal_limit(harness):
         env.reset()
         outcomes = [env.step(np.array([0, 0, 0]))[4]["outcome"] for _ in range(limit)]
         assert outcomes[:-1] == [None] * (limit - 1) and outcomes[-1] == "step_limit", (name, outcomes)
+
+
+def test_alecto_snapshot_exposes_only_drawn_alecto_warning():
+    bridge = FakeBridge()
+    env = HadesCombatEnv(bridge, FakeController())
+    # live052c 128577, one frame before the warning expires.
+    warning = {"kind": "HarpyLightningAlecto", "x": 5362.4, "y": 4645.1, "age": 0.70}
+    hidden = {"groundWarnings": [warning, {"kind": "HarpyLightning"}],
+              "shots": [{"name": "HarpyWhipShot"}], "heroHealth": 26}
+    obs = scene(name="A_Boss02")
+    bridge.publish(128577, obs, hidden)
+    snapshot = env._latest_snapshot()
+    assert snapshot.visible == {**obs, "groundWarnings": [warning]}
+    assert "groundWarnings" not in obs
+
+    meg = scene(name="A_Boss01")
+    bridge.publish(128578, meg, hidden)
+    assert env._latest_snapshot().visible == meg

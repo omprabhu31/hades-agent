@@ -1,0 +1,109 @@
+"""Offline decisions from trimmed, visible Alecto bridge frames."""
+
+from copy import deepcopy
+
+import pytest
+
+from agent.env.actions import ATTACK, DASH
+from agent.env.navigation import combat_direction
+from agent.policy import HeuristicPolicy
+from agent.macro import planner
+
+
+def frame(hero, boss, cue=None):
+    x, y, angle = hero
+    bx, by, facing = boss
+    enemy = {"id": 510595, "name": "Harpy2", "x": bx, "y": by,
+             "angle": facing, "boss": True, "los": True, "hpFrac": 0.7}
+    if cue:
+        enemy["windup"] = {"kind": "pose", "name": cue[0], "ago": cue[1]}
+    return {
+        "hero": {"x": x, "y": y, "angle": angle, "weapon": "SwordWeapon"},
+        "room": {"name": "A_Boss02", "depth": 14, "combat": True},
+        "enemies": [enemy],
+    }
+
+
+def offset(action):
+    assert action[0]
+    return combat_direction(action[0] - 1)
+
+
+@pytest.fixture(autouse=True)
+def fixed_geometry(monkeypatch):
+    # Evaluate the reaction itself independently of optional local room maps.
+    monkeypatch.setattr(planner, "load", lambda *args, **kwargs: None)
+
+
+def test_rage_spacing_and_short_pose_handoff():
+    # live052c 128010, then the same positions after the pose disappears.
+    obs = frame((5256, 4579.2, 0.1), (5307.2, 4575.7, 184), ("AlectoRageBuild_Start", 0.01))
+    quiet = deepcopy(obs)
+    del quiet["enemies"][0]["windup"]
+    spacing = HeuristicPolicy(infer_stalls=False)
+    assert offset(spacing.act(quiet))[0] < 0
+
+    policy = HeuristicPolicy(infer_stalls=False)
+    action = policy.act(obs)
+    assert action[1] == DASH
+    assert offset(action)[0] < 0
+
+    # Reposition outside the close-range spacing, inside the wider rage reflex.
+    quiet["hero"]["x"] -= 100
+    assert offset(policy.act(quiet))[0] < 0
+
+
+@pytest.mark.parametrize("hero,boss,cue", [
+    # live052c 128205, 128645 and session055 2467, immediately before release.
+    ((5258.9, 4464.7, 315), (5287.4, 4516.2, 166.3), ("Fury2BeamCharge", 0.48)),
+    ((5362.4, 4645.1, 24.7), (5551, 4558.4, 204.8), ("AlectoWhipShotCharge", 1.0)),
+    ((6053.5, 4847.6, 173.8), (5875.5, 4849.2, 359.6), ("Fury2LungeCharge", 0.69)),
+])
+def test_whips_and_lunge_guard_release(hero, boss, cue):
+    obs = frame(hero, boss, cue)
+    policy = HeuristicPolicy(infer_stalls=False)
+    first = policy.act(obs)
+    dx, dy = offset(first)
+    zone, _, _ = policy._alecto_release
+    point = hero[:2]
+    end = point[0] + dx * 300, point[1] + dy * 300
+    assert first[1] == DASH
+    assert zone.clearance(end, end) > zone.clearance(point, point)
+
+    del obs["enemies"][0]["windup"]
+    second = policy.act(obs)
+    assert policy.reflex_movement
+    assert second[1] != DASH
+
+
+def test_alecto_lightning_warning_moves_hero_and_leaves_on_expiry():
+    # live052c 128568 and 128577, the circle is under stationary Zagreus.
+    obs = frame((5362.4, 4645.1, 24.8), (5555.1, 4556.3, 219.7))
+    warning = {"kind": "HarpyLightningAlecto", "x": 5362.4, "y": 4645.1, "age": 0.21}
+    obs["groundWarnings"] = [warning]
+    policy = HeuristicPolicy(infer_stalls=False)
+    walking = policy.act(obs)
+    dx, dy = offset(walking)
+    assert abs(dy) > abs(dx)  # short axis of the floor ellipse
+    assert walking[1] != ATTACK
+    warning["age"] = 0.70
+    assert policy.act(obs)[1] == DASH
+    del obs["groundWarnings"]
+    assert HeuristicPolicy().act(obs)[1] == ATTACK
+
+
+@pytest.mark.parametrize("name,room", [("Harpy", "A_Boss01"), ("HeavyMelee", "A_Combat01")])
+def test_alecto_warnings_and_state_do_not_change_other_rooms(name, room):
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = frame((5362.4, 4645.1, 24.8), (5555.1, 4556.3, 219.7),
+                ("AlectoWhipShotCharge", 1.0))
+    policy.act(obs)
+    obs["room"]["name"] = room
+    obs["enemies"][0]["name"] = name
+    del obs["enemies"][0]["windup"]
+    obs["groundWarnings"] = [{"kind": "HarpyLightningAlecto", "x": 5362.4, "y": 4645.1, "age": 0.7}]
+    baseline = deepcopy(obs)
+    del baseline["groundWarnings"]
+    assert tuple(HeuristicPolicy().act(obs)) == tuple(HeuristicPolicy().act(baseline))
+    policy.act(obs)
+    assert policy._alecto_release is None
