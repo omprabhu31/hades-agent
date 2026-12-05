@@ -1,5 +1,5 @@
 # 067: Avoid Bloodless dives and Spread Shot fans at Asphodel's magma banks
-Status: OPEN
+Status: DONE (merged; Grok and Antigravity signed off 2e07bc5 after one fix round; live check pending)
 Owner: Codex
 
 ## Goal
@@ -96,3 +96,6 @@ With `--baseline-ref 372745f`, the shared scorer gives identical exposed endpoin
 The 29 focused 062 tests passed. BC03 retained first crossings at 5, 7, 10 and 12, and 53 search holds and 58 idle decisions in both recorded replay configurations. BC05 retained crossings at 28 and 71. Across the six projections the minima were 10.14 units of walk clearance and 20.75 units of landing clearance.
 
 `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` gave 1,111 passed and 59 skipped without runtime, and 1,154 passed and 16 skipped with `HADES_TEST_RUNTIME` set. `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.
+
+## Lead notes
+Grok P3 (round 1): the recorded gap tests step one bridge frame per decision; live decisions are two frames apart, so a 0.10 s grace would still pass them but would drop the charge live. 0.12 s is correct; tighten the tests with elapsed_frames=2 in a later change.

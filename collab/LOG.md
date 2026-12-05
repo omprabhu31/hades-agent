@@ -462,3 +462,4 @@
 - 066 round 1 committed 5bf7a7e (wind-up kept only through scripted loops and the owner's DumbFire blast; failed animation reads fall back and count diagnostics). Lead re-ran: tests+mod 1,127 / 42 skipped; with runtime 1,153 / 16; pyflakes clean.
 - 067 round 1 committed 2e07bc5 (0.12 s grace for dive and fan cues; elite Spreader). Lead re-ran: 1,111 / 59 skipped; with runtime 1,154 / 16; pyflakes clean.
 - Both sent to Grok and Antigravity for re-review.
+- 067 round 1: Grok and Antigravity signed off 2e07bc5; merged into main. Main: 1,183 passed / 10 skipped / 1 xfailed (same with runtime); pyflakes clean. Follow-up (Grok P3): gap tests should use elapsed_frames=2. 066 round 1: Antigravity signed off 5bf7a7e; waiting for Grok.
