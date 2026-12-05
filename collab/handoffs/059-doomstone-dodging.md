@@ -1,5 +1,5 @@
 # 059: Stop the heuristic dodging through the whole Doomstone fight
-Status: DONE (offline implementation, live validation pending)
+Status: DONE (merged a98914c; Grok and Antigravity signed off after one fix round; live check pending)
 Owner: Codex
 
 ## Goal

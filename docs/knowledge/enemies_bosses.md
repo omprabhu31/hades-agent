@@ -254,9 +254,14 @@ tracking still need a verified exporter.
   EnemyProjectiles.sjson). The visible fire cue and enemy facing give a
   candidate axis. The heuristic guards the gap between spokes and can turn or
   swing from it. The 4.25 s window covers the stagger and fuse. Generic fire
-  cues also mark fragment spawns, so the heuristic allows a fresh cue more
-  than 0.3 s into the pattern to replace the axis. New fragment entries can
-  arrive after the spawn cue and can coincide with a real volley. A visible HP
+  cues also mark fragment spawns, which reset the cue without firing rays
+  (task 059: treating each reset as a volley stacked up to nine patterns and
+  kept the hero dodging on about 95% of steps). The heuristic keeps one
+  bounded pattern per origin and axis until it expires, ignores cues from a
+  moving stone, and re-arms a cue at the same pose only after the previous
+  pattern has expired and the previous cue is at least 1.5 s old. A same-pose
+  volley sooner than that still looks like a fragment spawn. New fragment
+  entries can arrive after the spawn cue and can coincide with a real volley. A visible HP
   drop triggers a fresh escape attempt even when the predicted gap is safe.
   Fragment positions alone still do not reconstruct their beam paths.
 - **Elite Inferno-Bomber.** The cluster can launch within 300 after 0.5 s
