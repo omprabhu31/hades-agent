@@ -90,3 +90,6 @@ Seven new cases failed on `6938420` before the changes. The final targeted tests
 - `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.
 
 The offline replay verifies requested actions. Live damage, survival and win-rate effects remain unverified.
+
+## Live check (lead, session 058, 2026-12-05)
+heuristic-live058b, speed 1.0: Megaera 1 of 3 (cleared episode 94 in 92.6 s), Alecto 0 of 3 (58.7, 59.5 and 67.2 s; longer than any earlier Alecto fight, which ended within 18-44 s), Tisiphone 0 of 2 (19.8 and 41.6 s). Alecto survival time improved but no wins; small sample. The lightning step-off stays dormant.

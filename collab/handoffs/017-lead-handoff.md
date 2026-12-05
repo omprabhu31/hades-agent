@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: STANDBY (2026-12-05 06:05 UTC: live session 056 ENDED: game quit through its menus, mod uninstalled, Profile1 verified. See collab/STATUS.md top line; next live session needs the user's go-ahead)
+Status: STANDBY (2026-12-05 08:50 UTC: live session 058 ENDED: game quit through its menus, mod uninstalled, Profile1 verified. Open: 059 Doomstone (Grok re-review pending, then merge), 060 post-boss exit (Codex), B_Combat05 ranged-across-magma stop. See collab/STATUS.md top line; next live session needs the user's go-ahead)
 Owner: Grok (fallback lead)
 
 ## Goal
