@@ -1,5 +1,5 @@
 # 060: Leave the Tartarus post-boss room promptly
-Status: OPEN
+Status: DONE (merged; Grok and Antigravity signed off after one fix round; live check pending)
 Owner: Codex
 
 ## Goal
