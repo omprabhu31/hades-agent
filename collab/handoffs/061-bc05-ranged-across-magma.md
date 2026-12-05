@@ -46,3 +46,18 @@ Verification
 - `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` passed with 1,061 passed and 22 skipped.
 - With `HADES_TEST_RUNTIME` set to the main checkout's runtime directory, `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests/test_bc05_combat_approach.py tests/test_asphodel_crossings.py tests/test_bc06_door_route.py` passed with 27 passed and 11 skipped. All three BC05 cases ran.
 - `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.
+
+### Fix round 1
+
+- Island searches hold a separate per-target slice allowance. The selected target stays selected while a search is pending. A target change or interruption resets the allowance, and exhausting it marks the search as having no route so the policy can try another visible enemy. The ordinary combat search keeps its existing room-wide budget. Doubling each island slice from 384 to 768 expansions brought the first movement from decision indices 63 and 73 to 31 and 36 in the two zero-ammo projections.
+- Cast routes check the actual shot cone and fuse positions at candidate endpoints. Direct target selection uses the same shot check. Goals must be within melee reach or beyond the lower cast limit, with attack sight. The recorded replay with a fusing urn at (5600, 8200) still clears the blocking pots, walks on dry ground and casts at the western target.
+- Blocking pot swings use the smaller of attack range and the 160-unit maximum distance at which a pot can intersect the walking guard. A synthetic 145-unit pot and an unsafe fuse in the swing arc exercise the two branches directly. Synthetic mapped tests also cover the cast dead band, off-line fuse target selection and island search interruption and exhaustion.
+- A planned island dash can launch from within 50 units of takeoff if the actual pose has a dry connection to the planned bank and the existing full dash corridor, landing span and route rejoin all pass terrain and hazard checks. The synthetic zero-ammo projection launched 30.5 units from takeoff, landed dry at (282, 12.5), and attacked the enemy 143 units away.
+
+BC05 remains open. Across 300 projected policy and navigator decisions at the recorded pose, with two or three western enemies, both runs made zero dash launches and came within 573.0 units of the northern enemy. A separate bounded local search using a 50-unit nominal stride and its full 105-unit guard, mixed with a 12.5-unit shorter stride and a 36-unit guard, found no safe launch that could rejoin the planned northern landing from the sampled approach poses. The 36-unit guard represents a nominal 25 ms movement at normal speed, allowing for 760 units/s, one 120 Hz update and 10 units of margin, rounded up. These are offline projections. The shorter timing path was discarded and combat input timing remains as before. The recorded no-ammo cases are strict expected failures specific to zero launches. No live run or save changes were made.
+
+Verification
+
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` passed with 1,066 passed and 24 skipped.
+- The same full suite with `HADES_TEST_RUNTIME` pointed at the main checkout's runtime directory completed with 1,072 passed, 16 skipped and two expected failures.
+- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.
