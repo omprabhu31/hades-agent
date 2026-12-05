@@ -84,6 +84,8 @@ SAFE_STEP = 70.0  # default for callers that supply their own movement pulses
 # Default 0.1 s of game time, at 760 u/s with a speed boon. Include one
 # 120 Hz update at 3x (19 units) for update phase and 10 units of margin.
 COMBAT_GUARD_STEP = 105.0
+# Task 063 measured LavaTile hits up to 9 units outside the mapped edge.
+LAVA_WALK_CLEARANCE = 10.0
 GUARD_MARGIN = walkgraph.TRAP_MARGIN  # trap zones carry this margin over the true trigger
 
 
@@ -150,6 +152,20 @@ class LavaView:
         return not self.grid or self.grid.lava_clearance(
             planner.transform(near, self.mirror), planner.transform(far, self.mirror),
             planner.HERO_RADIUS) >= planner.HERO_RADIUS
+
+    def walk_clear(self, start, pulse_end, guard_end):
+        """Keep the centre clear, allowing a dry pose near the edge to retreat."""
+        def clearance(a, b):
+            mapped = self.grid.lava_clearance(
+                planner.transform(a, self.mirror), planner.transform(b, self.mirror),
+                LAVA_WALK_CLEARANCE) if self.grid else LAVA_WALK_CLEARANCE
+            return min(mapped, min((_segment_distance(centre, a, b) - walkgraph._LAVA_CLEARANCE
+                                    for centre in self.centres), default=LAVA_WALK_CLEARANCE))
+
+        initial = clearance(start, start)
+        if initial <= 0 or clearance(start, guard_end) < initial - 1e-6:
+            return False
+        return initial >= LAVA_WALK_CLEARANCE or clearance(pulse_end, pulse_end) > initial + 1e-6
 
     def dash_clear(self, start, move, distance):
         near, far = self.landing_span(start, move, distance)
@@ -274,10 +290,11 @@ def _sector_towards(origin: tuple[float, float], point: tuple[float, float]) -> 
 
 COMBAT_WALK_STEP = 50.0  # nominal travel before an observed walking pulse
 COMBAT_PLAN_EXPANSIONS = 384
-ISLAND_PLAN_EXPANSIONS = 768
+ISLAND_PLAN_EXPANSIONS = 1536
 MAX_PENDING_SEARCHES = 4
 MAX_SEARCH_HOLDS = 3
 MAX_ISLAND_SEARCH_HOLDS = 64  # budget for dry exhaustion and the subsequent dash search
+MAX_BANK_APPROACH_DECISIONS = 24
 MAX_FAILED_SEARCHES = 32
 # A failed or capped island search is not restarted for the same enemy until
 # the hero has moved this far from where it failed. Exact-coordinate failure
@@ -301,6 +318,9 @@ class CombatApproach:
         self._search_holds = 0
         self._island_holds = 0
         self._island_failures = {}
+        self._island_hold_counts = {}
+        self._island_attempt = None
+        self._bank_attempts = {}
         self._escape_key = None
         self._escape_failed = set()
         self._escape_exhausted = False
@@ -314,10 +334,12 @@ class CombatApproach:
 
     def interrupt(self) -> None:
         # A reflex invalidates steering history. The next approach checks
-        # whether the target and hazard context still match the search.
+        # whether the search still fits the pose. Keep the cumulative hold
+        # and bank budgets across interruptions and target switches.
         if self._island_holds:
             self._pending_plans.clear()
             self._island_holds = 0
+        self._island_attempt = None
         self._route_key = None
         self._legs = ()
         self._retry = self._stalls = 0
@@ -344,6 +366,7 @@ class CombatApproach:
 
     def move(self, obs, position, enemy, attack_range, can_cast, *, infer_stalls, cast_range=0, cast_ok=None, island=False):
         self.no_route = False
+        self._island_attempt = None
         room = obs.get("room") or {}
         target = (enemy["x"], enemy["y"])
         distance = math.dist(position, target)
@@ -367,6 +390,8 @@ class CombatApproach:
                 # resets on a found route or a new room only.
                 self._search_holds = 0
                 self._island_failures.clear()
+                self._island_hold_counts.clear()
+                self._bank_attempts.clear()
             self._island_holds = 0
             self._failure_context = failure_context
             self._failed_plans.clear()
@@ -415,6 +440,8 @@ class CombatApproach:
                 and grid.zones_clear(start, goal, zones, escape=True, tight=True)):
             self.interrupt()
             return None
+        if island and not inside_zone:
+            self._island_attempt = enemy_key, (start, goal, strike_range, zones)
         if self._retry and not inside_zone:
             self._retry -= 1
             return None
@@ -449,6 +476,8 @@ class CombatApproach:
                            and grid.zones_clear(start, leg.point, zones, escape=True, tight=True))
                 if not (arrived or crossed):
                     break
+                if leg.takeoff is not None:
+                    self._bank_attempts.pop(enemy_key, None)
                 self._legs = self._legs[1:]
             if self._legs:
                 waypoint = self._legs[0].takeoff or self._legs[0].point
@@ -458,6 +487,8 @@ class CombatApproach:
                           and math.dist(start, waypoint) <= 3 * stride)
                 if ((not corner and not grid.terrain_step_clear(start, waypoint))
                         or not grid.zones_clear(start, waypoint, zones, escape=True, tight=True)):
+                    if island:
+                        return self._fallback()
                     self._legs = ()
         if not self._legs and not inside_zone:
             # Follow a moving island enemy's search across cell boundaries.
@@ -488,8 +519,12 @@ class CombatApproach:
                         failed is not None and math.dist(start, failed[0]) < ISLAND_RETRY_DISTANCE
                         and math.dist(goal, failed[1]) < ISLAND_RETRY_DISTANCE
                         and strike_range <= failed[2] and set(failed[3]) <= set(zones)):
+                    self._island_attempt = None
                     self.no_route = True
                     return None
+                if failed is not None:
+                    self._island_hold_counts.pop(enemy_key, None)
+                    del self._island_failures[enemy_key]
                 self._pending_plans.pop(plan_key, None)
                 if len(self._pending_plans) == MAX_PENDING_SEARCHES:
                     del self._pending_plans[next(iter(self._pending_plans))]
@@ -506,9 +541,11 @@ class CombatApproach:
             origin, destination = failure_key[:2]
             if legs is planner.SEARCH_PENDING:
                 if island:
-                    if self._island_holds >= MAX_ISLAND_SEARCH_HOLDS:
+                    holds = self._island_hold_counts.get(enemy_key, 0)
+                    if holds >= MAX_ISLAND_SEARCH_HOLDS:
                         legs = None  # defer this target just as for an exhausted search
                     else:
+                        self._island_hold_counts[enemy_key] = holds + 1
                         self._island_holds += 1
                 elif self._search_holds < MAX_SEARCH_HOLDS:
                     self._search_holds += 1
@@ -520,13 +557,13 @@ class CombatApproach:
             del self._pending_plans[plan_key]
             self._island_holds = 0
             if legs is None:
-                self.no_route = True
                 if island:
-                    self._island_failures[enemy_key] = start, goal, strike_range, zones
+                    return self._fallback()
+                self.no_route = True
                 # A reverse search tests the latest hero position. Its
                 # exhaustion only describes the cached endpoints if the
                 # hero is still at the origin used to define the bounds.
-                if not island and (not reverse or start == origin):
+                if not reverse or start == origin:
                     if len(self._failed_plans) == MAX_FAILED_SEARCHES:
                         del self._failed_plans[next(iter(self._failed_plans))]
                     self._failed_plans[failure_key] = None
@@ -534,10 +571,10 @@ class CombatApproach:
             if not legs or (cast_ok is not None and not goal_ok(legs[-1].point)) or (goal != destination and (
                     math.dist(legs[-1].point, goal) > strike_range
                     or not grid.attack_clear(legs[-1].point, goal))):
-                return None
+                return self._fallback() if island else None
             if (reverse or start != origin) and not can_join(legs[0].takeoff or legs[0].point):
                 if reverse or not can_join(origin):
-                    return None
+                    return self._fallback() if island else None
                 legs = [planner.Leg(origin), *legs]
             self._legs = legs
             self._search_holds = 0
@@ -557,13 +594,12 @@ class CombatApproach:
                 if inside_zone and sector in self._escape_failed:
                     continue
                 end = point[0] + dx * COMBAT_GUARD_STEP, point[1] + dy * COMBAT_GUARD_STEP
-                # Bank pulses require full clearance over the guard segment.
+                nominal = point[0] + dx * stride, point[1] + dy * stride
                 if (grid.terrain_step_clear(point, end, include_lava=bank_view is None)
-                        and (bank_view is None or bank_view.landing_clear(
-                            planner.transform(point, mirror), planner.transform(end, mirror)))
+                        and (bank_view is None or bank_view.walk_clear(*(
+                            planner.transform(p, mirror) for p in (point, nominal, end))))
                         and grid.zones_clear(
                             point, end, zones, escape=True, tight=True)):
-                    nominal = point[0] + dx * stride, point[1] + dy * stride
                     yield nominal, sector
 
         steps = list(safe_steps(start))
@@ -579,7 +615,6 @@ class CombatApproach:
         # A full walk pulse can overshoot the bank. Try the first crossing
         # from the actual pose, even if nearby walk waypoints remain.
         launch_radius = 2 * COMBAT_GUARD_STEP if island else planner.DASH_RADIUS
-        bank_blocked = False
         for index, leg in enumerate(self._legs):
             takeoff = leg.takeoff
             if takeoff is None:
@@ -607,11 +642,16 @@ class CombatApproach:
                 self._legs = self._legs[index:]
                 return move, DASH
             if island and not leg.lava_walk:
+                # Count observed bank decisions without a launch, even when
+                # a detour from the pulse search looked viable at the time.
+                attempts = self._bank_attempts.get(enemy_key, 0)
+                if attempts >= MAX_BANK_APPROACH_DECISIONS:
+                    return self._fallback()
+                self._bank_attempts[enemy_key] = attempts + 1
                 pulse = self._bank_pulse(start, takeoff, stride, launch_radius,
                                         safe_steps, can_launch)
                 if pulse is not None:
                     return pulse
-                bank_blocked = True
             break
         leg = self._legs[0]
         waypoint = leg.takeoff or leg.point
@@ -664,10 +704,6 @@ class CombatApproach:
                 visits = sum(math.dist(nominal, seen) < STALL_UNITS for seen in trail)
                 if not narrow or sector != reverse or len(steps) != 1 or visits >= 2:
                     return self._fallback()
-        if bank_blocked and revisits(next(end for end, candidate in steps if candidate == sector)):
-            self._island_failures[enemy_key] = start, goal, strike_range, zones
-            self.no_route = True
-            return self._fallback()
         self._legs = self._legs[skip:]
         return sector + 1
 
@@ -678,7 +714,8 @@ class CombatApproach:
         max_depth = math.ceil(2 * launch_radius / stride)
         queue = deque((point, sector + 1, 1) for point, sector in safe_steps(start))
         seen = {tuple(round(c / 10) for c in start)}
-        while queue and len(seen) <= 512:
+        # The launch disk and bucket size already bound the frontier.
+        while queue:
             point, first, depth = queue.popleft()
             key = tuple(round(c / 10) for c in point)
             if key in seen or math.dist(point, takeoff) > launch_radius:
@@ -714,15 +751,22 @@ class CombatApproach:
     def following(self, enemy):
         # Keep an island search selected while it is pending so nearby
         # enemies swapping priority cannot restart the search every decision.
-        return bool((self._legs or self._island_holds)
+        return bool(self._route_key and (self._legs or self._island_holds)
                     and self._route_key[1] == (enemy.get("id"), enemy.get("name")))
 
     def _fallback(self):
+        if self._island_attempt is not None:
+            enemy_key, failure = self._island_attempt
+            self._island_failures[enemy_key] = failure
+            self._pending_plans.pop(enemy_key, None)
+            self._island_holds = 0
+            self._bank_attempts.pop(enemy_key, None)
+            self.no_route = True
         self._legs = ()
         self._last_move = None
         self._stalls = 0
         self._trail.clear()
-        self._retry = SUPPRESS_DECISIONS
+        self._retry = 0 if self._island_attempt is not None else SUPPRESS_DECISIONS
         return None
 
 

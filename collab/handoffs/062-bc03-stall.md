@@ -67,3 +67,29 @@ The four variants reach the expected-failure branch only after the replay execut
 
 - `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` gave 1,080 passed and 38 skipped. With `HADES_TEST_RUNTIME` set to the main checkout's runtime, it gave 1,098 passed, 16 skipped and the four expected failures above.
 - `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.
+
+### Fix round 2
+
+- Search holds accumulate per enemy across interrupted or abandoned routes. Stalls, blocked waypoints and unusable island routes record a failure at the observed pose before handing movement back. The task 061 retry conditions still apply when the hero or enemy relocates, cast range grows or a recorded hazard clears.
+- A target gets at most 24 bank approach decisions without an available launch before deferral. The next decision can select another target. If all candidates are deferred, the heuristic tries a guarded walk back from the bank. Stall recovery checks for a guarded dash when it exhausts its untried walks, then uses a checked walk if the cooldown excluded the only safe heading.
+- Task 063's 10-unit centre clearance applies at the pulse endpoint and over the 105-unit walking guard. A dry start already within 10 units can move to greater clearance without approaching the lava along the guard. The 20-unit dash landing clearance still applies to the full landing interval. The guard covers short pulses, as measured in 063.
+- The bank search now uses the whole bounded launch disk at 10-unit bucket resolution. The depth remains limited by pulse stride. Tests cover a two-dimensional half-plane at strides 35, 25 and 20, outward steps from within the clearance margin, deferral with 11 units of drift per decision, persistence across interrupts and the full recorded replay. The room projections assert bounded deferral or success directly. The four expected failures from round 1 were removed.
+
+**Recorded B_Combat03 replay.** Matched all 1,800 logged decisions to observations by exact frame, preserving the observed hero positions. Main at `a806f6c` reproduced 1,359 search holds and 1,370 idle decisions. Round 2 produced **53 holds (2.94%) and 58 idle decisions (3.22%)**. The island search slice increased from 768 to 1,536 expansions. The pinned replay measures decisions and cannot show whether a movement command would dislodge the hero.
+
+**Movement projections.** Step numbers below are one-based. Walk clearance is the minimum measured over the full 105-unit guard.
+
+| Replay | First deferral | Further deferrals | Walk clearance | Dash launches / landing clearance | After deferral |
+| --- | ---: | --- | ---: | --- | --- |
+| B_Combat03, 50-unit walk | 19 | 48 and 82 | 10.43 | 0 / N/A | Tried the two remaining enemies, then backed off to (3220.2, 7355.2) at step 100 |
+| B_Combat03, 35-unit walk | 27 | 56 and 90 | 10.66 | 0 / N/A | Tried the two remaining enemies, then backed off to (3234.1, 7401.5) at step 100 |
+| B_Combat05, zero ammo | 3 | 5 and 28 (northern enemy) | 10.08 | 0 / N/A | Took 114 walks after the northern deferral and ended at (5123.2, 7341.4) at step 150 |
+| B_Combat05, zero ammo plus western enemy | 3 | 6, 8 and 42 (northern enemy) | 19.52 | 0 / N/A | Took 66 walks after the northern deferral and ended at (5096.8, 7390.2) at step 150 |
+
+**Open.** Both rooms met the bounded deferral alternative. Neither projection found a crossing or reached the remaining enemies. Fight clearance, live reaction to the fallback, and independent review of this round remain open. Verification used only offline fixtures and logs.
+
+Verification commands and results:
+
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` gave 1,085 passed and 39 skipped.
+- The same command with `HADES_TEST_RUNTIME` set to the main checkout's ignored runtime gave 1,108 passed and 16 skipped, with no expected failures.
+- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.
