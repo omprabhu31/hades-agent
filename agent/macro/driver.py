@@ -2006,21 +2006,39 @@ class Macro:
             target = x, y
             route = grid.plan(start, target, radius, zones, allow_dash=False, approach=True, door=True, tight=True,
                               goal_ok=self._boat_goal(obs, door, mirror))
-            candidate = door, planner.transform(target, mirror), radius
             if route is not None:
-                return candidate
+                return door, planner.transform(target, mirror), radius, False
         walking = None
         for door in boats:
             x, y, radius = grid.boat_interactions[door["id"]]
             route = grid.plan(start, (x, y), radius, zones, allow_dash=False, approach=True,
                               door=True, tight=True, lava_crossing=True, goal_ok=self._boat_goal(obs, door, mirror))
             if route is not None:
-                candidate = door, planner.transform((x, y), mirror), radius
+                candidate = door, planner.transform((x, y), mirror), radius, True
                 if not any(leg.lava_walk for leg in route):
                     return candidate
                 if walking is None:
                     walking = candidate
         return walking
+
+    def _walk_boat(self, target, radius, deadline, goal_ok, *, crossing):
+        # At training speed even a minimum pulse can reach the magma ahead
+        # of a safe takeoff. Approach the bank at 1x so the same guard can
+        # admit shorter movements, and restore the speed before interacting.
+        speed = self._snapshot()[2] if crossing else None
+        if speed is None or speed <= 1.0:
+            return self._walk_geometry(*target, radius, deadline, door=True, boat=True, goal_ok=goal_ok)
+        speed_timeout = 1.0
+        self._ensure_safe()
+        walk_deadline = deadline - speed_timeout
+        remaining = walk_deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        try:
+            self.bridge.set_speed(1.0, timeout=min(speed_timeout, remaining))
+            return self._walk_geometry(*target, radius, walk_deadline, door=True, boat=True, goal_ok=goal_ok)
+        finally:
+            self.bridge.set_speed(speed, timeout=speed_timeout)
 
     def take_door(self, budget: float | None = None, before_press=None) -> dict | None:
         """Walk to the chosen lit door and use it, within `budget` seconds
@@ -2080,7 +2098,7 @@ class Macro:
             return door
 
         if boat is not None:
-            _, target, radius = boat
+            _, target, radius, crossing = boat
             _, mirror = self._geometry_view(obs)
             goal_ok = self._boat_goal(obs, door, mirror)
             # Leave part of the caller's budget for the legacy approaches
@@ -2088,8 +2106,7 @@ class Macro:
             limit = left(20.0)
             if deadline is not None:
                 limit = min(limit, max(0.0, left(math.inf) - 0.25))
-            if limit > 0 and self._walk_geometry(*target, radius, time.monotonic() + limit,
-                                                 door=True, boat=True, goal_ok=goal_ok):
+            if limit > 0 and self._walk_boat(target, radius, time.monotonic() + limit, goal_ok, crossing=crossing):
                 current = self.obs()
                 if dry(current):
                     mapped = planner.transform(self._obs_xy(current), mirror)

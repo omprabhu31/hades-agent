@@ -1558,7 +1558,7 @@ def test_a_turn_near_a_plate_with_late_frames_stays_out_of_its_trigger(monkeypat
 
 
 def _plate_world(monkeypatch, *, speed, rate, captures_every, transport, plate, start=(0.0, 0.0), traps=True,
-                 clock0=0.0, read_lag=0.0, updates=None, release_lag=0.0, sampled=False):
+                 clock0=0.0, read_lag=0.0, updates=None, release_lag=0.0, sampled=False, direction=None):
     """A fake game: the hero moves while a key is held; frames are captured
     every `captures_every` s and received `transport` s later, and the reader
     sees each one `read_lag` s after its receipt. With `updates` (per second)
@@ -1572,7 +1572,12 @@ def _plate_world(monkeypatch, *, speed, rate, captures_every, transport, plate, 
     import types
     import agent.macro.driver as driver
     from agent.macro.rules import _SECTORS
-    state = {"clock": clock0, "pos": list(start), "held": None, "closest": math.inf, "trail": [(0.0,) + tuple(start)]}
+    if direction is None:
+        def direction(sector):
+            return math.cos(sector * math.pi / 4), -math.sin(sector * math.pi / 4)
+
+    state = {"clock": clock0, "pos": list(start), "held": None, "closest": math.inf, "trail": [(0.0,) + tuple(start)],
+             "speed": speed, "rate": rate}
 
     def pos_at(t):
         best = state["trail"][0]
@@ -1589,7 +1594,7 @@ def _plate_world(monkeypatch, *, speed, rate, captures_every, transport, plate, 
         rows = [{"name": "SpikeTrap", "x": plate[0], "y": plate[1], "disabled": False}] if traps else []
         return types.SimpleNamespace(
             frame=f, t=FAKE_WALL - (state["clock"] - (f * captures_every + transport)),
-            data={"speed": speed, "obs": {"hero": {"x": x, "y": y}, "traps": rows}})
+            data={"speed": state["speed"], "obs": {"hero": {"x": x, "y": y}, "traps": rows}})
 
     macro = Macro.__new__(Macro)
     macro.bridge = type("Bridge", (), {"latest_obs": property(lambda self: latest())})()
@@ -1614,8 +1619,8 @@ def _plate_world(monkeypatch, *, speed, rate, captures_every, transport, plate, 
             if updates is None:
                 if state["held"] is not None:
                     k = _SECTORS.index(state["held"])
-                    state["pos"][0] += math.cos(k * math.pi / 4) * rate * dt / n
-                    state["pos"][1] -= math.sin(k * math.pi / 4) * rate * dt / n
+                    state["pos"][0] += direction(k)[0] * state["rate"] * dt / n
+                    state["pos"][1] += direction(k)[1] * state["rate"] * dt / n
             else:
                 if state["held"] is not None:
                     state["since"] = state["held"]
@@ -1625,8 +1630,8 @@ def _plate_world(monkeypatch, *, speed, rate, captures_every, transport, plate, 
                     moving = state["held"] if sampled else state.get("since")
                     if moving is not None:
                         k = _SECTORS.index(moving)
-                        state["pos"][0] += math.cos(k * math.pi / 4) * rate / updates
-                        state["pos"][1] -= math.sin(k * math.pi / 4) * rate / updates
+                        state["pos"][0] += direction(k)[0] * state["rate"] / updates
+                        state["pos"][1] += direction(k)[1] * state["rate"] / updates
                     state["since"] = state["held"]
             state["trail"].append((state["clock"], state["pos"][0], state["pos"][1]))
             state["closest"] = min(state["closest"], math.dist(state["pos"], plate))

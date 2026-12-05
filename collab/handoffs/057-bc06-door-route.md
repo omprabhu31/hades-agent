@@ -1,5 +1,5 @@
 # 057: Reach the exits of Asphodel's B_Combat06 after the fight
-Status: OPEN
+Status: DONE
 Owner: Codex
 
 ## Goal
@@ -36,4 +36,7 @@ Must not touch: `mod/`, `agent/policy/`, `agent/learn/`, saves, the game, files 
 - Commit on branch `fix/057-bc06-door-route` only. Fill in the Report below.
 
 ## Report
-(owner fills in: cause with evidence, changes, verification, open issues)
+- Cause. The 3x run logged three `door None` results before the 240 s watchdog. The recorded final position at (4379, 6318.7) is dry but lies in the bank clearance raster. Using the live visible obstacle zones and the B_Combat06 geometry, neither lit boat has a dry route from there. The existing crossing search does find a route to each boat with one dash from (4487.5, 6237.5) towards (4219.2, 6103.3), over about 120 world units of mapped magma. The full landing window is dry. The door-route cache has no entry for this room. This is an execution stall: the existing 3x speed makes the minimum guarded walking pulse reach too far into lava on the approach to the launch. A delayed-frame replay at 3x reproduced `take_door` returning None with the old speed behaviour.
+- Change. `agent/macro/driver.py` runs mapped boat approaches that require a lava crossing at 1x during accelerated training and restores the original speed before interacting or leaving the approach. The existing route preference and live clearance checks still apply. The B_Combat06 replay uses one dash and keeps every walking sample dry. `tests/test_bc06_door_route.py` tests the dry-route failure, the delayed-frame crossing at both speeds, and speed restoration on a failed walk. `tests/test_macro_walk_detours.py` gives the shared simulator configurable movement headings and speed.
+- Verification. `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` reported 1029 passed and 19 skipped. `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` were clean. With `HADES_TEST_RUNTIME` pointing at the main checkout's runtime directory, `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests/test_bc06_door_route.py` reported 4 passed.
+- Lead follow-up. After independent review and integration, replay the live exit from the current B_Combat06 bank if still available. Check that the hero crosses and leaves via a lit boat and that training returns to 3x. Use the existing geometry export. Live movement, speed changes and the room transition remain unverified.
