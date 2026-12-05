@@ -1,0 +1,374 @@
+"""Offline regression for the session 058 Asphodel combat stall."""
+import json
+import math
+import os
+from pathlib import Path
+
+import pytest
+
+from agent.env import navigation
+from agent.env.actions import ATTACK, CAST, DASH, aim_sector
+from agent.env.observations import nearest_units
+from agent.macro import planner
+from agent.policy.heuristic import HeuristicConfig, HeuristicPolicy
+from test_asphodel_crossings import island_grid
+
+
+@pytest.fixture
+def bc05(monkeypatch):
+    runtime = Path(os.environ.get("HADES_TEST_RUNTIME", planner.GEOMETRY_DIR.parent))
+    trace = runtime / "analysis" / "bc05-058-obs.jsonl"
+    grid = planner.load("B_Combat05", runtime / "geometry")
+    if grid is None or not trace.is_file():
+        pytest.skip("requires the session 058 observations and B_Combat05 geometry")
+    with trace.open() as log:
+        obs = next(row["d"]["obs"] for line in log if (row := json.loads(line))["f"] == 130661)
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    return grid, obs
+
+
+@pytest.mark.parametrize("off_line_fuse", [False, True])
+def test_bc05_can_clear_urns_and_walk_to_cast_range(bc05, off_line_fuse):
+    grid, obs = bc05
+    hero = obs["hero"]
+    start = hero["x"], hero["y"]
+    assert start == (5099.6, 7953.2)
+    aligned, mirror = grid.alignment(obs["doors"], breakables=obs["breakables"])
+    assert aligned and mirror is None
+    view = navigation.LavaView(obs, grid)
+    zones, _ = planner.combat_zones(obs)
+    ends = [view.end(start, move, navigation.COMBAT_GUARD_STEP) for move in range(1, 9)]
+    assert not any(
+        view.terrain_clear(start, end) and not view.intervals(start, end)
+        and grid.zones_clear(start, end, zones, escape=True, tight=True)
+        for end in ends
+    )
+
+    if off_line_fuse:
+        obs["breakables"].append({"name": "BlastCubeFused", "id": 1, "fusing": True,
+                                  "x": 5600, "y": 8200})
+    policy = HeuristicPolicy()
+    cleared = 0
+    for _ in range(40):
+        position = hero["x"], hero["y"]
+        move, button, aim = map(int, policy.act(obs))
+        assert button != DASH  # this attack position is reachable on foot
+        if button == ATTACK:
+            assert move == 0
+            # Model only close pots aimed at by the swing. Leave all enemies
+            # and their health bars at the recorded values.
+            broken = [pot for pot in obs["breakables"]
+                      if pot["name"].startswith("Breakable")
+                      and math.dist(position, (pot["x"], pot["y"])) <= policy.config.attack_range
+                      and aim == aim_sector(math.atan2(position[1] - pot["y"], pot["x"] - position[0]))]
+            assert broken
+            cleared += len(broken)
+            obs["breakables"] = [pot for pot in obs["breakables"] if pot not in broken]
+        elif button == CAST:
+            assert cleared and move == 0
+            enemy = next(row for row in obs["enemies"] if row["id"] == 1000002)
+            target = enemy["x"], enemy["y"]
+            assert policy.config.cast_min < math.dist(position, target) <= policy.config.cast_max
+            assert grid.attack_clear(position, target)
+            assert aim == aim_sector(math.atan2(position[1] - target[1], target[0] - position[0]))
+            assert view.intervals(position, target)
+            break
+        elif move:
+            guarded_end = view.end(position, move, navigation.COMBAT_GUARD_STEP)
+            zones, _ = planner.combat_zones(obs)
+            assert view.terrain_clear(position, guarded_end)
+            assert not view.intervals(position, guarded_end)
+            assert grid.zones_clear(position, guarded_end, zones, escape=True, tight=True)
+            hero["x"], hero["y"] = view.end(position, move, navigation.COMBAT_WALK_STEP)
+            hero["angle"] = (move - 1) * 45
+    else:
+        pytest.fail("the projected walk never reached a cast position")
+
+
+def test_bc05_does_not_clear_urns_through_a_fuse(bc05):
+    _, obs = bc05
+    hero = obs["hero"]
+    obs["breakables"].append({"name": "BlastCubeFused", "id": 1, "fusing": True,
+                              "x": hero["x"] + 40, "y": hero["y"] - 10})
+    assert HeuristicPolicy().act(obs)[1] != ATTACK
+
+
+class NoGuardedNorthernLaunch(AssertionError):
+    pass
+
+
+@pytest.mark.xfail(strict=True, raises=NoGuardedNorthernLaunch,
+                   reason="the BC05 bank still has no reachable guarded launch with fixed pulses")
+@pytest.mark.parametrize("extra_western_enemy", [False, True])
+def test_bc05_without_cast_ammo_crosses_to_northern_enemy(bc05, extra_western_enemy):
+    grid, obs = bc05
+    hero = obs["hero"]
+    hero["castAmmo"] = 0
+    start = hero["x"], hero["y"]
+    north = next(enemy for enemy in obs["enemies"] if enemy["id"] == 1000001)
+    target = north["x"], north["y"]
+    if extra_western_enemy:
+        obs["enemies"].append(dict(north, id=2000000, x=4280, y=7970))
+    # Begin after clearing the close urns to isolate navigation.
+    obs["breakables"] = [pot for pot in obs["breakables"]
+                         if math.dist(start, (pot["x"], pot["y"])) > 120]
+    policy = HeuristicPolicy()
+    navigator = navigation.Navigator({}, {})
+    view = navigation.LavaView(obs, grid)
+    zones, _ = planner.combat_zones(obs)
+    launches = 0
+    first_move = None
+    closest = math.dist(start, target)
+    for step in range(300):
+        position = hero["x"], hero["y"]
+        action = policy.act(obs)
+        sent = navigator.adjust(action, obs, frame=step * 6, paused=policy.reflex_movement,
+                                approach_pulse=policy.approach_pulse)
+        move, button, _ = map(int, sent)
+        if button == ATTACK:
+            assert launches
+            assert closest <= policy.config.attack_range
+            print(f"western={extra_western_enemy}, first move={first_move}, "
+                  f"dash launches={launches}, attack step={step}, closest={closest:.1f}")
+            return
+        if not move:
+            continue
+        if first_move is None:
+            first_move = step
+        if button == DASH:
+            assert view.dash_clear(position, move, planner.LAVA_DASH_DISTANCE)
+            near, far = view.landing_span(position, move, planner.LAVA_DASH_DISTANCE)
+            assert view.landing_clear(near, far)
+            assert grid.zones_clear(position, far, zones, escape=True, tight=True)
+            reach = planner.LAVA_DASH_DISTANCE
+            launches += 1
+            print(f"dash {step}: {position} -> {view.end(position, move, reach)}")
+        else:
+            reach = navigation.COMBAT_WALK_STEP
+            end = view.end(position, move, navigation.COMBAT_GUARD_STEP)
+            assert view.terrain_clear(position, end)
+            assert not view.intervals(position, end)
+            assert grid.zones_clear(position, end, zones, escape=True, tight=True)
+        landing = hero["x"], hero["y"] = view.end(position, move, reach)
+        assert not view.intervals(landing, landing)
+        hero["angle"] = (move - 1) * 45
+        closest = min(closest, math.dist(landing, target))
+    assert first_move is not None and first_move < 45
+    if not launches:
+        raise NoGuardedNorthernLaunch(f"{launches=}, closest={closest:.1f}, {first_move=}")
+    pytest.fail(f"never attacked the northern enemy: {launches=}, {closest=}, {first_move=}")
+
+
+def island_observation(hero_x, enemies, *, cast_ammo=3, breakables=()):
+    return {"room": {"name": "B_Test", "combat": True},
+            "hero": {"x": hero_x, "y": 12.5, "castAmmo": cast_ammo},
+            "doors": [{"id": 10, "x": 425, "y": 12.5}],
+            "enemies": enemies, "breakables": list(breakables)}
+
+
+def spread_shot(unit_id, x, y=12.5):
+    return {"id": unit_id, "name": "SpreadShotUnit", "x": x, "y": y}
+
+
+def test_cast_route_backs_out_of_dead_band(monkeypatch):
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    obs = island_observation(12.5, [spread_shot(1, 425)])
+    policy = HeuristicPolicy(HeuristicConfig(cast_min=450))
+    action = policy.act(obs)
+    assert policy.approach_pulse
+    assert tuple(action[:2]) == (5, 0)
+    obs["hero"]["x"] -= navigation.COMBAT_WALK_STEP
+    assert policy.act(obs)[1] == CAST
+
+
+def test_reachable_lava_target_prefers_available_cast_with_off_line_fuse(monkeypatch):
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    near, far = spread_shot(1, 188), spread_shot(2, 425)
+    fuse = {"id": 3, "name": "BlastCubeFused", "fusing": True, "x": -750, "y": 12.5}
+    obs = island_observation(-65, [near, far], breakables=[fuse])
+    policy = HeuristicPolicy()
+    assert policy.act(obs)[1] == CAST
+
+
+def test_island_search_budget_is_reset_after_interrupt_and_exhaustion(monkeypatch):
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    monkeypatch.setattr(navigation, "MAX_ISLAND_SEARCH_HOLDS", 1)
+    obs = island_observation(-100, [spread_shot(1, 425), spread_shot(2, 450)])
+
+    def pending(*args, **kwargs):
+        while True:
+            yield planner.SEARCH_PENDING
+
+    monkeypatch.setattr(grid, "combat_search", pending)
+    approach = navigation.CombatApproach()
+
+    def move(enemy):
+        return approach.move(obs, (-100, 12.5), enemy, 240, False, infer_stalls=False, island=True)
+
+    first, second = obs["enemies"]
+    assert move(first) == 0
+    approach.interrupt()
+    assert move(first) == 0
+    assert move(first) is None and approach.no_route
+    assert move(second) == 0
+    assert move(second) is None and approach.no_route
+
+
+def test_blocking_lava_pot_swing_checks_fuse_even_when_step_is_clear_of_blast():
+    def rectangle(left, top, right, bottom, ident):
+        return {"id": ident, "vertices": [(left, top), (right, top), (right, bottom), (left, bottom)]}
+
+    grid = planner.RoomGrid({
+        "blocking_polygons": [rectangle(-500, -400, 500, -30, 2),
+                              rectangle(-500, 55, 500, 400, 3),
+                              rectangle(-500, -30, -25, 55, 4)],
+        "gap_polygons": [],
+        "lava_polygons": [rectangle(175, -30, 310, 55, 1)],
+    })
+    pot = {"id": 1, "name": "BreakablePot", "x": 145, "y": 12.5}
+    obs = island_observation(0, [spread_shot(2, 425)], breakables=[pot])
+    policy = HeuristicPolicy()
+    policy._lava_view = navigation.LavaView(obs, grid)
+    hero = obs["hero"]
+    targets = nearest_units(hero, obs["enemies"])
+    position = 0, 12.5
+    hazards = nearest_units(hero, [pot])
+    assert policy._blocking_lava_pot(obs, position, hazards, targets, []) == 0
+
+    # The helper's final shot check is exercised separately from its movement
+    # zones. A fuse in the swing arc would catch Zagreus in its blast.
+    fuse = {"id": 3, "name": "BlastCubeFused", "fusing": True, "x": 150, "y": 12.5}
+    fuses = nearest_units(hero, [fuse])
+    assert policy._blocking_lava_pot(obs, position, hazards + fuses, targets, fuses) is None
+
+
+def test_island_dash_launches_before_reaching_takeoff_centre(monkeypatch):
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    enemy = spread_shot(1, 425)
+    obs = island_observation(-18, [enemy], cast_ammo=0)
+    policy = HeuristicPolicy()
+    navigator = navigation.Navigator({}, {})
+    view = navigation.LavaView(obs, grid)
+    start = -18, 12.5
+    for step in range(30):
+        action = policy.act(obs)
+        if action[1] == DASH:
+            break
+        assert action[0] == 0
+    else:
+        pytest.fail("the island route never launched its dash")
+    takeoff = policy._combat_approach._legs[0].takeoff
+    assert planner.DASH_RADIUS < math.dist(start, takeoff) <= navigation.COMBAT_WALK_STEP
+    sent = navigator.adjust(action, obs, frame=step * 2, paused=policy.reflex_movement)
+    assert tuple(sent[:2]) == (1, DASH)
+    assert view.landing_clear(*view.landing_span(start, 1, planner.LAVA_DASH_DISTANCE))
+    landing = obs["hero"]["x"], obs["hero"]["y"] = view.end(start, 1, planner.LAVA_DASH_DISTANCE)
+    assert not view.intervals(landing, landing)
+    assert math.dist(landing, (enemy["x"], enemy["y"])) == 143
+    assert policy.act(obs)[1] == ATTACK
+
+
+def test_capped_island_search_is_not_restarted_while_enemy_drifts(monkeypatch):
+    # Grok review of 1fd2e82: failures were keyed by exact coordinates, so a
+    # capped search restarted on any drift and the hero idled in 64-step blocks.
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    monkeypatch.setattr(navigation, "MAX_ISLAND_SEARCH_HOLDS", 4)
+    searches = []
+
+    def pending(*args, **kwargs):
+        searches.append(args)
+        while True:
+            yield planner.SEARCH_PENDING
+
+    monkeypatch.setattr(grid, "combat_search", pending)
+    approach = navigation.CombatApproach()
+    enemy = spread_shot(1, 425)
+    obs = island_observation(-100, [enemy])
+    idle = 0
+    for step in range(200):
+        enemy["y"] = 12.5 + 0.1 * step
+        result = approach.move(obs, (-100, 12.5), enemy, 240, False, infer_stalls=False, island=True)
+        idle += result == 0
+    assert len(searches) == 1
+    assert idle <= navigation.MAX_ISLAND_SEARCH_HOLDS
+    # Moving well away from the failed pose allows one fresh search.
+    obs["hero"]["x"] = -100 - navigation.ISLAND_RETRY_DISTANCE - 1
+    approach.move(obs, (obs["hero"]["x"], 12.5), enemy, 240, False, infer_stalls=False, island=True)
+    assert len(searches) == 2
+
+
+def test_island_failure_record_lapses_when_reachability_can_change(monkeypatch):
+    # Antigravity review of 4b9e7ff: returning cast ammo, a cleared hazard or a
+    # relocated enemy must allow a fresh search near the failed pose.
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    monkeypatch.setattr(navigation, "MAX_ISLAND_SEARCH_HOLDS", 1)
+    searches = []
+
+    def pending(*args, **kwargs):
+        searches.append(args)
+        while True:
+            yield planner.SEARCH_PENDING
+
+    monkeypatch.setattr(grid, "combat_search", pending)
+    enemy = spread_shot(1, 425)
+    obs = island_observation(-100, [enemy])
+
+    def exhaust(approach, **kwargs):
+        while approach.move(obs, (-100, 12.5), enemy, 240, False, infer_stalls=False, island=True, **kwargs) == 0:
+            pass
+
+    approach = navigation.CombatApproach()
+    exhaust(approach)
+    count = len(searches)
+    approach.move(obs, (-100, 12.5), enemy, 240, False, infer_stalls=False, island=True)
+    assert len(searches) == count  # suppressed at the same pose
+    approach.move(obs, (-100, 12.5), enemy, 240, False, infer_stalls=False, island=True,
+                  cast_range=550, cast_ok=lambda point: True)
+    assert len(searches) == count + 1  # cast ammo back: longer reach
+
+    approach = navigation.CombatApproach()
+    exhaust(approach)
+    count = len(searches)
+    enemy["x"] = 425 - navigation.ISLAND_RETRY_DISTANCE - 1
+    approach.move(obs, (-100, 12.5), enemy, 240, False, infer_stalls=False, island=True)
+    assert len(searches) == count + 1  # enemy relocated
+
+
+def test_island_failure_record_lapses_when_a_recorded_hazard_clears(monkeypatch):
+    # Grok and Antigravity reviews of 0153227: a broken pot must allow a fresh
+    # search at the failed pose; an added pot must not.
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    monkeypatch.setattr(navigation, "MAX_ISLAND_SEARCH_HOLDS", 1)
+    searches = []
+
+    def pending(*args, **kwargs):
+        searches.append(args)
+        while True:
+            yield planner.SEARCH_PENDING
+
+    monkeypatch.setattr(grid, "combat_search", pending)
+    enemy = spread_shot(1, 425)
+    pot = {"id": 7, "name": "BreakablePot", "x": 60, "y": 12.5}
+    obs = island_observation(-100, [enemy], breakables=[pot])
+    approach = navigation.CombatApproach()
+
+    def move():
+        return approach.move(obs, (-100, 12.5), enemy, 240, False, infer_stalls=False, island=True)
+
+    while move() == 0:
+        pass
+    assert approach._island_failures[(1, "SpreadShotUnit")][3], "the pot should be a recorded zone"
+    count = len(searches)
+    obs["breakables"] = [pot, {"id": 8, "name": "BreakablePot", "x": 120, "y": 12.5}]
+    move()
+    assert len(searches) == count  # an added hazard keeps the record
+    obs["breakables"] = []
+    move()
+    assert len(searches) == count + 1  # the recorded pot broke

@@ -534,6 +534,8 @@ class HeuristicPolicy:
 
     def reset(self) -> None:
         self._combat_approach = CombatApproach()
+        self._lava_target_context = None
+        self._lava_unreachable = {}
         self._following_approach = False
         self._approach_progress = None
         self._approach_retry_target = None
@@ -2640,6 +2642,9 @@ class HeuristicPolicy:
         doomstone = next((row for row in targets if row[3].get("name") == _DOOMSTONE), None)
         # The live bridge does not always mark the named Doomstone as a boss.
         bosses = [doomstone] if doomstone else [row for row in targets if row[3].get("boss")]
+        mapped_lava = (not bosses and not lava and self._lava_view is not None
+                       and self._lava_view.grid is not None and bool(self._lava_view.grid.lava_ids))
+        cast_ammo = (hud.get("castAmmo") or 0) > 0
         add_range = config.attack_range if doomstone else _ADD_CLEAR_RANGE
         close_adds = [row for row in targets if row not in bosses and row[0] <= add_range]
         if bosses and (not close_adds or (doomstone and doomstone[0] <= config.attack_range)):
@@ -2652,6 +2657,8 @@ class HeuristicPolicy:
                     and self._lava_view.grid is not None and self._lava_view.grid.lava_ids
                     and (target[3].get("name") or "").startswith("CrusherUnit")):
                 target = self._retry_lava_approach(obs, position, targets, target, hud, facing, fuses)
+            elif mapped_lava and self._lava_view.intervals(position, unit_position(target[3])):
+                target = self._reachable_lava_target(obs, position, targets, hazards, fuses, cast_ammo, facing)
         # Give the attacker we just dodged a brief opening after the active
         # swing, when it is close enough to punish.
         for row in targets:
@@ -2705,9 +2712,18 @@ class HeuristicPolicy:
                 and self._nova_worthwhile(targets, fuses, aim)):
             return 0, SPECIAL, aim
 
-        can_cast = (threat not in _CLOSE_THREATS and (hud.get("castAmmo") or 0) > 0
+        can_cast = (threat not in _CLOSE_THREATS and cast_ammo
                     and config.cast_min < distance <= config.cast_max
                     and _safe_to_fire(fuses, targets, aim, line_range=config.cast_max))
+        if mapped_lava:
+            can_cast = can_cast and self._adjacent_attack_clear(obs, position, target)
+            if adjacent is None and distance > config.attack_range and not can_cast:
+                pot_aim = self._blocking_lava_pot(obs, position, hazards, targets, fuses)
+                if pot_aim is not None:
+                    self.reflex_movement = True
+                    return 0, IDLE if self._attack_cooldown else ATTACK, pot_aim
+        island = (mapped_lava and not (target[3].get("name") or "").startswith("CrusherUnit")
+                  and bool(self._lava_view.intervals(position, unit_position(target[3]))))
         wave_reach = 1050 if self._piercing_wave else 0
         turn_key = _room_visit(obs), target[3].get("id"), target[3].get("name")
         repositioning = (
@@ -2725,10 +2741,33 @@ class HeuristicPolicy:
                 if movement:
                     return movement, IDLE, aim
         if self._stall_origin is None and position is not None and not lava and not self._beam_left:
+            # Check the shot at the planned bank position, where the fuse
+            # bearings can differ from those at the current hero position.
+            cast_range = config.cast_max if island and cast_ammo and threat not in _CLOSE_THREATS else 0
+
+            def cast_from(point):
+                dx, dy = target[3]["x"] - point[0], target[3]["y"] - point[1]
+                if not config.cast_min < math.hypot(dx, dy) <= cast_range:
+                    return False
+                if not fuses:
+                    return True
+                pose = {"x": point[0], "y": point[1]}
+                return _safe_to_fire(nearest_units(pose, [row[3] for row in fuses]),
+                                     nearest_units(pose, [row[3] for row in targets]),
+                                     aim_sector(math.atan2(-dy, dx)), line_range=cast_range)
+
             movement = self._combat_approach.move(
                 obs, position, target[3], config.attack_range, can_cast, infer_stalls=self.infer_stalls,
+                cast_range=cast_range, cast_ok=cast_from if cast_range else None, island=island,
             )
             self._following_approach = True  # retain retry state when the route is unavailable
+            if island and self._combat_approach.no_route:
+                key = target[3].get("id"), target[3].get("name")
+                if any(row is not target and (row[3].get("id"), row[3].get("name")) not in self._lava_unreachable
+                       for row in targets):
+                    self._lava_unreachable[key] = unit_position(target[3])
+                    self.reflex_movement = True
+                    return 0, IDLE, aim
             if isinstance(movement, tuple):
                 if not self._dash_wait and self._previous_button != DASH:
                     self.reflex_movement = True
@@ -2807,8 +2846,71 @@ class HeuristicPolicy:
                         and _safe_to_fire(fuses, targets, cast_aim, line_range=config.cast_max)):
                     return 0, CAST, cast_aim
         elif can_cast:
-            return movement, CAST, aim
+            return (0 if island else movement), CAST, aim
         return movement, IDLE, aim
+
+    def _reachable_lava_target(self, obs, position, targets, hazards, fuses, cast_ammo, facing):
+        """Defer a disconnected target until the pose or obstacles change."""
+        context = (_room_visit(obs), cast_ammo, tuple(planner.fuse_zones(obs)), frozenset(
+            (row.get("id"), unit_position(row))
+            for _, _, _, row in hazards if hazard_class(row) == "pot" and not row.get("disabled")))
+        if (self._lava_target_context is None or self._lava_target_context[0] != context
+                or math.dist(position, self._lava_target_context[1]) >= COMBAT_GUARD_STEP):
+            self._lava_target_context = context, position
+            self._lava_unreachable.clear()
+        candidates = []
+        for row in targets:
+            enemy = row[3]
+            key = enemy.get("id"), enemy.get("name")
+            rejected = self._lava_unreachable.get(key)
+            if rejected is None or math.dist(rejected, unit_position(enemy)) >= COMBAT_GUARD_STEP:
+                self._lava_unreachable.pop(key, None)
+                candidates.append(row)
+        for row in candidates:
+            direct = (row[0] <= self.config.attack_range
+                      or (cast_ammo and self.config.cast_min < row[0] <= self.config.cast_max
+                          and enemy_threat_class(row[3]) not in _CLOSE_THREATS
+                          and _safe_to_fire(fuses, targets, aim_sector(_bearing(row, facing)),
+                                            line_range=self.config.cast_max)))
+            if direct and self._adjacent_attack_clear(obs, position, row):
+                return row
+        return next((row for row in candidates if self._combat_approach.following(row[3])),
+                    min(candidates or targets, key=_target_priority))
+
+    def _blocking_lava_pot(self, obs, position, hazards, targets, fuses):
+        """Find a safe swing when pots block every otherwise dry step."""
+        view = self._lava_view
+        routes, _ = planner.combat_zones(obs)
+        pots = [row for row in hazards if hazard_class(row[3]) == "pot" and not row[3].get("disabled")]
+        # Only swings that can reach a pot intersecting the guarded pulse
+        # are candidates. A farther pot cannot be the blocker.
+        swing_reach = min(self.config.attack_range, COMBAT_GUARD_STEP + planner.POT_RADIUS)
+        if not pots or pots[0][0] > swing_reach:
+            return None
+        pot_zones = {(*unit_position(row[3]), planner.POT_RADIUS) for row in pots}
+        other_zones = [zone for zone in routes if zone not in pot_zones]
+        dry_steps = []
+        for move in range(1, AIM_SECTORS + 1):
+            end = view.end(position, move, COMBAT_GUARD_STEP)
+            if (view.terrain_clear(position, end) and not view.intervals(position, end)
+                    and planner.RoomGrid.zones_clear(position, end, other_zones, escape=True, tight=True)):
+                dry_steps.append(end)
+        if not dry_steps or any(planner.RoomGrid.zones_clear(position, end, routes, escape=True, tight=True)
+                                for end in dry_steps):
+            return None
+        for distance, dx, dy, pot in pots:
+            if distance > swing_reach:
+                break
+            zone = (*unit_position(pot), planner.POT_RADIUS)
+            if all(planner.RoomGrid.zones_clear(position, end, [zone], escape=True, tight=True)
+                   for end in dry_steps):
+                continue
+            aim = aim_sector(math.atan2(-dy, dx))
+            if (self._adjacent_attack_clear(obs, position, (distance, dx, dy, pot))
+                    and _safe_to_fire(fuses, targets, aim, line_range=1050 if self._piercing_wave else 0,
+                                      melee_facing=aim * SECTOR_ANGLE)):
+                return aim
+        return None
 
     def _retry_lava_approach(self, obs, position, targets, target, hud, facing, fuses):
         """Defer stalled approaches while retaining viable attack opportunities."""

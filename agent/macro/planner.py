@@ -701,10 +701,10 @@ class RoomGrid:
                     break
         return legs
 
-    def combat_search(self, start, target, radius, zones, expansion_budget, *, reverse=False):
+    def combat_search(self, start, target, radius, zones, expansion_budget, *, reverse=False, goal_ok=None):
         """Yield after each slice. A reverse search accepts the latest hero position via send()."""
         options = dict(allow_dash=False, approach=True, door=False, tight=True,
-                       expansion_budget=expansion_budget)
+                       expansion_budget=expansion_budget, goal_ok=goal_ok)
         dry = self._plan(start, target, radius, zones, narrow=bool(zones), reverse=reverse, **options)
         if not self.lava_ids or reverse:
             return dry

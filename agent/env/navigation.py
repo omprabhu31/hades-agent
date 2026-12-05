@@ -274,9 +274,19 @@ def _sector_towards(origin: tuple[float, float], point: tuple[float, float]) -> 
 
 COMBAT_WALK_STEP = 50.0  # nominal travel before an observed walking pulse
 COMBAT_PLAN_EXPANSIONS = 384
+ISLAND_PLAN_EXPANSIONS = 768
 MAX_PENDING_SEARCHES = 4
 MAX_SEARCH_HOLDS = 3
+MAX_ISLAND_SEARCH_HOLDS = 64  # budget for dry exhaustion and the subsequent dash search
 MAX_FAILED_SEARCHES = 32
+# A failed or capped island search is not restarted for the same enemy until
+# the hero has moved this far from where it failed. Exact-coordinate failure
+# keys missed any drift, so a capped search restarted every 64 decisions and
+# the hero stood idle on 197 of 200 (Grok review of 1fd2e82). The record
+# also lapses when the enemy moves as far, the strike range grows (cast
+# ammo returns) or a hazard zone present at the failure clears, since each
+# can open a route (Antigravity review of 4b9e7ff).
+ISLAND_RETRY_DISTANCE = 150.0
 
 
 class CombatApproach:
@@ -284,10 +294,13 @@ class CombatApproach:
 
     def __init__(self) -> None:
         self._view = None
+        self.no_route = False
         self._failure_context = None
         self._failed_plans = {}
         self._pending_plans = {}
         self._search_holds = 0
+        self._island_holds = 0
+        self._island_failures = {}
         self._escape_key = None
         self._escape_failed = set()
         self._escape_exhausted = False
@@ -302,6 +315,9 @@ class CombatApproach:
     def interrupt(self) -> None:
         # A reflex invalidates steering history. The next approach checks
         # whether the target and hazard context still match the search.
+        if self._island_holds:
+            self._pending_plans.clear()
+            self._island_holds = 0
         self._route_key = None
         self._legs = ()
         self._retry = self._stalls = 0
@@ -326,7 +342,8 @@ class CombatApproach:
         self._view = visit, grid, alignment
         return self._view
 
-    def move(self, obs, position, enemy, attack_range, can_cast, *, infer_stalls):
+    def move(self, obs, position, enemy, attack_range, can_cast, *, infer_stalls, cast_range=0, cast_ok=None, island=False):
+        self.no_route = False
         room = obs.get("room") or {}
         target = (enemy["x"], enemy["y"])
         distance = math.dist(position, target)
@@ -341,14 +358,16 @@ class CombatApproach:
         start, goal = (planner.transform(point, mirror) for point in (position, target))
         route_context = visit, grid, mirror
         enemy_key = enemy.get("id"), enemy.get("name")
-        failure_context = route_context, enemy_key
+        failure_context = route_context, enemy_key, island
         if self._failure_context != failure_context:
             if self._failure_context is None or self._failure_context[0] != route_context:
-                # The hold allowance spans target switches within a room:
+                # The ordinary hold allowance spans target switches within a room:
                 # two enemies trading places as the nearest reset it every
                 # decision and kept the hero still (review of 18e285d). It
                 # resets on a found route or a new room only.
                 self._search_holds = 0
+                self._island_failures.clear()
+            self._island_holds = 0
             self._failure_context = failure_context
             self._failed_plans.clear()
             self._pending_plans.clear()
@@ -372,13 +391,20 @@ class CombatApproach:
             self.interrupt()
             return None
 
-        route_key = route_context, enemy_key, goal, zones
-        reach = max(attack_range * 0.75, attack_range - COMBAT_WALK_STEP)
-        if self._legs and route_key != self._route_key:
+        strike_range = max(attack_range, cast_range)
+        reach = max(strike_range * 0.75, strike_range - COMBAT_WALK_STEP)
+        def goal_ok(point):
+            return (math.dist(point, goal) <= attack_range
+                    or cast_ok(planner.transform(point, mirror)))
+
+        route_key = route_context, enemy_key, goal, zones, strike_range
+        if self._legs and (route_key != self._route_key or cast_ok is not None):
             endpoint = self._legs[-1].point
             points = [start, *(leg.point for leg in self._legs)]
-            old_enemy, _, old_zones = self._route_key[1:]
-            if (enemy_key != old_enemy or math.dist(endpoint, goal) > attack_range
+            old_enemy, _, old_zones, old_range = self._route_key[1:]
+            if (enemy_key != old_enemy or old_range != strike_range
+                    or math.dist(endpoint, goal) > strike_range
+                    or (cast_ok is not None and not goal_ok(endpoint))
                     or not grid.attack_clear(endpoint, goal)
                     or (zones != old_zones and any(
                         not grid.zones_clear(a, b, zones, escape=i == 0, tight=True)
@@ -442,13 +468,21 @@ class CombatApproach:
                 search_context = reach, planner.search_zones(start_cell, plan_key, reach, zones)
                 # Exact-edge and raster-only searches have separate failure keys.
                 failure_key = start, goal, search_context, bool(zones)
-                if failure_key in self._failed_plans:
+                failed = self._island_failures.get(enemy_key) if island else None
+                if failure_key in self._failed_plans or (
+                        failed is not None and math.dist(start, failed[0]) < ISLAND_RETRY_DISTANCE
+                        and math.dist(goal, failed[1]) < ISLAND_RETRY_DISTANCE
+                        and strike_range <= failed[2] and set(failed[3]) <= set(zones)):
+                    self.no_route = True
                     return None
                 self._pending_plans.pop(plan_key, None)
                 if len(self._pending_plans) == MAX_PENDING_SEARCHES:
                     del self._pending_plans[next(iter(self._pending_plans))]
                 options = {"reverse": True} if reverse else {}
-                search = grid.combat_search(start, goal, reach, zones, COMBAT_PLAN_EXPANSIONS, **options)
+                if cast_ok is not None:
+                    options["goal_ok"] = goal_ok
+                budget = ISLAND_PLAN_EXPANSIONS if island else COMBAT_PLAN_EXPANSIONS
+                search = grid.combat_search(start, goal, reach, zones, budget, **options)
                 pending = self._pending_plans[plan_key] = search_context, failure_key, search, reverse
                 legs = next(search)
             else:
@@ -456,13 +490,27 @@ class CombatApproach:
             _, failure_key, _, _ = pending
             origin, destination = failure_key[:2]
             if legs is planner.SEARCH_PENDING:
-                if self._search_holds < MAX_SEARCH_HOLDS:
+                if island:
+                    if self._island_holds >= MAX_ISLAND_SEARCH_HOLDS:
+                        legs = None  # defer this target just as for an exhausted search
+                    else:
+                        self._island_holds += 1
+                elif self._search_holds < MAX_SEARCH_HOLDS:
                     self._search_holds += 1
+                else:
+                    return None
+                if legs is planner.SEARCH_PENDING:
                     self._paused_stride = stride
                     return 0
-                return None
             del self._pending_plans[plan_key]
+            self._island_holds = 0
             if legs is None:
+                self.no_route = True
+                if island:
+                    self._island_failures[enemy_key] = start, goal, strike_range, zones
+                    # Partial searches for neighbouring goal cells would
+                    # otherwise resume past the record (Antigravity review).
+                    self._pending_plans.clear()
                 # A reverse search tests the latest hero position. Its
                 # exhaustion only describes the cached endpoints if the
                 # hero is still at the origin used to define the bounds.
@@ -471,8 +519,8 @@ class CombatApproach:
                         del self._failed_plans[next(iter(self._failed_plans))]
                     self._failed_plans[failure_key] = None
                 return None
-            if not legs or (goal != destination and (
-                    math.dist(legs[-1].point, goal) > attack_range
+            if not legs or (cast_ok is not None and not goal_ok(legs[-1].point)) or (goal != destination and (
+                    math.dist(legs[-1].point, goal) > strike_range
                     or not grid.attack_clear(legs[-1].point, goal))):
                 return None
             if (reverse or start != origin) and not can_join(legs[0].takeoff or legs[0].point):
@@ -481,6 +529,7 @@ class CombatApproach:
                 legs = [planner.Leg(origin), *legs]
             self._legs = legs
             self._search_holds = 0
+            self._island_failures.pop(enemy_key, None)
             self._pending_plans.clear()
 
         directions = tuple(combat_direction(sector) for sector in range(AIM_SECTORS))
@@ -507,21 +556,34 @@ class CombatApproach:
                 planner.zone_gap(zone, step[0], step[0]) - zone[2] for zone in inside))
             return sector + 1
 
-        # A fixed-length pulse can overshoot a nearby centre. Look through
-        # that waypoint when the next leg is already visible and safe.
-        leg = self._legs[0]
-        waypoint = leg.takeoff or leg.point
-        if leg.takeoff is not None and math.dist(start, waypoint) <= planner.DASH_RADIUS:
-            origin, landing = (planner.transform(point, mirror) for point in (waypoint, leg.point))
+        # A full walk pulse can overshoot the bank. Try the first crossing
+        # from the actual pose, even if nearby walk waypoints remain.
+        launch_radius = COMBAT_WALK_STEP if island else planner.DASH_RADIUS
+        for index, leg in enumerate(self._legs):
+            takeoff = leg.takeoff
+            if takeoff is None:
+                continue
+            if (math.dist(start, takeoff) > launch_radius
+                    or not grid.terrain_step_clear(start, takeoff)
+                    or not grid.zones_clear(start, takeoff, zones, escape=True, tight=True)):
+                break
+            origin, landing = (planner.transform(point, mirror) for point in (takeoff, leg.point))
             move = min(range(1, AIM_SECTORS + 1),
                        key=lambda choice: math.dist(LavaView.end(origin, choice, planner.LAVA_DASH_DISTANCE),
                                                     landing))
             view = LavaView(obs, grid, mirror)
             far = planner.transform(view.end(position, move, planner.LAVA_DASH_DISTANCE *
                                              planner.LAVA_DASH_FRACTIONS[-1]), mirror)
-            if view.dash_clear(position, move, planner.LAVA_DASH_DISTANCE) and grid.zones_clear(
-                    start, far, zones, escape=True, tight=True):
+            actual = planner.transform(view.end(position, move, planner.LAVA_DASH_DISTANCE), mirror)
+            if (view.dash_clear(position, move, planner.LAVA_DASH_DISTANCE)
+                    and grid.zones_clear(start, far, zones, escape=True, tight=True)
+                    and grid.terrain_step_clear(actual, leg.point)
+                    and grid.zones_clear(actual, leg.point, zones, escape=True, tight=True)):
+                self._legs = self._legs[index:]
                 return move, DASH
+            break
+        leg = self._legs[0]
+        waypoint = leg.takeoff or leg.point
         skip = 0
         narrow = planner.cell_at(*waypoint) in grid.cells or planner.cell_at(*start) in grid.cells
         for i, leg in enumerate(self._legs[1:], 1):
@@ -594,6 +656,12 @@ class CombatApproach:
         # The remaining legs are identical at both poses, so their lengths
         # cancel. Use the current waypoint even on a detour away from the enemy.
         return math.dist(before, waypoint) - math.dist(after, waypoint)
+
+    def following(self, enemy):
+        # Keep an island search selected while it is pending so nearby
+        # enemies swapping priority cannot restart the search every decision.
+        return bool((self._legs or self._island_holds)
+                    and self._route_key[1] == (enemy.get("id"), enemy.get("name")))
 
     def _fallback(self):
         self._legs = ()
