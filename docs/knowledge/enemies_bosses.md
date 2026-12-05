@@ -71,7 +71,7 @@ Elites from depth 2. Bloodless variants have `HealthBuffer = 0` on the base spaw
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `FreezeShotUnit` | Gorgon | 150 | 280 | 300 / 400 | 2, homing speed 410 | 0.3, pose `EnemyMedusaHeadFire` | `FreezeStun` 6 s: no move, no attack, no dash. Icon `StatusIconPetrified`. Elite fires 5. |
 | `HitAndRunUnitElite` | Megagorgon | 1200 | 2000 | 300 | same 2 and the same stun | 0.5 | Mini-boss. Projectile is named `FreezeShotNonHoming` and its `Type` is still `HOMING`. |
-| `BloodlessSelfDestruct` | Slam-Dancer | 500 | 600 | 600 / 700 | 14, radius 340 | 0.5 default, pose `Enemy_BloodlessGrenadierSelfDestruct_Charge` | Dives from AI range 200. A reposition move does 0. |
+| `BloodlessSelfDestruct` | Slam-Dancer | 500 | 600 | 600 / 700 | 14, radius 340 | Waits for the charge animation, about 0.8 s in live059 | The blast is placed ahead of the attacker. A reposition move does 0. |
 | `BloodlessGrenadier` | Inferno-Bomber | 500 | 700 | 400 / 550 | 12, radius 280, Y scaled by 0.58 | 0.3, pose `...Attack_Charge` | `GrenadierShadow` is attached to the projectile. Cluster throws 3. |
 | `BloodlessPitcher` | Burn-Flinger | 350 | 400 | 600 | 10, radius 200, homing, fuse 1.4 | 0.8-1.8 flash | Long bomb. Walk off the marker. Elite shortens the wind-up to 0.8-1.0 and adds a volley. |
 | `CrusherUnit` | Skull-Crusher | 420 | elite 500+1200 | 600 / 800 | touchdown 12, radius 380 | sky jump, then shadow | `SkyAttackerAI`: launch, hidden 0.8-1.5 s, shadow fade-in 1.0 s (`CrusherShadowFadeIn`), then `FallingCrusherShadow`. Grounded for 3.5 s (elite 2.0 s). That grounded window is the kill window. |
@@ -80,6 +80,38 @@ Elites from depth 2. Bloodless variants have `HealthBuffer = 0` on the base spaw
 | `BloodlessNaked` | Bloodless | 310 | 250 | 350 | 9, reach 219, lunge 1800 | 0.42 + 0.1 flash | AI range 170. Wiki base damage 11. |
 | `SpreadShotUnit` | Spreader | 150 | 225 | 380 | 5, five shots, shot speed 450 | 0.25 (elite 0.5, then a burst) | Mini-boss `SpreadShotUnitMiniboss` is 425+850 and fires radial, cone or cross patterns of the same 5. |
 | `RangedBurrower` | Dracon | 120 | 180 | 0 (burrow) | 7, homing speed 550 | 0.3, plus a burrow move | Stays put. Elite fires 3. |
+
+**Slam-Dancer.** `Scripts/WeaponData.lua` (`BloodlessGrenadierDive`) waits for
+the visible charge animation and specifies `FireDuration = 0.32`. The weapon in
+`Game/Weapons/EnemyWeapons.sjson` has `BarrelLength = 150`. Its projectile
+inherits the lob's Y scale of 0.58, with `DamageRadius = 340` and an
+immediate fuse in `Game/Projectiles/EnemyProjectiles.sjson`. At the bank,
+project the blast ahead of the charging enemy towards Zagreus, with extra
+lateral clearance for re-aiming. Use the observed release facing for the
+short follow-through. Start with a dry walk that improves clearance and use
+a certified dash when a late charge or blocked walk makes it worthwhile.
+
+**Death lob.** `BloodlessSelfDestructDeathLob` inherits the vertical
+`BloodlessPitcherDeathLob` projectile, with `LaunchAngle = 90`, a 200-unit
+radius scaled by 0.58 on Y, and detonation on touchdown. The 0.05 s start
+delay and the nominal (`2 × 1300 / 3500`) s flight give about 0.79 s.
+live059 episode 39 shows an airborne lob after each of the first two kills.
+The bridge drops the enemy row. Use the last seen position of a Slam-Dancer
+whose health bar was at most one quarter when it disappeared. Retain the
+padded blast for 0.95 s and let the other live cues constrain the escape.
+
+**Spreader.** `Scripts/EnemyData.lua` (`SpreadShotUnit`) gives
+`PreAttackDuration = 0.25` and holds the firing bearing. In the weapon
+definition the barrel is 70 units and `ProjectileAngleOffset = 25` for five
+pellets. The `SpreadShotWeapon` projectile moves at 450 units/s for up to
+1,600 units (about 3.56 s). live059 episode 1 shows the purple fan spreading
+across the bank. The visible facing of the first Spreader was 264.2° through
+release at frame 736, consistent with a southward fan towards the hero.
+Remember each released bearing and score the near-term travel of all five
+pellets. A safe bank pulse or crossing can still proceed between volleys.
+The elite inherits the same five-pellet weapon and charges for 0.5 s.
+`Scripts/EnemyData.lua` sets three fire ticks 0.3 s apart. The policy tracks
+each visible release. The mini-boss uses distinct firing patterns.
 
 Threat order, Asphodel: Gorgon and Megagorgon (a 6 s petrify ends the room), Slam-Dancer, Inferno-Bomber, Burn-Flinger, Skull-Crusher while the shadow is out, Wave-Maker, Bone-Raker, Spreader, Bloodless, Dracon. Wiki Inferno-Bomber damage 14 is the Slam-Dancer's dive. The lob is 12. Wiki Gorgon and Megagorgon damage 1; the projectile is 2, and the stun is the real hit.
 

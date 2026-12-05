@@ -128,6 +128,24 @@ _LOB_APPROACH_RANGE = 600.0  # close under the charge and save the dash for rele
 _LOB_BLAST_RADIUS = 280.0
 _LOB_CLEARANCE = 315.0
 _LOB_WINDOW = 1.25
+# live059's cue gap lasts one bridge frame, about 0.05 s. The release
+# observation follows within two frames (up to 0.11 s from the last pose).
+_ASPHODEL_CUE_GRACE = 0.12
+_DIVE_CHARGE = "Enemy_BloodlessGrenadierSelfDestruct_Charge"
+_DIVE_UNITS = {"BloodlessSelfDestruct", "BloodlessSelfDestructElite"}
+_DIVE_BARREL = 150.0
+_DIVE_RELEASE = 0.32
+_DIVE_RADIUS = 380.0  # 340 plus hero clearance; widen Y during the tracking charge
+_DEATH_LOB_RADIUS = 240.0
+_DEATH_LOB_WINDOW = 0.95  # 0.05 delay + 2 * 1300 / 3500 flight, padded for sampling
+_SPREAD_CHARGE = "EnemyWretchCasterAttackCharge_SpreadShot"
+_SPREAD_CHARGE_TIMES = {"SpreadShotUnit": 0.25, "SpreadShotUnitElite": 0.5}
+_SPREAD_BARREL = 70.0
+_SPREAD_SPEED = 450.0
+_SPREAD_RANGE = 1600.0
+_SPREAD_MARGIN = 52.0  # projectile half-width, hero footprint and pose sampling
+_SPREAD_LOOKAHEAD = 0.5
+
 
 # Meg's beam (WeaponData.lua HarpyBeam): FuryBeamCharge for 0.5 s, then five
 # projectiles 35 degrees apart for 15 ticks, turning after the hero.
@@ -194,7 +212,7 @@ _WHIRL_RADIUS = {
     # No Hydra slam entry: its wind-up pose is an idle animation (WeaponData.lua:7403),
     # so the mod never exports one (review 026).
     "FuryWhipWhirlCharge": 550, "FallingCrusherShadow": 380,
-    "Enemy_BloodlessGrenadierSelfDestruct_Charge": 340,
+    _DIVE_CHARGE: 340,  # fallback for poses without a supported source row
     "ShadeShield_PreSlam": 310, "TheseusSpearSpin_PreAttack": 400, "TheseusSpinPreview": 400,
     "HadesBattleAttackSpin_Start": 600, "HadesSpinPreview": 600,
 }
@@ -605,6 +623,13 @@ class HeuristicPolicy:
         self._bomber_samples: dict[tuple, tuple[float, tuple[float, float], float]] = {}
         self._bomber_ranges: dict[tuple, list[tuple[float, float]]] = {}
         self._lob_pose_elapsed: dict[tuple, float] = {}
+        self._dive_charges: dict[tuple, tuple[float, float]] = {}
+        self._death_lob_sources: dict = {}
+        self._asphodel_blasts: list[tuple[_RangedZone, float]] = []
+        self._spread_charges: dict[tuple, tuple[float, float, tuple[float, float], float]] = {}
+        self._spread_ages: dict = {}
+        self._spread_shots: list[tuple[tuple[float, float], float, float]] = []
+        self._asphodel_zones: list[_RangedZone] = []
         self._lob_zones: list[tuple[tuple, _RangedZone, float]] = []
         self._ranged_walk_check = None
         self._ranged_terrain_unknown = False
@@ -659,6 +684,12 @@ class HeuristicPolicy:
             self._frame_room = room
             self._decision_steps.clear()
             self._lob_zones.clear()
+            self._dive_charges.clear()
+            self._death_lob_sources.clear()
+            self._asphodel_blasts.clear()
+            self._spread_charges.clear()
+            self._spread_ages.clear()
+            self._spread_shots.clear()
             self._lob_pose_elapsed.clear()
             self._bomber_samples.clear()
             self._bomber_ranges.clear()
@@ -819,7 +850,7 @@ class HeuristicPolicy:
         # When the bank leaves no untried walking heading, check whether a
         # dash can escape it before waiting for the blocked headings to expire.
         if (bank and not self._dash_wait and self._previous_button != DASH
-                and button == IDLE and not self._ranged_walk):
+                and button == IDLE and not self._ranged_walk and not self._asphodel_zones):
             distance = self.config.dash_distance
             for move in choices[1:]:
                 _, far = view.landing_span(position, move, distance)
@@ -1436,6 +1467,8 @@ class HeuristicPolicy:
             if (self._alecto_source is not None and enemy.get("name") == "Harpy2"
                     and name == "Fury2LungeCharge" and enemy.get("angle") is not None):
                 continue  # Alecto's lunge lane is scored with the other ranged threats.
+            if name == _DIVE_CHARGE and enemy.get("name") in _DIVE_UNITS and position is not None:
+                continue  # score the offset blast with the ranged threats
             if name in _BEAM_CUES and distance <= _BEAM_REACH:
                 return self._beam_dodge(row, windup, name, facing, position, dangers, landing), row
             radius = _WHIRL_RADIUS.get(name, 0)
@@ -1785,6 +1818,114 @@ class HeuristicPolicy:
             cue.side = 1 if offsets[chosen] > 0 else -1
         return chosen + 1
 
+    def _asphodel_threats(self, position, obs, targets):
+        """Track whole volleys and brief blasts from visible enemy observations."""
+        threats = []
+        late_dive = False
+        dive_charges, lob_sources, spread_charges, spread_ages = {}, {}, {}, {}
+        now = self._game_now
+        if position is None:
+            return threats, late_dive
+
+        for row in targets:
+            enemy = row[3]
+            name, ident = enemy.get("name"), enemy.get("id")
+            key = ident, name
+            origin = unit_position(enemy)
+            pose = enemy.get("windup") or {}
+            fired = enemy.get("firedAgo")
+            missing = not pose and fired is None
+            if name in _DIVE_UNITS:
+                health = enemy.get("hpFrac")
+                if ident is not None and health is not None and health <= 0.25:
+                    lob_sources[ident] = origin
+                charge = self._dive_charges.get(key)
+                if pose.get("name") == _DIVE_CHARGE:
+                    charge = now, pose.get("ago") or 0
+                    charging = True
+                else:
+                    charging = missing and charge is not None and now - charge[0] <= _ASPHODEL_CUE_GRACE
+                released = (charge is not None and fired is not None and fired <= _DIVE_RELEASE
+                            and -_FRAME_SECONDS <= now - fired - charge[0] <= _ASPHODEL_CUE_GRACE)
+                if charging or released:
+                    # The barrel is ahead of the attacker. During the charge
+                    # the blast can turn towards the hero when the pose ends.
+                    axis = (_bearing(row, 0.0) + math.pi if charging or enemy.get("angle") is None
+                            else math.radians(enemy["angle"]))
+                    impact = (origin[0] + _DIVE_BARREL * math.cos(axis),
+                              origin[1] - _DIVE_BARREL * math.sin(axis))
+                    blast = _RangedZone(impact, _DIVE_RADIUS, y_scale=0.8 if charging else 0.68)
+                    if charging:
+                        dive_charges[key] = charge
+                        threats.append(blast)
+                        age = charge[1] + now - charge[0]
+                        late_dive |= age >= 0.55 and blast.clearance(position, position) < 1
+                    else:
+                        self._asphodel_blasts.append((blast, now + _DIVE_RELEASE - fired))
+            elif name in _SPREAD_CHARGE_TIMES:
+                # The Spreader locks its heading during the drawn charge.
+                # Retain this sample over a cue gap and track each visible
+                # release independently, including each tick of an elite burst.
+                axis = math.radians(enemy["angle"]) if enemy.get("angle") is not None else None
+                charge = self._spread_charges.get(key)
+                if pose.get("name") == _SPREAD_CHARGE and axis is not None:
+                    charge = now, pose.get("ago") or 0, origin, axis
+                elif not (missing and charge is not None and now - charge[0] <= _ASPHODEL_CUE_GRACE):
+                    charge = None
+                if charge is not None:
+                    spread_charges[key] = charge
+                    seen, age, charge_origin, charge_axis = charge
+                    windup_left = max(0.0, _SPREAD_CHARGE_TIMES[name] - age - (now - seen))
+                    threats.extend(self._spread_lanes(charge_origin, charge_axis, -windup_left))
+                elif fired is not None:
+                    if axis is not None and fired <= 0.25 and fired < self._spread_ages.get(key, math.inf):
+                        self._spread_shots.append((origin, axis, now - fired))
+                    spread_ages[key] = fired
+
+        if "enemies" in obs:
+            present = {enemy.get("id") for enemy in obs.get("enemies", [])}
+            for key, origin in self._death_lob_sources.items():
+                if key not in present:
+                    # The bridge drops the defeated unit before exporting a
+                    # projectile. Its near-empty bar and disappearance are
+                    # the observable proxy for the vertical death lob.
+                    blast = _RangedZone(origin, _DEATH_LOB_RADIUS, y_scale=0.68)
+                    self._asphodel_blasts.append((blast, now + _DEATH_LOB_WINDOW))
+        self._dive_charges, self._death_lob_sources = dive_charges, lob_sources
+        self._spread_charges, self._spread_ages = spread_charges, spread_ages
+        self._asphodel_blasts = [(blast, end) for blast, end in self._asphodel_blasts if now < end]
+        threats.extend(blast for blast, _ in self._asphodel_blasts)
+        self._spread_shots = [(origin, axis, launch) for origin, axis, launch in self._spread_shots
+                              if now - launch <= _SPREAD_RANGE / _SPREAD_SPEED]
+        for origin, axis, launch in self._spread_shots:
+            threats.extend(self._spread_lanes(origin, axis, now - launch))
+        # Ignore remote footprints that cannot intersect a guarded decision.
+        reach = max(self.config.dash_distance * _LANDING_FRACTIONS[-1],
+                    _HERO_SPEED * self._decision_seconds + COMBAT_GUARD_STEP)
+        threats = [zone for zone in threats if self._asphodel_zone_near(zone, position, reach)]
+        return threats, late_dive
+
+    @staticmethod
+    def _spread_lanes(origin, axis, age):
+        # Restrict each spoke to the pellet's current and imminent travel.
+        # A little trailing slack covers the sampled recoil and frame clock.
+        near = _SPREAD_BARREL + max(0.0, age - 0.12) * _SPREAD_SPEED
+        far = _SPREAD_BARREL + min(_SPREAD_RANGE, (age + _SPREAD_LOOKAHEAD) * _SPREAD_SPEED)
+        for offset in (-50, -25, 0, 25, 50):
+            angle = axis + math.radians(offset)
+            yield _RangedZone(origin, _SPREAD_MARGIN, ((math.sin(angle), math.cos(angle)),),
+                              forward_reach=far, near=near)
+
+    @staticmethod
+    def _asphodel_zone_near(zone, position, reach):
+        if not zone.normals:
+            return math.dist(position, zone.origin) <= reach + zone.margin
+        nx, ny = zone.normals[0]
+        dx, dy = position[0] - zone.origin[0], position[1] - zone.origin[1]
+        along, lateral = dx * ny - dy * nx, dx * nx + dy * ny
+        return (abs(lateral) <= reach + zone.margin
+                and zone.near - reach - zone.margin <= along <= zone.forward_reach + reach + zone.margin)
+
     def _ranged_threats(self, position, facing, targets):
         """Track visible poses and generic fire cues independently of movement."""
         charges, witch_ages, bolts, clusters, splitters = {}, {}, {}, {}, {}
@@ -2018,6 +2159,7 @@ class HeuristicPolicy:
             if self._walk_cue and self._walk_cue[0] == "ranged":
                 self._walk_cue = None
             return None
+        guarded_escape = bool(self._asphodel_zones)
         room = obs.get("room") or {}
         if not reflex:
             self._note_stall(("ranged", room.get("name"), room.get("depth")), position)
@@ -2057,7 +2199,7 @@ class HeuristicPolicy:
         def terrain_clear(move, stride):
             if not aligned:
                 return True
-            if terrain_unknown:
+            if terrain_unknown and not guarded_escape:
                 return no_gap(move, stride)
             return mapped_clear(move, stride)
 
@@ -2091,6 +2233,16 @@ class HeuristicPolicy:
                 return None
             ends = [endpoint(move, self.config.dash_distance * fraction) for fraction in _LANDING_FRACTIONS]
             dash_reach = self.config.dash_distance * _LANDING_FRACTIONS[-1]
+            if guarded_escape:
+                view = self._lava_view
+                near = endpoint(move, self.config.dash_distance * planner.LAVA_DASH_FRACTIONS[0])
+                dash_reach = self.config.dash_distance * planner.LAVA_DASH_FRACTIONS[-1]
+                far = endpoint(move, dash_reach)
+                if ((view is not None and not view.landing_clear(near, far))
+                        or not _beam_step_clear(near, far, zones, [])
+                        or not planner.RoomGrid.zones_clear(position, far, escape_zones, escape=True, tight=True)
+                        or any(zone.clearance(near, far) < 1 for zone in threats)):
+                    return None
             if (not terrain_clear(move, dash_reach)
                     or (self._lava_view is not None
                         and self._lava_view.intervals(position, endpoint(
@@ -2105,18 +2257,28 @@ class HeuristicPolicy:
                     return None
             return min(score(end) for end in ends)
 
+        escape_zones = lava_escape_zones(obs) if guarded_escape else ()
         landing_rows = _landing_rows(hazards)
         landings = [(*unit_position(row[3]), _LANDING_CLEARANCE) for row in landing_rows
                     if hazard_class(row[3]) == "plate"] + lava_zones
         landing_fuses = [row for row in landing_rows if hazard_class(row[3]) == "fuse"]
 
-        def walk_score(move):
+        def walk_score(move, *, guard=walk_guard):
             if move not in moves:
                 return None
-            end = endpoint(move, walk_guard)
-            if (terrain_clear(move, walk_guard) and _beam_step_clear(position, end, zones, fuses)
+            stride = min(walk_stride, guard)
+            end = endpoint(move, guard)
+            if guarded_escape and (
+                (self._lava_view is not None
+                 and not self._lava_view.walk_clear(position, endpoint(move, stride), end))
+                or not planner.RoomGrid.zones_clear(position, end, escape_zones, escape=True, tight=True)
+                or any(gap >= 1 and zone.clearance(position, end) < 1
+                       for zone, gap in zip(threats, initial))
+            ):
+                return None
+            if (terrain_clear(move, guard) and _beam_step_clear(position, end, zones, fuses)
                     and (self._lava_view is None or not self._lava_view.intervals(position, end))):
-                return score(endpoint(move, walk_stride), guard_end=end)
+                return score(endpoint(move, stride), guard_end=end)
             return None
 
         def walk_clear(move):
@@ -2138,7 +2300,7 @@ class HeuristicPolicy:
         if reflex:
             move, button, reflex_aim = preferred
             rank_move = dash_score if button == DASH else walk_score
-            if not move and not terrain_unknown:
+            if not move and not terrain_unknown and not (guarded_escape and exposed):
                 return None
             if move and (rank := rank_move(move)) is not None and rank >= start:
                 return None
@@ -2238,7 +2400,7 @@ class HeuristicPolicy:
                 # next overlapping hazard opens up substantially.
                 clear = {move: rank for move in moves if (rank := walk_score(move)) is not None
                          and rank[0] >= start[0] - 0.05 and rank[1] > start[1]}
-            if not clear and terrain_unknown:
+            if not clear and terrain_unknown and not guarded_escape:
                 clear = {move: rank for move in moves if (rank := walk_score(move)) is not None}
             if clear:
                 move = max(clear, key=lambda move: heading_rank(move, clear[move]))
@@ -2260,10 +2422,10 @@ class HeuristicPolicy:
                         move = min((distance, steps, choice) for steps, distance, choice in exits
                                    if steps <= shortest + 1)[2]
                 self.reflex_movement = self._ranged_walk = True
-                if attack is not None and self._attack_cooldown == 0:
+                if attack is not None and self._attack_cooldown == 0 and not guarded_escape:
                     return move, ATTACK, attack
                 return move, IDLE, aim
-            if self._splitter_cues or not any(walk_score(move) is not None for move in moves):
+            if guarded_escape or self._splitter_cues or not any(walk_score(move) is not None for move in moves):
                 dash = escape_dash(close_to=unit_position(bomber[3])) if bomber is not None else None
                 if dash is None:
                     dash = escape_dash()
@@ -2285,6 +2447,16 @@ class HeuristicPolicy:
             if (move and (dash_score(move) == start if button == DASH else walk_clear(move))
                     or not move and not terrain_unknown):
                 return None
+            if guarded_escape and move:
+                if self.short_bank_pulse and button == IDLE and walk_score(move, guard=self.bank_pulse_guard) == start:
+                    return None
+                # Skirt an imminent lane from safety, without reversing the
+                # route or turning a rejected dash into an uncertified dash.
+                turns = [(move - 1 + offset) % AIM_SECTORS + 1 for offset in (0, 1, -1)]
+                for choice in turns:
+                    if walk_clear(choice):
+                        self.reflex_movement = self._ranged_walk = True
+                        return choice, IDLE, preferred_aim
             if terrain_unknown:
                 walks = [(heading_rank(move, rank), move) for move in moves
                          if (rank := walk_score(move)) is not None]
@@ -2309,7 +2481,7 @@ class HeuristicPolicy:
 
         # Aim from the current position if the route would enter a live zone.
         self.reflex_movement = self._ranged_walk = not self._splitter_only_guard
-        if attack is not None and self._attack_cooldown == 0:
+        if attack is not None and self._attack_cooldown == 0 and not (guarded_escape and exposed):
             return 0, ATTACK, attack
         return 0, IDLE, preferred_aim
 
@@ -2369,6 +2541,9 @@ class HeuristicPolicy:
         alecto_threats, alecto_dash = self._alecto_threats(obs, targets, position)
         ranged.extend(alecto_threats)
         release_dash |= alecto_dash
+        self._asphodel_zones, dive_dash = self._asphodel_threats(position, obs, targets)
+        ranged.extend(self._asphodel_zones)
+        release_dash |= dive_dash
         self._lava_ranged = ranged
 
         def check_reflex(action, *, emergency=False, source=None, escape_zone=None):
