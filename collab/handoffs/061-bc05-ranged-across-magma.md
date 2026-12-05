@@ -1,5 +1,5 @@
 # 061: Reach ranged enemies across magma in Asphodel's B_Combat05
-Status: DONE
+Status: DONE (merged 82ac291; Grok and Antigravity signed off on 0153227 after two fix rounds; zero-ammo crossing is a known limitation; live check pending)
 Owner: Codex
 
 ## Goal
@@ -61,3 +61,10 @@ Verification
 - `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` passed with 1,066 passed and 24 skipped.
 - The same full suite with `HADES_TEST_RUNTIME` pointed at the main checkout's runtime directory completed with 1,072 passed, 16 skipped and two expected failures.
 - `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.
+
+### Lead fixes (Claude)
+
+- 4b9e7ff: a failed or capped island search was keyed by exact coordinates, so any enemy drift restarted the 64-decision search and the hero idled in 64-step blocks (Grok: 197 of 200 decisions). A per-enemy record now suppresses a new search until the hero moves ISLAND_RETRY_DISTANCE (150).
+- 0153227: the record also lapses when the enemy moves 150, the strike range grows (cast ammo returns) or a recorded hazard zone clears; a failure clears partial searches and a found route clears the record (Antigravity review of 4b9e7ff).
+- abfb90a: test that a cleared hazard re-enables a search and an added one does not (both reviewers' P3).
+- Known limitation: with zero cast ammo the recorded BC05 crossing to the northern enemy still does not launch (strict xfail); the run stops on the step limit there as before.
