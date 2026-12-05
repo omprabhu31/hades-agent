@@ -270,3 +270,33 @@ def test_island_dash_launches_before_reaching_takeoff_centre(monkeypatch):
     assert not view.intervals(landing, landing)
     assert math.dist(landing, (enemy["x"], enemy["y"])) == 143
     assert policy.act(obs)[1] == ATTACK
+
+
+def test_capped_island_search_is_not_restarted_while_enemy_drifts(monkeypatch):
+    # Grok review of 1fd2e82: failures were keyed by exact coordinates, so a
+    # capped search restarted on any drift and the hero idled in 64-step blocks.
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    monkeypatch.setattr(navigation, "MAX_ISLAND_SEARCH_HOLDS", 4)
+    searches = []
+
+    def pending(*args, **kwargs):
+        searches.append(args)
+        while True:
+            yield planner.SEARCH_PENDING
+
+    monkeypatch.setattr(grid, "combat_search", pending)
+    approach = navigation.CombatApproach()
+    enemy = spread_shot(1, 425)
+    obs = island_observation(-100, [enemy])
+    idle = 0
+    for step in range(200):
+        enemy["y"] = 12.5 + 0.1 * step
+        result = approach.move(obs, (-100, 12.5), enemy, 240, False, infer_stalls=False, island=True)
+        idle += result == 0
+    assert len(searches) == 1
+    assert idle <= navigation.MAX_ISLAND_SEARCH_HOLDS
+    # Moving well away from the failed pose allows one fresh search.
+    obs["hero"]["x"] = -100 - navigation.ISLAND_RETRY_DISTANCE - 1
+    approach.move(obs, (obs["hero"]["x"], 12.5), enemy, 240, False, infer_stalls=False, island=True)
+    assert len(searches) == 2

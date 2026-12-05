@@ -279,6 +279,11 @@ MAX_PENDING_SEARCHES = 4
 MAX_SEARCH_HOLDS = 3
 MAX_ISLAND_SEARCH_HOLDS = 64  # budget for dry exhaustion and the subsequent dash search
 MAX_FAILED_SEARCHES = 32
+# A failed or capped island search is not restarted for the same enemy until
+# the hero has moved this far from where it failed. Exact-coordinate failure
+# keys missed any drift, so a capped search restarted every 64 decisions and
+# the hero stood idle on 197 of 200 (Grok review of 1fd2e82).
+ISLAND_RETRY_DISTANCE = 150.0
 
 
 class CombatApproach:
@@ -292,6 +297,7 @@ class CombatApproach:
         self._pending_plans = {}
         self._search_holds = 0
         self._island_holds = 0
+        self._island_failures = {}
         self._escape_key = None
         self._escape_failed = set()
         self._escape_exhausted = False
@@ -357,6 +363,7 @@ class CombatApproach:
                 # decision and kept the hero still (review of 18e285d). It
                 # resets on a found route or a new room only.
                 self._search_holds = 0
+                self._island_failures.clear()
             self._island_holds = 0
             self._failure_context = failure_context
             self._failed_plans.clear()
@@ -458,7 +465,9 @@ class CombatApproach:
                 search_context = reach, planner.search_zones(start_cell, plan_key, reach, zones)
                 # Exact-edge and raster-only searches have separate failure keys.
                 failure_key = start, goal, search_context, bool(zones)
-                if failure_key in self._failed_plans:
+                failed_at = self._island_failures.get(enemy_key) if island else None
+                if failure_key in self._failed_plans or (
+                        failed_at is not None and math.dist(start, failed_at) < ISLAND_RETRY_DISTANCE):
                     self.no_route = True
                     return None
                 self._pending_plans.pop(plan_key, None)
@@ -492,6 +501,8 @@ class CombatApproach:
             self._island_holds = 0
             if legs is None:
                 self.no_route = True
+                if island:
+                    self._island_failures[enemy_key] = start
                 # A reverse search tests the latest hero position. Its
                 # exhaustion only describes the cached endpoints if the
                 # hero is still at the origin used to define the bounds.
