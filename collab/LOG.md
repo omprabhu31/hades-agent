@@ -442,3 +442,4 @@
 - Codex committed 843ff25 on fix/062-bc03-stall. Recorded B_Combat03 replay: 58/1,800 idle decisions (3.22%), down from 1,370; bounded deferral and back-off in the BC03 and BC05 projections; no projected crossing.
 - Lead re-ran: pytest 1,085 passed / 39 skipped; with HADES_TEST_RUNTIME 1,108 passed / 16 skipped; pyflakes clean.
 - Sent to Grok and Antigravity for re-review.
+- Grok and Antigravity both refused 843ff25. Grok P1: a legal bank dash is dropped when a walk chord fails the 20-unit check, and a 300-decision projection with movement applied idles 107/300 with no dash. Antigravity P1: the hero oscillates between the bank and the back-off point (105 vs 150 unit thresholds). Sent fix round 3 to Codex.
