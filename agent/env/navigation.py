@@ -282,7 +282,10 @@ MAX_FAILED_SEARCHES = 32
 # A failed or capped island search is not restarted for the same enemy until
 # the hero has moved this far from where it failed. Exact-coordinate failure
 # keys missed any drift, so a capped search restarted every 64 decisions and
-# the hero stood idle on 197 of 200 (Grok review of 1fd2e82).
+# the hero stood idle on 197 of 200 (Grok review of 1fd2e82). The record
+# also lapses when the enemy moves as far, the strike range grows (cast
+# ammo returns) or a hazard zone present at the failure clears, since each
+# can open a route (Antigravity review of 4b9e7ff).
 ISLAND_RETRY_DISTANCE = 150.0
 
 
@@ -465,9 +468,11 @@ class CombatApproach:
                 search_context = reach, planner.search_zones(start_cell, plan_key, reach, zones)
                 # Exact-edge and raster-only searches have separate failure keys.
                 failure_key = start, goal, search_context, bool(zones)
-                failed_at = self._island_failures.get(enemy_key) if island else None
+                failed = self._island_failures.get(enemy_key) if island else None
                 if failure_key in self._failed_plans or (
-                        failed_at is not None and math.dist(start, failed_at) < ISLAND_RETRY_DISTANCE):
+                        failed is not None and math.dist(start, failed[0]) < ISLAND_RETRY_DISTANCE
+                        and math.dist(goal, failed[1]) < ISLAND_RETRY_DISTANCE
+                        and strike_range <= failed[2] and set(failed[3]) <= set(zones)):
                     self.no_route = True
                     return None
                 self._pending_plans.pop(plan_key, None)
@@ -502,7 +507,10 @@ class CombatApproach:
             if legs is None:
                 self.no_route = True
                 if island:
-                    self._island_failures[enemy_key] = start
+                    self._island_failures[enemy_key] = start, goal, strike_range, zones
+                    # Partial searches for neighbouring goal cells would
+                    # otherwise resume past the record (Antigravity review).
+                    self._pending_plans.clear()
                 # A reverse search tests the latest hero position. Its
                 # exhaustion only describes the cached endpoints if the
                 # hero is still at the origin used to define the bounds.
@@ -521,6 +529,7 @@ class CombatApproach:
                 legs = [planner.Leg(origin), *legs]
             self._legs = legs
             self._search_holds = 0
+            self._island_failures.pop(enemy_key, None)
             self._pending_plans.clear()
 
         directions = tuple(combat_direction(sector) for sector in range(AIM_SECTORS))

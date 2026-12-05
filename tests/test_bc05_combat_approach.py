@@ -300,3 +300,41 @@ def test_capped_island_search_is_not_restarted_while_enemy_drifts(monkeypatch):
     obs["hero"]["x"] = -100 - navigation.ISLAND_RETRY_DISTANCE - 1
     approach.move(obs, (obs["hero"]["x"], 12.5), enemy, 240, False, infer_stalls=False, island=True)
     assert len(searches) == 2
+
+
+def test_island_failure_record_lapses_when_reachability_can_change(monkeypatch):
+    # Antigravity review of 4b9e7ff: returning cast ammo, a cleared hazard or a
+    # relocated enemy must allow a fresh search near the failed pose.
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    monkeypatch.setattr(navigation, "MAX_ISLAND_SEARCH_HOLDS", 1)
+    searches = []
+
+    def pending(*args, **kwargs):
+        searches.append(args)
+        while True:
+            yield planner.SEARCH_PENDING
+
+    monkeypatch.setattr(grid, "combat_search", pending)
+    enemy = spread_shot(1, 425)
+    obs = island_observation(-100, [enemy])
+
+    def exhaust(approach, **kwargs):
+        while approach.move(obs, (-100, 12.5), enemy, 240, False, infer_stalls=False, island=True, **kwargs) == 0:
+            pass
+
+    approach = navigation.CombatApproach()
+    exhaust(approach)
+    count = len(searches)
+    approach.move(obs, (-100, 12.5), enemy, 240, False, infer_stalls=False, island=True)
+    assert len(searches) == count  # suppressed at the same pose
+    approach.move(obs, (-100, 12.5), enemy, 240, False, infer_stalls=False, island=True,
+                  cast_range=550, cast_ok=lambda point: True)
+    assert len(searches) == count + 1  # cast ammo back: longer reach
+
+    approach = navigation.CombatApproach()
+    exhaust(approach)
+    count = len(searches)
+    enemy["x"] = 425 - navigation.ISLAND_RETRY_DISTANCE - 1
+    approach.move(obs, (-100, 12.5), enemy, 240, False, infer_stalls=False, island=True)
+    assert len(searches) == count + 1  # enemy relocated
