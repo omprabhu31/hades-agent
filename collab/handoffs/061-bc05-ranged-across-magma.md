@@ -1,5 +1,5 @@
 # 061: Reach ranged enemies across magma in Asphodel's B_Combat05
-Status: DONE (merged 82ac291; Grok and Antigravity signed off on 0153227 after two fix rounds; zero-ammo crossing is a known limitation; live check pending)
+Status: DONE (merged 82ac291; Grok and Antigravity signed off on 0153227 after two fix rounds; zero-ammo crossing is a known limitation; live: no stall, still dies (session 059))
 Owner: Codex
 
 ## Goal
@@ -68,3 +68,6 @@ Verification
 - 0153227: the record also lapses when the enemy moves 150, the strike range grows (cast ammo returns) or a recorded hazard zone clears; a failure clears partial searches and a found route clears the record (Antigravity review of 4b9e7ff).
 - abfb90a: test that a cleared hazard re-enables a search and an added one does not (both reviewers' P3).
 - Known limitation: with zero cast ammo the recorded BC05 crossing to the northern enemy still does not launch (strict xfail); the run stops on the step limit there as before.
+
+## Live check (lead, session 059)
+Live session 059: B_Combat05 no longer stalls (two visits fought, 7 and 2 kills) but both died; a new step_limit stall in B_Combat03 (reflex 96%) is under investigation.

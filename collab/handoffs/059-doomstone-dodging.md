@@ -1,5 +1,5 @@
 # 059: Stop the heuristic dodging through the whole Doomstone fight
-Status: DONE (merged a98914c; Grok and Antigravity signed off after one fix round; live check pending)
+Status: DONE (merged a98914c; Grok and Antigravity signed off after one fix round; verified live (session 059))
 Owner: Codex
 
 ## Goal
@@ -80,3 +80,6 @@ Episode 41 used the same 2,145 action frames and room geometry as the original r
 Verification passed with 1,061 tests and 19 skips using `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests`. `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` were clean.
 
 Open: live clear time and damage still need validation. A genuine same-pose volley after a shorter quiet period can still look identical to a fragment spawn in the available observations.
+
+## Live check (lead, session 059)
+Verified live in session 059: 6/6 Doomstone clears, 46-134 s, reflex 18-32%.

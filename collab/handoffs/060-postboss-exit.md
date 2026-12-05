@@ -1,5 +1,5 @@
 # 060: Leave the Tartarus post-boss room promptly
-Status: DONE (merged; Grok and Antigravity signed off after one fix round; live check pending)
+Status: DONE (merged; Grok and Antigravity signed off after one fix round; verified live (session 059))
 Owner: Codex
 
 ## Goal
@@ -95,3 +95,6 @@ Verification used offline tests and read-only geometry.
   runtime passed with 1,071 passed and 16 skipped.
 - `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`
   and `git diff --check` both passed.
+
+## Live check (lead, session 059)
+Verified live in session 059: two A_PostBoss01 visits, pressed 8.9 s after entry, room left by 16 s.
