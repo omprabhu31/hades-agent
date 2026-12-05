@@ -873,3 +873,57 @@ def test_boss_room_runs_past_the_normal_limit(harness):
         env.reset()
         outcomes = [env.step(np.array([0, 0, 0]))[4]["outcome"] for _ in range(limit)]
         assert outcomes[:-1] == [None] * (limit - 1) and outcomes[-1] == "step_limit", (name, outcomes)
+
+
+@pytest.mark.parametrize("with_watchdog", [False, True])
+@pytest.mark.parametrize("stale_walk", [False, True])
+def test_bank_pulse_releases_input_and_rechecks_a_fresh_pose(harness, monkeypatch, with_watchdog, stale_walk):
+    from agent.input.watchdog import CombatInputWatchdog
+    from agent.macro import planner
+    from test_asphodel_crossings import island_grid
+
+    bridge, controller, clock = harness
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    observations = scene(name="B_Test", enemies=[{"id": 1, "x": 425, "y": 12.5}])
+    observations["hero"].update(x=-22, y=12.5)
+    observations["doors"] = [{"id": 10, "x": 425, "y": 12.5}]
+    bridge.publish(1, observations)
+    releases = []
+    monkeypatch.setattr(controller, "release_all", lambda: releases.append(clock.now))
+
+    events = []
+    watchdog = CombatInputWatchdog(controller, lambda: None,
+                                   lambda event, **kwargs: events.append((event, clock.now))) if with_watchdog else None
+    env = HadesCombatEnv(bridge, controller, config=CombatConfig(game_speed=1.0), input_watchdog=watchdog)
+    env.reset()
+    assert env.bank_pulse_guard == pytest.approx(48.0)
+    env.short_bank_pulse = True
+
+    # The earlier held walk can continue after the policy gets its snapshot.
+    # In that case the fresh observation invalidates the eastward pulse.
+    if stale_walk:
+        env._movement_held = True
+        fresh = deepcopy(observations)
+        fresh["hero"]["x"] = 0
+        clock.after(0.01, lambda: bridge.publish(3, fresh))
+
+    def apply():
+        frame = bridge.latest_obs.frame
+        clock.after(0.08, lambda: bridge.publish(frame + 2, observations))
+
+    controller.on_apply = apply
+    _, _, terminated, truncated, info = env.step(np.array([1, 0, 0]))
+    assert not (terminated or truncated)
+    if stale_walk:
+        assert info["applied_action"] == [0, 0, 0]
+        assert controller.actions[-1].movement is None
+        assert releases == [0, 0]
+    else:
+        assert info["applied_action"] == [1, 0, 0]
+        assert controller.actions[-1].movement == "right"
+        assert releases == [0, pytest.approx(0.035)]
+        if watchdog is not None:
+            assert events == [("action", pytest.approx(0.035))]
+            assert watchdog._applied.movement is None
+    assert not env._movement_held

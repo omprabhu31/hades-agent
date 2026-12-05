@@ -10,6 +10,7 @@ from agent.env import navigation
 from agent.env.actions import ATTACK, CAST, DASH, aim_sector
 from agent.env.observations import nearest_units
 from agent.macro import planner
+from agent.env.combat import bank_pulse_reach
 from agent.policy.heuristic import HeuristicConfig, HeuristicPolicy
 from test_asphodel_crossings import island_grid
 
@@ -107,6 +108,7 @@ def test_bc05_without_cast_ammo_crosses_or_defers_northern_enemy(bc05, extra_wes
     obs["breakables"] = [pot for pot in obs["breakables"]
                          if math.dist(start, (pot["x"], pot["y"])) > 120]
     policy = HeuristicPolicy()
+    policy.configure_bank_pulses(bank_pulse_reach(1.0))
     navigator = navigation.Navigator({}, {})
     view = navigation.LavaView(obs, grid)
     zones, _ = planner.combat_zones(obs)
@@ -122,8 +124,9 @@ def test_bc05_without_cast_ammo_crosses_or_defers_northern_enemy(bc05, extra_wes
     for step in range(1, 151):
         position = hero["x"], hero["y"]
         action = policy.act(obs)
+        bank_guard = policy.bank_pulse_guard if policy.short_bank_pulse else None
         sent = navigator.adjust(action, obs, frame=step * 6, paused=policy.reflex_movement,
-                                approach_pulse=policy.approach_pulse)
+                                approach_pulse=policy.approach_pulse, bank_guard=bank_guard)
         move, button, aim = map(int, sent)
         policy.note_applied_movement(move)
         if action[1] != button:
@@ -151,8 +154,8 @@ def test_bc05_without_cast_ammo_crosses_or_defers_northern_enemy(bc05, extra_wes
             if view.intervals(position, view.end(position, move, reach)):
                 first_crossing = first_crossing or step
         else:
-            reach = navigation.COMBAT_WALK_STEP
-            end = view.end(position, move, navigation.COMBAT_GUARD_STEP)
+            reach = min(navigation.COMBAT_WALK_STEP, bank_guard or navigation.COMBAT_GUARD_STEP)
+            end = view.end(position, move, bank_guard or navigation.COMBAT_GUARD_STEP)
             assert view.terrain_clear(position, end)
             assert view.walk_clear(position, view.end(position, move, reach), end)
             walk_clearance = min(walk_clearance, grid.lava_clearance(position, end, 250))

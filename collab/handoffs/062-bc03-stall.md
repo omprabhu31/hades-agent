@@ -93,3 +93,27 @@ Verification commands and results:
 - `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` gave 1,085 passed and 39 skipped.
 - The same command with `HADES_TEST_RUNTIME` set to the main checkout's ignored runtime gave 1,108 passed and 16 skipped, with no expected failures.
 - `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.
+
+### Fix round 3
+
+- Preserve a queued dash near its bank even if the straight chord to a raster waypoint fails the 20-unit terrain check. The bank search validates each walk and rechecks available dash headings from the observed pose. It requires a valid dash corridor, the full 20-unit landing clearance and a dry connection to the intended far bank.
+- The recorded B_Combat03 geometry had no launch reachable from the initial bank under the 105-unit guard at strides 35 and 50 in the offline reachability probe. Combat now uses a timed 35 ms walk at 1x for search-selected bank pulses, with a 48-unit guard derived from the macro input timing bound. The engine-side input path rechecks the current observation and releases keys before logging or watchdog recovery. It settles an earlier held walk before certifying the pulse. Ordinary walks retain their existing guard. The shorter guard is enabled only when the caller can enforce the pulse timing at a configured speed.
+- The walk guard keeps 10 units of centre clearance, rejects a segment that touches lava even at float-scale gaps, and allows outward motion to the capped margin. A route found for a target clears its accumulated search holds.
+- The target selector and route planner share the 150-unit retry distance. The selector retains each failure's own hero and target poses, and the chosen walk cannot approach a target on the decision that defers it. In the four-enemy, 450-unit magma reproducer, a 100-decision diagnostic visited 8 distinct rounded poses on round 2 and 93 on round 3. Round 3 left the bank and walked around the synthetic corridor.
+
+**Recorded B_Combat03 replay.** Exact-frame matching reproduced 53 island-search holds and 58 idle decisions out of 1,800 with timed pulses enabled and with them disabled. Main had 1,359 holds and 1,370 idle decisions.
+
+**Movement applied.** The B_Combat03 regression uses a 300-decision horizon and retires each recorded enemy on its first valid swing. All four cases terminate earlier by reaching all three enemies. Across the active decisions each case had two idle decisions, a longest idle streak of two, and one crossing dash. Clearances below are minima over the actual walk guards and the full allowed dash landing span, in world units.
+
+| Projection | First crossing | Attack reach | Walk clearance | Dash landing clearance |
+| --- | ---: | --- | ---: | ---: |
+| B_Combat03, stride 50 (timed walks capped at 48) | 5 | All three by 41 | 11.93 | 34.25 |
+| B_Combat03, stride 35 | 7 | All three by 54 | 13.72 | 26.65 |
+| B_Combat03, stride 25 | 10 | All three by 76 | 10.14 | 24.29 |
+| B_Combat03, stride 20 | 12 | All three by 93 | 11.83 | 21.83 |
+| B_Combat05, zero ammo | 28 | Northern enemy reached | 12.50 | 30.45 |
+| B_Combat05, zero ammo plus western enemy | 71 | Northern enemy reached | 10.39 | 20.75 |
+
+**Verification.** `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` gave 1,090 passed and 42 skipped. The same command with `HADES_TEST_RUNTIME` set to the main checkout's runtime gave 1,116 passed and 16 skipped. The focused run gave 119 passed, including the 2D bank search at strides 35, 25 and 20, the timed release with and without the watchdog, and rejection of a stale takeoff approach. `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.
+
+**Open.** The projections model positions and valid swings. Live timing, enemy reactions, actual defeat of the targets and independent review of this round remain unverified. The game, mod and saves were untouched.

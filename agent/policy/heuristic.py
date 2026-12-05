@@ -531,7 +531,15 @@ class HeuristicPolicy:
         # Wall inference compares this policy's last movement with the hero's
         # motion; turn it off when replay motion does not follow our choices.
         self.infer_stalls = infer_stalls
+        self.bank_pulse_guard = None
         self.reset()
+
+    def configure_bank_pulses(self, guard: float | None) -> None:
+        self.bank_pulse_guard = guard
+
+    @property
+    def short_bank_pulse(self) -> bool:
+        return self.approach_pulse and self._following_approach and self._combat_approach.short_bank_pulse
 
     def reset(self) -> None:
         self._combat_approach = CombatApproach()
@@ -853,6 +861,7 @@ class HeuristicPolicy:
         self._strafed = False
         self._beam_fire_escape = self._ranged_walk = False
         self._following_approach = False
+        self._lava_failed_target = None
         self._previous_approach_pulse = self.approach_pulse and bool(self._previous_move)
         self.approach_pulse = False
         self._ranged_walk_check = None
@@ -962,20 +971,31 @@ class HeuristicPolicy:
 
         pit_veto = self._gap_veto
 
+        rejected = self._lava_failed_target
         route_failed = self._following_approach and self._combat_approach.no_route
         route_zones, _ = planner.combat_zones(obs) if route_failed else ((), ())
+
+        walk_guard = self.bank_pulse_guard if self.short_bank_pulse else COMBAT_GUARD_STEP
 
         def walk_dry(move):
             if not move:
                 return True
-            end = view.end(position, move, COMBAT_GUARD_STEP)
-            return (view.walk_clear(position, view.end(position, move, navigation.COMBAT_WALK_STEP), end)
+            end = view.end(position, move, walk_guard)
+            nominal = view.end(position, move, min(navigation.COMBAT_WALK_STEP, walk_guard))
+            return (view.walk_clear(position, nominal, end)
+                    and (rejected is None or _point_segment_distance(rejected, position, end)
+                         >= math.dist(position, rejected) - 1e-6)
                     and (pit_veto is None or pit_veto(move))
                     and (not route_failed or (
                         view.terrain_clear(position, end)
                         and planner.RoomGrid.zones_clear(position, end, route_zones, escape=True, tight=True))))
 
         self._gap_veto = walk_dry
+        if self.short_bank_pulse and not walk_dry(movement):
+            # A substituted heading would no longer be the certified pulse.
+            self._following_approach = self.approach_pulse = False
+            self._combat_approach.abandon_stalled_route()
+            return 0, button
         reach = (self.config.dash_distance * planner.LAVA_DASH_FRACTIONS[-1]
                  if button == DASH else COMBAT_GUARD_STEP)
         if not movement:
@@ -2796,17 +2816,14 @@ class HeuristicPolicy:
             movement = self._combat_approach.move(
                 obs, position, target[3], config.attack_range, can_cast, infer_stalls=self.infer_stalls,
                 cast_range=cast_range, cast_ok=cast_from if cast_range else None, island=island,
+                bank_guard=self.bank_pulse_guard,
             )
             self._following_approach = True  # retain retry state when the route is unavailable
             if island and self._combat_approach.no_route:
                 key = target[3].get("id"), target[3].get("name")
-                if any(row is not target and (row[3].get("id"), row[3].get("name")) not in self._lava_unreachable
-                       for row in targets):
-                    self._lava_unreachable[key] = unit_position(target[3])
-                else:
-                    # All candidates from this bank were deferred. Back off
-                    # to give the next search a different origin.
-                    toward = away
+                self._lava_failed_target = unit_position(target[3])
+                self._lava_unreachable.setdefault(key, (position, self._lava_failed_target))
+                toward = away
             if isinstance(movement, tuple):
                 if not self._dash_wait and self._previous_button != DASH:
                     self.reflex_movement = True
@@ -2893,16 +2910,16 @@ class HeuristicPolicy:
         context = (_room_visit(obs), cast_ammo, tuple(planner.fuse_zones(obs)), frozenset(
             (row.get("id"), unit_position(row))
             for _, _, _, row in hazards if hazard_class(row) == "pot" and not row.get("disabled")))
-        if (self._lava_target_context is None or self._lava_target_context[0] != context
-                or math.dist(position, self._lava_target_context[1]) >= COMBAT_GUARD_STEP):
-            self._lava_target_context = context, position
+        if self._lava_target_context != context:
+            self._lava_target_context = context
             self._lava_unreachable.clear()
         candidates = []
         for row in targets:
             enemy = row[3]
             key = enemy.get("id"), enemy.get("name")
             rejected = self._lava_unreachable.get(key)
-            if rejected is None or math.dist(rejected, unit_position(enemy)) >= COMBAT_GUARD_STEP:
+            if (rejected is None or math.dist(position, rejected[0]) >= navigation.ISLAND_RETRY_DISTANCE
+                    or math.dist(unit_position(enemy), rejected[1]) >= navigation.ISLAND_RETRY_DISTANCE):
                 self._lava_unreachable.pop(key, None)
                 candidates.append(row)
         for row in candidates:

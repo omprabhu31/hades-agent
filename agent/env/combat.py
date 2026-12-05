@@ -19,10 +19,24 @@ import numpy as np
 from agent.bridge.game import BridgeMessage
 from agent.input import Action
 from agent.input.watchdog import CombatInputWatchdog
+from agent.macro.driver import MIN_PRESS_S, timed_pulse_reach
 
-from .actions import AIM_SECTORS, BUTTONS, MOVEMENTS, decode_action
-from .navigation import Navigator
+from .actions import AIM_SECTORS, BUTTONS, IDLE, MOVEMENTS, decode_action
+from .navigation import COMBAT_GUARD_STEP, Navigator
 from .observations import ATTACK_MEMORY_S, OBSERVATION_SIZE, HistoryEncoder
+
+# Shorter than a normal macro step so the guaranteed reach can stop
+# before the launch contour. Use the macro's measured key release allowance.
+_BANK_PULSE_GAME_SECONDS = 0.035
+
+
+def bank_pulse_seconds(speed: float) -> float:
+    return max(MIN_PRESS_S, _BANK_PULSE_GAME_SECONDS / max(1.0, speed))
+
+
+def bank_pulse_reach(speed: float) -> float:
+    return timed_pulse_reach(bank_pulse_seconds(speed), speed)
+
 
 _FRAME_SECONDS = 0.05  # game time, mod/AgentBridge.lua's observation interval
 _SWORD_SWINGS = {"SwordWeapon", "SwordWeapon2", "SwordWeapon3", "SwordWeaponDash", "SwordWeaponWave"}
@@ -327,11 +341,31 @@ class HadesCombatEnv(gym.Env):
         self._steps = 0
         self._pending_swings: dict[int, _Swing] = {}
         self._speed_set = False
+        self._movement_held = False
         # Per-episode visible history (previous actions, motion), task 009.
         self._encoder = HistoryEncoder()
         self._navigator = Navigator() if self.config.navigate else None
         self.approach_pulse = False
+        self.short_bank_pulse = False
         self.navigation_paused = False  # set by the caller while a reflex steers
+
+    @property
+    def bank_pulse_guard(self) -> float | None:
+        speed = self.config.game_speed
+        if speed is None or self._navigator is None:
+            return None
+        guard = bank_pulse_reach(speed)
+        return guard if guard < COMBAT_GUARD_STEP else None
+
+    def _apply_bank_pulse(self, action: Action) -> None:
+        # Start the timer before dispatch, including controller overhead in
+        # the budget. Use the same timed release as macro walks.
+        deadline = time.monotonic() + bank_pulse_seconds(self.config.game_speed)
+        try:
+            self.controller.apply(action)
+            wait(deadline - time.monotonic(), sleep=time.sleep)
+        finally:
+            self.controller.release_all()
 
     def _latest_snapshot(self) -> _Snapshot | None:
         message = self.bridge.latest_obs
@@ -408,9 +442,23 @@ class HadesCombatEnv(gym.Env):
         if not self.action_space.contains(action):
             raise ValueError(f"Invalid combat action: {action!r}")
 
-        # The room may have ended while the caller was deciding. Read the
-        # current scene before posting an attack that could land on a menu.
-        after = self._await_snapshot(_decision_frame, time.monotonic() + self.config.step_timeout)
+        bank_guard = self.bank_pulse_guard if self.short_bank_pulse and action[1] == IDLE else None
+        # Settle an earlier held walk before certifying a timed pulse from a
+        # fresh pose. Consecutive timed pulses are already released.
+        if bank_guard is not None and self._movement_held:
+            if self.input_watchdog is None:
+                self.controller.release_all()
+            else:
+                self.input_watchdog.release_pulse(before.frame)
+            self._movement_held = False
+            message = self.bridge.latest_obs
+            frame = before.frame if message is None or message.frame is None else message.frame
+            after = self._await_snapshot(
+                lambda snapshot: snapshot.frame >= frame + 2 and _decision_frame(snapshot),
+                time.monotonic() + self.config.step_timeout, held=False)
+        else:
+            # The room may have ended while the caller was deciding.
+            after = self._await_snapshot(_decision_frame, time.monotonic() + self.config.step_timeout)
         outcome = None if after is None else _outcome(before, after)
         applied_action = None
         input_error = None
@@ -421,12 +469,16 @@ class HadesCombatEnv(gym.Env):
             # (info["applied_action"]) with its log-probability (review 028).
             applied = action if self._navigator is None else self._navigator.adjust(
                 action, after.visible, frame=after.frame, paused=self.navigation_paused,
-                approach_pulse=self.approach_pulse)
+                approach_pulse=self.approach_pulse, bank_guard=bank_guard)
             decoded = decode_action(applied, self.window_size)
-            if self.input_watchdog is None:
-                self.controller.apply(decoded)
+            pulse = self._apply_bank_pulse if bank_guard is not None and applied[0] else None
+            if self.input_watchdog is not None:
+                self.input_watchdog.send(decoded, after.message, pulse=pulse)
+            elif pulse is not None:
+                pulse(decoded)
             else:
-                self.input_watchdog.send(decoded, after.message)
+                self.controller.apply(decoded)
+            self._movement_held = bool(decoded.movement and pulse is None)
             applied_action = [int(value) for value in applied]
             self._encoder.record_action(applied)
 
@@ -517,3 +569,4 @@ class HadesCombatEnv(gym.Env):
     def close(self) -> None:
         self._snapshot = None
         self.controller.release_all()
+        self._movement_held = False

@@ -163,9 +163,11 @@ class LavaView:
                                     for centre in self.centres), default=LAVA_WALK_CLEARANCE))
 
         initial = clearance(start, start)
-        if initial <= 0 or clearance(start, guard_end) < initial - 1e-6:
+        along = clearance(start, guard_end)
+        if initial <= 0 or along <= 0 or along < initial - 1e-6:
             return False
-        return initial >= LAVA_WALK_CLEARANCE or clearance(pulse_end, pulse_end) > initial + 1e-6
+        return (initial >= LAVA_WALK_CLEARANCE
+                or clearance(pulse_end, pulse_end) >= min(LAVA_WALK_CLEARANCE, initial + 1e-6))
 
     def dash_clear(self, start, move, distance):
         near, far = self.landing_span(start, move, distance)
@@ -312,6 +314,7 @@ class CombatApproach:
     def __init__(self) -> None:
         self._view = None
         self.no_route = False
+        self.short_bank_pulse = False
         self._failure_context = None
         self._failed_plans = {}
         self._pending_plans = {}
@@ -364,8 +367,9 @@ class CombatApproach:
         self._view = visit, grid, alignment
         return self._view
 
-    def move(self, obs, position, enemy, attack_range, can_cast, *, infer_stalls, cast_range=0, cast_ok=None, island=False):
+    def move(self, obs, position, enemy, attack_range, can_cast, *, infer_stalls, cast_range=0, cast_ok=None, island=False, bank_guard=None):
         self.no_route = False
+        self.short_bank_pulse = False
         self._island_attempt = None
         room = obs.get("room") or {}
         target = (enemy["x"], enemy["y"])
@@ -461,6 +465,7 @@ class CombatApproach:
         if self._stalls >= STALLS_TO_PLAN and not inside_zone:
             return self._fallback()
 
+        launch_radius = 2 * COMBAT_GUARD_STEP if island else planner.DASH_RADIUS
         if self._legs:
             previous = planner.transform(self._last_move[0], mirror) if self._last_move else start
             while self._legs:
@@ -485,7 +490,11 @@ class CombatApproach:
                 # corner. Keep it while guarded steering tries to reconnect.
                 corner = (planner.cell_at(*start) in grid.cells
                           and math.dist(start, waypoint) <= 3 * stride)
-                if ((not corner and not grid.terrain_step_clear(start, waypoint))
+                queued_crossing = next((leg for leg in self._legs if leg.takeoff is not None), None)
+                near_bank = (island and queued_crossing is not None and not queued_crossing.lava_walk
+                             and math.dist(start, queued_crossing.takeoff) <= launch_radius)
+                if not near_bank and (
+                        (not corner and not grid.terrain_step_clear(start, waypoint))
                         or not grid.zones_clear(start, waypoint, zones, escape=True, tight=True)):
                     if island:
                         return self._fallback()
@@ -579,22 +588,24 @@ class CombatApproach:
             self._legs = legs
             self._search_holds = 0
             self._island_failures.pop(enemy_key, None)
+            self._island_hold_counts.pop(enemy_key, None)
             self._pending_plans.clear()
 
         directions = tuple(combat_direction(sector) for sector in range(AIM_SECTORS))
         if mirror is not None:
             directions = tuple((-dx, dy) for dx, dy in directions)
 
-        # Island approaches use full lava clearance over the guard segment.
+        # Island approaches keep 10 units of centre clearance over the guard segment.
         # Preserve outward escape when already inside a combat hazard.
         bank_view = LavaView(obs, grid, mirror) if island and not inside_zone else None
 
-        def safe_steps(point):
+        def safe_steps(point, guard=COMBAT_GUARD_STEP):
             for sector, (dx, dy) in enumerate(directions):
                 if inside_zone and sector in self._escape_failed:
                     continue
-                end = point[0] + dx * COMBAT_GUARD_STEP, point[1] + dy * COMBAT_GUARD_STEP
-                nominal = point[0] + dx * stride, point[1] + dy * stride
+                end = point[0] + dx * guard, point[1] + dy * guard
+                travel = min(stride, guard)
+                nominal = point[0] + dx * travel, point[1] + dy * travel
                 if (grid.terrain_step_clear(point, end, include_lava=bank_view is None)
                         and (bank_view is None or bank_view.walk_clear(*(
                             planner.transform(p, mirror) for p in (point, nominal, end))))
@@ -614,7 +625,6 @@ class CombatApproach:
 
         # A full walk pulse can overshoot the bank. Try the first crossing
         # from the actual pose, even if nearby walk waypoints remain.
-        launch_radius = 2 * COMBAT_GUARD_STEP if island else planner.DASH_RADIUS
         for index, leg in enumerate(self._legs):
             takeoff = leg.takeoff
             if takeoff is None:
@@ -626,21 +636,35 @@ class CombatApproach:
                        key=lambda choice: math.dist(LavaView.end(origin, choice, planner.LAVA_DASH_DISTANCE),
                                                     landing))
             crossing_view = bank_view or LavaView(obs, grid, mirror)
-            def can_launch(point):
+            # The raster takeoff fixes a nominal heading. Search nearby
+            # reachable launch poses for any heading that joins its far bank.
+            headings = (move,)
+            mapped_crossing = island and not leg.static_gap and not leg.lava_walk
+            if mapped_crossing:
+                headings += tuple(choice for choice in range(1, AIM_SECTORS + 1) if choice != move)
+
+            def launch_from(point):
                 world = planner.transform(point, mirror)
-                _, far = crossing_view.landing_span(world, move, planner.LAVA_DASH_DISTANCE)
-                actual = planner.transform(crossing_view.end(world, move, planner.LAVA_DASH_DISTANCE), mirror)
-                return (crossing_view.dash_clear(world, move, planner.LAVA_DASH_DISTANCE)
-                        and grid.zones_clear(point, planner.transform(far, mirror), zones,
-                                             escape=True, tight=True)
-                        and grid.terrain_step_clear(actual, leg.point)
-                        and grid.zones_clear(actual, leg.point, zones, escape=True, tight=True))
+                for choice in headings:
+                    near, far = crossing_view.landing_span(world, choice, planner.LAVA_DASH_DISTANCE)
+                    actual = planner.transform(
+                        crossing_view.end(world, choice, planner.LAVA_DASH_DISTANCE), mirror)
+                    if mapped_crossing and not crossing_view.intervals(world, near):
+                        continue
+                    if (grid.terrain_step_clear(actual, leg.point)
+                            and crossing_view.dash_clear(world, choice, planner.LAVA_DASH_DISTANCE)
+                            and grid.zones_clear(point, planner.transform(far, mirror), zones,
+                                                 escape=True, tight=True)
+                            and grid.zones_clear(actual, leg.point, zones, escape=True, tight=True)):
+                        return choice
+                return None
 
             reachable_takeoff = island or (grid.terrain_step_clear(start, takeoff) and
                                            grid.zones_clear(start, takeoff, zones, escape=True, tight=True))
-            if reachable_takeoff and can_launch(start):
+            launch = launch_from(start) if reachable_takeoff else None
+            if launch is not None:
                 self._legs = self._legs[index:]
-                return move, DASH
+                return launch, DASH
             if island and not leg.lava_walk:
                 # Count observed bank decisions without a launch, even when
                 # a detour from the pulse search looked viable at the time.
@@ -648,9 +672,11 @@ class CombatApproach:
                 if attempts >= MAX_BANK_APPROACH_DECISIONS:
                     return self._fallback()
                 self._bank_attempts[enemy_key] = attempts + 1
-                pulse = self._bank_pulse(start, takeoff, stride, launch_radius,
-                                        safe_steps, can_launch)
+                guard = bank_guard or COMBAT_GUARD_STEP
+                pulse = self._bank_pulse(start, takeoff, min(stride, guard), launch_radius,
+                                        lambda point: safe_steps(point, guard), launch_from)
                 if pulse is not None:
+                    self.short_bank_pulse = bank_guard is not None
                     return pulse
             break
         leg = self._legs[0]
@@ -800,7 +826,7 @@ class Navigator:
         self.rerouted = False      # whether the last adjust changed the movement
 
     def adjust(self, action, obs: dict, *, frame: int | None = None, paused: bool = False,
-               approach_pulse: bool = False) -> np.ndarray:
+               approach_pulse: bool = False, bank_guard: float | None = None) -> np.ndarray:
         """Return the action to apply: `action` with its movement possibly re-routed.
 
         `frame` is the bridge frame of `obs`; `paused` is set while the policy
@@ -847,7 +873,18 @@ class Navigator:
 
         intent, button = int(action[0]), int(action[1])
         applied = intent
-        if paused or intent == 0 or button == DASH:
+        walk_reach = bank_guard or COMBAT_GUARD_STEP
+        if bank_guard is not None and intent:
+            # Recheck the exact, timed pulse against the input-time scene.
+            end = LavaView.end(position, intent, walk_reach)
+            pulse_end = LavaView.end(position, intent, min(COMBAT_WALK_STEP, walk_reach))
+            zones, _ = planner.combat_zones(obs)
+            if (lava is None or lava.grid is None or not lava.walk_clear(position, pulse_end, end)
+                    or not lava.terrain_clear(position, end)
+                    or not planner.RoomGrid.zones_clear(position, end, zones, escape=True, tight=True)):
+                applied = 0
+            approach_pulse = True
+        if paused or bank_guard is not None or intent == 0 or button == DASH:
             self._route = []
         else:
             sector = intent - 1
@@ -894,7 +931,7 @@ class Navigator:
                     self._stalls = 0  # the detour's own stalls count from here
                     applied = _sector_towards(position, route[0]) + 1
         wet_walk = lava is not None and button != DASH and lava.intervals(position, position)
-        if wet_walk and (applied or paused):
+        if wet_walk and bank_guard is None and (applied or paused):
             choices = lava.escapes(position, COMBAT_GUARD_STEP, zones=lava_escape_zones(obs))
             if choices and applied not in {move for _, move in choices}:
                 applied = choices[0][1]
@@ -907,14 +944,14 @@ class Navigator:
 
             def terrain_ok(move):
                 _, grid, (aligned, mirror) = self._lava_alignment.terrain_view(obs)
-                end = LavaView.end(position, move, COMBAT_GUARD_STEP)
+                end = LavaView.end(position, move, walk_reach)
                 if lava is not None and lava.intervals(position, end):
                     return False
                 return not aligned or grid.terrain_step_clear(
                     planner.transform(position, mirror), planner.transform(end, mirror))
 
             guarded = _keep_off_traps(applied, position, walkgraph.trap_zones(obs), self._exit_state,
-                                      last_step, step=COMBAT_GUARD_STEP, preserve_safe=approach_pulse,
+                                      last_step, step=walk_reach, preserve_safe=approach_pulse,
                                       terrain_ok=terrain_ok, direction=combat_direction)
             # A new trap in the input-time observation may veto a route
             # pulse. A replacement direction has no terrain certificate.
@@ -931,7 +968,7 @@ class Navigator:
 
                 def fuse_clear(move):
                     dx, dy = combat_direction(move - 1)
-                    end = position[0] + dx * COMBAT_GUARD_STEP, position[1] + dy * COMBAT_GUARD_STEP
+                    end = position[0] + dx * walk_reach, position[1] + dy * walk_reach
                     return planner.RoomGrid.zones_clear(position, end, fuse_zones, escape=True, tight=True)
 
                 if fuse_zones and not fuse_clear(applied):
@@ -959,7 +996,7 @@ class Navigator:
                             and terrain_ok((base - 1 + turn) % AIM_SECTORS + 1)]
                         if order:
                             self._exit_state.clear()  # the vetoed saved exit no longer applies
-                            applied = walkgraph.step_off(position, plates, order, COMBAT_GUARD_STEP,
+                            applied = walkgraph.step_off(position, plates, order, walk_reach,
                                                          self._exit_state, last_step, direction=combat_direction) + 1
                     else:
                         applied = 0
@@ -967,7 +1004,7 @@ class Navigator:
             self._exit_state.clear()  # a dash moves him far: a kept way out no longer applies (review 028)
         if lava is not None and applied:
             reach = (planner.LAVA_DASH_DISTANCE * planner.LAVA_DASH_FRACTIONS[-1]
-                     if button == DASH else COMBAT_GUARD_STEP)
+                     if button == DASH else walk_reach)
             end = lava.end(position, applied, reach)
             if button == DASH and (lava.intervals(position, end) or not lava.landing_clear(
                     *lava.landing_span(position, applied, planner.LAVA_DASH_DISTANCE))):
@@ -977,7 +1014,7 @@ class Navigator:
                         and not (lava.dash_clear(position, applied, planner.LAVA_DASH_DISTANCE)
                                  and planner.RoomGrid.zones_clear(position, end, lava_escape_zones(obs),
                                                                  escape=True, tight=True))):
-                    escape = (lava.escape(position, COMBAT_GUARD_STEP, zones=lava_escape_zones(obs))
+                    escape = (lava.escape(position, walk_reach, zones=lava_escape_zones(obs))
                               if not dry_start else None)
                     applied, button = escape[1] if escape else 0, IDLE
                     self._route = []

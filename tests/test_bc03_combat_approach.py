@@ -1,4 +1,5 @@
 """Offline regression for the session 059 Asphodel bank stall."""
+from copy import deepcopy
 import json
 import math
 import os
@@ -9,6 +10,7 @@ import pytest
 from agent.env import navigation
 from agent.env.actions import ATTACK, DASH, aim_sector
 from agent.macro import planner
+from agent.env.combat import bank_pulse_reach
 from agent.policy import HeuristicPolicy, UnstickPolicy
 from test_asphodel_crossings import island_grid
 from test_bc05_combat_approach import island_observation, spread_shot
@@ -41,8 +43,8 @@ def test_island_search_survives_target_crossing_grid_cells(monkeypatch):
     assert searches == [(425, 12.5)]
 
 
-@pytest.mark.parametrize("walk_step", [50, 35])
-def test_bc03_crosses_or_defers_the_bank_approach(monkeypatch, walk_step):
+@pytest.mark.parametrize("walk_step", [50, 35, 25, 20])
+def test_bc03_movement_projection_crosses_the_bank_without_stalling(monkeypatch, walk_step):
     monkeypatch.setattr(navigation, "COMBAT_WALK_STEP", walk_step)
     runtime = Path(os.environ.get("HADES_TEST_RUNTIME", planner.GEOMETRY_DIR.parent))
     grid = planner.load("B_Combat03", runtime / "geometry")
@@ -62,27 +64,29 @@ def test_bc03_crosses_or_defers_the_bank_approach(monkeypatch, walk_step):
     assert all(view.intervals(start, (e["x"], e["y"])) for e in initial["enemies"])
 
     policy = UnstickPolicy(HeuristicPolicy())
+    policy.configure_bank_pulses(bank_pulse_reach(1.0))
     navigator = navigation.Navigator({}, {})
     position, facing = start, initial["hero"]["angle"]
     reached = set()
     crossings = 0
     first_crossing = None
-    deferred = {}
-    walked_after_deferral = 0
     walk_clearance = math.inf
     landing_clearance = math.inf
-    for step, row in enumerate(frames[:100], start=1):
-        obs = row["d"]["obs"]
+    idle = idle_run = longest_idle = 0
+    for step in range(1, 301):
+        row = frames[min(step - 1, len(frames) - 1)]
+        obs = deepcopy(row["d"]["obs"])
         obs["hero"].update(x=position[0], y=position[1], angle=facing)
         obs["enemies"] = [enemy for enemy in obs["enemies"] if enemy["id"] not in reached]
         obs["elapsed_frames"] = 2
         action = policy.act(obs)
-        sent = navigator.adjust(action, obs, frame=row["f"], paused=policy.reflex_movement,
-                                approach_pulse=policy.approach_pulse)
+        bank_guard = policy.base.bank_pulse_guard if policy.short_bank_pulse else None
+        sent = navigator.adjust(action, obs, frame=frames[0]["f"] + 2 * step, paused=policy.reflex_movement,
+                                approach_pulse=policy.approach_pulse, bank_guard=bank_guard)
         move, button, aim = map(int, sent)
-        for enemy_key in policy.base._combat_approach._island_failures:
-            deferred.setdefault(enemy_key[0], step)
-        walked_after_deferral += bool(deferred and move and button != DASH)
+        idle += move == button == 0
+        idle_run = idle_run + 1 if move == button == 0 else 0
+        longest_idle = max(longest_idle, idle_run)
         policy.note_applied_movement(move)
         if action[1] != button:
             policy.note_applied_button(button)
@@ -100,7 +104,9 @@ def test_bc03_crosses_or_defers_the_bank_approach(monkeypatch, walk_step):
                     crossings += 1
                     first_crossing = first_crossing or step
             else:
-                end = view.end(position, move, navigation.COMBAT_GUARD_STEP)
+                if bank_guard is not None:
+                    reach = min(reach, bank_guard)
+                end = view.end(position, move, bank_guard or navigation.COMBAT_GUARD_STEP)
                 assert view.terrain_clear(position, end)
                 assert view.walk_clear(position, view.end(position, move, reach), end)
                 walk_clearance = min(walk_clearance, grid.lava_clearance(
@@ -125,14 +131,11 @@ def test_bc03_crosses_or_defers_the_bank_approach(monkeypatch, walk_step):
             if reached == {1000001, 1000004, 1000005}:
                 break
     assert math.isfinite(walk_clearance)
-    print(f"BC03 walk={walk_step}: {first_crossing=}, {crossings=}, {deferred=}, "
-          f"{walked_after_deferral=}, {position=}, {landing_clearance=:.2f}, "
-          f"{walk_clearance=:.2f}, {reached=}")
-    assert min([*deferred.values(), first_crossing or math.inf]) <= 60
-    if not crossings and len(reached) < 3:
-        assert set(deferred) | reached == {1000001, 1000004, 1000005}
-        assert walked_after_deferral > 0
-        assert math.dist(start, position) >= navigation.ISLAND_RETRY_DISTANCE
+    print(f"BC03 walk={walk_step}: {first_crossing=}, {crossings=}, {landing_clearance=:.2f}, "
+          f"{walk_clearance=:.2f}, {reached=}, {step=}, {idle=}, {longest_idle=}")
+    assert idle / step < 0.10 and longest_idle <= 10
+    assert first_crossing is not None and first_crossing <= 60
+    assert reached == {1000001, 1000004, 1000005}
 
 
 def test_island_failure_uses_latest_observed_poses(monkeypatch):
@@ -222,6 +225,8 @@ def test_dry_walk_inside_clearance_margin_can_retreat_but_not_approach():
     assert not view.walk_clear((-60, 0), (-10, 0), (45, 0))
     assert not view.walk_clear((-9, 0), (-9, 50), (-9, 105))
     assert view.walk_clear((-10, 0), (-10, 50), (-10, 105))
+    assert view.walk_clear((-9.9999999, 0), (-10, 0), (-11, 0))
+    assert not view.walk_clear((-0.0000001, 0), (0.0000001, 0), (1, 0))
 
 
 def test_bank_defers_despite_movement_without_a_launch(monkeypatch):
@@ -255,7 +260,8 @@ def test_bank_defers_despite_movement_without_a_launch(monkeypatch):
     assert len(searches) == 1
 
 
-def test_recorded_bc03_replay_bounds_search_holds_and_idle(monkeypatch):
+@pytest.mark.parametrize("timed_pulses", [False, True])
+def test_recorded_bc03_replay_bounds_search_holds_and_idle(monkeypatch, timed_pulses):
     runtime = Path(os.environ.get("HADES_TEST_RUNTIME", planner.GEOMETRY_DIR.parent))
     grid = planner.load("B_Combat03", runtime / "geometry")
     trace = runtime / "analysis" / "bc03-059-obs.jsonl"
@@ -281,17 +287,49 @@ def test_recorded_bc03_replay_bounds_search_holds_and_idle(monkeypatch):
 
     monkeypatch.setattr(navigation.CombatApproach, "move", count_holds)
     policy = UnstickPolicy(HeuristicPolicy())
+    guard = bank_pulse_reach(1.0) if timed_pulses else None
+    policy.configure_bank_pulses(guard)
     navigator = navigation.Navigator({}, {})
     idle = 0
     for frame in frames:
         obs = observations[frame]
         action = policy.act(obs)
         sent = navigator.adjust(action, obs, frame=frame, paused=policy.reflex_movement,
-                                approach_pulse=policy.approach_pulse)
+                                approach_pulse=policy.approach_pulse,
+                                bank_guard=guard if policy.short_bank_pulse else None)
         move, button, _ = map(int, sent)
         policy.note_applied_movement(move)
         if action[1] != button:
             policy.note_applied_button(button)
         idle += move == button == 0
-    print(f"Recorded BC03: {holds} holds and {idle} idle of {len(frames)} decisions")
+    print(f"Recorded BC03 ({timed_pulses=}): {holds} holds and {idle} idle of {len(frames)} decisions")
     assert holds < 180 and idle < 180
+
+
+def test_four_unreachable_enemies_do_not_pull_the_hero_back_to_the_bank(monkeypatch):
+    grid = island_grid(width=450)
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    enemies = [spread_shot(i, x, y) for i, (x, y) in enumerate(
+        [(630, -5), (640, 10), (650, 25), (660, 40)], start=1)]
+    obs = island_observation(-200, enemies, cast_ammo=0)
+    policy = HeuristicPolicy()
+    view = navigation.LavaView(obs, grid)
+    positions = []
+    for _ in range(45):
+        hero = obs["hero"]
+        start = hero["x"], hero["y"]
+        move, button, _ = map(int, policy.act(obs))
+        if move:
+            assert button != DASH
+            end = view.end(start, move, navigation.COMBAT_WALK_STEP)
+            assert view.walk_clear(start, end, view.end(start, move, navigation.COMBAT_GUARD_STEP))
+            rejected = policy._lava_failed_target
+            if rejected is not None:
+                assert math.dist(end, rejected) >= math.dist(start, rejected)
+            hero.update(x=end[0], y=end[1], angle=(move - 1) * 45)
+        positions.append((hero["x"], hero["y"]))
+
+    # The old controller repeatedly returned to x=-10.6 and x=-155.3.
+    assert max(x for x, _ in positions) <= -200
+    assert min(x for x, _ in positions) < -500
+    assert len({(round(x), round(y)) for x, y in positions}) > 20

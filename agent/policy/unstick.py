@@ -93,6 +93,15 @@ class UnstickPolicy:
     def approach_pulse(self) -> bool:
         return bool(getattr(self.base, "approach_pulse", False))
 
+    def configure_bank_pulses(self, guard: float | None) -> None:
+        configure = getattr(self.base, "configure_bank_pulses", None)
+        if configure is not None:
+            configure(guard)
+
+    @property
+    def short_bank_pulse(self) -> bool:
+        return bool(getattr(self.base, "short_bank_pulse", False))
+
     def note_applied_movement(self, movement: int) -> None:
         """The env changed the movement after this wrapper (navigation).
         Progress is then measured along the movement actually sent (review:
