@@ -1,0 +1,212 @@
+"""Visible Asphodel attacks, on synthetic scenes and local live059 frames."""
+import json
+import math
+import os
+from pathlib import Path
+
+import pytest
+
+from agent.env.actions import ATTACK, DASH, IDLE
+from agent.env.navigation import COMBAT_GUARD_STEP, LavaView, lava_escape_zones
+from agent.env.observations import unit_position
+from agent.macro import planner
+from agent.policy.heuristic import HeuristicPolicy
+from test_asphodel_crossings import island_grid
+
+DIVE_POSE = "Enemy_BloodlessGrenadierSelfDestruct_Charge"
+SPREAD_POSE = "EnemyWretchCasterAttackCharge_SpreadShot"
+
+
+def scene(*enemies):
+    return {"room": {"name": "B_Test", "combat": True},
+            "hero": {"x": 0, "y": 0, "hp": 40}, "enemies": list(enemies)}
+
+
+def dive(**fields):
+    return dict({"id": 1, "name": "BloodlessSelfDestruct", "x": -425, "y": 0, "angle": 0,
+                 "windup": {"name": DIVE_POSE, "ago": 0.0}}, **fields)
+
+
+def spread(**fields):
+    return dict({"id": 2, "name": "SpreadShotUnit", "x": -250, "y": 0, "angle": 0,
+                 "windup": {"name": SPREAD_POSE, "ago": 0.24}}, **fields)
+
+
+def test_dive_walks_before_release_and_retains_offset_blast():
+    enemy = dive()
+    obs = scene(enemy)
+    policy = HeuristicPolicy(infer_stalls=False)
+    move, button, _ = policy.act(obs)
+    assert move and button == IDLE
+    blast, = policy._asphodel_zones
+    assert blast.origin == pytest.approx((-275, 0))
+    assert math.dist((0, 0), unit_position(enemy)) > 340
+    end = LavaView.end((0, 0), move, 54)
+    assert blast.clearance(end, end) > blast.clearance((0, 0), (0, 0))
+    enemy.pop("windup")
+    enemy["firedAgo"] = 0.01
+    policy.act(obs)
+    assert len(policy._asphodel_blasts) == 1
+    enemy["firedAgo"] = 0.5
+    obs["elapsed_frames"] = 10
+    policy.act(obs)
+    assert not policy._asphodel_zones
+
+
+def test_dive_preserves_immediate_fuse_escape():
+    enemy = dive(x=-250)
+    obs = scene(enemy)
+    obs["breakables"] = [{"name": "BlastCubeFused", "id": 3, "x": -120, "y": 0,
+                          "fusing": True}]
+    policy = HeuristicPolicy(infer_stalls=False)
+    move, button, _ = policy.act(obs)
+    assert button == DASH
+    near, far = policy._lava_view.landing_span((0, 0), move, policy.config.dash_distance)
+    assert near[0] > 0 and far[0] > near[0]
+
+
+def test_dive_holds_when_walls_block_every_exit(monkeypatch):
+    enemy = dive(x=-210)
+    obs = scene(enemy)
+    policy = HeuristicPolicy(infer_stalls=False)
+    # Synthetic known wall map leaving only a tiny dry, walkable pocket.
+    def rectangle(x1, y1, x2, y2, ident):
+        return {"id": ident, "vertices": [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]}
+
+    grid = planner.RoomGrid({
+        "blocking_polygons": [rectangle(-1000, -1000, 1000, -25, 1),
+                              rectangle(-1000, 25, 1000, 1000, 2),
+                              rectangle(-1000, -25, -25, 25, 3),
+                              rectangle(25, -25, 1000, 25, 4)],
+        "gap_polygons": [], "lava_polygons": [],
+        "anchors": {10: (0, 0)},
+    })
+    obs["doors"] = [{"id": 10, "x": 0, "y": 0}]
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    assert tuple(policy.act(obs)[:2]) == (0, IDLE)
+
+
+def test_fans_keep_separate_release_bearings_and_expire():
+    first = spread()
+    second = spread(id=3, x=0, y=-250, angle=-90)
+    obs = scene(first, second)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    assert any(zone.clearance((0, 0), (0, 0)) < 1 for zone in policy._asphodel_zones)
+    for enemy in (first, second):
+        enemy.pop("windup")
+        enemy["firedAgo"] = 0.02
+    policy.act(obs)
+    assert len(policy._spread_shots) == 2
+    first.update(angle=180, firedAgo=0.12)
+    obs["enemies"] = [first]
+    policy.act(obs)
+    assert [axis for _, axis, _ in policy._spread_shots] == [0, -math.pi / 2]
+    old_lanes = policy._asphodel_zones[:]
+    obs["elapsed_frames"] = 40
+    policy.act(obs)
+    assert policy._asphodel_zones != old_lanes  # the shots have moved away from the muzzle
+    obs["enemies"] = []
+    obs["elapsed_frames"] = 80
+    policy.act(obs)
+    assert not policy._spread_shots
+
+
+def test_safe_island_crossing_can_proceed_while_volley_moves_away(monkeypatch):
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    enemy = spread(x=425, y=12.5, angle=0, windup=None, firedAgo=0.02)
+    obs = scene(enemy)
+    obs["hero"].update(x=-18, y=12.5, castAmmo=0)
+    obs["doors"] = [{"id": 10, "x": 425, "y": 12.5}]
+    policy = HeuristicPolicy(infer_stalls=False)
+    for step in range(30):
+        enemy["firedAgo"] = 0.02 + step * 0.05
+        obs["elapsed_frames"] = 1
+        move, button, _ = policy.act(obs)
+        if button == DASH:
+            assert move == 1 and policy._spread_shots
+            assert policy._lava_view.dash_clear((-18, 12.5), move, policy.config.dash_distance)
+            break
+    else:
+        pytest.fail("the outbound volley blocked a certified crossing")
+
+
+def test_death_lob_survives_source_loss_and_is_cleared_on_room_change():
+    dying = dive(x=-60, hpFrac=0.06, windup=None)
+    shooter = spread(x=-310)
+    obs = scene(dying, shooter)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    obs["enemies"] = [shooter]
+    move, button, _ = policy.act(obs)
+    assert move and button != ATTACK
+    (blast, expires), = policy._asphodel_blasts
+    assert blast.origin == unit_position(dying)
+    policy.act(obs)
+    assert policy._asphodel_blasts == [(blast, expires)]
+    obs["room"]["depth"] = 1
+    policy.act(obs)
+    assert not policy._asphodel_blasts
+
+
+@pytest.fixture(scope="module")
+def frames():
+    runtime = Path(os.environ.get("HADES_TEST_RUNTIME", planner.GEOMETRY_DIR.parent))
+    log = runtime / "logs" / "session059.jsonl"
+    grid = planner.load("B_Combat05", runtime / "geometry")
+    if not log.is_file() or grid is None:
+        pytest.skip("requires live059 observations and B_Combat05 geometry")
+    spans = [(731, 756), (1288, 1313), (42792, 42837), (43340, 43356), (43712, 43729)]
+    observations = {}
+    with log.open() as stream:
+        for line in stream:
+            row = json.loads(line[line.index("{"):])
+            frame = row.get("f", 0)
+            if frame > spans[-1][1]:
+                break
+            if row["k"] == "obs" and any(start <= frame <= end for start, end in spans):
+                observations[frame] = row["d"]["obs"]
+    return grid, observations
+
+
+@pytest.mark.parametrize(("start", "check", "kind"),
+                         [(731, 754, "fan"), (1288, 1311, "fan"),
+                          (42792, 42794, "lob"), (42818, 42820, "lob"),
+                          (43340, 43340, "dive"), (43340, 43356, "release"),
+                          (43712, 43712, "dive")])
+def test_recorded_dry_escape(frames, monkeypatch, start, check, kind):
+    grid, observations = frames
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    policy = HeuristicPolicy(infer_stalls=False)
+    previous = None
+    for frame in range(start, check + 1):
+        if frame in observations:
+            obs = dict(observations[frame], elapsed_frames=frame - previous if previous else 0)
+            move, button, _ = policy.act(obs)
+            previous = frame
+    assert previous == check and move and policy.reflex_movement
+    if kind == "fan":
+        assert policy._spread_shots
+    elif kind == "release":
+        assert policy._asphodel_blasts and not policy._dive_charges
+    elif kind == "lob":
+        assert policy._asphodel_blasts
+        assert all(unit_position(enemy) != policy._asphodel_blasts[0][0].origin
+                   for enemy in obs["enemies"])
+    else:
+        assert policy._dive_charges
+    view = policy._lava_view
+    assert view.grid is grid
+    start = unit_position(obs["hero"])
+    zones = policy._asphodel_zones
+    assert any(zone.clearance(start, start) < 1 for zone in zones)
+    if button == DASH:
+        near, end = view.landing_span(start, move, policy.config.dash_distance)
+        assert view.dash_clear(start, move, policy.config.dash_distance)
+        assert view.landing_clear(near, end)
+    else:
+        end = view.end(start, move, COMBAT_GUARD_STEP)
+        assert view.walk_clear(start, view.end(start, move, 54), end)
+    assert view.terrain_clear(start, end)
+    assert grid.zones_clear(start, end, lava_escape_zones(obs), escape=True, tight=True)
