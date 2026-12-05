@@ -626,14 +626,13 @@ def test_door_walk_closes_in_before_pressing_from_outside_the_use_range(monkeypa
 
 
 @pytest.mark.parametrize("room_name, reward, pressed", [
-    ("A_PostBoss01", "Story", True),       # the live032 stairs
+    ("A_PostBoss01", "Story", False),      # no map to rule out the Well and Pool
     ("A_Boss01", "BiomeExit", True),
     ("A_Combat05", "Boon", False),         # an ordinary door: no far press (review of 0d99100)
 ])
 def test_door_last_resort_press_when_every_approach_ends_short(monkeypatch, room_name, reward, pressed):
-    # Live032 (A_PostBoss01, after Meg): every walk ended 320-394 units from
-    # the stairs' door anchor while "Proceed" showed; nothing was pressed and
-    # the run stood 240 s. A press at 394 left the room.
+    # Live032 observed the stairs accept a press at 394. In a post-boss room
+    # the aligned map is needed to rule out use targets missing from the bridge.
     from agent.macro import driver
     door = {"id": 430000, "x": 0.0, "y": 0.0, "lit": True, "reward": reward}
     macro = Macro(None, None, None)
@@ -651,12 +650,11 @@ def test_door_last_resort_press_when_every_approach_ends_short(monkeypatch, room
 
 
 def test_far_door_press_is_capped_per_visit(monkeypatch):
-    # Review of fa2a05e: the Pool of Purging could take each far press in a
-    # post-boss room and reopen until the shop cap ended the run.
+    # The cap applies to any region exit, including outside post-boss rooms.
     from agent.macro import driver
-    door = {"id": 430000, "x": 0.0, "y": 0.0, "lit": True, "reward": "Story"}
+    door = {"id": 430000, "x": 0.0, "y": 0.0, "lit": True, "reward": "BiomeExit"}
     macro = Macro(None, None, None)
-    macro.obs = lambda: {"room": {"name": "A_PostBoss01", "depth": 15, "biome": "Tartarus"},
+    macro.obs = lambda: {"room": {"name": "A_Boss01", "depth": 15, "biome": "Tartarus"},
                          "doors": [door], "hero": {"x": 394.0, "y": 0.0}}
     monkeypatch.setattr(driver, "choose_door", lambda _: door)
     monkeypatch.setattr(planner, "load", lambda _: None)
