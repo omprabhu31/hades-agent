@@ -163,3 +163,33 @@ def test_alecto_clears_lane_when_charge_is_interrupted(age, replacement):
         obs["enemies"][0]["windup"] = {"kind": "pose", "name": replacement, "ago": 0.01}
     policy.act(obs)
     assert policy._alecto_release is None
+
+
+def test_rage_spacing_covers_later_volleys_and_expires():
+    # session058 109299 and 109327, with two rage hits at 109329.
+    policy = HeuristicPolicy(infer_stalls=False)
+    start = frame((5050.8, 5002.6, 206.6), (5211.9, 4604.9, 255.1),
+                  ("AlectoRageBuild_Start", 0.01))
+    policy.act(start)
+    later = frame((5094.1, 4664.4, 153.4), (5211.9, 4604.9, 255.1))
+    later["elapsed_frames"] = 28
+    escape = policy.act(later)
+    assert policy.reflex_movement
+    assert escape[1] == DASH
+    dx, dy = offset(escape)
+    assert dx < 0 or dy > 0
+
+    # Once the last volley has left the boss, ordinary 058 spacing resumes.
+    later["elapsed_frames"] = 45
+    later["hero"]["angle"] = 27
+    assert policy.act(later)[1] == ATTACK
+
+
+def test_point_blank_escape_releases_sword_without_a_sampled_rage_pose():
+    # session059 80308, two frames before seven overlapping rage bolts hit.
+    obs = frame((5710, 4554.7, 0), (5799.8, 4537.5, 177.6))
+    policy = HeuristicPolicy(infer_stalls=False)
+    action = policy.act(obs)
+    assert offset(action)[0] < 0
+    assert action[1] != ATTACK
+    assert policy.reflex_movement

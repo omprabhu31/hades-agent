@@ -158,6 +158,31 @@ missing from one observation, the shots already fired keep their lanes.
 
 Alecto (`Harpy2`, 4600 HP, enrage multiplies her waits by 0.65) and Tisiphone (`Harpy3`, 5200 HP, speed 850, lasso reach about 1100 into a lunge) use the same stage machine with their own weapons. Build them after Megaera is consistent. Their Extreme Measures HP (4900 and 5600) is not Heat 0.
 
+#### Alecto rage blasts and chase lightning
+
+`AlectoRageBuild_Start` can last for a single bridge sample. The policy keeps
+its 235-unit close-range escape zone for 3.4 game seconds from the start of
+that pose. `WeaponData.lua` gives the rage blast five volleys 0.75 s apart,
+and `EnemyWeapons.sjson` gives each volley ten spokes. The final 0.4 s allows
+the last volley to leave the close-range zone. At the closest overlaps,
+multiple spokes can hit at once. If the policy has an escape heading, it
+releases sword attacks and specials within the rage zone or within 95 units
+of Alecto during ordinary close combat. With no sampled rage pose, the
+existing 120-unit spacing still supplies the escape heading. The shared
+guard still checks traps, fuses and mapped terrain.
+
+Chase lightning accounted for 315 raw damage in five post-058 deaths.
+Both lightning variants use `HarpyLightningAlecto`, which inherits the floor
+ellipse and 0.75 s fuse from `HarpyLightning`. A future response needs the
+centre and elapsed age of every on-screen decal, for both variants, verified
+against the actual appearance and detonation. The policy could then walk
+along the short axis when there is time and use its joint dash check near
+release, including overlapping circles and trap-safe landings. The bridge's
+diagnostic ledger accounted for the ordinary variant's 18 hits but had no
+matching decal around the hero before the enraged variant's 17 hits. The
+export stays diagnostic. The saw departure guard uses its charge pose. Its
+subsequent homing path needs on-screen projectile positions.
+
 ### Bone Hydra
 
 `BossHydra` picks one immortal body (`Scripts/EncounterData.lua:3736`): dart, lava, summoner, slammer or wave. All five have 6000 HP, speed 1500, and the same lunge: 16 damage, reach 229, lunge speed 8000, lead 1.5 s, flash, pose `EnemyHydraLungePreAttack`. The slam projectile is 0 damage. Side heads are 410 HP + 410 armour, two types, and they are not the variant that was chosen as the body. Killing the body wipes the room (`WipeEnemiesOnKill`).
