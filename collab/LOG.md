@@ -412,3 +412,4 @@
 - Hand-back: Esc > Quit > OK by screenshot, quit_game --from-menu, mod/uninstall.sh, RoomManager.lua grep 0, Profile1 shasum OK (6). HID probe (game closed): synthetic cursor moves do not reset HID idle.
 - 2026-12-04 (lead): User said go ahead with next steps (overnight). 055 step-limit rescue delegated to Codex; then a longer PPO cycle and evaluation live in slot 2.
 - 2026-12-04 (lead): 055 merged (703742d) after Grok and Antigravity sign-off; their shared P1 (rescue leaving navigation flags on the env) fixed in 1ac1a3a. Starting live session 055: PPO cycle 2 from ppo-v12b-c1 final.pt, then a speed-1.0 eval.
+- 2026-12-05 (lead): PPO cycle 2 (runs/20261205T000050Z-ppo-v12b-c2, from c1 final.pt, speed 3, seed 3) completed all 100 episodes: 91 cleared, 8 deaths, 1 step_limit (B_Combat03 depth 18, rescued by the heuristic, which then died). Mean damage taken 33.2. Eval eval-ppo-v12b-c2 started (36 episodes, speed 1.0, seed 41).
