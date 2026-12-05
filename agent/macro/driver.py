@@ -91,6 +91,9 @@ DOOR_WALK_RADIUS = 120
 TALK_RADIUS = 60  # talk_to closes to this (live032: no prompt at 118, prompt at 55)
 TALK_RING = 65  # then tries points this far round the character
 TALK_POINTS = 6
+TALK_ESCAPE_DISTANCE = 120.0  # step far enough to replan beyond the contact point
+TALK_ESCAPE_RADIUS = 20.0
+TALK_STALL_DISTANCE = 10.0
 # After a press that did not take the hero through (the run loop calls
 # take_door again in the same visit), only press from within this distance
 # (accepted at 129 in live032), so the route fallbacks run instead of a second
@@ -281,12 +284,12 @@ class Macro:
         return h.get("x"), h.get("y")
 
     def walk_to(self, x: float, y: float, radius: float = 90.0, timeout: float = 10.0,
-                until=None, lava_walk=None, precise=False, abort=None) -> bool:
+                until=None, lava_walk=None, precise=False, abort=None, *, sidestep=True) -> bool:
         """Walk in a straight line (8 directions) until within radius.
 
         If progress stalls (a wall), sidestep with the neighbouring direction
-        for a moment. Returns True when arrived, or as soon as the optional
-        `until(obs)` is true on the frame being acted on (e.g. the target's use
+        for a moment when sidestep is enabled. Returns True when arrived, or
+        as soon as `until(obs)` is true on the frame being acted on (e.g. the target's use
         prompt is on screen, which can happen well outside `radius` for large
         characters such as Cerberus).
         An optional `abort(obs)` ends the walk unsuccessfully from a fresh
@@ -654,6 +657,8 @@ class Macro:
                     # The stall wait and the sidestep are game time, as the inputs are
                     # (review: at speed 3 a 0.3 s sidestep was 0.9 s of walking).
                     if time.monotonic() - stall_t > (0.8 if near else 0.4) / max(1.0, seen["speed"]):
+                        if not sidestep:
+                            return False
                         pot = blocking_pot(obs, hx, hy, x, y)
                         if pot is not None and not self._past_walk_stop():  # no swing after a shop deadline
                             self.c.apply(Action(aim=self._aim_towards(hx, hy, pot["x"], pot["y"])))
@@ -852,7 +857,9 @@ class Macro:
         from 55 units on his far side the prompt showed. So: close in until
         his own prompt is drawn, else try points round him, resuming at the
         next untried point on a later call (review of beb7cce: a 12 s budget
-        could skip the only usable side on every retry). Interact is pressed
+        could skip the only usable side on every retry). A stationary
+        A_Story01 approach also tries a short step away from its heading
+        before replanning (live055). Interact is pressed
         only while his prompt shows, and only a dialogue counts (review: a
         press beside Bouldy or a well opened the wrong screen)."""
         deadline = time.monotonic() + timeout
@@ -883,32 +890,46 @@ class Macro:
             screens = self.obs().get("screens") or ()
             return bool(screens) and "Dialog" not in screens
 
-        def approach(px, py, radius, cap) -> None:
+        visit = self._geometry_visit(self.obs())
+
+        def move(px, py, radius, cap):
             # Each leg is capped: a blocked walk would otherwise spend the
             # whole budget (the straight approach stops at his boulder).
             left = min(cap, deadline - time.monotonic())
-            if left <= 0 or overlay():
-                return
+            if left <= 0 or overlay() or self._geometry_visit(self.obs()) != visit:
+                return False
             # A point the planner refused from an earlier position may route
             # from here (review of eb1a2a5: the per-visit failure memory
             # blacklisted the only usable ring point).
             self.__dict__.setdefault("_geometry_failures", set()).discard(
-                (self._geometry_visit(self.obs()), px, py))
+                (visit, px, py))
             # The planner's walk avoids lava, pits and traps where a map
             # exists (review: ring legs used only walk_to's trap guard).
             leg_end = time.monotonic() + left
-            if self._walk_geometry(px, py, radius, leg_end, until=stop) is None:
-                left = leg_end - time.monotonic()  # what the planner left of the cap (Claude review)
-                if overlay() or left <= 0:
-                    return
-                self.walk_to(px, py, radius=radius, timeout=left, until=stop)
+            reached = self._walk_geometry(px, py, radius, leg_end, until=stop)
+            if reached is not None:
+                return reached
+            left = leg_end - time.monotonic()  # what the planner left of the cap (Claude review)
+            return left > 0 and not overlay() and self.walk_to(px, py, radius=radius, timeout=left, until=stop)
+
+        def approach(px, py, radius, cap):
+            start = self.hero_xy()
+            if move(px, py, radius, cap) or visit[0] != "A_Story01":
+                return
+            obs = self.obs()
+            here = self._obs_xy(obs)
+            if (None in start or None in here or math.dist(start, here) >= TALK_STALL_DISTANCE
+                    or stop(obs) or time.monotonic() >= deadline):
+                return
+            if self._escape_story_stall(here, (px, py), visit, deadline, stop):
+                move(px, py, radius, cap)
 
         if press():
             return True
         if overlay():
             return False
         rings = self.__dict__.setdefault("_talk_rings", {})
-        key = self._geometry_visit(self.obs()), npc_id
+        key = visit, npc_id
         if key not in rings:  # the straight approach once per visit; retries go round him
             approach(x, y, TALK_RADIUS, 4.0)
             if press():
@@ -933,6 +954,47 @@ class Macro:
                 rings[key][1] = index
                 return False
         return dialogue()
+
+    def _escape_story_stall(self, here, target, visit, deadline, stop):
+        """Change the first walking heading when the fence defeats a planned leg."""
+        obs = self.obs()
+        grid, mirror = self._geometry_view(obs)
+        if grid is None:
+            return False
+        # The 055 fence pose was free in the raster. Several planned routes
+        # would start with the same up-left input. Try a different heading on floor
+        # the local geometry allows, then use the observed pose to replan.
+        direct = world_dir_to_movement(target[0] - here[0], target[1] - here[1])
+        points = ring_points(*here, *target, radius=TALK_ESCAPE_DISTANCE, count=len(_SECTORS))
+        start = planner.transform(here, mirror)
+
+        def interrupted(current):
+            return (stop(current) or self._geometry_visit(current) != visit
+                    or (current.get("room") or {}).get("combat")
+                    or (current.get("hero") or {}).get("dead"))
+
+        for point in points:
+            left = deadline - time.monotonic()
+            obs = self.obs()
+            if left <= 0 or interrupted(obs):
+                break
+            heading = world_dir_to_movement(point[0] - here[0], point[1] - here[1])
+            if heading == direct:
+                continue
+            end = planner.transform(point, mirror)
+            zones = planner.transform_zones(planner.live_zones(obs), mirror)
+            if not (grid.terrain_step_clear(start, end)
+                    and grid.zones_clear(start, end, zones, escape=True)):
+                continue
+            self.walk_to(*point, radius=TALK_ESCAPE_RADIUS, timeout=min(0.8, left),
+                         until=interrupted, sidestep=False)
+            obs = self.obs()
+            now = self._obs_xy(obs)
+            if interrupted(obs) or None in now:
+                break
+            if math.dist(now, here) >= TALK_STALL_DISTANCE:
+                return True
+        return False
 
     def _known_landing(self, hx: float, hy: float, x: float, y: float) -> bool:
         """The dash's landing (250-400 along the line) is floor the hero has
