@@ -8,6 +8,7 @@ import time
 from agent.input.timing import wait as _spin_wait
 
 from agent.input import Action
+from agent.input.controller import InputStopped
 
 from . import planner, walkgraph
 from .rules import _SECTORS, boon_decision, choose_door, forced_choice, door_score, detour_points, door_route, ui_to_window, \
@@ -2006,21 +2007,82 @@ class Macro:
             target = x, y
             route = grid.plan(start, target, radius, zones, allow_dash=False, approach=True, door=True, tight=True,
                               goal_ok=self._boat_goal(obs, door, mirror))
-            candidate = door, planner.transform(target, mirror), radius
             if route is not None:
-                return candidate
+                return door, planner.transform(target, mirror), radius, False
         walking = None
         for door in boats:
             x, y, radius = grid.boat_interactions[door["id"]]
             route = grid.plan(start, (x, y), radius, zones, allow_dash=False, approach=True,
                               door=True, tight=True, lava_crossing=True, goal_ok=self._boat_goal(obs, door, mirror))
             if route is not None:
-                candidate = door, planner.transform((x, y), mirror), radius
+                candidate = door, planner.transform((x, y), mirror), radius, True
                 if not any(leg.lava_walk for leg in route):
                     return candidate
                 if walking is None:
                     walking = candidate
         return walking
+
+    def _walk_boat(self, target, radius, deadline, goal_ok, *, crossing):
+        return self._walk_at_crossing_speed(
+            lambda until: self._walk_geometry(*target, radius, until, door=True, boat=True, goal_ok=goal_ok),
+            deadline, slow=crossing or self._lava_room())
+
+    def _lava_room(self) -> bool:
+        # Any planned walk in a mapped lava room may replan into a magma
+        # crossing (Antigravity review 057: dry boat routes and the legacy
+        # door fallback both plan with lava_crossing).
+        grid, _ = self._geometry_view(self.obs())
+        return bool(grid is not None and grid.lava_ids)
+
+    def _walk_at_crossing_speed(self, walk, deadline, *, slow):
+        """Run walk(until) at 1x when slow and the run is faster.
+
+        At training speed even a minimum pulse can reach the magma ahead
+        of a safe takeoff. Approach the bank at 1x so the same guard can
+        admit shorter movements, and restore the speed before interacting."""
+        speed = self._snapshot()[2] if slow else None
+        if speed is None or speed <= 1.0:
+            return walk(deadline)
+        speed_timeout = 1.0
+        self._ensure_safe()
+        # Reserve the restore's acknowledgement, and give the slow-down a
+        # whole timeout too: the bridge polls every 0.05 s (review 057).
+        walk_deadline = deadline - speed_timeout
+        if walk_deadline - time.monotonic() < speed_timeout:
+            return False
+        try:
+            self._set_speed(1.0, speed_timeout)
+        except InputStopped:
+            raise
+        except (TimeoutError, OSError, RuntimeError):
+            # The game may have slowed without an acknowledgement.
+            self._restore_speed(speed, speed_timeout)
+            return False
+        try:
+            reached = walk(walk_deadline)
+        except BaseException:
+            self._restore_speed(speed, speed_timeout)
+            raise
+        # Not unwinding: a STOP or override during this acknowledgement ends
+        # the crossing before any boat press (Grok review 057).
+        self._restore_speed(speed, speed_timeout, check_stop=self._ensure_safe)
+        return reached
+
+    def _set_speed(self, value, timeout):
+        # LogTailBridge (the live runner's bridge) only has command(); STOP and
+        # a human override still end the wait (review 057).
+        return self.bridge.command("speed", value=value, timeout=timeout, check_stop=self._ensure_safe)
+
+    def _restore_speed(self, speed, timeout, check_stop=None):
+        """Best effort: never replace the exception being unwound (an
+        interruption pause or STOP); 1x is the safe side for a failed restore.
+        With check_stop, a STOP or override still propagates."""
+        try:
+            self.bridge.command("speed", value=speed, timeout=timeout, check_stop=check_stop)
+        except InputStopped:
+            raise
+        except Exception as error:
+            print("could not restore speed", speed, "after a boat crossing:", error, flush=True)
 
     def take_door(self, budget: float | None = None, before_press=None) -> dict | None:
         """Walk to the chosen lit door and use it, within `budget` seconds
@@ -2080,7 +2142,7 @@ class Macro:
             return door
 
         if boat is not None:
-            _, target, radius = boat
+            _, target, radius, crossing = boat
             _, mirror = self._geometry_view(obs)
             goal_ok = self._boat_goal(obs, door, mirror)
             # Leave part of the caller's budget for the legacy approaches
@@ -2088,8 +2150,7 @@ class Macro:
             limit = left(20.0)
             if deadline is not None:
                 limit = min(limit, max(0.0, left(math.inf) - 0.25))
-            if limit > 0 and self._walk_geometry(*target, radius, time.monotonic() + limit,
-                                                 door=True, boat=True, goal_ok=goal_ok):
+            if limit > 0 and self._walk_boat(target, radius, time.monotonic() + limit, goal_ok, crossing=crossing):
                 current = self.obs()
                 if dry(current):
                     mapped = planner.transform(self._obs_xy(current), mirror)
@@ -2102,8 +2163,10 @@ class Macro:
         # existing interaction range so a dry bank is a valid destination.
         room_name = (self.obs().get("room") or {}).get("name") or ""
         approach_radius = 240 if room_name.startswith("B_") and not retry else DOOR_WALK_RADIUS
-        if not (limit > 0 and self._walk_geometry(door["x"], door["y"], approach_radius,
-                                                 time.monotonic() + limit, door=True, boat=known_boat)):
+        if not (limit > 0 and self._walk_at_crossing_speed(
+                lambda until: self._walk_geometry(door["x"], door["y"], approach_radius, until,
+                                                  door=True, boat=known_boat),
+                time.monotonic() + limit, slow=self._lava_room())):
             walk(door["x"], door["y"], DOOR_WALK_RADIUS, 10)
         # Only in Tartarus: these fallbacks rely on known gap landings.
         dashes = DOOR_DASHES if (self.obs().get("room") or {}).get("biome") == "Tartarus" else 0
