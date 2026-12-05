@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: STANDBY (2026-12-05 12:00 UTC: live session 059 ENDED: game quit through its menus, mod uninstalled, Profile1 verified. 059 and 060 verified live; open: B_Combat03 step_limit stall, Alecto 0/5, B_Combat05 deaths. See collab/STATUS.md top line; next live session needs the user's go-ahead)
+Status: STANDBY (2026-12-05: 062 B_Combat03 stall merged (5bada69), not yet tested live; no game running, mod uninstalled. Open: live check of 062, Alecto 0/5, B_Combat05 deaths. See collab/STATUS.md top line; next live session and any push need the user's go-ahead)
 Owner: Grok (fallback lead)
 
 ## Goal
