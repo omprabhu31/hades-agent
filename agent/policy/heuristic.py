@@ -75,7 +75,13 @@ _BOMBERS = {"BloodlessGrenadier", _ELITE_BOMBER}
 # The splitter's eight staggered rays can persist for the last 0.25 s
 # interval times seven plus the inherited 2.5 s TotalFuse.
 _SPLITTER_WINDOW = 4.25
-_SPLITTER_REANCHOR = 0.3
+# In live058b the ray source was rooted through each logged launch; generic
+# fragment fire could arrive while it was walking or from the same pose.
+_SPLITTER_SETTLED_STEP = 15.0
+_SPLITTER_REPOSITION_STEP = 45.0
+_SPLITTER_ROOTED_WINDOW = 3.75
+_SPLITTER_REFIRE_QUIET = 1.5
+_SPLITTER_SAME_AXIS = math.radians(2)
 _DECISION_GAME_SECONDS = 0.1
 # A bridge frame is one wait(Interval) in mod/AgentBridge.lua: 0.05 s by
 # default, but each wait ends on the first render frame after it (live032:
@@ -425,6 +431,13 @@ class _TimedRangedZone:
     age: float
 
 
+@dataclass
+class _SplitterVolley:
+    zone: _RangedZone
+    axis: float
+    elapsed: float
+
+
 def _meg_lunge_zone(origin, axis):
     """Meg's offset lunge box as a symmetric lane around a shifted line."""
     forward = math.cos(axis), -math.sin(axis)
@@ -580,9 +593,12 @@ class HeuristicPolicy:
         self._lob_zones: list[tuple[tuple, _RangedZone, float]] = []
         self._ranged_walk_check = None
         self._ranged_terrain_unknown = False
+        self._splitter_only_guard = False
         self._gap_veto = None
         self.ranged_guard_only = False
-        self._splitter_cues: dict[tuple, list[_TimedRangedZone]] = {}
+        self._splitter_samples: dict[tuple, tuple] = {}
+        self._splitter_anchors: dict[tuple, tuple] = {}
+        self._splitter_cues: dict[tuple, list[_SplitterVolley]] = {}
         self._ranged_walk = False
         self._beam_from: tuple | None = None
         self._beam_fire_escape = False
@@ -632,6 +648,9 @@ class HeuristicPolicy:
             self._bomber_samples.clear()
             self._bomber_ranges.clear()
             self._cluster_launches.clear()
+            self._splitter_samples.clear()
+            self._splitter_anchors.clear()
+            self._splitter_cues.clear()
         elapsed = raw_obs.get("elapsed_frames")
         framed = type(elapsed) is int and elapsed >= 0
         if framed:
@@ -643,6 +662,7 @@ class HeuristicPolicy:
                 self._decision_steps.append(seconds)
         else:
             seconds = _DECISION_GAME_SECONDS
+        self._frame_delta_seconds = seconds
         self._game_now += seconds
         steps = sorted(self._decision_steps)
         self._decision_seconds = (max(_DECISION_GAME_SECONDS, steps[(len(steps) - 1) // 2]) if steps
@@ -681,10 +701,9 @@ class HeuristicPolicy:
             self.frame_seconds = min(high, max(low, sum(age for age, _ in runs) / frames))
 
     def movement_allowed(self, move: int) -> bool:
-        """Whether a wrapper (Unstick) may send this movement instead: false
-        for a step into a mapped pit while the ranged guard ignores wall
-        clearance (review of 9c88ed2)."""
-        return self._gap_veto is None or bool(self._gap_veto(move))
+        """Check the current hazard vetoes before a wrapper substitutes a walk."""
+        return ((self._gap_veto is None or self._gap_veto(move))
+                and (self._ranged_walk_check is None or self._ranged_walk_check(move)))
 
     def _observe_motion(self, obs, position):
         if (not self.infer_stalls or position is None or self._previous_position is None
@@ -812,6 +831,7 @@ class HeuristicPolicy:
         self.approach_pulse = False
         self._ranged_walk_check = None
         self._ranged_terrain_unknown = False
+        self._splitter_only_guard = False
         self._gap_veto = None
         self._lava_view = None
         self._lava_ranged = ()
@@ -855,17 +875,21 @@ class HeuristicPolicy:
                 self._orbit_move = movement  # likewise for the orbit round Meg (review)
         if self._lava_view is not None and not self._leaving_lava:
             movement, button = self._guard_lava(raw_obs, position, movement, button, check_walk)
-        if self._stall_origin is not None:
+        splitter_hold = self._splitter_only_guard and not movement and not self.reflex_movement
+        if self._stall_origin is not None and not splitter_hold:
             movement, button = self._recover_movement(raw_obs, position, movement, button, aim, check_walk)
             self.reflex_movement = True  # keep the vetted recovery heading through the wrappers
         if button == ATTACK and (self._alecto_under_lightning or (
                 position is not None and any(zone.clearance(position, position) <= _LOB_BLAST_RADIUS / zone.margin
                                              for _, zone, _ in self._lob_zones))):
             button = IDLE
-        self._ranged_walk_check = None
+        # Keep the check for Unstick's cached escape even when navigation is
+        # free to run and the base policy has chosen to hold the safe gap.
+        self._ranged_walk_check = check_walk if splitter_hold else None
         # Unstick and the live navigator must retain the checked action.
         self.ranged_guard_only = (
             check_walk is not None and not self._ranged_terrain_unknown and not self.reflex_movement
+            and (bool(movement) or not self._splitter_only_guard)
         )
         self.reflex_movement |= self.ranged_guard_only
         if self._following_approach:
@@ -1694,6 +1718,7 @@ class HeuristicPolicy:
         """Track visible poses and generic fire cues independently of movement."""
         charges, witch_ages, bolts, clusters, splitters = {}, {}, {}, {}, {}
         bomber_samples, bomber_ranges, lob_poses = {}, {}, {}
+        splitter_samples, splitter_anchors = {}, {}
         threats, release_dash = [], False
         self._lob_zones = [(key, zone, expires) for key, zone, expires in self._lob_zones
                            if self._game_now < expires - 1e-6]
@@ -1791,30 +1816,47 @@ class HeuristicPolicy:
                     clusters[key] = launch
                     threats.append(_RangedZone(launch, _CLUSTER_CLEARANCE, y_scale=_CLUSTER_Y_SCALE))
             elif name == _DOOMSTONE and distance <= _SPLITTER_REACH and enemy.get("angle") is not None:
+                axis = math.radians(enemy["angle"])
+                previous_age, previous_origin = self._splitter_samples.get(key, (math.inf, origin))
+                splitter_samples[key] = age, origin
+                anchor = self._splitter_anchors.get(key)
                 patterns = self._splitter_cues.get(key, [])
-                latest = patterns[-1] if patterns else None
-                fresh = age <= 0.15 and (latest is None or age < latest.age)
-                if latest is not None:
-                    # After the bridge's fire age expires, use the decision floor.
-                    interval = (age - latest.age if math.isfinite(age) and age > latest.age
-                                else _DECISION_GAME_SECONDS)
+                if patterns:
+                    interval = (age - previous_age if math.isfinite(age) and age > previous_age
+                                else self._frame_delta_seconds)
                     for cue in patterns:
                         cue.elapsed += interval
-                        cue.age = age
-                patterns = [cue for cue in patterns if cue.elapsed <= _SPLITTER_WINDOW + 1e-6]
-                # Fragment spawns share the cue. Suppress near-duplicates,
-                # retaining any older spoke pattern for its own lifetime.
-                if fresh and (not patterns or latest.elapsed > _SPLITTER_REANCHOR + 1e-6
-                              or math.dist(origin, latest.zone.origin) > COMBAT_GUARD_STEP):
-                    axis = math.radians(enemy["angle"])
+                patterns = [cue for cue in patterns if cue.elapsed <= _SPLITTER_WINDOW + 1e-6
+                            and (cue.elapsed >= _SPLITTER_ROOTED_WINDOW
+                                 or math.dist(origin, cue.zone.origin) <= _SPLITTER_REPOSITION_STEP
+                                 or abs(math.remainder(axis - cue.axis, math.tau)) <= _SPLITTER_SAME_AXIS)]
+                # Generic fire resets also arrive during movement and repeatedly
+                # from the same pose. A ray volley starts from settled ground.
+                # Keep the original expiry for repeat cues from that pose.
+                # An early walk and turn discredits a moving or pre-shot cue.
+                # Retain the tail of a full volley after the source moves.
+                same_pose = (anchor is not None
+                             and math.dist(origin, anchor[0]) <= _SPLITTER_SETTLED_STEP
+                             and abs(math.remainder(axis - anchor[1], math.pi / 4)) <= _SPLITTER_SAME_AXIS)
+                # A same-pose reset can be a new volley after a quiet interval.
+                # Require the old volley to expire so fragment resets cannot
+                # stack or refresh a guard from the same position and axis.
+                quiet_refire = not patterns and previous_age >= _SPLITTER_REFIRE_QUIET
+                if (age <= 0.15 and age < previous_age
+                        and math.dist(origin, previous_origin) <= _SPLITTER_SETTLED_STEP
+                        and (not same_pose or quiet_refire)):
                     angles = [axis + index * math.pi / 4 for index in range(4)]
                     normals = tuple((math.sin(angle), math.cos(angle)) for angle in angles)
-                    patterns.append(_TimedRangedZone(_RangedZone(origin, _SPLITTER_CLEARANCE, normals), age, age))
+                    patterns.append(_SplitterVolley(_RangedZone(origin, _SPLITTER_CLEARANCE, normals), axis, age))
+                    anchor = origin, axis
+                if anchor is not None:
+                    splitter_anchors[key] = anchor
                 if patterns:
                     splitters[key] = patterns
                     threats.extend(cue.zone for cue in patterns)
         self._witch_charges, self._witch_ages, self._witch_bolts = charges, witch_ages, bolts
         self._cluster_launches, self._splitter_cues = clusters, splitters
+        self._splitter_samples, self._splitter_anchors = splitter_samples, splitter_anchors
         self._bomber_samples, self._bomber_ranges = bomber_samples, bomber_ranges
         self._lob_pose_elapsed = lob_poses
         # When the same attacker moves on to a cluster, give its fresh
@@ -2077,6 +2119,9 @@ class HeuristicPolicy:
 
         lob_only = not self._cluster_launches and len(threats) == len(self._lob_zones)
         bomber = next((row for row in targets if row[3].get("name") in _BOMBERS), None) if lob_only else None
+        stone = next((row for row in targets if row[3].get("name") == _DOOMSTONE), None)
+        stone_only = stone is not None and len(threats) == sum(map(len, self._splitter_cues.values()))
+        self._splitter_only_guard = stone_only and not exposed
 
         def escape_dash(*, prefer_away=False, allow_equal=False, close_to=None, require_in_range=False):
             if self._dash_wait or self._previous_button == DASH:
@@ -2175,18 +2220,24 @@ class HeuristicPolicy:
                 if walks:
                     self.reflex_movement = self._ranged_walk = True
                     return max(walks)[1], button if button != DASH else IDLE, preferred_aim
-            if bomber is not None and bomber[0] > self.config.attack_range:
-                dest = unit_position(bomber[3])
+            approach = stone if stone_only else bomber
+            if approach is not None and approach[0] > self.config.attack_range:
+                dest = unit_position(approach[3])
                 walks = [(math.dist(endpoint(choice, walk_stride), dest), choice)
                          for choice in moves if walk_clear(choice)]
                 if walks:
                     remaining, choice = min(walks)
-                    if remaining < bomber[0]:
+                    if remaining < approach[0]:
                         self.reflex_movement = self._ranged_walk = True
-                        return choice, IDLE, preferred_aim
+                        approach_aim = aim_sector(_bearing(approach, facing)) if stone_only else preferred_aim
+                        return choice, IDLE, approach_aim
+                if stone_only and attack is None:
+                    dash = escape_dash(close_to=dest, require_in_range=True)
+                    if dash is not None:
+                        return dash
 
         # Aim from the current position if the route would enter a live zone.
-        self.reflex_movement = self._ranged_walk = True
+        self.reflex_movement = self._ranged_walk = not self._splitter_only_guard
         if attack is not None and self._attack_cooldown == 0:
             return 0, ATTACK, attack
         return 0, IDLE, preferred_aim
@@ -2586,9 +2637,12 @@ class HeuristicPolicy:
         # Live 2026-11-27 the first Meg fight dealt 1634 damage in 66 s but
         # took Meg (4400 HP) only from 1.00 to 0.83: the kill order sent the
         # sword after the summoned Thugs and Witches across the arena.
-        bosses = [row for row in targets if row[3].get("boss")]
-        close_adds = [row for row in targets if not row[3].get("boss") and row[0] <= _ADD_CLEAR_RANGE]
-        if bosses and not close_adds:
+        doomstone = next((row for row in targets if row[3].get("name") == _DOOMSTONE), None)
+        # The live bridge does not always mark the named Doomstone as a boss.
+        bosses = [doomstone] if doomstone else [row for row in targets if row[3].get("boss")]
+        add_range = config.attack_range if doomstone else _ADD_CLEAR_RANGE
+        close_adds = [row for row in targets if row not in bosses and row[0] <= add_range]
+        if bosses and (not close_adds or (doomstone and doomstone[0] <= config.attack_range)):
             target = bosses[0]
         elif bosses:
             target = min(close_adds, key=_target_priority)
@@ -2605,7 +2659,7 @@ class HeuristicPolicy:
             fired_ago = enemy.get("firedAgo")
             # In a boss room an add beyond the add range is not worth the
             # walk away from the boss, even to punish (review).
-            in_reach = row[0] <= (_ADD_CLEAR_RANGE if bosses and not enemy.get("boss") else 360)
+            in_reach = row[0] <= (add_range if bosses and row not in bosses else 360)
             if ((enemy.get("id"), enemy.get("name")) == self._recovery_target
                     and fired_ago is not None and 0.25 <= fired_ago <= 0.6 and in_reach
                     and not enemy.get("windup")):

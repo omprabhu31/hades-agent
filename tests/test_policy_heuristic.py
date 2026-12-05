@@ -1783,6 +1783,50 @@ def test_elite_witch_escape_swings_at_faced_target():
     assert button == ATTACK
 
 
+def test_doomstone_repeat_fire_cues_expire_and_leave_an_opening():
+    obs = scene((400, 0))
+    stone = obs["enemies"][0]
+    stone.update(id=1, name="HeavyRangedSplitterMiniboss", angle=0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    reflexes = []
+    attacks = 0
+    for tick in range(100):
+        # The bridge gives fragments and rays the same generic fire cue.
+        stone["firedAgo"] = (tick % 9) / 10
+        move, button, _ = policy.act(obs)
+        reflexes.append(policy.reflex_movement)
+        attacks += button == ATTACK
+        if tick in (20, 40):
+            assert move in (2, 3, 4, 6, 7, 8)  # step off the horizontal spoke
+        if tick >= 43:
+            _apply_ranged_move(obs, (move, button, 0))
+    assert all(reflexes[:43])
+    assert not any(reflexes[43:])
+    assert obs["hero"]["x"] >= stone["x"] - policy.config.attack_range
+    assert attacks > 0
+
+    # The stone turns and starts another volley. Put the hero on its first
+    # spoke, outside sword range, to check that the new cue can still step off.
+    angle = math.radians(22.5)
+    obs["hero"].update(x=stone["x"] + 400 * math.cos(angle),
+                       y=stone["y"] - 400 * math.sin(angle), angle=202.5)
+    stone["firedAgo"] = 0.2
+    policy.act(obs)
+    stone.update(angle=22.5, firedAgo=0)
+    move, _, _ = policy.act(obs)
+    assert move and policy.reflex_movement
+    _apply_ranged_move(obs, (move, IDLE, 0))
+    assert _stone_clearance(obs) > 20
+
+
+def test_prefers_unmarked_doomstone_to_a_distant_split_stone():
+    obs = scene((420, 0), (0, -380))
+    stone, fragment = obs["enemies"]
+    stone.update(id=1, name="HeavyRangedSplitterMiniboss", boss=False)
+    fragment.update(id=2, name="HeavyRangedSplitterFragment")
+    assert tuple(HeuristicPolicy().act(obs)) == (1, IDLE, 0)
+
+
 def test_doomstone_reanchors_when_a_real_volley_arrives_during_a_held_pattern():
     obs = scene((-205, -125), facing=153)
     stone = obs["enemies"][0]
@@ -1814,6 +1858,134 @@ def test_doomstone_aims_on_the_spot_when_the_turn_would_cross_a_spoke():
     # Once the observed hero faces the target, use the safe swing.
     obs["hero"]["angle"] = 135
     assert tuple(policy.act(obs)) == (0, ATTACK, 3)
+
+
+def test_doomstone_safe_hold_vetoes_an_armed_unstick_escape():
+    obs = scene((-204, -125))
+    obs["enemies"][0].update(id=1, name="HeavyRangedSplitterMiniboss", angle=0, firedAgo=0)
+    base = HeuristicPolicy(infer_stalls=False)
+    policy = UnstickPolicy(base)
+    # A southward escape was armed before the volley. Its next step crosses
+    # the south-east diagonal spoke, even though the current gap is safe.
+    policy._escape = 3
+    policy._escape_move = 7
+    assert _stone_clearance(obs) >= 50
+    assert tuple(policy.act(obs)) == (0, IDLE, 3)
+    assert policy._escape == 0
+    assert not policy.reflex_movement
+
+
+def test_doomstone_safe_hold_survives_combat_stall_recovery():
+    obs = scene((0, 650))
+    obs["room"] = {"name": "TestRoom", "combat": True}
+    policy = HeuristicPolicy()
+    for _ in range(10):
+        assert policy.act(obs)[0] == 7
+    obs["enemies"] = scene((-204, -125))["enemies"]
+    obs["enemies"][0].update(id=1, name="HeavyRangedSplitterMiniboss", angle=0, firedAgo=0)
+    assert policy.act(obs)[0] == 0
+    assert policy._stall_origin is not None
+    assert not policy.reflex_movement
+
+
+def test_doomstone_ignores_a_moving_reset_and_guards_a_settled_release():
+    obs = scene((400, 0))
+    stone = obs["enemies"][0]
+    stone.update(id=1, name="HeavyRangedSplitterMiniboss", angle=0, firedAgo=0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    assert policy._splitter_cues
+    stone["firedAgo"] = 0.1
+    policy.act(obs)
+
+    stone.update(x=560, angle=45, firedAgo=0)
+    assert tuple(policy.act(obs)) == (1, IDLE, 0)
+    stone["firedAgo"] = 0.1
+    assert tuple(policy.act(obs)) == (1, IDLE, 0)
+    assert not policy._splitter_cues
+
+    stone["firedAgo"] = 0
+    move, _, _ = policy.act(obs)
+    assert move and policy.reflex_movement
+    _apply_ranged_move(obs, (move, IDLE, 0))
+    assert _stone_clearance(obs) > 20
+
+
+@pytest.mark.parametrize(("tick", "shift", "turn", "keep"), [
+    (12, 60, 10, False),
+    (12, 60, 0, True),
+    (12, 0, 10, True),
+    (38, 60, 10, True),
+])
+def test_doomstone_early_walk_and_turn_expiry_preserves_the_tail(tick, shift, turn, keep):
+    obs = scene((400, 0))
+    stone = obs["enemies"][0]
+    stone.update(id=1, name="HeavyRangedSplitterMiniboss", angle=0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    for step in range(tick):
+        stone["firedAgo"] = step / 10 if step <= 20 else None
+        policy.act(obs)
+    assert policy._splitter_cues
+
+    stone.update(x=stone["x"] + shift, angle=turn, firedAgo=tick / 10 if tick <= 20 else None)
+    policy.act(obs)
+    assert bool(policy._splitter_cues) is keep
+    for _ in range(43 - tick):
+        stone["firedAgo"] = None
+        policy.act(obs)
+    assert not policy._splitter_cues
+
+
+def test_doomstone_can_refire_from_same_pose_after_a_quiet_interval():
+    obs = scene((400, 0))
+    stone = obs["enemies"][0]
+    stone.update(id=1, name="HeavyRangedSplitterMiniboss", angle=0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(52):
+        stone["firedAgo"] = (tick % 9 if tick < 36 else tick - 36) / 10
+        policy.act(obs)
+    assert not policy._splitter_cues
+
+    stone.update(angle=45, firedAgo=0)
+    move, _, _ = policy.act(obs)
+    assert move and policy.reflex_movement
+    _apply_ranged_move(obs, (move, IDLE, 0))
+    assert _stone_clearance(obs) > 20
+
+
+def test_doomstone_uses_a_checked_walk_when_the_direct_approach_crosses_a_spoke():
+    obs = scene((240, -330))
+    stone = obs["enemies"][0]
+    stone.update(id=1, name="HeavyRangedSplitterMiniboss", angle=20)
+    policy = HeuristicPolicy(infer_stalls=False)
+    assert policy.act(obs)[0] == 2
+
+    stone["firedAgo"] = 0
+    move, button, _ = policy.act(obs)
+    assert (move, button) == (3, IDLE)
+    assert policy.reflex_movement
+    _apply_ranged_move(obs, (move, button, 0))
+    assert _stone_clearance(obs) >= 50
+    assert math.dist((obs["hero"]["x"], obs["hero"]["y"]), (stone["x"], stone["y"])) < math.hypot(240, 330)
+
+
+def test_doomstone_dashes_into_sword_range_when_the_only_approach_walk_crosses_a_spoke():
+    obs = scene((690, 60))
+    stone = obs["enemies"][0]
+    stone.update(id=1, name="HeavyRangedSplitterMiniboss", angle=33, firedAgo=0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    launch_stone = stone.copy()
+    stone.update(x=100, y=-330, firedAgo=0.1)
+    # Model failed movement in the other headings while the old ray guard
+    # remains active. North crosses a spoke on foot but lands in a safe gap.
+    policy._failed_moves = set(range(1, 9)) - {3}
+    action = policy.act(obs)
+    assert tuple(action[:2]) == (3, DASH)
+    assert policy.reflex_movement
+    _apply_ranged_move(obs, action)
+    assert _stone_clearance({**obs, "enemies": [launch_stone]}) >= 50
+    assert math.dist((obs["hero"]["x"], obs["hero"]["y"]), (stone["x"], stone["y"])) <= policy.config.attack_range
 
 
 def test_doomstone_damage_breaks_out_of_a_believed_safe_gap():
