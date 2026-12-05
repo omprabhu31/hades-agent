@@ -46,3 +46,24 @@ May edit: `agent/policy/heuristic.py`, `agent/env/navigation.py`, `agent/macro/p
 - The BC03 replay with projected movement issues a guarded crossing and reaches valid swings on all three recorded targets. The test retires each target at the first valid swing to exercise all three approaches. The synthetic test checks that a sliced search can finish while an enemy crosses grid cells. Both existing BC05 no-ammo crossing cases now pass without an expected-failure marker.
 - `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` passed with 1,077 passed and 37 skipped. With `HADES_TEST_RUNTIME` set to the main checkout's ignored runtime, 1,098 passed and 16 skipped. `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.
 - Open: independent review and live validation of pulse travel, combat reactions and room clearance. The replay models movement and valid attacks. No game, save, mod, run or runtime files were changed.
+
+### Fix round 1
+
+- P1: island approach walks now require the full hero-radius lava clearance along each 105-unit guard segment, including the pulses in the bank search and ordinary waypoint steering. The cast and existing hazard escape paths retain their behaviour. Both room replays check each issued walk for full clearance and still check the entire landing interval for any dash.
+- P2: island failures cache the hero and target poses at exhaustion, including at the hold cap. The separate exact-coordinate failure cache now applies only to non-island searches. A regression test moves both poses during the search, then moves the target across the original retry threshold and verifies it does not restart.
+- P2: bank search depth now follows the observed stride within a fixed world-distance budget. If no launch is found and local steering would revisit a recent pose, the approach can defer that target. A synthetic test requires ten 35-unit pulses.
+- P3: a far-bank observation with a dry connection to the nominal landing consumes the crossed leg. A synthetic test checks both an unchanged pose after issuing the dash and a short landing 225 units away. Removed the unused launch-radius expression.
+
+Projected replay results with the full guard:
+
+| Replay | Dash launches | Landing clearance | Minimum walk clearance | Targets reached |
+| --- | ---: | --- | ---: | --- |
+| B_Combat03, 50-unit walk | 0 | N/A | 20.46 | 0 of 3 |
+| B_Combat03, 35-unit walk | 0 | N/A | 21.75 | 0 of 3 |
+| B_Combat05, zero ammo | 0 | N/A | 20.24 | Northern enemy out of range |
+| B_Combat05, zero ammo plus western enemy | 0 | N/A | 20.24 | Northern enemy out of range |
+
+The four variants reach the expected-failure branch only after the replay executes and checks the issued walks. The strict guard removes the routes that previously reached the launch positions. A separate bounded offline probe also found no valid crossing launch from the sampled nearby poses using full-clearance guard segments. The real-room crossing and target-reach requirements remain open. Live pulse travel and combat reactions remain unverified.
+
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` gave 1,080 passed and 38 skipped. With `HADES_TEST_RUNTIME` set to the main checkout's runtime, it gave 1,098 passed, 16 skipped and the four expected failures above.
+- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.

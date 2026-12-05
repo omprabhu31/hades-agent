@@ -436,8 +436,19 @@ class CombatApproach:
 
         if self._legs:
             previous = planner.transform(self._last_move[0], mirror) if self._last_move else start
-            while self._legs and _segment_distance(
-                    self._legs[0].point, previous, start) <= planner.WAYPOINT_RADIUS:
+            while self._legs:
+                leg = self._legs[0]
+                arrived = _segment_distance(leg.point, previous, start) <= planner.WAYPOINT_RADIUS
+                # A short dash can clear the channel without reaching the
+                # nominal landing. Continue from the observed far bank.
+                crossed = (island and leg.takeoff is not None and not leg.static_gap
+                           and any(grid.lava_intervals(leg.takeoff, start))
+                           and grid.terrain_step_clear(start, leg.point)
+                           and grid.lava_clearance(start, leg.point, planner.HERO_RADIUS)
+                           >= planner.HERO_RADIUS
+                           and grid.zones_clear(start, leg.point, zones, escape=True, tight=True))
+                if not (arrived or crossed):
+                    break
                 self._legs = self._legs[1:]
             if self._legs:
                 waypoint = self._legs[0].takeoff or self._legs[0].point
@@ -511,11 +522,11 @@ class CombatApproach:
             if legs is None:
                 self.no_route = True
                 if island:
-                    self._island_failures[enemy_key] = origin, destination, strike_range, zones
+                    self._island_failures[enemy_key] = start, goal, strike_range, zones
                 # A reverse search tests the latest hero position. Its
                 # exhaustion only describes the cached endpoints if the
                 # hero is still at the origin used to define the bounds.
-                if not reverse or start == origin:
+                if not island and (not reverse or start == origin):
                     if len(self._failed_plans) == MAX_FAILED_SEARCHES:
                         del self._failed_plans[next(iter(self._failed_plans))]
                     self._failed_plans[failure_key] = None
@@ -537,15 +548,18 @@ class CombatApproach:
         if mirror is not None:
             directions = tuple((-dx, dy) for dx, dy in directions)
 
-        def safe_steps(point, *, lava_view=None):
+        # Island approaches use full lava clearance over the guard segment.
+        # Preserve outward escape when already inside a combat hazard.
+        bank_view = LavaView(obs, grid, mirror) if island and not inside_zone else None
+
+        def safe_steps(point):
             for sector, (dx, dy) in enumerate(directions):
                 if inside_zone and sector in self._escape_failed:
                     continue
                 end = point[0] + dx * COMBAT_GUARD_STEP, point[1] + dy * COMBAT_GUARD_STEP
-                # At a takeoff, keep the whole pulse dry even when it runs
-                # alongside the clearance band used by the walking raster.
-                if (grid.terrain_step_clear(point, end, include_lava=lava_view is None)
-                        and (lava_view is None or not lava_view.intervals(
+                # Bank pulses require full clearance over the guard segment.
+                if (grid.terrain_step_clear(point, end, include_lava=bank_view is None)
+                        and (bank_view is None or bank_view.landing_clear(
                             planner.transform(point, mirror), planner.transform(end, mirror)))
                         and grid.zones_clear(
                             point, end, zones, escape=True, tight=True)):
@@ -564,23 +578,24 @@ class CombatApproach:
 
         # A full walk pulse can overshoot the bank. Try the first crossing
         # from the actual pose, even if nearby walk waypoints remain.
-        launch_radius = COMBAT_WALK_STEP if island else planner.DASH_RADIUS
+        launch_radius = 2 * COMBAT_GUARD_STEP if island else planner.DASH_RADIUS
+        bank_blocked = False
         for index, leg in enumerate(self._legs):
             takeoff = leg.takeoff
             if takeoff is None:
                 continue
-            if math.dist(start, takeoff) > (2 * COMBAT_GUARD_STEP if island else launch_radius):
+            if math.dist(start, takeoff) > launch_radius:
                 break
             origin, landing = (planner.transform(point, mirror) for point in (takeoff, leg.point))
             move = min(range(1, AIM_SECTORS + 1),
                        key=lambda choice: math.dist(LavaView.end(origin, choice, planner.LAVA_DASH_DISTANCE),
                                                     landing))
-            bank_view = LavaView(obs, grid, mirror)
+            crossing_view = bank_view or LavaView(obs, grid, mirror)
             def can_launch(point):
                 world = planner.transform(point, mirror)
-                _, far = bank_view.landing_span(world, move, planner.LAVA_DASH_DISTANCE)
-                actual = planner.transform(bank_view.end(world, move, planner.LAVA_DASH_DISTANCE), mirror)
-                return (bank_view.dash_clear(world, move, planner.LAVA_DASH_DISTANCE)
+                _, far = crossing_view.landing_span(world, move, planner.LAVA_DASH_DISTANCE)
+                actual = planner.transform(crossing_view.end(world, move, planner.LAVA_DASH_DISTANCE), mirror)
+                return (crossing_view.dash_clear(world, move, planner.LAVA_DASH_DISTANCE)
                         and grid.zones_clear(point, planner.transform(far, mirror), zones,
                                              escape=True, tight=True)
                         and grid.terrain_step_clear(actual, leg.point)
@@ -592,10 +607,11 @@ class CombatApproach:
                 self._legs = self._legs[index:]
                 return move, DASH
             if island and not leg.lava_walk:
-                pulse = self._bank_pulse(start, takeoff, lambda point: safe_steps(point, lava_view=bank_view),
-                                        can_launch)
+                pulse = self._bank_pulse(start, takeoff, stride, launch_radius,
+                                        safe_steps, can_launch)
                 if pulse is not None:
                     return pulse
+                bank_blocked = True
             break
         leg = self._legs[0]
         waypoint = leg.takeoff or leg.point
@@ -648,23 +664,29 @@ class CombatApproach:
                 visits = sum(math.dist(nominal, seen) < STALL_UNITS for seen in trail)
                 if not narrow or sector != reverse or len(steps) != 1 or visits >= 2:
                     return self._fallback()
+        if bank_blocked and revisits(next(end for end, candidate in steps if candidate == sector)):
+            self._island_failures[enemy_key] = start, goal, strike_range, zones
+            self.no_route = True
+            return self._fallback()
         self._legs = self._legs[skip:]
         return sector + 1
 
     @staticmethod
-    def _bank_pulse(start, takeoff, safe_steps, can_launch):
+    def _bank_pulse(start, takeoff, stride, launch_radius, safe_steps, can_launch):
         """Find a short sequence of guarded pulses to a usable takeoff pose."""
+        # Bound the detour in world units so slowed steps get more turns.
+        max_depth = math.ceil(2 * launch_radius / stride)
         queue = deque((point, sector + 1, 1) for point, sector in safe_steps(start))
         seen = {tuple(round(c / 10) for c in start)}
         while queue and len(seen) <= 512:
             point, first, depth = queue.popleft()
             key = tuple(round(c / 10) for c in point)
-            if key in seen or math.dist(point, takeoff) > 2 * COMBAT_GUARD_STEP:
+            if key in seen or math.dist(point, takeoff) > launch_radius:
                 continue
             seen.add(key)
             if can_launch(point):
                 return first
-            if depth < 8:
+            if depth < max_depth:
                 queue.extend((end, first, depth + 1) for end, _ in safe_steps(point))
         return None
 

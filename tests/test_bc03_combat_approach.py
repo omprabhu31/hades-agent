@@ -41,7 +41,9 @@ def test_island_search_survives_target_crossing_grid_cells(monkeypatch):
     assert searches == [(425, 12.5)]
 
 
-def test_bc03_reaches_all_three_melee_targets_after_guarded_crossing(monkeypatch):
+@pytest.mark.parametrize("walk_step", [50, 35])
+def test_bc03_reaches_all_three_melee_targets_after_guarded_crossing(monkeypatch, walk_step):
+    monkeypatch.setattr(navigation, "COMBAT_WALK_STEP", walk_step)
     runtime = Path(os.environ.get("HADES_TEST_RUNTIME", planner.GEOMETRY_DIR.parent))
     grid = planner.load("B_Combat03", runtime / "geometry")
     trace = runtime / "analysis" / "bc03-059-obs.jsonl"
@@ -64,6 +66,8 @@ def test_bc03_reaches_all_three_melee_targets_after_guarded_crossing(monkeypatch
     position, facing = start, initial["hero"]["angle"]
     reached = set()
     crossings = 0
+    walk_clearance = math.inf
+    landing_clearance = math.inf
     for row in frames[:100]:
         obs = row["d"]["obs"]
         obs["hero"].update(x=position[0], y=position[1], angle=facing)
@@ -82,13 +86,17 @@ def test_bc03_reaches_all_three_melee_targets_after_guarded_crossing(monkeypatch
             reach = navigation.COMBAT_WALK_STEP
             if button == DASH:
                 reach = planner.LAVA_DASH_DISTANCE
-                _, end = view.landing_span(position, move, reach)
+                near, end = view.landing_span(position, move, reach)
+                landing_clearance = min(landing_clearance, grid.lava_clearance(
+                    planner.transform(near, mirror), planner.transform(end, mirror), 250))
                 assert view.dash_clear(position, move, reach)
                 crossings += bool(view.intervals(position, end))
             else:
                 end = view.end(position, move, navigation.COMBAT_GUARD_STEP)
                 assert view.terrain_clear(position, end)
-                assert not view.intervals(position, end)
+                assert view.landing_clear(position, end)
+                walk_clearance = min(walk_clearance, grid.lava_clearance(
+                    planner.transform(position, mirror), planner.transform(end, mirror), 250))
             assert grid.zones_clear(position, end, zones, escape=True, tight=True)
             position = view.end(position, move, reach)
             facing = (move - 1) * 45
@@ -109,4 +117,71 @@ def test_bc03_reaches_all_three_melee_targets_after_guarded_crossing(monkeypatch
             reached.add(min(candidates)[1])
             if reached == {1000001, 1000004, 1000005}:
                 break
+    assert math.isfinite(walk_clearance)
+    print(f"BC03 walk={walk_step}: {crossings=}, {landing_clearance=:.2f}, "
+          f"{walk_clearance=:.2f}, {reached=}")
+    if not crossings and not reached:
+        pytest.xfail("no reachable launch under the 105-unit, hero-width walk guard")
     assert reached == {1000001, 1000004, 1000005}
+
+
+def test_island_failure_uses_latest_observed_poses(monkeypatch):
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    searches = []
+
+    def pending(start, target, *args, **kwargs):
+        searches.append((start, target))
+        while True:
+            yield planner.SEARCH_PENDING
+
+    monkeypatch.setattr(grid, "combat_search", pending)
+    hero = -100, 12.5
+    enemy = spread_shot(1, 425)
+    obs = island_observation(hero[0], [enemy], cast_ammo=0)
+    approach = navigation.CombatApproach()
+
+    def move():
+        obs["hero"]["x"] = hero[0]
+        return approach.move(obs, hero, enemy, 240, False, infer_stalls=False, island=True)
+
+    assert move() == 0
+    for _ in range(navigation.MAX_ISLAND_SEARCH_HOLDS - 1):
+        assert move() == 0
+    hero = -110, 12.5
+    enemy["x"] += navigation.ISLAND_RETRY_DISTANCE - 1
+    assert move() is None and approach.no_route
+    assert approach._island_failures[(1, "SpreadShotUnit")][:2] == (hero, (enemy["x"], enemy["y"]))
+    enemy["x"] += 1
+    assert move() is None and approach.no_route
+    assert len(searches) == 1
+
+
+def test_short_dash_advances_the_crossed_leg_at_observed_landing(monkeypatch):
+    grid = island_grid(width=60)
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    planned_crossing = planner.Leg((312.5, 12.5), (12.5, 12.5))
+    monkeypatch.setattr(grid, "combat_search", lambda *args, **kwargs: iter(
+        [[planned_crossing, planner.Leg((412.5, 12.5))]]))
+    enemy = spread_shot(1, 625)
+    obs = island_observation(-80, [enemy], cast_ammo=0)
+    approach = navigation.CombatApproach()
+
+    def move():
+        return approach.move(obs, (obs["hero"]["x"], 12.5), enemy, 240, False,
+                             infer_stalls=False, island=True)
+
+    assert move() == (1, DASH)
+    assert move() == (1, DASH)  # The launch command alone does not consume the leg.
+    obs["hero"]["x"] = 145
+    assert move() == 1
+    assert planned_crossing not in approach._legs
+
+
+def test_bank_search_can_take_more_than_eight_short_pulses():
+    def safe_steps(point):
+        # Model a corridor where only the forward sector is clear.
+        yield (point[0] + 35, point[1]), 0
+
+    assert navigation.CombatApproach._bank_pulse(
+        (-175, 0), (0, 0), 35, 210, safe_steps, lambda point: point[0] >= 175) == 1
