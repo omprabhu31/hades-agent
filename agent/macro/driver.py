@@ -2023,12 +2023,26 @@ class Macro:
         return walking
 
     def _walk_boat(self, target, radius, deadline, goal_ok, *, crossing):
-        # At training speed even a minimum pulse can reach the magma ahead
-        # of a safe takeoff. Approach the bank at 1x so the same guard can
-        # admit shorter movements, and restore the speed before interacting.
-        speed = self._snapshot()[2] if crossing else None
+        return self._walk_at_crossing_speed(
+            lambda until: self._walk_geometry(*target, radius, until, door=True, boat=True, goal_ok=goal_ok),
+            deadline, slow=crossing or self._lava_room())
+
+    def _lava_room(self) -> bool:
+        # Any planned walk in a mapped lava room may replan into a magma
+        # crossing (Antigravity review 057: dry boat routes and the legacy
+        # door fallback both plan with lava_crossing).
+        grid, _ = self._geometry_view(self.obs())
+        return bool(grid is not None and grid.lava_ids)
+
+    def _walk_at_crossing_speed(self, walk, deadline, *, slow):
+        """Run walk(until) at 1x when slow and the run is faster.
+
+        At training speed even a minimum pulse can reach the magma ahead
+        of a safe takeoff. Approach the bank at 1x so the same guard can
+        admit shorter movements, and restore the speed before interacting."""
+        speed = self._snapshot()[2] if slow else None
         if speed is None or speed <= 1.0:
-            return self._walk_geometry(*target, radius, deadline, door=True, boat=True, goal_ok=goal_ok)
+            return walk(deadline)
         speed_timeout = 1.0
         self._ensure_safe()
         # Reserve the restore's acknowledgement, and give the slow-down a
@@ -2045,7 +2059,7 @@ class Macro:
             self._restore_speed(speed, speed_timeout)
             return False
         try:
-            reached = self._walk_geometry(*target, radius, walk_deadline, door=True, boat=True, goal_ok=goal_ok)
+            reached = walk(walk_deadline)
         except BaseException:
             self._restore_speed(speed, speed_timeout)
             raise
@@ -2149,8 +2163,10 @@ class Macro:
         # existing interaction range so a dry bank is a valid destination.
         room_name = (self.obs().get("room") or {}).get("name") or ""
         approach_radius = 240 if room_name.startswith("B_") and not retry else DOOR_WALK_RADIUS
-        if not (limit > 0 and self._walk_geometry(door["x"], door["y"], approach_radius,
-                                                 time.monotonic() + limit, door=True, boat=known_boat)):
+        if not (limit > 0 and self._walk_at_crossing_speed(
+                lambda until: self._walk_geometry(door["x"], door["y"], approach_radius, until,
+                                                  door=True, boat=known_boat),
+                time.monotonic() + limit, slow=self._lava_room())):
             walk(door["x"], door["y"], DOOR_WALK_RADIUS, 10)
         # Only in Tartarus: these fallbacks rely on known gap landings.
         dashes = DOOR_DASHES if (self.obs().get("room") or {}).get("biome") == "Tartarus" else 0

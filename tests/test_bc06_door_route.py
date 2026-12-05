@@ -183,3 +183,24 @@ def test_stop_during_restore_ends_the_crossing_before_a_press(monkeypatch):
     monkeypatch.setattr(macro, "_walk_geometry", lambda *a, **k: True)
     with pytest.raises(InputStopped):
         macro._walk_boat((75, 0), 10, 10.0, None, crossing=True)
+
+
+def test_dry_boat_route_in_a_lava_room_also_walks_at_1x(monkeypatch):
+    macro, state = _plate_world(monkeypatch, speed=3, rate=1500, captures_every=1 / 60,
+                                transport=0.034, plate=(0, 0), traps=False)
+    calls = []
+
+    def command(cmd, timeout=10.0, *, check_stop=None, value=None):
+        calls.append(value)
+        state["speed"] = value
+        return {}
+
+    def walk(*args, **kwargs):
+        assert state["speed"] == 1.0  # a replan may cross magma
+        return True
+
+    macro.bridge.command = command
+    monkeypatch.setattr(macro, "_lava_room", lambda: True)
+    monkeypatch.setattr(macro, "_walk_geometry", walk)
+    assert macro._walk_boat((75, 0), 10, 10.0, None, crossing=False)
+    assert calls == [1.0, 3.0]
