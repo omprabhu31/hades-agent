@@ -58,3 +58,25 @@ Keeping the old stationary reflex flag with the rest of the fix gives 1,738/2,14
 Verification: `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` gave 1,051 passed and 19 skipped. `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` were clean. Both added regressions fail on the baseline source.
 
 Open: fixed-position replay preserves the old path, and movement projection does not simulate kills or HP loss. A live run is needed for clear time, damage and whether the stone ever repeats exactly the same firing pose without a quiet gap in the generic cue. The existing bridge cannot reliably distinguish such a release from continued fragment spawns.
+
+### Fix round 1
+
+- **Unstick and stall recovery.** A stationary hold in a safe Doomstone gap keeps the current walk check available to `movement_allowed()`. Unstick cancels a cached escape if that heading crosses a spoke. The base policy also preserves the hold through its own stall recovery. The hold leaves the reflex flag clear.
+- **Same-pose refire.** A settled near-zero reset can now rearm a volley once the old pattern has expired and the prior generic cue is at least 1.5 s old, still within the bridge's 2.0 s memory. A reset while the old pattern is live or during the usual rapid fragment cues leaves the previous expiry in place.
+- **Moving cues and expiry.** Retained moving-source rejection and the early walk-and-turn rule. In episode 41, all 31 onsets identified by matching the first shot's age in the full-frame ledger stayed within 25 units of the launch pose through the next 74 bridge frames. A generic reset observed in motion can belong to a fragment even when the stone settles on the next sample. An isolated translation or turn keeps the guard conservatively, and a combined relocation before 3.75 s discredits the inferred onset. A volley reaching 3.75 s retains its tail through 4.25 s. The rule can miss a real release sampled in motion or a genuine early relocation with live owner-attached rays. Episode 41 provides no such example.
+- **Tests.** Covered the cached Unstick escape, internal stall hold, same-pose refire after a finite age, mid-window step-off, moving-source rejection followed by a settled release, early walk-and-turn expiry and late tail, and guarded walk and dash approaches. The Unstick, stall hold and same-pose refire regressions all fail against the `818addb` policy source.
+
+Episode 41 used the same 2,145 action frames and room geometry as the original report. The override count below includes changed headings whose 54-unit projected walk enters a 50-unit inferred spoke from a clear starting point. The replay also checked the 105-unit guard stride and got the same counts. Using the separate shot-ledger ray model with staggered timings, the 54-unit walk endpoints went from clear to exposed on 5 changed headings before and zero after with stall inference off. The ledger was used only for scoring.
+
+| Policy | Stall inference | Reflex/navigation pause | Attack presses | Unstick overrides into inferred spokes |
+| --- | --- | ---: | ---: | ---: |
+| Main `6795654` | Off | 2,039/2,145 (95.1%) | 132 | 0 |
+| Before `818addb` | Off | 967/2,145 (45.1%) | 126 | 13 |
+| Fix round 1 | Off | 967/2,145 (45.1%) | 126 | 0 |
+| Main `6795654` | On | 2,039/2,145 (95.1%) | 132 | 0 |
+| Before `818addb` | On | 632/2,145 (29.5%) | 162 | 0 |
+| Fix round 1 | On | 548/2,145 (25.5%) | 162 | 0 |
+
+Verification passed with 1,061 tests and 19 skips using `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests`. `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` were clean.
+
+Open: live clear time and damage still need validation. A genuine same-pose volley after a shorter quiet period can still look identical to a fragment spawn in the available observations.

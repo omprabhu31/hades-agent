@@ -80,6 +80,7 @@ _SPLITTER_WINDOW = 4.25
 _SPLITTER_SETTLED_STEP = 15.0
 _SPLITTER_REPOSITION_STEP = 45.0
 _SPLITTER_ROOTED_WINDOW = 3.75
+_SPLITTER_REFIRE_QUIET = 1.5
 _SPLITTER_SAME_AXIS = math.radians(2)
 _DECISION_GAME_SECONDS = 0.1
 # A bridge frame is one wait(Interval) in mod/AgentBridge.lua: 0.05 s by
@@ -700,10 +701,9 @@ class HeuristicPolicy:
             self.frame_seconds = min(high, max(low, sum(age for age, _ in runs) / frames))
 
     def movement_allowed(self, move: int) -> bool:
-        """Whether a wrapper (Unstick) may send this movement instead: false
-        for a step into a mapped pit while the ranged guard ignores wall
-        clearance (review of 9c88ed2)."""
-        return self._gap_veto is None or bool(self._gap_veto(move))
+        """Check the current hazard vetoes before a wrapper substitutes a walk."""
+        return ((self._gap_veto is None or self._gap_veto(move))
+                and (self._ranged_walk_check is None or self._ranged_walk_check(move)))
 
     def _observe_motion(self, obs, position):
         if (not self.infer_stalls or position is None or self._previous_position is None
@@ -875,14 +875,17 @@ class HeuristicPolicy:
                 self._orbit_move = movement  # likewise for the orbit round Meg (review)
         if self._lava_view is not None and not self._leaving_lava:
             movement, button = self._guard_lava(raw_obs, position, movement, button, check_walk)
-        if self._stall_origin is not None:
+        splitter_hold = self._splitter_only_guard and not movement and not self.reflex_movement
+        if self._stall_origin is not None and not splitter_hold:
             movement, button = self._recover_movement(raw_obs, position, movement, button, aim, check_walk)
             self.reflex_movement = True  # keep the vetted recovery heading through the wrappers
         if button == ATTACK and (self._alecto_under_lightning or (
                 position is not None and any(zone.clearance(position, position) <= _LOB_BLAST_RADIUS / zone.margin
                                              for _, zone, _ in self._lob_zones))):
             button = IDLE
-        self._ranged_walk_check = None
+        # Keep the check for Unstick's cached escape even when navigation is
+        # free to run and the base policy has chosen to hold the safe gap.
+        self._ranged_walk_check = check_walk if splitter_hold else None
         # Unstick and the live navigator must retain the checked action.
         self.ranged_guard_only = (
             check_walk is not None and not self._ranged_terrain_unknown and not self.reflex_movement
@@ -1835,9 +1838,13 @@ class HeuristicPolicy:
                 same_pose = (anchor is not None
                              and math.dist(origin, anchor[0]) <= _SPLITTER_SETTLED_STEP
                              and abs(math.remainder(axis - anchor[1], math.pi / 4)) <= _SPLITTER_SAME_AXIS)
+                # A same-pose reset can be a new volley after a quiet interval.
+                # Require the old volley to expire so fragment resets cannot
+                # stack or refresh a guard from the same position and axis.
+                quiet_refire = not patterns and previous_age >= _SPLITTER_REFIRE_QUIET
                 if (age <= 0.15 and age < previous_age
                         and math.dist(origin, previous_origin) <= _SPLITTER_SETTLED_STEP
-                        and (not same_pose or (not patterns and not math.isfinite(previous_age)))):
+                        and (not same_pose or quiet_refire)):
                     angles = [axis + index * math.pi / 4 for index in range(4)]
                     normals = tuple((math.sin(angle), math.cos(angle)) for angle in angles)
                     patterns.append(_SplitterVolley(_RangedZone(origin, _SPLITTER_CLEARANCE, normals), axis, age))
