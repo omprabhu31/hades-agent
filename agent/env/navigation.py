@@ -276,6 +276,7 @@ COMBAT_WALK_STEP = 50.0  # nominal travel before an observed walking pulse
 COMBAT_PLAN_EXPANSIONS = 384
 MAX_PENDING_SEARCHES = 4
 MAX_SEARCH_HOLDS = 3
+MAX_ISLAND_SEARCH_HOLDS = 64  # budget for dry exhaustion and the subsequent dash search
 MAX_FAILED_SEARCHES = 32
 
 
@@ -284,6 +285,7 @@ class CombatApproach:
 
     def __init__(self) -> None:
         self._view = None
+        self.no_route = False
         self._failure_context = None
         self._failed_plans = {}
         self._pending_plans = {}
@@ -326,7 +328,8 @@ class CombatApproach:
         self._view = visit, grid, alignment
         return self._view
 
-    def move(self, obs, position, enemy, attack_range, can_cast, *, infer_stalls):
+    def move(self, obs, position, enemy, attack_range, can_cast, *, infer_stalls, cast_range=0, island=False):
+        self.no_route = False
         room = obs.get("room") or {}
         target = (enemy["x"], enemy["y"])
         distance = math.dist(position, target)
@@ -372,13 +375,14 @@ class CombatApproach:
             self.interrupt()
             return None
 
-        route_key = route_context, enemy_key, goal, zones
-        reach = max(attack_range * 0.75, attack_range - COMBAT_WALK_STEP)
+        strike_range = max(attack_range, cast_range)
+        reach = max(strike_range * 0.75, strike_range - COMBAT_WALK_STEP)
+        route_key = route_context, enemy_key, goal, zones, strike_range
         if self._legs and route_key != self._route_key:
             endpoint = self._legs[-1].point
             points = [start, *(leg.point for leg in self._legs)]
-            old_enemy, _, old_zones = self._route_key[1:]
-            if (enemy_key != old_enemy or math.dist(endpoint, goal) > attack_range
+            old_enemy, _, old_zones, _ = self._route_key[1:]
+            if (enemy_key != old_enemy or math.dist(endpoint, goal) > strike_range
                     or not grid.attack_clear(endpoint, goal)
                     or (zones != old_zones and any(
                         not grid.zones_clear(a, b, zones, escape=i == 0, tight=True)
@@ -443,6 +447,7 @@ class CombatApproach:
                 # Exact-edge and raster-only searches have separate failure keys.
                 failure_key = start, goal, search_context, bool(zones)
                 if failure_key in self._failed_plans:
+                    self.no_route = True
                     return None
                 self._pending_plans.pop(plan_key, None)
                 if len(self._pending_plans) == MAX_PENDING_SEARCHES:
@@ -456,13 +461,15 @@ class CombatApproach:
             _, failure_key, _, _ = pending
             origin, destination = failure_key[:2]
             if legs is planner.SEARCH_PENDING:
-                if self._search_holds < MAX_SEARCH_HOLDS:
+                hold_limit = MAX_ISLAND_SEARCH_HOLDS if island else MAX_SEARCH_HOLDS
+                if self._search_holds < hold_limit:
                     self._search_holds += 1
                     self._paused_stride = stride
                     return 0
                 return None
             del self._pending_plans[plan_key]
             if legs is None:
+                self.no_route = True
                 # A reverse search tests the latest hero position. Its
                 # exhaustion only describes the cached endpoints if the
                 # hero is still at the origin used to define the bounds.
@@ -472,7 +479,7 @@ class CombatApproach:
                     self._failed_plans[failure_key] = None
                 return None
             if not legs or (goal != destination and (
-                    math.dist(legs[-1].point, goal) > attack_range
+                    math.dist(legs[-1].point, goal) > strike_range
                     or not grid.attack_clear(legs[-1].point, goal))):
                 return None
             if (reverse or start != origin) and not can_join(legs[0].takeoff or legs[0].point):
@@ -594,6 +601,9 @@ class CombatApproach:
         # The remaining legs are identical at both poses, so their lengths
         # cancel. Use the current waypoint even on a detour away from the enemy.
         return math.dist(before, waypoint) - math.dist(after, waypoint)
+
+    def following(self, enemy):
+        return bool(self._legs and self._route_key[1] == (enemy.get("id"), enemy.get("name")))
 
     def _fallback(self):
         self._legs = ()
