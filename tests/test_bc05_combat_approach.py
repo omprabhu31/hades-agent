@@ -338,3 +338,37 @@ def test_island_failure_record_lapses_when_reachability_can_change(monkeypatch):
     enemy["x"] = 425 - navigation.ISLAND_RETRY_DISTANCE - 1
     approach.move(obs, (-100, 12.5), enemy, 240, False, infer_stalls=False, island=True)
     assert len(searches) == count + 1  # enemy relocated
+
+
+def test_island_failure_record_lapses_when_a_recorded_hazard_clears(monkeypatch):
+    # Grok and Antigravity reviews of 0153227: a broken pot must allow a fresh
+    # search at the failed pose; an added pot must not.
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    monkeypatch.setattr(navigation, "MAX_ISLAND_SEARCH_HOLDS", 1)
+    searches = []
+
+    def pending(*args, **kwargs):
+        searches.append(args)
+        while True:
+            yield planner.SEARCH_PENDING
+
+    monkeypatch.setattr(grid, "combat_search", pending)
+    enemy = spread_shot(1, 425)
+    pot = {"id": 7, "name": "BreakablePot", "x": 60, "y": 12.5}
+    obs = island_observation(-100, [enemy], breakables=[pot])
+    approach = navigation.CombatApproach()
+
+    def move():
+        return approach.move(obs, (-100, 12.5), enemy, 240, False, infer_stalls=False, island=True)
+
+    while move() == 0:
+        pass
+    assert approach._island_failures[(1, "SpreadShotUnit")][3], "the pot should be a recorded zone"
+    count = len(searches)
+    obs["breakables"] = [pot, {"id": 8, "name": "BreakablePot", "x": 120, "y": 12.5}]
+    move()
+    assert len(searches) == count  # an added hazard keeps the record
+    obs["breakables"] = []
+    move()
+    assert len(searches) == count + 1  # the recorded pot broke
