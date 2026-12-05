@@ -128,6 +128,9 @@ _LOB_APPROACH_RANGE = 600.0  # close under the charge and save the dash for rele
 _LOB_BLAST_RADIUS = 280.0
 _LOB_CLEARANCE = 315.0
 _LOB_WINDOW = 1.25
+# live059's cue gap lasts one bridge frame, about 0.05 s. The release
+# observation follows within two frames (up to 0.11 s from the last pose).
+_ASPHODEL_CUE_GRACE = 0.12
 _DIVE_CHARGE = "Enemy_BloodlessGrenadierSelfDestruct_Charge"
 _DIVE_UNITS = {"BloodlessSelfDestruct", "BloodlessSelfDestructElite"}
 _DIVE_BARREL = 150.0
@@ -136,7 +139,7 @@ _DIVE_RADIUS = 380.0  # 340 plus hero clearance; widen Y during the tracking cha
 _DEATH_LOB_RADIUS = 240.0
 _DEATH_LOB_WINDOW = 0.95  # 0.05 delay + 2 * 1300 / 3500 flight, padded for sampling
 _SPREAD_CHARGE = "EnemyWretchCasterAttackCharge_SpreadShot"
-_SPREAD_CHARGE_TIME = 0.25
+_SPREAD_CHARGE_TIMES = {"SpreadShotUnit": 0.25, "SpreadShotUnitElite": 0.5}
 _SPREAD_BARREL = 70.0
 _SPREAD_SPEED = 450.0
 _SPREAD_RANGE = 1600.0
@@ -620,9 +623,10 @@ class HeuristicPolicy:
         self._bomber_samples: dict[tuple, tuple[float, tuple[float, float], float]] = {}
         self._bomber_ranges: dict[tuple, list[tuple[float, float]]] = {}
         self._lob_pose_elapsed: dict[tuple, float] = {}
-        self._dive_charges: set = set()
+        self._dive_charges: dict[tuple, tuple[float, float]] = {}
         self._death_lob_sources: dict = {}
         self._asphodel_blasts: list[tuple[_RangedZone, float]] = []
+        self._spread_charges: dict[tuple, tuple[float, float, tuple[float, float], float]] = {}
         self._spread_ages: dict = {}
         self._spread_shots: list[tuple[tuple[float, float], float, float]] = []
         self._asphodel_zones: list[_RangedZone] = []
@@ -683,6 +687,7 @@ class HeuristicPolicy:
             self._dive_charges.clear()
             self._death_lob_sources.clear()
             self._asphodel_blasts.clear()
+            self._spread_charges.clear()
             self._spread_ages.clear()
             self._spread_shots.clear()
             self._lob_pose_elapsed.clear()
@@ -1817,23 +1822,31 @@ class HeuristicPolicy:
         """Track whole volleys and brief blasts from visible enemy observations."""
         threats = []
         late_dive = False
-        dive_charges, lob_sources, spread_ages = set(), {}, {}
+        dive_charges, lob_sources, spread_charges, spread_ages = {}, {}, {}, {}
         now = self._game_now
         if position is None:
             return threats, late_dive
 
         for row in targets:
             enemy = row[3]
-            name, key = enemy.get("name"), enemy.get("id")
+            name, ident = enemy.get("name"), enemy.get("id")
+            key = ident, name
             origin = unit_position(enemy)
             pose = enemy.get("windup") or {}
             fired = enemy.get("firedAgo")
+            missing = not pose and fired is None
             if name in _DIVE_UNITS:
                 health = enemy.get("hpFrac")
-                if key is not None and health is not None and health <= 0.25:
-                    lob_sources[key] = origin
-                charging = pose.get("name") == _DIVE_CHARGE
-                released = key in self._dive_charges and fired is not None and fired <= _DIVE_RELEASE
+                if ident is not None and health is not None and health <= 0.25:
+                    lob_sources[ident] = origin
+                charge = self._dive_charges.get(key)
+                if pose.get("name") == _DIVE_CHARGE:
+                    charge = now, pose.get("ago") or 0
+                    charging = True
+                else:
+                    charging = missing and charge is not None and now - charge[0] <= _ASPHODEL_CUE_GRACE
+                released = (charge is not None and fired is not None and fired <= _DIVE_RELEASE
+                            and -_FRAME_SECONDS <= now - fired - charge[0] <= _ASPHODEL_CUE_GRACE)
                 if charging or released:
                     # The barrel is ahead of the attacker. During the charge
                     # the blast can turn towards the hero when the pose ends.
@@ -1843,23 +1856,30 @@ class HeuristicPolicy:
                               origin[1] - _DIVE_BARREL * math.sin(axis))
                     blast = _RangedZone(impact, _DIVE_RADIUS, y_scale=0.8 if charging else 0.68)
                     if charging:
-                        dive_charges.add(key)
+                        dive_charges[key] = charge
                         threats.append(blast)
-                        late_dive |= (pose.get("ago") or 0) >= 0.55 and blast.clearance(position, position) < 1
+                        age = charge[1] + now - charge[0]
+                        late_dive |= age >= 0.55 and blast.clearance(position, position) < 1
                     else:
                         self._asphodel_blasts.append((blast, now + _DIVE_RELEASE - fired))
-            elif name == "SpreadShotUnit":
-                # The base Spreader locks its heading during the drawn charge.
-                # Retain each volley independently of later turns or despawns.
-                if enemy.get("angle") is None:
-                    continue
-                axis = math.radians(enemy["angle"])
-                if pose.get("name") == _SPREAD_CHARGE:
-                    windup_left = max(0.0, _SPREAD_CHARGE_TIME - (pose.get("ago") or 0))
-                    threats.extend(self._spread_lanes(origin, axis, -windup_left))
-                elif fired is not None and fired <= 0.25 and fired < self._spread_ages.get(key, math.inf):
-                    self._spread_shots.append((origin, axis, now - fired))
-                if fired is not None and pose.get("name") != _SPREAD_CHARGE:
+            elif name in _SPREAD_CHARGE_TIMES:
+                # The Spreader locks its heading during the drawn charge.
+                # Retain this sample over a cue gap and track each visible
+                # release independently, including each tick of an elite burst.
+                axis = math.radians(enemy["angle"]) if enemy.get("angle") is not None else None
+                charge = self._spread_charges.get(key)
+                if pose.get("name") == _SPREAD_CHARGE and axis is not None:
+                    charge = now, pose.get("ago") or 0, origin, axis
+                elif not (missing and charge is not None and now - charge[0] <= _ASPHODEL_CUE_GRACE):
+                    charge = None
+                if charge is not None:
+                    spread_charges[key] = charge
+                    seen, age, charge_origin, charge_axis = charge
+                    windup_left = max(0.0, _SPREAD_CHARGE_TIMES[name] - age - (now - seen))
+                    threats.extend(self._spread_lanes(charge_origin, charge_axis, -windup_left))
+                elif fired is not None:
+                    if axis is not None and fired <= 0.25 and fired < self._spread_ages.get(key, math.inf):
+                        self._spread_shots.append((origin, axis, now - fired))
                     spread_ages[key] = fired
 
         if "enemies" in obs:
@@ -1872,7 +1892,7 @@ class HeuristicPolicy:
                     blast = _RangedZone(origin, _DEATH_LOB_RADIUS, y_scale=0.68)
                     self._asphodel_blasts.append((blast, now + _DEATH_LOB_WINDOW))
         self._dive_charges, self._death_lob_sources = dive_charges, lob_sources
-        self._spread_ages = spread_ages
+        self._spread_charges, self._spread_ages = spread_charges, spread_ages
         self._asphodel_blasts = [(blast, end) for blast, end in self._asphodel_blasts if now < end]
         threats.extend(blast for blast, _ in self._asphodel_blasts)
         self._spread_shots = [(origin, axis, launch) for origin, axis, launch in self._spread_shots

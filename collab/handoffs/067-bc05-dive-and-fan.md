@@ -67,3 +67,32 @@ Motion-based stall inference is disabled in the table because each recorded posi
 ### Open
 
 The fixed-position replay cannot model hits, enemy reactions, damage dealt, route progress from the new inputs or survival. Live timing and clearance remain to be verified. The death-lob estimate can miss a kill between observations if the last seen bar was above one quarter. The orange pool in episode 1 is visible in the clip, but the bridge does not supply a world-space footprint or a reliable onset for that pool, so the existing temporary-magma handling was left in place.
+
+### Fix round 1
+
+The dive and fan guards now retain each source's last visible charge for up to 0.12 s when both pose and fire cues are missing. In live059 the missing sample spans one bridge frame, about 0.05 s. The next visible release arrives two frames after the final pose, within about 0.11 s. A confirmed dive release consumes the charge and preserves the 0.32 s blast window. The fan retains its last drawn bearing through the gap. A disappearance, different pose or an expired gap clears the pending charge.
+
+| Dive gap frame | 372745f | Round 1 | Next recorded frame |
+| --- | --- | --- | --- |
+| 1663 | No dive guard, northwest walk | Charge guard, southeast walk | f1664 now arms the release blast |
+| 45287 | No dive guard, hold | Charge guard, southeast walk | f45288 now arms the release blast |
+| 45418 | No dive guard, hold | Charge guard, east walk | f45419 records death and drops the enemy row, so no release is visible |
+
+The new walks at those frames pass the lava, terrain and trap guards. Recorded tests also retain the Spreader fan at f1344, f1689, f1778 and f1793, then track the release. All three synthetic gap cases fail on 372745f and pass with this fix.
+
+The elite Spreader inherits the five-pellet weapon. `Scripts/EnemyData.lua` specifies a 0.5 s charge and three fire ticks 0.3 s apart. The policy tracks each observed volley, with synthetic coverage for all three releases. The death-lob flight calculation now uses a multiplication sign in the notes.
+
+Using the expanded cue model to score both sides of the comparison, the replay still lowers projected exposure versus the original base `b51a2dd`.
+
+| Stall inference | Episode | Exposed endpoints | Unsafe entries or no improvement | Movement holds | Attack presses |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Off | 1 | 149 → 48 | 74 → 15 | 139 → 128 | 31 → 25 |
+| Off | 39 | 167 → 151 | 61 → 0 | 181 → 128 | 12 → 10 |
+| On | 1 | 139 → 90 | 80 → 58 | 154 → 280 | 31 → 25 |
+| On | 39 | 168 → 163 | 128 → 36 | 860 → 781 | 12 → 10 |
+
+With `--baseline-ref 372745f`, the shared scorer gives identical exposed endpoint totals without stall inference, with one fewer unsafe entry or no-improvement decision in each visit. With stall inference enabled, episode 1 had the same exposed endpoint count and one more unsafe entry or no-improvement decision. Episode 39 had one more exposed endpoint and two fewer unsafe entries or no-improvement decisions. A fixed-position replay cannot measure live damage, survival or the elite burst response in combat.
+
+The 29 focused 062 tests passed. BC03 retained first crossings at 5, 7, 10 and 12, and 53 search holds and 58 idle decisions in both recorded replay configurations. BC05 retained crossings at 28 and 71. Across the six projections the minima were 10.14 units of walk clearance and 20.75 units of landing clearance.
+
+`/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` gave 1,111 passed and 59 skipped without runtime, and 1,154 passed and 16 skipped with `HADES_TEST_RUNTIME` set. `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.

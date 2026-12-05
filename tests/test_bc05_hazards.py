@@ -8,7 +8,7 @@ import pytest
 
 from agent.env.actions import ATTACK, DASH, IDLE
 from agent.env.navigation import COMBAT_GUARD_STEP, LavaView, lava_escape_zones
-from agent.env.observations import unit_position
+from agent.env.observations import nearest_units, unit_position
 from agent.macro import planner
 from agent.policy.heuristic import HeuristicPolicy
 from test_asphodel_crossings import island_grid
@@ -51,6 +51,34 @@ def test_dive_walks_before_release_and_retains_offset_blast():
     obs["elapsed_frames"] = 10
     policy.act(obs)
     assert not policy._asphodel_zones
+
+
+@pytest.mark.parametrize("release", [False, True])
+def test_dive_guard_bridges_one_missing_sample_and_then_releases_or_expires(release):
+    enemy = dive(windup={"name": DIVE_POSE, "ago": 0.77})
+    obs = dict(scene(enemy), elapsed_frames=1)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    enemy.pop("windup")
+    policy.act(obs)
+    assert policy._dive_charges and policy._asphodel_zones
+    assert not policy._asphodel_blasts
+
+    if release:
+        enemy["firedAgo"] = 0.05
+        policy.act(obs)
+        assert not policy._dive_charges
+        assert len(policy._asphodel_blasts) == 1
+        enemy["firedAgo"] = 0.10
+        policy.act(obs)
+        assert len(policy._asphodel_blasts) == 1
+    else:
+        obs["elapsed_frames"] = 2
+        policy.act(obs)
+        assert not policy._dive_charges and not policy._asphodel_zones
+        enemy["firedAgo"] = 0.05
+        policy.act(obs)
+        assert not policy._asphodel_blasts
 
 
 def test_dive_preserves_immediate_fuse_escape():
@@ -112,6 +140,51 @@ def test_fans_keep_separate_release_bearings_and_expire():
     assert not policy._spread_shots
 
 
+def test_fan_retains_last_drawn_bearing_only_for_bounded_gap():
+    enemy = spread()
+    obs = dict(scene(enemy), elapsed_frames=1)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    lanes = policy._asphodel_zones
+    enemy.update(windup=None, angle=180)
+    policy.act(obs)
+    gap_lanes = policy._asphodel_zones
+    assert len(gap_lanes) == 5
+    assert [zone.normals for zone in gap_lanes] == [zone.normals for zone in lanes]
+    assert gap_lanes[0].forward_reach > lanes[0].forward_reach
+    obs["elapsed_frames"] = 2
+    policy.act(obs)
+    assert not policy._asphodel_zones
+
+
+def test_elite_spreader_charges_for_half_a_second_and_tracks_three_five_pellet_releases():
+    enemy = spread(name="SpreadShotUnitElite", x=-160, windup={"name": SPREAD_POSE, "ago": 0.25})
+    obs = dict(scene(enemy), elapsed_frames=1)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    lanes = policy._asphodel_zones
+    assert len(lanes) == 5
+    assert all(zone.forward_reach == pytest.approx(70 + 450 * 0.25) for zone in lanes)
+    enemy["windup"]["ago"] = 0.49
+    obs["elapsed_frames"] = 5
+    policy.act(obs)
+    assert len(policy._asphodel_zones) == 5
+    enemy.pop("windup")
+    for release in range(3):
+        enemy["firedAgo"] = 0.02
+        obs["elapsed_frames"] = 1
+        policy.act(obs)
+        assert len(policy._spread_shots) == release + 1
+        assert sum(zone.clearance((0, 0), (0, 0)) < 1 for zone in policy._asphodel_zones) >= 1
+        if release < 2:
+            enemy["firedAgo"] = 0.27
+            obs["elapsed_frames"] = 5
+            policy.act(obs)
+            assert len(policy._spread_shots) == release + 1
+    launches = [launch for _, _, launch in policy._spread_shots]
+    assert [b - a for a, b in zip(launches, launches[1:])] == pytest.approx([0.3, 0.3], abs=0.02)
+
+
 def test_safe_island_crossing_can_proceed_while_volley_moves_away(monkeypatch):
     grid = island_grid()
     monkeypatch.setattr(planner, "load", lambda room: grid)
@@ -157,7 +230,9 @@ def frames():
     grid = planner.load("B_Combat05", runtime / "geometry")
     if not log.is_file() or grid is None:
         pytest.skip("requires live059 observations and B_Combat05 geometry")
-    spans = [(731, 756), (1288, 1313), (42792, 42837), (43340, 43356), (43712, 43729)]
+    spans = [(731, 756), (1288, 1313), (1341, 1345), (1660, 1665), (1686, 1690),
+             (1775, 1779), (1790, 1794), (42792, 42837), (43340, 43356),
+             (43712, 43729), (45284, 45289), (45415, 45419)]
     observations = {}
     with log.open() as stream:
         for line in stream:
@@ -174,7 +249,8 @@ def frames():
                          [(731, 754, "fan"), (1288, 1311, "fan"),
                           (42792, 42794, "lob"), (42818, 42820, "lob"),
                           (43340, 43340, "dive"), (43340, 43356, "release"),
-                          (43712, 43712, "dive")])
+                          (43712, 43712, "dive"), (1660, 1663, "dive"),
+                          (45284, 45287, "dive"), (45415, 45418, "dive")])
 def test_recorded_dry_escape(frames, monkeypatch, start, check, kind):
     grid, observations = frames
     monkeypatch.setattr(planner, "load", lambda room: grid)
@@ -210,3 +286,38 @@ def test_recorded_dry_escape(frames, monkeypatch, start, check, kind):
         assert view.walk_clear(start, view.end(start, move, 54), end)
     assert view.terrain_clear(start, end)
     assert grid.zones_clear(start, end, lava_escape_zones(obs), escape=True, tight=True)
+
+
+@pytest.mark.parametrize(("gap", "ident", "kind", "release"),
+                         [(1663, 1000010, "dive", True), (45287, 1000003, "dive", True),
+                          (45418, 1000003, "dive", False), (1344, 1000004, "fan", True),
+                          (1689, 1000009, "fan", True), (1778, 1000009, "fan", True),
+                          (1793, 1000006, "fan", True)])
+def test_real_cue_gap_is_guarded(frames, gap, ident, kind, release):
+    _, observations = frames
+    policy = HeuristicPolicy(infer_stalls=False)
+    for frame in range(gap - 3, gap + 2):
+        obs = dict(observations[frame], elapsed_frames=1)
+        hero = obs["hero"]
+        targets = nearest_units(hero, obs["enemies"])
+        # Isolate the source so another volley cannot mask missing coverage.
+        targets = [row for row in targets if row[3]["id"] == ident]
+        policy._observe_frame(obs)
+        zones, _ = policy._asphodel_threats(unit_position(hero), obs, targets)
+        if frame == gap:
+            _, _, _, source = targets[0]
+            assert not source.get("windup") and source.get("firedAgo") is None
+            if kind == "dive":
+                assert len(zones) == 1 and zones[0].y_scale == 0.8
+                assert zones[0].clearance(unit_position(hero), unit_position(hero)) < 1
+            else:
+                assert policy._spread_charges
+                assert zones and all(zone.normals for zone in zones)
+        elif frame == gap + 1 and release:
+            assert targets[0][3]["firedAgo"] <= 0.06
+            if kind == "dive":
+                assert len(policy._asphodel_blasts) == 1 and not policy._dive_charges
+            else:
+                assert len(policy._spread_shots) == 1 and not policy._spread_charges
+        elif frame == gap + 1:
+            assert hero["dead"] and not targets and not policy._asphodel_blasts

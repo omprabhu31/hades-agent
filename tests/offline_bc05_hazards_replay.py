@@ -102,6 +102,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--infer-stalls", action="store_true",
                         help="also infer blocked moves from the fixed recorded positions")
+    parser.add_argument("--baseline-ref", default="b51a2dd",
+                        help="local git revision providing the comparison policy")
     args = parser.parse_args()
     runtime = Path(os.environ["HADES_TEST_RUNTIME"])
     grid = planner.load("B_Combat05", runtime / "geometry")
@@ -114,7 +116,7 @@ def main():
     planner.load = load_grid
     baseline = ModuleType("agent.policy.heuristic_baseline")
     sys.modules[baseline.__name__] = baseline
-    source = subprocess.check_output(["git", "show", "b51a2dd:agent/policy/heuristic.py"])
+    source = subprocess.check_output(["git", "show", f"{args.baseline_ref}:agent/policy/heuristic.py"])
     exec(source, baseline.__dict__)
     inputs_path = runtime.parent / "runs" / "20261205T095423Z-heuristic-live059" / "inputs.jsonl"
     with inputs_path.open() as stream:

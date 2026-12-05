@@ -94,7 +94,7 @@ a certified dash when a late charge or blocked walk makes it worthwhile.
 **Death lob.** `BloodlessSelfDestructDeathLob` inherits the vertical
 `BloodlessPitcherDeathLob` projectile, with `LaunchAngle = 90`, a 200-unit
 radius scaled by 0.58 on Y, and detonation on touchdown. The 0.05 s start
-delay and the nominal (2 	imes 1300 / 3500) s flight give about 0.79 s.
+delay and the nominal (`2 × 1300 / 3500`) s flight give about 0.79 s.
 live059 episode 39 shows an airborne lob after each of the first two kills.
 The bridge drops the enemy row. Use the last seen position of a Slam-Dancer
 whose health bar was at most one quarter when it disappeared. Retain the
@@ -109,7 +109,9 @@ across the bank. The visible facing of the first Spreader was 264.2° through
 release at frame 736, consistent with a southward fan towards the hero.
 Remember each released bearing and score the near-term travel of all five
 pellets. A safe bank pulse or crossing can still proceed between volleys.
-The elite and mini-boss firing patterns are distinct.
+The elite inherits the same five-pellet weapon and charges for 0.5 s.
+`Scripts/EnemyData.lua` sets three fire ticks 0.3 s apart. The policy tracks
+each visible release. The mini-boss uses distinct firing patterns.
 
 Threat order, Asphodel: Gorgon and Megagorgon (a 6 s petrify ends the room), Slam-Dancer, Inferno-Bomber, Burn-Flinger, Skull-Crusher while the shadow is out, Wave-Maker, Bone-Raker, Spreader, Bloodless, Dracon. Wiki Inferno-Bomber damage 14 is the Slam-Dancer's dive. The lob is 12. Wiki Gorgon and Megagorgon damage 1; the projectile is 2, and the stun is the real hit.
 
