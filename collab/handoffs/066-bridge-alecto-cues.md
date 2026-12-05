@@ -1,5 +1,5 @@
 # 066: Bridge: log Alecto's enraged chase lightning and keep her rage animation visible
-Status: OPEN
+Status: DONE (merged; Grok and Antigravity signed off 5bf7a7e after one fix round; live check pending: GetAnimationName/GetBaseDataValue reads (info.windupDiagnostics), enraged chase rows in info.groundWarnings, rage pose duration)
 Owner: Codex
 
 ## Goal

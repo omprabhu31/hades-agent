@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: ACTIVE, offline only (2026-12-05: 062 and 064 merged, untested live; 066 bridge Alecto cues and 067 B_Combat05 dive/fan running with Codex in worktrees; no game running. Next: review 066/067 with Grok and Antigravity, merge, then ask the user for a live session covering 062, 064, 066 and the 050 lightning check. See collab/STATUS.md top line)
+Status: STANDBY (2026-12-05: 062, 064, 066, 067 merged, none tested live; no game running, mod uninstalled. Next: live session with the user's go-ahead (checklist in collab/STATUS.md top line), then push. See collab/STATUS.md)
 Owner: Grok (fallback lead)
 
 ## Goal
