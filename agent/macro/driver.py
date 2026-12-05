@@ -2045,20 +2045,28 @@ class Macro:
             self._restore_speed(speed, speed_timeout)
             return False
         try:
-            return self._walk_geometry(*target, radius, walk_deadline, door=True, boat=True, goal_ok=goal_ok)
-        finally:
+            reached = self._walk_geometry(*target, radius, walk_deadline, door=True, boat=True, goal_ok=goal_ok)
+        except BaseException:
             self._restore_speed(speed, speed_timeout)
+            raise
+        # Not unwinding: a STOP or override during this acknowledgement ends
+        # the crossing before any boat press (Grok review 057).
+        self._restore_speed(speed, speed_timeout, check_stop=self._ensure_safe)
+        return reached
 
     def _set_speed(self, value, timeout):
         # LogTailBridge (the live runner's bridge) only has command(); STOP and
         # a human override still end the wait (review 057).
         return self.bridge.command("speed", value=value, timeout=timeout, check_stop=self._ensure_safe)
 
-    def _restore_speed(self, speed, timeout):
+    def _restore_speed(self, speed, timeout, check_stop=None):
         """Best effort: never replace the exception being unwound (an
-        interruption pause or STOP); 1x is the safe side for a failed restore."""
+        interruption pause or STOP); 1x is the safe side for a failed restore.
+        With check_stop, a STOP or override still propagates."""
         try:
-            self.bridge.command("speed", value=speed, timeout=timeout)
+            self.bridge.command("speed", value=speed, timeout=timeout, check_stop=check_stop)
+        except InputStopped:
+            raise
         except Exception as error:
             print("could not restore speed", speed, "after a boat crossing:", error, flush=True)
 

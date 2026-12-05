@@ -165,3 +165,21 @@ def test_crossing_skips_when_too_little_budget_for_both_acknowledgements(monkeyp
     macro.bridge.command = lambda *a, **k: pytest.fail("speed command sent")
     now = __import__("time").monotonic()  # the fake clock _plate_world installs
     assert macro._walk_boat((75, 0), 10, now + 1.5, None, crossing=True) is False
+
+
+def test_stop_during_restore_ends_the_crossing_before_a_press(monkeypatch):
+    from agent.input.controller import InputStopped
+
+    macro, state = _plate_world(monkeypatch, speed=3, rate=1500, captures_every=1 / 60,
+                                transport=0.034, plate=(0, 0), traps=False)
+
+    def command(cmd, timeout=10.0, *, check_stop=None, value=None):
+        if value == 3.0:
+            assert check_stop is not None
+            raise InputStopped("STOP file present")
+        return {}
+
+    macro.bridge.command = command
+    monkeypatch.setattr(macro, "_walk_geometry", lambda *a, **k: True)
+    with pytest.raises(InputStopped):
+        macro._walk_boat((75, 0), 10, 10.0, None, crossing=True)
