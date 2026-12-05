@@ -1,5 +1,5 @@
 # 056: Reach Sisyphus when the story-room approach is wedged
-Status: OPEN
+Status: DONE (merged; Grok and Antigravity signed off, P3s only; live check pending)
 Owner: Codex
 
 ## Goal
