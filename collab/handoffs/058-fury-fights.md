@@ -1,5 +1,5 @@
 # 058: Survive the Fury fights, Alecto first
-Status: OPEN
+Status: DONE (merged; Grok and Antigravity signed off after one Codex fix round and a lead rule-5 fix; lightning step-off dormant; live check pending)
 Owner: Codex
 
 ## Goal

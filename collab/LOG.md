@@ -424,3 +424,4 @@
 - 2026-12-05 (lead): PPO cycle 3b done: 95 episodes, 87 cleared, 8 deaths, no rescues, no stops; mean damage taken 32.2. 057's 1x lava-room door walks happened live 5 times in Asphodel (speed acks 1 then 3 each time). Eval eval-ppo-v12b-c3b started (60 episodes, speed 1.0, seed 41).
 - 2026-12-05 (lead): eval-ppo-v12b-c3b: 60 episodes, 55 cleared, 5 deaths; opening rooms excluded 50/55 (0.91), 28.1 damage/room, max depth 19. Session 056 ended: game quit via menus, mod uninstalled (grep 0), Profile1 OK.
 - 2026-12-05 (lead): user said go ahead with the next steps (Fury fights + live). Boss tallies 12-03..12-05: Meg 6/15, Alecto 1/8, Tisiphone 4/8. 058 delegated to Codex (Alecto first, visible information only).
+- 2026-12-05 (lead): 058 merged (Codex bb2ecc3 + 2cf1256, lead 6938420 keeping groundWarnings out of the policy view). Starting live session 058: heuristic at speed 1.0 to measure Fury fights.
