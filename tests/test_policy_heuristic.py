@@ -1783,6 +1783,48 @@ def test_elite_witch_escape_swings_at_faced_target():
     assert button == ATTACK
 
 
+def test_doomstone_repeat_fire_cues_expire_and_leave_an_opening():
+    obs = scene((400, 0))
+    stone = obs["enemies"][0]
+    stone.update(id=1, name="HeavyRangedSplitterMiniboss", angle=0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    reflexes = []
+    attacks = 0
+    for tick in range(100):
+        # The bridge gives fragments and rays the same generic fire cue.
+        stone["firedAgo"] = (tick % 9) / 10
+        move, button, _ = policy.act(obs)
+        reflexes.append(policy.reflex_movement)
+        attacks += button == ATTACK
+        if tick >= 43:
+            _apply_ranged_move(obs, (move, button, 0))
+    assert any(reflexes[:4])
+    assert not any(reflexes[43:])
+    assert obs["hero"]["x"] >= stone["x"] - policy.config.attack_range
+    assert attacks > 0
+
+    # The stone turns and starts another volley. Put the hero on its first
+    # spoke, outside sword range, to check that the new cue can still step off.
+    angle = math.radians(22.5)
+    obs["hero"].update(x=stone["x"] + 400 * math.cos(angle),
+                       y=stone["y"] - 400 * math.sin(angle), angle=202.5)
+    stone["firedAgo"] = 0.2
+    policy.act(obs)
+    stone.update(angle=22.5, firedAgo=0)
+    move, _, _ = policy.act(obs)
+    assert move and policy.reflex_movement
+    _apply_ranged_move(obs, (move, IDLE, 0))
+    assert _stone_clearance(obs) > 20
+
+
+def test_prefers_unmarked_doomstone_to_a_distant_split_stone():
+    obs = scene((420, 0), (0, -380))
+    stone, fragment = obs["enemies"]
+    stone.update(id=1, name="HeavyRangedSplitterMiniboss", boss=False)
+    fragment.update(id=2, name="HeavyRangedSplitterFragment")
+    assert tuple(HeuristicPolicy().act(obs)) == (1, IDLE, 0)
+
+
 def test_doomstone_reanchors_when_a_real_volley_arrives_during_a_held_pattern():
     obs = scene((-205, -125), facing=153)
     stone = obs["enemies"][0]
