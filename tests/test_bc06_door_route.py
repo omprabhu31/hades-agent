@@ -80,14 +80,14 @@ def test_take_door_from_bc06_east_island(monkeypatch, bc06, speed):
     macro.c.tap = tap
     speed_changes = []
 
-    def set_speed(speed, *, timeout):
-        assert timeout > 0
-        speed_changes.append(speed)
-        state["speed"] = speed
-        state["rate"] = 500 * speed
-        return speed
+    def command(cmd, timeout=10.0, *, check_stop=None, value=None):
+        assert cmd == "speed" and timeout > 0
+        speed_changes.append(value)
+        state["speed"] = value
+        state["rate"] = 500 * value
+        return {"seq": len(speed_changes)}
 
-    macro.bridge.set_speed = set_speed
+    macro.bridge.command = command
     door = macro.take_door(budget=30)
     assert door in obs["doors"] and door["lit"]
     assert speed_changes == ([1.0, 3.0] if speed == 3 else [])
@@ -102,16 +102,66 @@ def test_crossing_restores_training_speed_on_failed_walk(monkeypatch):
     macro, state = _plate_world(monkeypatch, speed=3, rate=1500, captures_every=1 / 60,
                                 transport=0.034, plate=(0, 0), traps=False)
 
-    def set_speed(speed, *, timeout):
-        assert 0 < timeout <= 1.0
-        state["speed"] = speed
+    def command(cmd, timeout=10.0, *, check_stop=None, value=None):
+        assert cmd == "speed" and 0 < timeout <= 1.0
+        state["speed"] = value
+        return {}
 
     def failed_walk(x, y, radius, deadline, **kwargs):
         assert state["speed"] == 1.0
         assert deadline == 9.0
         return False
 
-    macro.bridge.set_speed = set_speed
+    macro.bridge.command = command
     monkeypatch.setattr(macro, "_walk_geometry", failed_walk)
     assert not macro._walk_boat((75, 0), 10, 10.0, None, crossing=True)
     assert state["speed"] == 3.0
+
+
+def test_crossing_override_survives_a_failed_restore(monkeypatch):
+    from agent.input.controller import InputOverride
+
+    macro, state = _plate_world(monkeypatch, speed=3, rate=1500, captures_every=1 / 60,
+                                transport=0.034, plate=(0, 0), traps=False)
+    calls = []
+
+    def command(cmd, timeout=10.0, *, check_stop=None, value=None):
+        calls.append(value)
+        if value == 3.0:
+            raise TimeoutError("no ack for speed")
+        state["speed"] = value
+        return {}
+
+    def interrupted_walk(*args, **kwargs):
+        raise InputOverride("Mouse override")
+
+    macro.bridge.command = command
+    monkeypatch.setattr(macro, "_walk_geometry", interrupted_walk)
+    with pytest.raises(InputOverride):
+        macro._walk_boat((75, 0), 10, 10.0, None, crossing=True)
+    assert calls == [1.0, 3.0]
+
+
+def test_crossing_falls_back_when_the_slow_down_is_not_acknowledged(monkeypatch):
+    macro, state = _plate_world(monkeypatch, speed=3, rate=1500, captures_every=1 / 60,
+                                transport=0.034, plate=(0, 0), traps=False)
+    calls = []
+
+    def command(cmd, timeout=10.0, *, check_stop=None, value=None):
+        calls.append(value)
+        if value == 1.0:
+            raise TimeoutError("no ack for speed")
+        return {}
+
+    macro.bridge.command = command
+    monkeypatch.setattr(macro, "_walk_geometry", lambda *a, **k: pytest.fail("walked at 3x"))
+    assert macro._walk_boat((75, 0), 10, 10.0, None, crossing=True) is False
+    assert calls == [1.0, 3.0]
+
+
+def test_crossing_skips_when_too_little_budget_for_both_acknowledgements(monkeypatch):
+    macro, state = _plate_world(monkeypatch, speed=3, rate=1500, captures_every=1 / 60,
+                                transport=0.034, plate=(0, 0), traps=False)
+    macro.bridge.command = lambda *a, **k: pytest.fail("speed command sent")
+    now = __import__("time").monotonic()  # the fake clock _plate_world installs
+    assert macro._walk_boat((75, 0), 10, now + 1.5, None, crossing=True) is False

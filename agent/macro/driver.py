@@ -8,6 +8,7 @@ import time
 from agent.input.timing import wait as _spin_wait
 
 from agent.input import Action
+from agent.input.controller import InputStopped
 
 from . import planner, walkgraph
 from .rules import _SECTORS, boon_decision, choose_door, forced_choice, door_score, detour_points, door_route, ui_to_window, \
@@ -2030,15 +2031,36 @@ class Macro:
             return self._walk_geometry(*target, radius, deadline, door=True, boat=True, goal_ok=goal_ok)
         speed_timeout = 1.0
         self._ensure_safe()
+        # Reserve the restore's acknowledgement, and give the slow-down a
+        # whole timeout too: the bridge polls every 0.05 s (review 057).
         walk_deadline = deadline - speed_timeout
-        remaining = walk_deadline - time.monotonic()
-        if remaining <= 0:
+        if walk_deadline - time.monotonic() < speed_timeout:
             return False
         try:
-            self.bridge.set_speed(1.0, timeout=min(speed_timeout, remaining))
+            self._set_speed(1.0, speed_timeout)
+        except InputStopped:
+            raise
+        except (TimeoutError, OSError, RuntimeError):
+            # The game may have slowed without an acknowledgement.
+            self._restore_speed(speed, speed_timeout)
+            return False
+        try:
             return self._walk_geometry(*target, radius, walk_deadline, door=True, boat=True, goal_ok=goal_ok)
         finally:
-            self.bridge.set_speed(speed, timeout=speed_timeout)
+            self._restore_speed(speed, speed_timeout)
+
+    def _set_speed(self, value, timeout):
+        # LogTailBridge (the live runner's bridge) only has command(); STOP and
+        # a human override still end the wait (review 057).
+        return self.bridge.command("speed", value=value, timeout=timeout, check_stop=self._ensure_safe)
+
+    def _restore_speed(self, speed, timeout):
+        """Best effort: never replace the exception being unwound (an
+        interruption pause or STOP); 1x is the safe side for a failed restore."""
+        try:
+            self.bridge.command("speed", value=speed, timeout=timeout)
+        except Exception as error:
+            print("could not restore speed", speed, "after a boat crossing:", error, flush=True)
 
     def take_door(self, budget: float | None = None, before_press=None) -> dict | None:
         """Walk to the chosen lit door and use it, within `budget` seconds
