@@ -93,12 +93,6 @@ def test_bc05_does_not_clear_urns_through_a_fuse(bc05):
     assert HeuristicPolicy().act(obs)[1] != ATTACK
 
 
-class NoGuardedNorthernLaunch(AssertionError):
-    pass
-
-
-@pytest.mark.xfail(strict=True, raises=NoGuardedNorthernLaunch,
-                   reason="the BC05 bank still has no reachable guarded launch with fixed pulses")
 @pytest.mark.parametrize("extra_western_enemy", [False, True])
 def test_bc05_without_cast_ammo_crosses_to_northern_enemy(bc05, extra_western_enemy):
     grid, obs = bc05
@@ -154,8 +148,6 @@ def test_bc05_without_cast_ammo_crosses_to_northern_enemy(bc05, extra_western_en
         hero["angle"] = (move - 1) * 45
         closest = min(closest, math.dist(landing, target))
     assert first_move is not None and first_move < 45
-    if not launches:
-        raise NoGuardedNorthernLaunch(f"{launches=}, closest={closest:.1f}, {first_move=}")
     pytest.fail(f"never attacked the northern enemy: {launches=}, {closest=}, {first_move=}")
 
 
