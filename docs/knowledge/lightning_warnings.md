@@ -54,6 +54,19 @@ what the screen shows.
   launch can still follow. Rejection and overflow both suppress that
   attacker and weapon until the room resets. Each queue holds at most
   eight requests.
+- `Scripts/WeaponData.lua:6358` and `Scripts/EnemyAI.lua:1069–1071`
+  select `HarpyLightningChaseRage` under enrage. The fire call at
+  `EnemyAI.lua:2408` requests that weapon name with `AutoEquip`. The
+  macOS binding looks up the named gun, then calls `PickupWeapon` when it
+  is absent (`Game.macOS:0x100325747–0x1003257e8`). The new name has no
+  readable pre-equip counter. The gun pool can reuse a counter because
+  `Weapon::defaults` (`0x1002517e0`) leaves its volley field intact.
+  Assuming zero before equip could therefore reject the first return and
+  suppress every subsequent strike from that source. For the first such
+  request, the bridge checks the matching event's volley against the
+  equipped gun and the counter read on return. Later requests use the
+  ordinary sequential check. The historical logs show the rejection
+  and subsequent suppression. They do not record the raw counters.
 - `Game/Projectiles/EnemyProjectiles.sjson:6983–7093` defines the stationary
   `HarpyLightning` projectile, its `FuryHellfirePreviewDecalDark` graphic,
   its 0.75 s fuse and its 300 × 150 strike radii. The same path covers
@@ -61,7 +74,10 @@ what the screen shows.
   `HarpyLightningTisiphone` (line, cardinal and bombing run summon).
   Megaera's cone variants use the original `HarpyLightning` graphic.
 - The bridge retires a matching decal on projectile death using the owner,
-  projectile name and position (`Scripts/Combat.lua:2807–2856`). It also
+  projectile name, position and, when present, weapon and projectile volley
+  (`Scripts/Combat.lua:2807–2856`). If the death arrives before the launch
+  callback, a matching staged request stays in the queue to preserve
+  alignment and is ineligible for publication. It also
   expires rows at 0.75 s and resets its private tables on map load. The hook
   calls the original fire function once with its original arguments and
   preserves its return values and errors. It reads engine state and writes
@@ -85,13 +101,21 @@ by attacker ID and weapon. Compare `queued`, `popped`, `published`,
 Check whether each tick includes a single-outstanding launch and compare
 the exported centres with the clip.
 
-Two further checks belong to the same session:
+Further checks belong to the same session:
 
 - **First volley of each fight.** Confirm that the first lightning volley
   in each Meg fight (and each Alecto or Tisiphone fight, when available)
   produces rows. The weapon may still be unreadable when the first volley
   fires, for example while AutoEquip is setting it up. Check that the
   first matching launch still publishes the correct strike.
+- **Enraged chase.** In Alecto's normal-speed room clip, align each
+  `HarpyLightningAlecto` decal with the JSONL. Use the
+  `HarpyLightningChaseRage` diagnostics for the enraged source and
+  `HarpyLightningChase` for the ordinary source, since both use the same
+  projectile. Include the first weapon swap, when `autoEquipBaseline`
+  can appear. Check `launchEvent`, `popped` and `published` for one
+  publication per confirmed strike, and account for any `desync`,
+  `deathBeforeLaunch` or `unexpectedVolleyAfter`.
 - **Drawn edge against the exported footprint.** On a few clip frames,
   measure the decal's visible edge around the exported centre and compare
   it with the 300 × 150 damage ellipse. Record the drawn radii and the

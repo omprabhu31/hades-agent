@@ -31,3 +31,84 @@ May edit: `mod/AgentBridge.lua`, `tests/test_bridge_mod.py` (and other bridge te
 - Commit on branch `fix/066-bridge-alecto-cues` only. Fill in the Report below.
 
 ## Report
+
+### Cause and fix
+
+- The game substitutes `HarpyLightningChaseRage` before requesting fire
+  with `AutoEquip`. It is a separate gun. The macOS build looks up the
+  requested name and equips it if absent. The gun can come from the
+  weapon pool, where initialisation leaves the volley field intact.
+  `GunWeapon::Fire` advances that field and `Weapon::PostFire` includes it
+  in the launch event. The old return check assumed a missing pre-equip
+  counter was zero, so it could reject the inherited baseline.
+  Sessions 058 and 059 contain the rejection and room-long suppression
+  pattern. The raw counters were absent from those historical logs.
+- An isolated first AutoEquip request now confirms the launch against the
+  named gun's live counter and the counter read on return. Later requests
+  retain the sequential check. Callback duplicates, ambiguous overlaps
+  and rejected requests remain guarded. A same-centre projectile death
+  uses the native weapon and projectile volley to identify its strike.
+  Death before deferred confirmation marks the pending strike as dead
+  while leaving the FIFO aligned.
+- The rage wind-up follows the animation data's `ChainTo` sequence and
+  checks the current unit graphic. It keeps `AlectoRageBuild_Start` and
+  measures age from its original draw while the loop is visible. An
+  animation change or cancellation clears the cue. The observer also
+  handles the `Id` used by the game's rage-ending `SetAnimation` calls.
+
+### Verification
+
+- `python -m pytest -q tests mod` in the `hades` environment passed with
+  1,114 passed and 42 skipped. Using the main checkout's runtime fixtures,
+  1,140 passed and 16 skipped.
+- `python -m pyflakes scripts agent` in the same environment and
+  `git diff --check` passed.
+- Lua fixtures cover the native animation chain and cancellation,
+  first-equip counters for both chase variants and Megaera, duplicate
+  callbacks, counter jumps, overlaps, and a deferred launch whose
+  projectile dies at the same centre as a tracked strike.
+
+### Live check for the lead
+
+- In a fresh normal-speed game session, align an Alecto room clip and the
+  bridge JSONL at the first enrage. For each chase variant, compare
+  `launchEvent`, `popped` and `published` with the visible decals. Check
+  the first enraged request for `autoEquipBaseline` and inspect any
+  `unexpectedVolleyAfter`, `desync`, or `deathBeforeLaunch`. Check
+  retirement at detonation and compare the callback time to decal onset.
+- During a rage build, check consecutive samples for the start cue name
+  and increasing `windup.ago` across the loop. Verify the cue disappears
+  on the first sample after the end graphic or a visible interruption.
+  Repeat with Megaera to check ordinary warning publication. The live
+  comparison also needs to establish camera visibility and callback lag
+  before any policy consumes warning rows.
+
+### Fix round 1
+
+- Session 058 frame 109299 shows the rage start cue at age 0.01 s. At
+  frame 109300 the cue is gone and the new `HarpyBeamAlecto` shot and
+  `firedAgo` both read 0.05 s. `AttackOnce` launches the attack's
+  `DumbFireWeapons` before invoking the rage build function. The earlier
+  fire hook cleared the cue at the auxiliary launch.
+- The bridge now follows only the immediate looping successor of a
+  uniquely owned scripted wind-up with `SkipFireWeapon` and auxiliary
+  weapons. Animation names used for idle, release or recovery are
+  excluded. The owning attack's listed auxiliary fire can preserve the
+  cue. Own-weapon fire and unrelated fire clear it. Confirmed the Hydra
+  pre-attack → fire → post-attack chain and the Longspear pre-attack →
+  fire chain against the installed animation data. Both retain ordinary
+  release behaviour in the fixtures.
+- Missing, mistyped or failed native reads preserve the hook-based cue
+  lifecycle. Compare `loopResolved`, `loopObserved` and `graphicChanged`
+  in `info.windupDiagnostics` against the clip around the first blast,
+  ongoing rage loop and pose replacement or interruption. The same
+  log field counts chain, loop and graphic read failures. Native reads
+  still need in-game verification.
+- The first-equip fixture now asserts that the native counter advances
+  before a deferred callback and that no row publishes before delivery.
+  Seven new release and fire regression cases fail on `6c89e71` and
+  pass in this round.
+- `python -m pytest -q tests mod` in the `hades` environment passed with
+  1,127 passed and 42 skipped. With the main checkout's runtime fixtures,
+  1,153 passed and 16 skipped. `python -m pyflakes scripts agent` and
+  `git diff --check` passed. Live validation is pending.
