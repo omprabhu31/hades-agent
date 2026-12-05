@@ -117,3 +117,19 @@ Verification commands and results:
 **Verification.** `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` gave 1,090 passed and 42 skipped. The same command with `HADES_TEST_RUNTIME` set to the main checkout's runtime gave 1,116 passed and 16 skipped. The focused run gave 119 passed, including the 2D bank search at strides 35, 25 and 20, the timed release with and without the watchdog, and rejection of a stale takeoff approach. `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.
 
 **Open.** The projections model positions and valid swings. Live timing, enemy reactions, actual defeat of the targets and independent review of this round remain unverified. The game, mod and saves were untouched.
+
+### Fix round 4
+
+- Bank pulses now certify movement only after releasing input, waiting at least the macro walk's 120 ms settle interval, and observing two consecutive eligible frames with less than one unit of travel. The same check runs after each pulse before returning a pose to the policy. A motion sample keeps the wait open, and a receive gap restarts the settle interval. The bridge supplies receipt timestamps, so freshness uses the macro walk's delivery allowance. These waits sleep with movement released.
+- Timed pulses send movement alone and start the 35 ms hold after the controller posts the movement keys. The release stays in `finally`. Timing is enabled only with navigation and a configured speed at or below 1.0×. Higher speeds use the ordinary 105-unit walking guard.
+- Kept the 48-unit timed guard. The live032 pulse log had 280 release-call samples and a 5.10 ms maximum. Both a 5.00 and a 5.10 ms allowance round up to the same five 120 Hz updates for the 35 ms press, before the phase allowance.
+- Fake-clock tests cover held walk → pulse and pulse → pulse, with and without the input watchdog. They reject early stationary frames and a late pair still in motion, exercise a settled pose that vetoes launch, and confirm the 35 ms hold survives 60 ms of simulated dispatch overhead. The speed boundary is tested below, at and above 1.0×.
+
+The recorded B_Combat03 replay again produced 53 search holds and 58 idle decisions of 1,800 (3.22%) with timed pulses enabled and disabled. In the 300-decision movement projections, first crossings again occurred at decisions 5, 7, 10 and 12 for strides 50, 35, 25 and 20. Valid swings on all three enemies terminated those projections at decisions 41, 54, 76 and 93, with two idle decisions and a longest idle run of two in each case. Both B_Combat05 variants again crossed at decisions 28 and 71. Clearance minima across all six cases were 10.14 units for walks and 20.75 for landings. The four-enemy and short-stride bank-search regressions passed. The offline decision counts match round 3. Settling is a wait inside the input step with no additional idle action. The decision projections do not measure the change in live wall-clock crossing time.
+
+Verification:
+
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` gave 1,099 passed and 42 skipped.
+- With `HADES_TEST_RUNTIME` set to the main checkout's runtime, the same command gave 1,125 passed and 16 skipped.
+- The focused bank-input tests gave 13 passed, and the B_Combat03 and B_Combat05 replay and projection tests gave 29 passed.
+- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed. Live timing and fight clearance remain unverified.
