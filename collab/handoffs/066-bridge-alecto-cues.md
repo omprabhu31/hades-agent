@@ -1,0 +1,33 @@
+# 066: Bridge: log Alecto's enraged chase lightning and keep her rage animation visible
+Status: OPEN
+Owner: Codex
+
+## Goal
+Two gaps in the read-only mod keep the agent blind to Alecto's two biggest damage sources (task 064 audit: rage blast 372 raw, chase lightning 315 and the final hit in all five post-058 fights):
+1. `HarpyLightningChaseRage` never reaches the log-only `info.groundWarnings`. Its first return takes the `unexpectedVolleyAfter` path (`mod/AgentBridge.lua` around 1566-1581, the fire-wrapper return for ground warnings), the source becomes `suppressedAfterRejection`, and every later launch is `noMatchingRequest`: `published` stays 0 in all five fights, while ordinary `HarpyLightningChase` publishes every request (Grok and Antigravity reviews of 064). The enraged swap is `EnragedWeaponSwap` (`WeaponData.lua` ~6358) fired via `FireWeaponFromUnit{..., AutoEquip = true}` (`EnemyAI.lua` ~2408).
+2. The rage build's on-screen animation is exported as a wind-up only on its first sample: `AlectoRageBuild_Start` is a `PreAttackAnimation` and so in `WindupNames`, but it chains to `AlectoRageBuild_Loop`, which is not, so `obs` loses the pose after one bridge sample. The policy saw it on a decision frame in only 2 of 5 fights, so 064's 3.4 s rage spacing armed in only those two.
+
+## Evidence
+- `runtime/logs/session058.jsonl`, `session059.jsonl` (main checkout, git-ignored): `info.groundWarningDiagnostics` per source (e.g. `510595:HarpyLightningChaseRage`: `unexpectedVolleyAfter: 1`, `suppressedAfterRejection: N-1`, `noMatchingRequest: N`), `heroDamage` rows, enemy `windup` fields. Fights: live058b episodes 35, 58, 82; live059 episodes 75, 87 (`runs/*/episodes.jsonl`).
+- `collab/handoffs/064-alecto-round2.md` Report; `collab/handoffs/050-*.md` (the ground-warning design, its reviews and live checks); `docs/knowledge/lightning_warnings.md`.
+The lead gives the absolute path of the main checkout in the task message.
+
+## Hard rules (repeat)
+- AGENTS.md rule 4: the mod stays read-only (no gameplay, damage, drop, RNG or difficulty change; no waits in hooks; errors isolated with pcall; original return values and errors preserved). Everything must stay removable by `mod/uninstall.sh`. Any new global table goes in `SaveIgnores`.
+- Rule 5: export only what is drawn on screen. The rage loop animation is drawn on Alecto, so exporting it as part of her visible pose is in scope. Ground-warning rows stay log-only `info` (not `obs`) until the lead's live check; do not move them into `obs`.
+- Do not install the mod, launch Hades or send input. Do not touch saves. No absolute home paths in committed files.
+
+## Scope
+May edit: `mod/AgentBridge.lua`, `tests/test_bridge_mod.py` (and other bridge tests), `docs/knowledge/lightning_warnings.md`, `docs/knowledge/enemies_bosses.md` (Alecto notes). Must not touch: `agent/` (064/065 own the policy), `scripts/`, `mod/install.sh` / `uninstall.sh` unless required (say why), saves, the game, `runtime/` and `runs/` (read only).
+
+## Task
+1. Establish from the game scripts why the enraged chase's first return looks like an unexpected volley (AutoEquip swap, volley counter, weapon name change) and fix the matching so enraged strikes publish exactly once per drawn decal, without re-opening the misattribution cases 050's reviews closed (rejected observer results, overlapping strikes, death before confirmation: see the late 050 review finding 3 in `collab/LOG.md` 2026-12-05 and fix it too if it is in the same path).
+2. Keep a wind-up visible while the rage animation is on screen: treat the animation chained from a `PreAttackAnimation` (here `AlectoRageBuild_Loop`) as the same pose, with `ago` measured from the Start, ending when the game swaps the animation away. Do it generally (from the animation data's chain, not an Alecto special case) if the data allows; otherwise explain.
+3. Tests in the existing Lua-fixture style (`tests/test_bridge_mod.py`) for both, plus a regression that ordinary `HarpyLightningChase` and Meg's lightning still publish as before.
+4. A live-check plan the lead can run: what to look for in the bridge log to confirm enraged rows and the loop pose.
+
+## Acceptance criteria
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests mod` passes (also with `HADES_TEST_RUNTIME` set to the main checkout's runtime); `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` clean.
+- Commit on branch `fix/066-bridge-alecto-cues` only. Fill in the Report below.
+
+## Report

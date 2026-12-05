@@ -1,5 +1,5 @@
 # 064: Alecto, round 2: find what still kills the agent and avoid it
-Status: OPEN
+Status: DONE (merged; Grok and Antigravity signed off fe9c2d6; live check pending)
 Owner: Codex
 
 ## Goal
@@ -154,3 +154,6 @@ verified visible inputs. Independent review is the lead's next step.
 - `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` passed with 1,101 passes and 42 skips.
 - With `HADES_TEST_RUNTIME` pointing to the main checkout's runtime, the same suite passed with 1,127 passes and 16 skips.
 - `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`, lint of both changed test files, and `git diff --check` passed.
+
+## Lead notes
+Both reviewers confirmed the enraged chase lightning never reaches info.groundWarnings (mod matching bug) and that the rage pose is visible for one bridge sample only (AlectoRageBuild_Loop is not a wind-up name), so the 3.4 s hold armed in 2 of 5 fights. Both go to 066. Grok P3: the expiry test does not pin 3.4 s (a 2.0 s hold would pass); fold into the next Alecto change.
