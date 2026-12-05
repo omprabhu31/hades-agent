@@ -82,3 +82,33 @@ May edit: `mod/AgentBridge.lua`, `tests/test_bridge_mod.py` (and other bridge te
   Repeat with Megaera to check ordinary warning publication. The live
   comparison also needs to establish camera visibility and callback lag
   before any policy consumes warning rows.
+
+### Fix round 1
+
+- Session 058 frame 109299 shows the rage start cue at age 0.01 s. At
+  frame 109300 the cue is gone and the new `HarpyBeamAlecto` shot and
+  `firedAgo` both read 0.05 s. `AttackOnce` launches the attack's
+  `DumbFireWeapons` before invoking the rage build function. The earlier
+  fire hook cleared the cue at the auxiliary launch.
+- The bridge now follows only the immediate looping successor of a
+  uniquely owned scripted wind-up with `SkipFireWeapon` and auxiliary
+  weapons. Animation names used for idle, release or recovery are
+  excluded. The owning attack's listed auxiliary fire can preserve the
+  cue. Own-weapon fire and unrelated fire clear it. Confirmed the Hydra
+  pre-attack → fire → post-attack chain and the Longspear pre-attack →
+  fire chain against the installed animation data. Both retain ordinary
+  release behaviour in the fixtures.
+- Missing, mistyped or failed native reads preserve the hook-based cue
+  lifecycle. Compare `loopResolved`, `loopObserved` and `graphicChanged`
+  in `info.windupDiagnostics` against the clip around the first blast,
+  ongoing rage loop and pose replacement or interruption. The same
+  log field counts chain, loop and graphic read failures. Native reads
+  still need in-game verification.
+- The first-equip fixture now asserts that the native counter advances
+  before a deferred callback and that no row publishes before delivery.
+  Seven new release and fire regression cases fail on `6c89e71` and
+  pass in this round.
+- `python -m pytest -q tests mod` in the `hades` environment passed with
+  1,127 passed and 42 skipped. With the main checkout's runtime fixtures,
+  1,153 passed and 16 skipped. `python -m pyflakes scripts agent` and
+  `git diff --check` passed. Live validation is pending.

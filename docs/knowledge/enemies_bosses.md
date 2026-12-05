@@ -162,14 +162,23 @@ Alecto (`Harpy2`, 4600 HP, enrage multiplies her waits by 0.65) and Tisiphone (`
 
 `AlectoRageBuild_Start` chains to `AlectoRageBuild_Loop`
 (`Game/Animations/CharacterAnim_EnemiesBosses_Furies.sjson:6444–6445, 6610–6622`).
-The bridge keeps the start name and elapsed age while either animation is
-the current main graphic, including when the engine starts the loop
-without a Lua draw call. The policy keeps its 235-unit close-range escape
+In session 058, the first logged rage blast coincided with the loss of
+the start cue between frames 109299 and 109300. The ordinary fire hook
+cleared the cue for the blast while the rage animation could continue.
+The bridge permits an immediate looping successor for a uniquely owned
+scripted wind-up that skips its own fire and lists auxiliary weapons.
+Alecto's rage build meets those conditions, and its own
+`HarpyBuildRageBlast` can fire without clearing the pose name or age.
+Ordinary attacks still clear the pose on fire, and the bridge excludes
+release and recovery graphics from loop continuation. The policy keeps its 235-unit close-range escape
 zone for 3.4 game seconds from the start of that pose. At normal speed,
 compare consecutive bridge samples against the room clip. Check that
 `windup.ago` keeps increasing during the loop and that the cue ends when
-the graphic changes. Include a full rage build and an early interruption
-if both occur. `WeaponData.lua` gives the rage blast five volleys 0.75 s apart,
+the graphic changes. In `info.windupDiagnostics`, look for `loopResolved`
+and `loopObserved`. Check for `chainReadFailed`, `loopReadFailed` and
+`graphicReadFailed` to verify the native reads on the installed build.
+Include a full rage build and an early interruption if both occur.
+`WeaponData.lua` gives the rage blast five volleys 0.75 s apart,
 and `EnemyWeapons.sjson` gives each volley ten spokes. The final 0.4 s allows
 the last volley to leave the close-range zone. At the closest overlaps,
 multiple spokes can hit at once. If the policy has an escape heading, it
@@ -265,7 +274,7 @@ Not exported, and drawn:
 | Skull-Crusher shadow | Under the landing spot | `PreAttackFx = FallingCrusherShadow`, `ShadowAnimationFadeInName` | 1.0 s fade-in, then the 3.5 s grounded punish. |
 | Petrify and poison icons | On Zagreus | effect `FrontFx` | `StatusIconPetrified`, `PoisonStatusFx`. Visible status, not an enemy field. |
 
-A poll cannot see these. `docs/game_state_reference.md` is right that nothing stores "the decal is up", and `GetAnimationName` is unused. The read that matches the drawn state is a passive record at the `SetAnimation` / `CreateAnimation` inside `AttackOnce` (`Scripts/EnemyAI.lua:1428-1440`) and at projectile spawn for `Fuse` graphics, cleared at the matching `StopAnimation` or at `OnWeaponFired` for poses. Export the names and the anchor id (unit, hero, or mine). Do not export `PreAttackDuration` as a countdown. The policy can time the pose across frames. Hidden timers stay out of the observation.
+The bridge records draw calls at `SetAnimation` / `CreateAnimation` inside `AttackOnce` (`Scripts/EnemyAI.lua:1428–1440`) and projectile spawns for `Fuse` graphics. Matching stop calls and ordinary weapon fire clear the wind-up. For eligible scripted loops, `GetBaseDataValue` reads the animation chain and `GetAnimationName` checks the current main unit graphic. These reads still need a live check. An unavailable graphic read leaves the existing draw and stop hooks in control. The policy times the pose from its recorded draw.
 
 `enemy.WeaponName` is the weapon he has selected, including between swings, so it is not by itself a tell.
 
@@ -378,7 +387,7 @@ Ranked by expected effect on a Heat 0 clear with the current sword heuristic. Ef
 - Greatshield facing. The front-block claim is inferred. Confirm before a backstab rule.
 - Theseus's other seven god calls. Zeus is tabulated. The decal name is per god; the damage is not copied here.
 - Chariot ram speed. Recover is 2.0 s. The speed buff is the effect `RamBerserk`; its modifier was not read off the chariot weapon.
-- `GetAnimationName` as a poll. The state reference says it is unused. A hook is the safe export until someone tries the call in a log.
+- Confirm `GetAnimationName` and the animation data reads for Alecto's rage loop against the normal-speed clip and `info.windupDiagnostics`.
 
 ## Wiki against the scripts
 

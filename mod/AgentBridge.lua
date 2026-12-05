@@ -917,6 +917,7 @@ function AB.Snapshot()
   -- bridge has no camera check) and that the callback does not lag the decal
   -- (Codex review 050, P1 and P2). Then it moves to obs for the policy.
   info.groundWarnings, info.groundWarningDiagnostics = groundWarnings()
+  info.windupDiagnostics = AB.WindupDiagnostics
   AB.HeroLedger(info)
   return obs, info
 end
@@ -1092,15 +1093,24 @@ observe("PanCamera", clearWareCamera, observeWareCamera)
 -- EnemyAI.lua draws these in AttackOnce and RamAILoop. An idle graphic is
 -- never a wind-up, even when the game also uses it in PreAttackAnimation.
 local function windupNames()
-  local sources, idle, names = {}, {}, {}
+  local sources, idle, names, attackGraphics, poseOwners = {}, {}, {}, {}, {}
   for _, weapon in pairs(WeaponData or {}) do
-    if weapon.AIData then sources[#sources + 1] = weapon.AIData end
+    local data = weapon.AIData
+    if data then
+      sources[#sources + 1] = data
+      local pose = data.PreAttackAnimation
+      if type(pose) == "string" then
+        if poseOwners[pose] == nil then poseOwners[pose] = data else poseOwners[pose] = false end
+      end
+    end
   end
   for _, enemy in pairs(EnemyData or {}) do
     sources[#sources + 1] = enemy.DefaultAIData or enemy
   end
   for _, data in ipairs(sources) do
     if type(data.IdleAnimation) == "string" then idle[data.IdleAnimation] = true end
+    if type(data.FireAnimation) == "string" then attackGraphics[data.FireAnimation] = true end
+    if type(data.PostAttackAnimation) == "string" then attackGraphics[data.PostAttackAnimation] = true end
   end
   local fields = { PreAttackAnimation = "pose", PreAttackFx = "fx", AttackWarningAnimation = "warning" }
   for _, data in ipairs(sources) do
@@ -1113,25 +1123,35 @@ local function windupNames()
       end
     end
   end
-  return names, idle
+  return names, idle, attackGraphics, poseOwners
 end
-local WindupNames, IdleAnimations = windupNames()
+local WindupNames, IdleAnimations, AttackGraphics, PoseOwners = windupNames()
 local WindupPriority = { "warning", "fx", "pose" }
-local PoseChains = {}
 
-local function poseChain(name)
-  if PoseChains[name] ~= nil then return PoseChains[name] end
-  -- The native base-data getter exposes Animation.ChainTo as a string.
-  -- Follow only the successors of a known wind-up and stop at idle or a cycle.
-  local chain, seen, current = {}, { [name] = true }, name
-  while type(GetBaseDataValue) == "function" do
-    local ok, successor = pcall(GetBaseDataValue, { Type = "Animation", Name = current, Property = "ChainTo" })
-    if not ok or type(successor) ~= "string" or successor == "" or successor == "null"
-      or seen[successor] or IdleAnimations[successor] or successor:lower():find("idle", 1, true) then break end
-    chain[successor], seen[successor], current = true, true, successor
+local function countWindup(stage)
+  local counts = AB.WindupDiagnostics
+  counts[stage] = (counts[stage] or 0) + 1
+end
+
+local function windupLoop(name)
+  local owner = PoseOwners[name]
+  -- Only a unique scripted attack with auxiliary fire can hold its wind-up
+  -- through a shot. Ordinary attack chains commonly progress to release.
+  if not owner or not owner.SkipFireWeapon or not next(owner.DumbFireWeapons or {}) then return end
+  local ok, successor = pcall(GetBaseDataValue, { Type = "Animation", Name = name, Property = "ChainTo" })
+  if not ok or type(successor) ~= "string" or successor == "" or successor == "null" then
+    countWindup("chainReadFailed")
+    return
   end
-  PoseChains[name] = next(chain) and chain or false
-  return PoseChains[name]
+  if successor == name or IdleAnimations[successor] or successor:lower():find("idle", 1, true)
+    or AttackGraphics[successor] then return end
+  local loopOk, loops = pcall(GetBaseDataValue, { Type = "Animation", Name = successor, Property = "Loop" })
+  if not loopOk or type(loops) ~= "boolean" then
+    countWindup("loopReadFailed")
+  elseif loops then
+    countWindup("loopResolved")
+    return successor
+  end
 end
 -- Self-expiring overlays use their rendered asset lifetime (Game/Animations/Fx.sjson).
 -- LobWarningDecal and ShieldCharge chain into loops stopped by the game.
@@ -1145,6 +1165,7 @@ local FxLifetime = {
 
 local function resetCues()
   AB.UnitCues = setmetatable({}, { __mode = "k" })
+  AB.WindupDiagnostics = {}
   AB.TargetMarkers = setmetatable({}, { __mode = "k" })
   AB.Petrified = nil
   AB.FountainReady, AB.DuoFrames, AB.ChaosTitles = {}, {}, {}
@@ -1164,13 +1185,19 @@ function AB.Windup(enemy)
     local cue = cues[kind]
     if cue then
       local visible = true
-      if cue.chain then
+      if cue.loop then
         -- Engine chains need not call Lua SetAnimation. Read the unit's
         -- current main graphic so native cancellations also end the cue.
         local ok, graphic = pcall(GetAnimationName, { Id = enemy.ObjectId })
-        visible = ok and type(graphic) == "string" and (graphic == cue.name or cue.chain[graphic])
+        if not ok or type(graphic) ~= "string" or graphic == "" or graphic == "null" then
+          countWindup("graphicReadFailed")
+        else
+          visible = graphic == cue.name or graphic == cue.loop
+          if graphic == cue.loop then countWindup("loopObserved") end
+          if not visible then countWindup("graphicChanged") end
+        end
       end
-      if visible and (cue.chain or cue.expires == nil or now() < cue.expires) then
+      if visible and (cue.expires == nil or now() < cue.expires) then
         return { kind = kind, name = cue.name, ago = ageOf(cue.t) }
       end
       cues[kind] = nil
@@ -1220,7 +1247,7 @@ local function drawAnimation(id, args, isPose)
   local kind
   if isPose then
     local previous = cues and cues.pose
-    if previous and previous.chain and previous.chain[name] then
+    if previous and previous.loop == name then
       -- Preserve the original cue and its timestamp on an explicit chain step.
       return
     elseif names and names.pose then
@@ -1244,7 +1271,7 @@ local function drawAnimation(id, args, isPose)
     local first = oldCue and oldCue.name == name and (not oldCue.expires or t < oldCue.expires)
       and oldCue.t or t
     cues[kind] = { name = name, t = first, expires = duration and t + duration,
-                   chain = isPose and poseChain(name) }
+                   loop = isPose and windupLoop(name) }
   end
 end
 
@@ -1256,13 +1283,21 @@ local function stopAnimation(id, _, name)
   if cues then
     for _, kind in ipairs(WindupPriority) do
       local cue = cues[kind]
-      if cue and (cue.name == name or (cue.chain and cue.chain[name])) then cues[kind] = nil end
+      if cue and (cue.name == name or cue.loop == name) then cues[kind] = nil end
     end
     if cues.fuseWarning == name then cues.fuseWarning = nil end
   end
   for attacker, marker in pairs(AB.TargetMarkers) do
     if marker.drawn.Id == id and marker.drawn.Anim == name then AB.TargetMarkers[attacker] = nil end
   end
+end
+
+local function isWindupAuxiliaryFire(pose, weapon)
+  if not pose or not pose.loop then return false end
+  for _, auxiliary in pairs(PoseOwners[pose.name].DumbFireWeapons) do
+    if weapon == auxiliary then return true end
+  end
+  return false
 end
 
 observe("SetAnimation", nil, function(_, args) eachDestination(args, drawAnimation, true) end)
@@ -1746,7 +1781,7 @@ OnWeaponFired{ function(triggerArgs)
     local enemy = ActiveEnemies and ActiveEnemies[owner.ObjectId]
     local cues = enemy and AB.UnitCues[enemy]
     if cues then
-      if not (cues.pose and cues.pose.chain) then cues.pose = nil end
+      if not isWindupAuxiliaryFire(cues.pose, weapon) then cues.pose = nil end
       cues.fx, cues.warning = nil, nil
     end
     -- Only attackers the policy can see (listed as enemies or traps in the

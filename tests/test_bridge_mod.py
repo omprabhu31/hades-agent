@@ -30,11 +30,13 @@ function Destroy(a)
   local ids = a.Ids or { a.Id }
   for _, id in pairs(ids) do locs[id], liveIds[id] = nil, nil end
 end
-animationNames, animationChains = {}, {}
+animationNames, animationChains, animationLoops = {}, {}, {}
 function GetAnimationName(a) return animationNames[a.Id] end
 function GetBaseDataValue(a)
-  assert(a.Type == "Animation" and a.Property == "ChainTo")
-  return animationChains[a.Name]
+  assert(a.Type == "Animation")
+  if a.Property == "ChainTo" then return animationChains[a.Name] end
+  assert(a.Property == "Loop")
+  return animationLoops[a.Name] == true
 end
 function SetAnimation(a, ...)
   if a.Error then error(a.Error, 0) end
@@ -58,6 +60,12 @@ Color = { White = {}, CostUnaffordable = {}, Yellow = {} }
 WeaponData = { EnemyStrike = { AIData = { PreAttackAnimation = "ChargePose",
   IdleAnimation = "Passive", PreAttackFx = "TheseusSpinPreview", AttackWarningAnimation = "LobWarningDecal" } },
   HydraStrike = { AIData = { PreAttackAnimation = "EnemyHydraIdle" } },
+  HydraLavaSpit = { AIData = { PreAttackAnimation = "EnemyHydraRangedPreAttack",
+    FireAnimation = "EnemyHydraMouthOpening_Loop", PostAttackAnimation = "EnemyHydraMouthOpening_End" } },
+  ShadeSpearThrust = { AIData = { PreAttackAnimation = "ShadeSpear_PreAttack",
+    FireAnimation = "ShadeSpear_Fire2", PostAttackAnimation = "ShadeSpearAttacks_ReturnToIdle" } },
+  HarpyBuildRage = { AIData = { PreAttackAnimation = "AlectoRageBuild_Start",
+    SkipFireWeapon = true, DumbFireWeapons = { "HarpyBuildRageBlast" } } },
   OtherStrike = { AIData = { PreAttackAnimation = "Passive" } } }
 EnemyData = { Chariot = { DefaultAIData = { PreAttackAnimation = "ChariotAttackCharge" } },
               SpikeTrap = { DamageType = "Neutral" } }
@@ -1017,31 +1025,122 @@ def test_trap_classification_and_drawn_fuse_lifetime(lua):
     assert 21 not in rows_by_id(obs.breakables)
 
 
-def test_chained_windup_tracks_current_graphic_and_keeps_start_age(lua):
+def test_alecto_rage_loop_keeps_start_age_across_its_auxiliary_blast(lua):
     lua.execute("""
       local enemy = ActiveEnemies[7]
       enemy.ObjectId = 7
-      animationChains.ChargePose = "ChargeLoop"
-      animationChains.ChargeLoop = "Passive"
+      animationChains.AlectoRageBuild_Start = "AlectoRageBuild_Loop"
+      animationLoops.AlectoRageBuild_Loop = true
       _worldTime = 12
-      SetAnimation({ DestinationId = 7, Name = "ChargePose" })
+      SetAnimation({ DestinationId = 7, Name = "AlectoRageBuild_Start" })
       _worldTime = 12.04
-      animationNames[7] = "ChargeLoop"  -- transition is native, with no Lua draw call
-      FireEvent(enemy, "UnrelatedWeapon", 1, "UnrelatedProjectile")
+      animationNames[7] = "AlectoRageBuild_Loop"  -- native transition
+      FireEvent(enemy, "HarpyBuildRageBlast", 1, "HarpyBeamAlecto")
     """)
     assert dict(lua.eval("AgentBridge.Snapshot().enemies[1].windup")) == {
-        "kind": "pose", "name": "ChargePose", "ago": 0.04,
+        "kind": "pose", "name": "AlectoRageBuild_Start", "ago": 0.04,
     }
-    lua.execute('_worldTime = 12.5; SetAnimation({ Id = 7, Name = "ChargeLoop" })')
+    lua.execute('_worldTime = 12.5; SetAnimation({ Id = 7, Name = "AlectoRageBuild_Loop" })')
     assert lua.eval("AgentBridge.Snapshot().enemies[1].windup.ago") == 0.5
     lua.execute('animationNames[7] = "Passive"')  # the engine can cancel the pose directly
     assert lua.eval("AgentBridge.Snapshot().enemies[1].windup") is None
     lua.execute("""
-      SetAnimation({ DestinationId = 7, Name = "ChargePose" })
-      animationNames[7] = "ChargeLoop"
-      SetAnimation({ Id = 7, Name = "RageEnd" })
-      animationNames[7] = "ChargeLoop"
+      SetAnimation({ DestinationId = 7, Name = "AlectoRageBuild_Start" })
+      animationNames[7] = "AlectoRageBuild_Loop"
+      SetAnimation({ Id = 7, Name = "AlectoRageBuild_End" })
+      animationNames[7] = "AlectoRageBuild_Loop"
     """)
+    assert lua.eval("AgentBridge.Snapshot().enemies[1].windup") is None
+
+
+@pytest.mark.parametrize("weapon", ["HarpyBuildRage", "UnrelatedWeapon"])
+def test_alecto_rage_pose_clears_on_non_auxiliary_fire(lua, weapon):
+    lua.eval("""
+      function(weapon)
+        local enemy = ActiveEnemies[7]
+        enemy.ObjectId = 7
+        animationChains.AlectoRageBuild_Start = "AlectoRageBuild_Loop"
+        animationLoops.AlectoRageBuild_Loop = true
+        SetAnimation({ Id = 7, Name = "AlectoRageBuild_Start" })
+        animationNames[7] = "AlectoRageBuild_Loop"
+        assert(AgentBridge.Snapshot().enemies[1].windup)
+        FireEvent(enemy, weapon, 1)
+      end
+    """)(weapon)
+    assert lua.eval("AgentBridge.Snapshot().enemies[1].windup") is None
+
+
+@pytest.mark.parametrize("weapon, start, release, recovery, idle", [
+    ("EnemyStrike", "ChargePose", "ChargeFire", "ChargeRecover", "Passive"),
+    ("HydraLavaSpit", "EnemyHydraRangedPreAttack", "EnemyHydraRangedFire",
+     "EnemyHydraRangedPostAttack", "EnemyHydraIdle"),
+    ("ShadeSpearThrust", "ShadeSpear_PreAttack", "ShadeSpear_Fire2",
+     "ShadeSpearAttacks_ReturnToIdle", "ShadeSpear_Idle"),
+])
+def test_ordinary_attack_chain_clears_on_own_fire_and_release(lua, weapon, start, release, recovery, idle):
+    lua.eval("""
+      function(weapon, start, release, recovery, idle)
+        local enemy = ActiveEnemies[7]
+        enemy.ObjectId = 7
+        animationChains[start], animationChains[release], animationChains[recovery] = release, recovery, idle
+        local function windup() return AgentBridge.Snapshot().enemies[1].windup end
+        SetAnimation({ Id = 7, Name = start })
+        assert(windup().name == start)
+        FireEvent(enemy, weapon, 1)
+        assert(windup() == nil)
+        SetAnimation({ Id = 7, Name = start })
+        SetAnimation({ Id = 7, Name = release })
+        assert(windup() == nil)
+        SetAnimation({ Id = 7, Name = recovery })
+        assert(windup() == nil)
+        SetAnimation({ Id = 7, Name = idle })
+        assert(windup() == nil)
+      end
+    """)(weapon, start, release, recovery, idle)
+
+
+@pytest.mark.parametrize("successor, loops", [("ShadeSpear_Fire2", True), ("RageTransient", False)])
+def test_scripted_attack_only_extends_into_non_release_loops(lua, successor, loops):
+    lua.eval("""
+      function(successor, loops)
+        local enemy = ActiveEnemies[7]
+        enemy.ObjectId = 7
+        animationChains.AlectoRageBuild_Start = successor
+        animationLoops[successor] = loops
+        SetAnimation({ Id = 7, Name = "AlectoRageBuild_Start" })
+        FireEvent(enemy, "HarpyBuildRageBlast", 1)
+        assert(AgentBridge.Snapshot().enemies[1].windup == nil)
+      end
+    """)(successor, loops)
+
+
+@pytest.mark.parametrize("read", ["chain", "loop", "graphic"])
+@pytest.mark.parametrize("failure", ["error", "non-string"])
+def test_windup_native_read_failure_preserves_hook_cue(lua, read, failure):
+    lua.eval("""
+      function(read, failure)
+        local function fail()
+          if failure == "error" then error("native read failed") end
+          return 123
+        end
+        local baseData = GetBaseDataValue
+        GetBaseDataValue = function(args)
+          if (read == "chain" and args.Property == "ChainTo")
+            or (read == "loop" and args.Property == "Loop") then return fail() end
+          return baseData(args)
+        end
+        if read == "graphic" then GetAnimationName = fail end
+        ActiveEnemies[7].ObjectId = 7
+        animationChains.AlectoRageBuild_Start = "AlectoRageBuild_Loop"
+        animationLoops.AlectoRageBuild_Loop = true
+        SetAnimation({ Id = 7, Name = "AlectoRageBuild_Start" })
+      end
+    """)(read, failure)
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert obs.enemies[1].windup.name == "AlectoRageBuild_Start"
+    assert obs.windupDiagnostics is None
+    assert info.windupDiagnostics[f"{read}ReadFailed"] == 1
+    lua.execute('SetAnimation({ Id = 7, Name = "AlectoRageBuild_End" })')
     assert lua.eval("AgentBridge.Snapshot().enemies[1].windup") is None
 
 
@@ -1681,7 +1780,7 @@ def test_ground_warning_tracks_first_autoequip_with_unreadable_volley_on_return(
     assert info.groundWarningDiagnostics["7:HarpyLightning"].queuedOnReturn == 1
 
 
-@pytest.mark.parametrize("delivery", ["queued", "advanced", "inline"])
+@pytest.mark.parametrize("delivery", ["queued", "deferred", "inline"])
 @pytest.mark.parametrize("weapon, projectile, pooled", [
     ("HarpyLightningChaseRage", "HarpyLightningAlecto", 19),
     ("HarpyLightningChase", "HarpyLightningAlecto", 0),
@@ -1701,8 +1800,13 @@ def test_first_equipped_lightning_matches_native_counter(lua, delivery, weapon, 
           FireWeaponFromUnit({ Weapon = weapon, Id = 7, DestinationId = id,
                                AutoEquip = true, Projectile = projectile })
           Destroy({ Id = id })
-          if delivery == "queued" then volleys[weapon] = volleys[weapon] + 1 end
-          FireEvent(enemy, weapon, volleys[weapon], projectile)
+          if delivery == "queued" then
+            volleys[weapon] = volleys[weapon] + 1
+          elseif delivery == "deferred" then
+            assert(volleys[weapon] == pooled + i and queuedFires[i].volley == volleys[weapon])
+            assert(#select(2, AgentBridge.Snapshot()).groundWarnings == 0)
+          end
+          FireEvent(enemy, weapon, delivery == "deferred" and queuedFires[i].volley or volleys[weapon], projectile)
           FireEvent(enemy, weapon, volleys[weapon], projectile)
           local obs, info = AgentBridge.Snapshot()
           assert(obs.groundWarnings == nil)
