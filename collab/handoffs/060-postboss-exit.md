@@ -67,3 +67,31 @@ map. Close retries and the two-far-press cap still apply.
 Branch `fix/060-postboss-exit` started from main at `6795654`. Live
 transition timing and the game's target selection still need a live check
 by the lead. All checks here used recorded observations or simulated input.
+
+### Fix round 1
+
+- The first 395-unit approach and early press now require an aligned map
+  in a post-boss room. Other BiomeExit doors use their established approach,
+  with a capped far press after walking fallbacks. Real-map simulations
+  press the A_Boss01 and C_Boss01 exits within 120 units.
+- The far-press guard checks shown use prompts, nearer lit doors and nearer
+  blocking pickups. It skips AmmoPack. The ordinary in-range press goes
+  through its existing path before the far-press fallback. Tests cover
+  in-range presses with pickups, the stairs replay with dropped Bloodstones
+  or a passive drop, and far-press suppression beside a prompt or service.
+- Real-map simulations cover the mirrored B_PostBoss01 stairs and the
+  C_PostBoss01 stairs from the mapped entrances. All three post-boss
+  HeroStart cells are blocked in the geometry. From those markers the
+  planner finds no route within 450 units, and the straight segment to each
+  mapped entrance fails the terrain check. If the door lights while the
+  hero is still on the marker, recovery still relies on the existing
+  walking fallbacks. Live input and transition timing remain unverified.
+
+Verification used offline tests and read-only geometry.
+
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests`
+  passed with 1,056 passed and 31 skipped.
+- The same command with `HADES_TEST_RUNTIME` set to the main checkout's
+  runtime passed with 1,071 passed and 16 skipped.
+- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`
+  and `git diff --check` both passed.

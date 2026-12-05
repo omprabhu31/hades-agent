@@ -2123,7 +2123,7 @@ class Macro:
         region_exit = door.get("reward") == "BiomeExit" or postboss
         far_presses = self.__dict__.setdefault("_far_presses", {})
         known_boat = asphodel and grid is not None and door.get("id") in grid.boat_interactions
-        exit_grid, exit_mirror = self._geometry_view(obs) if region_exit and not known_boat else (None, None)
+        exit_grid, exit_mirror = self._geometry_view(obs) if postboss and not known_boat else (None, None)
 
         def away_from_services(point):
             return not (postboss and exit_grid is not None and exit_grid.travel_service_near(
@@ -2139,22 +2139,25 @@ class Macro:
                                                for d in current.get("doors") or ())):
                 return False
             distance = math.dist(here, target)
-            if distance > radius or not away_from_services(here):
+            if distance > radius or (asphodel and not dry(current)):
                 return False
-            if not door_in_range(here, target):
-                # The bridge does not export the Well or Pool. A post-boss
-                # far press needs the aligned map to rule out their area.
-                if (postboss and exit_grid is None) or far_presses.get(press_key, 0) >= MAX_FAR_PRESSES:
-                    return False
+            if door_in_range(here, target):
+                return True
+            # The aligned map covers services whose prompts the bridge omits.
+            if ((postboss and exit_grid is None) or not away_from_services(here)
+                    or far_presses.get(press_key, 0) >= MAX_FAR_PRESSES):
+                return False
             for key in ("interactables", "pickups", "npcs", "doors"):
                 for row in current.get(key) or ():
+                    if key == "pickups" and row.get("name") == "AmmoPack":
+                        continue
                     if key == "doors" and (row.get("id") == door.get("id") or not row.get("lit")):
                         continue
                     point = row.get("x"), row.get("y")
-                    if row.get("usePrompt") or (row.get("ready") is not False and None not in point
-                                               and math.dist(here, point) <= distance):
+                    if row.get("usePrompt") or ((key == "doors" or row.get("blocking"))
+                                               and None not in point and math.dist(here, point) <= distance):
                         return False
-            return not asphodel or dry(current)
+            return True
 
         def press_region_exit(ready):
             if left(1.0) <= 0 or not ready(self.obs()):
@@ -2285,10 +2288,6 @@ class Macro:
         # (alcove doors take presses from up to ~250); the run loop counts a
         # press that changes nothing as a failed attempt and stops after a few.
         here = self.hero_xy()
-        # The post-boss stairs can report "Story". Both paths to a region
-        # exit press share the competitor guard and the per-visit far cap.
-        if region_exit and not known_boat:
-            return press_region_exit(lambda current: exit_reach(current, DOOR_LAST_RESORT))
         if asphodel:
             current = self.obs()
             if not dry(current):
@@ -2306,4 +2305,8 @@ class Macro:
             presses[press_key] = presses.get(press_key, 0) + 1
             self.interact()
             return door
+        # The stairs may report "Story". Other BiomeExit doors keep their
+        # normal approach and can use this press only after the fallbacks.
+        if region_exit and not known_boat:
+            return press_region_exit(lambda current: exit_reach(current, DOOR_LAST_RESORT))
         return None

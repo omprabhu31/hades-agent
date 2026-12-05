@@ -597,17 +597,18 @@ def test_replay_counts_archived_exit_and_trail_through_door_occlusion():
     assert counts["confirmed_exits_in_range"] == counts["confirmed_exits"] == 1
 
 
-def test_door_walk_closes_in_before_pressing_from_outside_the_use_range(monkeypatch):
+@pytest.mark.parametrize("room_name,reward", [("TestRoom", "Boon"), ("A_Boss01", "BiomeExit")])
+def test_door_walk_closes_in_before_pressing_from_outside_the_use_range(monkeypatch, room_name, reward):
     # Live032 (A_Combat09): the planner stopped 213 units from a lit door
     # because a 240 arrival radius was met with clear sight, and the game
     # refused every press there (also at 182; accepted at 129).
     from agent.macro import driver
 
-    door = {"id": 9, "x": 100, "y": 200, "lit": True}
+    door = {"id": 9, "x": 100, "y": 200, "lit": True, "reward": reward}
     grid = room(rectangle(900, 900, 950, 950))
     macro = Macro(None, None, None)
     position = [(100, 413)]
-    macro.obs = lambda: {"room": {"name": "TestRoom"}, "doors": [door],
+    macro.obs = lambda: {"room": {"name": room_name}, "doors": [door],
                          "hero": dict(zip(("x", "y"), position[-1]))}
     monkeypatch.setattr(driver, "choose_door", lambda _: door)
     monkeypatch.setattr(planner, "load", lambda _: grid)
