@@ -134,16 +134,16 @@ def pulse_seconds(speed: float) -> float:
     return max(PULSE_GAME_S / max(1.0, speed), MIN_PRESS_S)  # MIN_PRESS_S above 4x (review)
 
 
+def timed_pulse_reach(seconds: float, speed: float) -> float:
+    """Conservatively cover all game updates a timed key press can touch."""
+    updates = math.ceil((seconds + KEY_RELEASE_ALLOWANCE) * GAME_UPDATES - 1e-9) + 1
+    return updates * WALK_FASTEST * max(1.0, speed) / GAME_UPDATES + 10.0
+
+
 def guard_step(speed: float) -> float:
-    """How far one input can carry him, for the trap guard: a decision's walk
-    (SAFE_STEP), or every game update a confirmed pulse can touch at the
-    fastest walk. A pulse of p seconds, released up to the allowance late,
-    touches at most ceil((p + allowance) x GAME_UPDATES) + 1 updates whatever
-    their phase (review: a pulse can straddle update boundaries)."""
+    """Guard reach for a decision walk or confirmed macro pulse."""
     from agent.env.navigation import SAFE_STEP  # local: agent.env imports agent.macro
-    pulse = pulse_seconds(speed)
-    updates = math.ceil((pulse + KEY_RELEASE_ALLOWANCE) * GAME_UPDATES - 1e-9) + 1
-    return max(SAFE_STEP, updates * WALK_FASTEST * max(1.0, speed) / GAME_UPDATES + 10.0)
+    return max(SAFE_STEP, timed_pulse_reach(pulse_seconds(speed), speed))
 
 
 def _off_traps(movement: str | None, obs: dict, hx: float, hy: float, exit_state: dict | None = None,

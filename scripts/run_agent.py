@@ -133,6 +133,9 @@ def policy_episode(policy, *, prepare_geometry=None):
     """
     def run(env, obs, info, after_step, *, max_steps=None):
         policy.reset()
+        configure_bank_pulses = getattr(policy, "configure_bank_pulses", None)
+        if configure_bank_pulses is not None:
+            configure_bank_pulses(getattr(env, "bank_pulse_guard", None))
         if prepare_geometry is not None:
             prepare_geometry(info["raw_obs"])
         total, steps, reroutes, paused = 0.0, 0, 0, 0
@@ -142,6 +145,7 @@ def policy_episode(policy, *, prepare_geometry=None):
                 # A dodge or hazard escape steers itself; navigation must not
                 # re-route it (review). The heuristic hears what was applied.
                 env.approach_pulse = bool(getattr(policy, "approach_pulse", False))
+                env.short_bank_pulse = bool(getattr(policy, "short_bank_pulse", False))
                 env.navigation_paused = bool(getattr(policy, "reflex_movement", False))
                 obs, r, term, trunc, info = env.step(action)
                 reroutes += bool(info.get("rerouted"))
@@ -166,6 +170,7 @@ def policy_episode(policy, *, prepare_geometry=None):
             # The env outlives this episode: a rescue's reflex or approach flag
             # must not steer the next learned episode's navigation (review 055).
             env.approach_pulse = False
+            env.short_bank_pulse = False
             env.navigation_paused = False
     return run
 

@@ -69,6 +69,9 @@ class FakeClock:
     def monotonic(self):
         return self.now
 
+    def time(self):
+        return self.now
+
     def sleep(self, seconds):
         self.now += seconds
         while self.callbacks and self.callbacks[0][0] <= self.now:
@@ -873,3 +876,108 @@ def test_boss_room_runs_past_the_normal_limit(harness):
         env.reset()
         outcomes = [env.step(np.array([0, 0, 0]))[4]["outcome"] for _ in range(limit)]
         assert outcomes[:-1] == [None] * (limit - 1) and outcomes[-1] == "step_limit", (name, outcomes)
+
+
+@pytest.mark.parametrize("speed, enabled", [(None, False), (0.5, True), (1.0, True),
+                                             (1.001, False), (3.0, False)])
+def test_bank_pulse_speed_boundary(harness, speed, enabled):
+    bridge, controller, _ = harness
+    env = HadesCombatEnv(bridge, controller, config=CombatConfig(game_speed=speed))
+    assert (env.bank_pulse_guard is not None) == enabled
+
+
+@pytest.mark.parametrize("with_watchdog", [False, True])
+@pytest.mark.parametrize("previous", ["held_walk", "bank_pulse"])
+@pytest.mark.parametrize("blocked", [False, True])
+def test_bank_pulse_certifies_from_settled_pose(harness, monkeypatch, with_watchdog, previous, blocked):
+    from agent.input.watchdog import CombatInputWatchdog
+    from agent.macro import planner
+    from test_asphodel_crossings import island_grid
+
+    bridge, controller, clock = harness
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    observations = scene(name="B_Test", enemies=[{"id": 1, "x": 425, "y": 12.5}])
+    observations["doors"] = [{"id": 10, "x": 425, "y": 12.5}]
+
+    def publish(x):
+        obs = deepcopy(observations)
+        obs["hero"].update(x=x, y=12.5)
+        frame = bridge.latest_obs.frame + 1 if bridge.latest_obs is not None else 1
+        bridge.publish(frame, obs)
+        bridge.latest_obs.t = clock.time()
+
+    publish(-100)
+    watchdog = (CombatInputWatchdog(controller, lambda: None, lambda *args, **kwargs: None)
+                if with_watchdog else None)
+    env = HadesCombatEnv(bridge, controller, config=CombatConfig(game_speed=1.0), input_watchdog=watchdog)
+    env.reset()
+
+    certifications = []
+    adjust = env._navigator.adjust
+
+    def record(action, obs, **kwargs):
+        if kwargs.get("bank_guard") is not None:
+            certifications.append((clock.now, obs["hero"]["x"]))
+        return adjust(action, obs, **kwargs)
+
+    monkeypatch.setattr(env._navigator, "adjust", record)
+    releases = []
+    presses = []
+    final_x = 0 if blocked else -22
+
+    def settle(x, *, residual=False):
+        # The first two observations look stationary but arrive too early.
+        # The first two late observations disagree if there is residual travel.
+        samples = [(0.03, -100), (0.08, -100), (0.15, -45 if residual else x),
+                   (0.20, x), (0.25, x)]
+        for delay, position in samples:
+            clock.after(delay, lambda position=position: publish(position))
+
+    def release():
+        releases.append(clock.now)
+        if previous == "held_walk" and len(releases) == 1:
+            settle(final_x, residual=True)
+        elif previous == "bank_pulse" and len(releases) == 1:
+            settle(-100)
+        elif previous == "bank_pulse" and len(releases) == 2:
+            settle(final_x, residual=True)
+        else:
+            settle(final_x)
+
+    def apply():
+        action = controller.actions[-1]
+        if action.movement is not None and action.aim is None:
+            # Model dispatch overhead before key-down. It must not reduce the hold.
+            clock.sleep(0.06)
+            presses.append(clock.now)
+        else:
+            clock.after(0.01, lambda: publish(-95))
+            clock.after(0.02, lambda: publish(-90))
+
+    monkeypatch.setattr(controller, "release_all", release)
+    controller.on_apply = apply
+    action = np.array([1, 0, 0])
+    if previous == "held_walk":
+        env.step(action)
+    else:
+        env.short_bank_pulse = True
+        _, _, _, _, info = env.step(action)
+        assert info["raw_obs"]["hero"]["x"] == final_x
+        assert certifications == [(pytest.approx(releases[0] + 0.20, abs=0.0051), -100)]
+        assert releases[1] - presses[0] == pytest.approx(0.035)
+        assert clock.now >= releases[1] + 0.25 - 1e-6
+    env.short_bank_pulse = True
+    _, _, terminated, truncated, info = env.step(action)
+    assert not (terminated or truncated)
+    cert_time, cert_x = certifications[-1]
+    transition_release = releases[0 if previous == "held_walk" else 1]
+    assert cert_time >= transition_release + 0.25 - 1e-6
+    assert cert_x == final_x
+    assert info["applied_action"] == ([0, 0, 0] if blocked else [1, 0, 0])
+    assert controller.actions[-1].aim is None
+    if not blocked:
+        assert releases[-1] - presses[-1] == pytest.approx(0.035)
+        assert clock.now >= releases[-1] + 0.20 - 1e-6
+    if watchdog is not None:
+        assert watchdog._applied.movement is None

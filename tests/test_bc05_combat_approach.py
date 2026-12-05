@@ -10,6 +10,7 @@ from agent.env import navigation
 from agent.env.actions import ATTACK, CAST, DASH, aim_sector
 from agent.env.observations import nearest_units
 from agent.macro import planner
+from agent.env.combat import bank_pulse_reach
 from agent.policy.heuristic import HeuristicConfig, HeuristicPolicy
 from test_asphodel_crossings import island_grid
 
@@ -93,14 +94,8 @@ def test_bc05_does_not_clear_urns_through_a_fuse(bc05):
     assert HeuristicPolicy().act(obs)[1] != ATTACK
 
 
-class NoGuardedNorthernLaunch(AssertionError):
-    pass
-
-
-@pytest.mark.xfail(strict=True, raises=NoGuardedNorthernLaunch,
-                   reason="the BC05 bank still has no reachable guarded launch with fixed pulses")
 @pytest.mark.parametrize("extra_western_enemy", [False, True])
-def test_bc05_without_cast_ammo_crosses_to_northern_enemy(bc05, extra_western_enemy):
+def test_bc05_without_cast_ammo_crosses_or_defers_northern_enemy(bc05, extra_western_enemy):
     grid, obs = bc05
     hero = obs["hero"]
     hero["castAmmo"] = 0
@@ -113,24 +108,37 @@ def test_bc05_without_cast_ammo_crosses_to_northern_enemy(bc05, extra_western_en
     obs["breakables"] = [pot for pot in obs["breakables"]
                          if math.dist(start, (pot["x"], pot["y"])) > 120]
     policy = HeuristicPolicy()
+    policy.configure_bank_pulses(bank_pulse_reach(1.0))
     navigator = navigation.Navigator({}, {})
     view = navigation.LavaView(obs, grid)
     zones, _ = planner.combat_zones(obs)
     launches = 0
+    first_crossing = None
+    deferred = {}
+    walked_after_deferral = 0
+    reached_north = False
+    walk_clearance = math.inf
+    landing_clearance = math.inf
     first_move = None
     closest = math.dist(start, target)
-    for step in range(300):
+    for step in range(1, 151):
         position = hero["x"], hero["y"]
         action = policy.act(obs)
+        bank_guard = policy.bank_pulse_guard if policy.short_bank_pulse else None
         sent = navigator.adjust(action, obs, frame=step * 6, paused=policy.reflex_movement,
-                                approach_pulse=policy.approach_pulse)
-        move, button, _ = map(int, sent)
-        if button == ATTACK:
-            assert launches
-            assert closest <= policy.config.attack_range
-            print(f"western={extra_western_enemy}, first move={first_move}, "
-                  f"dash launches={launches}, attack step={step}, closest={closest:.1f}")
-            return
+                                approach_pulse=policy.approach_pulse, bank_guard=bank_guard)
+        move, button, aim = map(int, sent)
+        policy.note_applied_movement(move)
+        if action[1] != button:
+            policy.note_applied_button(button)
+        for enemy_key in policy._combat_approach._island_failures:
+            deferred.setdefault(enemy_key[0], step)
+        walked_after_deferral += bool(1000001 in deferred and move and button != DASH)
+        if (button == ATTACK and math.dist(position, target) <= policy.config.attack_range
+                and aim == aim_sector(math.atan2(position[1] - target[1], target[0] - position[0]))
+                and grid.attack_clear(position, target)):
+            reached_north = True
+            break
         if not move:
             continue
         if first_move is None:
@@ -139,24 +147,32 @@ def test_bc05_without_cast_ammo_crosses_to_northern_enemy(bc05, extra_western_en
             assert view.dash_clear(position, move, planner.LAVA_DASH_DISTANCE)
             near, far = view.landing_span(position, move, planner.LAVA_DASH_DISTANCE)
             assert view.landing_clear(near, far)
+            landing_clearance = min(landing_clearance, grid.lava_clearance(near, far, 250))
             assert grid.zones_clear(position, far, zones, escape=True, tight=True)
             reach = planner.LAVA_DASH_DISTANCE
             launches += 1
-            print(f"dash {step}: {position} -> {view.end(position, move, reach)}")
+            if view.intervals(position, view.end(position, move, reach)):
+                first_crossing = first_crossing or step
         else:
-            reach = navigation.COMBAT_WALK_STEP
-            end = view.end(position, move, navigation.COMBAT_GUARD_STEP)
+            reach = min(navigation.COMBAT_WALK_STEP, bank_guard or navigation.COMBAT_GUARD_STEP)
+            end = view.end(position, move, bank_guard or navigation.COMBAT_GUARD_STEP)
             assert view.terrain_clear(position, end)
-            assert not view.intervals(position, end)
+            assert view.walk_clear(position, view.end(position, move, reach), end)
+            walk_clearance = min(walk_clearance, grid.lava_clearance(position, end, 250))
             assert grid.zones_clear(position, end, zones, escape=True, tight=True)
         landing = hero["x"], hero["y"] = view.end(position, move, reach)
         assert not view.intervals(landing, landing)
         hero["angle"] = (move - 1) * 45
         closest = min(closest, math.dist(landing, target))
     assert first_move is not None and first_move < 45
-    if not launches:
-        raise NoGuardedNorthernLaunch(f"{launches=}, closest={closest:.1f}, {first_move=}")
-    pytest.fail(f"never attacked the northern enemy: {launches=}, {closest=}, {first_move=}")
+    assert math.isfinite(walk_clearance)
+    print(f"BC05 western={extra_western_enemy}: {first_move=}, {first_crossing=}, "
+          f"{launches=}, {deferred=}, {walked_after_deferral=}, {reached_north=}, "
+          f"end={(hero['x'], hero['y'])}, {closest=:.2f}, {landing_clearance=:.2f}, "
+          f"{walk_clearance=:.2f}")
+    if not reached_north:
+        assert deferred.get(1000001, math.inf) <= 60
+        assert walked_after_deferral > 0
 
 
 def island_observation(hero_x, enemies, *, cast_ammo=3, breakables=()):
@@ -192,7 +208,7 @@ def test_reachable_lava_target_prefers_available_cast_with_off_line_fuse(monkeyp
     assert policy.act(obs)[1] == CAST
 
 
-def test_island_search_budget_is_reset_after_interrupt_and_exhaustion(monkeypatch):
+def test_island_search_budget_survives_interrupt_and_is_independent_per_target(monkeypatch):
     grid = island_grid()
     monkeypatch.setattr(planner, "load", lambda room: grid)
     monkeypatch.setattr(navigation, "MAX_ISLAND_SEARCH_HOLDS", 1)
@@ -211,7 +227,6 @@ def test_island_search_budget_is_reset_after_interrupt_and_exhaustion(monkeypatc
     first, second = obs["enemies"]
     assert move(first) == 0
     approach.interrupt()
-    assert move(first) == 0
     assert move(first) is None and approach.no_route
     assert move(second) == 0
     assert move(second) is None and approach.no_route

@@ -62,6 +62,7 @@ def run_episode(bridge: GameBridge, config: CombatConfig, policy: HeuristicPolic
         _, info = env.reset(seed=seed)
         room = info["raw_obs"]["room"]
         policy.reset()
+        policy.configure_bank_pulses(env.bank_pulse_guard)
         total_reward = 0.0
         steps = 0
         # Start the mouse override check once the operator has entered the
@@ -70,6 +71,7 @@ def run_episode(bridge: GameBridge, config: CombatConfig, policy: HeuristicPolic
             while True:
                 require_training_slot(slot)
                 action = policy.act(info["raw_obs"])
+                env.short_bank_pulse = policy.short_bank_pulse
                 _, reward, terminated, truncated, info = env.step(action)
                 total_reward += reward
                 steps += 1

@@ -2,7 +2,7 @@
 
 import math
 
-from .controller import InputStopped
+from .controller import Action, InputStopped
 
 
 # The bridge emits one observation per 0.05 game seconds. Allow 2.5 seconds
@@ -126,22 +126,26 @@ class CombatInputWatchdog:
         self._cast = False  # a usable cast was requested in this window
         self._challenged_at = None
 
-    def send(self, action, message, *, event="action"):
+    def send(self, action, message, *, event="action", pulse=None):
         if self._previous is not None:
             self.check(message, recover=False)
-        self.controller.apply(action)
+        if pulse is None:
+            self.controller.apply(action)
+        else:
+            pulse(action)  # Release before logging or running another check.
         frame = message.frame
         self.log(event, frame=frame, movement=action.movement,
                  buttons=sorted(action.buttons), aim=action.aim)
+        applied = action if pulse is None else Action()
         # Presses are measured against what the controller held until now, so
         # a release by a neutral decision makes the next request a new press
         # (review round 4).
         previous_buttons = self._applied.buttons if self._applied is not None else frozenset()
-        self._applied = action
+        self._applied = applied
         sample = _sample(message)
         if sample is None:
             self.reset()
-            self._applied = action  # the controller still holds it
+            self._applied = applied
             return
         buttons = action.buttons & COMBAT_BUTTONS
         if not (action.movement or buttons):
@@ -174,6 +178,13 @@ class CombatInputWatchdog:
         self._held_attack = held
         if self._previous is None:
             self._previous = sample
+
+    def release_pulse(self, frame):
+        """End a timed step without giving re-sync permission to hold it."""
+        self.controller.release_all()
+        self._applied = Action()
+        self._held_attack = False
+        self.log("pulse_release", frame=frame)
 
     def check(self, message, *, recover=True):
         """Check a post-action frame. Return a stop reason when recovery fails."""
