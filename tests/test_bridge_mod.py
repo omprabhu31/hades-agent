@@ -30,8 +30,16 @@ function Destroy(a)
   local ids = a.Ids or { a.Id }
   for _, id in pairs(ids) do locs[id], liveIds[id] = nil, nil end
 end
+animationNames, animationChains = {}, {}
+function GetAnimationName(a) return animationNames[a.Id] end
+function GetBaseDataValue(a)
+  assert(a.Type == "Animation" and a.Property == "ChainTo")
+  return animationChains[a.Name]
+end
 function SetAnimation(a, ...)
   if a.Error then error(a.Error, 0) end
+  local id = a.DestinationId or a.Id
+  if id then animationNames[id] = a.Name end
   return a, ...
 end
 function CreateAnimation(a) end
@@ -73,6 +81,9 @@ end
 volleys, queuedFires = {}, {}
 function FireWeaponFromUnit(a)
   if a.Skip then return end
+  if a.AutoEquip and volleys[a.Weapon] == nil then
+    volleys[a.Weapon] = initialPooledVolley
+  end
   if fireDelivery == "queued" then
     if a.Error then error(a.Error, 0) end
     if not volleys[a.Weapon] and a.AutoEquip and not deferAutoEquipVolley then
@@ -1006,6 +1017,34 @@ def test_trap_classification_and_drawn_fuse_lifetime(lua):
     assert 21 not in rows_by_id(obs.breakables)
 
 
+def test_chained_windup_tracks_current_graphic_and_keeps_start_age(lua):
+    lua.execute("""
+      local enemy = ActiveEnemies[7]
+      enemy.ObjectId = 7
+      animationChains.ChargePose = "ChargeLoop"
+      animationChains.ChargeLoop = "Passive"
+      _worldTime = 12
+      SetAnimation({ DestinationId = 7, Name = "ChargePose" })
+      _worldTime = 12.04
+      animationNames[7] = "ChargeLoop"  -- transition is native, with no Lua draw call
+      FireEvent(enemy, "UnrelatedWeapon", 1, "UnrelatedProjectile")
+    """)
+    assert dict(lua.eval("AgentBridge.Snapshot().enemies[1].windup")) == {
+        "kind": "pose", "name": "ChargePose", "ago": 0.04,
+    }
+    lua.execute('_worldTime = 12.5; SetAnimation({ Id = 7, Name = "ChargeLoop" })')
+    assert lua.eval("AgentBridge.Snapshot().enemies[1].windup.ago") == 0.5
+    lua.execute('animationNames[7] = "Passive"')  # the engine can cancel the pose directly
+    assert lua.eval("AgentBridge.Snapshot().enemies[1].windup") is None
+    lua.execute("""
+      SetAnimation({ DestinationId = 7, Name = "ChargePose" })
+      animationNames[7] = "ChargeLoop"
+      SetAnimation({ Id = 7, Name = "RageEnd" })
+      animationNames[7] = "ChargeLoop"
+    """)
+    assert lua.eval("AgentBridge.Snapshot().enemies[1].windup") is None
+
+
 def test_windup_tracks_draw_and_clears_on_stop_cancel_fire_death_and_load(lua):
     lua.execute("""
       _worldTime = 10
@@ -1640,6 +1679,94 @@ def test_ground_warning_tracks_first_autoequip_with_unreadable_volley_on_return(
     row, = info.groundWarnings.values()
     assert (row.x, row.y) == (13, 23)
     assert info.groundWarningDiagnostics["7:HarpyLightning"].queuedOnReturn == 1
+
+
+@pytest.mark.parametrize("delivery", ["queued", "advanced", "inline"])
+@pytest.mark.parametrize("weapon, projectile, pooled", [
+    ("HarpyLightningChaseRage", "HarpyLightningAlecto", 19),
+    ("HarpyLightningChase", "HarpyLightningAlecto", 0),
+    ("HarpyLightning", "HarpyLightning", 0),
+])
+def test_first_equipped_lightning_matches_native_counter(lua, delivery, weapon, projectile, pooled):
+    run = lua.eval("""
+      function(delivery, weapon, projectile, pooled)
+        local enemy = ActiveEnemies[7]
+        enemy.ObjectId = 7
+        GetWeaponProperty = function(args) return volleys[args.WeaponName] end
+        fireDelivery, initialPooledVolley = delivery, pooled
+        for i = 1, 2 do
+          _worldTime = 12 + i
+          local id = 50 + i
+          locs[id] = { X = id, Y = 23 }
+          FireWeaponFromUnit({ Weapon = weapon, Id = 7, DestinationId = id,
+                               AutoEquip = true, Projectile = projectile })
+          Destroy({ Id = id })
+          if delivery == "queued" then volleys[weapon] = volleys[weapon] + 1 end
+          FireEvent(enemy, weapon, volleys[weapon], projectile)
+          FireEvent(enemy, weapon, volleys[weapon], projectile)
+          local obs, info = AgentBridge.Snapshot()
+          assert(obs.groundWarnings == nil)
+          assert(#info.groundWarnings == 1)
+          assert(info.groundWarnings[1].kind == projectile and info.groundWarnings[1].x == id)
+        end
+        return select(2, AgentBridge.Snapshot()).groundWarningDiagnostics["7:" .. weapon]
+      end
+    """)
+    diagnostics = run(delivery, weapon, projectile, pooled)
+    assert diagnostics.published == 2
+    assert diagnostics.unexpectedVolleyAfter is None
+    assert diagnostics.autoEquipBaseline == (1 if pooled else None)
+
+
+def test_ground_warning_death_before_deferred_launch_drains_without_publishing(lua):
+    lua.execute("""
+      _worldTime = 12
+      ActiveEnemies[7].ObjectId = 7
+      locs[51] = { X = 51, Y = 50 }
+      FireWeaponFromUnit({ Weapon = "HarpyLightning", Id = 7, DestinationId = 51,
+                           Projectile = "HarpyLightning", AutoEquip = true })
+      -- Two volleys at the same centre. The newer one dies before its
+      -- deferred launch notification, while the older decal is still tracked.
+      fireDelivery = "deferred"
+      RequestLightning(51, 12.1)
+      for _, hook in ipairs(projectileDeathHooks) do
+        hook({ name = "HarpyLightning", WeaponName = "HarpyLightning",
+               ProjectileVolley = 2,
+               AttackerTable = ActiveEnemies[7], LocationX = 51, LocationY = 50 })
+      end
+      FireEvent(ActiveEnemies[7], "HarpyLightning", 2, "HarpyLightning")
+      local _, info = AgentBridge.Snapshot()
+      assert(#info.groundWarnings == 1 and info.groundWarnings[1].age == 0.1)
+      assert(info.groundWarningDiagnostics["7:HarpyLightning"].deathBeforeLaunch == 1)
+      RequestLightning(52, 13)
+      FireEvent(ActiveEnemies[7], "HarpyLightning", 3, "HarpyLightning")
+    """)
+    row, = lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings").values()
+    assert row.x == 52
+
+
+@pytest.mark.parametrize("overlap", [False, True])
+def test_pooled_lightning_rejects_counter_jump_or_overlapping_request(lua, overlap):
+    lua.globals().overlap = overlap
+    lua.execute("""
+      local enemy, weapon = ActiveEnemies[7], "HarpyLightningChaseRage"
+      enemy.ObjectId = 7
+      fireDelivery, initialPooledVolley = "queued", 19
+      locs[51], locs[52] = { X = 51, Y = 50 }, { X = 52, Y = 50 }
+      FireWeaponFromUnit({ Weapon = weapon, Id = 7, DestinationId = 51, AutoEquip = true })
+      if overlap then
+        FireWeaponFromUnit({ Weapon = weapon, Id = 7, DestinationId = 52, AutoEquip = true })
+      end
+      volleys[weapon] = overlap and 20 or 21
+      FireEvent(enemy, weapon, volleys[weapon], "HarpyLightningAlecto")
+      if overlap then
+        volleys[weapon] = 21
+        FireEvent(enemy, weapon, 21, "HarpyLightningAlecto")
+      end
+      local _, info = AgentBridge.Snapshot()
+      assert(#info.groundWarnings == 0)
+      assert(info.groundWarningDiagnostics["7:" .. weapon].desync == (overlap and 2 or 1))
+    """)
 
 
 def test_ground_warning_observer_leaves_fire_error_intact(lua):

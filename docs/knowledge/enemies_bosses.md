@@ -160,9 +160,16 @@ Alecto (`Harpy2`, 4600 HP, enrage multiplies her waits by 0.65) and Tisiphone (`
 
 #### Alecto rage blasts and chase lightning
 
-`AlectoRageBuild_Start` can last for a single bridge sample. The policy keeps
-its 235-unit close-range escape zone for 3.4 game seconds from the start of
-that pose. `WeaponData.lua` gives the rage blast five volleys 0.75 s apart,
+`AlectoRageBuild_Start` chains to `AlectoRageBuild_Loop`
+(`Game/Animations/CharacterAnim_EnemiesBosses_Furies.sjson:6444–6445, 6610–6622`).
+The bridge keeps the start name and elapsed age while either animation is
+the current main graphic, including when the engine starts the loop
+without a Lua draw call. The policy keeps its 235-unit close-range escape
+zone for 3.4 game seconds from the start of that pose. At normal speed,
+compare consecutive bridge samples against the room clip. Check that
+`windup.ago` keeps increasing during the loop and that the cue ends when
+the graphic changes. Include a full rage build and an early interruption
+if both occur. `WeaponData.lua` gives the rage blast five volleys 0.75 s apart,
 and `EnemyWeapons.sjson` gives each volley ten spokes. The final 0.4 s allows
 the last volley to leave the close-range zone. At the closest overlaps,
 multiple spokes can hit at once. If the policy has an escape heading, it
@@ -178,9 +185,12 @@ centre and elapsed age of every on-screen decal, for both variants, verified
 against the actual appearance and detonation. The policy could then walk
 along the short axis when there is time and use its joint dash check near
 release, including overlapping circles and trap-safe landings. The bridge's
-diagnostic ledger accounted for the ordinary variant's 18 hits but had no
-matching decal around the hero before the enraged variant's 17 hits. The
-export stays diagnostic. The saw departure guard uses its charge pose. Its
+diagnostic ledger accounted for the ordinary variant's 18 hits in those
+fights. The enraged variant dealt 17 hits while its warning source was
+suppressed. The bridge handles the first equip counter for that source
+and keeps the exported decals in the diagnostic log. See the
+[lightning warning checks](lightning_warnings.md#live-check). The saw
+departure guard uses its charge pose. Its
 subsequent homing path needs on-screen projectile positions.
 
 ### Bone Hydra

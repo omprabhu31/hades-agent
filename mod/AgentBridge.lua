@@ -158,8 +158,10 @@ local function groundWarnings()
       keep[#keep + 1] = warning
       -- No radii: the drawn decal's on-screen size is not yet mapped to the
       -- damage footprint, so it counts as hidden until the live check (rule 5).
-      rows[#rows + 1] = { kind = warning.kind, x = round1(warning.x), y = round1(warning.y),
-                          age = math.floor(age * 100 + 0.5) / 100 }
+      if warning.published then
+        rows[#rows + 1] = { kind = warning.kind, x = round1(warning.x), y = round1(warning.y),
+                            age = math.floor(age * 100 + 0.5) / 100 }
+      end
     end
   end
   state.drawn = keep
@@ -1111,10 +1113,26 @@ local function windupNames()
       end
     end
   end
-  return names
+  return names, idle
 end
-local WindupNames = windupNames()
+local WindupNames, IdleAnimations = windupNames()
 local WindupPriority = { "warning", "fx", "pose" }
+local PoseChains = {}
+
+local function poseChain(name)
+  if PoseChains[name] ~= nil then return PoseChains[name] end
+  -- The native base-data getter exposes Animation.ChainTo as a string.
+  -- Follow only the successors of a known wind-up and stop at idle or a cycle.
+  local chain, seen, current = {}, { [name] = true }, name
+  while type(GetBaseDataValue) == "function" do
+    local ok, successor = pcall(GetBaseDataValue, { Type = "Animation", Name = current, Property = "ChainTo" })
+    if not ok or type(successor) ~= "string" or successor == "" or successor == "null"
+      or seen[successor] or IdleAnimations[successor] or successor:lower():find("idle", 1, true) then break end
+    chain[successor], seen[successor], current = true, true, successor
+  end
+  PoseChains[name] = next(chain) and chain or false
+  return PoseChains[name]
+end
 -- Self-expiring overlays use their rendered asset lifetime (Game/Animations/Fx.sjson).
 -- LobWarningDecal and ShieldCharge chain into loops stopped by the game.
 local FxLifetime = {
@@ -1145,7 +1163,14 @@ function AB.Windup(enemy)
   for _, kind in ipairs(WindupPriority) do
     local cue = cues[kind]
     if cue then
-      if cue.expires == nil or now() < cue.expires then
+      local visible = true
+      if cue.chain then
+        -- Engine chains need not call Lua SetAnimation. Read the unit's
+        -- current main graphic so native cancellations also end the cue.
+        local ok, graphic = pcall(GetAnimationName, { Id = enemy.ObjectId })
+        visible = ok and type(graphic) == "string" and (graphic == cue.name or cue.chain[graphic])
+      end
+      if visible and (cue.chain or cue.expires == nil or now() < cue.expires) then
         return { kind = kind, name = cue.name, ago = ageOf(cue.t) }
       end
       cues[kind] = nil
@@ -1169,7 +1194,8 @@ function AB.HeroTargeted(hero)
 end
 
 local function eachDestination(args, fn, ...)
-  if args.DestinationId then fn(args.DestinationId, args, ...) end
+  local id = args.DestinationId or args.Id
+  if id then fn(id, args, ...) end
   for _, id in pairs(args.DestinationIds or {}) do fn(id, args, ...) end
 end
 
@@ -1193,7 +1219,11 @@ local function drawAnimation(id, args, isPose)
   local names = WindupNames[name]
   local kind
   if isPose then
-    if names and names.pose then
+    local previous = cues and cues.pose
+    if previous and previous.chain and previous.chain[name] then
+      -- Preserve the original cue and its timestamp on an explicit chain step.
+      return
+    elseif names and names.pose then
       kind = "pose"
     elseif cues then
       -- A normal animation is the AI's cancel/reset. Keep independent fuse cues.
@@ -1213,7 +1243,8 @@ local function drawAnimation(id, args, isPose)
     local duration = args.Duration or FxLifetime[name]
     local first = oldCue and oldCue.name == name and (not oldCue.expires or t < oldCue.expires)
       and oldCue.t or t
-    cues[kind] = { name = name, t = first, expires = duration and t + duration }
+    cues[kind] = { name = name, t = first, expires = duration and t + duration,
+                   chain = isPose and poseChain(name) }
   end
 end
 
@@ -1224,7 +1255,8 @@ local function stopAnimation(id, _, name)
   local cues = enemy and AB.UnitCues[enemy]
   if cues then
     for _, kind in ipairs(WindupPriority) do
-      if cues[kind] and cues[kind].name == name then cues[kind] = nil end
+      local cue = cues[kind]
+      if cue and (cue.name == name or (cue.chain and cue.chain[name])) then cues[kind] = nil end
     end
     if cues.fuseWarning == name then cues.fuseWarning = nil end
   end
@@ -1482,8 +1514,11 @@ local function stageGroundWarning(args, kind)
   end
   local tail = queue[#queue]
   local expected = math.max(before or 0, tail and tail.expected or 0) + 1
+  local firstEquip = args.AutoEquip == true and before == nil and not tail
+    and not state.diagnostics[source].launchEvent
   local request = { state = state, source = source, kind = kind, owner = args.Id,
-                    before = before, expected = expected, x = x, y = y, requested = now(),
+                    weapon = args.Weapon, before = before, expected = expected, x = x, y = y,
+                    firstEquip = firstEquip,
                     readable = before ~= nil or args.AutoEquip == true }
   queue[#queue + 1] = request
   countGroundWarning(state, source, "queued")
@@ -1492,11 +1527,16 @@ end
 
 local function publishGroundWarning(request)
   local state = groundWarningState()
-  if state ~= request.state or not request.fired or not request.accepted then return end
+  if state ~= request.state or not request.drawn or not request.accepted or request.dead then return end
   if state.pending[request.source].suppression then return end
-  request.drawn = request.fired
-  state.drawn[#state.drawn + 1] = request
+  request.published = true
   countGroundWarning(state, request.source, "published")
+end
+
+local function matchesRequestVolley(request, volley)
+  if not request.firstEquip then return volley == request.expected end
+  local after = request.after
+  return after == nil or volley == after or volley == after + 1
 end
 
 local function confirmGroundWarning(owner, weapon, kind, args)
@@ -1532,12 +1572,21 @@ local function confirmGroundWarning(owner, weapon, kind, args)
   local hasTarget = type(x) == "number" and type(y) == "number" and (x ~= 0 or y ~= 0)
   local targetMatches = hasTarget and request.x and math.abs(x - request.x) < 0.1
     and math.abs(y - request.y) < 0.1
+  local volleyMatches = matchesRequestVolley(request, volley)
+  if request.firstEquip then
+    -- AutoEquip can pick up a pooled gun whose counter already exceeds zero.
+    -- Confirm against the named gun's counter and the baseline read on return.
+    local current = weaponVolley({ Id = owner, Weapon = weapon })
+    volleyMatches = volleyMatches and (current == volley or (current == nil and volley == 1))
+  end
   if queue.suppression or queue.desynchronised or #queue > 0 or not request.readable or not request.x
-    or volley ~= request.expected or (hasTarget and not targetMatches) then
+    or not volleyMatches or (hasTarget and not targetMatches) then
     queue.desynchronised = true
     countGroundWarning(state, source, "desync")
-  else
-    request.fired = now()
+  elseif not request.dead then
+    request.volley = volley
+    request.drawn = now()
+    state.drawn[#state.drawn + 1] = request
     publishGroundWarning(request)
   end
   if #queue == 0 then queue.desynchronised = nil end
@@ -1567,7 +1616,9 @@ end, nil, function(context, ok, args)
     local before = warning.before or 0
     -- AutoEquip can leave the first volley unreadable until the launch.
     local firstQueued = args.AutoEquip and warning.before == nil and after == nil
-    if not ok or (not firstQueued and after ~= before and after ~= before + 1) then
+    local equipBaseline = warning.firstEquip and after ~= nil and after >= 0
+    if not ok or (warning.firstEquip and warning.volley and after ~= nil and warning.volley ~= after)
+      or (not firstQueued and not equipBaseline and after ~= before and after ~= before + 1) then
       local queue = state.pending[warning.source]
       -- The native launch can survive a rejected observer result. A Lua
       -- queue drain therefore cannot restore alignment before a room reset.
@@ -1581,7 +1632,12 @@ end, nil, function(context, ok, args)
       countGroundWarning(state, warning.source, not ok and "fireError" or "unexpectedVolleyAfter")
       return
     end
-    countGroundWarning(state, warning.source, after == before + 1 and "advancedOnReturn" or "queuedOnReturn")
+    warning.after = after
+    if equipBaseline and after > 1 then
+      countGroundWarning(state, warning.source, "autoEquipBaseline")
+    else
+      countGroundWarning(state, warning.source, after == before + 1 and "advancedOnReturn" or "queuedOnReturn")
+    end
     warning.accepted = true
     publishGroundWarning(warning)
     return
@@ -1689,7 +1745,10 @@ OnWeaponFired{ function(triggerArgs)
     if kind then confirmGroundWarning(owner.ObjectId, weapon, kind, triggerArgs) end
     local enemy = ActiveEnemies and ActiveEnemies[owner.ObjectId]
     local cues = enemy and AB.UnitCues[enemy]
-    if cues then cues.pose, cues.fx, cues.warning = nil, nil, nil end
+    if cues then
+      if not (cues.pose and cues.pose.chain) then cues.pose = nil end
+      cues.fx, cues.warning = nil, nil
+    end
     -- Only attackers the policy can see (listed as enemies or traps in the
     -- latest snapshot) count as "just attacked"; lava tiles, allies and
     -- auxiliary weapon owners are excluded (review 016, critical).
@@ -1725,12 +1784,29 @@ if OnProjectileDeath ~= nil and not AB.GroundWarningDeathHook then
       if owner == nil or type(args.LocationX) ~= "number" or type(args.LocationY) ~= "number" then return end
       local state = groundWarningState()
       local drawn = state.drawn
+      local volley = args.ProjectileVolley
+      local function matches(warning)
+        return warning.owner == owner and warning.kind == args.name and warning.x
+          and (args.WeaponName == nil or args.WeaponName == warning.weapon)
+          and math.abs(warning.x - args.LocationX) < 0.1 and math.abs(warning.y - args.LocationY) < 0.1
+      end
       for i, warning in ipairs(drawn) do
-        if warning.owner == owner and warning.kind == args.name
-          and math.abs(warning.x - args.LocationX) < 0.1 and math.abs(warning.y - args.LocationY) < 0.1 then
+        if matches(warning) and (volley == nil or warning.volley == volley) then
           table.remove(drawn, i)
+          warning.dead = true
           countGroundWarning(state, warning.source, "projectileDeath")
           return
+        end
+      end
+      -- A deferred launch notification can arrive after its death. Mark
+      -- matching staged requests conservatively and let the launch drain
+      -- the FIFO normally, so a dead strike cannot be published or reassigned.
+      for _, queue in pairs(state.pending) do
+        for _, warning in ipairs(queue) do
+          if not warning.dead and matches(warning) and (volley == nil or matchesRequestVolley(warning, volley)) then
+            warning.dead = true
+            countGroundWarning(state, warning.source, "deathBeforeLaunch")
+          end
         end
       end
     end)
