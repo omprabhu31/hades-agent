@@ -172,8 +172,11 @@ _MEG_LUNGE_ACROSS = (-75.0, 200.0)
 # The ten rage bolts can overlap near their source before the one-frame
 # AlectoRageBuild_Start pose is sampled (live052c 128010-128011).
 _ALECTO_RAGE_SPACING = 120.0
+_ALECTO_POINT_BLANK = 95.0  # overlapping rage spokes even when the pose is missed
 _ALECTO_RAGE_ESCAPE = 235.0
-_ALECTO_RAGE_HOLD = 0.9  # game seconds from the sampled pose, covers the next burst
+# HarpyBuildRageBlast fires five volleys 0.75 s apart. Allow the last
+# 800-unit/s volley to travel through the close-range zone.
+_ALECTO_RAGE_HOLD = 3.4
 _ALECTO_LIGHTNING_RADIUS = 330.0  # 300 x 150 blast plus hero clearance
 _ALECTO_LIGHTNING_FUSE = 0.75
 _ALECTO_FAST_CHARGE_FACTOR = 0.65  # Harpy2 EnragedWaitMultiplier in EnemyData.lua
@@ -592,6 +595,7 @@ class HeuristicPolicy:
         self._alecto_release: tuple[_RangedZone, float, float] | None = None
         self._alecto_rage_until = 0.0
         self._alecto_under_lightning = False
+        self._alecto_close_escape = False
         self._meg_origin: tuple[float, float] | None = None
         self._witch_charges: dict[tuple, _TimedRangedZone] = {}
         self._joint_beams: dict[tuple, _TimedRangedZone] = {}
@@ -874,6 +878,7 @@ class HeuristicPolicy:
         self._stall_windup = None
         self._damage_dash = False
         self._alecto_under_lightning = False
+        self._alecto_close_escape = False
         room = (raw_obs.get("room") or {}).get("name") or ""
         if position is not None and (room.startswith("B_") or any(planner.visible_lava(raw_obs))):
             _, grid, (aligned, mirror) = self._combat_approach.terrain_view(raw_obs)
@@ -914,6 +919,9 @@ class HeuristicPolicy:
         if self._stall_origin is not None and not splitter_hold:
             movement, button = self._recover_movement(raw_obs, position, movement, button, aim, check_walk)
             self.reflex_movement = True  # keep the vetted recovery heading through the wrappers
+        if movement and self._alecto_close_escape and button in (ATTACK, SPECIAL):
+            # An attack can root Zagreus even with movement held.
+            button = IDLE
         if button == ATTACK and (self._alecto_under_lightning or (
                 position is not None and any(zone.clearance(position, position) <= _LOB_BLAST_RADIUS / zone.margin
                                              for _, zone, _ in self._lob_zones))):
@@ -1301,12 +1309,16 @@ class HeuristicPolicy:
         if boss is not None:
             origin = unit_position(boss)
             if pose == "AlectoRageBuild_Start":
-                self._alecto_rage_until = now + _ALECTO_RAGE_HOLD
+                self._alecto_rage_until = now + _ALECTO_RAGE_HOLD - (windup.get("ago") or 0.0)
             raging = now < self._alecto_rage_until
             spacing = _RangedZone(origin, _ALECTO_RAGE_ESCAPE if raging else _ALECTO_RAGE_SPACING)
+            inside_spacing = spacing.clearance(position, position) < 1
+            self._alecto_close_escape = inside_spacing and (
+                raging or math.dist(origin, position) < _ALECTO_POINT_BLANK
+            )
             # Only a rage hold or an escape from point-blank range needs
             # spacing. A permanent zone blocks turns and trap detours.
-            if raging or spacing.clearance(position, position) < 1:
+            if raging or inside_spacing:
                 threats.append(spacing)
             if raging:
                 urgent.append(spacing)
