@@ -323,6 +323,144 @@ def test_island_recovery_relatches_after_search_budgets_run_out(monkeypatch):
     assert move and button == IDLE and policy.short_bank_pulse
 
 
+def test_capped_island_recovery_searches_from_a_new_pose_and_crosses(monkeypatch):
+    grid = island_grid(width=130)
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    enemies = [spread_shot(1, 425), spread_shot(2, 450)]
+    obs = island_observation(-250, enemies, cast_ammo=0)
+    hero = obs["hero"]
+    origin = hero["x"], hero["y"]
+    policy = UnstickPolicy(HeuristicPolicy())
+    guard = bank_pulse_reach(1.0)
+    policy.configure_bank_pulses(guard)
+    approach = policy.base._combat_approach
+    approach.terrain_view(obs)
+    for enemy in enemies:
+        key = enemy["id"], enemy["name"]
+        approach._island_hold_counts[key] = navigation.MAX_ISLAND_SEARCH_SLICES
+        approach._escalation_spent[key] = navigation.MAX_VISIT_ESCALATION_SLICES // 2
+
+    starts = []
+    combat_search = grid.combat_search
+
+    def track_search(start, *args, **kwargs):
+        starts.append(start)
+        return combat_search(start, *args, **kwargs)
+
+    monkeypatch.setattr(grid, "combat_search", track_search)
+    navigator = navigation.Navigator({}, {})
+    view = navigation.LavaView(obs, grid)
+    crossed = False
+    for step in range(1, 81):
+        position = hero["x"], hero["y"]
+        action = policy.act(obs)
+        pulse_guard = guard if policy.short_bank_pulse else None
+        move, button, aim = navigator.adjust(
+            action, obs, frame=step * 6, paused=policy.reflex_movement,
+            approach_pulse=policy.approach_pulse, bank_guard=pulse_guard)
+        policy.note_applied_movement(move)
+        if action[1] != button:
+            policy.note_applied_button(button)
+        if button == ATTACK:
+            assert crossed and starts
+            assert any(math.dist(position, (enemy["x"], enemy["y"])) <= 240
+                       and grid.attack_clear(position, (enemy["x"], enemy["y"]))
+                       and aim == aim_sector(math.atan2(position[1] - enemy["y"],
+                                                        enemy["x"] - position[0]))
+                       for enemy in enemies)
+            break
+        assert button != CAST
+        if not move:
+            continue
+        if button == DASH:
+            near, far = view.landing_span(position, move, planner.LAVA_DASH_DISTANCE)
+            assert view.dash_clear(position, move, planner.LAVA_DASH_DISTANCE)
+            assert view.landing_clear(near, far)
+            end = view.end(position, move, planner.LAVA_DASH_DISTANCE)
+            crossed |= bool(view.intervals(position, end))
+        else:
+            end = view.end(position, move, 18)
+            far = view.end(position, move, pulse_guard or navigation.COMBAT_GUARD_STEP)
+            assert view.terrain_clear(position, far) and view.walk_clear(position, end, far)
+        hero["x"], hero["y"] = end
+        hero["angle"] = (move - 1) * 45
+    else:
+        pytest.fail(f"no attack within 80 decisions after {len(starts)} searches")
+
+    assert math.dist(origin, starts[0]) >= navigation.ISLAND_RETRY_DISTANCE
+    assert sum(approach._escalation_spent.values()) == navigation.MAX_VISIT_ESCALATION_SLICES
+    assert all(approach.island_search_capped((enemy["id"], enemy["name"])) for enemy in enemies)
+
+
+def test_bank_recovery_budget_survives_same_visit_retries(monkeypatch):
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    starts = []
+    slices = []
+
+    def never_finishes(start, *args, **kwargs):
+        assert kwargs["split_crossing"]
+        starts.append(start)
+        while True:
+            slices.append(start)
+            yield planner.SEARCH_PENDING
+
+    monkeypatch.setattr(grid, "combat_search", never_finishes)
+    enemy = spread_shot(1, 425)
+    obs = island_observation(-75, [enemy], cast_ammo=0)
+    approach = navigation.CombatApproach()
+    approach.terrain_view(obs)
+    key = enemy["id"], enemy["name"]
+    approach._island_hold_counts[key] = navigation.MAX_ISLAND_SEARCH_SLICES
+    approach._escalation_spent[key] = navigation.MAX_TARGET_ESCALATION_SLICES
+
+    def decide(x):
+        obs["hero"]["x"] = x
+        return approach.move(obs, (x, 12.5), enemy, 240, False, infer_stalls=False, island=True)
+
+    origin = -75
+    assert decide(origin) is None
+    for attempt in range(1, navigation.MAX_BANK_RECOVERY_SEARCHES + 1):
+        x = origin - attempt * navigation.ISLAND_RETRY_DISTANCE
+        for _ in range(navigation.MAX_BANK_RECOVERY_SLICES + 1):
+            decide(x)
+        approach.interrupt()
+        approach = approach.fresh_attempt()
+        # Small pose oscillations and a moving target cannot buy a new attempt.
+        enemy["x"] += navigation.ISLAND_RETRY_DISTANCE
+        decide(x + 1)
+        decide(origin)
+        assert len(starts) == attempt
+        assert slices.count((x, 12.5)) == navigation.MAX_BANK_RECOVERY_SLICES
+
+    decide(x - navigation.ISLAND_RETRY_DISTANCE)
+    assert len(starts) == navigation.MAX_BANK_RECOVERY_SEARCHES
+    assert approach._escalation_spent[key] == navigation.MAX_TARGET_ESCALATION_SLICES
+
+
+def test_ordinary_island_visit_cap_counts_terminal_searches_across_targets(monkeypatch):
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    monkeypatch.setattr(navigation, "MAX_VISIT_ISLAND_SEARCH_SLICES", 3)
+    calls = []
+
+    def fail(*args, **kwargs):
+        calls.append(args)
+        yield None
+
+    monkeypatch.setattr(grid, "combat_search", fail)
+    approach = navigation.CombatApproach()
+    obs = island_observation(-75, [], cast_ammo=0)
+    for unit_id in range(6):
+        enemy = spread_shot(unit_id, 425)
+        approach.move(obs, (-75, 12.5), enemy, 240, False, infer_stalls=False, island=True)
+        approach = approach.fresh_attempt()
+    assert len(calls) == 3
+    obs["room"]["depth"] = 2
+    approach.move(obs, (-75, 12.5), enemy, 240, False, infer_stalls=False, island=True)
+    assert len(calls) == 4
+
+
 def test_cast_route_backs_out_of_dead_band(monkeypatch):
     grid = island_grid()
     monkeypatch.setattr(planner, "load", lambda room: grid)
