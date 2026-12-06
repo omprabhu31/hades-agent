@@ -48,3 +48,10 @@ When a door press does not take the hero out of the room, the agent notices with
 
 - Confirm a stationary missed press triggers another attempt after about 2 s. Confirm an accepted press that starts an exit animation before LoadScreen and a press that opens a shop both produce no extra door press.
 - The change was verified offline. The reason the first key-down failed remains unknown.
+
+### Round 2 (lead, after review of 7748531)
+Grok APPROVE. Antigravity CHANGES REQUESTED. Both confirm from 122 live exits that an accepted press hides the HUD within 68 ms, so the 2 s idle check cannot cause a double press. Fix in round 2:
+- P1 (Antigravity, Grok agrees on the facts): each 2 s refusal still adds to `failed_doors`, so six refusals from the same pose end the batch in about 12 s instead of about 90 s. A refused press does not update `_door_walk_failures`, so 073's door rotation (`_door_by_misses`), geometry reset and walk back to the room start never engage. Within 130 units (`DOOR_RETRY_PRESS`), the retry presses again from the same spot. Required: a refused press counts as a miss for that door in the driver, so the next attempt moves closer (well inside the interaction range) and then rotates door or approach. The batch must not stop on refusals faster than before. Stop only as a last resort, after rotation and a fresh approach have been tried, and not sooner in wall time than the old six 15 s waits. Test: six immediate refusals in a two-door room try the other door or a closer press before any stop, and the batch is not stopped within 90 s.
+- P3 (Antigravity): capture the pre-press frame so the 2 s window counts only post-press frames.
+- P3 (Antigravity): test the stale-observation guard (an aged `latest.t`).
+- P3 (Grok): the "walking exit", "hidden HUD" and "repeated frame" cases pass on the parent. Make them hold the hero still for more than 2 s before the movement or HUD hide (a patched monotonic clock), so they fail on a version without those guards.
