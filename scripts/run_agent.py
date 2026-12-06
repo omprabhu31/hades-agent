@@ -566,7 +566,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         pause = InterruptionPause(a, c, bridge, refocus, watchdog, log_input, walking)
         env = HadesCombatEnv(bridge, c, window_size=(bounds.width, bounds.height),
                              config=combat_cfg, input_watchdog=watchdog, check_observations=pause.check_observations)
-        macro = Macro(bridge, c, bounds)
+        macro = Macro(bridge, c, bounds, pause.check_observations)
         walking["macro"] = macro
         stall_place, stall_since = None, time.monotonic()
         dialog_clicks = 0
@@ -609,9 +609,11 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
             seconds = pause.wait(error, **context)
             deadline += seconds
             stall_since += seconds
+            macro.pause_shop_budget(seconds)
             if first_door_refusal is not None:
                 # A pause is not time spent on the door (Antigravity review of 74a7bae).
                 first_door_refusal += seconds
+            return seconds
 
         while True:
             try:
@@ -931,7 +933,15 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     # The menu takes a moment to close after a pick; only click
                     # again if it is still open after that (seen as double picks).
                     t0 = time.monotonic()
-                    while time.monotonic() - t0 < 4.0 and (bridge.policy_obs() or {}).get("boonMenu"):
+                    while time.monotonic() - t0 < 4.0:
+                        try:
+                            if not macro.obs().get("boonMenu"):
+                                break
+                        except ObservationStalled as error:
+                            seconds = pause_for_override(error, room=room.get("name"))
+                            t0 += seconds
+                            menu_started += seconds
+                            continue
                         time.sleep(0.2)
                     if not (bridge.policy_obs() or {}).get("boonMenu"):
                         macro.boon_menu_closed()
@@ -945,8 +955,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     print("screen open", o["screens"], flush=True)
                     response = overlay_response(o["screens"])
                     if response == "dialog":
-                        dialog_clicks += 1
-                        if dialog_clicks > DIALOG_CLICKS_BEFORE_CHOICE and dialog_clicks % 2 == 0:
+                        next_click = dialog_clicks + 1
+                        if next_click > DIALOG_CLICKS_BEFORE_CHOICE and next_click % 2 == 0:
                             # Still open after several text-box clicks: a choice
                             # is waiting (Sisyphus: Healing / Darkness / Obol).
                             # The bridge does not export the choices yet; take
@@ -954,6 +964,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             macro.click_ui(*DIALOG_TOP_CHOICE)
                         else:
                             macro.click_ui(1150, 850)  # on the text box, away from choices
+                        dialog_clicks = next_click
                     elif response == "close":
                         if closed_at is not None and frame is not None and frame <= closed_at + CLOSE_SETTLE_FRAMES:
                             time.sleep(0.2)  # may be a frame from before the Esc took effect
@@ -966,8 +977,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             if close_retries >= MAX_CLOSE_RETRIES:
                                 print("a shop does not close in", room.get("name"), "; stopping", flush=True)
                                 break
-                            close_retries += 1
                             macro.close_screen()
+                            close_retries += 1
                             closed_at = frame
                             continue
                         macro.close_screen()
@@ -1098,13 +1109,22 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         c.check_stop()
                         latest = bridge.latest_obs
                         arrived = bridge.policy_obs() or {}
+                        loading = loading or arrived.get("screen") == "LoadScreen"
+                        if not loading:
+                            try:
+                                pause.check_observations(latest)
+                            except ObservationStalled as error:
+                                # A press was already sent. Keep waiting for its
+                                # result, and measure any refusal on new frames.
+                                t0 += pause_for_override(error, room=start)
+                                idle_pose = idle_since = None
+                                continue
                         arrived_room = (arrived.get("room") or {}).get("name")
                         if (arrived.get("screen") != "LoadScreen"
                                 and arrived_room not in (None, start)):
                             rooms_left += 1
                             outcome = "left"
                             break
-                        loading = loading or arrived.get("screen") == "LoadScreen"
                         if not loading and (arrived.get("screens") or arrived.get("boonMenu")):
                             # The press opened a screen (shop, Pool, dialogue, boon
                             # menu): the main loop handles it, and shops have their
