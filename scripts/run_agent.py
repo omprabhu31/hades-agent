@@ -944,7 +944,9 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     # and a press can open another screen; handle it before
                     # fountains and doors (Claude review of 1567bb8,
                     # Antigravity re-review of 1fc3f94).
-                    if collected > 0 or ware_pressed or (macro.obs() or {}).get("boonMenu") or (macro.obs() or {}).get("screens"):
+                    after = macro.obs() or {}
+                    if (collected > 0 or ware_pressed or macro.last_pass_pressed()
+                            or after.get("boonMenu") or after.get("screens")):
                         continue
                 if macro.use_interactable("fountain"):
                     time.sleep(0.8)

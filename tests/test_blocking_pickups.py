@@ -25,6 +25,12 @@ def key_stall():
     }
 
 
+@pytest.fixture
+def pressable(key_stall):
+    # The manual pose that collected the key (frame 227922): key 100, door 103.
+    return {**key_stall, "hero": {"x": 5310.3, "y": 5193.3}}
+
+
 def test_live069_key_retries_from_a_different_side(monkeypatch, key_stall):
     runtime = Path(os.environ.get("HADES_TEST_RUNTIME", planner.GEOMETRY_DIR.parent))
     grid = planner.load("A_Combat09", runtime / "geometry")
@@ -59,13 +65,18 @@ def test_live069_key_retries_from_a_different_side(monkeypatch, key_stall):
         presses.append(pose)
         # Model acceptance near the manually successful pose (frame 227922).
         # The recording only establishes a refusal and one accepted pose.
-        accepted = math.dist(pose, (5310.3, 5193.3)) <= 35 and grid.arrived(pose, target, 140)
+        # Interact uses the nearest usable object, so the key must also be
+        # nearer than every door (Grok review of 1fc3f94).
+        doors = [(d["x"], d["y"]) for d in key_stall["doors"]]
+        accepted = (math.dist(pose, (5310.3, 5193.3)) <= 35 and grid.arrived(pose, target, 140)
+                    and all(math.dist(pose, target) < math.dist(pose, door) for door in doors))
 
     macro._snapshot = observed
     macro.obs = lambda: observed()[0]
     macro.interact = interact
     assert macro.collect_pickups() == 0
-    assert presses == [start] and macro.obs()["pickups"] == [key]
+    # The door is nearer than the key at the refused pose, so no press there.
+    assert presses == [] and macro.obs()["pickups"] == [key]
     for _ in range(driver.MAX_BLOCKING_PICKUP_TRIES - 1):
         if macro.collect_pickups():
             break
@@ -76,13 +87,13 @@ def test_live069_key_retries_from_a_different_side(monkeypatch, key_stall):
 
 
 @pytest.mark.parametrize("change", ["moved", "stale", "missing", "loading", "different room", "gone"])
-def test_pickup_confirmation_requires_disappearance_on_a_new_room_frame(monkeypatch, key_stall, change):
+def test_pickup_confirmation_requires_disappearance_on_a_new_room_frame(monkeypatch, pressable, change):
     macro = driver.Macro.__new__(driver.Macro)
     monkeypatch.setattr(driver, "_wait", lambda _: None)
     ticks = iter(range(10000))
     monkeypatch.setattr(driver.time, "monotonic", lambda: next(ticks) * 10.0)  # one check after the press
-    item, = key_stall["pickups"]
-    after = {**key_stall, "pickups": []}
+    item, = pressable["pickups"]
+    after = {**pressable, "pickups": []}
     frame = 101
     if change == "moved":
         after["pickups"] = [dict(item, x=item["x"] + 5)]
@@ -95,7 +106,7 @@ def test_pickup_confirmation_requires_disappearance_on_a_new_room_frame(monkeypa
     elif change == "different room":
         after["room"] = {"name": "A_Combat10", "depth": 3}
 
-    snapshots = iter([(key_stall, 100, 1, 0), (after, frame, 1, 1)])
+    snapshots = iter([(pressable, 100, 1, 0), (after, frame, 1, 1)])
     macro._snapshot = lambda: next(snapshots)
     presses = []
     macro.interact = lambda: presses.append("E")
@@ -103,13 +114,13 @@ def test_pickup_confirmation_requires_disappearance_on_a_new_room_frame(monkeypa
     assert presses == ["E"]
 
 
-def test_boon_presentation_confirms_when_the_menu_opens(monkeypatch, key_stall):
+def test_boon_presentation_confirms_when_the_menu_opens(monkeypatch, pressable):
     # live069 frames 89631-89667: an ArtemisUpgrade stayed in the loot list
     # for 1.8 s after the press, until the boon menu opened.
     macro = driver.Macro.__new__(driver.Macro)
     monkeypatch.setattr(driver, "_wait", lambda _: None)
     boon = {"id": 2000845, "kind": "loot", "blocking": True, "x": 5410.8, "y": 5189.4}
-    before = {**key_stall, "pickups": [boon]}
+    before = {**pressable, "pickups": [boon]}
     frames = [(before, 100, 1, 0)] + [(before, 100 + k, 1, k) for k in range(1, 6)]
     frames.append(({**before, "boonMenu": {"subject": "ArtemisUpgrade"}}, 106, 1, 6))
     snapshots = iter(frames)
@@ -119,17 +130,17 @@ def test_boon_presentation_confirms_when_the_menu_opens(monkeypatch, key_stall):
     assert confirmed and current["boonMenu"]
 
 
-def test_press_gives_up_when_the_pickup_never_goes(monkeypatch, key_stall):
+def test_press_gives_up_when_the_pickup_never_goes(monkeypatch, pressable):
     macro = driver.Macro.__new__(driver.Macro)
     monkeypatch.setattr(driver, "_wait", lambda _: None)
     clock = iter(range(0, 1000))
     monkeypatch.setattr(driver.time, "monotonic", lambda: next(clock) * 0.25)
-    item, = key_stall["pickups"]
+    item, = pressable["pickups"]
     frame = iter(range(100, 1000))
-    macro._snapshot = lambda: (key_stall, next(frame), 1, 0)
+    macro._snapshot = lambda: (pressable, next(frame), 1, 0)
     presses = []
     macro.interact = lambda: presses.append("E")
-    assert macro._press_pickup(item, ("A_Combat09", 2)) == (key_stall, False)
+    assert macro._press_pickup(item, ("A_Combat09", 2)) == (pressable, False)
     assert presses == ["E"]
 
 
@@ -165,13 +176,13 @@ def test_blocking_pickup_is_pressed_after_a_failed_side_walk(monkeypatch, key_st
     assert pressed == [key_stall["pickups"][0]["id"]]
 
 
-def _boon_press(monkeypatch, key_stall, opened, speed=1, kind="loot", at=126):
+def _boon_press(monkeypatch, pressable, opened, speed=1, kind="loot", at=126):
     macro = driver.Macro.__new__(driver.Macro)
     monkeypatch.setattr(driver, "_wait", lambda _: None)
     clock = iter(range(0, 10000))
     monkeypatch.setattr(driver.time, "monotonic", lambda: next(clock) * 0.1)
     boon = {"id": 2000845, "kind": kind, "blocking": True, "x": 5410.8, "y": 5189.4}
-    before = {**key_stall, "pickups": [boon]}
+    before = {**pressable, "pickups": [boon]}
     frames = iter(range(101, 10000))
     first = [True]
 
@@ -187,20 +198,33 @@ def _boon_press(monkeypatch, key_stall, opened, speed=1, kind="loot", at=126):
     return macro._press_pickup(boon, ("A_Combat09", 2))
 
 
-def test_dialogue_boon_confirms_when_its_dialogue_opens(monkeypatch, key_stall):
-    current, confirmed = _boon_press(monkeypatch, key_stall, {"screens": ["Dialog"]})
+def test_dialogue_boon_confirms_when_its_dialogue_opens(monkeypatch, pressable):
+    current, confirmed = _boon_press(monkeypatch, pressable, {"screens": ["Dialog"]})
     assert confirmed and current["screens"] == ["Dialog"]
 
 
-def test_an_unrelated_screen_does_not_confirm_a_pickup(monkeypatch, key_stall):
+def test_an_unrelated_screen_does_not_confirm_a_pickup(monkeypatch, pressable):
     # Pressing near a Well of Charon can open the store instead.
-    assert _boon_press(monkeypatch, key_stall, {"screens": ["Store"]}, at=105)[1] is False
-    assert _boon_press(monkeypatch, key_stall, {"boonMenu": {"subject": "x"}}, kind="consumable", at=105)[1] is False
+    assert _boon_press(monkeypatch, pressable, {"screens": ["Store"]}, at=105)[1] is False
+    assert _boon_press(monkeypatch, pressable, {"boonMenu": {"subject": "x"}}, kind="consumable", at=105)[1] is False
 
 
-def test_confirmation_wait_scales_with_game_speed(monkeypatch, key_stall):
+def test_confirmation_wait_scales_with_game_speed(monkeypatch, pressable):
     # At 0.5x the presentation takes twice as long in wall time; at 3x the
     # wait is shorter, so a menu 2.5 s later is past the give-up time.
     # 2.9 s after the press: past an unscaled 2.6 s wait (Antigravity re-check of 40d913c).
-    assert _boon_press(monkeypatch, key_stall, {"boonMenu": {"subject": "x"}}, speed=0.5, at=130)[1] is True
-    assert _boon_press(monkeypatch, key_stall, {"boonMenu": {"subject": "x"}}, speed=3)[1] is False
+    assert _boon_press(monkeypatch, pressable, {"boonMenu": {"subject": "x"}}, speed=0.5, at=130)[1] is True
+    assert _boon_press(monkeypatch, pressable, {"boonMenu": {"subject": "x"}}, speed=3)[1] is False
+
+
+def test_no_press_when_a_door_is_nearer_than_the_pickup(monkeypatch, key_stall):
+    # live069 frame 222699: key 41 units away, the unlit door 33, so a press
+    # would use the door (Grok review of 1fc3f94).
+    macro = driver.Macro.__new__(driver.Macro)
+    monkeypatch.setattr(driver, "_wait", lambda _: None)
+    macro._snapshot = lambda: (key_stall, 100, 1, 0)
+    presses = []
+    macro.interact = lambda: presses.append("E")
+    item, = key_stall["pickups"]
+    assert macro._press_pickup(item, ("A_Combat09", 2)) == (key_stall, False)
+    assert presses == [] and not macro.last_pass_pressed()

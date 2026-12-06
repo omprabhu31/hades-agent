@@ -1129,6 +1129,13 @@ class Macro:
         the runner's room watchdog still counts (Claude review of 57d93a0)."""
         return self.__dict__.get("_nonware_seconds", 0.0)
 
+    def last_pass_pressed(self) -> bool:
+        """Whether the last collect_pickups call pressed interact on anything.
+        An unconfirmed press keeps the runner on its pickups (bounded by the
+        per-pickup tries) instead of leaving by a lit door (Grok review of
+        1fc3f94)."""
+        return bool(self.__dict__.get("_pressed_any"))
+
     def last_pass_pressed_ware(self) -> bool:
         """Whether the last collect_pickups call pressed a ware."""
         return bool(self.__dict__.get("_pressed_ware"))
@@ -1326,8 +1333,17 @@ class Macro:
             here = self._obs_xy(current)
             if None in here or math.dist(here, (row["x"], row["y"])) > BLOCKING_PICKUP_USE_DISTANCE:
                 return current, False
+            # Interact uses the nearest usable object: with a door nearer, the
+            # press goes to the door (live069: key 41, door 33). Grok review
+            # of 1fc3f94: a ring stop at 119 from the key and 113 from the
+            # door was counted as a collection in the replay.
+            reach = math.dist(here, (row["x"], row["y"]))
+            if any(math.dist(here, (d["x"], d["y"])) <= reach for d in current.get("doors") or ()
+                   if d.get("x") is not None and d.get("y") is not None):
+                return current, False
         if ware:
             self._pressed_ware = True
+        self._pressed_any = True
         self.interact()
         pressed_at = time.monotonic()
         _wait(0.8)
@@ -1400,6 +1416,7 @@ class Macro:
         n = 0
         self._nonware_seconds = 0.0
         self._pressed_ware = False
+        self._pressed_any = False
         obs = self.obs()
         room = (obs.get("room") or {}).get("name")
         visit = self._geometry_visit(obs)
