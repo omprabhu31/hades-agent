@@ -317,13 +317,30 @@ def test_a_lunge_stopped_short_keeps_the_late_beams_near_her_start():
     assert not clear._tisiphone_exposed
 
 
+def _aligned_far_map(monkeypatch):
+    """An aligned room map whose only wall is far away, so that the guard
+    checks terrain (the fallback needs an aligned map) without refusing."""
+    rect = {"id": 2, "vertices": [(3000, 3000), (3100, 3000), (3100, 3100), (3000, 3100)]}
+    grid = planner.RoomGrid({"room": "A_Boss03", "blocking_polygons": [rect], "gap_polygons": [],
+                             "lava_polygons": [], "anchors": {10: (2000.0, 2000.0)}})
+    monkeypatch.setattr(planner, "load", lambda *args, **kwargs: grid)
+    plain = frame
+
+    def with_door(*args, **kwargs):
+        obs = plain(*args, **kwargs)
+        obs["doors"] = [{"id": 10, "x": 2000.0, "y": 2000.0}]
+        return obs
+    monkeypatch.setitem(globals(), "frame", with_door)
+
+
 @pytest.mark.parametrize("hero", ((485, -300), (485, 300)))
-def test_a_failed_route_heading_takes_a_verified_one_outside_the_walls(hero):
+def test_a_failed_route_heading_takes_a_verified_one_outside_the_walls(hero, monkeypatch):
     # live070b 40224 (review of 67db0b0): 0.9 s after the release, 485 along
     # and 300 to the side, outside every band still to pass, but the last
     # ticks' beams are within a dash of him, so the walls are scored. The
     # route's heading had failed to move him earlier (a wall), and the ranged
     # guard then held him, although every walk was clear of the beams.
+    _aligned_far_map(monkeypatch)
     _, route = lunge_then(hero, None, after=0.9)
     assert route[0]
 
@@ -435,4 +452,33 @@ def test_a_map_refused_route_heading_takes_a_verified_one(monkeypatch):
     frames = replay.trim(next(replay.fights(log, "A_Boss03")))
     actions = [pair for pair in replay.live_actions(inputs, frames) if pair[0]["f"] <= 40052]
     decisions = replay.replay(HeuristicPolicy, actions)
-    assert decisions[40052][0] != 0
+    assert decisions[40052][:2] == (5, 0)  # heading 5, no button (IDLE)
+
+
+def test_a_long_step_cannot_cross_a_band_between_samples():
+    # Only the last tick's band (652 to 762 along) is still to pass at this
+    # distance from her line; a 1,000-unit step along her line crosses it.
+    # Five samples (250 apart) stepped over it (Codex review of 0c051d6).
+    from agent.policy.heuristic import _SideBeamWalls, _TISIPHONE_RING_CLOCK_PAD
+    now = 1.0
+    last_front = SPEED * (now - (TICKS - 1) * TICK - _TISIPHONE_RING_CLOCK_PAD)
+    lateral = last_front - 45  # tick 6 passed (front 65 beyond), tick 7 not
+    walls = _SideBeamWalls((0.0, 0.0), (1.0, 0.0), (0.0, 1.0), 0.0, now,
+                           tuple(SPACING * tick for tick in range(TICKS)))
+    assert walls.clearance((707, lateral), (707, lateral)) < 1
+    assert walls.clearance((551, lateral), (551, lateral)) >= 1
+    assert walls.clearance((900, lateral), (-100, lateral)) < 1
+
+
+def test_the_fallback_needs_an_aligned_map():
+    # Without an aligned map the candidate cannot be checked against mapped
+    # walls and pits, so the guard holds as before (Codex review of 0c051d6).
+    hero = (485, 300)
+    _, route = lunge_then(hero, None, after=0.9)
+
+    def stalled(policy):
+        policy._walk_cue = ("ranged", "A_Boss03", 21)
+        policy._failed_moves = {route[0]}
+
+    _, action = lunge_then(hero, 0.69, after=0.9, prepare=stalled)
+    assert action[0] == 0

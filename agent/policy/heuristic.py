@@ -279,6 +279,7 @@ _TISIPHONE_BEAM_RANGE = 2000.0
 # Beam half-width 14 plus the hero's 20 plus padding. Over half the spacing,
 # so the wall has no gap to stand in.
 _TISIPHONE_BEAM_MARGIN = 55.0
+_SIDE_BEAM_SAMPLE = 10.0  # spacing of clearance samples along a step
 # Her fastest movement along the lunge line (one tick's spacing per tick,
 # plus a tenth), used to bound where a tick fired from a later sighting.
 _TISIPHONE_LUNGE_SPEED = 1.1 * _TISIPHONE_BEAM_SPACING / _TISIPHONE_BEAM_TICK
@@ -647,8 +648,12 @@ class _SideBeamWalls:
         """As _RangedZone.clearance: below 1 inside, sampled along a step."""
         if start == end:
             return self._point(end)
-        return min(self._point((start[0] + (end[0] - start[0]) * k / 4,
-                                start[1] + (end[1] - start[1]) * k / 4)) for k in range(5))
+        # Sample at most _SIDE_BEAM_SAMPLE apart, well under a band's width
+        # (twice the margin), so that a long stride cannot step over a band
+        # between samples (Codex review of 0c051d6).
+        steps = max(4, math.ceil(math.dist(start, end) / _SIDE_BEAM_SAMPLE))
+        return min(self._point((start[0] + (end[0] - start[0]) * k / steps,
+                                start[1] + (end[1] - start[1]) * k / steps)) for k in range(steps + 1))
 
 
 def _meg_lunge_zone(origin, axis, along=_MEG_LUNGE_ALONG):
@@ -2907,7 +2912,7 @@ class HeuristicPolicy:
                         self.reflex_movement = self._ranged_walk = True
                         return choice, IDLE, preferred_aim
             walls = [zone for zone in threats if isinstance(zone, _SideBeamWalls)]
-            if (move and button != DASH and walls and not terrain_unknown
+            if (move and button != DASH and walls and aligned and not terrain_unknown
                     and (move not in moves
                          or all(zone.clearance(position, endpoint(move, walk_guard)) >= 1
                                 for zone in walls))):
@@ -2915,8 +2920,10 @@ class HeuristicPolicy:
                 # failed to move the hero before (review of 67db0b0, live070b
                 # 40224) or the map rejects it (review of 751d5cb, 40052).
                 # Take the nearest heading the guard verifies rather than
-                # hold. Only with Tisiphone's side-beam walls, so that the
-                # other rooms' decisions are unchanged.
+                # hold. Only on an aligned map, so that the candidate is
+                # checked against mapped walls and pits (Codex review of
+                # 0c051d6), and only with Tisiphone's side-beam walls, so
+                # that the other rooms' decisions are unchanged.
                 for offset in (1, -1, 2, -2):
                     choice = (move - 1 + offset) % AIM_SECTORS + 1
                     if walk_clear(choice):
