@@ -392,7 +392,7 @@ class InterruptionPause:
                     try:
                         target = self.refocus(check_activation)
                         check_activation()
-                    except (FocusUnavailable, HumanActivityResumed):
+                    except (FocusUnavailable, GameWindowNotFound, HumanActivityResumed):
                         pass
                     else:
                         break

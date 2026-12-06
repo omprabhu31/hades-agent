@@ -579,6 +579,7 @@ class HeuristicPolicy:
     def _reset(self, approach: CombatApproach) -> None:
         self._combat_approach = approach
         self._island_progress_visit = None
+        self._island_recovery_visit = None
         self._island_idle_decisions = 0
         self._island_route_gain = 0.0
         self._island_hp = {}
@@ -777,6 +778,7 @@ class HeuristicPolicy:
         visit = _room_visit(obs)
         if self._island_progress_visit != visit or not (obs.get("room") or {}).get("combat"):
             self._island_progress_visit = None
+            self._island_recovery_visit = None
             self._island_idle_decisions = 0
             self._island_route_gain = 0.0
             self._island_hp.clear()
@@ -789,6 +791,7 @@ class HeuristicPolicy:
         self._island_hp = health
         self._island_route_gain += self._combat_approach.route_progress(position) or 0.0
         if damaged or self._island_route_gain >= COMBAT_GUARD_STEP:
+            self._island_recovery_visit = None
             self._island_idle_decisions = 0
             self._island_route_gain = 0.0
         elif not self._combat_approach.escalation_holding:
@@ -940,6 +943,7 @@ class HeuristicPolicy:
         self._strafed = False
         self._beam_fire_escape = self._ranged_walk = False
         self._following_approach = False
+        self._island_repositioning = False
         self._lava_failed_target = None
         self._previous_approach_pulse = self.approach_pulse and bool(self._previous_move)
         self.approach_pulse = False
@@ -996,7 +1000,8 @@ class HeuristicPolicy:
         if self._lava_view is not None and not self._leaving_lava:
             movement, button = self._guard_lava(raw_obs, position, movement, button, check_walk)
         splitter_hold = self._splitter_only_guard and not movement and not self.reflex_movement
-        if self._stall_origin is not None and not (splitter_hold or search_hold) and self._spawn_walks is None:
+        if (self._stall_origin is not None and not (splitter_hold or search_hold or self._island_repositioning)
+                and self._spawn_walks is None):
             movement, button = self._recover_movement(raw_obs, position, movement, button, aim, check_walk)
             self.reflex_movement = True  # keep the vetted recovery heading through the wrappers
         if self._spawn_walks is not None:
@@ -2769,6 +2774,7 @@ class HeuristicPolicy:
             dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, False, preferred)
             if dodge is not None:
                 self._spawn_walks = None
+                self._island_repositioning = False
                 self._following_approach = self.approach_pulse = self._strafed = False
                 self._strafe_side, self._strafe_steps, self._strafe_move = strafe
                 return dodge
@@ -3112,6 +3118,8 @@ class HeuristicPolicy:
                 bank_guard=self.bank_pulse_guard, replan=replan,
             )
             if self._combat_approach.escalation_started or self._combat_approach.route_adopted:
+                if self._combat_approach.route_adopted:
+                    self._island_recovery_visit = None
                 self._island_idle_decisions = 0
                 self._island_route_gain = 0.0
                 # Dry pulses sent while searching give no evidence about the new route.
@@ -3128,6 +3136,14 @@ class HeuristicPolicy:
                 self._lava_failed_target = unit_position(target[3])
                 self._lava_unreachable.setdefault(key, (position, self._lava_failed_target))
                 toward = away
+                if not can_cast and adjacent is None:
+                    reposition = self._island_reposition(obs, position, targets, cast_ammo)
+                    if reposition:
+                        self._lava_failed_target = None
+                        self._island_repositioning = self.approach_pulse = True
+                        self._combat_approach.short_bank_pulse = self.bank_pulse_guard is not None
+                        self.reflex_movement = not self.short_bank_pulse
+                        return reposition, IDLE, aim
             if isinstance(movement, tuple):
                 if not self._dash_wait and self._previous_button != DASH:
                     self.reflex_movement = True
@@ -3208,6 +3224,44 @@ class HeuristicPolicy:
         elif can_cast:
             return (0 if island else movement), CAST, aim
         return movement, IDLE, aim
+
+    def _island_reposition(self, obs, position, targets, cast_ammo):
+        """Find a dry pulse towards a new search position after all targets fail."""
+        view = self._lava_view
+        zones, _ = planner.combat_zones(obs)
+        visit = _room_visit(obs)
+        if self._island_recovery_visit != visit:
+            mapped_zones = frozenset(planner.transform_zones(zones, view.mirror))
+            start = planner.transform(position, view.mirror)
+            for _, _, _, enemy in targets:
+                goal = unit_position(enemy)
+                key = enemy.get("id"), enemy.get("name")
+                reach = self.config.attack_range
+                if cast_ammo and enemy_threat_class(enemy) not in _CLOSE_THREATS:
+                    reach = max(reach, self.config.cast_max)
+                if (not view.intervals(position, goal) or (
+                        not self._combat_approach.island_failed_at(
+                            start, planner.transform(goal, view.mirror), key, reach, mapped_zones)
+                        and not self._combat_approach.escalation_failed_at(position, enemy, mapped_zones))):
+                    return 0
+            # A fresh search can still fail just outside an old failure disc.
+            # Keep exploring after that failure until a route or attack succeeds.
+            self._island_recovery_visit = visit
+
+        guard = self.bank_pulse_guard or COMBAT_GUARD_STEP
+        goals = [unit_position(row[3]) for row in targets]
+        choices = []
+        for move in range(1, AIM_SECTORS + 1):
+            if move in self._stall_headings:
+                continue
+            end = view.end(position, move, guard)
+            pulse = view.end(position, move, min(navigation.COMBAT_WALK_STEP, guard))
+            if (view.terrain_clear(position, end) and view.walk_clear(position, pulse, end)
+                    and planner.RoomGrid.zones_clear(position, end, zones, escape=True, tight=True)):
+                revisits = sum(math.dist(pulse, point) < navigation.COMBAT_WALK_STEP / 2
+                               for point, _ in self._motion_trail)
+                choices.append((revisits, min(math.dist(pulse, goal) for goal in goals), move))
+        return min(choices)[2] if choices else 0
 
     def _reachable_lava_target(self, obs, position, targets, hazards, fuses, cast_ammo, facing):
         """Defer a disconnected target until the pose or obstacles change."""

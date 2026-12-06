@@ -2,7 +2,7 @@
 
 import math
 
-from .controller import Action, InputStopped
+from .controller import Action, InputOverride, InputStopped
 
 
 # The bridge emits one observation per 0.05 game seconds. Allow 2.5 seconds
@@ -253,6 +253,8 @@ class CombatInputWatchdog:
             self.controller.ensure_safe()
             try:
                 target = self.focus()
+            except InputOverride:
+                raise
             except InputStopped as exc:
                 self.log("refocus", frame=frame, room=room, error=str(exc))
                 return self._stop(frame, room, f"refocus failed: {exc}")

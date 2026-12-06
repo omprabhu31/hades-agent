@@ -861,6 +861,27 @@ def test_combat_input_watchdog_honours_a_human_override_before_refocus(harness):
     assert [event for event, _ in _recovery(events)] == ["resync"] and focus_calls == []
 
 
+def test_combat_input_watchdog_propagates_window_loss_during_refocus(harness):
+    from agent.input.quartz import GameWindowNotFound
+    from agent.input.watchdog import CombatInputWatchdog
+
+    bridge, controller, _ = harness
+    events = []
+
+    def refocus():
+        raise GameWindowNotFound("window disappeared during refocus")
+
+    watchdog = CombatInputWatchdog(controller, refocus,
+                                   lambda event, **fields: events.append((event, fields.get("frame"))))
+
+    def decide(frame):
+        return Action("right" if frame % 12 < 6 else "left")
+
+    with pytest.raises(GameWindowNotFound, match="window disappeared"):
+        _frozen_hero_run(bridge, watchdog, decide)
+    assert [event for event, _ in _recovery(events)] == ["resync"]
+
+
 def test_boss_room_runs_past_the_normal_limit(harness):
     # live052b/052d: A_MiniBoss04 was truncated at 1,800 steps while being won.
     bridge, controller, clock = harness

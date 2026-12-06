@@ -31,4 +31,28 @@ Owner: Codex
 - Commit on branch `fix/072-island-idle-window` only. Do not push.
 
 ## Report
-(owner fills in: cause, changes, verification, what the next live session must check, open issues)
+
+### Cause
+
+- In the live070 replay, the ordinary search for Grenadier 1000002 returned no route after 8 calls, including 7 pending slices. Escalated searches for 1000001 and 1000002 also exhausted their frontiers after 9 and 10 calls respectively, within their slice allowances. Unlimited dry-and-dash searches at the same starting positions and 190-unit search radius returned no route for all three attempts, including with the 27 routing zones removed. The Grenadiers use the policy's melee approach, so the 3 visible casts did not extend that radius.
+- The macro planner's diagnostic mixed route found a crossing from (4712.5, 7587.5) towards (4416.3, 7735.6). Along that 331.2-unit leg, lava spans distances 83.4 to 181.2 from takeoff. The nominal dash from that takeoff has only 4.1 units of clearance over its landing span, below the 20-unit guard. This is one example of a crossing outside the combat planner's dry-and-dash route set. The combat replay never adopted a crossing that was later vetoed.
+- At (5781.1, 8126.2), both targets had failed by frame 14828. Ordinary failure reuse checks a 150-unit pose radius and escalation retirement checks 105 units. The 240-unit value in the context is the melee strike range. The away-only fallback produced 36 idle actions in the final 36 sampled decisions, leaving both pose conditions unchanged.
+- Quartz reported the hidden window as terminal input loss. The controller could latch that error while releasing input, and watchdog refocus could turn it into an `input_lost` result.
+
+### Changes and evidence
+
+- When every visible enemy's island approach has failed at the current pose, the heuristic can move along the dry bank. It checks mapped terrain, lava clearance and visible routing hazards, favours less recently visited positions and then shorter distance to an enemy. It preserves the guard for the input-time Navigator check. When a search from a new pose fails, recovery can keep moving instead of reversing towards the old pose. Active hazard avoidance and the existing route and search limits still apply.
+- On the same fixed 150 replay decisions, idle actions dropped from 56 to 19, with no idle actions in the final 36. With a 48-unit Navigator guard and 35-unit projected strides, the policy started a fresh search from 206.9 units away on decision 7. The hero moved 306.7 units from the starting pose by decision 9 and reduced the nearest enemy distance from 1572.8 to 1266.8. The projection updates the hero position and keeps the recorded enemy positions fixed.
+- Window loss now uses the interruption pause in the shared runner and propagates through watchdog refocus. The runner releases held input, retries while the game is running, retargets the recovered window and resumes after the original speed is acknowledged. The batch test verifies the same episode resumes after one refocus fails, and that a STOP created on that failed attempt prevents any further attempt or gameplay input.
+
+### Verification
+
+- Exported `9aed5ba` with `git archive` and ran the same four focused regressions against the export. All four failed there and passed with the fix. The selection was `-k 'window-resume or window-stop or window_loss_during_refocus or live070'` across `tests/test_interruption_pause.py`, `tests/test_bc05_combat_approach.py` and `tests/test_env_combat.py`.
+- With an empty `HADES_TEST_RUNTIME`, the live070 selection reported 1 skipped and 13 deselected.
+- `HADES_TEST_RUNTIME="$runtime" /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests`, with `runtime` set to the main checkout's runtime directory, reported 1259 passed and 16 skipped in 34.81 s.
+- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` both exited 0.
+
+### Next live session
+
+- At normal speed, confirm the guarded pulses move the hero away from the failed bank, that a fresh approach can reach a valid attack position and that B_Combat05 can clear. Record the clip and compare displacement, damage and kills with live070. The offline result establishes movement and a fresh search, with the final crossing and room clear still open.
+- Hide the window during combat and confirm released inputs, an interruption event, speed restoration, re-targeting and continuation in the same episode when the window returns. On a separate interruption, check that creating `runtime/STOP` ends the batch before it can resume.
