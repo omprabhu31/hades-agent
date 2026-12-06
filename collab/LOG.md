@@ -541,3 +541,4 @@
 - 2026-12-06: 081 by a Claude subagent (7a8dc6a): House and Mirror waits and taps check the observation guard; a stall pauses before house_route records the step. 6 new tests fail before. Review by Antigravity and Grok.
 - 2026-12-06: 081 merged after Antigravity and Grok APPROVE (7a8dc6a). Main 1,340 passed / 10 skipped / 1 xfailed; pyflakes clean.
 - 2026-12-06: 083 (bank recovery from a short dead-end bank, 074 P3) delegated to a Claude subagent.
+- 2026-12-06: 082 by Grok (acf4acf): _boat_choice tries lit boats with fewer recorded misses first, keeping the dry, crossing and lava-walk order within a count. Review by Antigravity and a Claude subagent (for Codex).
