@@ -1,9 +1,12 @@
 """Spawn circles (handoff 071): hold fire and wait in position until the enemy appears."""
 
+import math
+
 import numpy as np
 import pytest
 
 from agent.env.actions import ATTACK, CAST, DASH, IDLE
+from agent.env.navigation import COMBAT_GUARD_STEP, combat_direction
 from agent.policy import HeuristicPolicy, UnstickConfig, UnstickPolicy
 
 
@@ -43,6 +46,24 @@ def test_steps_off_a_circle_he_stands_on_and_away_from_two_close_ones():
     # One circle east and one north: step south-west, not onto either.
     action = policy.act(scene(circles=[(100, 0), (0, -100)]))
     assert action[1] == IDLE and action[0] == 6
+
+
+def test_retreat_does_not_enter_a_second_circles_activation_radius():
+    policy = HeuristicPolicy(infer_stalls=False)
+    move, button, _ = policy.act(scene(circles=[(100, 0), (-230, 0)]))
+    assert button == IDLE and move
+    dx, dy = combat_direction(move - 1)
+    # Check the whole pulse: both endpoints alone could miss a crossing.
+    for step in range(1, int(COMBAT_GUARD_STEP) + 1):
+        assert math.hypot(-230 - step * dx, step * dy) >= 200
+    assert math.hypot(100 - COMBAT_GUARD_STEP * dx, COMBAT_GUARD_STEP * dy) > 100
+
+
+def test_equal_opposing_circles_get_a_step_that_clears_both():
+    policy = HeuristicPolicy(infer_stalls=False)
+    move, button, _ = policy.act(scene(circles=[(100, 0), (-100, 0)]))
+    assert button == IDLE
+    assert move in (3, 7)  # north or south, perpendicular to the two centres
 
 
 # The next three guard behaviour that must not change; they also pass on

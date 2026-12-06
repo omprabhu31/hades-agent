@@ -2750,22 +2750,33 @@ class HeuristicPolicy:
             return 0, IDLE, aim_sector(facing)
         nearest = circles[0]
         aim = aim_sector(_bearing(nearest, facing))
-        if nearest[0] < config.spawn_standoff_min:
-            # Step out from every circle that is too close, not only the
-            # nearest, so the step does not end on another circle.
-            push_x = push_y = 0.0
-            for distance, dx, dy, _ in circles:
-                if distance >= config.spawn_standoff_min:
-                    break
-                if not distance:
-                    continue
-                weight = (config.spawn_standoff_min - distance) / distance
-                push_x, push_y = push_x - dx * weight, push_y - dy * weight
-            if push_x or push_y:
-                return aim_sector(math.atan2(-push_y, push_x)) + 1, IDLE, aim
-            return _away(aim), IDLE, aim
-        if nearest[0] > config.spawn_standoff_max:
-            return aim + 1, IDLE, aim
+        radius = config.spawn_standoff_min
+        retreating = nearest[0] < radius
+        approaching = nearest[0] > config.spawn_standoff_max
+        preferred = _away(aim) if retreating else aim + 1
+        scores = {}
+        for turn in (0, 1, -1, 2, -2, 3, -3, 4):
+            move = (preferred - 1 + turn) % AIM_SECTORS + 1
+            dx, dy = combat_direction(move - 1)
+            end = dx * COMBAT_GUARD_STEP, dy * COMBAT_GUARD_STEP
+            # The whole walk must stay out of every circle it starts outside.
+            # Inside a circle, it may only move sideways or further out.
+            if any(_point_segment_distance((x, y), (0, 0), end) + 1e-6 < min(distance, radius)
+                   for distance, x, y, _ in circles):
+                continue
+            clearance = min(math.dist((x, y), end) for _, x, y, _ in circles)
+            if retreating and clearance <= nearest[0] + 1e-6:
+                continue
+            scores[move] = clearance
+
+        # Carry the same veto into the trap, lava and recovery walk filters.
+        self._ranged_walk_check = lambda move: not move or move in scores
+        if scores and retreating:
+            return max(scores, key=scores.__getitem__), IDLE, aim
+        if scores and approaching:
+            move = min(scores, key=scores.__getitem__)
+            if scores[move] < nearest[0]:
+                return move, IDLE, aim
         return 0, IDLE, aim
 
     def _leave_unmapped_lava(self, obs, position, facing):

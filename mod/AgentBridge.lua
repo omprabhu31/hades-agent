@@ -98,37 +98,64 @@ local function liveId(id)
   return id ~= nil and IdExists ~= nil and IdExists({ Id = id }) == true
 end
 
--- Spawn circles (handoff 071). An encounter spawn calls SpawnUnit with
--- DoActivatePresentation (RoomEvents.lua HandleNextSpawn). The unit joins
--- ActiveEnemies at once (RoomManager.lua SetupEnemyObject), but the engine
--- first draws the spawn circle and only then raises OnActivationFinished,
--- which sets ActivationFinished and starts its AI (RoomManager.lua). Until
--- then the circle, not the enemy, is on screen. Live069 hit rates show the
--- unit becoming hittable about 1.75 s after it is listed. Units the mod did
--- not see spawn with the presentation (placed in the map, split from
--- another unit, DoActivatePresentation = false) are never circles.
-AB.SpawnDrawn = AB.SpawnDrawn or {}
--- A circle should resolve within about 2.5 s; if the activation event never
--- comes, list the unit as an enemy after this rather than hide it for good.
-AB.SpawnCircleMax = 4.0
+-- SpawnUnit starts the configured activation presentation before the enemy
+-- finishes activating (RoomEvents.lua HandleNextSpawn, RoomManager.lua
+-- OnActivationFinished). Only these ActivateFx assets draw a ground rune
+-- (Game/Units/Enemies.sjson). They share 60 frames at 30 fps (Animations/Fx.sjson).
+local SpawnRuneFx = {
+  EnemySummonRune = true, EnemySummonRuneSmall = true,
+  EnemySummonRuneMedium = true, EnemySummonRuneExtraLarge = true,
+}
+local SpawnRuneDuration = 2.0
+AB.PendingSpawns = AB.PendingSpawns or {}
 
-function AB.SpawnCircleAge(id, e)
-  local t = AB.SpawnDrawn[id]
-  if t == nil then return nil end
-  if e.ActivationFinished or e.IsDead or now() - t > AB.SpawnCircleMax then
-    AB.SpawnDrawn[id] = nil
-    return nil
-  end
-  return ageOf(t)
-end
-
-function AB.PruneSpawnCircles()
-  for id, t in pairs(AB.SpawnDrawn) do
+local function prunePendingSpawns()
+  for id, spawn in pairs(AB.PendingSpawns) do
     local e = ActiveEnemies and ActiveEnemies[id]
-    if now() - t > AB.SpawnCircleMax or (e ~= nil and (e.IsDead or e.ActivationFinished)) then
-      AB.SpawnDrawn[id] = nil
+    if not liveId(id) or (e and (e.IsDead or e.ActivationFinished))
+      or (not e and now() - spawn.startedAt > SpawnRuneDuration) then
+      AB.PendingSpawns[id] = nil
     end
   end
+end
+
+local function spawnViewZoom(obs, run)
+  -- Reuse the shop label's settled hero-camera gate. There is no viewport
+  -- query in the Lua API. Use the central half of the 1920 x 1080 game view
+  -- at 1x, shrinking for zoom-in, to leave room for camera lead and clamp.
+  local camera = AB.WareCamera
+  if not camera or camera.room ~= run.CurrentRoom or now() < camera.settledAt
+    or obs.screen ~= "InGameUI" or next(ActiveScreens or {}) or run.Hero.IsDead then return nil end
+  local trackingOk, tracking = pcall(IsCameraTrackingPlayer, {})
+  local zoomOk, zoom = pcall(GetCameraZoom, {})
+  if trackingOk and tracking == true and zoomOk and type(zoom) == "number"
+    and zoom > 0 and zoom < math.huge then
+    return math.max(1, zoom)
+  end
+  return nil
+end
+
+local function observePendingSpawn(spawn, id, name, x, y, inView, spawns, info)
+  local rune = SpawnRuneFx[spawn.fx] == true
+  local reason, bodyVisible = "outside_view", false
+  if inView and rune and now() - spawn.startedAt < SpawnRuneDuration then
+    spawn.seenAt = spawn.seenAt or now()
+    spawns[#spawns + 1] = { id = id, x = round1(x), y = round1(y), age = ageOf(spawn.seenAt) }
+    reason = "rune"
+  else
+    spawn.seenAt = nil
+    if inView then
+      local ok, pose = pcall(GetAnimationName, { Id = id })
+      -- The forked Brimstone's burrow animation shows its body. Other
+      -- entrances need verification before we can list them as enemies.
+      bodyVisible = ok and pose == "HeavyRangedForkedBurrow"
+      reason = bodyVisible and "visible_body" or (rune and "rune_elapsed" or "unsupported_fx")
+    end
+  end
+  info.spawning = info.spawning or {}
+  info.spawning[#info.spawning + 1] = { id = id, name = name, fx = spawn.fx, reason = reason,
+                                     x = round1(x), y = round1(y) }
+  return bodyVisible
 end
 
 local GroundWarningWeapons = {
@@ -309,7 +336,9 @@ end
 -- Enemies and traps (section 2). Health is exported the way the bar draws it.
 function Sections.units(obs, info, run)
   local enemies, traps, breakables, spawns = {}, {}, {}, {}
-  AB.PruneSpawnCircles()
+  prunePendingSpawns()
+  local zoom = next(AB.PendingSpawns) and spawnViewZoom(obs, run)
+  local hero = obs.hero or {}
   AB.VisibleAttackers = {}  -- ids listed below: the only units whose attacks count
   local allied = HeroData and HeroData.DefaultHero and HeroData.DefaultHero.HeroAlliedUnits or {}
   local exact = {}
@@ -318,8 +347,11 @@ function Sections.units(obs, info, run)
       local ex, ey = loc(id)
       if ex ~= nil then
         local name = tostring(e.Name)
-        local circleAge = AB.SpawnCircleAge(id, e)
+        local spawn = AB.PendingSpawns[id]
+        local inView = spawn and zoom and hero.x and hero.y
+          and math.abs(ex - hero.x) * zoom < 480 and math.abs(ey - hero.y) * zoom < 270
         if e.IsInvisible then
+          if spawn then spawn.seenAt = nil end
           AB.UnitCues[e], AB.TargetMarkers[e], AB.BeamFired[e] = nil, nil, nil
           -- Faded to alpha 0 (EnemyInvisibility, EnemyAI.lua:3644-3662), e.g.
           -- Hades in phase 1: not on screen, so position is reward/log only.
@@ -338,14 +370,9 @@ function Sections.units(obs, info, run)
         elseif e.HideHealthBar or name:sub(1, 9) == "Breakable" then
           breakables[#breakables + 1] = { id = id, x = round1(ex), y = round1(ey), name = name,
                                           fusing = AB.Fusing(e) }
-        elseif circleAge ~= nil and not e.Charmed and not allied[name] then
-          -- Still inside its spawn presentation: only the circle is drawn,
-          -- so export where it is and how long it has shown, not the unit
-          -- (name, health and elite marks are not on screen yet). The exact
-          -- health stays in the reward table, as for invisible units.
-          spawns[#spawns + 1] = { id = id, x = round1(ex), y = round1(ey), age = circleAge }
-          info.spawning = info.spawning or {}
-          info.spawning[#info.spawning + 1] = { id = id, name = name }
+        elseif spawn and not e.Charmed and not allied[name]
+          and not observePendingSpawn(spawn, id, name, ex, ey, inView, spawns, info) then
+          -- Keep exact health in the reward ledger during the presentation.
           exact[#exact + 1] = { id = id, hp = e.Health, armor = e.HealthBuffer }
         elseif not e.Charmed and not allied[name] then
           local u = { id = id, name = name, x = round1(ex), y = round1(ey), angle = angle(id),
@@ -634,7 +661,7 @@ function Sections.house(obs, info, run)
   local okMap, map = pcall(GetMapName, {})
   if not okMap or not isHouseMap(map) then return end
   obs.room = { name = map, house = true, combat = false }
-  obs.doors, obs.enemies, obs.pickups = {}, {}, {}
+  obs.doors, obs.enemies, obs.pickups, obs.spawns = {}, {}, {}, {}
   local exits, seen = {}, {}
   for id, o in pairs(MapState and MapState.ActiveObstacles or {}) do
     local fn = o.OnUsedFunctionName
@@ -1415,11 +1442,11 @@ local function forgetDrawnId(id)
     AB.UnitCues[enemy], AB.TargetMarkers[enemy], AB.BeamFired[enemy] = nil, nil, nil
   end
   if AB.Petrified and AB.Petrified.ObjectId == id then AB.Petrified = nil end
-  AB.SpawnDrawn[id] = nil
+  AB.PendingSpawns[id] = nil
 end
 
--- Record units spawned with the drawn activation presentation. The wrapper
--- passes arguments, returns and errors through untouched.
+-- Record the activation request and the engine's resolved effect asset.
+-- A presentation request alone is not evidence of a drawn circle.
 if type(SpawnUnit) == "function" and not AB.hooked_SpawnUnit then
   AB.hooked_SpawnUnit = true
   local baseSpawnUnit = SpawnUnit
@@ -1428,7 +1455,8 @@ if type(SpawnUnit) == "function" and not AB.hooked_SpawnUnit then
     pcall(function()
       local id = result[1]
       if type(args) == "table" and args.DoActivatePresentation ~= false and type(id) == "number" and id > 0 then
-        AB.SpawnDrawn[id] = now()
+        local ok, fx = pcall(GetThingDataValue, { Id = id, Property = "ActivateFx" })
+        AB.PendingSpawns[id] = { startedAt = now(), fx = ok and type(fx) == "string" and fx or nil }
       end
     end)
     return table.unpack(result, 1, result.n)
@@ -1915,7 +1943,7 @@ OnAnyLoad{ function(triggerArgs)
   AB.ExitingWareRoom = nil
   resetGroundWarnings(CurrentRun and CurrentRun.CurrentRoom)
   AB.Fired, AB.Shots, AB.VisibleAttackers = {}, {}, {}  -- ids are per map
-  AB.SpawnDrawn = {}
+  AB.PendingSpawns = {}
   AB.BeamFired = setmetatable({}, { __mode = "k" })
   resetCues()
   -- RoomManager registers its load handler before this bridge. Preserve new
