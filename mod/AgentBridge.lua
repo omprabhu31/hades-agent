@@ -1257,7 +1257,16 @@ function AB.Windup(enemy)
           if graphic == cue.loop then countWindup("loopObserved") end
           if not visible then
             countWindup("graphicChanged")
-            if KnownWindupLoops[cue.name] then AB.WindupDiagnostics.rageGraphicChanged = graphic end
+            if KnownWindupLoops[cue.name] then
+              -- Keep every distinct graphic that ended a rage cue in this room,
+              -- so a later draw cannot overwrite an earlier mismatch (bounded).
+              local seen = AB.WindupDiagnostics.rageGraphicChanged
+              if seen == nil then
+                AB.WindupDiagnostics.rageGraphicChanged = graphic
+              elseif not string.find("," .. seen .. ",", "," .. graphic .. ",", 1, true) and #seen < 200 then
+                AB.WindupDiagnostics.rageGraphicChanged = seen .. "," .. graphic
+              end
+            end
           end
         end
       end
