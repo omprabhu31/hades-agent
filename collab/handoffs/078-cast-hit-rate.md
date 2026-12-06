@@ -1,5 +1,5 @@
 # 078: Cast hit rate fell to 61% in live070c/d
-Status: DONE
+Status: DONE (merged; Antigravity APPROVE at 4378fdb; lead rounds 3-6 re-checked by Codex and Claude, last APPROVE at f0d850a). P3 open: with pulses on, the open 130 channel records a failure, then casts at 539-545 although a crossing exists. Needs live confirmation.
 Owner: Grok
 
 ## Goal
