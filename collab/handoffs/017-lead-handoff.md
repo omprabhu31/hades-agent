@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: live070b batch stopped 14:50 UTC (A_Combat11 door unreachable from a pit ledge, 52 episodes). Game still running (pid 19672, session live070b) in the cleared A_Combat11, mod installed. 073 with a Claude subagent (branch fix/073-door-from-ledge). After 073 is reviewed and merged, restart the batch in the same game (user approved about 2.5 h from 14:01), then quit through menus (scripts.quit_game), mod/uninstall.sh, Profile1 shasum check, analyse checks for 068-073. Origin at 58fd395.
+Status: live070c running since 15:40 UTC (45 min, ends about 16:26; batch log runtime/batch_live070c.log; game and batch started in their own sessions). Afterwards: quit through menus (scripts.quit_game), mod/uninstall.sh, Profile1 shasum check, analyse checks for 068-073. 074 in review (Antigravity APPROVE, Grok pending). Do not TaskStop monitors while the game runs (see LOG 15:38).
 Owner: Grok (fallback lead)
 
 ## Goal
