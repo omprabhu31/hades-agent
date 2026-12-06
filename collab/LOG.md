@@ -534,3 +534,4 @@
 - 2026-12-06: Codex out of usage until 20:24 (local) mid-task. Its 078 re-check moved to a Claude subagent; its unfinished 079 work was saved as WIP 8bb8946 and handed to a Claude subagent to finish. 080: Antigravity APPROVE; Grok pending.
 - 2026-12-06: 080 merged after Grok and Antigravity APPROVE of dabc4ff.
 - 2026-12-06: 078 r4 re-check (Claude for Codex): CHANGES REQUESTED (P2: the 30-decision wait fired before escalation could find a dashable crossing from a short bank). Lead fix f0d850a: the wait needs island_searches_spent; end-to-end short-bank tests. Claude re-checking.
+- 2026-12-06: 079 finished by a Claude subagent on Codex's WIP (9906628): every macro read and press runs the observation freshness guard; counters increment only after input; a stall after a door press pauses and keeps waiting. 8 behaviour tests fail on main. 1,297 passed / 16 skipped (worktree). Review by Grok and Antigravity.
