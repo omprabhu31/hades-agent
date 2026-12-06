@@ -1,5 +1,5 @@
 # 072: Idle after island failures (B_Combat05) and a hidden window ending the batch
-Status: OPEN
+Status: DONE (merged 577928d; Grok and Claude APPROVE at fcacbb8, Antigravity CHANGES REQUESTED at 8627f16 fixed in round 2). Lead note: P3s open: recovery can pace a dead-end bank strip longer than the 10-entry trail; the revisit score is a half-plane penalty; the 40-step live070 test does not pin the bounce by itself (the corner test does). Needs live confirmation.
 Owner: Codex
 
 ## Goal
