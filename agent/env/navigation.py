@@ -320,7 +320,9 @@ def _zone_present(zone, zones) -> bool:
     if zone in zones:
         return True
     x, y, size = zone[:3]
-    return any(abs(other[2] - size) <= ESCALATION_ZONE_MATCH
+    # Hazard radii are fixed per kind, so a match needs the same tuple shape and
+    # size: a smashed pot must not be matched by a nearby plate or lane (review).
+    return any(len(other) == len(zone) and abs(other[2] - size) <= 1.0
                and math.hypot(other[0] - x, other[1] - y) <= ESCALATION_ZONE_MATCH
                for other in zones)
 

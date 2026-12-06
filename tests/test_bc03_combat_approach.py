@@ -670,6 +670,9 @@ def test_escalation_failure_survives_a_drifting_zone_but_not_a_cleared_one():
     assert not approach.escalation_failed_at((0.0, 0.0), enemy, frozenset({other}))
     # A zone that has moved well away no longer stands where it blocked the route.
     assert not approach.escalation_failed_at((0.0, 0.0), enemy, frozenset({fuse, (600.0, 200.0, 55.0)}))
+    # A different hazard kind near the cleared one does not keep the failure.
+    assert not approach.escalation_failed_at((0.0, 0.0), enemy, frozenset({fuse, (410.0, 200.0, 110.0)}))
+    assert not approach.escalation_failed_at((0.0, 0.0), enemy, frozenset({fuse, (410.0, 200.0, 55.0, 1.0, 0.0)}))
 
 
 
