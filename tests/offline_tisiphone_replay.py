@@ -41,6 +41,9 @@ WINDOW_FRAMES = 20  # 1 s at the 0.050 s per bridge frame measured in handoff 08
 FRAME_SECONDS = 0.05
 STRIDES = {"walk": 54, "dash": 300}
 SIDE_BEAM_SPAN, SIDE_BEAM_MARGIN = 707.0, 55.0  # as in agent/policy/heuristic.py
+# Frames a shot may go unseen and still be the same run (one lunge's beams
+# fly 2.5 s, 50 frames; the next lunge from the same spot comes far later).
+RECORDED_GAP = 10
 # Contact distance against the recorded shot origins: the policy's margin.
 # At 34 (beam plus hero) the recorded 40392 hit is missed: the hero stood 41
 # units along from the nearest recorded origin, and the ledger lags a frame.
@@ -195,35 +198,38 @@ def unblocked_ticks(charge):
 
 def recorded_ticks(frames):
     """Every HarpyBeamTisiphone tick in the logging-only shot ledger (offline
-    only): its recorded origin, her facing, and fire time from its first
-    sighting. A lunge stopped short shows here with compressed origins."""
-    # The ledger has no shot id, and its ages run on the game clock while
-    # frame times are estimated at 0.05 s, so one shot's inferred launch
-    # drifts by a few hundredths over its flight. Track each shot across
-    # frames: a sighting continues the nearest recently seen track with the
-    # same origin and facing, judged against that track's latest estimate;
-    # sightings in one frame are always distinct launches (a lunge stopped
-    # short fires several ticks from the same origin, 0.025 s apart).
-    tracks = {}
+    only): its recorded origin and her facing, with a fire time. A lunge
+    stopped short shows here with several ticks at one origin.
+
+    The ledger has no shot id, and its ages run on the game clock while frame
+    times are estimated at 0.05 s, so an inferred launch time wobbles by about
+    0.02 s, close to the 0.025 s between ticks: matching sightings on time
+    splits or swaps shots. Count instead: the ticks one lunge fires from one
+    origin and facing all leave within 0.175 s and fly for 2.5 s, so they are
+    seen together. Each run of sightings of an origin and facing (gaps of up
+    to RECORDED_GAP frames) holds as many launches as the most sightings in
+    any one of its frames, timed from the first such frame."""
+    seen = defaultdict(dict)
     for row in frames:
-        groups = defaultdict(list)
         for shot in info(row).get("shots", ()):
             if shot.get("name") != "HarpyBeamTisiphone" or shot.get("angle") is None:
                 continue
             key = shot.get("owner"), round(shot["x"]), round(shot["y"]), shot["angle"]
-            groups[key].append((row["f"] * FRAME_SECONDS - (shot.get("age") or 0.0), shot))
-        for key, sightings in groups.items():
-            known = tracks.setdefault(key, [])
-            free = [track for track in known if row["f"] - track["frame"] <= 3]
-            for fired, shot in sorted(sightings, key=lambda item: item[0]):
-                match = min(free, key=lambda track: abs(track["last"] - fired), default=None)
-                if match is not None and abs(match["last"] - fired) < 0.0125:
-                    free.remove(match)
-                    match["last"], match["frame"] = fired, row["f"]
-                    continue
-                known.append({"tick": ((shot["x"], shot["y"]), math.radians(shot["angle"]), fired),
-                              "last": fired, "frame": row["f"]})
-    return [track["tick"] for known in tracks.values() for track in known]
+            fired = row["f"] * FRAME_SECONDS - (shot.get("age") or 0.0)
+            seen[key].setdefault(row["f"], []).append(fired)
+    ticks = []
+    for key, by_frame in seen.items():
+        _, x, y, angle = key
+        runs, last = [], None
+        for f in sorted(by_frame):
+            if last is None or f - last > RECORDED_GAP:
+                runs.append([])
+            runs[-1].append(sorted(by_frame[f]))
+            last = f
+        for run in runs:
+            most = max(run, key=len)  # max() keeps the first frame with the most
+            ticks.extend(((float(x), float(y)), math.radians(angle), fired) for fired in most)
+    return ticks
 
 
 def lunge_charges(rows):

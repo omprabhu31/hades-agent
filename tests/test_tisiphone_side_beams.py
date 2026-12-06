@@ -388,3 +388,26 @@ def test_replay_counts_a_drifting_shot_once():
         {"name": "HarpyBeamTisiphone", "owner": 7, "x": 500.0, "y": 0.0, "angle": 0.0,
          "age": (f - 100) * FRAME_SECONDS + 0.002 * (f - 100)}]}}} for f in range(100, 111)]
     assert len(recorded_ticks(rows)) == 1
+
+
+def _ledger(frames_shots):
+    return [{"f": f, "d": {"obs": {}, "info": {"shots": [
+        {"name": "HarpyBeamTisiphone", "owner": 7, "x": 500.0, "y": 0.0, "angle": 0.0, "age": age}
+        for age in ages]}}} for f, ages in frames_shots]
+
+
+def test_replay_counts_a_shot_once_across_missed_frames():
+    # The inferred launch wobbles by 0.02 s across two missed frames (as
+    # live070b around frame 40066): still one launch (Codex review of ac49211).
+    from offline_tisiphone_replay import FRAME_SECONDS, recorded_ticks
+    rows = _ledger([(f, [(f - 100) * FRAME_SECONDS + (0.02 if f > 103 else 0.0)])
+                    for f in (100, 101, 102, 103, 106, 107)])
+    assert len(recorded_ticks(rows)) == 1
+
+
+def test_replay_does_not_swap_overlapping_launches():
+    # Two launches 0.03 s apart whose estimates both shift by 0.02 s after a
+    # gap: two launches, not three (Codex review of ac49211).
+    from offline_tisiphone_replay import FRAME_SECONDS, recorded_ticks
+    rows = _ledger([(100, [0.1, 0.07]), (103, [0.1 + 3 * FRAME_SECONDS - 0.02, 0.07 + 3 * FRAME_SECONDS - 0.02])])
+    assert len(recorded_ticks(rows)) == 2
