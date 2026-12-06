@@ -98,6 +98,51 @@ local function liveId(id)
   return id ~= nil and IdExists ~= nil and IdExists({ Id = id }) == true
 end
 
+-- SpawnUnit starts the configured activation presentation before the enemy
+-- finishes activating (RoomEvents.lua HandleNextSpawn, RoomManager.lua
+-- OnActivationFinished). Only these ActivateFx assets draw a ground rune
+-- (Game/Units/Enemies.sjson). They share 60 frames at 30 fps (Animations/Fx.sjson).
+local SpawnRuneFx = {
+  EnemySummonRune = true, EnemySummonRuneSmall = true,
+  EnemySummonRuneMedium = true, EnemySummonRuneExtraLarge = true,
+}
+local SpawnRuneDuration = 2.0
+AB.PendingSpawns = AB.PendingSpawns or {}
+
+local function prunePendingSpawns()
+  for id, spawn in pairs(AB.PendingSpawns) do
+    local e = ActiveEnemies and ActiveEnemies[id]
+    if not liveId(id) or (e and (e.IsDead or e.ActivationFinished))
+      or (not e and now() - spawn.startedAt > SpawnRuneDuration) then
+      AB.PendingSpawns[id] = nil
+    end
+  end
+end
+
+local function observePendingSpawn(spawn, id, name, x, y, spawns, info)
+  local rune = SpawnRuneFx[spawn.fx] == true
+  local reason = rune and "rune_elapsed" or "unsupported_fx"
+  -- The forked Brimstone's drawn burrow is a cue even before its health
+  -- display appears. The pose supplies no targetable enemy or elite details.
+  local ok, pose = pcall(GetAnimationName, { Id = id })
+  if ok and pose == "HeavyRangedForkedBurrow" then
+    if spawn.cue ~= "burrow" then spawn.seenAt = now() end
+    reason = "burrow"
+  elseif rune and now() - spawn.startedAt < SpawnRuneDuration then
+    spawn.seenAt = spawn.startedAt
+    reason = "rune"
+  end
+  if reason == "rune" or reason == "burrow" then
+    spawn.cue = reason
+    spawns[#spawns + 1] = { id = id, x = round1(x), y = round1(y), age = ageOf(spawn.seenAt) }
+  else
+    spawn.cue = nil
+  end
+  info.spawning = info.spawning or {}
+  info.spawning[#info.spawning + 1] = { id = id, name = name, fx = spawn.fx, reason = reason,
+                                     x = round1(x), y = round1(y) }
+end
+
 local GroundWarningWeapons = {
   HarpyLightning = "HarpyLightning",
   HarpyLightningCone = "HarpyLightning",
@@ -275,7 +320,8 @@ end
 
 -- Enemies and traps (section 2). Health is exported the way the bar draws it.
 function Sections.units(obs, info, run)
-  local enemies, traps, breakables = {}, {}, {}
+  local enemies, traps, breakables, spawns = {}, {}, {}, {}
+  prunePendingSpawns()
   AB.VisibleAttackers = {}  -- ids listed below: the only units whose attacks count
   local allied = HeroData and HeroData.DefaultHero and HeroData.DefaultHero.HeroAlliedUnits or {}
   local exact = {}
@@ -284,7 +330,9 @@ function Sections.units(obs, info, run)
       local ex, ey = loc(id)
       if ex ~= nil then
         local name = tostring(e.Name)
+        local spawn = AB.PendingSpawns[id]
         if e.IsInvisible then
+          if spawn then spawn.cue = nil end
           AB.UnitCues[e], AB.TargetMarkers[e], AB.BeamFired[e] = nil, nil, nil
           -- Faded to alpha 0 (EnemyInvisibility, EnemyAI.lua:3644-3662), e.g.
           -- Hades in phase 1: not on screen, so position is reward/log only.
@@ -303,6 +351,10 @@ function Sections.units(obs, info, run)
         elseif e.HideHealthBar or name:sub(1, 9) == "Breakable" then
           breakables[#breakables + 1] = { id = id, x = round1(ex), y = round1(ey), name = name,
                                           fusing = AB.Fusing(e) }
+        elseif spawn and not e.Charmed and not allied[name] then
+          observePendingSpawn(spawn, id, name, ex, ey, spawns, info)
+          -- Keep exact health in the reward ledger during the presentation.
+          exact[#exact + 1] = { id = id, hp = e.Health, armor = e.HealthBuffer }
         elseif not e.Charmed and not allied[name] then
           local u = { id = id, name = name, x = round1(ex), y = round1(ey), angle = angle(id),
                       boss = (e.IsBoss or e.UseBossHealthBar) == true }
@@ -358,7 +410,7 @@ function Sections.units(obs, info, run)
       end
     end
   end
-  obs.enemies, obs.traps, obs.breakables = enemies, traps, breakables
+  obs.enemies, obs.traps, obs.breakables, obs.spawns = enemies, traps, breakables, spawns
   -- Shot rows carry the shooter's pose, not a verified projectile path, and can
   -- come from units with no drawn cue (review 016): logging only, never obs.
   info.shots = AB.RecentShots()
@@ -590,7 +642,7 @@ function Sections.house(obs, info, run)
   local okMap, map = pcall(GetMapName, {})
   if not okMap or not isHouseMap(map) then return end
   obs.room = { name = map, house = true, combat = false }
-  obs.doors, obs.enemies, obs.pickups = {}, {}, {}
+  obs.doors, obs.enemies, obs.pickups, obs.spawns = {}, {}, {}, {}
   local exits, seen = {}, {}
   for id, o in pairs(MapState and MapState.ActiveObstacles or {}) do
     local fn = o.OnUsedFunctionName
@@ -1381,6 +1433,25 @@ local function forgetDrawnId(id)
     AB.UnitCues[enemy], AB.TargetMarkers[enemy], AB.BeamFired[enemy] = nil, nil, nil
   end
   if AB.Petrified and AB.Petrified.ObjectId == id then AB.Petrified = nil end
+  AB.PendingSpawns[id] = nil
+end
+
+-- Record the activation request and the engine's resolved effect asset.
+-- A presentation request alone is not evidence of a drawn circle.
+if type(SpawnUnit) == "function" and not AB.hooked_SpawnUnit then
+  AB.hooked_SpawnUnit = true
+  local baseSpawnUnit = SpawnUnit
+  SpawnUnit = function(args, ...)
+    local result = table.pack(baseSpawnUnit(args, ...))
+    pcall(function()
+      local id = result[1]
+      if type(args) == "table" and args.DoActivatePresentation ~= false and type(id) == "number" and id > 0 then
+        local ok, fx = pcall(GetThingDataValue, { Id = id, Property = "ActivateFx" })
+        AB.PendingSpawns[id] = { startedAt = now(), fx = ok and type(fx) == "string" and fx or nil }
+      end
+    end)
+    return table.unpack(result, 1, result.n)
+  end
 end
 
 observe("Destroy", nil, function(_, args)
@@ -1863,6 +1934,7 @@ OnAnyLoad{ function(triggerArgs)
   AB.ExitingWareRoom = nil
   resetGroundWarnings(CurrentRun and CurrentRun.CurrentRoom)
   AB.Fired, AB.Shots, AB.VisibleAttackers = {}, {}, {}  -- ids are per map
+  AB.PendingSpawns = {}
   AB.BeamFired = setmetatable({}, { __mode = "k" })
   resetCues()
   -- RoomManager registers its load handler before this bridge. Preserve new

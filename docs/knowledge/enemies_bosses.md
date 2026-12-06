@@ -319,6 +319,20 @@ The bridge records draw calls at `SetAnimation` / `CreateAnimation` inside `Atta
 
 `enemy.WeaponName` is the weapon he has selected, including between swings, so it is not by itself a tell.
 
+#### Spawn circles (handoff 071)
+
+An encounter spawn (`HandleNextSpawn`, `Scripts/RoomEvents.lua`) calls `SpawnUnit` with `DoActivatePresentation = true`, except for the pre-spawned first wave. `SetupEnemyObject` adds the unit to `ActiveEnemies` straight away (`Scripts/RoomManager.lua`), but the engine first draws the spawn circle and only then raises `OnActivationFinished`, which sets `unit.ActivationFinished` and starts its AI. Before handoff 071 the bridge listed these units as enemies the moment the circle appeared, with name and health, so the heuristic swung and cast at empty floor.
+
+Live069 (223 room visits, `runtime/logs/live069.jsonl`, fires matched to hits through the bridge's fire and hit ledger):
+
+- New mid-room units first moved a median 2.03 s after being listed (n = 1902; a second cluster at 0.05-0.2 s is units spawned without a circle).
+- Primary sword fires while every listed enemy was a fresh, unmoved mid-room unit listed under 1.75 s earlier: 187, of which 40 hit (21%). Casts: 81, of which 23 hit (28%). From 1.75 s on the hit rate jumps (sword 63-100%, casts 78-100%). Baseline at drawn enemies: sword 90% (n = 6247), casts 67% (n = 1088).
+- Fires with nothing at all listed were not the problem: 206 fire events in combat (131 of them sword or cast fires), every sword and cast fire within 0.4 s of the last enemy dying (combo follow-through and inputs already sent).
+
+The bridge exports `obs.spawns` rows (`id`, `x`, `y`, `age`) for the four recognised ground rune effects during their nominal two-second animation. It also exports a cue while the forked Brimstone's burrow pose is drawn before activation. Activation, death, removal and map load clear the cue. An unsupported entrance or an expired rune stays in `info.spawning` until activation or removal, with exact health in `info.enemyHealth` for reward. Pre-placed units and spawns with `DoActivatePresentation = false` enter the usual enemy path. The bridge uses the recognised presentation assets and the same world coordinates as `obs.enemies`. It cannot confirm viewport clipping.
+
+With cues and no attackable enemy, the heuristic holds fire and aims for a 200-320 unit standoff. It avoids crossing into new cue radii over a guarded walk. For overlapping radii it compares endpoint distances, preferring a step that improves each overlap and falling back to the largest gain in minimum clearance. The wait still goes through walking navigation, with the cue clearance checked again alongside traps, lava and mapped terrain before input. The hero steps out of a hazard within the standoff band when a clear heading is available.
+
 #### Rendered-ray avoidance follow-up
 
 The bridge exports a 0.15 s firing cue for the visible single-beam Brimstone shot.

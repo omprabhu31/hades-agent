@@ -175,9 +175,14 @@ def test_step_limit_rescue(rig, monkeypatch, tmp_path, case, expected_outcome, e
 
 
 class _FlagPolicy:
-    """Leaves both navigation flags raised on its last step."""
+    """Leaves navigation flags raised on its last step."""
     approach_pulse = True
     reflex_movement = True
+    guarded_spawn_wait = True
+
+    @staticmethod
+    def spawn_wait_ranged_clear(position, move):
+        return move == 1
 
     def reset(self):
         pass
@@ -197,7 +202,8 @@ class _FlagEnv:
 
     def step(self, action):
         self.steps += 1
-        self.seen.append((self.approach_pulse, self.navigation_paused))
+        self.seen.append((self.approach_pulse, self.navigation_paused, self.guarded_spawn_wait,
+                          self.spawn_wait_ranged_clear))
         done = self.end_after is not None and self.steps >= self.end_after
         return None, 0.0, done, False, {"raw_obs": {}, "outcome": "cleared" if done else None}
 
@@ -210,8 +216,9 @@ def test_policy_episode_clears_navigation_flags_after_the_episode():
 
     env = _FlagEnv(end_after=2)
     policy_episode(_FlagPolicy())(env, None, {"raw_obs": {}}, lambda info: None)
-    assert env.seen == [(True, True), (True, True)]
-    assert (env.approach_pulse, env.navigation_paused) == (False, False)
+    assert env.seen == [(True, True, True, _FlagPolicy.spawn_wait_ranged_clear)] * 2
+    assert (env.approach_pulse, env.navigation_paused, env.guarded_spawn_wait) == (False, False, False)
+    assert env.spawn_wait_ranged_clear is None
 
 
 def test_capped_policy_episode_releases_inputs_and_clears_flags():
@@ -221,4 +228,5 @@ def test_capped_policy_episode_releases_inputs_and_clears_flags():
     info, _, steps = policy_episode(_FlagPolicy())(env, None, {"raw_obs": {}}, lambda info: None, max_steps=3)
     assert steps == 3 and info["outcome"] == "step_limit"
     assert env.closed == 1
-    assert (env.approach_pulse, env.navigation_paused) == (False, False)
+    assert (env.approach_pulse, env.navigation_paused, env.guarded_spawn_wait) == (False, False, False)
+    assert env.spawn_wait_ranged_clear is None

@@ -266,6 +266,14 @@ class HeuristicConfig:
     # The encoder's dash recency feature spans the same window.
     dash_cooldown_steps: int = 8
     use_special: bool = False  # opt in after verifying Nova fires live
+    # Drawn spawn circles (obs.spawns, handoff 071) with no enemy on screen:
+    # wait in this band from the nearest circle. Live069 units became
+    # hittable about 1.75 s after the circle appeared, and attacks or casts
+    # at a circle before then hit 18-28% of the time against 90% (attacks)
+    # and 67% (casts) at drawn enemies. Inside the band the first swing or a
+    # short step reaches the enemy when it appears, without standing on it.
+    spawn_standoff_min: float = navigation.SPAWN_CLEARANCE
+    spawn_standoff_max: float = 320.0
 
 
 def _bearing(row: UnitRow, facing: float) -> float:
@@ -645,6 +653,9 @@ class HeuristicPolicy:
         self._ranged_terrain_unknown = False
         self._splitter_only_guard = False
         self._gap_veto = None
+        self._spawn_walks = None
+        self.guarded_spawn_wait = False
+        self.spawn_wait_ranged_clear = None
         self.ranged_guard_only = False
         self._splitter_samples: dict[tuple, tuple] = {}
         self._splitter_anchors: dict[tuple, tuple] = {}
@@ -759,7 +770,8 @@ class HeuristicPolicy:
     def movement_allowed(self, move: int) -> bool:
         """Check the current hazard vetoes before a wrapper substitutes a walk."""
         return ((self._gap_veto is None or self._gap_veto(move))
-                and (self._ranged_walk_check is None or self._ranged_walk_check(move)))
+                and (self._ranged_walk_check is None or self._ranged_walk_check(move))
+                and (self._spawn_walks is None or move in self._spawn_walks))
 
     def _observe_island_progress(self, obs, position):
         visit = _room_visit(obs)
@@ -936,6 +948,8 @@ class HeuristicPolicy:
         self._splitter_only_guard = False
         self._gap_veto = None
         self._lava_view = None
+        self._spawn_walks = None
+        self.spawn_wait_ranged_clear = None
         self._lava_ranged = ()
         self._leaving_lava = self._emergency_move = False
         self._stall_windup = None
@@ -982,9 +996,15 @@ class HeuristicPolicy:
         if self._lava_view is not None and not self._leaving_lava:
             movement, button = self._guard_lava(raw_obs, position, movement, button, check_walk)
         splitter_hold = self._splitter_only_guard and not movement and not self.reflex_movement
-        if self._stall_origin is not None and not (splitter_hold or search_hold):
+        if self._stall_origin is not None and not (splitter_hold or search_hold) and self._spawn_walks is None:
             movement, button = self._recover_movement(raw_obs, position, movement, button, aim, check_walk)
             self.reflex_movement = True  # keep the vetted recovery heading through the wrappers
+        if self._spawn_walks is not None:
+            if movement not in self._spawn_walks:
+                movement = next(iter(self._spawn_walks), 0)
+                self._exit.clear()
+                self._reset_skirt()
+            self.reflex_movement = False  # the navigator still checks its route and the latest hazards
         if movement and self._alecto_close_escape and button in (ATTACK, SPECIAL):
             # An attack can root Zagreus even with movement held.
             button = IDLE
@@ -999,7 +1019,11 @@ class HeuristicPolicy:
             check_walk is not None and not self._ranged_terrain_unknown and not self.reflex_movement
             and bool(movement) and not self.short_bank_pulse
         )
-        self.reflex_movement |= self.ranged_guard_only
+        # Navigation can recheck ranged clearance from the latest hero pose.
+        self.guarded_spawn_wait = self._spawn_walks is not None and check_walk is not None
+        if not self.guarded_spawn_wait:
+            self.spawn_wait_ranged_clear = None
+        self.reflex_movement |= self.ranged_guard_only or self.guarded_spawn_wait
         if self._following_approach and not self._combat_approach.no_route:
             self._combat_approach.record_move(position, movement if (movement, button) == planned_pulse else 0)
         self._previous_position = position
@@ -2252,6 +2276,22 @@ class HeuristicPolicy:
                     else zone.clearance(end, end) for zone, gap in zip(threats, initial))
             return tuple(sorted(min(1.0, gap) for gap in gaps))
 
+        if self._spawn_walks is not None:
+            def ranged_clear(origin, move):
+                if not move:
+                    return True
+                end = LavaView.end(origin, move, walk_stride)
+                guard_end = LavaView.end(origin, move, walk_guard)
+                for zone in threats:
+                    gap = zone.clearance(origin, origin)
+                    # Check the full guard from safety. Inside a footprint,
+                    # compare clearance at the start and nominal endpoint.
+                    if (zone.clearance(origin, guard_end) if gap >= 1 else zone.clearance(end, end)) < min(1.0, gap):
+                        return False
+                return True
+
+            self.spawn_wait_ranged_clear = ranged_clear
+
         damage = self._damage_steps == self.config.recent_damage_steps
         if targets:
             close_damage = self._damage_steps and targets[0][0] < self.config.dash_range
@@ -2728,10 +2768,35 @@ class HeuristicPolicy:
         if ranged:
             dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, False, preferred)
             if dodge is not None:
+                self._spawn_walks = None
                 self._following_approach = self.approach_pulse = self._strafed = False
                 self._strafe_side, self._strafe_steps, self._strafe_move = strafe
                 return dodge
         return preferred
+
+    def _await_spawns(self, obs, hero, facing):
+        """Hold fire and take up a position while only spawn circles are drawn.
+
+        A circle is not a target: nothing is there to hit until the enemy
+        appears (handoff 071). Only the circles' drawn positions are used.
+        """
+        config = self.config
+        circles = nearest_units(hero, obs.get("spawns") or [])
+        if not circles:
+            return 0, IDLE, aim_sector(facing)
+        aim = aim_sector(_bearing(circles[0], facing))
+        radius = config.spawn_standoff_min
+        intent = 0
+        if circles[0][0] < radius:
+            intent = _away(aim)
+        elif circles[0][0] > config.spawn_standoff_max:
+            intent = aim + 1
+        lava = self._lava_view
+        if lava is None:
+            _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+            lava = LavaView(obs, grid if aligned else None, mirror)
+        self._spawn_walks = navigation.spawn_wait_walks(obs, unit_position(hero), circles, intent, lava, radius)
+        return next(iter(self._spawn_walks), 0), IDLE, aim
 
     def _leave_unmapped_lava(self, obs, position, facing):
         view = self._lava_view
@@ -2915,7 +2980,7 @@ class HeuristicPolicy:
     def _choose_combat(self, obs, hero, hud, position, facing, targets, hazards, fuses, lava, *, combined, adjacent):
         config = self.config
         if not targets:
-            return 0, IDLE, aim_sector(facing)
+            return self._await_spawns(obs, hero, facing)
 
         # Boss rooms: hit the boss unless an add is close enough to hit back.
         # Live 2026-11-27 the first Meg fight dealt 1634 damage in 66 s but

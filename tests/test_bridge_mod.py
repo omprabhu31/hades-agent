@@ -188,6 +188,23 @@ ActiveScreens = {}
 HeroData = { DefaultHero = { HeroAlliedUnits = { Dusa = true } } }
 topScreen = "Hud"
 function GetTopScreenName() return topScreen end
+nextUnitId = 100
+activationFx = {}
+cameraTrackingPlayer = true
+cameraZoom = 1
+function GetCameraZoom() return cameraZoom end
+function IsCameraTrackingPlayer() return cameraTrackingPlayer end
+function GetThingDataValue(a)
+  if a.Property == "ActivateFx" then return activationFx[a.Id] end
+end
+function SpawnUnit(a)
+  if a.Error then error(a.Error, 0) end
+  nextUnitId = nextUnitId + 1
+  locs[nextUnitId] = { X = a.OffsetX or 0, Y = a.OffsetY or 0 }
+  activationFx[nextUnitId] = a.TestFx or "EnemySummonRune"
+  animationNames[nextUnitId] = a.TestGraphic
+  return nextUnitId, "extra"
+end
 """
 
 
@@ -2052,3 +2069,138 @@ def test_bother_warning_with_shifted_impact_expires_from_launch_time(lua):
     assert (row.kind, row.x, row.y, row.age) == ("GrenadierWeapon", 13, 23, 1.99)
     lua.execute("_worldTime = 12.25")
     assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
+
+
+def _rows(table):
+    return [dict(row.items()) for row in table.values()] if table is not None else []
+
+
+def test_spawn_circle_exported_until_activation_and_never_names_the_unit(lua):
+    # Handoff 071: an encounter spawn is listed in ActiveEnemies while only its
+    # circle is drawn; the unit appears when OnActivationFinished fires.
+    lua.execute("""
+      _worldTime = 10
+      topScreen = "InGameUI"
+      LockCamera({ Id = 1, Duration = 0 })
+      circleId = SpawnUnit({ Name = "Brute", DestinationId = 5, OffsetX = 300, OffsetY = 200 })
+      ActiveEnemies[circleId] = { Name = "HiddenBrute", Health = 80, MaxHealth = 80, IsElite = true }
+      AgentBridge.Snapshot()
+      _worldTime = 10.5
+    """)
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert [row["id"] for row in _rows(obs.enemies)] == [7]
+    assert _rows(obs.spawns) == [{"id": 101, "x": 300, "y": 200, "age": 0.5}]
+    assert _rows(info.spawning) == [
+        {"id": 101, "name": "HiddenBrute", "fx": "EnemySummonRune", "reason": "rune", "x": 300, "y": 200},
+    ]
+    assert {"id": 101, "hp": 80} in _rows(info.enemyHealth)  # reward still sees it
+    lua.execute("local o, i = AgentBridge.Snapshot(); AgentBridge.Emit('obs', { obs = o, info = i })")
+    data = [m for m in messages(lua) if m.kind == "obs"][-1].data
+    assert data["obs"]["spawns"] == [{"id": 101, "x": 300, "y": 200, "age": 0.5}]
+    assert "HiddenBrute" not in json.dumps(data["obs"]) and "HiddenBrute" in json.dumps(data["info"])
+    # Activation finished: the enemy is drawn and the circle is gone.
+    lua.execute("ActiveEnemies[circleId].ActivationFinished = true; _worldTime = 11.2")
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert sorted(row["id"] for row in _rows(obs.enemies)) == [7, 101]
+    assert _rows(obs.spawns) == [] and info.spawning is None
+    # Once activated it stays an enemy even if the flag were read again later.
+    lua.execute("ActiveEnemies[circleId].ActivationFinished = nil")
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert _rows(obs.spawns) == []
+
+
+def test_spawn_circle_skips_undrawn_spawns_and_clears_on_death_destroy_timeout_and_load(lua):
+    lua.execute("""
+      _worldTime = 0
+      topScreen = "InGameUI"
+      LockCamera({ Id = 1, Duration = 0 })
+      quiet = SpawnUnit({ Name = "Split", DoActivatePresentation = false })
+      ActiveEnemies[quiet] = { Name = "Split", Health = 5, MaxHealth = 5 }
+      dying = SpawnUnit({ Name = "A" }); ActiveEnemies[dying] = { Name = "A", Health = 5, MaxHealth = 5 }
+      gone = SpawnUnit({ Name = "B" }); ActiveEnemies[gone] = { Name = "B", Health = 5, MaxHealth = 5 }
+      slow = SpawnUnit({ Name = "C" }); ActiveEnemies[slow] = { Name = "C", Health = 5, MaxHealth = 5 }
+      _worldTime = 1
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert sorted(row["id"] for row in _rows(obs.spawns)) == [102, 103, 104]
+    assert 101 in [row["id"] for row in _rows(obs.enemies)]  # no presentation: an enemy at once
+    lua.execute("ActiveEnemies[dying].IsDead = true; Destroy({ Id = gone }); ActiveEnemies[gone] = nil")
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert [row["id"] for row in _rows(obs.spawns)] == [104]
+    # The rune expires. Elapsed time alone cannot reveal the enemy.
+    lua.execute("_worldTime = 4.5")
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert _rows(obs.spawns) == [] and 104 not in [row["id"] for row in _rows(obs.enemies)]
+    assert _rows(info.spawning)[0]["reason"] == "rune_elapsed"
+    # A map load forgets every circle.
+    lua.execute("""
+      fresh = SpawnUnit({ Name = "D" }); ActiveEnemies[fresh] = { Name = "D", Health = 5, MaxHealth = 5 }
+    """)
+    assert len(_rows(lua.eval("AgentBridge.Snapshot()")[0].spawns)) == 1
+    run_one_tick(lua)
+    assert _rows(lua.eval("AgentBridge.Snapshot()")[0].spawns) == []
+
+
+def test_spawn_unit_wrapper_preserves_returns_and_errors(lua):
+    assert lua.eval('SpawnUnit({ Name = "X" })') == (101, "extra")
+    with pytest.raises(Exception, match="boom"):
+        lua.execute('SpawnUnit({ Name = "Y", Error = "boom" })')
+    assert lua.eval("AgentBridge.PendingSpawns[102]") is None
+
+
+def test_drawn_spawn_rune_survives_camera_pan_and_hero_offset(lua):
+    lua.execute("""
+      topScreen = "InGameUI"
+      LockCamera({ Id = CurrentRun.Hero.ObjectId, Duration = 2 })
+      cameraTrackingPlayer = false
+      wave = SpawnUnit({ Name = "Brute", OffsetX = 520 })
+      ActiveEnemies[wave] = { Name = "Brute", Health = 80, MaxHealth = 80 }
+      _worldTime = 0.5
+    """)
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert _rows(obs.spawns) == [{"id": 101, "x": 520, "y": 0, "age": 0.5}]
+    assert [row["id"] for row in _rows(obs.enemies)] == [7]
+    assert _rows(info.spawning)[0]["reason"] == "rune"
+    assert {"id": 101, "hp": 80} in _rows(info.enemyHealth)
+    lua.execute('function GetMapName() return "DeathArea" end')
+    assert _rows(lua.eval("AgentBridge.Snapshot()")[0].spawns) == []
+
+
+@pytest.mark.parametrize(("fx", "graphic"), [
+    ("EnemyBurrowEntrance", "UnknownEntrance"),
+    ("UnrecognisedFx", None),
+])
+def test_unsupported_activation_never_exports_a_circle(lua, fx, graphic):
+    spawn = lua.eval("SpawnUnit")
+    lua.execute('topScreen = "InGameUI"; LockCamera({ Id = 1, Duration = 0 })')
+    unit_id, _ = spawn(lua.table(Name="HeavyRangedForked", TestFx=fx, TestGraphic=graphic))
+    lua.globals().ActiveEnemies[unit_id] = lua.table(Name="HeavyRangedForked", Health=80, MaxHealth=80)
+    lua.execute("_worldTime = 0.5")
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert _rows(obs.spawns) == []
+    assert unit_id not in [row["id"] for row in _rows(obs.enemies)]
+    assert _rows(info.spawning)[0]["id"] == unit_id
+    lua.globals().ActiveEnemies[unit_id].ActivationFinished = True
+    assert unit_id in [row["id"] for row in _rows(lua.eval("AgentBridge.Snapshot()")[0].enemies)]
+
+
+def test_forked_brimstone_burrow_exposes_only_the_cue_until_activation(lua):
+    lua.execute("""
+      topScreen = "InGameUI"
+      LockCamera({ Id = 1, Duration = 0 })
+      burrow = SpawnUnit({ Name = "HeavyRangedForked", OffsetX = 42,
+                          TestFx = "null", TestGraphic = "HeavyRangedForkedBurrow" })
+      ActiveEnemies[burrow] = { Name = "HeavyRangedForked", Health = 80, MaxHealth = 80,
+                               HealthBuffer = 40, MaxHealthBuffer = 40, IsElite = true, HitShields = 3 }
+      AgentBridge.Snapshot()
+      _worldTime = 2.5
+    """)
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert _rows(obs.spawns) == [{"id": 101, "x": 42, "y": 0, "age": 2.5}]
+    assert [row["id"] for row in _rows(obs.enemies)] == [7]
+    assert {"id": 101, "hp": 80, "armor": 40} in _rows(info.enemyHealth)
+    assert _rows(info.spawning)[0]["reason"] == "burrow"
+    lua.execute("ActiveEnemies[burrow].ActivationFinished = true")
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert _rows(obs.spawns) == [] and info.spawning is None
+    assert [row for row in _rows(obs.enemies) if row["id"] == 101][0]["shields"] == 3
