@@ -690,3 +690,32 @@ def test_spent_escalation_budget_blocks_new_escalations_only():
     assert not approach.escalation_failed_at((0.0, 0.0), {"id": 7, "name": "BloodlessNaked"}, frozenset())
     approach._escalation_spent[other] = navigation.MAX_VISIT_ESCALATION_SLICES
     assert not approach._escalation_allowed((9, "BloodlessNaked"))
+
+
+def test_live068_visit_budget_cutoff_mid_search_records_no_failure(live068_bank, monkeypatch):
+    obs, grid, _ = live068_bank
+    search = grid.combat_search
+    calls = []
+
+    def recorded_search(start, target, radius, zones, budget, **options):
+        calls.append(budget)
+        if budget == navigation.ISLAND_ESCALATION_EXPANSIONS:
+            for _ in range(5):
+                yield planner.SEARCH_PENDING
+        yield from search(start, target, radius, zones, budget, **options)
+
+    monkeypatch.setattr(grid, "combat_search", recorded_search)
+    policy = UnstickPolicy(HeuristicPolicy())
+    policy.configure_bank_pulses(bank_pulse_reach(1.0))
+    approach = policy.base._combat_approach
+    policy.act(obs)  # binds the visit, so the seeded spend is not cleared
+    # Two slices of visit budget remain: any escalation is cut off mid-search.
+    approach._escalation_spent = {(1, "Spent"): navigation.MAX_VISIT_ESCALATION_SLICES - 2}
+    started = False
+    for _ in range(400):
+        policy._escape, policy._escape_move = 1, 1
+        policy.act(obs)
+        started |= approach.escalation_started
+    assert started
+    assert not any(approach._failed_escalations.values())
+    assert sum(approach._escalation_spent.values()) <= navigation.MAX_VISIT_ESCALATION_SLICES

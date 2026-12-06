@@ -654,12 +654,20 @@ class CombatApproach:
                 self._escalation_slices += 1
                 self._escalation_spent[enemy_key] = self._escalation_spent.get(enemy_key, 0) + 1
                 if legs is planner.SEARCH_PENDING:
-                    if self._escalation_slices < MAX_ISLAND_ESCALATION_SLICES and self._escalation_allowed(enemy_key):
+                    if not self._escalation_allowed(enemy_key):
+                        # The visit budget ran out mid-search: that says nothing
+                        # about the route. Hand the frontier to the ordinary
+                        # sliced search and its own allowance (review of 96317ee).
+                        self._escalation = None
+                        self._escalation_slices = 0
+                        self.escalation_holding = False
+                    elif self._escalation_slices < MAX_ISLAND_ESCALATION_SLICES:
                         # Keep the frontier and release movement until the next slice.
                         self._island_pending = self.escalation_holding = True
                         self._paused_stride = stride
                         return 0
-                    legs = None
+                    else:
+                        legs = None
             if legs is planner.SEARCH_PENDING:
                 if island:
                     holds = self._island_hold_counts.get(enemy_key, 0)
