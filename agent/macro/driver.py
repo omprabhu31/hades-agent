@@ -55,6 +55,9 @@ WARE_WALK_S = 3.0
 # The A_Shop01 entrance is roughly 2,000 units from the counter; live052c
 # first saw a prompt after 4.9 s. Nearby wares use the shorter leg budget.
 SHOP_ENTRY_WALK_S = 5.25
+# A door walk or a walk back to the room start that moved the hero less than
+# this was no headway: try elsewhere rather than repeat it (handoff 073).
+ROOM_START_MIN_MOVE = 50.0
 # Live 2026-12-04 (live052c and live052): ware pedestals keep the hero 51-82
 # units from a ware centre, depending on the shop, and the use prompt is drawn
 # at 51-99 units, one ware at a time. Leave room for the final waypoint
@@ -1955,6 +1958,7 @@ class Macro:
         self._shop_counter = None
         self._ware_presses = {}  # the pre-boss wares have the same ids every escape
         self._door_presses = {}
+        self._door_walk_failures = {}
         self._talk_rings = {}
         self._far_presses = {}
 
@@ -2216,9 +2220,81 @@ class Macro:
 
     def take_door(self, budget: float | None = None, before_press=None) -> dict | None:
         """Walk to the chosen lit door and use it, within `budget` seconds
-        (the caller's room watchdog; review: the fallbacks used to run past it)."""
+        (the caller's room watchdog; review: the fallbacks used to run past it).
+
+        A door the walk could not reach is counted per visit. The next call
+        plans again from the new pose (geometry failures are not cached across
+        calls), prefers the lit door with the fewest misses, and may walk back
+        to the room's start to plan from there (handoff 073: one unreachable
+        door must not end a live batch)."""
+        self._door_attempt = None
+        door = self._take_door(budget, before_press)
+        attempt = self._door_attempt
+        if door is None and attempt is not None:
+            visit, key = attempt
+            missed = self.__dict__.setdefault("_door_walk_failures", {}).setdefault(visit, {})
+            missed[key] = missed.get(key, 0) + 1
+        return door
+
+    @staticmethod
+    def _door_key(door):
+        return door.get("id"), door.get("x"), door.get("y")
+
+    def _door_by_misses(self, obs, missed):
+        """choose_door's order, after the fewest earlier misses this visit."""
+        first = choose_door(obs)
+        if first is None or not missed:
+            return first
+        hero = obs.get("hero") or {}
+        lit = [d for d in obs.get("doors") or [] if d.get("lit") and d.get("reward") != "TrialUpgrade"]
+        return min(lit, key=lambda d: (missed.get(self._door_key(d), 0), -door_score(d, obs),
+                                       math.hypot(d["x"] - hero.get("x", 0), d["y"] - hero.get("y", 0))))
+
+    def _room_start_points(self, obs):
+        """World points where the hero enters this room, from its map."""
+        grid, mirror = self._geometry_view(obs)
+        if grid is None:
+            return []
+        points = [*grid.geometry.get("starts", ()), *grid.geometry.get("entrances", ())]
+        return [planner.transform(tuple(point), mirror) for point in points]
+
+    def _door_via_room_start(self, door, radius, left, slow):
+        """Walk back towards where the hero entered, then plan to the door
+        again from there. The entry is floor he has stood on this visit, and a
+        plan from a ledge or corner can fail where one from the entry does not
+        (handoff 073)."""
+        here = self.hero_xy()
+        if None in here:
+            return False
+        for point in sorted(self._room_start_points(self.obs()), key=lambda p: math.dist(p, here)):
+            for x, y, reach, door_walk in ((*point, 150, False), (door["x"], door["y"], radius, True)):
+                limit = left(15.0)
+                if limit <= 1.0:
+                    return False
+                before = self.hero_xy()
+                reached = self._walk_at_crossing_speed(
+                    lambda until, x=x, y=y, reach=reach, door_walk=door_walk: self._walk_geometry(
+                        x, y, reach, until, door=door_walk, retry=True),
+                    time.monotonic() + limit, slow=slow)
+                if door_walk and reached:
+                    return True
+                after = self.hero_xy()
+                if (not door_walk and not reached and None not in before and None not in after
+                        and math.dist(before, after) < ROOM_START_MIN_MOVE):
+                    # The walk back went nowhere: a door leg from the same pose
+                    # would repeat the failed plan (Antigravity review of 073).
+                    break
+        return False
+
+    def _take_door(self, budget, before_press):
         obs = self.obs()
         deadline = None if budget is None else time.monotonic() + budget
+        missed = self.__dict__.setdefault("_door_walk_failures", {}).get(self._geometry_visit(obs)) or {}
+        if missed:
+            # The hero has moved since the walk failed: plan afresh from here.
+            visit = self._geometry_visit(obs)
+            self._geometry_failures = {key for key in self.__dict__.get("_geometry_failures", ())
+                                       if key[0] != visit}
 
         def left(cap: float) -> float:
             return cap if deadline is None else max(0.0, min(cap, deadline - time.monotonic()))
@@ -2240,12 +2316,13 @@ class Macro:
                     return None
                 obs = self.obs()
         boat = self._boat_choice(obs) if asphodel else None
-        door = boat[0] if boat else choose_door(obs)
+        door = boat[0] if boat else self._door_by_misses(obs, missed)
         if door is None:
             return None
         presses = self.__dict__.setdefault("_door_presses", {})
         visit = self._geometry_visit(obs)
         target = door["x"], door["y"]
+        self._door_attempt = visit, self._door_key(door)
         press_key = visit, door.get("id"), *target
         retry = press_key in presses  # an earlier press this visit did not take him through
         postboss = "PostBoss" in (visit[0] or "")
@@ -2360,12 +2437,22 @@ class Macro:
         if early_exit:
             approach_radius = REGION_EXIT_APPROACH
             approach = dict(until=at_exit, goal_ok=away_from_services, world_goal=True, retry=True)
+        walk_from = self.hero_xy()
         reached = limit > 0 and self._walk_at_crossing_speed(
                 lambda until: self._walk_geometry(door["x"], door["y"], approach_radius, until,
                                                   door=True, boat=known_boat, **approach),
                 time.monotonic() + limit, slow=self._lava_room())
         if early_exit and press_region_exit(at_exit):
             return door
+        walk_to = self.hero_xy()
+        # Walk back to the room start only when the walk made no headway
+        # towards the door. Not at the post-boss stairs, whose anchor is in
+        # solid tiles so the walk always "fails" (Antigravity review of 073).
+        gained = (math.dist(walk_from, target) - math.dist(walk_to, target)
+                  if None not in walk_from and None not in walk_to else 0.0)
+        if (not reached and missed and not early_exit and not postboss and not known_boat
+                and gained < ROOM_START_MIN_MOVE):
+            reached = self._door_via_room_start(door, approach_radius, left, self._lava_room())
         if not reached or (early_exit and not close_enough()):
             if early_exit:
                 limit = left(10.0)
