@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: live070 running since 12:32 UTC (180 min, ends about 15:32; batch log runtime/batch_live070.log). Afterwards: quit through menus (scripts.quit_game), mod/uninstall.sh, Profile1 shasum check, analyse checks for 068-071. All offline fixes merged and pushed (origin afdd99a).
+Status: live070 batch ended early (about 12:50 UTC, GameWindowNotFound after a B_Combat05 idle stall); game still running in slot 2, in combat in B_Combat05, mod installed. 072 fix with Codex (branch fix/072-island-idle-window). After 072 is reviewed and merged, restart the live070 batch in the same game (user approved 3 h), then quit through menus (scripts.quit_game), mod/uninstall.sh, Profile1 shasum check, analyse checks for 068-071.
 Owner: Grok (fallback lead)
 
 ## Goal

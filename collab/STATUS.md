@@ -1,5 +1,7 @@
 # Status
 
+**2026-12-06 (13:00 UTC): live070 stopped early; 072 in progress.** live070 (pushed main afdd99a) reached depth 17, then B_Combat05 idled to step_limit (both grenadiers marked island failures at the hero's pose, then a hold), and after one retry the batch ended on GameWindowNotFound (window behind other apps). The game is still running in slot 2, in combat, with the mod installed. 072 (idle fallback + lost window pauses) with Codex. Next: review, merge, restart the live070 batch.
+
 **2026-12-06 (offline batch complete):** merged 069 Alecto rage pose (080c6ca), 070 blocking pickups (2318aee), 068 hand-over follow-up (41f1f46), 071 spawn circles (413d21e). Main 1,285 passed / 10 skipped / 1 xfailed. Not pushed. Next: a live run to check all four (checklists in handoffs 068-071), then Tartarus boss deaths.
 
 **2026-12-06 (09:40 UTC): 068 merged and confirmed live (live069).** live069: 223 episodes, 203 cleared, 19 dead, 1 timeout (retried and cleared), 20 runs, max depth 20; B_Combat03 cleared twice. Next work, in order: (1) 066 rage pose export fails live (windupDiagnostics loopReadFailed, no AlectoRageBuild pose), so the 064 Alecto rage hold never fires; Alecto 0/6, Megaera 0/4, Tisiphone 2/4 at depth 14. (2) Out-of-combat pickup stall: a blocking LockKeyDrop consumable about 41 units away was never reached (interact from out of range), ending the batch on the 240 s watchdog. (3) 068 P3 test tightening. Game closed, mod uninstalled, Profile1 verified. Updated 2026-12-06 by Claude (lead).
