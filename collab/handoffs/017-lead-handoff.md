@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: offline batch. Merged: 069 (080c6ca), 070 (2318aee), 068 follow-up (41f1f46). 071 round 4 (Codex) on fix/071-spawn-telegraphs: ranged dodge must take precedence over the spawn wait. Game closed. Nothing pushed since 541a853; push and live runs need the user's go-ahead.
+Status: offline batch. Merged: 069 (080c6ca), 070 (2318aee), 068 follow-up (41f1f46). 071 at 8fe923f (fix/071-spawn-telegraphs, round 4) under review (Antigravity, Grok). Game closed. Nothing pushed since 541a853; push and live runs need the user's go-ahead.
 Owner: Grok (fallback lead)
 
 ## Goal
