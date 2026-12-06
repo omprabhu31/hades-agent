@@ -538,3 +538,4 @@
 - 2026-12-06: 078 merged. Crush Shot casts out to 440; the far 550 shot needs that target's own failed or capped search, or a bounded no-route wait (30 decisions once every search budget is spent, 206 while escalation is left). Main 1,323 passed / 10 skipped / 1 xfailed; pyflakes clean.
 - 2026-12-06: 079 merged after Grok and Antigravity APPROVE (9906628). Main 1,334 passed / 10 skipped / 1 xfailed; pyflakes clean.
 - 2026-12-06: 081 (House/Mirror stall guards) to a Claude subagent, 082 (boat rotation by misses) to Grok. STATUS and lead handoff updated.
+- 2026-12-06: 081 by a Claude subagent (7a8dc6a): House and Mirror waits and taps check the observation guard; a stall pauses before house_route records the step. 6 new tests fail before. Review by Antigravity and Grok.
