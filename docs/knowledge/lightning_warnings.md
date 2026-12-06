@@ -135,6 +135,12 @@ Further checks belong to the same session:
   hook is registered once per Lua state, so if the engine cleared its
   handler list while the bridge survived, rows would fall back to the fuse.
 
+## Tisiphone rows in the session 070 logs
+
+These rows are not the live check above. They only show that the logger already emits `HarpyLightningTisiphone`.
+
+In live070b the `HarpyLightningLine` source published 5 strikes and the hero took no lightning damage. In live070d it published 15, and 3 hit for 9 each. At each of those hits a row aged 0.70 to 0.75 s sat inside the 300 by 150 damage ellipse. The hero had no lightning pose in `obs`. `HarpyLightningLine` sets `FireAnimation = "Fury3Lightning"` and no `PreAttackAnimation` (`Scripts/WeaponData.lua:6688`). The decal is `FuryHellfirePreviewDecalDarkTisiphone`. The clip was not measured against these centres, so the drawn edge, camera and lag checks are still open. Until they pass, the rows stay in `info`.
+
 ## Bother grenade reticles
 
 The single-shot `GrenadierWeapon` request stages its target position. A
