@@ -1,0 +1,254 @@
+"""Tisiphone's lunge side beams (handoff 086), from visible bridge frames.
+
+The policy sees only her position, facing and Fury3LungeCharge age. The
+beams in these tests are rebuilt independently from the game data
+(HarpyLungeSurgeBeam: 8 ticks, each two HarpyBeamTisiphone beams at right
+angles to her facing, speed 800, range 2000) and the shot origins measured in
+session 070 (about 101 units and 0.025 s apart along her lunge). The shot
+ledger is never an input.
+"""
+
+import math
+
+import pytest
+
+from agent.env.actions import ATTACK, DASH, SPECIAL
+from agent.env.navigation import combat_direction
+from agent.macro import planner
+from agent.policy import HeuristicPolicy
+
+FRAME = 0.05  # game seconds per bridge frame in session 070 (handoff 084)
+CHARGE = 0.7  # HarpyLassoLunge PreAttackDuration
+TICKS, TICK, SPACING, SPEED, RANGE = 8, 0.025, 101.0, 800.0, 2000.0
+CONTACT = 34.0  # beam half-width 14 plus the hero's 20
+WALK, DASH_STRIDE, STEP = 54.0, 300.0, 0.1
+
+
+def frame(hero, boss, cue=None, elapsed=None):
+    x, y = hero
+    bx, by, facing = boss
+    enemy = {"id": 510595, "name": "Harpy3", "x": bx, "y": by,
+             "angle": facing, "boss": True, "los": True, "hpFrac": 0.7}
+    if cue is not None:
+        enemy["windup"] = {"kind": "pose", "name": "Fury3LungeCharge", "ago": cue}
+    obs = {
+        "hero": {"x": x, "y": y, "angle": 0, "weapon": "SwordWeapon"},
+        "room": {"name": "A_Boss03", "depth": 21, "combat": True},
+        "enemies": [enemy],
+    }
+    if elapsed is not None:
+        obs["elapsed_frames"] = elapsed
+    return obs
+
+
+def axes(facing):
+    axis = math.radians(facing)
+    return (math.cos(axis), -math.sin(axis)), (math.sin(axis), math.cos(axis))
+
+
+def place(boss, along, lateral):
+    forward, side = axes(boss[2])
+    return (boss[0] + forward[0] * along + side[0] * lateral,
+            boss[1] + forward[1] * along + side[1] * lateral)
+
+
+def local(boss, point):
+    forward, side = axes(boss[2])
+    dx, dy = point[0] - boss[0], point[1] - boss[1]
+    return dx * forward[0] + dy * forward[1], dx * side[0] + dy * side[1]
+
+
+def beam_contacts(boss, release, start, end, t0, dashed):
+    """Times in [t0, t0 + STEP] when a side beam touches the hero, who walks
+    from start to end (a dash lands at once, and its invulnerability is
+    ignored here)."""
+    forward, side = axes(boss[2])
+    hits = []
+    for k in range(11):
+        t = t0 + STEP * k / 10
+        hero = end if dashed else (start[0] + (end[0] - start[0]) * k / 10,
+                                   start[1] + (end[1] - start[1]) * k / 10)
+        for tick in range(TICKS):
+            age = t - (release + tick * TICK)
+            if age < 0 or SPEED * age > RANGE:
+                continue
+            ox = boss[0] + forward[0] * SPACING * tick
+            oy = boss[1] + forward[1] * SPACING * tick
+            for sign in (1, -1):
+                beam = ox + sign * side[0] * SPEED * age, oy + sign * side[1] * SPEED * age
+                if math.dist(hero, beam) < CONTACT:
+                    hits.append(round(t, 3))
+    return hits
+
+
+def play(boss, hero, first_age, *, until=1.2, travel=986.0):
+    """Closed loop at 0.1 s decisions: the pose is drawn from first_age to
+    0.7 s, then she lunges along her facing (about 4000 a second, 986 units
+    as in live070b 40042) with no pose, and the hero moves by each step."""
+    forward, _ = axes(boss[2])
+    release = CHARGE - first_age  # game time 0 is the first sample
+    policy = HeuristicPolicy(infer_stalls=False)
+    t, position, steps, contacts = 0.0, hero, [], []
+    while t <= release + until:
+        if t < release - 1e-9:
+            obs = frame(position, boss, round(first_age + t, 3), elapsed=None if not steps else 2)
+        else:
+            moved = min(travel, 4000 * (t - release))
+            obs = frame(position, (boss[0] + forward[0] * moved, boss[1] + forward[1] * moved, boss[2]),
+                        elapsed=2)
+        action = tuple(int(value) for value in policy.act(obs))
+        start = position
+        if action[0]:
+            dx, dy = combat_direction(action[0] - 1)
+            stride = DASH_STRIDE if action[1] == DASH else WALK
+            position = position[0] + dx * stride, position[1] + dy * stride
+        contacts += beam_contacts(boss, release, start, position, t, action[1] == DASH)
+        steps.append((round(t, 3), action, start, position))
+        t += STEP
+    return policy, steps, contacts, release
+
+
+@pytest.fixture(autouse=True)
+def fixed_geometry(monkeypatch):
+    # Evaluate the reaction itself independently of optional local room maps.
+    monkeypatch.setattr(planner, "load", lambda *args, **kwargs: None)
+
+
+# Every side-beam hit in session 070: (log, last Fury3LungeCharge sample as
+# (x, y, facing, age, frame), hit frame, hero one frame before, hero at the hit).
+HITS = (
+    ("live070b", (6155, 4172, 222.8, 0.69, 40042), 40048, (6255, 4401), (6228, 4401)),
+    ("live070b", (5885, 4617, 42.5, 0.68, 40206), 40216, (5954, 4129), (5949, 4122)),
+    ("live070b", (6896, 3686, 161.5, 0.67, 40386), 40392, (6702, 3827), (6702, 3803)),
+    ("live070b", (6954, 3796, 165.9, 0.69, 40466), 40473, (6761, 3496), (6761, 3496)),
+    ("live070b", (6117, 4043, 263.3, 0.66, 40647), 40656, (6444, 4177), (6450, 4173)),
+    ("live070b", (6215, 3778, 286.4, 0.7, 40943), 40953, (5826, 3917), (5830, 3919)),
+    ("live070d", (6073, 4401, 146.5, 0.67, 15717), 15722, (5801, 4450), (5801, 4423)),
+)
+
+
+@pytest.mark.parametrize("log, pose, hit, before, at_hit", HITS)
+def test_rebuilt_walls_cover_the_recorded_hits(log, pose, hit, before, at_hit):
+    # live070b 40392 had two hits in one frame (the second spent the Death
+    # Defiance), so these seven rows are the eight hits.
+    x, y, facing, age, seen = pose
+    boss = (x, y, facing)
+    release = seen * FRAME + CHARGE - age
+    best = math.inf
+    for lag, hero in ((0, at_hit), (1, before)):  # the hit ledger can lag a frame
+        now = (hit - lag) * FRAME
+        along, lateral = local(boss, hero)
+        tick = min(TICKS - 1, max(0, round(along / SPACING)))
+        assert -CONTACT <= along <= SPACING * (TICKS - 1) + CONTACT
+        best = min(best, abs(abs(lateral) - SPEED * (now - release - tick * TICK)))
+    assert best <= 40  # the beam front, within a frame of clock
+
+    # The policy's own strip holds the hero at the hit, from the pose alone.
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy._tisiphone_source = (("A_Boss03",), 510595)
+    policy._tisiphone_lunge = (x, y), math.radians(facing), release
+    threats, urgent = policy._tisiphone_lunge_threats(None, None, {}, at_hit, hit * FRAME)
+    assert any(zone.clearance(at_hit, at_hit) < 1 for zone in urgent)
+
+
+def test_lunge_on_her_line_leaves_the_walls_instead_of_crossing():
+    # live070b 40029-40042: the hero stood on her line 143 units ahead,
+    # sidestepped across it through the charge and was in the right-hand wall
+    # when it passed (hit at 40048). Leaving behind her start is the way out.
+    boss = (6155, 4172, 222.8)
+    policy, steps, contacts, release = play(boss, (6050, 4269), 0.02)
+    assert contacts == []
+    for t, action, _, _ in steps:
+        if t < release + 0.35:
+            assert action[1] not in (ATTACK, SPECIAL)
+    end = next(position for t, _, _, position in steps if t >= release - 1e-9)
+    assert local(boss, end)[0] < -55  # behind her start, past the first beam's width
+
+    # Once the slowest wall is past him the walls no longer steer him:
+    # the decision is a fresh policy's.
+    late = next(step for step in steps if step[0] >= release + 0.6)
+    moved = min(986.0, 4000 * (late[0] - release))
+    forward, _ = axes(boss[2])
+    now = frame(late[2], (boss[0] + forward[0] * moved, boss[1] + forward[1] * moved, boss[2]))
+    assert late[1] == tuple(int(value) for value in HeuristicPolicy(infer_stalls=False).act(now))
+
+
+def test_release_beside_her_line_dashes_out_of_the_wall():
+    # live070b 40042: 0.01 s before the release the hero was 62 units along
+    # her line and 213 to the side, where the wall reaches in about 0.27 s.
+    # A walk cannot leave the strip in time; a dash can.
+    boss = (6155, 4172, 222.8)
+    _, steps, contacts, _ = play(boss, place(boss, 62, -213), 0.69)
+    assert steps[0][1][1] == DASH
+    assert contacts == []
+
+
+def test_walls_are_kept_after_the_release():
+    # The pose has gone but the walls are still on their way: 600 units to
+    # the side, mid-span, they arrive about 0.8 s after the release.
+    boss = (6155, 4172, 222.8)
+    _, steps, contacts, release = play(boss, place(boss, 300, -600), 0.69)
+    assert contacts == []
+    # Out of the strip from 0.2 s after the release until the walls reach
+    # 600 units to the side (0.75 s after the last tick).
+    after = [position for t, _, _, position in steps if release + 0.2 <= t <= release + 0.9]
+    along = [local(boss, position)[0] for position in after]
+    assert all(value < -55 or value > SPACING * (TICKS - 1) + 55 for value in along)
+
+
+def test_far_on_her_line_leaves_the_lunge_box_without_entering_the_walls():
+    # 1000 units ahead on her line: past the walls, but on the lunge (she
+    # travelled up to 1381 units in session 070).
+    boss = (6155, 4172, 222.8)
+    _, steps, contacts, release = play(boss, place(boss, 1000, 0), 0.02)
+    assert contacts == []
+    end = next(position for t, _, _, position in steps if t >= release - 1e-9)
+    along, lateral = local(boss, end)
+    assert not -75 - 20 < lateral < 200 + 20  # off the HarpyLunge box
+    assert along > SPACING * (TICKS - 1) + 55  # and still past the walls
+
+
+def test_lunge_state_clears_once_the_walls_are_past_range():
+    # The slowest wall is past 2000 units about 2.7 s after the release.
+    boss = (6155, 4172, 222.8)
+    hero = place(boss, 300, -900)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(frame(hero, boss, 0.69))
+    policy.act(frame(hero, boss, elapsed=40))  # 2 s
+    assert policy._tisiphone_lunge is not None
+    after = policy.act(frame(hero, boss, elapsed=20))  # 3 s
+    assert policy._tisiphone_lunge is None
+    assert tuple(after) == tuple(HeuristicPolicy(infer_stalls=False).act(frame(hero, boss)))
+
+
+def test_late_on_her_line_dashes_off_the_lunge():
+    # First seen 0.08 s before the release, 1000 units ahead on her line:
+    # a walk step stays in the lunge box, a dash leaves it.
+    boss = (6155, 4172, 222.8)
+    hero = place(boss, 1000, 0)
+    action = HeuristicPolicy(infer_stalls=False).act(frame(hero, boss, 0.62))
+    assert action[1] == DASH
+    dx, dy = combat_direction(action[0] - 1)
+    walk = local(boss, (hero[0] + dx * WALK, hero[1] + dy * WALK))
+    dash = local(boss, (hero[0] + dx * DASH_STRIDE, hero[1] + dy * DASH_STRIDE))
+    assert -75 - 20 < walk[1] < 200 + 20
+    assert not -75 - 20 < dash[1] < 200 + 20
+    assert dash[0] > SPACING * (TICKS - 1) + 55  # not into the walls either
+
+
+def test_early_in_the_charge_dashes_off_her_line_at_once():
+    # live070b 40374-40378: 260 units ahead on her line early in the charge,
+    # where no walk step improves both the lunge box and the walls. Her
+    # facing is fixed for the charge, so an early dash is not re-aimed: take
+    # it now rather than wait for the release.
+    boss = (6896, 3686, 161.5)
+    hero = place(boss, 260, 0)
+    action = HeuristicPolicy(infer_stalls=False).act(frame(hero, boss, 0.14))
+    assert action[1] == DASH
+    dx, dy = combat_direction(action[0] - 1)
+    along, lateral = local(boss, (hero[0] + dx * DASH_STRIDE, hero[1] + dy * DASH_STRIDE))
+    # Further from the middle of the lunge box (its sides are at -75 and
+    # 200) and nearer a way out of the walls.
+    assert abs(lateral - 62.5) > 62.5
+    span = SPACING * (TICKS - 1)
+    assert min(along + 55, span + 55 - along) < min(260 + 55, span + 55 - 260)

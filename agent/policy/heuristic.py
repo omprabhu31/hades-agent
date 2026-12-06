@@ -249,6 +249,37 @@ _TISIPHONE_RING_DENSE = 2 * _TISIPHONE_RING_MARGIN / math.sin(math.radians(10))
 # once the release is near.
 _TISIPHONE_LASSO = "TisiphoneWhipLassoCharge"
 _DASH_FROM_AGE = {_TISIPHONE_LASSO: 0.75}
+# Tisiphone's lunge (HarpyLassoLunge, chained after the lasso): drawn
+# Fury3LungeCharge for 0.7 s, facing fixed at the start of the charge
+# (AITrackTargetDuringCharge false). On release she lunges along that facing
+# and, from the same moment, the dumb-fire HarpyLungeSurgeBeam fires 8 ticks
+# (FireCooldown 0.02, WeaponData.lua), each two HarpyBeamTisiphone beams at
+# +90 and +270 degrees to her facing (ProjectileAngleStartOffset 90,
+# ProjectileAngleOffset 180, EnemyWeapons.sjson), speed 800, range 2000,
+# 4 damage (EnemyProjectiles.sjson). Each tick fires from where she is on the
+# lunge, so the beams form two walls, one on each side of the lunge line,
+# between her start and about 707 units along it, moving outwards. In
+# live070b and live070d the shot origins were 97-105 units apart (her lunge
+# speed of about 4000 at one tick each 0.025 s), and the eight recorded hits
+# sat 27-382 units along her line and 168-410 units to either side, within
+# 6-38 units of the rebuilt beam front (the hit ledger lags a frame). A wall
+# outruns a walk or a dash sideways, so the only ways out are behind her start
+# or past the far end of the walls (off the lunge line itself).
+_TISIPHONE_LUNGE = "Fury3LungeCharge"
+_TISIPHONE_LUNGE_CHARGE = 0.7
+_TISIPHONE_LUNGE_RELEASE = 0.35  # 1381 units at most in session 070, about 4000 a second
+# The lunge box inherits HarpyLunge, as Alecto's does; her lunge carried
+# her up to 1381 units in session 070, so the front reaches past that.
+_TISIPHONE_LUNGE_ALONG = (-78.0, 1550.0)
+_TISIPHONE_BEAM_TICKS = 8
+_TISIPHONE_BEAM_TICK = 0.025
+_TISIPHONE_BEAM_SPACING = 101.0
+_TISIPHONE_BEAM_SPEED = 800.0
+_TISIPHONE_BEAM_RANGE = 2000.0
+# Beam half-width 14 plus the hero's 20 plus padding. Over half the spacing,
+# so the wall has no gap to stand in.
+_TISIPHONE_BEAM_MARGIN = 55.0
+_TISIPHONE_BEAM_SPAN = (_TISIPHONE_BEAM_TICKS - 1) * _TISIPHONE_BEAM_SPACING
 _BEAM_DASH_THROUGH = 280  # a dash this close ends past her
 # The pose ends when the volleys start: 15 volleys 0.25 s apart, each
 # re-aimed at the hero (EnemyAI.lua), so keep circling her for about 4 s
@@ -531,11 +562,11 @@ class _SplitterVolley:
     elapsed: float
 
 
-def _meg_lunge_zone(origin, axis):
+def _meg_lunge_zone(origin, axis, along=_MEG_LUNGE_ALONG):
     """Meg's offset lunge box as a symmetric lane around a shifted line."""
     forward = math.cos(axis), -math.sin(axis)
     normal = math.sin(axis), math.cos(axis)
-    (back, front), (left, right) = _MEG_LUNGE_ALONG, _MEG_LUNGE_ACROSS
+    (back, front), (left, right) = along, _MEG_LUNGE_ACROSS
     margin = (right - left) / 2
     centre = (left + right) / 2
     start = back + margin  # _RangedZone pads the along range by the margin
@@ -702,6 +733,7 @@ class HeuristicPolicy:
         self._tisiphone_pose: tuple | None = None  # (last age, game time, origin, facing)
         self._tisiphone_ring: tuple | None = None  # (origin, facing in radians, first orb time)
         self._tisiphone_whip_until = 0.0
+        self._tisiphone_lunge: tuple | None = None  # (origin, facing in radians, release time)
         self._tisiphone_exposed = False
         self._meg_origin: tuple[float, float] | None = None
         self._witch_charges: dict[tuple, _TimedRangedZone] = {}
@@ -1563,6 +1595,7 @@ class HeuristicPolicy:
             self._tisiphone_source = key
             self._tisiphone_origin = None
             self._tisiphone_pose = self._tisiphone_ring = None
+            self._tisiphone_lunge = None
             self._tisiphone_whip_until = 0.0
         if position is None or self._tisiphone_source is None:
             return [], False
@@ -1609,8 +1642,54 @@ class HeuristicPolicy:
                     core = _RangedZone(at, _TISIPHONE_RING_DENSE)
                     threats.append(core)
                     urgent.append(core)
+        lunge_threats, lunge_urgent = self._tisiphone_lunge_threats(boss, pose, windup, position, now)
+        threats.extend(lunge_threats)
+        urgent.extend(lunge_urgent)
         self._tisiphone_exposed = any(zone.clearance(position, position) < 1 for zone in threats)
         return threats, any(zone.clearance(position, position) < 1 for zone in urgent)
+
+    def _tisiphone_lunge_threats(self, boss, pose, windup, position, now):
+        """The lunge box and the strip the side-beam walls sweep, rebuilt from
+        her drawn Fury3LungeCharge: her position and facing, and the pose age
+        for the release time. The shot ledger is never read. Returns the zones
+        and the urgent ones."""
+        if pose == _TISIPHONE_LUNGE and boss is not None and boss.get("angle") is not None:
+            # Timed from the latest sample; after the pose the walls keep it.
+            age = windup.get("ago") or 0.0
+            self._tisiphone_lunge = (unit_position(boss), math.radians(boss["angle"]),
+                                     now + max(0.0, _TISIPHONE_LUNGE_CHARGE - age))
+        if self._tisiphone_lunge is None:
+            return [], []
+        at, axis, release = self._tisiphone_lunge
+        pad = _TISIPHONE_BEAM_SPEED * _TISIPHONE_RING_CLOCK_PAD
+        last_tick = release + (_TISIPHONE_BEAM_TICKS - 1) * _TISIPHONE_BEAM_TICK
+        if _TISIPHONE_BEAM_SPEED * (now - last_tick) - pad > _TISIPHONE_BEAM_RANGE:
+            self._tisiphone_lunge = None
+            return [], []
+        forward = math.cos(axis), -math.sin(axis)
+        side = math.sin(axis), math.cos(axis)
+        # Both are urgent from the first sample: her facing is fixed for the
+        # whole charge, so a dash out early is not re-aimed.
+        threats, urgent = [], []
+        if now < release + _TISIPHONE_LUNGE_RELEASE:
+            box = _meg_lunge_zone(at, axis, _TISIPHONE_LUNGE_ALONG)
+            threats.append(box)
+            urgent.append(box)
+        # The strip the two walls sweep: every point between her start and
+        # the last beam origin, on either side of her line. It stays a
+        # threat until the slowest wall (the last tick's) has passed the
+        # hero. Past that no walk meets a beam, and a dash out through one
+        # is covered by the dash's 0.24 s of invulnerability.
+        rx, ry = position[0] - at[0], position[1] - at[1]
+        lateral = abs(rx * side[0] + ry * side[1])
+        wall = _TISIPHONE_BEAM_SPEED * (now - last_tick) - pad
+        if lateral + _TISIPHONE_BEAM_MARGIN >= wall:
+            centre = (at[0] + forward[0] * _TISIPHONE_BEAM_SPAN / 2,
+                      at[1] + forward[1] * _TISIPHONE_BEAM_SPAN / 2)
+            strip = _RangedZone(centre, _TISIPHONE_BEAM_SPAN / 2 + _TISIPHONE_BEAM_MARGIN, (forward,))
+            threats.append(strip)
+            urgent.append(strip)
+        return threats, urgent
 
     # Game seconds from the first orb to the last orb of the last tick.
     _tisiphone_ring_last = ((_TISIPHONE_RING_TICKS - 1) * _TISIPHONE_RING_TICK
@@ -1706,6 +1785,9 @@ class HeuristicPolicy:
             if (enemy.get("name") == "Harpy" and enemy.get("angle") is not None
                     and (name in _BEAM_CUES or name == _MEG_LUNGE_CUE)):
                 continue  # Meg's aimed lanes are scored with the other ranged threats.
+            if (self._tisiphone_source is not None and enemy.get("name") == _TISIPHONE
+                    and name == _TISIPHONE_LUNGE and enemy.get("angle") is not None):
+                continue  # her lunge box and side-beam walls are scored with the ranged threats
             if (self._alecto_source is not None and enemy.get("name") == "Harpy2"
                     and name == "Fury2LungeCharge" and enemy.get("angle") is not None):
                 continue  # Alecto's lunge lane is scored with the other ranged threats.

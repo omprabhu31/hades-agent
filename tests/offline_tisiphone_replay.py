@@ -8,6 +8,9 @@ For each recorded hit in A_Boss03 it counts the decisions in the previous
 second where the new policy moves away from Tisiphone or holds fire while
 the old one attacked or did not move away. For A_Boss01 and A_Boss02 it
 counts decisions where the two policies differ at all (expected: none).
+For the lunge side beams it also reports whether each step in the 1 s before
+a hit ends shallower in the strip the beam walls sweep, rebuilt from her
+visible lunge pose, than the old policy's step.
 """
 from collections import Counter, defaultdict
 from datetime import datetime
@@ -33,6 +36,7 @@ LOGS = (
 FURIES = {"A_Boss01": "Harpy", "A_Boss02": "Harpy2", "A_Boss03": "Harpy3"}
 WINDOW_FRAMES = 20  # 1 s at the 0.050 s per bridge frame measured in handoff 084
 STRIDES = {"walk": 54, "dash": 300}
+SIDE_BEAM_SPAN, SIDE_BEAM_MARGIN = 707.0, 55.0  # as in agent/policy/heuristic.py
 
 
 def point(unit):
@@ -131,6 +135,45 @@ def attacks(decision):
     return decision[1] in (ATTACK, SPECIAL)
 
 
+def strip_depth(lunge, row, decision):
+    """How far the step's end lies inside the strip the side-beam walls sweep
+    (handoff 086), from her visible lunge pose: positive inside, in units."""
+    (x, y), axis = lunge
+    hero = point(row["d"]["obs"]["hero"])
+    move, button, _ = decision
+    if move:
+        dx, dy = combat_direction(move - 1)
+        stride = STRIDES["dash" if button == DASH else "walk"]
+        hero = hero[0] + dx * stride, hero[1] + dy * stride
+    along = (hero[0] - x) * math.cos(axis) - (hero[1] - y) * math.sin(axis)
+    return min(along + SIDE_BEAM_MARGIN, SIDE_BEAM_SPAN + SIDE_BEAM_MARGIN - along)
+
+
+def side_beams(rows, hits, old, new):
+    """Side-beam windows: decisions whose step ends shallower in the strip
+    (nearer an exit, or out of it) than the old policy's."""
+    lunges, lunge = {}, None
+    for f in sorted(rows):
+        boss = fury(rows[f], "Harpy3")
+        if boss and (boss.get("windup") or {}).get("name") == "Fury3LungeCharge":
+            lunge = point(boss), math.radians(boss["angle"])
+        lunges[f] = lunge
+    total = shallower = deeper = outside_old = outside_new = 0
+    for hit, weapon in hits:
+        if weapon != "HarpyLungeSurgeBeam":
+            continue
+        for f in (f for f in rows if hit - WINDOW_FRAMES <= f < hit and lunges[f]):
+            before = strip_depth(lunges[f], rows[f], old[f])
+            after = strip_depth(lunges[f], rows[f], new[f])
+            total += 1
+            shallower += after < before - 1e-6
+            deeper += after > before + 1e-6
+            outside_old += before <= 0
+            outside_new += after <= 0
+    print(f"  side-beam windows: {total} decisions; step ends shallower in the strip {shallower}, "
+          f"deeper {deeper}; ends outside it: old {outside_old}, new {outside_new}")
+
+
 def tisiphone(label, frames, actions, old, new):
     rows = {row["f"]: row for row, _ in actions}
     hits = hit_frames(frames)
@@ -156,6 +199,7 @@ def tisiphone(label, frames, actions, old, new):
     for weapon, counts in sorted(per_weapon.items()):
         print(f"    {weapon}: hits {counts['hits']}, window decisions {counts['decisions']}, "
               f"changed {counts['differ']}")
+    side_beams(rows, hits, old, new)
     print(f"  whole fight: old attacks {sum(map(attacks, old.values()))}, new {sum(map(attacks, new.values()))}, "
           f"decisions that differ {sum(old[f] != new[f] for f in old)}")
 
