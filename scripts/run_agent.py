@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 
 from agent.bridge import LogTailBridge, running_game_pids
 from agent.env import CombatConfig, HadesCombatEnv, RewardConfig
-from agent.env.combat import step_limit
+from agent.env.combat import DEATH_DEFIANCE_GRACE_S, death_defiance_pending, step_limit
 from agent.input import Action, Controller
 from agent.input.controller import InputOverride, InputStopped
 from agent.input.quartz import FocusUnavailable, GameWindowNotFound, QuartzBackend, focus_game, hid_idle_seconds
@@ -342,6 +342,15 @@ class HumanActivityResumed(RuntimeError):
     """HID activity resumed during an activation attempt."""
 
 
+class ObservationStalled(InputOverride):
+    """The stream stopped advancing, even if Hades still has focus."""
+
+    def __init__(self, frame, age):
+        self.frame = frame
+        detail = "no observation received" if age is None else f"frame {frame} is {age:.2f} s old"
+        super().__init__(f"Hades observation stream stalled ({detail})")
+
+
 class InterruptionPause:
     def __init__(self, args, controller, bridge, refocus, watchdog, log, cleanup):
         self.idle_s = getattr(args, "resume_idle_s", 20.0)
@@ -355,6 +364,31 @@ class InterruptionPause:
         self.cleanup = cleanup
         self.total_s = 0.0
         self.count = 0
+        # Leave room for brief delivery gaps such as the 1.124 s gap after
+        # B_Combat03's revive, and release inputs before the usual 3 s timeout.
+        self.observation_timeout = max(1.5, 0.2 / max(self.speed, 0.1))
+        self._next_stop_check = 0.0
+        self._missing_since = None
+
+    def check_observations(self, message, *, timeout=None):
+        """Keep stale snapshots out of the live decision loop, even with focus."""
+        now = time.monotonic()
+        if now >= self._next_stop_check:
+            self.controller.check_stop()
+            self._next_stop_check = now + 0.05
+        timeout = self.observation_timeout if timeout is None else timeout
+        if message is None:
+            if self._missing_since is None:
+                self._missing_since = now
+            if now - self._missing_since >= timeout:
+                raise ObservationStalled(None, None)
+            return
+        self._missing_since = None
+        if death_defiance_pending(message.data.get("obs")):
+            timeout = max(timeout, DEATH_DEFIANCE_GRACE_S)
+        age = time.time() - message.t
+        if age >= timeout:
+            raise ObservationStalled(message.frame, age)
 
     def wait(self, reason, **context):
         started = time.monotonic()
@@ -362,6 +396,7 @@ class InterruptionPause:
         self.count += 1
         self.log("interrupted", reason=str(reason), **context)
         next_game_check = started
+        stalled = isinstance(reason, ObservationStalled)
 
         def remaining():
             nonlocal next_game_check
@@ -376,10 +411,21 @@ class InterruptionPause:
                 raise PauseStopped("Total interruption time limit reached")
             return left
 
+        def observations_resumed():
+            if not stalled:
+                return True
+            message = self.bridge.latest_obs
+            # The speed request can succeed once the game starts responding.
+            # At 0.1x, the observation interval is about half a wall second.
+            return (message is not None and message.frame != reason.frame
+                    and time.time() - message.t < max(2.0, self.observation_timeout))
+
         def check_activation():
             remaining()
             if hid_idle_seconds() < self.idle_s:
                 raise HumanActivityResumed
+            if not observations_resumed():
+                raise ObservationStalled(reason.frame, None)
 
         try:
             self.controller.release_all()
@@ -392,11 +438,12 @@ class InterruptionPause:
                 self.log("pause_speed_unacknowledged", **context)
             while True:
                 remaining()
-                if time.monotonic() - started >= self.idle_s and hid_idle_seconds() >= self.idle_s:
+                if (time.monotonic() - started >= self.idle_s and hid_idle_seconds() >= self.idle_s
+                        and observations_resumed()):
                     try:
                         target = self.refocus(check_activation)
                         check_activation()
-                    except (FocusUnavailable, GameWindowNotFound, HumanActivityResumed):
+                    except (FocusUnavailable, GameWindowNotFound, HumanActivityResumed, ObservationStalled):
                         pass
                     else:
                         break
@@ -511,13 +558,13 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
             return _refocus(backend, env, macro, check_stop)
 
         watchdog = CombatInputWatchdog(c, refocus, log_input)
-        env = HadesCombatEnv(bridge, c, window_size=(bounds.width, bounds.height),
-                             config=combat_cfg, input_watchdog=watchdog)
-        macro = Macro(bridge, c, bounds)
         if walking is None:
             walking = {}
-        walking["macro"] = macro
         pause = InterruptionPause(a, c, bridge, refocus, watchdog, log_input, walking)
+        env = HadesCombatEnv(bridge, c, window_size=(bounds.width, bounds.height),
+                             config=combat_cfg, input_watchdog=watchdog, check_observations=pause.check_observations)
+        macro = Macro(bridge, c, bounds)
+        walking["macro"] = macro
         stall_place, stall_since = None, time.monotonic()
         dialog_clicks = 0
         closed_at = None  # bridge frame of the last Esc on a shop screen
@@ -562,7 +609,11 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 # The frame is read first, so the screens seen are at least as new
                 # as it: a shop frame is never dated later than it is (review).
                 latest = bridge.latest_obs
-                frame = None if latest is None else latest.frame
+                pause.check_observations(latest, timeout=max(3.0, pause.observation_timeout))
+                if latest is None:
+                    time.sleep(0.05)
+                    continue
+                frame = latest.frame
                 o = bridge.policy_obs() or {}
                 room, hero = o.get("room") or {}, o.get("hero") or {}
                 if room.get("name") and (room.get("name"), room.get("depth")) != visit_room:
@@ -769,27 +820,27 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     try:
                         while True:
                             try:
-                                obs, initial = env.reset(seed=a.seed + episode)
-                            except TimeoutError:
-                                if pause.count == pause_count:
-                                    current = bridge.policy_obs() or {}
-                                    current_room = current.get("room") or {}
-                                    state = _rescue_room_state(current, visit_room)
-                                    active_reset_timeout = state is None and bool(current_room.get("combat"))
-                                    if state == "cleared":
-                                        visit_truncations = 0
-                                    # The episode collected no rollout.
-                                    rec.abort_episode()
-                                    episode -= 1
-                                    if budget_room is not None:
-                                        print("combat reset timed out after the budget; stopping", flush=True)
-                                        break
-                                    print("combat reset timed out", flush=True)
-                                break
-                            if metrics is None:
-                                metrics = EpisodeMetrics(bridge.latest_obs)
-                            initial["retry_room"] = bool(visit_truncations or pause.count != pause_count)
-                            try:
+                                try:
+                                    obs, initial = env.reset(seed=a.seed + episode)
+                                except TimeoutError:
+                                    if pause.count == pause_count:
+                                        current = bridge.policy_obs() or {}
+                                        current_room = current.get("room") or {}
+                                        state = _rescue_room_state(current, visit_room)
+                                        active_reset_timeout = state is None and bool(current_room.get("combat"))
+                                        if state == "cleared":
+                                            visit_truncations = 0
+                                        # The episode collected no rollout.
+                                        rec.abort_episode()
+                                        episode -= 1
+                                        if budget_room is not None:
+                                            print("combat reset timed out after the budget; stopping", flush=True)
+                                            break
+                                        print("combat reset timed out", flush=True)
+                                    break
+                                if metrics is None:
+                                    metrics = EpisodeMetrics(bridge.latest_obs)
+                                initial["retry_room"] = bool(visit_truncations or pause.count != pause_count)
                                 info, total, steps = episode_fn(env, obs, initial, after_step)
                             except InputOverride as error:
                                 pause_for_override(error, episode=episode, room=room.get("name"))

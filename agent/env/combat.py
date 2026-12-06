@@ -40,6 +40,8 @@ def bank_pulse_reach(speed: float) -> float:
 
 
 _FRAME_SECONDS = 0.05  # game time, mod/AgentBridge.lua's observation interval
+# LastStand slows the game clock, so game-time observations can be about 2.6 s apart at 1x (live070).
+DEATH_DEFIANCE_GRACE_S = 3.5
 _SWORD_SWINGS = {"SwordWeapon", "SwordWeapon2", "SwordWeapon3", "SwordWeaponDash", "SwordWeaponWave"}
 _WAVE_WEAPON = "SwordThrustWave"
 _WAVE_SECONDS = 1.15  # 1050 units at 950 units/s, rounded up to one bridge frame
@@ -146,6 +148,12 @@ def _combat(snapshot: _Snapshot) -> bool | None:
 def _dead(snapshot: _Snapshot) -> bool:
     # A zero HP frame can precede Death Defiance. The visible death state wins.
     return snapshot.visible.get("hero", {}).get("dead") is True
+
+
+def death_defiance_pending(visible: dict | None) -> bool:
+    """The visible zero-HP frame can precede Death Defiance or a final death."""
+    hero = (visible or {}).get("hero") or {}
+    return hero.get("hp") == 0 and hero.get("dead") is False
 
 
 def _paused(snapshot: _Snapshot) -> bool:
@@ -328,6 +336,7 @@ class HadesCombatEnv(gym.Env):
         window_size: tuple[float, float] = (1920, 1080),
         config: CombatConfig | None = None,
         input_watchdog: CombatInputWatchdog | None = None,
+        check_observations: Callable[[BridgeMessage | None], None] | None = None,
     ) -> None:
         if len(window_size) != 2 or any(not math.isfinite(side) or side <= 0 for side in window_size):
             raise ValueError("Window dimensions must be positive and finite")
@@ -336,6 +345,7 @@ class HadesCombatEnv(gym.Env):
         self.window_size = window_size
         self.config = config or CombatConfig()
         self.input_watchdog = input_watchdog
+        self._check_observations = check_observations
         self.action_space = gym.spaces.MultiDiscrete([len(MOVEMENTS), len(BUTTONS), AIM_SECTORS])
         self.observation_space = gym.spaces.Box(-1.0, 1.0, (OBSERVATION_SIZE,), np.float32)
         self._snapshot: _Snapshot | None = None
@@ -424,6 +434,8 @@ class HadesCombatEnv(gym.Env):
 
     def _latest_snapshot(self) -> _Snapshot | None:
         message = self.bridge.latest_obs
+        if self._check_observations is not None:
+            self._check_observations(message)
         if message is None or message.frame is None:
             return None
         visible = self.bridge.policy_obs()
@@ -436,11 +448,26 @@ class HadesCombatEnv(gym.Env):
     def _await_snapshot(
         self, predicate: Callable[[_Snapshot], bool], deadline: float, held: bool = True,
     ) -> _Snapshot | None:
+        revive_started = revive_until = None
         while True:
             snapshot = self._latest_snapshot()
-            if snapshot is not None and predicate(snapshot):
-                return snapshot
-            remaining = deadline - time.monotonic()
+            now = time.monotonic()
+            if snapshot is not None:
+                if death_defiance_pending(snapshot.visible):
+                    if revive_started is None:
+                        age = max(0.0, time.time() - snapshot.message.t)
+                        revive_started = now
+                        revive_until = now + max(0.0, DEATH_DEFIANCE_GRACE_S - age)
+                elif revive_started is not None:
+                    deadline += min(now, revive_until) - revive_started
+                    revive_started = None
+                if predicate(snapshot):
+                    return snapshot
+            remaining = deadline - now
+            if revive_started is not None:
+                # Keep the remaining decision budget while the presentation is
+                # in progress, including time for the bank pose to settle afterwards.
+                remaining += min(now, revive_until) - revive_started
             if remaining <= 0:
                 return None
             # With input held it spins: a sleep wakes late with a key held
@@ -469,7 +496,10 @@ class HadesCombatEnv(gym.Env):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("No time left to set game speed")
-            self.bridge.command("speed", timeout=remaining, value=speed)
+            options = {}
+            if self._check_observations is not None:
+                options["check_stop"] = lambda: self._check_observations(self.bridge.latest_obs)
+            self.bridge.command("speed", timeout=remaining, value=speed, **options)
             self._speed_set = True
             snapshot = self._await_snapshot(active, deadline, held=False)
         if snapshot is None:
