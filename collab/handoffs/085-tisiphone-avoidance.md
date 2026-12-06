@@ -1,5 +1,5 @@
 # 085: Tisiphone avoidance from her drawn charges (084 proposals 1-3)
-Status: DONE (pending review)
+Status: DONE (merged; Grok APPROVE at 06806e5; Antigravity's test gaps closed in round 2, c281e12, each new test checked against its mutation). Open: attacks about halve in replay (slower kill); age cut-offs and the clockwise ring come from three charges; side beams and lightning (084 proposals 4 and 5) not handled. Needs a live Tisiphone fight.
 Owner: Claude subagent (Codex out of usage until 20:24 GMT)
 
 ## Goal
