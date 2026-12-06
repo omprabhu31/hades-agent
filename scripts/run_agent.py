@@ -96,6 +96,8 @@ MAX_DOOR_FAILURES = 6  # per room, before the run stops itself
 MAX_STORY_APPROACHES = 12  # character approaches per story room before the run stops itself
 DOOR_IDLE_RETRY_S = 2.0  # fresh, stationary room observations after a door press
 DOOR_EXIT_MOVE = 5.0  # world units, above small position changes while settling
+DOOR_PRESS_WAIT_S = 15.0  # full wait when there is no early refusal evidence
+DOOR_REFUSAL_STOP_S = MAX_DOOR_FAILURES * DOOR_PRESS_WAIT_S  # preserve the old 90 s window
 DOOR_LOAD_WAIT_S = 60.0  # once a LoadScreen shows, wait this long for the next room before carrying on
 CLIP_FAILED = 4  # exit status: a run that requires clips (evaluation, PPO) has an episode without a good one
 INPUT_LOST = 5  # exit status: combat input stayed unanswered after re-sync and refocus; the game is left open
@@ -545,7 +547,6 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
     visits = HouseVisits()  # once-per-visit gift, Mirror and rack actions (review 016)
     known_keepsakes = None  # from the last rack survey; gifting waits for one (task 013)
     hud_hidden_since = None  # when the House HUD was first seen hidden
-    failed_doors: dict = {}  # room name -> door attempts that did not reach the door, this visit only
     deadline = time.monotonic() + a.max_minutes * 60
     episode = 0
 
@@ -575,6 +576,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         close_retries = 0  # further Esc to the same opening
         visit_room = None  # (name, depth) of the room being visited
         visit_truncations = 0
+        failed_doors = 0
+        first_door_refusal = None
         tried_npcs: dict = {}
         rec.start_capture()  # one capture for the whole run, before the House exit (review)
         budget_room = None  # the room being finished after the episode or time budget was used
@@ -594,6 +597,12 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 return False
             print("episode truncated; retrying the room", flush=True)
             return True
+
+        def count_door_failure():
+            nonlocal failed_doors
+            failed_doors += 1
+            return (failed_doors >= MAX_DOOR_FAILURES and
+                    (first_door_refusal is None or time.monotonic() - first_door_refusal >= DOOR_REFUSAL_STOP_S))
 
         def pause_for_override(error, **context):
             nonlocal deadline, stall_since
@@ -626,7 +635,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     visit_truncations = 0
                     visit_started = time.monotonic()
                     visit_fought = False
-                    failed_doors.pop(room.get("name"), None)
+                    failed_doors = 0
+                    first_door_refusal = None
                     shop_closes = 0
                     macro.new_visit()
                     if not (room.get("house") or o.get("house")):
@@ -1057,24 +1067,31 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     # capture has footage, so the press and the transition are on
                     # the next clip (review: marked after the press, a restarted
                     # capture could miss them unnoticed).
+                    last_frame = None
+
+                    def before_door_press():
+                        nonlocal last_frame
+                        rec.cut_clip()
+                        pre_press = bridge.latest_obs
+                        last_frame = pre_press.frame if pre_press is not None else None
+
                     door = macro.take_door(budget=min(DOOR_ATTEMPT_S, max(
                                                0.0, ROOM_STALL_S - (time.monotonic() - stall_since))),
-                                           before_press=rec.cut_clip)
+                                           before_press=before_door_press)
                     print("door", door and door.get("reward"), flush=True)
                     if door is None:
                         # Could not reach the exit. Give up rather than loop for
                         # minutes (live 2026-11-26: 26 attempts in one room).
-                        failed_doors[start] = failed_doors.get(start, 0) + 1
-                        if failed_doors[start] >= MAX_DOOR_FAILURES:
+                        if count_door_failure():
                             print("cannot reach a door in", start, "; stopping", flush=True)
                             break
                         continue
                     t0 = time.monotonic()
                     loading = False  # a LoadScreen was seen: the press worked
                     outcome = "refused"
-                    idle_pose = idle_since = last_frame = None
+                    idle_pose = idle_since = None
                     exit_started = False
-                    while (now := time.monotonic()) - t0 < (DOOR_LOAD_WAIT_S if loading else 15):
+                    while (now := time.monotonic()) - t0 < (DOOR_LOAD_WAIT_S if loading else DOOR_PRESS_WAIT_S):
                         c.check_stop()
                         latest = bridge.latest_obs
                         arrived = bridge.policy_obs() or {}
@@ -1096,13 +1113,14 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             # walk before LoadScreen (live070d, A_Combat03).
                             if arrived.get("hud") is False or arrived.get("screen") not in (None, "InGameUI"):
                                 exit_started = True
-                            elif (latest is not None and latest.frame is not None
-                                  and latest.frame != last_frame
-                                  and time.time() - latest.t < pause.observation_timeout):
+                            elif latest is None or time.time() - latest.t >= pause.observation_timeout:
+                                idle_pose = idle_since = None
+                            elif latest.frame is not None and (last_frame is None or latest.frame > last_frame):
                                 last_frame = latest.frame
-                                hero_after = arrived.get("hero") or {}
+                                observed = latest.data.get("obs") or {}
+                                hero_after = observed.get("hero") or {}
                                 pose = hero_after.get("x"), hero_after.get("y")
-                                if arrived_room != start or None in pose:
+                                if (observed.get("room") or {}).get("name") != start or None in pose:
                                     idle_pose = idle_since = None
                                 elif idle_pose is None:
                                     idle_pose, idle_since = pose, now
@@ -1116,8 +1134,10 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         # presses from 213 units for minutes): a failed attempt
                         # too (Antigravity review of 64b1545). A slow load is not.
                         print("door press refused in", start, flush=True)
-                        failed_doors[start] = failed_doors.get(start, 0) + 1
-                        if failed_doors[start] >= MAX_DOOR_FAILURES:
+                        macro.record_door_refusal()
+                        if first_door_refusal is None:
+                            first_door_refusal = t0
+                        if count_door_failure():
                             print("cannot use a door in", start, "; stopping", flush=True)
                             break
                     continue

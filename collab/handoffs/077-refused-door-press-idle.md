@@ -55,3 +55,11 @@ Grok APPROVE. Antigravity CHANGES REQUESTED. Both confirm from 122 live exits th
 - P3 (Antigravity): capture the pre-press frame so the 2 s window counts only post-press frames.
 - P3 (Antigravity): test the stale-observation guard (an aged `latest.t`).
 - P3 (Grok): the "walking exit", "hidden HUD" and "repeated frame" cases pass on the parent. Make them hold the hero still for more than 2 s before the movement or HUD hide (a patched monotonic clock), so they fail on a version without those guards.
+
+### Round 2 report
+
+- A refused press now counts against the door selected for that visit. The next choice favours the lit door with the fewest misses and clears cached geometry failures. An ordinary door that already refused a press gets a 100-unit approach. If the close press also fails, or the hero is already within that radius, the driver replans via the room entry or tries a different side. Mapped boat and post-boss approaches keep their own interaction rules.
+- Refusals can still prompt a retry after 2 s, but the door-failure limit cannot stop the run until 90 s have elapsed from the first refused press. This floor also applies when later attempts fail to reach a door. The runner captures the bridge frame just before pressing and uses only newer, fresh observations for the idle check.
+- On the merged Round 1 baseline, the two-door test chose door 1 three times, and the pre-press-frame test logged a false refusal. Both pass with Round 2. The walking-exit, hidden-HUD, repeated-frame and stale-frame cases each fail with their corresponding guard removed. The two-door test also fails its 90 s assertion when the stop floor is removed.
+- Focused pytest: 10 passed. Full pytest with `HADES_TEST_RUNTIME` pointing to the main checkout's runtime: 1,286 passed, 16 skipped. Pyflakes over `scripts agent` and `git diff --check` both passed.
+- The next live run should confirm door rotation and the closer or fresh approach after a refusal. The original cause of the refused press remains unknown.
