@@ -302,6 +302,13 @@ def test_crush_shot_does_not_fire_far_at_a_fresh_target_after_the_visit_cap(monk
     enemy = obs["enemies"][0]
     target = (500.0, None, None, enemy)
     assert not policy._crush_cast_after_failed_bank(obs, (12.5, 12.5), target, [target], [], 0)
+    # If no search can start for it, a bounded wait still releases the shot
+    # (Codex review of fe72629: a short bank where recovery cannot move).
+    from agent.policy import heuristic
+    waits = [policy._crush_cast_after_failed_bank(obs, (12.5, 12.5), target, [target], [], 0)
+             for _ in range(heuristic.CRUSH_NO_SEARCH_DECISIONS)]
+    assert waits.index(True) == heuristic.CRUSH_NO_SEARCH_DECISIONS - 2
+    policy._crush_no_search.clear()
     # Once this target's own search has spent its slices, the fallback may fire.
     approach._island_hold_counts[(enemy.get("id"), enemy.get("name"))] = navigation.MAX_ISLAND_SEARCH_SLICES
     assert policy._crush_cast_after_failed_bank(obs, (12.5, 12.5), target, [target], [], 0)

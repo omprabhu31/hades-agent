@@ -237,6 +237,11 @@ _HALF_TURN = AIM_SECTORS // 2
 _QUARTER_TURN = AIM_SECTORS // 4
 
 
+# Decisions without a route, with the visit-wide island search budgets spent,
+# before Crush Shot may use the old 550 range at a target whose own search
+# never ran (about 3 s at 0.1 s per decision).
+CRUSH_NO_SEARCH_DECISIONS = 30
+
 @dataclass(frozen=True)
 class HeuristicConfig:
     # Initial values in world units. Calibrate against the actual weapon and room.
@@ -594,6 +599,7 @@ class HeuristicPolicy:
         self._island_hp = {}
         self._lava_target_context = None
         self._lava_unreachable = {}
+        self._crush_no_search = {}  # (visit, enemy key) -> decisions with no search left
         self._following_approach = False
         self._approach_progress = None
         self._approach_retry_target = None
@@ -3277,6 +3283,14 @@ class HeuristicPolicy:
             planner.transform(position, view.mirror),
             planner.transform(unit_position(enemy), view.mirror),
             key, reach, mapped)
+        if not exhausted and approach.island_search_capped(key):
+            # The visit-wide budgets are spent, so this target may never get a
+            # search of its own (Codex review of fe72629: a short bank where
+            # recovery cannot move 150 units). After a bounded wait without a
+            # route, the far shot is the only attack left.
+            wait_key = _room_visit(obs), key
+            self._crush_no_search[wait_key] = self._crush_no_search.get(wait_key, 0) + 1
+            exhausted = self._crush_no_search[wait_key] >= CRUSH_NO_SEARCH_DECISIONS
         if not exhausted:
             return False
         if not self._adjacent_attack_clear(obs, position, target):
