@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: 068 in progress (Codex). live068 stopped on B_Combat03 livelock; game closed, mod uninstalled. Next: review 068, merge, live run ending before 10:30 UTC (user permission 2026-12-06).
+Status: 068 merged (f6657fb). Live run live069 starting ~06:00 UTC, must end before 10:30 UTC (user permission 2026-12-06). Push after the live test.
 Owner: Grok (fallback lead)
 
 ## Goal

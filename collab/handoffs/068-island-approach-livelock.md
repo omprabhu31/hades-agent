@@ -1,5 +1,5 @@
 # 068: B_Combat03 island approach livelock
-Status: OPEN
+Status: DONE (merged f6657fb; live test pending)
 Owner: Codex
 
 ## Goal
@@ -139,3 +139,7 @@ Both replays counted eight escalation starts. The recorded poses cannot show the
 | `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`, with and without `HADES_TEST_RUNTIME=runtime` | Exit 0 in both cases |
 | `HADES_TEST_RUNTIME="$empty_runtime" /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests/test_bc03_combat_approach.py -k 'live068 or new_hazard'` | 1 passed, 11 skipped, 16 deselected |
 | `git diff --check` | Exit 0 |
+
+### Lead notes (Claude)
+- Reviews: round 1 6d8d478 (Antigravity sign-off; fresh Codex changes), round 2 a53efc9, round 3 a37eb0d, then lead fixes d46158d, 96317ee, 0d91cb5 and d04a353 after reviewer findings (zone drift tolerance, per-slice escalation budget of 192 per target and 320 per visit, hazard-kind matching, budget cutoff handed to ordinary search). Fresh Codex and Antigravity both signed off d04a353. Grok was unavailable in the host.
+- Follow-up (P3, both reviewers): tighten `test_live068_visit_budget_cutoff_mid_search_records_no_failure` to assert the handed-over frontier yields a route and drop the unused `calls` list.
