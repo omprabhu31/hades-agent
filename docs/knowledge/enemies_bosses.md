@@ -194,22 +194,31 @@ Alecto (`Harpy2`, 4600 HP, enrage multiplies her waits by 0.65) and Tisiphone (`
 
 `AlectoRageBuild_Start` chains to `AlectoRageBuild_Loop`
 (`Game/Animations/CharacterAnim_EnemiesBosses_Furies.sjson:6444–6445, 6610–6622`).
-In session 058, the first logged rage blast coincided with the loss of
-the start cue between frames 109299 and 109300. The ordinary fire hook
-cleared the cue for the blast while the rage animation could continue.
-The bridge permits an immediate looping successor for a uniquely owned
-scripted wind-up that skips its own fire and lists auxiliary weapons.
-Alecto's rage build meets those conditions, and its own
-`HarpyBuildRageBlast` can fire without clearing the pose name or age.
-Ordinary attacks still clear the pose on fire, and the bridge excludes
-release and recovery graphics from loop continuation. The policy keeps its 235-unit close-range escape
-zone for 3.4 game seconds from the start of that pose. At normal speed,
-compare consecutive bridge samples against the room clip. Check that
-`windup.ago` keeps increasing during the loop and that the cue ends when
-the graphic changes. In `info.windupDiagnostics`, look for `loopResolved`
-and `loopObserved`. Check for `chainReadFailed`, `loopReadFailed` and
-`graphicReadFailed` to verify the native reads on the installed build.
-Include a full rage build and an early interruption if both occur.
+In live069, frame 103721 showed the start pose at age 0.01 s and counted
+a failed native `Loop` read. At frame 103722, 49 ms later, the pose cue
+was gone and the first `HarpyBeamAlecto` shot and Alecto's `firedAgo` both
+read 0.05 s. `AttackOnce` draws the configured rage start pose, then
+launches `HarpyBuildRageBlast` as auxiliary fire. The engine chains the
+start into the loop. The failed read had left the cue without a recognised
+continuation, so the fire hook treated the blast as a release.
+
+The bridge uses the shipped start and loop pair if the animation data
+API cannot confirm that loop. The draw hook still supplies the start of
+the cue and the current main graphic can end it. `HarpyBuildRageBlast`
+preserves that pose and its original age. Ordinary attacks still clear
+the pose on fire, and release and recovery graphics are excluded from
+loop continuation. The policy keeps its 235-unit close-range escape zone
+for 3.4 game seconds from the start of the pose.
+
+At normal speed, compare consecutive samples against a room clip of a
+full rage build and an early interruption. Check that `windup.ago` keeps
+increasing during the loop and that the cue ends when the graphic
+changes. In `info.windupDiagnostics`, `loopFallback` counts use of the
+asset pair after an unconfirmed `Loop` read, `loopResolved` counts
+native confirmation and `loopObserved` counts samples of the loop
+graphic. `graphicReadFailed` indicates the draw and stop hooks are the
+fallback for cue lifetime. `info.shots` records projectile launches and
+the hit and damage ledgers record weapon names for attribution.
 `WeaponData.lua` gives the rage blast five volleys 0.75 s apart,
 and `EnemyWeapons.sjson` gives each volley ten spokes. The final 0.4 s allows
 the last volley to leave the close-range zone. At the closest overlaps,
@@ -306,7 +315,7 @@ Not exported, and drawn:
 | Skull-Crusher shadow | Under the landing spot | `PreAttackFx = FallingCrusherShadow`, `ShadowAnimationFadeInName` | 1.0 s fade-in, then the 3.5 s grounded punish. |
 | Petrify and poison icons | On Zagreus | effect `FrontFx` | `StatusIconPetrified`, `PoisonStatusFx`. Visible status, not an enemy field. |
 
-The bridge records draw calls at `SetAnimation` / `CreateAnimation` inside `AttackOnce` (`Scripts/EnemyAI.lua:1428–1440`) and projectile spawns for `Fuse` graphics. Matching stop calls and ordinary weapon fire clear the wind-up. For eligible scripted loops, `GetBaseDataValue` reads the animation chain and `GetAnimationName` checks the current main unit graphic. These reads still need a live check. An unavailable graphic read leaves the existing draw and stop hooks in control. The policy times the pose from its recorded draw.
+The bridge records draw calls at `SetAnimation` / `CreateAnimation` inside `AttackOnce` (`Scripts/EnemyAI.lua:1428–1440`) and projectile spawns for `Fuse` graphics. Matching stop calls and ordinary weapon fire clear the wind-up. For eligible scripted loops, `GetBaseDataValue` reads the animation chain, with the shipped Alecto pair as a fallback. `GetAnimationName` checks the current main unit graphic and still needs a live check. An unavailable graphic read leaves the existing draw and stop hooks in control. The policy times the pose from its recorded draw.
 
 `enemy.WeaponName` is the weapon he has selected, including between swings, so it is not by itself a tell.
 
@@ -419,7 +428,7 @@ Ranked by expected effect on a Heat 0 clear with the current sword heuristic. Ef
 - Greatshield facing. The front-block claim is inferred. Confirm before a backstab rule.
 - Theseus's other seven god calls. Zeus is tabulated. The decal name is per god; the damage is not copied here.
 - Chariot ram speed. Recover is 2.0 s. The speed buff is the effect `RamBerserk`; its modifier was not read off the chariot weapon.
-- Confirm `GetAnimationName` and the animation data reads for Alecto's rage loop against the normal-speed clip and `info.windupDiagnostics`.
+- Confirm `GetAnimationName` and the asset fallback for Alecto's rage loop against the normal-speed clip and `info.windupDiagnostics`.
 
 ## Wiki against the scripts
 

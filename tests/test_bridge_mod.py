@@ -1025,21 +1025,41 @@ def test_trap_classification_and_drawn_fuse_lifetime(lua):
     assert 21 not in rows_by_id(obs.breakables)
 
 
-def test_alecto_rage_loop_keeps_start_age_across_its_auxiliary_blast(lua):
+@pytest.mark.parametrize("native_loop", [True, None, "true", False])
+def test_alecto_rage_loop_keeps_start_age_across_its_auxiliary_blast(lua, native_loop):
+    lua.eval("""
+      function(nativeLoop)
+        local baseData = GetBaseDataValue
+        GetBaseDataValue = function(args)
+          if args.Property == "Loop" then return nativeLoop end
+          return baseData(args)
+        end
+        ActiveEnemies[7].ObjectId = 7
+        animationChains.AlectoRageBuild_Start = "AlectoRageBuild_Loop"
+        _worldTime = 12
+        SetAnimation({ DestinationId = 7, Name = "AlectoRageBuild_Start" })
+      end
+    """)(native_loop)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert dict(obs.enemies[1].windup) == {"kind": "pose", "name": "AlectoRageBuild_Start", "ago": 0}
+    assert obs.windupDiagnostics is None
     lua.execute("""
-      local enemy = ActiveEnemies[7]
-      enemy.ObjectId = 7
-      animationChains.AlectoRageBuild_Start = "AlectoRageBuild_Loop"
-      animationLoops.AlectoRageBuild_Loop = true
-      _worldTime = 12
-      SetAnimation({ DestinationId = 7, Name = "AlectoRageBuild_Start" })
       _worldTime = 12.04
-      animationNames[7] = "AlectoRageBuild_Loop"  -- native transition
-      FireEvent(enemy, "HarpyBuildRageBlast", 1, "HarpyBeamAlecto")
+      FireEvent(ActiveEnemies[7], "HarpyBuildRageBlast", 1, "HarpyBeamAlecto")
     """)
-    assert dict(lua.eval("AgentBridge.Snapshot().enemies[1].windup")) == {
-        "kind": "pose", "name": "AlectoRageBuild_Start", "ago": 0.04,
+    assert lua.eval("AgentBridge.Snapshot().enemies[1].windup.ago") == 0.04
+    lua.execute("""
+      _worldTime = 12.22
+      animationNames[7] = "AlectoRageBuild_Loop"  -- native transition
+    """)
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert dict(obs.enemies[1].windup) == {
+        "kind": "pose", "name": "AlectoRageBuild_Start", "ago": 0.22,
     }
+    assert info.windupDiagnostics.loopObserved == 1
+    assert info.windupDiagnostics.loopResolved == (1 if native_loop is True else None)
+    assert info.windupDiagnostics.loopReadFailed == (1 if native_loop in (None, "true") else None)
+    assert info.windupDiagnostics.loopFallback == (None if native_loop is True else 1)
     lua.execute('_worldTime = 12.5; SetAnimation({ Id = 7, Name = "AlectoRageBuild_Loop" })')
     assert lua.eval("AgentBridge.Snapshot().enemies[1].windup.ago") == 0.5
     lua.execute('animationNames[7] = "Passive"')  # the engine can cancel the pose directly
@@ -1140,6 +1160,12 @@ def test_windup_native_read_failure_preserves_hook_cue(lua, read, failure):
     assert obs.enemies[1].windup.name == "AlectoRageBuild_Start"
     assert obs.windupDiagnostics is None
     assert info.windupDiagnostics[f"{read}ReadFailed"] == 1
+    lua.execute("""
+      _worldTime = 0.05
+      FireEvent(ActiveEnemies[7], "HarpyBuildRageBlast", 1, "HarpyBeamAlecto")
+      SetAnimation({ Id = 7, Name = "AlectoRageBuild_Loop" })
+    """)
+    assert lua.eval("AgentBridge.Snapshot().enemies[1].windup.ago") == 0.05
     lua.execute('SetAnimation({ Id = 7, Name = "AlectoRageBuild_End" })')
     assert lua.eval("AgentBridge.Snapshot().enemies[1].windup") is None
 
