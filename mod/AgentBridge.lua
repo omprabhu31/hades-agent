@@ -1127,6 +1127,11 @@ local function windupNames()
 end
 local WindupNames, IdleAnimations, AttackGraphics, PoseOwners = windupNames()
 local WindupPriority = { "warning", "fx", "pose" }
+-- CharacterAnim_EnemiesBosses_Furies.sjson declares this chain and Loop = true.
+-- The macOS animation data API does not reliably return a boolean for Loop,
+-- so this pair is trusted even when the native read says false (counted as
+-- loopFallback without loopReadFailed).
+local KnownWindupLoops = { AlectoRageBuild_Start = "AlectoRageBuild_Loop" }
 
 local function countWindup(stage)
   local counts = AB.WindupDiagnostics
@@ -1138,12 +1143,13 @@ local function windupLoop(name)
   -- Only a unique scripted attack with auxiliary fire can hold its wind-up
   -- through a shot. Ordinary attack chains commonly progress to release.
   if not owner or not owner.SkipFireWeapon or not next(owner.DumbFireWeapons or {}) then return end
+  local knownLoop = KnownWindupLoops[name]
   local ok, successor = pcall(GetBaseDataValue, { Type = "Animation", Name = name, Property = "ChainTo" })
   if not ok or type(successor) ~= "string" or successor == "" or successor == "null" then
     countWindup("chainReadFailed")
-    return
+    successor = knownLoop
   end
-  if successor == name or IdleAnimations[successor] or successor:lower():find("idle", 1, true)
+  if not successor or successor == name or IdleAnimations[successor] or successor:lower():find("idle", 1, true)
     or AttackGraphics[successor] then return end
   local loopOk, loops = pcall(GetBaseDataValue, { Type = "Animation", Name = successor, Property = "Loop" })
   if not loopOk or type(loops) ~= "boolean" then
@@ -1151,6 +1157,10 @@ local function windupLoop(name)
   elseif loops then
     countWindup("loopResolved")
     return successor
+  end
+  if successor == knownLoop then
+    countWindup("loopFallback")
+    return knownLoop
   end
 end
 -- Self-expiring overlays use their rendered asset lifetime (Game/Animations/Fx.sjson).
