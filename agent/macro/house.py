@@ -69,9 +69,28 @@ def _only_screen(obs: dict, name: str) -> bool:
     return obs.get("screen") != "PauseScreen" and list(obs.get("screens") or ()) == [name]
 
 
+def _guard(macro) -> None:
+    """Raise the runner's ObservationStalled if the stream has frozen (handoff 079).
+
+    Taps sent straight to the controller skip the Macro's own check, so they
+    call this first; a macro built without the guard makes it a no-op.
+    """
+    guard = getattr(macro, "_guard_observations", None)
+    if callable(guard):
+        guard()
+
+
 def _safety(macro):
-    """The controller's STOP-file and mouse-override check, if the macro has one."""
-    return getattr(getattr(macro, "c", None), "ensure_safe", None)
+    """The controller's STOP-file and mouse-override check, then the stream
+    freshness guard, so a frozen game pauses the polling wait (handoff 081)
+    instead of timing out and failing or latching the step."""
+    ensure_safe = getattr(getattr(macro, "c", None), "ensure_safe", None)
+
+    def safe() -> None:
+        if ensure_safe is not None:
+            ensure_safe()
+        _guard(macro)
+    return safe
 
 
 def _wait(bridge, map_name: str, condition, timeout: float, *, dialogue_macro=None, safe=None) -> dict | None:
@@ -166,6 +185,7 @@ def gift_nectar(
     amount = _active_character(obs, npc_id)["giftPrompt"]["amount"]
     if not 0 < amount <= before:
         return dict(result, status="no_nectar")
+    _guard(macro)
     macro.c.tap("gift")
 
     after = None
@@ -196,6 +216,7 @@ def _close_rack(macro, bridge, map_name: str) -> dict | None:
         if close:
             macro.click_ui(close["x"], close["y"])
         else:
+            _guard(macro)
             macro.c.tap("escape")  # AwardMenuScripts.lua:155-158 binds Cancel.
     return _wait(bridge, map_name, _world, _UPDATE_TIMEOUT, safe=_safety(macro))
 
