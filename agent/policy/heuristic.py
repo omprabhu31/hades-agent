@@ -563,7 +563,17 @@ class HeuristicPolicy:
         return self.approach_pulse and self._following_approach and self._combat_approach.short_bank_pulse
 
     def reset(self) -> None:
-        self._combat_approach = CombatApproach()
+        self._reset(CombatApproach())
+
+    def retry_room(self) -> None:
+        self._reset(self._combat_approach.fresh_attempt())
+
+    def _reset(self, approach: CombatApproach) -> None:
+        self._combat_approach = approach
+        self._island_progress_visit = None
+        self._island_idle_decisions = 0
+        self._island_route_gain = 0.0
+        self._island_hp = {}
         self._lava_target_context = None
         self._lava_unreachable = {}
         self._following_approach = False
@@ -751,6 +761,27 @@ class HeuristicPolicy:
         return ((self._gap_veto is None or self._gap_veto(move))
                 and (self._ranged_walk_check is None or self._ranged_walk_check(move)))
 
+    def _observe_island_progress(self, obs, position):
+        visit = _room_visit(obs)
+        if self._island_progress_visit != visit or not (obs.get("room") or {}).get("combat"):
+            self._island_progress_visit = None
+            self._island_idle_decisions = 0
+            self._island_route_gain = 0.0
+            self._island_hp.clear()
+            return
+        if position is None or obs.get("screens"):
+            return
+        health = {(enemy.get("id"), enemy.get("name")): enemy["hpFrac"]
+                  for enemy in obs.get("enemies") or () if enemy.get("hpFrac") is not None}
+        damaged = any(hp < self._island_hp.get(key, hp) for key, hp in health.items())
+        self._island_hp = health
+        self._island_route_gain += self._combat_approach.route_progress(position) or 0.0
+        if damaged or self._island_route_gain >= COMBAT_GUARD_STEP:
+            self._island_idle_decisions = 0
+            self._island_route_gain = 0.0
+        elif not self._combat_approach.escalation_holding:
+            self._island_idle_decisions += 1
+
     def _observe_motion(self, obs, position):
         if (not self.infer_stalls or position is None or self._previous_position is None
                 or self._adjacent_room != _room_visit(obs) or not (obs.get("room") or {}).get("combat")
@@ -881,6 +912,7 @@ class HeuristicPolicy:
 
         self._observe_frame(raw_obs)
         position = unit_position(hero)
+        self._observe_island_progress(raw_obs, position)
         self._observe_motion(raw_obs, position)
         self._observe_sidestep(position)
         recovering = self._dash_wait > self.config.dash_cooldown_steps - 3
@@ -915,6 +947,7 @@ class HeuristicPolicy:
             _, grid, (aligned, mirror) = self._combat_approach.terrain_view(raw_obs)
             self._lava_view = LavaView(raw_obs, grid if aligned else None, mirror)
         movement, button, aim = self._choose(raw_obs, hero, hud, position)
+        search_hold = self._following_approach and self._combat_approach.escalation_holding
         if not self._adjacent_turn_move:
             self._adjacent_fuse_move = 0
         if not self._following_approach:
@@ -933,7 +966,8 @@ class HeuristicPolicy:
                 self._orbited = False
         if button != DASH:
             chosen = movement
-            if self._leaving_lava or self._beam_fire_escape or (self._ranged_walk and movement) or self.approach_pulse:
+            if (search_hold or self._leaving_lava or self._beam_fire_escape
+                    or (self._ranged_walk and movement) or self.approach_pulse):
                 self._skirt_trail.clear()
             else:
                 movement = self._keep_off_traps(movement, position, raw_obs)
@@ -947,7 +981,7 @@ class HeuristicPolicy:
         if self._lava_view is not None and not self._leaving_lava:
             movement, button = self._guard_lava(raw_obs, position, movement, button, check_walk)
         splitter_hold = self._splitter_only_guard and not movement and not self.reflex_movement
-        if self._stall_origin is not None and not splitter_hold:
+        if self._stall_origin is not None and not (splitter_hold or search_hold):
             movement, button = self._recover_movement(raw_obs, position, movement, button, aim, check_walk)
             self.reflex_movement = True  # keep the vetted recovery heading through the wrappers
         if movement and self._alecto_close_escape and button in (ATTACK, SPECIAL):
@@ -957,13 +991,12 @@ class HeuristicPolicy:
                 position is not None and any(zone.clearance(position, position) <= _LOB_BLAST_RADIUS / zone.margin
                                              for _, zone, _ in self._lob_zones))):
             button = IDLE
-        # Keep the check for Unstick's cached escape even when navigation is
-        # free to run and the base policy has chosen to hold the safe gap.
-        self._ranged_walk_check = check_walk if splitter_hold else None
+        # Keep the check for Unstick's cached escape when the base policy holds.
+        self._ranged_walk_check = check_walk if not movement and not self.reflex_movement else None
         # Unstick and the live navigator must retain the checked action.
         self.ranged_guard_only = (
             check_walk is not None and not self._ranged_terrain_unknown and not self.reflex_movement
-            and (bool(movement) or not self._splitter_only_guard)
+            and bool(movement) and not self.short_bank_pulse
         )
         self.reflex_movement |= self.ranged_guard_only
         if self._following_approach and not self._combat_approach.no_route:
@@ -1166,6 +1199,8 @@ class HeuristicPolicy:
 
     def note_applied_movement(self, movement: int) -> None:
         """A wrapper (UnstickPolicy) or the env replaced this decision's movement."""
+        if self._following_approach and self.approach_pulse and self._previous_move != movement:
+            self._combat_approach.note_applied_movement(movement)
         self._previous_move = int(movement)
         if self._strafed:
             self._strafe_move = int(movement)  # the strafe's wall check compares the move sent (review)
@@ -2984,7 +3019,8 @@ class HeuristicPolicy:
                 movement = self._step_around_adjacent_fuse(obs, position, target, targets, fuses, aim, wave_reach)
                 if movement:
                     return movement, IDLE, aim
-        if self._stall_origin is None and position is not None and not lava and not self._beam_left:
+        replan = island and self._island_idle_decisions >= navigation.ISLAND_STALL_DECISIONS
+        if (self._stall_origin is None or replan) and position is not None and not lava and not self._beam_left:
             # Check the shot at the planned bank position, where the fuse
             # bearings can differ from those at the current hero position.
             cast_range = config.cast_max if island and cast_ammo and threat not in _CLOSE_THREATS else 0
@@ -3000,12 +3036,22 @@ class HeuristicPolicy:
                                      nearest_units(pose, [row[3] for row in targets]),
                                      aim_sector(math.atan2(-dy, dx)), line_range=cast_range)
 
+            if island:
+                self._island_progress_visit = _room_visit(obs)
             movement = self._combat_approach.move(
                 obs, position, target[3], config.attack_range, can_cast, infer_stalls=self.infer_stalls,
                 cast_range=cast_range, cast_ok=cast_from if cast_range else None, island=island,
-                bank_guard=self.bank_pulse_guard,
+                bank_guard=self.bank_pulse_guard, replan=replan,
             )
+            if self._combat_approach.escalation_started:
+                self._island_idle_decisions = 0
+                self._island_route_gain = 0.0
+                self._stall_origin = None
+                self._motion_trail.clear()
             self._following_approach = True  # retain retry state when the route is unavailable
+            if self._combat_approach.escalation_holding:
+                self.reflex_movement = True  # retain the hold through Unstick
+                return 0, IDLE, aim
             if island and self._combat_approach.no_route:
                 key = target[3].get("id"), target[3].get("name")
                 self._lava_failed_target = unit_position(target[3])
@@ -3018,10 +3064,10 @@ class HeuristicPolicy:
                     return move, button, aim
                 return 0, IDLE, aim
             if movement is not None:
-                # The route already guards the full movement pulse. Keep both
-                # Unstick and live navigation from replacing it with a detour.
-                self.reflex_movement = True
+                # Timed pulses are independently protected by both wrappers.
+                # Keep untimed route movements out of generic detours too.
                 self.approach_pulse = bool(movement)
+                self.reflex_movement = not island or (self.approach_pulse and not self.short_bank_pulse)
                 return movement, IDLE, aim
 
         movement = 0
@@ -3117,8 +3163,15 @@ class HeuristicPolicy:
                                             line_range=self.config.cast_max)))
             if direct and self._adjacent_attack_clear(obs, position, row):
                 return row
-        return next((row for row in candidates if self._combat_approach.following(row[3])),
-                    min(candidates or targets, key=_target_priority))
+        following = next((row for row in targets if self._combat_approach.following(row[3])), None)
+        if following is not None:
+            return following
+        zones, _ = planner.combat_zones(obs)
+        route_zones = frozenset(planner.transform_zones(zones, self._lava_view.mirror))
+        alternatives = [row for row in targets
+                        if not self._combat_approach.escalation_failed_at(position, row[3], route_zones)]
+        eligible = [row for row in alternatives if row in candidates]
+        return min(eligible or alternatives or candidates or targets, key=_target_priority)
 
     def _blocking_lava_pot(self, obs, position, hazards, targets, fuses):
         """Find a safe swing when pots block every otherwise dry step."""

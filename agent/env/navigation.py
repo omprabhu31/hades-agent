@@ -293,19 +293,38 @@ def _sector_towards(origin: tuple[float, float], point: tuple[float, float]) -> 
 COMBAT_WALK_STEP = 50.0  # nominal travel before an observed walking pulse
 COMBAT_PLAN_EXPANSIONS = 384
 ISLAND_PLAN_EXPANSIONS = 1536
+ISLAND_ESCALATION_EXPANSIONS = 1536
 MAX_PENDING_SEARCHES = 4
 MAX_SEARCH_HOLDS = 3
-MAX_ISLAND_SEARCH_HOLDS = 64  # budget for dry exhaustion and the subsequent dash search
+MAX_ISLAND_SEARCH_SLICES = 64  # cumulative pending slices per enemy in a room visit
+MAX_ISLAND_ESCALATION_SLICES = 128  # per escalation, including frontier restarts
+# A blocking zone counts as still present while a visible zone of similar size
+# lies this close to it: a lit fuse drifting a fraction of a unit must not
+# reopen an exhausted search (review of a37eb0d).
+ESCALATION_ZONE_MATCH = 60.0
+# Escalation holds are charged per slice when spent, cancelled escalations
+# included, and survive same-room retries (review of d46158d). Once spent,
+# ordinary island planning keeps its own allowance.
+MAX_TARGET_ESCALATION_SLICES = 192  # per target and room visit
+MAX_VISIT_ESCALATION_SLICES = 320   # all targets in one room visit
+ISLAND_STALL_DECISIONS = 48
 MAX_BANK_APPROACH_DECISIONS = 24
 MAX_FAILED_SEARCHES = 32
-# A failed or capped island search is not restarted for the same enemy until
-# the hero has moved this far from where it failed. Exact-coordinate failure
-# keys missed any drift, so a capped search restarted every 64 decisions and
-# the hero stood idle on 197 of 200 (Grok review of 1fd2e82). The record
-# also lapses when the enemy moves as far, the strike range grows (cast
-# ammo returns) or a hazard zone present at the failure clears, since each
-# can open a route (Antigravity review of 4b9e7ff).
+# Changes large enough to invalidate an ordinary search or failure record.
+# These do not replenish the per-visit slice budget.
 ISLAND_RETRY_DISTANCE = 150.0
+
+
+def _zone_present(zone, zones) -> bool:
+    """True while a visible zone of similar size remains near a recorded one."""
+    if zone in zones:
+        return True
+    x, y, size = zone[:3]
+    # Hazard radii are fixed per kind, so a match needs the same tuple shape and
+    # size: a smashed pot must not be matched by a nearby plate or lane (review).
+    return any(len(other) == len(zone) and abs(other[2] - size) <= 1.0
+               and math.hypot(other[0] - x, other[1] - y) <= ESCALATION_ZONE_MATCH
+               for other in zones)
 
 
 class CombatApproach:
@@ -315,14 +334,21 @@ class CombatApproach:
         self._view = None
         self.no_route = False
         self.short_bank_pulse = False
+        self.escalation_started = False
+        self.escalation_holding = False
         self._failure_context = None
         self._failed_plans = {}
         self._pending_plans = {}
         self._search_holds = 0
-        self._island_holds = 0
+        self._island_visit = None
+        self._island_pending = False
         self._island_failures = {}
         self._island_hold_counts = {}
         self._island_attempt = None
+        self._escalation = None
+        self._escalation_slices = 0
+        self._failed_escalations = {}
+        self._escalation_spent = {}
         self._bank_attempts = {}
         self._escape_key = None
         self._escape_failed = set()
@@ -335,13 +361,43 @@ class CombatApproach:
         self._trail = deque(maxlen=8)
         self._stalls = 0
 
+    def fresh_attempt(self):
+        """Reset steering after an episode ends, keeping this visit's search budget."""
+        approach = CombatApproach()
+        approach._island_visit = self._island_visit
+        approach._island_hold_counts.update(self._island_hold_counts)
+        approach._failed_escalations = {key: poses.copy() for key, poses in self._failed_escalations.items()}
+        approach._escalation_spent.update(self._escalation_spent)
+        return approach
+
+    def escalation_failed_at(self, position, enemy, zones):
+        key = enemy.get("id"), enemy.get("name")
+        failures = self._failed_escalations.get(key, ())
+        return any(math.dist(position, pose) < COMBAT_GUARD_STEP
+                   and all(_zone_present(zone, zones) for zone in blocked_by)
+                   for pose, blocked_by in failures)
+
+    def _escalation_allowed(self, enemy_key) -> bool:
+        return (self._escalation_spent.get(enemy_key, 0) < MAX_TARGET_ESCALATION_SLICES
+                and sum(self._escalation_spent.values()) < MAX_VISIT_ESCALATION_SLICES)
+
+    def _end_escalation(self, *, failed_in=None):
+        if self._escalation is not None:
+            key, pose = self._escalation
+            if failed_in is not None:
+                # Removing a visible obstacle can reopen a failed search.
+                failure = pose, frozenset(failed_in)
+                self._failed_escalations.setdefault(key, []).append(failure)
+            self._pending_plans.pop(key, None)
+            self._escalation = None
+            self._escalation_slices = 0
+
     def interrupt(self) -> None:
-        # A reflex invalidates steering history. The next approach checks
-        # whether the search still fits the pose. Keep the cumulative hold
-        # and bank budgets across interruptions and target switches.
-        if self._island_holds:
-            self._pending_plans.clear()
-            self._island_holds = 0
+        # Recheck steering after a reflex. A pending search can still join
+        # from the new pose and keeps its cumulative slice budget.
+        self._island_pending = False
+        self.escalation_holding = False
+        self._end_escalation()
         self._island_attempt = None
         self._route_key = None
         self._legs = ()
@@ -358,6 +414,11 @@ class CombatApproach:
     def terrain_view(self, obs):
         room = obs.get("room") or {}
         visit = room.get("name"), room.get("depth")
+        if visit != self._island_visit:
+            self._island_visit = visit
+            self._island_hold_counts.clear()
+            self._failed_escalations.clear()
+            self._escalation_spent.clear()
         grid = planner.load(visit[0])
         if grid is None or not grid.cells:
             self._view = None
@@ -367,9 +428,12 @@ class CombatApproach:
         self._view = visit, grid, alignment
         return self._view
 
-    def move(self, obs, position, enemy, attack_range, can_cast, *, infer_stalls, cast_range=0, cast_ok=None, island=False, bank_guard=None):
+    def move(self, obs, position, enemy, attack_range, can_cast, *, infer_stalls,
+             cast_range=0, cast_ok=None, island=False, bank_guard=None, replan=False):
         self.no_route = False
         self.short_bank_pulse = False
+        self.escalation_started = False
+        self.escalation_holding = False
         self._island_attempt = None
         room = obs.get("room") or {}
         target = (enemy["x"], enemy["y"])
@@ -387,6 +451,7 @@ class CombatApproach:
         enemy_key = enemy.get("id"), enemy.get("name")
         failure_context = route_context, enemy_key, island
         if self._failure_context != failure_context:
+            self._end_escalation()
             if self._failure_context is None or self._failure_context[0] != route_context:
                 # The ordinary hold allowance spans target switches within a room:
                 # two enemies trading places as the nearest reset it every
@@ -394,12 +459,17 @@ class CombatApproach:
                 # resets on a found route or a new room only.
                 self._search_holds = 0
                 self._island_failures.clear()
-                self._island_hold_counts.clear()
                 self._bank_attempts.clear()
-            self._island_holds = 0
+                self._pending_plans.clear()
+            self._island_pending = False
             self._failure_context = failure_context
             self._failed_plans.clear()
-            self._pending_plans.clear()
+            if island:
+                self._stalls = 0
+                self._last_move = self._paused_stride = None
+                self._trail.clear()
+            else:
+                self._pending_plans.clear()
             self._retry = 0
         if self._route_key is not None and self._route_key[0] != route_context:
             self.interrupt()
@@ -409,6 +479,9 @@ class CombatApproach:
         inside = tuple(sorted(zone for zone in planner.transform_zones(hazards, mirror)
                               if planner.zone_gap(zone, start, start) <= zone[2]))
         inside_zone = bool(inside)
+        if inside_zone and self._escalation is not None and self._island_pending:
+            self._end_escalation()
+            self._island_pending = False
         escape_key = route_context if inside else None
         if self._escape_key != escape_key:
             self._escape_key = escape_key
@@ -438,14 +511,34 @@ class CombatApproach:
                     or (zones != old_zones and any(
                         not grid.zones_clear(a, b, zones, escape=i == 0, tight=True)
                         for i, (a, b) in enumerate(zip(points, points[1:]))))):
-                self._legs = ()
+                # Changed conditions invalidate the plan without showing a stall.
+                self.interrupt()
+                self._bank_attempts.pop(enemy_key, None)
         self._route_key = route_key
         if (not self._legs and not inside_zone and grid.walk_clear(start, goal)
                 and grid.zones_clear(start, goal, zones, escape=True, tight=True)):
             self.interrupt()
             return None
+        escalating = self._escalation is not None
         if island and not inside_zone:
             self._island_attempt = enemy_key, (start, goal, strike_range, zones)
+            if replan and escalating and enemy_key not in self._pending_plans:
+                # This route has had a full stall window without useful progress.
+                self._end_escalation(failed_in=zones)
+                self._legs = ()
+                escalating = False
+            if not escalating and self.escalation_failed_at(position, enemy, frozenset(zones)):
+                return self._fallback()
+            if replan and not escalating and self._escalation_allowed(enemy_key):
+                self._pending_plans.pop(enemy_key, None)
+                self._bank_attempts.pop(enemy_key, None)
+                self._legs = ()
+                self._last_move = self._paused_stride = None
+                self._trail.clear()
+                self._stalls = self._retry = 0
+                self._escalation = enemy_key, position
+                escalating = True
+                self.escalation_started = True
         if self._retry and not inside_zone:
             self._retry -= 1
             return None
@@ -462,7 +555,7 @@ class CombatApproach:
         if inside_zone and (self._escape_exhausted or len(self._escape_failed) >= STALLS_TO_PLAN):
             self._escape_exhausted = True
             return self._fallback()
-        if self._stalls >= STALLS_TO_PLAN and not inside_zone:
+        if self._stalls >= STALLS_TO_PLAN and not inside_zone and not self._island_pending:
             return self._fallback()
 
         launch_radius = 2 * COMBAT_GUARD_STEP if island else planner.DASH_RADIUS
@@ -484,6 +577,10 @@ class CombatApproach:
                 if leg.takeoff is not None:
                     self._bank_attempts.pop(enemy_key, None)
                 self._legs = self._legs[1:]
+            if not self._legs and escalating:
+                # The endpoint was reached within the waypoint tolerance.
+                # If the hero still cannot attack, try a different approach.
+                return self._fallback()
             if self._legs:
                 waypoint = self._legs[0].takeoff or self._legs[0].point
                 # A fixed pulse can lose sight of a nearby waypoint at a
@@ -518,21 +615,23 @@ class CombatApproach:
             destination = pending[1][1] if pending else goal
             search_context = reach, planner.search_zones(root_cell, planner.cell_at(*destination), reach, zones)
             if (pending is None or pending[0] != search_context or pending[3] != reverse
-                    or (island and math.dist(destination, goal) >= ISLAND_RETRY_DISTANCE)
+                    or (island and not escalating and math.dist(destination, goal) >= ISLAND_RETRY_DISTANCE)
                     or max(abs(a - b) for a, b in zip(start_cell, root_cell)) >= planner.SEARCH_PAD):
                 search_context = reach, planner.search_zones(start_cell, planner.cell_at(*goal), reach, zones)
                 # Exact-edge and raster-only searches have separate failure keys.
                 failure_key = start, goal, search_context, bool(zones)
                 failed = self._island_failures.get(enemy_key) if island else None
-                if failure_key in self._failed_plans or (
+                capped = island and self._island_hold_counts.get(enemy_key, 0) >= MAX_ISLAND_SEARCH_SLICES
+                if not escalating and (capped or failure_key in self._failed_plans or (
                         failed is not None and math.dist(start, failed[0]) < ISLAND_RETRY_DISTANCE
                         and math.dist(goal, failed[1]) < ISLAND_RETRY_DISTANCE
-                        and strike_range <= failed[2] and set(failed[3]) <= set(zones)):
+                        and strike_range <= failed[2] and set(failed[3]) <= set(zones))):
+                    self._pending_plans.pop(plan_key, None)
+                    self._island_pending = False
                     self._island_attempt = None
                     self.no_route = True
                     return None
                 if failed is not None:
-                    self._island_hold_counts.pop(enemy_key, None)
                     del self._island_failures[enemy_key]
                 self._pending_plans.pop(plan_key, None)
                 if len(self._pending_plans) == MAX_PENDING_SEARCHES:
@@ -541,6 +640,9 @@ class CombatApproach:
                 if cast_ok is not None:
                     options["goal_ok"] = goal_ok
                 budget = ISLAND_PLAN_EXPANSIONS if island else COMBAT_PLAN_EXPANSIONS
+                if escalating:
+                    budget = ISLAND_ESCALATION_EXPANSIONS
+                    options["split_crossing"] = True
                 search = grid.combat_search(start, goal, reach, zones, budget, **options)
                 pending = self._pending_plans[plan_key] = search_context, failure_key, search, reverse
                 legs = next(search)
@@ -548,23 +650,46 @@ class CombatApproach:
                 legs = pending[2].send(start)
             _, failure_key, _, _ = pending
             origin, destination = failure_key[:2]
+            if escalating:
+                self._escalation_slices += 1
+                self._escalation_spent[enemy_key] = self._escalation_spent.get(enemy_key, 0) + 1
+                if legs is planner.SEARCH_PENDING:
+                    if not self._escalation_allowed(enemy_key):
+                        # The visit budget ran out mid-search: that says nothing
+                        # about the route. Hand the frontier to the ordinary
+                        # sliced search and its own allowance (review of 96317ee).
+                        self._escalation = None
+                        self._escalation_slices = 0
+                        self.escalation_holding = False
+                    elif self._escalation_slices < MAX_ISLAND_ESCALATION_SLICES:
+                        # Keep the frontier and release movement until the next slice.
+                        self._island_pending = self.escalation_holding = True
+                        self._paused_stride = stride
+                        return 0
+                    else:
+                        legs = None
             if legs is planner.SEARCH_PENDING:
                 if island:
                     holds = self._island_hold_counts.get(enemy_key, 0)
-                    if holds >= MAX_ISLAND_SEARCH_HOLDS:
+                    if holds >= MAX_ISLAND_SEARCH_SLICES:
                         legs = None  # defer this target just as for an exhausted search
                     else:
                         self._island_hold_counts[enemy_key] = holds + 1
-                        self._island_holds += 1
+                        self._island_pending = True
                 elif self._search_holds < MAX_SEARCH_HOLDS:
                     self._search_holds += 1
                 else:
                     return None
                 if legs is planner.SEARCH_PENDING:
-                    self._paused_stride = stride
-                    return 0
-            del self._pending_plans[plan_key]
-            self._island_holds = 0
+                    if not island:
+                        self._paused_stride = stride
+                        return 0
+                    # Steering below may close the distance while this search
+                    # is pending. Never walk across a gap without a certified leg.
+                    self._stalls = 0
+            if legs is not planner.SEARCH_PENDING:
+                del self._pending_plans[plan_key]
+                self._island_pending = False
             if legs is None:
                 if island:
                     return self._fallback()
@@ -577,19 +702,21 @@ class CombatApproach:
                         del self._failed_plans[next(iter(self._failed_plans))]
                     self._failed_plans[failure_key] = None
                 return None
-            if not legs or (cast_ok is not None and not goal_ok(legs[-1].point)) or (goal != destination and (
-                    math.dist(legs[-1].point, goal) > strike_range
-                    or not grid.attack_clear(legs[-1].point, goal))):
-                return self._fallback() if island else None
-            if (reverse or start != origin) and not can_join(legs[0].takeoff or legs[0].point):
-                if reverse or not can_join(origin):
+            if legs is not planner.SEARCH_PENDING:
+                if not legs:
                     return self._fallback() if island else None
-                legs = [planner.Leg(origin), *legs]
-            self._legs = legs
-            self._search_holds = 0
-            self._island_failures.pop(enemy_key, None)
-            self._island_hold_counts.pop(enemy_key, None)
-            self._pending_plans.clear()
+                if ((cast_ok is not None and not goal_ok(legs[-1].point))
+                        or (goal != destination and (math.dist(legs[-1].point, goal) > strike_range
+                                                    or not grid.attack_clear(legs[-1].point, goal)))):
+                    return self._fallback(failed=False) if island else None
+                if (reverse or start != origin) and not can_join(legs[0].takeoff or legs[0].point):
+                    if reverse or not can_join(origin):
+                        return self._fallback() if island else None
+                    legs = [planner.Leg(origin), *legs]
+                self._legs = legs
+                self._search_holds = 0
+                self._island_failures.pop(enemy_key, None)
+                self._stalls = 0
 
         directions = tuple(combat_direction(sector) for sector in range(AIM_SECTORS))
         if mirror is not None:
@@ -613,7 +740,8 @@ class CombatApproach:
                             point, end, zones, escape=True, tight=True)):
                     yield nominal, sector
 
-        steps = list(safe_steps(start))
+        walk_guard = bank_guard if bank_view is not None and bank_guard else COMBAT_GUARD_STEP
+        steps = list(safe_steps(start, walk_guard))
 
         if inside_zone:
             if not steps:
@@ -622,6 +750,14 @@ class CombatApproach:
             _, sector = max(steps, key=lambda step: min(
                 planner.zone_gap(zone, step[0], step[0]) - zone[2] for zone in inside))
             return sector + 1
+
+        if not self._legs and self._island_pending:
+            nearest = min(((math.dist(end, destination), sector) for end, sector in steps), default=None)
+            if nearest and nearest[0] < math.dist(start, destination) - STALL_UNITS:
+                self.short_bank_pulse = bank_guard is not None
+                return nearest[1] + 1
+            self._paused_stride = stride
+            return 0
 
         # A full walk pulse can overshoot the bank. Try the first crossing
         # from the actual pose, even if nearby walk waypoints remain.
@@ -708,7 +844,7 @@ class CombatApproach:
             return any(math.dist(point, seen) < STALL_UNITS for seen in trail)
 
         dead_end = narrow and not any(_sector_gap(sector, following) != AIM_SECTORS // 2
-                                      for _, following in safe_steps(nominal))
+                                      for _, following in safe_steps(nominal, walk_guard))
         waypoint_blocked = not grid.terrain_step_clear(start, waypoint)
         if (waypoint_blocked or dead_end or revisits(nominal) or sector == reverse
                 or gap >= math.dist(start, waypoint) - 1e-6):
@@ -718,7 +854,7 @@ class CombatApproach:
             continuation = min(
                 ((revisits(end), revisits(end2), math.dist(end2, waypoint), math.dist(end, waypoint), candidate)
                  for end, candidate in steps if candidate != reverse
-                 for end2, following in safe_steps(end)
+                 for end2, following in safe_steps(end, walk_guard)
                  if _sector_gap(candidate, following) != AIM_SECTORS // 2),
                 default=None,
             )
@@ -731,6 +867,7 @@ class CombatApproach:
                 if not narrow or sector != reverse or len(steps) != 1 or visits >= 2:
                     return self._fallback()
         self._legs = self._legs[skip:]
+        self.short_bank_pulse = bank_view is not None and bank_guard is not None
         return sector + 1
 
     @staticmethod
@@ -760,10 +897,18 @@ class CombatApproach:
         if movement:
             self._trail.append(position)
 
-    def route_progress(self, position, enemy):
+    def note_applied_movement(self, movement):
+        """A pulse vetoed at input time is not evidence of a blocked route."""
+        if self._last_move is not None:
+            position, _ = self._last_move
+            self._last_move = (position, movement - 1) if movement else None
+            if not movement:
+                self._trail.pop()
+
+    def route_progress(self, position, enemy=None):
         """Distance gained along the route that issued the previous pulse."""
         if (not self._legs or self._last_move is None or self._route_key is None
-                or self._route_key[1] != (enemy.get("id"), enemy.get("name"))):
+                or (enemy is not None and self._route_key[1] != (enemy.get("id"), enemy.get("name")))):
             return None
         _, _, mirror = self._route_key[0]
         first = self._legs[0]
@@ -777,15 +922,17 @@ class CombatApproach:
     def following(self, enemy):
         # Keep an island search selected while it is pending so nearby
         # enemies swapping priority cannot restart the search every decision.
-        return bool(self._route_key and (self._legs or self._island_holds)
+        return bool(self._route_key and (self._legs or self._island_pending)
                     and self._route_key[1] == (enemy.get("id"), enemy.get("name")))
 
-    def _fallback(self):
+    def _fallback(self, *, failed=True):
         if self._island_attempt is not None:
             enemy_key, failure = self._island_attempt
-            self._island_failures[enemy_key] = failure
+            self._end_escalation(failed_in=failure[3] if failed else None)
+            if failed:
+                self._island_failures[enemy_key] = failure
             self._pending_plans.pop(enemy_key, None)
-            self._island_holds = 0
+            self._island_pending = False
             self._bank_attempts.pop(enemy_key, None)
             self.no_route = True
         self._legs = ()

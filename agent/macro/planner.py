@@ -701,8 +701,14 @@ class RoomGrid:
                     break
         return legs
 
-    def combat_search(self, start, target, radius, zones, expansion_budget, *, reverse=False, goal_ok=None):
-        """Yield after each slice. A reverse search accepts the latest hero position via send()."""
+    def combat_search(self, start, target, radius, zones, expansion_budget, *, reverse=False, goal_ok=None,
+                      split_crossing=False):
+        """Yield after each slice, or use math.inf to search to completion.
+
+        A reverse search accepts the latest hero position via send().
+        Split the crossing phase when the caller needs a strict per-slice
+        expansion bound across both searches.
+        """
         options = dict(allow_dash=False, approach=True, door=False, tight=True,
                        expansion_budget=expansion_budget, goal_ok=goal_ok)
         dry = self._plan(start, target, radius, zones, narrow=bool(zones), reverse=reverse, **options)
@@ -715,6 +721,10 @@ class RoomGrid:
                     yield legs
                     if legs is not SEARCH_PENDING:
                         return
+            if split_crossing:
+                # Keep the final dry expansions and the first crossing slice
+                # on separate decisions.
+                yield SEARCH_PENDING
             yield from self._plan(start, target, radius, zones, crossing="dash", **options)
 
         return search()
@@ -992,7 +1002,7 @@ class RoomGrid:
         if entries or not free(start_cell):
             prefix, points = points[:1], points[1:]
             start = prefix[0].point
-        checks = COMBAT_SHORTCUT_CHECKS if combat else None
+        checks = COMBAT_SHORTCUT_CHECKS if combat and math.isfinite(expansion_budget) else None
         yield from _simplify(start, points, clear, checks=checks, prefix=prefix)
 
     def _combat_route(self, start, start_cell, target_cell, goals, zones, free,
@@ -1042,9 +1052,9 @@ class RoomGrid:
             entries = tuple(joinable(hero))
             entry_cells = set(entries)
             joined = next((cell for cell in entries if cell in explored), None)
-            for _ in range(expansion_budget):
-                if joined is not None or not queue:
-                    break
+            work = 0
+            while joined is None and queue and work < expansion_budget:
+                work += 1
                 _, cost, cell = heappop(queue)
                 if cost != costs[cell]:
                     continue
@@ -1091,7 +1101,8 @@ class RoomGrid:
         if cell_at(*hero) != cell_at(*points[0].point):
             prefix, points = points[:1], points[1:]
             hero = prefix[0].point
-        yield from _simplify(hero, points, clear, checks=COMBAT_SHORTCUT_CHECKS, prefix=prefix)
+        checks = COMBAT_SHORTCUT_CHECKS if math.isfinite(expansion_budget) else None
+        yield from _simplify(hero, points, clear, checks=checks, prefix=prefix)
 
 
 def simplify(start, legs, clear):

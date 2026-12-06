@@ -211,7 +211,7 @@ def test_reachable_lava_target_prefers_available_cast_with_off_line_fuse(monkeyp
 def test_island_search_budget_survives_interrupt_and_is_independent_per_target(monkeypatch):
     grid = island_grid()
     monkeypatch.setattr(planner, "load", lambda room: grid)
-    monkeypatch.setattr(navigation, "MAX_ISLAND_SEARCH_HOLDS", 1)
+    monkeypatch.setattr(navigation, "MAX_ISLAND_SEARCH_SLICES", 1)
     obs = island_observation(-100, [spread_shot(1, 425), spread_shot(2, 450)])
 
     def pending(*args, **kwargs):
@@ -225,10 +225,10 @@ def test_island_search_budget_survives_interrupt_and_is_independent_per_target(m
         return approach.move(obs, (-100, 12.5), enemy, 240, False, infer_stalls=False, island=True)
 
     first, second = obs["enemies"]
-    assert move(first) == 0
+    assert move(first) == 1
     approach.interrupt()
     assert move(first) is None and approach.no_route
-    assert move(second) == 0
+    assert move(second) == 1
     assert move(second) is None and approach.no_route
 
 
@@ -292,7 +292,7 @@ def test_capped_island_search_is_not_restarted_while_enemy_drifts(monkeypatch):
     # capped search restarted on any drift and the hero idled in 64-step blocks.
     grid = island_grid()
     monkeypatch.setattr(planner, "load", lambda room: grid)
-    monkeypatch.setattr(navigation, "MAX_ISLAND_SEARCH_HOLDS", 4)
+    monkeypatch.setattr(navigation, "MAX_ISLAND_SEARCH_SLICES", 4)
     searches = []
 
     def pending(*args, **kwargs):
@@ -306,15 +306,15 @@ def test_capped_island_search_is_not_restarted_while_enemy_drifts(monkeypatch):
     obs = island_observation(-100, [enemy])
     idle = 0
     for step in range(200):
-        enemy["y"] = 12.5 + 0.1 * step
+        enemy["y"] = 12.5 + (step % 4) * 160
         result = approach.move(obs, (-100, 12.5), enemy, 240, False, infer_stalls=False, island=True)
         idle += result == 0
-    assert len(searches) == 1
-    assert idle <= navigation.MAX_ISLAND_SEARCH_HOLDS
-    # Moving well away from the failed pose allows one fresh search.
+    assert len(searches) == navigation.MAX_ISLAND_SEARCH_SLICES
+    assert idle <= navigation.MAX_ISLAND_SEARCH_SLICES
+    # A changed pose still cannot replenish this visit's slice budget.
     obs["hero"]["x"] = -100 - navigation.ISLAND_RETRY_DISTANCE - 1
     approach.move(obs, (obs["hero"]["x"], 12.5), enemy, 240, False, infer_stalls=False, island=True)
-    assert len(searches) == 2
+    assert len(searches) == navigation.MAX_ISLAND_SEARCH_SLICES
 
 
 def test_island_failure_record_lapses_when_reachability_can_change(monkeypatch):
@@ -322,24 +322,18 @@ def test_island_failure_record_lapses_when_reachability_can_change(monkeypatch):
     # relocated enemy must allow a fresh search near the failed pose.
     grid = island_grid()
     monkeypatch.setattr(planner, "load", lambda room: grid)
-    monkeypatch.setattr(navigation, "MAX_ISLAND_SEARCH_HOLDS", 1)
     searches = []
 
-    def pending(*args, **kwargs):
+    def fail(*args, **kwargs):
         searches.append(args)
-        while True:
-            yield planner.SEARCH_PENDING
+        yield None
 
-    monkeypatch.setattr(grid, "combat_search", pending)
+    monkeypatch.setattr(grid, "combat_search", fail)
     enemy = spread_shot(1, 425)
     obs = island_observation(-100, [enemy])
 
-    def exhaust(approach, **kwargs):
-        while approach.move(obs, (-100, 12.5), enemy, 240, False, infer_stalls=False, island=True, **kwargs) == 0:
-            pass
-
     approach = navigation.CombatApproach()
-    exhaust(approach)
+    assert approach.move(obs, (-100, 12.5), enemy, 240, False, infer_stalls=False, island=True) is None
     count = len(searches)
     approach.move(obs, (-100, 12.5), enemy, 240, False, infer_stalls=False, island=True)
     assert len(searches) == count  # suppressed at the same pose
@@ -348,7 +342,7 @@ def test_island_failure_record_lapses_when_reachability_can_change(monkeypatch):
     assert len(searches) == count + 1  # cast ammo back: longer reach
 
     approach = navigation.CombatApproach()
-    exhaust(approach)
+    assert approach.move(obs, (-100, 12.5), enemy, 240, False, infer_stalls=False, island=True) is None
     count = len(searches)
     enemy["x"] = 425 - navigation.ISLAND_RETRY_DISTANCE - 1
     approach.move(obs, (-100, 12.5), enemy, 240, False, infer_stalls=False, island=True)
@@ -360,15 +354,13 @@ def test_island_failure_record_lapses_when_a_recorded_hazard_clears(monkeypatch)
     # search at the failed pose; an added pot must not.
     grid = island_grid()
     monkeypatch.setattr(planner, "load", lambda room: grid)
-    monkeypatch.setattr(navigation, "MAX_ISLAND_SEARCH_HOLDS", 1)
     searches = []
 
-    def pending(*args, **kwargs):
+    def fail(*args, **kwargs):
         searches.append(args)
-        while True:
-            yield planner.SEARCH_PENDING
+        yield None
 
-    monkeypatch.setattr(grid, "combat_search", pending)
+    monkeypatch.setattr(grid, "combat_search", fail)
     enemy = spread_shot(1, 425)
     pot = {"id": 7, "name": "BreakablePot", "x": 60, "y": 12.5}
     obs = island_observation(-100, [enemy], breakables=[pot])
@@ -377,8 +369,7 @@ def test_island_failure_record_lapses_when_a_recorded_hazard_clears(monkeypatch)
     def move():
         return approach.move(obs, (-100, 12.5), enemy, 240, False, infer_stalls=False, island=True)
 
-    while move() == 0:
-        pass
+    assert move() is None
     assert approach._island_failures[(1, "SpreadShotUnit")][3], "the pot should be a recorded zone"
     count = len(searches)
     obs["breakables"] = [pot, {"id": 8, "name": "BreakablePot", "x": 120, "y": 12.5}]
