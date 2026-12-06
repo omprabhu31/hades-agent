@@ -1,5 +1,5 @@
 # 077: A refused door press idles the hero for 15 s (live070d A_Combat03)
-Status: OPEN
+Status: DONE (merged; Antigravity and Grok APPROVE at 74a7bae). Lead fix on merge: an interruption pause shifts first_door_refusal (Antigravity P3, no dedicated test). P3 open: the flank-point fallback walks with walk_to before the planner. Needs live confirmation.
 Owner: Codex
 
 ## Goal

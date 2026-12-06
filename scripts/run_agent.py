@@ -605,10 +605,13 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     (first_door_refusal is None or time.monotonic() - first_door_refusal >= DOOR_REFUSAL_STOP_S))
 
         def pause_for_override(error, **context):
-            nonlocal deadline, stall_since
+            nonlocal deadline, stall_since, first_door_refusal
             seconds = pause.wait(error, **context)
             deadline += seconds
             stall_since += seconds
+            if first_door_refusal is not None:
+                # A pause is not time spent on the door (Antigravity review of 74a7bae).
+                first_door_refusal += seconds
 
         while True:
             try:
