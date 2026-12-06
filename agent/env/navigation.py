@@ -302,7 +302,11 @@ MAX_ISLAND_ESCALATION_SLICES = 128  # per escalation, including frontier restart
 # lies this close to it: a lit fuse drifting a fraction of a unit must not
 # reopen an exhausted search (review of a37eb0d).
 ESCALATION_ZONE_MATCH = 60.0
-MAX_ISLAND_ESCALATIONS = 4  # per target and room visit, whatever the zones do
+# Escalation holds are charged per slice when spent, cancelled escalations
+# included, and survive same-room retries (review of d46158d). Once spent,
+# ordinary island planning keeps its own allowance.
+MAX_TARGET_ESCALATION_SLICES = 192  # per target and room visit
+MAX_VISIT_ESCALATION_SLICES = 320   # all targets in one room visit
 ISLAND_STALL_DECISIONS = 48
 MAX_BANK_APPROACH_DECISIONS = 24
 MAX_FAILED_SEARCHES = 32
@@ -342,6 +346,7 @@ class CombatApproach:
         self._escalation = None
         self._escalation_slices = 0
         self._failed_escalations = {}
+        self._escalation_spent = {}
         self._bank_attempts = {}
         self._escape_key = None
         self._escape_failed = set()
@@ -360,16 +365,19 @@ class CombatApproach:
         approach._island_visit = self._island_visit
         approach._island_hold_counts.update(self._island_hold_counts)
         approach._failed_escalations = {key: poses.copy() for key, poses in self._failed_escalations.items()}
+        approach._escalation_spent.update(self._escalation_spent)
         return approach
 
     def escalation_failed_at(self, position, enemy, zones):
         key = enemy.get("id"), enemy.get("name")
         failures = self._failed_escalations.get(key, ())
-        if len(failures) >= MAX_ISLAND_ESCALATIONS:
-            return True
         return any(math.dist(position, pose) < COMBAT_GUARD_STEP
                    and all(_zone_present(zone, zones) for zone in blocked_by)
                    for pose, blocked_by in failures)
+
+    def _escalation_allowed(self, enemy_key) -> bool:
+        return (self._escalation_spent.get(enemy_key, 0) < MAX_TARGET_ESCALATION_SLICES
+                and sum(self._escalation_spent.values()) < MAX_VISIT_ESCALATION_SLICES)
 
     def _end_escalation(self, *, failed_in=None):
         if self._escalation is not None:
@@ -408,6 +416,7 @@ class CombatApproach:
             self._island_visit = visit
             self._island_hold_counts.clear()
             self._failed_escalations.clear()
+            self._escalation_spent.clear()
         grid = planner.load(visit[0])
         if grid is None or not grid.cells:
             self._view = None
@@ -518,7 +527,7 @@ class CombatApproach:
                 escalating = False
             if not escalating and self.escalation_failed_at(position, enemy, frozenset(zones)):
                 return self._fallback()
-            if replan and not escalating:
+            if replan and not escalating and self._escalation_allowed(enemy_key):
                 self._pending_plans.pop(enemy_key, None)
                 self._bank_attempts.pop(enemy_key, None)
                 self._legs = ()
@@ -641,8 +650,9 @@ class CombatApproach:
             origin, destination = failure_key[:2]
             if escalating:
                 self._escalation_slices += 1
+                self._escalation_spent[enemy_key] = self._escalation_spent.get(enemy_key, 0) + 1
                 if legs is planner.SEARCH_PENDING:
-                    if self._escalation_slices < MAX_ISLAND_ESCALATION_SLICES:
+                    if self._escalation_slices < MAX_ISLAND_ESCALATION_SLICES and self._escalation_allowed(enemy_key):
                         # Keep the frontier and release movement until the next slice.
                         self._island_pending = self.escalation_holding = True
                         self._paused_stride = stride

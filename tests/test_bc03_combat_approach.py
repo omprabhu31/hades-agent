@@ -672,11 +672,18 @@ def test_escalation_failure_survives_a_drifting_zone_but_not_a_cleared_one():
     assert not approach.escalation_failed_at((0.0, 0.0), enemy, frozenset({fuse, (600.0, 200.0, 55.0)}))
 
 
-def test_escalations_per_target_are_capped_for_the_visit():
+
+def test_spent_escalation_budget_blocks_new_escalations_only():
     approach = navigation.CombatApproach()
-    enemy = {"id": 7, "name": "BloodlessNaked"}
-    failures = [((1000.0 * i, 0.0), frozenset()) for i in range(navigation.MAX_ISLAND_ESCALATIONS)]
-    approach._failed_escalations[(7, "BloodlessNaked")] = failures
-    # Far from every recorded pose and with no zones, the cap still holds.
-    assert approach.escalation_failed_at((-5000.0, 0.0), enemy, frozenset())
-    assert approach.fresh_attempt().escalation_failed_at((-5000.0, 0.0), enemy, frozenset())
+    key = 7, "BloodlessNaked"
+    other = 8, "BloodlessNaked"
+    assert approach._escalation_allowed(key)
+    approach._escalation_spent[key] = navigation.MAX_TARGET_ESCALATION_SLICES
+    assert not approach._escalation_allowed(key)
+    assert approach._escalation_allowed(other)
+    # Same-room retries keep the charge, cancelled escalations included.
+    assert not approach.fresh_attempt()._escalation_allowed(key)
+    # The cap gates escalation only: a cleared blockage is not a recorded failure.
+    assert not approach.escalation_failed_at((0.0, 0.0), {"id": 7, "name": "BloodlessNaked"}, frozenset())
+    approach._escalation_spent[other] = navigation.MAX_VISIT_ESCALATION_SLICES
+    assert not approach._escalation_allowed((9, "BloodlessNaked"))
