@@ -1,5 +1,5 @@
 # 088: Tests for the 079 stall guards and 082 boat refusals (tests only)
-Status: OPEN
+Status: DONE (merged; Grok and Claude APPROVE at e1d2ad8; no defects found). P3 open: tests/test_macro_stall_guards.py imports helpers from other test modules, which needs pytest's default import mode (move shared fakes to a helper module if that changes).
 Owner: Codex
 
 ## Goal

@@ -89,6 +89,9 @@ def test_walk_timeout_checks_stream_after_releasing_input(macro_rig, stale_at_re
     timeout = 0.01 if stale_at_release else 0.25
     with pytest.raises(run_agent.ObservationStalled):
         macro.walk_to(900, 0, radius=25, timeout=timeout)
+    # The bound tells the two walk_to sites apart: the read on release stops
+    # at once, the polling read up to one walk_to poll (0.025 s) later. If
+    # that poll interval changes, change this lag with it.
     expected_lag = 0 if stale_at_release else 0.025
     assert 1.5 <= clock.now <= 1.5 + expected_lag
     assert controller.apply.call_args.args == (Action(),)
