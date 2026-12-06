@@ -396,13 +396,18 @@ class CombatApproach:
         return (self._escalation_spent.get(enemy_key, 0) < MAX_TARGET_ESCALATION_SLICES
                 and sum(self._escalation_spent.values()) < MAX_VISIT_ESCALATION_SLICES)
 
+    def _remember_approach_failure(self, key, pose, zones):
+        # Removing a visible obstacle can reopen a failed approach.
+        failure = pose, frozenset(zones)
+        failures = self._failed_escalations.setdefault(key, [])
+        if failure not in failures:
+            failures.append(failure)
+
     def _end_escalation(self, *, failed_in=None):
         if self._escalation is not None:
             key, pose = self._escalation
             if failed_in is not None:
-                # Removing a visible obstacle can reopen a failed search.
-                failure = pose, frozenset(failed_in)
-                self._failed_escalations.setdefault(key, []).append(failure)
+                self._remember_approach_failure(key, pose, failed_in)
             self._pending_plans.pop(key, None)
             self._escalation = None
             self._escalation_slices = 0
@@ -543,11 +548,10 @@ class CombatApproach:
         escalating = self._escalation is not None
         if island and not inside_zone:
             self._island_attempt = enemy_key, (start, goal, strike_range, zones)
-            if replan and escalating and enemy_key not in self._pending_plans:
-                # This route has had a full stall window without useful progress.
-                self._end_escalation(failed_in=zones)
-                self._legs = ()
-                escalating = False
+            if replan and self._legs:
+                # A withheld pulse cannot show a wall stall, but a full
+                # window without progress still retires the adopted route.
+                return self._fallback(stalled_at=position)
             if not escalating and self.escalation_failed_at(position, enemy, frozenset(zones)):
                 return self._fallback()
             if replan and not escalating and self._escalation_allowed(enemy_key):
@@ -577,7 +581,7 @@ class CombatApproach:
             self._escape_exhausted = True
             return self._fallback()
         if self._stalls >= STALLS_TO_PLAN and not inside_zone and not self._island_pending:
-            return self._fallback()
+            return self._fallback(stalled_at=position if self._legs else None)
 
         launch_radius = 2 * COMBAT_GUARD_STEP if island else planner.DASH_RADIUS
         if self._legs:
@@ -961,9 +965,11 @@ class CombatApproach:
         return bool(self._route_key and (self._legs or self._island_pending)
                     and self._route_key[1] == (enemy.get("id"), enemy.get("name")))
 
-    def _fallback(self, *, failed=True):
+    def _fallback(self, *, failed=True, stalled_at=None):
         if self._island_attempt is not None:
             enemy_key, failure = self._island_attempt
+            if stalled_at is not None:
+                self._remember_approach_failure(enemy_key, stalled_at, failure[3])
             self._end_escalation(failed_in=failure[3] if failed else None)
             if failed:
                 self._island_failures[enemy_key] = failure

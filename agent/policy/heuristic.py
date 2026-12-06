@@ -3046,10 +3046,9 @@ class HeuristicPolicy:
                 cast_range=cast_range, cast_ok=cast_from if cast_range else None, island=island,
                 bank_guard=self.bank_pulse_guard, replan=replan,
             )
-            if self._combat_approach.escalation_started:
+            if self._combat_approach.escalation_started or self._combat_approach.route_adopted:
                 self._island_idle_decisions = 0
                 self._island_route_gain = 0.0
-            if self._combat_approach.escalation_started or self._combat_approach.route_adopted:
                 # Dry pulses sent while searching give no evidence about the new route.
                 self._stall_origin = None
                 self._stall_headings.clear()
