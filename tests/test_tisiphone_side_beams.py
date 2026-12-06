@@ -377,3 +377,14 @@ def test_replay_keeps_each_launch_from_a_stopped_lunge():
         rows.append({"f": f, "d": {"obs": {}, "info": {"shots": shots}}})
     fired = sorted(round(tick[2], 4) for tick in recorded_ticks(rows))
     assert fired == [4.95, 4.975, 5.0]
+
+
+def test_replay_counts_a_drifting_shot_once():
+    # One shot seen on 11 frames whose inferred launch drifts by 0.02 s (the
+    # game clock against the 0.05 s frame estimate, as live070b frames
+    # 40043-40053): one launch (Codex review of 7f6ca5d).
+    from offline_tisiphone_replay import FRAME_SECONDS, recorded_ticks
+    rows = [{"f": f, "d": {"obs": {}, "info": {"shots": [
+        {"name": "HarpyBeamTisiphone", "owner": 7, "x": 500.0, "y": 0.0, "angle": 0.0,
+         "age": (f - 100) * FRAME_SECONDS + 0.002 * (f - 100)}]}}} for f in range(100, 111)]
+    assert len(recorded_ticks(rows)) == 1
