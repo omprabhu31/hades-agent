@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: live070c running since 15:40 UTC (45 min, ends about 16:26; batch log runtime/batch_live070c.log; game and batch started in their own sessions). Afterwards: quit through menus (scripts.quit_game), mod/uninstall.sh, Profile1 shasum check, analyse checks for 068-073. 074 in review (Antigravity APPROVE, Grok pending). Do not TaskStop monitors while the game runs (see LOG 15:38).
+Status: no game running (session 070 ended 16:31 UTC; mod uninstalled; Profile1 verified). Main has 072, 073, 074 merged; origin at 58fd395 until the user approves a push. Next: offline analysis of live070b-d (068-074 checks, combat timeouts, slow B_Combat05 decisions) and a handoff for observation stalls with Hades frontmost (permission dialogs) to pause instead of truncating. Launch the game detached (own session); never TaskStop a monitor while the game runs.
 Owner: Grok (fallback lead)
 
 ## Goal

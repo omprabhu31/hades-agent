@@ -1,5 +1,7 @@
 # Status
 
+**2026-12-06 (16:31 UTC): live session 070 ENDED (clean quit, mod uninstalled, Profile1 verified).** 072, 073 and 074 merged. Live: B_Combat05 cleared first visit with 072; A_Combat11 door taken at once with 073; Tartarus boss beaten 4 times; deepest depth 20 (B_MiniBoss01). Stops: a hidden window (fixed in 072), a pit-ledge door (fixed in 073), a macOS permission dialog (observation stall with Hades frontmost: not yet treated as an interruption), and two unexplained combat timeouts in live070d. Game and bridge were SIGKILLed twice after the lead stopped a log Monitor; launches are now detached. Next: offline analysis of 068-074 checks and the timeouts; a handoff for observation stalls as interruptions.
+
 **2026-12-06 (13:00 UTC): live070 stopped early; 072 in progress.** live070 (pushed main afdd99a) reached depth 17, then B_Combat05 idled to step_limit (both grenadiers marked island failures at the hero's pose, then a hold), and after one retry the batch ended on GameWindowNotFound (window behind other apps). The game is still running in slot 2, in combat, with the mod installed. 072 (idle fallback + lost window pauses) with Codex. Next: review, merge, restart the live070 batch.
 
 **2026-12-06 (offline batch complete):** merged 069 Alecto rage pose (080c6ca), 070 blocking pickups (2318aee), 068 hand-over follow-up (41f1f46), 071 spawn circles (413d21e). Main 1,285 passed / 10 skipped / 1 xfailed. Not pushed. Next: a live run to check all four (checklists in handoffs 068-071), then Tartarus boss deaths.
