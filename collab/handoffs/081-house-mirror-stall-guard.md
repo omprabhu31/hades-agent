@@ -1,5 +1,5 @@
 # 081: Observation stalls in House and Mirror macros (079 follow-up)
-Status: DONE (awaiting review)
+Status: DONE (merged; Antigravity and Grok APPROVE at 7a8dc6a). P3 open: the runner's own Esc tap for a used rack or Mirror (scripts/run_agent.py) relies on the loop-top freshness check. Needs live confirmation.
 Owner: Claude subagent (Codex out of usage until 20:24 GMT)
 
 ## Goal

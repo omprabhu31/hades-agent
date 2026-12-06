@@ -539,3 +539,4 @@
 - 2026-12-06: 079 merged after Grok and Antigravity APPROVE (9906628). Main 1,334 passed / 10 skipped / 1 xfailed; pyflakes clean.
 - 2026-12-06: 081 (House/Mirror stall guards) to a Claude subagent, 082 (boat rotation by misses) to Grok. STATUS and lead handoff updated.
 - 2026-12-06: 081 by a Claude subagent (7a8dc6a): House and Mirror waits and taps check the observation guard; a stall pauses before house_route records the step. 6 new tests fail before. Review by Antigravity and Grok.
+- 2026-12-06: 081 merged after Antigravity and Grok APPROVE (7a8dc6a). Main 1,340 passed / 10 skipped / 1 xfailed; pyflakes clean.
