@@ -1,6 +1,6 @@
 # 086: Tisiphone lunge side beams (084 proposal 4)
-Status: OPEN
-Owner: Grok (the Claude subagent hit its usage limit before committing anything)
+Status: DONE (merged bfe4186). Open P3s: 40052-40056 style holds remain where every heading within two sectors is map-blocked (40054, 40056); the fallback is Tisiphone-only (the same hold can occur with other ranged threats); the replay's count rule can undercount launches that never share a snapshot. Needs a live check.
+Owner: Claude subagent (rounds 1-3, 82ed9ac/67db0b0/751d5cb) and the lead (rounds 4-8). Grok's competing 356d884 was not chosen. Signed off by Codex and Grok.
 
 ## Goal
 The hero stops being hit by the two perpendicular `HarpyBeamTisiphone` side beams that Tisiphone fires with her lunge (`HarpyLungeSurgeBeam`): 7 hits and 28 raw in live070b, including the hit that spent the Death Defiance, and 1 in live070d. They hit even when the agent dashed, and even beyond 900 units.

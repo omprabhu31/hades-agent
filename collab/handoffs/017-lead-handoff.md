@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: no game running. Main has 072-085 merged (085 records at 75944df). In progress: 086 (Tisiphone side beams, Grok, branch fix/086-tisiphone-side-beams). On completion, get reviews from Codex and Antigravity, merge with --no-ff, run the full suite and pyflakes, then update this file, STATUS and LOG. Remaining open P3s are listed in each handoff's status line. Origin is behind main until the user approves a push. The next live session (user's go-ahead) checks 074-086. Launch the game detached; never TaskStop a monitor while the game runs; no pytest during live runs.
+Status: no game running. Main has 072-086 merged (086 at bfe4186: Tisiphone lunge side beams as per-tick walls, signed off by Codex and Grok). Main 1,386 passed / 10 skipped / 1 xfailed; pyflakes clean. No task in progress. Remaining open P3s are listed in each handoff's status line. Still unhandled from 084: Tisiphone lightning (proposal 5, needs a live check). Origin is behind main until the user approves a push. The next live session (user's go-ahead) checks 074-086. Launch the game detached; never TaskStop a monitor while the game runs; no pytest during live runs.
 Owner: Grok (fallback lead)
 
 ## Goal
