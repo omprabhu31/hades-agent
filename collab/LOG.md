@@ -532,3 +532,4 @@
 - 2026-12-06: 079 (observation stalls inside blocking macro walks) delegated to Codex. 080 (lead, dabc4ff on fix/080-rage-graphic-history): rageGraphicChanged keeps each distinct graphic per room (076 P3); review by Grok and Antigravity.
 - 2026-12-06: 078 r3: Codex CHANGES REQUESTED (P2: a fresh target on a short bank with both visit budgets spent never gets the far cast). Lead fix 2c2e26a: a bounded 30-decision no-route wait also counts as exhausted. The lead could not reproduce Codex's layout (cast on decision 1 on both commits); Codex re-checking with its own reproduction.
 - 2026-12-06: Codex out of usage until 20:24 (local) mid-task. Its 078 re-check moved to a Claude subagent; its unfinished 079 work was saved as WIP 8bb8946 and handed to a Claude subagent to finish. 080: Antigravity APPROVE; Grok pending.
+- 2026-12-06: 080 merged after Grok and Antigravity APPROVE of dabc4ff.
