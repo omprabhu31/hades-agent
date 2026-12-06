@@ -180,3 +180,90 @@ def test_other_furies_unchanged_by_tisiphone_state():
         fresh.pop("elapsed_frames")
         assert tuple(policy.act(obs)) == tuple(HeuristicPolicy(infer_stalls=False).act(fresh))
         assert policy._tisiphone_ring is None
+
+
+def test_combo2_charge_holds_off_her_for_combo3():
+    # live070d 3.49 s and 14.68 s: after combo1, combo2's own charge shows
+    # for only 0.02 to 0.07 s, and the 450-radius combo3 burst follows within
+    # about 0.5 s with no pose of its own. Until the 0.8 s hold ends the hero
+    # keeps off her and does not swing.
+    boss = (6330, 3969, 290.6)
+    hero = (6340, 3994, 290.6)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(frame(hero, boss, ("Fury3BeamCharge", 0.03)))
+    policy.act(frame(hero, boss, ("Fury3BeamCharge", 0.08), elapsed=1))
+    away = hero[0] - boss[0], hero[1] - boss[1]
+    for elapsed in (1, 2, 2, 2):  # 0.05 to 0.35 s after the charge ended
+        action = policy.act(frame(hero, boss, elapsed=elapsed))
+        assert action[1] not in (ATTACK, SPECIAL)
+        dx, dy = direction(action)
+        assert dx * away[0] + dy * away[1] > 0
+
+
+def test_ring_state_clears_once_the_last_orb_is_past_range():
+    # The ring from live070b 39838: the last orb of the third tick leaves
+    # about 1.9 s after the first, and every orb is past 2000 units 4.2 s
+    # later. Until then the ring is kept; after it, it is dropped and the
+    # decision is a fresh policy's.
+    boss = (6330, 3969, 210.6)
+    hero = (5814, 4076, 12)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(frame((5679, 4170, 30), boss, ("Fury3BeamCharge", 0.42)))
+    policy.act(frame((5655, 4158, 30), boss, ("Fury3BeamCharge", 0.47), elapsed=1))
+    policy.act(frame(hero, boss, elapsed=100))  # 5 s after the charge ended
+    assert policy._tisiphone_ring is not None
+    after = policy.act(frame(hero, boss, elapsed=60))  # 8 s after
+    assert policy._tisiphone_ring is None
+    assert tuple(after) == tuple(HeuristicPolicy(infer_stalls=False).act(frame(hero, boss)))
+
+
+def test_whip_charge_dashes_when_a_walk_stays_in_the_disc():
+    # A whip opener first seen at 0.55 s is 0.1 s from combo1. From 300
+    # units a walk step ends inside the 520 disc; only a dash clears it in
+    # time.
+    boss = (6330, 3969, 290.6)
+    hero = (6330 + 300, 3969, 180)
+    policy = HeuristicPolicy(infer_stalls=False)
+    action = policy.act(frame(hero, boss, ("Fury3BeamCharge", 0.55)))
+    assert action[1] == DASH
+    dx, dy = direction(action)
+    assert math.dist((hero[0] + dx * 54, hero[1] + dy * 54), boss[:2]) < 520  # a walk would not do
+    assert math.dist((hero[0] + dx * 300, hero[1] + dy * 300), boss[:2]) >= 520
+
+
+def test_another_pose_ends_the_whip_hold():
+    # After a long charge the 1.6 s whip hold is up. A different drawn
+    # attack (here the lasso) means the chain is over, so the hold is dropped
+    # and, once that pose has gone, the hero may swing at her again.
+    boss = (6330, 3969, 290.6)
+    hero = (6340, 3994, 290.6)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(frame(hero, boss, ("Fury3BeamCharge", 0.57)))
+    policy.act(frame(hero, boss, ("Fury3BeamCharge", 0.62), elapsed=1))
+    policy.act(frame(hero, boss, elapsed=2))
+    assert policy._tisiphone_whip_until > 0
+    policy.act(frame(hero, boss, ("TisiphoneWhipLassoCharge", 0.02), elapsed=2))
+    assert policy._tisiphone_whip_until == 0
+    policy.act(frame(hero, boss, elapsed=2))
+    assert not policy._tisiphone_exposed
+
+
+def test_ring_is_kept_through_a_frame_without_her():
+    # One observation in the same room without Tisiphone (she is off the
+    # export for a frame) must not drop orbs that are still in flight.
+    boss = (6330, 3969, 210.6)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(frame((5679, 4170, 30), boss, ("Fury3BeamCharge", 0.42)))
+    policy.act(frame((5655, 4158, 30), boss, ("Fury3BeamCharge", 0.47), elapsed=1))
+    ring = policy._tisiphone_ring
+    hero = (5814, 4076, 12)
+    gone = frame(hero, boss, elapsed=19)
+    gone["enemies"] = []
+    policy.act(gone)
+    assert policy._tisiphone_ring == ring
+    action = policy.act(frame(hero, boss, elapsed=2))
+    assert action[1] not in (ATTACK, SPECIAL)
+    dx, dy = direction(action)
+    stride = 300 if action[1] == DASH else 54
+    end = hero[0] + dx * stride, hero[1] + dy * stride
+    assert _gap(end, _orbs(boss, 1.02)) >= 40

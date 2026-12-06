@@ -60,7 +60,7 @@ Checked by swapping main's `heuristic.py` in: all 6 fail on main and pass on thi
 `PYTHONPATH=.:tests conda run -n hades python tests/offline_tisiphone_replay.py <main heuristic.py> <main checkout>`, open loop on recorded obs, with a "decision" being a logged action frame:
 - live070b A_Boss03: 616 decisions, 32 hits. In the 1 s before a hit there were 251 decisions; 92 now move away or hold fire where the old policy attacked or did not move away. Attacks in those windows: 26 before, 5 after. By weapon (decisions changed / window decisions): ring 44/100, combo1 18/30, combo2 14/20, combo3 15/20, lasso 33/70, lasso lunge 1/10, side beams 0/70.
 - live070d A_Boss03 (in `live070c.jsonl`): 226 decisions, 12 hits. In the windows 50 of 111 changed. Attacks 17 before, 6 after. By weapon: combo1 17/30, combo2 23/30, combo3 10/10, lasso 9/10, lightning 0/30, side beam 0/10.
-- Megaera and Alecto, identical decisions: A_Boss01 (live070b 556; live070c 237, 339, 711; live070 1065; session058 734, 399, 924; session059 1013, 676, 1001) and A_Boss02 (live070b 351; session058 593, 586, 670; session059 434, 326): 0 differing decisions in every fight.
+- Megaera and Alecto, identical decisions (corrected in round 2): the committed script replays only live070b and live070c, so it reproduces A_Boss01 live070b 556 and live070c 237, 339, 711, and A_Boss02 live070b 351, with 0 differing decisions in each. The session058, session059 and live070 counts listed in round 1 (A_Boss01 live070 1065; session058 734, 399, 924; session059 1013, 676, 1001; A_Boss02 session058 593, 586, 670; session059 434, 326) came from an ad hoc run that was not committed. They cannot be reproduced from the repo and were not re-run in round 2.
 
 ### Verification
 - `HADES_TEST_RUNTIME=<main checkout>/runtime conda run -n hades python -m pytest -q tests`: 1321 passed, 16 skipped. The skips are all missing local data (live032 Asphodel extract, A_Combat11 and A_Story01 geometry, agent3 log), not this change.
@@ -81,3 +81,28 @@ Grok APPROVE: the age bands match both fights; she is still attacked, though mor
 - P2: the urgent `tisiphone_dash` flag is never required. Add a case where only a dash escapes in time: a walk step would leave the hero inside the orb path or the whip disc.
 - P3 (Antigravity, optional): the whip-hold cancellation on a later non-charge pose, and ring retention when `boss is None` mid-room.
 - P3 (Grok, note only): the replay script covers live070b and live070c only. Correct the Report if it implies session058, session059 or live070 were replayed.
+
+### Round 2 report
+Claude subagent (Opus 5.5), 2026-12-06. Branch `fix/085-tisiphone-avoidance` at 06806e5, with main (afca4dd and the later log commit e7a637d) merged in; the only conflict was this handoff's Report section, resolved by keeping the round 1 report and the round 2 brief. Tests only: no test exposed a bug, so `agent/policy/heuristic.py` is unchanged. No game launch, no input sent.
+
+New tests in `tests/test_tisiphone.py`:
+- `test_combo2_charge_holds_off_her_for_combo3` (P2): a combo2-length charge (ages 0.03 and 0.08) ends; for the next 0.35 s the hero does not attack and every step moves away from her.
+- `test_ring_state_clears_once_the_last_orb_is_past_range` (P2): after the live070b ring charge, `_tisiphone_ring` is still set 5 s after the charge and is `None` 8 s after, and the decision then equals a fresh policy's.
+- `test_whip_charge_dashes_when_a_walk_stays_in_the_disc` (P2): a whip charge first seen at 0.55 s with the hero 300 units from her. The action is a dash; a 54-unit walk on that heading would end inside the 520 disc and the 300-unit dash ends outside it.
+- `test_another_pose_ends_the_whip_hold` (P3): after a long charge the whip hold is set; a lasso pose clears it, and on the next frame without a pose the hero is not inside any Tisiphone zone.
+- `test_ring_is_kept_through_a_frame_without_her` (P3): one frame in the same room with no enemies leaves `_tisiphone_ring` unchanged, and the next decision holds fire and ends at least 40 units from every orb path (recomputed in the test).
+
+Mutation check (each applied alone to `heuristic.py`, then restored from git), on `tests/test_tisiphone.py`:
+- `_TISIPHONE_COMBO2_HOLD = 0.0`: only `test_combo2_charge_holds_off_her_for_combo3` fails.
+- `_TISIPHONE_RING_RANGE = 1e9`: only `test_ring_state_clears_once_the_last_orb_is_past_range` fails.
+- `tisiphone_dash` forced to False (`release_dash |= False`): only `test_whip_charge_dashes_when_a_walk_stays_in_the_disc` fails.
+- Whip-hold cancellation line replaced by `pass`: only `test_another_pose_ends_the_whip_hold` fails.
+- Room-only reset (`key is None and ... != room` reduced to `key is None`): only `test_ring_is_kept_through_a_frame_without_her` fails.
+- Unmutated: 11 passed.
+
+Replay re-run: `PYTHONPATH=.:tests conda run -n hades python tests/offline_tisiphone_replay.py <748c224 heuristic.py> <main checkout>` gives the same numbers as round 1 for live070b and live070c (92 of 251 and 50 of 111 window decisions changed; Megaera and Alecto 0 differing). The Megaera and Alecto line above is corrected (P3, Grok).
+
+Verification:
+- `HADES_TEST_RUNTIME=<main checkout>/runtime conda run -n hades python -m pytest -q tests`: 1326 passed, 16 skipped (1321 + 5 new; the skips are the same missing local data as round 1).
+- `conda run -n hades python -m pyflakes scripts agent`: clean.
+- `git diff --check`: clean.
