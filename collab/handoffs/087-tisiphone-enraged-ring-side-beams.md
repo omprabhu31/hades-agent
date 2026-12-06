@@ -1,5 +1,5 @@
 # 087: Tisiphone's enraged ring side beams
-Status: OPEN
+Status: DONE (merged; docs only). Verified by Grok: no script sets Enraged on Harpy3 at Heat 0 or at any Pact rank (Enraged is set only by EnrageUnit and EnrageHarpyPermanent, whose callers are Alecto's rage meter and last stage, PermanentlyEnrage spawns and stages used by the Minotaur and Hades, and EnrageOnDeath for the Minotaur and Theseus). The enraged ring's side volley is unreachable, so no policy change.
 Owner: Codex
 
 ## Goal
