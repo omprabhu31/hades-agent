@@ -228,3 +228,34 @@ def test_no_press_when_a_door_is_nearer_than_the_pickup(monkeypatch, key_stall):
     item, = key_stall["pickups"]
     assert macro._press_pickup(item, ("A_Combat09", 2)) == (key_stall, False)
     assert presses == [] and not macro.last_pass_pressed()
+
+
+def test_an_unconfirmed_press_marks_the_pass_and_the_next_pass_resets(monkeypatch, pressable):
+    macro = driver.Macro.__new__(driver.Macro)
+    monkeypatch.setattr(driver, "_wait", lambda _: None)
+    ticks = iter(range(10000))
+    monkeypatch.setattr(driver.time, "monotonic", lambda: next(ticks) * 10.0)
+    heart = {"id": 9, "kind": "consumable", "x": 5410.8, "y": 5189.4}
+    room = {**pressable, "pickups": [heart]}
+    frames = iter(range(100, 10000))
+    macro.obs = lambda: room
+    macro._snapshot = lambda: (room, next(frames), 1, 0)
+    macro.walk_with_detours = lambda *a, **k: True
+    macro.pause_shop_budget = lambda _: None
+    macro.interact = lambda: None
+    assert macro.collect_pickups() == 0 and macro.last_pass_pressed()
+    for _ in range(driver.MAX_PICKUP_TRIES - 1):
+        macro.collect_pickups()
+    assert macro.collect_pickups() == 0 and not macro.last_pass_pressed()  # tries spent
+
+
+def test_no_press_on_an_ordinary_pickup_beside_a_lit_door(monkeypatch, pressable):
+    macro = driver.Macro.__new__(driver.Macro)
+    monkeypatch.setattr(driver, "_wait", lambda _: None)
+    hero = pressable["hero"]
+    heart = {"id": 9, "kind": "consumable", "x": hero["x"] + 40, "y": hero["y"]}
+    room = {**pressable, "pickups": [heart], "doors": [{"id": 1, "x": hero["x"] - 15, "y": hero["y"], "lit": True}]}
+    macro._snapshot = lambda: (room, 100, 1, 0)
+    presses = []
+    macro.interact = lambda: presses.append("E")
+    assert macro._press_pickup(heart, ("A_Combat09", 2)) == (room, False) and presses == []

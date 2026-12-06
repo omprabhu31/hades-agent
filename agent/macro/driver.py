@@ -1329,14 +1329,16 @@ class Macro:
                 or room.get("combat") or (current.get("hero") or {}).get("dead")
                 or current.get("screens") or current.get("boonMenu") or row is None):
             return current, False
+        here = self._obs_xy(current)
         if pickup.get("blocking"):
-            here = self._obs_xy(current)
             if None in here or math.dist(here, (row["x"], row["y"])) > BLOCKING_PICKUP_USE_DISTANCE:
                 return current, False
+        if not ware and None not in here:
             # Interact uses the nearest usable object: with a door nearer, the
             # press goes to the door (live069: key 41, door 33). Grok review
             # of 1fc3f94: a ring stop at 119 from the key and 113 from the
-            # door was counted as a collection in the replay.
+            # door was counted as a collection in the replay. A lit door
+            # would even leave the room (Antigravity re-check of 6fd62c6).
             reach = math.dist(here, (row["x"], row["y"]))
             if any(math.dist(here, (d["x"], d["y"])) <= reach for d in current.get("doors") or ()
                    if d.get("x") is not None and d.get("y") is not None):

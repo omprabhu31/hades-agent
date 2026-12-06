@@ -3166,3 +3166,28 @@ def test_pot_swing_after_a_slow_aim_is_dropped(monkeypatch):
     gate.apply(Action(aim=(0.4, 0.4)))
     gate.tap("attack")
     assert taps == []
+
+
+def test_runner_stays_on_pickups_after_an_unconfirmed_press(monkeypatch, tmp_path):
+    # Grok review of 1fc3f94: a missed press on a heart must not leave by a lit door.
+    room = _scene("A_Combat09", 2, [])
+    room["pickups"] = [{"id": 7, "x": 10, "y": 0, "kind": "consumable"}]
+    room["doors"] = [{"id": 11, "x": 400, "y": 0, "lit": True, "reward": "Boon"}]
+    room["room"]["exitsUnlocked"] = True
+    arrived = _scene("A_Combat10", 3, [])
+    events, pressed = [], iter([True, False])
+    last = [False]
+
+    def collect_pickups():
+        events.append("collect")
+        last[0] = next(pressed, False)
+        return 0
+
+    def take_door(*, budget, before_press):
+        events.append("door")
+        return room["doors"][0]
+
+    _run_loop_on(monkeypatch, tmp_path, [(1, room), (2, room), (3, room), (4, arrived), (5, arrived)],
+                 macro={"collect_pickups": collect_pickups, "take_door": take_door,
+                        "last_pass_pressed": lambda: last[0]})
+    assert events[:2] == ["collect", "collect"]
