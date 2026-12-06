@@ -2588,7 +2588,7 @@ def test_after_a_refused_press_the_door_walk_closes_in_before_pressing_again(mon
 
 
 @pytest.mark.parametrize("after", ["slow load", "shop screen", "walking exit", "hidden HUD",
-                                   "repeated frame", "stale frames", "pre-press frame"])
+                                   "repeated frame", "stale revive frames", "pre-press frame"])
 def test_a_slow_load_or_a_screen_after_the_press_is_not_a_refused_door(monkeypatch, tmp_path, after):
     # Antigravity review of 0662ad2: a load longer than 15 s, or a press that
     # opened a shop or dialogue, must not spend the door-failure budget.
@@ -2610,8 +2610,13 @@ def test_a_slow_load_or_a_screen_after_the_press_is_not_a_refused_door(monkeypat
         middle = [(i, dict(_scene("A_Combat09", 4, ["Store"]), doors=[])) for i in range(200)]
     else:
         room = _door_scene("A_Combat09", 4)
-        if after == "stale frames":
-            middle = [(i, room, 2.0) for i in range(40)]
+        if after == "stale revive frames":
+            # Death Defiance frames may be 2 s old without an interruption
+            # (handoff 075's grace); they must not start the idle timer
+            # either. A stall past the grace pauses instead (handoff 079,
+            # tests/test_interruption_pause.py).
+            revive = dict(room, hero={"x": 0, "y": 0, "hp": 0, "dead": False})
+            middle = [(i, revive, 2.0) for i in range(40)]
         elif after == "pre-press frame":
             # The captured frame can still be latest when the tap returns.
             # It must not start the idle timer before a new frame arrives.

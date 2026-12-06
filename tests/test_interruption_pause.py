@@ -799,3 +799,22 @@ def test_blocking_macro_observation_stall(rig, monkeypatch, tmp_path, capsys, ta
     assert visits.count(room["name"]) == 1
     if target == "door" and interruption not in ("stop", "exit"):
         assert "done; rooms left 1 episodes 0" in said
+
+
+def test_macro_presses_and_clicks_check_the_stream_first():
+    # Handoff 079: a press or a boon-card click must not go into a frozen
+    # game, where it would also be counted as a spent attempt.
+    from agent.macro import driver
+
+    sent = []
+    controller = SimpleNamespace(tap=lambda name, **kw: sent.append(name), apply=sent.append)
+    bridge = SimpleNamespace(latest_obs=None)
+
+    def check(message):
+        raise run_agent.ObservationStalled(None, None)
+
+    macro = driver.Macro(bridge, controller, Bounds(0, 0, 200, 200), check)
+    for press in (macro.interact, macro.close_screen, lambda: macro.click_ui(100, 100), macro.obs):
+        with pytest.raises(run_agent.ObservationStalled):
+            press()
+    assert sent == []

@@ -935,7 +935,9 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     t0 = time.monotonic()
                     while time.monotonic() - t0 < 4.0:
                         try:
-                            if not macro.obs().get("boonMenu"):
+                            # A frozen game would keep showing the old menu.
+                            pause.check_observations(bridge.latest_obs)
+                            if not (bridge.policy_obs() or {}).get("boonMenu"):
                                 break
                         except ObservationStalled as error:
                             seconds = pause_for_override(error, room=room.get("name"))
