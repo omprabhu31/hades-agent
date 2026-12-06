@@ -613,8 +613,12 @@ class _SideBeamWalls:
         lateral = abs(dx * self.side[0] + dy * self.side[1])
         if max(0.0, lateral - reach) - self.margin > _TISIPHONE_BEAM_RANGE:
             return False
+        # Probe the passing at the farthest distance in reach, but no further
+        # than the beams' range: past it _bands drops every tick, and a
+        # step that also reaches inside the range would lose a live beam.
+        farthest = min(lateral + reach, _TISIPHONE_BEAM_RANGE + self.margin)
         return any(back < along + reach and front > along - reach
-                   for back, front, _ in self._bands(lateral + reach))
+                   for back, front, _ in self._bands(farthest))
 
     @staticmethod
     def _exit_slack(along, bands, sign):

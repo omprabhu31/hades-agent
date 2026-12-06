@@ -166,3 +166,9 @@ Open:
 - Codex reported 8 / 4 / 4 recorded-origin contacts for main / 82ed9ac / 67db0b0; mine in the windows are 9 / 5 / 4 at contact 55 (5 / 3 / 3 at 34). The probe definitions differ (contact distance, window); the ordering agrees.
 - The failed-heading fallback applies only with the side-beam walls registered. The same hold can happen with other ranged threats; changing that is outside this task and would change the Megaera and Alecto decisions.
 - The three remaining holds at 40052-40056 come from the guard's mapped-terrain check, not the walls.
+
+## Round 4 (lead fixes after the Codex re-check of 751d5cb)
+
+- P2: `_SideBeamWalls.reaches` probed the passing at `lateral + reach`, which could be past the 2,000 range, so `_bands` dropped every tick and a step reaching back inside the range lost a live beam (Codex: hero at (763, 1700) 2.25 s after the release, walk west, contact at 2.30-2.34 s). The probe is now clamped to the range plus the margin. Test: `test_reach_past_the_beam_range_keeps_a_live_beam` (fails on 751d5cb).
+- P3: the replay's `recorded_ticks` merged ticks fired from the same rounded origin and facing, so a stopped lunge kept one of several launches. It now keeps each launch at least 0.0125 s apart and merges only repeat sightings. Test: `test_replay_keeps_each_launch_from_a_stopped_lunge` (fails on 751d5cb).
+- Verification: 1,351 passed / 16 skipped; pyflakes and diff check clean. Replay against main: decisions unchanged from round 3 (live070b 119 differ, live070d 12; Megaera and Alecto 0). Recorded-origin contacts now count every launch: live070b windows main 16, round 4 6; whole fight 26 and 13; live070d windows 1 and 0, whole fight 3 and 2. Unblocked origins unchanged (4 and 3; 0 and 0).

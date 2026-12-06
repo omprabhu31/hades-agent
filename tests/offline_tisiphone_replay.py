@@ -203,10 +203,13 @@ def recorded_ticks(frames):
             if shot.get("name") != "HarpyBeamTisiphone" or shot.get("angle") is None:
                 continue
             key = shot.get("owner"), round(shot["x"]), round(shot["y"]), shot["angle"]
-            if key not in ticks:
-                ticks[key] = ((shot["x"], shot["y"]), math.radians(shot["angle"]),
-                              row["f"] * FRAME_SECONDS - (shot.get("age") or 0.0))
-    return list(ticks.values())
+            fired = row["f"] * FRAME_SECONDS - (shot.get("age") or 0.0)
+            # A lunge stopped short fires several ticks from the same origin,
+            # 0.025 s apart: keep each launch, merge only repeat sightings.
+            launches = ticks.setdefault(key, [])
+            if all(abs(fired - seen[2]) >= 0.0125 for seen in launches):
+                launches.append(((shot["x"], shot["y"]), math.radians(shot["angle"]), fired))
+    return [tick for launches in ticks.values() for tick in launches]
 
 
 def lunge_charges(rows):

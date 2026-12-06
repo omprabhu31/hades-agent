@@ -352,3 +352,28 @@ def test_walls_out_of_reach_are_not_scored():
     assert policy._tisiphone_lunge is not None
     assert not any(type(zone).__name__ == "_SideBeamWalls" for zone in policy._lava_ranged)
     assert action == lunge_then(hero, None, after=1.5)[1]
+
+
+def test_reach_past_the_beam_range_keeps_a_live_beam():
+    # 2.25 s after the release, 1,700 to the side of the band near 707 along:
+    # the beams are still short of him, and a walk west stays in range. The
+    # farthest probe in reach (1,700 + 420) is past the 2,000 range, which
+    # must not drop the band (Codex review of 751d5cb).
+    from agent.policy.heuristic import _SideBeamWalls
+    low = tuple(101.0 * tick for tick in range(8))
+    walls = _SideBeamWalls((0.0, 0.0), (1.0, 0.0), (0.0, 1.0), 0.0, 2.25, low)
+    assert walls.clearance((763, 1700), (709, 1700)) < 1
+    assert walls.reaches((763, 1700), 420)
+
+
+def test_replay_keeps_each_launch_from_a_stopped_lunge():
+    # Three ticks from one origin and facing, 0.025 s apart, each seen on
+    # two frames: three launches, not one (Codex review of 751d5cb).
+    from offline_tisiphone_replay import FRAME_SECONDS, recorded_ticks
+    rows = []
+    for f in (100, 101):
+        shots = [{"name": "HarpyBeamTisiphone", "owner": 7, "x": 500.0, "y": 0.0, "angle": 0.0,
+                  "age": (f - 100) * FRAME_SECONDS + 0.05 - 0.025 * tick} for tick in range(3)]
+        rows.append({"f": f, "d": {"obs": {}, "info": {"shots": shots}}})
+    fired = sorted(round(tick[2], 4) for tick in recorded_ticks(rows))
+    assert fired == [4.95, 4.975, 5.0]
