@@ -201,5 +201,6 @@ def test_an_unrelated_screen_does_not_confirm_a_pickup(monkeypatch, key_stall):
 def test_confirmation_wait_scales_with_game_speed(monkeypatch, key_stall):
     # At 0.5x the presentation takes twice as long in wall time; at 3x the
     # wait is shorter, so a menu 2.5 s later is past the give-up time.
-    assert _boon_press(monkeypatch, key_stall, {"boonMenu": {"subject": "x"}}, speed=0.5)[1] is True
+    # 2.9 s after the press: past an unscaled 2.6 s wait (Antigravity re-check of 40d913c).
+    assert _boon_press(monkeypatch, key_stall, {"boonMenu": {"subject": "x"}}, speed=0.5, at=130)[1] is True
     assert _boon_press(monkeypatch, key_stall, {"boonMenu": {"subject": "x"}}, speed=3)[1] is False
