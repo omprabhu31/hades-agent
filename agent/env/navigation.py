@@ -347,16 +347,18 @@ class CombatApproach:
         approach._failed_escalations = {key: poses.copy() for key, poses in self._failed_escalations.items()}
         return approach
 
-    def escalation_failed_at(self, position, enemy):
+    def escalation_failed_at(self, position, enemy, zones):
         key = enemy.get("id"), enemy.get("name")
-        return any(math.dist(position, pose) < COMBAT_GUARD_STEP
-                   for pose in self._failed_escalations.get(key, ()))
+        return any(math.dist(position, pose) < COMBAT_GUARD_STEP and blocked_by <= zones
+                   for pose, blocked_by in self._failed_escalations.get(key, ()))
 
-    def _end_escalation(self, *, failed=False):
+    def _end_escalation(self, *, failed_in=None):
         if self._escalation is not None:
             key, pose = self._escalation
-            if failed:
-                self._failed_escalations.setdefault(key, []).append(pose)
+            if failed_in is not None:
+                # Removing a visible obstacle can reopen a failed search.
+                failure = pose, frozenset(failed_in)
+                self._failed_escalations.setdefault(key, []).append(failure)
             self._pending_plans.pop(key, None)
             self._escalation = None
             self._escalation_slices = 0
@@ -479,8 +481,9 @@ class CombatApproach:
                     or (zones != old_zones and any(
                         not grid.zones_clear(a, b, zones, escape=i == 0, tight=True)
                         for i, (a, b) in enumerate(zip(points, points[1:]))))):
-                self._legs = ()
-                self._end_escalation(failed=True)
+                # Changed conditions invalidate the plan without showing a stall.
+                self.interrupt()
+                self._bank_attempts.pop(enemy_key, None)
         self._route_key = route_key
         if (not self._legs and not inside_zone and grid.walk_clear(start, goal)
                 and grid.zones_clear(start, goal, zones, escape=True, tight=True)):
@@ -491,10 +494,10 @@ class CombatApproach:
             self._island_attempt = enemy_key, (start, goal, strike_range, zones)
             if replan and escalating and enemy_key not in self._pending_plans:
                 # This route has had a full stall window without useful progress.
-                self._end_escalation(failed=True)
+                self._end_escalation(failed_in=zones)
                 self._legs = ()
                 escalating = False
-            if not escalating and self.escalation_failed_at(position, enemy):
+            if not escalating and self.escalation_failed_at(position, enemy, frozenset(zones)):
                 return self._fallback()
             if replan and not escalating:
                 self._pending_plans.pop(enemy_key, None)
@@ -661,10 +664,12 @@ class CombatApproach:
                     self._failed_plans[failure_key] = None
                 return None
             if legs is not planner.SEARCH_PENDING:
-                if not legs or (cast_ok is not None and not goal_ok(legs[-1].point)) or (goal != destination and (
-                        math.dist(legs[-1].point, goal) > strike_range
-                        or not grid.attack_clear(legs[-1].point, goal))):
+                if not legs:
                     return self._fallback() if island else None
+                if ((cast_ok is not None and not goal_ok(legs[-1].point))
+                        or (goal != destination and (math.dist(legs[-1].point, goal) > strike_range
+                                                    or not grid.attack_clear(legs[-1].point, goal)))):
+                    return self._fallback(failed=False) if island else None
                 if (reverse or start != origin) and not can_join(legs[0].takeoff or legs[0].point):
                     if reverse or not can_join(origin):
                         return self._fallback() if island else None
@@ -881,11 +886,12 @@ class CombatApproach:
         return bool(self._route_key and (self._legs or self._island_pending)
                     and self._route_key[1] == (enemy.get("id"), enemy.get("name")))
 
-    def _fallback(self):
+    def _fallback(self, *, failed=True):
         if self._island_attempt is not None:
             enemy_key, failure = self._island_attempt
-            self._end_escalation(failed=True)
-            self._island_failures[enemy_key] = failure
+            self._end_escalation(failed_in=failure[3] if failed else None)
+            if failed:
+                self._island_failures[enemy_key] = failure
             self._pending_plans.pop(enemy_key, None)
             self._island_pending = False
             self._bank_attempts.pop(enemy_key, None)

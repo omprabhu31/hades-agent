@@ -116,3 +116,26 @@ All 175 island holds were escalation slices across eight starts. The replay reta
 | `git diff --check` | Exit 0, no output |
 
 Live confirmation and Round 2 review are pending.
+
+### Round 3
+
+- A route invalidated by a visible obstacle, target movement or attack reach is discarded so the next decision can plan from the current pose. A search result that no longer reaches the target also leaves the pose eligible for another search.
+- An exhausted or stalled escalation remains cached for that enemy near the starting pose while all routing zones recorded at failure are present. The same rule applies to target selection and same-room retries. Both slice budgets remain in force. Removing a zone allows another search without replenishing the ordinary per-visit allowance.
+- Four new B_Combat03 regression cases cover a lit fuse on the last waypoint of a four-leg route, spending the last cast, slight target drift, and exhausting the escalation budget while a fuse is lit. Both the existing approach and a fresh same-room attempt reach the crossing after the temporary fuse clears. All four cases fail on `a53efc9` and pass with Round 3.
+
+The replay counter and all four supplied live068 scripts ran offline. The counter matched 1,800 action frames to their observations on both revisions.
+
+| Replay | Island holds | Paused | Idle |
+| --- | ---: | ---: | ---: |
+| Round 2 `a53efc9` | 175 | 1,638 | 179 |
+| Round 3 | 175 | 1,638 | 179 |
+
+Both replays counted eight escalation starts. The recorded poses cannot show the effect of new inputs. The game was not launched.
+
+| Command | Output |
+| --- | --- |
+| `env -u HADES_TEST_RUNTIME /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` | 1,225 passed, 10 skipped, 1 xfailed in 35.53 s |
+| `HADES_TEST_RUNTIME=runtime /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` | 1,225 passed, 10 skipped, 1 xfailed in 35.56 s |
+| `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`, with and without `HADES_TEST_RUNTIME=runtime` | Exit 0 in both cases |
+| `HADES_TEST_RUNTIME="$empty_runtime" /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests/test_bc03_combat_approach.py -k 'live068 or new_hazard'` | 1 passed, 11 skipped, 16 deselected |
+| `git diff --check` | Exit 0 |

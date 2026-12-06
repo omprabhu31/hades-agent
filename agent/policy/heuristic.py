@@ -3166,7 +3166,10 @@ class HeuristicPolicy:
         following = next((row for row in targets if self._combat_approach.following(row[3])), None)
         if following is not None:
             return following
-        alternatives = [row for row in targets if not self._combat_approach.escalation_failed_at(position, row[3])]
+        zones, _ = planner.combat_zones(obs)
+        route_zones = frozenset(planner.transform_zones(zones, self._lava_view.mirror))
+        alternatives = [row for row in targets
+                        if not self._combat_approach.escalation_failed_at(position, row[3], route_zones)]
         eligible = [row for row in alternatives if row in candidates]
         return min(eligible or alternatives or candidates or targets, key=_target_priority)
 

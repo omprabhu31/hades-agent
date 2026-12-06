@@ -245,6 +245,128 @@ def test_live068_hazard_defers_escalation_without_resetting_idle_count(live068_b
     assert tuple(action[:2]) == (0, 0)
 
 
+def test_live068_fuse_invalidates_route_until_it_clears(live068_bank):
+    obs, _, view = live068_bank
+    hero = obs["hero"]["x"], obs["hero"]["y"]
+    enemy = obs["enemies"][0]
+    obs["enemies"] = [enemy]
+    approach = navigation.CombatApproach()
+    guard = bank_pulse_reach(1.0)
+
+    def move(approach, position=hero, *, replan=False):
+        return approach.move(obs, position, enemy, 220, False, infer_stalls=False,
+                             cast_range=850, island=True, bank_guard=guard, replan=replan)
+
+    move(approach, replan=True)
+    while approach.escalation_holding:
+        movement = move(approach)
+    assert movement in range(1, 9) and len(approach._legs) == 4
+    x, y = planner.transform(approach._legs[-1].point, view.mirror)
+    obs["breakables"].append({"name": "BlastCubeFused", "fusing": True, "x": x, "y": y})
+
+    move(approach)
+    assert approach._escalation is None
+    retry = approach.fresh_attempt()
+    obs["breakables"].pop()
+    for candidate in (approach, retry):
+        position = hero
+        for _ in range(32):
+            movement = move(candidate, position)
+            assert not candidate.no_route
+            if isinstance(movement, tuple):
+                direction, button = movement
+                assert button == DASH and view.dash_clear(position, direction, planner.LAVA_DASH_DISTANCE)
+                assert view.intervals(position, view.end(position, direction, planner.LAVA_DASH_DISTANCE))
+                break
+            if movement:
+                candidate.record_move(position, movement)
+                position = view.end(position, movement, 35)
+        else:
+            pytest.fail("the recovered route did not reach the crossing")
+
+
+@pytest.mark.parametrize("change", ["cast_ammo", "target_drift"])
+def test_live068_replans_when_strike_endpoint_becomes_invalid(live068_bank, change):
+    obs, _, view = live068_bank
+    hero = obs["hero"]["x"], obs["hero"]["y"]
+    enemy = obs["enemies"][-1]
+    approach = navigation.CombatApproach()
+
+    def move(*, replan=False):
+        target = enemy["x"], enemy["y"]
+        cast_range = 850 if obs["hero"]["castAmmo"] else 0
+        return approach.move(obs, hero, enemy, 220, False, infer_stalls=False,
+                             cast_range=cast_range,
+                             cast_ok=(lambda point: math.dist(point, target) <= cast_range) if cast_range else None,
+                             island=True, bank_guard=bank_pulse_reach(1.0), replan=replan)
+
+    move(replan=True)
+    while approach.escalation_holding:
+        move()
+    previous = planner.transform(approach._legs[-1].point, view.mirror)
+    if change == "cast_ammo":
+        obs["hero"]["castAmmo"] = 0
+    else:
+        # Move just beyond the old cast endpoint's reach.
+        target = enemy["x"], enemy["y"]
+        dx, dy = target[0] - previous[0], target[1] - previous[1]
+        distance = math.hypot(dx, dy)
+        enemy.update(x=previous[0] + dx * 851 / distance, y=previous[1] + dy * 851 / distance)
+        assert math.dist(target, (enemy["x"], enemy["y"])) < navigation.ISLAND_RETRY_DISTANCE
+
+    for _ in range(navigation.MAX_ISLAND_SEARCH_SLICES):
+        movement = move()
+        assert not approach.no_route
+        assert approach._escalation is None
+        if approach._legs:
+            break
+    assert movement in range(1, 9) and approach.following(enemy)
+    assert planner.transform(approach._legs[-1].point, view.mirror) != previous
+
+
+def test_live068_escalation_exhaustion_is_capped_until_a_fuse_clears(live068_bank, monkeypatch):
+    obs, grid, _ = live068_bank
+    hero = obs["hero"]["x"], obs["hero"]["y"]
+    enemy = obs["enemies"][-1]
+    obs["breakables"].append({"name": "BlastCubeFused", "fusing": True, "x": 4103, "y": 6862})
+    combat_search = grid.combat_search
+    searches = []
+    monkeypatch.setattr(navigation, "MAX_ISLAND_ESCALATION_SLICES", 3)
+
+    def search(start, target, radius, zones, budget, **options):
+        searches.append(zones)
+        if len(searches) == 1:
+            while True:
+                yield planner.SEARCH_PENDING
+        else:
+            yield from combat_search(start, target, radius, zones, budget, **options)
+
+    monkeypatch.setattr(grid, "combat_search", search)
+    approach = navigation.CombatApproach()
+
+    def move(approach, *, replan):
+        return approach.move(obs, hero, enemy, 220, False, infer_stalls=False, island=True,
+                             bank_guard=bank_pulse_reach(1.0), replan=replan)
+
+    assert move(approach, replan=True) == 0
+    assert move(approach, replan=False) == 0
+    for _ in range(10):
+        assert move(approach, replan=True) is None and approach.no_route
+    retry = approach.fresh_attempt()
+    assert move(retry, replan=True) is None and retry.no_route
+    assert len(searches) == 1
+
+    obs["breakables"].pop()
+    for candidate in (approach, retry):
+        for _ in range(navigation.MAX_ISLAND_SEARCH_SLICES):
+            movement = move(candidate, replan=False)
+            assert not candidate.no_route
+            if candidate._legs:
+                break
+        assert movement in range(1, 9) and candidate.following(enemy)
+    assert len(searches) == 3
+
+
 @pytest.mark.parametrize("walk_step", [50, 35, 25, 20])
 def test_bc03_movement_projection_crosses_the_bank_without_stalling(monkeypatch, walk_step):
     monkeypatch.setattr(navigation, "COMBAT_WALK_STEP", walk_step)
