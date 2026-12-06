@@ -1,5 +1,5 @@
 # 083: Bank recovery never starts from a short dead-end bank (074 P3)
-Status: DONE (pending review)
+Status: DONE (merged; Antigravity and Grok APPROVE at 0b4a1f9). P3 open: the wait counter keeps counting while escalation_failed_at blocks a target, so a second target at the same pose reopens at once (bounded by 4 attempts); an uncrossable channel without Crush Shot still idles after one failed recovery. Needs live confirmation.
 Owner: Claude subagent (Codex out of usage until 20:24 GMT)
 
 ## Goal
