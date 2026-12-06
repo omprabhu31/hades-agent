@@ -657,3 +657,26 @@ def test_four_unreachable_enemies_do_not_pull_the_hero_back_to_the_bank(monkeypa
     assert max(x for x, _ in positions) <= -200
     assert min(x for x, _ in positions) < -500
     assert len({(round(x), round(y)) for x, y in positions}) > 20
+
+
+def test_escalation_failure_survives_a_drifting_zone_but_not_a_cleared_one():
+    approach = navigation.CombatApproach()
+    enemy = {"id": 7, "name": "BloodlessNaked"}
+    fuse, other = (100.0, 200.0, 55.0), (400.0, 200.0, 55.0)
+    approach._failed_escalations[(7, "BloodlessNaked")] = [((0.0, 0.0), frozenset({fuse, other}))]
+    drifted = frozenset({fuse, (400.01, 200.0, 55.0)})
+    assert approach.escalation_failed_at((0.0, 0.0), enemy, drifted)
+    # The blocking fuse has gone: the failed search may run again.
+    assert not approach.escalation_failed_at((0.0, 0.0), enemy, frozenset({other}))
+    # A zone that has moved well away no longer stands where it blocked the route.
+    assert not approach.escalation_failed_at((0.0, 0.0), enemy, frozenset({fuse, (600.0, 200.0, 55.0)}))
+
+
+def test_escalations_per_target_are_capped_for_the_visit():
+    approach = navigation.CombatApproach()
+    enemy = {"id": 7, "name": "BloodlessNaked"}
+    failures = [((1000.0 * i, 0.0), frozenset()) for i in range(navigation.MAX_ISLAND_ESCALATIONS)]
+    approach._failed_escalations[(7, "BloodlessNaked")] = failures
+    # Far from every recorded pose and with no zones, the cap still holds.
+    assert approach.escalation_failed_at((-5000.0, 0.0), enemy, frozenset())
+    assert approach.fresh_attempt().escalation_failed_at((-5000.0, 0.0), enemy, frozenset())

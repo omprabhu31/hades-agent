@@ -298,12 +298,27 @@ MAX_PENDING_SEARCHES = 4
 MAX_SEARCH_HOLDS = 3
 MAX_ISLAND_SEARCH_SLICES = 64  # cumulative pending slices per enemy in a room visit
 MAX_ISLAND_ESCALATION_SLICES = 128  # per escalation, including frontier restarts
+# A blocking zone counts as still present while a visible zone of similar size
+# lies this close to it: a lit fuse drifting a fraction of a unit must not
+# reopen an exhausted search (review of a37eb0d).
+ESCALATION_ZONE_MATCH = 60.0
+MAX_ISLAND_ESCALATIONS = 4  # per target and room visit, whatever the zones do
 ISLAND_STALL_DECISIONS = 48
 MAX_BANK_APPROACH_DECISIONS = 24
 MAX_FAILED_SEARCHES = 32
 # Changes large enough to invalidate an ordinary search or failure record.
 # These do not replenish the per-visit slice budget.
 ISLAND_RETRY_DISTANCE = 150.0
+
+
+def _zone_present(zone, zones) -> bool:
+    """True while a visible zone of similar size remains near a recorded one."""
+    if zone in zones:
+        return True
+    x, y, size = zone[:3]
+    return any(abs(other[2] - size) <= ESCALATION_ZONE_MATCH
+               and math.hypot(other[0] - x, other[1] - y) <= ESCALATION_ZONE_MATCH
+               for other in zones)
 
 
 class CombatApproach:
@@ -349,8 +364,12 @@ class CombatApproach:
 
     def escalation_failed_at(self, position, enemy, zones):
         key = enemy.get("id"), enemy.get("name")
-        return any(math.dist(position, pose) < COMBAT_GUARD_STEP and blocked_by <= zones
-                   for pose, blocked_by in self._failed_escalations.get(key, ()))
+        failures = self._failed_escalations.get(key, ())
+        if len(failures) >= MAX_ISLAND_ESCALATIONS:
+            return True
+        return any(math.dist(position, pose) < COMBAT_GUARD_STEP
+                   and all(_zone_present(zone, zones) for zone in blocked_by)
+                   for pose, blocked_by in failures)
 
     def _end_escalation(self, *, failed_in=None):
         if self._escalation is not None:
