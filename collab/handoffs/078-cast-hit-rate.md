@@ -28,3 +28,8 @@ Find out why 97 of 251 casts missed in live070c/d (61% hit rate, against 79% in 
 
 ## Report
 (owner fills in)
+
+### Round 2 (lead, after review of d15899f)
+Antigravity APPROVE. Codex CHANGES REQUESTED. Codex independently reproduced 154 hits and 97 misses, and the per-trait counts.
+- P2 (Codex): the hard 440 cap can remove the only attack across magma. On the synthetic island grid from `tests/test_asphodel_crossings.py`, widened to 400 units, with one stationary SpreadShotUnit 487.5 units away and Crush Shot equipped, the parent cast on decision 1. The patch spent 1,800 decisions without a cast, attack or dash, and never got closer than 483.3 units. Required: keep 440 as the normal cap, plus a bounded, guarded fallback that casts out to the old 550 once closer approaches and crossings are exhausted (for example, the island search for that target is capped or failed and no bank pose within 440 is reachable). Regression tests for both layouts: the widened island casts within a bounded number of decisions, and the recorded B_Combat05 fixture still casts from a closer bank position (Codex saw 423.8 units on decision 31).
+- P3 (Codex): add the 440 to 550 band to the Report: 9 hits in 48 casts, plus 2 of 22 from 550 up.
