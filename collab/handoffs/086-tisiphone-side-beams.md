@@ -133,3 +133,36 @@ Open:
 - Still open loop plus a simple closed-loop model without room walls. The walled-in holds remain (4 and 2 decisions above).
 - The walls now persist (scored per point) until the slowest beam is out of range, so they also guard steps into bands still to pass when the hero is outside; that is part of why more whole-fight decisions differ.
 - The escape slack assumes a straight walk along her line from the step's end; diagonal and dash exits are only compared through their end points.
+
+### Round 3
+Claude subagent (Opus 5.5), 2026-12-06. On `fix/086-round2`, on top of 67db0b0. Fixes for the second Codex review (Grok had approved 67db0b0). No game launch or input; policy input unchanged (visible position, facing, pose age, frame time).
+
+P2, expired nearby beams still trigger a hold. Reproduced at live070b 40224: the walls zone was registered with infinite clearance at the hero and on all eight walks, the route's heading was in `_failed_moves`, and the ranged guard's preferred-action branch fell through to its hold.
+- `_SideBeamWalls.reaches(position, reach)`: the walls join the ranged threats only while a band still to pass lies within reach of a candidate step (reach = max(dash 300 x 1.4, the walk guard for the decision's length), passing judged at the farthest distance from her line in reach, range at the nearest, overlap along her line).
+- At 40224 that alone was not enough: the last ticks' beams are still within a dash outwards (front about 550 against the hero at 300 plus 420), so the zone is rightly scored for dashes. So, in `_evade_ranged`'s preferred-action branch, when the route's walk heading is a failed move (not a threat), the walls are among the threats and terrain is known, the nearest heading (plus or minus 1, then 2 sectors) that `walk_clear` verifies is taken instead of holding. Limited to the side-beam walls so that the other rooms are unchanged (applied generically it changed 3 to 10 decisions in each Megaera and Alecto fight).
+- Codex's 26: in live070b, 36 decisions where 82ed9ac moved and 67db0b0 held; 26 of them had the walls registered with the hero outside every live band (40052-40056, 40222-40248, 40436-40438, 40676-40688, 40766-40770), which is Codex's count. The other 10 had no walls zone at all (state diverged). After the fix: 4 of the 36 remain holds (40052, 40054, 40056, 40652); of Codex's 26, 3 remain (40052-40056). There a band is within a dash of the hero, the route's heading (main walked 6) is not a failed move, and the guard rejects it on the mapped-terrain check at the 105-unit guard (headings 4 to 8 all fail it; 2 and 3 pass, but 3 is a failed move and 2 is not within two sectors of 6). 40652 is inside a live band (clearance 0.24), walled in. live070d: 3 such holds on 67db0b0 (15738-15742), 1 now (15738).
+- 40948-40962 still walk (40948 dashes); 40222-40226 now walk heading 1 (towards her).
+
+P3, replay contact proxy. `tests/offline_tisiphone_replay.py` now reports steps meeting a beam against the rebuilt unblocked origins (contact 34, as before) and against the recorded origins in the shot ledger (offline only: each `HarpyBeamTisiphone` row is one tick, origin and fire time from its first sighting), in the side-beam windows and over the whole fight. At contact 34 the recorded origins also miss main's 40390 step: the hero at the 40392 hit was 41 units along from the nearest recorded origin (the 40386 lunge compressed ticks 2 to 7 into about 100 units), and the ledger lags a frame. So the recorded measure uses the policy's margin, 55; then main's 40390 counts and no later version's does.
+
+New tests in `tests/test_tisiphone_side_beams.py` (3 cases, all fail on 67db0b0):
+- `test_a_failed_route_heading_takes_a_verified_one_outside_the_walls` (2 cases, the 40224 shape: 485 along, 300 either side, 0.9 s after the release, walls scored but the hero outside, the route's heading marked failed): the policy walks a different heading, clear of the walls and towards her. 67db0b0 holds.
+- `test_walls_out_of_reach_are_not_scored` (1.5 s after the release, 300 along, 200 to the side, state still live): no walls zone in the ranged threats, and the decision equals that of a policy that never saw the pose.
+- `lunge_then` gained a `prepare` hook to set state before the last decision.
+
+Mutations (each alone, restored after; side-beam and Tisiphone tests, 34 cases): no reach gate, 1 fails (out-of-reach); no failed-heading fallback, 2 fail (both 40224 cases); reach gate judged at the hero's own distance from her line, 2 fail (both 40224 cases: the zone then drops out at 40224 and the shape is gone, so these tests also pin that a dash-reachable band keeps the walls). The round-2 rules are unchanged and their tests pass.
+
+Replay against main (82ed9ac / 67db0b0 / round 3):
+- live070b side-beam windows (58 decisions): steps meeting a beam at unblocked origins, main 4, then 3 / 3 / 3; at recorded origins (contact 55), main 9, then 5 / 4 / 4. Whole fight at recorded origins: main 18, then 13 / 11 / 11. Idle in the windows: main 1, then 9 / 4 / 4. Strip measure for round 3: shallower 36, deeper 14, outside 3. Whole-fight decisions differing from main: 124 / 177 / 119; attacks 32 to 31.
+- live070d side-beam windows (8): unblocked 0 for all; recorded main 1, then 0 / 0 / 0; whole fight recorded main 3, then 2 / 2 / 2; idle main 0, then 3 / 2 / 2. Whole fight differing: 11 / 22 / 12.
+- Megaera and Alecto (A_Boss01 556, 237, 339, 711; A_Boss02 351): 0 differing decisions each.
+
+Verification:
+- `HADES_TEST_RUNTIME=<main checkout>/runtime conda run -n hades python -m pytest -q tests`: 1349 passed, 16 skipped.
+- `conda run -n hades python -m pyflakes scripts agent`: clean.
+- `git diff --check`: clean.
+
+Open:
+- Codex reported 8 / 4 / 4 recorded-origin contacts for main / 82ed9ac / 67db0b0; mine in the windows are 9 / 5 / 4 at contact 55 (5 / 3 / 3 at 34). The probe definitions differ (contact distance, window); the ordering agrees.
+- The failed-heading fallback applies only with the side-beam walls registered. The same hold can happen with other ranged threats; changing that is outside this task and would change the Megaera and Alecto decisions.
+- The three remaining holds at 40052-40056 come from the guard's mapped-terrain check, not the walls.

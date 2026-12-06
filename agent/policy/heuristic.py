@@ -604,6 +604,18 @@ class _SideBeamWalls:
             bands.append((min(far, self.low[tick]) - self.margin, far + self.margin, first))
         return bands
 
+    def reaches(self, position, reach):
+        """Whether a band still to pass lies within reach of the position: at
+        the farthest distance from her line in reach for the passing, the
+        nearest for the range, and overlapping along her line."""
+        dx, dy = position[0] - self.origin[0], position[1] - self.origin[1]
+        along = dx * self.forward[0] + dy * self.forward[1]
+        lateral = abs(dx * self.side[0] + dy * self.side[1])
+        if max(0.0, lateral - reach) - self.margin > _TISIPHONE_BEAM_RANGE:
+            return False
+        return any(back < along + reach and front > along - reach
+                   for back, front, _ in self._bands(lateral + reach))
+
     @staticmethod
     def _exit_slack(along, bands, sign):
         """Seconds to spare walking straight back (sign -1) or on (+1) past
@@ -1772,8 +1784,15 @@ class HeuristicPolicy:
         # no walk meets a beam, and a dash out through one is covered by the
         # dash's 0.24 s of invulnerability.
         walls = _SideBeamWalls(at, forward, side, release, now, tuple(low))
-        threats.append(walls)
-        urgent.append(walls)
+        # Only while a band still to pass is within reach of any candidate
+        # step (the longest dash landing or the walk guard): otherwise the
+        # zone would engage the ranged guard for nothing (review of 67db0b0).
+        walk = max(_RANGED_WALK_STRIDE, _HERO_SPEED * self._decision_seconds)
+        reach = max(self.config.dash_distance * planner.LAVA_DASH_FRACTIONS[-1],
+                    walk + COMBAT_GUARD_STEP - _RANGED_WALK_STRIDE)
+        if walls.reaches(position, reach):
+            threats.append(walls)
+            urgent.append(walls)
         return threats, urgent
 
     # Game seconds from the first orb to the last orb of the last tick.
@@ -2883,6 +2902,18 @@ class HeuristicPolicy:
                     if walk_clear(choice):
                         self.reflex_movement = self._ranged_walk = True
                         return choice, IDLE, preferred_aim
+            if (move and button != DASH and move not in moves and not terrain_unknown
+                    and any(isinstance(zone, _SideBeamWalls) for zone in threats)):
+                # The route's heading failed to move the hero before, not
+                # because of a threat: take the nearest heading the guard
+                # verifies rather than hold (review of 67db0b0, live070b 40224).
+                # Only with Tisiphone's side-beam walls, so that the other
+                # rooms' decisions are unchanged.
+                for offset in (1, -1, 2, -2):
+                    choice = (move - 1 + offset) % AIM_SECTORS + 1
+                    if walk_clear(choice):
+                        self.reflex_movement = self._ranged_walk = True
+                        return choice, button, preferred_aim
             if terrain_unknown:
                 walks = [(heading_rank(move, rank), move) for move in moves
                          if (rank := walk_score(move)) is not None]

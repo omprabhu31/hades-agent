@@ -274,11 +274,12 @@ def test_late_escape_takes_the_way_out_it_reaches_before_the_beams(hero, first_a
     assert contacts == []
 
 
-def lunge_then(final_hero, cue, *, after=1.0, stop=986.0):
+def lunge_then(final_hero, cue, *, after=1.0, stop=986.0, prepare=None):
     """Tisiphone at (0, 0) facing +X draws the lunge (last sample at age
     0.69, or no pose with cue None), then lunges stop units, seen at each
     0.1 s decision. The hero stands at final_hero; returns the policy and its
-    decision `after` seconds past the release."""
+    decision `after` seconds past the release. prepare(policy) runs just
+    before that last decision."""
     policy = HeuristicPolicy(infer_stalls=False)
     release, t, action = 0.01, 0.0, None
     while t <= release + after + 1e-9:
@@ -286,6 +287,8 @@ def lunge_then(final_hero, cue, *, after=1.0, stop=986.0):
             obs = frame(final_hero, (0, 0, 0), cue)
         else:
             obs = frame(final_hero, (min(stop, 4000 * (t - release)), 0, 0), elapsed=2)
+        if prepare is not None and t + STEP > release + after + 1e-9:
+            prepare(policy)
         action = tuple(int(value) for value in policy.act(obs))
         t += STEP
     return policy, action
@@ -312,3 +315,40 @@ def test_a_lunge_stopped_short_keeps_the_late_beams_near_her_start():
     assert blocked._tisiphone_exposed
     clear, _ = lunge_then(hero, 0.69, after=0.6)
     assert not clear._tisiphone_exposed
+
+
+@pytest.mark.parametrize("hero", ((485, -300), (485, 300)))
+def test_a_failed_route_heading_takes_a_verified_one_outside_the_walls(hero):
+    # live070b 40224 (review of 67db0b0): 0.9 s after the release, 485 along
+    # and 300 to the side, outside every band still to pass, but the last
+    # ticks' beams are within a dash of him, so the walls are scored. The
+    # route's heading had failed to move him earlier (a wall), and the ranged
+    # guard then held him, although every walk was clear of the beams.
+    _, route = lunge_then(hero, None, after=0.9)
+    assert route[0]
+
+    def stalled(policy):
+        policy._walk_cue = ("ranged", "A_Boss03", 21)
+        policy._failed_moves = {route[0]}
+
+    policy, action = lunge_then(hero, 0.69, after=0.9, prepare=stalled)
+    walls = [zone for zone in policy._lava_ranged if type(zone).__name__ == "_SideBeamWalls"]
+    assert walls and walls[0].clearance(hero, hero) >= 1  # the shape: scored, but outside
+    assert action[0] and action[0] != route[0]
+    dx, dy = combat_direction(action[0] - 1)
+    end = hero[0] + dx * WALK, hero[1] + dy * WALK
+    assert walls[0].clearance(hero, end) >= 1
+    # Still towards her, as the route was (she ended the lunge at 986, 0).
+    assert math.dist(end, (986, 0)) < math.dist(hero, (986, 0))
+
+
+def test_walls_out_of_reach_are_not_scored():
+    # 1.5 s after the release, 300 along and 200 to the side: every beam is
+    # more than a dash (420) past him and moving away faster than he walks,
+    # though the state lives until the slowest is out of range. The walls
+    # must not engage the ranged guard at all (review of 67db0b0).
+    hero = (300, 200)
+    policy, action = lunge_then(hero, 0.69, after=1.5)
+    assert policy._tisiphone_lunge is not None
+    assert not any(type(zone).__name__ == "_SideBeamWalls" for zone in policy._lava_ranged)
+    assert action == lunge_then(hero, None, after=1.5)[1]

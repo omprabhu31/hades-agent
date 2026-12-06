@@ -11,8 +11,9 @@ counts decisions where the two policies differ at all (expected: none).
 For the lunge side beams it also reports whether each step in the 1 s before
 a hit ends shallower in the strip the beam walls sweep, rebuilt from her
 visible lunge pose, than the old policy's step, and whether either step
-meets a beam rebuilt at its unblocked origin. Each hit is paired with its own
-charge (the latest drawn before it), counted once per frame.
+meets a beam rebuilt at its unblocked origin or at its recorded origin in the
+shot ledger (offline only). Each hit is paired with its own charge (the
+latest drawn before it), counted once per frame.
 """
 from collections import Counter, defaultdict
 from datetime import datetime
@@ -40,6 +41,10 @@ WINDOW_FRAMES = 20  # 1 s at the 0.050 s per bridge frame measured in handoff 08
 FRAME_SECONDS = 0.05
 STRIDES = {"walk": 54, "dash": 300}
 SIDE_BEAM_SPAN, SIDE_BEAM_MARGIN = 707.0, 55.0  # as in agent/policy/heuristic.py
+# Contact distance against the recorded shot origins: the policy's margin.
+# At 34 (beam plus hero) the recorded 40392 hit is missed: the hero stood 41
+# units along from the nearest recorded origin, and the ledger lags a frame.
+LEDGER_CONTACT = SIDE_BEAM_MARGIN
 
 
 def point(unit):
@@ -157,26 +162,51 @@ def strip_depth(charge, row, decision):
     return min(along + SIDE_BEAM_MARGIN, SIDE_BEAM_SPAN + SIDE_BEAM_MARGIN - along)
 
 
-def beam_contact(charge, f, row, decision):
-    """Whether the step meets a side beam rebuilt at its unblocked origins
-    (as in tests/test_tisiphone_side_beams.py) in the 0.1 s after frame f:
-    a walk moves evenly, a dash lands at once, dash invulnerability ignored."""
-    (x, y), axis, release = charge
-    forward, side = (math.cos(axis), -math.sin(axis)), (math.sin(axis), math.cos(axis))
+def meets_beams(ticks, f, row, decision, contact=34):
+    """Whether the step meets a side beam in the 0.1 s after frame f, with
+    ticks as (origin, facing in radians, fire time), each two beams at right
+    angles to the facing (speed 800, range 2000; contact 34 as in
+    tests/test_tisiphone_side_beams.py by default): a walk moves evenly, a
+    dash lands at once, dash invulnerability ignored."""
     start, end = step_end(row, decision)
     dashed = decision[1] == DASH
     for k in range(11):
         t = f * FRAME_SECONDS + 0.1 * k / 10
         hero = end if dashed else (start[0] + (end[0] - start[0]) * k / 10, start[1] + (end[1] - start[1]) * k / 10)
-        for tick in range(8):
-            age = t - (release + tick * 0.025)
+        for (ox, oy), axis, fired in ticks:
+            age = t - fired
             if age < 0 or 800 * age > 2000:
                 continue
-            ox, oy = x + forward[0] * 101 * tick, y + forward[1] * 101 * tick
+            side = math.sin(axis), math.cos(axis)
             for sign in (1, -1):
-                if math.dist(hero, (ox + sign * side[0] * 800 * age, oy + sign * side[1] * 800 * age)) < 34:
+                if math.dist(hero, (ox + sign * side[0] * 800 * age, oy + sign * side[1] * 800 * age)) < contact:
                     return True
     return False
+
+
+def unblocked_ticks(charge):
+    """The 8 ticks rebuilt from the charge pose at their unblocked origins,
+    101 units and 0.025 s apart along her facing."""
+    (x, y), axis, release = charge
+    forward = math.cos(axis), -math.sin(axis)
+    return [((x + forward[0] * 101 * tick, y + forward[1] * 101 * tick), axis, release + 0.025 * tick)
+            for tick in range(8)]
+
+
+def recorded_ticks(frames):
+    """Every HarpyBeamTisiphone tick in the logging-only shot ledger (offline
+    only): its recorded origin, her facing, and fire time from its first
+    sighting. A lunge stopped short shows here with compressed origins."""
+    ticks = {}
+    for row in frames:
+        for shot in info(row).get("shots", ()):
+            if shot.get("name") != "HarpyBeamTisiphone" or shot.get("angle") is None:
+                continue
+            key = shot.get("owner"), round(shot["x"]), round(shot["y"]), shot["angle"]
+            if key not in ticks:
+                ticks[key] = ((shot["x"], shot["y"]), math.radians(shot["angle"]),
+                              row["f"] * FRAME_SECONDS - (shot.get("age") or 0.0))
+    return list(ticks.values())
 
 
 def lunge_charges(rows):
@@ -198,17 +228,23 @@ def lunge_charges(rows):
     return charges
 
 
-def side_beams(rows, hits, old, new):
+def side_beams(frames, rows, hits, old, new):
     """Side-beam windows: each hit (one per frame) against its own charge,
-    the latest drawn before the hit, over the decisions in the 1 s before
-    it from that charge's first sample on."""
+    the latest drawn before it, over the decisions in the 1 s before it
+    from that charge's first sample on. Steps meeting a beam are counted
+    against beams rebuilt at unblocked origins and against the recorded
+    origins in the shot ledger (offline only), in the windows and over the
+    whole fight."""
     charges = lunge_charges(rows)
-    total = shallower = deeper = outside_old = outside_new = contact_old = contact_new = 0
+    recorded = recorded_ticks(frames)
+    total = shallower = deeper = outside_old = outside_new = 0
+    rebuilt, ledger = Counter(), Counter()
     for hit in sorted({f for f, weapon in hits if weapon == "HarpyLungeSurgeBeam"}):
         own = [charge for charge in charges if charge[1] < hit]
         if not own:
             continue
         first, _, charge = own[-1]
+        ticks = unblocked_ticks(charge)
         for f in sorted(f for f in rows if max(hit - WINDOW_FRAMES, first) <= f < hit):
             before = strip_depth(charge, rows[f], old[f])
             after = strip_depth(charge, rows[f], new[f])
@@ -217,11 +253,16 @@ def side_beams(rows, hits, old, new):
             deeper += after > before + 1e-6
             outside_old += before <= 0
             outside_new += after <= 0
-            contact_old += beam_contact(charge, f, rows[f], old[f])
-            contact_new += beam_contact(charge, f, rows[f], new[f])
+            for name, decisions in (("old", old), ("new", new)):
+                rebuilt[name] += meets_beams(ticks, f, rows[f], decisions[f])
+                ledger[name] += meets_beams(recorded, f, rows[f], decisions[f], LEDGER_CONTACT)
+    fight = {name: sum(meets_beams(recorded, f, rows[f], decisions[f], LEDGER_CONTACT) for f in rows)
+             for name, decisions in (("old", old), ("new", new))}
     print(f"  side-beam windows: {total} decisions; step ends shallower in the strip {shallower}, "
-          f"deeper {deeper}; ends outside it: old {outside_old}, new {outside_new}; "
-          f"steps meeting a rebuilt beam: old {contact_old}, new {contact_new}")
+          f"deeper {deeper}; ends outside it: old {outside_old}, new {outside_new}")
+    print(f"  steps meeting a side beam: unblocked origins old {rebuilt['old']}, new {rebuilt['new']}; "
+          f"recorded origins (contact {LEDGER_CONTACT:g}) old {ledger['old']}, new {ledger['new']}; "
+          f"recorded, whole fight: old {fight['old']}, new {fight['new']}")
 
 
 def tisiphone(label, frames, actions, old, new):
@@ -249,7 +290,7 @@ def tisiphone(label, frames, actions, old, new):
     for weapon, counts in sorted(per_weapon.items()):
         print(f"    {weapon}: hits {counts['hits']}, window decisions {counts['decisions']}, "
               f"changed {counts['differ']}")
-    side_beams(rows, hits, old, new)
+    side_beams(frames, rows, hits, old, new)
     print(f"  whole fight: old attacks {sum(map(attacks, old.values()))}, new {sum(map(attacks, new.values()))}, "
           f"decisions that differ {sum(old[f] != new[f] for f in old)}")
 
