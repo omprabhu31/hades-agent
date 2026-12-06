@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: offline batch complete. Merged on main (not pushed; origin at 541a853): 069 (080c6ca), 070 (2318aee), 068 follow-up (41f1f46), 071 (413d21e). Next: push and a live run (both need the user's go-ahead) to check 068/069/070/071 live; checklists in each handoff. Game closed.
+Status: live070 running since 12:32 UTC (180 min, ends about 15:32; batch log runtime/batch_live070.log). Afterwards: quit through menus (scripts.quit_game), mod/uninstall.sh, Profile1 shasum check, analyse checks for 068-071. All offline fixes merged and pushed (origin afdd99a).
 Owner: Grok (fallback lead)
 
 ## Goal
