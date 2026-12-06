@@ -315,20 +315,27 @@ def test_crush_shot_does_not_fire_far_at_a_fresh_target_after_the_visit_cap(monk
     assert policy._crush_cast_after_failed_bank(obs, (12.5, 12.5), target, [target], [], 0)
 
 
-def _short_bank_run(monkeypatch, width, enemy_x, escalation_spent, limit=200):
-    """Drive act() on a bank cut short by a wall at x = -62 (no room for the
-    150-unit bank recovery), with the visit-wide budgets seeded before the
-    first decision (Claude re-check of 2c2e26a). Returns (step, button, dist)."""
+def _short_bank_grid(width):
     def rect(left, top, right, bottom, object_id):
         return {"id": object_id, "vertices": [(left, top), (right, top), (right, bottom), (left, bottom)]}
 
-    grid = planner.RoomGrid({"room": "B_Test", "blocking_polygons": [
+    return planner.RoomGrid({"room": "B_Test", "blocking_polygons": [
         rect(-1200, -500, 1200, -70, 2), rect(-1200, 100, 1200, 500, 3), rect(-1200, -70, -62, 100, 4)],
         "gap_polygons": [], "lava_polygons": [rect(55, -70, 55 + width, 100, 1)],
         "anchors": {10: (425, 12.5)}})
+
+
+def _short_bank_run(monkeypatch, width, enemy_x, escalation_spent, limit=200, crush=True):
+    """Drive act() on a bank cut short by a wall at x = -62 (no room for the
+    150-unit bank recovery), with the visit-wide budgets seeded before the
+    first decision (Claude re-check of 2c2e26a). Returns (step, button, dist)."""
+    grid = _short_bank_grid(width)
     monkeypatch.setattr(planner, "load", lambda room: grid)
     obs = _crush_obs(12.5, enemy_x)
     obs["hero"]["castAmmo"] = 3
+    if not crush:
+        obs["hero"]["castAmmo"] = 0
+        obs["hero"]["traits"] = []
     policy = HeuristicPolicy()
     approach = policy._combat_approach
     approach._island_visit = ("B_Test", None)  # or the new visit clears the seeds
@@ -363,6 +370,48 @@ def test_crush_shot_waits_for_the_escalation_crossing_on_a_short_bank(monkeypatc
     # before any far cast.
     result = _short_bank_run(monkeypatch, 130, 512.5, escalation_spent=False)
     assert result is not None and result[1] == DASH, result
+
+
+def test_short_bank_recovery_crosses_without_crush_shot(monkeypatch):
+    """074 P3 / 083: the 117-unit bank cannot meet the 150-unit recovery
+    spacing, and a 105-unit guard leaves no dry pulse on it. With both budgets
+    spent and no Crush Shot, main idled for 1,800 decisions. A bounded wait
+    now lets recovery search from the same pose and dash the 130 channel."""
+    result = _short_bank_run(monkeypatch, 130, 512.5, escalation_spent=True, crush=False)
+    assert result is not None and result[1] == DASH, result
+    assert result[0] == navigation.BANK_RECOVERY_WAIT_DECISIONS + 1, result
+
+
+def test_timed_bank_recovery_keeps_the_per_visit_attempt_bound(monkeypatch):
+    """The timed reopen draws on MAX_BANK_RECOVERY_SEARCHES: new targets at a
+    pose that never moves cannot buy more searches or slices (083)."""
+    grid = _short_bank_grid(130)
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    starts = []
+
+    def never_finishes(start, *args, **kwargs):
+        starts.append(start)
+        while True:
+            yield planner.SEARCH_PENDING
+
+    monkeypatch.setattr(grid, "combat_search", never_finishes)
+    obs = island_observation(12.5, [], cast_ammo=0)
+    obs["room"]["name"] = "B_Test"
+    approach = navigation.CombatApproach()
+    approach.terrain_view(obs)
+    approach._island_search_slices = navigation.MAX_VISIT_ISLAND_SEARCH_SLICES
+    approach._escalation_spent[(99, "Decoy")] = navigation.MAX_VISIT_ESCALATION_SLICES
+    decisions = 0
+    for unit_id in range(2 * navigation.MAX_BANK_RECOVERY_SEARCHES):
+        enemy = spread_shot(unit_id, 512.5)
+        obs["enemies"] = [enemy]
+        for _ in range(navigation.BANK_RECOVERY_WAIT_DECISIONS + navigation.MAX_BANK_RECOVERY_SLICES + 2):
+            approach.move(obs, (12.5, 12.5), enemy, 240, False, infer_stalls=False, island=True)
+            decisions += 1
+        approach.interrupt()
+        approach = approach.fresh_attempt()
+    assert decisions > navigation.MAX_BANK_RECOVERY_SEARCHES * navigation.BANK_RECOVERY_WAIT_DECISIONS
+    assert len(starts) == navigation.MAX_BANK_RECOVERY_SEARCHES
 
 
 def test_crush_shot_far_wait_is_longer_while_escalation_is_left(monkeypatch):
