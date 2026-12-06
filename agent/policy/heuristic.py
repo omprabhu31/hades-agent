@@ -241,6 +241,9 @@ _QUARTER_TURN = AIM_SECTORS // 4
 # before Crush Shot may use the old 550 range at a target whose own search
 # never ran (about 3 s at 0.1 s per decision).
 CRUSH_NO_SEARCH_DECISIONS = 30
+# The same wait while escalation is still allowed: the 48-decision stall that
+# starts it, up to 128 escalation slices, then the 30 above.
+CRUSH_ESCALATION_WAIT_DECISIONS = 48 + 128 + 30
 
 @dataclass(frozen=True)
 class HeuristicConfig:
@@ -3283,14 +3286,20 @@ class HeuristicPolicy:
             planner.transform(position, view.mirror),
             planner.transform(unit_position(enemy), view.mirror),
             key, reach, mapped)
-        if not exhausted and approach.island_searches_spent(key):
-            # The visit-wide search and escalation budgets are spent, so this
-            # target may never get a search of its own (Codex review of fe72629: a short bank where
-            # recovery cannot move 150 units). After a bounded wait without a
-            # route, the far shot is the only attack left.
+        if not exhausted and approach.island_search_capped(key):
+            # The visit-wide search budget is spent, so this target may never
+            # get a search of its own (Codex review of fe72629: a short bank
+            # where recovery cannot move 150 units). After a bounded wait
+            # without a route, the far shot is the only attack left. While
+            # escalation is still allowed it gets its turn first (Claude
+            # re-check of 2c2e26a), but a longer wait covers an escalation
+            # that never starts because the idle count keeps resetting
+            # (Claude re-check of f0d850a).
             wait_key = _room_visit(obs), key
             self._crush_no_search[wait_key] = self._crush_no_search.get(wait_key, 0) + 1
-            exhausted = self._crush_no_search[wait_key] >= CRUSH_NO_SEARCH_DECISIONS
+            limit = (CRUSH_NO_SEARCH_DECISIONS if approach.island_searches_spent(key)
+                     else CRUSH_ESCALATION_WAIT_DECISIONS)
+            exhausted = self._crush_no_search[wait_key] >= limit
         if not exhausted:
             return False
         if not self._adjacent_attack_clear(obs, position, target):

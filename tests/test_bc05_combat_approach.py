@@ -365,6 +365,26 @@ def test_crush_shot_waits_for_the_escalation_crossing_on_a_short_bank(monkeypatc
     assert result is not None and result[1] == DASH, result
 
 
+def test_crush_shot_far_wait_is_longer_while_escalation_is_left(monkeypatch):
+    """Claude re-check of f0d850a: if the escalation never starts (the idle
+    count keeps resetting), a longer bounded wait still releases the shot."""
+    from agent.policy import heuristic
+    grid = island_grid(width=400)
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    obs = _crush_obs(12.5, 12.5 + 487.5)
+    policy = HeuristicPolicy()
+    policy.act(obs)
+    approach = policy._combat_approach
+    approach._island_search_slices = navigation.MAX_VISIT_ISLAND_SEARCH_SLICES
+    approach._island_hold_counts.clear()
+    approach._island_failures.clear()
+    target = (487.5, None, None, obs["enemies"][0])
+    waits = [policy._crush_cast_after_failed_bank(obs, (12.5, 12.5), target, [target], [], 0)
+             for _ in range(heuristic.CRUSH_ESCALATION_WAIT_DECISIONS)]
+    assert not any(waits[:heuristic.CRUSH_NO_SEARCH_DECISIONS])
+    assert waits.index(True) == heuristic.CRUSH_ESCALATION_WAIT_DECISIONS - 1
+
+
 def test_bc05_does_not_clear_urns_through_a_fuse(bc05):
     _, obs = bc05
     hero = obs["hero"]
