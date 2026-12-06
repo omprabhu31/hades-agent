@@ -114,6 +114,26 @@ def test_mirror_wait_raises_on_a_stall(clock):
     assert clock.monotonic() < mirror._OPEN_TIMEOUT
 
 
+def test_mirror_cancel_tap_checks_the_stream_first(clock):
+    # No close coordinates, so this takes the direct Cancel path.
+    menu = {**BEDROOM, "screens": ["MetaUpgrade"], "mirror": {"upgrades": []}}
+    rig = Rig(menu)
+    rig.frozen = True
+    with pytest.raises(ObservationStalled):
+        mirror._close_mirror(rig.macro, rig.bridge)
+    assert rig.taps == []
+
+    def close(key):
+        rig.on_tap(key)
+        rig.bridge.policy_obs.return_value = BEDROOM
+
+    rig.frozen = False
+    rig.controller.tap.side_effect = close
+    mirror._close_mirror(rig.macro, rig.bridge)
+    assert rig.taps == ["escape"]
+    assert clock.monotonic() == 0
+
+
 def test_stall_after_mirror_purchase_click_sends_no_cancel(clock):
     upgrade = {"name": "HealthMetaUpgrade", "rank": 0, "nextCost": 40, "canBuy": True,
                "locked": False, "x": 1155, "y": 372}
