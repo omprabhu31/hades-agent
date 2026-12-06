@@ -27,4 +27,23 @@ After 072, once a target's island search slices (64) and the escalation budget a
 - Commit on branch `fix/074-island-search-reopen` only. Do not push.
 
 ## Report
-(owner fills in: cause, changes, verification, what the next live session must check, open issues)
+
+### Cause and changes
+
+072 let the heuristic walk the dry bank when every remaining enemy's island approach failed. The ordinary slice cap still rejected every new search for a capped target, and the escalation cap ruled out the other route to a fresh search. Moving the hero could invalidate a pose-specific failure, but it could not reopen either allowance.
+
+`agent/env/navigation.py` records the first exhausted pose and allows up to four additional searches per visit. A search must start at least 150 units from that pose and every previous recovery search origin. Each attempt takes up to 64 slices, including any frontier restart. A cancelled search still uses an attempt. The origin history and ordinary visit count survive same-room retries. Recovery reuses the existing sliced escalation, hazard handling and guarded route following, with no changes to the visible policy inputs.
+
+The per-visit ceiling for island searches is 1,854 generator advances. Ordinary searches have 1,024 advances across all targets, including terminal results, alongside the existing 64 pending slices per target. Existing escalations use at most 574 advances, including handed-over frontiers. Bank recovery adds at most 256 advances. The planner can perform up to two 1,536-pop phases on an ordinary advance, and uses one phase per escalation or recovery advance, for at most 4,420,608 heap pops across island searches in a visit. Planner setup and geometry checks are separate from the heap-pop count.
+
+### Verification
+
+- The new two-enemy `B_Test` regression failed before implementation against `main` at `ac46a5b`, with zero searches and no attack in 80 projected decisions. With the fix, the first search started at `(-88, 12.5)`, 162 units from the exhausted pose. The Navigator admitted a safe dash over the channel and the policy attacked from `(284, 12.5)` on decision 16.
+- `tests/test_bc05_combat_approach.py` also checks the four-attempt and 64-slice limits, revisits after interrupts and same-room retries, and terminal ordinary search costs across enemy IDs. The runtime-backed B_Combat05 test file reported 19 passed, including the 072 regressions.
+- `HADES_TEST_RUNTIME="$runtime" /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` reported 1,264 passed and 16 skipped in 35.74 s, with `runtime` set to the main checkout's runtime directory.
+- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` exited 0.
+
+### Next live session
+
+- At normal speed, capture a room visit with both original allowances spent. Check that a guarded bank walk reaches a fresh pose, that the reopened search produces a safe crossing and an attack, and that the room clears before `step_limit`. Record the clip and the decision counts. Recheck B_Combat05 because it cleared live with 072 before this change.
+- The projection holds enemy positions fixed and applies nominal movement. Live crossing, combat outcomes and independent review remain open.

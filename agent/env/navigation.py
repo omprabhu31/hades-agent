@@ -352,6 +352,9 @@ ISLAND_ESCALATION_EXPANSIONS = 1536
 MAX_PENDING_SEARCHES = 4
 MAX_SEARCH_HOLDS = 3
 MAX_ISLAND_SEARCH_SLICES = 64  # cumulative pending slices per enemy in a room visit
+# Charge completed searches too, so repeated terminal results and new enemy
+# IDs cannot make the total ordinary search work unbounded.
+MAX_VISIT_ISLAND_SEARCH_SLICES = 1024
 MAX_ISLAND_ESCALATION_SLICES = 128  # per escalation, including frontier restarts
 # A blocking zone counts as still present while a visible zone of similar size
 # lies this close to it: a lit fuse drifting a fraction of a unit must not
@@ -365,6 +368,8 @@ MAX_VISIT_ESCALATION_SLICES = 320   # all targets in one room visit
 # At most one target can hit 192 before the visit reaches 320. The two
 # cutoffs can each hand over at most 127 slices, for at most 574 slices
 # from escalation frontiers per visit, alongside the ordinary searches.
+MAX_BANK_RECOVERY_SEARCHES = 4
+MAX_BANK_RECOVERY_SLICES = 64  # per attempt, including frontier restarts
 ISLAND_STALL_DECISIONS = 48
 MAX_BANK_APPROACH_DECISIONS = 24
 MAX_FAILED_SEARCHES = 32
@@ -412,6 +417,8 @@ class CombatApproach:
         self._island_pending = False
         self._island_failures = {}
         self._island_hold_counts = {}
+        self._island_search_slices = 0
+        self._bank_recovery_poses = []
         self._island_attempt = None
         self._escalation = None
         self._escalation_slices = 0
@@ -434,6 +441,8 @@ class CombatApproach:
         approach = CombatApproach()
         approach._island_visit = self._island_visit
         approach._island_hold_counts.update(self._island_hold_counts)
+        approach._island_search_slices = self._island_search_slices
+        approach._bank_recovery_poses = self._bank_recovery_poses.copy()
         approach._failed_escalations = {key: poses.copy() for key, poses in self._failed_escalations.items()}
         approach._escalation_spent.update(self._escalation_spent)
         return approach
@@ -452,8 +461,9 @@ class CombatApproach:
                 and strike_range <= failure[2] and set(failure[3]) <= set(zones))
 
     def island_search_capped(self, enemy_key) -> bool:
-        """Whether the target has spent its ordinary island slices for this visit."""
-        return self._island_hold_counts.get(enemy_key, 0) >= MAX_ISLAND_SEARCH_SLICES
+        """Whether the target or visit has spent its ordinary search allowance."""
+        return (self._island_hold_counts.get(enemy_key, 0) >= MAX_ISLAND_SEARCH_SLICES
+                or self._island_search_slices >= MAX_VISIT_ISLAND_SEARCH_SLICES)
 
     def _escalation_allowed(self, enemy_key) -> bool:
         return (self._escalation_spent.get(enemy_key, 0) < MAX_TARGET_ESCALATION_SLICES
@@ -468,7 +478,7 @@ class CombatApproach:
 
     def _end_escalation(self, *, failed_in=None):
         if self._escalation is not None:
-            key, pose = self._escalation
+            key, pose, _ = self._escalation
             if failed_in is not None:
                 self._remember_approach_failure(key, pose, failed_in)
             self._pending_plans.pop(key, None)
@@ -505,6 +515,8 @@ class CombatApproach:
         if visit != self._island_visit:
             self._island_visit = visit
             self._island_hold_counts.clear()
+            self._island_search_slices = 0
+            self._bank_recovery_poses.clear()
             self._failed_escalations.clear()
             self._escalation_spent.clear()
         grid = planner.load(visit[0])
@@ -615,16 +627,31 @@ class CombatApproach:
                 # A withheld pulse cannot show a wall stall, but a full
                 # window without progress still retires the adopted route.
                 return self._fallback(stalled_at=position)
+            escalation_allowed = self._escalation_allowed(enemy_key)
+            capped = self.island_search_capped(enemy_key) and not escalation_allowed
+            pending = self._pending_plans.get(enemy_key)
+            recovery = False
+            if capped and not self._legs and not escalating and (
+                    pending is None or pending.handover_slices is None):
+                poses = self._bank_recovery_poses
+                if not poses:
+                    # Measure observed displacement from the first pose at
+                    # which both budgets were spent.
+                    poses.append(position)
+                recovery = (len(poses) <= MAX_BANK_RECOVERY_SEARCHES
+                            and all(math.dist(position, pose) >= ISLAND_RETRY_DISTANCE for pose in poses))
             if not escalating and self.escalation_failed_at(position, enemy, frozenset(zones)):
                 return self._fallback()
-            if replan and not escalating and self._escalation_allowed(enemy_key):
+            if not escalating and (recovery or (replan and escalation_allowed)):
                 self._pending_plans.pop(enemy_key, None)
                 self._bank_attempts.pop(enemy_key, None)
                 self._legs = ()
                 self._last_move = self._paused_stride = None
                 self._trail.clear()
                 self._stalls = self._retry = 0
-                self._escalation = enemy_key, position
+                if recovery:
+                    self._bank_recovery_poses.append(position)
+                self._escalation = enemy_key, position, recovery
                 escalating = True
                 self.escalation_started = True
         if self._retry and not inside_zone:
@@ -703,9 +730,13 @@ class CombatApproach:
                 pending.reverse or (start_cell != root_cell and not can_join(origin))))
             destination = pending.failure_key[1] if pending else goal
             search_context = reach, planner.search_zones(root_cell, planner.cell_at(*destination), reach, zones)
-            if (pending is None or pending.context != search_context or pending.reverse != reverse
-                    or (island and not escalating and math.dist(destination, goal) >= ISLAND_RETRY_DISTANCE)
-                    or max(abs(a - b) for a, b in zip(start_cell, root_cell)) >= planner.SEARCH_PAD):
+            restart = (pending is None or pending.context != search_context or pending.reverse != reverse
+                       or (island and not escalating and math.dist(destination, goal) >= ISLAND_RETRY_DISTANCE)
+                       or max(abs(a - b) for a, b in zip(start_cell, root_cell)) >= planner.SEARCH_PAD)
+            if (island and not escalating and self._island_search_slices >= MAX_VISIT_ISLAND_SEARCH_SLICES
+                    and (restart or pending.handover_slices is None)):
+                return self._fallback(failed=False)
+            if restart:
                 search_context = reach, planner.search_zones(start_cell, planner.cell_at(*goal), reach, zones)
                 # Exact-edge and raster-only searches have separate failure keys.
                 failure_key = start, goal, search_context, bool(zones)
@@ -740,11 +771,16 @@ class CombatApproach:
                 legs = pending.search.send(start)
             failure_key = pending.failure_key
             origin, destination = failure_key[:2]
+            if island and not escalating and pending.handover_slices is None:
+                self._island_search_slices += 1
             if escalating:
                 self._escalation_slices += 1
-                self._escalation_spent[enemy_key] = self._escalation_spent.get(enemy_key, 0) + 1
+                bank_recovery = self._escalation[2]
+                slice_limit = MAX_BANK_RECOVERY_SLICES if bank_recovery else MAX_ISLAND_ESCALATION_SLICES
+                if not bank_recovery:
+                    self._escalation_spent[enemy_key] = self._escalation_spent.get(enemy_key, 0) + 1
                 if legs is planner.SEARCH_PENDING:
-                    if not self._escalation_allowed(enemy_key):
+                    if not bank_recovery and not self._escalation_allowed(enemy_key):
                         # The target or visit budget ran out mid-search: that says nothing
                         # about the route. Hand the frontier to the ordinary
                         # sliced search and its own allowance (review of 96317ee).
@@ -754,7 +790,7 @@ class CombatApproach:
                         self._escalation = None
                         self._escalation_slices = 0
                         self.escalation_holding = False
-                    elif self._escalation_slices < MAX_ISLAND_ESCALATION_SLICES:
+                    elif self._escalation_slices < slice_limit:
                         # Keep the frontier and release movement until the next slice.
                         self._island_pending = self.escalation_holding = True
                         self._paused_stride = stride
