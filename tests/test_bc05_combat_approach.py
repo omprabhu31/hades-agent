@@ -297,6 +297,7 @@ def test_crush_shot_does_not_fire_far_at_a_fresh_target_after_the_visit_cap(monk
     policy.act(obs)  # sets the lava view and the visible cast reach
     approach = policy._combat_approach
     approach._island_search_slices = navigation.MAX_VISIT_ISLAND_SEARCH_SLICES
+    approach._escalation_spent[(99, "Decoy")] = navigation.MAX_VISIT_ESCALATION_SLICES
     approach._island_hold_counts.clear()
     approach._island_failures.clear()
     enemy = obs["enemies"][0]
@@ -312,6 +313,56 @@ def test_crush_shot_does_not_fire_far_at_a_fresh_target_after_the_visit_cap(monk
     # Once this target's own search has spent its slices, the fallback may fire.
     approach._island_hold_counts[(enemy.get("id"), enemy.get("name"))] = navigation.MAX_ISLAND_SEARCH_SLICES
     assert policy._crush_cast_after_failed_bank(obs, (12.5, 12.5), target, [target], [], 0)
+
+
+def _short_bank_run(monkeypatch, width, enemy_x, escalation_spent, limit=200):
+    """Drive act() on a bank cut short by a wall at x = -62 (no room for the
+    150-unit bank recovery), with the visit-wide budgets seeded before the
+    first decision (Claude re-check of 2c2e26a). Returns (step, button, dist)."""
+    def rect(left, top, right, bottom, object_id):
+        return {"id": object_id, "vertices": [(left, top), (right, top), (right, bottom), (left, bottom)]}
+
+    grid = planner.RoomGrid({"room": "B_Test", "blocking_polygons": [
+        rect(-1200, -500, 1200, -70, 2), rect(-1200, 100, 1200, 500, 3), rect(-1200, -70, -62, 100, 4)],
+        "gap_polygons": [], "lava_polygons": [rect(55, -70, 55 + width, 100, 1)],
+        "anchors": {10: (425, 12.5)}})
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    obs = _crush_obs(12.5, enemy_x)
+    obs["hero"]["castAmmo"] = 3
+    policy = HeuristicPolicy()
+    approach = policy._combat_approach
+    approach._island_visit = ("B_Test", None)  # or the new visit clears the seeds
+    approach._island_search_slices = navigation.MAX_VISIT_ISLAND_SEARCH_SLICES
+    if escalation_spent:
+        approach._escalation_spent[(99, "Decoy")] = navigation.MAX_VISIT_ESCALATION_SLICES
+    view = navigation.LavaView(obs, grid)
+    hero = obs["hero"]
+    for step in range(1, limit + 1):
+        position = hero["x"], hero["y"]
+        move, button, _ = map(int, policy.act(obs))
+        if button in (CAST, DASH, ATTACK):
+            return step, button, math.dist(position, (enemy_x, 12.5))
+        if not move:
+            continue
+        guarded = view.end(position, move, navigation.COMBAT_GUARD_STEP)
+        zones, _ = planner.combat_zones(obs)
+        if (view.terrain_clear(position, guarded) and not view.intervals(position, guarded)
+                and grid.zones_clear(position, guarded, zones, escape=True, tight=True)):
+            hero["x"], hero["y"] = view.end(position, move, navigation.COMBAT_WALK_STEP)
+    return None
+
+
+def test_crush_shot_fires_far_from_a_short_bank_once_every_search_is_spent(monkeypatch):
+    result = _short_bank_run(monkeypatch, 400, 12.5 + 487.5, escalation_spent=True)
+    assert result is not None and result[1] == CAST and result[0] <= 40, result
+    assert HeuristicPolicy().config.crush_cast_max < result[2] <= HeuristicPolicy().config.cast_max
+
+
+def test_crush_shot_waits_for_the_escalation_crossing_on_a_short_bank(monkeypatch):
+    # A 130 channel can be dashed: the escalation search must get its turn
+    # before any far cast.
+    result = _short_bank_run(monkeypatch, 130, 512.5, escalation_spent=False)
+    assert result is not None and result[1] == DASH, result
 
 
 def test_bc05_does_not_clear_urns_through_a_fuse(bc05):

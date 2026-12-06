@@ -3283,9 +3283,9 @@ class HeuristicPolicy:
             planner.transform(position, view.mirror),
             planner.transform(unit_position(enemy), view.mirror),
             key, reach, mapped)
-        if not exhausted and approach.island_search_capped(key):
-            # The visit-wide budgets are spent, so this target may never get a
-            # search of its own (Codex review of fe72629: a short bank where
+        if not exhausted and approach.island_searches_spent(key):
+            # The visit-wide search and escalation budgets are spent, so this
+            # target may never get a search of its own (Codex review of fe72629: a short bank where
             # recovery cannot move 150 units). After a bounded wait without a
             # route, the far shot is the only attack left.
             wait_key = _room_visit(obs), key
