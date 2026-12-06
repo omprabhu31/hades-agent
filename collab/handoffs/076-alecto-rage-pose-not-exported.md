@@ -1,5 +1,5 @@
 # 076: Alecto's rage wind-up still not exported live (069 failed)
-Status: OPEN
+Status: DONE (merged 36ab014; Grok APPROVE at a97c8d6, Antigravity APPROVE at 7e41e17). Needs a live Alecto fight to confirm (checklist in the Report).
 Owner: Codex
 
 ## Goal
