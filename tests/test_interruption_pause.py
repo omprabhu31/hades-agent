@@ -217,7 +217,8 @@ def test_combat_resumes_same_record_and_skips_training_callback(
     monkeypatch.setattr(run_agent, "focus_game", focus_game)
     monkeypatch.setattr(run_agent, "running_game_pids", lambda: [1] if not records else [])
     monkeypatch.setattr(run_agent, "HadesCombatEnv", lambda *args, **kwargs: Env())
-    monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(new_visit=lambda: None))
+    monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
+        new_visit=lambda: None, pause_shop_budget=lambda _: None))
     monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
     vars(rig.args).update(max_minutes=1, max_episodes=0, rooms=1, seed=0)
 
@@ -405,7 +406,7 @@ def test_macro_replans_from_new_screen_after_pause(rig, monkeypatch, tmp_path):
     monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_agent, "HadesCombatEnv", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
-        new_visit=lambda: None, click_ui=click_dialog, close_screen=close_shop))
+        new_visit=lambda: None, pause_shop_budget=lambda _: None, click_ui=click_dialog, close_screen=close_shop))
     rec = SimpleNamespace(dir=tmp_path, start_capture=lambda: None, poll=lambda: None, start_visit=lambda _: None)
     vars(rig.args).update(max_minutes=1, max_episodes=0, rooms=1, seed=0)
 
@@ -509,7 +510,8 @@ def test_combat_observation_stall_in_frontmost_game(rig, monkeypatch, tmp_path, 
     monkeypatch.setattr(run_agent, "QuartzBackend", lambda _: backend)
     monkeypatch.setattr(run_agent, "focus_game", focus_game)
     monkeypatch.setattr(run_agent, "running_game_pids", running_game_pids)
-    monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(new_visit=lambda: None))
+    monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
+        new_visit=lambda: None, pause_shop_budget=lambda _: None))
     monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
     vars(rig.args).update(max_minutes=1, max_episodes=0, rooms=1, seed=0, max_pause_minutes=0.2)
     if interruption == "revive-freeze":
@@ -611,3 +613,208 @@ def test_missing_observation_respects_caller_timeout(rig):
 
     pause.check_observations(BridgeMessage("obs", 1, {"obs": {}}, rig.clock.now), timeout=3.0)
     pause.check_observations(None, timeout=3.0)
+
+
+@pytest.mark.parametrize(("target", "interruption"), [
+    ("pickup", "resume"),
+    ("door", "resume"),
+    ("door", "short-walk"),
+    ("door", "stop"),
+    ("door", "exit"),
+    ("door", "revive"),
+    ("door", "load"),
+    ("door", "after-press"),
+    ("story", "resume"),
+    ("ware", "resume"),
+])
+def test_blocking_macro_observation_stall(rig, monkeypatch, tmp_path, capsys, target, interruption):
+    from agent.bridge import BridgeMessage
+    from agent.input import controller as input_controller
+    from agent.macro import driver
+
+    # Exercise the real macro and runner against the same scripted stream.
+    # The controller's backend always reports the game as frontmost.
+    room = {"name": "TestRoom", "depth": 2}
+    pickup = {"id": 1, "x": 800, "y": 100, "kind": "consumable", "blocking": True}
+    door = {"id": 2, "x": 800, "y": 100, "lit": True, "reward": "Boon"}
+    npc = {"id": 3, "x": 800, "y": 100}
+    load = interruption == "load"
+    after_press = interruption == "after-press"
+    revive = interruption == "revive"
+    if target == "ware":
+        room.update(name="Test_Shop")
+        pickup.update(ware=True, cost=20, kind="StoreRewardRandomStack", blocking=False)
+    if target == "story":
+        room.update(name="Test_Story", exitsUnlocked=False)
+
+    backend = rig.backend
+    backend.retarget = lambda _: None
+    walk_starts = []
+    pauses = []
+    visits = []
+    macros = []
+    recovery_pos = 0
+    gap_duration = 2.6 if revive else 20.0
+    if interruption in ("exit", "stop"):
+        gap_duration = 40.0
+    starts_at_press = load or after_press
+
+    class Bridge(SpeedBridge):
+        message = None
+        gap_at = None
+        used_at = None
+
+        @property
+        def latest_obs(self):
+            nonlocal recovery_pos
+            now = rig.clock.now
+            moved = ("key_down", 0x02) in backend.events
+            used = ("key_up", 0x0E) in backend.events
+            if used and self.used_at is None:
+                self.used_at = now
+            starts_gap = used if starts_at_press else moved
+            if starts_gap and self.gap_at is None:
+                self.gap_at = now
+            gap_age = now - self.gap_at if self.gap_at is not None else 0.0
+            if 0 < gap_age < gap_duration:
+                return self.message
+            recovered = self.gap_at is not None and gap_age >= gap_duration
+            # Resume a walk from an updated position, still outside use range.
+            if recovered and not starts_at_press:
+                if recovery_pos == 0:
+                    recovery_pos = len(backend.events)
+                walked_again = ("key_down", 0x02) in backend.events[recovery_pos:]
+                x = 800 if walked_again else 400
+            else:
+                x = 800 if starts_at_press else 100
+            obs = {"room": room, "hero": {"x": x, "y": 100, "hp": 20, "maxHp": 100,
+                                        "money": 100, "dead": False}}
+            if revive and starts_gap and not recovered:
+                obs["hero"]["hp"] = 0
+            if target == "door":
+                obs["doors"] = [door]
+                if starts_gap and load and not recovered:
+                    obs = {"screen": "LoadScreen"}
+                elif used and (not starts_at_press or recovered):
+                    obs = {"room": {"name": "NextRoom", "depth": 3}}
+            elif target == "story":
+                obs["doors"] = [{**door, "lit": False}]
+                obs["npcs"] = [{**npc, "usePrompt": x == 800}]
+                if used:
+                    obs["screens"] = ["Dialog"]
+            else:
+                obs["pickups"] = [] if used else [{**pickup, "usePrompt": x == 800}]
+            # Keep receipt time stable between arrivals, including during loads.
+            frame = int(now / 0.05)
+            if self.message is None or frame != self.message.frame or self.gap_at == now or self.used_at == now:
+                self.message = BridgeMessage("obs", frame, {"obs": obs, "speed": 1.0}, now)
+            return self.message
+
+        def policy_obs(self):
+            return self.latest_obs.data["obs"]
+
+        def command(self, name, *, value, timeout, check_stop):
+            super().command(name, value=value, timeout=timeout, check_stop=check_stop)
+            if value == 0.1:
+                pauses.append(rig.clock.now)
+                assert ("key_up", 0x02) in backend.events or after_press
+                assert not rig.controller._held
+                assert not macros[0].__dict__.get("_door_walk_failures")
+                assert not any(macros[0].__dict__.get("_pickup_tries", {}).values())
+                if interruption == "stop":
+                    rig.stop.touch()
+
+    class Macro(driver.Macro):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            macros.append(self)
+
+        def walk_to(self, *args, **kwargs):
+            walk_starts.append(rig.clock.now)
+            return super().walk_to(*args, **kwargs)
+
+    bridge = Bridge()
+
+    def running():
+        if interruption == "exit" and pauses:
+            return []
+        if target != "door" and bridge.used_at is not None:
+            return []
+        return [1]
+
+    def focus_game(*, force=False, check_stop=None):
+        if force:
+            check_stop()
+            assert rig.clock.now >= bridge.gap_at + gap_duration
+        return 1, backend.bounds
+
+    monkeypatch.setattr(input_controller, "time", rig.clock)
+    monkeypatch.setattr(driver, "time", rig.clock)
+    monkeypatch.setattr(driver.planner, "load", lambda _: None)
+    monkeypatch.setattr(run_agent, "Controller", lambda _: rig.controller)
+    monkeypatch.setattr(run_agent, "QuartzBackend", lambda _: backend)
+    monkeypatch.setattr(run_agent, "Macro", Macro)
+    monkeypatch.setattr(run_agent, "focus_game", focus_game)
+    monkeypatch.setattr(run_agent, "running_game_pids", running)
+    monkeypatch.setattr(run_agent, "HadesCombatEnv", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_agent, "MAX_DOOR_FAILURES", 1)
+    monkeypatch.setattr(run_agent, "MAX_STORY_APPROACHES", 1)
+    if interruption == "short-walk":
+        monkeypatch.setattr(run_agent, "DOOR_ATTEMPT_S", 1.0)
+    monkeypatch.setattr(driver, "SHOP_VISIT_S", 3.0)
+    vars(rig.args).update(max_minutes=0.25, max_episodes=0, rooms=1, seed=0, max_pause_minutes=0.5)
+    rec = SimpleNamespace(dir=tmp_path, start_capture=lambda: None, poll=lambda: None, cut_clip=lambda: None,
+                          start_visit=visits.append)
+
+    def run():
+        return run_agent._loop(rig.args, bridge, rec, None, None, None)
+
+    if interruption == "stop":
+        with pytest.raises(InputStopped, match="Stop file present"):
+            run()
+    elif interruption == "exit":
+        with pytest.raises(run_agent.PauseStopped, match="Hades exited"):
+            run()
+    else:
+        assert run() == 0
+        assert backend.events.count(("key_down", 0x0E)) == 1
+
+    said = capsys.readouterr().out
+    assert "door press refused" not in said and "cannot reach a door" not in said
+    if load or revive:
+        assert bridge.speeds == []
+        if revive:
+            assert len(walk_starts) == 1
+    else:
+        assert len(pauses) == 1
+        assert pauses[0] - bridge.gap_at == pytest.approx(1.5, abs=0.21)
+        if interruption in ("stop", "exit"):
+            assert bridge.speeds == [0.1]
+            assert ("key_down", 0x0E) not in backend.events
+        else:
+            assert bridge.speeds == [0.1, 1.0]
+            if not starts_at_press:
+                assert walk_starts[0] < pauses[0] < walk_starts[-1]
+    assert visits.count(room["name"]) == 1
+    if target == "door" and interruption not in ("stop", "exit"):
+        assert "done; rooms left 1 episodes 0" in said
+
+
+def test_macro_presses_and_clicks_check_the_stream_first():
+    # Handoff 079: a press or a boon-card click must not go into a frozen
+    # game, where it would also be counted as a spent attempt.
+    from agent.macro import driver
+
+    sent = []
+    controller = SimpleNamespace(tap=lambda name, **kw: sent.append(name), apply=sent.append)
+    bridge = SimpleNamespace(latest_obs=None)
+
+    def check(message):
+        raise run_agent.ObservationStalled(None, None)
+
+    macro = driver.Macro(bridge, controller, Bounds(0, 0, 200, 200), check)
+    for press in (macro.interact, macro.close_screen, lambda: macro.click_ui(100, 100), macro.obs):
+        with pytest.raises(run_agent.ObservationStalled):
+            press()
+    assert sent == []

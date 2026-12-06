@@ -8,7 +8,7 @@ import time
 from agent.input.timing import wait as _spin_wait
 
 from agent.input import Action
-from agent.input.controller import InputStopped
+from agent.input.controller import InputOverride, InputStopped
 
 from . import planner, walkgraph
 from .rules import _SECTORS, boon_decision, choose_door, forced_choice, door_score, detour_points, door_route, ui_to_window, \
@@ -279,18 +279,31 @@ def door_in_range(here, target):
 
 
 class Macro:
-    def __init__(self, bridge, controller, window_bounds) -> None:
+    _check_observations = None
+
+    def __init__(self, bridge, controller, window_bounds, check_observations=None) -> None:
         self.bridge = bridge
         self.c = controller
         self.bounds = window_bounds  # agent.input.controller.Bounds of the game window
+        self._check_observations = check_observations
         self._fountain_room = None
         self._used_fountains: set = set()
 
     def obs(self) -> dict:
-        o = self.bridge.policy_obs()
+        if self._check_observations is None:
+            o = self.bridge.policy_obs()
+        else:
+            latest = self._guard_observations()
+            o = latest.data.get("obs") if latest is not None else None
         if o is None:
             raise MacroError("no observation")
         return o
+
+    def _guard_observations(self):
+        if self._check_observations is not None:
+            latest = self.bridge.latest_obs
+            self._check_observations(latest)
+            return latest
 
     def hero_xy(self) -> tuple[float, float]:
         h = self.obs().get("hero") or {}
@@ -779,7 +792,6 @@ class Macro:
                     last_d = dist
                 else:
                     last_d, stall_t = None, time.monotonic()
-            return False
         finally:
             self.c.apply(Action())
             if seen["settle"] is not None:
@@ -794,6 +806,17 @@ class Macro:
             # stale frame): the previous walk's record stands (review: a leg
             # that ended at once cleared it, and the next bend skipped its
             # settle).
+        # A short leg can run out of time before the observation watchdog.
+        # Once input is up, wait out the gap so it cannot look like a failed
+        # approach. The deadline still caps input throughout the walk.
+        latest = self._guard_observations()
+        if latest is not None and time.time() - latest.t >= SETTLE_LATENCY:
+            frame = latest.frame
+            while latest is not None and latest.frame == frame:
+                self._ensure_safe()
+                _wait(0.025)
+                latest = self._guard_observations()
+        return False
 
     def _snapshot(self) -> tuple[dict, int | None, float | None, float]:
         """(visible observation, frame number, game speed, capture time on the
@@ -802,6 +825,8 @@ class Macro:
         now)."""
         now = time.monotonic()
         latest = getattr(getattr(self, "bridge", None), "latest_obs", None)
+        if self._check_observations is not None:
+            self._check_observations(latest)
         data = getattr(latest, "data", None)
         if not isinstance(data, dict) or not isinstance(data.get("obs"), dict):
             return self.obs(), None, None, now
@@ -833,6 +858,7 @@ class Macro:
     def wake_hud(self, movement: str = "down") -> None:
         """Take one short step. The House hides the combat HUD while the hero
         stands still and redraws it on movement (seen live 2026-11-26)."""
+        self._guard_observations()
         try:
             self.c.apply(Action(movement=movement))
             _wait(0.15)
@@ -957,15 +983,16 @@ class Macro:
             if time.monotonic() >= deadline:
                 break
             index = (start + k) % len(points)
-            rings[key][1] = index + 1  # a later call resumes after this point
             approach(*points[index], 20, 2.0)
             if press():
+                rings[key][1] = index + 1
                 return True
             if overlay():
                 # Another screen opened (a well, a pickup): the run loop
                 # handles it; this point is not spent (review of eb1a2a5).
                 rings[key][1] = index
                 return False
+            rings[key][1] = index + 1  # a later call resumes after this point
         return dialogue()
 
     def _escape_story_stall(self, here, target, visit, deadline, stop):
@@ -1109,16 +1136,20 @@ class Macro:
         return stop_at is not None and time.monotonic() >= stop_at
 
     def interact(self) -> None:
+        self._guard_observations()
         self.c.tap("interact", hold_s=0.08)
 
     def close_screen(self) -> None:
         """Close the open overlay (Esc), e.g. a shop the hero walked into."""
+        self._guard_observations()
         self.c.tap("escape", hold_s=0.08)
 
     def click_ui(self, x: float, y: float) -> None:
+        self._guard_observations()
         u, v = ui_to_window(x, y, self.bounds.width, self.bounds.height)
         self.c.apply(Action(aim=(u, v)))
         _wait(0.15)
+        self._guard_observations()
         self.c.tap("attack", hold_s=0.06)
 
     # -- composite steps ------------------------------------------------------
@@ -1145,7 +1176,7 @@ class Macro:
         return bool(self.__dict__.get("_pressed_ware"))
 
     def pause_shop_budget(self, seconds: float) -> None:
-        """Credit time the runner spent handling a boon overlay."""
+        """Credit time spent outside shopping, including interruptions."""
         deadline = self.__dict__.get("_shop_deadline")
         if deadline is not None:
             self._shop_deadline = deadline + seconds
@@ -1164,7 +1195,6 @@ class Macro:
         refused = dict(getattr(self, "_refused_picks", {})) if previous is not None and previous[0] == options else {}
         if previous is not None and previous[0] == options:
             refused[previous[1]] = refused.get(previous[1], 0) + 1
-        self._refused_picks = refused
         if menu and refused:
             # Untried cards first; when every unlocked card has been refused
             # once, give each one more try (transient input loss), then stop
@@ -1176,6 +1206,7 @@ class Macro:
                     menu = {**menu, "options": remaining}
                     break
             else:
+                self._refused_picks = refused
                 return None
         choice, band, baseline = boon_decision(
             menu, hero.get("traits"), hero=hero, biome=(obs.get("room") or {}).get("biome"))
@@ -1187,9 +1218,11 @@ class Macro:
             # control; review): take the least harmful card.
             choice = forced_choice(menu, hero.get("traits"))
         if choice is None or choice.get("x") is None or choice.get("y") is None:
+            self._refused_picks = refused
             return None
-        self._last_pick = options, choice.get("name")
         self.click_ui(choice["x"], choice["y"])
+        self._last_pick = options, choice.get("name")
+        self._refused_picks = refused
         return {**choice, "band": band, "rarity_first": baseline, "forced": forced}
 
     def use_interactable(self, kind: str, *, approach: bool = True) -> bool:
@@ -1458,7 +1491,6 @@ class Macro:
                 if time.monotonic() >= deadline:
                     continue
                 modern = obs.get("wareLabels") or p.get("ware") or "cost" in p
-                tries[key] = tries.get(key, 0) + 1
                 far_from_counter = (room == "A_Shop01" and None not in here
                                     and math.dist(here, (p["x"], p["y"])) > 1200)
                 walk_budget = SHOP_ENTRY_WALK_S if far_from_counter else WARE_WALK_S
@@ -1506,10 +1538,13 @@ class Macro:
                     arrived = self.walk_with_detours(p["x"], p["y"], radius=60,
                                                      timeout=max(0.0, deadline - time.monotonic()),
                                                      deadline=deadline)
-                if not arrived or time.monotonic() >= deadline:
-                    current = self.obs()
+                ready = arrived and time.monotonic() < deadline
+                current = self._ware_at_arrival(p["id"], visit, deadline) if ready and modern else self.obs()
+                # A walk interrupted by the observation guard never spends a try.
+                previous_tries = tries.get(key, 0)
+                tries[key] = previous_tries + 1
+                if not ready:
                     continue
-                current = self._ware_at_arrival(p["id"], visit, deadline) if modern else self.obs()
                 if (self._geometry_visit(current) != visit or current.get("screens")
                         or (current.get("hero") or {}).get("dead")):
                     break
@@ -1530,14 +1565,18 @@ class Macro:
                     continue
                 if deadline - time.monotonic() < 0.9:
                     continue
+                try:
+                    _, confirmed = self._press_pickup(ware, visit, ware=True)
+                except InputOverride:
+                    tries[key] = previous_tries
+                    raise
                 pressed[key] = pressed.get(key, 0) + 1
-                _, confirmed = self._press_pickup(ware, visit, ware=True)
                 return n + int(confirmed)  # choose the next ware with fresh HP and Obols
-            tries[key] = tries.get(key, 0) + 1
+            attempt = tries.get(key, 0) + 1
             ordinary_started = time.monotonic()
             try:
                 if p.get("blocking"):
-                    arrived = self._walk_to_blocking_pickup(p, key, tries[key], here, current.get("doors"))
+                    arrived = self._walk_to_blocking_pickup(p, key, attempt, here, current.get("doors"))
                 else:
                     arrived = self.walk_with_detours(p["x"], p["y"], radius=PICKUP_WALK_RADIUS, timeout=10)
                 # A walk to an off-map side can fail with the hero already in
@@ -1548,6 +1587,7 @@ class Macro:
                     n += int(confirmed)
                 else:
                     current = self.obs()
+                tries[key] = attempt
                 if (self._geometry_visit(current) != visit or current.get("screens") or current.get("boonMenu")
                         or (current.get("hero") or {}).get("dead")):
                     break
@@ -2387,10 +2427,10 @@ class Macro:
             current = self.obs()
             if left(1.0) <= 0 or not ready(current):
                 return None
+            self.interact()
             presses[press_key] = presses.get(press_key, 0) + 1
             if not door_in_range(self._obs_xy(current), target):
                 far_presses[press_key] = far_presses.get(press_key, 0) + 1
-            self.interact()
             return door
 
         # Doors in alcoves cannot always be reached to 120 units, but the use
@@ -2409,10 +2449,10 @@ class Macro:
         def press_boat(current):
             if before_press is not None:
                 before_press()
+            self.interact()
             poses = self.__dict__.setdefault("_boat_press_poses", {})
             poses[self._geometry_visit(current), door["id"]] = self._obs_xy(current)
             presses[press_key] = presses.get(press_key, 0) + 1
-            self.interact()
             return door
 
         if boat is not None:
@@ -2543,8 +2583,8 @@ class Macro:
         if door_in_range(here, target) and left(1.0) > 0:
             if before_press is not None:
                 before_press()  # e.g. mark the room clip's end once there is footage (review)
-            presses[press_key] = presses.get(press_key, 0) + 1
             self.interact()
+            presses[press_key] = presses.get(press_key, 0) + 1
             return door
         # The stairs may report "Story". Other BiomeExit doors keep their
         # normal approach and can use this press only after the fallbacks.
