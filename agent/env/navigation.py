@@ -293,9 +293,11 @@ def _sector_towards(origin: tuple[float, float], point: tuple[float, float]) -> 
 COMBAT_WALK_STEP = 50.0  # nominal travel before an observed walking pulse
 COMBAT_PLAN_EXPANSIONS = 384
 ISLAND_PLAN_EXPANSIONS = 1536
+ISLAND_ESCALATION_EXPANSIONS = 1536
 MAX_PENDING_SEARCHES = 4
 MAX_SEARCH_HOLDS = 3
 MAX_ISLAND_SEARCH_SLICES = 64  # cumulative pending slices per enemy in a room visit
+MAX_ISLAND_ESCALATION_SLICES = 128  # per escalation, including frontier restarts
 ISLAND_STALL_DECISIONS = 48
 MAX_BANK_APPROACH_DECISIONS = 24
 MAX_FAILED_SEARCHES = 32
@@ -311,6 +313,8 @@ class CombatApproach:
         self._view = None
         self.no_route = False
         self.short_bank_pulse = False
+        self.escalation_started = False
+        self.escalation_holding = False
         self._failure_context = None
         self._failed_plans = {}
         self._pending_plans = {}
@@ -320,6 +324,9 @@ class CombatApproach:
         self._island_failures = {}
         self._island_hold_counts = {}
         self._island_attempt = None
+        self._escalation = None
+        self._escalation_slices = 0
+        self._failed_escalations = {}
         self._bank_attempts = {}
         self._escape_key = None
         self._escape_failed = set()
@@ -337,12 +344,29 @@ class CombatApproach:
         approach = CombatApproach()
         approach._island_visit = self._island_visit
         approach._island_hold_counts.update(self._island_hold_counts)
+        approach._failed_escalations = {key: poses.copy() for key, poses in self._failed_escalations.items()}
         return approach
+
+    def escalation_failed_at(self, position, enemy):
+        key = enemy.get("id"), enemy.get("name")
+        return any(math.dist(position, pose) < COMBAT_GUARD_STEP
+                   for pose in self._failed_escalations.get(key, ()))
+
+    def _end_escalation(self, *, failed=False):
+        if self._escalation is not None:
+            key, pose = self._escalation
+            if failed:
+                self._failed_escalations.setdefault(key, []).append(pose)
+            self._pending_plans.pop(key, None)
+            self._escalation = None
+            self._escalation_slices = 0
 
     def interrupt(self) -> None:
         # Recheck steering after a reflex. A pending search can still join
         # from the new pose and keeps its cumulative slice budget.
         self._island_pending = False
+        self.escalation_holding = False
+        self._end_escalation()
         self._island_attempt = None
         self._route_key = None
         self._legs = ()
@@ -362,6 +386,7 @@ class CombatApproach:
         if visit != self._island_visit:
             self._island_visit = visit
             self._island_hold_counts.clear()
+            self._failed_escalations.clear()
         grid = planner.load(visit[0])
         if grid is None or not grid.cells:
             self._view = None
@@ -375,6 +400,8 @@ class CombatApproach:
              cast_range=0, cast_ok=None, island=False, bank_guard=None, replan=False):
         self.no_route = False
         self.short_bank_pulse = False
+        self.escalation_started = False
+        self.escalation_holding = False
         self._island_attempt = None
         room = obs.get("room") or {}
         target = (enemy["x"], enemy["y"])
@@ -392,6 +419,7 @@ class CombatApproach:
         enemy_key = enemy.get("id"), enemy.get("name")
         failure_context = route_context, enemy_key, island
         if self._failure_context != failure_context:
+            self._end_escalation()
             if self._failure_context is None or self._failure_context[0] != route_context:
                 # The ordinary hold allowance spans target switches within a room:
                 # two enemies trading places as the nearest reset it every
@@ -419,6 +447,9 @@ class CombatApproach:
         inside = tuple(sorted(zone for zone in planner.transform_zones(hazards, mirror)
                               if planner.zone_gap(zone, start, start) <= zone[2]))
         inside_zone = bool(inside)
+        if inside_zone and self._escalation is not None and self._island_pending:
+            self._end_escalation()
+            self._island_pending = False
         escape_key = route_context if inside else None
         if self._escape_key != escape_key:
             self._escape_key = escape_key
@@ -449,20 +480,32 @@ class CombatApproach:
                         not grid.zones_clear(a, b, zones, escape=i == 0, tight=True)
                         for i, (a, b) in enumerate(zip(points, points[1:]))))):
                 self._legs = ()
+                self._end_escalation(failed=True)
         self._route_key = route_key
         if (not self._legs and not inside_zone and grid.walk_clear(start, goal)
                 and grid.zones_clear(start, goal, zones, escape=True, tight=True)):
             self.interrupt()
             return None
+        escalating = self._escalation is not None
         if island and not inside_zone:
             self._island_attempt = enemy_key, (start, goal, strike_range, zones)
-            if replan:
+            if replan and escalating and enemy_key not in self._pending_plans:
+                # This route has had a full stall window without useful progress.
+                self._end_escalation(failed=True)
+                self._legs = ()
+                escalating = False
+            if not escalating and self.escalation_failed_at(position, enemy):
+                return self._fallback()
+            if replan and not escalating:
                 self._pending_plans.pop(enemy_key, None)
                 self._bank_attempts.pop(enemy_key, None)
                 self._legs = ()
-                self._last_move = None
+                self._last_move = self._paused_stride = None
                 self._trail.clear()
-                self._stalls = 0
+                self._stalls = self._retry = 0
+                self._escalation = enemy_key, position
+                escalating = True
+                self.escalation_started = True
         if self._retry and not inside_zone:
             self._retry -= 1
             return None
@@ -501,6 +544,10 @@ class CombatApproach:
                 if leg.takeoff is not None:
                     self._bank_attempts.pop(enemy_key, None)
                 self._legs = self._legs[1:]
+            if not self._legs and escalating:
+                # The endpoint was reached within the waypoint tolerance.
+                # If the hero still cannot attack, try a different approach.
+                return self._fallback()
             if self._legs:
                 waypoint = self._legs[0].takeoff or self._legs[0].point
                 # A fixed pulse can lose sight of a nearby waypoint at a
@@ -535,14 +582,14 @@ class CombatApproach:
             destination = pending[1][1] if pending else goal
             search_context = reach, planner.search_zones(root_cell, planner.cell_at(*destination), reach, zones)
             if (pending is None or pending[0] != search_context or pending[3] != reverse
-                    or (island and math.dist(destination, goal) >= ISLAND_RETRY_DISTANCE)
+                    or (island and not escalating and math.dist(destination, goal) >= ISLAND_RETRY_DISTANCE)
                     or max(abs(a - b) for a, b in zip(start_cell, root_cell)) >= planner.SEARCH_PAD):
                 search_context = reach, planner.search_zones(start_cell, planner.cell_at(*goal), reach, zones)
                 # Exact-edge and raster-only searches have separate failure keys.
                 failure_key = start, goal, search_context, bool(zones)
                 failed = self._island_failures.get(enemy_key) if island else None
                 capped = island and self._island_hold_counts.get(enemy_key, 0) >= MAX_ISLAND_SEARCH_SLICES
-                if not replan and (capped or failure_key in self._failed_plans or (
+                if not escalating and (capped or failure_key in self._failed_plans or (
                         failed is not None and math.dist(start, failed[0]) < ISLAND_RETRY_DISTANCE
                         and math.dist(goal, failed[1]) < ISLAND_RETRY_DISTANCE
                         and strike_range <= failed[2] and set(failed[3]) <= set(zones))):
@@ -560,8 +607,9 @@ class CombatApproach:
                 if cast_ok is not None:
                     options["goal_ok"] = goal_ok
                 budget = ISLAND_PLAN_EXPANSIONS if island else COMBAT_PLAN_EXPANSIONS
-                if replan:
-                    budget = math.inf
+                if escalating:
+                    budget = ISLAND_ESCALATION_EXPANSIONS
+                    options["split_crossing"] = True
                 search = grid.combat_search(start, goal, reach, zones, budget, **options)
                 pending = self._pending_plans[plan_key] = search_context, failure_key, search, reverse
                 legs = next(search)
@@ -569,6 +617,15 @@ class CombatApproach:
                 legs = pending[2].send(start)
             _, failure_key, _, _ = pending
             origin, destination = failure_key[:2]
+            if escalating:
+                self._escalation_slices += 1
+                if legs is planner.SEARCH_PENDING:
+                    if self._escalation_slices < MAX_ISLAND_ESCALATION_SLICES:
+                        # Keep the frontier and release movement until the next slice.
+                        self._island_pending = self.escalation_holding = True
+                        self._paused_stride = stride
+                        return 0
+                    legs = None
             if legs is planner.SEARCH_PENDING:
                 if island:
                     holds = self._island_hold_counts.get(enemy_key, 0)
@@ -827,6 +884,7 @@ class CombatApproach:
     def _fallback(self):
         if self._island_attempt is not None:
             enemy_key, failure = self._island_attempt
+            self._end_escalation(failed=True)
             self._island_failures[enemy_key] = failure
             self._pending_plans.pop(enemy_key, None)
             self._island_pending = False

@@ -88,3 +88,31 @@ The expected failure is the existing B_Wrapping01 boat connectivity case. With t
 ### Open
 
 Live validation and independent review remain pending. The replay retains the old positions and therefore cannot measure the new route's displacement or establish the exact cause of each live reversal. The geometry projection measures banks and attack eligibility without modelling enemy reactions, damage or live input timing. The planner's complete search can do more work in a single decision than a normal slice.
+
+### Round 2
+
+- Escalation uses up to 1,536 heap pops per decision and up to 128 slices per attempt, independently of the ordinary 64-slice allowance. The transition from a dry search to a crossing search yields to the next decision, and the planner retains its shortcut-check budget. While searching, the policy holds movement through Unstick and the live navigator. A visible hazard escape can interrupt the search.
+- The 48-decision stall counter resets when the search actually starts and does not charge time spent holding for a slice against the resulting route. A failed escalation is remembered for that enemy within 105 units of the starting pose, even across a same-room retry. The policy can select another enemy or use its existing guarded fallback when every target has failed.
+- A combat reset timeout in the same active visit consumes one truncation allowance without recording an empty episode. The regression cases cover a step limit followed by a reset timeout, and independent retries in successive rooms. The B_Combat03 tests count heap pops for every decision of a 300-decision fixed-pose replay, verify that holds survive the movement wrapper and check that overlapping a hazard defers escalation without consuming the stall counter.
+
+All 1,800 live068 action frames matched the observations. The same counter and supplied `r068b.py`, `r068c.py`, `r068d.py` and `srch.py` scripts were rerun. The counter used `UnstickPolicy(HeuristicPolicy())` with the normal-speed bank pulse guard, counted zero returns from island approaches, counted the final policy movement flag and counted actions with both movement and button zero.
+
+| Replay | Island holds | Paused | Idle |
+| --- | ---: | ---: | ---: |
+| Baseline `52e6d80` (from the first report) | 1,173 | 1,753 | 1,177 |
+| Round 1 `6d8d478` | 0 | 1,447 | 4 |
+| Round 2 | 175 | 1,638 | 179 |
+
+All 175 island holds were escalation slices across eight starts. The replay retains the old hero and enemy poses, so the counts do not measure progress from newly issued actions.
+
+| Command | Output |
+| --- | --- |
+| `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests/test_bc03_combat_approach.py tests/test_step_limit_rescue.py` | `37 passed in 9.47s` |
+| `env -u HADES_TEST_RUNTIME /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` | `1221 passed, 10 skipped, 1 xfailed in 34.81s` |
+| `HADES_TEST_RUNTIME=runtime /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` | `1221 passed, 10 skipped, 1 xfailed in 32.63s` |
+| `env -u HADES_TEST_RUNTIME /opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` | Exit 0, no output |
+| `HADES_TEST_RUNTIME=runtime /opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` | Exit 0, no output |
+| `HADES_TEST_RUNTIME="$empty_runtime" /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests/test_bc03_combat_approach.py -k 'live068 or new_hazard'` | With an empty temporary runtime, `1 passed, 7 skipped, 16 deselected in 0.24s` |
+| `git diff --check` | Exit 0, no output |
+
+Live confirmation and Round 2 review are pending.

@@ -529,6 +529,15 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         visit_fought = False  # the current visit has had a combat episode
         visit_started = time.monotonic()
 
+        def retry_truncated_visit():
+            nonlocal visit_truncations
+            visit_truncations += 1
+            if visit_truncations >= 2:
+                print("two consecutive truncations in this room visit; stopping", flush=True)
+                return False
+            print("episode truncated; retrying the room", flush=True)
+            return True
+
         def pause_for_override(error, **context):
             nonlocal deadline, stall_since
             seconds = pause.wait(error, **context)
@@ -712,6 +721,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     pause_count = pause.count
                     metrics = None
                     info, total, steps = None, None, None
+                    active_reset_timeout = False
 
                     def record_episode():
                         interrupted = pause.count != pause_count
@@ -754,13 +764,19 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                 obs, initial = env.reset(seed=a.seed + episode)
                             except TimeoutError:
                                 if pause.count == pause_count:
-                                    # Combat flickered off before the first decision.
+                                    current = bridge.policy_obs() or {}
+                                    current_room = current.get("room") or {}
+                                    state = _rescue_room_state(current, visit_room)
+                                    active_reset_timeout = state is None and bool(current_room.get("combat"))
+                                    if state == "cleared":
+                                        visit_truncations = 0
+                                    # The episode collected no rollout.
                                     rec.abort_episode()
                                     episode -= 1
                                     if budget_room is not None:
                                         print("combat reset timed out after the budget; stopping", flush=True)
                                         break
-                                    print("combat reset timed out; continuing", flush=True)
+                                    print("combat reset timed out", flush=True)
                                 break
                             if metrics is None:
                                 metrics = EpisodeMetrics(bridge.latest_obs)
@@ -787,6 +803,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
 
                     if info is None and pause.count == pause_count:
                         if budget_room is not None:
+                            break
+                        if active_reset_timeout and not retry_truncated_visit():
                             break
                         continue
                     record = record_episode()
@@ -816,11 +834,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         if outcome == "input_lost":
                             return INPUT_LOST
                     if outcome in ("step_limit", "timeout"):
-                        visit_truncations += 1
-                        if visit_truncations >= 2:
-                            print("two consecutive truncations in this room visit; stopping", flush=True)
+                        if not retry_truncated_visit():
                             break
-                        print("episode truncated; retrying the room", flush=True)
                     elif outcome in ("cleared", "dead", "interrupted", "room_changed"):
                         visit_truncations = 0
                     else:

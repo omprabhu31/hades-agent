@@ -178,26 +178,71 @@ def test_live068_drifting_targets_share_a_visit_budget(live068_bank, monkeypatch
     assert len(searched) == 10
 
 
-def test_live068_stall_escalates_to_complete_search(live068_bank, monkeypatch):
+def test_live068_stall_slices_escalation_and_changes_target_after_failure(live068_bank, monkeypatch):
     obs, grid, _ = live068_bank
+    monkeypatch.setattr(navigation, "MAX_ISLAND_SEARCH_SLICES", 0)
     search = grid.combat_search
-    budgets = []
+    pop = planner.heappop
+    searches = []
+    expansions = 0
 
-    def delayed(start, target, radius, zones, budget, **options):
-        budgets.append(budget)
-        if math.isinf(budget):
-            yield from search(start, target, radius, zones, budget, **options)
-        else:
-            while True:
+    def recorded_search(start, target, radius, zones, budget, **options):
+        searches.append((target, budget))
+        if len(searches) == 1:
+            # A longer search still gives its result a full window to move.
+            for _ in range(navigation.ISLAND_STALL_DECISIONS + 1):
                 yield planner.SEARCH_PENDING
+        yield from search(start, target, radius, zones, budget, **options)
 
-    monkeypatch.setattr(grid, "combat_search", delayed)
-    policy = HeuristicPolicy()
+    def counted_pop(queue):
+        nonlocal expansions
+        expansions += 1
+        return pop(queue)
+
+    monkeypatch.setattr(grid, "combat_search", recorded_search)
+    monkeypatch.setattr(planner, "heappop", counted_pop)
+    policy = UnstickPolicy(HeuristicPolicy())
     policy.configure_bank_pulses(bank_pulse_reach(1.0))
-    for _ in range(navigation.ISLAND_STALL_DECISIONS + 1):
+    budget = navigation.ISLAND_ESCALATION_EXPANSIONS
+    holds = 0
+    followed = set()
+    approach = policy.base._combat_approach
+    for _ in range(300):
+        expansions = 0
+        policy._escape, policy._escape_move = 1, 1
         action = policy.act(obs)  # Positions stay fixed despite the policy's walk requests.
-    assert budgets == [navigation.ISLAND_PLAN_EXPANSIONS, math.inf]
-    assert action[0] and policy._combat_approach._legs
+        assert expansions <= budget
+        if approach.escalation_holding:
+            holds += 1
+            assert tuple(action[:2]) == (0, 0)
+            assert policy.base._island_idle_decisions == 0
+        elif action[0] and approach._legs:
+            followed.add(approach._route_key[1][0])
+    assert holds > 1 and len(followed) >= 2
+    assert len(searches) == 3
+    assert len({target for target, _ in searches}) == 3
+    assert {slice_budget for _, slice_budget in searches} == {budget}
+
+
+def test_live068_hazard_defers_escalation_without_resetting_idle_count(live068_bank, monkeypatch):
+    obs, grid, _ = live068_bank
+    policy = HeuristicPolicy()
+    policy.act(obs)
+    policy._island_idle_decisions = navigation.ISLAND_STALL_DECISIONS
+    combat_zones = planner.combat_zones
+    hero = obs["hero"]
+    monkeypatch.setattr(planner, "combat_zones", lambda obs: ([], [(hero["x"], hero["y"], 100)]))
+    monkeypatch.setattr(grid, "combat_search", lambda *a, **kw: iter([planner.SEARCH_PENDING]))
+
+    policy.act(obs)
+    assert not policy._combat_approach.escalation_started
+    assert policy._island_idle_decisions >= navigation.ISLAND_STALL_DECISIONS
+
+    monkeypatch.setattr(planner, "combat_zones", combat_zones)
+    action = policy.act(obs)
+    assert policy._combat_approach.escalation_started
+    assert policy._island_idle_decisions == 0
+    assert tuple(action[:2]) == (0, 0)
 
 
 @pytest.mark.parametrize("walk_step", [50, 35, 25, 20])

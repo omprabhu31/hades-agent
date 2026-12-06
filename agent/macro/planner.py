@@ -701,10 +701,13 @@ class RoomGrid:
                     break
         return legs
 
-    def combat_search(self, start, target, radius, zones, expansion_budget, *, reverse=False, goal_ok=None):
+    def combat_search(self, start, target, radius, zones, expansion_budget, *, reverse=False, goal_ok=None,
+                      split_crossing=False):
         """Yield after each slice, or use math.inf to search to completion.
 
         A reverse search accepts the latest hero position via send().
+        Split the crossing phase when the caller needs a strict per-slice
+        expansion bound across both searches.
         """
         options = dict(allow_dash=False, approach=True, door=False, tight=True,
                        expansion_budget=expansion_budget, goal_ok=goal_ok)
@@ -718,6 +721,10 @@ class RoomGrid:
                     yield legs
                     if legs is not SEARCH_PENDING:
                         return
+            if split_crossing:
+                # Keep the final dry expansions and the first crossing slice
+                # on separate decisions.
+                yield SEARCH_PENDING
             yield from self._plan(start, target, radius, zones, crossing="dash", **options)
 
         return search()

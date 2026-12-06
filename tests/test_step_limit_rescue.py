@@ -22,6 +22,8 @@ from test_interruption_pause import SpeedBridge, rig  # noqa: F401
         ("heuristic", None, 0),
         ("heuristic_retry_clear", None, 0),
         ("heuristic_retry_stop", None, 0),
+        ("heuristic_retry_timeout", None, 0),
+        ("heuristic_two_rooms", None, 0),
     ],
 )
 def test_step_limit_rescue(rig, monkeypatch, tmp_path, case, expected_outcome, expected_steps):
@@ -42,6 +44,9 @@ def test_step_limit_rescue(rig, monkeypatch, tmp_path, case, expected_outcome, e
 
         def reset(self, *, seed):
             seeds.append(seed)
+            if case == "heuristic_retry_timeout" and seed == 2:
+                assert seeds == [1, 2], "the reset timeout should exhaust this visit's retry"
+                raise TimeoutError
             return None, {"raw_obs": bridge.policy_obs()}
 
         def step(self, action):
@@ -71,9 +76,15 @@ def test_step_limit_rescue(rig, monkeypatch, tmp_path, case, expected_outcome, e
         return {"reward": "Health"}
 
     def learned_episode(env, obs, info, after_step):
-        assert info["retry_room"] == bool(callbacks and bridge.depth == 1)
-        outcome = "step_limit" if bridge.depth == 1 and not (
-            case == "heuristic_retry_clear" and callbacks) else "cleared"
+        if case == "heuristic_two_rooms":
+            outcomes = ["step_limit", "cleared", "step_limit", "cleared"]
+            assert bridge.depth == len(callbacks) // 2 + 1
+            assert info["retry_room"] == bool(len(callbacks) % 2)
+            outcome = outcomes[len(callbacks)]
+        else:
+            assert info["retry_room"] == bool(callbacks and bridge.depth == 1)
+            outcome = "step_limit" if bridge.depth == 1 and not (
+                case == "heuristic_retry_clear" and callbacks) else "cleared"
         if outcome == "cleared":
             bridge.combat = False
         return {"raw_obs": bridge.policy_obs(), "outcome": outcome}, 4.0, 2
@@ -107,6 +118,8 @@ def test_step_limit_rescue(rig, monkeypatch, tmp_path, case, expected_outcome, e
     rescued = expected_outcome is not None
     vars(rig.args).update(max_minutes=1, max_episodes=1 if case == "death" else 3 if retries else 2,
                           rooms=1 if case == "heuristic_retry_clear" else 10, seed=0)
+    if case == "heuristic_two_rooms":
+        vars(rig.args).update(rooms=2, max_episodes=4)
     policy = SimpleNamespace(reset=lambda: None, act=lambda obs: (0, 0, 0))
     rescue_fn = run_agent.policy_episode(policy) if rescued else None
     if case == "heuristic_retry_stop":
@@ -117,6 +130,15 @@ def test_step_limit_rescue(rig, monkeypatch, tmp_path, case, expected_outcome, e
     status = run_agent._loop(rig.args, bridge, recorder, CombatConfig(max_steps=2),
                               learned_episode, on_end, rescue_fn=rescue_fn)
     assert status == (run_agent.INPUT_LOST if case == "input_lost" else 0)
+    if case == "heuristic_retry_timeout":
+        assert seeds == [1, 2] and callbacks == [(1, "step_limit", 4.0)]
+        assert bridge.depth == 1 and bridge.combat
+        return
+    if case == "heuristic_two_rooms":
+        assert seeds == [1, 2, 3, 4]
+        assert callbacks == [(1, "step_limit", 4.0), (2, "cleared", 4.0),
+                             (3, "step_limit", 4.0), (4, "cleared", 4.0)]
+        return
     assert len(rescue_steps) == expected_steps * (2 if retries else 1)
     paused = case in ("pause", "pause_cap")
     assert seeds == ([1] + [1] * rescued + [1] * paused + [2] * (continues or retries)
