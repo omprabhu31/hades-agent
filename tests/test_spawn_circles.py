@@ -6,7 +6,8 @@ import numpy as np
 import pytest
 
 from agent.env.actions import ATTACK, CAST, DASH, IDLE
-from agent.env.navigation import COMBAT_GUARD_STEP, combat_direction
+from agent.env.navigation import COMBAT_GUARD_STEP, LavaView, Navigator, combat_direction
+from agent.macro import planner
 from agent.policy import HeuristicPolicy, UnstickConfig, UnstickPolicy
 
 
@@ -64,6 +65,69 @@ def test_equal_opposing_circles_get_a_step_that_clears_both():
     move, button, _ = policy.act(scene(circles=[(100, 0), (-100, 0)]))
     assert button == IDLE
     assert move in (3, 7)  # north or south, perpendicular to the two centres
+
+
+@pytest.mark.parametrize("offsets", [
+    [(96.6, 25.9), (-192.6, -70.1)],
+    [(80, 0), (-190, 0), (0, 190), (0, -190)],
+], ids=["endpoint-improves-both", "best-minimum-clearance"])
+def test_overlapping_circles_can_retreat_without_a_monotone_chord(offsets):
+    move, button, _ = HeuristicPolicy(infer_stalls=False).act(scene(circles=offsets))
+    assert button == IDLE and move
+    dx, dy = combat_direction(move - 1)
+    distances = [math.hypot(x - dx * COMBAT_GUARD_STEP, y - dy * COMBAT_GUARD_STEP) for x, y in offsets]
+    assert min(distances) > min(math.hypot(x, y) for x, y in offsets)
+    if len(offsets) == 2:
+        assert all(end > math.hypot(*start) for end, start in zip(distances, offsets))
+    else:
+        best = max(min(math.hypot(x - dx * COMBAT_GUARD_STEP, y - dy * COMBAT_GUARD_STEP) for x, y in offsets)
+                   for dx, dy in map(combat_direction, range(8)))
+        assert min(distances) == pytest.approx(best)
+
+
+@pytest.mark.parametrize("circle_x", [80, 230], ids=["retreat", "standoff-hold"])
+def test_spawn_wait_steps_off_plate_without_entering_circle(circle_x):
+    obs = scene(circles=[(circle_x, 0)])
+    obs["traps"] = [{"name": "SpikeTrap", "x": 60, "y": 200}]
+    policy = HeuristicPolicy(infer_stalls=False)
+    action = policy.act(obs)
+    applied = Navigator(graphs={}).adjust(action, obs, paused=policy.reflex_movement)
+    move, button, _ = applied
+    assert button == IDLE and move and not policy.reflex_movement
+    end = LavaView.end((100, 200), move, COMBAT_GUARD_STEP)
+    assert math.dist(end, (60, 200)) > 100
+    assert math.dist(end, (100 + circle_x, 200)) > (circle_x if circle_x < 200 else 200)
+
+
+def test_spawn_wait_checks_pit_and_new_plate_at_input_time(monkeypatch):
+    grid = planner.RoomGrid({"anchors": {"1": (100, 200)}, "blocking_polygons": [],
+                             "gap_polygons": [{"vertices": [(10, 160), (40, 160), (40, 240), (10, 240)]}]})
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    obs = scene(circles=[(80, 0)])
+    obs["doors"] = [{"id": 1, "x": 100, "y": 200}]
+    policy = HeuristicPolicy(infer_stalls=False)
+    action = policy.act(obs)
+    nav = Navigator(graphs={})
+    move, button, _ = nav.adjust(action, obs, paused=policy.reflex_movement)
+    assert button == IDLE and move
+    assert grid.terrain_step_clear((100, 200), LavaView.end((100, 200), move, COMBAT_GUARD_STEP))
+    obs["traps"] = [{"name": "SpikeTrap", "x": 60, "y": 200}]
+    move, button, _ = nav.adjust(action, obs, paused=policy.reflex_movement)
+    assert button == IDLE and move
+    end = LavaView.end((100, 200), move, COMBAT_GUARD_STEP)
+    assert grid.terrain_step_clear((100, 200), end)
+    assert math.dist(end, (60, 200)) > 100 and math.dist(end, (180, 200)) > 80
+
+
+def test_spawn_wait_moves_off_lava_edge_at_standoff():
+    obs = scene(circles=[(230, 0)])
+    obs["traps"] = [{"name": "LavaTile", "x": 100, "y": 200 + 5 + planner.walkgraph._LAVA_CLEARANCE}]
+    policy = HeuristicPolicy(infer_stalls=False)
+    action = policy.act(obs)
+    move, button, _ = Navigator(graphs={}).adjust(action, obs, paused=policy.reflex_movement)
+    assert button == IDLE and move and not policy.reflex_movement
+    end = LavaView.end((100, 200), move, COMBAT_GUARD_STEP)
+    assert end[1] < 200 and planner.RoomGrid.zones_clear((100, 200), end, [(330, 200, 200)], tight=True)
 
 
 # The next three guard behaviour that must not change; they also pass on

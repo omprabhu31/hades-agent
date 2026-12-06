@@ -272,7 +272,7 @@ class HeuristicConfig:
     # at a circle before then hit 18-28% of the time against 90% (attacks)
     # and 67% (casts) at drawn enemies. Inside the band the first swing or a
     # short step reaches the enemy when it appears, without standing on it.
-    spawn_standoff_min: float = 200.0
+    spawn_standoff_min: float = navigation.SPAWN_CLEARANCE
     spawn_standoff_max: float = 320.0
 
 
@@ -653,6 +653,7 @@ class HeuristicPolicy:
         self._ranged_terrain_unknown = False
         self._splitter_only_guard = False
         self._gap_veto = None
+        self._spawn_walks = None
         self.ranged_guard_only = False
         self._splitter_samples: dict[tuple, tuple] = {}
         self._splitter_anchors: dict[tuple, tuple] = {}
@@ -767,7 +768,8 @@ class HeuristicPolicy:
     def movement_allowed(self, move: int) -> bool:
         """Check the current hazard vetoes before a wrapper substitutes a walk."""
         return ((self._gap_veto is None or self._gap_veto(move))
-                and (self._ranged_walk_check is None or self._ranged_walk_check(move)))
+                and (self._ranged_walk_check is None or self._ranged_walk_check(move))
+                and (self._spawn_walks is None or move in self._spawn_walks))
 
     def _observe_island_progress(self, obs, position):
         visit = _room_visit(obs)
@@ -944,6 +946,7 @@ class HeuristicPolicy:
         self._splitter_only_guard = False
         self._gap_veto = None
         self._lava_view = None
+        self._spawn_walks = None
         self._lava_ranged = ()
         self._leaving_lava = self._emergency_move = False
         self._stall_windup = None
@@ -989,9 +992,15 @@ class HeuristicPolicy:
         if self._lava_view is not None and not self._leaving_lava:
             movement, button = self._guard_lava(raw_obs, position, movement, button, check_walk)
         splitter_hold = self._splitter_only_guard and not movement and not self.reflex_movement
-        if self._stall_origin is not None and not (splitter_hold or search_hold):
+        if self._stall_origin is not None and not (splitter_hold or search_hold) and self._spawn_walks is None:
             movement, button = self._recover_movement(raw_obs, position, movement, button, aim, check_walk)
             self.reflex_movement = True  # keep the vetted recovery heading through the wrappers
+        if self._spawn_walks is not None:
+            if movement not in self._spawn_walks:
+                movement = next(iter(self._spawn_walks), 0)
+                self._exit.clear()
+                self._reset_skirt()
+            self.reflex_movement = False  # the navigator still checks its route and the latest hazards
         if movement and self._alecto_close_escape and button in (ATTACK, SPECIAL):
             # An attack can root Zagreus even with movement held.
             button = IDLE
@@ -2748,36 +2757,19 @@ class HeuristicPolicy:
         circles = nearest_units(hero, obs.get("spawns") or [])
         if not circles:
             return 0, IDLE, aim_sector(facing)
-        nearest = circles[0]
-        aim = aim_sector(_bearing(nearest, facing))
+        aim = aim_sector(_bearing(circles[0], facing))
         radius = config.spawn_standoff_min
-        retreating = nearest[0] < radius
-        approaching = nearest[0] > config.spawn_standoff_max
-        preferred = _away(aim) if retreating else aim + 1
-        scores = {}
-        for turn in (0, 1, -1, 2, -2, 3, -3, 4):
-            move = (preferred - 1 + turn) % AIM_SECTORS + 1
-            dx, dy = combat_direction(move - 1)
-            end = dx * COMBAT_GUARD_STEP, dy * COMBAT_GUARD_STEP
-            # The whole walk must stay out of every circle it starts outside.
-            # Inside a circle, it may only move sideways or further out.
-            if any(_point_segment_distance((x, y), (0, 0), end) + 1e-6 < min(distance, radius)
-                   for distance, x, y, _ in circles):
-                continue
-            clearance = min(math.dist((x, y), end) for _, x, y, _ in circles)
-            if retreating and clearance <= nearest[0] + 1e-6:
-                continue
-            scores[move] = clearance
-
-        # Carry the same veto into the trap, lava and recovery walk filters.
-        self._ranged_walk_check = lambda move: not move or move in scores
-        if scores and retreating:
-            return max(scores, key=scores.__getitem__), IDLE, aim
-        if scores and approaching:
-            move = min(scores, key=scores.__getitem__)
-            if scores[move] < nearest[0]:
-                return move, IDLE, aim
-        return 0, IDLE, aim
+        intent = 0
+        if circles[0][0] < radius:
+            intent = _away(aim)
+        elif circles[0][0] > config.spawn_standoff_max:
+            intent = aim + 1
+        lava = self._lava_view
+        if lava is None:
+            _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+            lava = LavaView(obs, grid if aligned else None, mirror)
+        self._spawn_walks = navigation.spawn_wait_walks(obs, unit_position(hero), circles, intent, lava, radius)
+        return next(iter(self._spawn_walks), 0), IDLE, aim
 
     def _leave_unmapped_lava(self, obs, position, facing):
         view = self._lava_view

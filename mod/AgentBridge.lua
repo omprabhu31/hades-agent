@@ -119,43 +119,28 @@ local function prunePendingSpawns()
   end
 end
 
-local function spawnViewZoom(obs, run)
-  -- Reuse the shop label's settled hero-camera gate. There is no viewport
-  -- query in the Lua API. Use the central half of the 1920 x 1080 game view
-  -- at 1x, shrinking for zoom-in, to leave room for camera lead and clamp.
-  local camera = AB.WareCamera
-  if not camera or camera.room ~= run.CurrentRoom or now() < camera.settledAt
-    or obs.screen ~= "InGameUI" or next(ActiveScreens or {}) or run.Hero.IsDead then return nil end
-  local trackingOk, tracking = pcall(IsCameraTrackingPlayer, {})
-  local zoomOk, zoom = pcall(GetCameraZoom, {})
-  if trackingOk and tracking == true and zoomOk and type(zoom) == "number"
-    and zoom > 0 and zoom < math.huge then
-    return math.max(1, zoom)
-  end
-  return nil
-end
-
-local function observePendingSpawn(spawn, id, name, x, y, inView, spawns, info)
+local function observePendingSpawn(spawn, id, name, x, y, spawns, info)
   local rune = SpawnRuneFx[spawn.fx] == true
-  local reason, bodyVisible = "outside_view", false
-  if inView and rune and now() - spawn.startedAt < SpawnRuneDuration then
-    spawn.seenAt = spawn.seenAt or now()
-    spawns[#spawns + 1] = { id = id, x = round1(x), y = round1(y), age = ageOf(spawn.seenAt) }
+  local reason = rune and "rune_elapsed" or "unsupported_fx"
+  -- The forked Brimstone's drawn burrow is a cue even before its health
+  -- display appears. The pose supplies no targetable enemy or elite details.
+  local ok, pose = pcall(GetAnimationName, { Id = id })
+  if ok and pose == "HeavyRangedForkedBurrow" then
+    if spawn.cue ~= "burrow" then spawn.seenAt = now() end
+    reason = "burrow"
+  elseif rune and now() - spawn.startedAt < SpawnRuneDuration then
+    spawn.seenAt = spawn.startedAt
     reason = "rune"
+  end
+  if reason == "rune" or reason == "burrow" then
+    spawn.cue = reason
+    spawns[#spawns + 1] = { id = id, x = round1(x), y = round1(y), age = ageOf(spawn.seenAt) }
   else
-    spawn.seenAt = nil
-    if inView then
-      local ok, pose = pcall(GetAnimationName, { Id = id })
-      -- The forked Brimstone's burrow animation shows its body. Other
-      -- entrances need verification before we can list them as enemies.
-      bodyVisible = ok and pose == "HeavyRangedForkedBurrow"
-      reason = bodyVisible and "visible_body" or (rune and "rune_elapsed" or "unsupported_fx")
-    end
+    spawn.cue = nil
   end
   info.spawning = info.spawning or {}
   info.spawning[#info.spawning + 1] = { id = id, name = name, fx = spawn.fx, reason = reason,
                                      x = round1(x), y = round1(y) }
-  return bodyVisible
 end
 
 local GroundWarningWeapons = {
@@ -337,8 +322,6 @@ end
 function Sections.units(obs, info, run)
   local enemies, traps, breakables, spawns = {}, {}, {}, {}
   prunePendingSpawns()
-  local zoom = next(AB.PendingSpawns) and spawnViewZoom(obs, run)
-  local hero = obs.hero or {}
   AB.VisibleAttackers = {}  -- ids listed below: the only units whose attacks count
   local allied = HeroData and HeroData.DefaultHero and HeroData.DefaultHero.HeroAlliedUnits or {}
   local exact = {}
@@ -348,10 +331,8 @@ function Sections.units(obs, info, run)
       if ex ~= nil then
         local name = tostring(e.Name)
         local spawn = AB.PendingSpawns[id]
-        local inView = spawn and zoom and hero.x and hero.y
-          and math.abs(ex - hero.x) * zoom < 480 and math.abs(ey - hero.y) * zoom < 270
         if e.IsInvisible then
-          if spawn then spawn.seenAt = nil end
+          if spawn then spawn.cue = nil end
           AB.UnitCues[e], AB.TargetMarkers[e], AB.BeamFired[e] = nil, nil, nil
           -- Faded to alpha 0 (EnemyInvisibility, EnemyAI.lua:3644-3662), e.g.
           -- Hades in phase 1: not on screen, so position is reward/log only.
@@ -370,8 +351,8 @@ function Sections.units(obs, info, run)
         elseif e.HideHealthBar or name:sub(1, 9) == "Breakable" then
           breakables[#breakables + 1] = { id = id, x = round1(ex), y = round1(ey), name = name,
                                           fusing = AB.Fusing(e) }
-        elseif spawn and not e.Charmed and not allied[name]
-          and not observePendingSpawn(spawn, id, name, ex, ey, inView, spawns, info) then
+        elseif spawn and not e.Charmed and not allied[name] then
+          observePendingSpawn(spawn, id, name, ex, ey, spawns, info)
           -- Keep exact health in the reward ledger during the presentation.
           exact[#exact + 1] = { id = id, hp = e.Health, armor = e.HealthBuffer }
         elseif not e.Charmed and not allied[name] then

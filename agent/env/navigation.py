@@ -27,7 +27,7 @@ import numpy as np
 from agent.macro import planner, walkgraph
 
 from .actions import AIM_SECTORS, DASH, IDLE, SECTOR_ANGLE, aim_sector
-from .observations import visible_hud
+from .observations import hazard_class, nearest_units, visible_hud
 
 STALL_UNITS = 8.0          # walking covers ~50 units per 0.1 s decision
 GOAL_DISTANCES = (400.0, 300.0, 200.0)
@@ -84,6 +84,7 @@ SAFE_STEP = 70.0  # default for callers that supply their own movement pulses
 # Default 0.1 s of game time, at 760 u/s with a speed boon. Include one
 # 120 Hz update at 3x (19 units) for update phase and 10 units of margin.
 COMBAT_GUARD_STEP = 105.0
+SPAWN_CLEARANCE = 200.0  # covers the large Styx rat's activation blast
 # Task 063 measured LavaTile hits up to 9 units outside the mapped edge.
 LAVA_WALK_CLEARANCE = 10.0
 GUARD_MARGIN = walkgraph.TRAP_MARGIN  # trap zones carry this margin over the true trigger
@@ -210,6 +211,56 @@ def lava_escape_zones(obs):
     """Visible triggers and blast ellipses shared by decision and input guards."""
     return [*((x, y, r - GUARD_MARGIN) for x, y, r in walkgraph.trap_zones(obs)),
             *planner.fuse_zones(obs), *planner._walk_obstacles(obs)]
+
+
+def spawn_wait_walks(obs, position, circles, intent, lava, radius=SPAWN_CLEARANCE):
+    """Rank guarded spawn-wait pulses, including exits from a hazardous hold."""
+    zones = lava_escape_zones(obs)
+    wet = bool(lava.intervals(position, position))
+    escaping = (not lava.walk_clear(position, position, position)
+                or not lava.terrain_clear(position, position)
+                or any(planner.zone_gap(zone, position, position) <= zone[2] for zone in zones))
+    nearest = circles[0][0]
+    retreating = nearest < radius
+    if not intent and not escaping and not retreating:
+        return [0]
+    wet_exits = {move for _, move in lava.escapes(position, COMBAT_GUARD_STEP, zones=zones)} if wet else set()
+    centres = [(distance, (position[0] + dx, position[1] + dy)) for distance, dx, dy, _ in circles]
+    heading = intent - 1 if intent else 0
+    safe, fallback = {}, {}
+    for turn in (0, 1, -1, 2, -2, 3, -3, 4):
+        move = (heading + turn) % AIM_SECTORS + 1
+        end = lava.end(position, move, COMBAT_GUARD_STEP)
+        if wet:
+            if move not in wet_exits:
+                continue
+        else:
+            pulse = lava.end(position, move, COMBAT_WALK_STEP)
+            if (not lava.walk_clear(position, pulse, end) or not lava.terrain_clear(position, end)
+                    or not planner.RoomGrid.zones_clear(position, end, zones, escape=True, tight=True)):
+                continue
+        if any(distance >= radius and _segment_distance(centre, position, end) < radius - 1e-6
+               for distance, centre in centres):
+            continue
+        end_gaps = [(distance, math.dist(centre, end)) for distance, centre in centres]
+        clearance = min(gap for _, gap in end_gaps)
+        if retreating and clearance <= nearest + 1e-6:
+            continue
+        # An overlapping circle can get closer briefly along the chord.
+        # Judge the exit by its endpoint, and keep a best-clearance fallback
+        # when no direction improves every overlap.
+        if any(distance < radius and gap <= distance + 1e-6 for distance, gap in end_gaps):
+            fallback[move] = clearance
+        else:
+            safe[move] = clearance
+    if retreating:
+        if safe:
+            return sorted(safe, key=safe.__getitem__, reverse=True)
+        best = max(fallback.values(), default=nearest)
+        return [move for move, clearance in fallback.items() if clearance >= best - 1e-6]
+    if escaping:
+        return list(safe)
+    return sorted(safe, key=safe.__getitem__)
 
 
 def _keep_off_traps(move: int, position: tuple[float, float], zones: list, exit_state: dict | None = None,
@@ -1020,6 +1071,11 @@ class Navigator:
 
         intent, button = int(action[0]), int(action[1])
         applied = intent
+        spawn_circles = ()
+        if (button == IDLE and not paused and not approach_pulse and bank_guard is None
+                and (obs.get("room") or {}).get("combat") and obs.get("spawns")
+                and not any(hazard_class(enemy) is None for enemy in obs.get("enemies") or ())):
+            spawn_circles = nearest_units(hero, obs["spawns"])
         walk_reach = bank_guard or COMBAT_GUARD_STEP
         if bank_guard is not None and intent:
             # Recheck the exact, timed pulse against the input-time scene.
@@ -1061,7 +1117,7 @@ class Navigator:
                 route = self._plan(edges, position, sector, blocked, self._trails.get(self._room) or [])
                 if not route:
                     self._suppress = SUPPRESS_DECISIONS  # no route: do not search again every decision
-                    dash = (None if lava is not None
+                    dash = (None if lava is not None or spawn_circles
                             else self._gap_dash(edges, position, sector, blocked, frame))
                     if dash is not None:
                         self.rerouted = True
@@ -1168,6 +1224,17 @@ class Navigator:
             elif not wet_walk and not lava.intervals(position, position) and lava.intervals(position, end):
                 applied = 0
                 self._route = []
+        if spawn_circles:
+            # Navigation, live traps and lava can all replace the policy's
+            # heading. Recheck the combined hazards at the input-time pose.
+            if lava is None:
+                _, grid, (aligned, mirror) = self._lava_alignment.terrain_view(obs)
+                lava = LavaView(obs, grid if aligned else None, mirror)
+            choices = spawn_wait_walks(obs, position, spawn_circles, intent, lava)
+            if applied not in choices:
+                applied = intent if intent in choices else next(iter(choices), 0)
+                self._route = []
+                self._exit_state.clear()
         self.rerouted = applied != intent
         if button != IDLE:
             self._lock_until = frame + LOCK_FRAMES

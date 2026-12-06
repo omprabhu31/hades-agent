@@ -2122,37 +2122,29 @@ def test_spawn_unit_wrapper_preserves_returns_and_errors(lua):
     assert lua.eval("AgentBridge.PendingSpawns[102]") is None
 
 
-def test_offscreen_spawn_is_diagnostic_until_the_camera_can_see_it(lua):
+def test_drawn_spawn_rune_survives_camera_pan_and_hero_offset(lua):
     lua.execute("""
       topScreen = "InGameUI"
-      LockCamera({ Id = CurrentRun.Hero.ObjectId, Duration = 0 })
-      wave = SpawnUnit({ Name = "Brute", OffsetX = 3000 })
+      LockCamera({ Id = CurrentRun.Hero.ObjectId, Duration = 2 })
+      cameraTrackingPlayer = false
+      wave = SpawnUnit({ Name = "Brute", OffsetX = 520 })
       ActiveEnemies[wave] = { Name = "Brute", Health = 80, MaxHealth = 80 }
       _worldTime = 0.5
     """)
     obs, info = lua.eval("AgentBridge.Snapshot()")
-    assert _rows(obs.spawns) == []
+    assert _rows(obs.spawns) == [{"id": 101, "x": 520, "y": 0, "age": 0.5}]
     assert [row["id"] for row in _rows(obs.enemies)] == [7]
-    assert _rows(info.spawning)[0]["reason"] == "outside_view"
+    assert _rows(info.spawning)[0]["reason"] == "rune"
     assert {"id": 101, "hp": 80} in _rows(info.enemyHealth)
-
-    lua.execute("locs[1].X = 2800")
-    obs, _ = lua.eval("AgentBridge.Snapshot()")
-    assert _rows(obs.spawns) == [{"id": 101, "x": 3000, "y": 0, "age": 0}]
-    lua.execute("cameraTrackingPlayer = false")
-    assert _rows(lua.eval("AgentBridge.Snapshot()")[0].spawns) == []
-    lua.execute("cameraTrackingPlayer = true; cameraZoom = 3")
-    assert _rows(lua.eval("AgentBridge.Snapshot()")[0].spawns) == []
-    lua.execute('cameraZoom = 1; function GetMapName() return "DeathArea" end')
+    lua.execute('function GetMapName() return "DeathArea" end')
     assert _rows(lua.eval("AgentBridge.Snapshot()")[0].spawns) == []
 
 
-@pytest.mark.parametrize(("fx", "graphic", "visible_enemy"), [
-    ("null", "HeavyRangedForkedBurrow", True),
-    ("EnemyBurrowEntrance", "UnknownEntrance", False),
-    ("UnrecognisedFx", None, False),
+@pytest.mark.parametrize(("fx", "graphic"), [
+    ("EnemyBurrowEntrance", "UnknownEntrance"),
+    ("UnrecognisedFx", None),
 ])
-def test_non_circle_activation_never_exports_a_circle(lua, fx, graphic, visible_enemy):
+def test_unsupported_activation_never_exports_a_circle(lua, fx, graphic):
     spawn = lua.eval("SpawnUnit")
     lua.execute('topScreen = "InGameUI"; LockCamera({ Id = 1, Duration = 0 })')
     unit_id, _ = spawn(lua.table(Name="HeavyRangedForked", TestFx=fx, TestGraphic=graphic))
@@ -2160,7 +2152,29 @@ def test_non_circle_activation_never_exports_a_circle(lua, fx, graphic, visible_
     lua.execute("_worldTime = 0.5")
     obs, info = lua.eval("AgentBridge.Snapshot()")
     assert _rows(obs.spawns) == []
-    assert (unit_id in [row["id"] for row in _rows(obs.enemies)]) is visible_enemy
+    assert unit_id not in [row["id"] for row in _rows(obs.enemies)]
     assert _rows(info.spawning)[0]["id"] == unit_id
     lua.globals().ActiveEnemies[unit_id].ActivationFinished = True
     assert unit_id in [row["id"] for row in _rows(lua.eval("AgentBridge.Snapshot()")[0].enemies)]
+
+
+def test_forked_brimstone_burrow_exposes_only_the_cue_until_activation(lua):
+    lua.execute("""
+      topScreen = "InGameUI"
+      LockCamera({ Id = 1, Duration = 0 })
+      burrow = SpawnUnit({ Name = "HeavyRangedForked", OffsetX = 42,
+                          TestFx = "null", TestGraphic = "HeavyRangedForkedBurrow" })
+      ActiveEnemies[burrow] = { Name = "HeavyRangedForked", Health = 80, MaxHealth = 80,
+                               HealthBuffer = 40, MaxHealthBuffer = 40, IsElite = true, HitShields = 3 }
+      AgentBridge.Snapshot()
+      _worldTime = 2.5
+    """)
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert _rows(obs.spawns) == [{"id": 101, "x": 42, "y": 0, "age": 2.5}]
+    assert [row["id"] for row in _rows(obs.enemies)] == [7]
+    assert {"id": 101, "hp": 80, "armor": 40} in _rows(info.enemyHealth)
+    assert _rows(info.spawning)[0]["reason"] == "burrow"
+    lua.execute("ActiveEnemies[burrow].ActivationFinished = true")
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert _rows(obs.spawns) == [] and info.spawning is None
+    assert [row for row in _rows(obs.enemies) if row["id"] == 101][0]["shields"] == 3
