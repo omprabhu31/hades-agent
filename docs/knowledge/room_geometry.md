@@ -150,6 +150,23 @@ Door presses use the original distance of less than 260 world units. A
 stalled geometry approach is skipped for the rest of the visit. A walk
 that times out while making progress can try geometry again.
 
+The route search is bounded to a box of 32 cells (800 units) round the
+start and target. When that finds nothing, the macro planner searches
+again over the whole mapped room, but only on floor enclosed by the
+mapped walls and pits, so it never routes round the outside of an open
+map, and for at most 60,000 cell expansions. Live070b showed why: in
+A_Combat11 the hero ended combat on a pit-edge ledge at (3823, 8341), and
+the only way to either door looped east to x = 4838, past the box's
+edge at column 185 (handoff 073).
+
+A door walk that fails is counted per visit. The next `take_door` call
+plans afresh from the new pose (the per-visit failure cache is cleared
+for that room), prefers the lit door with the fewest misses and, if the
+direct plan fails again, walks back towards the room's mapped start
+and plans from there. The run loop gives each door attempt a quarter of
+the 240 s room window, so several such attempts fit before the stall
+guard.
+
 Live obstacles include plates, axe sweeps, pots, lava and active blasts.
 Directional traps use the visible bearing when the row carries one, with
 a buffer around the emitter when the row gives only its position. SpikeCube

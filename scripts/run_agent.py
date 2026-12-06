@@ -100,6 +100,10 @@ INPUT_LOST = 5  # exit status: combat input stayed unanswered after re-sync and 
 # Out of combat, no room may hold the run longer than this (live 2026-11-27:
 # 13 minutes walking for one unreachable pickup in A_Combat08A).
 ROOM_STALL_S = 240.0
+# One door walk may use this much of that window, so a room whose door walk
+# fails gets several tries with the macro's retry strategies before the stall
+# guard (live070b: three full-length tries used all 240 s in A_Combat11).
+DOOR_ATTEMPT_S = ROOM_STALL_S / 4
 DIALOG_CLICKS_BEFORE_CHOICE = 6
 DIALOG_TOP_CHOICE = (960, 813)  # 1920x1080 UI: the first option of a three-choice dialogue (live probe)
 # Shop screens are closed (Esc), never bought from yet: live 2026-11-28 the Well
@@ -1000,7 +1004,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     # capture has footage, so the press and the transition are on
                     # the next clip (review: marked after the press, a restarted
                     # capture could miss them unnoticed).
-                    door = macro.take_door(budget=max(0.0, ROOM_STALL_S - (time.monotonic() - stall_since)),
+                    door = macro.take_door(budget=min(DOOR_ATTEMPT_S, max(
+                                               0.0, ROOM_STALL_S - (time.monotonic() - stall_since))),
                                            before_press=rec.cut_clip)
                     print("door", door and door.get("reward"), flush=True)
                     if door is None:

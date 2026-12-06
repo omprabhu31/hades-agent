@@ -1,7 +1,7 @@
 """Local room navigation from visible terrain and observed dash landings."""
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import defaultdict, deque
 from dataclasses import dataclass
 from functools import lru_cache
 from heapq import heappop, heappush
@@ -36,6 +36,12 @@ SEARCH_PENDING = object()
 # A long route can spend more time checking shortcuts than expanding nodes.
 COMBAT_SHORTCUT_CHECKS = 400
 SEARCH_PAD = 32
+# A route can leave the padded box round both endpoints: live070b, A_Combat11,
+# the only way off a pit-edge ledge looped 975 units east of the hero, past the
+# box's edge, so no route was found and the batch stalled at the exits. A
+# failed macro plan is searched again over the mapped room (handoff 073).
+ROOM_PAD = 2
+ROOM_SEARCH_EXPANSIONS = 60000  # caps that wider search where a map edge is open
 POLYGON_BIN = 250.0
 COVER = CELL / math.sqrt(2)  # cover the full cell, including its corners
 NEIGHBOURS = tuple((dx, dy, math.hypot(dx, dy) * CELL)
@@ -689,17 +695,81 @@ class RoomGrid:
         """
         options = dict(allow_dash=allow_dash, approach=approach, door=door,
                        tight=tight or narrow, goal_ok=goal_ok, walk_ok=walk_ok)
-        legs = next(self._plan(start, target, radius, zones, narrow=narrow, **options))
-        if legs is None and tight and zones and not narrow:
-            legs = next(self._plan(start, target, radius, zones, narrow=True, **options))
-        if legs is None and allow_dash and self._gap_floor and not self.lava_ids:
-            legs = next(self._plan(start, target, radius, zones, static_gaps=True, **options))
-        if legs is None and lava_crossing and self.lava_ids:
-            for crossing in ("dash", "mixed"):
-                legs = next(self._plan(start, target, radius, zones, crossing=crossing, **options))
-                if legs is not None:
-                    break
+
+        def cascade(**wide):
+            legs = next(self._plan(start, target, radius, zones, narrow=narrow, **options, **wide))
+            if legs is None and tight and zones and not narrow:
+                legs = next(self._plan(start, target, radius, zones, narrow=True, **options, **wide))
+            if legs is None and allow_dash and self._gap_floor and not self.lava_ids:
+                legs = next(self._plan(start, target, radius, zones, static_gaps=True, **options, **wide))
+            if legs is None and lava_crossing and self.lava_ids:
+                for crossing in ("dash", "mixed"):
+                    legs = next(self._plan(start, target, radius, zones, crossing=crossing, **options, **wide))
+                    if legs is not None:
+                        break
+            return legs
+
+        legs = cascade()
+        if legs is None and self._room_box_wider(cell_at(*start), cell_at(*target)):
+            legs = cascade(room_box=True)
         return legs
+
+    @property
+    def room_extent(self):
+        """Cell bounds of the mapped room: every raster and polygon cell."""
+        if not hasattr(self, "_room_extent"):
+            cols, rows = [], []
+            for cells in (self.cells, self.solid):
+                if cells:
+                    cols += [min(c for c, _ in cells), max(c for c, _ in cells)]
+                    rows += [min(r for _, r in cells), max(r for _, r in cells)]
+            for left, right, top, bottom in self._bounds:
+                (c0, r0), (c1, r1) = cell_at(left, top), cell_at(right, bottom)
+                cols += [c0, c1]
+                rows += [r0, r1]
+            self._room_extent = ((min(cols) - ROOM_PAD, max(cols) + ROOM_PAD, min(rows) - ROOM_PAD,
+                                  max(rows) + ROOM_PAD) if cols else None)
+        return self._room_extent
+
+    @property
+    def room_exterior(self):
+        """Cells outside the room: open floor joined to the edge of its box.
+
+        The room-wide search keeps out of them, so it never routes round the
+        outside of a map. Where the walls leave a gap the exterior floods the
+        room and that search finds nothing, as before handoff 073."""
+        if not hasattr(self, "_room_exterior"):
+            exterior = set()
+            if self.room_extent is not None:
+                x0, x1, y0, y1 = self.room_extent
+                pending = deque(cell for cell in ((x, y) for x in range(x0, x1 + 1) for y in (y0, y1))
+                                if cell not in self.solid)
+                pending.extend(cell for cell in ((x, y) for x in (x0, x1) for y in range(y0 + 1, y1))
+                               if cell not in self.solid)
+                exterior.update(pending)
+                while pending:
+                    x, y = pending.popleft()
+                    for cell in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+                        if (x0 <= cell[0] <= x1 and y0 <= cell[1] <= y1
+                                and cell not in exterior and cell not in self.solid):
+                            exterior.add(cell)
+                            pending.append(cell)
+            self._room_exterior = frozenset(exterior)
+        return self._room_exterior
+
+    def _search_box(self, start_cell, target_cell, room_box=False):
+        (sx, sy), (tx, ty) = start_cell, target_cell
+        x0, x1 = min(sx, tx) - SEARCH_PAD, max(sx, tx) + SEARCH_PAD
+        y0, y1 = min(sy, ty) - SEARCH_PAD, max(sy, ty) + SEARCH_PAD
+        extent = self.room_extent if room_box else None
+        if extent is not None:
+            # Widen only: the padded box still bounds endpoints off the map.
+            x0, x1 = min(x0, extent[0]), max(x1, extent[1])
+            y0, y1 = min(y0, extent[2]), max(y1, extent[3])
+        return x0, x1, y0, y1
+
+    def _room_box_wider(self, start_cell, target_cell):
+        return self._search_box(start_cell, target_cell, True) != self._search_box(start_cell, target_cell)
 
     def combat_search(self, start, target, radius, zones, expansion_budget, *, reverse=False, goal_ok=None,
                       split_crossing=False):
@@ -737,7 +807,7 @@ class RoomGrid:
 
     def _plan(self, start, target, radius, zones, *, allow_dash, approach, door, tight,
               narrow=False, expansion_budget=None, reverse=False, crossing=None, static_gaps=False, goal_ok=None,
-              walk_ok=None):
+              walk_ok=None, room_box=False):
         combat = expansion_budget is not None
         if not self.cells:
             yield None
@@ -789,8 +859,10 @@ class RoomGrid:
                         if tight:
                             near_dynamic.add(cell)
 
+        outside = self.room_exterior if room_box else ()
+
         def free(cell):
-            return (cell not in blocked and cell not in dynamic
+            return (cell not in blocked and cell not in dynamic and cell not in outside
                     and (walk_ok is None or walk_ok(centre(cell))))
 
         def endpoint_free(cell):
@@ -883,8 +955,7 @@ class RoomGrid:
         # Bound exploration to the endpoints' area plus detour space. Missing
         # map boundaries and disconnected goals otherwise permit unbounded search.
         sx, sy = start_cell
-        x0, x1 = min(sx, tx) - SEARCH_PAD, max(sx, tx) + SEARCH_PAD
-        y0, y1 = min(sy, ty) - SEARCH_PAD, max(sy, ty) + SEARCH_PAD
+        x0, x1, y0, y1 = self._search_box(start_cell, target_cell, room_box)
         queue = [(0, heuristic(start_cell), 0, start_cell)]
         costs = {start_cell: (0, 0)}
         previous = {}
@@ -909,11 +980,16 @@ class RoomGrid:
                         previous[nxt] = start_cell, None
                         heappush(queue, (0, distance + heuristic(nxt), distance, nxt))
         work = 0
+        expansions = 0
         while queue:
             if work == expansion_budget:
                 yield SEARCH_PENDING
                 work = 0
             work += 1  # stale heap entries also consume a unit of work
+            expansions += 1
+            if room_box and expansions > ROOM_SEARCH_EXPANSIONS:
+                yield None
+                return
             rank, _, cost, cell = heappop(queue)
             if (rank, cost) != costs[cell]:
                 continue

@@ -261,11 +261,16 @@ def test_a_shop_screen_is_closed_not_interacted_with():
     assert taps == ["escape"]
 
 
-def _run_loop_on(monkeypatch, tmp_path, frames, rec=None, env=None, macro=None, episode_fn=None):
+def _run_loop_on(monkeypatch, tmp_path, frames, rec=None, env=None, macro=None, episode_fn=None,
+                 door_attempt_s=None):
     """Drive scripts.run_agent._loop over a list of (frame, obs) with fakes;
-    return the macro calls and the printed lines."""
+    return the macro calls and the printed lines. The per-attempt door cap is
+    lifted unless `door_attempt_s` is given, so the room-window accounting
+    tests see the whole remaining window (handoff 073)."""
+    import math
     import types
     import scripts.run_agent as ra
+    monkeypatch.setattr(ra, "DOOR_ATTEMPT_S", math.inf if door_attempt_s is None else door_attempt_s)
     state = {"i": 0}
 
     class Bridge:
@@ -374,6 +379,30 @@ def test_runner_preserves_door_allowance_after_an_unsuccessful_shop_pass(monkeyp
     _run_loop_on(monkeypatch, tmp_path, [(1, shop), (2, arrived), (3, arrived)],
                  macro={"collect_pickups": collect_pickups, "take_door": take_door})
     assert allowances == [ra.ROOM_STALL_S]
+
+
+def test_runner_caps_each_door_attempt_within_the_room_window(monkeypatch, tmp_path):
+    # Handoff 073: live070b spent the whole 240 s window on three door walks
+    # in A_Combat11. Each attempt now gets a share, and a failure is retried.
+    import scripts.run_agent as ra
+
+    room = _scene("A_Combat11", 12, [])
+    room["room"]["exitsUnlocked"] = True
+    room["doors"] = [{"id": 11, "x": 400, "y": 0, "lit": True, "reward": "Boon"}]
+    arrived = _scene("A_Combat12", 13, [])
+    clock = [0.0]
+    allowances = []
+
+    def take_door(*, budget, before_press):
+        allowances.append(budget)
+        clock[0] += budget
+        return None if len(allowances) < 3 else room["doors"][0]
+
+    monkeypatch.setattr(ra.time, "monotonic", lambda: clock[0])
+    _, printed = _run_loop_on(monkeypatch, tmp_path, [(1, room), (2, room), (3, room), (4, arrived), (5, arrived)],
+                              macro={"take_door": take_door}, door_attempt_s=ra.ROOM_STALL_S / 4)
+    assert allowances == [ra.ROOM_STALL_S / 4] * 3
+    assert not any("stuck in" in line or "cannot reach" in line for line in printed)
 
 
 def _shop_run(monkeypatch, tmp_path, collect_pickups, nonware=0.0, pressed_ware=True):
