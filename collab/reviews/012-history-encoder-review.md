@@ -8,7 +8,7 @@ Read-only. Game not launched, no input sent. Line numbers below are the current 
 
 ### M1. Velocity and travel scale with the decision gap, and BC always uses 2 frames
 
-[agent/env/observations.py:176](/Users/om-prabhu/projects/hades-agent/agent/env/observations.py:176), [agent/env/combat.py:251](/Users/om-prabhu/projects/hades-agent/agent/env/combat.py:251), [agent/learn/dataset.py:90](/Users/om-prabhu/projects/hades-agent/agent/learn/dataset.py:90)
+[agent/env/observations.py:176](../../agent/env/observations.py:176), [agent/env/combat.py:251](../../agent/env/combat.py:251), [agent/learn/dataset.py:90](../../agent/learn/dataset.py:90)
 
 `HistoryEncoder` stores hero velocity, enemy velocity and trail travel as the world-unit delta since the previous `encode` call, divided by `VELOCITY_SCALE` (100). It does not divide by the number of bridge frames in between. `build_dataset` calls `encode` on a fixed grid: the next kept row is the first with `frame >= last_decision + frames_per_step` (default 2). The logs used for BC (`runtime/logs/agent3.jsonl`, `agent4.jsonl`, `eval1.jsonl`) are one observation per bridge frame, so every training delta is 2 frames, 0.1 s of game time.
 
@@ -28,7 +28,7 @@ Fix: make velocity world units per bridge frame (or per second). In the dataset 
 
 ### M2. A failed Mirror visit is consumed, so that House stay never buys
 
-[scripts/run_agent.py:192](/Users/om-prabhu/projects/hades-agent/scripts/run_agent.py:192), [agent/macro/mirror.py:81](/Users/om-prabhu/projects/hades-agent/agent/macro/mirror.py:81)
+[scripts/run_agent.py:192](../../scripts/run_agent.py:192), [agent/macro/mirror.py:81](../../agent/macro/mirror.py:81)
 
 `mirror_visit = runs_started` runs before `spend_darkness`. `runs_started` advances only after a new run actually starts. `spend_darkness` returns `[]` with no purchase when the bedroom observation has no mirror point yet, a screen is open, the walk fails, or the menu does not appear within 5 s. The loop still logs the empty list and `continue`s, and the guard will not call the mirror again until the next run has started and the hero is back in the bedroom.
 
@@ -40,7 +40,7 @@ Fix: set `mirror_visit` only after a call that opened the menu (purchases, inclu
 
 ### m1. A step timeout re-encodes the pre-step frame after recording the action
 
-[agent/env/combat.py:251](/Users/om-prabhu/projects/hades-agent/agent/env/combat.py:251), [agent/env/combat.py:266](/Users/om-prabhu/projects/hades-agent/agent/env/combat.py:266)
+[agent/env/combat.py:251](../../agent/env/combat.py:251), [agent/env/combat.py:266](../../agent/env/combat.py:266)
 
 On the success path the order is right: `record_action`, wait, `encode`. That matches the dataset, which appends `encode(visible)` and then `record_action(teacher.act(visible))`, so the vector stored with an action does not yet contain that action. Checked on the v4 dataset: the most-recent action one-hot equals the previous teacher action on all 13,768 within-episode pairs, and all 67 episode-start rows have zero velocity, travel, hit recency, action one-hots and enemy velocity.
 
@@ -52,7 +52,7 @@ Fix: record the action and encode only after the post-apply wait returns a snaps
 
 ### m2. `house.jsonl` stores the darkness from before the menu
 
-[scripts/run_agent.py:197](/Users/om-prabhu/projects/hades-agent/scripts/run_agent.py:197), [mod/AgentBridge.lua:380](/Users/om-prabhu/projects/hades-agent/mod/AgentBridge.lua:380)
+[scripts/run_agent.py:197](../../scripts/run_agent.py:197), [mod/AgentBridge.lua:380](../../mod/AgentBridge.lua:380)
 
 The log line is written from `o`, the observation captured before `spend_darkness`. The bridge fills `house.darkness` only while the resource text is on screen. The mirror's own darkness readout is copied onto `house.darkness` only once the menu is open, which is after `o` was taken. Purchases (name, new rank, cost) are logged and are the useful part.
 
@@ -62,7 +62,7 @@ Fix: read `policy_obs()` after `spend_darkness` returns and log that `house.dark
 
 ### m3. The stuck-travel window is one decision longer than the teacher's once both are full
 
-[agent/env/observations.py:181](/Users/om-prabhu/projects/hades-agent/agent/env/observations.py:181), [agent/policy/unstick.py:51](/Users/om-prabhu/projects/hades-agent/agent/policy/unstick.py:51)
+[agent/env/observations.py:181](../../agent/env/observations.py:181), [agent/policy/unstick.py:51](../../agent/policy/unstick.py:51)
 
 Travel is measured against the oldest trail point and the current point is appended afterwards. With `TRAIL_STEPS` 6 that is six decision gaps once the deque is full. `UnstickPolicy` appends the current point first, so its window of 6 is five gaps, and it only treats the hero as stuck when every sample in the window was a move command and the distance is under 40. The history feature is ungated distance divided by `POSITION_SCALE` (1000), so 40 units is 0.04.
 
@@ -72,7 +72,7 @@ Fix: append first, then measure, and use the same window and "all steps were mov
 
 ### m4. Plan 3a change-step movement accuracy is 22%, not 24%
 
-[docs/plan.md:66](/Users/om-prabhu/projects/hades-agent/docs/plan.md:66)
+[docs/plan.md:66](../../docs/plan.md:66)
 
 Recomputed with `build_dataset` and `split_dataset(..., 0.2, seed=1)` on the archived 8097d0d code (observation width 183), then the saved `runs/20261126T182838Z-bc-history-v4/checkpoints/bc.pt` weights. Checkpoint metadata says best epoch 48, and held-out accuracy reproduces the logged epoch exactly: movement 0.8059, button 0.9315, aim 0.9416. That rounds to the plan's 81% / 93% / 94%.
 
@@ -86,11 +86,11 @@ Fix: put 22% / 94% / 62% in the plan, with the denominator (held-out steps whose
 
 ### n1. Action-head widths are copied by hand
 
-[agent/env/observations.py:29](/Users/om-prabhu/projects/hades-agent/agent/env/observations.py:29) sets `ACTION_SIZES = (9, 5, 8)`. That matches `len(MOVEMENTS)`, `len(BUTTONS)` and `AIM_SECTORS` today. The one-hot packs movement, then button, then aim, most recent action first, and rejects an index outside `0 <= value < size`. A later edit to `agent/env/actions.py` would silently mis-pack the history. Import the three lengths.
+[agent/env/observations.py:29](../../agent/env/observations.py:29) sets `ACTION_SIZES = (9, 5, 8)`. That matches `len(MOVEMENTS)`, `len(BUTTONS)` and `AIM_SECTORS` today. The one-hot packs movement, then button, then aim, most recent action first, and rejects an index outside `0 <= value < size`. A later edit to `agent/env/actions.py` would silently mis-pack the history. Import the three lengths.
 
 ### n2. The dataset test no longer looks at the history columns
 
-[tests/test_learn_bc.py](/Users/om-prabhu/projects/hades-agent/tests/test_learn_bc.py) compares `observations[:, :BASE_SIZE]` to `encode_observation`. `tests/test_history_encoder.py` covers the encoder on its own. A swap of `encode` and `record_action` in `build_dataset` would still pass. One assertion that the second row's action block equals the first teacher action would lock M1's ordering.
+[tests/test_learn_bc.py](../../tests/test_learn_bc.py) compares `observations[:, :BASE_SIZE]` to `encode_observation`. `tests/test_history_encoder.py` covers the encoder on its own. A swap of `encode` and `record_action` in `build_dataset` would still pass. One assertion that the second row's action block equals the first teacher action would lock M1's ordering.
 
 ## Checked, no finding
 

@@ -18,9 +18,9 @@ When Tisiphone is enraged, her ring attack (`HarpySlowBeam360`, drawn pose `Fury
 - If the trigger is visible: model the enraged ring's side beams as walls from her rooted point (reuse `_SideBeamWalls` with all origins at her position, or an equivalent), timed from the ring's drawn charge, combined with the existing ring lanes so that the escape considers both. Megaera and Alecto decisions must not change; non-enraged Tisiphone decisions should not change either.
 
 ## Acceptance criteria
-- `HADES_TEST_RUNTIME=/Users/om-prabhu/projects/hades-agent/runtime /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` passes (main baseline 1,386 passed / 10 skipped / 1 xfailed in the main checkout; worktrees collect a few fewer).
+- `HADES_TEST_RUNTIME=<main checkout>/runtime /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` passes (main baseline 1,386 passed / 10 skipped / 1 xfailed in the main checkout; worktrees collect a few fewer).
 - `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` clean; `git diff --check` clean.
-- `PYTHONPATH=.:tests /opt/miniconda3/bin/conda run -n hades python tests/offline_tisiphone_replay.py <copy of main's agent/policy/heuristic.py> /Users/om-prabhu/projects/hades-agent` shows 0 changed decisions for Megaera and Alecto, and reports the Tisiphone changes (expected near 0, since 070 never enraged her).
+- `PYTHONPATH=.:tests /opt/miniconda3/bin/conda run -n hades python tests/offline_tisiphone_replay.py <copy of main's agent/policy/heuristic.py> <main checkout>` shows 0 changed decisions for Megaera and Alecto, and reports the Tisiphone changes (expected near 0, since 070 never enraged her).
 - New closed-loop tests with the beams rebuilt from game data: the hero beside her at ring time leaves the side-beam lines and the ring lanes without contact; state clears after the last beam passes; non-enraged rings unchanged.
 - Commit on branch `fix/087-enraged-ring` only, specific paths staged, message ending with `Co-Authored-By` for your tool if any. No absolute home paths, secrets or personal details in committed files. British English, no em-dashes.
 
