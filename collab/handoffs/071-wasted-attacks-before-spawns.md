@@ -27,7 +27,7 @@ Zagreus should not spend attacks or casts on empty floor while the next wave is 
 - The mod exports drawn spawn telegraphs (and stops exporting each when the enemy appears or the circle is removed), with a Lua fixture test in `tests/test_bridge_mod.py`.
 - The heuristic holds attacks and casts while the only targets are spawn telegraphs, and moves to a sensible spot for them (not on top of them). It still dodges, still attacks real enemies at once, and still collects casts lodged in walls or enemies as before. Tests cover these.
 - Each new test fails before the change and passes after (show both).
-- `HADES_TEST_RUNTIME=/Users/om-prabhu/projects/hades-agent/runtime /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` and `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` are clean; `git diff --check` is clean.
+- `HADES_TEST_RUNTIME=<main checkout>/runtime /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` and `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` are clean; `git diff --check` is clean.
 - Commit on branch `fix/071-spawn-telegraphs` only. Do not push.
 
 ## Report
