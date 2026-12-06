@@ -7,11 +7,12 @@ from pathlib import Path
 import pytest
 
 from agent.env import navigation
-from agent.env.actions import ATTACK, CAST, DASH, aim_sector
+from agent.env.actions import ATTACK, CAST, DASH, IDLE, aim_sector
 from agent.env.observations import nearest_units
 from agent.macro import planner
 from agent.env.combat import bank_pulse_reach
 from agent.policy.heuristic import HeuristicConfig, HeuristicPolicy
+from agent.policy.unstick import UnstickPolicy
 from test_asphodel_crossings import island_grid
 
 
@@ -26,6 +27,99 @@ def bc05(monkeypatch):
         obs = next(row["d"]["obs"] for line in log if (row := json.loads(line))["f"] == 130661)
     monkeypatch.setattr(planner, "load", lambda room: grid)
     return grid, obs
+
+
+@pytest.fixture
+def live070(monkeypatch):
+    runtime = Path(os.environ.get("HADES_TEST_RUNTIME", planner.GEOMETRY_DIR.parent))
+    trace = runtime / "analysis" / "072" / "bc05_live070.jsonl"
+    grid = planner.load("B_Combat05", runtime / "geometry")
+    if grid is None or not trace.is_file():
+        pytest.skip("requires the live070 observations and B_Combat05 geometry")
+    load = planner.load
+    monkeypatch.setattr(planner, "load", lambda room: grid if room == "B_Combat05" else load(room))
+    frames = {}
+    with trace.open() as log:
+        for line in log:
+            row = json.loads(line)
+            if 14600 <= row["f"] <= 14828:
+                frames[row["f"]] = row["d"]["obs"]
+            elif row["f"] > 14828:
+                break
+    return grid, frames
+
+
+def test_live070_leaves_failed_island_search_pose(monkeypatch, live070):
+    grid, frames = live070
+    policy = UnstickPolicy(HeuristicPolicy())
+    policy.configure_bank_pulses(bank_pulse_reach(1.0))
+    for frame in sorted(frames)[::2][:-1]:
+        policy.act(frames[frame])
+
+    # Hold enemies fixed and project only guard-checked motion after the
+    # replay. The original frames contain no response to new actions.
+    obs = frames[14828]
+    hero = obs["hero"]
+    origin = hero["x"], hero["y"]
+    restarted_from = []
+    combat_search = grid.combat_search
+
+    def track_search(start, *args, **kwargs):
+        restarted_from.append(start)
+        return combat_search(start, *args, **kwargs)
+
+    monkeypatch.setattr(grid, "combat_search", track_search)
+    navigator = navigation.Navigator({}, {})
+    view = navigation.LavaView(obs, grid)
+    zones, _ = planner.combat_zones(obs)
+    initial_range = nearest_units(hero, obs["enemies"])[0][0]
+    guard = bank_pulse_reach(1.0)
+    previous_start = None
+    for step in range(40):
+        action = policy.act(obs)
+        pulse_guard = guard if policy.short_bank_pulse else None
+        move, button, _ = navigator.adjust(
+            action, obs, frame=14828 + 2 * step, paused=policy.reflex_movement,
+            approach_pulse=policy.approach_pulse, bank_guard=pulse_guard)
+        policy.note_applied_movement(move)
+        assert button == IDLE
+        if not move:
+            continue
+        start = hero["x"], hero["y"]
+        end = view.end(start, move, 18)  # live070 short bank pulses at normal speed
+        far = view.end(start, move, pulse_guard or navigation.COMBAT_GUARD_STEP)
+        assert view.terrain_clear(start, far) and view.walk_clear(start, end, far)
+        assert grid.zones_clear(start, far, zones, escape=True, tight=True)
+        if previous_start is not None:
+            assert math.dist(end, previous_start) > 1, "bank pulses returned to the previous pose"
+        previous_start = start
+        hero["x"], hero["y"] = end
+        if (math.dist(origin, end) >= 2 * navigation.ISLAND_RETRY_DISTANCE
+                and any(math.dist(origin, start) >= navigation.ISLAND_RETRY_DISTANCE
+                        for start in restarted_from)):
+            assert nearest_units(hero, obs["enemies"])[0][0] < initial_range
+            return
+    pytest.fail("the hero did not leave the failed approach pose and restart search within 40 decisions")
+
+
+def test_live070_bank_corner_does_not_reverse_an_18_unit_pulse(live070):
+    grid, frames = live070
+    obs = frames[14828]
+    policy = HeuristicPolicy()
+    policy.configure_bank_pulses(bank_pulse_reach(1.0))
+    policy._lava_view = view = navigation.LavaView(obs, grid)
+    room = obs["room"]
+    policy._island_recovery_visit = room["name"], room["depth"]
+    # Start immediately after the north-east pulse at the review's bank corner.
+    previous = 4674.7, 7929.2
+    position = view.end(previous, 2, 18)
+    obs["hero"]["x"], obs["hero"]["y"] = position
+    policy._motion_trail.append((previous, 2))
+    targets = nearest_units(obs["hero"], obs["enemies"])
+
+    move = policy._island_reposition(obs, position, targets, cast_ammo=False)
+
+    assert move and math.dist(view.end(position, move, 18), previous) > 1
 
 
 @pytest.mark.parametrize("off_line_fuse", [False, True])
@@ -184,6 +278,49 @@ def island_observation(hero_x, enemies, *, cast_ammo=3, breakables=()):
 
 def spread_shot(unit_id, x, y=12.5):
     return {"id": unit_id, "name": "SpreadShotUnit", "x": x, "y": y}
+
+
+def test_island_recovery_relatches_after_search_budgets_run_out(monkeypatch):
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    enemies = [dict(spread_shot(1, 425), hpFrac=1.0), spread_shot(2, 450)]
+    obs = island_observation(-75, enemies, cast_ammo=0)
+    policy = HeuristicPolicy()
+    policy.configure_bank_pulses(bank_pulse_reach(1.0))
+    approach = policy._combat_approach
+    visit = ("B_Test", None)
+
+    def fail_search(*args, **kwargs):
+        yield None
+
+    monkeypatch.setattr(grid, "combat_search", fail_search)
+    policy.act(obs)
+    old_pose = -75, 12.5
+    first, second = ((enemy["id"], enemy["name"]) for enemy in enemies)
+    for key, enemy in zip((first, second), enemies):
+        approach._island_hold_counts[key] = navigation.MAX_ISLAND_SEARCH_SLICES
+        approach._island_failures[key] = (old_pose, (enemy["x"], enemy["y"]), 240, ())
+        approach._failed_escalations[key] = [(old_pose, frozenset())]
+    half_visit = navigation.MAX_VISIT_ESCALATION_SLICES // 2
+    approach._escalation_spent.update({first: half_visit, second: half_visit})
+    # The final cast landed on a different part of the bank and spent the ammo.
+    policy._island_progress_visit = policy._island_recovery_visit = visit
+    policy._island_hp[first] = 1.0
+    enemies[0]["hpFrac"] = 0.5
+    obs["hero"]["x"] = -250
+
+    def unexpected_search(*args, **kwargs):
+        pytest.fail("spent search budgets reopened")
+
+    monkeypatch.setattr(grid, "combat_search", unexpected_search)
+    move, button, _ = policy.act(obs)
+    assert approach.no_route
+    assert policy._island_recovery_visit == visit
+    assert move and button == IDLE and policy.short_bank_pulse
+    policy._island_idle_decisions = navigation.ISLAND_STALL_DECISIONS
+    move, button, _ = policy.act(obs)
+    assert approach.no_route and not approach.escalation_started
+    assert move and button == IDLE and policy.short_bank_pulse
 
 
 def test_cast_route_backs_out_of_dead_band(monkeypatch):

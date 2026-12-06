@@ -7,7 +7,7 @@ from .controller import Bounds, InputOverride, InputStopped, MouseButton, Point
 from .timing import wait
 
 
-class GameWindowNotFound(InputStopped):
+class GameWindowNotFound(InputOverride):
     """There is no visible Hades window to control."""
 
 

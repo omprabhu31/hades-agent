@@ -150,8 +150,14 @@ def test_missing_restore_ack_stops_before_resuming(rig):
     assert rig.events[-1] == "pause_stopped"
 
 
-@pytest.mark.parametrize("ends_during_pause", [False, True])
-def test_combat_resumes_same_record_and_skips_training_callback(rig, monkeypatch, tmp_path, ends_during_pause):
+@pytest.mark.parametrize(("ends_during_pause", "window_loss", "stop_during_pause"), [
+    (False, False, False),
+    (True, False, False),
+    (False, True, False),
+    (False, True, True),
+], ids=["mouse-resume", "fight-ended", "window-resume", "window-stop"])
+def test_combat_resumes_same_record_and_skips_training_callback(
+        rig, monkeypatch, tmp_path, ends_during_pause, window_loss, stop_during_pause):
     class Bridge(SpeedBridge):
         latest_obs = SimpleNamespace(frame=1, data={})
 
@@ -176,14 +182,37 @@ def test_combat_resumes_same_record_and_skips_training_callback(rig, monkeypatch
         def __getattr__(self, name):
             return lambda *args: None
 
-    started, records, seeds, updates = [], [], [], []
+    started, records, seeds, updates, focus_attempts = [], [], [], [], []
     bridge = Bridge()
     controller = rig.controller
     backend = rig.backend
-    backend.retarget = lambda wid: None
+    hidden = False
+    retargeted = []
+    backend.retarget = retargeted.append
+
+    def window_bounds():
+        if hidden:
+            raise GameWindowNotFound("The Hades window is no longer visible.")
+        return backend.bounds
+
+    def focus_game(*, force=False, check_stop=None):
+        nonlocal hidden
+        if not force:
+            return 1, backend.bounds
+        check_stop()
+        focus_attempts.append(rig.clock.now)
+        if hidden and len(focus_attempts) == 1:
+            assert backend.events == [("key_down", 0x0D), ("key_up", 0x0D)]
+            if stop_during_pause:
+                rig.stop.touch()
+            raise GameWindowNotFound("window still hidden")
+        hidden = False
+        return 2, backend.bounds
+
+    monkeypatch.setattr(backend, "window_bounds", window_bounds)
     monkeypatch.setattr(run_agent, "Controller", lambda backend: controller)
     monkeypatch.setattr(run_agent, "QuartzBackend", lambda wid: backend)
-    monkeypatch.setattr(run_agent, "focus_game", lambda **kwargs: (1, backend.bounds))
+    monkeypatch.setattr(run_agent, "focus_game", focus_game)
     monkeypatch.setattr(run_agent, "running_game_pids", lambda: [1] if not records else [])
     monkeypatch.setattr(run_agent, "HadesCombatEnv", lambda *args, **kwargs: Env())
     monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(new_visit=lambda: None))
@@ -191,23 +220,39 @@ def test_combat_resumes_same_record_and_skips_training_callback(rig, monkeypatch
     vars(rig.args).update(max_minutes=1, max_episodes=0, rooms=1, seed=0)
 
     def episode_fn(*_):
+        nonlocal hidden
         if len(seeds) == 1:
             controller.apply(Action("up"))
-            backend.cursor = (10, 10)
+            if window_loss:
+                hidden = True
+            else:
+                backend.cursor = (10, 10)
             controller.apply(Action("right"))
         controller.apply(Action("right"))
         return {"outcome": "cleared", "raw_obs": {}}, 2.0, 1
 
-    assert run_agent._loop(rig.args, bridge, Recorder(), None, episode_fn, lambda *a: updates.append(a)) == 0
-    assert seeds == ([1] if ends_during_pause else [1, 1])
+    def run():
+        return run_agent._loop(rig.args, bridge, Recorder(), None, episode_fn, lambda *a: updates.append(a))
+
+    if stop_during_pause:
+        with pytest.raises(InputStopped, match="Stop file present"):
+            run()
+        assert focus_attempts == [rig.clock.now]
+        assert retargeted == []
+        assert backend.events == [("key_down", 0x0D), ("key_up", 0x0D)]
+    else:
+        assert run() == 0
+        assert len(focus_attempts) == (2 if window_loss else 1)
+        assert retargeted == [2]
+    assert seeds == ([1] if ends_during_pause or stop_during_pause else [1, 1])
     assert started == [1]
     assert len(records) == 1
-    assert records[0]["outcome"] == ("interrupted" if ends_during_pause else "cleared")
+    assert records[0]["outcome"] == ("interrupted" if ends_during_pause or stop_during_pause else "cleared")
     assert records[0]["interrupted"] is True
     assert records[0]["paused_seconds"] >= 0.3
     assert records[0]["return"] is None
     assert updates == []
-    assert bridge.speeds == [0.1, 1.0]
+    assert bridge.speeds == ([0.1] if stop_during_pause else [0.1, 1.0])
 
 
 @pytest.mark.parametrize("entrypoint", [eval_policy, train_ppo])
@@ -241,8 +286,7 @@ def test_game_quits_while_waiting_for_idle(rig, monkeypatch):
     assert rig.events == ["interrupted", "pause_stopped"]
 
 
-@pytest.mark.parametrize("error", [GameWindowNotFound("window gone"), run_agent.PauseStopped("cap"),
-                                   InputStopped("STOP"), KeyboardInterrupt()])
+@pytest.mark.parametrize("error", [run_agent.PauseStopped("cap"), InputStopped("STOP"), KeyboardInterrupt()])
 def test_terminal_refocus_error_propagates_without_retry(rig, error):
     pause = rig.make(SpeedBridge())
 
