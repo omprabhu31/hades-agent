@@ -692,30 +692,215 @@ def test_spent_escalation_budget_blocks_new_escalations_only():
     assert not approach._escalation_allowed((9, "BloodlessNaked"))
 
 
-def test_live068_visit_budget_cutoff_mid_search_records_no_failure(live068_bank, monkeypatch):
+def _run_visit_budget_cutoff(live068_bank, monkeypatch, *, ordinary_spent=None):
+    """Cut an escalation off on the visit budget with the hero pinned in place.
+
+    Production defaults (stall inference on): the hero never moves, so the
+    walk pulses sent while the handed-over search runs read as wall stalls.
+    """
     obs, grid, _ = live068_bank
+    # One target, so ordinary target switching cannot abandon the frontier.
+    obs = {**obs, "enemies": [enemy for enemy in obs["enemies"] if enemy["id"] == 4]}
+    key = 4, "BloodlessNaked"
     search = grid.combat_search
-    calls = []
+    handed_over = []  # routes the cut-off escalation frontier produced after the hand-over
 
     def recorded_search(start, target, radius, zones, budget, **options):
-        calls.append(budget)
-        if budget == navigation.ISLAND_ESCALATION_EXPANSIONS:
-            for _ in range(5):
-                yield planner.SEARCH_PENDING
-        yield from search(start, target, radius, zones, budget, **options)
+        escalation = options.get("split_crossing", False)
+        for legs in search(start, target, radius, zones, budget, **options):
+            if escalation and legs is not planner.SEARCH_PENDING and legs:
+                handed_over.append(legs)
+            yield legs
 
     monkeypatch.setattr(grid, "combat_search", recorded_search)
     policy = UnstickPolicy(HeuristicPolicy())
-    policy.configure_bank_pulses(bank_pulse_reach(1.0))
+    assert policy.base.infer_stalls
+    guard = bank_pulse_reach(1.0)
+    policy.configure_bank_pulses(guard)
+    navigator = navigation.Navigator({}, {})
     approach = policy.base._combat_approach
+    abandon = approach.abandon_stalled_route
+    stalls_during_hand_over = []
+
+    def recorded_abandon():
+        spent = sum(approach._escalation_spent.values())
+        if (spent >= navigation.MAX_VISIT_ESCALATION_SLICES and approach._escalation is None
+                and approach._island_pending and not handed_over):
+            stalls_during_hand_over.append(approach._pending_plans.get(key))
+        abandon()
+
+    monkeypatch.setattr(approach, "abandon_stalled_route", recorded_abandon)
     policy.act(obs)  # binds the visit, so the seeded spend is not cleared
+    # Start at the stall threshold before an ordinary route can be adopted.
+    # These cases exercise a budget cutoff with and without ordinary slices left.
+    policy.base._island_idle_decisions = navigation.ISLAND_STALL_DECISIONS
     # Two slices of visit budget remain: any escalation is cut off mid-search.
     approach._escalation_spent = {(1, "Spent"): navigation.MAX_VISIT_ESCALATION_SLICES - 2}
-    started = False
-    for _ in range(400):
+    if ordinary_spent is not None:
+        approach._island_hold_counts[key] = ordinary_spent
+    started = cut_off = False
+    adopted = None
+    first_sent = None
+    adopted_at = None
+    for step in range(1, 401):
         policy._escape, policy._escape_move = 1, 1
-        policy.act(obs)
+        action = policy.act(obs)
+        sent = navigator.adjust(action, obs, frame=4 * step, paused=policy.reflex_movement,
+                                approach_pulse=policy.approach_pulse,
+                                bank_guard=guard if policy.short_bank_pulse else None)
+        movement, button, _ = map(int, sent)
+        policy.note_applied_movement(movement)
+        if button != action[1]:
+            policy.note_applied_button(button)
         started |= approach.escalation_started
-    assert started
+        cut_off |= started and sum(approach._escalation_spent.values()) >= navigation.MAX_VISIT_ESCALATION_SLICES
+        if handed_over and adopted is None:
+            adopted = list(approach._legs)
+            first_sent = movement
+            adopted_at = step
+        if adopted_at is not None:
+            # Model a pin with one open heading after route adoption.
+            if movement == 2:
+                hero = obs["hero"]
+                hero["x"], hero["y"] = navigation.LavaView.end((hero["x"], hero["y"]), movement, 25)
+            if step >= adopted_at + 2:
+                break
+    assert started and cut_off
     assert not any(approach._failed_escalations.values())
     assert sum(approach._escalation_spent.values()) <= navigation.MAX_VISIT_ESCALATION_SLICES
+    return approach, handed_over, adopted, stalls_during_hand_over, first_sent
+
+
+def test_live068_visit_budget_cutoff_mid_search_records_no_failure(live068_bank, monkeypatch):
+    _, handed_over, adopted, _, _ = _run_visit_budget_cutoff(live068_bank, monkeypatch)
+    # The ordinary search continued the same frontier and its route was taken up.
+    assert handed_over
+    assert adopted == list(handed_over[0])
+
+
+@pytest.mark.parametrize("check", ["heading", "route retained"])
+def test_live068_hand_over_survives_pulse_stalls_with_hero_pinned(live068_bank, monkeypatch, check):
+    # A smaller slice keeps the handed-over frontier running for long enough
+    # that the pinned hero's walk pulses trigger stall inference first.
+    monkeypatch.setattr(navigation, "ISLAND_ESCALATION_EXPANSIONS", 300)
+    approach, handed_over, adopted, stalls, first_sent = _run_visit_budget_cutoff(live068_bank, monkeypatch)
+    assert stalls and all(pending is not None for pending in stalls)
+    assert handed_over
+    assert adopted == list(handed_over[0])
+    if check == "heading":
+        assert first_sent == 2
+    else:
+        assert (4, "BloodlessNaked") not in approach._island_failures
+
+
+def test_live068_hand_over_after_ordinary_allowance_spent(live068_bank, monkeypatch):
+    key = 4, "BloodlessNaked"
+    approach, handed_over, adopted, _, _ = _run_visit_budget_cutoff(
+        live068_bank, monkeypatch, ordinary_spent=navigation.MAX_ISLAND_SEARCH_SLICES)
+    assert handed_over
+    assert adopted == list(handed_over[0])
+    # The frontier used its own bounded allowance: the ordinary one is not replenished.
+    assert approach._island_hold_counts[key] == navigation.MAX_ISLAND_SEARCH_SLICES
+
+
+def test_hand_over_keeps_both_frontiers_when_target_and_visit_caps_land_in_turn(live068_bank, monkeypatch):
+    obs, grid, view = live068_bank
+    approach = navigation.CombatApproach()
+    approach.terrain_view(obs)
+    hero = obs["hero"]["x"], obs["hero"]["y"]
+    first, second = obs["enemies"][:2]
+    first_key, second_key = ((enemy["id"], enemy["name"]) for enemy in (first, second))
+    approach._escalation_spent = {first_key: 191, second_key: 127}
+    approach._island_hold_counts = dict.fromkeys((first_key, second_key), navigation.MAX_ISLAND_SEARCH_SLICES)
+    slices = {}
+
+    def sliced_search(start, target, *args, **options):
+        assert options["split_crossing"]
+        for count in range(1, navigation.MAX_ISLAND_ESCALATION_SLICES + 1):
+            slices[target] = count
+            yield planner.SEARCH_PENDING
+        pytest.fail("frontier continued beyond its escalation attempt allowance")
+
+    monkeypatch.setattr(grid, "combat_search", sliced_search)
+    for _ in range(navigation.MAX_ISLAND_ESCALATION_SLICES + 1):
+        for enemy in (first, second):
+            approach.move(obs, hero, enemy, 240, False, infer_stalls=False, island=True, replan=True)
+
+    first_goal, second_goal = (planner.transform((enemy["x"], enemy["y"]), view.mirror)
+                               for enemy in (first, second))
+    assert slices == dict.fromkeys((first_goal, second_goal), navigation.MAX_ISLAND_ESCALATION_SLICES)
+
+
+def test_combat_approach_discards_a_substituted_heading(monkeypatch):
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    obs = island_observation(-100, [spread_shot(1, 425)], cast_ammo=0)
+    policy = HeuristicPolicy()
+    navigator = navigation.Navigator({}, {})
+    action = policy.act(obs)
+    assert action[0] == 1 and policy.approach_pulse
+    approach = policy._combat_approach
+    assert approach._last_move is not None and approach._trail
+    # The fresher input snapshot puts the hero in lava, where the guard
+    # replaces the eastward approach with the westward escape.
+    input_obs = {**obs, "hero": {**obs["hero"], "x": 90},
+                 "traps": [{"name": "BloodMine", "x": 400, "y": 12.5}]}
+    sent = navigator.adjust(action, input_obs, paused=policy.reflex_movement,
+                            approach_pulse=policy.approach_pulse)
+    assert sent[0] == 5
+    policy.note_applied_movement(sent[0])
+    assert approach._last_move is None and not approach._trail
+
+
+@pytest.mark.parametrize("withheld", [True, False], ids=["withheld", "sent"])
+def test_live068_retires_stalled_adopted_route(live068_bank, withheld):
+    obs, _, view = live068_bank
+    enemy = next(enemy for enemy in obs["enemies"] if enemy["id"] == 4)
+    obs["enemies"] = [enemy]
+    hero = (3200, 7362) if withheld else (3348, 7362)
+    obs["hero"].update(x=hero[0], y=hero[1])
+    key = enemy["id"], enemy["name"]
+    policy = HeuristicPolicy()
+    guard = bank_pulse_reach(1.0)
+    policy.configure_bank_pulses(guard)
+    navigator = navigation.Navigator({}, {})
+    approach = policy._combat_approach
+    approach.terrain_view(obs)
+    if withheld:
+        # Two escalation slices remain before the search must hand over.
+        approach._escalation_spent[(1, "Spent")] = navigation.MAX_VISIT_ESCALATION_SLICES - 2
+        approach._island_hold_counts[key] = navigation.MAX_ISLAND_SEARCH_SLICES
+        # Model a visible lit fuse at input time, after the policy chose its
+        # dry eastward pulse. Keep the hero outside the fuse's blast.
+        input_obs = {**obs, "breakables": [*obs["breakables"], {
+            "name": "BlastCubeFused", "fusing": True, "x": 3620, "y": 7362,
+        }]}
+    else:
+        input_obs = obs
+
+    adopted_at = retired_at = None
+    pulses = 0
+    for step in range(1, 151):
+        action = policy.act(obs)
+        sent = navigator.adjust(action, input_obs, frame=4 * step, paused=policy.reflex_movement,
+                                approach_pulse=policy.approach_pulse,
+                                bank_guard=guard if policy.short_bank_pulse else None)
+        policy.note_applied_movement(sent[0])
+        if sent[1] != action[1]:
+            policy.note_applied_button(sent[1])
+        if approach.route_adopted:
+            assert adopted_at is None, f"route re-adopted at decision {step}"
+            adopted_at = step
+            if withheld:
+                assert approach._escalation is None and len(approach._legs) == 4
+                takeoff = next(leg.takeoff for leg in approach._legs if leg.takeoff is not None)
+                assert math.dist(hero, planner.transform(takeoff, view.mirror)) > 2 * navigation.COMBAT_GUARD_STEP
+        if adopted_at is not None and approach._legs:
+            assert action[0] and action[1] != DASH
+            assert sent[0] == (0 if withheld else action[0])
+            pulses += 1
+        if adopted_at is not None and not approach._legs and retired_at is None:
+            retired_at = step
+            assert key in approach._island_failures
+    assert adopted_at is not None and retired_at is not None, (adopted_at, retired_at, pulses)
+    assert retired_at - adopted_at == (navigation.ISLAND_STALL_DECISIONS if withheld else navigation.STALLS_TO_PLAN)

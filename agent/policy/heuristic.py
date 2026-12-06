@@ -947,6 +947,7 @@ class HeuristicPolicy:
             _, grid, (aligned, mirror) = self._combat_approach.terrain_view(raw_obs)
             self._lava_view = LavaView(raw_obs, grid if aligned else None, mirror)
         movement, button, aim = self._choose(raw_obs, hero, hud, position)
+        planned_pulse = (movement, button) if self._following_approach and self.approach_pulse else None
         search_hold = self._following_approach and self._combat_approach.escalation_holding
         if not self._adjacent_turn_move:
             self._adjacent_fuse_move = 0
@@ -1000,7 +1001,7 @@ class HeuristicPolicy:
         )
         self.reflex_movement |= self.ranged_guard_only
         if self._following_approach and not self._combat_approach.no_route:
-            self._combat_approach.record_move(position, movement if self.approach_pulse else 0)
+            self._combat_approach.record_move(position, movement if (movement, button) == planned_pulse else 0)
         self._previous_position = position
         self._previous_move = int(movement)
         self._adjacent_room = _room_visit(raw_obs)
@@ -1211,6 +1212,8 @@ class HeuristicPolicy:
         """The env sent a different button (the navigator's gap dash): track
         the dash charge and the held key as if this policy had pressed it
         (review: otherwise its next dodge was a held key and spent nothing)."""
+        if self._following_approach and self.approach_pulse and self._previous_button != button:
+            self._combat_approach.note_applied_movement(0)
         if self._previous_button == ATTACK and button != ATTACK:
             self._attack_cooldown = 0  # the swing was not taken (review 028)
         if self._previous_button == SPECIAL and button != SPECIAL:
@@ -3043,10 +3046,13 @@ class HeuristicPolicy:
                 cast_range=cast_range, cast_ok=cast_from if cast_range else None, island=island,
                 bank_guard=self.bank_pulse_guard, replan=replan,
             )
-            if self._combat_approach.escalation_started:
+            if self._combat_approach.escalation_started or self._combat_approach.route_adopted:
                 self._island_idle_decisions = 0
                 self._island_route_gain = 0.0
+                # Dry pulses sent while searching give no evidence about the new route.
                 self._stall_origin = None
+                self._stall_headings.clear()
+                self._escape_heading = 0
                 self._motion_trail.clear()
             self._following_approach = True  # retain retry state when the route is unavailable
             if self._combat_approach.escalation_holding:
