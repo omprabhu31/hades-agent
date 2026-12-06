@@ -65,7 +65,7 @@ The lead asks the user through the host's interactive question tool, not in plai
   - Antigravity: Gemini 4 Hydrogen, high effort.
   - Claude: Opus 5.5, medium effort.
 - Fixes are validated by at least two of Codex, Grok and Antigravity. While Grok and Antigravity are out of usage, the two reviewers are a fresh Codex session (not the author) and a Claude session (user instruction, 2026-11-29).
-- While Codex is out of usage (until 2026-12-10), Claude subagents (Opus 5.5, medium effort) take Codex's tasks, both implementation and review (user instruction, 2026-12-06).
+- While Codex is out of usage, Claude subagents (Opus 5.5, medium effort) take Codex's tasks, both implementation and review (user instruction, 2026-12-06; Codex usage reset the same day, so new tasks go to Codex again).
 - Claude cannot read its own usage limits, so it keeps `collab/STATUS.md`, `collab/LOG.md` and the lead handoff current after every milestone during long autonomous work, so that a usage cut-off loses at most one step (user instruction, 2026-11-27: save state when near the limit).
 - Clips cover each room visit end to end: entering the room, combat, the reward and leaving through the door, not combat alone (user instruction, 2026-11-28).
 - After combat the agent does not walk to dropped Bloodstones; the game returns them on leaving the room (user instruction, 2026-11-28).
