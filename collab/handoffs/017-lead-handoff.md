@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: offline batch. Merged: 069 (080c6ca), 070 (2318aee), 068 follow-up (41f1f46). 071 round 5 (Codex) on fix/071-spawn-telegraphs: vetoed spawn wait must pick another safe heading, not hold on a plate. Game closed. Nothing pushed since 541a853; push and live runs need the user's go-ahead.
+Status: offline batch. Merged: 069 (080c6ca), 070 (2318aee), 068 follow-up (41f1f46). 071 at c14dedc (fix/071-spawn-telegraphs, round 5) under review (Grok, Antigravity). Game closed. Nothing pushed since 541a853; push and live runs need the user's go-ahead.
 Owner: Grok (fallback lead)
 
 ## Goal
