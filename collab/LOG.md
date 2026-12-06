@@ -552,3 +552,4 @@
 - 2026-12-06: 085 merged (Grok APPROVE; round 2 added Antigravity's three missing tests plus two optional ones, each failing under its mutation). Main 1,355 passed / 10 skipped / 1 xfailed; pyflakes clean. Lead note: a mutation spot-check restored with mv left a stale .pyc (same size, same mtime second) and briefly showed a false failure; clear __pycache__ after such checks.
 - 2026-12-06: 086 (Tisiphone lunge side beams, 084 proposal 4) delegated to a Claude subagent.
 - 2026-12-06: 086's Claude subagent hit the 5-hour usage limit before committing; 086 reassigned to Grok. STATUS and lead handoff refreshed for a possible lead hand-over.
+- 2026-12-06: Codex's resumed 078 re-check of 2c2e26a (stale; superseded) found the same P2 already fixed in f0d850a. Lead ran its reproduction on main: 400 channel with both budgets spent casts at decision 30; 130 channel with escalation left dashes at decision 50. No change needed.
