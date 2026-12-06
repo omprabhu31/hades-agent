@@ -94,6 +94,8 @@ class EpisodeMetrics:
 
 MAX_DOOR_FAILURES = 6  # per room, before the run stops itself
 MAX_STORY_APPROACHES = 12  # character approaches per story room before the run stops itself
+DOOR_IDLE_RETRY_S = 2.0  # fresh, stationary room observations after a door press
+DOOR_EXIT_MOVE = 5.0  # world units, above small position changes while settling
 DOOR_LOAD_WAIT_S = 60.0  # once a LoadScreen shows, wait this long for the next room before carrying on
 CLIP_FAILED = 4  # exit status: a run that requires clips (evaluation, PPO) has an episode without a good one
 INPUT_LOST = 5  # exit status: combat input stayed unanswered after re-sync and refocus; the game is left open
@@ -1070,10 +1072,15 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     t0 = time.monotonic()
                     loading = False  # a LoadScreen was seen: the press worked
                     outcome = "refused"
-                    while time.monotonic() - t0 < (DOOR_LOAD_WAIT_S if loading else 15):
+                    idle_pose = idle_since = last_frame = None
+                    exit_started = False
+                    while (now := time.monotonic()) - t0 < (DOOR_LOAD_WAIT_S if loading else 15):
+                        c.check_stop()
+                        latest = bridge.latest_obs
                         arrived = bridge.policy_obs() or {}
+                        arrived_room = (arrived.get("room") or {}).get("name")
                         if (arrived.get("screen") != "LoadScreen"
-                                and (arrived.get("room") or {}).get("name") not in (None, start)):
+                                and arrived_room not in (None, start)):
                             rooms_left += 1
                             outcome = "left"
                             break
@@ -1084,6 +1091,25 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             # own budget; not a refused door (Antigravity review of 0662ad2).
                             outcome = "screen"
                             break
+                        if not loading and not exit_started:
+                            # An accepted press can hide the HUD or start an exit
+                            # walk before LoadScreen (live070d, A_Combat03).
+                            if arrived.get("hud") is False or arrived.get("screen") not in (None, "InGameUI"):
+                                exit_started = True
+                            elif (latest is not None and latest.frame is not None
+                                  and latest.frame != last_frame
+                                  and time.time() - latest.t < pause.observation_timeout):
+                                last_frame = latest.frame
+                                hero_after = arrived.get("hero") or {}
+                                pose = hero_after.get("x"), hero_after.get("y")
+                                if arrived_room != start or None in pose:
+                                    idle_pose = idle_since = None
+                                elif idle_pose is None:
+                                    idle_pose, idle_since = pose, now
+                                elif math.dist(idle_pose, pose) > DOOR_EXIT_MOVE:
+                                    exit_started = True
+                                elif now - idle_since >= DOOR_IDLE_RETRY_S:
+                                    break
                         time.sleep(0.2)
                     if outcome == "refused" and not loading:
                         # The press changed nothing (live032: A_Combat09 refused

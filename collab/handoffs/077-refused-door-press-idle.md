@@ -27,4 +27,24 @@ When a door press does not take the hero out of the room, the agent notices with
 - Commit on branch `fix/077-refused-door-press` only. Do not push.
 
 ## Report
-(owner fills in: cause, changes, verification, what the next live session must check, open issues)
+
+### Cause and evidence
+
+- `runtime/batch_live070d.log` lines 102 to 104 show the first Boon door press, the refusal, and the successful retry. In `runtime/logs/live070c.jsonl` lines 18257 to 18559 the hero stayed at (8442.2, 8940.4) with the HUD visible for 15.416 s. The lit door at (8541.7, 8881.1) was 115.8 world units away. The waiting frames in `clips/room_0021.mp4` show the Proceed prompt.
+- The `leave_room` event at 16:03:20.516 UTC follows an observation at the same position by 8 ms. The HUD disappeared 42 ms after the event, the first observed movement came 0.726 s after it, and the first LoadScreen observation came 2.378 s after it (observation log lines 18559 to 18601). The exit succeeded from the original position, so the evidence does not support a shorter press range. The first key-down time is absent from the logs. Whether that press landed before the interaction was ready or was missed for another reason remains unknown.
+
+### Changes
+
+- `scripts/run_agent.py` retries via the existing door approach after 2 s of fresh same-room observations with effectively stationary hero coordinates. A hidden HUD, an on-screen transition or movement over 5 world units keeps the longer transition wait. The existing 60 s load budget and menu handling still apply. The wait also checks STOP on each poll.
+- `tests/test_macro_walk_detours.py` checks the retry interval and failure budget, plus a shop screen, slow load, pre-load exit movement, a hidden HUD and repeated reads of a single frame.
+
+### Verification
+
+- The focused regression failed against the original loop at 15.6 s between attempts. With the fix, `python -m pytest -q tests/test_macro_walk_detours.py -k 'a_refused_door_press_counts or a_slow_load_or_a_screen_after'` passed all six cases in the `hades` environment.
+- `HADES_TEST_RUNTIME=<main checkout>/runtime /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` reported 1,284 passed and 16 skipped.
+- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` both passed.
+
+### Next live check and open issues
+
+- Confirm a stationary missed press triggers another attempt after about 2 s. Confirm an accepted press that starts an exit animation before LoadScreen and a press that opens a shop both produce no extra door press.
+- The change was verified offline. The reason the first key-down failed remains unknown.

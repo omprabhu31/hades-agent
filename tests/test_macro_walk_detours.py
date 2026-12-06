@@ -2517,12 +2517,13 @@ def test_a_refused_door_press_counts_as_a_failed_attempt(monkeypatch, tmp_path):
     presses = []
 
     def take_door(budget=None, before_press=None):
-        presses.append(budget)
+        presses.append(clock[0])
         return {"reward": "Boon"}
 
     frames = [(i, _door_scene("A_Combat09", 4)) for i in range(2000)]
     _, printed = _run_loop_on(monkeypatch, tmp_path, frames, macro={"take_door": take_door})
     assert len(presses) == 2, printed
+    assert 2.0 <= presses[1] - presses[0] < 3.0
     assert "cannot use a door in A_Combat09 ; stopping" in printed, printed
 
 
@@ -2561,7 +2562,7 @@ def test_after_a_refused_press_the_door_walk_closes_in_before_pressing_again(mon
     assert events == [("press", 200.0)]
 
 
-@pytest.mark.parametrize("after", ["slow load", "shop screen"])
+@pytest.mark.parametrize("after", ["slow load", "shop screen", "walking exit", "hidden HUD", "repeated frame"])
 def test_a_slow_load_or_a_screen_after_the_press_is_not_a_refused_door(monkeypatch, tmp_path, after):
     # Antigravity review of 0662ad2: a load longer than 15 s, or a press that
     # opened a shop or dialogue, must not spend the door-failure budget.
@@ -2577,12 +2578,24 @@ def test_a_slow_load_or_a_screen_after_the_press_is_not_a_refused_door(monkeypat
     if after == "slow load":
         # 200 LoadScreen frames, ~20 s of the patched clock (past 15 s), then the next room.
         middle = [(i, {"screen": "LoadScreen", "screens": [], "doors": []}) for i in range(200)]
-        tail = [(1000 + i, _door_scene("A_Combat05", 5, lit=False)) for i in range(50)]
-    else:
+    elif after == "shop screen":
         # The Store stays open well past 15 s (Grok: five frames let the old
         # wait see the next room and never reach the refused branch).
         middle = [(i, dict(_scene("A_Combat09", 4, ["Store"]), doors=[])) for i in range(200)]
-        tail = [(1000 + i, _door_scene("A_Combat05", 5, lit=False)) for i in range(50)]
+    elif after == "repeated frame":
+        # Repeated reads of one old room observation do not prove the hero
+        # has been stationary for two seconds.
+        middle = [(0, _door_scene("A_Combat09", 4))] * 40
+        middle += [(1, {"screen": "LoadScreen"})]
+    else:
+        # The game can start an exit animation in the old room before it
+        # sends LoadScreen. The HUD can disappear before the hero even moves.
+        room = _door_scene("A_Combat09", 4)
+        transition = (dict(room, hero={"x": 25, "y": 0}) if after == "walking exit"
+                      else dict(room, hud=False))
+        middle = [(i, room if i < 5 else transition) for i in range(40)]
+        middle += [(40 + i, {"screen": "LoadScreen"}) for i in range(200)]
+    tail = [(1000 + i, _door_scene("A_Combat05", 5, lit=False)) for i in range(50)]
     frames = [(-1, _door_scene("A_Combat09", 4))] + middle + tail
     _, printed = _run_loop_on(monkeypatch, tmp_path, frames,
                               macro={"take_door": lambda budget=None, before_press=None: {"reward": "Boon"}})
