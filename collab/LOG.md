@@ -553,3 +553,4 @@
 - 2026-12-06: 086 (Tisiphone lunge side beams, 084 proposal 4) delegated to a Claude subagent.
 - 2026-12-06: 086's Claude subagent hit the 5-hour usage limit before committing; 086 reassigned to Grok. STATUS and lead handoff refreshed for a possible lead hand-over.
 - 2026-12-06: Codex's resumed 078 re-check of 2c2e26a (stale; superseded) found the same P2 already fixed in f0d850a. Lead ran its reproduction on main: 400 channel with both budgets spent casts at decision 30; 130 channel with escalation left dashes at decision 50. No change needed.
+- 2026-12-06: 086 by Grok (356d884): side-beam lanes rebuilt from her pose at lunge-charge end (8 ticks, 90 then 180 degrees, speed 800, origins spread 560 along the lunge); the hero leaves the slab rather than sidestepping along the rays. Replay: side-beam windows 9/70 and 1/10 changed; Megaera and Alecto unchanged. Review by Codex and Antigravity.
