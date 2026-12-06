@@ -26,4 +26,25 @@ In Asphodel boat rooms, after a boat has been chosen and the hero failed to reac
 - Commit on branch `fix/082-boat-rotation` only. Do not push.
 
 ## Report
-(owner fills in)
+Owner: Grok, branch `fix/082-boat-rotation` from 560b6c3. Not pushed.
+
+### Cause
+Boat misses were already recorded. `take_door` sets `_door_attempt` to the chosen door, including a boat, and `_record_door_miss` counts it in `_door_walk_failures` when the call returns nothing. `_boat_choice` never read that map, so it kept the higher-scored lit boat.
+
+### Changes
+- `agent/macro/driver.py`: `_boat_choice` groups lit boats by misses this visit, fewest first. Within one count the search is unchanged: a dry plan, then a crossing plan, and a magma walk only if nothing else in that count has a route. Score, then distance, still orders boats inside a count. A boat whose plan returns nothing is skipped, so a later count is tried. Close-retry rules for boats are unchanged.
+- `tests/test_boat_rotation.py`: two lit boats. After a miss on the higher-scored one, the next `take_door` takes the other; once both have been missed it returns to the fewer misses. At the same count a dry route still beats a magma walk on the higher-scored boat. A magma walk with fewer misses is tried before a dry route with more.
+- `docs/knowledge/room_geometry.md`: one sentence on that order.
+
+### Tests before the change
+- `test_a_missed_boat_yields_to_another_lit_boat` failed: every call chose `(900, 0)`.
+- `test_dry_routes_precede_lava_walks_within_one_miss_count` failed on the second call: with one miss on the dry boat it still chose `((0, 400), False)` rather than the unmissed magma walk `((900, 0), True)`. The same-count dry-before-lava check already held.
+
+### Verification
+- `HADES_TEST_RUNTIME=<main checkout>/runtime /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests`: 1307 passed, 16 skipped.
+- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`: clean. `git diff --check`: clean.
+- The 16 skips are the usual local extracts (`runtime/asphodel.jsonl`, live032 combat geometry, the agent3 bridge log, A_Story01). `test_live032_boat_choice_with_delayed_frames` (9) and `test_frame_582899_escapes_with_slowed_walks` need `runtime/asphodel.jsonl`, which is not in this worktree or the main checkout, so they were not run.
+- `test_asphodel_boat_connectivity` reads the worktree geometry directory, not `HADES_TEST_RUNTIME`. With that directory pointed at the main checkout's geometry for one command: 24 passed, 1 xfailed (`B_Wrapping01`, the existing expected failure). B_Combat06 boat tests ran through `HADES_TEST_RUNTIME` and passed.
+
+### Open
+- Review not started. No live boat room has been watched.

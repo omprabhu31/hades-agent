@@ -165,7 +165,10 @@ for that room), prefers the lit door with the fewest misses and, if the
 direct plan fails again, walks back towards the room's mapped start
 and plans from there. The run loop gives each door attempt a quarter of
 the 240 s room window, so several such attempts fit before the stall
-guard.
+guard. An Asphodel boat room uses the same miss count. Lit boats with
+fewer misses are tried first, and within one count a dry route still
+comes before a route that walks the magma. A boat with no mapped route
+is skipped, so a later boat can still be chosen.
 
 Live obstacles include plates, axe sweeps, pots, lava and active blasts.
 Directional traps use the visible bearing when the row carries one, with
