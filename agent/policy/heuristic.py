@@ -655,6 +655,7 @@ class HeuristicPolicy:
         self._gap_veto = None
         self._spawn_walks = None
         self.guarded_spawn_wait = False
+        self.spawn_wait_ranged_clear = None
         self.ranged_guard_only = False
         self._splitter_samples: dict[tuple, tuple] = {}
         self._splitter_anchors: dict[tuple, tuple] = {}
@@ -948,6 +949,7 @@ class HeuristicPolicy:
         self._gap_veto = None
         self._lava_view = None
         self._spawn_walks = None
+        self.spawn_wait_ranged_clear = None
         self._lava_ranged = ()
         self._leaving_lava = self._emergency_move = False
         self._stall_windup = None
@@ -1016,8 +1018,10 @@ class HeuristicPolicy:
             check_walk is not None and not self._ranged_terrain_unknown and not self.reflex_movement
             and bool(movement) and not self.short_bank_pulse
         )
-        # Keep the ranged heading fixed while letting navigation recheck the circles.
+        # Navigation can recheck ranged clearance from the latest hero pose.
         self.guarded_spawn_wait = self._spawn_walks is not None and check_walk is not None
+        if not self.guarded_spawn_wait:
+            self.spawn_wait_ranged_clear = None
         self.reflex_movement |= self.ranged_guard_only or self.guarded_spawn_wait
         if self._following_approach and not self._combat_approach.no_route:
             self._combat_approach.record_move(position, movement if self.approach_pulse else 0)
@@ -2268,6 +2272,22 @@ class HeuristicPolicy:
             gaps = (zone.clearance(position, guard_end) if gap >= 1 and guard_end is not None
                     else zone.clearance(end, end) for zone, gap in zip(threats, initial))
             return tuple(sorted(min(1.0, gap) for gap in gaps))
+
+        if self._spawn_walks is not None:
+            def ranged_clear(origin, move):
+                if not move:
+                    return True
+                end = LavaView.end(origin, move, walk_stride)
+                guard_end = LavaView.end(origin, move, walk_guard)
+                for zone in threats:
+                    gap = zone.clearance(origin, origin)
+                    # Check the full guard from safety. Inside a footprint,
+                    # compare clearance at the start and nominal endpoint.
+                    if (zone.clearance(origin, guard_end) if gap >= 1 else zone.clearance(end, end)) < min(1.0, gap):
+                        return False
+                return True
+
+            self.spawn_wait_ranged_clear = ranged_clear
 
         damage = self._damage_steps == self.config.recent_damage_steps
         if targets:

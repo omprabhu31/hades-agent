@@ -146,7 +146,10 @@ def test_death_lob_vetoes_advance_towards_next_wave():
     assert after_death([(400, 0)]) == ((0, IDLE, 0), (0, IDLE, 0))
 
 
-def test_live_lob_keeps_spawn_circle_recheck_on_plate_exit():
+@pytest.mark.parametrize(("new_circle", "shifted_pose", "expected_move"), [
+    (True, False, 8), (False, False, 1), (True, True, 6),
+], ids=["new-circle-veto", "no-circle-left", "ranged-veto-at-input-pose"])
+def test_live_lob_keeps_spawn_circle_recheck_on_plate_exit(new_circle, shifted_pose, expected_move):
     policy = HeuristicPolicy(infer_stalls=False)
     obs = scene(enemies=[(530, 0)])
     obs["room"]["name"] = "B_Combat01"
@@ -163,21 +166,33 @@ def test_live_lob_keeps_spawn_circle_recheck_on_plate_exit():
     obs["spawns"] = [{"id": 100, "x": 480, "y": 0, "age": 0.4}]
     obs["traps"] = [{"name": "SpikeTrap", "x": 360, "y": 0}]
     action = policy.act(obs)
-    guard = {"guarded_spawn_wait": True} if getattr(policy, "guarded_spawn_wait", False) else {}
+    assert policy.guarded_spawn_wait
+    guard = {"guarded_spawn_wait": True}
+    if hasattr(policy, "spawn_wait_ranged_clear"):
+        guard["spawn_wait_ranged_clear"] = policy.spawn_wait_ranged_clear
     nav = Navigator(graphs={})
     move, button, _ = nav.adjust(action, obs, paused=policy.reflex_movement, **guard)
     assert move and button == IDLE
     end = LavaView.end((400, 0), move, COMBAT_GUARD_STEP)
     assert math.dist(end, (480, 0)) > 80, (tuple(action), move, end, policy.ranged_guard_only)
     assert math.dist(end, (360, 0)) > 100
-    assert move == action[0]
-    # A fresh circle can veto the checked heading, but cannot force a different
-    # walk into the live lob. The next policy decision checks the combined scene.
-    obs["spawns"].append({"id": 101, "x": end[0], "y": end[1], "age": 0})
+    assert move == action[0] == 7
+    # The enemy activates between decision and input. A new circle may also
+    # appear on the original exit. At the shifted pose the lob is to the east,
+    # so only the westward diagonal of the two closest turns clears it.
+    position = (-310, 0) if shifted_pose else (400, 0)
+    plate = (-310, -40) if shifted_pose else (360, 0)
+    obs["hero"].update(x=position[0], y=position[1])
+    obs["traps"][0].update(x=plate[0], y=plate[1])
+    circle = LavaView.end(position, move, COMBAT_GUARD_STEP)
+    obs["spawns"] = [{"id": 101, "x": circle[0], "y": circle[1], "age": 0}] if new_circle else []
     obs["enemies"].append({"id": 100, "name": "HeavyMelee", "x": 480, "y": 0})
-    obs["spawns"].pop(0)
     move, button, _ = nav.adjust(action, obs, paused=policy.reflex_movement, **guard)
-    assert move == 0 and button == IDLE
+    assert (move, button) == (expected_move, IDLE)
+    exit_point = LavaView.end(position, move, COMBAT_GUARD_STEP)
+    assert math.dist(exit_point, plate) > 100
+    if new_circle:
+        assert math.dist(exit_point, circle) > math.dist(position, circle)
 
 
 # The next three guard behaviour that must not change; they also pass on

@@ -213,14 +213,14 @@ def lava_escape_zones(obs):
             *planner.fuse_zones(obs), *planner._walk_obstacles(obs)]
 
 
-def spawn_wait_walks(obs, position, circles, intent, lava, radius=SPAWN_CLEARANCE):
+def spawn_wait_walks(obs, position, circles, intent, lava, radius=SPAWN_CLEARANCE, *, walk_clear=None):
     """Rank guarded spawn-wait pulses, including exits from a hazardous hold."""
     zones = lava_escape_zones(obs)
     wet = bool(lava.intervals(position, position))
     escaping = (not lava.walk_clear(position, position, position)
                 or not lava.terrain_clear(position, position)
                 or any(planner.zone_gap(zone, position, position) <= zone[2] for zone in zones))
-    nearest = circles[0][0]
+    nearest = circles[0][0] if circles else math.inf
     retreating = nearest < radius
     if not intent and not escaping and not retreating:
         return [0]
@@ -230,6 +230,8 @@ def spawn_wait_walks(obs, position, circles, intent, lava, radius=SPAWN_CLEARANC
     safe, fallback = {}, {}
     for turn in (0, 1, -1, 2, -2, 3, -3, 4):
         move = (heading + turn) % AIM_SECTORS + 1
+        if walk_clear is not None and not walk_clear(move):
+            continue
         end = lava.end(position, move, COMBAT_GUARD_STEP)
         if wet:
             if move not in wet_exits:
@@ -243,7 +245,7 @@ def spawn_wait_walks(obs, position, circles, intent, lava, radius=SPAWN_CLEARANC
                for distance, centre in centres):
             continue
         end_gaps = [(distance, math.dist(centre, end)) for distance, centre in centres]
-        clearance = min(gap for _, gap in end_gaps)
+        clearance = min((gap for _, gap in end_gaps), default=math.inf)
         if retreating and clearance <= nearest + 1e-6:
             continue
         # An overlapping circle can get closer briefly along the chord.
@@ -1025,12 +1027,12 @@ class Navigator:
 
     def adjust(self, action, obs: dict, *, frame: int | None = None, paused: bool = False,
                approach_pulse: bool = False, bank_guard: float | None = None,
-               guarded_spawn_wait: bool = False) -> np.ndarray:
+               guarded_spawn_wait: bool = False, spawn_wait_ranged_clear=None) -> np.ndarray:
         """Return the action to apply: `action` with its movement possibly re-routed.
 
         `frame` is the bridge frame of `obs`; `paused` is set while the policy
         is dodging or escaping a hazard, which must not be re-routed.
-        A ranged-guarded spawn wait can still be vetoed by the latest scene.
+        A ranged-guarded spawn wait may change to another checked heading.
         """
         action = np.asarray(action, dtype=np.int64)
         self.rerouted = False
@@ -1227,25 +1229,28 @@ class Navigator:
             elif not wet_walk and not lava.intervals(position, position) and lava.intervals(position, end):
                 applied = 0
                 self._route = []
-        if spawn_circles:
+        def ranged_clear(move):
+            if spawn_wait_ranged_clear is None:
+                return move == intent  # only the original heading was checked
+            return spawn_wait_ranged_clear(position, move)
+
+        if spawn_circles or (guarded_spawn_wait and applied and not ranged_clear(applied)):
             # Navigation, live traps and lava can all replace the policy's
             # heading. Recheck the combined hazards at the input-time pose.
             if lava is None:
                 _, grid, (aligned, mirror) = self._lava_alignment.terrain_view(obs)
                 lava = LavaView(obs, grid if aligned else None, mirror)
-            choices = spawn_wait_walks(obs, position, spawn_circles, intent, lava)
+            choices = spawn_wait_walks(obs, position, spawn_circles, intent, lava,
+                                       walk_clear=ranged_clear if guarded_spawn_wait else None)
             if guarded_spawn_wait:
-                # Only the policy's heading was checked against the ranged
-                # cue. A trap exit or route must not substitute another.
-                applied = intent if intent in choices else 0
+                # Clearance ordering breaks ties between equally close turns.
+                applied = (min(choices, key=lambda move: _sector_gap(move, intent), default=0)
+                           if intent else next(iter(choices), 0))
                 self._exit_state.clear()
             elif applied not in choices:
                 applied = intent if intent in choices else next(iter(choices), 0)
                 self._route = []
                 self._exit_state.clear()
-        elif guarded_spawn_wait and applied != intent:
-            applied = 0
-            self._exit_state.clear()
         self.rerouted = applied != intent
         if button != IDLE:
             self._lock_until = frame + LOCK_FRAMES

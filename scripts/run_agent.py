@@ -149,6 +149,7 @@ def policy_episode(policy, *, prepare_geometry=None):
                 env.short_bank_pulse = bool(getattr(policy, "short_bank_pulse", False))
                 env.navigation_paused = bool(getattr(policy, "reflex_movement", False))
                 env.guarded_spawn_wait = bool(getattr(policy, "guarded_spawn_wait", False))
+                env.spawn_wait_ranged_clear = getattr(policy, "spawn_wait_ranged_clear", None)
                 obs, r, term, trunc, info = env.step(action)
                 reroutes += bool(info.get("rerouted"))
                 paused += env.navigation_paused
@@ -175,6 +176,7 @@ def policy_episode(policy, *, prepare_geometry=None):
             env.short_bank_pulse = False
             env.navigation_paused = False
             env.guarded_spawn_wait = False
+            env.spawn_wait_ranged_clear = None
     return run
 
 

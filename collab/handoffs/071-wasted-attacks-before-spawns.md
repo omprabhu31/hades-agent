@@ -97,3 +97,11 @@ Next live session, line up footage with `obs.spawns` and `obs.enemies` during a 
 - `tests/test_spawn_circles.py` covers both sequences through the policy and navigator, including a new circle veto while an enemy activates. The same two tests reported `2 failed, 17 deselected` on `0265363` and `2 passed, 17 deselected` with the fix. The episode flag tests cover propagation and cleanup on return and step-limit exit.
 - The full runtime-backed `python -m pytest -q tests` suite reported `1225 passed, 16 skipped`. `python -m pyflakes scripts agent` and `git diff --check` were clean.
 - The optional immediate-hazard exit when every exit reduces circle clearance remains open. Live verification remains with the lead.
+
+### Round 5
+
+- Confirmed both spike plate stalls on `8fe923f`. A newly drawn circle vetoed the original southward step and produced move 0. When the circle disappeared, the same action also produced move 0 even though the plate guard had chosen east.
+- A guarded wait now chooses the nearest heading to its intent from the input-time spawn, plate, fuse, lava and terrain checks, filtered by the policy's ranged footprints at the latest hero pose. If no circle remains, a plate or lava adjustment that passes the ranged check stands. The ranged evasion decision still takes priority before a spawn wait.
+- `python -m pytest -q --tb=short tests/test_spawn_circles.py -k live_lob` produced `3 failed, 18 deselected` on `8fe923f` and `3 passed, 18 deselected` with the fix. The expected moves are south-east (8) after the new circle veto, east (1) after the circle disappears, and south-west (6) in a synthetic input-time pose where the live lob rules out south-east. The episode tests check that the ranged predicate is forwarded and cleared on exit.
+- The full runtime-backed `python -m pytest -q tests` suite produced `1227 passed, 16 skipped`. `python -m pyflakes scripts agent` and `git diff --check` were clean.
+- Verification used offline fixtures. The game and mod were untouched. The optional immediate-hazard exit from Round 4 remains open, and the next live session remains with the lead.

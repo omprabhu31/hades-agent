@@ -351,6 +351,7 @@ class HadesCombatEnv(gym.Env):
         self.short_bank_pulse = False
         self.navigation_paused = False  # set by the caller while a reflex steers
         self.guarded_spawn_wait = False
+        self.spawn_wait_ranged_clear = None
 
     @property
     def bank_pulse_guard(self) -> float | None:
@@ -520,7 +521,7 @@ class HadesCombatEnv(gym.Env):
             applied = action if self._navigator is None else self._navigator.adjust(
                 action, after.visible, frame=after.frame, paused=self.navigation_paused,
                 approach_pulse=self.approach_pulse, bank_guard=bank_guard,
-                guarded_spawn_wait=self.guarded_spawn_wait)
+                guarded_spawn_wait=self.guarded_spawn_wait, spawn_wait_ranged_clear=self.spawn_wait_ranged_clear)
             decoded = (Action(movement=MOVEMENTS[int(applied[0])]) if bank_guard is not None
                        else decode_action(applied, self.window_size))
             pulse = self._apply_bank_pulse if bank_guard is not None and applied[0] else None
