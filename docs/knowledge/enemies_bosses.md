@@ -310,6 +310,18 @@ The bridge records draw calls at `SetAnimation` / `CreateAnimation` inside `Atta
 
 `enemy.WeaponName` is the weapon he has selected, including between swings, so it is not by itself a tell.
 
+#### Spawn circles (handoff 071)
+
+An encounter spawn (`HandleNextSpawn`, `Scripts/RoomEvents.lua`) calls `SpawnUnit` with `DoActivatePresentation = true`, except for the pre-spawned first wave. `SetupEnemyObject` adds the unit to `ActiveEnemies` straight away (`Scripts/RoomManager.lua`), but the engine first draws the spawn circle and only then raises `OnActivationFinished`, which sets `unit.ActivationFinished` and starts its AI. Before handoff 071 the bridge listed these units as enemies the moment the circle appeared, with name and health, so the heuristic swung and cast at empty floor.
+
+Live069 (223 room visits, `runtime/logs/live069.jsonl`, fires matched to hits through the bridge's fire and hit ledger):
+
+- New mid-room units first moved a median 2.03 s after being listed (n = 1902; a second cluster at 0.05-0.2 s is units spawned without a circle).
+- Primary sword fires while every listed enemy was a fresh, unmoved mid-room unit listed under 1.75 s earlier: 187, of which 40 hit (21%). Casts: 81, of which 23 hit (28%). From 1.75 s on the hit rate jumps (sword 63-100%, casts 78-100%). Baseline at drawn enemies: sword 90% (n = 6247), casts 67% (n = 1088).
+- Fires with nothing at all listed were not the problem: 206 fire events in combat (131 of them sword or cast fires), every sword and cast fire within 0.4 s of the last enemy dying (combo follow-through and inputs already sent).
+
+The bridge now exports such units as `obs.spawns` rows (`id`, `x`, `y`, `age`) until `ActivationFinished`, death, removal or a 4 s cap, and keeps their name in `info.spawning` (log only) and their health in `info.enemyHealth` (reward only). Units placed in the map or spawned with `DoActivatePresentation = false` never become circles. Whether the circle graphic differs by enemy type has not been checked, and a clip frame (live069 `room_0008.mp4` near 21.6 s) suggests the unit is drawn rising out of the ring before it activates; until that is checked, no type is exported.
+
 #### Rendered-ray avoidance follow-up
 
 The bridge exports a 0.15 s firing cue for the visible single-beam Brimstone shot.

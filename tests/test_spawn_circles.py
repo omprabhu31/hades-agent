@@ -1,0 +1,88 @@
+"""Spawn circles (handoff 071): hold fire and wait in position until the enemy appears."""
+
+import numpy as np
+import pytest
+
+from agent.env.actions import ATTACK, CAST, DASH, IDLE
+from agent.policy import HeuristicPolicy, UnstickConfig, UnstickPolicy
+
+
+def scene(enemies=(), circles=(), *, facing=0, ammo=3):
+    """Hero at (100, 200). Offsets are (dx, dy) with world Y downwards."""
+    return {
+        "hero": {"x": 100, "y": 200, "angle": facing, "hp": 40, "castAmmo": ammo},
+        "room": {"name": "A_Combat01", "depth": 2, "combat": True},
+        "enemies": [{"id": i + 1, "name": "HeavyMelee", "x": 100 + dx, "y": 200 + dy}
+                    for i, (dx, dy) in enumerate(enemies)],
+        "spawns": [{"id": 100 + i, "x": 100 + dx, "y": 200 + dy, "age": 0.4}
+                   for i, (dx, dy) in enumerate(circles)],
+    }
+
+
+@pytest.mark.parametrize(("offset", "aim"), [((400, 0), 0), ((0, -450), 2), ((-500, 0), 4)])
+def test_far_circle_in_cast_band_is_approached_without_casting(offset, aim):
+    # Live069: casts at circles hit 18-33% of the time before the unit appeared.
+    policy = HeuristicPolicy(infer_stalls=False)
+    actions = [policy.act(scene(circles=[offset])) for _ in range(4)]
+    for action in actions:
+        np.testing.assert_array_equal(action, [aim + 1, IDLE, aim])
+
+
+def test_circle_inside_attack_range_gets_no_swing_and_he_holds_in_the_band_aimed_at_it():
+    # Facing away: he stands still with the cursor on the circle, so the
+    # first press after the enemy appears turns him to it.
+    policy = HeuristicPolicy(infer_stalls=False)
+    actions = [policy.act(scene(circles=[(230, 0)], facing=180)) for _ in range(6)]
+    for action in actions:
+        np.testing.assert_array_equal(action, [0, IDLE, 0])
+
+
+def test_steps_off_a_circle_he_stands_on_and_away_from_two_close_ones():
+    policy = HeuristicPolicy(infer_stalls=False)
+    np.testing.assert_array_equal(policy.act(scene(circles=[(80, 0)])), [5, IDLE, 0])
+    # One circle east and one north: step south-west, not onto either.
+    action = policy.act(scene(circles=[(100, 0), (0, -100)]))
+    assert action[1] == IDLE and action[0] == 6
+
+
+# The next three guard behaviour that must not change; they also pass on
+# the old policy, which never read obs.spawns.
+def test_real_enemy_is_attacked_at_once_even_with_a_nearer_circle():
+    policy = HeuristicPolicy(infer_stalls=False)
+    np.testing.assert_array_equal(policy.act(scene(enemies=[(200, 0)], circles=[(-60, 0)])), [0, ATTACK, 0])
+    policy = HeuristicPolicy(infer_stalls=False)
+    np.testing.assert_array_equal(
+        policy.act(scene(enemies=[(-400, 0)], circles=[(300, 0)], facing=180)), [5, CAST, 4])
+
+
+def test_appearing_enemy_is_attacked_on_the_next_decision():
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = scene(circles=[(230, 0)])
+    np.testing.assert_array_equal(policy.act(obs), [0, IDLE, 0])
+    # The circle resolves into the enemy at the same spot.
+    obs["spawns"] = []
+    obs["enemies"] = [{"id": 100, "name": "HeavyMelee", "x": 330, "y": 200}]
+    np.testing.assert_array_equal(policy.act(obs), [0, ATTACK, 0])
+
+
+def test_windup_dodge_is_unchanged_by_circles():
+    def thug_scene(circles):
+        obs = scene(enemies=[(150, 0), (0, -600)], circles=circles)
+        obs["enemies"][0]["windup"] = {"name": "EnemyWretchThugAttackCharge", "ago": 0.1}
+        return obs
+
+    plain = HeuristicPolicy(infer_stalls=False).act(thug_scene([]))
+    assert plain[1] == DASH
+    np.testing.assert_array_equal(
+        HeuristicPolicy(infer_stalls=False).act(thug_scene([(-250, 0), (0, 300)])), plain)
+
+
+def test_live_wrapper_walks_to_a_far_circle_without_casting():
+    policy = UnstickPolicy(HeuristicPolicy(), UnstickConfig())
+    obs = scene(circles=[(450, 0), (-500, -30)])
+    for _ in range(6):
+        action = policy.act(obs)
+        np.testing.assert_array_equal(action, [1, IDLE, 0])
+        obs["hero"]["x"] += 20  # the walk makes progress, so no unstick escape
+        for circle in obs["spawns"]:
+            circle["age"] += 0.1

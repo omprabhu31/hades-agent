@@ -266,6 +266,14 @@ class HeuristicConfig:
     # The encoder's dash recency feature spans the same window.
     dash_cooldown_steps: int = 8
     use_special: bool = False  # opt in after verifying Nova fires live
+    # Drawn spawn circles (obs.spawns, handoff 071) with no enemy on screen:
+    # wait in this band from the nearest circle. Live069 units became
+    # hittable about 1.75 s after the circle appeared, and attacks or casts
+    # at a circle before then hit 18-28% of the time against 90% (attacks)
+    # and 67% (casts) at drawn enemies. Inside the band the first swing or a
+    # short step reaches the enemy when it appears, without standing on it.
+    spawn_standoff_min: float = 200.0
+    spawn_standoff_max: float = 320.0
 
 
 def _bearing(row: UnitRow, facing: float) -> float:
@@ -2730,6 +2738,36 @@ class HeuristicPolicy:
                 return dodge
         return preferred
 
+    def _await_spawns(self, obs, hero, facing):
+        """Hold fire and take up a position while only spawn circles are drawn.
+
+        A circle is not a target: nothing is there to hit until the enemy
+        appears (handoff 071). Only the circles' drawn positions are used.
+        """
+        config = self.config
+        circles = nearest_units(hero, obs.get("spawns") or [])
+        if not circles:
+            return 0, IDLE, aim_sector(facing)
+        nearest = circles[0]
+        aim = aim_sector(_bearing(nearest, facing))
+        if nearest[0] < config.spawn_standoff_min:
+            # Step out from every circle that is too close, not only the
+            # nearest, so the step does not end on another circle.
+            push_x = push_y = 0.0
+            for distance, dx, dy, _ in circles:
+                if distance >= config.spawn_standoff_min:
+                    break
+                if not distance:
+                    continue
+                weight = (config.spawn_standoff_min - distance) / distance
+                push_x, push_y = push_x - dx * weight, push_y - dy * weight
+            if push_x or push_y:
+                return aim_sector(math.atan2(-push_y, push_x)) + 1, IDLE, aim
+            return _away(aim), IDLE, aim
+        if nearest[0] > config.spawn_standoff_max:
+            return aim + 1, IDLE, aim
+        return 0, IDLE, aim
+
     def _leave_unmapped_lava(self, obs, position, facing):
         view = self._lava_view
         zones = lava_escape_zones(obs)
@@ -2912,7 +2950,7 @@ class HeuristicPolicy:
     def _choose_combat(self, obs, hero, hud, position, facing, targets, hazards, fuses, lava, *, combined, adjacent):
         config = self.config
         if not targets:
-            return 0, IDLE, aim_sector(facing)
+            return self._await_spawns(obs, hero, facing)
 
         # Boss rooms: hit the boss unless an add is close enough to hit back.
         # Live 2026-11-27 the first Meg fight dealt 1634 damage in 66 s but

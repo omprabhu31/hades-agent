@@ -98,6 +98,39 @@ local function liveId(id)
   return id ~= nil and IdExists ~= nil and IdExists({ Id = id }) == true
 end
 
+-- Spawn circles (handoff 071). An encounter spawn calls SpawnUnit with
+-- DoActivatePresentation (RoomEvents.lua HandleNextSpawn). The unit joins
+-- ActiveEnemies at once (RoomManager.lua SetupEnemyObject), but the engine
+-- first draws the spawn circle and only then raises OnActivationFinished,
+-- which sets ActivationFinished and starts its AI (RoomManager.lua). Until
+-- then the circle, not the enemy, is on screen. Live069 hit rates show the
+-- unit becoming hittable about 1.75 s after it is listed. Units the mod did
+-- not see spawn with the presentation (placed in the map, split from
+-- another unit, DoActivatePresentation = false) are never circles.
+AB.SpawnDrawn = AB.SpawnDrawn or {}
+-- A circle should resolve within about 2.5 s; if the activation event never
+-- comes, list the unit as an enemy after this rather than hide it for good.
+AB.SpawnCircleMax = 4.0
+
+function AB.SpawnCircleAge(id, e)
+  local t = AB.SpawnDrawn[id]
+  if t == nil then return nil end
+  if e.ActivationFinished or e.IsDead or now() - t > AB.SpawnCircleMax then
+    AB.SpawnDrawn[id] = nil
+    return nil
+  end
+  return ageOf(t)
+end
+
+function AB.PruneSpawnCircles()
+  for id, t in pairs(AB.SpawnDrawn) do
+    local e = ActiveEnemies and ActiveEnemies[id]
+    if now() - t > AB.SpawnCircleMax or (e ~= nil and (e.IsDead or e.ActivationFinished)) then
+      AB.SpawnDrawn[id] = nil
+    end
+  end
+end
+
 local GroundWarningWeapons = {
   HarpyLightning = "HarpyLightning",
   HarpyLightningCone = "HarpyLightning",
@@ -275,7 +308,8 @@ end
 
 -- Enemies and traps (section 2). Health is exported the way the bar draws it.
 function Sections.units(obs, info, run)
-  local enemies, traps, breakables = {}, {}, {}
+  local enemies, traps, breakables, spawns = {}, {}, {}, {}
+  AB.PruneSpawnCircles()
   AB.VisibleAttackers = {}  -- ids listed below: the only units whose attacks count
   local allied = HeroData and HeroData.DefaultHero and HeroData.DefaultHero.HeroAlliedUnits or {}
   local exact = {}
@@ -284,6 +318,7 @@ function Sections.units(obs, info, run)
       local ex, ey = loc(id)
       if ex ~= nil then
         local name = tostring(e.Name)
+        local circleAge = AB.SpawnCircleAge(id, e)
         if e.IsInvisible then
           AB.UnitCues[e], AB.TargetMarkers[e], AB.BeamFired[e] = nil, nil, nil
           -- Faded to alpha 0 (EnemyInvisibility, EnemyAI.lua:3644-3662), e.g.
@@ -303,6 +338,15 @@ function Sections.units(obs, info, run)
         elseif e.HideHealthBar or name:sub(1, 9) == "Breakable" then
           breakables[#breakables + 1] = { id = id, x = round1(ex), y = round1(ey), name = name,
                                           fusing = AB.Fusing(e) }
+        elseif circleAge ~= nil and not e.Charmed and not allied[name] then
+          -- Still inside its spawn presentation: only the circle is drawn,
+          -- so export where it is and how long it has shown, not the unit
+          -- (name, health and elite marks are not on screen yet). The exact
+          -- health stays in the reward table, as for invisible units.
+          spawns[#spawns + 1] = { id = id, x = round1(ex), y = round1(ey), age = circleAge }
+          info.spawning = info.spawning or {}
+          info.spawning[#info.spawning + 1] = { id = id, name = name }
+          exact[#exact + 1] = { id = id, hp = e.Health, armor = e.HealthBuffer }
         elseif not e.Charmed and not allied[name] then
           local u = { id = id, name = name, x = round1(ex), y = round1(ey), angle = angle(id),
                       boss = (e.IsBoss or e.UseBossHealthBar) == true }
@@ -358,7 +402,7 @@ function Sections.units(obs, info, run)
       end
     end
   end
-  obs.enemies, obs.traps, obs.breakables = enemies, traps, breakables
+  obs.enemies, obs.traps, obs.breakables, obs.spawns = enemies, traps, breakables, spawns
   -- Shot rows carry the shooter's pose, not a verified projectile path, and can
   -- come from units with no drawn cue (review 016): logging only, never obs.
   info.shots = AB.RecentShots()
@@ -1371,6 +1415,24 @@ local function forgetDrawnId(id)
     AB.UnitCues[enemy], AB.TargetMarkers[enemy], AB.BeamFired[enemy] = nil, nil, nil
   end
   if AB.Petrified and AB.Petrified.ObjectId == id then AB.Petrified = nil end
+  AB.SpawnDrawn[id] = nil
+end
+
+-- Record units spawned with the drawn activation presentation. The wrapper
+-- passes arguments, returns and errors through untouched.
+if type(SpawnUnit) == "function" and not AB.hooked_SpawnUnit then
+  AB.hooked_SpawnUnit = true
+  local baseSpawnUnit = SpawnUnit
+  SpawnUnit = function(args, ...)
+    local result = table.pack(baseSpawnUnit(args, ...))
+    pcall(function()
+      local id = result[1]
+      if type(args) == "table" and args.DoActivatePresentation ~= false and type(id) == "number" and id > 0 then
+        AB.SpawnDrawn[id] = now()
+      end
+    end)
+    return table.unpack(result, 1, result.n)
+  end
 end
 
 observe("Destroy", nil, function(_, args)
@@ -1853,6 +1915,7 @@ OnAnyLoad{ function(triggerArgs)
   AB.ExitingWareRoom = nil
   resetGroundWarnings(CurrentRun and CurrentRun.CurrentRoom)
   AB.Fired, AB.Shots, AB.VisibleAttackers = {}, {}, {}  -- ids are per map
+  AB.SpawnDrawn = {}
   AB.BeamFired = setmetatable({}, { __mode = "k" })
   resetCues()
   -- RoomManager registers its load handler before this bridge. Preserve new

@@ -1,5 +1,5 @@
 # 071: Wasted attacks and casts before a wave spawns
-Status: OPEN
+Status: DONE (pending review and a live check)
 Owner: Claude subagent (Opus 5.5, medium), standing in for Codex
 
 ## Goal
@@ -31,4 +31,39 @@ Zagreus should not spend attacks or casts on empty floor while the next wave is 
 - Commit on branch `fix/071-spawn-telegraphs` only. Do not push.
 
 ## Report
-(owner fills in: evidence, changes, verification, what the next live session must check, open issues)
+Owner: Claude subagent (Opus 5.5, medium), 2026-12-06. Branch `fix/071-spawn-telegraphs`, not pushed.
+
+### Evidence: the problem is real, but not in the form the brief describes
+The brief expected attacks and casts with **no** enemy in `obs.enemies`. That is not what happens. In live069 (223 room visits) every combat fire with nothing listed came within 0.4 s of the last enemy dying (206 fire events, 131 of them sword or cast fires: combo follow-through and inputs already sent). No fire came later than that on an empty list.
+
+The real cause: an encounter spawn calls `SpawnUnit` with `DoActivatePresentation` (`RoomEvents.lua` `HandleNextSpawn`), and `SetupEnemyObject` puts the unit in `ActiveEnemies` at once (`RoomManager.lua`). The engine then draws the spawn circle and only afterwards raises `OnActivationFinished`, which sets `ActivationFinished` and starts the AI. The bridge listed the unit as an enemy, with name and health, from the moment the circle appeared, so the heuristic targeted the circle. `info.remainingSpawns` was `null` in all 227,100 observations (the field is not set on `room.Encounter`), so "wave pending" was measured from new unit ids instead.
+
+Method (scripts kept out of the repo): stream `runtime/logs/live069.jsonl`, match each primary fire (`SwordWeapon*`, `SwordParry`, `RangedWeapon`) in `info.heroFires` to `info.heroHits` (through child fires), and track each enemy id's first listing and first movement.
+- Mid-room units first moved a median 2.03 s after being listed (n = 1902; a separate cluster at 0.05-0.2 s is units spawned without a circle).
+- Fires while every listed enemy was a fresh, unmoved mid-room unit listed under 1.75 s earlier: **268 fires in 105 of 223 room visits, 63 hit (24%)**. Sword: 187 fires, 40 hit (21%). **Casts: 81 fires, 23 hit, 58 missed** (about 5% of the run's 1200 casts). Hit rate by age of the oldest such unit: 10-28% below 1.75 s, then sword 63-100% and casts 78-100%. Baseline at drawn enemies: sword 90% (n = 6247), casts 67% (n = 1088).
+- Example references (clip offsets from wall time against `clips.jsonl` start, so approximate to about a second): missed casts at `room_0001.mp4` ~110.8 s (B_Combat03, frame 2548), `room_0008.mp4` ~20.3 s (A_Combat09, frame 10031), `room_0009.mp4` ~15.4 s (A_Combat12, frame 10631), `room_0013.mp4` ~19.0 s (A_Combat19, frame 15531); missed swings at `room_0001.mp4` ~104.2 s and `room_0006.mp4` ~14.4 s. A frame of `room_0008.mp4` at 21.6 s shows a magenta spawn ring under a Wretch rising out of it.
+
+### Changes
+- `mod/AgentBridge.lua`: a pass-through wrapper on `SpawnUnit` records units spawned with the presentation (`DoActivatePresentation ~= false`; arguments, returns and errors untouched). In `Sections.units`, such a unit without `ActivationFinished` goes to `obs.spawns` as `{id, x, y, age}` instead of `obs.enemies`. The name is logged in `info.spawning` (hidden, log only) and health stays in `info.enemyHealth` (reward only). A circle stops on activation, death, `Destroy`, a 4 s cap (so a unit whose activation event never comes is not hidden for long) and on every map load. Units placed in the map or spawned with `DoActivatePresentation = false` are never circles. No new global table: the state lives in `AgentBridge`, already in `SaveIgnores`.
+- `agent/policy/heuristic.py`: with no drawn enemy, `_choose_combat` calls `_await_spawns`, which never presses attack or cast. It aims at the nearest circle and walks to a 200-320 band from it: it closes in from further out and steps away when nearer, pushing away from every circle inside 200 so the step does not end on another. Two new `HeuristicConfig` fields: `spawn_standoff_min`, `spawn_standoff_max`. With any drawn enemy, behaviour is unchanged (circles are not targets), and dodges, lava and fuse logic all run before this branch.
+- `tests/test_bridge_mod.py`: `SpawnUnit` stub plus 3 tests. `tests/test_spawn_circles.py`: 9 policy tests.
+- `docs/knowledge/enemies_bosses.md`: new "Spawn circles" subsection with the evidence.
+
+### Verification
+- Fail before (new tests run against the `1c398c8` mod and heuristic): 9 failed, 3 passed. The 3 that pass before are labelled regression guards (real enemy attacked at once despite a nearer circle, an appearing enemy attacked on the next decision, wind-up dodge unchanged by circles); the old policy never read `obs.spawns`, so they could not fail before.
+- Pass after: all 12 pass.
+- `HADES_TEST_RUNTIME=<main checkout>/runtime conda run -n hades python -m pytest -q tests`: 1211 passed, 16 skipped.
+- `conda run -n hades python -m pyflakes scripts agent`: clean. `git diff --check`: clean.
+- The game was not launched and the mod not installed (per brief).
+
+### What the next live session must check
+1. `obs.spawns` rows appear when a wave's circles are drawn, and each row turns into an `obs.enemies` row at the same spot after about 1.5-2.5 s. If rows reach the 4 s cap regularly, `OnActivationFinished` is not setting `ActivationFinished` for them.
+2. No enemy that is drawn and fighting is missing from `obs.enemies` (for example bosses, Megaera's summons, Doomstone or Skullomat spawns, and first-wave pre-spawns).
+3. Rerun the hit-rate count: sword and cast fires at units under 1.75 s old should drop from 268 per 223 visits to about zero, and the cast miss count should fall.
+4. Watch that the waiting walk does not walk into traps or lava between waves; it goes through the usual trap, lava and unstick filters but is a direct walk, not a planned route.
+
+### Open issues
+- Lodged casts: no in-combat cast pickup exists in the policy today (AmmoPacks are left alone per the 2026-11-28 user rule), so there was nothing to preserve or change there.
+- The unit may be drawn rising out of the ring before `ActivationFinished`. The export hides its name until activation, which is conservative. A later change could show the type once the body is drawn, if that is confirmed.
+- The learned-policy encoders (`agent/env/observations.py`) do not encode `obs.spawns` yet, and now no longer see spawning units as enemies. A BC/PPO run would need a spawn feature to learn the same waiting behaviour.
+- `info.remainingSpawns` is always `null` (the bridge reads `room.Encounter.RemainingSpawns`, which the game does not set). It is log-only, so not fixed here.

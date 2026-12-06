@@ -188,6 +188,13 @@ ActiveScreens = {}
 HeroData = { DefaultHero = { HeroAlliedUnits = { Dusa = true } } }
 topScreen = "Hud"
 function GetTopScreenName() return topScreen end
+nextUnitId = 100
+function SpawnUnit(a)
+  if a.Error then error(a.Error, 0) end
+  nextUnitId = nextUnitId + 1
+  locs[nextUnitId] = { X = a.OffsetX or 0, Y = a.OffsetY or 0 }
+  return nextUnitId, "extra"
+end
 """
 
 
@@ -2026,3 +2033,72 @@ def test_bother_warning_with_shifted_impact_expires_from_launch_time(lua):
     assert (row.kind, row.x, row.y, row.age) == ("GrenadierWeapon", 13, 23, 1.99)
     lua.execute("_worldTime = 12.25")
     assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
+
+
+def _rows(table):
+    return [dict(row.items()) for row in table.values()] if table is not None else []
+
+
+def test_spawn_circle_exported_until_activation_and_never_names_the_unit(lua):
+    # Handoff 071: an encounter spawn is listed in ActiveEnemies while only its
+    # circle is drawn; the unit appears when OnActivationFinished fires.
+    lua.execute("""
+      _worldTime = 10
+      circleId = SpawnUnit({ Name = "Brute", DestinationId = 5, OffsetX = 300, OffsetY = 400 })
+      ActiveEnemies[circleId] = { Name = "HiddenBrute", Health = 80, MaxHealth = 80, IsElite = true }
+      _worldTime = 10.5
+    """)
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert [row["id"] for row in _rows(obs.enemies)] == [7]
+    assert _rows(obs.spawns) == [{"id": 101, "x": 300, "y": 400, "age": 0.5}]
+    assert _rows(info.spawning) == [{"id": 101, "name": "HiddenBrute"}]
+    assert {"id": 101, "hp": 80} in _rows(info.enemyHealth)  # reward still sees it
+    lua.execute("local o, i = AgentBridge.Snapshot(); AgentBridge.Emit('obs', { obs = o, info = i })")
+    data = [m for m in messages(lua) if m.kind == "obs"][-1].data
+    assert data["obs"]["spawns"] == [{"id": 101, "x": 300, "y": 400, "age": 0.5}]
+    assert "HiddenBrute" not in json.dumps(data["obs"]) and "HiddenBrute" in json.dumps(data["info"])
+    # Activation finished: the enemy is drawn and the circle is gone.
+    lua.execute("ActiveEnemies[circleId].ActivationFinished = true; _worldTime = 11.2")
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert sorted(row["id"] for row in _rows(obs.enemies)) == [7, 101]
+    assert _rows(obs.spawns) == [] and info.spawning is None
+    # Once activated it stays an enemy even if the flag were read again later.
+    lua.execute("ActiveEnemies[circleId].ActivationFinished = nil")
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert _rows(obs.spawns) == []
+
+
+def test_spawn_circle_skips_undrawn_spawns_and_clears_on_death_destroy_timeout_and_load(lua):
+    lua.execute("""
+      _worldTime = 0
+      quiet = SpawnUnit({ Name = "Split", DoActivatePresentation = false })
+      ActiveEnemies[quiet] = { Name = "Split", Health = 5, MaxHealth = 5 }
+      dying = SpawnUnit({ Name = "A" }); ActiveEnemies[dying] = { Name = "A", Health = 5, MaxHealth = 5 }
+      gone = SpawnUnit({ Name = "B" }); ActiveEnemies[gone] = { Name = "B", Health = 5, MaxHealth = 5 }
+      slow = SpawnUnit({ Name = "C" }); ActiveEnemies[slow] = { Name = "C", Health = 5, MaxHealth = 5 }
+      _worldTime = 1
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert sorted(row["id"] for row in _rows(obs.spawns)) == [102, 103, 104]
+    assert 101 in [row["id"] for row in _rows(obs.enemies)]  # no presentation: an enemy at once
+    lua.execute("ActiveEnemies[dying].IsDead = true; Destroy({ Id = gone }); ActiveEnemies[gone] = nil")
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert [row["id"] for row in _rows(obs.spawns)] == [104]
+    # A circle that never resolves is listed as an enemy after the cap.
+    lua.execute("_worldTime = 4.5")
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert _rows(obs.spawns) == [] and 104 in [row["id"] for row in _rows(obs.enemies)]
+    # A map load forgets every circle.
+    lua.execute("""
+      fresh = SpawnUnit({ Name = "D" }); ActiveEnemies[fresh] = { Name = "D", Health = 5, MaxHealth = 5 }
+    """)
+    assert len(_rows(lua.eval("AgentBridge.Snapshot()")[0].spawns)) == 1
+    run_one_tick(lua)
+    assert _rows(lua.eval("AgentBridge.Snapshot()")[0].spawns) == []
+
+
+def test_spawn_unit_wrapper_preserves_returns_and_errors(lua):
+    assert lua.eval('SpawnUnit({ Name = "X" })') == (101, "extra")
+    with pytest.raises(Exception, match="boom"):
+        lua.execute('SpawnUnit({ Name = "Y", Error = "boom" })')
+    assert lua.eval("AgentBridge.SpawnDrawn[102]") is None
