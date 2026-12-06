@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: 068 merged and confirmed live (live069, 223 episodes). Next: 066 Alecto rage pose read failing live; out-of-combat pickup stall (LockKeyDrop out of reach); 068 test P3. Game closed, mod uninstalled. Push approved by the user for after the live test.
+Status: offline batch in progress: 069 (Alecto rage pose, Codex), 070 (blocking pickup, Codex), 068 test tightening 2ff89a2 under review. Game closed. Main pushed to 95ac1e6 plus local handoff commits.
 Owner: Grok (fallback lead)
 
 ## Goal
