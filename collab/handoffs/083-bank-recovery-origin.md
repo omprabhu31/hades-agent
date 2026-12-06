@@ -1,5 +1,5 @@
 # 083: Bank recovery never starts from a short dead-end bank (074 P3)
-Status: OPEN
+Status: DONE (pending review)
 Owner: Claude subagent (Codex out of usage until 20:24 GMT)
 
 ## Goal
@@ -27,4 +27,16 @@ After both island search budgets are spent, 074's bank recovery must be able to 
 - Commit on branch `fix/083-bank-recovery-origin` only. Do not push.
 
 ## Report
-(owner fills in)
+Status: DONE (pending review). Owner: Claude subagent (Opus 5.5), branch `fix/083-bank-recovery-origin`.
+
+**Reproduction (main at b602417).** Offline driver on the 078 short bank (wall at x = -62, lava 55 to 185, so a 130 channel), hero at x = 12.5, fresh target at x = 512.5, `castAmmo` 0 and no Aphrodite trait, the visit's ordinary slices and escalation slices both seeded before decision 1. Walks applied only when the 105-unit guard is dry, dashes applied when `dash_clear`. Over 1,800 decisions: 0 searches started, 0 attacks, 0 dashes, 1,800 idle decisions, the hero never moved from x = 12.5, `_bank_recovery_poses` stayed at the single origin. Two causes stack: the bank cannot meet the 150-unit spacing, and `_island_reposition` finds no dry pulse because every heading hits the wall, the lava or the bank edge within the 105-unit guard, so the hero cannot even try to leave the origin.
+
+**Fix (`agent/env/navigation.py`).** Time-based reopen: `BANK_RECOVERY_WAIT_DECISIONS = 48`. Each capped decision with no route, escalation or handover in progress counts one; once 48 accrue, the next recovery may start from the current pose even inside 150 units of earlier poses. The count resets when a recovery starts and on a new visit, and survives `fresh_attempt`. Cost bound unchanged: a timed reopen still uses one of the `MAX_BANK_RECOVERY_SEARCHES` (4) attempts at `MAX_BANK_RECOVERY_SLICES` (64) each, so at most 256 recovery slices per visit. Livelock: at most 4 reopens, each at least 48 decisions apart, and `escalation_failed_at` still bars a repeat search for the same target from the same pose, so a failed recovery is not retried in place.
+
+**After the fix (same driver).** 130 channel, no Crush Shot: 1 search at decision 49, 1 dash landing at x = 312.5, then 351 attacks over the remaining decisions. 400 channel (uncrossable), no Crush Shot: 1 search, it fails, no further searches in 1,800 decisions (bounded; there is no attack available, which is genuine). 130 channel with Crush Shot: the 078 far cast fires first (9 casts from decision 30), then the recovery at decision 49 dashes across and the hero attacks.
+
+**Tests (`tests/test_bc05_combat_approach.py`).** `_short_bank_grid` factored out of `_short_bank_run`, which gains `crush=False`. New: `test_short_bank_recovery_crosses_without_crush_shot` (DASH on decision 49) and `test_timed_bank_recovery_keeps_the_per_visit_attempt_bound` (8 fresh targets at a pose that never moves, never-finishing searches: exactly 4 searches start). Both fail on main (with only the constant added so the module imports: `None` result, and 0 searches of 4) and pass after.
+
+**Verification.** `HADES_TEST_RUNTIME=<main checkout>/runtime conda run -n hades python -m pytest -q tests`: 1313 passed, 16 skipped (local extracts; the bc05 and live070 fixtures ran). `pyflakes scripts agent`: clean. `git diff --check`: clean. The 074, 072 and 078 tests pass.
+
+**Open.** The 48-decision wait is a judgement, not measured live; on a long bank the timed reopen may spend an attempt sooner than the 150-unit walk would (still within the 4-attempt bound). `heuristic.py` was not changed: the hero still cannot pulse on this bank, and on an uncrossable channel without Crush Shot it idles after the one failed recovery, which needs live confirmation.

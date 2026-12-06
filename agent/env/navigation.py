@@ -370,6 +370,14 @@ MAX_VISIT_ESCALATION_SLICES = 320   # all targets in one room visit
 # from escalation frontiers per visit, alongside the ordinary searches.
 MAX_BANK_RECOVERY_SEARCHES = 4
 MAX_BANK_RECOVERY_SLICES = 64  # per attempt, including frontier restarts
+# A bank shorter than ISLAND_RETRY_DISTANCE can never meet the recovery
+# spacing (074 P3, 083: a 117-unit dead-end bank left the hero idle for 1,800
+# decisions). After this many capped decisions without a recovery, the next
+# one may start from the current pose. It draws on the same
+# MAX_BANK_RECOVERY_SEARCHES attempts, so the per-visit bound stays at
+# MAX_BANK_RECOVERY_SEARCHES * MAX_BANK_RECOVERY_SLICES = 256 slices, and
+# escalation_failed_at still bars repeating a failed search from the same pose.
+BANK_RECOVERY_WAIT_DECISIONS = 48
 ISLAND_STALL_DECISIONS = 48
 MAX_BANK_APPROACH_DECISIONS = 24
 MAX_FAILED_SEARCHES = 32
@@ -419,6 +427,7 @@ class CombatApproach:
         self._island_hold_counts = {}
         self._island_search_slices = 0
         self._bank_recovery_poses = []
+        self._bank_recovery_wait = 0
         self._island_attempt = None
         self._escalation = None
         self._escalation_slices = 0
@@ -443,6 +452,7 @@ class CombatApproach:
         approach._island_hold_counts.update(self._island_hold_counts)
         approach._island_search_slices = self._island_search_slices
         approach._bank_recovery_poses = self._bank_recovery_poses.copy()
+        approach._bank_recovery_wait = self._bank_recovery_wait
         approach._failed_escalations = {key: poses.copy() for key, poses in self._failed_escalations.items()}
         approach._escalation_spent.update(self._escalation_spent)
         return approach
@@ -525,6 +535,7 @@ class CombatApproach:
             self._island_hold_counts.clear()
             self._island_search_slices = 0
             self._bank_recovery_poses.clear()
+            self._bank_recovery_wait = 0
             self._failed_escalations.clear()
             self._escalation_spent.clear()
         grid = planner.load(visit[0])
@@ -646,8 +657,13 @@ class CombatApproach:
                     # Measure observed displacement from the first pose at
                     # which both budgets were spent.
                     poses.append(position)
+                # Either a pose well clear of earlier ones, or a bounded wait
+                # on a bank too short to leave them (083).
+                self._bank_recovery_wait += 1
                 recovery = (len(poses) <= MAX_BANK_RECOVERY_SEARCHES
-                            and all(math.dist(position, pose) >= ISLAND_RETRY_DISTANCE for pose in poses))
+                            and (self._bank_recovery_wait >= BANK_RECOVERY_WAIT_DECISIONS
+                                 or all(math.dist(position, pose) >= ISLAND_RETRY_DISTANCE
+                                        for pose in poses)))
             if not escalating and self.escalation_failed_at(position, enemy, frozenset(zones)):
                 return self._fallback()
             if not escalating and (recovery or (replan and escalation_allowed)):
@@ -659,6 +675,7 @@ class CombatApproach:
                 self._stalls = self._retry = 0
                 if recovery:
                     self._bank_recovery_poses.append(position)
+                    self._bank_recovery_wait = 0
                 self._escalation = enemy_key, position, recovery
                 escalating = True
                 self.escalation_started = True
