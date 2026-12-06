@@ -53,3 +53,16 @@ Owner: Codex
 - `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.
 - In the next authorised live run, confirm a frontmost freeze logs an interruption, releases held input, then resumes the same episode and room clip after new frames and HID idleness. Verify speed is back at 1.0 before the next action, and check STOP and game exit during a pause. Compare the new `inputs.jsonl` with the observation log for gaps near 1 s and check whether regular transitions trigger spurious pauses.
 - If B_Combat05 slows again with frames still arriving, capture wall time separately for policy search, bank-pose polling and input dispatch, with the action frame and the frames actually sampled during settling. That separates the remaining hypotheses.
+
+### Round 2
+
+- **B_Combat03 and B_Combat06 correction.** Both waits crossed Death Defiance during `_await_bank_pose`. In `runtime/logs/live070c.jsonl`, frame 3827 shows 0 HP with `dead: false`, and 3828 restores 88 HP after 1.505 s. Frame 3829 arrived another 1.124 s later with HP already at 88. The cause of that second gap is unknown. In B_Combat06, frame 41050 shows 0 HP with `dead: false`, and 41051 restores 88 HP after 2.584 s. The bank wait restarted its settling interval on recovery. The second settled sample, frame 41054, arrived 24 ms after the step timed out. `PlayerLastStandPresentationStart` slows the game clock to 0.005 for the presentation, which delays the bridge's game-time sampling.
+- **Stall detection.** A frame with visible 0 HP and `dead: false` gets a 3.5 s freshness limit, with margin above the roughly 2.6 s presentation gaps seen at 1x. A freeze on that frame can still trigger the interruption path. The ordinary combat limit at 1x is 1.5 s, allowing the separate 1.124 s delivery gap after B_Combat03's revive. On startup, the guard measures time from the first missing observation and waits for the caller's timeout. The runner keeps polling in that interval.
+- **Step timing.** All combat snapshot waits preserve the remaining timeout budget during the possible revive, capped by the same 3.5 s grace. The bank-pose wait still requires its settled samples. Eligible zero-HP frames continue to count for rewards, which preserves lethal-hit accounting. Timing uses the existing visible hero fields and bridge receipt times.
+- **Open.** A blocking macro such as `walk_to` only gets the batch's observation guard after it returns. Live confirmation of revive and freeze recovery still needs an authorised run.
+
+#### Round 2 verification
+
+- `HADES_TEST_RUNTIME=<main checkout>/runtime /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests/test_interruption_pause.py -k 'death_defiance or missing_observation or revive-freeze' --tb=short` failed all five cases with the new tests overlaid on `119afd5` and passed all five with the fix.
+- The first full suite caught a reward regression caused by excluding zero-HP frames. After restoring their eligibility, `HADES_TEST_RUNTIME=<main checkout>/runtime /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` passed with 1282 passed and 16 skipped.
+- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.

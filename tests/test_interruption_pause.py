@@ -417,7 +417,7 @@ def test_macro_replans_from_new_screen_after_pause(rig, monkeypatch, tmp_path):
     assert all(event["room"] == "A_Combat01" for event in events)
 
 
-@pytest.mark.parametrize("interruption", ["brief", "resume", "stop", "exit"])
+@pytest.mark.parametrize("interruption", ["brief", "resume", "stop", "exit", "revive-freeze"])
 def test_combat_observation_stall_in_frontmost_game(rig, monkeypatch, tmp_path, interruption):
     import numpy as np
 
@@ -425,8 +425,11 @@ def test_combat_observation_stall_in_frontmost_game(rig, monkeypatch, tmp_path, 
     from agent.env import CombatConfig, combat
 
     # The backend never reports a lost window or an unexpected cursor.
-    live_at = 1.8 if interruption == "brief" else 7.0
+    zero_hp_at = 0.4  # after the runner's 0.3 s startup wait and first action
+    live_at = {"brief": 1.8, "revive-freeze": zero_hp_at + 359.9}.get(interruption, 7.0)
+    resumes = interruption in ("brief", "resume", "revive-freeze")
     started, records, seeds, focus_times, updates = [], [], [], [], []
+    pause_times = []
 
     class Bridge(SpeedBridge):
         message = BridgeMessage("obs", 1, {"obs": {
@@ -437,10 +440,15 @@ def test_combat_observation_stall_in_frontmost_game(rig, monkeypatch, tmp_path, 
         @property
         def latest_obs(self):
             now = rig.clock.now
-            if interruption in ("brief", "resume") and now >= live_at:
-                frame = 2 + int((now - live_at) / 0.05)
+            if interruption == "revive-freeze" and now >= zero_hp_at and self.message.frame == 1:
+                obs = {**self.message.data["obs"], "hero": {"x": 100, "y": 100, "hp": 0, "dead": False}}
+                self.message = BridgeMessage("obs", 2, {"obs": obs}, now)
+            if resumes and now >= live_at:
+                frame = 3 + int((now - live_at) / 0.05)
                 if frame > self.message.frame:
                     obs = self.message.data["obs"]
+                    if interruption == "revive-freeze":
+                        obs = {**obs, "hero": {**obs["hero"], "hp": 88}}
                     if len(seeds) > 1:
                         obs = {**obs, "room": {**obs["room"], "combat": False}}
                     self.message = BridgeMessage("obs", frame, {"obs": obs}, now)
@@ -452,6 +460,7 @@ def test_combat_observation_stall_in_frontmost_game(rig, monkeypatch, tmp_path, 
         def command(self, name, *, value, timeout, check_stop=None):
             self.speeds.append(value)
             if value == 0.1:
+                pause_times.append(rig.clock.now)
                 deadline = rig.clock.now + timeout
                 while rig.clock.now < deadline and rig.clock.now < live_at:
                     check_stop()
@@ -503,6 +512,8 @@ def test_combat_observation_stall_in_frontmost_game(rig, monkeypatch, tmp_path, 
     monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(new_visit=lambda: None))
     monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
     vars(rig.args).update(max_minutes=1, max_episodes=0, rooms=1, seed=0, max_pause_minutes=0.2)
+    if interruption == "revive-freeze":
+        rig.args.max_pause_minutes = 7
 
     def episode_fn(env, obs, initial, after_step):
         seeds.append((env.np_random_seed, initial["retry_room"]))
@@ -527,13 +538,76 @@ def test_combat_observation_stall_in_frontmost_game(rig, monkeypatch, tmp_path, 
     assert len(records) == 1 and records[0]["interrupted"]
     assert records[0]["episode"] == 1
     assert updates == []
-    if interruption in ("brief", "resume"):
+    if resumes:
         assert seeds == [(1, False), (1, True)]
         assert len(focus_times) == 1 and focus_times[0] >= live_at
         assert records[0]["outcome"] == "cleared"
         assert bridge.speeds == [1.0, 0.1, 1.0]
+        if interruption == "revive-freeze":
+            assert zero_hp_at + 2.7 < pause_times[0] < 5.0
     else:
         assert seeds == [(1, False)]
         assert not focus_times
         assert records[0]["outcome"] == "interrupted"
         assert bridge.speeds == [1.0, 0.1]
+
+
+@pytest.mark.parametrize(("bank", "guard"), [(False, True), (True, True), (True, False)])
+def test_death_defiance_does_not_expire_step(rig, monkeypatch, bank, guard):
+    import numpy as np
+
+    from agent.bridge import BridgeMessage
+    from agent.env import CombatConfig, combat
+
+    class Bridge(SpeedBridge):
+        message = None
+
+        @property
+        def latest_obs(self):
+            now = rig.clock.now
+            if now < 0.3:
+                frame, hp = 1 + int(now / 0.05), 50
+            elif now < 2.9:
+                frame, hp = 7, 0
+            else:
+                frame, hp = 8 + int((now - 2.9) / 0.05), 88
+            if self.message is None or frame != self.message.frame:
+                obs = {"room": {"name": "B_Combat06", "combat": True},
+                       "hero": {"x": min(frame, 7) * 2, "y": 100, "hp": hp, "dead": False}}
+                self.message = BridgeMessage("obs", frame, {"obs": obs}, now)
+            return self.message
+
+        def policy_obs(self):
+            return self.latest_obs.data["obs"]
+
+    monkeypatch.setattr(combat, "time", rig.clock)
+    bridge = Bridge()
+    pause = rig.make(bridge)
+    config = CombatConfig(game_speed=1.0, navigate=bank, frames_per_step=11)
+    env = combat.HadesCombatEnv(bridge, rig.controller, config=config,
+                               check_observations=pause.check_observations if guard else None)
+    # Speed is already configured. No speed acknowledgement is needed here.
+    env._speed_set = True
+    env.reset()
+    env.short_bank_pulse = bank
+    _, _, terminated, truncated, info = env.step(np.array([0, 0, 0]))
+
+    assert not terminated and not truncated
+    assert info["raw_obs"]["hero"]["hp"] == 88
+    assert rig.clock.now > config.step_timeout
+    assert pause.count == 0 and bridge.speeds == []
+
+
+def test_missing_observation_respects_caller_timeout(rig):
+    from agent.bridge import BridgeMessage
+
+    pause = rig.make(SpeedBridge())
+    pause.check_observations(None, timeout=3.0)
+    rig.clock.sleep(2.9)
+    pause.check_observations(None, timeout=3.0)
+    rig.clock.sleep(0.1)
+    with pytest.raises(run_agent.ObservationStalled, match="no observation received"):
+        pause.check_observations(None, timeout=3.0)
+
+    pause.check_observations(BridgeMessage("obs", 1, {"obs": {}}, rig.clock.now), timeout=3.0)
+    pause.check_observations(None, timeout=3.0)

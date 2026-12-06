@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 
 from agent.bridge import LogTailBridge, running_game_pids
 from agent.env import CombatConfig, HadesCombatEnv, RewardConfig
-from agent.env.combat import step_limit
+from agent.env.combat import DEATH_DEFIANCE_GRACE_S, death_defiance_pending, step_limit
 from agent.input import Action, Controller
 from agent.input.controller import InputOverride, InputStopped
 from agent.input.quartz import FocusUnavailable, GameWindowNotFound, QuartzBackend, focus_game, hid_idle_seconds
@@ -364,10 +364,11 @@ class InterruptionPause:
         self.cleanup = cleanup
         self.total_s = 0.0
         self.count = 0
-        # Long gaps should release inputs before the 3 s combat decision
-        # timeout. At low speed, give the stream several frame intervals.
-        self.observation_timeout = max(1.0, 0.2 / max(self.speed, 0.1))
+        # Leave room for brief delivery gaps such as the 1.124 s gap after
+        # B_Combat03's revive, and release inputs before the usual 3 s timeout.
+        self.observation_timeout = max(1.5, 0.2 / max(self.speed, 0.1))
         self._next_stop_check = 0.0
+        self._missing_since = None
 
     def check_observations(self, message, *, timeout=None):
         """Keep stale snapshots out of the live decision loop, even with focus."""
@@ -375,10 +376,18 @@ class InterruptionPause:
         if now >= self._next_stop_check:
             self.controller.check_stop()
             self._next_stop_check = now + 0.05
+        timeout = self.observation_timeout if timeout is None else timeout
         if message is None:
-            raise ObservationStalled(None, None)
+            if self._missing_since is None:
+                self._missing_since = now
+            if now - self._missing_since >= timeout:
+                raise ObservationStalled(None, None)
+            return
+        self._missing_since = None
+        if death_defiance_pending(message.data.get("obs")):
+            timeout = max(timeout, DEATH_DEFIANCE_GRACE_S)
         age = time.time() - message.t
-        if age >= (self.observation_timeout if timeout is None else timeout):
+        if age >= timeout:
             raise ObservationStalled(message.frame, age)
 
     def wait(self, reason, **context):
@@ -601,6 +610,9 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 # as it: a shop frame is never dated later than it is (review).
                 latest = bridge.latest_obs
                 pause.check_observations(latest, timeout=max(3.0, pause.observation_timeout))
+                if latest is None:
+                    time.sleep(0.05)
+                    continue
                 frame = latest.frame
                 o = bridge.policy_obs() or {}
                 room, hero = o.get("room") or {}, o.get("hero") or {}
