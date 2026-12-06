@@ -202,22 +202,29 @@ launches `HarpyBuildRageBlast` as auxiliary fire. The engine chains the
 start into the loop. The failed read had left the cue without a recognised
 continuation, so the fire hook treated the blast as a release.
 
-The bridge uses the shipped start and loop pair if the animation data
-API cannot confirm that loop. The draw hook still supplies the start of
-the cue and the current main graphic can end it. `HarpyBuildRageBlast`
-preserves that pose and its original age. Ordinary attacks still clear
-the pose on fire, and release and recovery graphics are excluded from
-loop continuation. The policy keeps its 235-unit close-range escape zone
-for 3.4 game seconds from the start of the pose.
+In live070b, frames 16034, 16265 and 16634 each introduced a
+`HarpyBeamAlecto` shot and a `loopReadFailed` increment. None exported the
+pose or counted a fallback. The macOS loader stores `ChainTo` as an
+interned animation ID, while `GetBaseDataValue` reflects it as a string.
+The previous bridge accepted the resulting string as a successor name
+and queried `Loop` on it. The failed lookup left the auxiliary shot free
+to clear the cue before the first observation.
+
+The bridge uses the shipped start and loop pair for Alecto. The draw
+hook supplies the start of the cue, and a replacement, stop or change
+of the current main graphic ends it. `HarpyBuildRageBlast` preserves that
+pose and its original age. The policy keeps its 235-unit close-range
+escape zone for 3.4 game seconds from the start of the pose.
 
 At normal speed, compare consecutive samples against a room clip of a
 full rage build and an early interruption. Check that `windup.ago` keeps
 increasing during the loop and that the cue ends when the graphic
 changes. In `info.windupDiagnostics`, `loopFallback` counts use of the
-asset pair after an unconfirmed `Loop` read, `loopResolved` counts
-native confirmation and `loopObserved` counts samples of the loop
-graphic. `graphicReadFailed` indicates the draw and stop hooks are the
-fallback for cue lifetime. `info.shots` records projectile launches and
+shipped pair at the draw and `loopObserved` counts samples of the loop
+graphic. Alecto's draw should add no `loopReadFailed` or `loopResolved`
+entries. `rageGraphicChanged` records the graphics name if native polling
+ends the cue. `graphicReadFailed` indicates the draw and stop hooks are
+carrying the cue lifetime. `info.shots` records projectile launches and
 the hit and damage ledgers record weapon names for attribution.
 `WeaponData.lua` gives the rage blast five volleys 0.75 s apart,
 and `EnemyWeapons.sjson` gives each volley ten spokes. The final 0.4 s allows
@@ -315,7 +322,7 @@ Not exported, and drawn:
 | Skull-Crusher shadow | Under the landing spot | `PreAttackFx = FallingCrusherShadow`, `ShadowAnimationFadeInName` | 1.0 s fade-in, then the 3.5 s grounded punish. |
 | Petrify and poison icons | On Zagreus | effect `FrontFx` | `StatusIconPetrified`, `PoisonStatusFx`. Visible status, not an enemy field. |
 
-The bridge records draw calls at `SetAnimation` / `CreateAnimation` inside `AttackOnce` (`Scripts/EnemyAI.lua:1428–1440`) and projectile spawns for `Fuse` graphics. Matching stop calls and ordinary weapon fire clear the wind-up. For eligible scripted loops, `GetBaseDataValue` reads the animation chain, with the shipped Alecto pair as a fallback. `GetAnimationName` checks the current main unit graphic and still needs a live check. An unavailable graphic read leaves the existing draw and stop hooks in control. The policy times the pose from its recorded draw.
+The bridge records draw calls at `SetAnimation` / `CreateAnimation` inside `AttackOnce` (`Scripts/EnemyAI.lua:1428–1440`) and projectile spawns for `Fuse` graphics. Matching stop calls and ordinary weapon fire clear the wind-up. Alecto uses the shipped animation pair without reading `ChainTo`. `GetAnimationName` checks the current main unit graphic and still needs a live check. An unavailable graphic read leaves the existing draw and stop hooks in control. The policy times the pose from its recorded draw.
 
 `enemy.WeaponName` is the weapon he has selected, including between swings, so it is not by itself a tell.
 

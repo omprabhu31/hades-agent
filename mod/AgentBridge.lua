@@ -1180,9 +1180,7 @@ end
 local WindupNames, IdleAnimations, AttackGraphics, PoseOwners = windupNames()
 local WindupPriority = { "warning", "fx", "pose" }
 -- CharacterAnim_EnemiesBosses_Furies.sjson declares this chain and Loop = true.
--- The macOS animation data API does not reliably return a boolean for Loop,
--- so this pair is trusted even when the native read says false (counted as
--- loopFallback without loopReadFailed).
+-- These pairs bypass the native animation data reads.
 local KnownWindupLoops = { AlectoRageBuild_Start = "AlectoRageBuild_Loop" }
 
 local function countWindup(stage)
@@ -1196,12 +1194,17 @@ local function windupLoop(name)
   -- through a shot. Ordinary attack chains commonly progress to release.
   if not owner or not owner.SkipFireWeapon or not next(owner.DumbFireWeapons or {}) then return end
   local knownLoop = KnownWindupLoops[name]
+  if knownLoop then
+    -- The macOS ChainTo reflection reads the interned ID as a string.
+    countWindup("loopFallback")
+    return knownLoop
+  end
   local ok, successor = pcall(GetBaseDataValue, { Type = "Animation", Name = name, Property = "ChainTo" })
   if not ok or type(successor) ~= "string" or successor == "" or successor == "null" then
     countWindup("chainReadFailed")
-    successor = knownLoop
+    return
   end
-  if not successor or successor == name or IdleAnimations[successor] or successor:lower():find("idle", 1, true)
+  if successor == name or IdleAnimations[successor] or successor:lower():find("idle", 1, true)
     or AttackGraphics[successor] then return end
   local loopOk, loops = pcall(GetBaseDataValue, { Type = "Animation", Name = successor, Property = "Loop" })
   if not loopOk or type(loops) ~= "boolean" then
@@ -1209,10 +1212,6 @@ local function windupLoop(name)
   elseif loops then
     countWindup("loopResolved")
     return successor
-  end
-  if successor == knownLoop then
-    countWindup("loopFallback")
-    return knownLoop
   end
 end
 -- Self-expiring overlays use their rendered asset lifetime (Game/Animations/Fx.sjson).
@@ -1256,7 +1255,10 @@ function AB.Windup(enemy)
         else
           visible = graphic == cue.name or graphic == cue.loop
           if graphic == cue.loop then countWindup("loopObserved") end
-          if not visible then countWindup("graphicChanged") end
+          if not visible then
+            countWindup("graphicChanged")
+            if KnownWindupLoops[cue.name] then AB.WindupDiagnostics.rageGraphicChanged = graphic end
+          end
         end
       end
       if visible and (cue.expires == nil or now() < cue.expires) then

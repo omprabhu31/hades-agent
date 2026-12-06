@@ -66,6 +66,8 @@ WeaponData = { EnemyStrike = { AIData = { PreAttackAnimation = "ChargePose",
     FireAnimation = "ShadeSpear_Fire2", PostAttackAnimation = "ShadeSpearAttacks_ReturnToIdle" } },
   HarpyBuildRage = { AIData = { PreAttackAnimation = "AlectoRageBuild_Start",
     SkipFireWeapon = true, DumbFireWeapons = { "HarpyBuildRageBlast" } } },
+  ScriptedStrike = { AIData = { PreAttackAnimation = "ScriptedCharge",
+    SkipFireWeapon = true, DumbFireWeapons = { "ScriptedBlast" } } },
   OtherStrike = { AIData = { PreAttackAnimation = "Passive" } } }
 EnemyData = { Chariot = { DefaultAIData = { PreAttackAnimation = "ChariotAttackCharge" } },
               SpikeTrap = { DamageType = "Neutral" } }
@@ -1042,21 +1044,12 @@ def test_trap_classification_and_drawn_fuse_lifetime(lua):
     assert 21 not in rows_by_id(obs.breakables)
 
 
-@pytest.mark.parametrize("native_loop", [True, None, "true", False])
-def test_alecto_rage_loop_keeps_start_age_across_its_auxiliary_blast(lua, native_loop):
-    lua.eval("""
-      function(nativeLoop)
-        local baseData = GetBaseDataValue
-        GetBaseDataValue = function(args)
-          if args.Property == "Loop" then return nativeLoop end
-          return baseData(args)
-        end
-        ActiveEnemies[7].ObjectId = 7
-        animationChains.AlectoRageBuild_Start = "AlectoRageBuild_Loop"
-        _worldTime = 12
-        SetAnimation({ DestinationId = 7, Name = "AlectoRageBuild_Start" })
-      end
-    """)(native_loop)
+def test_alecto_rage_loop_keeps_start_age_across_its_auxiliary_blast(lua):
+    lua.execute("""
+      ActiveEnemies[7].ObjectId = 7
+      _worldTime = 12
+      SetAnimation({ DestinationId = 7, Name = "AlectoRageBuild_Start" })
+    """)
     obs, _ = lua.eval("AgentBridge.Snapshot()")
     assert dict(obs.enemies[1].windup) == {"kind": "pose", "name": "AlectoRageBuild_Start", "ago": 0}
     assert obs.windupDiagnostics is None
@@ -1074,13 +1067,15 @@ def test_alecto_rage_loop_keeps_start_age_across_its_auxiliary_blast(lua, native
         "kind": "pose", "name": "AlectoRageBuild_Start", "ago": 0.22,
     }
     assert info.windupDiagnostics.loopObserved == 1
-    assert info.windupDiagnostics.loopResolved == (1 if native_loop is True else None)
-    assert info.windupDiagnostics.loopReadFailed == (1 if native_loop in (None, "true") else None)
-    assert info.windupDiagnostics.loopFallback == (None if native_loop is True else 1)
+    assert info.windupDiagnostics.loopResolved is None
+    assert info.windupDiagnostics.loopReadFailed is None
+    assert info.windupDiagnostics.loopFallback == 1
     lua.execute('_worldTime = 12.5; SetAnimation({ Id = 7, Name = "AlectoRageBuild_Loop" })')
     assert lua.eval("AgentBridge.Snapshot().enemies[1].windup.ago") == 0.5
     lua.execute('animationNames[7] = "Passive"')  # the engine can cancel the pose directly
-    assert lua.eval("AgentBridge.Snapshot().enemies[1].windup") is None
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert obs.enemies[1].windup is None
+    assert info.windupDiagnostics.rageGraphicChanged == "Passive"
     lua.execute("""
       SetAnimation({ DestinationId = 7, Name = "AlectoRageBuild_Start" })
       animationNames[7] = "AlectoRageBuild_Loop"
@@ -1104,6 +1099,47 @@ def test_alecto_rage_pose_clears_on_non_auxiliary_fire(lua, weapon):
         FireEvent(enemy, weapon, 1)
       end
     """)(weapon)
+    assert lua.eval("AgentBridge.Snapshot().enemies[1].windup") is None
+
+
+@pytest.mark.parametrize("native_loop", [None, True])
+def test_alecto_rage_uses_shipped_pair_when_native_chain_disagrees(lua, native_loop):
+    lua.eval("""
+      function(nativeLoop)
+        nativeReads = 0
+        GetBaseDataValue = function(args)
+          nativeReads = nativeReads + 1
+          if args.Property == "ChainTo" then return string.char(0x9f, 0x21) end
+          return nativeLoop
+        end
+        local enemy = ActiveEnemies[7]
+        enemy.ObjectId, enemy.Name = 7, "Harpy2"
+        _worldTime = 12
+        SetAnimation({ DestinationId = 7, Name = "AlectoRageBuild_Start" })
+        _worldTime = 12.03
+        FireEvent(enemy, "HarpyBuildRageBlast", 1, "HarpyBeamAlecto")
+      end
+    """)(native_loop)
+    # Like live070b, the first sample after the draw already includes the blast.
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert obs.enemies[1].windup is not None
+    assert dict(obs.enemies[1].windup) == {
+        "kind": "pose", "name": "AlectoRageBuild_Start", "ago": 0.03,
+    }
+    lua.execute('_worldTime = 12.4; animationNames[7] = "AlectoRageBuild_Loop"')
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert obs.enemies[1].windup is not None
+    assert obs.enemies[1].windup.ago == 0.4
+    assert obs.windupDiagnostics is None
+    assert info.windupDiagnostics.loopFallback == 1
+    assert info.windupDiagnostics.loopObserved == 1
+    assert info.windupDiagnostics.loopReadFailed is None
+    assert lua.globals().nativeReads == 0
+
+    lua.execute("""
+      SetAnimation({ Id = 7, Name = "AlectoRageBuild_End" })
+      FireEvent(ActiveEnemies[7], "HarpyBuildRageBlast", 2, "HarpyBeamAlecto")
+    """)
     assert lua.eval("AgentBridge.Snapshot().enemies[1].windup") is None
 
 
@@ -1142,18 +1178,21 @@ def test_scripted_attack_only_extends_into_non_release_loops(lua, successor, loo
       function(successor, loops)
         local enemy = ActiveEnemies[7]
         enemy.ObjectId = 7
-        animationChains.AlectoRageBuild_Start = successor
+        animationChains.ScriptedCharge = successor
         animationLoops[successor] = loops
-        SetAnimation({ Id = 7, Name = "AlectoRageBuild_Start" })
-        FireEvent(enemy, "HarpyBuildRageBlast", 1)
+        SetAnimation({ Id = 7, Name = "ScriptedCharge" })
+        FireEvent(enemy, "ScriptedBlast", 1)
         assert(AgentBridge.Snapshot().enemies[1].windup == nil)
       end
     """)(successor, loops)
 
 
-@pytest.mark.parametrize("read", ["chain", "loop", "graphic"])
+@pytest.mark.parametrize("read", ["chain", "loop"])
 @pytest.mark.parametrize("failure", ["error", "non-string"])
-def test_windup_native_read_failure_preserves_hook_cue(lua, read, failure):
+def test_windup_native_chain_read_failure_preserves_hook_cue(lua, read, failure):
+    """A scripted wind-up without a shipped pair still reads ChainTo and Loop
+    natively; a failed read is counted and the drawn cue is kept (Antigravity
+    review of 076: this coverage moved off AlectoRageBuild_Start)."""
     lua.eval("""
       function(read, failure)
         local function fail()
@@ -1166,17 +1205,34 @@ def test_windup_native_read_failure_preserves_hook_cue(lua, read, failure):
             or (read == "loop" and args.Property == "Loop") then return fail() end
           return baseData(args)
         end
-        if read == "graphic" then GetAnimationName = fail end
         ActiveEnemies[7].ObjectId = 7
-        animationChains.AlectoRageBuild_Start = "AlectoRageBuild_Loop"
-        animationLoops.AlectoRageBuild_Loop = true
-        SetAnimation({ Id = 7, Name = "AlectoRageBuild_Start" })
+        animationChains.ScriptedCharge = "ScriptedChargeLoop"
+        animationLoops.ScriptedChargeLoop = true
+        SetAnimation({ Id = 7, Name = "ScriptedCharge" })
       end
     """)(read, failure)
     obs, info = lua.eval("AgentBridge.Snapshot()")
-    assert obs.enemies[1].windup.name == "AlectoRageBuild_Start"
+    assert obs.enemies[1].windup.name == "ScriptedCharge"
     assert obs.windupDiagnostics is None
     assert info.windupDiagnostics[f"{read}ReadFailed"] == 1
+
+
+@pytest.mark.parametrize("failure", ["error", "non-string"])
+def test_alecto_windup_unreadable_graphic_preserves_hook_cue(lua, failure):
+    lua.eval("""
+      function(failure)
+        GetAnimationName = function()
+          if failure == "error" then error("native read failed") end
+          return 123
+        end
+        ActiveEnemies[7].ObjectId = 7
+        SetAnimation({ Id = 7, Name = "AlectoRageBuild_Start" })
+      end
+    """)(failure)
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert obs.enemies[1].windup.name == "AlectoRageBuild_Start"
+    assert obs.windupDiagnostics is None
+    assert info.windupDiagnostics.graphicReadFailed == 1
     lua.execute("""
       _worldTime = 0.05
       FireEvent(ActiveEnemies[7], "HarpyBuildRageBlast", 1, "HarpyBeamAlecto")
