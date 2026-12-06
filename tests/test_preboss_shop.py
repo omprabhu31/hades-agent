@@ -125,7 +125,9 @@ def run_room(room, macro, steps=12):
     are tried again on a fresh frame until nothing more is attempted."""
     for _ in range(steps):
         room.screens = []
-        if not collectable_pickups(room.obs()) or macro.collect_pickups() == 0:
+        if not collectable_pickups(room.obs()):
+            return
+        if macro.collect_pickups() == 0 and not macro.last_pass_pressed_ware():
             return
     raise AssertionError("the macro kept pressing wares")
 
@@ -425,6 +427,7 @@ def test_a_missed_press_on_food_is_retried(monkeypatch):
         real()
     macro = macro_for(room, monkeypatch)
     macro.interact = interact
+    assert macro.collect_pickups() == 0 and macro.last_pass_pressed_ware()
     run_room(room, macro)
     assert room.bought == [2000087] and room.hero["hp"] == 80 and room.hero["money"] == 0
 

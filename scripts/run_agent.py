@@ -926,11 +926,13 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     # to ordinary pickups still count for the room watchdog
                     # (Claude review of 57d93a0).
                     shop_seconds = time.monotonic() - started - (macro.nonware_pickup_seconds() or 0.0)
+                    ware_pressed = shopping and macro.last_pass_pressed_ware()
                     if collected > 0:
-                        print("collected", [(p["kind"], p.get("name")) for p in pickups], flush=True)
+                        print("collected", collected, flush=True)
+                    if collected > 0 or ware_pressed:
                         settle = time.monotonic()
                         time.sleep(0.5)
-                        if shopping and macro.last_pass_pressed_ware():
+                        if ware_pressed:
                             # A boon menu may already be open during this wait; it
                             # is not shopping time (Codex review of 57d93a0). Only
                             # after a ware press (Codex review of 5affe9f).
@@ -938,7 +940,13 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             shop_seconds += time.monotonic() - settle
                     if shopping:
                         stall_since += max(0.0, shop_seconds)
-                    if collected > 0:
+                    # A pickup can open a menu without disappearing at once,
+                    # and a press can open another screen; handle it before
+                    # fountains and doors (Claude review of 1567bb8,
+                    # Antigravity re-review of 1fc3f94).
+                    after = macro.obs() or {}
+                    if (collected > 0 or ware_pressed or macro.last_pass_pressed()
+                            or after.get("boonMenu") or after.get("screens")):
                         continue
                 if macro.use_interactable("fountain"):
                     time.sleep(0.8)

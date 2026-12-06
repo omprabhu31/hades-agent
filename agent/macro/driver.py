@@ -62,9 +62,16 @@ SHOP_ENTRY_WALK_S = 5.25
 WARE_DETAIL_RADIUS = 100
 WARE_PROMPT_GOAL = 97
 WARE_APPROACH_RADIUS = 40
-# Pickups that block the exit get more tries, but not unlimited ones: live
-# 2026-11-27 (A_Combat08A) one unreachable item held a run for 13 minutes.
-MAX_BLOCKING_PICKUP_TRIES = 6
+PICKUP_WALK_RADIUS = 60
+# BaseLoot's use distance is 140 (Gameplay.sjson). Leave room for the
+# waypoint tolerance and use eight distinct poses after a refused approach.
+BLOCKING_PICKUP_USE_DISTANCE = 140
+# _press_pickup: longest wait, in game seconds, for a pressed pickup to vanish
+# or open its menu; a god boon's presentation took 1.87 s at 1x in live069.
+PICKUP_CONFIRM_S = 2.6
+BLOCKING_PICKUP_RING_RADIUS = 100
+BLOCKING_PICKUP_RING_POINTS = 8
+MAX_BLOCKING_PICKUP_TRIES = 1 + BLOCKING_PICKUP_RING_POINTS
 DOOR_DASHES = 3  # take_door: dashes towards a door the walk cannot reach
 MAX_REPLANS = 8  # walk_planned: links dropped and paths re-planned per call
 TRAIL_STRETCH = 3.0  # walk_planned: a trail may be this many times the straight distance...
@@ -1122,6 +1129,13 @@ class Macro:
         the runner's room watchdog still counts (Claude review of 57d93a0)."""
         return self.__dict__.get("_nonware_seconds", 0.0)
 
+    def last_pass_pressed(self) -> bool:
+        """Whether the last collect_pickups call pressed interact on anything.
+        An unconfirmed press keeps the runner on its pickups (bounded by the
+        per-pickup tries) instead of leaving by a lit door (Grok review of
+        1fc3f94)."""
+        return bool(self.__dict__.get("_pressed_any"))
+
     def last_pass_pressed_ware(self) -> bool:
         """Whether the last collect_pickups call pressed a ware."""
         return bool(self.__dict__.get("_pressed_ware"))
@@ -1296,13 +1310,118 @@ class Macro:
             self.walk_to(*target, radius=WARE_APPROACH_RADIUS, timeout=min(0.6, left),
                          until=lambda frame: until(frame) or on_floor(frame))
 
+    @staticmethod
+    def _pickup_at(obs, pickup):
+        pickup_id = pickup.get("id")
+        rows = obs.get("pickups") or ()
+        if pickup_id is None:
+            return pickup if pickup in rows else None
+        return next((p for p in rows if p.get("id") == pickup_id), None)
+
+    def _press_pickup(self, pickup, visit, *, ware=False):
+        """Confirm the target disappeared on a newer frame of this visit."""
+        if pickup.get("blocking"):
+            self._settle_after_walk()
+        current, frame, speed, _ = self._snapshot()
+        room = current.get("room") or {}
+        row = self._pickup_at(current, pickup)
+        if (self._geometry_visit(current) != visit or current.get("screen") == "LoadScreen"
+                or room.get("combat") or (current.get("hero") or {}).get("dead")
+                or current.get("screens") or current.get("boonMenu") or row is None):
+            return current, False
+        here = self._obs_xy(current)
+        if pickup.get("blocking"):
+            if None in here or math.dist(here, (row["x"], row["y"])) > BLOCKING_PICKUP_USE_DISTANCE:
+                return current, False
+        if not ware and None not in here:
+            # Interact uses the nearest usable object: with a door nearer, the
+            # press goes to the door (live069: key 41, door 33). Grok review
+            # of 1fc3f94: a ring stop at 119 from the key and 113 from the
+            # door was counted as a collection in the replay. A lit door
+            # would even leave the room (Antigravity re-check of 6fd62c6).
+            reach = math.dist(here, (row["x"], row["y"]))
+            if any(math.dist(here, (d["x"], d["y"])) <= reach for d in current.get("doors") or ()
+                   if d.get("x") is not None and d.get("y") is not None):
+                return current, False
+        if ware:
+            self._pressed_ware = True
+        self._pressed_any = True
+        self.interact()
+        pressed_at = time.monotonic()
+        _wait(0.8)
+        # The presentation runs in game time (Antigravity re-review of 1fc3f94).
+        game_speed = min(max(speed, 0.1), 10.0) if isinstance(speed, (int, float)) and speed > 0 else 1.0
+        give_up = pressed_at + max(0.8, PICKUP_CONFIRM_S / game_speed)
+        # Only loot (boons, hammers, Poms) opens a menu or dialogue when taken;
+        # any other screen means the press hit something else, such as a
+        # nearby Well or Pool (Antigravity re-review of 1fc3f94).
+        menu_loot = pickup.get("kind") == "loot" and not ware
+        while True:
+            current, after, _, _ = self._snapshot()
+            fresh = frame is None or (after is not None and after > frame)
+            same_visit = (self._geometry_visit(current) == visit and current.get("screen") != "LoadScreen"
+                          and not (current.get("hero") or {}).get("dead"))
+            if not same_visit:
+                return current, False
+            if fresh and isinstance(current.get("pickups"), list) and self._pickup_at(current, pickup) is None:
+                return current, True
+            # A god boon stays in the room's loot list through its pick-up
+            # presentation (about 1.8 s at 1x, live069 frames 89631-89667) or
+            # its dialogue, until the boon menu opens. A screen opening after
+            # the press means it was taken (Antigravity review of 1567bb8).
+            opened = current.get("boonMenu") or {"BoonMenu", "Dialog"} & set(current.get("screens") or ())
+            if fresh and menu_loot and opened:
+                return current, True
+            if fresh and (current.get("screens") or current.get("boonMenu")):
+                return current, False
+            if time.monotonic() >= give_up:
+                return current, False
+            _wait(0.1)
+
+    def _walk_to_blocking_pickup(self, pickup, key, attempt, here, doors=()):
+        target = pickup["x"], pickup["y"]
+        if attempt == 1:
+            return self.walk_with_detours(*target, radius=PICKUP_WALK_RADIUS, timeout=10,
+                                          deadline=time.monotonic() + 25)
+        if None in here:
+            return False
+        # In live069 the hero was already 41 units away when every press
+        # failed. Retrying the same radius returned without moving. Try
+        # separate sides of the reward while keeping the walk guards active.
+        rings = self.__dict__.setdefault("_pickup_rings", {})
+        if key not in rings:
+            points = ring_points(0, 0, here[0] - target[0], here[1] - target[1],
+                                 radius=BLOCKING_PICKUP_RING_RADIUS, count=BLOCKING_PICKUP_RING_POINTS)
+            # Interact picks the nearest usable object, so a side nearer to a
+            # door than to the pickup can press the door instead (Claude
+            # review of 1567bb8: the side that worked live came fifth).
+            # live069: every press failed with the door 33 units away and the
+            # key 41; the manual pose that worked had them at 103 and 100.
+            # Sides closer to the pickup than to every visible door go first,
+            # with near-ties (within 5 units) counted on the pickup's side as
+            # at that manual pose. The sort is stable, so each group stays
+            # nearest to the hero first.
+            doors = [(d["x"], d["y"]) for d in doors or ()
+                     if d.get("x") is not None and d.get("y") is not None]
+
+            def door_side(offset):
+                point = target[0] + offset[0], target[1] + offset[1]
+                return any(math.dist(point, door) < BLOCKING_PICKUP_RING_RADIUS - 5 for door in doors)
+
+            rings[key] = sorted(points, key=door_side)
+        dx, dy = rings[key][attempt - 2]
+        return self.walk_with_detours(target[0] + dx, target[1] + dy, radius=20, timeout=3,
+                                      deadline=time.monotonic() + 3)
+
     def collect_pickups(self) -> int:
-        """Approach shop candidates within a separate budget before leaving."""
+        """Count confirmed pickups, with a separate budget for shop wares."""
         n = 0
         self._nonware_seconds = 0.0
         self._pressed_ware = False
+        self._pressed_any = False
         obs = self.obs()
         room = (obs.get("room") or {}).get("name")
+        visit = self._geometry_visit(obs)
         tries = self.__dict__.setdefault("_pickup_tries", {})
         pressed = self.__dict__.setdefault("_ware_presses", {})
         skipped = self.__dict__.setdefault("_ware_skipped", set())
@@ -1326,6 +1445,9 @@ class Macro:
             here = self._obs_xy(current)
             p = min(rows, key=lambda pickup: priority(pickup, here))
             rows.remove(p)
+            p = self._pickup_at(current, p)
+            if p is None:
+                continue
             key = (room, p.get("id"))
             if is_ware(p, obs):
                 deadline = self.__dict__.setdefault("_shop_deadline", time.monotonic() + SHOP_VISIT_S)
@@ -1337,7 +1459,6 @@ class Macro:
                                     and math.dist(here, (p["x"], p["y"])) > 1200)
                 walk_budget = SHOP_ENTRY_WALK_S if far_from_counter else WARE_WALK_S
                 walk_deadline = min(deadline, time.monotonic() + walk_budget)
-                visit = self._geometry_visit(obs)
                 if modern:
                     target = p["x"], p["y"]
 
@@ -1406,19 +1527,26 @@ class Macro:
                 if deadline - time.monotonic() < 0.9:
                     continue
                 pressed[key] = pressed.get(key, 0) + 1
-                self._pressed_ware = True
-                self.interact()
-                _wait(0.8)
-                return n + 1  # choose the next ware with fresh HP and Obols
+                _, confirmed = self._press_pickup(ware, visit, ware=True)
+                return n + int(confirmed)  # choose the next ware with fresh HP and Obols
             tries[key] = tries.get(key, 0) + 1
             ordinary_started = time.monotonic()
             try:
-                if self.walk_with_detours(p["x"], p["y"], radius=60, timeout=10):
-                    self.interact()
-                    n += 1
-                    _wait(0.8)
-                    if self.obs().get("screens"):
-                        break
+                if p.get("blocking"):
+                    arrived = self._walk_to_blocking_pickup(p, key, tries[key], here, current.get("doors"))
+                else:
+                    arrived = self.walk_with_detours(p["x"], p["y"], radius=PICKUP_WALK_RADIUS, timeout=10)
+                # A walk to an off-map side can fail with the hero already in
+                # use range; _press_pickup's own distance gate still applies
+                # (Claude review of 1567bb8).
+                if arrived or p.get("blocking"):
+                    current, confirmed = self._press_pickup(p, visit)
+                    n += int(confirmed)
+                else:
+                    current = self.obs()
+                if (self._geometry_visit(current) != visit or current.get("screens") or current.get("boonMenu")
+                        or (current.get("hero") or {}).get("dead")):
+                    break
             finally:
                 spent = time.monotonic() - ordinary_started
                 self._nonware_seconds += spent
@@ -1821,6 +1949,7 @@ class Macro:
         # was never collected after a few escapes; live 2026-11-28 the room
         # watchdog then ended PPO cycle 2 in RoomOpening.
         self._pickup_tries = {}
+        self._pickup_rings = {}
         self.__dict__.pop("_shop_deadline", None)
         self._ware_skipped = set()
         self._shop_counter = None

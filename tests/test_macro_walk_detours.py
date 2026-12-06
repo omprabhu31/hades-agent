@@ -102,16 +102,17 @@ def test_door_route_is_the_whole_logged_route():
     assert door_route("A_Combat01", 2709.9, 7750.8, 0, 0) == []
 
 
-def test_an_unreachable_blocking_pickup_is_dropped_after_a_bounded_number_of_tries():
+def test_an_unreachable_blocking_pickup_tries_every_side_once():
     from agent.macro.driver import MAX_BLOCKING_PICKUP_TRIES
     macro = Macro.__new__(Macro)
     item = {"id": 9, "kind": "consumable", "blocking": True, "x": 500, "y": 0}
-    macro.obs = lambda: {"room": {"name": "A_Combat08A"}, "pickups": [item]}
+    macro.obs = lambda: {"room": {"name": "A_Combat08A"}, "pickups": [item], "hero": {"x": 0, "y": 0}}
     walks = []
     macro.walk_with_detours = lambda *a, **k: walks.append(a) or False
     for _ in range(MAX_BLOCKING_PICKUP_TRIES + 3):
-        macro.collect_pickups()
+        assert macro.collect_pickups() == 0
     assert len(walks) == MAX_BLOCKING_PICKUP_TRIES
+    assert walks[0] == (500, 0) and len(set(walks)) == len(walks)
 
 
 def test_planned_walk_has_an_overall_time_limit(monkeypatch):
@@ -340,6 +341,16 @@ def _scene(name, depth, screens):
             "screens": screens, "doors": []}
 
 
+def test_runner_logs_confirmed_pickups_only(monkeypatch, tmp_path):
+    room = _scene("A_Combat09", 2, [])
+    room["pickups"] = [{"id": 7, "x": 10, "y": 0, "kind": "consumable", "blocking": True}]
+    cleared = dict(room, pickups=[])
+    counts = iter([0, 1])
+    _, printed = _run_loop_on(monkeypatch, tmp_path, [(1, room), (2, room), (3, cleared)],
+                              macro={"collect_pickups": lambda: next(counts)})
+    assert [line for line in printed if line.startswith("collected")] == ["collected 1"]
+
+
 def test_runner_preserves_door_allowance_after_an_unsuccessful_shop_pass(monkeypatch, tmp_path):
     import scripts.run_agent as ra
 
@@ -382,7 +393,7 @@ def _shop_run(monkeypatch, tmp_path, collect_pickups, nonware=0.0, pressed_ware=
     _run_loop_on(monkeypatch, tmp_path, [(1, shop), (2, shop), (3, arrived), (4, arrived)],
                  macro={"collect_pickups": collect_pickups, "take_door": take_door,
                         "nonware_pickup_seconds": lambda: nonware,
-                        "last_pass_pressed_ware": lambda: pressed_ware,
+                        "last_pass_pressed_ware": pressed_ware if callable(pressed_ware) else lambda: pressed_ware,
                         "pause_shop_budget": pauses.append})
     return ra, allowances, pauses
 
@@ -401,7 +412,7 @@ def test_runner_pauses_the_shop_budget_for_its_post_purchase_wait(monkeypatch, t
         clock[0] += 1
         return 1 if len(calls) == 1 else 0
 
-    _ra, allowances, pauses = _shop_run(monkeypatch, tmp_path, collect_pickups)
+    _ra, allowances, pauses = _shop_run(monkeypatch, tmp_path, collect_pickups, pressed_ware=lambda: len(calls) == 1)
     assert pauses[:1] == [0.5]
     assert allowances == [ra.ROOM_STALL_S]
 
@@ -418,7 +429,7 @@ def test_runner_counts_ordinary_pickup_walks_against_the_room(monkeypatch, tmp_p
         clock[0] += 3  # 1 s on wares, 2 s on an ordinary pickup
         return 0
 
-    _ra, allowances, _pauses = _shop_run(monkeypatch, tmp_path, collect_pickups, nonware=2.0)
+    _ra, allowances, _pauses = _shop_run(monkeypatch, tmp_path, collect_pickups, nonware=2.0, pressed_ware=False)
     assert calls and allowances == [ra.ROOM_STALL_S - 2.0 * len(calls)]
 
 
@@ -3155,3 +3166,28 @@ def test_pot_swing_after_a_slow_aim_is_dropped(monkeypatch):
     gate.apply(Action(aim=(0.4, 0.4)))
     gate.tap("attack")
     assert taps == []
+
+
+def test_runner_stays_on_pickups_after_an_unconfirmed_press(monkeypatch, tmp_path):
+    # Grok review of 1fc3f94: a missed press on a heart must not leave by a lit door.
+    room = _scene("A_Combat09", 2, [])
+    room["pickups"] = [{"id": 7, "x": 10, "y": 0, "kind": "consumable"}]
+    room["doors"] = [{"id": 11, "x": 400, "y": 0, "lit": True, "reward": "Boon"}]
+    room["room"]["exitsUnlocked"] = True
+    arrived = _scene("A_Combat10", 3, [])
+    events, pressed = [], iter([True, False])
+    last = [False]
+
+    def collect_pickups():
+        events.append("collect")
+        last[0] = next(pressed, False)
+        return 0
+
+    def take_door(*, budget, before_press):
+        events.append("door")
+        return room["doors"][0]
+
+    _run_loop_on(monkeypatch, tmp_path, [(1, room), (2, room), (3, room), (4, arrived), (5, arrived)],
+                 macro={"collect_pickups": collect_pickups, "take_door": take_door,
+                        "last_pass_pressed": lambda: last[0]})
+    assert events[:2] == ["collect", "collect"]
