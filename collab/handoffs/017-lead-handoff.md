@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: 068 merged (f6657fb), untested live. live069 aborted 05:51 UTC (screen locked, no input sent); game closed, mod uninstalled, Profile1 6 OK. Next: live run once the screen is unlocked. Push after the live test.
+Status: 068 merged and confirmed live (live069, 223 episodes). Next: 066 Alecto rage pose read failing live; out-of-combat pickup stall (LockKeyDrop out of reach); 068 test P3. Game closed, mod uninstalled. Push approved by the user for after the live test.
 Owner: Grok (fallback lead)
 
 ## Goal
