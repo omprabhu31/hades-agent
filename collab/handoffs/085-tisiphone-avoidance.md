@@ -1,5 +1,5 @@
 # 085: Tisiphone avoidance from her drawn charges (084 proposals 1-3)
-Status: OPEN
+Status: DONE (pending review)
 Owner: Claude subagent (Codex out of usage until 20:24 GMT)
 
 ## Goal
@@ -32,4 +32,44 @@ Against Tisiphone (`Harpy3`, A_Boss03) the hero stops attacking through her draw
 - Commit on branch `fix/085-tisiphone-avoidance` only. Do not push.
 
 ## Report
-(owner fills in)
+Claude subagent (Opus 5.5), 2026-12-06. Branch `fix/085-tisiphone-avoidance` from main at 748c224 (main had moved on from da1f1f9 to the 083 merge; 083 does not touch these files). No game launch, no input sent, no `info` field read by the policy.
+
+### Changes
+- `agent/policy/heuristic.py`
+  - New `_tisiphone_threats` (scored with the other ranged threats in `_choose`, like Alecto's). Inputs: Tisiphone's visible position, facing and `Fury3BeamCharge` age, and game time from bridge frames.
+    - While the charge is drawn: a 520-unit disc round her (combo3 radius 450 plus the hero), urgent so a dash out is allowed. The escape dash is scored by clearance, so it never heads back to her centre.
+    - When the charge ends, the last sampled age decides what follows. At 0.50 s or later: whip, disc held 1.6 s (combo1 to combo3 was 1.3 to 1.4 s in session 070). Below 0.35 s: the combo2 charge, disc held 0.8 s for combo3. From 0.35 to 0.52 s: ring. 0.50 to 0.52 counts as both.
+    - Ring: `_tisiphone_ring_lanes` rebuilds each orb's path over the next decision from where she stood and faced when the charge ended. Data from the game files: 3 ticks 0.9 s apart, 36 orbs 0.025 s and 10 degrees apart, speed 475, range 2000. The orbs turn clockwise from her facing. That sense was fitted to the eight live070b ring hits: every hit fell within 14 to 78 units of a predicted orb, against 69 to 235 for the other sense. The shot ledger was used only for this offline fit. Each orb path is a lane 40 units wide with one bridge frame of clock pad.
+    - Inside about 460 units of her, neighbouring orbs leave no gap the hero fits through, so a core disc of that radius stays up until the last tick's orbs have passed it. The ring expires once every orb is past 2000 units.
+    - Whenever the hero is inside any Tisiphone zone, `act` turns ATTACK/SPECIAL into IDLE (an attack roots him).
+  - `TisiphoneWhipLassoCharge` added to `_LUNGE_REACH` at 1100, so the generic sidestep runs. New `_DASH_FROM_AGE` makes it walk across her line until the pose is 0.75 s old and dash only after that, because she tracks the hero through the 1.0 s charge.
+- `tests/test_tisiphone.py` (new, 6 tests) uses positions, facings and ages from live070b.
+- `tests/offline_tisiphone_replay.py` (new) replays the old and new policy on the recorded decisions.
+- `docs/knowledge/enemies_bosses.md`: ring geometry (tick timing, spiral, clockwise fit, dense core) and what 085 does. Two sentences reworded to past tense now that the heuristic has these cases.
+
+### Tests: fail before, pass after
+Checked by swapping main's `heuristic.py` in: all 6 fail on main and pass on this branch.
+- `test_whip_charge_leaves_instead_of_attacking` (live070b 39925): main attacks from 26 units.
+- `test_whip_hold_after_long_charge_keeps_off_her`: main attacks after a 0.62 s charge ends.
+- `test_ring_charge_does_not_dash_back_to_her_centre`: hero at 155 units, facing her. Main attacks or closes; new moves away during the charge and does not attack or dash towards her after it.
+- `test_ring_band_is_avoided_until_the_ticks_pass` (live070b 39838 to 39859, hit at 39860): the new step ends at least 40 units from every orb path, recomputed independently in the test. Main walks into the third orb's path (20 units). After 7 s the decision equals a fresh policy's.
+- `test_lasso_charge_sidesteps_instead_of_attacking`: crosses her line, no attack, no dash before 0.7 s, one dash after.
+- `test_other_furies_unchanged_by_tisiphone_state`: fails on main only because the new state attribute is missing. It guards that Meg and Alecto rooms are unaffected.
+
+### Replay check
+`PYTHONPATH=.:tests conda run -n hades python tests/offline_tisiphone_replay.py <main heuristic.py> <main checkout>`, open loop on recorded obs, with a "decision" being a logged action frame:
+- live070b A_Boss03: 616 decisions, 32 hits. In the 1 s before a hit there were 251 decisions; 92 now move away or hold fire where the old policy attacked or did not move away. Attacks in those windows: 26 before, 5 after. By weapon (decisions changed / window decisions): ring 44/100, combo1 18/30, combo2 14/20, combo3 15/20, lasso 33/70, lasso lunge 1/10, side beams 0/70.
+- live070d A_Boss03 (in `live070c.jsonl`): 226 decisions, 12 hits. In the windows 50 of 111 changed. Attacks 17 before, 6 after. By weapon: combo1 17/30, combo2 23/30, combo3 10/10, lasso 9/10, lightning 0/30, side beam 0/10.
+- Megaera and Alecto, identical decisions: A_Boss01 (live070b 556; live070c 237, 339, 711; live070 1065; session058 734, 399, 924; session059 1013, 676, 1001) and A_Boss02 (live070b 351; session058 593, 586, 670; session059 434, 326): 0 differing decisions in every fight.
+
+### Verification
+- `HADES_TEST_RUNTIME=<main checkout>/runtime conda run -n hades python -m pytest -q tests`: 1321 passed, 16 skipped. The skips are all missing local data (live032 Asphodel extract, A_Combat11 and A_Story01 geometry, agent3 log), not this change.
+- `conda run -n hades python -m pyflakes scripts agent`: clean.
+- `git diff --check`: clean.
+
+### Open issues
+- An open-loop replay only shows that decisions change, not that hits are avoided. Whether the hero actually escapes needs a live fight.
+- Over the whole fight the policy attacks less: 60 to 32 in live070b and 26 to 15 in live070d. This is the cost of keeping 520 and 460 units off her through charges and rings. It may slow the kill. Watch the boss bar in the live check.
+- The 0.35 / 0.50 / 0.52 cut-offs and the clockwise sense come from three ring charges and session 070 only. If her facing changes between the last charge sample and the first orb, the lanes will be off. The dense-core radius uses a 40-unit margin, which is an estimate.
+- The lasso dash at 0.75 s is untested live. Its root (0.75 s) is still not an observation.
+- Not done, as scoped: side beams after the lunge (proposal 4, 0 of 80 window decisions changed) and lightning (proposal 5, 0 of 30).
