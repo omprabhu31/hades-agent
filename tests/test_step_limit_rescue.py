@@ -28,7 +28,7 @@ from test_interruption_pause import SpeedBridge, rig  # noqa: F401
 )
 def test_step_limit_rescue(rig, monkeypatch, tmp_path, case, expected_outcome, expected_steps):
     class Bridge(SpeedBridge):
-        latest_obs = SimpleNamespace(frame=1, data={})
+        latest_obs = SimpleNamespace(frame=1, data={}, t=0.0)
         depth = 1
         combat = True
         dead = False

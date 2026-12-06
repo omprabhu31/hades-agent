@@ -49,7 +49,9 @@ def macro_fakes(monkeypatch, tmp_path):
 
     class Bridge:
         path = tmp_path / "bridge.jsonl"
-        latest_obs = SimpleNamespace(frame=0, data={"info": {"heroHealth": 40}})
+
+        def __init__(self):
+            self.latest_obs = SimpleNamespace(frame=0, data={"info": {"heroHealth": 40}}, t=run_agent.time.time())
 
         def policy_obs(self):
             return raw_obs
@@ -73,11 +75,13 @@ def macro_fakes(monkeypatch, tmp_path):
         def ensure_safe(self):
             pass
 
+        check_stop = ensure_safe
+
         def release_all(self):
             pass
 
     class Env:
-        def __init__(self, bridge, _controller, *, window_size, config, input_watchdog):
+        def __init__(self, bridge, _controller, *, window_size, config, input_watchdog, check_observations):
             self.bridge = bridge
             self.obs = np.zeros(OBSERVATION_SIZE, dtype=np.float32)
 
@@ -203,7 +207,8 @@ def test_entering_styx_hub_stops_even_when_room_budget_is_used(tmp_path, macro_f
 
     macro.take_door.side_effect = enter_styx
     monkeypatch.setattr(run_agent, "Macro", lambda *_args: macro)
-    monkeypatch.setattr(run_agent, "time", SimpleNamespace(monotonic=lambda: 0, sleep=lambda _seconds: None))
+    monkeypatch.setattr(run_agent, "time", SimpleNamespace(monotonic=lambda: 0, time=lambda: 0,
+                                                         sleep=lambda _seconds: None))
     assert run_agent.main(["--rooms", "1", "--speed", str(speed), "--no-clips"]) == 0
     run, = (tmp_path / "runs").iterdir()
     milestone, = read_rows(run / "milestones.jsonl")

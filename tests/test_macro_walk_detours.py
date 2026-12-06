@@ -278,7 +278,7 @@ def _run_loop_on(monkeypatch, tmp_path, frames, rec=None, env=None, macro=None, 
         @property
         def latest_obs(self):
             frame, obs = frames[min(state["i"], len(frames) - 1)]
-            return types.SimpleNamespace(frame=frame, data={"obs": obs})
+            return types.SimpleNamespace(frame=frame, data={"obs": obs}, t=ra.time.time())
 
         def policy_obs(self):
             obs = self.latest_obs.data["obs"]
@@ -317,6 +317,8 @@ def _run_loop_on(monkeypatch, tmp_path, frames, rec=None, env=None, macro=None, 
 
         def ensure_safe(self):
             pass
+
+        check_stop = ensure_safe
 
         def apply(self, *a):
             pass

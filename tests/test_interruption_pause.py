@@ -18,6 +18,8 @@ class Clock:
     def monotonic(self):
         return self.now
 
+    time = monotonic
+
     def sleep(self, seconds):
         self.now += seconds
 
@@ -159,7 +161,7 @@ def test_missing_restore_ack_stops_before_resuming(rig):
 def test_combat_resumes_same_record_and_skips_training_callback(
         rig, monkeypatch, tmp_path, ends_during_pause, window_loss, stop_during_pause):
     class Bridge(SpeedBridge):
-        latest_obs = SimpleNamespace(frame=1, data={})
+        latest_obs = SimpleNamespace(frame=1, data={}, t=0.0)
 
         def policy_obs(self):
             combat = not records and not (ends_during_pause and self.speeds == [0.1, 1.0])
@@ -375,7 +377,7 @@ def test_run_recorder_and_cycle_summary_exclude_interrupted_and_input_lost(monke
 
 def test_macro_replans_from_new_screen_after_pause(rig, monkeypatch, tmp_path):
     class Bridge(SpeedBridge):
-        latest_obs = SimpleNamespace(frame=1, data={})
+        latest_obs = SimpleNamespace(frame=1, data={}, t=0.0)
 
         def policy_obs(self):
             screens = ["Dialog"] if not self.speeds else ["Store"]
@@ -413,3 +415,125 @@ def test_macro_replans_from_new_screen_after_pause(rig, monkeypatch, tmp_path):
     events = [json.loads(line) for line in (tmp_path / "inputs.jsonl").read_text().splitlines()]
     assert [event["event"] for event in events] == ["interrupted", "resumed"]
     assert all(event["room"] == "A_Combat01" for event in events)
+
+
+@pytest.mark.parametrize("interruption", ["brief", "resume", "stop", "exit"])
+def test_combat_observation_stall_in_frontmost_game(rig, monkeypatch, tmp_path, interruption):
+    import numpy as np
+
+    from agent.bridge import BridgeMessage
+    from agent.env import CombatConfig, combat
+
+    # The backend never reports a lost window or an unexpected cursor.
+    live_at = 1.8 if interruption == "brief" else 7.0
+    started, records, seeds, focus_times, updates = [], [], [], [], []
+
+    class Bridge(SpeedBridge):
+        message = BridgeMessage("obs", 1, {"obs": {
+            "room": {"name": "A_Combat01", "depth": 1, "combat": True},
+            "hero": {"x": 100, "y": 100},
+        }}, 0.0)
+
+        @property
+        def latest_obs(self):
+            now = rig.clock.now
+            if interruption in ("brief", "resume") and now >= live_at:
+                frame = 2 + int((now - live_at) / 0.05)
+                if frame > self.message.frame:
+                    obs = self.message.data["obs"]
+                    if len(seeds) > 1:
+                        obs = {**obs, "room": {**obs["room"], "combat": False}}
+                    self.message = BridgeMessage("obs", frame, {"obs": obs}, now)
+            return self.message
+
+        def policy_obs(self):
+            return self.latest_obs.data["obs"]
+
+        def command(self, name, *, value, timeout, check_stop=None):
+            self.speeds.append(value)
+            if value == 0.1:
+                deadline = rig.clock.now + timeout
+                while rig.clock.now < deadline and rig.clock.now < live_at:
+                    check_stop()
+                    rig.clock.sleep(0.05)
+                if rig.clock.now < live_at:
+                    raise TimeoutError("no ack while observations are stalled")
+
+    bridge = Bridge()
+    backend = rig.backend
+    backend.retarget = lambda wid: None
+
+    def focus_game(*, force=False, check_stop=None):
+        if force:
+            check_stop()
+            focus_times.append(rig.clock.now)
+            assert bridge.latest_obs.frame > 1
+            assert [event for event in backend.events if event[0].startswith("key_")] == [
+                ("key_down", 0x02), ("key_up", 0x02)]
+        return 1, backend.bounds
+
+    class Recorder:
+        dir = tmp_path
+
+        def start_episode(self, index):
+            started.append(index)
+
+        def end_episode(self, record):
+            records.append(record)
+
+        def __getattr__(self, name):
+            return lambda *args: None
+
+    def running_game_pids():
+        return ([] if records or (interruption == "exit" and rig.clock.now >= 3.5) else [1])
+
+    sleep = rig.clock.sleep
+
+    def advance(seconds):
+        sleep(seconds)
+        if interruption == "stop" and rig.clock.now >= 3.5:
+            rig.stop.touch()
+
+    monkeypatch.setattr(rig.clock, "sleep", advance)
+    monkeypatch.setattr(combat, "time", rig.clock)
+    monkeypatch.setattr(run_agent, "Controller", lambda _: rig.controller)
+    monkeypatch.setattr(run_agent, "QuartzBackend", lambda _: backend)
+    monkeypatch.setattr(run_agent, "focus_game", focus_game)
+    monkeypatch.setattr(run_agent, "running_game_pids", running_game_pids)
+    monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(new_visit=lambda: None))
+    monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
+    vars(rig.args).update(max_minutes=1, max_episodes=0, rooms=1, seed=0, max_pause_minutes=0.2)
+
+    def episode_fn(env, obs, initial, after_step):
+        seeds.append((env.np_random_seed, initial["retry_room"]))
+        _, reward, _, _, info = env.step(np.array([1, 0, 0]))
+        after_step(info)
+        return info, reward, 1
+
+    def run():
+        cfg = CombatConfig(game_speed=1.0, navigate=False)
+        return run_agent._loop(rig.args, bridge, Recorder(), cfg, episode_fn, lambda *a: updates.append(a))
+
+    if interruption == "stop":
+        with pytest.raises(InputStopped, match="Stop file present"):
+            run()
+    elif interruption == "exit":
+        with pytest.raises(run_agent.PauseStopped, match="Hades exited"):
+            run()
+    else:
+        assert run() == 0
+
+    assert started == [1]
+    assert len(records) == 1 and records[0]["interrupted"]
+    assert records[0]["episode"] == 1
+    assert updates == []
+    if interruption in ("brief", "resume"):
+        assert seeds == [(1, False), (1, True)]
+        assert len(focus_times) == 1 and focus_times[0] >= live_at
+        assert records[0]["outcome"] == "cleared"
+        assert bridge.speeds == [1.0, 0.1, 1.0]
+    else:
+        assert seeds == [(1, False)]
+        assert not focus_times
+        assert records[0]["outcome"] == "interrupted"
+        assert bridge.speeds == [1.0, 0.1]

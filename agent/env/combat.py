@@ -328,6 +328,7 @@ class HadesCombatEnv(gym.Env):
         window_size: tuple[float, float] = (1920, 1080),
         config: CombatConfig | None = None,
         input_watchdog: CombatInputWatchdog | None = None,
+        check_observations: Callable[[BridgeMessage | None], None] | None = None,
     ) -> None:
         if len(window_size) != 2 or any(not math.isfinite(side) or side <= 0 for side in window_size):
             raise ValueError("Window dimensions must be positive and finite")
@@ -336,6 +337,7 @@ class HadesCombatEnv(gym.Env):
         self.window_size = window_size
         self.config = config or CombatConfig()
         self.input_watchdog = input_watchdog
+        self._check_observations = check_observations
         self.action_space = gym.spaces.MultiDiscrete([len(MOVEMENTS), len(BUTTONS), AIM_SECTORS])
         self.observation_space = gym.spaces.Box(-1.0, 1.0, (OBSERVATION_SIZE,), np.float32)
         self._snapshot: _Snapshot | None = None
@@ -424,6 +426,8 @@ class HadesCombatEnv(gym.Env):
 
     def _latest_snapshot(self) -> _Snapshot | None:
         message = self.bridge.latest_obs
+        if self._check_observations is not None:
+            self._check_observations(message)
         if message is None or message.frame is None:
             return None
         visible = self.bridge.policy_obs()
@@ -469,7 +473,10 @@ class HadesCombatEnv(gym.Env):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("No time left to set game speed")
-            self.bridge.command("speed", timeout=remaining, value=speed)
+            options = {}
+            if self._check_observations is not None:
+                options["check_stop"] = lambda: self._check_observations(self.bridge.latest_obs)
+            self.bridge.command("speed", timeout=remaining, value=speed, **options)
             self._speed_set = True
             snapshot = self._await_snapshot(active, deadline, held=False)
         if snapshot is None:
