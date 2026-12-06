@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: offline batch. 069 merged (080c6ca), 070 merged (2318aee). 068 at 8602993 (fix/068-test-cutoff) under review (Grok, Antigravity). 071 at adbaae1 (fix/071-spawn-telegraphs): Antigravity CHANGES REQUESTED, Grok pending; then round 3 (drop camera inset, Brimstone burrow as a spawn row, escape-heading fix). Game closed. Nothing pushed since 541a853; push and live runs need the user's go-ahead.
+Status: offline batch. 069 merged (080c6ca), 070 merged (2318aee). 068 at 8602993 (fix/068-test-cutoff) under review (Grok, Antigravity). 071 round 3 (Codex) on fix/071-spawn-telegraphs after Antigravity and Grok asked for changes at adbaae1. Game closed. Nothing pushed since 541a853; push and live runs need the user's go-ahead.
 Owner: Grok (fallback lead)
 
 ## Goal
