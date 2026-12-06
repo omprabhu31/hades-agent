@@ -62,9 +62,13 @@ SHOP_ENTRY_WALK_S = 5.25
 WARE_DETAIL_RADIUS = 100
 WARE_PROMPT_GOAL = 97
 WARE_APPROACH_RADIUS = 40
-# Pickups that block the exit get more tries, but not unlimited ones: live
-# 2026-11-27 (A_Combat08A) one unreachable item held a run for 13 minutes.
-MAX_BLOCKING_PICKUP_TRIES = 6
+PICKUP_WALK_RADIUS = 60
+# BaseLoot's use distance is 140 (Gameplay.sjson). Leave room for the
+# waypoint tolerance and use eight distinct poses after a refused approach.
+BLOCKING_PICKUP_USE_DISTANCE = 140
+BLOCKING_PICKUP_RING_RADIUS = 100
+BLOCKING_PICKUP_RING_POINTS = 8
+MAX_BLOCKING_PICKUP_TRIES = 1 + BLOCKING_PICKUP_RING_POINTS
 DOOR_DASHES = 3  # take_door: dashes towards a door the walk cannot reach
 MAX_REPLANS = 8  # walk_planned: links dropped and paths re-planned per call
 TRAIL_STRETCH = 3.0  # walk_planned: a trail may be this many times the straight distance...
@@ -1296,13 +1300,66 @@ class Macro:
             self.walk_to(*target, radius=WARE_APPROACH_RADIUS, timeout=min(0.6, left),
                          until=lambda frame: until(frame) or on_floor(frame))
 
+    @staticmethod
+    def _pickup_at(obs, pickup):
+        pickup_id = pickup.get("id")
+        rows = obs.get("pickups") or ()
+        if pickup_id is None:
+            return pickup if pickup in rows else None
+        return next((p for p in rows if p.get("id") == pickup_id), None)
+
+    def _press_pickup(self, pickup, visit, *, ware=False):
+        """Confirm the target disappeared on a newer frame of this visit."""
+        if pickup.get("blocking"):
+            self._settle_after_walk()
+        current, frame, _, _ = self._snapshot()
+        room = current.get("room") or {}
+        row = self._pickup_at(current, pickup)
+        if (self._geometry_visit(current) != visit or current.get("screen") == "LoadScreen"
+                or room.get("combat") or (current.get("hero") or {}).get("dead")
+                or current.get("screens") or current.get("boonMenu") or row is None):
+            return current, False
+        if pickup.get("blocking"):
+            here = self._obs_xy(current)
+            if None in here or math.dist(here, (row["x"], row["y"])) > BLOCKING_PICKUP_USE_DISTANCE:
+                return current, False
+        if ware:
+            self._pressed_ware = True
+        self.interact()
+        _wait(0.8)
+        current, after, _, _ = self._snapshot()
+        confirmed = ((frame is None or (after is not None and after > frame))
+                     and self._geometry_visit(current) == visit and current.get("screen") != "LoadScreen"
+                     and not (current.get("hero") or {}).get("dead")
+                     and isinstance(current.get("pickups"), list) and self._pickup_at(current, pickup) is None)
+        return current, confirmed
+
+    def _walk_to_blocking_pickup(self, pickup, key, attempt, here):
+        target = pickup["x"], pickup["y"]
+        if attempt == 1:
+            return self.walk_with_detours(*target, radius=PICKUP_WALK_RADIUS, timeout=10,
+                                          deadline=time.monotonic() + 25)
+        if None in here:
+            return False
+        # In live069 the hero was already 41 units away when every press
+        # failed. Retrying the same radius returned without moving. Try
+        # separate sides of the reward while keeping the walk guards active.
+        rings = self.__dict__.setdefault("_pickup_rings", {})
+        if key not in rings:
+            rings[key] = ring_points(0, 0, here[0] - target[0], here[1] - target[1],
+                                     radius=BLOCKING_PICKUP_RING_RADIUS, count=BLOCKING_PICKUP_RING_POINTS)
+        dx, dy = rings[key][attempt - 2]
+        return self.walk_with_detours(target[0] + dx, target[1] + dy, radius=20, timeout=3,
+                                      deadline=time.monotonic() + 3)
+
     def collect_pickups(self) -> int:
-        """Approach shop candidates within a separate budget before leaving."""
+        """Count confirmed pickups, with a separate budget for shop wares."""
         n = 0
         self._nonware_seconds = 0.0
         self._pressed_ware = False
         obs = self.obs()
         room = (obs.get("room") or {}).get("name")
+        visit = self._geometry_visit(obs)
         tries = self.__dict__.setdefault("_pickup_tries", {})
         pressed = self.__dict__.setdefault("_ware_presses", {})
         skipped = self.__dict__.setdefault("_ware_skipped", set())
@@ -1326,6 +1383,9 @@ class Macro:
             here = self._obs_xy(current)
             p = min(rows, key=lambda pickup: priority(pickup, here))
             rows.remove(p)
+            p = self._pickup_at(current, p)
+            if p is None:
+                continue
             key = (room, p.get("id"))
             if is_ware(p, obs):
                 deadline = self.__dict__.setdefault("_shop_deadline", time.monotonic() + SHOP_VISIT_S)
@@ -1337,7 +1397,6 @@ class Macro:
                                     and math.dist(here, (p["x"], p["y"])) > 1200)
                 walk_budget = SHOP_ENTRY_WALK_S if far_from_counter else WARE_WALK_S
                 walk_deadline = min(deadline, time.monotonic() + walk_budget)
-                visit = self._geometry_visit(obs)
                 if modern:
                     target = p["x"], p["y"]
 
@@ -1406,19 +1465,23 @@ class Macro:
                 if deadline - time.monotonic() < 0.9:
                     continue
                 pressed[key] = pressed.get(key, 0) + 1
-                self._pressed_ware = True
-                self.interact()
-                _wait(0.8)
-                return n + 1  # choose the next ware with fresh HP and Obols
+                _, confirmed = self._press_pickup(ware, visit, ware=True)
+                return n + int(confirmed)  # choose the next ware with fresh HP and Obols
             tries[key] = tries.get(key, 0) + 1
             ordinary_started = time.monotonic()
             try:
-                if self.walk_with_detours(p["x"], p["y"], radius=60, timeout=10):
-                    self.interact()
-                    n += 1
-                    _wait(0.8)
-                    if self.obs().get("screens"):
-                        break
+                if p.get("blocking"):
+                    arrived = self._walk_to_blocking_pickup(p, key, tries[key], here)
+                else:
+                    arrived = self.walk_with_detours(p["x"], p["y"], radius=PICKUP_WALK_RADIUS, timeout=10)
+                if arrived:
+                    current, confirmed = self._press_pickup(p, visit)
+                    n += int(confirmed)
+                else:
+                    current = self.obs()
+                if (self._geometry_visit(current) != visit or current.get("screens") or current.get("boonMenu")
+                        or (current.get("hero") or {}).get("dead")):
+                    break
             finally:
                 spent = time.monotonic() - ordinary_started
                 self._nonware_seconds += spent
@@ -1821,6 +1884,7 @@ class Macro:
         # was never collected after a few escapes; live 2026-11-28 the room
         # watchdog then ended PPO cycle 2 in RoomOpening.
         self._pickup_tries = {}
+        self._pickup_rings = {}
         self.__dict__.pop("_shop_deadline", None)
         self._ware_skipped = set()
         self._shop_counter = None
