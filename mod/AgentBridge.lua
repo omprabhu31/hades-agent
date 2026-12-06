@@ -1128,7 +1128,9 @@ end
 local WindupNames, IdleAnimations, AttackGraphics, PoseOwners = windupNames()
 local WindupPriority = { "warning", "fx", "pose" }
 -- CharacterAnim_EnemiesBosses_Furies.sjson declares this chain and Loop = true.
--- The macOS animation data API does not reliably return a boolean for Loop.
+-- The macOS animation data API does not reliably return a boolean for Loop,
+-- so this pair is trusted even when the native read says false (counted as
+-- loopFallback without loopReadFailed).
 local KnownWindupLoops = { AlectoRageBuild_Start = "AlectoRageBuild_Loop" }
 
 local function countWindup(stage)
