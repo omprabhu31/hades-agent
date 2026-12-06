@@ -411,3 +411,28 @@ def test_replay_does_not_swap_overlapping_launches():
     from offline_tisiphone_replay import FRAME_SECONDS, recorded_ticks
     rows = _ledger([(100, [0.1, 0.07]), (103, [0.1 + 3 * FRAME_SECONDS - 0.02, 0.07 + 3 * FRAME_SECONDS - 0.02])])
     assert len(recorded_ticks(rows)) == 2
+
+
+_PLANNER_LOAD = planner.load  # before fixed_geometry replaces it
+
+
+def test_a_map_refused_route_heading_takes_a_verified_one(monkeypatch):
+    # live070b 40052 (Grok review of 751d5cb): the walls are scored with the
+    # hero outside every band, and the route's heading 6 is refused by the
+    # guard's map check, not by the walls. Heading 5 is clear of the map and
+    # the beams; the guard used to hold instead. Replays the recorded fight
+    # on the room map, so it needs the local run logs.
+    import os
+    from pathlib import Path
+    import offline_tisiphone_replay as replay
+
+    runtime = Path(os.environ.get("HADES_TEST_RUNTIME", planner.GEOMETRY_DIR.parent))
+    log = runtime / "logs" / "live070b.jsonl"
+    inputs = [runtime.parent / "runs" / run / "inputs.jsonl" for run in replay.LOGS[0][1]]
+    if not log.exists() or not all(path.exists() for path in inputs):
+        pytest.skip("needs the session 070 logs")
+    monkeypatch.setattr(planner, "load", lambda room: _PLANNER_LOAD(room, runtime / "geometry"))
+    frames = replay.trim(next(replay.fights(log, "A_Boss03")))
+    actions = [pair for pair in replay.live_actions(inputs, frames) if pair[0]["f"] <= 40052]
+    decisions = replay.replay(HeuristicPolicy, actions)
+    assert decisions[40052][0] != 0

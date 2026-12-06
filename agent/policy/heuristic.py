@@ -2906,13 +2906,17 @@ class HeuristicPolicy:
                     if walk_clear(choice):
                         self.reflex_movement = self._ranged_walk = True
                         return choice, IDLE, preferred_aim
-            if (move and button != DASH and move not in moves and not terrain_unknown
-                    and any(isinstance(zone, _SideBeamWalls) for zone in threats)):
-                # The route's heading failed to move the hero before, not
-                # because of a threat: take the nearest heading the guard
-                # verifies rather than hold (review of 67db0b0, live070b 40224).
-                # Only with Tisiphone's side-beam walls, so that the other
-                # rooms' decisions are unchanged.
+            walls = [zone for zone in threats if isinstance(zone, _SideBeamWalls)]
+            if (move and button != DASH and walls and not terrain_unknown
+                    and (move not in moves
+                         or all(zone.clearance(position, endpoint(move, walk_guard)) >= 1
+                                for zone in walls))):
+                # The route's heading is refused, but not by the walls: it
+                # failed to move the hero before (review of 67db0b0, live070b
+                # 40224) or the map rejects it (review of 751d5cb, 40052).
+                # Take the nearest heading the guard verifies rather than
+                # hold. Only with Tisiphone's side-beam walls, so that the
+                # other rooms' decisions are unchanged.
                 for offset in (1, -1, 2, -2):
                     choice = (move - 1 + offset) % AIM_SECTORS + 1
                     if walk_clear(choice):
