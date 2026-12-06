@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: no game running (session 070 ended 16:31 UTC; mod uninstalled; Profile1 verified). Main has 072, 073, 074 merged; origin at 58fd395 until the user approves a push. Next: offline analysis of live070b-d (068-074 checks, combat timeouts, slow B_Combat05 decisions) and a handoff for observation stalls with Hades frontmost (permission dialogs) to pause instead of truncating. Launch the game detached (own session); never TaskStop a monitor while the game runs.
+Status: no game running (session 070 ended 16:31 UTC; mod uninstalled; Profile1 verified). Main has 072-076 merged (075 at 76f694d); origin behind until the user approves a push. Next: a live session (user's go-ahead) to check 074, 075 and 076 (Alecto checklist in the 076 Report); offline: cast hit rate (61%), the refused door press in live070d A_Combat03. Launch the game detached (own session); never TaskStop a monitor while the game runs; no pytest during live runs.
 Owner: Grok (fallback lead)
 
 ## Goal

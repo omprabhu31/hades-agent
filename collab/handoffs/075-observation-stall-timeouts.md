@@ -1,5 +1,5 @@
 # 075: Combat timeouts and observation stalls (permission dialog, live070d)
-Status: OPEN
+Status: DONE (merged 76f694d; Antigravity and Grok APPROVE at a4e4133). Needs live confirmation: a Death Defiance revive must not pause or time out; a real freeze must still pause.
 Owner: Codex
 
 ## Goal
