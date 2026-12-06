@@ -33,3 +33,11 @@ Against Tisiphone (`Harpy3`, A_Boss03) the hero stops attacking through her draw
 
 ## Report
 (owner fills in)
+
+### Round 2 (lead, after review of 06806e5)
+Grok APPROVE: the age bands match both fights; she is still attacked, though more slowly; the ring geometry matches the scripts. Antigravity CHANGES REQUESTED. It found no correctness, visible-information or safety defects, but three rules are not load-bearing: mutating each leaves every test passing. Round 2 (tests; code only if a test exposes a bug):
+- P2: `_TISIPHONE_COMBO2_HOLD` (the 0.8 s disc after a charge that ended below 0.35 s) is untested. Add a post-charge case: within 0.8 s the hero keeps off her and does not attack.
+- P2: ring expiry is untested. Mutating `_TISIPHONE_RING_RANGE = 1e9` (never clears `_tisiphone_ring`) passes. Assert the ring state clears after the window, and that behaviour then equals a fresh policy.
+- P2: the urgent `tisiphone_dash` flag is never required. Add a case where only a dash escapes in time: a walk step would leave the hero inside the orb path or the whip disc.
+- P3 (Antigravity, optional): the whip-hold cancellation on a later non-charge pose, and ring retention when `boss is None` mid-room.
+- P3 (Grok, note only): the replay script covers live070b and live070c only. Correct the Report if it implies session058, session059 or live070 were replayed.
