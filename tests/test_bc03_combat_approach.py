@@ -701,19 +701,15 @@ def test_live068_visit_budget_cutoff_mid_search_records_no_failure(live068_bank,
 
     def recorded_search(start, target, radius, zones, budget, **options):
         escalation = options.get("split_crossing", False)
-        if escalation:
-            for _ in range(5):
-                yield planner.SEARCH_PENDING
         for legs in search(start, target, radius, zones, budget, **options):
             if escalation and legs is not planner.SEARCH_PENDING and legs:
                 handed_over.append(legs)
             yield legs
 
     monkeypatch.setattr(grid, "combat_search", recorded_search)
-    # Leave the ordinary allowance room to finish the handed-over frontier.
-    monkeypatch.setattr(navigation, "MAX_ISLAND_SEARCH_SLICES", 1000)
-    # Positions stay fixed, so walk pulses must not read as wall stalls here.
-    policy = UnstickPolicy(HeuristicPolicy(infer_stalls=False))
+    # Production defaults: the real planner reaches the cutoff mid-search and
+    # the ordinary allowance (64 slices) finishes the same frontier.
+    policy = UnstickPolicy(HeuristicPolicy())
     policy.configure_bank_pulses(bank_pulse_reach(1.0))
     approach = policy.base._combat_approach
     policy.act(obs)  # binds the visit, so the seeded spend is not cleared
