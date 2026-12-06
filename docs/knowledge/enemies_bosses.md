@@ -188,7 +188,7 @@ the charge samples. The walk checks are sized to 540 units/s times the
 lower median of the last five decision lengths in the room. If Meg is
 missing from one observation, the shots already fired keep their lanes.
 
-Alecto (`Harpy2`, 4600 HP, enrage multiplies her waits by 0.65) and Tisiphone (`Harpy3`, 5200 HP, speed 850, lasso reach about 1100 into a lunge) use the same stage machine with their own weapons. Build them after Megaera is consistent. Their Extreme Measures HP (4900 and 5600) is not Heat 0.
+Alecto (`Harpy2`, 4600 HP, enrage multiplies her waits by 0.65) and Tisiphone (`Harpy3`, 5200 HP, speed 850, lasso reach about 1100 into a lunge) use the same stage machine with their own weapons. Build them after Megaera is consistent. Their Extreme Measures HP (4900 and 5600) is not Heat 0. What the session 070 deaths actually took is in the Tisiphone section below.
 
 #### Alecto rage blasts and chase lightning
 
@@ -249,6 +249,23 @@ and keeps the exported decals in the diagnostic log. See the
 [lightning warning checks](lightning_warnings.md#live-check). The saw
 departure guard uses its charge pose. Its
 subsequent homing path needs on-screen projectile positions.
+
+#### Tisiphone, session 070
+
+`Harpy3` opens with `HarpyWhipLasso` and `HarpyWhipCombo1`, and the first stage also rolls `HarpyLightningLine` or `HarpySlowBeam360` (`Scripts/EnemyData.lua:15276`, `:15293`). The 0.66 and 0.33 thresholds are later transitions, including the arena shrink. Heat 0 damage on the hits below matched the projectile values with no mitigation.
+
+In live070b (sword, 96/150, one Death Defiance) the raw ledger was 174, of which 171 removed HP. The ring (`HarpySlowBeam360`, 4 a hit) was 40 of that and the killing hit, two orbs at 61.7 game seconds that took the last 6 HP. The whip chain was 72, the lunge's side beams (`HarpyLungeSurgeBeam`, projectile `HarpyBeamTisiphone`) 28 and the blow that spent the Death Defiance, the lasso 21, and the lunge body 13. Lightning circles were published five times and hit nothing. Boss bar ended at 0.43.
+
+In live070d (sword, entered on 7/175) the raw ledger was 105, of which 95 removed HP. The first circle (`HarpyLightningLine`, 9) spent the Death Defiance. After the 88 HP revive the whip chain was 71 and `HarpyWhipCombo3` (11, radius 450) was the killing hit at 21.7 game seconds. One lasso and one side beam added 7. Boss bar ended at 0.67. This was not a full-HP fight.
+
+Cues, from the observation log:
+
+- `TisiphoneWhipLassoCharge` is drawn (`CharacterAnim_EnemiesBosses_Furies.sjson:2605`) and was in `obs` for the whole 1.0 s before every lasso hit. The heuristic has no case for it, and the agent stood and attacked. The hitbox graphic is `null`. The 0.75 s root plays `ZagreusStun` and is not an observation field. In the 0.75 s after each live070b lasso the hero moved 8 to 36 units.
+- `Fury3BeamCharge` is drawn (`:1223`) and was in `obs` through every combo opener (still showing after 0.55 s, ages up to about 0.8 s). It is also the ring's 0.5 s charge, and those charges disappeared by age 0.50. The heuristic only special-cases Meg's `FuryBeamCharge`, so it ignored both. Ring hits then arrived 1.1 to 2.1 s after the pose ended, with no wind-up in `obs`. The green orbs are on screen. Their positions are only in the logging-only shot list.
+- `Fury3LungeCharge` is drawn (`:670`) and is already a generic 1200-reach dodge. It was in `obs` before the side-beam hits and the one 13-damage lunge, and the agent did move. The side beams are the drawn `FuryBeamEmitterTisiphone` projectiles fired with the lunge, not the lunge box.
+- `HarpyLightningLine` has no pre-attack pose (`Scripts/WeaponData.lua:6688`). The decal `FuryHellfirePreviewDecalDarkTisiphone` is drawn. Each of the three live070d hits had a logging-only `HarpyLightningTisiphone` row at age 0.70 to 0.75 s inside the 300 by 150 damage ellipse. That list is not in `obs`. There is no lightning case in the heuristic.
+
+A weapon-total scan of the other heuristic logs (sessions 058, 059 and 069) has the same sources. The ring is the usual largest, and lightning is the largest in two 059 deaths. Those fights were not joined to inputs. Cardinal lightning and the support sisters did not appear in the two session 070 fights.
 
 ### Bone Hydra
 
