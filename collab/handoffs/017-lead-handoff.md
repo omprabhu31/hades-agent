@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: offline batch. Merged: 069 (080c6ca), 070 (2318aee), 068 follow-up (41f1f46). 071 at c14dedc (fix/071-spawn-telegraphs, round 5) under review (Grok, Antigravity). Game closed. Nothing pushed since 541a853; push and live runs need the user's go-ahead.
+Status: offline batch complete. Merged on main (not pushed; origin at 541a853): 069 (080c6ca), 070 (2318aee), 068 follow-up (41f1f46), 071 (413d21e). Next: push and a live run (both need the user's go-ahead) to check 068/069/070/071 live; checklists in each handoff. Game closed.
 Owner: Grok (fallback lead)
 
 ## Goal

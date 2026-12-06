@@ -1,5 +1,5 @@
 # 071: Wasted attacks and casts before a wave spawns
-Status: DONE (pending review and a live check)
+Status: DONE (merged 413d21e; live check pending)
 Owner: Claude subagent (Opus 5.5, medium), standing in for Codex
 
 ## Goal
@@ -105,3 +105,9 @@ Next live session, line up footage with `obs.spawns` and `obs.enemies` during a 
 - `python -m pytest -q --tb=short tests/test_spawn_circles.py -k live_lob` produced `3 failed, 18 deselected` on `8fe923f` and `3 passed, 18 deselected` with the fix. The expected moves are south-east (8) after the new circle veto, east (1) after the circle disappears, and south-west (6) in a synthetic input-time pose where the live lob rules out south-east. The episode tests check that the ranged predicate is forwarded and cleared on exit.
 - The full runtime-backed `python -m pytest -q tests` suite produced `1227 passed, 16 skipped`. `python -m pyflakes scripts agent` and `git diff --check` were clean.
 - Verification used offline fixtures. The game and mod were untouched. The optional immediate-hazard exit from Round 4 remains open, and the next live session remains with the lead.
+
+### Lead notes (2026-12-06)
+
+- Merged 413d21e after five rounds. Final: Antigravity APPROVE and Grok APPROVE at c14dedc. Main after merge: 1,285 passed / 10 skipped / 1 xfailed.
+- Lead decision (round 3): no camera inset, because the mod has no camera reading and obs.enemies is not camera-gated; spawn rows still require a drawn recognised rune or the visible Brimstone burrow.
+- Follow-ups (P3, not blocking): a vetoed heading picks the closest to intent even when its chord dips nearer a circle than another safe heading (Grok); the input-time predicate ignores `_failed_moves` for one pulse (Grok); every hazard exit reducing circle clearance still holds (Antigravity).
