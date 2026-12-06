@@ -1,5 +1,5 @@
 # 082: Rotate boats by earlier misses (073 P3)
-Status: OPEN
+Status: DONE (merged; Antigravity and Claude APPROVE at acf4acf). P3 open: a less-missed boat with a magma walk now beats a dry route to a missed boat (watch health in the first live boat room); no boat-specific refusal or stall test. Needs live confirmation.
 Owner: Grok
 
 ## Goal
