@@ -465,6 +465,10 @@ class CombatApproach:
         return (self._island_hold_counts.get(enemy_key, 0) >= MAX_ISLAND_SEARCH_SLICES
                 or self._island_search_slices >= MAX_VISIT_ISLAND_SEARCH_SLICES)
 
+    def island_target_capped(self, enemy_key) -> bool:
+        """Whether this target has spent its own search slices (not the visit's)."""
+        return self._island_hold_counts.get(enemy_key, 0) >= MAX_ISLAND_SEARCH_SLICES
+
     def _escalation_allowed(self, enemy_key) -> bool:
         return (self._escalation_spent.get(enemy_key, 0) < MAX_TARGET_ESCALATION_SLICES
                 and sum(self._escalation_spent.values()) < MAX_VISIT_ESCALATION_SLICES)

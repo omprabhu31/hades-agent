@@ -286,6 +286,27 @@ def test_crush_shot_still_crosses_when_a_near_bank_is_reachable(monkeypatch):
     assert math.dist((12.5, 12.5), (enemy_x, 12.5)) > HeuristicPolicy().config.crush_cast_max
 
 
+def test_crush_shot_does_not_fire_far_at_a_fresh_target_after_the_visit_cap(monkeypatch):
+    """Codex review of 4378fdb: the visit-wide search cap is not a failure for
+    a target whose own search never ran, so the 550 fallback must not fire."""
+    grid = island_grid(width=130)
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    enemy_x = 12.5 + 500
+    obs = _crush_obs(12.5, enemy_x)
+    policy = HeuristicPolicy()
+    policy.act(obs)  # sets the lava view and the visible cast reach
+    approach = policy._combat_approach
+    approach._island_search_slices = navigation.MAX_VISIT_ISLAND_SEARCH_SLICES
+    approach._island_hold_counts.clear()
+    approach._island_failures.clear()
+    enemy = obs["enemies"][0]
+    target = (500.0, None, None, enemy)
+    assert not policy._crush_cast_after_failed_bank(obs, (12.5, 12.5), target, [target], [], 0)
+    # Once this target's own search has spent its slices, the fallback may fire.
+    approach._island_hold_counts[(enemy.get("id"), enemy.get("name"))] = navigation.MAX_ISLAND_SEARCH_SLICES
+    assert policy._crush_cast_after_failed_bank(obs, (12.5, 12.5), target, [target], [], 0)
+
+
 def test_bc05_does_not_clear_urns_through_a_fuse(bc05):
     _, obs = bc05
     hero = obs["hero"]

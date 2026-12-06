@@ -56,3 +56,6 @@ P3. The 11 hits in 70 casts from 440 up are 9 hits in 48 casts from 440 to 550, 
 `test_crush_shot_casts_when_no_near_bank_is_reachable` failed before this change and passes after. `test_bc05_crush_shot_casts_from_the_closer_bank`, `test_crush_shot_still_crosses_when_a_near_bank_is_reachable` and `test_crush_shot_stops_at_the_blast_the_trait_aims_for` passed before and after.
 
 Verification: `HADES_TEST_RUNTIME` pointed at the main checkout's `runtime`. `pytest -q tests` gave 1285 passed, 16 skipped. `pyflakes scripts agent` and `git diff --check` were clean.
+
+### Round 3 (lead, after review of 4378fdb)
+- Codex CHANGES REQUESTED, P2: `island_search_capped(key)` is also true once the visit-wide search budget is spent, so the 550 fallback could fire at a target whose own search never ran. Fixed: the fallback now needs that target's own slice cap (`CombatApproach.island_target_capped`, new) or a recorded failure for it. `test_crush_shot_does_not_fire_far_at_a_fresh_target_after_the_visit_cap` fails on 4378fdb and passes after.

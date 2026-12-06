@@ -3271,7 +3271,9 @@ class HeuristicPolicy:
         mapped = frozenset(planner.transform_zones(zones, view.mirror))
         reach = max(config.attack_range, self._cast_reach)
         approach = self._combat_approach
-        exhausted = approach.island_search_capped(key) or approach.island_failed_at(
+        # The target's own search must have run: the visit-wide cap alone
+        # says nothing about this target's banks (Codex review of 4378fdb).
+        exhausted = approach.island_target_capped(key) or approach.island_failed_at(
             planner.transform(position, view.mirror),
             planner.transform(unit_position(enemy), view.mirror),
             key, reach, mapped)
