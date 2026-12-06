@@ -33,7 +33,7 @@ The drop is Crush Shot, not the room mix. `AphroditeRangedTrait` was equipped fo
 
 Crush Shot is `AphroditeProjectile`: straight, range 200, blast radius 200, launched 25 degrees off the aim. The trait sets `AutoLockRange` to 440. The policy was still willing to cast out to 550. Below 440, Crush Shot hit 51/70. From 440 up it hit 11/70, and those 59 misses are the bulk of the 97. Of that far band, 440 to 550 was 9 hits in 48 casts, and from 550 up was 2 of 22. The base stone did not fall off with distance (13/14 in the 500-550 bin).
 
-Fix: while the visible trait tray lists `AphroditeRangedTrait`, the cast band ends at 440 instead of 550, including the island and stall paths. The hero walks in rather than spending the stone. `tests/test_policy_heuristic.py::test_crush_shot_stops_at_the_blast_the_trait_aims_for` failed before the change (a cast at 441) and passes after. The base stone still casts at 441.
+Fix: while the visible trait tray lists `AphroditeRangedTrait`, the cast band ends at 440 instead of 550, including the island and stall paths, whenever a bank inside 440 can still be reached. The hero walks in rather than spending the stone. `tests/test_policy_heuristic.py::test_crush_shot_stops_at_the_blast_the_trait_aims_for` failed before the change (a cast at 441) and passes after. The base stone still casts at 441. Round 2, below, spends the stone out to 550 only after the island search has failed to find that nearer bank.
 
 Not changed, and not established as our bug: the 19 Crush Shot misses below 440 (the 25 degree offset is a plausible remainder and was not isolated); 10 base-stone misses (84% here, 96% in live070b, too few to pin on a rule); 8 Ares misses. Ares also left 34 `AresProjectile` hits with no fire id. The blade's fuse is 4 s and the ledger keeps 2 s, so some of those 8 may have landed after the link expired. Which ones is not determined. The faced enemy is inferred from the hero's angle, not from the action, so a few of the "from 440 up" shots may have been meant for someone nearer.
 
@@ -43,3 +43,16 @@ Verification: `HADES_TEST_RUNTIME` pointed at the main checkout's `runtime`. `py
 Antigravity APPROVE. Codex CHANGES REQUESTED. Codex independently reproduced 154 hits and 97 misses, and the per-trait counts.
 - P2 (Codex): the hard 440 cap can remove the only attack across magma. On the synthetic island grid from `tests/test_asphodel_crossings.py`, widened to 400 units, with one stationary SpreadShotUnit 487.5 units away and Crush Shot equipped, the parent cast on decision 1. The patch spent 1,800 decisions without a cast, attack or dash, and never got closer than 483.3 units. Required: keep 440 as the normal cap, plus a bounded, guarded fallback that casts out to the old 550 once closer approaches and crossings are exhausted (for example, the island search for that target is capped or failed and no bank pose within 440 is reachable). Regression tests for both layouts: the widened island casts within a bounded number of decisions, and the recorded B_Combat05 fixture still casts from a closer bank position (Codex saw 423.8 units on decision 31).
 - P3 (Codex): add the 440 to 550 band to the Report: 9 hits in 48 casts, plus 2 of 22 from 550 up.
+
+### Round 2 report
+P2. The 440 cap still applies on open ground and while a closer bank is reachable. Once the island search for that target has failed or spent its allowance, and the line is clear of walls and fuses, Crush Shot is fired from a standstill out to 550.
+
+On `island_grid` widened to 400, one stationary SpreadShotUnit 487.5 away, the search fails on decision 1: the near bank is beyond 440, and a 300 dash cannot cross 400 of magma. Before this change the hero was still on that island, without a cast, attack or dash, after 32 decisions. After it, decision 1 is a stationary cast at 487.5, still west of the lava. A 130-wide channel with the enemy 500 away still dashes on decision 1, so a crossing that can reach a nearer bank is not replaced by the long shot.
+
+The recorded B_Combat05 observation (frame 130661) with Crush Shot added still walks through the 440 to 550 band without casting, then casts from a bank inside 440. That regression passed before the change as well. Codex's 423.8 units on decision 31 used their own step; this harness uses the same 50-unit steps as `test_bc05_can_clear_urns_and_walk_to_cast_range`.
+
+P3. The 11 hits in 70 casts from 440 up are 9 hits in 48 casts from 440 to 550, and 2 of 22 from 550 up. That split is in the distance paragraph above.
+
+`test_crush_shot_casts_when_no_near_bank_is_reachable` failed before this change and passes after. `test_bc05_crush_shot_casts_from_the_closer_bank`, `test_crush_shot_still_crosses_when_a_near_bank_is_reachable` and `test_crush_shot_stops_at_the_blast_the_trait_aims_for` passed before and after.
+
+Verification: `HADES_TEST_RUNTIME` pointed at the main checkout's `runtime`. `pytest -q tests` gave 1285 passed, 16 skipped. `pyflakes scripts agent` and `git diff --check` were clean.

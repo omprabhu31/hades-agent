@@ -258,8 +258,11 @@ class HeuristicConfig:
     # Crush Shot (AphroditeRangedTrait) swaps in AphroditeProjectile: a straight
     # shot with range 200 and a blast radius of 200, launched 25 degrees off
     # the aim. The trait's own AutoLockRange is 440 (TraitData.lua). In
-    # live070c, 51 of 70 casts below 440 hit and 11 of 70 from 440 up did,
-    # which is where the session's cast hit rate fell. Cap the spend there.
+    # live070c, 51 of 70 casts below 440 hit and 11 of 70 from 440 up did
+    # (9 of 48 from 440 to 550, 2 of 22 beyond 550), which is where the
+    # session's cast hit rate fell. Cap the spend there. A failed island
+    # search may still fire out to cast_max when no bank inside this cap
+    # can be reached.
     crush_cast_max: float = 440.0
     recent_damage_steps: int = 3  # includes the decision that sees the HP drop
     # Reflex dashes (wind-up dodges, the close-range fallback) wait this many
@@ -3144,6 +3147,13 @@ class HeuristicPolicy:
                 return 0, IDLE, aim
             if island and self._combat_approach.no_route:
                 key = target[3].get("id"), target[3].get("name")
+                # The 440 cap is right when a closer bank exists. When the
+                # search has already failed to find one, the old 550 range is
+                # the only shot left across the magma.
+                if (not can_cast and adjacent is None and cast_ammo
+                        and self._crush_cast_after_failed_bank(
+                            obs, position, target, targets, fuses, aim)):
+                    return 0, CAST, aim
                 self._lava_failed_target = unit_position(target[3])
                 self._lava_unreachable.setdefault(key, (position, self._lava_failed_target))
                 toward = away
@@ -3235,6 +3245,41 @@ class HeuristicPolicy:
         elif can_cast:
             return (0 if island else movement), CAST, aim
         return movement, IDLE, aim
+
+    def _crush_cast_after_failed_bank(self, obs, position, target, targets, fuses, aim) -> bool:
+        """Whether Crush Shot may use the old stone range after the near bank is gone.
+
+        The island search goals sit inside crush_cast_max. A capped or failed
+        search means no dry pose in that band was reachable, so a clear shot
+        out to cast_max is the remaining attack. A route that is still being
+        walked never gets here: the caller only asks after no_route.
+        """
+        config = self.config
+        if self._cast_reach >= config.cast_max or position is None:
+            return False
+        distance = target[0]
+        if not (self._cast_reach < distance <= config.cast_max and config.cast_min < distance):
+            return False
+        enemy = target[3]
+        if enemy_threat_class(enemy) in _CLOSE_THREATS:
+            return False
+        view = self._lava_view
+        if view is None or view.grid is None:
+            return False
+        key = enemy.get("id"), enemy.get("name")
+        zones, _ = planner.combat_zones(obs)
+        mapped = frozenset(planner.transform_zones(zones, view.mirror))
+        reach = max(config.attack_range, self._cast_reach)
+        approach = self._combat_approach
+        exhausted = approach.island_search_capped(key) or approach.island_failed_at(
+            planner.transform(position, view.mirror),
+            planner.transform(unit_position(enemy), view.mirror),
+            key, reach, mapped)
+        if not exhausted:
+            return False
+        if not self._adjacent_attack_clear(obs, position, target):
+            return False
+        return _safe_to_fire(fuses, targets, aim, line_range=config.cast_max)
 
     def _island_reposition(self, obs, position, targets, cast_ammo):
         """Find a dry pulse towards a new search position after all targets fail."""
