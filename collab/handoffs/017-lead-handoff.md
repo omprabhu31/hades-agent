@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: 068 merged (f6657fb). Live run live069 starting ~06:00 UTC, must end before 10:30 UTC (user permission 2026-12-06). Push after the live test.
+Status: 068 merged (f6657fb), untested live. live069 aborted 05:51 UTC (screen locked, no input sent); game closed, mod uninstalled, Profile1 6 OK. Next: live run once the screen is unlocked. Push after the live test.
 Owner: Grok (fallback lead)
 
 ## Goal
