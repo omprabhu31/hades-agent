@@ -25,4 +25,23 @@ When Tisiphone is enraged, her ring attack (`HarpySlowBeam360`, drawn pose `Fury
 - Commit on branch `fix/087-enraged-ring` only, specific paths staged, message ending with `Co-Authored-By` for your tool if any. No absolute home paths, secrets or personal details in committed files. British English, no em-dashes.
 
 ## Report
-(owner fills in: rage trigger and its visibility with file:line evidence, changes, verification outputs, open issues)
+Codex, 2026-12-06. Documentation-only commit on `fix/087-enraged-ring` from `174a56c`.
+
+### Trigger and visibility
+
+- The weapon data does define a conditional volley. `Scripts/WeaponData.lua:5756` gives the ring `RageDumbFireWeapons`; `Scripts/EnemyAI.lua:1559–1570` starts that volley only when `enemy.Enraged` is true at release. `Scripts/WeaponData.lua:5761–5765, 5837–5840` defines the 0.5 s ring charge and the eight-tick side volley. The ring inherits rooting from `HarpyBeam` in `Game/Weapons/EnemyWeapons.sjson:3453–3459, 3473–3480`.
+- The installed Heat 0 Tisiphone encounter has no scripted route to that flag. `Scripts/RoomDataTartarus.lua:530` selects `BossHarpy3`, which activates the preplaced `Harpy3` in `Scripts/EncounterData.lua:3634–3655`. `Harpy3` inherits from Megaera's `Harpy` and its boss/vulnerable bases (`Scripts/EnemyData.lua:15255–15257, 9963–9965, 24–118`). Its stage thresholds are 0.66 and 0.33. Both start a shield animation and `Harpy3MapTransition`, which changes the arena (`Scripts/EnemyData.lua:15288–15348`, `Scripts/RoomPresentation.lua:5160–5260`). Those HP thresholds are visible and are arena-phase cues.
+- The scripted routes to rage require configuration Tisiphone lacks: rage building through a weapon or damage (`Scripts/EnemyAI.lua:3854–3881`, `Scripts/Combat.lua:974–977, 1005–1020`), permanent rage on spawn or at a stage (`Scripts/RoomManager.lua:4224–4227`, `Scripts/EnemyAI.lua:4330–4346`), or a named unit dying (`Scripts/Combat.lua:1842–1847`; the configured targets in `Scripts/EnemyData.lua:17660, 20403, 22215` are Minotaur or Theseus). Alecto's `Harpy2` has the rage-build weapon, presentation and permanent-rage callback (`Scripts/EnemyData.lua:13148–13162, 13259–13266`). The drawn combat text and purple meter flash belong to that presentation (`Scripts/CombatPresentation.lua:2416–2427`).
+- The bridge's `rageGraphicChanged` reports graphics that ended an Alecto rage-build cue (`mod/AgentBridge.lua:1184, 1258–1268`). There is no Tisiphone rage graphic to export from the evidence inspected. If later footage establishes a persistent drawn rage effect on Tisiphone, the field needed is a per-enemy `obs.enemies[].rageCue` with the drawn effect name and visible age, analogous to `windup`. Its source must be the rendered cue. An internal `Enraged` boolean would violate the observation rule.
+
+### Changes and verification
+
+- Corrected the Furies knowledge entry to distinguish the weapon's conditional volley from the encounter's actual stage transitions. The documented premise that session 070 simply ended before a rage stage is unsupported by the game scripts.
+- Policy and bridge code are unchanged. No new closed-loop or fail-before tests apply because the visible trigger was not established.
+- `HADES_TEST_RUNTIME=<main checkout>/runtime /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests`: 1,357 passed, 16 skipped in 37.50 s.
+- `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check`: clean.
+- `PYTHONPATH=.:tests /opt/miniconda3/bin/conda run -n hades python tests/offline_tisiphone_replay.py <baseline copy> <main checkout>`: zero changed decisions across all recorded fights. Megaera 1,843 (556 + 237 + 339 + 711), Alecto 351, Tisiphone 842 (616 + 226). The replay CLI takes two positional arguments. The copied policy from main checkout `48086a4` matched this worktree's policy byte for byte.
+
+### Open issue
+
+The reachability finding is from static inspection of the installed game data. A recording with a rooted side-beam volley during a ring would be evidence to revisit it.
