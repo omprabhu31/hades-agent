@@ -694,28 +694,41 @@ def test_spent_escalation_budget_blocks_new_escalations_only():
 
 def test_live068_visit_budget_cutoff_mid_search_records_no_failure(live068_bank, monkeypatch):
     obs, grid, _ = live068_bank
+    # One target, so ordinary target switching cannot abandon the frontier.
+    obs = {**obs, "enemies": [enemy for enemy in obs["enemies"] if enemy["id"] == 4]}
     search = grid.combat_search
-    calls = []
+    handed_over = []  # routes the cut-off escalation frontier produced after the hand-over
 
     def recorded_search(start, target, radius, zones, budget, **options):
-        calls.append(budget)
-        if budget == navigation.ISLAND_ESCALATION_EXPANSIONS:
+        escalation = options.get("split_crossing", False)
+        if escalation:
             for _ in range(5):
                 yield planner.SEARCH_PENDING
-        yield from search(start, target, radius, zones, budget, **options)
+        for legs in search(start, target, radius, zones, budget, **options):
+            if escalation and legs is not planner.SEARCH_PENDING and legs:
+                handed_over.append(legs)
+            yield legs
 
     monkeypatch.setattr(grid, "combat_search", recorded_search)
-    policy = UnstickPolicy(HeuristicPolicy())
+    # Leave the ordinary allowance room to finish the handed-over frontier.
+    monkeypatch.setattr(navigation, "MAX_ISLAND_SEARCH_SLICES", 1000)
+    # Positions stay fixed, so walk pulses must not read as wall stalls here.
+    policy = UnstickPolicy(HeuristicPolicy(infer_stalls=False))
     policy.configure_bank_pulses(bank_pulse_reach(1.0))
     approach = policy.base._combat_approach
     policy.act(obs)  # binds the visit, so the seeded spend is not cleared
     # Two slices of visit budget remain: any escalation is cut off mid-search.
     approach._escalation_spent = {(1, "Spent"): navigation.MAX_VISIT_ESCALATION_SLICES - 2}
-    started = False
+    started = followed = False
     for _ in range(400):
         policy._escape, policy._escape_move = 1, 1
         policy.act(obs)
         started |= approach.escalation_started
+        if handed_over and not followed:
+            followed = True
+            assert approach._legs  # the route from the handed-over frontier was adopted
     assert started
+    # The ordinary search continued the same frontier and its route was taken up.
+    assert followed
     assert not any(approach._failed_escalations.values())
     assert sum(approach._escalation_spent.values()) <= navigation.MAX_VISIT_ESCALATION_SLICES
