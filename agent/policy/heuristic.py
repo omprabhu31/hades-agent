@@ -237,6 +237,14 @@ _HALF_TURN = AIM_SECTORS // 2
 _QUARTER_TURN = AIM_SECTORS // 4
 
 
+# Decisions without a route, with the visit-wide island search budgets spent,
+# before Crush Shot may use the old 550 range at a target whose own search
+# never ran (about 3 s at 0.1 s per decision).
+CRUSH_NO_SEARCH_DECISIONS = 30
+# The same wait while escalation is still allowed: the 48-decision stall that
+# starts it, up to 128 escalation slices, then the 30 above.
+CRUSH_ESCALATION_WAIT_DECISIONS = 48 + 128 + 30
+
 @dataclass(frozen=True)
 class HeuristicConfig:
     # Initial values in world units. Calibrate against the actual weapon and room.
@@ -255,6 +263,15 @@ class HeuristicConfig:
     dash_distance: float = 300.0   # provisional base range, see synthesis section 4
     cast_min: float = 280.0
     cast_max: float = 550.0
+    # Crush Shot (AphroditeRangedTrait) swaps in AphroditeProjectile: a straight
+    # shot with range 200 and a blast radius of 200, launched 25 degrees off
+    # the aim. The trait's own AutoLockRange is 440 (TraitData.lua). In
+    # live070c, 51 of 70 casts below 440 hit and 11 of 70 from 440 up did
+    # (9 of 48 from 440 to 550, 2 of 22 beyond 550), which is where the
+    # session's cast hit rate fell. Cap the spend there. A failed island
+    # search may still fire out to cast_max when no bank inside this cap
+    # can be reached.
+    crush_cast_max: float = 440.0
     recent_damage_steps: int = 3  # includes the decision that sees the HP drop
     # Reflex dashes (wind-up dodges, the close-range fallback) wait this many
     # decisions (0.1 s of game time each, 0.12 s measured) after a dash; lava
@@ -585,6 +602,7 @@ class HeuristicPolicy:
         self._island_hp = {}
         self._lava_target_context = None
         self._lava_unreachable = {}
+        self._crush_no_search = {}  # (visit, enemy key) -> decisions with no search left
         self._following_approach = False
         self._approach_progress = None
         self._approach_retry_target = None
@@ -685,6 +703,7 @@ class HeuristicPolicy:
         self._adjacent_fuse_key: tuple | None = None
         self._adjacent_fuse_trail: deque = deque(maxlen=8)
         self._piercing_wave = False
+        self._cast_reach = self.config.cast_max
         self.approach_pulse = False
         self.reflex_movement = False  # the wrapper yields movement when a reflex is active
 
@@ -922,8 +941,12 @@ class HeuristicPolicy:
         if hp is not None and self._previous_hp is not None and hp < self._previous_hp:
             self._damage_steps = self.config.recent_damage_steps
         self._previous_hp = hp
+        self._cast_reach = self.config.cast_max
         if "traits" in hud:
             self._piercing_wave = any(trait.get("name") == "SwordThrustWaveTrait" for trait in hud["traits"])
+            # Visible boon tray. Absent traits leave the base stone's range.
+            if any(trait.get("name") == "AphroditeRangedTrait" for trait in hud["traits"]):
+                self._cast_reach = min(self.config.cast_max, self.config.crush_cast_max)
 
         self._observe_frame(raw_obs)
         position = unit_position(hero)
@@ -3066,8 +3089,8 @@ class HeuristicPolicy:
             return 0, SPECIAL, aim
 
         can_cast = (threat not in _CLOSE_THREATS and cast_ammo
-                    and config.cast_min < distance <= config.cast_max
-                    and _safe_to_fire(fuses, targets, aim, line_range=config.cast_max))
+                    and config.cast_min < distance <= self._cast_reach
+                    and _safe_to_fire(fuses, targets, aim, line_range=self._cast_reach))
         if mapped_lava:
             can_cast = can_cast and self._adjacent_attack_clear(obs, position, target)
             if adjacent is None and distance > config.attack_range and not can_cast:
@@ -3097,7 +3120,7 @@ class HeuristicPolicy:
         if (self._stall_origin is None or replan) and position is not None and not lava and not self._beam_left:
             # Check the shot at the planned bank position, where the fuse
             # bearings can differ from those at the current hero position.
-            cast_range = config.cast_max if island and cast_ammo and threat not in _CLOSE_THREATS else 0
+            cast_range = self._cast_reach if island and cast_ammo and threat not in _CLOSE_THREATS else 0
 
             def cast_from(point):
                 dx, dy = target[3]["x"] - point[0], target[3]["y"] - point[1]
@@ -3133,6 +3156,13 @@ class HeuristicPolicy:
                 return 0, IDLE, aim
             if island and self._combat_approach.no_route:
                 key = target[3].get("id"), target[3].get("name")
+                # The 440 cap is right when a closer bank exists. When the
+                # search has already failed to find one, the old 550 range is
+                # the only shot left across the magma.
+                if (not can_cast and adjacent is None and cast_ammo
+                        and self._crush_cast_after_failed_bank(
+                            obs, position, target, targets, fuses, aim)):
+                    return 0, CAST, aim
                 self._lava_failed_target = unit_position(target[3])
                 self._lava_unreachable.setdefault(key, (position, self._lava_failed_target))
                 toward = away
@@ -3215,15 +3245,66 @@ class HeuristicPolicy:
             # A higher-priority target can be out of reach while another has
             # a clear cast line. Melee still gets the first chance to fire.
             for row in (target, *(row for row in targets if row is not target)):
-                if not config.cast_min < row[0] <= config.cast_max:
+                if not config.cast_min < row[0] <= self._cast_reach:
                     continue
                 cast_aim = aim_sector(_bearing(row, facing))
                 if (self._adjacent_attack_clear(obs, position, row)
-                        and _safe_to_fire(fuses, targets, cast_aim, line_range=config.cast_max)):
+                        and _safe_to_fire(fuses, targets, cast_aim, line_range=self._cast_reach)):
                     return 0, CAST, cast_aim
         elif can_cast:
             return (0 if island else movement), CAST, aim
         return movement, IDLE, aim
+
+    def _crush_cast_after_failed_bank(self, obs, position, target, targets, fuses, aim) -> bool:
+        """Whether Crush Shot may use the old stone range after the near bank is gone.
+
+        The island search goals sit inside crush_cast_max. A capped or failed
+        search means no dry pose in that band was reachable, so a clear shot
+        out to cast_max is the remaining attack. A route that is still being
+        walked never gets here: the caller only asks after no_route.
+        """
+        config = self.config
+        if self._cast_reach >= config.cast_max or position is None:
+            return False
+        distance = target[0]
+        if not (self._cast_reach < distance <= config.cast_max and config.cast_min < distance):
+            return False
+        enemy = target[3]
+        if enemy_threat_class(enemy) in _CLOSE_THREATS:
+            return False
+        view = self._lava_view
+        if view is None or view.grid is None:
+            return False
+        key = enemy.get("id"), enemy.get("name")
+        zones, _ = planner.combat_zones(obs)
+        mapped = frozenset(planner.transform_zones(zones, view.mirror))
+        reach = max(config.attack_range, self._cast_reach)
+        approach = self._combat_approach
+        # The target's own search must have run: the visit-wide cap alone
+        # says nothing about this target's banks (Codex review of 4378fdb).
+        exhausted = approach.island_target_capped(key) or approach.island_failed_at(
+            planner.transform(position, view.mirror),
+            planner.transform(unit_position(enemy), view.mirror),
+            key, reach, mapped)
+        if not exhausted and approach.island_search_capped(key):
+            # The visit-wide search budget is spent, so this target may never
+            # get a search of its own (Codex review of fe72629: a short bank
+            # where recovery cannot move 150 units). After a bounded wait
+            # without a route, the far shot is the only attack left. While
+            # escalation is still allowed it gets its turn first (Claude
+            # re-check of 2c2e26a), but a longer wait covers an escalation
+            # that never starts because the idle count keeps resetting
+            # (Claude re-check of f0d850a).
+            wait_key = _room_visit(obs), key
+            self._crush_no_search[wait_key] = self._crush_no_search.get(wait_key, 0) + 1
+            limit = (CRUSH_NO_SEARCH_DECISIONS if approach.island_searches_spent(key)
+                     else CRUSH_ESCALATION_WAIT_DECISIONS)
+            exhausted = self._crush_no_search[wait_key] >= limit
+        if not exhausted:
+            return False
+        if not self._adjacent_attack_clear(obs, position, target):
+            return False
+        return _safe_to_fire(fuses, targets, aim, line_range=config.cast_max)
 
     def _island_reposition(self, obs, position, targets, cast_ammo):
         """Find a dry pulse towards a new search position after all targets fail."""
@@ -3238,7 +3319,7 @@ class HeuristicPolicy:
                 key = enemy.get("id"), enemy.get("name")
                 reach = self.config.attack_range
                 if cast_ammo and enemy_threat_class(enemy) not in _CLOSE_THREATS:
-                    reach = max(reach, self.config.cast_max)
+                    reach = max(reach, self._cast_reach)
                 if (not view.intervals(position, goal) or (
                         not self._combat_approach.island_search_capped(key)
                         and not self._combat_approach.island_failed_at(
@@ -3288,10 +3369,10 @@ class HeuristicPolicy:
                 candidates.append(row)
         for row in candidates:
             direct = (row[0] <= self.config.attack_range
-                      or (cast_ammo and self.config.cast_min < row[0] <= self.config.cast_max
+                      or (cast_ammo and self.config.cast_min < row[0] <= self._cast_reach
                           and enemy_threat_class(row[3]) not in _CLOSE_THREATS
                           and _safe_to_fire(fuses, targets, aim_sector(_bearing(row, facing)),
-                                            line_range=self.config.cast_max)))
+                                            line_range=self._cast_reach)))
             if direct and self._adjacent_attack_clear(obs, position, row):
                 return row
         following = next((row for row in targets if self._combat_approach.following(row[3])), None)
@@ -3355,9 +3436,9 @@ class HeuristicPolicy:
         config = self.config
         for row in peers:
             distance = row[0]
-            can_cast = ((hud.get("castAmmo") or 0) > 0 and config.cast_min < distance <= config.cast_max
+            can_cast = ((hud.get("castAmmo") or 0) > 0 and config.cast_min < distance <= self._cast_reach
                         and _safe_to_fire(fuses, targets, aim_sector(_bearing(row, facing)),
-                                          line_range=config.cast_max))
+                                          line_range=self._cast_reach))
             if ((distance <= config.attack_range or can_cast)
                     and self._adjacent_attack_clear(obs, position, row)):
                 self._approach_progress = self._approach_retry_target = None

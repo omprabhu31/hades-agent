@@ -55,6 +55,20 @@ def test_attack_presses_are_five_decisions_apart_and_reset_clears_cooldown():
     assert policy.act(obs)[1] == ATTACK
 
 
+def test_crush_shot_stops_at_the_blast_the_trait_aims_for():
+    # AphroditeProjectile travels 200 and bursts in a radius of 200, and the
+    # trait sets AutoLockRange to 440. From 440 up, live070c hit 11 of 70.
+    def crush(distance):
+        obs = scene((distance, 0), ammo=3)
+        obs["hero"]["traits"] = [{"name": "AphroditeRangedTrait", "slot": "Ranged"}]
+        return HeuristicPolicy().act(obs)
+
+    np.testing.assert_array_equal(crush(440), [1, CAST, 0])
+    np.testing.assert_array_equal(crush(441), [1, IDLE, 0])
+    # The base stone still spends ammo at the same distance.
+    np.testing.assert_array_equal(HeuristicPolicy().act(scene((441, 0), ammo=3)), [1, CAST, 0])
+
+
 def test_attack_takes_precedence_even_if_a_configuration_overlaps_the_cast_band():
     policy = HeuristicPolicy(HeuristicConfig(cast_min=160))
     assert policy.act(scene((200, 0), ammo=3))[1] == ATTACK

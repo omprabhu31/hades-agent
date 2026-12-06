@@ -180,6 +180,211 @@ def test_bc05_can_clear_urns_and_walk_to_cast_range(bc05, off_line_fuse):
         pytest.fail("the projected walk never reached a cast position")
 
 
+def test_bc05_crush_shot_casts_from_the_closer_bank(bc05):
+    """Crush Shot still walks onto a bank inside 440 when that bank can be reached.
+
+    Codex measured 423.8 units on decision 31 with their own step. This harness
+    is the one shared with the urn-clearing walk: 50-unit steps, same fixture.
+    """
+    grid, obs = bc05
+    hero = obs["hero"]
+    hero["traits"] = [*hero.get("traits", []), {"name": "AphroditeRangedTrait", "slot": "Ranged"}]
+    enemy = next(row for row in obs["enemies"] if row["id"] == 1000002)
+    opening = math.dist((hero["x"], hero["y"]), (enemy["x"], enemy["y"]))
+    assert opening > HeuristicPolicy().config.cast_max
+    policy = HeuristicPolicy()
+    view = navigation.LavaView(obs, grid)
+    passed_through_far_band = False
+    for step in range(1, 41):
+        position = hero["x"], hero["y"]
+        move, button, aim = map(int, policy.act(obs))
+        dist = math.dist(position, (enemy["x"], enemy["y"]))
+        if policy.config.crush_cast_max < dist <= policy.config.cast_max:
+            passed_through_far_band = True
+            assert button != CAST
+        if button == ATTACK:
+            assert move == 0
+            broken = [pot for pot in obs["breakables"]
+                      if pot["name"].startswith("Breakable")
+                      and math.dist(position, (pot["x"], pot["y"])) <= policy.config.attack_range
+                      and aim == aim_sector(math.atan2(position[1] - pot["y"], pot["x"] - position[0]))]
+            assert broken
+            obs["breakables"] = [pot for pot in obs["breakables"] if pot not in broken]
+            continue
+        if button == CAST:
+            assert move == 0
+            assert policy.config.cast_min < dist <= policy.config.crush_cast_max
+            assert aim == aim_sector(math.atan2(position[1] - enemy["y"], enemy["x"] - position[0]))
+            assert grid.attack_clear(position, (enemy["x"], enemy["y"]))
+            assert passed_through_far_band
+            assert step > 1
+            return
+        if not move:
+            continue
+        assert button != DASH
+        guarded_end = view.end(position, move, navigation.COMBAT_GUARD_STEP)
+        zones, _ = planner.combat_zones(obs)
+        assert view.terrain_clear(position, guarded_end)
+        assert not view.intervals(position, guarded_end)
+        assert grid.zones_clear(position, guarded_end, zones, escape=True, tight=True)
+        hero["x"], hero["y"] = view.end(position, move, navigation.COMBAT_WALK_STEP)
+        hero["angle"] = (move - 1) * 45
+    pytest.fail("Crush Shot never cast from a bank inside 440")
+
+
+def _crush_obs(hero_x, enemy_x):
+    obs = island_observation(hero_x, [spread_shot(1, enemy_x)])
+    obs["hero"]["angle"] = 0
+    obs["hero"]["traits"] = [{"name": "AphroditeRangedTrait", "slot": "Ranged"}]
+    return obs
+
+
+def test_crush_shot_casts_when_no_near_bank_is_reachable(monkeypatch):
+    """A 400-wide channel cannot be crossed, and the near bank is past 440.
+
+    The parent cast on decision 1. The hard 440 cap walked away for the whole
+    search and never fired. The fallback fires once that search has failed.
+    """
+    grid = island_grid(width=400)
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    enemy_x = 12.5 + 487.5
+    obs = _crush_obs(12.5, enemy_x)
+    policy = HeuristicPolicy()
+    view = navigation.LavaView(obs, grid)
+    hero = obs["hero"]
+    for step in range(1, 33):
+        position = hero["x"], hero["y"]
+        assert position[0] < 55  # lava starts at x=55; the dash is only 300
+        move, button, aim = map(int, policy.act(obs))
+        dist = math.dist(position, (enemy_x, 12.5))
+        assert button != DASH
+        if button == CAST:
+            assert step <= 8
+            assert move == 0 and aim == 0
+            assert policy.config.crush_cast_max < dist <= policy.config.cast_max
+            assert grid.attack_clear(position, (enemy_x, 12.5))
+            return
+        if not move:
+            continue
+        guarded = view.end(position, move, navigation.COMBAT_GUARD_STEP)
+        zones, _ = planner.combat_zones(obs)
+        if not (view.terrain_clear(position, guarded) and not view.intervals(position, guarded)
+                and grid.zones_clear(position, guarded, zones, escape=True, tight=True)):
+            continue
+        hero["x"], hero["y"] = view.end(position, move, navigation.COMBAT_WALK_STEP)
+        hero["angle"] = (move - 1) * 45
+    pytest.fail("Crush Shot did not cast from the near island within 32 decisions")
+
+
+def test_crush_shot_still_crosses_when_a_near_bank_is_reachable(monkeypatch):
+    grid = island_grid(width=130)
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    enemy_x = 12.5 + 500
+    obs = _crush_obs(12.5, enemy_x)
+    move, button, _ = map(int, HeuristicPolicy().act(obs))
+    assert button == DASH and move
+    assert math.dist((12.5, 12.5), (enemy_x, 12.5)) > HeuristicPolicy().config.crush_cast_max
+
+
+def test_crush_shot_does_not_fire_far_at_a_fresh_target_after_the_visit_cap(monkeypatch):
+    """Codex review of 4378fdb: the visit-wide search cap is not a failure for
+    a target whose own search never ran, so the 550 fallback must not fire."""
+    grid = island_grid(width=130)
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    enemy_x = 12.5 + 500
+    obs = _crush_obs(12.5, enemy_x)
+    policy = HeuristicPolicy()
+    policy.act(obs)  # sets the lava view and the visible cast reach
+    approach = policy._combat_approach
+    approach._island_search_slices = navigation.MAX_VISIT_ISLAND_SEARCH_SLICES
+    approach._escalation_spent[(99, "Decoy")] = navigation.MAX_VISIT_ESCALATION_SLICES
+    approach._island_hold_counts.clear()
+    approach._island_failures.clear()
+    enemy = obs["enemies"][0]
+    target = (500.0, None, None, enemy)
+    assert not policy._crush_cast_after_failed_bank(obs, (12.5, 12.5), target, [target], [], 0)
+    # If no search can start for it, a bounded wait still releases the shot
+    # (Codex review of fe72629: a short bank where recovery cannot move).
+    from agent.policy import heuristic
+    waits = [policy._crush_cast_after_failed_bank(obs, (12.5, 12.5), target, [target], [], 0)
+             for _ in range(heuristic.CRUSH_NO_SEARCH_DECISIONS)]
+    assert waits.index(True) == heuristic.CRUSH_NO_SEARCH_DECISIONS - 2
+    policy._crush_no_search.clear()
+    # Once this target's own search has spent its slices, the fallback may fire.
+    approach._island_hold_counts[(enemy.get("id"), enemy.get("name"))] = navigation.MAX_ISLAND_SEARCH_SLICES
+    assert policy._crush_cast_after_failed_bank(obs, (12.5, 12.5), target, [target], [], 0)
+
+
+def _short_bank_run(monkeypatch, width, enemy_x, escalation_spent, limit=200):
+    """Drive act() on a bank cut short by a wall at x = -62 (no room for the
+    150-unit bank recovery), with the visit-wide budgets seeded before the
+    first decision (Claude re-check of 2c2e26a). Returns (step, button, dist)."""
+    def rect(left, top, right, bottom, object_id):
+        return {"id": object_id, "vertices": [(left, top), (right, top), (right, bottom), (left, bottom)]}
+
+    grid = planner.RoomGrid({"room": "B_Test", "blocking_polygons": [
+        rect(-1200, -500, 1200, -70, 2), rect(-1200, 100, 1200, 500, 3), rect(-1200, -70, -62, 100, 4)],
+        "gap_polygons": [], "lava_polygons": [rect(55, -70, 55 + width, 100, 1)],
+        "anchors": {10: (425, 12.5)}})
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    obs = _crush_obs(12.5, enemy_x)
+    obs["hero"]["castAmmo"] = 3
+    policy = HeuristicPolicy()
+    approach = policy._combat_approach
+    approach._island_visit = ("B_Test", None)  # or the new visit clears the seeds
+    approach._island_search_slices = navigation.MAX_VISIT_ISLAND_SEARCH_SLICES
+    if escalation_spent:
+        approach._escalation_spent[(99, "Decoy")] = navigation.MAX_VISIT_ESCALATION_SLICES
+    view = navigation.LavaView(obs, grid)
+    hero = obs["hero"]
+    for step in range(1, limit + 1):
+        position = hero["x"], hero["y"]
+        move, button, _ = map(int, policy.act(obs))
+        if button in (CAST, DASH, ATTACK):
+            return step, button, math.dist(position, (enemy_x, 12.5))
+        if not move:
+            continue
+        guarded = view.end(position, move, navigation.COMBAT_GUARD_STEP)
+        zones, _ = planner.combat_zones(obs)
+        if (view.terrain_clear(position, guarded) and not view.intervals(position, guarded)
+                and grid.zones_clear(position, guarded, zones, escape=True, tight=True)):
+            hero["x"], hero["y"] = view.end(position, move, navigation.COMBAT_WALK_STEP)
+    return None
+
+
+def test_crush_shot_fires_far_from_a_short_bank_once_every_search_is_spent(monkeypatch):
+    result = _short_bank_run(monkeypatch, 400, 12.5 + 487.5, escalation_spent=True)
+    assert result is not None and result[1] == CAST and result[0] <= 40, result
+    assert HeuristicPolicy().config.crush_cast_max < result[2] <= HeuristicPolicy().config.cast_max
+
+
+def test_crush_shot_waits_for_the_escalation_crossing_on_a_short_bank(monkeypatch):
+    # A 130 channel can be dashed: the escalation search must get its turn
+    # before any far cast.
+    result = _short_bank_run(monkeypatch, 130, 512.5, escalation_spent=False)
+    assert result is not None and result[1] == DASH, result
+
+
+def test_crush_shot_far_wait_is_longer_while_escalation_is_left(monkeypatch):
+    """Claude re-check of f0d850a: if the escalation never starts (the idle
+    count keeps resetting), a longer bounded wait still releases the shot."""
+    from agent.policy import heuristic
+    grid = island_grid(width=400)
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    obs = _crush_obs(12.5, 12.5 + 487.5)
+    policy = HeuristicPolicy()
+    policy.act(obs)
+    approach = policy._combat_approach
+    approach._island_search_slices = navigation.MAX_VISIT_ISLAND_SEARCH_SLICES
+    approach._island_hold_counts.clear()
+    approach._island_failures.clear()
+    target = (487.5, None, None, obs["enemies"][0])
+    waits = [policy._crush_cast_after_failed_bank(obs, (12.5, 12.5), target, [target], [], 0)
+             for _ in range(heuristic.CRUSH_ESCALATION_WAIT_DECISIONS)]
+    assert not any(waits[:heuristic.CRUSH_NO_SEARCH_DECISIONS])
+    assert waits.index(True) == heuristic.CRUSH_ESCALATION_WAIT_DECISIONS - 1
+
+
 def test_bc05_does_not_clear_urns_through_a_fuse(bc05):
     _, obs = bc05
     hero = obs["hero"]
