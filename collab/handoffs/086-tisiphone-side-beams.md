@@ -1,6 +1,6 @@
 # 086: Tisiphone lunge side beams (084 proposal 4)
 Status: OPEN
-Owner: Claude subagent
+Owner: Grok (the Claude subagent hit its usage limit before committing anything)
 
 ## Goal
 The hero stops being hit by the two perpendicular `HarpyBeamTisiphone` side beams that Tisiphone fires with her lunge (`HarpyLungeSurgeBeam`): 7 hits and 28 raw in live070b, including the hit that spent the Death Defiance, and 1 in live070d. They hit even when the agent dashed, and even beyond 900 units.
