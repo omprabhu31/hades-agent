@@ -79,6 +79,7 @@ def test_live069_key_retries_from_a_different_side(monkeypatch, key_stall):
 def test_pickup_confirmation_requires_disappearance_on_a_new_room_frame(monkeypatch, key_stall, change):
     macro = driver.Macro.__new__(driver.Macro)
     monkeypatch.setattr(driver, "_wait", lambda _: None)
+    monkeypatch.setattr(driver, "PICKUP_CONFIRM_S", 0.8)  # one check after the press
     item, = key_stall["pickups"]
     after = {**key_stall, "pickups": []}
     frame = 101
@@ -99,3 +100,65 @@ def test_pickup_confirmation_requires_disappearance_on_a_new_room_frame(monkeypa
     macro.interact = lambda: presses.append("E")
     assert macro._press_pickup(item, ("A_Combat09", 2)) == (after, change == "gone")
     assert presses == ["E"]
+
+
+def test_boon_presentation_confirms_when_the_menu_opens(monkeypatch, key_stall):
+    # live069 frames 89631-89667: an ArtemisUpgrade stayed in the loot list
+    # for 1.8 s after the press, until the boon menu opened.
+    macro = driver.Macro.__new__(driver.Macro)
+    monkeypatch.setattr(driver, "_wait", lambda _: None)
+    boon = {"id": 2000845, "kind": "boon", "blocking": True, "x": 5410.8, "y": 5189.4}
+    before = {**key_stall, "pickups": [boon]}
+    frames = [(before, 100, 1, 0)] + [(before, 100 + k, 1, k) for k in range(1, 6)]
+    frames.append(({**before, "boonMenu": {"subject": "ArtemisUpgrade"}}, 106, 1, 6))
+    snapshots = iter(frames)
+    macro._snapshot = lambda: next(snapshots)
+    macro.interact = lambda: None
+    current, confirmed = macro._press_pickup(boon, ("A_Combat09", 2))
+    assert confirmed and current["boonMenu"]
+
+
+def test_press_gives_up_when_the_pickup_never_goes(monkeypatch, key_stall):
+    macro = driver.Macro.__new__(driver.Macro)
+    monkeypatch.setattr(driver, "_wait", lambda _: None)
+    clock = iter(range(0, 1000))
+    monkeypatch.setattr(driver.time, "monotonic", lambda: next(clock) * 0.25)
+    item, = key_stall["pickups"]
+    frame = iter(range(100, 1000))
+    macro._snapshot = lambda: (key_stall, next(frame), 1, 0)
+    presses = []
+    macro.interact = lambda: presses.append("E")
+    assert macro._press_pickup(item, ("A_Combat09", 2)) == (key_stall, False)
+    assert presses == ["E"]
+
+
+def test_alternate_sides_avoid_the_door_first(monkeypatch, key_stall):
+    macro = driver.Macro.__new__(driver.Macro)
+    goals = []
+    macro.walk_with_detours = lambda x, y, **_: goals.append((x, y)) or False
+    key, = key_stall["pickups"]
+    here = driver.Macro._obs_xy(key_stall)
+    for attempt in range(2, 2 + driver.BLOCKING_PICKUP_RING_POINTS):
+        macro._walk_to_blocking_pickup(key, ("A_Combat09", key["id"]), attempt, here, key_stall["doors"])
+    door = key_stall["doors"][0]["x"], key_stall["doors"][0]["y"]
+    near_door = [math.dist(goal, door) < driver.BLOCKING_PICKUP_RING_RADIUS - 5 for goal in goals]
+    assert near_door == sorted(near_door) and any(near_door)
+    # The side next to the manual pose that worked live comes before them.
+    west = min(goals, key=lambda goal: math.dist(goal, (5310.3, 5193.3)))
+    assert goals.index(west) < near_door.index(True)
+
+
+def test_blocking_pickup_is_pressed_after_a_failed_side_walk(monkeypatch, key_stall):
+    macro = driver.Macro.__new__(driver.Macro)
+    macro.obs = lambda: key_stall
+    macro.pause_shop_budget = lambda _: None
+    macro._walk_to_blocking_pickup = lambda *_: False
+    pressed = []
+
+    def press(pickup, visit):
+        pressed.append(pickup["id"])
+        return key_stall, False
+
+    macro._press_pickup = press
+    assert macro.collect_pickups() == 0
+    assert pressed == [key_stall["pickups"][0]["id"]]

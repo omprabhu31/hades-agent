@@ -66,6 +66,9 @@ PICKUP_WALK_RADIUS = 60
 # BaseLoot's use distance is 140 (Gameplay.sjson). Leave room for the
 # waypoint tolerance and use eight distinct poses after a refused approach.
 BLOCKING_PICKUP_USE_DISTANCE = 140
+# _press_pickup: longest wait for a pressed pickup to vanish or open a screen;
+# a god boon's presentation took 1.87 s at 1x in live069.
+PICKUP_CONFIRM_S = 2.6
 BLOCKING_PICKUP_RING_RADIUS = 100
 BLOCKING_PICKUP_RING_POINTS = 8
 MAX_BLOCKING_PICKUP_TRIES = 1 + BLOCKING_PICKUP_RING_POINTS
@@ -1327,14 +1330,27 @@ class Macro:
             self._pressed_ware = True
         self.interact()
         _wait(0.8)
-        current, after, _, _ = self._snapshot()
-        confirmed = ((frame is None or (after is not None and after > frame))
-                     and self._geometry_visit(current) == visit and current.get("screen") != "LoadScreen"
-                     and not (current.get("hero") or {}).get("dead")
-                     and isinstance(current.get("pickups"), list) and self._pickup_at(current, pickup) is None)
-        return current, confirmed
+        give_up = time.monotonic() + PICKUP_CONFIRM_S - 0.8
+        while True:
+            current, after, _, _ = self._snapshot()
+            fresh = frame is None or (after is not None and after > frame)
+            same_visit = (self._geometry_visit(current) == visit and current.get("screen") != "LoadScreen"
+                          and not (current.get("hero") or {}).get("dead"))
+            if not same_visit:
+                return current, False
+            if fresh and isinstance(current.get("pickups"), list) and self._pickup_at(current, pickup) is None:
+                return current, True
+            # A god boon stays in the room's loot list through its pick-up
+            # presentation (about 1.8 s at 1x, live069 frames 89631-89667) or
+            # its dialogue, until the boon menu opens. A screen opening after
+            # the press means it was taken (Antigravity review of 1567bb8).
+            if fresh and (current.get("screens") or current.get("boonMenu")):
+                return current, True
+            if time.monotonic() >= give_up:
+                return current, False
+            _wait(0.1)
 
-    def _walk_to_blocking_pickup(self, pickup, key, attempt, here):
+    def _walk_to_blocking_pickup(self, pickup, key, attempt, here, doors=()):
         target = pickup["x"], pickup["y"]
         if attempt == 1:
             return self.walk_with_detours(*target, radius=PICKUP_WALK_RADIUS, timeout=10,
@@ -1346,8 +1362,25 @@ class Macro:
         # separate sides of the reward while keeping the walk guards active.
         rings = self.__dict__.setdefault("_pickup_rings", {})
         if key not in rings:
-            rings[key] = ring_points(0, 0, here[0] - target[0], here[1] - target[1],
-                                     radius=BLOCKING_PICKUP_RING_RADIUS, count=BLOCKING_PICKUP_RING_POINTS)
+            points = ring_points(0, 0, here[0] - target[0], here[1] - target[1],
+                                 radius=BLOCKING_PICKUP_RING_RADIUS, count=BLOCKING_PICKUP_RING_POINTS)
+            # Interact picks the nearest usable object, so a side nearer to a
+            # door than to the pickup can press the door instead (Claude
+            # review of 1567bb8: the side that worked live came fifth).
+            # live069: every press failed with the door 33 units away and the
+            # key 41; the manual pose that worked had them at 103 and 100.
+            # Sides closer to the pickup than to every visible door go first,
+            # with near-ties (within 5 units) counted on the pickup's side as
+            # at that manual pose. The sort is stable, so each group stays
+            # nearest to the hero first.
+            doors = [(d["x"], d["y"]) for d in doors or ()
+                     if d.get("x") is not None and d.get("y") is not None]
+
+            def door_side(offset):
+                point = target[0] + offset[0], target[1] + offset[1]
+                return any(math.dist(point, door) < BLOCKING_PICKUP_RING_RADIUS - 5 for door in doors)
+
+            rings[key] = sorted(points, key=door_side)
         dx, dy = rings[key][attempt - 2]
         return self.walk_with_detours(target[0] + dx, target[1] + dy, radius=20, timeout=3,
                                       deadline=time.monotonic() + 3)
@@ -1471,10 +1504,13 @@ class Macro:
             ordinary_started = time.monotonic()
             try:
                 if p.get("blocking"):
-                    arrived = self._walk_to_blocking_pickup(p, key, tries[key], here)
+                    arrived = self._walk_to_blocking_pickup(p, key, tries[key], here, current.get("doors"))
                 else:
                     arrived = self.walk_with_detours(p["x"], p["y"], radius=PICKUP_WALK_RADIUS, timeout=10)
-                if arrived:
+                # A walk to an off-map side can fail with the hero already in
+                # use range; _press_pickup's own distance gate still applies
+                # (Claude review of 1567bb8).
+                if arrived or p.get("blocking"):
                     current, confirmed = self._press_pickup(p, visit)
                     n += int(confirmed)
                 else:
