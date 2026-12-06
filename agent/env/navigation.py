@@ -1024,11 +1024,13 @@ class Navigator:
         self.rerouted = False      # whether the last adjust changed the movement
 
     def adjust(self, action, obs: dict, *, frame: int | None = None, paused: bool = False,
-               approach_pulse: bool = False, bank_guard: float | None = None) -> np.ndarray:
+               approach_pulse: bool = False, bank_guard: float | None = None,
+               guarded_spawn_wait: bool = False) -> np.ndarray:
         """Return the action to apply: `action` with its movement possibly re-routed.
 
         `frame` is the bridge frame of `obs`; `paused` is set while the policy
         is dodging or escaping a hazard, which must not be re-routed.
+        A ranged-guarded spawn wait can still be vetoed by the latest scene.
         """
         action = np.asarray(action, dtype=np.int64)
         self.rerouted = False
@@ -1072,9 +1074,10 @@ class Navigator:
         intent, button = int(action[0]), int(action[1])
         applied = intent
         spawn_circles = ()
-        if (button == IDLE and not paused and not approach_pulse and bank_guard is None
+        if (button == IDLE and not approach_pulse and bank_guard is None
                 and (obs.get("room") or {}).get("combat") and obs.get("spawns")
-                and not any(hazard_class(enemy) is None for enemy in obs.get("enemies") or ())):
+                and (guarded_spawn_wait or (not paused and not any(
+                    hazard_class(enemy) is None for enemy in obs.get("enemies") or ())))):
             spawn_circles = nearest_units(hero, obs["spawns"])
         walk_reach = bank_guard or COMBAT_GUARD_STEP
         if bank_guard is not None and intent:
@@ -1087,7 +1090,7 @@ class Navigator:
                     or not planner.RoomGrid.zones_clear(position, end, zones, escape=True, tight=True)):
                 applied = 0
             approach_pulse = True
-        if paused or bank_guard is not None or intent == 0 or button == DASH:
+        if paused or guarded_spawn_wait or bank_guard is not None or intent == 0 or button == DASH:
             self._route = []
         else:
             sector = intent - 1
@@ -1231,10 +1234,18 @@ class Navigator:
                 _, grid, (aligned, mirror) = self._lava_alignment.terrain_view(obs)
                 lava = LavaView(obs, grid if aligned else None, mirror)
             choices = spawn_wait_walks(obs, position, spawn_circles, intent, lava)
-            if applied not in choices:
+            if guarded_spawn_wait:
+                # Only the policy's heading was checked against the ranged
+                # cue. A trap exit or route must not substitute another.
+                applied = intent if intent in choices else 0
+                self._exit_state.clear()
+            elif applied not in choices:
                 applied = intent if intent in choices else next(iter(choices), 0)
                 self._route = []
                 self._exit_state.clear()
+        elif guarded_spawn_wait and applied != intent:
+            applied = 0
+            self._exit_state.clear()
         self.rerouted = applied != intent
         if button != IDLE:
             self._lock_until = frame + LOCK_FRAMES

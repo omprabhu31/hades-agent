@@ -130,6 +130,56 @@ def test_spawn_wait_moves_off_lava_edge_at_standoff():
     assert end[1] < 200 and planner.RoomGrid.zones_clear((100, 200), end, [(330, 200, 200)], tight=True)
 
 
+def test_death_lob_vetoes_advance_towards_next_wave():
+    def after_death(circles):
+        obs = scene(enemies=[(250, 0)], circles=circles)
+        obs["room"]["name"] = "B_Combat01"
+        obs["enemies"][0].update(name="BloodlessSelfDestruct", hpFrac=0.06)
+        policy = HeuristicPolicy(infer_stalls=False)
+        policy.act(obs)
+        obs["enemies"] = []
+        action = policy.act(obs)
+        applied = Navigator(graphs={}).adjust(action, obs, paused=policy.reflex_movement)
+        return tuple(action.tolist()), tuple(applied.tolist())
+
+    assert after_death([]) == ((0, IDLE, 0), (0, IDLE, 0))
+    assert after_death([(400, 0)]) == ((0, IDLE, 0), (0, IDLE, 0))
+
+
+def test_live_lob_keeps_spawn_circle_recheck_on_plate_exit():
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = scene(enemies=[(530, 0)])
+    obs["room"]["name"] = "B_Combat01"
+    obs["hero"].update(x=0, y=0)
+    bomber = obs["enemies"][0]
+    bomber.update(name="BloodlessGrenadier", windup={"name": "Enemy_BloodlessGrenadierAttack_Charge"})
+    policy.act(obs)
+    del bomber["windup"]
+    bomber["firedAgo"] = 0
+    policy.act(obs)
+
+    obs["hero"]["x"] = 400
+    obs["enemies"] = []
+    obs["spawns"] = [{"id": 100, "x": 480, "y": 0, "age": 0.4}]
+    obs["traps"] = [{"name": "SpikeTrap", "x": 360, "y": 0}]
+    action = policy.act(obs)
+    guard = {"guarded_spawn_wait": True} if getattr(policy, "guarded_spawn_wait", False) else {}
+    nav = Navigator(graphs={})
+    move, button, _ = nav.adjust(action, obs, paused=policy.reflex_movement, **guard)
+    assert move and button == IDLE
+    end = LavaView.end((400, 0), move, COMBAT_GUARD_STEP)
+    assert math.dist(end, (480, 0)) > 80, (tuple(action), move, end, policy.ranged_guard_only)
+    assert math.dist(end, (360, 0)) > 100
+    assert move == action[0]
+    # A fresh circle can veto the checked heading, but cannot force a different
+    # walk into the live lob. The next policy decision checks the combined scene.
+    obs["spawns"].append({"id": 101, "x": end[0], "y": end[1], "age": 0})
+    obs["enemies"].append({"id": 100, "name": "HeavyMelee", "x": 480, "y": 0})
+    obs["spawns"].pop(0)
+    move, button, _ = nav.adjust(action, obs, paused=policy.reflex_movement, **guard)
+    assert move == 0 and button == IDLE
+
+
 # The next three guard behaviour that must not change; they also pass on
 # the old policy, which never read obs.spawns.
 def test_real_enemy_is_attacked_at_once_even_with_a_nearer_circle():

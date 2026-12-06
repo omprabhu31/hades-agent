@@ -96,6 +96,10 @@ class UnstickPolicy:
         return bool(getattr(self.base, "reflex_movement", False))
 
     @property
+    def guarded_spawn_wait(self) -> bool:
+        return bool(getattr(self.base, "guarded_spawn_wait", False))
+
+    @property
     def approach_pulse(self) -> bool:
         return bool(getattr(self.base, "approach_pulse", False))
 

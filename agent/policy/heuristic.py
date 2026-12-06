@@ -654,6 +654,7 @@ class HeuristicPolicy:
         self._splitter_only_guard = False
         self._gap_veto = None
         self._spawn_walks = None
+        self.guarded_spawn_wait = False
         self.ranged_guard_only = False
         self._splitter_samples: dict[tuple, tuple] = {}
         self._splitter_anchors: dict[tuple, tuple] = {}
@@ -1015,7 +1016,9 @@ class HeuristicPolicy:
             check_walk is not None and not self._ranged_terrain_unknown and not self.reflex_movement
             and bool(movement) and not self.short_bank_pulse
         )
-        self.reflex_movement |= self.ranged_guard_only
+        # Keep the ranged heading fixed while letting navigation recheck the circles.
+        self.guarded_spawn_wait = self._spawn_walks is not None and check_walk is not None
+        self.reflex_movement |= self.ranged_guard_only or self.guarded_spawn_wait
         if self._following_approach and not self._combat_approach.no_route:
             self._combat_approach.record_move(position, movement if self.approach_pulse else 0)
         self._previous_position = position
@@ -2742,6 +2745,7 @@ class HeuristicPolicy:
         if ranged:
             dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, False, preferred)
             if dodge is not None:
+                self._spawn_walks = None
                 self._following_approach = self.approach_pulse = self._strafed = False
                 self._strafe_side, self._strafe_steps, self._strafe_move = strafe
                 return dodge
