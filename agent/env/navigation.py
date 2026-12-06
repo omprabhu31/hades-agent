@@ -451,6 +451,10 @@ class CombatApproach:
                 and math.dist(goal, failure[1]) < ISLAND_RETRY_DISTANCE
                 and strike_range <= failure[2] and set(failure[3]) <= set(zones))
 
+    def island_search_capped(self, enemy_key) -> bool:
+        """Whether the target has spent its ordinary island slices for this visit."""
+        return self._island_hold_counts.get(enemy_key, 0) >= MAX_ISLAND_SEARCH_SLICES
+
     def _escalation_allowed(self, enemy_key) -> bool:
         return (self._escalation_spent.get(enemy_key, 0) < MAX_TARGET_ESCALATION_SLICES
                 and sum(self._escalation_spent.values()) < MAX_VISIT_ESCALATION_SLICES)
@@ -706,7 +710,7 @@ class CombatApproach:
                 # Exact-edge and raster-only searches have separate failure keys.
                 failure_key = start, goal, search_context, bool(zones)
                 failed = self._island_failures.get(enemy_key) if island else None
-                capped = island and self._island_hold_counts.get(enemy_key, 0) >= MAX_ISLAND_SEARCH_SLICES
+                capped = island and self.island_search_capped(enemy_key)
                 if not escalating and (capped or failure_key in self._failed_plans or (
                         island and self.island_failed_at(start, goal, enemy_key, strike_range, zones))):
                     self._pending_plans.pop(plan_key, None)

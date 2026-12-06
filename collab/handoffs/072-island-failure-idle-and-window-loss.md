@@ -56,3 +56,11 @@ Owner: Codex
 
 - At normal speed, confirm the guarded pulses move the hero away from the failed bank, that a fresh approach can reach a valid attack position and that B_Combat05 can clear. Record the clip and compare displacement, damage and kills with live070. The offline result establishes movement and a fresh search, with the final crossing and room clear still open.
 - Hide the window during combat and confirm released inputs, an interruption event, speed restoration, re-targeting and continuation in the same episode when the window returns. On a separate interruption, check that creating `runtime/STOP` ends the batch before it can resume.
+
+### Fix round 2
+
+- Bank recovery scores revisits along the projected movement segment. A return towards a recent pose now counts even when the guard projects past that pose. In the frame 14828 corner regression, the old heading 6 returned exactly to the start of the 18-unit north-east pulse. The new policy chose a different guarded heading. In the longer replay projection with 18-unit steps, the first fresh search started 176.9 units from the failed pose and displacement reached 315.4 units by decision 18.
+- The recovery check uses the same ordinary search cap as `CombatApproach.move`. A target with its ordinary slices spent counts towards the all-target fallback outside the earlier failure discs. The regression exhausts the visit's escalation allowance across two targets and simulates a final cast hit 175 units from the old failure pose. Recovery re-enters, and a subsequent replan attempt keeps the budgets spent.
+- The corner and budget regressions both failed on a `git archive` export of `8627f16` and passed with the fix. The focused selection `-k 'live070 or relatches'` with the main runtime reported 3 passed. With an empty runtime it reported 1 passed and 2 skipped.
+- `HADES_TEST_RUNTIME="$runtime" /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests`, with `runtime` set to the main checkout's runtime directory, reported 1261 passed and 16 skipped. `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` exited 0.
+- Verification was offline. The next normal-speed live session still needs to confirm a valid crossing and a room clear.

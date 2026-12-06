@@ -3240,7 +3240,8 @@ class HeuristicPolicy:
                 if cast_ammo and enemy_threat_class(enemy) not in _CLOSE_THREATS:
                     reach = max(reach, self.config.cast_max)
                 if (not view.intervals(position, goal) or (
-                        not self._combat_approach.island_failed_at(
+                        not self._combat_approach.island_search_capped(key)
+                        and not self._combat_approach.island_failed_at(
                             start, planner.transform(goal, view.mirror), key, reach, mapped_zones)
                         and not self._combat_approach.escalation_failed_at(position, enemy, mapped_zones))):
                     return 0
@@ -3258,8 +3259,13 @@ class HeuristicPolicy:
             pulse = view.end(position, move, min(navigation.COMBAT_WALK_STEP, guard))
             if (view.terrain_clear(position, end) and view.walk_clear(position, pulse, end)
                     and planner.RoomGrid.zones_clear(position, end, zones, escape=True, tight=True)):
-                revisits = sum(math.dist(pulse, point) < navigation.COMBAT_WALK_STEP / 2
-                               for point, _ in self._motion_trail)
+                # The guard can extend well past the distance actually walked.
+                # Score returns along the pulse, even if its endpoint overshoots.
+                revisits = 0
+                for point, _ in self._motion_trail:
+                    gap = _point_segment_distance(point, position, pulse)
+                    if gap < min(math.dist(position, point), navigation.COMBAT_WALK_STEP / 2):
+                        revisits += 1
                 choices.append((revisits, min(math.dist(pulse, goal) for goal in goals), move))
         return min(choices)[2] if choices else 0
 
