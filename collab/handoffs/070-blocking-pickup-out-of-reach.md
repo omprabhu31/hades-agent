@@ -1,5 +1,5 @@
 # 070: Blocking reward pickup never reached
-Status: OPEN
+Status: DONE (merged 2318aee; live check pending)
 Owner: Codex
 
 ## Goal
@@ -44,3 +44,8 @@ Verification, with `HADES_RUNTIME_DIR` denoting the main checkout's runtime dire
 | `git diff --check` | Exit 0, no output |
 
 Live game confirmation and independent review remain open. If all eight alternate approaches fail on a still-blocking pickup, the existing room watchdog remains the final stop.
+
+### Lead notes (2026-12-06)
+
+- Codex implemented 1567bb8. Review rounds: Claude (APPROVE with P2s) and Antigravity (P1 god boons stay in the loot list about 1.8 s after the press), fixed by the lead in 1fc3f94; Antigravity (P1 wait not scaled by speed, P1 any screen confirmed) and Grok (P1 ring stop nearer the door counted as collected, P2 a missed press left by a lit door), fixed in 40d913c, 0ba5d13 and 6fd62c6; Antigravity (P2 retry unpinned, P3 door gate only for blocking pickups), fixed in 7c1da1a. Final: Grok APPROVE (6fd62c6), Antigravity APPROVE (7c1da1a). Main after merge: 1,250 passed / 10 skipped / 1 xfailed.
+- Next live session: confirm a blocking pickup next to a door is collected from a side where it is nearer than the door; confirm boons confirm through their presentation without a second walk; watch for ordinary pickups skipped because a door is nearer.

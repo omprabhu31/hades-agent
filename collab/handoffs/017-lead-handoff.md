@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: offline batch. 069 merged (080c6ca). 070 at 7c1da1a (fix/070-blocking-pickup): Grok APPROVE at 6fd62c6, Antigravity re-check of 7c1da1a pending, then merge. 068 at 766298f (fix/068-test-cutoff): Antigravity APPROVE, Grok pending, then merge. 071 at adbaae1 (fix/071-spawn-telegraphs) under review (Antigravity, Grok). Game closed. Nothing pushed since 541a853; push and live runs need the user's go-ahead.
+Status: offline batch. 069 merged (080c6ca), 070 merged (2318aee). 068 at 766298f (fix/068-test-cutoff): Antigravity APPROVE, Grok pending, then merge. 071 at adbaae1 (fix/071-spawn-telegraphs) under review (Antigravity, Grok). Game closed. Nothing pushed since 541a853; push and live runs need the user's go-ahead.
 Owner: Grok (fallback lead)
 
 ## Goal
