@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: no game running (session 070 ended 16:31 UTC; mod uninstalled; Profile1 verified). Main has 072-076 merged (075 at 76f694d); origin behind until the user approves a push. Next: a live session (user's go-ahead) to check 074, 075 and 076 (Alecto checklist in the 076 Report); offline: cast hit rate (61%), the refused door press in live070d A_Combat03. Launch the game detached (own session); never TaskStop a monitor while the game runs; no pytest during live runs.
+Status: no game running. Main has 072-080 merged (079 at 3d87618). In progress: 081 (House/Mirror stall guards, Claude subagent) and 082 (boat rotation, Grok). Origin behind main until the user approves a push. Next live session (user's go-ahead) checks 074-079 (checklists in each handoff). Launch the game detached; never TaskStop a monitor while the game runs; no pytest during live runs.
 Owner: Grok (fallback lead)
 
 ## Goal

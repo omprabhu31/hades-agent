@@ -537,3 +537,4 @@
 - 2026-12-06: 079 finished by a Claude subagent on Codex's WIP (9906628): every macro read and press runs the observation freshness guard; counters increment only after input; a stall after a door press pauses and keeps waiting. 8 behaviour tests fail on main. 1,297 passed / 16 skipped (worktree). Review by Grok and Antigravity.
 - 2026-12-06: 078 merged. Crush Shot casts out to 440; the far 550 shot needs that target's own failed or capped search, or a bounded no-route wait (30 decisions once every search budget is spent, 206 while escalation is left). Main 1,323 passed / 10 skipped / 1 xfailed; pyflakes clean.
 - 2026-12-06: 079 merged after Grok and Antigravity APPROVE (9906628). Main 1,334 passed / 10 skipped / 1 xfailed; pyflakes clean.
+- 2026-12-06: 081 (House/Mirror stall guards) to a Claude subagent, 082 (boat rotation by misses) to Grok. STATUS and lead handoff updated.
