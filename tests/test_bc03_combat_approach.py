@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from agent.env import navigation
-from agent.env.actions import ATTACK, DASH, aim_sector
+from agent.env.actions import ATTACK, CAST, DASH, aim_sector
 from agent.macro import planner
 from agent.env.combat import bank_pulse_reach
 from agent.policy import HeuristicPolicy, UnstickPolicy
@@ -35,12 +35,169 @@ def test_island_search_survives_target_crossing_grid_cells(monkeypatch):
     def move():
         return approach.move(obs, (-100, 12.5), enemy, 240, False, infer_stalls=False, island=True)
 
-    assert move() == 0
+    assert move() == 1
     enemy["x"] += planner.CELL
-    assert move() == 0
+    assert move() == 1
     enemy["x"] += planner.CELL
     assert move() is None and approach.no_route
     assert searches == [(425, 12.5)]
+
+
+def test_new_hazard_on_hero_takes_precedence_over_pending_approach(monkeypatch):
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    monkeypatch.setattr(grid, "combat_search", lambda *args, **kwargs: iter([planner.SEARCH_PENDING]))
+    hero = -100, 12.5
+    enemy = spread_shot(1, 425)
+    obs = island_observation(hero[0], [enemy])
+    approach = navigation.CombatApproach()
+
+    assert approach.move(obs, hero, enemy, 240, False, infer_stalls=False, island=True) == 1
+    obs["breakables"] = [{"id": 3, "name": "BlastCubeFused", "fusing": True, "x": -50, "y": hero[1]}]
+    movement = approach.move(obs, hero, enemy, 240, False, infer_stalls=False, island=True)
+    assert movement in range(1, 9) and navigation.LavaView.end(hero, movement, 50)[0] < hero[0]
+
+
+@pytest.fixture
+def live068_bank(monkeypatch):
+    runtime = Path(os.environ.get("HADES_TEST_RUNTIME", planner.GEOMETRY_DIR.parent))
+    grid = planner.load("B_Combat03", runtime / "geometry")
+    if grid is None:
+        pytest.skip("requires B_Combat03 geometry")
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    obs = {
+        "room": {"name": "B_Combat03", "depth": 17, "combat": True},
+        "hero": {"x": 3348, "y": 7362, "angle": 206.6, "castAmmo": 3},
+        "hud": True,
+        "doors": [{"id": 520276, "x": 4897.9, "y": 6230.6},
+                  {"id": 520280, "x": 5427.2, "y": 6478}],
+        "breakables": [{"id": 430005, "name": "BlastCubeFused", "x": 3418.5, "y": 7507.9}],
+        "enemies": [
+            {"id": i, "name": "BloodlessNaked", "x": x, "y": y, "hpFrac": 1.0}
+            for i, x, y in ((2, 5669, 7418), (4, 5280, 6933), (5, 4256, 6840))
+        ],
+        "elapsed_frames": 4,
+    }
+    aligned, mirror = grid.alignment(obs["doors"], breakables=obs["breakables"])
+    assert aligned and mirror is not None
+    return obs, grid, navigation.LavaView(obs, grid, mirror)
+
+
+@pytest.mark.parametrize("stride", [20, 25, 35, 50])
+def test_live068_approach_crosses_from_the_stuck_pose(live068_bank, stride):
+    obs, grid, view = live068_bank
+    guard = bank_pulse_reach(1.0)
+    policy = UnstickPolicy(HeuristicPolicy())
+    policy.configure_bank_pulses(guard)
+    navigator = navigation.Navigator({}, {})
+    hero = obs["hero"]
+    crossing = None
+    swings = {}
+    for step in range(1, 221):
+        start = hero["x"], hero["y"]
+        action = policy.act(obs)
+        bank_guard = guard if policy.short_bank_pulse else None
+        sent = navigator.adjust(action, obs, frame=4 * step, paused=policy.reflex_movement,
+                                approach_pulse=policy.approach_pulse, bank_guard=bank_guard)
+        movement, button, aim = map(int, sent)
+        policy.note_applied_movement(movement)
+        if action[1] != button:
+            policy.note_applied_button(button)
+        if movement and button == DASH:
+            assert view.dash_clear(start, movement, planner.LAVA_DASH_DISTANCE)
+            end = view.end(start, movement, planner.LAVA_DASH_DISTANCE)
+            if crossing is None and view.intervals(start, end):
+                assert start[0] > 3360 and step <= 20
+                assert policy.base._combat_approach._legs[0].takeoff is not None
+                crossing = step
+        elif movement:
+            reach = bank_guard or navigation.COMBAT_GUARD_STEP
+            end = view.end(start, movement, min(stride, reach))
+            guarded = view.end(start, movement, reach)
+            assert view.terrain_clear(start, guarded)
+            assert view.walk_clear(start, end, guarded)
+        else:
+            end = start
+        if movement:
+            hero.update(x=end[0], y=end[1], angle=(movement - 1) * 45)
+        if step == 2:
+            assert hero["x"] > 3360
+        if button == CAST:
+            # Spend the ammo without assuming that the shot hits.
+            hero["castAmmo"] -= 1
+        if button == ATTACK:
+            for enemy in obs["enemies"]:
+                target = enemy["x"], enemy["y"]
+                if (math.dist(end, target) <= policy.base.config.attack_range
+                        and aim == aim_sector(math.atan2(end[1] - target[1], target[0] - end[0]))
+                        and grid.attack_clear(planner.transform(end, view.mirror),
+                                              planner.transform(target, view.mirror))):
+                    # Retire the enemy on the first geometrically valid swing.
+                    # Damage and enemy reactions are outside the projection.
+                    swings[enemy["id"]] = step
+                    obs["enemies"].remove(enemy)
+                    break
+            if not obs["enemies"]:
+                break
+    print(f"live068 stride {stride}: crossed at decision {crossing}, valid swings {swings}")
+    assert crossing is not None and set(swings) == {2, 4, 5}
+
+
+def test_live068_drifting_targets_share_a_visit_budget(live068_bank, monkeypatch):
+    obs, grid, _ = live068_bank
+    monkeypatch.setattr(navigation, "MAX_ISLAND_SEARCH_SLICES", 3)
+    searched = []
+
+    def pending(start, target, *args, **kwargs):
+        searched.append(target)
+        while True:
+            yield planner.SEARCH_PENDING
+
+    monkeypatch.setattr(grid, "combat_search", pending)
+    approach = navigation.CombatApproach()
+    start = obs["hero"]["x"], obs["hero"]["y"]
+    for turn in range(20):
+        for target in obs["enemies"]:
+            target["x"] += 170 if turn % 2 == 0 else -170
+            result = approach.move(obs, start, target, 220, False, infer_stalls=False,
+                                   island=True, bank_guard=bank_pulse_reach(1.0))
+            if turn < 3:
+                assert result in range(1, 9)
+            else:
+                assert result is None and approach.no_route
+    assert len(searched) == 9
+
+    approach = approach.fresh_attempt()
+    assert approach.move(obs, start, obs["enemies"][0], 220, False,
+                         infer_stalls=False, island=True) is None
+    assert approach.no_route and len(searched) == 9
+
+    obs["room"]["depth"] += 1
+    assert approach.move(obs, start, obs["enemies"][0], 220, False, infer_stalls=False,
+                         island=True, bank_guard=bank_pulse_reach(1.0)) in range(1, 9)
+    assert len(searched) == 10
+
+
+def test_live068_stall_escalates_to_complete_search(live068_bank, monkeypatch):
+    obs, grid, _ = live068_bank
+    search = grid.combat_search
+    budgets = []
+
+    def delayed(start, target, radius, zones, budget, **options):
+        budgets.append(budget)
+        if math.isinf(budget):
+            yield from search(start, target, radius, zones, budget, **options)
+        else:
+            while True:
+                yield planner.SEARCH_PENDING
+
+    monkeypatch.setattr(grid, "combat_search", delayed)
+    policy = HeuristicPolicy()
+    policy.configure_bank_pulses(bank_pulse_reach(1.0))
+    for _ in range(navigation.ISLAND_STALL_DECISIONS + 1):
+        action = policy.act(obs)  # Positions stay fixed despite the policy's walk requests.
+    assert budgets == [navigation.ISLAND_PLAN_EXPANSIONS, math.inf]
+    assert action[0] and policy._combat_approach._legs
 
 
 @pytest.mark.parametrize("walk_step", [50, 35, 25, 20])
@@ -158,9 +315,9 @@ def test_island_failure_uses_latest_observed_poses(monkeypatch):
         obs["hero"]["x"] = hero[0]
         return approach.move(obs, hero, enemy, 240, False, infer_stalls=False, island=True)
 
-    assert move() == 0
-    for _ in range(navigation.MAX_ISLAND_SEARCH_HOLDS - 1):
-        assert move() == 0
+    assert move() == 1
+    for _ in range(navigation.MAX_ISLAND_SEARCH_SLICES - 1):
+        assert move() == 1
     hero = -110, 12.5
     enemy["x"] += navigation.ISLAND_RETRY_DISTANCE - 1
     assert move() is None and approach.no_route

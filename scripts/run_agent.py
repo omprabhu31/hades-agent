@@ -132,7 +132,8 @@ def policy_episode(policy, *, prepare_geometry=None):
     function here (it can collect transitions and update between episodes).
     """
     def run(env, obs, info, after_step, *, max_steps=None):
-        policy.reset()
+        reset = getattr(policy, "retry_room", policy.reset) if info.get("retry_room") else policy.reset
+        reset()
         configure_bank_pulses = getattr(policy, "configure_bank_pulses", None)
         if configure_bank_pulses is not None:
             configure_bank_pulses(getattr(env, "bank_pulse_guard", None))
@@ -426,7 +427,7 @@ def _rescue_room_state(obs, visit_room):
 
 
 def _rescue_room(env, bridge, controller, recorder, rescue_fn, record, visit_room, seed,
-                 limit, after_step, pause_for_override):
+                 limit, after_step, pause_for_override, *, retry_room=False):
     """Finish the current fight with a fresh policy and one cap across pauses."""
     steps = 0
     outcome = "stopped"
@@ -457,6 +458,8 @@ def _rescue_room(env, bridge, controller, recorder, rescue_fn, record, visit_roo
                 if outcome is not None:
                     break
                 outcome = "stopped"
+                initial["retry_room"] = retry_room
+                retry_room = True  # a resume keeps the same room's search budget
                 info, _, _ = rescue_fn(env, obs, initial, count_step, max_steps=limit - steps)
                 outcome = info["outcome"]
                 input_error = info.get("input_error")
@@ -514,6 +517,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         shop_open = False  # an Esc was sent and the shop has not been seen closed since
         close_retries = 0  # further Esc to the same opening
         visit_room = None  # (name, depth) of the room being visited
+        visit_truncations = 0
         tried_npcs: dict = {}
         rec.start_capture()  # one capture for the whole run, before the House exit (review)
         budget_room = None  # the room being finished after the episode or time budget was used
@@ -549,6 +553,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     # budget keyed by name outlived the visit, so a room seen on
                     # earlier escapes could end a later one before its first try).
                     visit_room = (room.get("name"), room.get("depth"))
+                    visit_truncations = 0
                     visit_started = time.monotonic()
                     visit_fought = False
                     failed_doors.pop(room.get("name"), None)
@@ -759,6 +764,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                 break
                             if metrics is None:
                                 metrics = EpisodeMetrics(bridge.latest_obs)
+                            initial["retry_room"] = bool(visit_truncations or pause.count != pause_count)
                             try:
                                 info, total, steps = episode_fn(env, obs, initial, after_step)
                             except InputOverride as error:
@@ -806,10 +812,18 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         if outcome is None:
                             outcome = _rescue_room(env, bridge, c, rec, rescue_fn, record, visit_room,
                                                    a.seed + episode, step_limit(combat_cfg, room),
-                                                   guard_step, pause_for_override)
+                                                   guard_step, pause_for_override, retry_room=bool(visit_truncations))
                         if outcome == "input_lost":
                             return INPUT_LOST
-                    if outcome not in ("cleared", "dead", "interrupted"):
+                    if outcome in ("step_limit", "timeout"):
+                        visit_truncations += 1
+                        if visit_truncations >= 2:
+                            print("two consecutive truncations in this room visit; stopping", flush=True)
+                            break
+                        print("episode truncated; retrying the room", flush=True)
+                    elif outcome in ("cleared", "dead", "interrupted", "room_changed"):
+                        visit_truncations = 0
+                    else:
                         print("episode truncated; stopping so the scene can be checked", flush=True)
                         break
                     stall_since = time.monotonic()  # the watchdog times the room after the fight (review)

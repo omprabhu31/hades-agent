@@ -28,7 +28,13 @@ class UnstickPolicy:
         self.reset()
 
     def reset(self) -> None:
-        self.base.reset()
+        self._reset(self.base.reset)
+
+    def retry_room(self) -> None:
+        self._reset(getattr(self.base, "retry_room", self.base.reset))
+
+    def _reset(self, reset_base) -> None:
+        reset_base()
         self._trail: deque = deque(maxlen=self.config.window)
         self._escape = 0
         self._escape_move = 0
@@ -36,8 +42,8 @@ class UnstickPolicy:
 
     def act(self, raw_obs: dict) -> np.ndarray:
         action = self.base.act(raw_obs)
-        if getattr(self.base, "reflex_movement", False):
-            # An active dodge or hazard escape already controls movement.
+        if self.reflex_movement or self.short_bank_pulse:
+            # Dodges, hazard escapes and certified pulses steer themselves.
             self._trail.clear()
             self._escape = 0
             return action

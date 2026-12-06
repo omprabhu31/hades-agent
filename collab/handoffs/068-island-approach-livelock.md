@@ -34,4 +34,57 @@ Hard rules: visible information only as policy input (positions, health bars as 
 - Re-run the replay scripts and report holds and paused counts before and after.
 
 ## Report
-(owner fills in: changes, verification commands and output, open issues, disagreements)
+
+### Changes
+
+- The batch keeps the room visit open after the first unresolved step limit, including when a rescue uses its full allowance or times out in the same room. A second consecutive unresolved limit ends the batch. The retry starts a fresh episode and retains the room's island search budgets. The integration tests cover the existing rescue outcomes, a successful same-room retry, two successive truncations and a STOP request before a retry.
+- Each island target can consume 64 pending search slices per visit. Target drift, target switches, a found route, an interruption and a same-room episode retry preserve the cumulative count. While a search runs, the hero closes on the target along a guarded dry heading whenever one makes progress. The new-hazard test verifies that an active escape has priority over a pending approach.
+- On the original replay, the route found at frame 4477 was discarded after two eastward steering requests produced no progress in the recorded poses. In the mapped geometry, from (3370, 7351) the 105-unit guard rejects east, north-east and north for lava clearance. The existing 48-unit timed guard admits all three. Island walks now use the timed pulse on the way **to** the takeoff as well as during the final bank search. A pulse vetoed at input time no longer counts as a wall stall. The timed path continues to validate terrain and visible hazards before sending input.
+- After 48 decisions without a visible health-bar decrease or 105 units of net waypoint progress, the island approach searches to completion from the current pose. This can bypass a depleted slice budget or stale route failure. An idle action does not set the ranged-only movement flag. Timed walks protect their heading through their input-time guard.
+
+### Verification
+
+The live068 replay matched all 1,800 action frames against the original observations. Island holds count `CombatApproach.move(..., island=True)` returning zero. Paused decisions count the policy movement flag passed to the live navigator. Idle decisions have zero movement and button. Timed pulses use the bank guard independently of the pause flag.
+
+| Replay | Island holds | Paused | Idle |
+| --- | ---: | ---: | ---: |
+| `52e6d80` | 1,173 | 1,753 | 1,177 |
+| Fix | 0 | 1,447 | 4 |
+
+Executed the supplied scripts against the baseline and the fix using the commands below. For the baseline, `PYTHONPATH` pointed to an export of `git archive 52e6d80 agent` with the same `runtime` linked into that export. A separate counter matched the same action frames and counted the three events defined above.
+
+```bash
+analysis=runtime/analysis/068
+observations=runtime/logs/live068.jsonl
+inputs=runs/20261206T044435Z-heuristic-live068/inputs.jsonl
+for replay in r068b r068c r068d srch; do
+  PYTHONPATH=. /opt/miniconda3/bin/conda run -n hades python \
+    "$analysis/$replay.py" "$observations" "$inputs" 4470 4580
+done
+```
+
+`r068c.py` reported baseline hold counts of 790, 353 and 30 for the three enemies, with no holds after the fix. `r068d.py` exposed repeated fallback on the recorded poses after the slice caps were consumed. `srch.py` returned the same three plans on both revisions, after 40, 4 and 3 sends. The first of those final-pose plans contains two crossing legs, and the other two have one each.
+
+`/opt/miniconda3/bin/conda run -n hades python -m pytest -qs tests/test_bc03_combat_approach.py -k 'live068 or new_hazard'` gave 7 passed and 16 deselected. The geometry projection moves beyond x = 3360 in its first two decisions and models movement, guard clearance, cast ammo use and valid melee range. It retires each target at the first valid swing.
+
+| Projected walk stride | First crossing decision | Valid swings in target order 5, 4, 2 |
+| ---: | ---: | --- |
+| 20 | 11 | 44, 95, 120 |
+| 25 | 10 | 38, 79, 100 |
+| 35 | 7 | 27, 56, 71 |
+| 50 | 5 | 19, 40, 52 |
+
+| Command | Result |
+| --- | --- |
+| `env -u HADES_TEST_RUNTIME /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` | 1,218 passed, 10 skipped, 1 expected failure in 44.75 s |
+| `HADES_TEST_RUNTIME=runtime /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` | 1,218 passed, 10 skipped, 1 expected failure in 45.01 s |
+| `env -u HADES_TEST_RUNTIME /opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` | Exit 0, no output |
+| `HADES_TEST_RUNTIME=runtime /opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` | Exit 0, no output |
+| `HADES_TEST_RUNTIME="$empty_runtime" /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests/test_bc03_combat_approach.py -k 'live068 or new_hazard'` | With an empty temporary runtime, 1 passed, 6 skipped, 16 deselected |
+| `git diff --check` | Exit 0, no output |
+
+The expected failure is the existing B_Wrapping01 boat connectivity case. With the environment variable unset, the suite still found this checkout's local runtime.
+
+### Open
+
+Live validation and independent review remain pending. The replay retains the old positions and therefore cannot measure the new route's displacement or establish the exact cause of each live reversal. The geometry projection measures banks and attack eligibility without modelling enemy reactions, damage or live input timing. The planner's complete search can do more work in a single decision than a normal slice.
