@@ -1,5 +1,5 @@
 # 074: Reopen island searches from a new pose after the per-visit caps (072 follow-up)
-Status: OPEN
+Status: DONE (merged; Antigravity and Grok APPROVE at d2aa6fd). Lead note: P3 open (Grok): the recovery origin is the first capped decision with no route in progress, so on a short dead-end bank after a dash the 150-unit spacing may never be met. Needs live confirmation.
 Owner: Codex
 
 ## Goal
