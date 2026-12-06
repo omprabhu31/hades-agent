@@ -58,6 +58,9 @@ _LUNGE_REACH = {
     "ShadeSword_PreAttack": 420, "ShadeSpear_PreAttack": 450, "ShadeShield_AttackCharge": 420,
     "ChariotAttackCharge": 600, "SuicideChariotAttackCharge": 800,
     "FuryLungeCharge": 700, "Fury2LungeCharge": 700, "Fury3LungeCharge": 1200,
+    # Tisiphone's lasso reaches about 1100 (handoff 084) and was in obs for
+    # the full 1.0 s before every lasso hit in session 070.
+    "TisiphoneWhipLassoCharge": 1100,
     "Minotaur_BullRushCharge": 800, "CastDustBullRushLeft": 500,
     # A lob lands where the hero stood when it was thrown, so a sidestep on the
     # throw pose dodges it at any range. Live 2026-11-27 the elite
@@ -203,6 +206,49 @@ _ALECTO_POSES = {
     "Fury2LungeCharge": (0.7, 0.35),
     "AlectoWhipShotCharge": (1.0, 0.6),  # guard the saw's departure, then it homes
 }
+# Tisiphone (Harpy3). One drawn pose, Fury3BeamCharge, starts two attacks
+# (WeaponData.lua): the whip chain (HarpyWhipCombo1, 0.65 s charge, then
+# combo2 with a 0.1 s charge and the 450-radius combo3 burst) and the ring
+# (HarpySlowBeam360, 0.5 s charge). In live070b and live070d a charge still
+# drawn after 0.55 s was the whip every time and one gone by 0.50 s was the
+# ring (handoff 084), so the last sampled age tells them apart. The short
+# combo2 charge (gone by about 0.1 s) belongs to the whip.
+_TISIPHONE = "Harpy3"
+_TISIPHONE_CHARGE = "Fury3BeamCharge"
+_TISIPHONE_WHIP_RADIUS = 520.0  # combo3 DamageRadius 450 plus the hero's footprint
+_TISIPHONE_RING_AGES = (0.35, 0.52)  # last sampled age of a ring-length charge
+_TISIPHONE_WHIP_FROM = 0.50  # a charge sampled this late may still be combo1
+# Hold the disc round her after the charge ends: live070b and live070d had
+# combo3 1.3 to 1.4 s after combo1, and the combo2 pose (1-2 bridge frames)
+# can fall between decisions. After a sampled combo2 charge, combo3 is next.
+_TISIPHONE_WHIP_HOLD = 1.6
+_TISIPHONE_COMBO2_HOLD = 0.8
+# HarpySlowBeam360 (EnemyWeapons.sjson, WeaponData.lua): 3 ticks 0.9 s
+# apart; each fires 36 HarpySlowBeam orbs 0.025 s apart and 10 degrees apart
+# from her position, speed 475, range 2000. She is rooted while firing. The
+# first orb leaves along her facing and the rest turn clockwise (decreasing
+# angle): fitted to the eight ring hits in live070b to within 14-78 units
+# (the hit ledger lags a frame), against 69-235 for the other sense.
+_TISIPHONE_RING_CHARGE = 0.5
+_TISIPHONE_RING_TICKS = 3
+_TISIPHONE_RING_TICK = 0.9
+_TISIPHONE_RING_SPOKES = 36
+_TISIPHONE_RING_SPOKE_TIME = 0.025
+_TISIPHONE_RING_SPOKE_TURN = -math.radians(10)
+_TISIPHONE_RING_SPEED = 475.0
+_TISIPHONE_RING_RANGE = 2000.0
+_TISIPHONE_RING_MARGIN = 40.0  # orb half-width plus the hero's footprint
+_TISIPHONE_RING_CLOCK_PAD = 0.05  # one bridge frame of clock error each way
+_TISIPHONE_RING_REACH = 400.0  # only orbs that can meet a walk or dash this decision
+# Inside this radius neighbouring spokes are closer than two margins
+# (2 * 40 / sin 10 degrees), so there is no gap to stand in: keep out of it
+# until the last tick's orbs have passed it.
+_TISIPHONE_RING_DENSE = 2 * _TISIPHONE_RING_MARGIN / math.sin(math.radians(10))
+# TisiphoneWhipLassoCharge tracks the hero for 1.0 s (AITrackTargetDuringCharge),
+# so a dash early in the charge is re-aimed. Walk across her line and dash
+# once the release is near.
+_TISIPHONE_LASSO = "TisiphoneWhipLassoCharge"
+_DASH_FROM_AGE = {_TISIPHONE_LASSO: 0.75}
 _BEAM_DASH_THROUGH = 280  # a dash this close ends past her
 # The pose ends when the volleys start: 15 volleys 0.25 s apart, each
 # re-aimed at the hero (EnemyAI.lua), so keep circling her for about 4 s
@@ -651,6 +697,12 @@ class HeuristicPolicy:
         self._alecto_rage_until = 0.0
         self._alecto_under_lightning = False
         self._alecto_close_escape = False
+        self._tisiphone_source: tuple | None = None
+        self._tisiphone_origin: tuple[float, float] | None = None
+        self._tisiphone_pose: tuple | None = None  # (last age, game time, origin, facing)
+        self._tisiphone_ring: tuple | None = None  # (origin, facing in radians, first orb time)
+        self._tisiphone_whip_until = 0.0
+        self._tisiphone_exposed = False
         self._meg_origin: tuple[float, float] | None = None
         self._witch_charges: dict[tuple, _TimedRangedZone] = {}
         self._joint_beams: dict[tuple, _TimedRangedZone] = {}
@@ -983,6 +1035,7 @@ class HeuristicPolicy:
         self._damage_dash = False
         self._alecto_under_lightning = False
         self._alecto_close_escape = False
+        self._tisiphone_exposed = False
         room = (raw_obs.get("room") or {}).get("name") or ""
         if position is not None and (room.startswith("B_") or any(planner.visible_lava(raw_obs))):
             _, grid, (aligned, mirror) = self._combat_approach.terrain_view(raw_obs)
@@ -1033,7 +1086,7 @@ class HeuristicPolicy:
                 self._exit.clear()
                 self._reset_skirt()
             self.reflex_movement = False  # the navigator still checks its route and the latest hazards
-        if movement and self._alecto_close_escape and button in (ATTACK, SPECIAL):
+        if (movement and self._alecto_close_escape or self._tisiphone_exposed) and button in (ATTACK, SPECIAL):
             # An attack can root Zagreus even with movement held.
             button = IDLE
         if button == ATTACK and (self._alecto_under_lightning or (
@@ -1492,6 +1545,105 @@ class HeuristicPolicy:
                     urgent.append(zone)
         return threats, any(zone.clearance(position, position) < 1 for zone in urgent)
 
+    def _tisiphone_threats(self, obs, targets, position):
+        """Tisiphone's whip disc and orb ring, timed from her drawn charge.
+
+        Inputs are her visible position, facing and Fury3BeamCharge age. The
+        ring's orbs are reconstructed from where she stood and faced when the
+        charge ended, as Meg's fan is; the shot ledger is never read.
+        Returns the zones and whether a dash out is allowed.
+        """
+        room = _room_visit(obs)
+        boss = next((row[3] for row in targets if row[3].get("name") == _TISIPHONE), None)
+        key = (room, boss.get("id")) if boss is not None else None
+        if key is not None and key != self._tisiphone_source or (
+                key is None and (self._tisiphone_source or (None,))[0] != room):
+            # A new Tisiphone or a new room. A single observation without her
+            # keeps the ring: its orbs are still in flight.
+            self._tisiphone_source = key
+            self._tisiphone_origin = None
+            self._tisiphone_pose = self._tisiphone_ring = None
+            self._tisiphone_whip_until = 0.0
+        if position is None or self._tisiphone_source is None:
+            return [], False
+        if boss is not None:
+            self._tisiphone_origin = unit_position(boss)
+        origin = self._tisiphone_origin
+        if origin is None:
+            return [], False
+        now = self._game_now
+        windup = (boss or {}).get("windup") or {}
+        pose = windup.get("name")
+        threats, urgent = [], []
+        if pose == _TISIPHONE_CHARGE:
+            # Either attack may follow: get off her while it is drawn.
+            age = windup.get("ago") or 0.0
+            self._tisiphone_pose = age, now, origin, boss.get("angle")
+            self._tisiphone_whip_until = 0.0
+        elif self._tisiphone_pose is not None and boss is not None:
+            last, seen, at, facing = self._tisiphone_pose
+            self._tisiphone_pose = None
+            low, high = _TISIPHONE_RING_AGES
+            if low <= last <= high and facing is not None:
+                start = seen + max(0.0, _TISIPHONE_RING_CHARGE - last)
+                self._tisiphone_ring = at, math.radians(facing), start
+            if last >= _TISIPHONE_WHIP_FROM:
+                self._tisiphone_whip_until = now + _TISIPHONE_WHIP_HOLD
+            elif last < low:
+                self._tisiphone_whip_until = now + _TISIPHONE_COMBO2_HOLD
+        if pose and pose != _TISIPHONE_CHARGE:
+            self._tisiphone_whip_until = 0.0  # another attack: the chain is over
+        if pose == _TISIPHONE_CHARGE or now < self._tisiphone_whip_until:
+            disc = _RangedZone(origin, _TISIPHONE_WHIP_RADIUS)
+            threats.append(disc)
+            urgent.append(disc)
+        if self._tisiphone_ring is not None:
+            lanes = self._tisiphone_ring_lanes(position, now)
+            if lanes is None:
+                self._tisiphone_ring = None
+            else:
+                threats.extend(lanes)
+                urgent.extend(lanes)
+                at, _, start = self._tisiphone_ring
+                if now < start + self._tisiphone_ring_last + _TISIPHONE_RING_DENSE / _TISIPHONE_RING_SPEED:
+                    core = _RangedZone(at, _TISIPHONE_RING_DENSE)
+                    threats.append(core)
+                    urgent.append(core)
+        self._tisiphone_exposed = any(zone.clearance(position, position) < 1 for zone in threats)
+        return threats, any(zone.clearance(position, position) < 1 for zone in urgent)
+
+    # Game seconds from the first orb to the last orb of the last tick.
+    _tisiphone_ring_last = ((_TISIPHONE_RING_TICKS - 1) * _TISIPHONE_RING_TICK
+                            + (_TISIPHONE_RING_SPOKES - 1) * _TISIPHONE_RING_SPOKE_TIME)
+
+    def _tisiphone_ring_lanes(self, position, now):
+        """Each ring orb's path over the next decision, or None once every
+        orb of the last tick is past its range."""
+        at, facing, start = self._tisiphone_ring
+        step = self._decision_seconds
+        last = start + self._tisiphone_ring_last
+        if now - last > _TISIPHONE_RING_RANGE / _TISIPHONE_RING_SPEED + _TISIPHONE_RING_CLOCK_PAD:
+            return None
+        distance = math.dist(position, at)
+        pad = _TISIPHONE_RING_SPEED * _TISIPHONE_RING_CLOCK_PAD
+        lanes = []
+        for tick in range(_TISIPHONE_RING_TICKS):
+            for spoke in range(_TISIPHONE_RING_SPOKES):
+                age = now - (start + tick * _TISIPHONE_RING_TICK + spoke * _TISIPHONE_RING_SPOKE_TIME)
+                if age + step + _TISIPHONE_RING_CLOCK_PAD < 0:
+                    continue  # not fired before the next decision
+                near = max(0.0, _TISIPHONE_RING_SPEED * age - pad)
+                far = _TISIPHONE_RING_SPEED * max(0.0, age + step) + pad
+                if near > _TISIPHONE_RING_RANGE:
+                    continue
+                if (far + _TISIPHONE_RING_MARGIN < distance - _TISIPHONE_RING_REACH
+                        or near - _TISIPHONE_RING_MARGIN > distance + _TISIPHONE_RING_REACH):
+                    continue
+                ray = facing + spoke * _TISIPHONE_RING_SPOKE_TURN
+                lanes.append(_RangedZone(at, _TISIPHONE_RING_MARGIN, ((math.sin(ray), math.cos(ray)),),
+                                         forward_reach=min(far, _TISIPHONE_RING_RANGE), near=near))
+        return lanes
+
     def _beam_dodge(self, row, windup, name, facing, position, dangers, landing):
         """Meg's beam fan: up close, dash through her once (the fan points
         forward from her and turns after the hero); otherwise, and after the
@@ -1630,7 +1782,8 @@ class HeuristicPolicy:
             order = self._untried(self._sidestep_order(attack_axis, away, dangers))
             move, clear = self._pick_dash(order, landing, self._failed_moves)
             walks = [move, *(s + 1 for s in order if s + 1 != move)]
-            if not clear or name == _LOB_CHARGE or distance > _DASH_WITHIN.get(name, math.inf):
+            if (not clear or name == _LOB_CHARGE or distance > _DASH_WITHIN.get(name, math.inf)
+                    or age < _DASH_FROM_AGE.get(name, 0.0)):
                 # No safe landing, or far enough to walk across the line. The
                 # cue is not stored, so distance and landing are re-read next
                 # decision (review: a Numbskull closing to 80 kept the walk).
@@ -2647,6 +2800,9 @@ class HeuristicPolicy:
         alecto_threats, alecto_dash = self._alecto_threats(obs, targets, position)
         ranged.extend(alecto_threats)
         release_dash |= alecto_dash
+        tisiphone_threats, tisiphone_dash = self._tisiphone_threats(obs, targets, position)
+        ranged.extend(tisiphone_threats)
+        release_dash |= tisiphone_dash
         self._asphodel_zones, dive_dash = self._asphodel_threats(position, obs, targets)
         ranged.extend(self._asphodel_zones)
         release_dash |= dive_dash
