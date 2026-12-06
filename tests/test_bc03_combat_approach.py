@@ -692,10 +692,16 @@ def test_spent_escalation_budget_blocks_new_escalations_only():
     assert not approach._escalation_allowed((9, "BloodlessNaked"))
 
 
-def test_live068_visit_budget_cutoff_mid_search_records_no_failure(live068_bank, monkeypatch):
+def _run_visit_budget_cutoff(live068_bank, monkeypatch, *, ordinary_spent=None):
+    """Cut an escalation off on the visit budget with the hero pinned in place.
+
+    Production defaults (stall inference on): the hero never moves, so the
+    walk pulses sent while the handed-over search runs read as wall stalls.
+    """
     obs, grid, _ = live068_bank
     # One target, so ordinary target switching cannot abandon the frontier.
     obs = {**obs, "enemies": [enemy for enemy in obs["enemies"] if enemy["id"] == 4]}
+    key = 4, "BloodlessNaked"
     search = grid.combat_search
     handed_over = []  # routes the cut-off escalation frontier produced after the hand-over
 
@@ -707,24 +713,65 @@ def test_live068_visit_budget_cutoff_mid_search_records_no_failure(live068_bank,
             yield legs
 
     monkeypatch.setattr(grid, "combat_search", recorded_search)
-    # Production defaults: the real planner reaches the cutoff mid-search and
-    # the ordinary allowance (64 slices) finishes the same frontier.
     policy = UnstickPolicy(HeuristicPolicy())
+    assert policy.base.infer_stalls
     policy.configure_bank_pulses(bank_pulse_reach(1.0))
     approach = policy.base._combat_approach
+    abandon = approach.abandon_stalled_route
+    stalls_during_hand_over = []
+
+    def recorded_abandon():
+        spent = sum(approach._escalation_spent.values())
+        if (spent >= navigation.MAX_VISIT_ESCALATION_SLICES and approach._escalation is None
+                and approach._island_pending and not handed_over):
+            stalls_during_hand_over.append(approach._pending_plans.get(key))
+        abandon()
+
+    monkeypatch.setattr(approach, "abandon_stalled_route", recorded_abandon)
     policy.act(obs)  # binds the visit, so the seeded spend is not cleared
     # Two slices of visit budget remain: any escalation is cut off mid-search.
     approach._escalation_spent = {(1, "Spent"): navigation.MAX_VISIT_ESCALATION_SLICES - 2}
-    started = followed = False
+    if ordinary_spent is not None:
+        approach._island_hold_counts[key] = ordinary_spent
+    started = cut_off = False
+    adopted = None
     for _ in range(400):
         policy._escape, policy._escape_move = 1, 1
         policy.act(obs)
         started |= approach.escalation_started
-        if handed_over and not followed:
-            followed = True
-            assert approach._legs  # the route from the handed-over frontier was adopted
-    assert started
-    # The ordinary search continued the same frontier and its route was taken up.
-    assert followed
+        cut_off |= started and sum(approach._escalation_spent.values()) >= navigation.MAX_VISIT_ESCALATION_SLICES
+        if handed_over and adopted is None:
+            adopted = list(approach._legs)
+    assert started and cut_off
     assert not any(approach._failed_escalations.values())
     assert sum(approach._escalation_spent.values()) <= navigation.MAX_VISIT_ESCALATION_SLICES
+    return approach, handed_over, adopted, stalls_during_hand_over
+
+
+def test_live068_visit_budget_cutoff_mid_search_records_no_failure(live068_bank, monkeypatch):
+    approach, handed_over, adopted, _ = _run_visit_budget_cutoff(live068_bank, monkeypatch)
+    # The ordinary search continued the same frontier and its route was taken up.
+    assert handed_over
+    assert adopted == list(handed_over[0])
+
+
+def test_live068_hand_over_survives_pulse_stalls_with_hero_pinned(live068_bank, monkeypatch):
+    # A smaller slice keeps the handed-over frontier running for long enough
+    # that the pinned hero's walk pulses trigger stall inference first.
+    monkeypatch.setattr(navigation, "ISLAND_ESCALATION_EXPANSIONS", 300)
+    approach, handed_over, adopted, stalls = _run_visit_budget_cutoff(live068_bank, monkeypatch)
+    assert stalls and all(pending is not None for pending in stalls)
+    assert handed_over
+    assert adopted == list(handed_over[0])
+
+
+def test_live068_hand_over_after_ordinary_allowance_spent(live068_bank, monkeypatch):
+    key = 4, "BloodlessNaked"
+    approach, handed_over, adopted, _ = _run_visit_budget_cutoff(
+        live068_bank, monkeypatch, ordinary_spent=navigation.MAX_ISLAND_SEARCH_SLICES)
+    assert handed_over
+    assert adopted == list(handed_over[0])
+    # The frontier used its own bounded allowance: the ordinary one is not replenished.
+    assert approach._island_hold_counts[key] == navigation.MAX_ISLAND_SEARCH_SLICES
+    handover = approach._handover
+    assert handover[0] == key and 0 <= handover[2] < navigation.MAX_ISLAND_ESCALATION_SLICES

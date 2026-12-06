@@ -349,6 +349,7 @@ class CombatApproach:
         self._escalation_slices = 0
         self._failed_escalations = {}
         self._escalation_spent = {}
+        self._handover = None  # (enemy key, search, slices left) of a budget-cut escalation
         self._bank_attempts = {}
         self._escape_key = None
         self._escape_failed = set()
@@ -408,6 +409,10 @@ class CombatApproach:
 
     def abandon_stalled_route(self) -> None:
         """Discard the stalled leg and searches rooted at the failed pose."""
+        if self._island_pending and not self._legs:
+            # Only a dry pulse sent while the search runs has stalled. That
+            # says nothing about the route still being searched (review of 1247ef8).
+            return
         self._pending_plans.clear()
         self._fallback()
 
@@ -419,6 +424,7 @@ class CombatApproach:
             self._island_hold_counts.clear()
             self._failed_escalations.clear()
             self._escalation_spent.clear()
+            self._handover = None
         grid = planner.load(visit[0])
         if grid is None or not grid.cells:
             self._view = None
@@ -658,6 +664,10 @@ class CombatApproach:
                         # The visit budget ran out mid-search: that says nothing
                         # about the route. Hand the frontier to the ordinary
                         # sliced search and its own allowance (review of 96317ee).
+                        # The frontier keeps the rest of this attempt's slices
+                        # even if the ordinary allowance is spent (review of 1247ef8).
+                        self._handover = (enemy_key, pending[2],
+                                          MAX_ISLAND_ESCALATION_SLICES - self._escalation_slices)
                         self._escalation = None
                         self._escalation_slices = 0
                         self.escalation_holding = False
@@ -671,10 +681,19 @@ class CombatApproach:
             if legs is planner.SEARCH_PENDING:
                 if island:
                     holds = self._island_hold_counts.get(enemy_key, 0)
-                    if holds >= MAX_ISLAND_SEARCH_SLICES:
+                    handover = self._handover
+                    if handover is not None and handover[:2] == (enemy_key, pending[2]):
+                        # A handed-over frontier spends its own bounded allowance.
+                        exhausted = handover[2] <= 0
+                        if not exhausted:
+                            self._handover = *handover[:2], handover[2] - 1
+                    else:
+                        exhausted = holds >= MAX_ISLAND_SEARCH_SLICES
+                        if not exhausted:
+                            self._island_hold_counts[enemy_key] = holds + 1
+                    if exhausted:
                         legs = None  # defer this target just as for an exhausted search
                     else:
-                        self._island_hold_counts[enemy_key] = holds + 1
                         self._island_pending = True
                 elif self._search_holds < MAX_SEARCH_HOLDS:
                     self._search_holds += 1
