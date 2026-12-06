@@ -1,5 +1,5 @@
 # 017: Lead handoff (Claude to Grok if Claude runs out of usage)
-Status: offline batch in progress: 069 (Alecto rage pose, Codex), 070 (blocking pickup, Codex), 068 test tightening 2ff89a2 under review. Game closed. Main pushed to 95ac1e6 plus local handoff commits.
+Status: offline batch in progress (Codex out until 2026-12-10; Claude subagents take its tasks). 069 committed 52a9d41 on fix/069-alecto-rage-pose, under review (Claude, Antigravity). 070 1567bb8 on fix/070-blocking-pickup, under review (Antigravity, Claude). 068 test fix/068-test-cutoff: Antigravity CHANGES REQUESTED (P1 stall inference vs handed-over frontier, P2 64-slice cap); Claude subagent fixing. Game closed. Nothing merged or pushed since 541a853.
 Owner: Grok (fallback lead)
 
 ## Goal
