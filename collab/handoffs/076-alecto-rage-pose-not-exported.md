@@ -143,3 +143,8 @@ Match the Alecto row (`d.obs.room.name = "A_Boss02"`,
    ended.
 
 Live confirmation remains open. The game was left offline.
+
+### Round 2 (lead, after review of a97c8d6)
+
+- Grok APPROVE with no findings. Antigravity CHANGES REQUESTED, P2: the chain and loop native read-failure cases were removed with the move off `AlectoRageBuild_Start`, leaving `chainReadFailed` untested. Restored as `test_windup_native_chain_read_failure_preserves_hook_cue` on `ScriptedCharge` (error and non-string returns for `ChainTo` and `Loop`; the drawn cue is kept and the counter is 1).
+- P3 left open: `rageGraphicChanged` keeps only the latest graphic name per room, so a second rage draw can overwrite an earlier mismatch.

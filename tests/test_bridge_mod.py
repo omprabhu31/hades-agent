@@ -1187,6 +1187,36 @@ def test_scripted_attack_only_extends_into_non_release_loops(lua, successor, loo
     """)(successor, loops)
 
 
+@pytest.mark.parametrize("read", ["chain", "loop"])
+@pytest.mark.parametrize("failure", ["error", "non-string"])
+def test_windup_native_chain_read_failure_preserves_hook_cue(lua, read, failure):
+    """A scripted wind-up without a shipped pair still reads ChainTo and Loop
+    natively; a failed read is counted and the drawn cue is kept (Antigravity
+    review of 076: this coverage moved off AlectoRageBuild_Start)."""
+    lua.eval("""
+      function(read, failure)
+        local function fail()
+          if failure == "error" then error("native read failed") end
+          return 123
+        end
+        local baseData = GetBaseDataValue
+        GetBaseDataValue = function(args)
+          if (read == "chain" and args.Property == "ChainTo")
+            or (read == "loop" and args.Property == "Loop") then return fail() end
+          return baseData(args)
+        end
+        ActiveEnemies[7].ObjectId = 7
+        animationChains.ScriptedCharge = "ScriptedChargeLoop"
+        animationLoops.ScriptedChargeLoop = true
+        SetAnimation({ Id = 7, Name = "ScriptedCharge" })
+      end
+    """)(read, failure)
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert obs.enemies[1].windup.name == "ScriptedCharge"
+    assert obs.windupDiagnostics is None
+    assert info.windupDiagnostics[f"{read}ReadFailed"] == 1
+
+
 @pytest.mark.parametrize("failure", ["error", "non-string"])
 def test_alecto_windup_unreadable_graphic_preserves_hook_cue(lua, failure):
     lua.eval("""
