@@ -1076,6 +1076,18 @@ def test_alecto_rage_loop_keeps_start_age_across_its_auxiliary_blast(lua):
     obs, info = lua.eval("AgentBridge.Snapshot()")
     assert obs.enemies[1].windup is None
     assert info.windupDiagnostics.rageGraphicChanged == "Passive"
+    # A second draw that ends on another graphic keeps the first (076 P3),
+    # and a repeat of a known graphic is not appended again.
+    for ending in ("Stunned", "Passive"):
+        lua.execute(f"""
+          SetAnimation({{ DestinationId = 7, Name = "AlectoRageBuild_Start" }})
+          animationNames[7] = "AlectoRageBuild_Loop"
+        """)
+        lua.eval("AgentBridge.Snapshot()")
+        lua.execute(f'animationNames[7] = "{ending}"')
+        obs, info = lua.eval("AgentBridge.Snapshot()")
+        assert obs.enemies[1].windup is None
+    assert info.windupDiagnostics.rageGraphicChanged == "Passive,Stunned"
     lua.execute("""
       SetAnimation({ DestinationId = 7, Name = "AlectoRageBuild_Start" })
       animationNames[7] = "AlectoRageBuild_Loop"

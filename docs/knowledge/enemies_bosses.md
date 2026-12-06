@@ -222,8 +222,8 @@ increasing during the loop and that the cue ends when the graphic
 changes. In `info.windupDiagnostics`, `loopFallback` counts use of the
 shipped pair at the draw and `loopObserved` counts samples of the loop
 graphic. Alecto's draw should add no `loopReadFailed` or `loopResolved`
-entries. `rageGraphicChanged` records the graphics name if native polling
-ends the cue. `graphicReadFailed` indicates the draw and stop hooks are
+entries. `rageGraphicChanged` lists, comma-separated, each distinct graphics
+name that ended a rage cue under native polling in the room. `graphicReadFailed` indicates the draw and stop hooks are
 carrying the cue lifetime. `info.shots` records projectile launches and
 the hit and damage ledgers record weapon names for attribution.
 `WeaponData.lua` gives the rage blast five volleys 0.75 s apart,
