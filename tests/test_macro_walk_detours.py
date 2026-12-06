@@ -277,8 +277,8 @@ def _run_loop_on(monkeypatch, tmp_path, frames, rec=None, env=None, macro=None, 
         # Each pass reads the frame, then the observation of that same message.
         @property
         def latest_obs(self):
-            frame, obs = frames[min(state["i"], len(frames) - 1)]
-            return types.SimpleNamespace(frame=frame, data={"obs": obs}, t=ra.time.time())
+            frame, obs, *age = frames[min(state["i"], len(frames) - 1)]
+            return types.SimpleNamespace(frame=frame, data={"obs": obs}, t=ra.time.time() - (age[0] if age else 0))
 
         def policy_obs(self):
             obs = self.latest_obs.data["obs"]
@@ -2501,11 +2501,9 @@ def test_one_visit_with_a_deadline_before_its_fight_then_a_second_wave(monkeypat
     assert "episode budget used; stopping" in printed
 
 
-def test_a_refused_door_press_counts_as_a_failed_attempt(monkeypatch, tmp_path):
-    # Live032 (A_Combat09): take_door pressed from 213 units, the game refused,
-    # and the loop pressed again every ~15 s for minutes, because only a None
-    # from take_door counted (Antigravity review of 64b1545).
+def test_refused_door_presses_try_new_approaches_before_stopping(monkeypatch, tmp_path):
     import scripts.run_agent as ra
+
     clock = [0.0]
 
     def tick():
@@ -2513,16 +2511,44 @@ def test_a_refused_door_press_counts_as_a_failed_attempt(monkeypatch, tmp_path):
         return clock[0]
 
     monkeypatch.setattr(ra.time, "monotonic", tick)
-    monkeypatch.setattr(ra, "MAX_DOOR_FAILURES", 2)
-    presses = []
+    room = _door_scene("A_Combat09", 4)
+    room["hero"] = {"x": 118.0, "y": 0.0}
+    room["doors"] = [
+        {"id": 1, "lit": True, "x": 0.0, "y": 0.0, "reward": "Boon"},
+        {"id": 2, "lit": True, "x": 500.0, "y": 0.0, "reward": "RoomRewardMoneyDrop"},
+    ]
+    macro = Macro(None, None, None)
+    macro.obs = lambda: room
+    macro._lava_room = lambda: False
+    macro._room_start_points = lambda _: [(250.0, 400.0)]
+    presses, approaches = [], []
 
-    def take_door(budget=None, before_press=None):
-        presses.append(budget)
-        return {"reward": "Boon"}
+    def walk(x, y, radius, *args, door=False, **kwargs):
+        if not door:
+            approaches.append((x, y))
+        if abs(room["hero"]["x"] - x) > radius or room["hero"]["y"] != y:
+            room["hero"] = {"x": x + radius, "y": y}
+        return True
 
-    frames = [(i, _door_scene("A_Combat09", 4)) for i in range(2000)]
-    _, printed = _run_loop_on(monkeypatch, tmp_path, frames, macro={"take_door": take_door})
-    assert len(presses) == 2, printed
+    macro._walk_geometry = walk
+    macro.interact = lambda: presses.append((clock[0], macro._door_attempt[1][0], room["hero"]["x"]))
+    hooks = {"take_door": macro.take_door}
+    if hasattr(macro, "record_door_refusal"):
+        hooks["record_door_refusal"] = macro.record_door_refusal
+
+    class Frames(list):
+        def __getitem__(self, index):
+            frame, obs = super().__getitem__(index)
+            return frame, dict(obs)
+
+    frames = Frames((i, room) for i in range(2000))
+    _, printed = _run_loop_on(monkeypatch, tmp_path, frames, macro=hooks, door_attempt_s=60)
+    assert printed.count("door press refused in A_Combat09") >= 6, printed
+    assert [door for _, door, _ in presses[:3]] == [1, 2, 1]
+    assert presses[2][2] < presses[0][2] == 118.0
+    assert 2.0 <= presses[1][0] - presses[0][0] < 3.5
+    assert (250.0, 400.0) in approaches
+    assert clock[0] - presses[0][0] >= 90.0
     assert "cannot use a door in A_Combat09 ; stopping" in printed, printed
 
 
@@ -2561,7 +2587,8 @@ def test_after_a_refused_press_the_door_walk_closes_in_before_pressing_again(mon
     assert events == [("press", 200.0)]
 
 
-@pytest.mark.parametrize("after", ["slow load", "shop screen"])
+@pytest.mark.parametrize("after", ["slow load", "shop screen", "walking exit", "hidden HUD",
+                                   "repeated frame", "stale frames", "pre-press frame"])
 def test_a_slow_load_or_a_screen_after_the_press_is_not_a_refused_door(monkeypatch, tmp_path, after):
     # Antigravity review of 0662ad2: a load longer than 15 s, or a press that
     # opened a shop or dialogue, must not spend the door-failure budget.
@@ -2577,16 +2604,42 @@ def test_a_slow_load_or_a_screen_after_the_press_is_not_a_refused_door(monkeypat
     if after == "slow load":
         # 200 LoadScreen frames, ~20 s of the patched clock (past 15 s), then the next room.
         middle = [(i, {"screen": "LoadScreen", "screens": [], "doors": []}) for i in range(200)]
-        tail = [(1000 + i, _door_scene("A_Combat05", 5, lit=False)) for i in range(50)]
-    else:
+    elif after == "shop screen":
         # The Store stays open well past 15 s (Grok: five frames let the old
         # wait see the next room and never reach the refused branch).
         middle = [(i, dict(_scene("A_Combat09", 4, ["Store"]), doors=[])) for i in range(200)]
-        tail = [(1000 + i, _door_scene("A_Combat05", 5, lit=False)) for i in range(50)]
-    frames = [(-1, _door_scene("A_Combat09", 4))] + middle + tail
-    _, printed = _run_loop_on(monkeypatch, tmp_path, frames,
-                              macro={"take_door": lambda budget=None, before_press=None: {"reward": "Boon"}})
+    else:
+        room = _door_scene("A_Combat09", 4)
+        if after == "stale frames":
+            middle = [(i, room, 2.0) for i in range(40)]
+        elif after == "pre-press frame":
+            # The captured frame can still be latest when the tap returns.
+            # It must not start the idle timer before a new frame arrives.
+            middle = [(-1, room)] * 30 + [(0, room)]
+        elif after == "repeated frame":
+            middle = [(0, room)] * 40
+        else:
+            # Delay the first new frame after the stationary one by >2 s.
+            # The new frame itself shows the movement or HUD disappearing.
+            transition = (dict(room, hero={"x": 25, "y": 0}) if after == "walking exit"
+                          else dict(room, hud=False))
+            middle = [(0, room)] * 30 + [(i, transition) for i in range(1, 40)]
+        middle += [(40 + i, {"screen": "LoadScreen"}) for i in range(200)]
+    tail = [(1000 + i, _door_scene("A_Combat05", 5, lit=False)) for i in range(50)]
+    frames = [(-2, _door_scene("A_Combat09", 4)), (-1, _door_scene("A_Combat09", 4))] + middle + tail
+
+    def take_door(budget=None, before_press=None):
+        before_press()
+        return {"reward": "Boon"}
+
+    # The first poll still sees frame -1 (the frame captured before tapping).
+    _, printed = _run_loop_on(monkeypatch, tmp_path, frames, macro={"take_door": take_door})
     assert not any("refused" in line or "cannot use a door" in line for line in printed), printed
+    assert printed.count("door Boon") == 1
+    if after == "shop screen":
+        assert "screen open ['Store']" in printed
+    else:
+        assert "done; rooms left 1 episodes 0" in printed
 
 
 def _talk_fixture(monkeypatch, prompt_at, clock=None):

@@ -110,6 +110,7 @@ TALK_STALL_DISTANCE = 10.0
 # (accepted at 129 in live032), so the route fallbacks run instead of a second
 # press from the permissive door_in_range distance (Antigravity review of 64b1545).
 DOOR_RETRY_PRESS = 130
+DOOR_REFUSED_RADIUS = 100  # close in after a confirmed refusal in an ordinary room
 MAX_FAR_PRESSES = 2  # far presses per region exit and visit
 REGION_EXIT_APPROACH = 395  # live032 reached the stairs' prompt at 394 units
 DOOR_LAST_RESORT = 450  # final region-exit press reach after the close approaches
@@ -2222,19 +2223,28 @@ class Macro:
         """Walk to the chosen lit door and use it, within `budget` seconds
         (the caller's room watchdog; review: the fallbacks used to run past it).
 
-        A door the walk could not reach is counted per visit. The next call
-        plans again from the new pose (geometry failures are not cached across
-        calls), prefers the lit door with the fewest misses, and may walk back
+        Unreachable doors and refused presses count as misses per visit.
+        The next call clears cached geometry failures, prefers the lit door
+        with the fewest misses, and may walk back
         to the room's start to plan from there (handoff 073: one unreachable
         door must not end a live batch)."""
         self._door_attempt = None
         door = self._take_door(budget, before_press)
-        attempt = self._door_attempt
-        if door is None and attempt is not None:
-            visit, key = attempt
-            missed = self.__dict__.setdefault("_door_walk_failures", {}).setdefault(visit, {})
-            missed[key] = missed.get(key, 0) + 1
+        if door is None:
+            self._record_door_miss()
         return door
+
+    def record_door_refusal(self):
+        """The runner observed no exit or screen after the last press."""
+        self._record_door_miss()
+
+    def _record_door_miss(self):
+        if self._door_attempt is None:
+            return
+        visit, key = self._door_attempt
+        missed = self.__dict__.setdefault("_door_walk_failures", {}).setdefault(visit, {})
+        missed[key] = missed.get(key, 0) + 1
+        self._door_attempt = None
 
     @staticmethod
     def _door_key(door):
@@ -2324,12 +2334,16 @@ class Macro:
         target = door["x"], door["y"]
         self._door_attempt = visit, self._door_key(door)
         press_key = visit, door.get("id"), *target
-        retry = press_key in presses  # an earlier press this visit did not take him through
+        press_count = presses.get(press_key, 0)
+        retry = press_count > 0  # an earlier press this visit did not take him through
         postboss = "PostBoss" in (visit[0] or "")
         region_exit = door.get("reward") == "BiomeExit" or postboss
         far_presses = self.__dict__.setdefault("_far_presses", {})
         known_boat = asphodel and grid is not None and door.get("id") in grid.boat_interactions
         exit_grid, exit_mirror = self._geometry_view(obs) if postboss and not known_boat else (None, None)
+        close_retry = retry and missed.get(self._door_key(door), 0) > 0 and not region_exit and not known_boat
+        walk_radius = DOOR_REFUSED_RADIUS if close_retry else DOOR_WALK_RADIUS
+        retry_radius = DOOR_REFUSED_RADIUS if close_retry else DOOR_RETRY_PRESS
 
         def away_from_services(point):
             return not (postboss and exit_grid is not None and exit_grid.travel_service_near(
@@ -2385,7 +2399,7 @@ class Macro:
         def close_enough() -> bool:
             here = self.hero_xy()
             if retry:
-                return None not in here and math.dist(here, (door["x"], door["y"])) <= DOOR_RETRY_PRESS
+                return None not in here and math.dist(here, target) <= retry_radius
             return door_in_range(here, (door["x"], door["y"]))
 
         def walk(x, y, radius, timeout) -> bool:
@@ -2428,20 +2442,31 @@ class Macro:
                 planner.transform(self._obs_xy(current), exit_mirror),
                 planner.transform(target, exit_mirror), REGION_EXIT_APPROACH, door=True)
 
-        limit = left(10.0)
         # A boat can be offshore. For a first attempt plan up to the
         # existing interaction range so a dry bank is a valid destination.
         room_name = (self.obs().get("room") or {}).get("name") or ""
-        approach_radius = 240 if room_name.startswith("B_") and not retry else DOOR_WALK_RADIUS
+        approach_radius = 240 if room_name.startswith("B_") and not retry else walk_radius
         approach = {}
         if early_exit:
             approach_radius = REGION_EXIT_APPROACH
             approach = dict(until=at_exit, goal_ok=away_from_services, world_goal=True, retry=True)
+        # A close press can also fail. Replan from the room entry before
+        # going back to this door, or try a flank where there is no entry route.
+        fresh_approach = close_retry and (press_count >= 2 or close_enough())
+        reached = False
+        if fresh_approach:
+            reached = self._door_via_room_start(door, walk_radius, left, self._lava_room())
+            here = self.hero_xy()
+            if not reached and None not in here:
+                other_sides = ring_points(*target, *here)[1:]
+                if other_sides:
+                    walk(*other_sides[(press_count - 1) % len(other_sides)], 100, 5)
         walk_from = self.hero_xy()
-        reached = limit > 0 and self._walk_at_crossing_speed(
+        limit = left(10.0)
+        reached = reached or (limit > 0 and self._walk_at_crossing_speed(
                 lambda until: self._walk_geometry(door["x"], door["y"], approach_radius, until,
                                                   door=True, boat=known_boat, **approach),
-                time.monotonic() + limit, slow=self._lava_room())
+                time.monotonic() + limit, slow=self._lava_room()))
         if early_exit and press_region_exit(at_exit):
             return door
         walk_to = self.hero_xy()
@@ -2450,18 +2475,18 @@ class Macro:
         # solid tiles so the walk always "fails" (Antigravity review of 073).
         gained = (math.dist(walk_from, target) - math.dist(walk_to, target)
                   if None not in walk_from and None not in walk_to else 0.0)
-        if (not reached and missed and not early_exit and not postboss and not known_boat
+        if (not reached and missed and not fresh_approach and not early_exit and not postboss and not known_boat
                 and gained < ROOM_START_MIN_MOVE):
             reached = self._door_via_room_start(door, approach_radius, left, self._lava_room())
         if not reached or (early_exit and not close_enough()):
             if early_exit:
                 limit = left(10.0)
                 if limit > 0:
-                    self.walk_to(*target, radius=DOOR_WALK_RADIUS, timeout=limit, until=at_exit)
+                    self.walk_to(*target, radius=walk_radius, timeout=limit, until=at_exit)
                     if press_region_exit(at_exit):
                         return door
             else:
-                walk(*target, DOOR_WALK_RADIUS, 10)
+                walk(*target, walk_radius, 10)
         # Only in Tartarus: these fallbacks rely on known gap landings.
         dashes = DOOR_DASHES if (self.obs().get("room") or {}).get("biome") == "Tartarus" else 0
         for _ in range(dashes):
@@ -2469,15 +2494,15 @@ class Macro:
             if close_enough() or left(1.0) < 1.0:
                 break
             self.dash_towards(door["x"], door["y"])
-            walk(door["x"], door["y"], DOOR_WALK_RADIUS, 3)
+            walk(door["x"], door["y"], walk_radius, 3)
         if not close_enough() and left(25.0) > 0:
-            self.walk_planned(door["x"], door["y"], radius=DOOR_WALK_RADIUS, total_timeout=left(25.0))
+            self.walk_planned(door["x"], door["y"], radius=walk_radius, total_timeout=left(25.0))
         if not close_enough():
             hx, hy = self.hero_xy()
             if hx is not None:
                 for wx, wy in detour_points(hx, hy, door["x"], door["y"]):
                     walk(wx, wy, 100, 4)
-                    walk(door["x"], door["y"], DOOR_WALK_RADIUS, 6)
+                    walk(door["x"], door["y"], walk_radius, 6)
                     if close_enough():
                         break
         if not close_enough():
@@ -2488,7 +2513,7 @@ class Macro:
             if hx is not None:
                 for wx, wy in ring_points(door["x"], door["y"], hx, hy):
                     walk(wx, wy, 100, 5)
-                    walk(door["x"], door["y"], DOOR_WALK_RADIUS, 6)
+                    walk(door["x"], door["y"], walk_radius, 6)
                     if close_enough():
                         break
         if not close_enough():
@@ -2498,7 +2523,7 @@ class Macro:
             if hx is not None:
                 for wx, wy in door_route(room, door["x"], door["y"], hx, hy):
                     walk(wx, wy, 90, 6)
-                walk(door["x"], door["y"], DOOR_WALK_RADIUS, 6)
+                walk(door["x"], door["y"], walk_radius, 6)
         # The press itself keeps the permissive distance even on a retry: if
         # every fallback failed to close in, a press is still the last resort
         # (alcove doors take presses from up to ~250); the run loop counts a
