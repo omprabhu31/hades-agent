@@ -2166,7 +2166,13 @@ class Macro:
         return lambda point: math.dist(point, previous) >= planner.HERO_RADIUS
 
     def _boat_choice(self, obs):
-        """Prefer a dry route to any lit boat before considering crossings."""
+        """Prefer a lit boat with fewer misses this visit, then a dry route.
+
+        `take_door` already records a boat it chose and failed to use. Within
+        one miss count the search is the old one: a plan that stays off the
+        magma, then a crossing, and among those the higher door score and the
+        nearer boat. A boat with no route is skipped, so another lit boat is
+        still tried (handoff 082)."""
         grid, mirror = self._geometry_view(obs)
         here = self._obs_xy(obs)
         if grid is None or None in here or not grid.boat_interactions:
@@ -2175,27 +2181,47 @@ class Macro:
                  if door.get("lit") and door.get("reward") != "TrialUpgrade"
                  and door.get("id") in grid.boat_interactions]
         boats.sort(key=lambda door: (-door_score(door, obs), math.dist(here, (door["x"], door["y"]))))
+        missed = self.__dict__.setdefault("_door_walk_failures", {}).get(self._geometry_visit(obs)) or {}
+        groups = {}
+        for door in boats:
+            groups.setdefault(missed.get(self._door_key(door), 0), []).append(door)
         start = planner.transform(here, mirror)
         zones = planner.transform_zones(planner.live_zones(obs), mirror)
+        for count in sorted(groups):
+            chosen = self._boat_route(obs, grid, mirror, start, zones, groups[count])
+            if chosen is not None:
+                return chosen
+        return None
+
+    def _boat_route(self, obs, grid, mirror, start, zones, boats):
+        """The first dry route in `boats`, else a crossing, else a magma walk."""
         for door in boats:
-            x, y, radius = grid.boat_interactions[door["id"]]
-            target = x, y
-            route = grid.plan(start, target, radius, zones, allow_dash=False, approach=True, door=True, tight=True,
-                              goal_ok=self._boat_goal(obs, door, mirror))
-            if route is not None:
-                return door, planner.transform(target, mirror), radius, False
+            found = self._planned_boat(obs, grid, mirror, start, zones, door, crossing=False)
+            if found is not None:
+                return found
         walking = None
         for door in boats:
-            x, y, radius = grid.boat_interactions[door["id"]]
-            route = grid.plan(start, (x, y), radius, zones, allow_dash=False, approach=True,
-                              door=True, tight=True, lava_crossing=True, goal_ok=self._boat_goal(obs, door, mirror))
-            if route is not None:
-                candidate = door, planner.transform((x, y), mirror), radius, True
-                if not any(leg.lava_walk for leg in route):
-                    return candidate
-                if walking is None:
-                    walking = candidate
+            found = self._planned_boat(obs, grid, mirror, start, zones, door, crossing=True)
+            if found is None:
+                continue
+            route, candidate = found
+            if not any(leg.lava_walk for leg in route):
+                return candidate
+            if walking is None:
+                walking = candidate
         return walking
+
+    def _planned_boat(self, obs, grid, mirror, start, zones, door, *, crossing):
+        x, y, radius = grid.boat_interactions[door["id"]]
+        target = x, y
+        route = grid.plan(start, target, radius, zones, allow_dash=False, approach=True, door=True, tight=True,
+                          lava_crossing=crossing, goal_ok=self._boat_goal(obs, door, mirror))
+        if route is None:
+            return None
+        candidate = door, planner.transform(target, mirror), radius, crossing
+        if crossing:
+            return route, candidate
+        return candidate
 
     def _walk_boat(self, target, radius, deadline, goal_ok, *, crossing):
         return self._walk_at_crossing_speed(
@@ -2264,10 +2290,11 @@ class Macro:
         (the caller's room watchdog; review: the fallbacks used to run past it).
 
         Unreachable doors and refused presses count as misses per visit.
-        The next call clears cached geometry failures, prefers the lit door
-        with the fewest misses, and may walk back
-        to the room's start to plan from there (handoff 073: one unreachable
-        door must not end a live batch)."""
+        The next call clears cached geometry failures and prefers the lit
+        door or boat with the fewest misses. For an ordinary door it may
+        walk back to the room's start to plan from there (handoff 073: one
+        unreachable door must not end a live batch). A missed boat yields
+        to another lit boat that still has a route (handoff 082)."""
         self._door_attempt = None
         door = self._take_door(budget, before_press)
         if door is None:
