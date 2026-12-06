@@ -543,3 +543,5 @@
 - 2026-12-06: 083 (bank recovery from a short dead-end bank, 074 P3) delegated to a Claude subagent.
 - 2026-12-06: 082 by Grok (acf4acf): _boat_choice tries lit boats with fewer recorded misses first, keeping the dry, crossing and lava-walk order within a count. Review by Antigravity and a Claude subagent (for Codex).
 - 2026-12-06: 082 merged after Antigravity and Claude APPROVE (acf4acf). Main 1,342 passed / 10 skipped / 1 xfailed; pyflakes clean.
+- 2026-12-06: 084 (Tisiphone death analysis, no code) delegated to Grok.
+- 2026-12-06: 083 by a Claude subagent (0b4a1f9): reproduced on main (short bank, no Crush Shot: 0 searches, 0 attacks in 1,800 decisions); fix is a 48-decision timed reopen of bank recovery within the 4-attempt bound (dash at decision 49, then attacks). Review by Antigravity and Grok.
