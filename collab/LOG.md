@@ -545,3 +545,4 @@
 - 2026-12-06: 082 merged after Antigravity and Claude APPROVE (acf4acf). Main 1,342 passed / 10 skipped / 1 xfailed; pyflakes clean.
 - 2026-12-06: 084 (Tisiphone death analysis, no code) delegated to Grok.
 - 2026-12-06: 083 by a Claude subagent (0b4a1f9): reproduced on main (short bank, no Crush Shot: 0 searches, 0 attacks in 1,800 decisions); fix is a 48-decision timed reopen of bank recovery within the 4-attempt bound (dash at decision 49, then attacks). Review by Antigravity and Grok.
+- 2026-12-06: 084 merged (docs and report only, Grok): both session 070 Tisiphone deaths came from drawn charges the heuristic ignores (Fury3BeamCharge whip chain and orb ring, TisiphoneWhipLassoCharge); kills by the slow-beam orb and whip combo 3. 085 (proposals 1-3) handed to a Claude subagent.
