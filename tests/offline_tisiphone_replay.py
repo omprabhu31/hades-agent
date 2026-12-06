@@ -10,7 +10,9 @@ the old one attacked or did not move away. For A_Boss01 and A_Boss02 it
 counts decisions where the two policies differ at all (expected: none).
 For the lunge side beams it also reports whether each step in the 1 s before
 a hit ends shallower in the strip the beam walls sweep, rebuilt from her
-visible lunge pose, than the old policy's step.
+visible lunge pose, than the old policy's step, and whether either step
+meets a beam rebuilt at its unblocked origin. Each hit is paired with its own
+charge (the latest drawn before it), counted once per frame.
 """
 from collections import Counter, defaultdict
 from datetime import datetime
@@ -35,6 +37,7 @@ LOGS = (
 )
 FURIES = {"A_Boss01": "Harpy", "A_Boss02": "Harpy2", "A_Boss03": "Harpy3"}
 WINDOW_FRAMES = 20  # 1 s at the 0.050 s per bridge frame measured in handoff 084
+FRAME_SECONDS = 0.05
 STRIDES = {"walk": 54, "dash": 300}
 SIDE_BEAM_SPAN, SIDE_BEAM_MARGIN = 707.0, 55.0  # as in agent/policy/heuristic.py
 
@@ -135,43 +138,90 @@ def attacks(decision):
     return decision[1] in (ATTACK, SPECIAL)
 
 
-def strip_depth(lunge, row, decision):
-    """How far the step's end lies inside the strip the side-beam walls sweep
-    (handoff 086), from her visible lunge pose: positive inside, in units."""
-    (x, y), axis = lunge
+def step_end(row, decision):
     hero = point(row["d"]["obs"]["hero"])
     move, button, _ = decision
-    if move:
-        dx, dy = combat_direction(move - 1)
-        stride = STRIDES["dash" if button == DASH else "walk"]
-        hero = hero[0] + dx * stride, hero[1] + dy * stride
+    if not move:
+        return hero, hero
+    dx, dy = combat_direction(move - 1)
+    stride = STRIDES["dash" if button == DASH else "walk"]
+    return hero, (hero[0] + dx * stride, hero[1] + dy * stride)
+
+
+def strip_depth(charge, row, decision):
+    """How far the step's end lies inside the strip the side-beam walls sweep
+    (handoff 086), from her visible lunge pose: positive inside, in units."""
+    (x, y), axis, _ = charge
+    hero = step_end(row, decision)[1]
     along = (hero[0] - x) * math.cos(axis) - (hero[1] - y) * math.sin(axis)
     return min(along + SIDE_BEAM_MARGIN, SIDE_BEAM_SPAN + SIDE_BEAM_MARGIN - along)
 
 
-def side_beams(rows, hits, old, new):
-    """Side-beam windows: decisions whose step ends shallower in the strip
-    (nearer an exit, or out of it) than the old policy's."""
-    lunges, lunge = {}, None
+def beam_contact(charge, f, row, decision):
+    """Whether the step meets a side beam rebuilt at its unblocked origins
+    (as in tests/test_tisiphone_side_beams.py) in the 0.1 s after frame f:
+    a walk moves evenly, a dash lands at once, dash invulnerability ignored."""
+    (x, y), axis, release = charge
+    forward, side = (math.cos(axis), -math.sin(axis)), (math.sin(axis), math.cos(axis))
+    start, end = step_end(row, decision)
+    dashed = decision[1] == DASH
+    for k in range(11):
+        t = f * FRAME_SECONDS + 0.1 * k / 10
+        hero = end if dashed else (start[0] + (end[0] - start[0]) * k / 10, start[1] + (end[1] - start[1]) * k / 10)
+        for tick in range(8):
+            age = t - (release + tick * 0.025)
+            if age < 0 or 800 * age > 2000:
+                continue
+            ox, oy = x + forward[0] * 101 * tick, y + forward[1] * 101 * tick
+            for sign in (1, -1):
+                if math.dist(hero, (ox + sign * side[0] * 800 * age, oy + sign * side[1] * 800 * age)) < 34:
+                    return True
+    return False
+
+
+def lunge_charges(rows):
+    """Each drawn Fury3LungeCharge as (first frame, last frame, (origin, facing
+    in radians, release time)), from its last sample."""
+    charges, current = [], None
     for f in sorted(rows):
         boss = fury(rows[f], "Harpy3")
-        if boss and (boss.get("windup") or {}).get("name") == "Fury3LungeCharge":
-            lunge = point(boss), math.radians(boss["angle"])
-        lunges[f] = lunge
-    total = shallower = deeper = outside_old = outside_new = 0
-    for hit, weapon in hits:
-        if weapon != "HarpyLungeSurgeBeam":
+        windup = (boss or {}).get("windup") or {}
+        if windup.get("name") == "Fury3LungeCharge" and boss.get("angle") is not None:
+            release = f * FRAME_SECONDS + 0.7 - (windup.get("ago") or 0.0)
+            pose = point(boss), math.radians(boss["angle"]), release
+            current = [current[0] if current else f, f, pose]
+        elif current:
+            charges.append(tuple(current))
+            current = None
+    if current:
+        charges.append(tuple(current))
+    return charges
+
+
+def side_beams(rows, hits, old, new):
+    """Side-beam windows: each hit (one per frame) against its own charge,
+    the latest drawn before the hit, over the decisions in the 1 s before
+    it from that charge's first sample on."""
+    charges = lunge_charges(rows)
+    total = shallower = deeper = outside_old = outside_new = contact_old = contact_new = 0
+    for hit in sorted({f for f, weapon in hits if weapon == "HarpyLungeSurgeBeam"}):
+        own = [charge for charge in charges if charge[1] < hit]
+        if not own:
             continue
-        for f in (f for f in rows if hit - WINDOW_FRAMES <= f < hit and lunges[f]):
-            before = strip_depth(lunges[f], rows[f], old[f])
-            after = strip_depth(lunges[f], rows[f], new[f])
+        first, _, charge = own[-1]
+        for f in sorted(f for f in rows if max(hit - WINDOW_FRAMES, first) <= f < hit):
+            before = strip_depth(charge, rows[f], old[f])
+            after = strip_depth(charge, rows[f], new[f])
             total += 1
             shallower += after < before - 1e-6
             deeper += after > before + 1e-6
             outside_old += before <= 0
             outside_new += after <= 0
+            contact_old += beam_contact(charge, f, rows[f], old[f])
+            contact_new += beam_contact(charge, f, rows[f], new[f])
     print(f"  side-beam windows: {total} decisions; step ends shallower in the strip {shallower}, "
-          f"deeper {deeper}; ends outside it: old {outside_old}, new {outside_new}")
+          f"deeper {deeper}; ends outside it: old {outside_old}, new {outside_new}; "
+          f"steps meeting a rebuilt beam: old {contact_old}, new {contact_new}")
 
 
 def tisiphone(label, frames, actions, old, new):

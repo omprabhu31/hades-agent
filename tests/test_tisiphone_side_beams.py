@@ -189,11 +189,15 @@ def test_walls_are_kept_after_the_release():
     boss = (6155, 4172, 222.8)
     _, steps, contacts, release = play(boss, place(boss, 300, -600), 0.69)
     assert contacts == []
-    # Out of the strip from 0.2 s after the release until the walls reach
-    # 600 units to the side (0.75 s after the last tick).
-    after = [position for t, _, _, position in steps if release + 0.2 <= t <= release + 0.9]
+    # Out of the strip while the walls are within the policy's margin (55)
+    # of him: from the first tick's beam to the last's. Inside it before or
+    # after that is fine (round 2: the walls are timed per tick, not as one
+    # strip).
+    after = [position for t, _, _, position in steps
+             if abs(abs(local(boss, position)[1]) - SPEED * (t - release - TICK * (TICKS - 1) / 2))
+             <= 55 + SPEED * TICK * (TICKS - 1) / 2]
     along = [local(boss, position)[0] for position in after]
-    assert all(value < -55 or value > SPACING * (TICKS - 1) + 55 for value in along)
+    assert after and all(value < -55 or value > SPACING * (TICKS - 1) + 55 for value in along)
 
 
 def test_far_on_her_line_leaves_the_lunge_box_without_entering_the_walls():
@@ -252,3 +256,59 @@ def test_early_in_the_charge_dashes_off_her_line_at_once():
     assert abs(lateral - 62.5) > 62.5
     span = SPACING * (TICKS - 1)
     assert min(along + 55, span + 55 - along) < min(260 + 55, span + 55 - 260)
+
+
+# Round 2 (review of 82ed9ac).
+
+@pytest.mark.parametrize("hero, first_age", (((350, 0), 0.55), ((350, 60), 0.6)))
+def test_late_escape_takes_the_way_out_it_reaches_before_the_beams(hero, first_age):
+    # Mid-span on her line late in the charge. Back past her start is about
+    # as far as on past the last beam, but the first beams fire 0.175 s
+    # before the last, so the far end is the one reached in time. On
+    # 82ed9ac the dash went back and the walk on met the first beams 0.28 to
+    # 0.30 s after the dash, past its 0.24 s of invulnerability.
+    boss = (0, 0, 0)
+    _, steps, contacts, release = play(boss, hero, first_age)
+    assert steps[0][1][1] == DASH
+    assert local(boss, steps[0][3])[0] > hero[0]  # towards the far end
+    assert contacts == []
+
+
+def lunge_then(final_hero, cue, *, after=1.0, stop=986.0):
+    """Tisiphone at (0, 0) facing +X draws the lunge (last sample at age
+    0.69, or no pose with cue None), then lunges stop units, seen at each
+    0.1 s decision. The hero stands at final_hero; returns the policy and its
+    decision `after` seconds past the release."""
+    policy = HeuristicPolicy(infer_stalls=False)
+    release, t, action = 0.01, 0.0, None
+    while t <= release + after + 1e-9:
+        if t < release:
+            obs = frame(final_hero, (0, 0, 0), cue)
+        else:
+            obs = frame(final_hero, (min(stop, 4000 * (t - release)), 0, 0), elapsed=2)
+        action = tuple(int(value) for value in policy.act(obs))
+        t += STEP
+    return policy, action
+
+
+@pytest.mark.parametrize("hero", ((91, 583), (91, -583), (150, 600)))
+def test_walls_no_longer_steer_once_the_near_beams_have_passed(hero):
+    # live070b 40962: 1.0 s after the release, 91 units along her line and
+    # 583 to the side. The beams fired near her start have passed him; the
+    # last ones, fired 700 units along, run parallel and cannot reach him.
+    # On 82ed9ac the whole strip still held him (he idled 8 decisions in
+    # the mapped room, walled in on the side of the way out).
+    _, action = lunge_then(hero, 0.69)
+    assert action == lunge_then(hero, None)[1]
+
+
+def test_a_lunge_stopped_short_keeps_the_late_beams_near_her_start():
+    # Seen stopped 200 units along 0.1 s after the release (a wall or the
+    # hero), so the last ticks fired from there, not 600 or 700 along. At
+    # 0.6 s, 150 along and 250 to the side, the near beams have passed but
+    # those late ones have not.
+    hero = (150, 250)
+    blocked, _ = lunge_then(hero, 0.69, after=0.6, stop=200.0)
+    assert blocked._tisiphone_exposed
+    clear, _ = lunge_then(hero, 0.69, after=0.6)
+    assert not clear._tisiphone_exposed

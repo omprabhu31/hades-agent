@@ -88,3 +88,48 @@ Mutations, each applied alone to `heuristic.py`, then restored and `__pycache__`
 - The 101-unit spacing and 707-unit span are from unblocked lunges. A lunge stopped by a wall or the hero compresses the origins (live070b 40386: all 8 within 206 units), so the strip is then larger than the real walls: safe, but it can keep the hero off her longer.
 - The box front (1550) and the inherited HarpyLunge width are estimates; one body hit in two fights.
 - The enraged ring's side beams (all from one point) are not handled; session 070 never reached that stage.
+
+### Round 2
+Claude subagent (Opus 5.5), 2026-12-06. Branch `fix/086-round2` from 82ed9ac. Fixes for the Codex review (Grok had approved). No game launch, no input sent; the policy still reads only her visible position, facing, `Fury3LungeCharge` age and bridge-frame game time.
+
+Changes in `agent/policy/heuristic.py`: the single strip is replaced by `_SideBeamWalls`, the walls tick by tick.
+- Tick i fires at release + 0.025 i from between `low[i]` and 101 i along her line. Its band (padded by 55) threatens a point only until its beams have passed that point's distance from her line (one frame of clock pad). Points outside every band still to pass score above 1, as before.
+- `low` comes from sightings of her after the release: a sighting d along her line at time t puts ticks fired after t at d or beyond, and earlier ticks no nearer than d less what she could cover since (4444 a second, her lunge speed plus a tenth). Before she is seen, `low` is 0: every band reaches back to her start, as the old strip did. With the real sightings, the 40392 lunge (stopped short) gives ticks 5 to 7 at 220 along, matching the compressed origins in the ledger.
+- Inside the walls, clearance ranks the escape by time to spare: for each way out (back past her start, on past the last band) the slack is the earliest, over the bands in the way, of the beams' first contact minus the time to walk out of that band at 540 a second; the better way wins. Deeper but safer can now beat shallower, so the far end wins late in the charge, when its beams fire up to 0.175 s later than those at her start.
+
+P2, late escape into a beam (Codex case: she is at (0, 0) facing +X, hero at (350, 0), age 0.55). Reproduced on 82ed9ac in the test model: dash to (82, -134), walk west, contacts at 0.28 to 0.30 s after the release (0.43 s after the dash). Now: dash to (618, -134), walk east, no contact. Same for (350, 60) at age 0.6 (82ed9ac: contacts 0.19 to 0.20 s after the release, 0.29 s after the dash).
+
+P2, idle hold after the nearby beams pass. Both reviewers were partly right. At 40962 on 82ed9ac the strip held the hero (91 along, 583 to the side, clearance 0.643) although only the last ticks, 600 to 700 along, were still to pass. The only shallower headings were 3, 4 and 5 (mapped walls, `terrain_step_clear` false) and 2 (in `_failed_moves`), so he idled. At 40948 to 40952 the threat was real (beam 0 still to reach him; hit at 40953) and every improving heading was walled. Now 40948 dashes (heading 6, gaining time to the side) and 40950 to 40962 all walk: no idle in 40944 to 40966. Side-beam windows, idle decisions (live070b, 58 decisions): main 1, 82ed9ac 9, round 2 4 (40042, 40202, 40652, 40654). Probed: in each, every heading that improves clearance is walled or a failed move, and the clear headings worsen it (the walled-in case from round 1). live070d (8 decisions): main 0, 82ed9ac 3, round 2 2.
+
+P3, replay pairing. `tests/offline_tisiphone_replay.py` now pairs each side-beam hit (once per frame) with its own charge, the latest drawn before the hit, and counts only the window decisions from that charge's first sample. It also reports whether each step meets a beam rebuilt at its unblocked origin in the next 0.1 s (the test model: walk evenly, dash lands at once, invulnerability ignored).
+
+New tests in `tests/test_tisiphone_side_beams.py` (6 cases, all fail on 82ed9ac):
+- `test_late_escape_takes_the_way_out_it_reaches_before_the_beams` (2 cases, above): first action a dash towards the far end, no contact.
+- `test_walls_no_longer_steer_once_the_near_beams_have_passed` (3 cases: (91, 583), (91, -583), (150, 600) at 1.0 s after the release, her lunge seen): decision equals that of a policy that saw the same frames without the pose. On 82ed9ac the strip changed it (heading 5 instead of 2 or 8).
+- `test_a_lunge_stopped_short_keeps_the_late_beams_near_her_start`: seen stopped at 200, the hero 150 along and 250 to the side at 0.6 s is still exposed (the late ticks fired near 200); seen unblocked, he is not. The first half passes on 82ed9ac (its strip covers everything), the second fails.
+- `test_walls_are_kept_after_the_release` changed: it asserted "out of the strip from 0.2 to 0.9 s"; the hero now dashes outwards first (gaining time) and is inside the strip at 0.19 to 0.29 s while the nearest beam is 800 units off. It now asserts out of the strip while the walls are within 55 of him (from the first tick's beam to the last's), plus no contact. Passes on 82ed9ac and round 2.
+- `test_rebuilt_walls_cover_the_recorded_hits` unchanged; also checked in the replay with real sightings: all 7 hit frames (8 hits) are inside the round-2 walls (clearance 0.13 to 0.24).
+
+Mutations (each alone, restored after; `tests/test_tisiphone_side_beams.py` and `tests/test_tisiphone.py`, 31 cases):
+- Exit ranked by depth only, as 82ed9ac: 3 fail (both late-escape, kept-after-release).
+- Only the back way out: 2 fail (both late-escape).
+- No per-tick passing (every band until the last tick passes): 4 fail (3 near-beams-passed, stopped-short).
+- Sightings ignored (`low` 0): 4 fail (same).
+- Origins always unblocked (`low` ignored the other way): 2 fail (stopped-short, kept-after-release).
+- Not load-bearing: the bound for ticks fired before a sighting (d less her reach since). Replacing it by d would be unsound for a lunge stopped short; no test separates them.
+
+Replay (`tests/offline_tisiphone_replay.py` against main's `heuristic.py`), with the fixed pairing: round 2 against main, and 82ed9ac against main for comparison.
+- live070b side-beam windows, 58 decisions (69 before the pairing fix): step ends shallower in the strip 35 (82ed9ac 45), deeper 14 (8), outside it 3 (4, main 0); steps meeting a rebuilt beam: main 4, 82ed9ac 3, round 2 3. Deeper is no longer worse: the strip depth ignores timing.
+- live070b, old measure (move away or hold fire): side-beam windows 19 of 70 changed (82ed9ac 10), lunge body 2 of 10 (0), lasso 4 of 70 (4), ring and combos 0. Whole fight: 177 decisions differ (124), attacks 32 to 31.
+- live070d: side-beam 8 decisions, shallower 6, deeper 2, no rebuilt-beam contact for any policy; old measure 2 of 10 changed (1); whole fight 22 differ (11), attacks 15 and 15.
+- Megaera and Alecto: A_Boss01 live070b 556, live070c 237, 339, 711, A_Boss02 live070b 351: 0 differing decisions each.
+
+Verification:
+- `HADES_TEST_RUNTIME=<main checkout>/runtime conda run -n hades python -m pytest -q tests`: 1346 passed, 16 skipped (1340 + 6 new cases).
+- `conda run -n hades python -m pyflakes scripts agent`: clean.
+- `git diff --check`: clean.
+
+Open:
+- Still open loop plus a simple closed-loop model without room walls. The walled-in holds remain (4 and 2 decisions above).
+- The walls now persist (scored per point) until the slowest beam is out of range, so they also guard steps into bands still to pass when the hero is outside; that is part of why more whole-fight decisions differ.
+- The escape slack assumes a straight walk along her line from the step's end; diagonal and dash exits are only compared through their end points.
