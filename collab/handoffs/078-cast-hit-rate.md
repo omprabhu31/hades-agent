@@ -1,5 +1,5 @@
 # 078: Cast hit rate fell to 61% in live070c/d
-Status: OPEN
+Status: DONE
 Owner: Grok
 
 ## Goal
@@ -27,4 +27,14 @@ Find out why 97 of 251 casts missed in live070c/d (61% hit rate, against 79% in 
 - Commit on branch `fix/078-cast-hit-rate` only (create it even if only the Report changes). Do not push.
 
 ## Report
-(owner fills in)
+The 97 misses are real (154 hits of 251 combat `RangedWeapon` fires in `runtime/logs/live070c.jsonl`, which also holds live070d). A hit is a `heroHits` row with the same fire id, the rule used for the 61% figure. live070 was 45/57 (79%) and live070b 144/158 (91%).
+
+The drop is Crush Shot, not the room mix. `AphroditeRangedTrait` was equipped for 140 of the 251 casts and hit 62 (44%). The other casts: base stone 54/64 (84%), Poseidon 24/25 (96%), Ares 14/22 (64%). Those four miss counts are 78, 10, 1 and 8. live070b had no Crush Shot (base 76/79, Athena 19/23, Zeus 18/22, Artemis 16/18, Ares 15/16). Asphodel was the better biome in live070c/d (32/47, 68%) than Tartarus (119/201, 59%), so longer rooms and magma do not explain the drop. Target speed at the shot was about 0 for hits and for misses (one miss was moving faster than 200). `los` was present on every enemy row and false on none, so the bridge's line-of-sight flag does not mark blocked shots. A pot on the line to the faced enemy was about as common on hits (21) as on misses (13). Two casts had no enemy listed.
+
+Crush Shot is `AphroditeProjectile`: straight, range 200, blast radius 200, launched 25 degrees off the aim. The trait sets `AutoLockRange` to 440. The policy was still willing to cast out to 550. Below 440, Crush Shot hit 51/70. From 440 up it hit 11/70, and those 59 misses are the bulk of the 97. The base stone did not fall off with distance (13/14 in the 500-550 bin).
+
+Fix: while the visible trait tray lists `AphroditeRangedTrait`, the cast band ends at 440 instead of 550, including the island and stall paths. The hero walks in rather than spending the stone. `tests/test_policy_heuristic.py::test_crush_shot_stops_at_the_blast_the_trait_aims_for` failed before the change (a cast at 441) and passes after. The base stone still casts at 441.
+
+Not changed, and not established as our bug: the 19 Crush Shot misses below 440 (the 25 degree offset is a plausible remainder and was not isolated); 10 base-stone misses (84% here, 96% in live070b, too few to pin on a rule); 8 Ares misses. Ares also left 34 `AresProjectile` hits with no fire id. The blade's fuse is 4 s and the ledger keeps 2 s, so some of those 8 may have landed after the link expired. Which ones is not determined. The faced enemy is inferred from the hero's angle, not from the action, so a few of the "from 440 up" shots may have been meant for someone nearer.
+
+Verification: `HADES_TEST_RUNTIME` pointed at the main checkout's `runtime`. `pytest -q tests` gave 1282 passed, 16 skipped. `pyflakes scripts agent` and `git diff --check` were clean.

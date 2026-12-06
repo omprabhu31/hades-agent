@@ -255,6 +255,12 @@ class HeuristicConfig:
     dash_distance: float = 300.0   # provisional base range, see synthesis section 4
     cast_min: float = 280.0
     cast_max: float = 550.0
+    # Crush Shot (AphroditeRangedTrait) swaps in AphroditeProjectile: a straight
+    # shot with range 200 and a blast radius of 200, launched 25 degrees off
+    # the aim. The trait's own AutoLockRange is 440 (TraitData.lua). In
+    # live070c, 51 of 70 casts below 440 hit and 11 of 70 from 440 up did,
+    # which is where the session's cast hit rate fell. Cap the spend there.
+    crush_cast_max: float = 440.0
     recent_damage_steps: int = 3  # includes the decision that sees the HP drop
     # Reflex dashes (wind-up dodges, the close-range fallback) wait this many
     # decisions (0.1 s of game time each, 0.12 s measured) after a dash; lava
@@ -685,6 +691,7 @@ class HeuristicPolicy:
         self._adjacent_fuse_key: tuple | None = None
         self._adjacent_fuse_trail: deque = deque(maxlen=8)
         self._piercing_wave = False
+        self._cast_reach = self.config.cast_max
         self.approach_pulse = False
         self.reflex_movement = False  # the wrapper yields movement when a reflex is active
 
@@ -922,8 +929,12 @@ class HeuristicPolicy:
         if hp is not None and self._previous_hp is not None and hp < self._previous_hp:
             self._damage_steps = self.config.recent_damage_steps
         self._previous_hp = hp
+        self._cast_reach = self.config.cast_max
         if "traits" in hud:
             self._piercing_wave = any(trait.get("name") == "SwordThrustWaveTrait" for trait in hud["traits"])
+            # Visible boon tray. Absent traits leave the base stone's range.
+            if any(trait.get("name") == "AphroditeRangedTrait" for trait in hud["traits"]):
+                self._cast_reach = min(self.config.cast_max, self.config.crush_cast_max)
 
         self._observe_frame(raw_obs)
         position = unit_position(hero)
@@ -3066,8 +3077,8 @@ class HeuristicPolicy:
             return 0, SPECIAL, aim
 
         can_cast = (threat not in _CLOSE_THREATS and cast_ammo
-                    and config.cast_min < distance <= config.cast_max
-                    and _safe_to_fire(fuses, targets, aim, line_range=config.cast_max))
+                    and config.cast_min < distance <= self._cast_reach
+                    and _safe_to_fire(fuses, targets, aim, line_range=self._cast_reach))
         if mapped_lava:
             can_cast = can_cast and self._adjacent_attack_clear(obs, position, target)
             if adjacent is None and distance > config.attack_range and not can_cast:
@@ -3097,7 +3108,7 @@ class HeuristicPolicy:
         if (self._stall_origin is None or replan) and position is not None and not lava and not self._beam_left:
             # Check the shot at the planned bank position, where the fuse
             # bearings can differ from those at the current hero position.
-            cast_range = config.cast_max if island and cast_ammo and threat not in _CLOSE_THREATS else 0
+            cast_range = self._cast_reach if island and cast_ammo and threat not in _CLOSE_THREATS else 0
 
             def cast_from(point):
                 dx, dy = target[3]["x"] - point[0], target[3]["y"] - point[1]
@@ -3215,11 +3226,11 @@ class HeuristicPolicy:
             # A higher-priority target can be out of reach while another has
             # a clear cast line. Melee still gets the first chance to fire.
             for row in (target, *(row for row in targets if row is not target)):
-                if not config.cast_min < row[0] <= config.cast_max:
+                if not config.cast_min < row[0] <= self._cast_reach:
                     continue
                 cast_aim = aim_sector(_bearing(row, facing))
                 if (self._adjacent_attack_clear(obs, position, row)
-                        and _safe_to_fire(fuses, targets, cast_aim, line_range=config.cast_max)):
+                        and _safe_to_fire(fuses, targets, cast_aim, line_range=self._cast_reach)):
                     return 0, CAST, cast_aim
         elif can_cast:
             return (0 if island else movement), CAST, aim
@@ -3238,7 +3249,7 @@ class HeuristicPolicy:
                 key = enemy.get("id"), enemy.get("name")
                 reach = self.config.attack_range
                 if cast_ammo and enemy_threat_class(enemy) not in _CLOSE_THREATS:
-                    reach = max(reach, self.config.cast_max)
+                    reach = max(reach, self._cast_reach)
                 if (not view.intervals(position, goal) or (
                         not self._combat_approach.island_search_capped(key)
                         and not self._combat_approach.island_failed_at(
@@ -3288,10 +3299,10 @@ class HeuristicPolicy:
                 candidates.append(row)
         for row in candidates:
             direct = (row[0] <= self.config.attack_range
-                      or (cast_ammo and self.config.cast_min < row[0] <= self.config.cast_max
+                      or (cast_ammo and self.config.cast_min < row[0] <= self._cast_reach
                           and enemy_threat_class(row[3]) not in _CLOSE_THREATS
                           and _safe_to_fire(fuses, targets, aim_sector(_bearing(row, facing)),
-                                            line_range=self.config.cast_max)))
+                                            line_range=self._cast_reach)))
             if direct and self._adjacent_attack_clear(obs, position, row):
                 return row
         following = next((row for row in targets if self._combat_approach.following(row[3])), None)
@@ -3355,9 +3366,9 @@ class HeuristicPolicy:
         config = self.config
         for row in peers:
             distance = row[0]
-            can_cast = ((hud.get("castAmmo") or 0) > 0 and config.cast_min < distance <= config.cast_max
+            can_cast = ((hud.get("castAmmo") or 0) > 0 and config.cast_min < distance <= self._cast_reach
                         and _safe_to_fire(fuses, targets, aim_sector(_bearing(row, facing)),
-                                          line_range=config.cast_max))
+                                          line_range=self._cast_reach))
             if ((distance <= config.attack_range or can_cast)
                     and self._adjacent_attack_clear(obs, position, row)):
                 self._approach_progress = self._approach_retry_target = None
