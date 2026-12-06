@@ -143,3 +143,10 @@ Both replays counted eight escalation starts. The recorded poses cannot show the
 ### Lead notes (Claude)
 - Reviews: round 1 6d8d478 (Antigravity sign-off; fresh Codex changes), round 2 a53efc9, round 3 a37eb0d, then lead fixes d46158d, 96317ee, 0d91cb5 and d04a353 after reviewer findings (zone drift tolerance, per-slice escalation budget of 192 per target and 320 per visit, hazard-kind matching, budget cutoff handed to ordinary search). Fresh Codex and Antigravity both signed off d04a353. Grok was unavailable in the host.
 - Follow-up (P3, both reviewers): tighten `test_live068_visit_budget_cutoff_mid_search_records_no_failure` to assert the handed-over frontier yields a route and drop the unused `calls` list.
+
+### Round 2 (cutoff follow-up)
+
+- Adopting an island route clears stall recovery from the dry search pulses. Route stall inference uses the planned walk only when its heading and button survive the policy and input guards.
+- Each handed-over frontier stores its remaining slices. The cutoff slice counts once towards the 128-slice attempt limit. The 192-slice target cap can cut off one frontier before the 320-slice visit cap cuts off another. Each frontier can carry at most 127 slices, so the ceiling is 574 escalation and continuation slices per visit, alongside the ordinary allowance of 64 pending slices per target.
+- The cutoff tests on `b41b16f` gave 4 failed, 2 passed. The pinned trace sent heading 4 instead of 2 and recorded an island failure. The first frontier stopped after 2 slices while the second reached 128, and a substituted heading was recorded as a route pulse. With the fix, the same tests gave 6 passed, and both frontiers reached exactly 128 slices.
+- The full runtime-backed pytest suite gave 1,204 passed and 16 skipped. Pyflakes and `git diff --check` passed. Independent review and live confirmation of this follow-up remain open.

@@ -715,7 +715,9 @@ def _run_visit_budget_cutoff(live068_bank, monkeypatch, *, ordinary_spent=None):
     monkeypatch.setattr(grid, "combat_search", recorded_search)
     policy = UnstickPolicy(HeuristicPolicy())
     assert policy.base.infer_stalls
-    policy.configure_bank_pulses(bank_pulse_reach(1.0))
+    guard = bank_pulse_reach(1.0)
+    policy.configure_bank_pulses(guard)
+    navigator = navigation.Navigator({}, {})
     approach = policy.base._combat_approach
     abandon = approach.abandon_stalled_route
     stalls_during_hand_over = []
@@ -735,43 +737,99 @@ def _run_visit_budget_cutoff(live068_bank, monkeypatch, *, ordinary_spent=None):
         approach._island_hold_counts[key] = ordinary_spent
     started = cut_off = False
     adopted = None
-    for _ in range(400):
+    first_sent = None
+    adopted_at = None
+    for step in range(1, 401):
         policy._escape, policy._escape_move = 1, 1
-        policy.act(obs)
+        action = policy.act(obs)
+        sent = navigator.adjust(action, obs, frame=4 * step, paused=policy.reflex_movement,
+                                approach_pulse=policy.approach_pulse,
+                                bank_guard=guard if policy.short_bank_pulse else None)
+        movement, button, _ = map(int, sent)
+        policy.note_applied_movement(movement)
+        if button != action[1]:
+            policy.note_applied_button(button)
         started |= approach.escalation_started
         cut_off |= started and sum(approach._escalation_spent.values()) >= navigation.MAX_VISIT_ESCALATION_SLICES
         if handed_over and adopted is None:
             adopted = list(approach._legs)
+            first_sent = movement
+            adopted_at = step
+        if adopted_at is not None:
+            # Model a pin with one open heading after route adoption.
+            if movement == 2:
+                hero = obs["hero"]
+                hero["x"], hero["y"] = navigation.LavaView.end((hero["x"], hero["y"]), movement, 25)
+            if step >= adopted_at + 2:
+                break
     assert started and cut_off
     assert not any(approach._failed_escalations.values())
     assert sum(approach._escalation_spent.values()) <= navigation.MAX_VISIT_ESCALATION_SLICES
-    return approach, handed_over, adopted, stalls_during_hand_over
+    return approach, handed_over, adopted, stalls_during_hand_over, first_sent
 
 
 def test_live068_visit_budget_cutoff_mid_search_records_no_failure(live068_bank, monkeypatch):
-    approach, handed_over, adopted, _ = _run_visit_budget_cutoff(live068_bank, monkeypatch)
+    _, handed_over, adopted, _, _ = _run_visit_budget_cutoff(live068_bank, monkeypatch)
     # The ordinary search continued the same frontier and its route was taken up.
     assert handed_over
     assert adopted == list(handed_over[0])
 
 
-def test_live068_hand_over_survives_pulse_stalls_with_hero_pinned(live068_bank, monkeypatch):
+@pytest.mark.parametrize("check", ["heading", "route retained"])
+def test_live068_hand_over_survives_pulse_stalls_with_hero_pinned(live068_bank, monkeypatch, check):
     # A smaller slice keeps the handed-over frontier running for long enough
     # that the pinned hero's walk pulses trigger stall inference first.
     monkeypatch.setattr(navigation, "ISLAND_ESCALATION_EXPANSIONS", 300)
-    approach, handed_over, adopted, stalls = _run_visit_budget_cutoff(live068_bank, monkeypatch)
+    approach, handed_over, adopted, stalls, first_sent = _run_visit_budget_cutoff(live068_bank, monkeypatch)
     assert stalls and all(pending is not None for pending in stalls)
     assert handed_over
     assert adopted == list(handed_over[0])
+    if check == "heading":
+        assert first_sent == 2
+    else:
+        assert (4, "BloodlessNaked") not in approach._island_failures
 
 
 def test_live068_hand_over_after_ordinary_allowance_spent(live068_bank, monkeypatch):
     key = 4, "BloodlessNaked"
-    approach, handed_over, adopted, _ = _run_visit_budget_cutoff(
+    approach, handed_over, adopted, _, _ = _run_visit_budget_cutoff(
         live068_bank, monkeypatch, ordinary_spent=navigation.MAX_ISLAND_SEARCH_SLICES)
     assert handed_over
     assert adopted == list(handed_over[0])
     # The frontier used its own bounded allowance: the ordinary one is not replenished.
     assert approach._island_hold_counts[key] == navigation.MAX_ISLAND_SEARCH_SLICES
-    handover = approach._handover
-    assert handover[0] == key and 0 <= handover[2] < navigation.MAX_ISLAND_ESCALATION_SLICES
+
+
+def test_hand_over_keeps_both_frontiers_when_target_and_visit_caps_land_in_turn(live068_bank, monkeypatch):
+    obs, grid, view = live068_bank
+    approach = navigation.CombatApproach()
+    approach.terrain_view(obs)
+    hero = obs["hero"]["x"], obs["hero"]["y"]
+    first, second = obs["enemies"][:2]
+    first_key, second_key = ((enemy["id"], enemy["name"]) for enemy in (first, second))
+    approach._escalation_spent = {first_key: 191, second_key: 127}
+    approach._island_hold_counts = dict.fromkeys((first_key, second_key), navigation.MAX_ISLAND_SEARCH_SLICES)
+    slices = {}
+
+    def sliced_search(start, target, *args, **options):
+        assert options["split_crossing"]
+        for count in range(1, navigation.MAX_ISLAND_ESCALATION_SLICES + 1):
+            slices[target] = count
+            yield planner.SEARCH_PENDING
+        pytest.fail("frontier continued beyond its escalation attempt allowance")
+
+    monkeypatch.setattr(grid, "combat_search", sliced_search)
+    for _ in range(navigation.MAX_ISLAND_ESCALATION_SLICES + 1):
+        for enemy in (first, second):
+            approach.move(obs, hero, enemy, 240, False, infer_stalls=False, island=True, replan=True)
+
+    first_goal, second_goal = (planner.transform((enemy["x"], enemy["y"]), view.mirror)
+                               for enemy in (first, second))
+    assert slices == dict.fromkeys((first_goal, second_goal), navigation.MAX_ISLAND_ESCALATION_SLICES)
+
+
+def test_combat_approach_discards_a_substituted_heading():
+    approach = navigation.CombatApproach()
+    approach.record_move((0, 0), 2)
+    approach.note_applied_movement(4)
+    assert approach._last_move is None
