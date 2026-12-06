@@ -144,7 +144,8 @@ def test_failed_door_walk_is_retried_another_way(monkeypatch):
     macro = Macro.__new__(Macro)
     macro.new_visit()
     macro.obs = lambda: obs
-    macro.hero_xy = lambda: (0.0, 0.0)
+    pose = [(0.0, 0.0)]
+    macro.hero_xy = lambda: pose[0]
     macro.interact = lambda: pytest.fail("pressed without reaching a door")
     macro.dash_towards = lambda *a, **k: None
     macro.walk_to = lambda *a, **k: False
@@ -157,6 +158,8 @@ def test_failed_door_walk_is_retried_another_way(monkeypatch):
     def walk_geometry(x, y, radius, deadline, *, door=False, retry=False, **kwargs):
         calls.append((x, y, door, retry, (12, x, y) in {key[1:] for key in macro._geometry_failures}))
         clock[0] += 1.0
+        if not door:
+            pose[0] = (x, y - 150.0)  # the walk back gets near the start
         return False
 
     macro._walk_geometry = walk_geometry
@@ -171,3 +174,72 @@ def test_failed_door_walk_is_retried_another_way(monkeypatch):
     assert calls[2][:4] == (-1000.0, 0.0, True, True)
     assert not macro._geometry_failures
     assert macro._door_walk_failures[("A_Combat11", 12)] == {(1, 1000.0, 0.0): 1, (2, -1000.0, 0.0): 1}
+
+
+def _retry_macro(monkeypatch, room, walk):
+    import types
+    import agent.macro.driver as driver
+    from agent.macro.driver import Macro
+
+    obs = {"room": {"name": room, "depth": 12, "biome": "Tartarus", "combat": False, "exitsUnlocked": True},
+           "hero": {"x": 0.0, "y": 0.0}, "screens": [], "screen": "InGameUI",
+           "doors": [{"id": 1, "x": 1000.0, "y": 0.0, "lit": True, "reward": "RoomRewardMaxHealthDrop"}]}
+    clock = [0.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    macro = Macro.__new__(Macro)
+    macro.new_visit()
+    macro.obs = lambda: obs
+    pose = [(0.0, 0.0)]
+    macro.hero_xy = lambda: pose[0]
+    macro.interact = lambda: None
+    macro.dash_towards = lambda *a, **k: None
+    macro.walk_to = lambda *a, **k: False
+    macro.walk_planned = lambda *a, **k: False
+    macro._lava_room = lambda: False
+    grid = types.SimpleNamespace(geometry={"starts": [[0.0, 3000.0], [0.0, -3000.0]], "entrances": []},
+                                 travel_service_near=lambda *a: False, arrived=lambda *a, **k: False,
+                                 boat_interactions=())
+    macro._geometry_view = lambda current: (grid, None)
+    calls = []
+
+    def walk_geometry(x, y, radius, deadline, *, door=False, **kwargs):
+        calls.append((x, y, door))
+        clock[0] += 1.0
+        walk(pose, x, y, door)
+        return False
+
+    macro._walk_geometry = walk_geometry
+    macro._door_walk_failures = {(room, 12): {(1, 1000.0, 0.0): 1}}
+    return macro, calls
+
+
+def test_no_walk_back_after_headway_towards_the_door(monkeypatch):
+    """A door walk cut short while closing in is not followed by a walk back
+    to the room start (Antigravity review of 073)."""
+    def walk(pose, x, y, door):
+        if door:
+            pose[0] = (pose[0][0] + 400.0, 0.0)
+    macro, calls = _retry_macro(monkeypatch, "A_Combat11", walk)
+    macro.take_door(budget=60)
+    assert (0.0, 3000.0, False) not in calls and (0.0, -3000.0, False) not in calls
+
+
+def test_no_walk_back_from_the_post_boss_stairs(monkeypatch):
+    """The stairs' anchor is in solid tiles, so a retried walk to them always
+    fails: never walk back to the room start from there."""
+    macro, calls = _retry_macro(monkeypatch, "A_PostBoss01", lambda *a: None)
+    # An earlier press on the stairs was refused, so this is not the early exit.
+    macro._door_presses[(("A_PostBoss01", 12), 1, 1000.0, 0.0)] = 1
+    macro.take_door(budget=60)
+    assert all(door for _, _, door in calls)
+
+
+def test_a_walk_back_that_went_nowhere_skips_its_door_leg(monkeypatch):
+    """Each start the hero could not walk towards is skipped: the door leg
+    from an unchanged pose would repeat the failed plan."""
+    macro, calls = _retry_macro(monkeypatch, "A_Combat11", lambda *a: None)
+    macro.take_door(budget=60)
+    starts = [c for c in calls if not c[2]]
+    assert starts == [(0.0, 3000.0, False), (0.0, -3000.0, False)]
+    after_first_start = calls[calls.index(starts[0]) + 1]
+    assert after_first_start == starts[1]

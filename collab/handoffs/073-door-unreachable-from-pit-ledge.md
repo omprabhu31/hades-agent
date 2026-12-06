@@ -62,3 +62,10 @@ Owner: Claude subagent, branch `fix/073-door-from-ledge` (commit f8a693c, not pu
 - The fake world stops the hero at a polygon instead of letting him slide along it, so only the chosen door's walk is end-to-end tested. Wall contact in the real game may differ.
 - The room-wide search only helps where the map's walls and pits enclose the floor. A room with an open map edge gets the old behaviour (no route) and relies on the retries.
 - Door rotation can take a lower-value door after a single miss on the preferred one. That is deliberate: leaving the room matters more than the reward.
+
+### Round 2 (lead, after Antigravity review of 3df02ff)
+
+- P2 fixed: the walk back to the room start no longer runs at the post-boss stairs (a refused stairs press makes `early_exit` false, and the stairs' anchor is in solid tiles, so the walk always fails), and no longer runs after a door walk that gained 50 units or more towards the door before its 10 s cap. The next attempt plans again from the new pose instead.
+- P3 fixed: a walk back towards a start that moved the hero less than 50 units skips that start's door leg (it would repeat the failed plan from the same pose).
+- P3 left open: `_boat_choice` does not rotate boats by earlier misses.
+- Tests: `test_no_walk_back_after_headway_towards_the_door`, `test_no_walk_back_from_the_post_boss_stairs` and `test_a_walk_back_that_went_nowhere_skips_its_door_leg` fail on 3df02ff and pass after. Full suite 1,270 passed, 16 skipped; pyflakes and `git diff --check` clean.

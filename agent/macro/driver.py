@@ -55,6 +55,9 @@ WARE_WALK_S = 3.0
 # The A_Shop01 entrance is roughly 2,000 units from the counter; live052c
 # first saw a prompt after 4.9 s. Nearby wares use the shorter leg budget.
 SHOP_ENTRY_WALK_S = 5.25
+# A door walk or a walk back to the room start that moved the hero less than
+# this was no headway: try elsewhere rather than repeat it (handoff 073).
+ROOM_START_MIN_MOVE = 50.0
 # Live 2026-12-04 (live052c and live052): ware pedestals keep the hero 51-82
 # units from a ware centre, depending on the shop, and the use prompt is drawn
 # at 51-99 units, one ware at a time. Leave room for the final waypoint
@@ -2268,12 +2271,19 @@ class Macro:
                 limit = left(15.0)
                 if limit <= 1.0:
                     return False
+                before = self.hero_xy()
                 reached = self._walk_at_crossing_speed(
                     lambda until, x=x, y=y, reach=reach, door_walk=door_walk: self._walk_geometry(
                         x, y, reach, until, door=door_walk, retry=True),
                     time.monotonic() + limit, slow=slow)
                 if door_walk and reached:
                     return True
+                after = self.hero_xy()
+                if (not door_walk and not reached and None not in before and None not in after
+                        and math.dist(before, after) < ROOM_START_MIN_MOVE):
+                    # The walk back went nowhere: a door leg from the same pose
+                    # would repeat the failed plan (Antigravity review of 073).
+                    break
         return False
 
     def _take_door(self, budget, before_press):
@@ -2427,13 +2437,21 @@ class Macro:
         if early_exit:
             approach_radius = REGION_EXIT_APPROACH
             approach = dict(until=at_exit, goal_ok=away_from_services, world_goal=True, retry=True)
+        walk_from = self.hero_xy()
         reached = limit > 0 and self._walk_at_crossing_speed(
                 lambda until: self._walk_geometry(door["x"], door["y"], approach_radius, until,
                                                   door=True, boat=known_boat, **approach),
                 time.monotonic() + limit, slow=self._lava_room())
         if early_exit and press_region_exit(at_exit):
             return door
-        if not reached and missed and not early_exit and not known_boat:
+        walk_to = self.hero_xy()
+        # Walk back to the room start only when the walk made no headway
+        # towards the door. Not at the post-boss stairs, whose anchor is in
+        # solid tiles so the walk always "fails" (Antigravity review of 073).
+        gained = (math.dist(walk_from, target) - math.dist(walk_to, target)
+                  if None not in walk_from and None not in walk_to else 0.0)
+        if (not reached and missed and not early_exit and not postboss and not known_boat
+                and gained < ROOM_START_MIN_MOVE):
             reached = self._door_via_room_start(door, approach_radius, left, self._lava_room())
         if not reached or (early_exit and not close_enough()):
             if early_exit:
