@@ -58,9 +58,28 @@ def _choose_unlock_button(menu: dict) -> dict | None:
     return None
 
 
+def _guard(macro) -> None:
+    """Raise the runner's ObservationStalled if the stream has frozen (handoff 079).
+
+    Taps sent straight to the controller skip the Macro's own check, so they
+    call this first; a macro built without the guard makes it a no-op.
+    """
+    guard = getattr(macro, "_guard_observations", None)
+    if callable(guard):
+        guard()
+
+
 def _safety(macro):
-    """The controller's STOP-file and mouse-override check, if the macro has one."""
-    return getattr(getattr(macro, "c", None), "ensure_safe", None)
+    """The controller's STOP-file and mouse-override check, then the stream
+    freshness guard, so a frozen game pauses the polling wait (handoff 081)
+    instead of timing out and failing or latching the step."""
+    ensure_safe = getattr(getattr(macro, "c", None), "ensure_safe", None)
+
+    def safe() -> None:
+        if ensure_safe is not None:
+            ensure_safe()
+        _guard(macro)
+    return safe
 
 
 def _wait_for(bridge, condition, timeout: float, safe=None) -> dict | None:
@@ -106,6 +125,7 @@ def _close_mirror(macro, bridge) -> None:
         macro.click_ui(close["x"], close["y"])
     else:
         # The game also binds the close button to Cancel (MetaUpgrades.lua:267-272).
+        _guard(macro)
         macro.c.tap("escape")
     _wait_for(bridge, lambda obs: not _mirror_open(obs), _CLOSE_TIMEOUT, safe=_safety(macro))
 
