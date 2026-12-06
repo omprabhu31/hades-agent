@@ -548,3 +548,4 @@
 - 2026-12-06: 084 merged (docs and report only, Grok): both session 070 Tisiphone deaths came from drawn charges the heuristic ignores (Fury3BeamCharge whip chain and orb ring, TisiphoneWhipLassoCharge); kills by the slow-beam orb and whip combo 3. 085 (proposals 1-3) handed to a Claude subagent.
 - 2026-12-06: 083 merged after Antigravity and Grok APPROVE (0b4a1f9). Main 1,344 passed / 10 skipped / 1 xfailed; pyflakes clean.
 - 2026-12-06: 085 by a Claude subagent (06806e5): Tisiphone charge zones (520-unit whip disc, rebuilt clockwise orb spirals from her pose at charge end), lasso sidestep to 1100, no attacks inside her zones. Replay: 92/251 and 50/111 pre-hit decisions change; Megaera and Alecto unchanged across 17 fights; attacks about halved. Review by Grok and Antigravity.
+- 2026-12-06: 085 r1: Grok APPROVE; Antigravity CHANGES REQUESTED (three rules untested: combo2 hold, ring expiry, urgent dash). Round 2 (tests) to a Claude subagent.
