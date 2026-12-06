@@ -79,7 +79,8 @@ def test_live069_key_retries_from_a_different_side(monkeypatch, key_stall):
 def test_pickup_confirmation_requires_disappearance_on_a_new_room_frame(monkeypatch, key_stall, change):
     macro = driver.Macro.__new__(driver.Macro)
     monkeypatch.setattr(driver, "_wait", lambda _: None)
-    monkeypatch.setattr(driver, "PICKUP_CONFIRM_S", 0.8)  # one check after the press
+    ticks = iter(range(10000))
+    monkeypatch.setattr(driver.time, "monotonic", lambda: next(ticks) * 10.0)  # one check after the press
     item, = key_stall["pickups"]
     after = {**key_stall, "pickups": []}
     frame = 101
@@ -107,7 +108,7 @@ def test_boon_presentation_confirms_when_the_menu_opens(monkeypatch, key_stall):
     # for 1.8 s after the press, until the boon menu opened.
     macro = driver.Macro.__new__(driver.Macro)
     monkeypatch.setattr(driver, "_wait", lambda _: None)
-    boon = {"id": 2000845, "kind": "boon", "blocking": True, "x": 5410.8, "y": 5189.4}
+    boon = {"id": 2000845, "kind": "loot", "blocking": True, "x": 5410.8, "y": 5189.4}
     before = {**key_stall, "pickups": [boon]}
     frames = [(before, 100, 1, 0)] + [(before, 100 + k, 1, k) for k in range(1, 6)]
     frames.append(({**before, "boonMenu": {"subject": "ArtemisUpgrade"}}, 106, 1, 6))
@@ -162,3 +163,43 @@ def test_blocking_pickup_is_pressed_after_a_failed_side_walk(monkeypatch, key_st
     macro._press_pickup = press
     assert macro.collect_pickups() == 0
     assert pressed == [key_stall["pickups"][0]["id"]]
+
+
+def _boon_press(monkeypatch, key_stall, opened, speed=1, kind="loot", at=126):
+    macro = driver.Macro.__new__(driver.Macro)
+    monkeypatch.setattr(driver, "_wait", lambda _: None)
+    clock = iter(range(0, 10000))
+    monkeypatch.setattr(driver.time, "monotonic", lambda: next(clock) * 0.1)
+    boon = {"id": 2000845, "kind": kind, "blocking": True, "x": 5410.8, "y": 5189.4}
+    before = {**key_stall, "pickups": [boon]}
+    frames = iter(range(101, 10000))
+    first = [True]
+
+    def snapshot():
+        if first.pop() if first else False:
+            return before, 100, speed, 0
+        frame = next(frames)
+        # By default the menu or screen opens 25 polls (2.5 s) after the press.
+        return ({**before, **opened} if frame >= at else before), frame, speed, 0
+
+    macro._snapshot = snapshot
+    macro.interact = lambda: None
+    return macro._press_pickup(boon, ("A_Combat09", 2))
+
+
+def test_dialogue_boon_confirms_when_its_dialogue_opens(monkeypatch, key_stall):
+    current, confirmed = _boon_press(monkeypatch, key_stall, {"screens": ["Dialog"]})
+    assert confirmed and current["screens"] == ["Dialog"]
+
+
+def test_an_unrelated_screen_does_not_confirm_a_pickup(monkeypatch, key_stall):
+    # Pressing near a Well of Charon can open the store instead.
+    assert _boon_press(monkeypatch, key_stall, {"screens": ["Store"]}, at=105)[1] is False
+    assert _boon_press(monkeypatch, key_stall, {"boonMenu": {"subject": "x"}}, kind="consumable", at=105)[1] is False
+
+
+def test_confirmation_wait_scales_with_game_speed(monkeypatch, key_stall):
+    # At 0.5x the presentation takes twice as long in wall time; at 3x the
+    # wait is shorter, so a menu 2.5 s later is past the give-up time.
+    assert _boon_press(monkeypatch, key_stall, {"boonMenu": {"subject": "x"}}, speed=0.5)[1] is True
+    assert _boon_press(monkeypatch, key_stall, {"boonMenu": {"subject": "x"}}, speed=3)[1] is False

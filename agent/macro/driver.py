@@ -66,8 +66,8 @@ PICKUP_WALK_RADIUS = 60
 # BaseLoot's use distance is 140 (Gameplay.sjson). Leave room for the
 # waypoint tolerance and use eight distinct poses after a refused approach.
 BLOCKING_PICKUP_USE_DISTANCE = 140
-# _press_pickup: longest wait for a pressed pickup to vanish or open a screen;
-# a god boon's presentation took 1.87 s at 1x in live069.
+# _press_pickup: longest wait, in game seconds, for a pressed pickup to vanish
+# or open its menu; a god boon's presentation took 1.87 s at 1x in live069.
 PICKUP_CONFIRM_S = 2.6
 BLOCKING_PICKUP_RING_RADIUS = 100
 BLOCKING_PICKUP_RING_POINTS = 8
@@ -1315,7 +1315,7 @@ class Macro:
         """Confirm the target disappeared on a newer frame of this visit."""
         if pickup.get("blocking"):
             self._settle_after_walk()
-        current, frame, _, _ = self._snapshot()
+        current, frame, speed, _ = self._snapshot()
         room = current.get("room") or {}
         row = self._pickup_at(current, pickup)
         if (self._geometry_visit(current) != visit or current.get("screen") == "LoadScreen"
@@ -1329,8 +1329,15 @@ class Macro:
         if ware:
             self._pressed_ware = True
         self.interact()
+        pressed_at = time.monotonic()
         _wait(0.8)
-        give_up = time.monotonic() + PICKUP_CONFIRM_S - 0.8
+        # The presentation runs in game time (Antigravity re-review of 1fc3f94).
+        game_speed = min(max(speed, 0.1), 10.0) if isinstance(speed, (int, float)) and speed > 0 else 1.0
+        give_up = pressed_at + max(0.8, PICKUP_CONFIRM_S / game_speed)
+        # Only loot (boons, hammers, Poms) opens a menu or dialogue when taken;
+        # any other screen means the press hit something else, such as a
+        # nearby Well or Pool (Antigravity re-review of 1fc3f94).
+        menu_loot = pickup.get("kind") == "loot" and not ware
         while True:
             current, after, _, _ = self._snapshot()
             fresh = frame is None or (after is not None and after > frame)
@@ -1344,8 +1351,11 @@ class Macro:
             # presentation (about 1.8 s at 1x, live069 frames 89631-89667) or
             # its dialogue, until the boon menu opens. A screen opening after
             # the press means it was taken (Antigravity review of 1567bb8).
-            if fresh and (current.get("screens") or current.get("boonMenu")):
+            opened = current.get("boonMenu") or {"BoonMenu", "Dialog"} & set(current.get("screens") or ())
+            if fresh and menu_loot and opened:
                 return current, True
+            if fresh and (current.get("screens") or current.get("boonMenu")):
+                return current, False
             if time.monotonic() >= give_up:
                 return current, False
             _wait(0.1)

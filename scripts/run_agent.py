@@ -940,10 +940,11 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             shop_seconds += time.monotonic() - settle
                     if shopping:
                         stall_since += max(0.0, shop_seconds)
-                    # A pickup can open a menu without disappearing at once;
-                    # handle the menu before fountains and doors (Claude
-                    # review of 1567bb8).
-                    if collected > 0 or ware_pressed or (macro.obs() or {}).get("boonMenu"):
+                    # A pickup can open a menu without disappearing at once,
+                    # and a press can open another screen; handle it before
+                    # fountains and doors (Claude review of 1567bb8,
+                    # Antigravity re-review of 1fc3f94).
+                    if collected > 0 or ware_pressed or (macro.obs() or {}).get("boonMenu") or (macro.obs() or {}).get("screens"):
                         continue
                 if macro.use_interactable("fountain"):
                     time.sleep(0.8)
