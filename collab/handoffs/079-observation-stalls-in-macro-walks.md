@@ -1,5 +1,5 @@
 # 079: Observation stalls inside blocking macro walks (075 follow-up)
-Status: DONE (pending review)
+Status: DONE (merged; Grok and Antigravity APPROVE at 9906628; 122 live exits show at most a 0.652 s frame gap before LoadScreen). P3 open: house.py and mirror.py polls and the direct gift and Esc taps skip the guard (a freeze after a gift tap can latch the visit as unconfirmed); 11 guards have no dedicated stall-timing test. Needs live confirmation.
 Owner: Codex (WIP 8bb8946), finished by a Claude subagent
 
 ## Goal
