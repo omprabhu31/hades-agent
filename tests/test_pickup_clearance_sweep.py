@@ -126,6 +126,40 @@ def test_failed_clearance_target_stays_excluded_across_cells(monkeypatch):
     assert failed
 
 
+@pytest.mark.parametrize("speed", (1, 3))
+def test_failed_exit_stays_reachable_through_a_bend(monkeypatch, speed):
+    # Antigravity round 6 review: the direct leg to the only free-floor exit
+    # is cut short part-way, and the exit must remain a target from another cell.
+    walls = [(-320, -200, -175, 200), (-320, -200, 100, -51), (-49, -200, 100, 200),
+             (-320, 80, 100, 200), (-175, -51, -149, 25)]
+    grid = planner.RoomGrid({
+        "room": "A_Test", "anchors": {"2": (300, 300)},
+        "blocking_polygons": [_rectangle(wall) for wall in walls],
+        "gap_polygons": [_rectangle((-115, 27, -49, 45))],
+    })
+    start = (-170, 62.5)
+    monkeypatch.setattr(planner, "load", lambda _: grid)
+    monkeypatch.setattr(driver.time, "time", lambda: FAKE_WALL)
+    macro, movement = _plate_world(
+        monkeypatch, speed=speed, rate=540 * speed, captures_every=1 / 60, transport=0.008,
+        plate=(0, 0), start=start, traps=False, direction=navigation.combat_direction,
+        updates=120, sampled=True, release_lag=0, clock0=0,
+    )
+    snapshot = macro._snapshot
+
+    def observed():
+        obs, frame, observed_speed, captured = snapshot()
+        visit = {"name": "A_Test", "depth": 2, "biome": "Tartarus"}
+        return {**obs, "room": visit, "pickups": [], "doors": []}, frame, observed_speed, captured
+
+    macro._snapshot = observed
+    macro.obs = lambda: observed()[0]
+    deadline = movement["clock"] + 3.0
+    assert macro._leave_pickup_clearance(grid, None, start, [], deadline, lambda _: True)
+    trail = [point[1:] for point in movement["trail"]]
+    assert not any(list(grid._intersecting_polygons(a, b)) for a, b in zip(trail, trail[1:]))
+
+
 def test_clearance_path_prefers_a_bend_towards_free_floor():
     grid = planner.RoomGrid({"room": "A_Test", "blocking_polygons": [], "gap_polygons": []})
     origin = (0, 0)

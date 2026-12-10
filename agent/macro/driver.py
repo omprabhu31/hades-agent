@@ -2017,7 +2017,8 @@ class Macro:
             return valid(obs) and clear(a, b, hazards)
 
         def edge_clear(here, point):
-            if point in tried or here == point or not clear(here, point, zones):
+            if (point in tried or (planner.cell_at(*here), point) in tried
+                    or here == point or not clear(here, point, zones)):
                 return False
             world_start = planner.transform(here, mirror)
             world_goal = planner.transform(point, mirror)
@@ -2088,7 +2089,10 @@ class Macro:
             here = mapped(obs)
             if planner.cell_at(*here) not in grid.cells:
                 return True
-            tried.add(point)
+            # A free-floor exit that failed from this cell can still be
+            # reached through a bend; only a failed bend is excluded outright.
+            tried.add(point if planner.cell_at(*point) in grid.cells
+                      else (planner.cell_at(*start), point))
             if not arrived:
                 path.clear()
             live_zones = planner.transform_zones(planner.live_zones(obs), mirror)
