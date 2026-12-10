@@ -93,7 +93,9 @@ def test_alecto_lightning_warning_moves_hero_and_leaves_on_expiry():
 
 
 @pytest.mark.parametrize("name,room", [("Harpy", "A_Boss01"), ("HeavyMelee", "A_Combat01")])
-def test_alecto_warnings_and_state_do_not_change_other_rooms(name, room):
+def test_alecto_state_does_not_change_other_rooms(name, room):
+    # Drawn lightning circles count in every room since handoff 091
+    # (tests/test_fury_lightning.py); only Alecto's pose state is room-bound.
     policy = HeuristicPolicy(infer_stalls=False)
     obs = frame((5362.4, 4645.1, 24.8), (5555.1, 4556.3, 219.7),
                 ("AlectoWhipShotCharge", 1.0))
@@ -101,11 +103,7 @@ def test_alecto_warnings_and_state_do_not_change_other_rooms(name, room):
     obs["room"]["name"] = room
     obs["enemies"][0]["name"] = name
     del obs["enemies"][0]["windup"]
-    obs["groundWarnings"] = [{"kind": "HarpyLightningAlecto", "x": 5362.4, "y": 4645.1, "age": 0.7}]
-    baseline = deepcopy(obs)
-    del baseline["groundWarnings"]
-    assert tuple(HeuristicPolicy().act(obs)) == tuple(HeuristicPolicy().act(baseline))
-    policy.act(obs)
+    assert tuple(policy.act(deepcopy(obs))) == tuple(HeuristicPolicy().act(obs))
     assert policy._alecto_release is None
 
 
