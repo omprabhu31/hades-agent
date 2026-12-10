@@ -477,3 +477,20 @@ def test_reflex_dash_keeps_its_overshoot_inside_the_inset_when_it_can():
     for fraction in (0.75, 1.0, 1.3):
         end = end_of(action, HERO, 300 * fraction)
         assert abs(end[0] - x) <= LANDING_HALF_WIDTH and abs(end[1] - y) <= LANDING_HALF_HEIGHT
+
+
+@pytest.mark.parametrize("side", (1, -1))
+def test_windup_reflex_dash_gives_way_when_it_lands_in_the_circle(side):
+    # Antigravity review of 5d4ab22: a charging Thug 180 south (or north) of
+    # a hero standing at the centre of a drawn circle draws a sideways dash
+    # whose 0.75 landing is still in the strike ellipse. A dash directly away
+    # from the Thug clears both the circle and the wind-up.
+    x, y = HERO
+    obs = frame("HarpyLightning", boss=(x - 900, y))
+    obs["enemies"].append({"id": 2, "name": "HeavyMelee", "x": x, "y": y + 180 * side,
+                           "angle": 90.0 if side > 0 else 270.0, "los": True, "hpFrac": 1.0,
+                           "windup": {"name": "EnemyWretchThugAttackCharge", "ago": 0.35}})
+    obs["groundWarnings"] = [warning("HarpyLightning", x, y, 0.70)]
+    action = HeuristicPolicy(infer_stalls=False).act(obs)
+    assert action[1] == DASH
+    assert min(lands(action, [HERO])) >= 1

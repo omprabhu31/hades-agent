@@ -2875,10 +2875,11 @@ class HeuristicPolicy:
                 return None
             preferred_rank = rank_move(move) if move else None
             accepted = preferred_rank is not None and preferred_rank >= start
-            # An accepted dash whose overshoot leaves the off-screen inset
-            # gives way to one that lands better by landing_key, if any.
+            # An accepted dash that lands in a drawn circle, or whose overshoot
+            # leaves the off-screen inset, gives way to one that lands better
+            # by landing_key, if any (Antigravity review of 5d4ab22).
             ranked_dash = button == DASH and inset_preference and self._lightning_drawn
-            deferred = accepted and ranked_dash and not self._lightning_overshoot_key(position, move)[0]
+            deferred = accepted and ranked_dash and landing_key(move, preferred_rank)[:2] != (True, True)
             if accepted and not deferred:
                 return None
             reference = move or _away(reflex_aim)
