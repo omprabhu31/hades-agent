@@ -16,7 +16,8 @@ ellipse held the hero (handoff 090). Over the decisions in the 0.75 s before
 the hit it reports:
 
 - open loop: whether any decision's step (a 54-unit walk pulse or a 300-unit
-  dash, from the recorded position) ends outside the striking ellipse, and
+  dash, from the recorded position) starts inside the striking ellipse and
+  ends outside it, and
   how many steps end further out than they start;
 - projected: both policies are copied at the window's first decision and
   rerun on the recorded frames with the hero moved by their own decisions
@@ -174,7 +175,10 @@ def fight(label, room, frames, actions, old_class):
         counts["matched"] += 1
         for label_, decisions in (("old", old), ("new", new)):
             ends = [(hero_of(decided[f]), step_end(hero_of(decided[f]), decisions[f])) for f in window]
-            counts[f"{label_} step leaves"] += any(ellipse(centre, end) > 1 for _, end in ends)
+            # An exit is a step from inside the ellipse to outside it, not
+            # a step that was already outside (Codex review of 375cfac).
+            counts[f"{label_} step leaves"] += any(ellipse(centre, start) <= 1 < ellipse(centre, end)
+                                                   for start, end in ends)
             counts[f"{label_} outward steps"] += sum(ellipse(centre, end) > ellipse(centre, start) + 1e-9
                                                      for start, end in ends)
         counts["window decisions"] += len(window)

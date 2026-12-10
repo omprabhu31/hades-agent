@@ -93,3 +93,74 @@ Camera gate: there is no camera rectangle in obs. All three Fury rooms use `Zoom
 - The replay projection ignores walls, sliding, dash duration and invulnerability, and it reuses recorded enemy positions. The projected numbers are an upper bound on what live play will show. A live normal-speed session is the real check.
 - Megaera's cross volley can make the walk out impossible (overlapping circles above and below). There the policy relies on the dash timing; the replay still projects 22/23 out.
 - The drawn ring size was not measured, so the policy uses the published 300 by 150 data, not a drawn radius.
+
+## Report, round 2 (reviews of 375cfac)
+
+Codex and Grok asked for changes. Fixes, by finding:
+
+1. **Megaera gate (Grok, P1).** `VISIBLE_AGE["HarpyLightning"]` is now 0.25 s. Grok re-aligned `room_0127` on two HUD changes (offset 3.58 s). At that offset the first volley shows no ring at 0.15 s and the first clear ring at 0.22 s. The docs table keeps the round 1 reading and adds the round 2 one. The two readings differ only in the offset: round 1's 3.62 to 3.63 s puts the same frames at 0.11 and 0.18 s.
+2. **Tisiphone and Alecto gates (Codex, P2).** Tisiphone is now 0.35 s (0.23 + 0.08 = 0.31, rounded up). Alecto stays at 0.25 s. Grok's offsets and frames (3.145 s; enraged ring clear 0.20 s after a blank frame; Tisiphone clear at 0.24 s) are recorded in `docs/knowledge/lightning_warnings.md`. `docs/knowledge/enemies_bosses.md` now says 0.35 s for Tisiphone.
+3. **Camera box and unseen circles (Codex, P2).**
+   - The gate is now 910 by 450 half-extents, up from 760 by 400. It is the ZoomFraction half view (about 1066 by 600, which matches Grok's edges of 1010/1121 and 567/629) less a 150-unit lag margin.
+   - Lag measurement: I read the clip frames through two Megaera dashes in `room_0127` (log 38.79 s across, 17.71 s up; media = log + 3.58 s). The hero sat up to about 50 px (about 110 units) from the picture centre. These are by-eye readings, good to about 10 px. The 150 margin leaves about 40 units over that.
+   - Landing rule: while any circle is drawn, `_evade_ranged`'s `dash_score` rejects a dash whose nominal landings (0.75 and 1.0 of the dash) lie more than 610 across or 300 down from the hero. Beyond that, a circle centred outside the gate could strike (`LANDING_HALF_WIDTH/HEIGHT` in `agent/env/lightning.py`).
+   - The cross volley's 408-south circle now passes the gate. The hero dashes clear of all three circles.
+4. **Witch wind-up pre-empting the lightning dash (Codex, P2).** A new closure, `lightning_reflex_dash` in `_choose`, runs on both returns of the wind-up branch.
+   - It acts only when the reflex walks or holds inside a drawn circle and the walk on that heading leaves the circle only after the strike, with two decisions of reaction (`_lightning_walk_misses`, which uses the exact ray-ellipse exit time).
+   - It tries a dash along the reflex heading, then 45 degrees either side. The side headings must point more than 45 degrees off the reflex's source and keep clear of its escape zone, the same rules the reflex check applies to its own alternatives.
+   - Each dash must also pass the shared reflex guards (`check_reflex` returns None) and clear every circle holding the hero at all three landing fractions. Otherwise the reflex action stands.
+   - Codex's repro (circle centred on the hero at 0.70 s, charging Witch 500 east) now dashes south and lands clear. Without the Witch it also dashes south.
+5. **Replay exit count (Codex, P3).** `tests/offline_lightning_replay.py` now counts a step as an exit only if it starts inside the striking ellipse and ends outside it. The old-policy column now reads Megaera 0/23, Tisiphone 0/13 and Alecto 3/56, matching Codex's numbers.
+
+### Tests
+
+`tests/test_fury_lightning.py`, 9 new tests (26 in the file):
+- The gate ages.
+- The cross volley: its south circle passes the gate, and the dash clears all three circles.
+- A circle just beyond the gate is withheld and never landed in.
+- The off-screen inset holds for the default dash and for a 400-unit dash.
+- Codex's Witch repro.
+- The lightning dash never turns towards the Witch.
+- The lightning dash is taken only when it clears the circle.
+
+Mutation checks. Each mutation was reverted after its run:
+
+| Mutation | New tests that fail |
+| --- | --- |
+| Megaera gate back to 0.20 | gate-age test |
+| Camera box back to 760 by 400 | 8 tests, including the cross volley, the beyond-the-gate circle and the Witch tests |
+| Landing inset disabled | longer-dash test |
+| `lightning_reflex_dash` disabled | Witch repro |
+| Source-cone check removed | "never turns towards the Witch" |
+| Late-circle landing check removed | "taken only when it clears" |
+| The whole 375cfac heuristic and `lightning.py` | 7 of the 9 new tests (the other two pass because the old code never dashes in their cases) |
+
+### Replay (`tests/offline_lightning_replay.py`, baseline `git show 7a3a54c:agent/policy/heuristic.py`)
+
+| Fury | Matched hits | Projected out at the hit, old / new | A step goes from inside to outside the striking ellipse in the window, old / new | Outward steps, old / new |
+| --- | --- | --- | --- | --- |
+| Megaera | 23 | 0 / 22 | 0 / 21 | 33 / 112 |
+| Alecto | 56 (2 unmatched) | 4 / 50 | 3 / 40 | 128 / 313 |
+| Tisiphone | 13 | 2 / 12 | 0 / 13 | 10 / 57 |
+
+- Changed decisions: 667 of 9,605. The fights without lightning (Megaera fights 0 and 1, Tisiphone fight 0) differ in 0. 29 changes have no gated row in the previous 0.75 s (Alecto 25, Megaera 2, Tisiphone 2), as in round 1.
+- Tisiphone's projected count fell from 13 to 12 with the later 0.35 s gate.
+- `tests/offline_tisiphone_replay.py` against `main`'s heuristic: every "differ" line is 0 (7 lines), so there are no differences outside lightning.
+
+### Commands
+
+- `HADES_TEST_RUNTIME=<main checkout>/runtime conda run -n hades python -m pytest -q tests`: 1396 passed, 16 skipped.
+- `conda run -n hades python -m pyflakes scripts agent`: clean.
+- `git diff --check main...HEAD`: clean.
+
+### Open issues
+
+- **Megaera and Alecto gates by the strict method.** On its own, each HUD reading bounds the true offset only to between minus 0.067 s and plus 0.05 s.
+  - Megaera: Grok's 3.58 s allows a clear frame as late as about 0.29 s. Only round 1's higher readings rule that out.
+  - Alecto: 0.20 s plus round 1's 0.07 s alignment margin rounds to 0.30 s.
+  - The 0.25 s values follow the lead's decision. A faster capture would settle them.
+- **Camera lag** comes from two dashes read by eye. It is not a per-frame camera measurement.
+- **The landing inset covers the nominal landings only.** A vertical overshoot to 1.3 of the dash (390 units) could still reach an unseen circle centred 450 to 540 units away. Holding the 1.3 landing to the inset would forbid every vertical dash while circles are drawn.
+- **Branches the lightning dash does not cover.** It applies only after the wind-up reflex. The fuse-blast and lava-escape branches still return first, unchanged: they are emergencies with their own landing rules. The main ranged evasion already dashes when the lightning is late.
+- **A reflex walk can stand and be struck.** Example: Witch south, walk west. No dash along the reflex heading or 45 degrees either side clears a circle centred on the hero, because the diagonals are still inside it at 0.75 of the dash. The walk then stands and is struck. The test pins that the dash is not wasted on a landing the strike still reaches; it does not claim the hit is avoided.
+- **Pre-existing, not changed:** with a charging Witch due south facing west, the wind-up reflex walks south, towards her. The lightning dash then follows that heading, because the reflex's own heading is not held to the source cone.

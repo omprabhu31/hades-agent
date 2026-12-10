@@ -211,3 +211,145 @@ def test_hero_still_attacks_when_no_circle_threatens(kind):
     # A drawn circle well away from the hero and his swing.
     obs["groundWarnings"] = [warning(kind, HERO[0] - 700, HERO[1] + 300, 0.5)]
     assert tuple(HeuristicPolicy(infer_stalls=False).act(obs)) == tuple(baseline)
+
+
+# -- round 2 (reviews of 375cfac) ---------------------------------------------
+
+def test_gate_ages_follow_the_clip_measurements():
+    # Megaera: no ring at 0.15 s, first clear ring at 0.22 s (Grok, room_0127).
+    # Tisiphone: latest clear 0.23 s plus 0.08 s alignment, rounded up.
+    assert VISIBLE_AGE == {"HarpyLightning": 0.25, "HarpyLightningAlecto": 0.25,
+                           "HarpyLightningTisiphone": 0.35}
+
+
+def cross_volley(age=0.65):
+    """Codex's repro: centres at (0, 0), (0, 408) and (425, 204) from the
+    hero; the volley's anchor 204 units south, Megaera to the north."""
+    kind = "HarpyLightning"
+    x, y = HERO
+    obs = frame(kind, boss=(x, y - 700))
+    centres = ((x, y), (x, y + 408), (x + 425, y + 204))
+    rows = [warning(kind, cx, cy, age) for cx, cy in centres]
+    return obs, rows, centres
+
+
+def test_cross_volley_south_circle_is_in_the_camera_gate():
+    obs, rows, _ = cross_volley()
+    view = combat._policy_view(snapshot(obs, rows))
+    assert len(view["groundWarnings"]) == 3  # 408 south is now inside the gate
+
+
+def test_cross_volley_dash_never_lands_in_a_circle():
+    obs, rows, centres = cross_volley()
+    obs = combat._policy_view(snapshot(obs, rows))
+    action = HeuristicPolicy(infer_stalls=False).act(obs)
+    assert action[1] == DASH
+    for fraction in (0.75, 1.0):
+        end = end_of(action, HERO, 300 * fraction)
+        assert all(strike(*c).clearance(end, end) >= 1 for c in centres)
+
+
+def test_dash_never_lands_in_reach_of_a_circle_beyond_the_gate():
+    # As the cross volley, with the southern circle just beyond the camera
+    # gate: the env withholds it, and the landing inset keeps the dash out of
+    # its strike ellipse all the same.
+    kind = "HarpyLightning"
+    x, y = HERO
+    obs = frame(kind, boss=(x, y - 700))
+    south = (x, y + CAMERA_HALF_HEIGHT + 1)
+    centres = ((x, y), south, (x + 425, y + 225))
+    obs = combat._policy_view(snapshot(obs, [warning(kind, cx, cy, 0.65) for cx, cy in centres]))
+    assert [(row["x"], row["y"]) for row in obs["groundWarnings"]] == [centres[0], centres[2]]
+    action = HeuristicPolicy(infer_stalls=False).act(obs)
+    assert action[1] == DASH
+    for fraction in (0.75, 1.0):
+        end = end_of(action, HERO, 300 * fraction)
+        assert all(strike(*c).clearance(end, end) >= 1 for c in centres)
+
+
+def test_dash_landing_respects_the_off_screen_inset():
+    from agent.env.lightning import LANDING_HALF_HEIGHT
+    kind = "HarpyLightning"
+    x, y = HERO
+    # Circles left and right of the hero: up or down are the only ways out.
+    obs = frame(kind, boss=(x - 900, y))
+    obs["groundWarnings"] = [warning(kind, x, y, 0.65)]
+    action = HeuristicPolicy(infer_stalls=False).act(obs)
+    assert action[1] == DASH
+    for fraction in (0.75, 1.0):
+        end = end_of(action, HERO, 300 * fraction)
+        assert abs(end[1] - y) <= LANDING_HALF_HEIGHT + 1e-6
+
+
+def witch_frame(with_witch):
+    kind = "HarpyLightning"
+    x, y = HERO
+    obs = frame(kind, boss=(x - 900, y - 300))
+    obs["groundWarnings"] = [warning(kind, x, y, 0.70)]
+    if with_witch:
+        obs["enemies"].append({"id": 2, "name": "LightRanged", "x": x + 500, "y": y, "angle": 180.0,
+                               "los": True, "hpFrac": 1.0,
+                               "windup": {"name": "EnemyWretchCasterAttackCharge", "ago": 0.1}})
+    return obs
+
+
+def test_witch_windup_does_not_keep_a_walk_the_strike_will_catch():
+    alone = HeuristicPolicy(infer_stalls=False).act(witch_frame(False))
+    assert alone[1] == DASH
+    action = HeuristicPolicy(infer_stalls=False).act(witch_frame(True))
+    assert action[1] == DASH
+    for fraction in (0.75, 1.0, 1.3):
+        end = end_of(action, HERO, 300 * fraction)
+        assert strike(*HERO).clearance(end, end) >= 1
+    # Not towards the charging Witch to the east.
+    dx, _ = combat_direction(action[0] - 1)
+    assert dx < math.sqrt(0.5)
+
+
+def test_lightning_dash_never_turns_towards_the_witch():
+    # The reflex heading (south) is blocked by a spike plate. The dash may
+    # turn 45 degrees, but never to within 45 degrees of the charging Witch
+    # (north-east here), as the reflex check requires of its own choices.
+    x, y = HERO
+    obs = witch_frame(True)
+    obs["groundWarnings"][0].update(y=y - 100, age=0.65)
+    obs["enemies"][1].update(x=x + 900, y=y - 300)
+    obs["traps"] = [{"id": 1, "name": "SpikeTrap", "x": x, "y": y + 300, "disabled": False}]
+    action = HeuristicPolicy(infer_stalls=False).act(obs)
+    if action[1] == DASH:
+        dx, dy = combat_direction(action[0] - 1)
+        assert (900 * dx - 300 * dy) < math.hypot(900, 300) * math.sqrt(0.5) - 1e-6
+
+
+def test_longer_dash_keeps_out_of_reach_of_a_circle_beyond_the_gate():
+    # With a longer dash (a boon) a straight 400-unit dash south would land in
+    # the strike ellipse of a circle centred just beyond the camera gate.
+    from agent.policy.heuristic import HeuristicConfig
+    kind = "HarpyLightning"
+    x, y = HERO
+    obs = frame(kind, boss=(x, y - 700))
+    centres = ((x, y), (x, y + CAMERA_HALF_HEIGHT + 1))
+    obs = combat._policy_view(snapshot(obs, [warning(kind, cx, cy, 0.65) for cx, cy in centres]))
+    assert len(obs["groundWarnings"]) == 1
+    action = HeuristicPolicy(HeuristicConfig(dash_distance=400.0), infer_stalls=False).act(obs)
+    assert action[1] == DASH
+    for fraction in (0.75, 1.0):
+        end = end_of(action, HERO, 400 * fraction)
+        assert all(strike(*c).clearance(end, end) >= 1 for c in centres)
+
+
+def test_lightning_dash_is_taken_only_when_it_clears_the_circle():
+    # The Witch's reflex walks across her line (west here). A dash that way
+    # still lands inside the circle centred on the hero, and so do the
+    # diagonals beside it, so the reflex walk stands rather than spending the
+    # dash on a landing the strike still reaches.
+    x, y = HERO
+    obs = witch_frame(True)
+    obs["groundWarnings"][0]["age"] = 0.65
+    obs["enemies"][1].update(x=x, y=y + 500, angle=90.0)
+    action = HeuristicPolicy(infer_stalls=False).act(obs)
+    assert action[0]
+    if action[1] == DASH:
+        for fraction in (0.75, 1.0, 1.3):
+            end = end_of(action, HERO, 300 * fraction)
+            assert _RangedZone(HERO, _LIGHTNING_RADIUS, y_scale=0.5).clearance(end, end) >= 1
