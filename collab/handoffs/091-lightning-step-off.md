@@ -1,5 +1,5 @@
 # 091: Step off drawn Fury lightning (gated by what the clips show is drawn)
-Status: OPEN
+Status: DONE (merged 6a5e1f7, 2026-12-10; needs a live check: lag and drawn size at a higher frame rate, step-off behaviour)
 Owner: Claude (subagent)
 
 ## Goal
@@ -225,3 +225,9 @@ Mutation checks (each reverted after its run; `tests/test_fury_lightning.py` and
 - Codex's exact P2-3 repro (hero at the drawn circle's centre, withheld circle 451 south) still overshoots into the withheld circle, for the reason above. Only a measured overshoot rate or a smaller vertical overshoot would change the trade.
 - P2-1's repro now walks and is struck by the lightning: no dash clears both the lane and the circle. The reflex walking south along the lane, towards the Witch, is the pre-existing behaviour noted in round 2.
 - The no-new-zone rule applies only to reflex dashes while circles are drawn. The main evasion's `escape_dash` still ranks by worst clearance. With the new ordering, a heading that clears every zone always wins there, but when none does it can still prefer one that enters a second circle while improving the worst clearance.
+
+### Lead fix after round 3 (Claude, lead)
+
+- 52be011: a wind-up reflex dash that lands in a drawn circle gives way (`deferred` unless `landing_key` clears every drawn zone and keeps the landing range in the inset; Antigravity P2 on 5d4ab22); test `test_windup_reflex_dash_gives_way_when_it_lands_in_the_circle`.
+- Reviews: Grok approved 5d4ab22, Antigravity approved 52be011 (0 decision differences from 5d4ab22 across session 071). Main after merge: 1,508 passed / 10 skipped / 1 xfailed.
+- Accepted limit: with the hero at the centre of the only drawn circle, a vertical dash may overshoot into a circle hidden by the 150-unit camera lag margin (Codex P2-3 exact repro); visible information cannot tell north from south there.
