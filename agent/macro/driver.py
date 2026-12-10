@@ -310,7 +310,7 @@ class Macro:
         return h.get("x"), h.get("y")
 
     def walk_to(self, x: float, y: float, radius: float = 90.0, timeout: float = 10.0,
-                until=None, lava_walk=None, precise=False, abort=None, *, sidestep=True) -> bool:
+                until=None, lava_walk=None, precise=False, abort=None, *, sidestep=True, step_ok=None) -> bool:
         """Walk in a straight line (8 directions) until within radius.
 
         If progress stalls (a wall), sidestep with the neighbouring direction
@@ -319,7 +319,8 @@ class Macro:
         prompt is on screen, which can happen well outside `radius` for large
         characters such as Cerberus).
         An optional `abort(obs)` ends the walk unsuccessfully from a fresh
-        frame with movement released.
+        frame with movement released. A step_ok(obs, start, end) predicate
+        checks the full reach of each confirmed pulse before sending it.
 
         Every input is decided on a bridge frame newer than the last one acted
         on, read as one message (position, frame number, speed), and passes
@@ -547,6 +548,13 @@ class Macro:
                                 cap_until = time.monotonic() + MIN_PRESS_S
                 movement = _SECTORS[move - 1] if move else None
                 lava_near |= bool(move and wet)
+            if step_ok is not None and movement is not None:
+                angle = _SECTORS.index(movement) * math.pi / 4
+                reach = guard_step(seen["speed"])
+                end_pos = px + math.cos(angle) * reach, py - math.sin(angle) * reach
+                if not step_ok(obs, here, end_pos):
+                    return "step_blocked"
+                confirm = True
             if movement is not None and time.monotonic() >= hold_until:
                 movement = None  # the frame is already too old to walk on (review): stand
             if movement is not None and stop_at is not None and time.monotonic() >= deadline:
@@ -622,14 +630,15 @@ class Macro:
             # 3-6x slower and ran out its budget). With no known direction or
             # position, any trap in view counts.
             if hx0 is None or hy0 is None or prev is None:
-                risky = bool(walkgraph.trap_zones(obs0))
+                risky = step_ok is not None or bool(walkgraph.trap_zones(obs0))
             else:
                 heading = world_dir_to_movement(x - hx0, y - hy0)
                 # A bend in a planned route settles too, traps or not: from a
                 # stale frame an overshot waypoint looked reached, the next
                 # leg stalled, and the route's link was dropped (review). A
                 # straight leg keeps walking.
-                risky = heading != prev or _overshoot_hits(obs0, hx0, hy0, prev, heading, speed0 or 1.0)
+                risky = (step_ok is not None or heading != prev
+                         or _overshoot_hits(obs0, hx0, hy0, prev, heading, speed0 or 1.0))
             if frame0 is not None and risky:
                 seen["frame"] = frame0
                 seen["settle"] = {"last": frame0, "prev": None, "released": released, "received": received0}
@@ -672,7 +681,8 @@ class Macro:
                 if lava_walk is not None or wet:
                     # Distance to the original waypoint says nothing about an
                     # emergency exit across the nearer bank.
-                    if step(world_dir_to_movement(x - hx, y - hy), obs, hx, hy, deadline) == "crossing_blocked":
+                    outcome = step(world_dir_to_movement(x - hx, y - hy), obs, hx, hy, deadline)
+                    if outcome in {"crossing_blocked", "step_blocked"}:
                         return False
                     last_d, stall_t = None, time.monotonic()
                     continue
@@ -739,6 +749,8 @@ class Macro:
                                 continue
                             outcome = step(_off_traps(side, sobs, sx, sy, exit_state, seen["speed"]), sobs, sx, sy,
                                            deadline if seen["confirmed"] else min(side_end, deadline))
+                            if outcome == "step_blocked":
+                                return False
                             if outcome == "settling":
                                 # A turn into a trap's reach stopped him first: the
                                 # settle is not part of the sidestep (review).
@@ -784,8 +796,10 @@ class Macro:
                 # confirmed step: a full hold in the guard's direction carried
                 # him past the bend (review: a route bend beside a plate timed
                 # out at 3x with 60 ms delivery).
-                step(guarded, obs, hx, hy, deadline, cap=(dist - radius / 2) if capped else None,
-                     confirm=converge or (bool(seen.get("settled")) and guarded != direct))
+                outcome = step(guarded, obs, hx, hy, deadline, cap=(dist - radius / 2) if capped else None,
+                               confirm=converge or (bool(seen.get("settled")) and guarded != direct))
+                if outcome == "step_blocked":
+                    return False
                 # Progress is measured only from forward moves actually sent: a
                 # stand on a stale frame is not a wall (review).
                 if seen["stepped"]:
@@ -1302,13 +1316,18 @@ class Macro:
         # Allow a fresh frame for the HUD, prompt or camera to settle.
         for _ in range(10):
             ware = next((p for p in obs.get("pickups") or () if p.get("id") == ware_id), None)
-            if (ware is None or self._geometry_visit(obs) != visit or obs.get("screens")
-                    or (obs.get("hero") or {}).get("dead") or self._ware_ruled_out(ware, obs)):
+            if (self._geometry_visit(obs) != visit or obs.get("screens")
+                    or (obs.get("hero") or {}).get("dead")):
+                break
+            if ware is None:
+                if obs.get("pickupsComplete") is not False:
+                    break
+            elif self._ware_ruled_out(ware, obs):
                 break
             left = deadline - time.monotonic()
             if left <= 0:
                 break
-            if ware.get("usePrompt") is True:
+            if ware is not None and ware.get("usePrompt") is True:
                 money = (obs.get("hero") or {}).get("money")
                 if money is not None and ware.get("cost") is not None:
                     break
@@ -1505,7 +1524,9 @@ class Macro:
                                 or (frame.get("hero") or {}).get("dead")):
                             return True
                         row = next((w for w in frame.get("pickups") or () if w.get("id") == p["id"]), None)
-                        return row is None or row.get("usePrompt") is True or self._ware_ruled_out(row, frame)
+                        if row is None:
+                            return frame.get("pickupsComplete") is not False
+                        return row.get("usePrompt") is True or self._ware_ruled_out(row, frame)
 
                     front = self._shop_front(current)
                     others = [(w["x"], w["y"]) for w in current.get("pickups") or ()
@@ -1542,15 +1563,17 @@ class Macro:
                                                      deadline=deadline)
                 ready = arrived and time.monotonic() < deadline
                 current = self._ware_at_arrival(p["id"], visit, deadline) if ready and modern else self.obs()
-                # A walk interrupted by the observation guard never spends a try.
+                ware = self._pickup_at(current, p)
+                # An interrupted walk or an incomplete scan cannot spend a try
+                # for a ware whose state we could not establish.
                 previous_tries = tries.get(key, 0)
-                tries[key] = previous_tries + 1
+                if ware is not None or current.get("pickupsComplete") is not False:
+                    tries[key] = previous_tries + 1
                 if not ready:
                     continue
                 if (self._geometry_visit(current) != visit or current.get("screens")
                         or (current.get("hero") or {}).get("dead")):
                     break
-                ware = next((w for w in current.get("pickups") or [] if w.get("id") == p.get("id")), None)
                 if ware is None:
                     continue
                 if modern:
@@ -1676,7 +1699,7 @@ class Macro:
         return True
 
     def _walk_geometry(self, x, y, radius, deadline, *, until=None, door=False, boat=False, goal_ok=None,
-                       retry=False, walk_ok=None, world_goal=False, fallback_on_unsnapped_start=False):
+                       retry=False, walk_ok=None, world_goal=False, recover_unsnapped_start=False):
         """Try local geometry, caching failed goals unless retries are enabled.
 
         `walk_ok` is always in world coordinates. `goal_ok` is in map coordinates
@@ -1727,7 +1750,7 @@ class Macro:
                     and not current.get("screens") and not (current.get("hero") or {}).get("dead")
                     and None not in self._obs_xy(current))
 
-        plan_options = {"report_unsnapped": True} if fallback_on_unsnapped_start else {}
+        plan_options = {"report_unsnapped": True} if recover_unsnapped_start else {}
         previous_start = None
         corrections = 2  # One correction if the hero settles short of a corner.
         while corrections:
@@ -1748,10 +1771,8 @@ class Macro:
                              approach=True, door=door, tight=bool(grid.lava_ids), lava_crossing=not narrow,
                              goal_ok=goal_ok, narrow=narrow, walk_ok=walk_ok, **plan_options)
             if legs is planner.UNSNAPPED_START:
-                # Before following a route, allow the ordinary walk to move
-                # the hero out of the clearance band. A later stall ends the side.
-                if first_plan:
-                    return None
+                if first_plan and self._leave_pickup_clearance(grid, mirror, start, zones, deadline, valid):
+                    continue
                 break
             if not legs:
                 break
@@ -1910,6 +1931,29 @@ class Macro:
         if valid(self.obs()) and time.monotonic() < deadline:
             remember_failure()
         return False
+
+    def _leave_pickup_clearance(self, grid, mirror, start, zones, deadline, valid):
+        exit_point = grid.clearance_exit(start, zones)
+        left = deadline - time.monotonic()
+        if exit_point is None or left <= 0:
+            return False
+
+        def on_floor(obs):
+            return (valid(obs)
+                    and planner.cell_at(*planner.transform(self._obs_xy(obs), mirror)) not in grid.cells)
+
+        def step_ok(obs, here, end):
+            a, b = planner.transform(here, mirror), planner.transform(end, mirror)
+            live_zones = planner.transform_zones(planner.live_zones(obs), mirror)
+            return (valid(obs) and not any(grid._intersecting_polygons(a, b))
+                    and grid.zones_clear(a, b, live_zones, escape=True, tight=True))
+
+        # Check the actual controller heading and pulse reach. The path to the
+        # cell centre alone misses quantisation, hazard steering and overshoot.
+        self.walk_to(*planner.transform(exit_point, mirror), radius=0, timeout=left,
+                     until=on_floor, abort=lambda obs: not valid(obs),
+                     precise=True, sidestep=False, step_ok=step_ok)
+        return on_floor(self.obs())
 
     def walk_planned(self, x: float, y: float, radius: float = 110.0, total_timeout: float = 25.0,
                      deadline: float | None = None) -> bool:
@@ -2151,7 +2195,7 @@ class Macro:
         if limit <= 0:
             return False
         routed = self._walk_geometry(x, y, radius, now + limit,
-                                     fallback_on_unsnapped_start=respect_geometry_rejection)
+                                     recover_unsnapped_start=respect_geometry_rejection)
         if routed:
             return True
         if respect_geometry_rejection and routed is False:

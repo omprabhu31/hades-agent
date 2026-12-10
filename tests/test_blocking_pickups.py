@@ -215,31 +215,132 @@ def test_pickup_ring_retry_skips_a_mapped_pit(monkeypatch):
     assert all(not (-300 <= x <= -75 and abs(y) <= 12) for _, x, y in movement["trail"])
 
 
+def _nook_grid(*, gaps=(), walls=()):
+    return planner.RoomGrid({
+        "room": "A_Test", "anchors": {"2": (300, 300)}, "gap_polygons": list(gaps),
+        "blocking_polygons": [
+            {"vertices": [(-320, -50), (-165, -50), (-165, 50), (-320, 50)]},
+            {"vertices": [(-320, 70), (-165, 70), (-165, 170), (-320, 170)]},
+            *walls,
+        ],
+    })
+
+
+def test_pickup_ring_retry_stays_out_of_a_pit_at_the_corridor_mouth(monkeypatch):
+    pit = {"vertices": [(-160, 20), (-130, 20), (-130, 100), (-160, 100)]}
+    grid = _nook_grid(gaps=[pit])
+    monkeypatch.setattr(planner, "load", lambda _: grid)
+    macro, movement, pickup = _pickup_ring_world(monkeypatch, "A_Test")
+    start = tuple(movement["pos"])
+    pickup["y"] = start[1]
+    goal = -driver.BLOCKING_PICKUP_RING_RADIUS, start[1]
+    assert grid.plan(start, goal, 20, approach=True, report_unsnapped=True) is planner.UNSNAPPED_START
+
+    arrived = macro._walk_to_blocking_pickup(pickup, ("A_Test", pickup["id"]), 2, start)
+    in_pit = [(x, y) for _, x, y in movement["trail"] if -160 <= x <= -130 and 20 <= y <= 100]
+    assert not in_pit, f"{len(in_pit)} samples in the pit"
+    assert not arrived
+
+
+def test_pickup_ring_checks_the_controller_heading_out_of_clearance(monkeypatch):
+    # The line to the free cell passes below this pit. The first key press
+    # aims straight east, so its projected pulse crosses the pit.
+    pit = {"vertices": [(-170, 59), (-166, 59), (-166, 60.3), (-170, 60.3)]}
+    grid = _nook_grid(gaps=[pit])
+    monkeypatch.setattr(planner, "load", lambda _: grid)
+    macro, movement, pickup = _pickup_ring_world(monkeypatch, "A_Test")
+    start = tuple(movement["pos"])
+    pickup["y"] = start[1]
+    assert not any(grid._intersecting_polygons(start, (-112.5, 62.5), kind="gap"))
+    assert grid.plan(start, (-100, 60), 20, approach=True, report_unsnapped=True) is planner.UNSNAPPED_START
+
+    assert not macro._walk_to_blocking_pickup(pickup, ("A_Test", pickup["id"]), 2, start)
+    assert all((x, y) == start for _, x, y in movement["trail"])
+
+
+def test_pickup_ring_plan_can_recover_when_only_the_narrow_goal_is_usable():
+    wall = {"vertices": [(-140, 95), (-60, 95), (-60, 200), (-140, 200)]}
+    grid = _nook_grid(walls=[wall])
+    grid.lava_ids = {999}
+    start, goal = (-190, 60), (-100, 60)
+    zones = [(300, 300, 20)]
+    options = dict(approach=True, tight=True, report_unsnapped=True)
+
+    assert grid.plan(start, goal, 20, zones, **options) is planner.UNSNAPPED_START
+
+
+def test_pickup_ring_plan_does_not_retry_a_search_that_had_an_entry(monkeypatch):
+    grid = _nook_grid()
+    monkeypatch.setattr(grid, "_room_box_wider", lambda *_: False)
+    searched = []
+
+    def search(*args, narrow=False, **kwargs):
+        searched.append(narrow)
+        # The wide variant found a start entry but failed to find a route.
+        yield planner.UNSNAPPED_START if narrow else None
+
+    monkeypatch.setattr(grid, "_plan", search)
+    result = grid.plan((-190, 60), (-100, 60), 20, [(300, 300, 20)],
+                       approach=True, tight=True, report_unsnapped=True)
+    assert searched == [False, True]
+    assert result is None
+
+
+@pytest.mark.parametrize("correction", [None, planner.UNSNAPPED_START])
+def test_pickup_ring_retry_stops_when_a_correction_cannot_plan(monkeypatch, correction):
+    grid = _nook_grid()
+    monkeypatch.setattr(planner, "load", lambda _: grid)
+    macro, movement, pickup = _pickup_ring_world(monkeypatch, "A_Test")
+    start = (-75, 60)
+    base_obs = macro.obs()
+    macro.obs = lambda: {**base_obs, "hero": {"x": movement["pos"][0], "y": movement["pos"][1]}}
+    movement["pos"] = list(start)
+    pickup["x"], pickup["y"] = 200, 60
+    calls = []
+    plans = iter([[planner.Leg((-25, 60))], correction])
+    monkeypatch.setattr(grid, "plan", lambda *a, **k: next(plans))
+
+    def walk(x, y, **kwargs):
+        calls.append((x, y))
+        movement["pos"] = [x, y]
+        return True
+
+    macro.walk_to = walk
+    assert not macro._walk_to_blocking_pickup(pickup, ("A_Test", pickup["id"]), 2, start)
+    assert calls == [(-25, 60)]
+    assert list(plans) == []
+
+
 @pytest.mark.parametrize("pit_at_goal", [False, True])
 def test_pickup_ring_retry_from_an_unsnappable_start(monkeypatch, pit_at_goal):
     room = "A_Test"
     pit = {"vertices": [(-125, 35), (-75, 35), (-75, 85), (-125, 85)]}
-    grid = planner.RoomGrid({
-        "room": room, "anchors": {"2": (300, 300)}, "gap_polygons": [pit] if pit_at_goal else [],
-        "blocking_polygons": [
-            {"vertices": [(-320, -50), (-165, -50), (-165, 50), (-320, 50)]},
-            {"vertices": [(-320, 70), (-165, 70), (-165, 170), (-320, 170)]},
-        ],
-    })
+    grid = _nook_grid(gaps=[pit] if pit_at_goal else [])
     monkeypatch.setattr(planner, "load", lambda name: grid if name == room else None)
     macro, movement, pickup = _pickup_ring_world(monkeypatch, room)
     start = tuple(movement["pos"])
     pickup["y"] = start[1]
-    goal = -driver.BLOCKING_PICKUP_RING_RADIUS, start[1]
+    if not pit_at_goal:
+        pickup["x"] = 60  # The escape ends short of the ring, so it must replan.
+    goal = pickup["x"] - driver.BLOCKING_PICKUP_RING_RADIUS, start[1]
     assert macro._geometry_view(macro.obs()) == (grid, None)
     assert planner.cell_at(*start) in grid.cells
     assert grid.plan(start, goal, 20, approach=True) is None
 
+    starts = []
+    plan = grid.plan
+
+    def record_plan(here, *args, **kwargs):
+        starts.append(here)
+        return plan(here, *args, **kwargs)
+
+    monkeypatch.setattr(grid, "plan", record_plan)
     arrived = macro._walk_to_blocking_pickup(pickup, (room, pickup["id"]), 2, start)
     if pit_at_goal:
         assert not arrived and tuple(movement["pos"]) == start
     else:
-        assert grid.plan((-110, 100), goal, 20, approach=True)
+        assert len(starts) == 2 and starts[0] == start
+        assert planner.cell_at(*starts[1]) not in grid.cells
         assert arrived and math.dist(movement["pos"], goal) <= 20
         assert all(50 < y < 70 for _, x, y in movement["trail"] if x <= -165)
 

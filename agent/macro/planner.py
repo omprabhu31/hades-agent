@@ -34,6 +34,7 @@ LANE_LENGTH = {"SawTrap": 9999, "SpearTrap": 9999, "ArcherTrap": 9999, "DartTrap
 SPIKE_CUBE_RADIUS = 210.0
 SEARCH_PENDING = object()
 UNSNAPPED_START = object()
+_NO_GOAL = object()
 # A long route can spend more time checking shortcuts than expanding nodes.
 COMBAT_SHORTCUT_CHECKS = 400
 SEARCH_PAD = 32
@@ -466,6 +467,18 @@ class RoomGrid:
         return (not any(self._intersecting_polygons(start, end))
                 and self.zones_clear(start, end, zones))
 
+    def clearance_exit(self, start, zones):
+        """Find a nearby free cell via a clear centre line out of the clearance band."""
+        sx, sy = cell_at(*start)
+        span = START_SNAP_CELLS
+        nearby = ((x, y) for x in range(sx - span, sx + span + 1)
+                  for y in range(sy - span, sy + span + 1))
+        candidates = (centre(cell) for cell in nearby if cell not in self.cells)
+        return min((point for point in candidates
+                    if not any(self._intersecting_polygons(start, point))
+                    and self.zones_clear(start, point, zones, escape=True, tight=True)),
+                   key=lambda point: math.dist(start, point), default=None)
+
     def terrain_step_clear(self, start, end, *, include_lava=True):
         """Check a hero-width pulse, allowing outward motion from initial overlap."""
         if not self.cells.intersection(crossed_cells(start, end)):
@@ -693,22 +706,27 @@ class RoomGrid:
 
         Narrow routes check exact clearance near terrain. A walk_ok predicate
         may restrict waypoints to a convex region, such as a counter's front.
-        With report_unsnapped, return UNSNAPPED_START if every search failed
-        to reach a free entry from the hero's clearance-band position but
-        found a candidate goal.
+        With report_unsnapped, return UNSNAPPED_START if at least one variant
+        had a candidate goal but no start entry, and no variant with a
+        candidate goal could start its route search.
         """
         options = dict(allow_dash=allow_dash, approach=approach, door=door,
                        tight=tight or narrow, goal_ok=goal_ok, walk_ok=walk_ok)
 
-        all_unsnapped = True
+        unsnapped = False
+        route_failed = False
 
         def search(**variant):
-            nonlocal all_unsnapped
+            nonlocal unsnapped, route_failed
             result = next(self._plan(start, target, radius, zones, **options, **variant,
                                      report_unsnapped=report_unsnapped))
             if result is UNSNAPPED_START:
+                unsnapped = True
                 return None
-            all_unsnapped = False
+            if result is _NO_GOAL:
+                return None
+            if result is None:
+                route_failed = True
             return result
 
         def cascade(**wide):
@@ -727,7 +745,7 @@ class RoomGrid:
         legs = cascade()
         if legs is None and self._room_box_wider(cell_at(*start), cell_at(*target)):
             legs = cascade(room_box=True)
-        return UNSNAPPED_START if all_unsnapped else legs
+        return UNSNAPPED_START if legs is None and unsnapped and not route_failed else legs
 
     @property
     def room_extent(self):
@@ -930,8 +948,10 @@ class RoomGrid:
                 if reachable:
                     entries.append(point)
             if not entries:
-                # A missing entry does not override an independently rejected goal.
-                yield UNSNAPPED_START if report_unsnapped and goal_cells() else None
+                if report_unsnapped:
+                    yield UNSNAPPED_START if goal_cells() else _NO_GOAL
+                else:
+                    yield None
                 return
             first = entries[0]
             if ((goal_ok is None or goal_ok(first)) and math.dist(first, target) <= radius
@@ -950,7 +970,7 @@ class RoomGrid:
         tx, ty = target_cell
         goals = goal_cells()
         if not goals:
-            yield None
+            yield _NO_GOAL if report_unsnapped else None
             return
 
         dash_links = {}
