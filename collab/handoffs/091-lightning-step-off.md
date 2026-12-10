@@ -31,4 +31,65 @@ The heuristic steps (or, when late, dashes) out of drawn Fury lightning circles 
 - `HADES_TEST_RUNTIME=<main checkout>/runtime /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests`, `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`, `git diff --check` clean.
 
 ## Report
-(owner fills in: gate measurements with frames, design, verification with commands and numbers, open issues)
+
+Branch `fix/091-lightning-step-off`. Status left as OPEN for the lead (review pending).
+
+### Gate measurements (session 071 clips)
+
+Clip time was aligned to the log on HUD health changes: the first 15 fps frame showing the new value against the first observation with the new `heroHealth`. Each reading lies between the true offset minus 0.05 s and plus 0.067 s.
+
+- Megaera `room_0127`: offsets 3.58, 3.60, 3.64, 3.69, 3.65 s. They agree on 3.62 to 3.63 s.
+- Alecto `room_0024`: 3.14, 3.10, 3.00 s. The offset drifts, so each volley uses its nearest reading (about ±0.07 s).
+- Tisiphone `room_0169`: 3.37, 3.38, 3.53 s. Nearest reading, about ±0.08 s.
+
+The ring at the logged centre is clear on the first frame at these ages, and absent or faint one frame earlier:
+
+- Megaera volleys at 44.67, 46.02 and 47.41 s: clear at 0.18, 0.16 and 0.17 s (absent at 0.11, 0.09, 0.10).
+- Alecto ordinary chase, 44.59 s: clear at 0.02 s. Enraged chase after Death Defiance, 92.63 s: faint at 0.10, clear at 0.17 s.
+- Tisiphone line volleys at 27.19 and 34.34 s: faint at 0.16 and 0.15, clear at 0.23 and 0.21 s.
+
+Other Alecto volleys were unreadable: the hero was behind scenery, or the rage chase's rings sat on top of the previous ring.
+
+Gates (latest clear age plus alignment uncertainty, rounded up to 0.05 s): Megaera 0.20 s, Alecto 0.25 s (both chases, one `kind`), Tisiphone 0.30 s. Full table in `docs/knowledge/lightning_warnings.md`, "Session 071 gate measurements". Note on 090: I could not reproduce its "faint about 0.3 s" on the enraged chase. On the volleys I could read, the ring was clear by 0.17 s. 0.25 s covers both.
+
+Camera gate: there is no camera rectangle in obs. All three Fury rooms use `ZoomFraction = 0.9` (`RoomDataTartarus.lua`, `A_Boss01`, inherited), so the view is about 2133 by 1200 world units. The clips agree: about 0.45 px a unit at 960 px, from Tisiphone's ring spacing. The hero sat within about 90 units of the frame centre on the sampled frames. Gate: centre within 760 units across and 400 down of the hero, about 300 by 200 inside the full view, to allow for camera lag in dashes.
+
+### Design
+
+- `agent/env/lightning.py` (new): `visible_lightning(rows, hero)` keeps only the three Fury kinds with `VISIBLE_AGE[kind] <= age < 0.75` and centre inside the camera rectangle round the visible hero. It returns only `kind`, `x`, `y` and `age`. No hero position means no rows.
+- `agent/env/combat.py` `_policy_view`: drops any `groundWarnings` key from obs, then adds the gated rows from `info` (only when there are some). The encoded vector still comes from `snapshot.visible`, so it is unchanged.
+- `agent/policy/heuristic.py`: the dormant Alecto-only block is replaced by `_lightning_threats` for all three Furies. Each row becomes a `_RangedZone` (330 radius, `y_scale` 0.5: the 300 by 150 ellipse plus 30 clearance) and goes into the shared `ranged` threat list. `_evade_ranged` therefore does the walking out (ranked by clearance, so the short axis wins) and checks the dash landings against every other zone, traps, fuses, lava and mapped terrain. A dash is allowed (`release_dash`) once the time left, `0.75 - age`, is at most the walk out along the nearer axis at 540 units a second plus two decisions. Inside any circle, ATTACK is suppressed (`_under_lightning`, was `_alecto_under_lightning`).
+- `tests/test_alecto.py`: the test that expected an Alecto lightning row to be ignored outside Alecto's room now checks only her pose state. Lightning counts in every room by design.
+
+### Tests and replay
+
+- `tests/test_fury_lightning.py` (new, 17 tests):
+  - Young rows are dropped for each Fury. A row at the gate passes, with extra fields stripped.
+  - Rows off camera (each side), at the fuse, of another kind, with a missing or bool age, or without a hero are dropped. Obs cannot smuggle rows in, and the vector is unchanged.
+  - The hero walks out along the short axis, for each Fury, and dashes out when late, landing clear.
+  - A dash avoids the circles above and below (Megaera's cross) and a spike plate.
+  - A mapped wall blocks the short way out, and the chosen step clears it.
+  - Overlapping Tisiphone circles: the hero walks across the line, and a late dash clears both.
+  - The hero still attacks when a drawn circle is away from him, with the same decision as without it.
+- `tests/offline_lightning_replay.py` (new): `python tests/offline_lightning_replay.py <pre-091 heuristic.py> <main checkout>`, with the baseline from `git show 7a3a54c:agent/policy/heuristic.py`. It covers all 11 session 071 Fury fights (live071b log, live071 run inputs, runtime geometry).
+  - 94 lightning hits, as in 090. 92 matched to a striking row. In the 2 unmatched Alecto hits the hero was at 1.013 and 1.042 ellipse units at the row's last sample.
+  - "Projected out": each policy is rerun from the window start with the hero moved by its own decisions. Walls and sliding are not modelled.
+
+  | Fury | Matched hits | Projected out of the striking ellipse at the hit, old / new | Open-loop: a step in the 0.75 s window ends outside, old / new | Outward steps in window, old / new |
+  | --- | --- | --- | --- | --- |
+  | Megaera | 23 | 0 / 22 | 5 / 22 | 33 / 119 |
+  | Alecto | 56 | 4 / 50 | 3 / 40 | 128 / 313 |
+  | Tisiphone | 13 | 2 / 13 | 2 / 13 | 10 / 60 |
+
+  - Changed decisions: 679 of 9,605. Fights with no lightning (Megaera 68 and 95, Tisiphone 57) differ in 0 decisions.
+  - 29 changes have no gated row in the previous 0.75 s (Alecto 25, Megaera 2, Tisiphone 2). All 29 come 0.8 to 4.9 s after a gated row: mostly the attack/idle cadence shifted by one decision, plus a few route headings. None comes before the first lightning of a fight.
+- `HADES_TEST_RUNTIME=<main checkout>/runtime conda run -n hades python -m pytest -q tests`: 1387 passed, 16 skipped.
+- `conda run -n hades python -m pyflakes scripts agent`: clean. `git diff --check`: clean.
+
+### Open issues
+
+- The onset gates rest on 15 fps clips and HUD alignment: three volleys for Megaera, two for Tisiphone, two readable ones for Alecto. Cardinal lightning (Tisiphone) and the Alecto/Tisiphone summon variants were not measured separately. They share the projectile, so they share the gate.
+- The camera rectangle is derived, not measured per frame. Camera lag during dashes was not quantified. The inset is a judgement.
+- The replay projection ignores walls, sliding, dash duration and invulnerability, and it reuses recorded enemy positions. The projected numbers are an upper bound on what live play will show. A live normal-speed session is the real check.
+- Megaera's cross volley can make the walk out impossible (overlapping circles above and below). There the policy relies on the dash timing; the replay still projects 22/23 out.
+- The drawn ring size was not measured, so the policy uses the published 300 by 150 data, not a drawn radius.
