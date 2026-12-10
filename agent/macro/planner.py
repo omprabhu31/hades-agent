@@ -467,33 +467,28 @@ class RoomGrid:
         return (not any(self._intersecting_polygons(start, end))
                 and self.zones_clear(start, end, zones))
 
-    def clearance_exits(self, start, zones, origin):
-        """Offer nearby straight exits, then intermediate cells for a bend."""
+    def clearance_path(self, start, origin, edge_clear, max_legs):
+        """Find the fewest checked legs from the observed pose to free floor."""
         sx, sy = origin
         span = START_SNAP_CELLS
-        current = cell_at(*start)
-        floor, band = [], []
-        for x in range(sx - span, sx + span + 1):
-            for y in range(sy - span, sy + span + 1):
-                cell = x, y
-                if cell != current:
-                    (band if cell in self.cells else floor).append(centre(cell))
-
-        def clear(a, b):
-            return (not any(self._intersecting_polygons(a, b))
-                    and self.zones_clear(a, b, zones, escape=True, tight=True))
-
-        for point in sorted(floor, key=lambda point: math.dist(start, point)):
-            if clear(start, point):
-                yield point
-
-        def detour_cost(point):
-            exits = sorted(floor, key=lambda end: math.dist(point, end))
-            onward = next((math.dist(point, end) for end in exits if clear(point, end)), math.inf)
-            return onward + math.dist(start, point), math.dist(start, point)
-
-        bends = [point for point in band if clear(start, point)]
-        yield from sorted(bends, key=detour_cost)
+        points = {centre((x, y)): (x, y) in self.cells
+                  for x in range(sx - span, sx + span + 1)
+                  for y in range(sy - span, sy + span + 1)}
+        paths = deque([(start, ())])
+        visited = {start}
+        while paths:
+            here, path = paths.popleft()
+            if len(path) >= max_legs:
+                continue
+            for point in sorted(points.keys() - visited, key=lambda p: (math.dist(here, p), p)):
+                if not edge_clear(here, point):
+                    continue
+                route = (*path, point)
+                if not points[point]:
+                    return route
+                visited.add(point)
+                paths.append((point, route))
+        return ()
 
     def terrain_step_clear(self, start, end, *, include_lava=True):
         """Check a hero-width pulse, allowing outward motion from initial overlap."""

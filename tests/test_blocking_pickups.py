@@ -282,6 +282,9 @@ _NARROW_NOOK = [(-320, -50, -165, 50), _SOUTH_WALL]
                  (-160, 61, -130, 120), id="corner"),
     pytest.param((-190, 60), (100, 60), _NARROW_NOOK, (-100, 20, -80, 100), id="bend-east"),
     pytest.param((-190, 60), (100, 60), _NARROW_NOOK, (-150, 66, -110, 120), id="bend-south"),
+    pytest.param((-190, 60), (100, 60), _NARROW_NOOK, (-135, 10, -100, 120), id="two-bends"),
+    pytest.param((-195, 60), (100, 60), [(-320, -50, -165, 57), (-320, 63, -165, 170)],
+                 (-135, 35, -100, 100), id="bend-centre"),
 ])
 def test_pickup_ring_recovers_without_crossing_mapped_polygons(monkeypatch, speed, start, goal, walls, gap):
     room = "A_Test"
@@ -311,14 +314,23 @@ def test_pickup_ring_recovers_without_crossing_mapped_polygons(monkeypatch, spee
     assert arrived
 
 
-def test_clearance_exit_skips_lines_through_visible_hazards():
-    grid = _nook_grid()
+def test_clearance_path_skips_lines_through_visible_hazards(monkeypatch):
     start = -190, 60
-    origin = planner.cell_at(*start)
     nearest = -112.5, 62.5
-    assert next(grid.clearance_exits(start, [], origin)) == nearest
-    exits = grid.clearance_exits(start, [(-110, 62.5, 10)], origin)
-    assert next(exits) != nearest
+    grid = _nook_grid()
+    macro, _, _ = _pickup_ring_world(monkeypatch, "A_Test", start=start)
+    first_legs = []
+
+    def record_walk(x, y, **kwargs):
+        first_legs.append((x, y))
+        return False
+
+    monkeypatch.setattr(macro, "walk_to", record_walk)
+    for zones in ([], [(-110, 62.5, 10)]):
+        macro._leave_pickup_clearance(grid, None, start, zones, 3.0, lambda _: True)
+        first = first_legs.pop(0)
+        assert (first == nearest) == (not zones)
+        first_legs.clear()
 
 
 def test_pickup_clearance_pulse_checks_a_new_visible_hazard(monkeypatch):
@@ -377,12 +389,12 @@ def test_guarded_walk_reserves_overshoot_beyond_the_nominal_hold(monkeypatch):
 
 def test_guarded_walk_checks_the_shorter_hold_near_a_waypoint(monkeypatch):
     macro, movement, _ = _pickup_ring_world(monkeypatch, "A_Test", start=(-136, 60))
-    # A full guarded pulse would touch the pit at x=-74. A capped hold
+    # A full guarded pulse would touch the pit at x=-85. A capped hold
     # can reach the free cell that starts at x=-125 with room to spare.
     assert macro.walk_to(-112.5, 62.5, radius=0, precise=True,
                          until=lambda obs: obs["hero"]["x"] >= -125,
-                         step_ok=lambda obs, here, end: end[0] < -74)
-    assert -125 <= movement["pos"][0] < -74
+                         step_ok=lambda obs, here, end: end[0] < -85)
+    assert -125 <= movement["pos"][0] < -85
 
 
 @pytest.mark.parametrize("previous_heading", [None, "right"])

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+from collections import deque
 import math
 import time
 
@@ -116,6 +117,8 @@ REGION_EXIT_APPROACH = 395  # live032 reached the stairs' prompt at 394 units
 DOOR_LAST_RESORT = 450  # final region-exit press reach after the close approaches
 GEOMETRY_LEG_MIN_S = 2.0  # _walk_geometry: a leg with less budget than this cannot mark the target failed (as walk_planned)
 PICKUP_CLEARANCE_ATTEMPTS = 24  # Local exit and bend candidates per ring side.
+PICKUP_CLEARANCE_SHORT_LEG = 1.5 * planner.CELL
+PICKUP_CLEARANCE_CENTRE_RADIUS = 9.0  # Tolerate discrete updates without ending at the cell edge.
 PICKUP_CLEARANCE_LEG_S = 1.25  # Leave time to try another candidate on a stall.
 
 
@@ -138,6 +141,9 @@ MIN_PRESS_S = 1.5 / GAME_UPDATES
 # How much later than planned a key release can take effect: the release
 # call took at most 3.5 ms in 448 live pulses (live031), plus margin.
 KEY_RELEASE_ALLOWANCE = 0.005
+# With release allowance these can span at most two updates or one update.
+# A short recovery tap can miss an update, so observe before trying again.
+PICKUP_SHORT_HOLDS = (0.010, 0.003)
 
 
 def pulse_seconds(speed: float) -> float:
@@ -154,6 +160,36 @@ def timed_pulse_reach(seconds: float, speed: float, *, sampled: bool = False) ->
     # at most floor(ticks) + 1 samples, whatever the phase of the key-down.
     updates = (math.floor(ticks + 1e-9) if sampled else math.ceil(ticks - 1e-9)) + 1
     return updates * WALK_FASTEST * max(1.0, speed) / GAME_UPDATES + 10.0
+
+
+def _walk_cap_seconds(distance: float, speed: float) -> float:
+    return max(MIN_PRESS_S, max(HOLD_FLOOR, min(WALK_UNCHECKED, distance))
+               * (1.0 / (WALK_FASTEST * max(1.0, speed))))
+
+
+def _guarded_pulse_end(start, movement, cap_seconds, speed):
+    from agent.env.navigation import combat_direction
+    hold = min(pulse_seconds(speed), cap_seconds)
+    reach = timed_pulse_reach(hold, speed, sampled=True)
+    dx, dy = combat_direction(_SECTORS.index(movement))
+    return start[0] + dx * reach, start[1] + dy * reach
+
+
+def _short_guarded_move(start, goal, heading, speed, clear):
+    """Find a checked nudge when the normal pulse cannot fit in a tight bend."""
+    dx, dy = goal[0] - start[0], goal[1] - start[1]
+    headings = [heading]
+    if _SECTORS.index(heading) % 2:
+        # A tap of two bindings could register just one of them. Use a
+        # checked cardinal tap at bends, trying the larger component first.
+        axes = [(dx, 0), (0, dy)]
+        headings = [world_dir_to_movement(*axis) for axis in
+                    sorted(axes, key=lambda axis: -math.hypot(*axis)) if any(axis)]
+    for movement in headings:
+        for hold in PICKUP_SHORT_HOLDS:
+            if clear(_guarded_pulse_end(start, movement, hold, speed)):
+                return movement, hold
+    return None
 
 
 def guard_step(speed: float) -> float:
@@ -315,7 +351,8 @@ class Macro:
         return h.get("x"), h.get("y")
 
     def walk_to(self, x: float, y: float, radius: float = 90.0, timeout: float = 10.0,
-                until=None, lava_walk=None, precise=False, abort=None, *, sidestep=True, step_ok=None) -> bool:
+                until=None, lava_walk=None, precise=False, abort=None, *, sidestep=True, step_ok=None,
+                short_guarded=False) -> bool:
         """Walk in a straight line (8 directions) until within radius.
 
         If progress stalls (a wall), sidestep with the neighbouring direction
@@ -326,6 +363,7 @@ class Macro:
         An optional `abort(obs)` ends the walk unsuccessfully from a fresh
         frame with movement released. A step_ok(obs, start, end) predicate
         checks the full reach of each confirmed pulse before sending it.
+        With short_guarded, a blocked pulse may use a checked short tap.
 
         Every input is decided on a bridge frame newer than the last one acted
         on, read as one message (position, frame number, speed), and passes
@@ -492,7 +530,7 @@ class Macro:
             if cap is not None:
                 # At least MIN_PRESS_S, so the press spans a game update
                 # (review: a 6.6 ms pulse at 3x could register nothing).
-                cap_seconds = max(MIN_PRESS_S, max(HOLD_FLOOR, min(WALK_UNCHECKED, cap)) * unit_time)
+                cap_seconds = _walk_cap_seconds(cap, seen["speed"])
                 cap_until = time.monotonic() + cap_seconds
                 hold_until = min(hold_until, cap_until)
             held = seen["held"]
@@ -555,14 +593,23 @@ class Macro:
                                 cap_until = time.monotonic() + MIN_PRESS_S
                 movement = _SECTORS[move - 1] if move else None
                 lava_near |= bool(move and wet)
+            short_hold = None
             if step_ok is not None and movement is not None:
-                from agent.env.navigation import combat_direction
-                hold = min(pulse_seconds(seen["speed"]), cap_seconds)
-                reach = timed_pulse_reach(hold, seen["speed"], sampled=True)
-                dx, dy = combat_direction(_SECTORS.index(movement))
-                end_pos = px + dx * reach, py + dy * reach
+                end_pos = _guarded_pulse_end(here, movement, cap_seconds, seen["speed"])
                 if not step_ok(obs, here, end_pos):
-                    return "step_blocked"
+                    nudge = (short_guarded and math.dist(here, (x, y)) <= PICKUP_CLEARANCE_SHORT_LEG
+                             and _short_guarded_move(here, (x, y), movement, seen["speed"],
+                                                    lambda end: step_ok(obs, here, end)))
+                    if not nudge:
+                        return "step_blocked"
+                    movement, short_hold = nudge
+                    # Bridge frames can keep retries at the same phase of the
+                    # game update. Shift a missed tap before trying it again.
+                    if seen.get("last_nudge_origin") == here:
+                        _wait(0.5 / GAME_UPDATES)
+                    seen["last_nudge_origin"] = here
+                    if time.monotonic() >= end:
+                        return "step_blocked"
                 confirm = True
             if movement is not None and time.monotonic() >= hold_until:
                 movement = None  # the frame is already too old to walk on (review): stand
@@ -591,6 +638,8 @@ class Macro:
             if seen["confirmed"]:
                 # Confirmed step: one game step, release, then decide again
                 # only once he is seen at rest.
+                if short_hold is not None:
+                    short_end = time.monotonic() + short_hold
                 self.c.apply(Action(movement=movement))
                 seen["moved_at"] = time.monotonic()
                 # Measured live: press (from rest only, review) to the first
@@ -606,6 +655,8 @@ class Macro:
                 pressed_at = seen["moved_at"]
                 left = min(pressed_at + pulse_seconds(seen["speed"]),
                            max(min(end, cap_until), pressed_at + MIN_PRESS_S)) - time.monotonic()
+                if short_hold is not None:
+                    left = min(end, short_end) - time.monotonic()
                 if left > 0:
                     _wait(left)
                 self.c.apply(Action())
@@ -701,7 +752,12 @@ class Macro:
                 if last_d is not None and last_d - dist < (2 if near else 5):
                     # The stall wait and the sidestep are game time, as the inputs are
                     # (review: at speed 3 a 0.3 s sidestep was 0.9 s of walking).
-                    if time.monotonic() - stall_t > (0.8 if near else 0.4) / max(1.0, seen["speed"]):
+                    stall_wait = (0.8 if near else 0.4) / max(1.0, seen["speed"])
+                    if seen.get("last_nudge_origin") is not None:
+                        # A tap shorter than an update can miss. Allow several
+                        # settled retries within this leg's original timeout.
+                        stall_wait = max(stall_wait, 0.8)
+                    if time.monotonic() - stall_t > stall_wait:
                         if not sidestep:
                             return False
                         pot = blocking_pot(obs, hx, hy, x, y)
@@ -1946,47 +2002,74 @@ class Macro:
         def mapped(obs):
             return planner.transform(self._obs_xy(obs), mirror)
 
+        def clear(a, b, hazards):
+            return (not any(grid._intersecting_polygons(a, b))
+                    and grid.zones_clear(a, b, hazards, escape=True, tight=True))
+
         def step_ok(obs, here, end):
             a, b = planner.transform(here, mirror), planner.transform(end, mirror)
-            live_zones = planner.transform_zones(planner.live_zones(obs), mirror)
-            return (valid(obs) and not any(grid._intersecting_polygons(a, b))
-                    and grid.zones_clear(a, b, live_zones, escape=True, tight=True))
+            hazards = planner.transform_zones(planner.live_zones(obs), mirror)
+            return valid(obs) and clear(a, b, hazards)
 
-        attempted = set()
+        def edge_clear(here, point):
+            if (planner.cell_at(*here), point) in blocked or not clear(here, point, zones):
+                return False
+            world_start = planner.transform(here, mirror)
+            world_goal = planner.transform(point, mirror)
+            heading = world_dir_to_movement(world_goal[0] - world_start[0], world_goal[1] - world_start[1])
+            distance = math.dist(here, point)
+            cap = _walk_cap_seconds(distance, speed)
+
+            def pulse_clear(end):
+                return clear(here, planner.transform(end, mirror), zones)
+
+            return (pulse_clear(_guarded_pulse_end(world_start, heading, cap, speed))
+                    or (speed > 1 and planner.cell_at(*point) in grid.cells
+                        and distance <= PICKUP_CLEARANCE_SHORT_LEG
+                        and _short_guarded_move(world_start, world_goal, heading, speed, pulse_clear) is not None))
+
+        blocked = set()
         origin = planner.cell_at(*start)
-        candidates = grid.clearance_exits(start, zones, origin)
-        # Try direct exits first at each observed pose. When those are
-        # blocked, allow a bend via reachable cells still in the band.
-        for _ in range(PICKUP_CLEARANCE_ATTEMPTS):
-            current = planner.cell_at(*start)
-            point = next((p for p in candidates if (current, p) not in attempted), None)
-            left = deadline - time.monotonic()
-            if point is None or left <= 0:
+        _, _, speed, _ = self._snapshot()
+        speed = speed or 1.0
+        path = deque()
+        for attempt in range(PICKUP_CLEARANCE_ATTEMPTS):
+            if time.monotonic() >= deadline:
                 break
-            attempted.add((current, point))
-            destination = planner.cell_at(*point)
+            if not path:
+                path.extend(grid.clearance_path(start, origin, edge_clear, PICKUP_CLEARANCE_ATTEMPTS - attempt))
+            left = deadline - time.monotonic()
+            if not path or left <= 0:
+                break
+            point = path.popleft()
 
             def reached(obs):
                 if not valid(obs):
                     return False
-                cell = planner.cell_at(*mapped(obs))
-                return cell not in grid.cells or cell == destination
+                here = mapped(obs)
+                return (planner.cell_at(*here) not in grid.cells
+                        or (math.dist(here, point) <= PICKUP_CLEARANCE_CENTRE_RADIUS
+                            and (not path or edge_clear(here, path[0]))))
 
-            # A blocked or quantised-away leg must leave time to try another
-            # heading. Check every pulse even on the way to a bend.
-            self.walk_to(*planner.transform(point, mirror), radius=0, timeout=min(left, PICKUP_CLEARANCE_LEG_S),
-                         until=reached, abort=lambda obs: not valid(obs),
-                         precise=True, sidestep=False, step_ok=step_ok)
-            obs = self.obs()
+            # A bend is usable only once the observed pose can begin the
+            # next leg. Entering the near edge can leave a corner in the way.
+            arrived = self.walk_to(*planner.transform(point, mirror), radius=0,
+                                   timeout=min(left, PICKUP_CLEARANCE_LEG_S), until=reached,
+                                   abort=lambda obs: not valid(obs), precise=True, sidestep=False,
+                                   step_ok=step_ok, short_guarded=speed > 1 and planner.cell_at(*point) in grid.cells)
+            obs, _, observed_speed, _ = self._snapshot()
             if not valid(obs):
                 break
             here = mapped(obs)
             if planner.cell_at(*here) not in grid.cells:
                 return True
+            if not arrived:
+                blocked.add((planner.cell_at(*start), point))
+                path.clear()
             live_zones = planner.transform_zones(planner.live_zones(obs), mirror)
-            if here != start or live_zones != zones:
-                start, zones = here, live_zones
-                candidates = grid.clearance_exits(start, zones, origin)
+            if live_zones != zones or (observed_speed and observed_speed != speed):
+                path.clear()
+            start, zones, speed = here, live_zones, observed_speed or speed
         return False
 
     def walk_planned(self, x: float, y: float, radius: float = 110.0, total_timeout: float = 25.0,
