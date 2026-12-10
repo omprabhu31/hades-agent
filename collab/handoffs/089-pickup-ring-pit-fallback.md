@@ -29,4 +29,20 @@ When the room geometry rejects a blocking-pickup ring point (pit, wall, off the 
 - `HADES_TEST_RUNTIME=<main checkout>/runtime /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests`, `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` all clean.
 
 ## Report
-(owner fills in: changes, verification with commands and results, open issues)
+
+Branch `fix/089-pickup-ring-pit` starts at handoff commit `c717472f9a61e6be10738be26af79c76e2f23877`. Implementation commit `6ff438f5e25b09e9750535bb9a4c8ea7fd79d5ad`.
+
+- `agent/macro/driver.py` makes a geometry rejection end the current ring walk. The next pickup pass advances to the next ring point. When the planner has no usable geometry, the ring walk retains the existing fallback. The first close approach and the other callers retain their existing fallback rules.
+- Pickup confirmation requires two frame IDs in strictly increasing order within the same visit. The base driver confirmed disappearance with both IDs missing or with the press frame ID missing. The same freshness check also applies to a boon menu or dialogue.
+- `mod/AgentBridge.lua` omits the pickup list if `GetIds` raises or returns a non-table. A successful empty scan emits `[]`. The bridge introduces no saved state or gameplay changes.
+- `tests/test_blocking_pickups.py` covers the mapped and unmapped walks and partial, stale and older frame evidence. `tests/test_bridge_mod.py` checks the emitted observation for empty and failed scans. `tests/test_preboss_shop.py` supplies frame IDs from its simulated observations.
+
+On main `ed902a47440300af326da05903810594ccebc846`, the focused selection produced 5 failures and 9 passes. The aligned planner rejected the point at approximately (-100, 0), then the fallback moved the simulated hero to (-105.72, 2.72) inside the pit. Two tests confirmed disappearance with missing frame IDs and two Lua tests saw an empty array after a failed scan. On the fix all 14 focused cases passed. The mapped trajectory stayed outside the pit and reached the next ring point within 20 units. The unmapped walk still reached its first ring point within 20 units.
+
+| Check | Result |
+| --- | --- |
+| Runtime-backed `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` with `HADES_TEST_RUNTIME` set to the main checkout's runtime directory | 1,378 passed, 16 skipped |
+| `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` | Exit 0 |
+| `git diff --check` | Exit 0 |
+
+Initial in-progress runs were stopped after the pit fixture was found to need a visible alignment anchor and the shop fixture was found to need frame IDs. The final run includes both fixture fixes. The game, saves and installed mod were untouched. Live verification and independent review remain open.
