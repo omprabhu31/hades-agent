@@ -1,5 +1,5 @@
 # 089: A rejected pickup ring point must not walk into a mapped pit
-Status: OPEN
+Status: DONE (merged bb24b9d, 2026-12-10; needs a live check)
 Owner: Codex
 
 ## Goal
@@ -245,3 +245,10 @@ The separate Claude fuzz harness ran with seed 12 and 650 generated starts. Of 6
 | `git diff --check main...HEAD` | Exit 0 |
 
 The tiny-nook-20, capped and dead-end-branch cases still have some safe stalls or failed arrivals. The pre-existing 3x overshoot on ordinary routed legs and live validation remain open. Independent review is pending.
+
+### Lead fixes after round 6 (Claude, lead)
+
+- cd5e842: a failed free-floor exit is excluded only from the cell its leg started in, so a route through a bend can still reach it (Antigravity round 6 P2; test `test_failed_exit_stays_reachable_through_a_bend`).
+- f1cc06f: plan first without failed exits; retry a failed exit from a new cell only when no route to an untried exit remains (Codex P2 on cd5e842, 6/16 to 16/16 at 3x; test `test_untried_exit_comes_before_retrying_a_failed_one`).
+- Reviews: Claude approved 638c8bc; Codex and Antigravity approved f1cc06f. Suite 1,445 passed / 16 skipped; sweep identical to round 6; 0 gap or wall crossings in every reviewer fuzz.
+- Open P3s (follow-up ticket): early give-up after a failed exit when only a retry would succeed (Antigravity seed777 #166 at 3x); `reached()` replans with retry allowed; 3x bend ping-pong resets `stall_t`; pre-existing wall-corner contact at 3x (Codex layout 122); the 3x overshoot on ordinary routed legs.
