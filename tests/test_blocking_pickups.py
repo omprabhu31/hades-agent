@@ -173,11 +173,12 @@ def test_alternate_sides_avoid_the_door_first(monkeypatch, key_stall):
     assert goals.index(west) < near_door.index(True)
 
 
-def _pickup_ring_world(monkeypatch, name):
+def _pickup_ring_world(monkeypatch, name, *, speed=1, start=(-190, 60), transport=0.008):
     monkeypatch.setattr(driver.time, "time", lambda: FAKE_WALL)
     macro, movement = _plate_world(
-        monkeypatch, speed=1, rate=540, captures_every=1 / 60,
-        transport=0.008, plate=(0, 0), start=(-190, 60), traps=False,
+        monkeypatch, speed=speed, rate=540 * speed, captures_every=1 / 60,
+        transport=transport, plate=(0, 0), start=start, traps=False,
+        direction=navigation.combat_direction, updates=120, sampled=True,
     )
     snapshot = macro._snapshot
     pickup = {"id": 1, "kind": "consumable", "blocking": True, "x": 0, "y": 0}
@@ -255,7 +256,176 @@ def test_pickup_ring_checks_the_controller_heading_out_of_clearance(monkeypatch)
     assert grid.plan(start, (-100, 60), 20, approach=True, report_unsnapped=True) is planner.UNSNAPPED_START
 
     assert not macro._walk_to_blocking_pickup(pickup, ("A_Test", pickup["id"]), 2, start)
-    assert all((x, y) == start for _, x, y in movement["trail"])
+    assert not any(-170 <= x <= -166 and 59 <= y <= 60.3 for _, x, y in movement["trail"])
+
+
+def _rectangle(bounds):
+    left, top, right, bottom = bounds
+    return {"vertices": [(left, top), (right, top), (right, bottom), (left, bottom)]}
+
+
+_NORTH_WALL = (-320, -50, -165, 30)
+_SOUTH_WALL = (-320, 70, -165, 170)
+_NARROW_NOOK = [(-320, -50, -165, 50), _SOUTH_WALL]
+
+
+@pytest.mark.parametrize("speed", [1, 3])
+@pytest.mark.parametrize("start, goal, walls, gap", [
+    pytest.param((-170, 55), (-70, 10), [_NORTH_WALL, (-320, 70, -50, 170)],
+                 (-135, 33, -105, 44), id="diagonal"),
+    pytest.param((-190, 60), (-100, 60), _NARROW_NOOK, (-74, 20, -44, 100), id="capped"),
+    pytest.param((-190, 60), (100, 60), [_NORTH_WALL, _SOUTH_WALL],
+                 (-170, 59, -166, 61), id="tiny-pit"),
+    pytest.param((-150, 60), None, [(-320, -50, -165, 170)],
+                 (-70, 40, -40, 80), id="single-wall"),
+    pytest.param((-190, 60), (100, 60), [(-320, -50, -165, 40), _SOUTH_WALL],
+                 (-160, 61, -130, 120), id="corner"),
+    pytest.param((-190, 60), (100, 60), _NARROW_NOOK, (-100, 20, -80, 100), id="bend-east"),
+    pytest.param((-190, 60), (100, 60), _NARROW_NOOK, (-150, 66, -110, 120), id="bend-south"),
+])
+def test_pickup_ring_recovers_without_crossing_mapped_polygons(monkeypatch, speed, start, goal, walls, gap):
+    room = "A_Test"
+    grid = planner.RoomGrid({
+        "room": room, "anchors": {"2": (300, 300)},
+        "blocking_polygons": [_rectangle(wall) for wall in walls], "gap_polygons": [_rectangle(gap)],
+    })
+    monkeypatch.setattr(planner, "load", lambda _: grid)
+    macro, movement, pickup = _pickup_ring_world(monkeypatch, room, speed=speed, start=start)
+    if goal is None:
+        # With only one wall the full route can snap its start. Exercise the
+        # reported recovery failure directly in that clearance band.
+        arrived = macro._leave_pickup_clearance(grid, None, start, [], 3.0, lambda _: True)
+        assert planner.cell_at(*movement["pos"]) not in grid.cells
+    else:
+        assert grid.plan(start, goal, 20, approach=True, report_unsnapped=True) is planner.UNSNAPPED_START
+        # Pin the selected side so each replay exercises the reported goal.
+        key = room, pickup["id"]
+        pickup["x"], pickup["y"] = goal[0] + driver.BLOCKING_PICKUP_RING_RADIUS, goal[1]
+        macro._pickup_rings = {key: [(-driver.BLOCKING_PICKUP_RING_RADIUS, 0)]}
+        arrived = macro._walk_to_blocking_pickup(pickup, key, 2, start)
+
+    # Check the swept line between samples too, including pits narrower
+    # than one game update of travel.
+    positions = [(x, y) for _, x, y in movement["trail"]]
+    assert not any(any(grid._intersecting_polygons(a, b)) for a, b in zip(positions, positions[1:]))
+    assert arrived
+
+
+def test_clearance_exit_skips_lines_through_visible_hazards():
+    grid = _nook_grid()
+    start = -190, 60
+    origin = planner.cell_at(*start)
+    nearest = -112.5, 62.5
+    assert next(grid.clearance_exits(start, [], origin)) == nearest
+    exits = grid.clearance_exits(start, [(-110, 62.5, 10)], origin)
+    assert next(exits) != nearest
+
+
+def test_pickup_clearance_pulse_checks_a_new_visible_hazard(monkeypatch):
+    start = -190, 60
+    grid = _nook_grid()
+    macro, movement, _ = _pickup_ring_world(monkeypatch, "A_Test", start=start)
+    snapshot = macro._snapshot
+
+    def observed():
+        obs, frame, speed, captured = snapshot()
+        return {**obs, "breakables": [{"name": "BreakablePot", "x": -108, "y": 60}]}, frame, speed, captured
+
+    macro._snapshot = observed
+    macro.obs = lambda: observed()[0]
+    assert planner.live_zones(macro.obs()) == [(-108, 60, planner.POT_RADIUS)]
+    walk = macro.walk_to
+    attempts = []
+
+    def record_walk(x, y, **kwargs):
+        result = walk(x, y, **kwargs)
+        attempts.append(((x, y), tuple(movement["pos"])))
+        return result
+
+    macro.walk_to = record_walk
+    # The pot becomes visible after the initial candidate search.
+    macro._leave_pickup_clearance(grid, None, start, [], 3.0, lambda _: True)
+    assert attempts[0] == ((-112.5, 62.5), start)
+
+
+def test_guarded_walk_releases_every_pulse(monkeypatch):
+    macro, movement, _ = _pickup_ring_world(monkeypatch, "A_Test", start=(0, 0))
+    apply = macro.c.apply
+    actions = []
+
+    def record_action(action):
+        actions.append((movement["clock"], action.movement))
+        apply(action)
+
+    macro.c.apply = record_action
+    assert macro.walk_to(150, 0, radius=12, step_ok=lambda *_: True)
+    pulses = [(pressed, released, following) for (pressed, heading), (released, following)
+              in zip(actions, actions[1:]) if heading is not None]
+    assert len(pulses) > 1
+    assert all(following is None and released - pressed <= driver.pulse_seconds(1) + 1e-9
+               for pressed, released, following in pulses)
+
+
+def test_guarded_walk_reserves_overshoot_beyond_the_nominal_hold(monkeypatch):
+    start = 0, 0
+    macro, movement, _ = _pickup_ring_world(monkeypatch, "A_Test", start=start)
+    # At 1x, a 50 ms hold can cross up to 38 units at full movement
+    # speed before release delay and drift. Reject a pit 42 units away.
+    assert not macro.walk_to(150, 0, step_ok=lambda obs, here, end: end[0] < 42)
+    assert tuple(movement["pos"]) == start
+
+
+def test_guarded_walk_checks_the_shorter_hold_near_a_waypoint(monkeypatch):
+    macro, movement, _ = _pickup_ring_world(monkeypatch, "A_Test", start=(-136, 60))
+    # A full guarded pulse would touch the pit at x=-74. A capped hold
+    # can reach the free cell that starts at x=-125 with room to spare.
+    assert macro.walk_to(-112.5, 62.5, radius=0, precise=True,
+                         until=lambda obs: obs["hero"]["x"] >= -125,
+                         step_ok=lambda obs, here, end: end[0] < -74)
+    assert -125 <= movement["pos"][0] < -74
+
+
+@pytest.mark.parametrize("previous_heading", [None, "right"])
+def test_guarded_walk_checks_first_pulse_from_rest_after_prior_release(monkeypatch, previous_heading):
+    macro, movement, _ = _pickup_ring_world(monkeypatch, "A_Test", start=(0, 0), transport=0.045)
+    macro.c.apply(driver.Action(movement="right"))
+    driver._wait(0.05)
+    macro.c.apply(driver.Action())
+    macro._walk_released_at = movement["clock"]
+    macro._walk_released_held = previous_heading
+    rested = tuple(movement["pos"])
+    assert math.dist(rested, macro.hero_xy()) > 10
+    checked = []
+
+    def refuse(obs, here, end):
+        checked.append(here)
+        return False
+
+    assert not macro.walk_to(150, 0, step_ok=refuse)
+    assert checked == [rested]
+
+
+def test_pickup_clearance_replan_keeps_its_corner_correction(monkeypatch):
+    grid = _nook_grid()
+    monkeypatch.setattr(planner, "load", lambda _: grid)
+    macro, movement, _ = _pickup_ring_world(monkeypatch, "A_Test")
+    obs = macro.obs()
+    macro.obs = lambda: {**obs, "hero": dict(zip(("x", "y"), movement["pos"]))}
+    plans = iter([planner.UNSNAPPED_START, [planner.Leg((20, 60))], [planner.Leg((100, 60))]])
+    monkeypatch.setattr(grid, "plan", lambda *args, **kwargs: next(plans))
+
+    def escape(*args):
+        movement["pos"] = [-112.5, 62.5]
+        return True
+
+    def walk(x, y, **kwargs):
+        movement["pos"] = [x, y]
+        return True
+
+    monkeypatch.setattr(macro, "_leave_pickup_clearance", escape)
+    monkeypatch.setattr(macro, "walk_to", walk)
+    assert macro._walk_geometry(100, 60, 20, 3, recover_unsnapped_start=True)
+    assert list(plans) == []
 
 
 def test_pickup_ring_plan_can_recover_when_only_the_narrow_goal_is_usable():

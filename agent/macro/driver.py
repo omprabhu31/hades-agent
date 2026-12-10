@@ -115,6 +115,8 @@ MAX_FAR_PRESSES = 2  # far presses per region exit and visit
 REGION_EXIT_APPROACH = 395  # live032 reached the stairs' prompt at 394 units
 DOOR_LAST_RESORT = 450  # final region-exit press reach after the close approaches
 GEOMETRY_LEG_MIN_S = 2.0  # _walk_geometry: a leg with less budget than this cannot mark the target failed (as walk_planned)
+PICKUP_CLEARANCE_ATTEMPTS = 24  # Local exit and bend candidates per ring side.
+PICKUP_CLEARANCE_LEG_S = 1.25  # Leave time to try another candidate on a stall.
 
 
 def ring_points(tx: float, ty: float, hx: float, hy: float, radius: float = 320.0, count: int = 8):
@@ -145,9 +147,12 @@ def pulse_seconds(speed: float) -> float:
     return max(PULSE_GAME_S / max(1.0, speed), MIN_PRESS_S)  # MIN_PRESS_S above 4x (review)
 
 
-def timed_pulse_reach(seconds: float, speed: float) -> float:
-    """Conservatively cover all game updates a timed key press can touch."""
-    updates = math.ceil((seconds + KEY_RELEASE_ALLOWANCE) * GAME_UPDATES - 1e-9) + 1
+def timed_pulse_reach(seconds: float, speed: float, *, sampled: bool = False) -> float:
+    """Cover game updates during a timed key press, with release and drift margins."""
+    ticks = (seconds + KEY_RELEASE_ALLOWANCE) * GAME_UPDATES
+    # From rest with movement sampled on each update, an interval can contain
+    # at most floor(ticks) + 1 samples, whatever the phase of the key-down.
+    updates = (math.floor(ticks + 1e-9) if sampled else math.ceil(ticks - 1e-9)) + 1
     return updates * WALK_FASTEST * max(1.0, speed) / GAME_UPDATES + 10.0
 
 
@@ -483,10 +488,12 @@ class Macro:
             unit_time = 1.0 / (WALK_FASTEST * max(1.0, seen["speed"]))
             hold_until = seen["captured"] + WALK_UNCHECKED * unit_time
             cap_until = math.inf
+            cap_seconds = math.inf
             if cap is not None:
                 # At least MIN_PRESS_S, so the press spans a game update
                 # (review: a 6.6 ms pulse at 3x could register nothing).
-                cap_until = time.monotonic() + max(MIN_PRESS_S, max(HOLD_FLOOR, min(WALK_UNCHECKED, cap)) * unit_time)
+                cap_seconds = max(MIN_PRESS_S, max(HOLD_FLOOR, min(WALK_UNCHECKED, cap)) * unit_time)
+                cap_until = time.monotonic() + cap_seconds
                 hold_until = min(hold_until, cap_until)
             held = seen["held"]
             here = px, py
@@ -549,9 +556,11 @@ class Macro:
                 movement = _SECTORS[move - 1] if move else None
                 lava_near |= bool(move and wet)
             if step_ok is not None and movement is not None:
-                angle = _SECTORS.index(movement) * math.pi / 4
-                reach = guard_step(seen["speed"])
-                end_pos = px + math.cos(angle) * reach, py - math.sin(angle) * reach
+                from agent.env.navigation import combat_direction
+                hold = min(pulse_seconds(seen["speed"]), cap_seconds)
+                reach = timed_pulse_reach(hold, seen["speed"], sampled=True)
+                dx, dy = combat_direction(_SECTORS.index(movement))
+                end_pos = px + dx * reach, py + dy * reach
                 if not step_ok(obs, here, end_pos):
                     return "step_blocked"
                 confirm = True
@@ -1772,6 +1781,7 @@ class Macro:
                              goal_ok=goal_ok, narrow=narrow, walk_ok=walk_ok, **plan_options)
             if legs is planner.UNSNAPPED_START:
                 if first_plan and self._leave_pickup_clearance(grid, mirror, start, zones, deadline, valid):
+                    corrections = 2  # The onward route gets its own corner correction.
                     continue
                 break
             if not legs:
@@ -1933,14 +1943,8 @@ class Macro:
         return False
 
     def _leave_pickup_clearance(self, grid, mirror, start, zones, deadline, valid):
-        exit_point = grid.clearance_exit(start, zones)
-        left = deadline - time.monotonic()
-        if exit_point is None or left <= 0:
-            return False
-
-        def on_floor(obs):
-            return (valid(obs)
-                    and planner.cell_at(*planner.transform(self._obs_xy(obs), mirror)) not in grid.cells)
+        def mapped(obs):
+            return planner.transform(self._obs_xy(obs), mirror)
 
         def step_ok(obs, here, end):
             a, b = planner.transform(here, mirror), planner.transform(end, mirror)
@@ -1948,12 +1952,42 @@ class Macro:
             return (valid(obs) and not any(grid._intersecting_polygons(a, b))
                     and grid.zones_clear(a, b, live_zones, escape=True, tight=True))
 
-        # Check the actual controller heading and pulse reach. The path to the
-        # cell centre alone misses quantisation, hazard steering and overshoot.
-        self.walk_to(*planner.transform(exit_point, mirror), radius=0, timeout=left,
-                     until=on_floor, abort=lambda obs: not valid(obs),
-                     precise=True, sidestep=False, step_ok=step_ok)
-        return on_floor(self.obs())
+        attempted = set()
+        origin = planner.cell_at(*start)
+        candidates = grid.clearance_exits(start, zones, origin)
+        # Try direct exits first at each observed pose. When those are
+        # blocked, allow a bend via reachable cells still in the band.
+        for _ in range(PICKUP_CLEARANCE_ATTEMPTS):
+            current = planner.cell_at(*start)
+            point = next((p for p in candidates if (current, p) not in attempted), None)
+            left = deadline - time.monotonic()
+            if point is None or left <= 0:
+                break
+            attempted.add((current, point))
+            destination = planner.cell_at(*point)
+
+            def reached(obs):
+                if not valid(obs):
+                    return False
+                cell = planner.cell_at(*mapped(obs))
+                return cell not in grid.cells or cell == destination
+
+            # A blocked or quantised-away leg must leave time to try another
+            # heading. Check every pulse even on the way to a bend.
+            self.walk_to(*planner.transform(point, mirror), radius=0, timeout=min(left, PICKUP_CLEARANCE_LEG_S),
+                         until=reached, abort=lambda obs: not valid(obs),
+                         precise=True, sidestep=False, step_ok=step_ok)
+            obs = self.obs()
+            if not valid(obs):
+                break
+            here = mapped(obs)
+            if planner.cell_at(*here) not in grid.cells:
+                return True
+            live_zones = planner.transform_zones(planner.live_zones(obs), mirror)
+            if here != start or live_zones != zones:
+                start, zones = here, live_zones
+                candidates = grid.clearance_exits(start, zones, origin)
+        return False
 
     def walk_planned(self, x: float, y: float, radius: float = 110.0, total_timeout: float = 25.0,
                      deadline: float | None = None) -> bool:

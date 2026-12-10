@@ -467,17 +467,33 @@ class RoomGrid:
         return (not any(self._intersecting_polygons(start, end))
                 and self.zones_clear(start, end, zones))
 
-    def clearance_exit(self, start, zones):
-        """Find a nearby free cell via a clear centre line out of the clearance band."""
-        sx, sy = cell_at(*start)
+    def clearance_exits(self, start, zones, origin):
+        """Offer nearby straight exits, then intermediate cells for a bend."""
+        sx, sy = origin
         span = START_SNAP_CELLS
-        nearby = ((x, y) for x in range(sx - span, sx + span + 1)
-                  for y in range(sy - span, sy + span + 1))
-        candidates = (centre(cell) for cell in nearby if cell not in self.cells)
-        return min((point for point in candidates
-                    if not any(self._intersecting_polygons(start, point))
-                    and self.zones_clear(start, point, zones, escape=True, tight=True)),
-                   key=lambda point: math.dist(start, point), default=None)
+        current = cell_at(*start)
+        floor, band = [], []
+        for x in range(sx - span, sx + span + 1):
+            for y in range(sy - span, sy + span + 1):
+                cell = x, y
+                if cell != current:
+                    (band if cell in self.cells else floor).append(centre(cell))
+
+        def clear(a, b):
+            return (not any(self._intersecting_polygons(a, b))
+                    and self.zones_clear(a, b, zones, escape=True, tight=True))
+
+        for point in sorted(floor, key=lambda point: math.dist(start, point)):
+            if clear(start, point):
+                yield point
+
+        def detour_cost(point):
+            exits = sorted(floor, key=lambda end: math.dist(point, end))
+            onward = next((math.dist(point, end) for end in exits if clear(point, end)), math.inf)
+            return onward + math.dist(start, point), math.dist(start, point)
+
+        bends = [point for point in band if clear(start, point)]
+        yield from sorted(bends, key=detour_cost)
 
     def terrain_step_clear(self, start, end, *, include_lava=True):
         """Check a hero-width pulse, allowing outward motion from initial overlap."""
