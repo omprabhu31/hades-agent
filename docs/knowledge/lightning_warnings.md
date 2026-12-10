@@ -5,11 +5,11 @@ The bridge's logging-only `info` block includes `groundWarnings`, a list of rows
 the launch event, rounded to 0.01 s. An in-run snapshot with no tracked
 warning has an empty list.
 
-The rows stay out of `obs`, so no policy can read them, until the live check
-below confirms two things the files cannot: every row is inside the camera
-view (the bridge has no camera check), and the native callback does not lag
-the decal's appearance (Codex review, 2026-12-03). Moving the field into
-`obs` is part of the 041 lightning work after that check.
+The bridge still keeps the rows out of `obs`. Since handoff 091 the env
+moves Fury lightning rows into the policy view, in Python, only when their
+ring is drawn by their age and their centre is in a conservative camera
+view (`agent/env/lightning.py`, see "Session 071 gate measurements" below).
+Other rows never reach the policy. The encoded vector does not change.
 
 The rows carry no radii. The strike's *damage* footprint is 300 × 150 (from
 the projectile definition below), but the decal art
@@ -84,7 +84,8 @@ what the screen shows.
   only bridge-local tables. `AgentBridge` remains covered by `SaveIgnores`.
 
 The field is in `info`, which is for logging and reward only; the v4
-encoded vector and the policy never see it.
+encoded vector never sees it, and the policy sees only the gated rows
+described under "Session 071 gate measurements".
 
 ## Live check
 
@@ -152,6 +153,36 @@ Every hit had a row whose last sample was 0 to 3 observations earlier (77 of the
 The room clips are 15 fps at 960 px wide, so a 0.05 s lag cannot be resolved. On Megaera's first volley the ring is absent on the first row's frame and visible about 0.15 s later, and a strike column replaces one ring within about 0.13 s of the last sample. Alecto's enraged chase shows a ring with the hero in it, at the logged centre, and a later ring that stays on the floor after she moves. Tisiphone's line shows several dark rings on three volleys, absent on the frame before the first row. Megaera and Tisiphone rings are cut by the screen edge. No centre was shown to be off camera. The drawn radius was not measured, so the rows still have no `rx` or `ry`.
 
 The rows stay in `info`. The hit and diagnostic checks passed. The clip does not yet clear the 0.05 s lag gate or the drawn size, and discs are clipped by the view.
+
+## Session 071 gate measurements
+
+Lead decision (2026-12-10, handoff 091): rather than wait for a faster capture, gate each row on the age at which the clips show its ring drawn, and on its centre being in view.
+
+**Clip alignment.** Clip media time minus the log's wall time since the clip record's start was read from HUD health changes: the first 15 fps frame showing the new value against the first observation with the new `heroHealth`. Each reading lies between the true offset minus 0.05 s (observation spacing) and plus 0.067 s (one frame).
+
+- Megaera, `room_0127` (episode 108): 3.58, 3.60, 3.64, 3.69 and 3.65 s on five changes between 46.9 and 62.6 s. They agree on 3.62 to 3.63 s, so ages below are good to about 0.01 s plus one frame.
+- Alecto, `room_0024` (episode 20): 3.14, 3.10 and 3.00 s at 45.4, 66.0 and 94.1 s. The offset drifts, so each volley uses its nearest reading, good to about 0.07 s.
+- Tisiphone, `room_0169` (episode 143): 3.37, 3.38 and 3.53 s at 28.2, 35.4 and 41.6 s. Same treatment, good to about 0.08 s.
+
+**Ring onset.** Launch time is the first row's time minus its age. A frame's age is its aligned time minus the launch. "Clear" means the ring at the logged centre is plainly drawn on that frame. One frame earlier it is absent or faint.
+
+| Fury | Volley (seconds into the clip record) | Absent or faint at | Clear at |
+| --- | --- | --- | --- |
+| Megaera | 44.67, three circles | 0.11 | 0.18 |
+| Megaera | 46.02, three circles | 0.09 | 0.16 |
+| Megaera | 47.41, three circles | 0.10 | 0.17 |
+| Alecto, chase | 44.59 | -0.04 | 0.02 |
+| Alecto, enraged | 92.63 (after Death Defiance) | 0.10 (faint) | 0.17 |
+| Tisiphone, line | 27.19 | 0.16 (faint) | 0.23 |
+| Tisiphone, line | 34.34 | 0.15 (faint) | 0.21 |
+
+Other Alecto volleys were unreadable: the hero stood behind scenery, or the rage chase's rings overlapped the previous ring at nearly the same place.
+
+**Gates** (`VISIBLE_AGE`): the latest clear age plus the alignment uncertainty, rounded up to 0.05 s. Megaera 0.20 s (0.18 + 0.01), Alecto 0.25 s (0.17 + 0.07, one gate for both chases since they share the projectile and `kind`), Tisiphone 0.30 s (0.23 + 0.08). A row is usable from that age until the 0.75 s fuse.
+
+**Camera.** The bridge exports no camera rectangle. The three Fury rooms use `ZoomFraction = 0.9` (`Scripts/RoomDataTartarus.lua`, `A_Boss01`, which `A_Boss02` and `A_Boss03` inherit). A 1920 by 1080 view therefore spans about 2133 by 1200 world units. That matches the clips: Tisiphone's line rings (168 units apart) are about 0.45 px a unit apart at 960 px. On the sampled frames the hero sat within about 90 units of the frame centre. The camera lags the hero in dashes, so the gate is a smaller rectangle round the hero's visible position: within 760 units across and 400 down. That is about 300 by 200 units inside the full view. Every lightning circle that can reach the hero, and every dash landing near it, lies well inside that rectangle. A circle partly cut by the screen edge still passes if its centre is inside the rectangle.
+
+**What passes.** Only `kind`, `x`, `y` and `age`, for the three Fury kinds. No radius is exported. The heuristic uses the published 300 by 150 strike ellipse plus 30 units of clearance, as it already does for beam data.
 
 ## Bother grenade reticles
 

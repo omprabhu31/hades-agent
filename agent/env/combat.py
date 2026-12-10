@@ -22,6 +22,7 @@ from agent.input.watchdog import CombatInputWatchdog
 from agent.macro.driver import MIN_PRESS_S, SETTLE_LATENCY, timed_pulse_reach
 
 from .actions import AIM_SECTORS, BUTTONS, IDLE, MOVEMENTS, decode_action
+from .lightning import visible_lightning
 from .navigation import COMBAT_GUARD_STEP, Navigator
 from .observations import ATTACK_MEMORY_S, OBSERVATION_SIZE, HistoryEncoder
 
@@ -187,8 +188,19 @@ def _policy_view(snapshot: _Snapshot, before: _Snapshot | None = None) -> dict:
     of game time each) since the previous decision. That is elapsed game
     time, which the history encoder already takes as input; the heuristic
     times Meg's beam ticks with it (handoff 041). It is a difference, not
-    the absolute frame, so the same steps give the same info."""
+    the absolute frame, so the same steps give the same info.
+
+    Fury lightning rows move from the logging-only ledger into the view only
+    once their ring is drawn and on screen (agent/env/lightning.py, handoff
+    091). The encoded vector never sees them."""
     view = deepcopy(snapshot.visible)
+    ledger = snapshot.ledger
+    rows = ledger.get("groundWarnings") if isinstance(ledger, dict) else None
+    # Only gated rows: anything else under this key is dropped.
+    view.pop("groundWarnings", None)
+    lightning = visible_lightning(rows, view.get("hero"))
+    if lightning:
+        view["groundWarnings"] = lightning
     if before is not None:
         view["elapsed_frames"] = max(0, snapshot.frame - before.frame)
     return view

@@ -198,8 +198,13 @@ _ALECTO_RAGE_ESCAPE = 235.0
 # HarpyBuildRageBlast fires five volleys 0.75 s apart. Allow the last
 # 800-unit/s volley to travel through the close-range zone.
 _ALECTO_RAGE_HOLD = 3.4
-_ALECTO_LIGHTNING_RADIUS = 330.0  # 300 x 150 blast plus hero clearance
-_ALECTO_LIGHTNING_FUSE = 0.75
+# Fury lightning (HarpyLightning, HarpyLightningAlecto, HarpyLightningTisiphone):
+# a 300 x 150 strike ellipse 0.75 s after launch
+# (Game/Projectiles/EnemyProjectiles.sjson). The env passes only rows whose
+# ring is drawn and on screen (agent/env/lightning.py, handoff 091).
+_LIGHTNING_KINDS = frozenset({"HarpyLightning", "HarpyLightningAlecto", "HarpyLightningTisiphone"})
+_LIGHTNING_RADIUS = 330.0  # 300 x 150 blast plus hero clearance
+_LIGHTNING_FUSE = 0.75
 _ALECTO_FAST_CHARGE_FACTOR = 0.65  # Harpy2 EnragedWaitMultiplier in EnemyData.lua
 _ALECTO_POSES = {
     "Fury2BeamCharge": (0.5, 0.2),  # short whip arc
@@ -656,6 +661,17 @@ class _SideBeamWalls:
                                 start[1] + (end[1] - start[1]) * k / steps)) for k in range(steps + 1))
 
 
+def _lightning_walk_seconds(zone: _RangedZone, position) -> float:
+    """Seconds to walk out of a lightning ellipse along the nearer of its
+    axes from the hero's position (the short axis from its centre)."""
+    across = zone.margin
+    down = across * zone.y_scale
+    dx, dy = position[0] - zone.origin[0], position[1] - zone.origin[1]
+    vertical = down * math.sqrt(max(0.0, 1 - (dx / across) ** 2)) - abs(dy)
+    horizontal = across * math.sqrt(max(0.0, 1 - (dy / down) ** 2)) - abs(dx)
+    return max(0.0, min(vertical, horizontal)) / _HERO_SPEED
+
+
 def _meg_lunge_zone(origin, axis, along=_MEG_LUNGE_ALONG):
     """Meg's offset lunge box as a symmetric lane around a shifted line."""
     forward = math.cos(axis), -math.sin(axis)
@@ -820,7 +836,7 @@ class HeuristicPolicy:
         self._alecto_source: tuple | None = None
         self._alecto_release: tuple[_RangedZone, float, float] | None = None
         self._alecto_rage_until = 0.0
-        self._alecto_under_lightning = False
+        self._under_lightning = False
         self._alecto_close_escape = False
         self._tisiphone_source: tuple | None = None
         self._tisiphone_origin: tuple[float, float] | None = None
@@ -1160,7 +1176,7 @@ class HeuristicPolicy:
         self._leaving_lava = self._emergency_move = False
         self._stall_windup = None
         self._damage_dash = False
-        self._alecto_under_lightning = False
+        self._under_lightning = False
         self._alecto_close_escape = False
         self._tisiphone_exposed = False
         room = (raw_obs.get("room") or {}).get("name") or ""
@@ -1216,7 +1232,7 @@ class HeuristicPolicy:
         if (movement and self._alecto_close_escape or self._tisiphone_exposed) and button in (ATTACK, SPECIAL):
             # An attack can root Zagreus even with movement held.
             button = IDLE
-        if button == ATTACK and (self._alecto_under_lightning or (
+        if button == ATTACK and (self._under_lightning or (
                 position is not None and any(zone.clearance(position, position) <= _LOB_BLAST_RADIUS / zone.margin
                                              for _, zone, _ in self._lob_zones))):
             button = IDLE
@@ -1654,23 +1670,39 @@ class HeuristicPolicy:
                     urgent.append(active_zone)
             else:
                 self._alecto_release = None
-        # Dormant: the env does not put groundWarnings in the visible view.
-        # The bridge keeps them in the logging ledger until a live check shows
-        # each row is on screen and its age matches the drawn decal (rule 5;
-        # Grok review of 058). Kept so a verified export can enable it.
+        return threats, any(zone.clearance(position, position) < 1 for zone in urgent)
+
+    def _lightning_threats(self, obs, position):
+        """Drawn Fury lightning circles (handoff 091), for every Fury.
+
+        The policy view holds only rows the env has gated as drawn and on
+        screen: kind, centre and age. Each circle is the published 300 x 150
+        strike ellipse plus clearance. Walking out is preferred; the ranged
+        evasion ranks headings by clearance, so the short (vertical) axis
+        wins when the walk can clear it. A dash out is allowed once the time
+        left before the strike no longer covers the walk out plus two
+        decisions. Dash landings are ranked against every other zone, traps
+        and mapped terrain by the shared guards in _evade_ranged.
+        Returns the zones and whether a dash out is allowed."""
+        if position is None:
+            return [], False
+        threats, late = [], False
         for warning in obs.get("groundWarnings", ()):
-            if warning.get("kind") != "HarpyLightningAlecto":
+            if warning.get("kind") not in _LIGHTNING_KINDS:
                 continue
             origin = unit_position(warning)
-            age = warning.get("age", -1)
-            if origin is not None and 0 <= age < _ALECTO_LIGHTNING_FUSE:
-                zone = _RangedZone(origin, _ALECTO_LIGHTNING_RADIUS, y_scale=0.5)
-                threats.append(zone)
+            age = warning.get("age")
+            if (origin is None or isinstance(age, bool) or not isinstance(age, (int, float))
+                    or not 0 <= age < _LIGHTNING_FUSE):
+                continue
+            zone = _RangedZone(origin, _LIGHTNING_RADIUS, y_scale=0.5)
+            threats.append(zone)
+            if zone.clearance(position, position) < 1:
                 # A sword swing can root the hero while the circle is underfoot.
-                self._alecto_under_lightning |= zone.clearance(position, position) < 1
-                if age + 2 * self._decision_seconds >= _ALECTO_LIGHTNING_FUSE:
-                    urgent.append(zone)
-        return threats, any(zone.clearance(position, position) < 1 for zone in urgent)
+                self._under_lightning = True
+                left = _LIGHTNING_FUSE - age
+                late |= left <= _lightning_walk_seconds(zone, position) + 2 * self._decision_seconds
+        return threats, late
 
     def _tisiphone_threats(self, obs, targets, position):
         """Tisiphone's whip disc and orb ring, timed from her drawn charge.
@@ -3016,6 +3048,9 @@ class HeuristicPolicy:
         tisiphone_threats, tisiphone_dash = self._tisiphone_threats(obs, targets, position)
         ranged.extend(tisiphone_threats)
         release_dash |= tisiphone_dash
+        lightning_threats, lightning_dash = self._lightning_threats(obs, position)
+        ranged.extend(lightning_threats)
+        release_dash |= lightning_dash
         self._asphodel_zones, dive_dash = self._asphodel_threats(position, obs, targets)
         ranged.extend(self._asphodel_zones)
         release_dash |= dive_dash
