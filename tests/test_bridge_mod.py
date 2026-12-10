@@ -438,6 +438,19 @@ def test_pickups(lua):
         {"id": 52, "kind": "consumable", "name": "AmmoPack", "x": 3, "y": 3, "blocking": False}]
 
 
+@pytest.mark.parametrize("failed_scan", ['error("scan failed")', "return nil"])
+def test_pickup_scan_distinguishes_failure_from_empty(lua, failed_scan):
+    lua.execute("LootObjects = {}; function GetIds(a) return {} end")
+    run_one_tick(lua)
+    obs = [m for m in messages(lua) if m.kind == "obs"][-1].data["obs"]
+    assert obs["pickups"] == []
+
+    lua.execute(f"function GetIds(a) {failed_scan} end")
+    run_one_tick(lua)
+    obs = [m for m in messages(lua) if m.kind == "obs"][-1].data["obs"]
+    assert "pickups" not in obs
+
+
 def test_world_shop_rows_follow_the_drawn_label_and_live_stock(lua):
     run_one_tick(lua)
     lua.execute("""

@@ -86,7 +86,10 @@ def test_live069_key_retries_from_a_different_side(monkeypatch, key_stall):
     assert all(math.dist(pose, target) <= 140 for pose in presses)
 
 
-@pytest.mark.parametrize("change", ["moved", "stale", "missing", "loading", "different room", "gone"])
+@pytest.mark.parametrize("change", [
+    "moved", "stale", "older", "no frame ids", "no press frame id", "no later frame id",
+    "missing", "loading", "different room", "gone",
+])
 def test_pickup_confirmation_requires_disappearance_on_a_new_room_frame(monkeypatch, pressable, change):
     macro = driver.Macro.__new__(driver.Macro)
     monkeypatch.setattr(driver, "_wait", lambda _: None)
@@ -94,11 +97,19 @@ def test_pickup_confirmation_requires_disappearance_on_a_new_room_frame(monkeypa
     monkeypatch.setattr(driver.time, "monotonic", lambda: next(ticks) * 10.0)  # one check after the press
     item, = pressable["pickups"]
     after = {**pressable, "pickups": []}
-    frame = 101
+    before_frame, frame = 100, 101
     if change == "moved":
         after["pickups"] = [dict(item, x=item["x"] + 5)]
     elif change == "stale":
         frame = 100
+    elif change == "older":
+        frame = 99
+    elif change in {"no frame ids", "no press frame id"}:
+        before_frame = None
+        if change == "no frame ids":
+            frame = None
+    elif change == "no later frame id":
+        frame = None
     elif change == "missing":
         del after["pickups"]
     elif change == "loading":
@@ -106,7 +117,7 @@ def test_pickup_confirmation_requires_disappearance_on_a_new_room_frame(monkeypa
     elif change == "different room":
         after["room"] = {"name": "A_Combat10", "depth": 3}
 
-    snapshots = iter([(pressable, 100, 1, 0), (after, frame, 1, 1)])
+    snapshots = iter([(pressable, before_frame, 1, 0), (after, frame, 1, 1)])
     macro._snapshot = lambda: next(snapshots)
     presses = []
     macro.interact = lambda: presses.append("E")
@@ -158,6 +169,57 @@ def test_alternate_sides_avoid_the_door_first(monkeypatch, key_stall):
     # The side next to the manual pose that worked live comes before them.
     west = min(goals, key=lambda goal: math.dist(goal, (5310.3, 5193.3)))
     assert goals.index(west) < near_door.index(True)
+
+
+def _pickup_ring_world(monkeypatch, name):
+    monkeypatch.setattr(driver.time, "time", lambda: FAKE_WALL)
+    macro, movement = _plate_world(
+        monkeypatch, speed=1, rate=540, captures_every=1 / 60,
+        transport=0.008, plate=(0, 0), start=(-190, 60), traps=False,
+    )
+    snapshot = macro._snapshot
+    pickup = {"id": 1, "kind": "consumable", "blocking": True, "x": 0, "y": 0}
+
+    def observed():
+        obs, frame, speed, captured = snapshot()
+        room = {"name": name, "depth": 2, "biome": "Tartarus"}
+        doors = [{"id": 2, "x": 300, "y": 300, "lit": False}]
+        return {**obs, "room": room, "pickups": [pickup], "doors": doors}, frame, speed, captured
+
+    macro._snapshot = observed
+    macro.obs = lambda: observed()[0]
+    return macro, movement, pickup
+
+
+def test_pickup_ring_retry_skips_a_mapped_pit(monkeypatch):
+    room = "A_Test"
+    grid = planner.RoomGrid({
+        "room": room, "anchors": {"2": (300, 300)}, "blocking_polygons": [],
+        "gap_polygons": [{"vertices": [(-300, -12), (-75, -12), (-75, 12), (-300, 12)]}],
+    })
+    monkeypatch.setattr(planner, "load", lambda name: grid if name == room else None)
+    macro, movement, pickup = _pickup_ring_world(monkeypatch, room)
+    key = room, pickup["id"]
+    start = tuple(movement["pos"])
+    pit_goal, next_goal, *_ = driver.ring_points(0, 0, *start, radius=driver.BLOCKING_PICKUP_RING_RADIUS)
+    assert macro._geometry_view(macro.obs()) == (grid, None)
+    assert grid.plan(start, pit_goal, 20, approach=True) is None
+
+    arrived = macro._walk_to_blocking_pickup(pickup, key, 2, start)
+    assert all(not (-300 <= x <= -75 and abs(y) <= 12) for _, x, y in movement["trail"]), movement["pos"]
+    assert not arrived
+    assert macro._walk_to_blocking_pickup(pickup, key, 3, macro.hero_xy())
+    assert math.dist(movement["pos"], next_goal) <= 20
+    assert all(not (-300 <= x <= -75 and abs(y) <= 12) for _, x, y in movement["trail"])
+
+
+def test_pickup_ring_retry_walks_in_an_unmapped_room(monkeypatch):
+    monkeypatch.setattr(planner, "load", lambda _: None)
+    macro, movement, pickup = _pickup_ring_world(monkeypatch, "A_Unmapped")
+    start = tuple(movement["pos"])
+    goal, *_ = driver.ring_points(0, 0, *start, radius=driver.BLOCKING_PICKUP_RING_RADIUS)
+    assert macro._walk_to_blocking_pickup(pickup, ("A_Unmapped", pickup["id"]), 2, start)
+    assert math.dist(movement["pos"], goal) <= 20
 
 
 def test_blocking_pickup_is_pressed_after_a_failed_side_walk(monkeypatch, key_stall):

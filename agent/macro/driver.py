@@ -1395,7 +1395,7 @@ class Macro:
         menu_loot = pickup.get("kind") == "loot" and not ware
         while True:
             current, after, _, _ = self._snapshot()
-            fresh = frame is None or (after is not None and after > frame)
+            fresh = frame is not None and after is not None and after > frame
             same_visit = (self._geometry_visit(current) == visit and current.get("screen") != "LoadScreen"
                           and not (current.get("hero") or {}).get("dead"))
             if not same_visit:
@@ -1448,7 +1448,7 @@ class Macro:
             rings[key] = sorted(points, key=door_side)
         dx, dy = rings[key][attempt - 2]
         return self.walk_with_detours(target[0] + dx, target[1] + dy, radius=20, timeout=3,
-                                      deadline=time.monotonic() + 3)
+                                      deadline=time.monotonic() + 3, respect_geometry_rejection=True)
 
     def collect_pickups(self) -> int:
         """Count confirmed pickups, with a separate budget for shop wares."""
@@ -2081,7 +2081,7 @@ class Macro:
         return True
 
     def walk_with_detours(self, x: float, y: float, radius: float = 110.0, timeout: float = 20.0,
-                          deadline: float | None = None) -> bool:
+                          deadline: float | None = None, *, respect_geometry_rejection: bool = False) -> bool:
         """walk_to, then try waypoints beside the straight line if it stalls.
 
         Live 2026-11-27: after gifting Achilles in the Great Hall, the straight
@@ -2091,6 +2091,10 @@ class Macro:
         included; without it each stage keeps its own limit as before. The
         shop passes its budget here (Codex review of 5affe9f: the stages ran
         past the shop deadline).
+
+        Pickup ring retries stop on a geometry rejection so the next attempt
+        can try another side. If geometry is unavailable, they use the usual
+        fallback.
         """
         if deadline is not None:
             # Every walk below this call stops at the deadline, whatever
@@ -2101,8 +2105,8 @@ class Macro:
             # few milliseconds late). Planning and searches can still start
             # just after it; they send no input and take milliseconds.
             with self._input_stop(deadline) as stop:
-                return self._walk_with_detours(x, y, radius, timeout, stop)
-        return self._walk_with_detours(x, y, radius, timeout, deadline)
+                return self._walk_with_detours(x, y, radius, timeout, stop, respect_geometry_rejection)
+        return self._walk_with_detours(x, y, radius, timeout, deadline, respect_geometry_rejection)
 
     @contextlib.contextmanager
     def _input_stop(self, deadline: float):
@@ -2123,7 +2127,7 @@ class Macro:
             if controller is not None:
                 self.c = controller
 
-    def _walk_with_detours(self, x, y, radius, timeout, deadline) -> bool:
+    def _walk_with_detours(self, x, y, radius, timeout, deadline, respect_geometry_rejection) -> bool:
         def left(limit, now=None):
             if deadline is None:
                 return limit
@@ -2136,8 +2140,11 @@ class Macro:
         limit = left(timeout, now)
         if limit <= 0:
             return False
-        if self._walk_geometry(x, y, radius, now + limit):
+        routed = self._walk_geometry(x, y, radius, now + limit)
+        if routed:
             return True
+        if respect_geometry_rejection and routed is False:
+            return False
         limit = left(timeout)
         if limit > 0 and self.walk_to(x, y, radius=radius, timeout=limit):
             return True

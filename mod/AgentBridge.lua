@@ -579,10 +579,10 @@ function Sections.pickups(obs, info, run)
     for _, id in ipairs(ammoIds) do ammo[id] = true end
   end
   local okIds, ids = pcall(GetIds, { Name = "ConsumableItems" })
-  if okIds and type(ids) == "table" then
-    for _, id in ipairs(ids) do
-      pickup(id, "consumable", ammo[id] and "AmmoPack" or nil)
-    end
+  -- Omit this incomplete scan so the macro cannot confirm a disappearance.
+  if not okIds or type(ids) ~= "table" then return end
+  for _, id in ipairs(ids) do
+    pickup(id, "consumable", ammo[id] and "AmmoPack" or nil)
   end
   obs.pickups = items
 end

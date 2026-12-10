@@ -110,6 +110,12 @@ class FakePreBoss:
 def macro_for(room, monkeypatch):
     macro = Macro.__new__(Macro)
     macro.obs = room.obs
+
+    def snapshot():
+        obs = macro.obs()
+        return obs, room.frames, 1, driver.time.monotonic()
+
+    macro._snapshot = snapshot
     macro.walk_with_detours = room.walk
     macro._walk_geometry = lambda *args, **kwargs: False
     macro.walk_to = room.walk
