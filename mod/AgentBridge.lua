@@ -583,6 +583,9 @@ function Sections.pickups(obs, info, run)
     for _, id in ipairs(ids) do
       pickup(id, "consumable", ammo[id] and "AmmoPack" or nil)
     end
+  else
+    -- Keep visible loot and ware rows, but do not infer disappearance.
+    obs.pickupsComplete = false
   end
   obs.pickups = items
 end

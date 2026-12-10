@@ -110,6 +110,12 @@ class FakePreBoss:
 def macro_for(room, monkeypatch):
     macro = Macro.__new__(Macro)
     macro.obs = room.obs
+
+    def snapshot():
+        obs = macro.obs()
+        return obs, room.frames, 1, driver.time.monotonic()
+
+    macro._snapshot = snapshot
     macro.walk_with_detours = room.walk
     macro._walk_geometry = lambda *args, **kwargs: False
     macro.walk_to = room.walk
@@ -246,6 +252,52 @@ def test_unreachable_meal_leaves_time_to_buy_a_reachable_boon(monkeypatch):
     assert macro.collect_pickups() == 1
     assert clock[0] == driver.WARE_WALK_S
     assert room.presses == [(2000086, True)] and room.hero["money"] == 150
+
+
+def test_incomplete_scan_does_not_end_the_ware_approach(monkeypatch):
+    room = FakePreBoss(20, 150, 50, {2000087: (*FOOD_SLOT, "consumable", None, 50, "heal")},
+                       room="B_Shop01")
+    macro = macro_for(room, monkeypatch)
+
+    def obs():
+        frame = room.obs()
+        if not room.walks and room.frames > 1:
+            frame.update(pickups=[], pickupsComplete=False)
+        return frame
+
+    macro.obs = obs
+    assert macro.collect_pickups() == 1
+    assert room.presses == [(2000087, True)]
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_ware_arrival_waits_for_a_missing_consumable_only_if_scan_failed(monkeypatch, complete):
+    room = FakePreBoss(20, 150, 50, {2000087: (*FOOD_SLOT, "consumable", None, 50, "heal")})
+    room.walk(*FOOD_SLOT)
+    macro = macro_for(room, monkeypatch)
+    arrived = room.obs()
+    missing = dict(arrived, pickups=[], pickupsComplete=complete)
+    observations = iter((missing, arrived))
+    macro.obs = lambda: next(observations)
+    result = macro._ware_at_arrival(2000087, macro._geometry_visit(arrived), driver.time.monotonic() + 1)
+    assert result == (missing if complete else arrived)
+
+
+def test_unresolved_incomplete_scan_does_not_spend_a_ware_try(monkeypatch):
+    room = FakePreBoss(20, 150, 50, {2000087: (*FOOD_SLOT, "consumable", None, 50, "heal")},
+                       room="B_Shop01")
+    macro = macro_for(room, monkeypatch)
+
+    def obs():
+        frame = room.obs()
+        if room.frames > 1:
+            frame.update(pickups=[], pickupsComplete=False)
+        return frame
+
+    macro.obs = obs
+    assert macro.collect_pickups() == 0
+    assert macro._pickup_tries.get((room.room, 2000087), 0) == 0
+    assert not room.presses
 
 
 def test_unreadable_meal_is_revisited_when_the_camera_settles(monkeypatch):

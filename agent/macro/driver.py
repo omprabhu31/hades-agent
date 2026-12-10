@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+from collections import deque
 import math
 import time
 
@@ -115,6 +116,10 @@ MAX_FAR_PRESSES = 2  # far presses per region exit and visit
 REGION_EXIT_APPROACH = 395  # live032 reached the stairs' prompt at 394 units
 DOOR_LAST_RESORT = 450  # final region-exit press reach after the close approaches
 GEOMETRY_LEG_MIN_S = 2.0  # _walk_geometry: a leg with less budget than this cannot mark the target failed (as walk_planned)
+PICKUP_CLEARANCE_ATTEMPTS = 24  # Local exit and bend candidates per ring side.
+PICKUP_CLEARANCE_SHORT_LEG = 1.5 * planner.CELL
+PICKUP_CLEARANCE_CENTRE_RADIUS = 9.0  # Minimum bend tolerance for discrete updates.
+PICKUP_CLEARANCE_LEG_S = 1.25  # Leave time to try another candidate on a stall.
 
 
 def ring_points(tx: float, ty: float, hx: float, hy: float, radius: float = 320.0, count: int = 8):
@@ -136,6 +141,9 @@ MIN_PRESS_S = 1.5 / GAME_UPDATES
 # How much later than planned a key release can take effect: the release
 # call took at most 3.5 ms in 448 live pulses (live031), plus margin.
 KEY_RELEASE_ALLOWANCE = 0.005
+# With release allowance these can span at most two updates or one update.
+# A short recovery tap can miss an update, so observe before trying again.
+PICKUP_SHORT_HOLDS = (0.010, 0.003)
 
 
 def pulse_seconds(speed: float) -> float:
@@ -145,10 +153,48 @@ def pulse_seconds(speed: float) -> float:
     return max(PULSE_GAME_S / max(1.0, speed), MIN_PRESS_S)  # MIN_PRESS_S above 4x (review)
 
 
-def timed_pulse_reach(seconds: float, speed: float) -> float:
-    """Conservatively cover all game updates a timed key press can touch."""
-    updates = math.ceil((seconds + KEY_RELEASE_ALLOWANCE) * GAME_UPDATES - 1e-9) + 1
-    return updates * WALK_FASTEST * max(1.0, speed) / GAME_UPDATES + 10.0
+def timed_pulse_reach(seconds: float, speed: float, *, sampled: bool = False, margin: float = 10.0) -> float:
+    """Cover game updates during a timed key press, with release and drift margins."""
+    ticks = (seconds + KEY_RELEASE_ALLOWANCE) * GAME_UPDATES
+    # From rest with movement sampled on each update, an interval can contain
+    # at most floor(ticks) + 1 samples, whatever the phase of the key-down.
+    updates = (math.floor(ticks + 1e-9) if sampled else math.ceil(ticks - 1e-9)) + 1
+    return updates * WALK_FASTEST * max(1.0, speed) / GAME_UPDATES + margin
+
+
+def _walk_cap_seconds(distance: float, speed: float) -> float:
+    return max(MIN_PRESS_S, max(HOLD_FLOOR, min(WALK_UNCHECKED, distance))
+               * (1.0 / (WALK_FASTEST * max(1.0, speed))))
+
+
+def _guarded_pulse_end(start, movement, cap_seconds, speed, *, margin=10.0):
+    from agent.env.navigation import combat_direction
+    hold = min(pulse_seconds(speed), cap_seconds)
+    reach = timed_pulse_reach(hold, speed, sampled=True, margin=margin)
+    dx, dy = combat_direction(_SECTORS.index(movement))
+    return start[0] + dx * reach, start[1] + dy * reach
+
+
+def _short_guarded_move(start, goal, heading, speed, clear):
+    """Find a checked nudge when the normal pulse cannot fit in a tight bend."""
+    dx, dy = goal[0] - start[0], goal[1] - start[1]
+    headings = [heading]
+    if _SECTORS.index(heading) % 2:
+        # A tap of two bindings could register just one of them. Use a
+        # checked cardinal tap at bends, trying the larger component first.
+        axes = [(dx, 0), (0, dy)]
+        headings = [world_dir_to_movement(*axis) for axis in
+                    sorted(axes, key=lambda axis: -math.hypot(*axis)) if any(axis)]
+    # A sideways tap can overshoot a small component at high speed.
+    # Require progress even at maximum travel, before adding the guard margin.
+    distance = math.dist(start, goal)
+    for movement in headings:
+        for hold in PICKUP_SHORT_HOLDS:
+            end = _guarded_pulse_end(start, movement, hold, speed, margin=0)
+            if (math.dist(end, goal) < distance
+                    and clear(_guarded_pulse_end(start, movement, hold, speed))):
+                return movement, hold
+    return None
 
 
 def guard_step(speed: float) -> float:
@@ -310,7 +356,8 @@ class Macro:
         return h.get("x"), h.get("y")
 
     def walk_to(self, x: float, y: float, radius: float = 90.0, timeout: float = 10.0,
-                until=None, lava_walk=None, precise=False, abort=None, *, sidestep=True) -> bool:
+                until=None, lava_walk=None, precise=False, abort=None, *, sidestep=True, step_ok=None,
+                short_guarded=False) -> bool:
         """Walk in a straight line (8 directions) until within radius.
 
         If progress stalls (a wall), sidestep with the neighbouring direction
@@ -319,7 +366,9 @@ class Macro:
         prompt is on screen, which can happen well outside `radius` for large
         characters such as Cerberus).
         An optional `abort(obs)` ends the walk unsuccessfully from a fresh
-        frame with movement released.
+        frame with movement released. A step_ok(obs, start, end) predicate
+        checks the full reach of each confirmed pulse before sending it.
+        With short_guarded, a blocked pulse may use a checked short tap.
 
         Every input is decided on a bridge frame newer than the last one acted
         on, read as one message (position, frame number, speed), and passes
@@ -482,10 +531,12 @@ class Macro:
             unit_time = 1.0 / (WALK_FASTEST * max(1.0, seen["speed"]))
             hold_until = seen["captured"] + WALK_UNCHECKED * unit_time
             cap_until = math.inf
+            cap_seconds = math.inf
             if cap is not None:
                 # At least MIN_PRESS_S, so the press spans a game update
                 # (review: a 6.6 ms pulse at 3x could register nothing).
-                cap_until = time.monotonic() + max(MIN_PRESS_S, max(HOLD_FLOOR, min(WALK_UNCHECKED, cap)) * unit_time)
+                cap_seconds = _walk_cap_seconds(cap, seen["speed"])
+                cap_until = time.monotonic() + cap_seconds
                 hold_until = min(hold_until, cap_until)
             held = seen["held"]
             here = px, py
@@ -547,6 +598,24 @@ class Macro:
                                 cap_until = time.monotonic() + MIN_PRESS_S
                 movement = _SECTORS[move - 1] if move else None
                 lava_near |= bool(move and wet)
+            short_hold = None
+            if step_ok is not None and movement is not None:
+                end_pos = _guarded_pulse_end(here, movement, cap_seconds, seen["speed"])
+                if not step_ok(obs, here, end_pos):
+                    nudge = (short_guarded and math.dist(here, (x, y)) <= PICKUP_CLEARANCE_SHORT_LEG
+                             and _short_guarded_move(here, (x, y), movement, seen["speed"],
+                                                    lambda end: step_ok(obs, here, end)))
+                    if not nudge:
+                        return "step_blocked"
+                    movement, short_hold = nudge
+                    # Bridge frames can keep retries at the same phase of the
+                    # game update. Shift a missed tap before trying it again.
+                    if seen.get("last_nudge_origin") == here:
+                        _wait(0.5 / GAME_UPDATES)
+                    seen["last_nudge_origin"] = here
+                    if time.monotonic() >= end:
+                        return "step_blocked"
+                confirm = True
             if movement is not None and time.monotonic() >= hold_until:
                 movement = None  # the frame is already too old to walk on (review): stand
             if movement is not None and stop_at is not None and time.monotonic() >= deadline:
@@ -574,6 +643,8 @@ class Macro:
             if seen["confirmed"]:
                 # Confirmed step: one game step, release, then decide again
                 # only once he is seen at rest.
+                if short_hold is not None:
+                    short_end = time.monotonic() + short_hold
                 self.c.apply(Action(movement=movement))
                 seen["moved_at"] = time.monotonic()
                 # Measured live: press (from rest only, review) to the first
@@ -589,6 +660,8 @@ class Macro:
                 pressed_at = seen["moved_at"]
                 left = min(pressed_at + pulse_seconds(seen["speed"]),
                            max(min(end, cap_until), pressed_at + MIN_PRESS_S)) - time.monotonic()
+                if short_hold is not None:
+                    left = min(end, short_end) - time.monotonic()
                 if left > 0:
                     _wait(left)
                 self.c.apply(Action())
@@ -622,14 +695,15 @@ class Macro:
             # 3-6x slower and ran out its budget). With no known direction or
             # position, any trap in view counts.
             if hx0 is None or hy0 is None or prev is None:
-                risky = bool(walkgraph.trap_zones(obs0))
+                risky = step_ok is not None or bool(walkgraph.trap_zones(obs0))
             else:
                 heading = world_dir_to_movement(x - hx0, y - hy0)
                 # A bend in a planned route settles too, traps or not: from a
                 # stale frame an overshot waypoint looked reached, the next
                 # leg stalled, and the route's link was dropped (review). A
                 # straight leg keeps walking.
-                risky = heading != prev or _overshoot_hits(obs0, hx0, hy0, prev, heading, speed0 or 1.0)
+                risky = (step_ok is not None or heading != prev
+                         or _overshoot_hits(obs0, hx0, hy0, prev, heading, speed0 or 1.0))
             if frame0 is not None and risky:
                 seen["frame"] = frame0
                 seen["settle"] = {"last": frame0, "prev": None, "released": released, "received": received0}
@@ -672,7 +746,8 @@ class Macro:
                 if lava_walk is not None or wet:
                     # Distance to the original waypoint says nothing about an
                     # emergency exit across the nearer bank.
-                    if step(world_dir_to_movement(x - hx, y - hy), obs, hx, hy, deadline) == "crossing_blocked":
+                    outcome = step(world_dir_to_movement(x - hx, y - hy), obs, hx, hy, deadline)
+                    if outcome in {"crossing_blocked", "step_blocked"}:
                         return False
                     last_d, stall_t = None, time.monotonic()
                     continue
@@ -682,7 +757,12 @@ class Macro:
                 if last_d is not None and last_d - dist < (2 if near else 5):
                     # The stall wait and the sidestep are game time, as the inputs are
                     # (review: at speed 3 a 0.3 s sidestep was 0.9 s of walking).
-                    if time.monotonic() - stall_t > (0.8 if near else 0.4) / max(1.0, seen["speed"]):
+                    stall_wait = (0.8 if near else 0.4) / max(1.0, seen["speed"])
+                    if seen.get("last_nudge_origin") is not None:
+                        # A tap shorter than an update can miss. Allow several
+                        # settled retries within this leg's original timeout.
+                        stall_wait = max(stall_wait, 0.8)
+                    if time.monotonic() - stall_t > stall_wait:
                         if not sidestep:
                             return False
                         pot = blocking_pot(obs, hx, hy, x, y)
@@ -739,6 +819,8 @@ class Macro:
                                 continue
                             outcome = step(_off_traps(side, sobs, sx, sy, exit_state, seen["speed"]), sobs, sx, sy,
                                            deadline if seen["confirmed"] else min(side_end, deadline))
+                            if outcome == "step_blocked":
+                                return False
                             if outcome == "settling":
                                 # A turn into a trap's reach stopped him first: the
                                 # settle is not part of the sidestep (review).
@@ -784,8 +866,10 @@ class Macro:
                 # confirmed step: a full hold in the guard's direction carried
                 # him past the bend (review: a route bend beside a plate timed
                 # out at 3x with 60 ms delivery).
-                step(guarded, obs, hx, hy, deadline, cap=(dist - radius / 2) if capped else None,
-                     confirm=converge or (bool(seen.get("settled")) and guarded != direct))
+                outcome = step(guarded, obs, hx, hy, deadline, cap=(dist - radius / 2) if capped else None,
+                               confirm=converge or (bool(seen.get("settled")) and guarded != direct))
+                if outcome == "step_blocked":
+                    return False
                 # Progress is measured only from forward moves actually sent: a
                 # stand on a stale frame is not a wall (review).
                 if seen["stepped"]:
@@ -1302,13 +1386,18 @@ class Macro:
         # Allow a fresh frame for the HUD, prompt or camera to settle.
         for _ in range(10):
             ware = next((p for p in obs.get("pickups") or () if p.get("id") == ware_id), None)
-            if (ware is None or self._geometry_visit(obs) != visit or obs.get("screens")
-                    or (obs.get("hero") or {}).get("dead") or self._ware_ruled_out(ware, obs)):
+            if (self._geometry_visit(obs) != visit or obs.get("screens")
+                    or (obs.get("hero") or {}).get("dead")):
+                break
+            if ware is None:
+                if obs.get("pickupsComplete") is not False:
+                    break
+            elif self._ware_ruled_out(ware, obs):
                 break
             left = deadline - time.monotonic()
             if left <= 0:
                 break
-            if ware.get("usePrompt") is True:
+            if ware is not None and ware.get("usePrompt") is True:
                 money = (obs.get("hero") or {}).get("money")
                 if money is not None and ware.get("cost") is not None:
                     break
@@ -1395,12 +1484,14 @@ class Macro:
         menu_loot = pickup.get("kind") == "loot" and not ware
         while True:
             current, after, _, _ = self._snapshot()
-            fresh = frame is None or (after is not None and after > frame)
+            fresh = frame is not None and after is not None and after > frame
             same_visit = (self._geometry_visit(current) == visit and current.get("screen") != "LoadScreen"
                           and not (current.get("hero") or {}).get("dead"))
             if not same_visit:
                 return current, False
-            if fresh and isinstance(current.get("pickups"), list) and self._pickup_at(current, pickup) is None:
+            if (fresh and isinstance(current.get("pickups"), list)
+                    and current.get("pickupsComplete") is not False
+                    and self._pickup_at(current, pickup) is None):
                 return current, True
             # A god boon stays in the room's loot list through its pick-up
             # presentation (about 1.8 s at 1x, live069 frames 89631-89667) or
@@ -1448,7 +1539,7 @@ class Macro:
             rings[key] = sorted(points, key=door_side)
         dx, dy = rings[key][attempt - 2]
         return self.walk_with_detours(target[0] + dx, target[1] + dy, radius=20, timeout=3,
-                                      deadline=time.monotonic() + 3)
+                                      deadline=time.monotonic() + 3, respect_geometry_rejection=True)
 
     def collect_pickups(self) -> int:
         """Count confirmed pickups, with a separate budget for shop wares."""
@@ -1503,7 +1594,9 @@ class Macro:
                                 or (frame.get("hero") or {}).get("dead")):
                             return True
                         row = next((w for w in frame.get("pickups") or () if w.get("id") == p["id"]), None)
-                        return row is None or row.get("usePrompt") is True or self._ware_ruled_out(row, frame)
+                        if row is None:
+                            return frame.get("pickupsComplete") is not False
+                        return row.get("usePrompt") is True or self._ware_ruled_out(row, frame)
 
                     front = self._shop_front(current)
                     others = [(w["x"], w["y"]) for w in current.get("pickups") or ()
@@ -1540,15 +1633,17 @@ class Macro:
                                                      deadline=deadline)
                 ready = arrived and time.monotonic() < deadline
                 current = self._ware_at_arrival(p["id"], visit, deadline) if ready and modern else self.obs()
-                # A walk interrupted by the observation guard never spends a try.
+                ware = self._pickup_at(current, p)
+                # An interrupted walk or an incomplete scan cannot spend a try
+                # for a ware whose state we could not establish.
                 previous_tries = tries.get(key, 0)
-                tries[key] = previous_tries + 1
+                if ware is not None or current.get("pickupsComplete") is not False:
+                    tries[key] = previous_tries + 1
                 if not ready:
                     continue
                 if (self._geometry_visit(current) != visit or current.get("screens")
                         or (current.get("hero") or {}).get("dead")):
                     break
-                ware = next((w for w in current.get("pickups") or [] if w.get("id") == p.get("id")), None)
                 if ware is None:
                     continue
                 if modern:
@@ -1674,7 +1769,7 @@ class Macro:
         return True
 
     def _walk_geometry(self, x, y, radius, deadline, *, until=None, door=False, boat=False, goal_ok=None,
-                       retry=False, walk_ok=None, world_goal=False):
+                       retry=False, walk_ok=None, world_goal=False, recover_unsnapped_start=False):
         """Try local geometry, caching failed goals unless retries are enabled.
 
         `walk_ok` is always in world coordinates. `goal_ok` is in map coordinates
@@ -1725,6 +1820,7 @@ class Macro:
                     and not current.get("screens") and not (current.get("hero") or {}).get("dead")
                     and None not in self._obs_xy(current))
 
+        plan_options = {"report_unsnapped": True} if recover_unsnapped_start else {}
         previous_start = None
         corrections = 2  # One correction if the hero settles short of a corner.
         while corrections:
@@ -1738,11 +1834,17 @@ class Macro:
             zones = planner.transform_zones(planner.live_zones(obs), mirror)
             if (start, zones) == previous_start:
                 break
+            first_plan = previous_start is None
             previous_start = start, zones
             legs = grid.plan(start, target, radius, zones,
                              allow_dash=not narrow and allows_geometry_gap_dash(room.get("biome")),
                              approach=True, door=door, tight=bool(grid.lava_ids), lava_crossing=not narrow,
-                             goal_ok=goal_ok, narrow=narrow, walk_ok=walk_ok)
+                             goal_ok=goal_ok, narrow=narrow, walk_ok=walk_ok, **plan_options)
+            if legs is planner.UNSNAPPED_START:
+                if first_plan and self._leave_pickup_clearance(grid, mirror, start, zones, deadline, valid):
+                    corrections = 2  # The onward route gets its own corner correction.
+                    continue
+                break
             if not legs:
                 break
             for i, leg in enumerate(legs):
@@ -1899,6 +2001,113 @@ class Macro:
                 return True
         if valid(self.obs()) and time.monotonic() < deadline:
             remember_failure()
+        return False
+
+    def _leave_pickup_clearance(self, grid, mirror, start, zones, deadline, valid):
+        def mapped(obs):
+            return planner.transform(self._obs_xy(obs), mirror)
+
+        def clear(a, b, hazards):
+            return (not any(grid._intersecting_polygons(a, b))
+                    and grid.zones_clear(a, b, hazards, escape=True, tight=True))
+
+        def step_ok(obs, here, end):
+            a, b = planner.transform(here, mirror), planner.transform(end, mirror)
+            hazards = planner.transform_zones(planner.live_zones(obs), mirror)
+            return valid(obs) and clear(a, b, hazards)
+
+        def edge_clear(here, point, retry=True):
+            if (point in tried or (planner.cell_at(*here), point) in tried
+                    or (not retry and point in failed_exits)
+                    or here == point or not clear(here, point, zones)):
+                return False
+            world_start = planner.transform(here, mirror)
+            world_goal = planner.transform(point, mirror)
+            heading = world_dir_to_movement(world_goal[0] - world_start[0], world_goal[1] - world_start[1])
+            distance = math.dist(here, point)
+            cap = _walk_cap_seconds(distance, speed)
+
+            def pulse_clear(end):
+                return clear(here, planner.transform(end, mirror), zones)
+
+            return (pulse_clear(_guarded_pulse_end(world_start, heading, cap, speed))
+                    or (planner.cell_at(*point) in grid.cells
+                        and distance <= PICKUP_CLEARANCE_SHORT_LEG
+                        and _short_guarded_move(world_start, world_goal, heading, speed, pulse_clear) is not None))
+
+        # Exclude failed targets for the rest of this attempt. Retreating
+        # across a cell boundary can leave the same obstruction in the way.
+        tried = set()
+        failed_exits = set()
+        origin = planner.cell_at(*start)
+        _, _, speed, _ = self._snapshot()
+        speed = speed or 1.0
+        path = deque()
+        for attempt in range(PICKUP_CLEARANCE_ATTEMPTS):
+            if time.monotonic() >= deadline:
+                break
+            if not path:
+                # Untried exits first; retry a failed exit from a new cell
+                # only when no route to an untried one remains.
+                legs = PICKUP_CLEARANCE_ATTEMPTS - attempt
+                path.extend(grid.clearance_path(start, origin, lambda a, b: edge_clear(a, b, retry=False), legs)
+                            or grid.clearance_path(start, origin, edge_clear, legs))
+            left = deadline - time.monotonic()
+            if not path or left <= 0:
+                break
+            point = path.popleft()
+            # Landing up to half a minimum pulse away can be the closest
+            # achievable pose at high speed.
+            minimum_reach = timed_pulse_reach(MIN_PRESS_S, speed, sampled=True, margin=0)
+            centre_radius = max(PICKUP_CLEARANCE_CENTRE_RADIUS, minimum_reach / 2)
+
+            def reached(obs):
+                if not valid(obs):
+                    return False
+                here = mapped(obs)
+                if planner.cell_at(*here) not in grid.cells:
+                    return True
+                if not path or math.dist(here, point) > centre_radius:
+                    return False
+                if edge_clear(here, path[0]):
+                    return True
+                if here == start:
+                    return False
+                # The pulse can land on a different side of the bend.
+                # Replan there if the landing opens another route.
+                alternate = grid.clearance_path(
+                    here, origin, lambda a, b: b != point and edge_clear(a, b), len(path))
+                if not alternate:
+                    return False
+                path.clear()
+                path.extend(alternate)
+                return True
+
+            # A bend is usable only once the observed pose can begin the
+            # next leg. Entering the near edge can leave a corner in the way.
+            arrived = self.walk_to(*planner.transform(point, mirror), radius=0,
+                                   timeout=min(left, PICKUP_CLEARANCE_LEG_S), until=reached,
+                                   abort=lambda obs: not valid(obs), precise=True, sidestep=False,
+                                   step_ok=step_ok, short_guarded=planner.cell_at(*point) in grid.cells)
+            obs, _, observed_speed, _ = self._snapshot()
+            if not valid(obs):
+                break
+            here = mapped(obs)
+            if planner.cell_at(*here) not in grid.cells:
+                return True
+            # A free-floor exit that failed from this cell can still be
+            # reached through a bend; only a failed bend is excluded outright.
+            if planner.cell_at(*point) in grid.cells:
+                tried.add(point)
+            else:
+                tried.add((planner.cell_at(*start), point))
+                failed_exits.add(point)
+            if not arrived:
+                path.clear()
+            live_zones = planner.transform_zones(planner.live_zones(obs), mirror)
+            if live_zones != zones or (observed_speed and observed_speed != speed):
+                path.clear()
+            start, zones, speed = here, live_zones, observed_speed or speed
         return False
 
     def walk_planned(self, x: float, y: float, radius: float = 110.0, total_timeout: float = 25.0,
@@ -2081,7 +2290,7 @@ class Macro:
         return True
 
     def walk_with_detours(self, x: float, y: float, radius: float = 110.0, timeout: float = 20.0,
-                          deadline: float | None = None) -> bool:
+                          deadline: float | None = None, *, respect_geometry_rejection: bool = False) -> bool:
         """walk_to, then try waypoints beside the straight line if it stalls.
 
         Live 2026-11-27: after gifting Achilles in the Great Hall, the straight
@@ -2091,6 +2300,10 @@ class Macro:
         included; without it each stage keeps its own limit as before. The
         shop passes its budget here (Codex review of 5affe9f: the stages ran
         past the shop deadline).
+
+        Pickup ring retries stop on a geometry rejection so the next attempt
+        can try another side. If geometry is unavailable, they use the usual
+        fallback.
         """
         if deadline is not None:
             # Every walk below this call stops at the deadline, whatever
@@ -2101,8 +2314,8 @@ class Macro:
             # few milliseconds late). Planning and searches can still start
             # just after it; they send no input and take milliseconds.
             with self._input_stop(deadline) as stop:
-                return self._walk_with_detours(x, y, radius, timeout, stop)
-        return self._walk_with_detours(x, y, radius, timeout, deadline)
+                return self._walk_with_detours(x, y, radius, timeout, stop, respect_geometry_rejection)
+        return self._walk_with_detours(x, y, radius, timeout, deadline, respect_geometry_rejection)
 
     @contextlib.contextmanager
     def _input_stop(self, deadline: float):
@@ -2123,7 +2336,7 @@ class Macro:
             if controller is not None:
                 self.c = controller
 
-    def _walk_with_detours(self, x, y, radius, timeout, deadline) -> bool:
+    def _walk_with_detours(self, x, y, radius, timeout, deadline, respect_geometry_rejection) -> bool:
         def left(limit, now=None):
             if deadline is None:
                 return limit
@@ -2136,8 +2349,12 @@ class Macro:
         limit = left(timeout, now)
         if limit <= 0:
             return False
-        if self._walk_geometry(x, y, radius, now + limit):
+        routed = self._walk_geometry(x, y, radius, now + limit,
+                                     recover_unsnapped_start=respect_geometry_rejection)
+        if routed:
             return True
+        if respect_geometry_rejection and routed is False:
+            return False
         limit = left(timeout)
         if limit > 0 and self.walk_to(x, y, radius=radius, timeout=limit):
             return True
