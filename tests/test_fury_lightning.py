@@ -265,7 +265,9 @@ def test_dash_never_lands_in_reach_of_a_circle_beyond_the_gate():
     assert [(row["x"], row["y"]) for row in obs["groundWarnings"]] == [centres[0], centres[2]]
     action = HeuristicPolicy(infer_stalls=False).act(obs)
     assert action[1] == DASH
-    for fraction in (0.75, 1.0):
+    # The 1.3 overshoot too (review of fc52acb): north and south both clear
+    # the drawn circles, and north's overshoot lands farther from them.
+    for fraction in (0.75, 1.0, 1.3):
         end = end_of(action, HERO, 300 * fraction)
         assert all(strike(*c).clearance(end, end) >= 1 for c in centres)
 
@@ -356,3 +358,122 @@ def test_lightning_dash_is_taken_only_when_it_clears_the_circle():
         for fraction in (0.75, 1.0, 1.3):
             end = end_of(action, HERO, 300 * fraction)
             assert _RangedZone(HERO, _LIGHTNING_RADIUS, y_scale=0.5).clearance(end, end) >= 1
+
+
+# -- round 3 (reviews of fc52acb) ---------------------------------------------
+
+def add_witch(obs, dx, dy, angle):
+    x, y = HERO
+    obs["enemies"].append({"id": 2, "name": "LightRanged", "x": x + dx, "y": y + dy, "angle": angle,
+                           "los": True, "hpFrac": 1.0,
+                           "windup": {"name": "EnemyWretchCasterAttackCharge", "ago": 0.1}})
+    return obs
+
+
+def lands(action, centres, fractions=(0.75, 1.0, 1.3)):
+    return [min(strike(*c).clearance(end, end) for c in centres)
+            for end in (end_of(action, HERO, 300 * f) for f in fractions)]
+
+
+def test_witch_reflex_dash_holds_its_own_heading_to_the_bolt_lane():
+    # Codex P2-1: a late circle centred on the hero and a charging Witch 500
+    # south whose bolt lane runs through him. The reflex walks south; a dash
+    # that way would land in the lane at every fraction. No heading clears
+    # both the lane and the circle, so the reflex stands.
+    obs = add_witch(witch_frame(False), 0, 500, 180.0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    action = policy.act(obs)
+    assert policy._stall_windup is not None
+    if action[1] == DASH:
+        for fraction in (0.75, 1.0, 1.3):
+            end = end_of(action, HERO, 300 * fraction)
+            assert policy._stall_windup.clearance(end, end) >= 1
+        dx, dy = combat_direction(action[0] - 1)
+        assert dy < math.sqrt(0.5)  # not towards the Witch
+
+
+def test_witch_reflex_dash_never_lands_in_a_second_circle():
+    # Codex P2-2: circles aged 0.70 s on the hero and 400 south, Witch 500
+    # east. South leaves the first circle for the second; north clears both.
+    x, y = HERO
+    obs = add_witch(witch_frame(False), 500, 0, 180.0)
+    centres = ((x, y), (x, y + 400))
+    obs["groundWarnings"] = [warning("HarpyLightning", cx, cy, 0.70) for cx, cy in centres]
+    action = HeuristicPolicy(infer_stalls=False).act(obs)
+    assert action[1] == DASH
+    assert min(lands(action, centres)) >= 1
+
+
+def test_dash_prefers_a_landing_range_inside_the_inset():
+    # Codex P2-3, with a heading that keeps the whole landing range inside
+    # the inset: a drawn circle 200 east of the hero, Megaera north, and a
+    # circle 451 south the gate withholds. South clears the drawn circle, but
+    # its 1.3 overshoot lands 61 from the withheld centre. A dash west or
+    # south-west clears everything and keeps the overshoot inside the inset.
+    from agent.env.lightning import LANDING_HALF_HEIGHT, LANDING_HALF_WIDTH
+    kind = "HarpyLightning"
+    x, y = HERO
+    obs = frame(kind, boss=(x, y - 700))
+    centres = ((x + 200, y), (x, y + CAMERA_HALF_HEIGHT + 1))
+    obs = combat._policy_view(snapshot(obs, [warning(kind, cx, cy, 0.65) for cx, cy in centres]))
+    assert len(obs["groundWarnings"]) == 1
+    action = HeuristicPolicy(infer_stalls=False).act(obs)
+    assert action[1] == DASH
+    assert min(lands(action, centres)) >= 1
+    end = end_of(action, HERO, 300 * 1.3)
+    assert abs(end[0] - x) <= LANDING_HALF_WIDTH and abs(end[1] - y) <= LANDING_HALF_HEIGHT
+
+
+def test_witch_reflex_searches_every_heading_before_walking():
+    # Codex P2-4: Witch north-west facing 45 degrees, a hero-centred circle
+    # aged 0.70 s. The reflex walk (north-west) needs about 0.44 s to leave
+    # with 0.05 s left; the dashes beside it point at the Witch, but a dash
+    # south clears the circle and the bolt lane at every fraction.
+    x, y = HERO
+    obs = add_witch(witch_frame(False), -500, -500, 45.0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    action = policy.act(obs)
+    assert action[1] == DASH
+    assert min(lands(action, [HERO])) >= 1
+    dx, dy = combat_direction(action[0] - 1)
+    assert (-500 * dx - 500 * dy) < math.hypot(500, 500) * math.sqrt(0.5) - 1e-6
+    if policy._stall_windup is not None:
+        for fraction in (0.75, 1.0, 1.3):
+            end = end_of(action, HERO, 300 * fraction)
+            assert policy._stall_windup.clearance(end, end) >= 1
+
+
+def test_witch_reflex_dash_needs_every_circle_clear_not_just_a_better_worst():
+    # Codex P2-2 with the north escape blocked by a spike plate: the hero is
+    # 10 south of one circle's centre and a second circle is centred 470
+    # south. A dash south improves the worst clearance but its overshoot
+    # lands 80 from the second centre; nothing else clears both circles, so
+    # the reflex walk stands rather than dashing into the second circle.
+    x, y = HERO
+    obs = add_witch(witch_frame(False), 500, 0, 180.0)
+    centres = ((x, y - 10), (x, y + 470))
+    obs["groundWarnings"] = [warning("HarpyLightning", cx, cy, 0.70) for cx, cy in centres]
+    obs["traps"] = [{"id": 1, "name": "SpikeTrap", "x": x, "y": y - 300, "disabled": False}]
+    action = HeuristicPolicy(infer_stalls=False).act(obs)
+    if action[1] == DASH:
+        assert min(lands(action, centres)) >= 1
+
+
+def test_reflex_dash_keeps_its_overshoot_inside_the_inset_when_it_can():
+    # A Numbskull lunge 170 east draws a dash dodge south. With a circle drawn
+    # elsewhere, a vertical overshoot could reach an unseen circle, so the
+    # dodge turns to a heading whose whole landing range stays in the inset.
+    from agent.env.lightning import LANDING_HALF_HEIGHT, LANDING_HALF_WIDTH
+    x, y = HERO
+    obs = frame("HarpyLightning", boss=(x - 900, y - 300))
+    obs["enemies"].append({"id": 2, "x": x + 170, "y": y, "angle": 180.0, "los": True, "hpFrac": 1.0,
+                           "windup": {"name": "EnemyWretchSwarmerAttackCharge", "ago": 0.0}})
+    assert HeuristicPolicy(infer_stalls=False).act(deepcopy(obs))[1] == DASH
+    obs["groundWarnings"] = [warning("HarpyLightning", x - 700, y + 300, 0.4)]
+    action = HeuristicPolicy(infer_stalls=False).act(obs)
+    assert action[1] == DASH
+    dx, _ = combat_direction(action[0] - 1)
+    assert dx < math.sqrt(0.5)  # still away from the lunge
+    for fraction in (0.75, 1.0, 1.3):
+        end = end_of(action, HERO, 300 * fraction)
+        assert abs(end[0] - x) <= LANDING_HALF_WIDTH and abs(end[1] - y) <= LANDING_HALF_HEIGHT

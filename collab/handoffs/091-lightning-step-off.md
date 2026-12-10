@@ -98,8 +98,8 @@ Camera gate: there is no camera rectangle in obs. All three Fury rooms use `Zoom
 
 Codex and Grok asked for changes. Fixes, by finding:
 
-1. **Megaera gate (Grok, P1).** `VISIBLE_AGE["HarpyLightning"]` is now 0.25 s. Grok re-aligned `room_0127` on two HUD changes (offset 3.58 s). At that offset the first volley shows no ring at 0.15 s and the first clear ring at 0.22 s. The docs table keeps the round 1 reading and adds the round 2 one. The two readings differ only in the offset: round 1's 3.62 to 3.63 s puts the same frames at 0.11 and 0.18 s.
-2. **Tisiphone and Alecto gates (Codex, P2).** Tisiphone is now 0.35 s (0.23 + 0.08 = 0.31, rounded up). Alecto stays at 0.25 s. Grok's offsets and frames (3.145 s; enraged ring clear 0.20 s after a blank frame; Tisiphone clear at 0.24 s) are recorded in `docs/knowledge/lightning_warnings.md`. `docs/knowledge/enemies_bosses.md` now says 0.35 s for Tisiphone.
+1. **Megaera gate (Grok, P1).** `VISIBLE_AGE["HarpyLightning"]` is now 0.25 s. Grok re-aligned `room_0127` on two HUD changes (offset 3.58 s). At that offset the first volley shows no ring at 0.15 s and the first clear ring at 0.22 s. The docs table keeps the round 1 reading and adds the round 2 one. The two readings differ only in the offset: round 1's 3.62 to 3.63 s puts the same frames at 0.11 and 0.18 s. *(Superseded: the lead's fc52acb set Megaera to 0.30 s; see round 3.)*
+2. **Tisiphone and Alecto gates (Codex, P2).** Tisiphone is now 0.35 s (0.23 + 0.08 = 0.31, rounded up). Alecto stays at 0.25 s. Grok's offsets and frames (3.145 s; enraged ring clear 0.20 s after a blank frame; Tisiphone clear at 0.24 s) are recorded in `docs/knowledge/lightning_warnings.md`. `docs/knowledge/enemies_bosses.md` now says 0.35 s for Tisiphone. *(Superseded: fc52acb set Alecto to 0.30 s, and the 3.145 s offset is corrected in round 3.)*
 3. **Camera box and unseen circles (Codex, P2).**
    - The gate is now 910 by 450 half-extents, up from 760 by 400. It is the ZoomFraction half view (about 1066 by 600, which matches Grok's edges of 1010/1121 and 567/629) less a 150-unit lag margin.
    - Lag measurement: I read the clip frames through two Megaera dashes in `room_0127` (log 38.79 s across, 17.71 s up; media = log + 3.58 s). The hero sat up to about 50 px (about 110 units) from the picture centre. These are by-eye readings, good to about 10 px. The 150 margin leaves about 40 units over that.
@@ -137,6 +137,8 @@ Mutation checks. Each mutation was reverted after its run:
 
 ### Replay (`tests/offline_lightning_replay.py`, baseline `git show 7a3a54c:agent/policy/heuristic.py`)
 
+*(Superseded: these numbers are from the 0.25 s Megaera and Alecto gates of round 2. The rerun on fc52acb gives Alecto projected out 53 and Megaera inside-to-outside 22; round 3's numbers are below.)*
+
 | Fury | Matched hits | Projected out at the hit, old / new | A step goes from inside to outside the striking ellipse in the window, old / new | Outward steps, old / new |
 | --- | --- | --- | --- | --- |
 | Megaera | 23 | 0 / 22 | 0 / 21 | 33 / 112 |
@@ -158,9 +160,68 @@ Mutation checks. Each mutation was reverted after its run:
 - **Megaera and Alecto gates by the strict method.** On its own, each HUD reading bounds the true offset only to between minus 0.067 s and plus 0.05 s.
   - Megaera: Grok's 3.58 s allows a clear frame as late as about 0.29 s. Only round 1's higher readings rule that out.
   - Alecto: 0.20 s plus round 1's 0.07 s alignment margin rounds to 0.30 s.
-  - The 0.25 s values follow the lead's decision. A faster capture would settle them.
+  - The 0.25 s values follow the lead's decision. A faster capture would settle them. *(Superseded: fc52acb took the strict method, 0.30 s for both.)*
 - **Camera lag** comes from two dashes read by eye. It is not a per-frame camera measurement.
 - **The landing inset covers the nominal landings only.** A vertical overshoot to 1.3 of the dash (390 units) could still reach an unseen circle centred 450 to 540 units away. Holding the 1.3 landing to the inset would forbid every vertical dash while circles are drawn.
 - **Branches the lightning dash does not cover.** It applies only after the wind-up reflex. The fuse-blast and lava-escape branches still return first, unchanged: they are emergencies with their own landing rules. The main ranged evasion already dashes when the lightning is late.
 - **A reflex walk can stand and be struck.** Example: Witch south, walk west. No dash along the reflex heading or 45 degrees either side clears a circle centred on the hero, because the diagonals are still inside it at 0.75 of the dash. The walk then stands and is struck. The test pins that the dash is not wasted on a landing the strike still reaches; it does not claim the hit is avoided.
 - **Pre-existing, not changed:** with a charging Witch due south facing west, the wind-up reflex walks south, towards her. The lightning dash then follows that heading, because the reflex's own heading is not held to the source cone.
+
+## Report, round 3 (reviews of fc52acb)
+
+Grok approved (P3 docs only). Codex asked for changes (four P2s). Fixes, by finding:
+
+1. **P2-1, the reflex's own heading.** `lightning_reflex_dash` now applies the source cone (more than 45 degrees off the wind-up's source) and the wind-up escape-zone check to the reflex's own heading too, not only to the alternatives. In Codex's repro (Witch 500 south, lane through the hero) no heading clears both the lane and the circle, so the reflex walk stands instead of dashing south into the lane.
+2. **P2-2, a second circle.** Two layers. `lightning_reflex_dash` now requires every landing (0.75, 1.0, 1.3) to clear every drawn circle, not only those holding the hero. And in the shared ranking, while circles are drawn, a reflex dash is refused if any landing sample enters a zone the hero is currently clear of (`dash_score`), even when it improves the worst clearance. Codex's repro now dashes north, clear of both circles.
+3. **P2-3, the overshoot and the inset.** While circles are drawn, every dash choice (`escape_dash`, the reflex's candidates and `lightning_reflex_dash`) ranks headings in this order: those whose landings clear every drawn zone; among them, those whose whole range (0.75, 1.0, 1.3) stays inside the inset; then the one whose overshoot lands farthest from the drawn circles (`_lightning_overshoot_key`). A reflex dash the guards accept as it is gives way to a better-ranked candidate (`deferred`). The boundary test now checks the overshoot too and passes: north and south both clear the drawn circles, and north's overshoot lands farther from them.
+   - **Disagreement with the lead's wording, and why.** "Prefer full-inset headings" taken literally, above clearance, broke `test_late_circle_is_dashed_out_of`. The diagonals are 2:1 (`combat_direction`), so from a circle's centre every horizontal or diagonal landing at 0.75 of the dash is still in the strike ellipse (strike clearance 0.75 across, 0.945 on the diagonal). The preference therefore applies only among headings that clear the drawn circles.
+   - **Codex's exact repro is not fixed.** Hero at the centre of the only drawn circle, a withheld circle 451 south: north and south are the only clearing headings, they are symmetric on visible information, and the dash still goes south (overshoot strike clearance 0.41). Taking a full-inset heading instead means a certain strike from the drawn circle on a short dash, against a possible strike from an unseen one on an overshoot. The new test `test_dash_prefers_a_landing_range_inside_the_inset` covers the case where a full-inset heading clears (circle 200 east of the hero): fc52acb dashes south into the withheld circle, round 3 dashes south-west, clear.
+4. **P2-4, the search.** `lightning_reflex_dash` now tries all eight headings, ordered by turn from the reflex heading, under the same checks, and picks by the inset ranking, then the smallest turn. Codex's repro now dashes south, clear of the circle and the lane.
+
+Grok's P3s: `docs/knowledge/enemies_bosses.md` says 0.30 s. The Alecto offset in `docs/knowledge/lightning_warnings.md` and the `VISIBLE_AGE` comment in `agent/env/lightning.py` now give the nearest HUD offset, 2.997 s, with the ring first drawn at about 0.17 s (up to 0.24 s). The gate stays 0.30 s. The round 2 report's 0.25 s statements and replay table are marked superseded above.
+
+### Tests
+
+`tests/test_fury_lightning.py`: 6 new tests (32 in the file), and the boundary test (`test_dash_never_lands_in_reach_of_a_circle_beyond_the_gate`) now checks the 1.3 landing.
+- `test_witch_reflex_dash_holds_its_own_heading_to_the_bolt_lane` (P2-1 repro).
+- `test_witch_reflex_dash_never_lands_in_a_second_circle` (P2-2 repro).
+- `test_witch_reflex_dash_needs_every_circle_clear_not_just_a_better_worst` (P2-2 with north blocked by a plate, so the inset ranking cannot mask it).
+- `test_dash_prefers_a_landing_range_inside_the_inset` (P2-3 with a full-inset escape).
+- `test_reflex_dash_keeps_its_overshoot_inside_the_inset_when_it_can` (a Numbskull dodge turns from south to south-west while a circle is drawn).
+- `test_witch_reflex_searches_every_heading_before_walking` (P2-4 repro).
+
+Mutation checks (each reverted after its run; `tests/test_fury_lightning.py` and `tests/test_alecto.py`):
+
+| Mutation | Tests that fail |
+| --- | --- |
+| Source cone and wind-up check only for alternatives again | the P2-1 test |
+| No new zone rule off | none (the all-circles check still holds) |
+| Circle check on late circles only | none (the no-new-zone rule still holds) |
+| Both P2-2 layers off | the plate-blocked P2-2 test |
+| Overshoot ranking off | the boundary test, the full-inset test and the Numbskull test |
+| Reflex deferral off | the Numbskull test |
+| Three headings only | the P2-2 repro and the P2-4 repro |
+
+### Replay (`tests/offline_lightning_replay.py`, baseline `git show 7a3a54c:agent/policy/heuristic.py`)
+
+| Fury | Matched hits | Projected out at the hit, old / new | Inside to outside in the window, old / new | Outward steps, old / new |
+| --- | --- | --- | --- | --- |
+| Megaera | 23 | 0 / 22 | 0 / 22 | 33 / 104 |
+| Alecto | 56 (2 unmatched) | 4 / 53 | 3 / 46 | 128 / 328 |
+| Tisiphone | 13 | 2 / 12 | 0 / 13 | 10 / 57 |
+
+- Changed decisions: 622 of 9,605 (Megaera 134, Alecto 424, Tisiphone 64). The fights without lightning (Megaera fights 0 and 1, Tisiphone fight 0) differ in 0. 26 changes have no gated row in the previous 0.75 s (Alecto 21, Megaera 3, Tisiphone 2).
+- Against the lead's fc52acb rerun (Alecto projected out 53, Megaera inside-to-outside 22) these are unchanged.
+- `tests/offline_tisiphone_replay.py` against `main`'s heuristic: all 7 "differ" lines are 0.
+
+### Commands
+
+- `HADES_TEST_RUNTIME=<main checkout>/runtime conda run -n hades python -m pytest -q -p no:cacheprovider tests`: 1402 passed, 16 skipped.
+- `conda run -n hades python -m pyflakes scripts agent`: clean.
+- `git diff --check main...HEAD`: clean.
+
+### Open issues
+
+- Codex's exact P2-3 repro (hero at the drawn circle's centre, withheld circle 451 south) still overshoots into the withheld circle, for the reason above. Only a measured overshoot rate or a smaller vertical overshoot would change the trade.
+- P2-1's repro now walks and is struck by the lightning: no dash clears both the lane and the circle. The reflex walking south along the lane, towards the Witch, is the pre-existing behaviour noted in round 2.
+- The no-new-zone rule applies only to reflex dashes while circles are drawn. The main evasion's `escape_dash` still ranks by worst clearance. With the new ordering, a heading that clears every zone always wins there, but when none does it can still prefer one that enters a second circle while improving the worst clearance.

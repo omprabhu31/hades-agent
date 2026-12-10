@@ -40,11 +40,13 @@ import math
 # rounds 1 and 2; frames in docs/knowledge/lightning_warnings.md):
 # Megaera room_0127, re-aligned on two HUD changes (offset 3.58 s): the first
 # volley shows no ring at 0.15 s and the first clear ring at 0.22 s.
-# Alecto room_0024 (offset 3.145 s): enraged-chase ring clear 0.20 s after a
-# blank frame. Tisiphone room_0169: line rings clear at 0.21 and 0.23 s with
-# 0.08 s alignment uncertainty (0.31, rounded up). Megaera and Alecto take the
+# Alecto room_0024: enraged-chase ring first drawn at about 0.17 s (up to
+# 0.24 s) at the nearest HUD offset, 2.997 s. Tisiphone room_0169: line rings
+# clear at 0.21 and 0.23 s with 0.08 s alignment uncertainty (0.31, rounded
+# up). Megaera and Alecto take the
 # strict method too (lead decision): Megaera's clear frame may lie as late as
-# about 0.29 s at the lowest offset Grok's reading allows; Alecto 0.20 + 0.07.
+# about 0.29 s at the lowest offset Grok's reading allows; Alecto up to 0.24 s,
+# with a margin.
 VISIBLE_AGE = {
     "HarpyLightning": 0.30,           # Megaera
     "HarpyLightningAlecto": 0.30,     # Alecto, chase and enraged chase

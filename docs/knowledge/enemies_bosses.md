@@ -251,7 +251,7 @@ departure guard uses its charge pose. Its
 subsequent homing path needs on-screen projectile positions.
 
 Since handoff 091 both chase variants reach the policy once the ring is
-drawn (0.25 s) and on screen, and the heuristic steps or dashes out of them
+drawn (0.30 s, the strict gate) and on screen, and the heuristic steps or dashes out of them
 ([gates](lightning_warnings.md#session-071-gate-measurements)).
 
 #### Tisiphone, session 070

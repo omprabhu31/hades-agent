@@ -858,6 +858,7 @@ class HeuristicPolicy:
         # Drawn lightning circles this decision, and those holding the hero
         # with the seconds left before they strike (handoff 091).
         self._lightning_drawn = False
+        self._lightning_zones: list[_RangedZone] = []
         self._lightning_urgent: list[tuple[_RangedZone, float]] = []
         self._alecto_close_escape = False
         self._tisiphone_source: tuple | None = None
@@ -1200,6 +1201,7 @@ class HeuristicPolicy:
         self._damage_dash = False
         self._under_lightning = False
         self._lightning_drawn = False
+        self._lightning_zones = []
         self._lightning_urgent = []
         self._alecto_close_escape = False
         self._tisiphone_exposed = False
@@ -1728,6 +1730,7 @@ class HeuristicPolicy:
                 self._lightning_urgent.append((zone, left))
                 late |= left <= _lightning_walk_seconds(zone, position) + 2 * self._decision_seconds
         self._lightning_drawn = bool(threats)
+        self._lightning_zones = threats
         return threats, late
 
     def _lightning_walk_misses(self, position, move) -> bool:
@@ -1736,6 +1739,23 @@ class HeuristicPolicy:
         return position is not None and any(
             left <= _lightning_exit_seconds(zone, position, move) + 2 * self._decision_seconds
             for zone, left in self._lightning_urgent)
+
+    def _lightning_overshoot_key(self, position, move) -> tuple[bool, float]:
+        """How a dash on `move` sits with the off-screen inset while circles
+        are drawn (review of fc52acb): whether every landing, the 1.3
+        overshoot included, stays inside it, and, when the overshoot leaves
+        it, the overshoot's clearance from the nearest drawn circle. Only
+        horizontal and diagonal dashes of the default length keep the whole
+        range inside; a vertical overshoot reaches 390 of the 300 allowed.
+        Larger is better: a heading inside the inset first, then the one whose
+        overshoot lands farthest from the drawn volley, since a withheld
+        circle belongs to a volley whose other circles may be drawn."""
+        dx, dy = combat_direction(move - 1)
+        ends = [(position[0] + dx * self.config.dash_distance * fraction,
+                 position[1] + dy * self.config.dash_distance * fraction) for fraction in _LANDING_FRACTIONS]
+        if all(self._lightning_landing_clear(position, end) for end in ends):
+            return True, 0.0
+        return False, min((zone.clearance(ends[-1], ends[-1]) for zone in self._lightning_zones), default=0.0)
 
     def _lightning_landing_clear(self, position, end) -> bool:
         """While circles are drawn, a dash must not land where a circle
@@ -2664,7 +2684,8 @@ class HeuristicPolicy:
         return gap_step_clear(grid, planner.transform(position, mirror), planner.transform(end, mirror))
 
     def _evade_ranged(self, threats, obs, position, facing, targets, hazards, fuses, release_dash,
-                      preferred=None, *, reflex=False, emergency=False, source=None, escape_zone=None):
+                      preferred=None, *, reflex=False, emergency=False, source=None, escape_zone=None,
+                      inset_preference=True):
         if not threats or position is None:
             if self._walk_cue and self._walk_cue[0] == "ranged":
                 self._walk_cue = None
@@ -2786,7 +2807,26 @@ class HeuristicPolicy:
                 if any(_in_blast(unit.get("name") or "", end[0] - position[0] - dx,
                                  end[1] - position[1] - dy) for _, dx, dy, unit in landing_fuses):
                     return None
+            # A reflex dash while circles are drawn must not land in a zone
+            # the hero is clear of, even when it improves the worst clearance:
+            # out of one circle into the next is no escape (review of fc52acb).
+            if reflex and self._lightning_drawn and any(
+                    gap >= 1 and zone.clearance(end, end) < 1 for zone, gap in zip(threats, initial) for end in ends):
+                return None
             return min(score(end) for end in ends)
+
+        def landing_key(move, rank):
+            # While circles are drawn, a dash that clears every zone at every
+            # landing ranks first; among those, one whose whole landing range,
+            # the 1.3 overshoot included, stays inside the off-screen inset,
+            # then the overshoot farthest from the drawn circles (lead
+            # decision on the review of fc52acb). A heading that lands in a
+            # drawn circle never beats one that clears it.
+            if not self._lightning_drawn:
+                return ()
+            if rank is None or rank[0] < 1:
+                return (False,)
+            return (True, *self._lightning_overshoot_key(position, move))
 
         escape_zones = lava_escape_zones(obs) if guarded_escape else ()
         landing_rows = _landing_rows(hazards)
@@ -2833,7 +2873,13 @@ class HeuristicPolicy:
             rank_move = dash_score if button == DASH else walk_score
             if not move and not terrain_unknown and not (guarded_escape and exposed):
                 return None
-            if move and (rank := rank_move(move)) is not None and rank >= start:
+            preferred_rank = rank_move(move) if move else None
+            accepted = preferred_rank is not None and preferred_rank >= start
+            # An accepted dash whose overshoot leaves the off-screen inset
+            # gives way to one that lands better by landing_key, if any.
+            ranked_dash = button == DASH and inset_preference and self._lightning_drawn
+            deferred = accepted and ranked_dash and not self._lightning_overshoot_key(position, move)[0]
+            if accepted and not deferred:
                 return None
             reference = move or _away(reflex_aim)
 
@@ -2863,9 +2909,12 @@ class HeuristicPolicy:
                     return escape_zone.clearance(position, endpoint(choice, walk_guard)) >= 1
                 return escape_zone.clearance(end, end) > initial_gap + 1e-9
 
-            candidates = [(rank, alignment(choice), choice) for choice in moves
+            candidates = [((*landing_key(choice, rank), rank) if ranked_dash else rank, alignment(choice), choice)
+                          for choice in moves
                           if preserves_escape(choice, dash=button == DASH)
                           and (rank := rank_move(choice)) is not None and rank >= start]
+            if deferred and (not candidates or max(candidates)[0][:-1] <= landing_key(move, preferred_rank)):
+                return None
             self._ranged_walk = True
             if candidates:
                 return max(candidates)[-1], button, reflex_aim
@@ -2898,11 +2947,11 @@ class HeuristicPolicy:
                     if rank is not None and rank[0] >= 1:
                         distance = math.dist(endpoint(move, self.config.dash_distance), close_to)
                         if not require_in_range or distance <= self.config.attack_range:
-                            candidates.append(((-distance, away_alignment), move))
+                            candidates.append(((*landing_key(move, rank), -distance, away_alignment), move))
                     continue
                 if rank is not None and (rank > start or (allow_equal and rank == start)):
                     key = (away_alignment, rank) if prefer_away else (rank, away_alignment)
-                    candidates.append((key, move))
+                    candidates.append(((*landing_key(move, rank), *key), move))
             if candidates:
                 self.reflex_movement = self._ranged_walk = True
                 return max(candidates)[1], DASH, aim
@@ -3101,21 +3150,26 @@ class HeuristicPolicy:
         release_dash |= dive_dash
         self._lava_ranged = ranged
 
-        def check_reflex(action, *, emergency=False, source=None, escape_zone=None):
+        def check_reflex(action, *, emergency=False, source=None, escape_zone=None, inset_preference=True):
             return self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses,
                                       False, action, reflex=True, emergency=emergency,
-                                      source=source, escape_zone=escape_zone)
+                                      source=source, escape_zone=escape_zone,
+                                      inset_preference=inset_preference)
 
         def lightning_reflex_dash(action, source):
             """A reflex that walks (or holds) inside a drawn circle that will
-            strike before the walk leaves it becomes a dash (review of
-            375cfac). Headings: the reflex's own, then those 45 degrees
-            either side, each still pointing more than 45 degrees off the
-            reflex's source and clear of its escape zone, as the reflex check
-            requires of its own alternatives. The dash must pass the shared
-            reflex guards (terrain, traps, other zones, the off-screen inset)
-            and every landing must clear the circles holding the hero;
-            otherwise the reflex stands."""
+            strike before the walk leaves it becomes a dash (reviews of
+            375cfac and fc52acb). Headings: the reflex's own, then the others
+            in order of how far they turn from it. Every heading, the reflex's
+            own included, must point more than 45 degrees off the reflex's
+            source and keep every landing clear of its escape zone, as the
+            reflex check requires of its own alternatives. Every landing
+            (0.75, 1.0 and 1.3 of the dash) must clear every drawn circle,
+            and the dash must pass the shared reflex guards (terrain, traps,
+            no landing in a zone the hero is clear of, the off-screen inset).
+            A dash whose whole landing range stays inside the inset is
+            preferred to one that keeps only 0.75 and 1.0 inside it. If no
+            heading passes, the reflex stands."""
             move, button, reflex_aim = action
             if (button == DASH or self._dash_wait or self._previous_button == DASH
                     or not self._lightning_walk_misses(position, move)):
@@ -3125,25 +3179,33 @@ class HeuristicPolicy:
             reference = move or min(range(1, AIM_SECTORS + 1), key=lambda choice: max(
                 _lightning_exit_seconds(zone, position, choice) for zone in late))
             origin = unit_position(source[3])
-            for offset in (0, 1, -1):
+            passing = []
+            for offset in (0, 1, -1, 2, -2, 3, -3, 4):
                 choice = (reference - 1 + offset) % AIM_SECTORS + 1
                 dx, dy = combat_direction(choice - 1)
                 ends = [(position[0] + dx * self.config.dash_distance * fraction,
                          position[1] + dy * self.config.dash_distance * fraction) for fraction in _LANDING_FRACTIONS]
-                if any(zone.clearance(end, end) < 1 for zone in late for end in ends):
+                if any(zone.clearance(end, end) < 1 for zone in self._lightning_zones for end in ends):
                     continue
-                if offset and origin is not None:
+                if origin is not None:
                     sx, sy = origin[0] - position[0], origin[1] - position[1]
                     if (sx or sy) and sx * dx + sy * dy >= math.hypot(sx, sy) * (math.sqrt(0.5) - 1e-9):
                         continue
-                if offset and self._stall_windup is not None and any(
+                if self._stall_windup is not None and any(
                         self._stall_windup.clearance(end, end) < 1 for end in ends):
                     continue
                 dash = choice, DASH, reflex_aim
-                # None: the reflex guards accept this dash as it is.
-                if check_reflex(dash, source=origin, escape_zone=self._stall_windup) is None:
-                    self.reflex_movement = True
-                    return dash
+                # None: the reflex guards accept this dash as it is. This
+                # search ranks the inset itself, so the guard must not.
+                if check_reflex(dash, source=origin, escape_zone=self._stall_windup,
+                                inset_preference=False) is not None:
+                    continue
+                passing.append((self._lightning_overshoot_key(position, choice), -abs(offset), dash))
+            if passing:
+                # Inside the inset first, then the overshoot farthest from the
+                # drawn circles, then the smallest turn from the reflex.
+                self.reflex_movement = True
+                return max(passing, key=lambda row: row[:2])[2]
             return action
 
         view = self._lava_view
