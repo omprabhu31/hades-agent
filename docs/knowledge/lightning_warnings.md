@@ -184,7 +184,7 @@ Other Alecto volleys were unreadable: the hero stood behind scenery, or the rage
 - Alecto, `room_0024`: offset 3.145 s. The enraged-chase ring is clear 0.20 s after a blank frame. The 090 note "faint at about 0.3 s" came from a wrong offset.
 - Tisiphone, `room_0169`: Grok saw a clear ring at 0.24 s, within the method's alignment margin of the 0.23 s reading.
 
-**Gates** (`VISIBLE_AGE`): the latest clear age plus the alignment uncertainty, rounded up to 0.05 s. Megaera 0.25 s (0.22 s at Grok's offset), Alecto 0.25 s (one gate for both chases since they share the projectile and `kind`), Tisiphone 0.35 s (0.23 + 0.08 = 0.31). Megaera and Alecto are lead decisions (2026-12-10) on the round 2 readings. A row is usable from that age until the 0.75 s fuse.
+**Gates** (`VISIBLE_AGE`): the latest clear age plus the alignment uncertainty, rounded up to 0.05 s. Megaera 0.30 s (0.22 s at Grok's offset, up to about 0.29 s at the lowest offset that reading allows), Alecto 0.30 s (0.20 s plus the 0.07 s alignment margin; one gate for both chases since they share the projectile and `kind`), Tisiphone 0.35 s (0.23 + 0.08 = 0.31). Lead decision (2026-12-10): every gate takes the strict method, so no row reaches the policy before its ring can be drawn. A row is usable from that age until the 0.75 s fuse.
 
 Each HUD reading lies between the true offset minus 0.05 s and plus 0.067 s. Taken on its own, Grok's 3.58 s allows a true offset down to about 3.51 s, which would put Megaera's clear frame at about 0.29 s; the round 1 readings (up to 3.69 s) rule that out only if they are right. Likewise Alecto's 0.20 s plus the 0.07 s alignment margin used in round 1 would round to 0.30 s. A capture faster than 15 fps would settle both.
 

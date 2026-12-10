@@ -42,10 +42,12 @@ import math
 # volley shows no ring at 0.15 s and the first clear ring at 0.22 s.
 # Alecto room_0024 (offset 3.145 s): enraged-chase ring clear 0.20 s after a
 # blank frame. Tisiphone room_0169: line rings clear at 0.21 and 0.23 s with
-# 0.08 s alignment uncertainty (0.31, rounded up).
+# 0.08 s alignment uncertainty (0.31, rounded up). Megaera and Alecto take the
+# strict method too (lead decision): Megaera's clear frame may lie as late as
+# about 0.29 s at the lowest offset Grok's reading allows; Alecto 0.20 + 0.07.
 VISIBLE_AGE = {
-    "HarpyLightning": 0.25,           # Megaera
-    "HarpyLightningAlecto": 0.25,     # Alecto, chase and enraged chase
+    "HarpyLightning": 0.30,           # Megaera
+    "HarpyLightningAlecto": 0.30,     # Alecto, chase and enraged chase
     "HarpyLightningTisiphone": 0.35,  # Tisiphone, line and cardinal
 }
 FUSE = 0.75  # HarpyLightning Fuse, Game/Projectiles/EnemyProjectiles.sjson

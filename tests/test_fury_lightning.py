@@ -216,9 +216,12 @@ def test_hero_still_attacks_when_no_circle_threatens(kind):
 # -- round 2 (reviews of 375cfac) ---------------------------------------------
 
 def test_gate_ages_follow_the_clip_measurements():
-    # Megaera: no ring at 0.15 s, first clear ring at 0.22 s (Grok, room_0127).
-    # Tisiphone: latest clear 0.23 s plus 0.08 s alignment, rounded up.
-    assert VISIBLE_AGE == {"HarpyLightning": 0.25, "HarpyLightningAlecto": 0.25,
+    # Strict method throughout (lead decision): the latest age the clear ring
+    # could have, given the alignment uncertainty, rounded up to 0.05 s.
+    # Megaera: first clear ring 0.22 s at offset 3.58 s, up to about 0.29 s at
+    # the lowest offset that reading allows. Alecto: 0.20 s plus 0.07 s.
+    # Tisiphone: 0.23 s plus 0.08 s.
+    assert VISIBLE_AGE == {"HarpyLightning": 0.30, "HarpyLightningAlecto": 0.30,
                            "HarpyLightningTisiphone": 0.35}
 
 
