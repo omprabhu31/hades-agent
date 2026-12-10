@@ -118,7 +118,7 @@ DOOR_LAST_RESORT = 450  # final region-exit press reach after the close approach
 GEOMETRY_LEG_MIN_S = 2.0  # _walk_geometry: a leg with less budget than this cannot mark the target failed (as walk_planned)
 PICKUP_CLEARANCE_ATTEMPTS = 24  # Local exit and bend candidates per ring side.
 PICKUP_CLEARANCE_SHORT_LEG = 1.5 * planner.CELL
-PICKUP_CLEARANCE_CENTRE_RADIUS = 9.0  # Tolerate discrete updates without ending at the cell edge.
+PICKUP_CLEARANCE_CENTRE_RADIUS = 9.0  # Minimum bend tolerance for discrete updates.
 PICKUP_CLEARANCE_LEG_S = 1.25  # Leave time to try another candidate on a stall.
 
 
@@ -153,13 +153,13 @@ def pulse_seconds(speed: float) -> float:
     return max(PULSE_GAME_S / max(1.0, speed), MIN_PRESS_S)  # MIN_PRESS_S above 4x (review)
 
 
-def timed_pulse_reach(seconds: float, speed: float, *, sampled: bool = False) -> float:
+def timed_pulse_reach(seconds: float, speed: float, *, sampled: bool = False, margin: float = 10.0) -> float:
     """Cover game updates during a timed key press, with release and drift margins."""
     ticks = (seconds + KEY_RELEASE_ALLOWANCE) * GAME_UPDATES
     # From rest with movement sampled on each update, an interval can contain
     # at most floor(ticks) + 1 samples, whatever the phase of the key-down.
     updates = (math.floor(ticks + 1e-9) if sampled else math.ceil(ticks - 1e-9)) + 1
-    return updates * WALK_FASTEST * max(1.0, speed) / GAME_UPDATES + 10.0
+    return updates * WALK_FASTEST * max(1.0, speed) / GAME_UPDATES + margin
 
 
 def _walk_cap_seconds(distance: float, speed: float) -> float:
@@ -167,10 +167,10 @@ def _walk_cap_seconds(distance: float, speed: float) -> float:
                * (1.0 / (WALK_FASTEST * max(1.0, speed))))
 
 
-def _guarded_pulse_end(start, movement, cap_seconds, speed):
+def _guarded_pulse_end(start, movement, cap_seconds, speed, *, margin=10.0):
     from agent.env.navigation import combat_direction
     hold = min(pulse_seconds(speed), cap_seconds)
-    reach = timed_pulse_reach(hold, speed, sampled=True)
+    reach = timed_pulse_reach(hold, speed, sampled=True, margin=margin)
     dx, dy = combat_direction(_SECTORS.index(movement))
     return start[0] + dx * reach, start[1] + dy * reach
 
@@ -185,9 +185,14 @@ def _short_guarded_move(start, goal, heading, speed, clear):
         axes = [(dx, 0), (0, dy)]
         headings = [world_dir_to_movement(*axis) for axis in
                     sorted(axes, key=lambda axis: -math.hypot(*axis)) if any(axis)]
+    # A sideways tap can overshoot a small component at high speed.
+    # Require progress even at maximum travel, before adding the guard margin.
+    distance = math.dist(start, goal)
     for movement in headings:
         for hold in PICKUP_SHORT_HOLDS:
-            if clear(_guarded_pulse_end(start, movement, hold, speed)):
+            end = _guarded_pulse_end(start, movement, hold, speed, margin=0)
+            if (math.dist(end, goal) < distance
+                    and clear(_guarded_pulse_end(start, movement, hold, speed))):
                 return movement, hold
     return None
 
@@ -2012,7 +2017,7 @@ class Macro:
             return valid(obs) and clear(a, b, hazards)
 
         def edge_clear(here, point):
-            if (planner.cell_at(*here), point) in blocked or not clear(here, point, zones):
+            if point in tried or here == point or not clear(here, point, zones):
                 return False
             world_start = planner.transform(here, mirror)
             world_goal = planner.transform(point, mirror)
@@ -2024,11 +2029,13 @@ class Macro:
                 return clear(here, planner.transform(end, mirror), zones)
 
             return (pulse_clear(_guarded_pulse_end(world_start, heading, cap, speed))
-                    or (speed > 1 and planner.cell_at(*point) in grid.cells
+                    or (planner.cell_at(*point) in grid.cells
                         and distance <= PICKUP_CLEARANCE_SHORT_LEG
                         and _short_guarded_move(world_start, world_goal, heading, speed, pulse_clear) is not None))
 
-        blocked = set()
+        # Exclude failed targets for the rest of this attempt. Retreating
+        # across a cell boundary can leave the same obstruction in the way.
+        tried = set()
         origin = planner.cell_at(*start)
         _, _, speed, _ = self._snapshot()
         speed = speed or 1.0
@@ -2042,29 +2049,47 @@ class Macro:
             if not path or left <= 0:
                 break
             point = path.popleft()
+            # Landing up to half a minimum pulse away can be the closest
+            # achievable pose at high speed.
+            minimum_reach = timed_pulse_reach(MIN_PRESS_S, speed, sampled=True, margin=0)
+            centre_radius = max(PICKUP_CLEARANCE_CENTRE_RADIUS, minimum_reach / 2)
 
             def reached(obs):
                 if not valid(obs):
                     return False
                 here = mapped(obs)
-                return (planner.cell_at(*here) not in grid.cells
-                        or (math.dist(here, point) <= PICKUP_CLEARANCE_CENTRE_RADIUS
-                            and (not path or edge_clear(here, path[0]))))
+                if planner.cell_at(*here) not in grid.cells:
+                    return True
+                if not path or math.dist(here, point) > centre_radius:
+                    return False
+                if edge_clear(here, path[0]):
+                    return True
+                if here == start:
+                    return False
+                # The pulse can land on a different side of the bend.
+                # Replan there if the landing opens another route.
+                alternate = grid.clearance_path(
+                    here, origin, lambda a, b: b != point and edge_clear(a, b), len(path))
+                if not alternate:
+                    return False
+                path.clear()
+                path.extend(alternate)
+                return True
 
             # A bend is usable only once the observed pose can begin the
             # next leg. Entering the near edge can leave a corner in the way.
             arrived = self.walk_to(*planner.transform(point, mirror), radius=0,
                                    timeout=min(left, PICKUP_CLEARANCE_LEG_S), until=reached,
                                    abort=lambda obs: not valid(obs), precise=True, sidestep=False,
-                                   step_ok=step_ok, short_guarded=speed > 1 and planner.cell_at(*point) in grid.cells)
+                                   step_ok=step_ok, short_guarded=planner.cell_at(*point) in grid.cells)
             obs, _, observed_speed, _ = self._snapshot()
             if not valid(obs):
                 break
             here = mapped(obs)
             if planner.cell_at(*here) not in grid.cells:
                 return True
+            tried.add(point)
             if not arrived:
-                blocked.add((planner.cell_at(*start), point))
                 path.clear()
             live_zones = planner.transform_zones(planner.live_zones(obs), mirror)
             if live_zones != zones or (observed_speed and observed_speed != speed):

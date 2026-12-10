@@ -471,23 +471,33 @@ class RoomGrid:
         """Find the fewest checked legs from the observed pose to free floor."""
         sx, sy = origin
         span = START_SNAP_CELLS
-        points = {centre((x, y)): (x, y) in self.cells
-                  for x in range(sx - span, sx + span + 1)
-                  for y in range(sy - span, sy + span + 1)}
+        floor, bends = [], []
+        for x in range(sx - span, sx + span + 1):
+            for y in range(sy - span, sy + span + 1):
+                cell = x, y
+                (bends if cell in self.cells else floor).append(centre(cell))
+        if not floor:
+            return ()
+
+        # Prefer bends that shorten the distance to free floor before
+        # considering a short move in place or a retreat.
+        remaining = {point: min(math.dist(point, end) for end in floor) for point in bends}
         paths = deque([(start, ())])
         visited = {start}
         while paths:
             here, path = paths.popleft()
             if len(path) >= max_legs:
                 continue
-            for point in sorted(points.keys() - visited, key=lambda p: (math.dist(here, p), p)):
-                if not edge_clear(here, point):
-                    continue
-                route = (*path, point)
-                if not points[point]:
-                    return route
-                visited.add(point)
-                paths.append((point, route))
+            for point in sorted(floor, key=lambda p: (math.dist(here, p), p)):
+                if point not in visited and edge_clear(here, point):
+                    return (*path, point)
+            distance_to_floor = min(math.dist(here, end) for end in floor)
+            candidates = sorted((point for point in bends if point not in visited),
+                                key=lambda p: (remaining[p] >= distance_to_floor, math.dist(here, p), p))
+            for point in candidates:
+                if edge_clear(here, point):
+                    visited.add(point)
+                    paths.append((point, (*path, point)))
         return ()
 
     def terrain_step_clear(self, start, end, *, include_lava=True):
