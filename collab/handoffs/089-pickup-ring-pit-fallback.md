@@ -103,3 +103,48 @@ On `b0d3e26` the Round 3 selection had 7 failures and 5 passes. The corridor-mou
 | `git diff --check main...HEAD` | Exit 0 |
 
 Validation was offline. Independent review and live validation remain open.
+
+### Round 4
+
+Implemented in `f796d2fc105e766ad17e629acdb05e5938c7e4cb` on `fix/089-pickup-ring-pit`, based on `336952e`.
+
+- P1. The guarded walk projects the actual 2:1 controller diagonal after movement steering. The pickup fixture now uses that direction and samples held movement on 120 Hz game updates.
+- P2. The guarded walk uses the capped key-down duration. The reach includes the update phase, the 5 ms release allowance, the fastest walking speed and a 10-unit margin. The sampled bound applies to confirmed pulses from rest. Walks with `step_ok=None` retain their existing timing.
+- P2. Recovery tries clear centre lines to nearby free cells in distance order, then considers clearance-band cells as waypoints. It selects the next leg from the observed pose after a block or bend. Each executed pulse checks mapped polygons and current visible hazards. The search uses a fixed 9 by 9 cell window around the starting pose, up to 24 leg attempts and the existing ring-side deadline.
+- P3. The plan after recovery gets its own corner correction. Tests cover the release between pulses, reach and overshoot, hazards during candidate selection and pulse execution, and settling after a previous walk with either an unknown or an unchanged heading.
+
+The paired replays use the same geometry, sampled updates, movement rate and observation timing on both revisions. Positions are rounded to one decimal place. The single-wall case exercises recovery directly because normal planning can snap that start. The other cases exercise the specified ring goal. Each passing regression checks the swept segments between consecutive trajectory samples against both walls and gaps.
+
+| Repro | 1x before | 1x after | 3x before | 3x after |
+| --- | --- | --- | --- | --- |
+| 2:1 diagonal across pit | Arrived with 17 pit samples | Arrived, 0 pit samples | Arrived with 8 pit samples | Arrived, 0 pit samples |
+| Capped exit before gap at x=-74 | Stalled at (-136, 60) | Arrived at (-118, 60) | Stalled at (-136, 60) | Arrived at (-111.9, 47.9) |
+| Tiny pit across due-east pulse | Stalled at start | Arrived via alternate exit | Stalled at start | Arrived via alternate exit |
+| Single wall and pit at x=-70 | Recovery stalled at (-127.5, 60) | Escaped at (-118.5, 60) | Recovery stalled at start | Escaped at (-112.4, 47.9) |
+| Corner clip and pit beginning at y=61 | Stalled at start | Arrived via alternate exit | Stalled at start | Arrived via alternate exit |
+| Bend around gap at x=-100..-80 | Stalled at start | Arrived via bend | Stalled at start | Arrived via bend |
+| Bend around gap at x=-150..-110, y=66..120 | Stalled at start | Arrived via bend | Stalled at start | Arrived via bend |
+
+The 14 paired regression cases failed on `336952e` and passed on Round 4. This fixture reproduced the diagonal entry with 17 samples at 1x, compared with the reviewer's 19. The capped exit stalled at a different position in this fixture. With the pickup at (0, 60) and natural ring ordering, the baseline reached side 4 at 1x and side 3 at 3x, compared with the reviewer's eight failures. Round 4 reached side 1 at both speeds.
+
+| Isolated mutation | Focused result |
+| --- | --- |
+| Omit confirmed pulses from guarded walk | 1 failed |
+| Halve guarded reach | 1 failed |
+| Remove visible hazard check from pulse guard | 1 failed |
+| Remove hazard check from candidate lines | 1 failed |
+| Skip settling when prior heading is unknown | 1 failed, 1 passed |
+| Skip settling when prior heading matches | 1 failed, 1 passed |
+| Restore 45-degree diagonal | 2 failed |
+| Restore the uncapped reach | 1 failed |
+| Remove candidate waypoints for bends | 4 failed |
+| Spend the onward route's correction on escape | 1 failed |
+
+| Check | Result |
+| --- | --- |
+| `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` with `HADES_TEST_RUNTIME` set to the main checkout's runtime directory | 1,414 passed, 16 skipped |
+| Same runtime and interpreter, `python -m pytest -q tests/test_blocking_pickups.py` | 55 passed |
+| `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` | Exit 0 |
+| `git diff --check main...HEAD` | Exit 0 |
+
+The game, saves and installed mod were untouched. Independent review and live validation remain open. The pre-existing 3x overshoot on ordinary routed legs is a separate issue.
