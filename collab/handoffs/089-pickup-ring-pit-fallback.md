@@ -46,3 +46,29 @@ On main `ed902a47440300af326da05903810594ccebc846`, the focused selection produc
 | `git diff --check` | Exit 0 |
 
 Initial in-progress runs were stopped after the pit fixture was found to need a visible alignment anchor and the shop fixture was found to need frame IDs. The final run includes both fixture fixes. The game, saves and installed mod were untouched. Live verification and independent review remain open.
+
+### Round 2
+
+Implemented in `94490c91e4023e2f0e60cd1b67492e8bbc7a3384` on `fix/089-pickup-ring-pit`, starting from `404ff6e`.
+
+- P2. The ring walk asks the planner to distinguish a missing start entry from a rejected goal or route. It allows the existing walking fallbacks when the first planning pass cannot snap the hero out of the clearance band and the planner still finds a candidate goal. A mapped pit with no candidate goal skips the side even from a wedged start. A mid-route stall ends the current side without a direct fallback.
+- P3. A failed consumable scan still exports the visible rows gathered from `LootObjects`, including shop wares, with `pickupsComplete = false`. A fresh incomplete list cannot confirm disappearance. The field is optional for compatibility with older complete observations. The mod change adds no global or gameplay state.
+- Optional P3 remains open. A ring side skipped while a live hazard covers it is consumed by the existing retry sequence. Revisiting that side would need a separate retry change.
+
+With the Round 2 tests against `404ff6e`, the focused selection returned 4 failures and 12 passes. The wedged hero could not begin the walk, the Python confirmation accepted an incomplete list, and the Lua error and non-table cases both dropped the visible loot row. The same selection on the fix returned 16 passes. The synthetic nook cases verify that the hero reaches the safe side within 20 units and stays still when that same goal is in a mapped pit.
+
+| Mutation | Focused result |
+| --- | --- |
+| Treat an unsnappable start as a geometry refusal | 1 failed, 1 passed |
+| Allow fallback from an unsnappable start even with no candidate goal | 1 failed, 1 passed |
+| Accept disappearance from an incomplete list | 1 failed, 11 passed |
+| Drop the loot rows on a failed scan | 2 failed |
+| Omit the incomplete-scan flag | 2 failed |
+
+| Check | Result |
+| --- | --- |
+| `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` with `HADES_TEST_RUNTIME` set to the main checkout's runtime directory | 1,382 passed, 16 skipped |
+| `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` | Exit 0 |
+| `git diff --check main...HEAD` | Exit 0 |
+
+The game, saves and installed mod were untouched. Live verification and independent review remain open.
