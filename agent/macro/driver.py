@@ -2016,8 +2016,9 @@ class Macro:
             hazards = planner.transform_zones(planner.live_zones(obs), mirror)
             return valid(obs) and clear(a, b, hazards)
 
-        def edge_clear(here, point):
+        def edge_clear(here, point, retry=True):
             if (point in tried or (planner.cell_at(*here), point) in tried
+                    or (not retry and point in failed_exits)
                     or here == point or not clear(here, point, zones)):
                 return False
             world_start = planner.transform(here, mirror)
@@ -2037,6 +2038,7 @@ class Macro:
         # Exclude failed targets for the rest of this attempt. Retreating
         # across a cell boundary can leave the same obstruction in the way.
         tried = set()
+        failed_exits = set()
         origin = planner.cell_at(*start)
         _, _, speed, _ = self._snapshot()
         speed = speed or 1.0
@@ -2045,7 +2047,11 @@ class Macro:
             if time.monotonic() >= deadline:
                 break
             if not path:
-                path.extend(grid.clearance_path(start, origin, edge_clear, PICKUP_CLEARANCE_ATTEMPTS - attempt))
+                # Untried exits first; retry a failed exit from a new cell
+                # only when no route to an untried one remains.
+                legs = PICKUP_CLEARANCE_ATTEMPTS - attempt
+                path.extend(grid.clearance_path(start, origin, lambda a, b: edge_clear(a, b, retry=False), legs)
+                            or grid.clearance_path(start, origin, edge_clear, legs))
             left = deadline - time.monotonic()
             if not path or left <= 0:
                 break
@@ -2091,8 +2097,11 @@ class Macro:
                 return True
             # A free-floor exit that failed from this cell can still be
             # reached through a bend; only a failed bend is excluded outright.
-            tried.add(point if planner.cell_at(*point) in grid.cells
-                      else (planner.cell_at(*start), point))
+            if planner.cell_at(*point) in grid.cells:
+                tried.add(point)
+            else:
+                tried.add((planner.cell_at(*start), point))
+                failed_exits.add(point)
             if not arrived:
                 path.clear()
             live_zones = planner.transform_zones(planner.live_zones(obs), mirror)

@@ -160,6 +160,16 @@ def test_failed_exit_stays_reachable_through_a_bend(monkeypatch, speed):
     assert not any(list(grid._intersecting_polygons(a, b)) for a, b in zip(trail, trail[1:]))
 
 
+def test_untried_exit_comes_before_retrying_a_failed_one(monkeypatch):
+    # Codex review of cd5e842: retreating to retry a failed exit from a new
+    # cell displaced the bend to an untried exit (6/16 arrivals at 3x).
+    monkeypatch.setitem(CASES, "retry", (
+        (-195, 58), GOAL, [(-317, -52, -163, 44), (-319, 65, -164, 165)], (-159, 58, -129, 122)))
+    outcomes = [replay("retry", 3, *timing) for timing in TIMINGS]
+    assert sum(collisions for _, collisions in outcomes) == 0
+    assert sum(arrived for arrived, _ in outcomes) == 16
+
+
 def test_clearance_path_prefers_a_bend_towards_free_floor():
     grid = planner.RoomGrid({"room": "A_Test", "blocking_polygons": [], "gap_polygons": []})
     origin = (0, 0)
