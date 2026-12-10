@@ -141,6 +141,18 @@ These rows are not the live check above. They only show that the logger already 
 
 In live070b the `HarpyLightningLine` source published 5 strikes and the hero took no lightning damage. In live070d it published 15, and 3 hit for 9 each. At each of those hits a row aged 0.70 to 0.75 s sat inside the 300 by 150 damage ellipse. The hero had no lightning pose in `obs`. `HarpyLightningLine` sets `FireAnimation = "Fury3Lightning"` and no `PreAttackAnimation` (`Scripts/WeaponData.lua:6688`). The decal is `FuryHellfirePreviewDecalDarkTisiphone`. The clip was not measured against these centres, so the drawn edge, camera and lag checks are still open. Until they pass, the rows stay in `info`.
 
+## Session 071 live check
+
+The check above was run on the normal-speed heuristic session 071 (bridge log and room clips). Ellipse distance is sqrt((dx/300)^2 + (dy/150)^2), using the 300 by 150 strike radii as semi-axes. Observations in the boss fights were contiguous at speed 1, and warning age advanced by 0.05 s per observation.
+
+Lightning hits, deduplicated on time, weapon, amount and HP after the hit: 94, all 6 or 9. Alecto 522 (chase 225 over four fights, enraged chase 297 over three), Megaera 207 over two fights, Tisiphone 96 (line 72, cardinal 24) over two fights. Episodes 57, 68 and 95 took no lightning and logged no lightning request.
+
+Every hit had a row whose last sample was 0 to 3 observations earlier (77 of them one observation, 0.05 s), last age 0.70 to 0.75, with the hero inside the damage ellipse. The furthest was 0.979 ellipse units. On every source that fired, requests, launches, pops and published rows were equal, and the track count matched `published`. No desync, overflow, reset drop or death-before-launch. The enraged chase's first equip logged `autoEquipBaseline` once, in two fights, and that strike was published. The first row of every firing fight had age 0.01 to 0.06. The next room after each boss had an empty warning list. The log does not contain a main-menu reload after the opening handshake, so retirement after a fresh Lua state was not tested. Every track still ended at age 0.69 to 0.75, including fights after a death.
+
+The room clips are 15 fps at 960 px wide, so a 0.05 s lag cannot be resolved. On Megaera's first volley the ring is absent on the first row's frame and visible about 0.15 s later, and a strike column replaces one ring within about 0.13 s of the last sample. Alecto's enraged chase shows a ring with the hero in it, at the logged centre, and a later ring that stays on the floor after she moves. Tisiphone's line shows several dark rings on three volleys, absent on the frame before the first row. Megaera and Tisiphone rings are cut by the screen edge. No centre was shown to be off camera. The drawn radius was not measured, so the rows still have no `rx` or `ry`.
+
+The rows stay in `info`. The hit and diagnostic checks passed. The clip does not yet clear the 0.05 s lag gate or the drawn size, and discs are clipped by the view.
+
 ## Bother grenade reticles
 
 The single-shot `GrenadierWeapon` request stages its target position. A
