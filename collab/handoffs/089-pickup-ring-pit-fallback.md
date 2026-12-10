@@ -72,3 +72,34 @@ With the Round 2 tests against `404ff6e`, the focused selection returned 4 failu
 | `git diff --check main...HEAD` | Exit 0 |
 
 The game, saves and installed mod were untouched. Live verification and independent review remain open.
+
+### Round 3
+
+Implemented in `a07538b05846817c946b0aa929a756465edecff6` on `fix/089-pickup-ring-pit`, starting at `b0d3e26`.
+
+- P1. An unsnapped pickup ring approach searches nearby free cells for a clear escape line. Each confirmed pulse checks the actual controller heading and full estimated reach against mapped polygons and current hazards. Once the observed hero reaches a free cell, the macro checks arrival and replans if needed. A blocked escape or failed correction ends the side.
+- P3. A variant with no candidate goal leaves other variants eligible for recovery. A variant with a start entry and candidate goal whose route search fails still prevents recovery. The tests also cover a failed second plan after the hero has already moved.
+- Optional shop P3. A missing ware in an incomplete scan leaves the approach active and arrival polling bounded by the existing limit. If the ware is still missing when the check ends, the retry counter is preserved. Complete scans continue to settle absence.
+
+On `b0d3e26` the Round 3 selection had 7 failures and 5 passes. The corridor-mouth regression recorded 55 samples inside the mapped pit. The same 12 cases passed on the fix. The safe corridor fixture also verified that the second plan starts in a free cell.
+
+| Mutation | Focused result |
+| --- | --- |
+| Restore the legacy fallbacks from an unsnapped start | 2 failed, 1 passed |
+| Bypass the actual controller pulse check | 1 failed |
+| Skip the second plan after escaping the clearance band | 1 failed, 1 passed |
+| Report an unsnapped start whenever any variant is unsnapped and no route is returned | 1 failed |
+| Let a variant without a goal veto recovery | 1 failed |
+| Return `None` for an unsnapped second plan | 1 failed, 1 passed |
+| Return `None` for a rejected second plan | 1 failed, 1 passed |
+| End the ware approach on any missing row | 1 failed |
+| End arrival polling on any missing row | 1 failed, 1 passed |
+| Spend a try when the ware is missing from an incomplete scan | 1 failed |
+
+| Check | Result |
+| --- | --- |
+| `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` with `HADES_TEST_RUNTIME` set to the main checkout's runtime directory | 1,392 passed, 16 skipped |
+| `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` | Exit 0 |
+| `git diff --check main...HEAD` | Exit 0 |
+
+Validation was offline. Independent review and live validation remain open.
