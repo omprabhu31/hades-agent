@@ -200,3 +200,48 @@ A separate sweep crossed 8/34 ms delivery, 0/5 ms release lag, 0/4 ms starting c
 | `git diff --check main...HEAD` | Exit 0 |
 
 Independent review and live validation are open. The wider sweep still has safe stalls at 3x and fewer 1x arrivals in the tiny-pit nook. The existing 3x overshoot on ordinary routed legs remains a separate issue. Validation was offline.
+
+### Round 6
+
+Implemented in `da8f56c199c7ac6355b93b8a54c4647eb52bec51` on `fix/089-pickup-ring-pit`, starting from `e5a4cc5`.
+
+- Retried paths exclude previously attempted destinations for the rest of the ring side, including after a retreat to another cell. The search tries free cells first and prefers bends that shorten the distance to free floor.
+- The bend tolerance allows half the maximum sampled travel of a minimum press, with the existing 9-unit lower bound. A landing must still allow a checked next leg or an alternate path with no more legs remaining.
+- Short cardinal taps must make progress even at their maximum sampled travel. They are available at 1x for tight bends too. In one tiny-nook-20 replay a checked east tap moved the hero from (-190, 60) to (-183.7, 60), then the next plan cleared the pit with a checked 2:1 up-right pulse.
+- Each pulse still checks mapped polygons and visible hazards from the observed pose. The 3 s and 24-attempt limits still apply.
+
+Each entry counts arrivals out of 16 timings. The same fixture ran 320 trajectories per revision, with zero swept wall or gap intersections during recovery on all three revisions. Run the sweep with `PYTHONPATH=. python tests/test_pickup_clearance_sweep.py`. Point `PYTHONPATH` at a baseline checkout to run the same fixture there.
+
+| Case | 1x f930fde | 1x e5a4cc5 | 1x Round 6 | 3x f930fde | 3x e5a4cc5 | 3x Round 6 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| tiny-nook-20 | 5 | 0 | 8 | 0 | 0 | 0 |
+| P2-a, two bends | 11 | 16 | 16 | 1 | 8 | 16 |
+| P2-b, centre past wall corner | 12 | 16 | 16 | 0 | 7 | 16 |
+| diagonal | 16 | 16 | 16 | 16 | 15 | 16 |
+| capped | 16 | 16 | 16 | 14 | 14 | 14 |
+| tiny-pit-40 | 16 | 16 | 16 | 16 | 16 | 16 |
+| corner | 16 | 16 | 16 | 16 | 16 | 16 |
+| bend-east | 16 | 16 | 16 | 16 | 15 | 16 |
+| bend-south | 16 | 16 | 16 | 16 | 8 | 16 |
+| dead-end-branch | 16 | 8 | 16 | 2 | 8 | 8 |
+
+The separate Claude fuzz harness ran with seed 12 and 650 generated starts. Of 648 eligible starts, 597 escaped, with zero swept gap or wall intersections. Case 80 escaped.
+
+| Isolated mutation | Focused result without runtime fixtures |
+| --- | --- |
+| Key failed legs by the start cell again | 1 failed, 81 passed, 1 skipped |
+| Restore the fixed bend radius | 2 failed, 80 passed, 1 skipped |
+| Accept a short tap with no progress | 1 failed, 81 passed, 1 skipped |
+| Disable short taps at 1x | 1 failed, 81 passed, 1 skipped |
+| Rank all bends by proximity alone | 1 failed, 81 passed, 1 skipped |
+| Disable replanning from a nearby landing | 1 failed, 81 passed, 1 skipped |
+| Omit the empty-window check | 1 failed, 81 passed, 1 skipped |
+
+| Check | Result |
+| --- | --- |
+| `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` with `HADES_TEST_RUNTIME` set to the main checkout's runtime | 1,442 passed, 16 skipped |
+| Same runtime and interpreter, `python -m pytest -q tests/test_pickup_clearance_sweep.py tests/test_blocking_pickups.py` | 83 passed |
+| `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` | Exit 0 |
+| `git diff --check main...HEAD` | Exit 0 |
+
+The tiny-nook-20, capped and dead-end-branch cases still have some safe stalls or failed arrivals. The pre-existing 3x overshoot on ordinary routed legs and live validation remain open. Independent review is pending.
