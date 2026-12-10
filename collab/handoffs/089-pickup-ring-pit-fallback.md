@@ -119,11 +119,13 @@ The paired replays use the same geometry, sampled updates, movement rate and obs
 | --- | --- | --- | --- | --- |
 | 2:1 diagonal across pit | Arrived with 17 pit samples | Arrived, 0 pit samples | Arrived with 8 pit samples | Arrived, 0 pit samples |
 | Capped exit before gap at x=-74 | Stalled at (-136, 60) | Arrived at (-118, 60) | Stalled at (-136, 60) | Arrived at (-111.9, 47.9) |
-| Tiny pit across due-east pulse | Stalled at start | Arrived via alternate exit | Stalled at start | Arrived via alternate exit |
+| Tiny pit across due-east pulse (40-unit corridor) | Stalled at start | Arrived via alternate exit | Stalled at start | Arrived via alternate exit |
 | Single wall and pit at x=-70 | Recovery stalled at (-127.5, 60) | Escaped at (-118.5, 60) | Recovery stalled at start | Escaped at (-112.4, 47.9) |
 | Corner clip and pit beginning at y=61 | Stalled at start | Arrived via alternate exit | Stalled at start | Arrived via alternate exit |
 | Bend around gap at x=-100..-80 | Stalled at start | Arrived via bend | Stalled at start | Arrived via bend |
 | Bend around gap at x=-150..-110, y=66..120 | Stalled at start | Arrived via bend | Stalled at start | Arrived via bend |
+
+The tiny-pit fixture used the 40-unit corridor formed by `_NORTH_WALL` and `_SOUTH_WALL`. Claude reran the 20-unit nook and observed safe stalls in the reported case and zero gap entries across 16 configurations.
 
 The 14 paired regression cases failed on `336952e` and passed on Round 4. This fixture reproduced the diagonal entry with 17 samples at 1x, compared with the reviewer's 19. The capped exit stalled at a different position in this fixture. With the pickup at (0, 60) and natural ring ordering, the baseline reached side 4 at 1x and side 3 at 3x, compared with the reviewer's eight failures. Round 4 reached side 1 at both speeds.
 
@@ -148,3 +150,53 @@ The 14 paired regression cases failed on `336952e` and passed on Round 4. This f
 | `git diff --check main...HEAD` | Exit 0 |
 
 The game, saves and installed mod were untouched. Independent review and live validation remain open. The pre-existing 3x overshoot on ordinary routed legs is a separate issue.
+
+### Round 5
+
+Implemented in `81347f087e1f04dc3be368c861040a6b88b3c00a` on `fix/089-pickup-ring-pit`, starting from `f930fde`.
+
+- The planner runs a breadth-first search from the observed pose to free floor through centres in the original 9 by 9 window. A visited set prevents cycles in each search. Edges check both the centre line and the projected first controller pulse. The driver follows the path and replans from the observed pose after a failed leg or changed hazards, excluding failed directed legs. The 24-attempt limit and the 3 s recovery budget still apply.
+- At a bend the hero walks within 9 units of the centre and checks that the next leg can start from the observed pose. The centre of the current cell is eligible when the hero starts off-centre. At speeds above 1x, a blocked normal pulse towards a nearby bend can use a shorter cardinal tap, checked with the same update, release and distance margins. Retries after a missed tap shift the timing by half an update. A fresh settled frame is required between pulses.
+- Both review repros use sampled 120 Hz movement and the game's 2:1 diagonals. The four new cases failed on `f930fde` and passed on Round 5. The near-waypoint hold test now places the pit boundary at x=-85.
+
+Positions are the last sampled pose in the full replay, rounded to one decimal place. The single-wall row ends at recovery. All 24 paired trajectories per revision had zero swept intersections with a mapped wall or gap.
+
+| Repro | 1x f930fde | 1x Round 5 | 3x f930fde | 3x Round 5 |
+| --- | --- | --- | --- | --- |
+| 2:1 diagonal across pit | Arrived at (-67.7, -9.6) | Arrived at (-55.6, -2.2) | Arrived at (-67.7, 17.4) | Arrived at (-54.2, -9.6) |
+| Capped exit before gap at x=-74 | Arrived at (-118, 60) | Arrived at (-118, 60) | Arrived at (-111.9, 47.9) | Arrived at (-111.9, 47.9) |
+| Tiny pit, 40-unit corridor | Arrived at (116.9, 60) | Arrived at (116.9, 60) | Arrived at (116.9, 60) | Arrived at (116.9, 60) |
+| Single wall and pit at x=-70 | Escaped at (-118.5, 60) | Escaped at (-118.5, 60) | Escaped at (-112.4, 47.9) | Escaped at (-112.4, 47.9) |
+| Corner clip, pit beginning at y=61 | Arrived at (93.9, 62) | Arrived at (93.9, 62) | Arrived at (114, 61.4) | Arrived at (114, 61.4) |
+| Bend around gap at x=-100..-80 | Arrived at (101.7, 73.8) | Arrived at (97.4, 63.6) | Arrived at (102.6, 47.9) | Arrived at (102.6, 47.9) |
+| Bend around gap at x=-150..-110, y=66..120 | Arrived at (99.8, 55) | Arrived at (95.6, 69) | Arrived at (92.7, 72.1) | Arrived at (92.7, 58.6) |
+| P2-a, two bends | Stalled at (-221.5, 60) | Arrived at (92.2, 62.8) | Stalled at (-230.5, 60) | Arrived at (99.1, 60.3) |
+| P2-b, centre past wall corner | Stalled at (-217.5, 60) | Arrived at (90.6, 62.2) | Stalled at (-222, 60) | Arrived at (122.5, 55.7) |
+| Tiny pit, 20-unit nook | Stalled safely | Stalled safely | Stalled safely | Stalled safely |
+| Pit across corridor mouth | Stalled safely | Stalled safely | Stalled safely | Stalled safely |
+| Capped exit with natural ring ordering | Side 1 | Side 1 | Side 1 | Side 1 |
+
+A separate sweep crossed 8/34 ms delivery, 0/5 ms release lag, 0/4 ms starting clock offset and 540/756 units per game second. Each row gives arrivals out of 16 configurations. The 96 configurations per revision produced zero swept wall or gap intersections.
+
+| Repro | 1x f930fde | 1x Round 5 | 3x f930fde | 3x Round 5 |
+| --- | ---: | ---: | ---: | ---: |
+| P2-a, two bends | 11 | 16 | 1 | 8 |
+| P2-b, centre past wall corner | 12 | 16 | 0 | 7 |
+| Tiny pit, 20-unit nook | 5 | 0 | 0 | 0 |
+
+| Isolated mutation | Focused result |
+| --- | --- |
+| Limit the search to two legs | 4 failed |
+| Accept entry into a bend cell as arrival | 3 failed, 1 passed |
+| Use the uncapped hold to check the pulse | 1 failed |
+| Disable short taps | 2 failed, 2 passed |
+| Remove the timing shift after a missed tap | 1 failed, 1 passed |
+
+| Check | Result |
+| --- | --- |
+| `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` with `HADES_TEST_RUNTIME` set to the main checkout's runtime | 1,418 passed, 16 skipped |
+| Same runtime and interpreter, `python -m pytest -q tests/test_blocking_pickups.py` | 59 passed |
+| `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` | Exit 0 |
+| `git diff --check main...HEAD` | Exit 0 |
+
+Independent review and live validation are open. The wider sweep still has safe stalls at 3x and fewer 1x arrivals in the tiny-pit nook. The existing 3x overshoot on ordinary routed legs remains a separate issue. Validation was offline.
