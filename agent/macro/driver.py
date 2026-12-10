@@ -1400,7 +1400,9 @@ class Macro:
                           and not (current.get("hero") or {}).get("dead"))
             if not same_visit:
                 return current, False
-            if fresh and isinstance(current.get("pickups"), list) and self._pickup_at(current, pickup) is None:
+            if (fresh and isinstance(current.get("pickups"), list)
+                    and current.get("pickupsComplete") is not False
+                    and self._pickup_at(current, pickup) is None):
                 return current, True
             # A god boon stays in the room's loot list through its pick-up
             # presentation (about 1.8 s at 1x, live069 frames 89631-89667) or
@@ -1674,7 +1676,7 @@ class Macro:
         return True
 
     def _walk_geometry(self, x, y, radius, deadline, *, until=None, door=False, boat=False, goal_ok=None,
-                       retry=False, walk_ok=None, world_goal=False):
+                       retry=False, walk_ok=None, world_goal=False, fallback_on_unsnapped_start=False):
         """Try local geometry, caching failed goals unless retries are enabled.
 
         `walk_ok` is always in world coordinates. `goal_ok` is in map coordinates
@@ -1725,6 +1727,7 @@ class Macro:
                     and not current.get("screens") and not (current.get("hero") or {}).get("dead")
                     and None not in self._obs_xy(current))
 
+        plan_options = {"report_unsnapped": True} if fallback_on_unsnapped_start else {}
         previous_start = None
         corrections = 2  # One correction if the hero settles short of a corner.
         while corrections:
@@ -1738,11 +1741,18 @@ class Macro:
             zones = planner.transform_zones(planner.live_zones(obs), mirror)
             if (start, zones) == previous_start:
                 break
+            first_plan = previous_start is None
             previous_start = start, zones
             legs = grid.plan(start, target, radius, zones,
                              allow_dash=not narrow and allows_geometry_gap_dash(room.get("biome")),
                              approach=True, door=door, tight=bool(grid.lava_ids), lava_crossing=not narrow,
-                             goal_ok=goal_ok, narrow=narrow, walk_ok=walk_ok)
+                             goal_ok=goal_ok, narrow=narrow, walk_ok=walk_ok, **plan_options)
+            if legs is planner.UNSNAPPED_START:
+                # Before following a route, allow the ordinary walk to move
+                # the hero out of the clearance band. A later stall ends the side.
+                if first_plan:
+                    return None
+                break
             if not legs:
                 break
             for i, leg in enumerate(legs):
@@ -2140,7 +2150,8 @@ class Macro:
         limit = left(timeout, now)
         if limit <= 0:
             return False
-        routed = self._walk_geometry(x, y, radius, now + limit)
+        routed = self._walk_geometry(x, y, radius, now + limit,
+                                     fallback_on_unsnapped_start=respect_geometry_rejection)
         if routed:
             return True
         if respect_geometry_rejection and routed is False:

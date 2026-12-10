@@ -88,7 +88,7 @@ def test_live069_key_retries_from_a_different_side(monkeypatch, key_stall):
 
 @pytest.mark.parametrize("change", [
     "moved", "stale", "older", "no frame ids", "no press frame id", "no later frame id",
-    "missing", "loading", "different room", "gone",
+    "missing", "incomplete", "loading", "different room", "gone", "complete",
 ])
 def test_pickup_confirmation_requires_disappearance_on_a_new_room_frame(monkeypatch, pressable, change):
     macro = driver.Macro.__new__(driver.Macro)
@@ -112,6 +112,8 @@ def test_pickup_confirmation_requires_disappearance_on_a_new_room_frame(monkeypa
         frame = None
     elif change == "missing":
         del after["pickups"]
+    elif change in {"incomplete", "complete"}:
+        after["pickupsComplete"] = change == "complete"
     elif change == "loading":
         after["screen"] = "LoadScreen"
     elif change == "different room":
@@ -121,7 +123,7 @@ def test_pickup_confirmation_requires_disappearance_on_a_new_room_frame(monkeypa
     macro._snapshot = lambda: next(snapshots)
     presses = []
     macro.interact = lambda: presses.append("E")
-    assert macro._press_pickup(item, ("A_Combat09", 2)) == (after, change == "gone")
+    assert macro._press_pickup(item, ("A_Combat09", 2)) == (after, change in {"gone", "complete"})
     assert presses == ["E"]
 
 
@@ -211,6 +213,35 @@ def test_pickup_ring_retry_skips_a_mapped_pit(monkeypatch):
     assert macro._walk_to_blocking_pickup(pickup, key, 3, macro.hero_xy())
     assert math.dist(movement["pos"], next_goal) <= 20
     assert all(not (-300 <= x <= -75 and abs(y) <= 12) for _, x, y in movement["trail"])
+
+
+@pytest.mark.parametrize("pit_at_goal", [False, True])
+def test_pickup_ring_retry_from_an_unsnappable_start(monkeypatch, pit_at_goal):
+    room = "A_Test"
+    pit = {"vertices": [(-125, 35), (-75, 35), (-75, 85), (-125, 85)]}
+    grid = planner.RoomGrid({
+        "room": room, "anchors": {"2": (300, 300)}, "gap_polygons": [pit] if pit_at_goal else [],
+        "blocking_polygons": [
+            {"vertices": [(-320, -50), (-165, -50), (-165, 50), (-320, 50)]},
+            {"vertices": [(-320, 70), (-165, 70), (-165, 170), (-320, 170)]},
+        ],
+    })
+    monkeypatch.setattr(planner, "load", lambda name: grid if name == room else None)
+    macro, movement, pickup = _pickup_ring_world(monkeypatch, room)
+    start = tuple(movement["pos"])
+    pickup["y"] = start[1]
+    goal = -driver.BLOCKING_PICKUP_RING_RADIUS, start[1]
+    assert macro._geometry_view(macro.obs()) == (grid, None)
+    assert planner.cell_at(*start) in grid.cells
+    assert grid.plan(start, goal, 20, approach=True) is None
+
+    arrived = macro._walk_to_blocking_pickup(pickup, (room, pickup["id"]), 2, start)
+    if pit_at_goal:
+        assert not arrived and tuple(movement["pos"]) == start
+    else:
+        assert grid.plan((-110, 100), goal, 20, approach=True)
+        assert arrived and math.dist(movement["pos"], goal) <= 20
+        assert all(50 < y < 70 for _, x, y in movement["trail"] if x <= -165)
 
 
 def test_pickup_ring_retry_walks_in_an_unmapped_room(monkeypatch):

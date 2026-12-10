@@ -33,6 +33,7 @@ LANE_WIDTH = 75.0  # planning buffer around a drawn firing axis
 LANE_LENGTH = {"SawTrap": 9999, "SpearTrap": 9999, "ArcherTrap": 9999, "DartTrapEmitter": 4000}
 SPIKE_CUBE_RADIUS = 210.0
 SEARCH_PENDING = object()
+UNSNAPPED_START = object()
 # A long route can spend more time checking shortcuts than expanding nodes.
 COMBAT_SHORTCUT_CHECKS = 400
 SEARCH_PAD = 32
@@ -687,24 +688,38 @@ class RoomGrid:
         return links
 
     def plan(self, start, target, radius, zones=(), *, allow_dash=True, approach=False, door=False,
-             tight=False, lava_crossing=False, goal_ok=None, narrow=False, walk_ok=None):
+             tight=False, lava_crossing=False, goal_ok=None, narrow=False, walk_ok=None, report_unsnapped=False):
         """Plan to a free point in range with sight of the interaction target.
 
         Narrow routes check exact clearance near terrain. A walk_ok predicate
         may restrict waypoints to a convex region, such as a counter's front.
+        With report_unsnapped, return UNSNAPPED_START if every search failed
+        to reach a free entry from the hero's clearance-band position but
+        found a candidate goal.
         """
         options = dict(allow_dash=allow_dash, approach=approach, door=door,
                        tight=tight or narrow, goal_ok=goal_ok, walk_ok=walk_ok)
 
+        all_unsnapped = True
+
+        def search(**variant):
+            nonlocal all_unsnapped
+            result = next(self._plan(start, target, radius, zones, **options, **variant,
+                                     report_unsnapped=report_unsnapped))
+            if result is UNSNAPPED_START:
+                return None
+            all_unsnapped = False
+            return result
+
         def cascade(**wide):
-            legs = next(self._plan(start, target, radius, zones, narrow=narrow, **options, **wide))
+            legs = search(narrow=narrow, **wide)
             if legs is None and tight and zones and not narrow:
-                legs = next(self._plan(start, target, radius, zones, narrow=True, **options, **wide))
+                legs = search(narrow=True, **wide)
             if legs is None and allow_dash and self._gap_floor and not self.lava_ids:
-                legs = next(self._plan(start, target, radius, zones, static_gaps=True, **options, **wide))
+                legs = search(static_gaps=True, **wide)
             if legs is None and lava_crossing and self.lava_ids:
                 for crossing in ("dash", "mixed"):
-                    legs = next(self._plan(start, target, radius, zones, crossing=crossing, **options, **wide))
+                    legs = search(crossing=crossing, **wide)
                     if legs is not None:
                         break
             return legs
@@ -712,7 +727,7 @@ class RoomGrid:
         legs = cascade()
         if legs is None and self._room_box_wider(cell_at(*start), cell_at(*target)):
             legs = cascade(room_box=True)
-        return legs
+        return UNSNAPPED_START if all_unsnapped else legs
 
     @property
     def room_extent(self):
@@ -807,7 +822,7 @@ class RoomGrid:
 
     def _plan(self, start, target, radius, zones, *, allow_dash, approach, door, tight,
               narrow=False, expansion_budget=None, reverse=False, crossing=None, static_gaps=False, goal_ok=None,
-              walk_ok=None, room_box=False):
+              walk_ok=None, room_box=False, report_unsnapped=False):
         combat = expansion_budget is not None
         if not self.cells:
             yield None
@@ -915,7 +930,8 @@ class RoomGrid:
                 if reachable:
                     entries.append(point)
             if not entries:
-                yield None
+                # A missing entry does not override an independently rejected goal.
+                yield UNSNAPPED_START if report_unsnapped and goal_cells() else None
                 return
             first = entries[0]
             if ((goal_ok is None or goal_ok(first)) and math.dist(first, target) <= radius

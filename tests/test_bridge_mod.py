@@ -444,11 +444,19 @@ def test_pickup_scan_distinguishes_failure_from_empty(lua, failed_scan):
     run_one_tick(lua)
     obs = [m for m in messages(lua) if m.kind == "obs"][-1].data["obs"]
     assert obs["pickups"] == []
+    assert obs.get("pickupsComplete") is not False
 
-    lua.execute(f"function GetIds(a) {failed_scan} end")
+    lua.execute(f"""
+      locs[50] = {{ X = 1, Y = 1 }}
+      LootObjects = {{ [50] = {{ Name = "ZeusUpgrade" }} }}
+      function GetIds(a) {failed_scan} end
+    """)
     run_one_tick(lua)
     obs = [m for m in messages(lua) if m.kind == "obs"][-1].data["obs"]
-    assert "pickups" not in obs
+    assert obs["pickups"] == [
+        {"id": 50, "kind": "loot", "name": "ZeusUpgrade", "x": 1, "y": 1, "blocking": False},
+    ]
+    assert obs["pickupsComplete"] is False
 
 
 def test_world_shop_rows_follow_the_drawn_label_and_live_stock(lua):

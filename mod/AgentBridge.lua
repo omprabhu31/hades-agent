@@ -579,10 +579,13 @@ function Sections.pickups(obs, info, run)
     for _, id in ipairs(ammoIds) do ammo[id] = true end
   end
   local okIds, ids = pcall(GetIds, { Name = "ConsumableItems" })
-  -- Omit this incomplete scan so the macro cannot confirm a disappearance.
-  if not okIds or type(ids) ~= "table" then return end
-  for _, id in ipairs(ids) do
-    pickup(id, "consumable", ammo[id] and "AmmoPack" or nil)
+  if okIds and type(ids) == "table" then
+    for _, id in ipairs(ids) do
+      pickup(id, "consumable", ammo[id] and "AmmoPack" or nil)
+    end
+  else
+    -- Keep visible loot and ware rows, but do not infer disappearance.
+    obs.pickupsComplete = false
   end
   obs.pickups = items
 end
