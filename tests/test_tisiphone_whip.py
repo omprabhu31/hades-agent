@@ -322,6 +322,21 @@ def test_early_dash_does_not_trade_lightning_for_the_corridor():
         assert all(_RangedZone(centre, 330, y_scale=0.5).clearance(end, end) >= 1 for centre in centres)
 
 
+def test_corridor_preference_gives_way_when_no_dash_clears_the_lightning():
+    # Antigravity review of 4bd4d6d: three circles in a column through the
+    # hero. No dash clears all of them; up leaves the corridor but lands 9
+    # units from a centre (0.055), while the diagonals keep 0.862.
+    hero = (6530.0, 3949.0)
+    obs = frame(hero, 0.0, 0.03)
+    centres = ((6530, 3949), (6530, 3550), (6530, 4349))
+    obs["groundWarnings"] = [{"kind": "HarpyLightningTisiphone", "x": x, "y": y, "age": 0.55} for x, y in centres]
+    action = HeuristicPolicy(infer_stalls=False).act(obs)
+    assert action[1] == DASH
+    worst = min(_RangedZone(centre, 330, y_scale=0.5).clearance(end, end)
+                for end in landings(hero, action) for centre in centres)
+    assert worst > 0.5
+
+
 def test_floor_needs_a_real_gain_from_inside_the_core():
     # Antigravity review of 82fb163: a step to the same distance (rounding
     # put it 1.6e-7 short) must not count as gaining distance.

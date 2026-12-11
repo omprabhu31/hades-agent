@@ -3244,7 +3244,9 @@ class HeuristicPolicy:
                                 for fraction in _LANDING_FRACTIONS]
                         others = all(zone.clearance(end, end) >= 1 for zone in threats
                                      if zone is not owner for end in ends)
-                        preferred = rank[0] >= 1, others, prefer(ends)
+                        # With no dash clear of the other zones, rank decides
+                        # (Antigravity review of 4bd4d6d).
+                        preferred = rank[0] >= 1, others, others and prefer(ends)
                     candidates.append(((*landing_key(move, rank), *preferred, *key), move))
             if candidates:
                 self.reflex_movement = self._ranged_walk = True
