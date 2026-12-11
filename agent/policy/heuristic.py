@@ -727,13 +727,6 @@ class _UnionZone:
                    for k in range(samples + 1))
 
 
-def _keep_floor(ranks):
-    """Moves whose worst clearance is not a floor breach (a _UnionZone
-    floor scores -1, handoff 093), if any; otherwise all of them."""
-    kept = {move: rank for move, rank in ranks.items() if rank[0] >= 0}
-    return kept or ranks
-
-
 def _segment_crossing(a, b, c, d):
     rx, ry = b[0] - a[0], b[1] - a[1]
     sx, sy = d[0] - c[0], d[1] - c[1]
@@ -3283,7 +3276,6 @@ class HeuristicPolicy:
                          and rank[0] >= start[0] - 0.05 and rank[1] > start[1]}
             if not clear and terrain_unknown and not guarded_escape:
                 clear = {move: rank for move in moves if (rank := walk_score(move)) is not None}
-                clear = _keep_floor(clear)
             if clear:
                 move = max(clear, key=lambda move: heading_rank(move, clear[move]))
                 if bomber is not None and len(threats) == 1:

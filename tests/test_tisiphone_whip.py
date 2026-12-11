@@ -13,7 +13,7 @@ from agent.env.actions import ATTACK, DASH, SPECIAL
 from agent.env.navigation import combat_direction
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
-from agent.policy.heuristic import _RangedZone, _UnionZone, _keep_floor
+from agent.policy.heuristic import _RangedZone, _UnionZone
 
 BOSS = (6330.0, 3969.0)
 CORE = 2 * 40 / math.sin(math.radians(10))  # the ring's dense core, as in the heuristic
@@ -320,11 +320,6 @@ def test_early_dash_does_not_trade_lightning_for_the_corridor():
     assert action[1] == DASH
     for end in landings(hero, action):
         assert all(_RangedZone(centre, 330, y_scale=0.5).clearance(end, end) >= 1 for centre in centres)
-
-
-def test_keep_floor_drops_breaches_while_a_move_keeps_the_floor():
-    assert _keep_floor({1: (-1.0, 0.9), 2: (0.2, 0.4)}) == {2: (0.2, 0.4)}
-    assert _keep_floor({1: (-1.0, 0.9), 3: (-1.0, 0.2)}) == {1: (-1.0, 0.9), 3: (-1.0, 0.2)}
 
 
 def test_floor_needs_a_real_gain_from_inside_the_core():

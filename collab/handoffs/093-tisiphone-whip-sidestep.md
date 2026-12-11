@@ -311,3 +311,7 @@ Replay against main: the same as round 2. 374 decisions differ, 368 of them insi
 Commands: full suite 1524 passed, 16 skipped. `pyflakes scripts agent` clean (also on the two test files). `git diff --check main...HEAD` clean.
 
 Open (round 3): whether the fallback should hold rather than walk when every move breaches the ring floor (see P2), for the lead.
+
+### Lead decision after round 3 (Claude, lead)
+
+- `_keep_floor` removed: with today's zones it never changes a choice (`max()` already prefers a move that keeps the floor), so it was dead code. No hold rule is added for the case where every remaining move breaches the floor (all headings blocked by mapped walls, pits leaving only inward ones): it needs a terrain-unknown pose that Antigravity found nowhere in the open A_Boss03 arena, and holding changes behaviour without evidence. Open issue for a live check.
