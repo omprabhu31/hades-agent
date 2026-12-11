@@ -494,3 +494,33 @@ def test_windup_reflex_dash_gives_way_when_it_lands_in_the_circle(side):
     action = HeuristicPolicy(infer_stalls=False).act(obs)
     assert action[1] == DASH
     assert min(lands(action, [HERO])) >= 1
+
+
+def test_in_inset_reflex_dash_still_gives_way_when_it_lands_in_the_circle():
+    # Codex review of 5d4ab22: a Numbskull lunge 170 east draws a north-west
+    # dash that stays inside the inset and improves clearance, but its 0.75
+    # landing is still in the drawn circle (0.814). North clears it.
+    x, y = HERO
+    obs = frame("HarpyLightning", boss=(x - 900, y - 300))
+    obs["enemies"].append({"id": 2, "x": x + 170, "y": y, "angle": 30.0, "los": True, "hpFrac": 1.0,
+                           "windup": {"name": "EnemyWretchSwarmerAttackCharge", "ago": 0.0}})
+    centre = (x - 240, y + 20)
+    obs["groundWarnings"] = [warning("HarpyLightning", *centre, 0.70)]
+    action = HeuristicPolicy(infer_stalls=False).act(obs)
+    assert action[1] == DASH
+    assert min(lands(action, [centre])) >= 1
+
+
+def test_plate_blocked_reflex_through_the_camera_gate():
+    # Codex P3 on 5d4ab22: the plate-blocked case with its second circle at
+    # the edge of the camera gate, so both rows reach the policy through
+    # _policy_view rather than being written into obs.
+    x, y = HERO
+    obs = add_witch(witch_frame(False), 500, 0, 180.0)
+    obs["traps"] = [{"id": 1, "name": "SpikeTrap", "x": x, "y": y - 300, "disabled": False}]
+    centres = ((x, y - 10), (x, y + CAMERA_HALF_HEIGHT))
+    obs = combat._policy_view(snapshot(obs, [warning("HarpyLightning", cx, cy, 0.70) for cx, cy in centres]))
+    assert len(obs["groundWarnings"]) == 2
+    action = HeuristicPolicy(infer_stalls=False).act(obs)
+    if action[1] == DASH:
+        assert min(lands(action, centres)) >= 1
