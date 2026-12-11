@@ -217,20 +217,6 @@ def test_ring_state_clears_once_the_last_orb_is_past_range():
     assert tuple(after) == tuple(HeuristicPolicy(infer_stalls=False).act(frame(hero, boss)))
 
 
-def test_whip_charge_dashes_when_a_walk_stays_in_the_disc():
-    # A whip opener first seen at 0.55 s is 0.1 s from combo1. From 300
-    # units a walk step ends inside the 520 disc; only a dash clears it in
-    # time.
-    boss = (6330, 3969, 290.6)
-    hero = (6330 + 300, 3969, 180)
-    policy = HeuristicPolicy(infer_stalls=False)
-    action = policy.act(frame(hero, boss, ("Fury3BeamCharge", 0.55)))
-    assert action[1] == DASH
-    dx, dy = direction(action)
-    assert math.dist((hero[0] + dx * 54, hero[1] + dy * 54), boss[:2]) < 520  # a walk would not do
-    assert math.dist((hero[0] + dx * 300, hero[1] + dy * 300), boss[:2]) >= 520
-
-
 def test_another_pose_ends_the_whip_hold():
     # After a long charge the 1.6 s whip hold is up. A different drawn
     # attack (here the lasso) means the chain is over, so the hold is dropped

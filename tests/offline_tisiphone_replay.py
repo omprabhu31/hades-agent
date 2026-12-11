@@ -1,4 +1,4 @@
-"""Replay the session 070 Tisiphone fights and the Fury rooms around them.
+"""Replay the session 070 and 071 Tisiphone fights and the Fury rooms around them.
 
 Pass the pre-change heuristic source and the main checkout directory. Only
 bridge obs and elapsed frame differences reach the policies. The hit ledger
@@ -35,6 +35,7 @@ from offline_ranged_replay import load_policy
 LOGS = (
     ("live070b", ("20261206T140111Z-heuristic-live070b",)),
     ("live070c", ("20261206T154054Z-heuristic-live070c", "20261206T154755Z-heuristic-live070d")),
+    ("live071b", ("20261207T041858Z-heuristic-live071",)),
 )
 FURIES = {"A_Boss01": "Harpy", "A_Boss02": "Harpy2", "A_Boss03": "Harpy3"}
 WINDOW_FRAMES = 20  # 1 s at the 0.050 s per bridge frame measured in handoff 084
@@ -288,6 +289,19 @@ def side_beams(frames, rows, hits, old, new):
           f"recorded, whole fight: old {fight['old']}, new {fight['new']}")
 
 
+def beam_windows(rows):
+    """Frames from each drawn Fury3BeamCharge to the end of the hold after
+    it (1.6 s, the longest, handoff 085), where handoff 093 may differ."""
+    covered, until = set(), -math.inf
+    for f in sorted(rows):
+        boss = fury(rows[f], "Harpy3")
+        if ((boss or {}).get("windup") or {}).get("name") == "Fury3BeamCharge":
+            until = f + 1.6 / FRAME_SECONDS
+        if f <= until:
+            covered.add(f)
+    return covered
+
+
 def tisiphone(label, frames, actions, old, new):
     rows = {row["f"]: row for row, _ in actions}
     hits = hit_frames(frames)
@@ -314,8 +328,11 @@ def tisiphone(label, frames, actions, old, new):
         print(f"    {weapon}: hits {counts['hits']}, window decisions {counts['decisions']}, "
               f"changed {counts['differ']}")
     side_beams(frames, rows, hits, old, new)
+    covered = beam_windows(rows)
+    differ = [f for f in old if old[f] != new[f]]
     print(f"  whole fight: old attacks {sum(map(attacks, old.values()))}, new {sum(map(attacks, new.values()))}, "
-          f"decisions that differ {sum(old[f] != new[f] for f in old)}")
+          f"decisions that differ {len(differ)} ({sum(f in covered for f in differ)} in a Fury3BeamCharge "
+          f"window or its hold, {len(covered)} decisions in those)")
 
 
 def main(baseline, checkout):

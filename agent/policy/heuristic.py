@@ -229,6 +229,25 @@ _TISIPHONE_WHIP_FROM = 0.50  # a charge sampled this late may still be combo1
 # can fall between decisions. After a sampled combo2 charge, combo3 is next.
 _TISIPHONE_WHIP_HOLD = 1.6
 _TISIPHONE_COMBO2_HOLD = 0.8
+# The whip does not swing in place (handoff 092). Combo1 and combo2 are a box
+# attached to her, 460 forward and 210 to either side at the far end
+# (HarpyWhipCombo1), carried 410 to 610 units along her facing in the 0.4 s
+# after the charge. She neither moves nor turns during the charge, so the
+# slash covers a corridor along the facing she shows: 230 to either side (210
+# plus the hero) and 1100 long (the box plus the lunge). Backing straight out
+# keeps the hero in it. The disc round her stays, so a step that leaves the
+# corridor still gains distance (the ring core, if the charge is the ring).
+_TISIPHONE_WHIP_SIDE = 230.0
+_TISIPHONE_WHIP_REACH = 1100.0
+_TISIPHONE_WHIP_BACK = -40.0  # the box starts at her: only the hero's footprint behind
+_TISIPHONE_WHIP_LUNGE = 0.5  # keep the corridor this long after the charge (0.4 s lunge plus a frame)
+# Combo2 re-aims at the hero on a 1-2 frame charge, lunges again along the new
+# facing, and combo3's 450-radius burst follows about 0.55 s after that
+# charge where the lunge ended (up to 610 along). A charge this soon after a
+# long one is combo2: combo3 and its 1.5 s recovery come before any new attack.
+_TISIPHONE_COMBO2_WITHIN = 1.3
+_TISIPHONE_COMBO2_LUNGE = 610.0
+_TISIPHONE_BURST = 470.0  # combo3 DamageRadius 450 plus the hero
 # HarpySlowBeam360 (EnemyWeapons.sjson, WeaponData.lua): 3 ticks 0.9 s
 # apart; each fires 36 HarpySlowBeam orbs 0.025 s apart and 10 degrees apart
 # from her position, speed 475, range 2000. She is rooted while firing. The
@@ -560,6 +579,168 @@ class _RangedZone:
         return result
 
 
+_UNION_TIE_WEIGHT = 0.2
+_UNION_TIE_REACH = 1100.0
+
+
+class _UnionZone:
+    """A union of discs and rectangles, scored by the walk out of it.
+
+    Inside, clearance is 1 minus the distance to the nearest point outside
+    every shape, over `margin`; outside, 1 plus the distance to the union.
+    With one disc of radius `margin` this is the disc's own clearance, so
+    adding shapes to that disc only steers the heading towards the nearest
+    way out of all of them (Tisiphone's whip, handoff 093).
+    """
+
+    def __init__(self, margin, discs=(), rects=(), floor=None):
+        # discs: (centre, radius); rects: (origin, forward unit, back, front, half-width)
+        # floor: (centre, radius): a point nearer the centre than this is
+        # worse than any other, so no step ends there (the ring core).
+        self.margin = margin
+        self.floor = floor
+        self.discs = tuple(discs)
+        self.rects = tuple((origin, forward, (-forward[1], forward[0]), back, front, half)
+                           for origin, forward, back, front, half in rects)
+        # Union corners do not depend on the point: rectangle corners and the
+        # crossings of shape boundaries, kept if no shape covers them.
+        corners = []
+        edges = [edge for rect in self.rects for edge in self._edges(rect)]
+        for origin, forward, normal, back, front, half in self.rects:
+            for along in (back, front):
+                for side in (-half, half):
+                    corners.append(self._point(origin, forward, normal, along, side))
+        for a, b in edges:
+            for centre, radius in self.discs:
+                corners.extend(_circle_segment_crossings(centre, radius, a, b))
+        for i, (a, b) in enumerate(edges):
+            for c, d in edges[i + 1:]:
+                crossing = _segment_crossing(a, b, c, d)
+                if crossing is not None:
+                    corners.append(crossing)
+        for i, (c1, r1) in enumerate(self.discs):
+            for c2, r2 in self.discs[i + 1:]:
+                corners.extend(_circle_crossings(c1, r1, c2, r2))
+        self._corners = tuple(point for point in corners if not self._covered(point))
+
+    @staticmethod
+    def _point(origin, forward, normal, along, side):
+        return (origin[0] + forward[0] * along + normal[0] * side,
+                origin[1] + forward[1] * along + normal[1] * side)
+
+    def _edges(self, rect):
+        origin, forward, normal, back, front, half = rect
+        a, b, c, d = (self._point(origin, forward, normal, along, side)
+                      for along, side in ((back, -half), (front, -half), (front, half), (back, half)))
+        return (a, b), (b, c), (c, d), (d, a)
+
+    @staticmethod
+    def _local(rect, point):
+        origin, forward, normal = rect[:3]
+        dx, dy = point[0] - origin[0], point[1] - origin[1]
+        return dx * forward[0] + dy * forward[1], dx * normal[0] + dy * normal[1]
+
+    def _covered(self, point, tolerance=1e-6):
+        """Strictly inside some shape."""
+        for centre, radius in self.discs:
+            if math.dist(point, centre) < radius - tolerance:
+                return True
+        for rect in self.rects:
+            along, side = self._local(rect, point)
+            back, front, half = rect[3:]
+            if back + tolerance < along < front - tolerance and abs(side) < half - tolerance:
+                return True
+        return False
+
+    def _outside(self, point):
+        """Distance to the union from a point not covered by it."""
+        best = math.inf
+        for centre, radius in self.discs:
+            best = min(best, math.dist(point, centre) - radius)
+        for rect in self.rects:
+            along, side = self._local(rect, point)
+            back, front, half = rect[3:]
+            best = min(best, math.hypot(max(back - along, 0.0, along - front), max(abs(side) - half, 0.0)))
+        return max(0.0, best)
+
+    def _depth(self, point):
+        """Distance from a covered point to the nearest point outside the union."""
+        candidates = list(self._corners)
+        for centre, radius in self.discs:
+            dx, dy = point[0] - centre[0], point[1] - centre[1]
+            length = math.hypot(dx, dy)
+            if length > 1e-9:
+                candidates.append((centre[0] + dx / length * radius, centre[1] + dy / length * radius))
+            else:
+                candidates.extend((centre[0] + math.cos(k * math.pi / 8) * radius,
+                                   centre[1] + math.sin(k * math.pi / 8) * radius) for k in range(16))
+        for rect in self.rects:
+            for a, b in self._edges(rect):
+                vx, vy = b[0] - a[0], b[1] - a[1]
+                t = ((point[0] - a[0]) * vx + (point[1] - a[1]) * vy) / (vx * vx + vy * vy)
+                if 0.0 < t < 1.0:
+                    candidates.append((a[0] + vx * t, a[1] + vy * t))
+        return min((math.dist(point, q) for q in candidates if not self._covered(q)), default=0.0)
+
+    def _point_clearance(self, point):
+        if self.floor is not None and math.dist(point, self.floor[0]) < self.floor[1] - 1e-6:
+            return -1.0
+        if self._covered(point):
+            # With a rectangle in the union, of two points equally deep the
+            # one farther from the first disc's centre (her) ranks higher:
+            # the eight walk headings often tie, and the tie-break that
+            # follows leans towards the target. A disc alone is unchanged.
+            depth = self._depth(point)
+            if self.discs and self.rects:
+                far = min(math.dist(point, self.discs[0][0]), _UNION_TIE_REACH) / _UNION_TIE_REACH
+                depth *= 1.0 - _UNION_TIE_WEIGHT * far
+            return 1.0 - depth / self.margin
+        return 1.0 + self._outside(point) / self.margin
+
+    def clearance(self, start, end):
+        """Minimum clearance along a step, sampled every _SIDE_BEAM_SAMPLE units."""
+        samples = max(1, math.ceil(math.dist(start, end) / _SIDE_BEAM_SAMPLE))
+        return min(self._point_clearance((start[0] + (end[0] - start[0]) * k / samples,
+                                          start[1] + (end[1] - start[1]) * k / samples))
+                   for k in range(samples + 1))
+
+
+def _segment_crossing(a, b, c, d):
+    rx, ry = b[0] - a[0], b[1] - a[1]
+    sx, sy = d[0] - c[0], d[1] - c[1]
+    cross = rx * sy - ry * sx
+    if abs(cross) < 1e-12:
+        return None
+    qx, qy = c[0] - a[0], c[1] - a[1]
+    t, u = (qx * sy - qy * sx) / cross, (qx * ry - qy * rx) / cross
+    if 0.0 <= t <= 1.0 and 0.0 <= u <= 1.0:
+        return a[0] + rx * t, a[1] + ry * t
+    return None
+
+
+def _circle_segment_crossings(centre, radius, a, b):
+    vx, vy = b[0] - a[0], b[1] - a[1]
+    fx, fy = a[0] - centre[0], a[1] - centre[1]
+    qa, qb, qc = vx * vx + vy * vy, 2 * (fx * vx + fy * vy), fx * fx + fy * fy - radius * radius
+    disc = qb * qb - 4 * qa * qc
+    if qa < 1e-12 or disc < 0:
+        return []
+    root = math.sqrt(disc)
+    return [(a[0] + vx * t, a[1] + vy * t) for t in ((-qb - root) / (2 * qa), (-qb + root) / (2 * qa))
+            if 0.0 <= t <= 1.0]
+
+
+def _circle_crossings(c1, r1, c2, r2):
+    d = math.dist(c1, c2)
+    if d < 1e-9 or d > r1 + r2 or d < abs(r1 - r2):
+        return []
+    a = (r1 * r1 - r2 * r2 + d * d) / (2 * d)
+    h = math.sqrt(max(0.0, r1 * r1 - a * a))
+    ux, uy = (c2[0] - c1[0]) / d, (c2[1] - c1[1]) / d
+    mx, my = c1[0] + ux * a, c1[1] + uy * a
+    return [(mx - uy * h, my + ux * h), (mx + uy * h, my - ux * h)]
+
+
 @dataclass
 class _TimedRangedZone:
     zone: _RangedZone
@@ -866,6 +1047,9 @@ class HeuristicPolicy:
         self._tisiphone_pose: tuple | None = None  # (last age, game time, origin, facing)
         self._tisiphone_ring: tuple | None = None  # (origin, facing in radians, first orb time)
         self._tisiphone_whip_until = 0.0
+        # (combo2?, origin, forward unit, corridor until) of the latest whip charge
+        self._tisiphone_whip: tuple | None = None
+        self._tisiphone_combo1_end: float | None = None  # when the last long charge ended
         self._tisiphone_lunge: tuple | None = None  # (origin, facing in radians, release time)
         self._tisiphone_lunge_low: tuple | None = None  # nearest each tick can have fired from
         self._tisiphone_exposed = False
@@ -1784,6 +1968,7 @@ class HeuristicPolicy:
             self._tisiphone_pose = self._tisiphone_ring = None
             self._tisiphone_lunge = self._tisiphone_lunge_low = None
             self._tisiphone_whip_until = 0.0
+            self._tisiphone_whip = self._tisiphone_combo1_end = None
         if position is None or self._tisiphone_source is None:
             return [], False
         if boss is not None:
@@ -1795,28 +1980,68 @@ class HeuristicPolicy:
         windup = (boss or {}).get("windup") or {}
         pose = windup.get("name")
         threats, urgent = [], []
+        low, high = _TISIPHONE_RING_AGES
         if pose == _TISIPHONE_CHARGE:
             # Either attack may follow: get off her while it is drawn.
             age = windup.get("ago") or 0.0
             self._tisiphone_pose = age, now, origin, boss.get("angle")
             self._tisiphone_whip_until = 0.0
+            combo2 = (self._tisiphone_combo1_end is not None and age < low
+                      and now - self._tisiphone_combo1_end <= _TISIPHONE_COMBO2_WITHIN)
+            if boss.get("angle") is not None:
+                # Her facing during the charge is the lunge line (she does not
+                # turn while it is drawn; combo2 has turned before it shows).
+                axis = math.radians(boss["angle"])
+                self._tisiphone_whip = combo2, origin, (math.cos(axis), -math.sin(axis)), math.inf
+            elif self._tisiphone_whip is not None and self._tisiphone_whip[0] != combo2:
+                self._tisiphone_whip = None
         elif self._tisiphone_pose is not None and boss is not None:
             last, seen, at, facing = self._tisiphone_pose
             self._tisiphone_pose = None
-            low, high = _TISIPHONE_RING_AGES
             if low <= last <= high and facing is not None:
                 start = seen + max(0.0, _TISIPHONE_RING_CHARGE - last)
                 self._tisiphone_ring = at, math.radians(facing), start
+            whip = self._tisiphone_whip
             if last >= _TISIPHONE_WHIP_FROM:
                 self._tisiphone_whip_until = now + _TISIPHONE_WHIP_HOLD
+                self._tisiphone_combo1_end = now
+                if whip is not None and not whip[0]:
+                    self._tisiphone_whip = (*whip[:3], now + _TISIPHONE_WHIP_LUNGE)
             elif last < low:
                 self._tisiphone_whip_until = now + _TISIPHONE_COMBO2_HOLD
+                if whip is not None and whip[0]:
+                    self._tisiphone_whip = (*whip[:3], self._tisiphone_whip_until)
+                else:
+                    self._tisiphone_whip = None
+            else:
+                self._tisiphone_whip = None  # the ring: its orbs are scored below
         if pose and pose != _TISIPHONE_CHARGE:
             self._tisiphone_whip_until = 0.0  # another attack: the chain is over
+            self._tisiphone_whip = self._tisiphone_combo1_end = None
+        if self._tisiphone_combo1_end is not None and now - self._tisiphone_combo1_end > _TISIPHONE_WHIP_HOLD:
+            self._tisiphone_combo1_end = None
         if pose == _TISIPHONE_CHARGE or now < self._tisiphone_whip_until:
-            disc = _RangedZone(origin, _TISIPHONE_WHIP_RADIUS)
+            whip = self._tisiphone_whip
+            if whip is not None and now >= whip[3]:
+                whip = self._tisiphone_whip = None
+            floor = None
+            if (pose == _TISIPHONE_CHARGE and not (whip is not None and whip[0])
+                    and (windup.get("ago") or 0.0) <= high):
+                # Still possibly the ring: no step may end nearer her than
+                # the hero is now, nor inside the ring's core from outside it.
+                floor = origin, min(math.dist(position, origin), _TISIPHONE_RING_DENSE)
+            disc = self._tisiphone_whip_zone(origin, whip, floor)
             threats.append(disc)
-            urgent.append(disc)
+            # The dash is kept for combo2 (handoff 093): any other charge
+            # (combo1 or the ring) and the hold after a long one are walked.
+            # A short charge that did not follow a long one keeps the dash,
+            # as before.
+            if pose == _TISIPHONE_CHARGE:
+                dash = whip is not None and whip[0]
+            else:
+                dash = whip is not None and whip[0] or self._tisiphone_combo1_end is None
+            if dash:
+                urgent.append(disc)
         if self._tisiphone_ring is not None:
             lanes = self._tisiphone_ring_lanes(position, now)
             if lanes is None:
@@ -1834,6 +2059,23 @@ class HeuristicPolicy:
         urgent.extend(lunge_urgent)
         self._tisiphone_exposed = any(zone.clearance(position, position) < 1 for zone in threats)
         return threats, any(zone.clearance(position, position) < 1 for zone in urgent)
+
+    @staticmethod
+    def _tisiphone_whip_zone(origin, whip, floor=None):
+        """The disc round her, plus the slash corridor along the whip's
+        facing and, for combo2, the 450 burst anywhere along its lunge.
+        `floor` keeps steps out of the ring core (see _UnionZone)."""
+        discs, rects = [(origin, _TISIPHONE_WHIP_RADIUS)], []
+        if whip is not None:
+            combo2, at, forward, _ = whip
+            rects.append((at, forward, _TISIPHONE_WHIP_BACK, _TISIPHONE_WHIP_REACH, _TISIPHONE_WHIP_SIDE))
+            if combo2:
+                end = at[0] + forward[0] * _TISIPHONE_COMBO2_LUNGE, at[1] + forward[1] * _TISIPHONE_COMBO2_LUNGE
+                discs += [(at, _TISIPHONE_BURST), (end, _TISIPHONE_BURST)]
+                rects.append((at, forward, 0.0, _TISIPHONE_COMBO2_LUNGE, _TISIPHONE_BURST))
+        if len(discs) == 1 and not rects and floor is None:
+            return _RangedZone(origin, _TISIPHONE_WHIP_RADIUS)
+        return _UnionZone(_TISIPHONE_WHIP_RADIUS, discs, rects, floor)
 
     def _tisiphone_lunge_threats(self, boss, pose, windup, position, now):
         """The lunge box and the strip the side-beam walls sweep, rebuilt from

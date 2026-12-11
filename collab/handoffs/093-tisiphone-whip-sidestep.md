@@ -27,4 +27,108 @@ Cut the whip combo damage against Tisiphone (519 raw on 55 hits in sessions 070 
 - `HADES_TEST_RUNTIME=<main checkout>/runtime conda run -n hades python -m pytest -q -p no:cacheprovider tests`, `pyflakes scripts agent`, `git diff --check main...HEAD` clean. Mutation-check the new tests.
 
 ## Report
-(owner fills in: changes, verification with counts, counterfactual tables, open issues, disagreements)
+
+Claude subagent (Opus 5.5), 2026-12-11, taking over from Codex. Branch `fix/093-tisiphone-whip` from main at 7c5027a. No game launch, no saves, no mod change.
+
+### Changes
+
+- `agent/policy/heuristic.py`
+  - New `_UnionZone`: a union of discs and rectangles. Inside it, clearance is 1 minus the distance to the nearest point outside every shape, over the margin; outside it, 1 plus the distance to the union. A union of one disc scores exactly as the old 520 disc. Union corners are worked out once per zone, and a step is sampled every 10 units.
+  - Long `Fury3BeamCharge` (and any charge not identified as combo2): the zone is the 520 disc plus the slash corridor along the facing she shows (230 to either side, -40 to 1100 along). The nearest way out is then off her line and outside the disc, so the walk gains side and distance together. Of two equally deep points, the one farther from her ranks higher (weight 0.2), because the next tie-break leans towards the target. The zone is not urgent, so it never releases the dash.
+  - Ring guard: while the charge age is at most 0.52 s, the zone has a floor at `min(hero distance, 460.7)`. Any point nearer her than that scores -1, so no step ends nearer her than the hero already is, or inside the core from outside it.
+  - After a charge last sampled at 0.50 s or later, the corridor is kept for 0.5 s (her lunge), then the old disc. The 1.6 s hold is no longer urgent, which keeps the dash for combo2. A charge last sampled between 0.35 and 0.52 s drops the corridor; the ring logic is unchanged.
+  - Combo2: a `Fury3BeamCharge` aged under 0.35 s and within 1.3 s of the end of a long charge. Its zone adds the 470 burst along a 610 lunge on the new facing (two end discs and a rectangle). It is urgent, so `escape_dash` takes the dash landing deepest out of the union, which is off the new line, if the dash is ready. Otherwise the hero walks. The zone is kept through the 0.8 s hold, so he keeps walking off the line until combo3.
+  - The state is reset with the room or the Tisiphone id, and dropped when another pose is drawn.
+- `tests/test_tisiphone_whip.py` (new, 29 tests): the union's scoring (equal to the disc for one disc; the exit at the disc and corridor corner; crossing caught along a step). The long charge walks off her line and gains distance from the first sample, at ages 0.03 and 0.3, without dashing (5 facings). The ring-core rule at ages 0.03 to 0.5 from 7 distances by 3 sides, and from 461, 465 and 480 at -60 to 60 degrees off 5 facings, including the lead's 461 units, 10 degrees off 45. A late long charge walks. The corridor is left without closing in once the ring is ruled out, and is kept through her lunge. The short charge dashes off the new facing, or walks while the dash recharges. The combo3 window keeps the hero leaving the lunge line, ending more than 470 from it. A charge 1.6 s after combo1 is not combo2. Megaera and Alecto are unaffected.
+- `tests/test_tisiphone.py`: removed `test_whip_charge_dashes_when_a_walk_stays_in_the_disc`. It asserted a dash at age 0.55, which this brief withdraws; `test_long_charge_late_walks_to_keep_the_dash` replaces it.
+- `tests/offline_tisiphone_replay.py`: adds session 071 (`live071b`, run `20261207T041858Z-heuristic-live071`). The whole-fight line now also counts the differing decisions that fall within a `Fury3BeamCharge` or the 1.6 s after it.
+- `docs/knowledge/enemies_bosses.md`: a "What the heuristic does (093)" note after the 092 paragraph.
+
+### Counterfactual method
+
+A scratch script outside the repo, using the frames and matched decisions of the five A_Boss03 fights in `live070b`, `live070c` and `live071b`. For each recorded whip hit (from the first decision of its long charge to the hit frame) and each ring-length charge (from its first decision to 4 s after it), the policy is first warmed on recorded obs. It then runs closed loop: each obs gets the simulated hero position, and the hero moves by the policy's own decision (walk 540 a second, dash 300 over 0.2 s). Walls are not simulated. The policy still refuses mapped walls and headings that its stall inference marks as failed. Tisiphone keeps her recorded path. For combo2 and combo3, her recorded path and facing after the short charge are rotated about her position by the change in the hero's bearing 2 frames before that charge, because combo2 re-aims at him. A hit is cleared if the hero (padded by 20) is outside the `HarpyWhipCombo1` trapezoid (`EnemyProjectiles.sjson`: -10 to 460 along, half-width 60 to 210) on her recorded position, on every frame from the end of the charge to the hit, or more than 470 from her for combo3. As a check of the box model, 50 of the 55 recorded hero positions fall inside it (4 combo1 and 1 combo2 do not). "Old" is main at 7c5027a run in the same loop.
+
+### Table 1: whip hits cleared (55 hits, 519 raw)
+
+| Stage | Hits | Raw | Recorded hero in modelled box | Old sim: hits (raw) cleared | New sim: hits (raw) cleared | Early-dash variant: hits (raw) cleared |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Combo1 | 22 | 211 | 18 | 6 (60) | 4 (40) | 12 (117) |
+| Combo2 | 25 | 229 | 24 | 5 (50) | 12 (114) | 13 (121) |
+| Combo3 | 8 | 79 | 8 | 1 (11) | 3 (33) | 3 (33) |
+| All | 55 | 519 | 50 | 12 (121) | 19 (187) | 28 (271) |
+
+| Fight | Hits | Old cleared | New cleared |
+| --- | ---: | ---: | ---: |
+| 070b ep40 | 7 | 6 | 6 |
+| 070d ep17 | 7 | 3 | 5 |
+| 071 ep57 | 12 | 1 | 2 |
+| 071 ep83 | 13 | 2 | 4 |
+| 071 ep143 | 16 | 0 | 2 |
+
+The early-dash variant is an earlier draft and is not what is committed. A non-combo2 charge could spend the dash while `age + 8 decisions` was at most 1.05 s, so the dash would be ready again before combo2. The lead's review sent it back (see Disagreements).
+
+Why combo1 barely improves: in the traced cases (071 ep57 10.65 s, 071 ep83 8.2 s and 92.1 s) the hero stood between her and a wall or obstacle. Up to five of the eight headings were mapped as walled or marked failed by the recorded stalls, so the hero zig-zagged or held. Where he is free, an eight-heading walk off her line gains only about 24 units of side a decision on the diagonal, and 54 on a pure sideways heading, which the depth score takes only once the corner is near. That is 150 to 300 units by the end of the charge, against 230 needed.
+
+### Table 2: ring-length charges (21)
+
+"Core-rule breaches" counts decisions, while the charge age is at most 0.52 s, that end inside the 460.7 core from outside it, or nearer her from inside it. The nearest rebuilt orb is the hero's minimum distance to any orb rebuilt from the charge pose (as the heuristic rebuilds them) up to 4 s after the charge; contact is under 40. The recorded-orb contact uses the logging-only shot ledger, offline only.
+
+| Fight | Charge s | Start dist | Old: dist at ring start | Old dashed | Old nearest rebuilt orb | New: dist at ring start | New core-rule breaches | New nearest rebuilt orb | Recorded-orb contact old/new |
+| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | --- |
+| 070b ep40 | 6.45 | 560 | 560 | no | 44 | 521 | 0 | 28 | 0/0 |
+| 070b ep40 | 27.65 | 195 | 492 | yes | 50 | 402 | 0 | 43 | 0/1 |
+| 070b ep40 | 64.4 | 504 | 600 | yes | 49 | 621 | 0 | 34 | 1/0 |
+| 071 ep57 | 13.35 | 155 | 493 | yes | 46 | 352 | 0 | 50 | 0/0 |
+| 071 ep57 | 26.9 | 95 | 407 | yes | 46 | 303 | 0 | 42 | 0/0 |
+| 071 ep57 | 48.55 | 118 | 452 | yes | 56 | 337 | 0 | 45 | 0/0 |
+| 071 ep57 | 57.35 | 551 | 551 | no | 36 | 511 | 0 | 49 | 0/0 |
+| 071 ep57 | 83.65 | 92 | 286 | yes | 43 | 116 | 0 | 46 | 0/0 |
+| 071 ep57 | 92.3 | 118 | 417 | yes | 39 | 322 | 0 | 45 | 0/0 |
+| 071 ep57 | 101.3 | 702 | 557 | no | 48 | 806 | 0 | 48 | 0/0 |
+| 071 ep57 | 110.1 | 348 | 549 | yes | 43 | 452 | 0 | 49 | 0/0 |
+| 071 ep83 | 10.85 | 464 | 557 | yes | 51 | 522 | 0 | 48 | 0/0 |
+| 071 ep83 | 19.5 | 438 | 563 | yes | 44 | 548 | 0 | 38 | 0/0 |
+| 071 ep83 | 33.25 | 388 | 538 | yes | 49 | 535 | 0 | 44 | 0/0 |
+| 071 ep83 | 60.0 | 106 | 408 | yes | 47 | 313 | 0 | 47 | 0/0 |
+| 071 ep83 | 85.6 | 99 | 436 | yes | 53 | 325 | 0 | 58 | 0/0 |
+| 071 ep83 | 95.15 | 828 | 618 | no | 41 | 622 | 0 | 33 | 0/0 |
+| 071 ep83 | 105.6 | 642 | 544 | no | 46 | 569 | 0 | 52 | 0/0 |
+| 071 ep143 | 89.8 | 136 | 445 | yes | 46 | 349 | 0 | 29 | 0/0 |
+| 071 ep143 | 105.8 | 457 | 540 | yes | 18 | 605 | 0 | 37 | 0/0 |
+| 071 ep143 | 135.9 | 213 | 545 | yes | 45 | 434 | 0 | 47 | 0/0 |
+
+Totals: core-rule breaches, old 1 (071 ep57 83.65 s), new 0. In the core at the ring's start: old 7, new 11 (the early-dash variant: 7). Rebuilt-orb contact: old 3, new 6 (variant 4). Recorded-orb contact: old 1, new 1 (variant 0). The 085 policy dashed during 16 of the 21 ring-length charges, which is how it left the core; the brief's no-dash rule gives that up. In the one case traced after the charge (071 ep143 135.9 s in the variant), the hero dashed back to 383 units 1.8 s after the charge. That was the existing ring-lane dodge, which this change does not touch.
+
+### Replay against main (`tests/offline_tisiphone_replay.py`, baseline main at 7c5027a)
+
+| Fight | Decisions | Differ | Within a charge or its 1.6 s hold | Outside |
+| --- | ---: | ---: | ---: | ---: |
+| live070b A_Boss03 | 616 | 56 | 55 | 1 |
+| live070c A_Boss03 | 226 | 30 | 30 | 0 |
+| live071b A_Boss03 fight 0 | 1126 | 130 | 116 | 14 |
+| live071b A_Boss03 fight 1 | 1115 | 123 | 123 | 0 |
+| live071b A_Boss03 fight 2 | 1445 | 106 | 102 | 4 |
+| A_Boss01 and A_Boss02 (13 fights, 8113 decisions) | | 0 | | |
+
+On every one of the 19 decisions outside, the two policies carry a different dash cooldown (17) or a different set of stall-inferred failed headings (15), and on none is neither different. Both come from a decision inside a window. Most of the 14 in 071 fight 0 fall during the orb flight of the ring charged at 57.35 s, 2 to 4 s after it. Attacks are unchanged in every fight (31, 15, 25, 28, 69 for both).
+
+### Commands
+
+- `HADES_TEST_RUNTIME=<main checkout>/runtime conda run -n hades python -B -m pytest -q -p no:cacheprovider tests`: 1507 passed, 16 skipped.
+- `conda run -n hades python -m pyflakes scripts agent`: clean (also on the two test files).
+- `git diff --check main...HEAD`: clean.
+- `conda run -n hades python -B tests/offline_tisiphone_replay.py <main heuristic.py> <main checkout>`: the table above.
+- Mutation check: 13 mutations of `heuristic.py`, each run against `tests/test_tisiphone_whip.py` and `tests/test_tisiphone.py`. All 13 were caught: corridor removed, burst removed, combo2 not urgent, long charge urgent, floor removed, floor at the core only, tie-break weight 0, combo2 at any time, no room reset, no union corners, step endpoints only, hold urgent, and no corridor through her lunge. `__pycache__` was deleted afterwards.
+
+### Open issues
+
+- Combo1 is the weak part: 4 of 22 cleared in the simulation, against 6 for main. The walk alone cannot get 230 off her line in the cramped parts of A_Boss03. Options: let the long charge dash early (the variant, 12 of 22, ready again before combo2), or score the heading with the terrain in view.
+- The ring core at the ring's start: 11 against 7, for the same reason (no early dash).
+- The simulation ignores walls for the hero's own motion, does not re-simulate her AI beyond the combo2 re-aim rotation, and its box model contains 50 of the 55 recorded hit positions. Its numbers are evidence for comparing the policies, not predictions.
+- The combo2 short pose was on a decision frame for 31 of the 33 combo2 and combo3 hits. When it is missed, the long-charge hold (disc only, not urgent) applies and the dash is not used.
+- A live check at speed 1.0 is needed before this counts.
+
+### Disagreements with the brief
+
+- My first draft let any non-combo2 charge dash while the dash would be ready again by 1.05 s after the charge started, which is the earliest combo2 charge. That version cleared 28 hits (271 raw) against 19 (187 raw) for the committed one, with the ring core at the start 7 against 11. The lead's review held to decision 1 (no dash on the long charge), and the committed code follows it. I recommend the lead reconsiders it with these numbers.
+- The brief's "no decision ends inside the 460 core" cannot hold for a hero who starts inside it. The rule implemented and tested: inside the core, every step gains distance; from outside it, no step ends in it; until the age is past 0.52 s.
