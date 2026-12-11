@@ -1,6 +1,6 @@
 # 093: Tisiphone whip combo, step off her facing
 Status: OPEN
-Owner: Codex (implementation)
+Owner: Claude subagent (implementation; Codex out of usage until 01:54)
 
 ## Goal
 Cut the whip combo damage against Tisiphone (519 raw on 55 hits in sessions 070 and 071) by moving the hero off her lunge line during `Fury3BeamCharge`, without walking into the orb ring that the same pose can start.
