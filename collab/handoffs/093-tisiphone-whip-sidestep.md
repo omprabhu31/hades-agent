@@ -1,5 +1,5 @@
 # 093: Tisiphone whip combo, step off her facing
-Status: OPEN
+Status: DONE (merged 2026-12-11; needs a live check at speed 1.0)
 Owner: Claude subagent (implementation; Codex out of usage until 01:54)
 
 ## Goal
