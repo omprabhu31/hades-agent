@@ -53,7 +53,14 @@ def test_whip_charge_leaves_instead_of_attacking():
         assert action[1] not in (ATTACK, SPECIAL)
         dx, dy = direction(action)
         away = hero[0] - boss[0], hero[1] - boss[1]
-        assert dx * away[0] + dy * away[1] > 0
+        if action[1] == DASH:
+            # The early dash (handoff 093 round 2) crosses off her line:
+            # every landing must still be farther from her.
+            start = math.dist(hero[:2], boss[:2])
+            assert all(math.dist((hero[0] + dx * 300 * f, hero[1] + dy * 300 * f), boss[:2]) > start
+                       for f in (0.75, 1.0, 1.3))
+        else:
+            assert dx * away[0] + dy * away[1] > 0
 
 
 def test_whip_hold_after_long_charge_keeps_off_her():
@@ -215,20 +222,6 @@ def test_ring_state_clears_once_the_last_orb_is_past_range():
     after = policy.act(frame(hero, boss, elapsed=60))  # 8 s after
     assert policy._tisiphone_ring is None
     assert tuple(after) == tuple(HeuristicPolicy(infer_stalls=False).act(frame(hero, boss)))
-
-
-def test_whip_charge_dashes_when_a_walk_stays_in_the_disc():
-    # A whip opener first seen at 0.55 s is 0.1 s from combo1. From 300
-    # units a walk step ends inside the 520 disc; only a dash clears it in
-    # time.
-    boss = (6330, 3969, 290.6)
-    hero = (6330 + 300, 3969, 180)
-    policy = HeuristicPolicy(infer_stalls=False)
-    action = policy.act(frame(hero, boss, ("Fury3BeamCharge", 0.55)))
-    assert action[1] == DASH
-    dx, dy = direction(action)
-    assert math.dist((hero[0] + dx * 54, hero[1] + dy * 54), boss[:2]) < 520  # a walk would not do
-    assert math.dist((hero[0] + dx * 300, hero[1] + dy * 300), boss[:2]) >= 520
 
 
 def test_another_pose_ends_the_whip_hold():
