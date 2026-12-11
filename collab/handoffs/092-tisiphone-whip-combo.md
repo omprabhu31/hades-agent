@@ -1,5 +1,5 @@
 # 092: Tisiphone whip combo damage, analysis first
-Status: OPEN
+Status: DONE (analysis merged 2026-12-11; implementation in 093)
 Owner: Grok (analysis)
 
 ## Goal
