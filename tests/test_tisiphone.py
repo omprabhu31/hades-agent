@@ -53,7 +53,14 @@ def test_whip_charge_leaves_instead_of_attacking():
         assert action[1] not in (ATTACK, SPECIAL)
         dx, dy = direction(action)
         away = hero[0] - boss[0], hero[1] - boss[1]
-        assert dx * away[0] + dy * away[1] > 0
+        if action[1] == DASH:
+            # The early dash (handoff 093 round 2) crosses off her line:
+            # every landing must still be farther from her.
+            start = math.dist(hero[:2], boss[:2])
+            assert all(math.dist((hero[0] + dx * 300 * f, hero[1] + dy * 300 * f), boss[:2]) > start
+                       for f in (0.75, 1.0, 1.3))
+        else:
+            assert dx * away[0] + dy * away[1] > 0
 
 
 def test_whip_hold_after_long_charge_keeps_off_her():

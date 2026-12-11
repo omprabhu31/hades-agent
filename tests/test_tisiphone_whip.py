@@ -88,17 +88,54 @@ def test_corridor_exit_is_off_her_line_and_outside_the_disc():
 
 
 @pytest.mark.parametrize("facing", (0.0, 37.0, 45.0, 174.1, 290.6))
-@pytest.mark.parametrize("age", (0.03, 0.3))
-def test_long_charge_first_walk_gains_side_and_distance(facing, age):
-    # From the first sample of a charge the hero walks off her line and
-    # still gains distance from her. He does not dash: the dash is kept
-    # for combo2's short charge.
+def test_long_charge_first_walk_gains_side_and_distance(facing):
+    # A charge first seen at 0.3 s is past the early-dash cutoff: from the
+    # first sample he walks off her line and still gains distance from her.
     hero = at(facing, 200)
-    action = HeuristicPolicy(infer_stalls=False).act(frame(hero, facing, age))
+    action = HeuristicPolicy(infer_stalls=False).act(frame(hero, facing, 0.3))
     assert action[1] not in (ATTACK, SPECIAL, DASH)
     end = step(hero, action)
     assert abs(local(end, facing)[1]) > 15
     assert math.dist(end, BOSS) > math.dist(hero, BOSS) + 15
+
+
+def landings(hero, action):
+    """The dash landings the policy checks: 0.75, 1.0 and 1.3 of 300."""
+    dx, dy = combat_direction(action[0] - 1)
+    return [(hero[0] + dx * 300 * f, hero[1] + dy * 300 * f) for f in (0.75, 1.0, 1.3)]
+
+
+def outside_corridor(point, facing):
+    along, side = local(point, facing)
+    return abs(side) >= 230 or not -40 <= along <= 1100
+
+
+@pytest.mark.parametrize("facing", (0.0, 37.0, 45.0, 174.1, 290.6))
+@pytest.mark.parametrize("side", (0.0, 60.0, -100.0))
+def test_long_charge_early_dash_keeps_the_ring_guard_and_leaves_the_corridor(facing, side):
+    # First seen at 0.03 s the dash recovers before combo2's charge (1.0 s
+    # after the long one's, at the earliest), so it is spent. Every landing
+    # gains distance from her (he starts inside the core) and, where any
+    # heading's landings all leave the slash corridor, the chosen one's do.
+    hero = at(facing, 200, side)
+    action = HeuristicPolicy(infer_stalls=False).act(frame(hero, facing, 0.03))
+    assert action[1] == DASH
+    ends = landings(hero, action)
+    assert all(math.dist(end, BOSS) > math.dist(hero, BOSS) for end in ends)
+    reachable = any(all(outside_corridor(end, facing) for end in landings(hero, (move, DASH)))
+                    for move in range(1, 9))
+    if reachable:
+        assert all(outside_corridor(end, facing) for end in ends)
+
+
+@pytest.mark.parametrize("age", (0.21, 0.25))
+def test_long_charge_dash_cutoff(age):
+    # Past 1.0 - 8 x 0.1 s the dash would not recover in time: he walks.
+    facing = 0.0
+    hero = at(facing, 200, 60)
+    action = HeuristicPolicy(infer_stalls=False).act(frame(hero, facing, age))
+    assert action[1] != DASH
+    assert HeuristicPolicy(infer_stalls=False).act(frame(hero, facing, 0.19))[1] == DASH
 
 
 def test_long_charge_late_walks_to_keep_the_dash():
@@ -125,21 +162,24 @@ def _starts(facing):
 
 @pytest.mark.parametrize("facing", (0.0, 37.0, 45.0, 174.1, 290.6))
 def test_no_walk_during_the_charge_ends_in_the_ring_core(facing):
-    # Until the age rules the ring out (0.52 s), every step gains distance
-    # from her while inside the 460 core, and none from outside ends in it
-    # (lead review: 461 units, 10 degrees off a 45-degree facing).
-    for hero in _starts(facing):
+    # Until the age rules the ring out (0.52 s), every step (every landing,
+    # for the early dash) gains distance from her while inside the 460 core,
+    # and none from outside ends in it (lead review: 461 units, 10 degrees
+    # off a 45-degree facing).
+    for hero, ages in ((hero, ages) for hero in _starts(facing) for ages in ((0.03, 0.3, 0.4, 0.5), (0.3, 0.4, 0.5))):
         start_point = hero
         policy = HeuristicPolicy(infer_stalls=False)
-        for index, age in enumerate((0.03, 0.3, 0.4, 0.5)):
+        for index, age in enumerate(ages):
             action = policy.act(frame(hero, facing, age, elapsed=None if not index else 2))
-            assert action[1] != DASH, (start_point, age, action)
+            if action[1] == DASH:
+                assert age < 0.2, (start_point, age, action)
             end = step(hero, action)
             start = math.dist(hero, BOSS)
-            if start < CORE:
-                assert math.dist(end, BOSS) > start, (start_point, age, action)
-            else:
-                assert math.dist(end, BOSS) >= CORE, (start_point, age, action)
+            for point in landings(hero, action) if action[1] == DASH else (end,):
+                if start < CORE:
+                    assert math.dist(point, BOSS) > start, (start_point, age, action)
+                else:
+                    assert math.dist(point, BOSS) >= CORE, (start_point, age, action)
             hero = end
 
 
@@ -183,6 +223,21 @@ def test_short_charge_dashes_off_the_new_facing():
     facing, combo2 = 0.0, 90.0
     hero = at(combo2, 300)
     action = _combo2(HeuristicPolicy(infer_stalls=False), hero, facing, combo2)
+    assert action[1] == DASH
+    assert abs(local(step(hero, action), combo2)[1]) >= 200
+
+
+def test_short_charge_dashes_with_slow_decisions():
+    # At 0.15 s a decision the long charge's early dash would not recover in
+    # time, but combo2's own dash is still taken.
+    facing, combo2 = 0.0, 90.0
+    hero = at(combo2, 300)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(frame(hero, facing, 0.57))
+    policy.act(frame(hero, facing, 0.72, elapsed=3))
+    for _ in range(4):  # 0.6 s
+        policy.act(frame(hero, facing, elapsed=3))
+    action = policy.act(frame(hero, combo2, 0.04, elapsed=3))
     assert action[1] == DASH
     assert abs(local(step(hero, action), combo2)[1]) >= 200
 

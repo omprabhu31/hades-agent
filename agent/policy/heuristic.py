@@ -247,6 +247,12 @@ _TISIPHONE_WHIP_LUNGE = 0.5  # keep the corridor this long after the charge (0.4
 # long one is combo2: combo3 and its 1.5 s recovery come before any new attack.
 _TISIPHONE_COMBO2_WITHIN = 1.3
 _TISIPHONE_COMBO2_LUNGE = 610.0
+# The long charge may dash only while the dash recovers (dash_cooldown_steps
+# decisions at the current decision interval) before combo2's charge can
+# show. In the five session 070 and 071 fights the first combo2 pose sample
+# came 1.00 to 1.60 s after the long charge's first sample (31 chains,
+# handoff 093 round 2). At the usual 0.1 s decision that is an age of 0.2 s.
+_TISIPHONE_COMBO2_DASH_BY = 1.0
 _TISIPHONE_BURST = 470.0  # combo3 DamageRadius 450 plus the hero
 # HarpySlowBeam360 (EnemyWeapons.sjson, WeaponData.lua): 3 ticks 0.9 s
 # apart; each fires 36 HarpySlowBeam orbs 0.025 s apart and 10 degrees apart
@@ -1053,6 +1059,8 @@ class HeuristicPolicy:
         self._tisiphone_lunge: tuple | None = None  # (origin, facing in radians, release time)
         self._tisiphone_lunge_low: tuple | None = None  # nearest each tick can have fired from
         self._tisiphone_exposed = False
+        # Landings a dash out should prefer when any heading has them (093).
+        self._dash_landing_preference = None
         self._meg_origin: tuple[float, float] | None = None
         self._witch_charges: dict[tuple, _TimedRangedZone] = {}
         self._joint_beams: dict[tuple, _TimedRangedZone] = {}
@@ -1389,6 +1397,7 @@ class HeuristicPolicy:
         self._lightning_urgent = []
         self._alecto_close_escape = False
         self._tisiphone_exposed = False
+        self._dash_landing_preference = None
         room = (raw_obs.get("room") or {}).get("name") or ""
         if position is not None and (room.startswith("B_") or any(planner.visible_lava(raw_obs))):
             _, grid, (aligned, mirror) = self._combat_approach.terrain_view(raw_obs)
@@ -2032,12 +2041,23 @@ class HeuristicPolicy:
                 floor = origin, min(math.dist(position, origin), _TISIPHONE_RING_DENSE)
             disc = self._tisiphone_whip_zone(origin, whip, floor)
             threats.append(disc)
-            # The dash is kept for combo2 (handoff 093): any other charge
-            # (combo1 or the ring) and the hold after a long one are walked.
-            # A short charge that did not follow a long one keeps the dash,
-            # as before.
+            # The dash is kept for combo2 (handoff 093). Any other charge
+            # (combo1 or the ring) may spend it only early, while it will be
+            # ready again before combo2's charge can show; its landings must
+            # keep the ring floor (scored above) and leave the slash corridor
+            # if any heading's landings do. Later, and in the hold after a
+            # long charge, the hero walks. A short charge that did not follow
+            # a long one keeps the dash, as before.
             if pose == _TISIPHONE_CHARGE:
-                dash = whip is not None and whip[0]
+                combo2 = whip is not None and whip[0]
+                recharge = self.config.dash_cooldown_steps * self._decision_seconds
+                early = (windup.get("ago") or 0.0) + recharge <= _TISIPHONE_COMBO2_DASH_BY
+                dash = combo2 or early
+                if early and not combo2 and whip is not None:
+                    corridor = _UnionZone(_TISIPHONE_WHIP_SIDE, rects=[
+                        (whip[1], whip[2], _TISIPHONE_WHIP_BACK, _TISIPHONE_WHIP_REACH, _TISIPHONE_WHIP_SIDE)])
+                    self._dash_landing_preference = lambda ends: all(
+                        corridor.clearance(end, end) >= 1 for end in ends)
             else:
                 dash = whip is not None and whip[0] or self._tisiphone_combo1_end is None
             if dash:
@@ -3195,6 +3215,11 @@ class HeuristicPolicy:
                 if rank is not None and (rank > start or (allow_equal and rank == start)):
                     key = (away_alignment, rank) if prefer_away else (rank, away_alignment)
                     candidates.append(((*landing_key(move, rank), *key), move))
+            preference = self._dash_landing_preference
+            if preference is not None:
+                preferred = [row for row in candidates if preference(
+                    [endpoint(row[1], self.config.dash_distance * fraction) for fraction in _LANDING_FRACTIONS])]
+                candidates = preferred or candidates
             if candidates:
                 self.reflex_movement = self._ranged_walk = True
                 return max(candidates)[1], DASH, aim
