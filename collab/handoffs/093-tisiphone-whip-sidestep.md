@@ -149,7 +149,7 @@ Tests: `tests/test_tisiphone_whip.py` now has 15 test functions (42 cases).
 - New: combo2 still dashes at 0.15 s decisions, where the early window is closed.
 - The ring-core test checks all three landings of any dash, and also runs sequences that start at 0.3 s with no earlier dash.
 
-`tests/test_tisiphone.py::test_whip_charge_leaves_instead_of_attacking` now accepts a dash whose three landings are all farther from her. From 27 units with her facing at 290.6 degrees, the early dash goes left across her line, so its heading is just under 90 degrees from straight away. The walk check is unchanged.
+`tests/test_tisiphone.py::test_whip_charge_leaves_instead_of_attacking` now accepts a dash whose three landings are all farther from her. From 27 units with her facing at 290.6 degrees, the early dash goes left across her line, so its heading is 112 degrees from straight away (corrected in round 3; Grok review). The walk check is unchanged.
 
 Simulator fix: the round 1 tables are superseded. My counterfactual cut every dash off at the next decision, 2 frames (150 units) in, and that understated every policy's dashes, main's included. A dash now runs its full 4 frames (300 units over 0.2 s) whatever comes next. The core-rule count judges a dash at its landing and skips decisions taken mid-dash, which have no effect. Before this fix, round 2 showed 4 breaches. Each was a dash from about 100 units that passes beside her (61 units at the closest in 071 ep83 60.0 s) and lands at 247, read at its midpoint. All three policies were rerun in the fixed simulator.
 
@@ -233,3 +233,81 @@ All 6 outside differ in carried state from inside a window: the set of stall-inf
 - From about 100 units the early dash can pass beside her (61 units at the closest in one traced case) before landing farther out. This assumes the dash is not blocked by her body; that is unverified offline.
 - Being in the core at the ring's start: 5 against main's 1. Weighting the dash heading further outwards would trade corridor clearance for this. I have not tried it.
 - The simulator still does not stop the hero at walls, and its box model contains 50 of the 55 recorded hit positions. A live check at speed 1.0 is still needed.
+
+### Round 3 (reviews of 82fb163: Grok approve, Antigravity changes requested)
+
+Claude subagent, 2026-12-11, on top of 82fb163.
+
+Changes (`agent/policy/heuristic.py`):
+- P1, corridor preference against other hazards. In `escape_dash` the preference is no longer a filter applied after the ranking. It is part of the key, below the landing key, below whether the dash clears every zone (`rank[0] >= 1`), and below a new flag: whether every landing clears every zone other than the Tisiphone zone the preference belongs to. `_dash_landing_preference` is now `(owner zone, predicate)`. The extra flag was needed because the narrower fix (only the landing key and `rank[0] >= 1` ahead of the preference) does not change Antigravity's repro. Both dashes there stay inside her 520 disc, so they tie on both, and lightning does not count as "drawn" in `landing_key`. With the flag, the repro dashes up-right, landings 428.6, 486.5 and 505.3 from the nearest centre, as without the preference.
+- P2, terrain-unknown fallback: `_keep_floor` drops moves whose worst clearance is below 0 (a floor breach scores -1) while any move keeps the floor. This is a no-op with today's zones: rank tuples are sorted worst first and only the floor scores below 0, so `max()` already prefers any non-breaching move. What does happen is the case where every remaining move breaches. With an aligned map whose mapped walls block every heading and pits leaving only inward headings, the hero at 223.6 units (200 along, 100 off her facing) walks to 177.0. The rule as specified ("when any non-breaching move exists") leaves that unchanged. Holding instead is a behaviour change for the lead to decide; I did not make it.
+- P3, floor tolerance: the floor is now `(centre, radius, start)`. From inside the core (start set), a point other than the start must be more than 1e-6 farther than the hero's distance, so a step to the same distance, or one lost to rounding (1.6e-7), scores -1. From outside (start None), a point counts as in the core only if it is more than 1e-6 inside the 460.7 rim, so a point on the rim, to rounding, is allowed.
+- P3, overlap and combo2 ages: a comment at `_TISIPHONE_WHIP_FROM` documents the intended overlap. A charge last sampled at 0.50 to 0.52 s starts both the ring and the whip hold. New `_TISIPHONE_COMBO2_MAX_AGE = 0.14`: combo2's charge was last sampled at 0.01 to 0.09 s in all 31 chains, so 0.09 s plus a bridge frame. A charge within 1.3 s of a long one is combo2 only up to that age, where it was 0.35 s before. In those chains no ring-length charge came within 1.3 s of a long one, so recorded behaviour is unchanged (tables below).
+- P3, Grok: the round 2 note on the relaxed 085 test now says 112 degrees (`acos(-10 / 26.9)`; move 5 from (10, 25) off her).
+
+Tests (`tests/test_tisiphone_whip.py`, now 19 test functions):
+- Antigravity's lightning repro: a dash, with all three landings clear of both 330 by 165 circles.
+- `_keep_floor` on synthetic ranks.
+- The floor's strict gain: the isosceles point, the point 1.6e-7 short, a real gain, the start, and the rim from outside.
+- A charge first seen at 0.2 s, 0.6 s after a long one, is not combo2.
+
+Mutation check: 10 mutations, 9 caught.
+- P1: the old filter order, no "others" flag, no preference. All caught.
+- P2: `_keep_floor` disabled, caught. Removing its call in the fallback survived. That is the equivalent mutant explained under P2.
+- P3: the old floor tolerance, combo2 age cap 0.35, cap 0.03. All caught.
+- Round 2 rules: cutoff always open, floor removed. Both caught.
+
+`__pycache__` deleted afterwards.
+
+Counterfactual (same simulator as round 2, full-length dashes). Round 3 matches 82fb163 on every recorded case: none has lightning or another hazard competing with the corridor during an early dash, and no combo2 charge is older than 0.09 s.
+
+#### Table 1 (round 3): whip hits cleared
+
+| Stage | Hits | Raw | Main: hits (raw) cleared | 82fb163: hits (raw) cleared | Round 3: hits (raw) cleared |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Combo1 | 22 | 211 | 7 (70) | 16 (154) | 16 (154) |
+| Combo2 | 25 | 229 | 10 (94) | 16 (148) | 16 (148) |
+| Combo3 | 8 | 79 | 3 (33) | 5 (55) | 5 (55) |
+| All | 55 | 519 | 20 (197) | 37 (357) | 37 (357) |
+
+| Fight | Hits | Main | 82fb163 | Round 3 |
+| --- | ---: | ---: | ---: | ---: |
+| 070b ep40 | 7 | 7 | 7 | 7 |
+| 070d ep17 | 7 | 5 | 7 | 7 |
+| 071 ep57 | 12 | 2 | 8 | 8 |
+| 071 ep83 | 13 | 4 | 7 | 7 |
+| 071 ep143 | 16 | 2 | 8 | 8 |
+
+#### Table 2 (round 3): ring-length charges (21)
+
+| Fight | Charge s | Start dist | Dist at ring start (main / 82fb163 / r3) | Dashed in charge (main / 82fb163 / r3) | Core-rule breaches (main / 82fb163 / r3) | Nearest rebuilt orb (main / 82fb163 / r3) | Recorded-orb contact (main / 82fb163 / r3) |
+| --- | ---: | ---: | --- | --- | --- | --- | --- |
+| 070b ep40 | 6.45 | 560 | 560 / 802 / 802 | n / y / y | 0 / 0 / 0 | 49 / 29 / 29 | 0 / 0 / 0 |
+| 070b ep40 | 27.65 | 195 | 533 / 585 / 585 | y / y / y | 0 / 0 / 0 | 46 / 45 / 45 | 0 / 0 / 0 |
+| 070b ep40 | 64.4 | 504 | 669 / 592 / 592 | y / y / y | 0 / 0 / 0 | 47 / 45 / 45 | 0 / 0 / 0 |
+| 071 ep57 | 13.35 | 155 | 559 / 527 / 527 | y / y / y | 0 / 0 / 0 | 43 / 57 / 57 | 0 / 0 / 0 |
+| 071 ep57 | 26.9 | 95 | 503 / 327 / 327 | y / y / y | 0 / 0 / 0 | 54 / 42 / 42 | 0 / 0 / 0 |
+| 071 ep57 | 48.55 | 118 | 524 / 437 / 437 | y / y / y | 0 / 0 / 0 | 53 / 48 / 48 | 0 / 0 / 0 |
+| 071 ep57 | 57.35 | 551 | 551 / 537 / 537 | n / y / y | 0 / 0 / 0 | 25 / 54 / 54 | 0 / 0 / 0 |
+| 071 ep57 | 83.65 | 92 | 371 / 371 / 371 | y / y / y | 0 / 0 / 0 | 43 / 43 / 43 | 0 / 0 / 0 |
+| 071 ep57 | 92.3 | 118 | 504 / 504 / 504 | y / y / y | 0 / 0 / 0 | 34 / 34 / 34 | 0 / 0 / 0 |
+| 071 ep57 | 101.3 | 702 | 557 / 753 / 753 | n / y / y | 0 / 0 / 0 | 48 / 50 / 50 | 0 / 0 / 0 |
+| 071 ep57 | 110.1 | 348 | 590 / 688 / 688 | y / y / y | 0 / 0 / 0 | 56 / 46 / 46 | 0 / 0 / 0 |
+| 071 ep83 | 10.85 | 464 | 621 / 612 / 612 | y / y / y | 0 / 0 / 0 | 49 / 56 / 56 | 0 / 0 / 0 |
+| 071 ep83 | 19.5 | 438 | 630 / 577 / 577 | y / y / y | 0 / 0 / 0 | 41 / 54 / 54 | 0 / 0 / 0 |
+| 071 ep83 | 33.25 | 388 | 688 / 552 / 552 | y / y / y | 0 / 0 / 0 | 65 / 45 / 45 | 0 / 0 / 0 |
+| 071 ep83 | 60.0 | 106 | 503 / 327 / 327 | y / y / y | 0 / 0 / 0 | 46 / 48 / 48 | 0 / 0 / 0 |
+| 071 ep83 | 85.6 | 99 | 523 / 367 / 367 | y / y / y | 0 / 0 / 0 | 42 / 46 / 46 | 0 / 0 / 0 |
+| 071 ep83 | 95.15 | 828 | 618 / 624 / 624 | n / y / y | 0 / 0 / 0 | 41 / 43 / 43 | 0 / 0 / 0 |
+| 071 ep83 | 105.6 | 642 | 544 / 783 / 783 | n / y / y | 0 / 0 / 0 | 47 / 51 / 51 | 0 / 0 / 0 |
+| 071 ep143 | 89.8 | 136 | 518 / 518 / 518 | y / y / y | 0 / 0 / 0 | 53 / 46 / 46 | 0 / 0 / 0 |
+| 071 ep143 | 105.8 | 457 | 595 / 648 / 648 | y / y / y | 0 / 0 / 0 | 6 / 6 / 6 | 0 / 0 / 0 |
+| 071 ep143 | 135.9 | 213 | 562 / 522 / 522 | y / y / y | 0 / 0 / 0 | 44 / 43 / 43 | 0 / 0 / 0 |
+
+Totals for Table 2: in the core at the ring's start, main 1, 82fb163 5, round 3 5. Core-rule breaches 0, 0 and 0. Rebuilt-orb contact (under 40) 3, 3 and 3. Recorded-orb contact 0, 0 and 0. Charges with a dash 16, 21 and 21.
+
+Replay against main: the same as round 2. 374 decisions differ, 368 of them inside a `Fury3BeamCharge` window or its hold; the other 6 (071 fight 0) carry a different set of stall-inferred failed headings (6) or a different dash cooldown (4) from inside a window. 0 differences in the 13 Megaera and Alecto fights. Attacks are unchanged.
+
+Commands: full suite 1524 passed, 16 skipped. `pyflakes scripts agent` clean (also on the two test files). `git diff --check main...HEAD` clean.
+
+Open (round 3): whether the fallback should hold rather than walk when every move breaches the ring floor (see P2), for the lead.

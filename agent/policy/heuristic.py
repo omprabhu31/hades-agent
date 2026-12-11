@@ -224,6 +224,9 @@ _TISIPHONE_CHARGE = "Fury3BeamCharge"
 _TISIPHONE_WHIP_RADIUS = 520.0  # combo3 DamageRadius 450 plus the hero's footprint
 _TISIPHONE_RING_AGES = (0.35, 0.52)  # last sampled age of a ring-length charge
 _TISIPHONE_WHIP_FROM = 0.50  # a charge sampled this late may still be combo1
+# The whip and ring ages overlap on purpose: a charge last sampled between
+# 0.50 and 0.52 s starts both the ring and the whip hold, since either may
+# follow (the decision interval can miss the last frames of a long charge).
 # Hold the disc round her after the charge ends: live070b and live070d had
 # combo3 1.3 to 1.4 s after combo1, and the combo2 pose (1-2 bridge frames)
 # can fall between decisions. After a sampled combo2 charge, combo3 is next.
@@ -246,6 +249,10 @@ _TISIPHONE_WHIP_LUNGE = 0.5  # keep the corridor this long after the charge (0.4
 # charge where the lunge ended (up to 610 along). A charge this soon after a
 # long one is combo2: combo3 and its 1.5 s recovery come before any new attack.
 _TISIPHONE_COMBO2_WITHIN = 1.3
+# Combo2's charge was last sampled at 0.01 to 0.09 s in all 31 chains of
+# sessions 070 and 071 (handoff 093 round 3). A charge drawn past that, plus
+# a bridge frame, is not combo2 even within 1.3 s of a long one.
+_TISIPHONE_COMBO2_MAX_AGE = 0.14
 _TISIPHONE_COMBO2_LUNGE = 610.0
 # The long charge may dash only while the dash recovers (dash_cooldown_steps
 # decisions at the current decision interval) before combo2's charge can
@@ -587,6 +594,7 @@ class _RangedZone:
 
 _UNION_TIE_WEIGHT = 0.2
 _UNION_TIE_REACH = 1100.0
+_UNION_FLOOR_GAIN = 1e-6  # least gain in distance that counts, far above rounding at these sizes
 
 
 class _UnionZone:
@@ -601,8 +609,11 @@ class _UnionZone:
 
     def __init__(self, margin, discs=(), rects=(), floor=None):
         # discs: (centre, radius); rects: (origin, forward unit, back, front, half-width)
-        # floor: (centre, radius): a point nearer the centre than this is
-        # worse than any other, so no step ends there (the ring core).
+        # floor: (centre, radius, start): a point nearer the centre than
+        # radius is worse than any other, so no step ends there (the ring
+        # core). With a start (the hero, inside the core), any other point
+        # must also be strictly farther than radius: a step may not keep his
+        # distance by rounding.
         self.margin = margin
         self.floor = floor
         self.discs = tuple(discs)
@@ -689,8 +700,13 @@ class _UnionZone:
         return min((math.dist(point, q) for q in candidates if not self._covered(q)), default=0.0)
 
     def _point_clearance(self, point):
-        if self.floor is not None and math.dist(point, self.floor[0]) < self.floor[1] - 1e-6:
-            return -1.0
+        if self.floor is not None:
+            centre, radius, start = self.floor
+            gap = math.dist(point, centre) - radius
+            # From outside, a point on the core's rim (to rounding) is not in
+            # it; from inside, the gain must be real.
+            if gap < -_UNION_FLOOR_GAIN if start is None else (gap <= _UNION_FLOOR_GAIN and point != start):
+                return -1.0
         if self._covered(point):
             # With a rectangle in the union, of two points equally deep the
             # one farther from the first disc's centre (her) ranks higher:
@@ -709,6 +725,13 @@ class _UnionZone:
         return min(self._point_clearance((start[0] + (end[0] - start[0]) * k / samples,
                                           start[1] + (end[1] - start[1]) * k / samples))
                    for k in range(samples + 1))
+
+
+def _keep_floor(ranks):
+    """Moves whose worst clearance is not a floor breach (a _UnionZone
+    floor scores -1, handoff 093), if any; otherwise all of them."""
+    kept = {move: rank for move, rank in ranks.items() if rank[0] >= 0}
+    return kept or ranks
 
 
 def _segment_crossing(a, b, c, d):
@@ -1995,7 +2018,7 @@ class HeuristicPolicy:
             age = windup.get("ago") or 0.0
             self._tisiphone_pose = age, now, origin, boss.get("angle")
             self._tisiphone_whip_until = 0.0
-            combo2 = (self._tisiphone_combo1_end is not None and age < low
+            combo2 = (self._tisiphone_combo1_end is not None and age <= _TISIPHONE_COMBO2_MAX_AGE
                       and now - self._tisiphone_combo1_end <= _TISIPHONE_COMBO2_WITHIN)
             if boss.get("angle") is not None:
                 # Her facing during the charge is the lunge line (she does not
@@ -2038,7 +2061,9 @@ class HeuristicPolicy:
                     and (windup.get("ago") or 0.0) <= high):
                 # Still possibly the ring: no step may end nearer her than
                 # the hero is now, nor inside the ring's core from outside it.
-                floor = origin, min(math.dist(position, origin), _TISIPHONE_RING_DENSE)
+                inside = math.dist(position, origin) < _TISIPHONE_RING_DENSE
+                floor = (origin, math.dist(position, origin), tuple(position)) if inside else (
+                    origin, _TISIPHONE_RING_DENSE, None)
             disc = self._tisiphone_whip_zone(origin, whip, floor)
             threats.append(disc)
             # The dash is kept for combo2 (handoff 093). Any other charge
@@ -2056,7 +2081,7 @@ class HeuristicPolicy:
                 if early and not combo2 and whip is not None:
                     corridor = _UnionZone(_TISIPHONE_WHIP_SIDE, rects=[
                         (whip[1], whip[2], _TISIPHONE_WHIP_BACK, _TISIPHONE_WHIP_REACH, _TISIPHONE_WHIP_SIDE)])
-                    self._dash_landing_preference = lambda ends: all(
+                    self._dash_landing_preference = disc, lambda ends: all(
                         corridor.clearance(end, end) >= 1 for end in ends)
             else:
                 dash = whip is not None and whip[0] or self._tisiphone_combo1_end is None
@@ -3214,12 +3239,20 @@ class HeuristicPolicy:
                     continue
                 if rank is not None and (rank > start or (allow_equal and rank == start)):
                     key = (away_alignment, rank) if prefer_away else (rank, away_alignment)
-                    candidates.append(((*landing_key(move, rank), *key), move))
-            preference = self._dash_landing_preference
-            if preference is not None:
-                preferred = [row for row in candidates if preference(
-                    [endpoint(row[1], self.config.dash_distance * fraction) for fraction in _LANDING_FRACTIONS])]
-                candidates = preferred or candidates
+                    # A preferred landing (093: out of Tisiphone's slash
+                    # corridor) ranks below the landing key, whether the dash
+                    # clears every zone, and whether it clears every zone but
+                    # the one the preference belongs to, so it never trades
+                    # another hazard (lightning, traps' zones) for the corridor.
+                    preferred = ()
+                    if self._dash_landing_preference is not None:
+                        owner, prefer = self._dash_landing_preference
+                        ends = [endpoint(move, self.config.dash_distance * fraction)
+                                for fraction in _LANDING_FRACTIONS]
+                        others = all(zone.clearance(end, end) >= 1 for zone in threats
+                                     if zone is not owner for end in ends)
+                        preferred = rank[0] >= 1, others, prefer(ends)
+                    candidates.append(((*landing_key(move, rank), *preferred, *key), move))
             if candidates:
                 self.reflex_movement = self._ranged_walk = True
                 return max(candidates)[1], DASH, aim
@@ -3250,6 +3283,7 @@ class HeuristicPolicy:
                          and rank[0] >= start[0] - 0.05 and rank[1] > start[1]}
             if not clear and terrain_unknown and not guarded_escape:
                 clear = {move: rank for move in moves if (rank := walk_score(move)) is not None}
+                clear = _keep_floor(clear)
             if clear:
                 move = max(clear, key=lambda move: heading_rank(move, clear[move]))
                 if bomber is not None and len(threats) == 1:

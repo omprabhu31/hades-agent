@@ -13,7 +13,7 @@ from agent.env.actions import ATTACK, DASH, SPECIAL
 from agent.env.navigation import combat_direction
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
-from agent.policy.heuristic import _RangedZone, _UnionZone
+from agent.policy.heuristic import _RangedZone, _UnionZone, _keep_floor
 
 BOSS = (6330.0, 3969.0)
 CORE = 2 * 40 / math.sin(math.radians(10))  # the ring's dense core, as in the heuristic
@@ -306,3 +306,54 @@ def test_other_furies_unchanged_by_whip_state():
         fresh.pop("elapsed_frames")
         assert tuple(policy.act(obs)) == tuple(HeuristicPolicy(infer_stalls=False).act(fresh))
         assert policy._tisiphone_whip is None
+
+
+def test_early_dash_does_not_trade_lightning_for_the_corridor():
+    # Antigravity review of 82fb163: two drawn circles (age 0.55). Up-right
+    # lands clear of both; straight up leaves the corridor but lands in a
+    # circle. The corridor preference must not override the lightning.
+    hero = (6530.0, 3949.0)
+    obs = frame(hero, 0.0, 0.03)
+    centres = ((6330, 3999), (6530, 3409))
+    obs["groundWarnings"] = [{"kind": "HarpyLightningTisiphone", "x": x, "y": y, "age": 0.55} for x, y in centres]
+    action = HeuristicPolicy(infer_stalls=False).act(obs)
+    assert action[1] == DASH
+    for end in landings(hero, action):
+        assert all(_RangedZone(centre, 330, y_scale=0.5).clearance(end, end) >= 1 for centre in centres)
+
+
+def test_keep_floor_drops_breaches_while_a_move_keeps_the_floor():
+    assert _keep_floor({1: (-1.0, 0.9), 2: (0.2, 0.4)}) == {2: (0.2, 0.4)}
+    assert _keep_floor({1: (-1.0, 0.9), 3: (-1.0, 0.2)}) == {1: (-1.0, 0.9), 3: (-1.0, 0.2)}
+
+
+def test_floor_needs_a_real_gain_from_inside_the_core():
+    # Antigravity review of 82fb163: a step to the same distance (rounding
+    # put it 1.6e-7 short) must not count as gaining distance.
+    start = (BOSS[0] + 200.0, BOSS[1])
+    radius = math.dist(start, BOSS)
+    zone = _UnionZone(520, [(BOSS, 520)], floor=(BOSS, radius, start))
+    same = BOSS[0], BOSS[1] + 200.0  # isosceles: the same distance, a quarter turn round
+    short = BOSS[0], BOSS[1] + 200.0 - 1.6e-7
+    farther = BOSS[0] + 201.0, BOSS[1]
+    assert zone.clearance(same, same) == -1.0
+    assert zone.clearance(short, short) == -1.0
+    assert zone.clearance(farther, farther) > -1.0
+    assert zone.clearance(start, start) > -1.0
+    outside = _UnionZone(520, [(BOSS, 520)], floor=(BOSS, CORE, None))
+    rim = BOSS[0] + CORE, BOSS[1]
+    assert outside.clearance(rim, rim) > -1.0  # ending on the core's edge is not in it
+
+
+def test_a_charge_past_the_combo2_ages_is_not_combo2():
+    # Combo2's charge was last sampled at 0.09 s at most (31 chains). A
+    # charge first seen at 0.2 s, even 0.6 s after a long one, is not it.
+    facing = 0.0
+    hero = at(facing, 300)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(frame(hero, facing, 0.57))
+    policy.act(frame(hero, facing, 0.62, elapsed=1))
+    for _ in range(6):
+        policy.act(frame(hero, facing, elapsed=2))
+    policy.act(frame(hero, 90.0, 0.2, elapsed=2))
+    assert policy._tisiphone_whip is not None and not policy._tisiphone_whip[0]
