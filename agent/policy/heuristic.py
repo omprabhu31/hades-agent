@@ -1122,6 +1122,7 @@ class HeuristicPolicy:
         self._strafe_move = 0
         self._failed_moves: set[int] = set()
         self._ranged_stall_origins: dict[int, tuple[float, float]] = {}
+        self._unknown_terrain_failures: set[int] = set()
         self._recovery_target: tuple | None = None
         self._adjacent_focus: tuple | None = None
         self._adjacent_room: tuple | None = None
@@ -1731,6 +1732,7 @@ class HeuristicPolicy:
         if self._walk_cue != cue:
             self._walk_cue, self._failed_moves = cue, set()
             self._ranged_stall_origins.clear()
+            self._unknown_terrain_failures.clear()
         recovering = self._dash_wait > self.config.dash_cooldown_steps - 3
         if (self.infer_stalls and not recovering and self._previous_move and position is not None
                 and self._previous_position is not None and math.dist(position, self._previous_position) < 5):
@@ -1739,6 +1741,10 @@ class HeuristicPolicy:
             # pressed while terrain was unknown (which stay excluded there).
             if cue[0] == "ranged" and (cue[1] == "A_Boss03" or self._previous_terrain_unknown):
                 self._ranged_stall_origins[self._previous_move] = self._previous_position
+            if cue[0] == "ranged" and self._previous_terrain_unknown:
+                self._unknown_terrain_failures.add(self._previous_move)
+            else:
+                self._unknown_terrain_failures.discard(self._previous_move)
 
     def _walk_choice(self, moves: list[int]) -> int:
         """First 1-based move not yet stopped by a wall during this cue."""
@@ -3020,6 +3026,14 @@ class HeuristicPolicy:
         terrain_unknown = aligned and not any(
             mapped_clear(move, COMBAT_GUARD_STEP) for move in range(1, AIM_SECTORS + 1)
         )
+        if not terrain_unknown and self._unknown_terrain_failures:
+            # Back on mapped floor the terrain check vetoes walls itself, so
+            # failures recorded while it was off no longer hold (Grok, 094 r3:
+            # otherwise the hero idles on the first clear cells near the wall).
+            for move in self._unknown_terrain_failures:
+                self._failed_moves.discard(move)
+                self._ranged_stall_origins.pop(move, None)
+            self._unknown_terrain_failures.clear()
 
         def no_gap(move, stride):
             # Even with wall clearance unknown, never step into a mapped pit.

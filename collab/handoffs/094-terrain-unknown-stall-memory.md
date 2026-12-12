@@ -131,3 +131,10 @@ When every mapped heading fails the aligned terrain check (`terrain_unknown`), t
 - `tests/offline_tisiphone_replay.py` against main: Tisiphone 45/616, 20/226, 142/1,126, 66/1,115, 103/1,445 (376 of 4,528, as round 2); every Megaera and Alecto fight 0 changed.
 - Full suite in the worktree with the main runtime: 1,533 passed, 16 skipped (local-data skips); pyflakes and `git diff --check` clean.
 - Left open (P3): the close-damage `_pick_dash` omits `_failed_moves` (pre-existing); `_ranged_walk` set before a reflex retry; a general distance expiry for all ranged stall failures (Antigravity's trial removed 75 stale-memory idles in live072 outside A_Boss03) needs its own replays.
+
+### Lead round 4 (Claude)
+- Round 3 re-checks: Antigravity APPROVE (P3: the new test uses the Tisiphone fixture in other rooms; native-enemy probes in A_Boss02 and A_Combat01 behave the same). Grok CHANGES REQUESTED, P2: after a stuck spell fills every heading, a first known-floor position 80 to 104 units from the stall idles (`(0, 0, 1)`) in A_Boss01, A_Boss02, A_Combat01 and A_Boss03, and stays idle because the hero never reaches the 105-unit expiry.
+- Fix: failures pressed while terrain was unknown are tracked (`_unknown_terrain_failures`) and dropped as soon as the terrain check is back (`terrain_unknown` false), since the mapped check then vetoes walls itself. A heading that later fails on known floor is removed from that set and keeps the normal lifetime. The 105-unit expiry stays for A_Boss03 known-floor failures.
+- Test `test_unknown_terrain_failures_expire_on_open_floor_in_any_room` now runs nine stuck decisions and shifts of 80, 90, 104 and 350 in A_Boss03, A_Boss01, A_Boss02 and A_Combat01: on feb1bc4 the 12 short-shift cases fail and the 4 at 350 pass; all 16 pass after the fix.
+- `tests/offline_tisiphone_replay.py` against main: unchanged from rounds 2 and 3 (Tisiphone 45/616, 20/226, 142/1,126, 66/1,115, 103/1,445; recorded-origin side-beam contacts 23 vs 19 whole-fight, 8 vs 7 in hit windows); all 13 Megaera and Alecto fights 0 changed.
+- Worktree suite with the main runtime: 1,546 passed, 16 skipped; pyflakes and `git diff --check` clean.

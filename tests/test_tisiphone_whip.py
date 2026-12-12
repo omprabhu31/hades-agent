@@ -223,20 +223,22 @@ def test_ranged_stall_memory_reopens_heading_on_open_floor(south_edge):
     assert down not in policy._failed_moves
 
 
-@pytest.mark.parametrize("room", ("A_Boss03", "A_Boss01", "A_Combat01"))
-def test_unknown_terrain_failures_expire_on_open_floor_in_any_room(south_edge, room):
+@pytest.mark.parametrize("shift", (80, 90, 104, 350))
+@pytest.mark.parametrize("room", ("A_Boss03", "A_Boss01", "A_Boss02", "A_Combat01"))
+def test_unknown_terrain_failures_expire_on_open_floor_in_any_room(south_edge, room, shift):
     # Lead fix after the round 2 review (Grok): a spell stuck against the
     # wall with terrain unknown fills the failed set heading by heading.
     # Outside A_Boss03 those failures must expire once the hero is clear,
-    # or the hero idles on open floor.
+    # or the hero idles on open floor, including the first clear cells
+    # closer than the 105-unit expiry (Grok, 094 round 3: 80 to 104 units).
     obs, hero, boss = south_edge(room=room)
     policy = HeuristicPolicy()
-    for _ in range(8):
+    for _ in range(9):
         policy.act(obs)
         assert policy._ranged_terrain_unknown
     assert len(policy._failed_moves) >= 7
 
-    shifted = frame((hero[0] + 350, hero[1]), 241.1, 0.49, boss=(boss[0] + 350, boss[1]), room=room)
+    shifted = frame((hero[0] + shift, hero[1]), 241.1, 0.49, boss=(boss[0] + shift, boss[1]), room=room)
     shifted["doors"] = obs["doors"]
     action = policy.act(shifted)
     assert not policy._ranged_terrain_unknown
