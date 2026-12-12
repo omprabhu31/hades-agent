@@ -253,6 +253,10 @@ _TISIPHONE_COMBO2_WITHIN = 1.3
 # sessions 070 and 071 (handoff 093 round 3). A charge drawn past that, plus
 # a bridge frame, is not combo2 even within 1.3 s of a long one.
 _TISIPHONE_COMBO2_MAX_AGE = 0.14
+# A stall failure recorded with terrain unknown is dropped on mapped floor only
+# this far from where it failed: four times the 5-unit stall test, so position
+# jitter across a mapped wall edge does not reset it.
+_UNKNOWN_STALL_CLEAR = 20.0
 _TISIPHONE_COMBO2_LUNGE = 610.0
 # The long charge may dash only while the dash recovers (dash_cooldown_steps
 # decisions at the current decision interval) before combo2's charge can
@@ -3030,10 +3034,15 @@ class HeuristicPolicy:
             # Back on mapped floor the terrain check vetoes walls itself, so
             # failures recorded while it was off no longer hold (Grok, 094 r3:
             # otherwise the hero idles on the first clear cells near the wall).
-            for move in self._unknown_terrain_failures:
+            # Only once the hero has left the stall: a position jittering
+            # across the mapped wall edge keeps them (Grok, 094 r4 livelock).
+            cleared = [move for move in self._unknown_terrain_failures
+                       if move not in self._ranged_stall_origins
+                       or math.dist(position, self._ranged_stall_origins[move]) >= _UNKNOWN_STALL_CLEAR]
+            for move in cleared:
                 self._failed_moves.discard(move)
                 self._ranged_stall_origins.pop(move, None)
-            self._unknown_terrain_failures.clear()
+                self._unknown_terrain_failures.discard(move)
 
         def no_gap(move, stride):
             # Even with wall clearance unknown, never step into a mapped pit.

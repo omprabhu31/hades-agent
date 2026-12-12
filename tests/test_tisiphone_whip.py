@@ -246,6 +246,29 @@ def test_unknown_terrain_failures_expire_on_open_floor_in_any_room(south_edge, r
     assert not policy._failed_moves
 
 
+@pytest.mark.parametrize("room", ("A_Boss03", "A_Boss01", "A_Combat01"))
+def test_wall_edge_jitter_keeps_unknown_terrain_failures(south_edge, room):
+    # Grok, 094 round 4: the hero stuck on the wall's west edge reads 1 unit
+    # inside (terrain unknown) and outside (mapped) on alternate decisions.
+    # A mapped sample must not wipe the failures from the inside one, or the
+    # hero re-presses one failed heading and never tries the rest.
+    obs, hero, boss = south_edge(room=room)
+    policy = HeuristicPolicy()
+    inside = []
+    for index in range(24):
+        position = (5400.0, 5381.0) if index % 2 == 0 else (5399.0, 5381.0)
+        sample = frame(position, 241.1, 0.39, boss=boss, room=room)
+        sample["doors"] = obs["doors"]
+        move = policy.act(sample)[0]
+        if index % 2 == 0:
+            assert policy._ranged_terrain_unknown
+            inside.append(move)
+    # Every heading gets a turn inside before any is pressed a third time.
+    first_repeat = next(i for i, move in enumerate(inside) if inside[:i].count(move) >= 2) \
+        if any(inside.count(move) >= 3 for move in inside) else len(inside)
+    assert len(set(inside[:first_repeat])) >= 6, inside
+
+
 def _starts(facing):
     """On and beside her line, and on a circle just outside the core."""
     for along in (80, 200, 320, 440, 470, 520, 700):

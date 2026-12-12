@@ -138,3 +138,10 @@ When every mapped heading fails the aligned terrain check (`terrain_unknown`), t
 - Test `test_unknown_terrain_failures_expire_on_open_floor_in_any_room` now runs nine stuck decisions and shifts of 80, 90, 104 and 350 in A_Boss03, A_Boss01, A_Boss02 and A_Combat01: on feb1bc4 the 12 short-shift cases fail and the 4 at 350 pass; all 16 pass after the fix.
 - `tests/offline_tisiphone_replay.py` against main: unchanged from rounds 2 and 3 (Tisiphone 45/616, 20/226, 142/1,126, 66/1,115, 103/1,445; recorded-origin side-beam contacts 23 vs 19 whole-fight, 8 vs 7 in hit windows); all 13 Megaera and Alecto fights 0 changed.
 - Worktree suite with the main runtime: 1,546 passed, 16 skipped; pyflakes and `git diff --check` clean.
+
+### Lead round 5 (Claude)
+- Round 4 re-checks: Antigravity APPROVE (P3 cosmetic: distance expiry does not also discard from `_unknown_terrain_failures`; harmless). Grok CHANGES REQUESTED, P2: a hero stuck on the wall's west edge reads 1 unit inside (unknown) and outside (mapped) on alternate decisions; each mapped sample wiped the inside failures, so inside it re-pressed `down` (a step that stays in the wall) and never tried the remaining headings (sequence U6 K6 U5 K5 U4 K4 U7 K0 U7 K0 ...); main settles on U6 K0.
+- Fix: on mapped floor an unknown-terrain failure is dropped only once the hero is `_UNKNOWN_STALL_CLEAR` (20 units, four times the 5-unit stall test) from where it failed. The 80 to 104 band from round 3 is still cleared.
+- Test `test_wall_edge_jitter_keeps_unknown_terrain_failures` (A_Boss03, A_Boss01, A_Combat01): on 80360d6 the inside presses are 6, 5, 4, 7, 7, 7 ... and the test fails; after the fix each heading gets a turn before any repeats twice. The band test (16 cases) still passes.
+- `tests/offline_tisiphone_replay.py` against main: unchanged (376 of 4,528; contacts 23 vs 19 whole-fight, 8 vs 7 in windows); all 13 Megaera and Alecto fights 0 changed.
+- Worktree suite: 1,549 passed, 16 skipped; pyflakes and `git diff --check` clean.
