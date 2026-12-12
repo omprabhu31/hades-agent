@@ -9,7 +9,7 @@ import math
 
 import pytest
 
-from agent.env.actions import ATTACK, DASH, SPECIAL
+from agent.env.actions import ATTACK, DASH, IDLE, MOVEMENTS, SPECIAL
 from agent.env.navigation import combat_direction
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
@@ -147,6 +147,36 @@ def test_long_charge_late_walks_to_keep_the_dash():
     assert action[1] not in (ATTACK, SPECIAL, DASH)
     assert action[0]
     assert abs(local(step(hero, action), facing)[1]) > 15
+
+
+@pytest.mark.parametrize("all_failed", (False, True))
+def test_unknown_terrain_keeps_moving_with_stall_memory(monkeypatch, all_failed):
+    # The live072 south-edge stall during the ring-length charge. A wall
+    # covering the hero makes every mapped heading fail, as at that position.
+    hero = (5474.0, 5381.0)
+    boss = (5534.4, 5254.3)
+    wall = {"id": 2, "vertices": [(5400, 5300), (5550, 5300), (5550, 5460), (5400, 5460)]}
+    door = {"id": 10, "x": 6200.0, "y": 4000.0}
+    grid = planner.RoomGrid({"room": "A_Boss03", "blocking_polygons": [wall], "gap_polygons": [],
+                             "anchors": {door["id"]: (door["x"], door["y"])}})
+    monkeypatch.setattr(planner, "load", lambda *args, **kwargs: grid)
+    obs = frame(hero, 241.1, 0.39, boss=boss)
+    obs["doors"] = [door]
+    policy = HeuristicPolicy()
+    down = MOVEMENTS.index("down")
+    headings = set(range(1, len(MOVEMENTS)))
+    policy._walk_cue = ("ranged", "A_Boss03", 21)
+    policy._failed_moves = headings.copy() if all_failed else {down}
+
+    action = policy.act(obs)
+
+    assert policy._ranged_terrain_unknown
+    move, button, _ = action
+    assert move in headings
+    if not all_failed:
+        assert move not in policy._failed_moves
+    assert button == IDLE
+    assert math.dist(step(hero, action), boss) > math.dist(hero, boss)
 
 
 def _starts(facing):

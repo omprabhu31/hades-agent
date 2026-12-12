@@ -32,4 +32,52 @@ When every mapped heading fails the aligned terrain check (`terrain_unknown`), t
 - `HADES_TEST_RUNTIME=/Users/om-prabhu/projects/hades-agent/runtime /opt/miniconda3/bin/conda run -n hades python -B -m pytest -q -p no:cacheprovider tests`, `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` clean.
 
 ## Report
-(owner fills in: changes, verification, open issues, disagreements)
+- The ranged walk and dash scorers now share a heading list that excludes
+  `_failed_moves`. With unknown terrain and every heading tried, the list
+  reopens and the existing pit and hazard checks still apply. The reflex
+  `rank >= start or terrain_unknown` condition relaxes threat ranking over
+  that same list. It does not reopen failed headings. Neither replay called
+  `_pick_dash` in either stall window. The dashes there use the ranged
+  scorer, so no separate `_pick_dash` change was needed.
+- An aligned synthetic grid in `tests/test_tisiphone_whip.py` puts every
+  heading inside mapped clearance during the recorded ring-charge pose.
+  Against the main policy, the partial-memory case picked the known failed
+  `down` and failed, while the all-failed case passed. Both pass after the
+  change, and both check that the resulting walk gains distance from Tisiphone.
+- The live072 audit replayed episode 36's extracted observations
+  (`runtime/analysis/live072/b03_072_fight0.jsonl`) and matched input frames
+  with `live_actions` from `tests/offline_tisiphone_replay.py`. Both policies
+  ran inside `UnstickPolicy` on the recorded positions and elapsed frames,
+  with maps from the main checkout. The baseline matched 1,401 of 1,472
+  live movement/button decisions. The fix changed 60 of 1,472 replay
+  decisions versus baseline, all in movement or button.
+
+| Live072 window | Replay choices and clearance |
+| --- | --- |
+| 17.65-18.16 s | Changed 5 of 6 decisions. The first `down` walk stayed, with an empty failed set. At 17.75 s the dash changed to `down_right`, followed by walks `down_right`, `down_right`, `right`, `down_left`. All 5 improved the worst active threat's clearance from the recorded start. |
+| 20.24-22.15 s | Changed 11 of 17 decisions. The first three `down` walks had no ranged threat, and the 20.54 s `down_right` dash stayed. The replacements were `down_left` three times, `left`, `down_right`, `right`, `up_right`, an `up_left` dash, then walks `up`, `up_left`, `up`. The `up` walks at 21.74 and 21.95 s worsened the worst clearance. The other 9 improved it. The last two `down` walks are the all-headings-tried fallback in the fixed replay. |
+
+- For clearance, the audit used the policy's visible threat shapes and
+  applied the ranged scorer's walk endpoint and guard or its dash landing
+  range. None of the 16 replacements reached full clearance of all active
+  threats in one decision. None entered a modelled threat it started clear
+  of. The recorded positions belong to the original actions, so the replay
+  cannot establish whether the alternative headings could move the hero
+  past the wall or avoid a hit.
+- `tests/offline_tisiphone_replay.py BASELINE_HEURISTIC.py MAIN_CHECKOUT`
+  found 403 changes over 4,528 earlier Tisiphone decisions. Per fight,
+  live070b changed 24/616, live070c 20/226, and live071b 159/1,126,
+  88/1,115 and 112/1,445. Megaera changed 0/5,072 and Alecto 0/3,041.
+  The recorded-origin side-beam model found 22 contacts versus 19 at
+  baseline across the earlier Tisiphone fights, with no change in its
+  recorded hit windows. The three extra modelled contacts were in the
+  first two live071b fights.
+- Verification with the main checkout's `runtime` as `HADES_TEST_RUNTIME`.
+  `conda run -n hades python -B -m pytest -q -p no:cacheprovider tests`
+  passed (1,528 passed, 16 skipped).
+  `conda run -n hades python -m pyflakes scripts agent` and
+  `git diff --check` passed.
+- No disagreement with the fix direction. In the second window the audit
+  matched 17 decisions through 22.15 s, including the three threat-free
+  walks, the early dash and the last two retries. Live movement and damage
+  remain open.

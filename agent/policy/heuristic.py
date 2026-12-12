@@ -3052,8 +3052,11 @@ class HeuristicPolicy:
             aim = aim_sector(math.atan2(-(origin[1] - position[1]), origin[0] - position[0])
                              if origin != position else facing)
         away = (aim + _HALF_TURN) % AIM_SECTORS
-        moves = [move for move in range(1, AIM_SECTORS + 1)
-                 if terrain_unknown or move not in self._failed_moves]
+        headings = range(1, AIM_SECTORS + 1)
+        moves = [move for move in headings if move not in self._failed_moves]
+        if terrain_unknown and not moves:
+            # With no mapped route or untried heading, allow another attempt.
+            moves = list(headings)
 
         def dash_score(move):
             if move not in moves:
