@@ -1,5 +1,5 @@
 # 094: Keep the stall memory when terrain is unknown
-Status: IN PROGRESS
+Status: DONE (merged 5a86549, 2026-12-12; needs a live check)
 Owner: Codex
 
 ## Goal
