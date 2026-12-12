@@ -10,7 +10,7 @@ When every mapped heading fails the aligned terrain check (`terrain_unknown`), t
 - Code: `agent/policy/heuristic.py`, around line 3055:
   `moves = [move for move in range(1, AIM_SECTORS + 1) if terrain_unknown or move not in self._failed_moves]`
   The `terrain_unknown or` exemption came in f49c3a7 (handoff 040, "recover from blocked ranged terrain"): when all eight headings fail the aligned terrain check, terrain is treated as unknown so the policy still moves. Also look at other places where `terrain_unknown` bypasses stall memory or `_failed_moves` (e.g. around lines 3205-3210 `rank >= start or terrain_unknown`, and dash choice via `_pick_dash`), and decide with evidence whether they share the bug. Stall memory is set around lines 1715-1732.
-- Replay tooling: `tests/offline_tisiphone_replay.py` (matches recorded fights to decisions; covers live070b, live070c, live071b) and, in the main checkout, `runtime/analysis/live072/extract_boss03.py` and `b03_replay.py` (the 093 checker's per-decision replay of live072 episode 36; replay reproduced 1,401 of 1,472 live decisions). Bridge logs `runtime/logs/live072.jsonl` and earlier are in the main checkout (stream them; they are 0.5 to 1.1 GB). Use `HADES_TEST_RUNTIME=/Users/om-prabhu/projects/hades-agent/runtime` for tests needing runtime geometry.
+- Replay tooling: `tests/offline_tisiphone_replay.py` (matches recorded fights to decisions; covers live070b, live070c, live071b) and, in the main checkout, `runtime/analysis/live072/extract_boss03.py` and `b03_replay.py` (the 093 checker's per-decision replay of live072 episode 36; replay reproduced 1,401 of 1,472 live decisions). Bridge logs `runtime/logs/live072.jsonl` and earlier are in the main checkout (stream them; they are 0.5 to 1.1 GB). Use `HADES_TEST_RUNTIME=<repo>/runtime` for tests needing runtime geometry.
 - Decision already made: the direction of the fix is to keep excluding stall-failed headings under `terrain_unknown`, falling back to the full list only if that leaves no heading. You may propose something better with evidence.
 
 ## Scope
@@ -29,7 +29,7 @@ When every mapped heading fails the aligned terrain check (`terrain_unknown`), t
 - A test built from the live072 situation (aligned A_Boss03 map or a minimal grid where every heading fails the terrain check, `down` in `_failed_moves`, a threat to escape) fails on main and passes after the fix: a non-failed heading is chosen.
 - A test that with every heading in `_failed_moves` and terrain unknown the policy still moves (040 behaviour kept).
 - Replay of live072 episode 36 at the stall windows (17.65-18.16 s, 20.24-22.15 s): show what the fixed policy picks instead of `down`, and whether that heading is clear of the visible threats. Report how many decisions change over the whole fight and across the earlier A_Boss03 fights (`tests/offline_tisiphone_replay.py`), and confirm 0 changed decisions in Megaera and Alecto fights if the replay covers them.
-- `HADES_TEST_RUNTIME=/Users/om-prabhu/projects/hades-agent/runtime /opt/miniconda3/bin/conda run -n hades python -B -m pytest -q -p no:cacheprovider tests`, `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` clean.
+- `HADES_TEST_RUNTIME=<repo>/runtime /opt/miniconda3/bin/conda run -n hades python -B -m pytest -q -p no:cacheprovider tests`, `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` clean.
 
 ## Report
 - The ranged walk and dash scorers now share a heading list that excludes

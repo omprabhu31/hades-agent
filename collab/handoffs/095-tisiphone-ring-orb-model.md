@@ -1,5 +1,5 @@
 # 095: Fix the Tisiphone ring orb model
-Status: IN PROGRESS
+Status: DONE (merged 2026-12-12; needs a live check)
 Owner: Codex
 
 ## Goal
@@ -51,7 +51,7 @@ The policy's model of Tisiphone's ring (HarpySlowBeam360) must predict where the
   - whip and side-beam modelled contacts, before and after;
   - idle decisions and attack presses during rings, before and after.
 - Megaera and Alecto fights: 0 changed decisions.
-- These must be clean: `HADES_TEST_RUNTIME=/Users/om-prabhu/projects/hades-agent/runtime /opt/miniconda3/bin/conda run -n hades python -B -m pytest -q -p no:cacheprovider tests`, `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`, and `git diff --check`.
+- These must be clean: `HADES_TEST_RUNTIME=<repo>/runtime /opt/miniconda3/bin/conda run -n hades python -B -m pytest -q -p no:cacheprovider tests`, `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`, and `git diff --check`.
 
 ## Report
 Implementation commit `6df0335` on `fix/095-tisiphone-ring-model`. The policy builds anticlockwise spokes and also covers the clockwise timing within 60 degrees either side of Tisiphone's facing. The replay covers live072 and live073 alongside the earlier sessions and prints the distance for every recorded ring hit. The tests exercise both timings using visible samples from live073 episode 102 and check the single timing outside that sector.
