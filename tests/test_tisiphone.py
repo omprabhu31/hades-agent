@@ -98,9 +98,9 @@ def test_ring_charge_does_not_dash_back_to_her_centre():
 
 
 def _orbs(boss, now_after_end, step=0.15):
-    """Every ring orb path over the next step, from the weapon data
-    (HarpySlowBeam360: 3 ticks 0.9 s apart, 36 orbs 0.025 s apart, 10
-    degrees apart turning clockwise from her facing, speed 475)."""
+    """The clockwise reconstruction of the live070b orbs over the next step.
+    The recorded hit is near her facing, where the policy covers both timings.
+    """
     bx, by, facing = boss
     paths = []
     for tick in range(3):
@@ -150,6 +150,41 @@ def test_ring_band_is_avoided_until_the_ticks_pass():
     after = policy.act(later)
     fresh = HeuristicPolicy(infer_stalls=False)
     assert tuple(after) == tuple(fresh.act(frame(hero, boss)))
+
+
+@pytest.mark.parametrize("boss,charge_samples,sighting,elapsed", [
+    # live073 episode 102: the idle hero at frame 114565 was hit at 114567.
+    ((6600.2, 3897.5, 192.6), ((6240.4, 4127.3, 270), (6240.4, 4154.2, 270)),
+     (6188.5, 4164.2, 153.4), 20),
+    # Frame 114253, just after the hit at 114252: the hero still overlaps
+    # the clockwise path, while the anticlockwise path has cleared him.
+    ((5684.3, 4393.6, 191.8), ((4698.5, 4325.4, 0), (4725.4, 4325.4, 0)),
+     (4995.1, 4174.9, 0), 51),
+])
+def test_live073_ring_contact_near_facing_prompts_movement(boss, charge_samples, sighting, elapsed):
+    policy = HeuristicPolicy(infer_stalls=False)
+    for index, (hero, age) in enumerate(zip(charge_samples, (0.42, 0.47))):
+        policy.act(frame(hero, boss, ("Fury3BeamCharge", age), elapsed=1 if index else None))
+
+    action = policy.act(frame(sighting, boss, elapsed=elapsed))
+    position = sighting[:2]
+    lanes = policy._tisiphone_ring_lanes(position, policy._game_now)
+    assert any(lane.clearance(position, position) < 1 for lane in lanes)
+    assert action[0]
+    assert action[1] not in (ATTACK, SPECIAL)
+
+
+def test_tisiphone_ring_uses_only_anticlockwise_timing_away_from_facing():
+    policy = HeuristicPolicy()
+    policy._tisiphone_ring = (0, 0), 0.0, 0.0
+    position = (0, -650)  # 90 degrees anticlockwise of her facing
+
+    travel = 650 / 475
+    early = policy._tisiphone_ring_lanes(position, travel + 9 * 0.025)
+    late = policy._tisiphone_ring_lanes(position, travel + 27 * 0.025)
+
+    assert any(lane.clearance(position, position) < 1 for lane in early)
+    assert all(lane.clearance(position, position) >= 1 for lane in late)
 
 
 def test_lasso_charge_sidesteps_instead_of_attacking():

@@ -1,4 +1,4 @@
-"""Replay the session 070 and 071 Tisiphone fights and the Fury rooms around them.
+"""Replay the recorded Tisiphone fights from live070b to live073.
 
 Pass the pre-change heuristic source and the main checkout directory. Only
 bridge obs and elapsed frame differences reach the policies. The hit ledger
@@ -14,28 +14,39 @@ visible lunge pose, than the old policy's step, and whether either step
 meets a beam rebuilt at its unblocked origin or at its recorded origin in the
 shot ledger (offline only). Each hit is paired with its own charge (the
 latest drawn before it), counted once per frame.
+
+For the ring fit it scores the recorded hero position against each policy's
+point orbs and prints distances at every ledger hit. For the action comparison
+it projects each policy's step against the same hazards rebuilt from recorded
+launches. The shot ledger has launch poses, so ring paths are inferred.
+Both comparisons are open loop: the hero and boss start at their recorded
+positions on every decision, with no wall collision or dash invulnerability.
 """
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from datetime import datetime
 import json
 import math
 from pathlib import Path
 import sys
+from statistics import median
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agent.env.actions import ATTACK, DASH, SPECIAL
+from agent.env.actions import ATTACK, DASH, IDLE, SPECIAL
 from agent.env.navigation import combat_direction
 from agent.macro import planner
 from agent.policy import HeuristicPolicy, UnstickPolicy
 from offline_ranged_replay import load_policy
 
 
-# (log, runs that wrote to it, Tisiphone episodes to keep)
+# (bridge log, runs with recorded inputs in it)
 LOGS = (
     ("live070b", ("20261206T140111Z-heuristic-live070b",)),
     ("live070c", ("20261206T154054Z-heuristic-live070c", "20261206T154755Z-heuristic-live070d")),
     ("live071b", ("20261207T041858Z-heuristic-live071",)),
+    ("live072", ("20261212T035134Z-heuristic-live072",)),
+    ("live073", ("20261212T110828Z-heuristic-live073",)),
 )
 FURIES = {"A_Boss01": "Harpy", "A_Boss02": "Harpy2", "A_Boss03": "Harpy3"}
 WINDOW_FRAMES = 20  # 1 s at the 0.050 s per bridge frame measured in handoff 084
@@ -49,6 +60,17 @@ RECORDED_GAP = 10
 # At 34 (beam plus hero) the recorded 40392 hit is missed: the hero stood 41
 # units along from the nearest recorded origin, and the ledger lags a frame.
 LEDGER_CONTACT = SIDE_BEAM_MARGIN
+RING_WEAPON = "HarpySlowBeam360"
+RING_PROJECTILE = "HarpySlowBeam"
+WHIP_PROJECTILES = {"HarpyWhipCombo1", "HarpyWhipCombo3"}  # combo2 fires combo1's projectile
+RING_MARGIN = 40
+RING_RANGE = 2000
+RING_SPEED = 475
+# Keep the evaluation geometry fixed for both policies. The ledger records
+# a shooter pose per tick, so cover both timings near her facing.
+RECORDED_RING_RAYS = tuple((spoke, math.radians(turn * 10 * spoke))
+                           for spoke in range(36)
+                           for turn in ((1, -1) if 0 < min(spoke, 36 - spoke) <= 6 else (1,)))
 
 
 def point(unit):
@@ -119,7 +141,7 @@ def hit_frames(frames):
     return hits
 
 
-def replay(policy_class, actions):
+def replay(policy_class, actions, ring_samples=None):
     policy = UnstickPolicy(policy_class())
     decisions = {}
     previous = None
@@ -129,6 +151,9 @@ def replay(policy_class, actions):
             obs["elapsed_frames"] = row["f"] - previous
         previous = row["f"]
         decisions[row["f"]] = tuple(map(int, policy.act(obs)))
+        if ring_samples is not None:
+            base = policy.base
+            ring_samples[row["f"]] = (base._tisiphone_ring, base._game_now, base.frame_seconds)
     return decisions
 
 
@@ -287,6 +312,7 @@ def side_beams(frames, rows, hits, old, new):
     print(f"  steps meeting a side beam: unblocked origins old {rebuilt['old']}, new {rebuilt['new']}; "
           f"recorded origins (contact {LEDGER_CONTACT:g}) old {ledger['old']}, new {ledger['new']}; "
           f"recorded, whole fight: old {fight['old']}, new {fight['new']}")
+    return fight
 
 
 def beam_windows(rows):
@@ -300,6 +326,170 @@ def beam_windows(rows):
         if f <= until:
             covered.add(f)
     return covered
+
+
+def point_orb_gap(position, now, orbs):
+    return min((math.dist(position, (x + ux * RING_SPEED * (now - launch),
+                                     y + uy * RING_SPEED * (now - launch)))
+                for launch, x, y, ux, uy in orbs if 0 <= now - launch <= RING_RANGE / RING_SPEED),
+               default=math.inf)
+
+
+def point_orbs(origin, face, start, rays, interval):
+    x, y = origin
+    return [(start + spoke * interval, x, y, math.cos(face + offset), -math.sin(face + offset))
+            for spoke, offset in rays]
+
+
+def ring_fit(frames, hits, samples, model, distances):
+    rays = getattr(model, "_TISIPHONE_RING_RAYS", None)
+    if rays is None:
+        rays = tuple((spoke, spoke * model._TISIPHONE_RING_SPOKE_TURN)
+                     for spoke in range(model._TISIPHONE_RING_SPOKES))
+    active, orbs = None, []
+    now = 0.0
+    gaps, stationary, contact_events, by_frame = {}, set(), [], {}
+    prev = None
+    for index, row in enumerate(frames):
+        f = row["f"]
+        by_frame[f] = index
+        hero = point(row["d"]["obs"]["hero"])
+        if prev is not None and math.dist(prev, hero) <= 3:
+            stationary.add(f)
+        prev = hero
+        if f in samples:
+            ring, now, seconds = samples[f]
+            sampled = f
+            if ring != active:
+                active = ring
+                orbs = []
+                if ring is not None:
+                    origin, face, start = ring
+                    for tick in range(model._TISIPHONE_RING_TICKS):
+                        orbs.extend(point_orbs(origin, face, start + tick * model._TISIPHONE_RING_TICK,
+                                               rays, model._TISIPHONE_RING_SPOKE_TIME))
+        gap = point_orb_gap(hero, now + (f - sampled) * seconds, orbs) if orbs else math.inf
+        gaps[f] = gap
+        if gap <= RING_MARGIN:
+            if contact_events and index - contact_events[-1][1] <= 3:
+                contact_events[-1][1] = index
+            else:
+                contact_events.append([index, index])
+    misses = sum(gaps[f] > RING_MARGIN for f in hits)
+    stationary_hits = [f for f in hits if f in stationary]
+    still_misses = sum(gaps[f] > RING_MARGIN for f in stationary_hits)
+    hit_indices = [by_frame[f] for f in hits]
+    unpaired = sum(not any(first - 2 <= hit <= last + 2 for hit in hit_indices)
+                   for first, last in contact_events)
+    distances.extend(gaps[f] for f in hits)
+    stats = Counter(hits=len(hits), safe=misses, stationary=len(stationary_hits), stationary_safe=still_misses,
+                    events=len(contact_events), events_without_hit=unpaired)
+    return stats, gaps
+
+
+def launches(frames, names):
+    """First sighting with a fresh shot age. The newest shot of each type
+    appears in consecutive frames; group its sightings by inferred time."""
+    last = {}
+    for row in frames:
+        now = row["f"] * FRAME_SECONDS
+        for shot in info(row).get("shots", ()):
+            name = shot["name"]
+            if name not in names or shot.get("angle") is None or shot["age"] > 0.1:
+                continue
+            fired = now - shot["age"]
+            key = shot["owner"], name
+            if fired - last.get(key, -math.inf) > 0.15:
+                last[key] = fired
+                yield name, fired, point(shot), math.radians(shot["angle"])
+
+
+def recorded_ring_orbs(frames):
+    return sorted(orb for _, launch, origin, face in launches(frames, {RING_PROJECTILE})
+                  for orb in point_orbs(origin, face, launch, RECORDED_RING_RAYS, 0.025))
+
+
+def projected_whip(frames):
+    """Sample the recorded boss pose through the 0.1 s slash or at the burst."""
+    poses = {row["f"]: fury(row, "Harpy3") for row in frames}
+    active = defaultdict(list)
+    for name, when, origin, angle in launches(frames, WHIP_PROJECTILES):
+        frame = round(when / FRAME_SECONDS)
+        if name == "HarpyWhipCombo3":
+            active[frame].append((name, origin, angle))
+        else:
+            for f in range(frame, frame + 3):
+                pose = poses.get(f)
+                if pose is not None:
+                    active[f].append((name, point(pose), angle))
+    return active
+
+
+def projected_contacts(rows, frames, old, new):
+    orbs = recorded_ring_orbs(frames)
+    launch_times = [orb[0] for orb in orbs]
+    whip = projected_whip(frames)
+    counts = {name: Counter() for name in ("old", "new")}
+    for f, row in rows.items():
+        now = f * FRAME_SECONDS
+        first = bisect_left(launch_times, now - RING_RANGE / RING_SPEED)
+        last = bisect_right(launch_times, now + 0.1)
+        nearby = orbs[first:last]
+        for name, decisions in (("old", old), ("new", new)):
+            start, end = step_end(row, decisions[f])
+            dash = decisions[f][1] == DASH
+            ring_contact = whip_contact = False
+            for k in range(11):
+                progress = 1.0 if dash else k / 10
+                hero = (start[0] + (end[0] - start[0]) * progress, start[1] + (end[1] - start[1]) * progress)
+                ring_contact |= point_orb_gap(hero, now + k * 0.01, nearby) <= RING_MARGIN
+                if k % 5 == 0:
+                    for weapon, origin, axis in whip[f + k // 5]:
+                        dx, dy = hero[0] - origin[0], hero[1] - origin[1]
+                        if weapon == "HarpyWhipCombo3":
+                            whip_contact |= math.hypot(dx / 470, dy / (450 * 0.58 + 20)) <= 1
+                        else:
+                            along = dx * math.cos(axis) - dy * math.sin(axis)
+                            side = abs(dx * math.sin(axis) + dy * math.cos(axis))
+                            half_width = 60 + 150 * max(0.0, min(1.0, (along + 10) / 470))
+                            whip_contact |= -30 <= along <= 480 and side <= half_width + 20
+            counts[name]["ring"] += ring_contact
+            counts[name]["whip"] += whip_contact
+    return counts
+
+
+def idle(decision):
+    return decision[:2] == (0, IDLE)
+
+
+def ring_report(label, frames, actions, old, new, old_samples, new_samples, old_model, side,
+                totals, distances):
+    hits = [f for f, weapon in hit_frames(frames) if weapon == RING_WEAPON]
+    rows = {row["f"]: row for row, _ in actions}
+    models = {"old": (old_samples, old_model), "new": (new_samples, sys.modules[HeuristicPolicy.__module__])}
+    gaps = {}
+    projected = projected_contacts(rows, frames, old, new)
+    ring_frames = {f for f in rows if old_samples[f][0] is not None or new_samples[f][0] is not None}
+    for name, decisions in (("old", old), ("new", new)):
+        samples, model = models[name]
+        fight_distances = []
+        counts, gaps[name] = ring_fit(frames, hits, samples, model, fight_distances)
+        distances[name].extend(fight_distances)
+        counts.update(projected[name])
+        counts["tracked"] = sum(sample[0] is not None for sample in samples.values())
+        counts["ring_window"] = len(ring_frames)
+        counts["side_beam"] = side[name]
+        counts["idle"] = sum(map(idle, decisions.values()))
+        counts["ring_idle"] = sum(idle(decisions[f]) for f in ring_frames)
+        counts["ring_attack"] = sum(attacks(decisions[f]) for f in ring_frames)
+        totals[name].update(counts)
+        print(f"  {name} fit and replay {dict(counts)}, median gap "
+              f"{median(fight_distances) if fight_distances else math.nan:.1f}")
+    became_idle = sum(not idle(old[f]) and idle(new[f]) for f in rows)
+    became_active = sum(idle(old[f]) and not idle(new[f]) for f in rows)
+    print(f"  idle transitions: became idle {became_idle}, became active {became_active}")
+    for f in hits:
+        print(f"  {label} ring hit frame {f}: old {gaps['old'][f]:.1f}, new {gaps['new'][f]:.1f}")
 
 
 def tisiphone(label, frames, actions, old, new):
@@ -327,12 +517,13 @@ def tisiphone(label, frames, actions, old, new):
     for weapon, counts in sorted(per_weapon.items()):
         print(f"    {weapon}: hits {counts['hits']}, window decisions {counts['decisions']}, "
               f"changed {counts['differ']}")
-    side_beams(frames, rows, hits, old, new)
+    side = side_beams(frames, rows, hits, old, new)
     covered = beam_windows(rows)
     differ = [f for f in old if old[f] != new[f]]
     print(f"  whole fight: old attacks {sum(map(attacks, old.values()))}, new {sum(map(attacks, new.values()))}, "
           f"decisions that differ {len(differ)} ({sum(f in covered for f in differ)} in a Fury3BeamCharge "
           f"window or its hold, {len(covered)} decisions in those)")
+    return side
 
 
 def main(baseline, checkout):
@@ -340,6 +531,9 @@ def main(baseline, checkout):
     runtime = checkout / "runtime"
     load = planner.load
     planner.load = lambda room: load(room, runtime / "geometry")
+    totals = defaultdict(Counter)
+    distances = defaultdict(list)
+    decisions, changed = Counter(), Counter()
     for log, runs in LOGS:
         path = runtime / "logs" / f"{log}.jsonl"
         inputs = [checkout / "runs" / run / "inputs.jsonl" for run in runs]
@@ -350,13 +544,23 @@ def main(baseline, checkout):
                 if not actions:
                     print(f"{log} {room} fight {index}: no matched decisions")
                     continue
-                old = replay(old_policy, actions)
-                new = replay(HeuristicPolicy, actions)
+                old_samples, new_samples = {}, {}
+                old = replay(old_policy, actions, old_samples if room == "A_Boss03" else None)
+                new = replay(HeuristicPolicy, actions, new_samples if room == "A_Boss03" else None)
+                differ = sum(old[f] != new[f] for f in old)
+                decisions[room] += len(actions)
+                changed[room] += differ
                 if room == "A_Boss03":
-                    tisiphone(f"{log} fight {index}", frames, actions, old, new)
+                    label = f"{log} fight {index}"
+                    side = tisiphone(label, frames, actions, old, new)
+                    ring_report(label, frames, actions, old, new, old_samples, new_samples,
+                                sys.modules[old_policy.__module__], side, totals, distances)
                 else:
-                    differ = sum(old[f] != new[f] for f in old)
                     print(f"{log} {room} fight {index}: {len(actions)} decisions, differ {differ}")
+    for room in FURIES:
+        print(f"TOTAL {room}: {decisions[room]} decisions, {changed[room]} changed")
+    for name, values in totals.items():
+        print(f"TOTAL {name}: {dict(values)}, median ring hit gap {median(distances[name]):.1f}")
 
 
 if __name__ == "__main__":
