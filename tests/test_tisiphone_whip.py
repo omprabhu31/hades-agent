@@ -149,19 +149,28 @@ def test_long_charge_late_walks_to_keep_the_dash():
     assert abs(local(step(hero, action), facing)[1]) > 15
 
 
+@pytest.fixture
+def south_edge(monkeypatch):
+    def setup(gaps=()):
+        # The live072 south-edge stall during the ring-length charge. A wall
+        # covering the hero makes every mapped heading fail, as at that position.
+        hero = (5474.0, 5381.0)
+        boss = (5534.4, 5254.3)
+        wall = {"id": 2, "vertices": [(5400, 5300), (5550, 5300), (5550, 5460), (5400, 5460)]}
+        door = {"id": 10, "x": 6200.0, "y": 4000.0}
+        grid = planner.RoomGrid({"room": "A_Boss03", "blocking_polygons": [wall], "gap_polygons": gaps,
+                                 "anchors": {door["id"]: (door["x"], door["y"])}})
+        monkeypatch.setattr(planner, "load", lambda *args, **kwargs: grid)
+        obs = frame(hero, 241.1, 0.39, boss=boss)
+        obs["doors"] = [door]
+        return obs, hero, boss
+
+    return setup
+
+
 @pytest.mark.parametrize("all_failed", (False, True))
-def test_unknown_terrain_keeps_moving_with_stall_memory(monkeypatch, all_failed):
-    # The live072 south-edge stall during the ring-length charge. A wall
-    # covering the hero makes every mapped heading fail, as at that position.
-    hero = (5474.0, 5381.0)
-    boss = (5534.4, 5254.3)
-    wall = {"id": 2, "vertices": [(5400, 5300), (5550, 5300), (5550, 5460), (5400, 5460)]}
-    door = {"id": 10, "x": 6200.0, "y": 4000.0}
-    grid = planner.RoomGrid({"room": "A_Boss03", "blocking_polygons": [wall], "gap_polygons": [],
-                             "anchors": {door["id"]: (door["x"], door["y"])}})
-    monkeypatch.setattr(planner, "load", lambda *args, **kwargs: grid)
-    obs = frame(hero, 241.1, 0.39, boss=boss)
-    obs["doors"] = [door]
+def test_unknown_terrain_keeps_moving_with_stall_memory(south_edge, all_failed):
+    obs, hero, boss = south_edge()
     policy = HeuristicPolicy()
     down = MOVEMENTS.index("down")
     headings = set(range(1, len(MOVEMENTS)))
@@ -177,6 +186,41 @@ def test_unknown_terrain_keeps_moving_with_stall_memory(monkeypatch, all_failed)
         assert move not in policy._failed_moves
     assert button == IDLE
     assert math.dist(step(hero, action), boss) > math.dist(hero, boss)
+
+
+def test_unknown_terrain_retries_failed_headings_when_untried_heading_has_a_pit(south_edge):
+    pit = {"id": 3, "vertices": [(5520, 5427), (5540, 5427), (5540, 5447), (5520, 5447)]}
+    obs, hero, boss = south_edge([pit])
+    policy = HeuristicPolicy()
+    pit_move = MOVEMENTS.index("down_right")
+    policy._walk_cue = ("ranged", "A_Boss03", 21)
+    policy._failed_moves = set(range(1, len(MOVEMENTS))) - {pit_move}
+
+    for _ in range(2):
+        action = policy.act(obs)
+        assert policy._ranged_terrain_unknown
+        assert not policy._gap_veto(pit_move)
+        assert action[0] in policy._failed_moves
+        assert action[1] == IDLE
+        assert math.dist(step(hero, action), boss) > math.dist(hero, boss)
+
+
+def test_ranged_stall_memory_reopens_heading_on_open_floor(south_edge):
+    obs, hero, boss = south_edge()
+    policy = HeuristicPolicy()
+    down = MOVEMENTS.index("down")
+
+    assert policy.act(obs)[0] == down
+    assert policy.act(obs)[0] != down
+    assert down in policy._failed_moves
+
+    # The same charge continues, but the hero has moved past the mapped wall.
+    shifted = frame((hero[0] + 350, hero[1]), 241.1, 0.49, boss=(boss[0] + 350, boss[1]))
+    shifted["doors"] = obs["doors"]
+    action = policy.act(shifted)
+    assert not policy._ranged_terrain_unknown
+    assert action[0] == down
+    assert down not in policy._failed_moves
 
 
 def _starts(facing):

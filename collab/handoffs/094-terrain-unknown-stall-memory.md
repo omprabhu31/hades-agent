@@ -81,3 +81,45 @@ When every mapped heading fails the aligned terrain check (`terrain_unknown`), t
   matched 17 decisions through 22.15 s, including the three threat-free
   walks, the early dash and the last two retries. Live movement and damage
   remain open.
+
+### Round 2
+
+- Unknown-terrain ranged evasion now tries the full heading list once if
+  the untried headings yield no move. The retry uses the same pit, trap,
+  fuse, lava and threat checks as the first pass.
+- In Tisiphone's ranged cue, each failed heading expires 105 units from
+  the position of the failed input. This is one combat terrain guard
+  step, the same displacement used to clear the motion stall headings.
+  A trial that applied expiry to every ranged cue also changed Megaera
+  and Alecto decisions in replay, so expiry is limited to Tisiphone's room.
+- Both new tests in `tests/test_tisiphone_whip.py` fail with the heuristic
+  from `67c72cd` loaded. The pit test observes a stationary decision with
+  the only untried heading vetoed. The open-floor test observes a stale
+  exclusion of `down` after a 350-unit displacement. Both pass with this
+  change, along with the round 1 cases.
+- The live072 episode 36 audit used the same recorded positions, timings,
+  actions and clearance model as round 1. The round 2 policy changed
+  58 of 1,472 decisions versus main, all in movement or button. Main
+  matched 1,401 live movement/button decisions.
+
+| Live072 window | Round 2 replay choices and clearance |
+| --- | --- |
+| 17.65-18.16 s | Changed 5 of 6 decisions. The first `down` walk stayed. The dash turned `down_right`, followed by walks `down_right`, `down_right`, `right`, `down_left`. All 5 improved the worst active threat's clearance from the recorded start. |
+| 20.24-22.15 s | Changed 11 of 17 decisions. The first three `down` walks, the early `down_right` dash and the last two `down` walks stayed. The replacements were walks `down_left` three times, `left`, `down_right`, `right`, `up_right`, an `up_left` dash, then walks `up`, `up_left`, `up`. Nine improved worst clearance. The two `up` walks worsened it. |
+
+- Across both windows, none of the replacements cleared all active threats
+  in one decision or entered a modelled threat that it started clear of.
+  The replay uses the original hero positions, so live movement past the
+  wall and damage remain unverified.
+- `tests/offline_tisiphone_replay.py BASELINE_HEURISTIC.py MAIN_CHECKOUT`
+  changed 376 of 4,528 earlier Tisiphone decisions versus main. By fight,
+  live070b changed 45/616, live070c 20/226, and live071b 142/1,126,
+  66/1,115 and 103/1,445. Megaera changed 0/5,072 and Alecto 0/3,041.
+  Recorded-origin side-beam contacts were 23 versus 19 on main across the
+  whole fights, and 8 versus 7 in the recorded hit windows.
+- `conda run -n hades python -B -m pytest -q -p no:cacheprovider tests`
+  with the main checkout's `runtime` as `HADES_TEST_RUNTIME` passed with
+  1,530 passed and 16 skipped. `conda run -n hades python -m pyflakes scripts agent`
+  and `git diff --check` passed.
+- The pre-existing close-damage `_pick_dash` path still omits
+  `_failed_moves` and remains open under the round 2 scope.
