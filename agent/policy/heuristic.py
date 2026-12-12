@@ -268,15 +268,22 @@ _TISIPHONE_BURST = 470.0  # combo3 DamageRadius 450 plus the hero
 # HarpySlowBeam360 (EnemyWeapons.sjson, WeaponData.lua): 3 ticks 0.9 s
 # apart; each fires 36 HarpySlowBeam orbs 0.025 s apart and 10 degrees apart
 # from her position, speed 475, range 2000. She is rooted while firing. The
-# first orb leaves along her facing and the rest turn clockwise (decreasing
-# angle): fitted to the eight ring hits in live070b to within 14-78 units
-# (the hit ledger lags a frame), against 69-235 for the other sense.
+# launch axis is her drawn facing. The positive turn fits more recorded
+# hits, but a few land near that axis at the opposite spiral's timing.
+# Keep both timings in that sector without filling the gaps behind her.
 _TISIPHONE_RING_CHARGE = 0.5
 _TISIPHONE_RING_TICKS = 3
 _TISIPHONE_RING_TICK = 0.9
 _TISIPHONE_RING_SPOKES = 36
 _TISIPHONE_RING_SPOKE_TIME = 0.025
-_TISIPHONE_RING_SPOKE_TURN = -math.radians(10)
+_TISIPHONE_RING_SPOKE_TURN = math.radians(10)
+_TISIPHONE_RING_REVERSE_SPOKES = 6  # ambiguous timing within 60 degrees of her facing
+_TISIPHONE_RING_RAYS = tuple(
+    (spoke, sign * spoke * _TISIPHONE_RING_SPOKE_TURN)
+    for spoke in range(_TISIPHONE_RING_SPOKES)
+    for sign in ((1, -1) if 0 < min(spoke, _TISIPHONE_RING_SPOKES - spoke)
+                 <= _TISIPHONE_RING_REVERSE_SPOKES else (1,))
+)
 _TISIPHONE_RING_SPEED = 475.0
 _TISIPHONE_RING_RANGE = 2000.0
 _TISIPHONE_RING_MARGIN = 40.0  # orb half-width plus the hero's footprint
@@ -2220,7 +2227,7 @@ class HeuristicPolicy:
         pad = _TISIPHONE_RING_SPEED * _TISIPHONE_RING_CLOCK_PAD
         lanes = []
         for tick in range(_TISIPHONE_RING_TICKS):
-            for spoke in range(_TISIPHONE_RING_SPOKES):
+            for spoke, offset in _TISIPHONE_RING_RAYS:
                 age = now - (start + tick * _TISIPHONE_RING_TICK + spoke * _TISIPHONE_RING_SPOKE_TIME)
                 if age + step + _TISIPHONE_RING_CLOCK_PAD < 0:
                     continue  # not fired before the next decision
@@ -2231,7 +2238,7 @@ class HeuristicPolicy:
                 if (far + _TISIPHONE_RING_MARGIN < distance - _TISIPHONE_RING_REACH
                         or near - _TISIPHONE_RING_MARGIN > distance + _TISIPHONE_RING_REACH):
                     continue
-                ray = facing + spoke * _TISIPHONE_RING_SPOKE_TURN
+                ray = facing + offset
                 lanes.append(_RangedZone(at, _TISIPHONE_RING_MARGIN, ((math.sin(ray), math.cos(ray)),),
                                          forward_reach=min(far, _TISIPHONE_RING_RANGE), near=near))
         return lanes

@@ -54,4 +54,48 @@ The policy's model of Tisiphone's ring (HarpySlowBeam360) must predict where the
 - These must be clean: `HADES_TEST_RUNTIME=/Users/om-prabhu/projects/hades-agent/runtime /opt/miniconda3/bin/conda run -n hades python -B -m pytest -q -p no:cacheprovider tests`, `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`, and `git diff --check`.
 
 ## Report
-(owner fills in: changes, verification, open issues, disagreements)
+Implementation commit `6df0335` on `fix/095-tisiphone-ring-model`. The policy builds anticlockwise spokes and also covers the clockwise timing within 60 degrees either side of Tisiphone's facing. The replay covers live072 and live073 alongside the earlier sessions and prints the distance for every recorded ring hit. The tests exercise both timings using visible samples from live073 episode 102 and check the single timing outside that sector.
+
+### Why this geometry
+
+`EnemyWeapons.sjson` and `WeaponData.lua` give the positive 10-degree offset, 0.025 s spoke interval and 0.9 s between ticks. `EnemyAI.lua` passes the target to the firing call. I checked the shooter's pose and also tested target-relative axes because the call leaves that possibility open. The shot ledger records the shooter at each tick. The recorded facing was the same as on the last charge sample or the preceding tick throughout the 183 launch comparisons. The 61 first ticks were within -0.01 to +0.03 s of the charge-based prediction on the 0.05 s frame approximation. Consecutive shot ages in the same observation gave intervals of 0.90 to 0.91 s over 122 tick pairs. These are firing-time and shooter-pose measurements. The logs have no individual orb angles or positions. `obs` exposes the boss's pose and firing cue, and the policy uses the visible charge, position and facing with its existing clock. The hit and shot ledgers were used offline.
+
+In the variant replay the anticlockwise-only model missed 40 of 66 hits at the 40-unit margin, versus 51 on the old clockwise model. It also added 13 idle decisions. Retaining the clockwise timing out to 30 degrees left 35 misses, against 32 at 60 degrees. Expanding to 90 degrees still missed 32 and increased unpaired contact events from 70 to 77. A free fit with a shifted first spoke and a longer spoke interval missed 29, but produced 141 unpaired contact events and 215 projected ring contacts, compared with 70 and 188 for the chosen model. The recorded timings support keeping the existing clock and spoke interval.
+
+### Fit on the recorded path
+
+The replay measures instantaneous orb-centre distance at the ledger hit frame. A safe call here means a distance greater than the existing 40-unit margin. Stationary means the recorded hero moved at most 3 units since the previous bridge row. Predicted contact frames up to 3 rows apart count as one event. An event is unpaired when no ring hit falls within its span plus 2 rows on either side.
+
+| Log | Ring hits | Median nearest orb, before to after | Safe calls at hits | Unpaired events |
+| --- | ---: | ---: | ---: | ---: |
+| live070b | 10 | 43.9 to 36.3 | 5 to 4 | 2 to 4 |
+| live070c | 0 | N/A | 0 to 0 | 0 to 0 |
+| live071b | 13 | 140.5 to 40.2 | 12 to 7 | 12 to 23 |
+| live072 | 11 | 45.5 to 38.1 | 6 to 5 | 5 to 6 |
+| live073 | 32 | 134.2 to 41.1 | 28 to 16 | 23 to 37 |
+| All | 66 | 102.3 to 38.4 | 51 to 32 | 42 to 70 |
+
+The total number of predicted events went from 64 to 111. On 36 stationary hits, safe calls went from 25 to 15. At the episode 102 fixture hit on frame 114567, nearest-orb distance went from 184.8 to 17.2 units.
+
+### Replay of policy decisions
+
+The projected contact counts use the same hazards for both policies. Recorded launch poses and ages anchor the ring reconstruction, with both timings near the facing. Side beams use their recorded launch origins. Whip contacts use the recorded swing and burst with the weapon-data geometry. Each pulse starts at the recorded hero position, projecting the action for 0.1 s. The projections omit dash invulnerability, wall collisions and later movement.
+
+| Log | Changed decisions | Ring contacts | Whip contacts | Side-beam contacts | Idle with ring tracked | Attack or special with ring tracked |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| live070b | 16 / 616 | 25 to 25 | 14 to 14 | 12 to 12 | 51 to 50 | 6 to 6 |
+| live070c | 0 / 226 | 0 to 0 | 12 to 12 | 2 to 2 | 0 to 0 | 0 to 0 |
+| live071b | 108 / 3,686 | 57 to 45 | 85 to 85 | 9 to 9 | 357 to 350 | 9 to 9 |
+| live072 | 44 / 1,472 | 35 to 29 | 5 to 5 | 4 to 4 | 142 to 140 | 5 to 5 |
+| live073 | 295 / 5,953 | 127 to 89 | 50 to 50 | 10 to 10 | 1,009 to 992 | 30 to 30 |
+| All | 463 / 11,953 | 244 to 188 | 166 to 166 | 37 to 37 | 1,559 to 1,532 | 50 to 50 |
+
+Both policies tracked rings for 3,988 decisions. Across whole fights, idle decisions went from 2,989 to 2,962, with no net increase in any fight. Individually, 75 decisions became idle and 102 became active. The longest idle sequence grew by one decision in live072 and in the first live073 fight. In episode 102 the number of idle sequences lasting at least 10 decisions fell from 24 to 19 and the longest stayed at 49. Megaera changed 0 of 9,245 decisions and Alecto changed 0 of 5,426.
+
+### Verification and limits
+
+- Full offline test suite with `HADES_TEST_RUNTIME` pointing at the main checkout's runtime, using `python -B -m pytest -q -p no:cacheprovider tests` in the hades environment. **1,561 passed, 16 skipped.**
+- `python -m pyflakes scripts agent` in the hades environment and `git diff --check` passed.
+- Substituting the baseline policy from `d806209` made the episode 102 false-safe test and the outside-sector test fail. Removing the clockwise lanes from the new policy made the alternate-timing test fail.
+- Replay command: `python -B tests/offline_tisiphone_replay.py BASELINE_HEURISTIC.py MAIN_CHECKOUT` in the hades environment, with the heuristic extracted from `d806209`. The local output is `runtime/095/replay.txt`. The working scripts `runtime/095/tick_evidence.py`, `runtime/095/variants.py` and `runtime/095/idle_runs.py` produced the timing, variant and idle sequence checks.
+- The extra unpaired contact events and remaining safe calls need live validation. The trajectory comparison depends on inferred orb paths and reuses the fights that informed the geometry. This work was offline. The game, saves and mod were untouched.
