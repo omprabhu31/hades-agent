@@ -253,6 +253,10 @@ _TISIPHONE_COMBO2_WITHIN = 1.3
 # sessions 070 and 071 (handoff 093 round 3). A charge drawn past that, plus
 # a bridge frame, is not combo2 even within 1.3 s of a long one.
 _TISIPHONE_COMBO2_MAX_AGE = 0.14
+# A stall failure recorded with terrain unknown is dropped on mapped floor only
+# this far from where it failed: four times the 5-unit stall test, so position
+# jitter across a mapped wall edge does not reset it.
+_UNKNOWN_STALL_CLEAR = 20.0
 _TISIPHONE_COMBO2_LUNGE = 610.0
 # The long charge may dash only while the dash recovers (dash_cooldown_steps
 # decisions at the current decision interval) before combo2's charge can
@@ -1096,6 +1100,7 @@ class HeuristicPolicy:
         self._lob_zones: list[tuple[tuple, _RangedZone, float]] = []
         self._ranged_walk_check = None
         self._ranged_terrain_unknown = False
+        self._previous_terrain_unknown = False
         self._splitter_only_guard = False
         self._gap_veto = None
         self._spawn_walks = None
@@ -1120,6 +1125,8 @@ class HeuristicPolicy:
         self._strafe_steps = 0
         self._strafe_move = 0
         self._failed_moves: set[int] = set()
+        self._ranged_stall_origins: dict[int, tuple[float, float]] = {}
+        self._unknown_terrain_failures: set[int] = set()
         self._recovery_target: tuple | None = None
         self._adjacent_focus: tuple | None = None
         self._adjacent_room: tuple | None = None
@@ -1378,6 +1385,14 @@ class HeuristicPolicy:
         position = unit_position(hero)
         self._observe_island_progress(raw_obs, position)
         self._observe_motion(raw_obs, position)
+        if position is not None:
+            # Like the motion stall headings, Tisiphone's ranged stall
+            # memory expires one terrain guard step from the failed input.
+            expired = [move for move, origin in self._ranged_stall_origins.items()
+                       if math.dist(position, origin) >= COMBAT_GUARD_STEP]
+            for move in expired:
+                self._failed_moves.discard(move)
+                del self._ranged_stall_origins[move]
         self._observe_sidestep(position)
         recovering = self._dash_wait > self.config.dash_cooldown_steps - 3
         if (self._adjacent_room != _room_visit(raw_obs) or position is None
@@ -1397,6 +1412,9 @@ class HeuristicPolicy:
         self._previous_approach_pulse = self.approach_pulse and bool(self._previous_move)
         self.approach_pulse = False
         self._ranged_walk_check = None
+        # The stall check in _evade_ranged runs after this reset, so keep the
+        # terrain state of the decision whose input it judges.
+        self._previous_terrain_unknown = self._ranged_terrain_unknown
         self._ranged_terrain_unknown = False
         self._splitter_only_guard = False
         self._gap_veto = None
@@ -1708,7 +1726,7 @@ class HeuristicPolicy:
         self._previous_button = int(button)
 
     def _note_stall(self, cue: tuple, position: tuple[float, float] | None) -> None:
-        """Remember, for the rest of this cue, a walk that made no progress.
+        """Remember a walk that made no progress during this cue.
 
         Under 5 units since the last decision counts as a wall, so a blocked
         dodge works through the alternatives instead of flipping between two
@@ -1717,10 +1735,20 @@ class HeuristicPolicy:
         """
         if self._walk_cue != cue:
             self._walk_cue, self._failed_moves = cue, set()
+            self._ranged_stall_origins.clear()
+            self._unknown_terrain_failures.clear()
         recovering = self._dash_wait > self.config.dash_cooldown_steps - 3
         if (self.infer_stalls and not recovering and self._previous_move and position is not None
                 and self._previous_position is not None and math.dist(position, self._previous_position) < 5):
             self._failed_moves.add(self._previous_move)
+            # Expire by distance Tisiphone's failures and, in any room, those
+            # pressed while terrain was unknown (which stay excluded there).
+            if cue[0] == "ranged" and (cue[1] == "A_Boss03" or self._previous_terrain_unknown):
+                self._ranged_stall_origins[self._previous_move] = self._previous_position
+            if cue[0] == "ranged" and self._previous_terrain_unknown:
+                self._unknown_terrain_failures.add(self._previous_move)
+            else:
+                self._unknown_terrain_failures.discard(self._previous_move)
 
     def _walk_choice(self, moves: list[int]) -> int:
         """First 1-based move not yet stopped by a wall during this cue."""
@@ -2965,14 +2993,14 @@ class HeuristicPolicy:
 
     def _evade_ranged(self, threats, obs, position, facing, targets, hazards, fuses, release_dash,
                       preferred=None, *, reflex=False, emergency=False, source=None, escape_zone=None,
-                      inset_preference=True):
+                      inset_preference=True, retry_failed=False):
         if not threats or position is None:
             if self._walk_cue and self._walk_cue[0] == "ranged":
                 self._walk_cue = None
             return None
         guarded_escape = bool(self._asphodel_zones)
         room = obs.get("room") or {}
-        if not reflex:
+        if not reflex and not retry_failed:
             self._note_stall(("ranged", room.get("name"), room.get("depth")), position)
         _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
         mapped_start = planner.transform(position, mirror)
@@ -3002,6 +3030,19 @@ class HeuristicPolicy:
         terrain_unknown = aligned and not any(
             mapped_clear(move, COMBAT_GUARD_STEP) for move in range(1, AIM_SECTORS + 1)
         )
+        if not terrain_unknown and self._unknown_terrain_failures:
+            # Back on mapped floor the terrain check vetoes walls itself, so
+            # failures recorded while it was off no longer hold (Grok, 094 r3:
+            # otherwise the hero idles on the first clear cells near the wall).
+            # Only once the hero has left the stall: a position jittering
+            # across the mapped wall edge keeps them (Grok, 094 r4 livelock).
+            cleared = [move for move in self._unknown_terrain_failures
+                       if move not in self._ranged_stall_origins
+                       or math.dist(position, self._ranged_stall_origins[move]) >= _UNKNOWN_STALL_CLEAR]
+            for move in cleared:
+                self._failed_moves.discard(move)
+                self._ranged_stall_origins.pop(move, None)
+                self._unknown_terrain_failures.discard(move)
 
         def no_gap(move, stride):
             # Even with wall clearance unknown, never step into a mapped pit.
@@ -3052,8 +3093,27 @@ class HeuristicPolicy:
             aim = aim_sector(math.atan2(-(origin[1] - position[1]), origin[0] - position[0])
                              if origin != position else facing)
         away = (aim + _HALF_TURN) % AIM_SECTORS
-        moves = [move for move in range(1, AIM_SECTORS + 1)
-                 if terrain_unknown or move not in self._failed_moves]
+        headings = range(1, AIM_SECTORS + 1)
+        # On mapped floor the terrain check vetoes walls itself, so failures
+        # recorded with terrain unknown do not exclude a heading there; they
+        # are kept for the next unknown sample until the hero has left
+        # (Grok and Antigravity, 094 r5: an idle within 20 units otherwise).
+        excluded = (self._failed_moves if terrain_unknown
+                    else self._failed_moves - self._unknown_terrain_failures)
+        moves = [move for move in headings if move not in excluded]
+        if retry_failed or (terrain_unknown and not moves):
+            moves = list(headings)
+
+        can_retry = terrain_unknown and len(moves) < AIM_SECTORS
+
+        def retry_unknown_terrain():
+            # The untried headings may all fail pit or hazard checks. Give
+            # the failed headings a turn through the same checks before idling.
+            return self._evade_ranged(
+                threats, obs, position, facing, targets, hazards, fuses, release_dash, preferred,
+                reflex=reflex, emergency=emergency, source=source, escape_zone=escape_zone,
+                inset_preference=inset_preference, retry_failed=True,
+            )
 
         def dash_score(move):
             if move not in moves:
@@ -3209,6 +3269,8 @@ class HeuristicPolicy:
                               and (rank >= start or terrain_unknown)]
                 if candidates:
                     return max(candidates)[-1], IDLE, reflex_aim
+            if can_retry:
+                return retry_unknown_terrain()
             return 0, IDLE, reflex_aim
 
         lob_only = not self._cluster_launches and len(threats) == len(self._lob_zones)
@@ -3372,6 +3434,9 @@ class HeuristicPolicy:
                     dash = escape_dash(close_to=dest, require_in_range=True)
                     if dash is not None:
                         return dash
+
+        if can_retry:
+            return retry_unknown_terrain()
 
         # Aim from the current position if the route would enter a live zone.
         self.reflex_movement = self._ranged_walk = not self._splitter_only_guard

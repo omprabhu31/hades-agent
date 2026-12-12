@@ -9,7 +9,7 @@ import math
 
 import pytest
 
-from agent.env.actions import ATTACK, DASH, SPECIAL
+from agent.env.actions import ATTACK, DASH, IDLE, MOVEMENTS, SPECIAL
 from agent.env.navigation import combat_direction
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
@@ -147,6 +147,148 @@ def test_long_charge_late_walks_to_keep_the_dash():
     assert action[1] not in (ATTACK, SPECIAL, DASH)
     assert action[0]
     assert abs(local(step(hero, action), facing)[1]) > 15
+
+
+@pytest.fixture
+def south_edge(monkeypatch):
+    def setup(gaps=(), room="A_Boss03"):
+        # The live072 south-edge stall during the ring-length charge. A wall
+        # covering the hero makes every mapped heading fail, as at that position.
+        hero = (5474.0, 5381.0)
+        boss = (5534.4, 5254.3)
+        wall = {"id": 2, "vertices": [(5400, 5300), (5550, 5300), (5550, 5460), (5400, 5460)]}
+        door = {"id": 10, "x": 6200.0, "y": 4000.0}
+        grid = planner.RoomGrid({"room": room, "blocking_polygons": [wall], "gap_polygons": gaps,
+                                 "anchors": {door["id"]: (door["x"], door["y"])}})
+        monkeypatch.setattr(planner, "load", lambda *args, **kwargs: grid)
+        obs = frame(hero, 241.1, 0.39, boss=boss, room=room)
+        obs["doors"] = [door]
+        return obs, hero, boss
+
+    return setup
+
+
+@pytest.mark.parametrize("all_failed", (False, True))
+def test_unknown_terrain_keeps_moving_with_stall_memory(south_edge, all_failed):
+    obs, hero, boss = south_edge()
+    policy = HeuristicPolicy()
+    down = MOVEMENTS.index("down")
+    headings = set(range(1, len(MOVEMENTS)))
+    policy._walk_cue = ("ranged", "A_Boss03", 21)
+    policy._failed_moves = headings.copy() if all_failed else {down}
+
+    action = policy.act(obs)
+
+    assert policy._ranged_terrain_unknown
+    move, button, _ = action
+    assert move in headings
+    if not all_failed:
+        assert move not in policy._failed_moves
+    assert button == IDLE
+    assert math.dist(step(hero, action), boss) > math.dist(hero, boss)
+
+
+def test_unknown_terrain_retries_failed_headings_when_untried_heading_has_a_pit(south_edge):
+    pit = {"id": 3, "vertices": [(5520, 5427), (5540, 5427), (5540, 5447), (5520, 5447)]}
+    obs, hero, boss = south_edge([pit])
+    policy = HeuristicPolicy()
+    pit_move = MOVEMENTS.index("down_right")
+    policy._walk_cue = ("ranged", "A_Boss03", 21)
+    policy._failed_moves = set(range(1, len(MOVEMENTS))) - {pit_move}
+
+    for _ in range(2):
+        action = policy.act(obs)
+        assert policy._ranged_terrain_unknown
+        assert not policy._gap_veto(pit_move)
+        assert action[0] in policy._failed_moves
+        assert action[1] == IDLE
+        assert math.dist(step(hero, action), boss) > math.dist(hero, boss)
+
+
+def test_ranged_stall_memory_reopens_heading_on_open_floor(south_edge):
+    obs, hero, boss = south_edge()
+    policy = HeuristicPolicy()
+    down = MOVEMENTS.index("down")
+
+    assert policy.act(obs)[0] == down
+    assert policy.act(obs)[0] != down
+    assert down in policy._failed_moves
+
+    # The same charge continues, but the hero has moved past the mapped wall.
+    shifted = frame((hero[0] + 350, hero[1]), 241.1, 0.49, boss=(boss[0] + 350, boss[1]))
+    shifted["doors"] = obs["doors"]
+    action = policy.act(shifted)
+    assert not policy._ranged_terrain_unknown
+    assert action[0] == down
+    assert down not in policy._failed_moves
+
+
+@pytest.mark.parametrize("shift", (80, 90, 104, 350))
+@pytest.mark.parametrize("room", ("A_Boss03", "A_Boss01", "A_Boss02", "A_Combat01"))
+def test_unknown_terrain_failures_expire_on_open_floor_in_any_room(south_edge, room, shift):
+    # Lead fix after the round 2 review (Grok): a spell stuck against the
+    # wall with terrain unknown fills the failed set heading by heading.
+    # Outside A_Boss03 those failures must expire once the hero is clear,
+    # or the hero idles on open floor, including the first clear cells
+    # closer than the 105-unit expiry (Grok, 094 round 3: 80 to 104 units).
+    obs, hero, boss = south_edge(room=room)
+    policy = HeuristicPolicy()
+    for _ in range(9):
+        policy.act(obs)
+        assert policy._ranged_terrain_unknown
+    assert len(policy._failed_moves) >= 7
+
+    shifted = frame((hero[0] + shift, hero[1]), 241.1, 0.49, boss=(boss[0] + shift, boss[1]), room=room)
+    shifted["doors"] = obs["doors"]
+    action = policy.act(shifted)
+    assert not policy._ranged_terrain_unknown
+    assert action[0] != 0
+    assert not policy._failed_moves
+
+
+@pytest.mark.parametrize("room", ("A_Boss03", "A_Boss01", "A_Combat01"))
+def test_wall_edge_jitter_keeps_unknown_terrain_failures(south_edge, room):
+    # Grok, 094 round 4: the hero stuck on the wall's west edge reads 1 unit
+    # inside (terrain unknown) and outside (mapped) on alternate decisions.
+    # A mapped sample must not wipe the failures from the inside one, or the
+    # hero re-presses one failed heading and never tries the rest.
+    obs, hero, boss = south_edge(room=room)
+    policy = HeuristicPolicy()
+    inside = []
+    for index in range(24):
+        position = (5400.0, 5381.0) if index % 2 == 0 else (5399.0, 5381.0)
+        sample = frame(position, 241.1, 0.39, boss=boss, room=room)
+        sample["doors"] = obs["doors"]
+        move = policy.act(sample)[0]
+        if index % 2 == 0:
+            assert policy._ranged_terrain_unknown
+            inside.append(move)
+    # Every heading gets a turn inside before any is pressed a third time.
+    first_repeat = next(i for i, move in enumerate(inside) if inside[:i].count(move) >= 2) \
+        if any(inside.count(move) >= 3 for move in inside) else len(inside)
+    assert len(set(inside[:first_repeat])) >= 6, inside
+
+
+@pytest.mark.parametrize("gap", (1, 11, 19))
+@pytest.mark.parametrize("room", ("A_Boss03", "A_Boss01", "A_Combat01"))
+def test_full_unknown_stall_moves_on_the_next_mapped_cell(south_edge, room, gap):
+    # Grok and Antigravity, 094 round 5: after every heading failed inside
+    # the wall, the neighbouring mapped cell (under the 20-unit clear) must
+    # still take a mapped-clear heading, not idle for good.
+    obs, hero, boss = south_edge(room=room)
+    policy = HeuristicPolicy()
+    stuck = frame((5399.0 + gap, 5381.0), 241.1, 0.39, boss=boss, room=room)
+    stuck["doors"] = obs["doors"]
+    for _ in range(9):
+        policy.act(stuck)
+        assert policy._ranged_terrain_unknown
+    assert len(policy._failed_moves) == len(MOVEMENTS) - 1
+
+    outside = frame((5399.0, 5381.0), 241.1, 0.39, boss=boss, room=room)
+    outside["doors"] = obs["doors"]
+    move = policy.act(outside)[0]
+    assert not policy._ranged_terrain_unknown
+    assert move in {MOVEMENTS.index(name) for name in ("up_left", "left", "down_left")}
 
 
 def _starts(facing):
