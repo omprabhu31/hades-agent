@@ -269,6 +269,28 @@ def test_wall_edge_jitter_keeps_unknown_terrain_failures(south_edge, room):
     assert len(set(inside[:first_repeat])) >= 6, inside
 
 
+@pytest.mark.parametrize("gap", (1, 11, 19))
+@pytest.mark.parametrize("room", ("A_Boss03", "A_Boss01", "A_Combat01"))
+def test_full_unknown_stall_moves_on_the_next_mapped_cell(south_edge, room, gap):
+    # Grok and Antigravity, 094 round 5: after every heading failed inside
+    # the wall, the neighbouring mapped cell (under the 20-unit clear) must
+    # still take a mapped-clear heading, not idle for good.
+    obs, hero, boss = south_edge(room=room)
+    policy = HeuristicPolicy()
+    stuck = frame((5399.0 + gap, 5381.0), 241.1, 0.39, boss=boss, room=room)
+    stuck["doors"] = obs["doors"]
+    for _ in range(9):
+        policy.act(stuck)
+        assert policy._ranged_terrain_unknown
+    assert len(policy._failed_moves) == len(MOVEMENTS) - 1
+
+    outside = frame((5399.0, 5381.0), 241.1, 0.39, boss=boss, room=room)
+    outside["doors"] = obs["doors"]
+    move = policy.act(outside)[0]
+    assert not policy._ranged_terrain_unknown
+    assert move in {MOVEMENTS.index(name) for name in ("up_left", "left", "down_left")}
+
+
 def _starts(facing):
     """On and beside her line, and on a circle just outside the core."""
     for along in (80, 200, 320, 440, 470, 520, 700):

@@ -145,3 +145,10 @@ When every mapped heading fails the aligned terrain check (`terrain_unknown`), t
 - Test `test_wall_edge_jitter_keeps_unknown_terrain_failures` (A_Boss03, A_Boss01, A_Combat01): on 80360d6 the inside presses are 6, 5, 4, 7, 7, 7 ... and the test fails; after the fix each heading gets a turn before any repeats twice. The band test (16 cases) still passes.
 - `tests/offline_tisiphone_replay.py` against main: unchanged (376 of 4,528; contacts 23 vs 19 whole-fight, 8 vs 7 in windows); all 13 Megaera and Alecto fights 0 changed.
 - Worktree suite: 1,549 passed, 16 skipped; pyflakes and `git diff --check` clean.
+
+### Lead round 6 (Claude)
+- Round 5 re-checks: Antigravity APPROVE with a P3, Grok CHANGES REQUESTED with the same case as a P2: after every heading failed inside the wall, the neighbouring mapped cell 1 to 19 units from the stall (under `_UNKNOWN_STALL_CLEAR`) idled for good, because the all-failed reopen runs only with terrain unknown and an idle never covers the 20 units (Grok: main and round 4 walk out on a mapped-clear heading).
+- Fix: on mapped floor the move list does not exclude failures recorded with terrain unknown (the mapped terrain check vetoes walls there itself). They stay stored, so the next unknown sample still skips them (round 5's jitter fix), until the hero is 20 units away.
+- Test `test_full_unknown_stall_moves_on_the_next_mapped_cell` (A_Boss03, A_Boss01, A_Combat01; gaps 1, 11, 19): fails 9 of 9 on eadbbc8, passes after. Jitter and band tests still pass.
+- `tests/offline_tisiphone_replay.py` against main: unchanged (376 of 4,528; contacts 23 vs 19 whole-fight, 8 vs 7 in windows); all 13 Megaera and Alecto fights 0 changed.
+- Worktree suite: 1,558 passed, 16 skipped; pyflakes and `git diff --check` clean.

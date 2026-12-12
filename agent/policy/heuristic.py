@@ -3094,7 +3094,13 @@ class HeuristicPolicy:
                              if origin != position else facing)
         away = (aim + _HALF_TURN) % AIM_SECTORS
         headings = range(1, AIM_SECTORS + 1)
-        moves = [move for move in headings if move not in self._failed_moves]
+        # On mapped floor the terrain check vetoes walls itself, so failures
+        # recorded with terrain unknown do not exclude a heading there; they
+        # are kept for the next unknown sample until the hero has left
+        # (Grok and Antigravity, 094 r5: an idle within 20 units otherwise).
+        excluded = (self._failed_moves if terrain_unknown
+                    else self._failed_moves - self._unknown_terrain_failures)
+        moves = [move for move in headings if move not in excluded]
         if retry_failed or (terrain_unknown and not moves):
             moves = list(headings)
 
