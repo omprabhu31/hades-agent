@@ -1096,6 +1096,7 @@ class HeuristicPolicy:
         self._lob_zones: list[tuple[tuple, _RangedZone, float]] = []
         self._ranged_walk_check = None
         self._ranged_terrain_unknown = False
+        self._previous_terrain_unknown = False
         self._splitter_only_guard = False
         self._gap_veto = None
         self._spawn_walks = None
@@ -1406,6 +1407,9 @@ class HeuristicPolicy:
         self._previous_approach_pulse = self.approach_pulse and bool(self._previous_move)
         self.approach_pulse = False
         self._ranged_walk_check = None
+        # The stall check in _evade_ranged runs after this reset, so keep the
+        # terrain state of the decision whose input it judges.
+        self._previous_terrain_unknown = self._ranged_terrain_unknown
         self._ranged_terrain_unknown = False
         self._splitter_only_guard = False
         self._gap_veto = None
@@ -1731,7 +1735,9 @@ class HeuristicPolicy:
         if (self.infer_stalls and not recovering and self._previous_move and position is not None
                 and self._previous_position is not None and math.dist(position, self._previous_position) < 5):
             self._failed_moves.add(self._previous_move)
-            if cue[:2] == ("ranged", "A_Boss03"):
+            # Expire by distance Tisiphone's failures and, in any room, those
+            # pressed while terrain was unknown (which stay excluded there).
+            if cue[0] == "ranged" and (cue[1] == "A_Boss03" or self._previous_terrain_unknown):
                 self._ranged_stall_origins[self._previous_move] = self._previous_position
 
     def _walk_choice(self, moves: list[int]) -> int:

@@ -123,3 +123,11 @@ When every mapped heading fails the aligned terrain check (`terrain_unknown`), t
   and `git diff --check` passed.
 - The pre-existing close-damage `_pick_dash` path still omits
   `_failed_moves` and remains open under the round 2 scope.
+
+### Lead round 3 (Claude)
+- Round 2 reviews: Antigravity APPROVE (P3s: `_ranged_walk` left set when a reflex retry accepts `preferred`; expiry limited to A_Boss03). Grok CHANGES REQUESTED, P2: outside A_Boss03 a stuck spell under unknown terrain fills the failed set heading by heading (eight still decisions: seven or eight headings), and those never expire, so on open floor the hero idles (A_Boss01, A_Boss02, A_Combat01 probes: move 0; main moves).
+- Fix: the policy keeps the terrain state of the previous decision (`_previous_terrain_unknown`), and a ranged stall failure also gets a distance expiry (105 units) in any room when its input was pressed while terrain was unknown. Failures on known floor outside A_Boss03 keep their old lifetime, so known-floor behaviour elsewhere is unchanged.
+- Test `test_unknown_terrain_failures_expire_on_open_floor_in_any_room` (A_Boss03, A_Boss01, A_Combat01): on aa4d8d2 the A_Boss01 and A_Combat01 cases fail, A_Boss03 passes; all pass after the fix.
+- `tests/offline_tisiphone_replay.py` against main: Tisiphone 45/616, 20/226, 142/1,126, 66/1,115, 103/1,445 (376 of 4,528, as round 2); every Megaera and Alecto fight 0 changed.
+- Full suite in the worktree with the main runtime: 1,533 passed, 16 skipped (local-data skips); pyflakes and `git diff --check` clean.
+- Left open (P3): the close-damage `_pick_dash` omits `_failed_moves` (pre-existing); `_ranged_walk` set before a reflex retry; a general distance expiry for all ranged stall failures (Antigravity's trial removed 75 stale-memory idles in live072 outside A_Boss03) needs its own replays.

@@ -151,17 +151,17 @@ def test_long_charge_late_walks_to_keep_the_dash():
 
 @pytest.fixture
 def south_edge(monkeypatch):
-    def setup(gaps=()):
+    def setup(gaps=(), room="A_Boss03"):
         # The live072 south-edge stall during the ring-length charge. A wall
         # covering the hero makes every mapped heading fail, as at that position.
         hero = (5474.0, 5381.0)
         boss = (5534.4, 5254.3)
         wall = {"id": 2, "vertices": [(5400, 5300), (5550, 5300), (5550, 5460), (5400, 5460)]}
         door = {"id": 10, "x": 6200.0, "y": 4000.0}
-        grid = planner.RoomGrid({"room": "A_Boss03", "blocking_polygons": [wall], "gap_polygons": gaps,
+        grid = planner.RoomGrid({"room": room, "blocking_polygons": [wall], "gap_polygons": gaps,
                                  "anchors": {door["id"]: (door["x"], door["y"])}})
         monkeypatch.setattr(planner, "load", lambda *args, **kwargs: grid)
-        obs = frame(hero, 241.1, 0.39, boss=boss)
+        obs = frame(hero, 241.1, 0.39, boss=boss, room=room)
         obs["doors"] = [door]
         return obs, hero, boss
 
@@ -221,6 +221,27 @@ def test_ranged_stall_memory_reopens_heading_on_open_floor(south_edge):
     assert not policy._ranged_terrain_unknown
     assert action[0] == down
     assert down not in policy._failed_moves
+
+
+@pytest.mark.parametrize("room", ("A_Boss03", "A_Boss01", "A_Combat01"))
+def test_unknown_terrain_failures_expire_on_open_floor_in_any_room(south_edge, room):
+    # Lead fix after the round 2 review (Grok): a spell stuck against the
+    # wall with terrain unknown fills the failed set heading by heading.
+    # Outside A_Boss03 those failures must expire once the hero is clear,
+    # or the hero idles on open floor.
+    obs, hero, boss = south_edge(room=room)
+    policy = HeuristicPolicy()
+    for _ in range(8):
+        policy.act(obs)
+        assert policy._ranged_terrain_unknown
+    assert len(policy._failed_moves) >= 7
+
+    shifted = frame((hero[0] + 350, hero[1]), 241.1, 0.49, boss=(boss[0] + 350, boss[1]), room=room)
+    shifted["doors"] = obs["doors"]
+    action = policy.act(shifted)
+    assert not policy._ranged_terrain_unknown
+    assert action[0] != 0
+    assert not policy._failed_moves
 
 
 def _starts(facing):
