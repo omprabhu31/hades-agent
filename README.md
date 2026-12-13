@@ -4,11 +4,11 @@ An agent that learns to play [Hades](https://www.supergiantgames.com/games/hades
 
 This is a hobby project. It is not affiliated with or endorsed by Supergiant Games, and it needs your own copy of the game.
 
-## Status (4 December 2026)
+## Status (13 December 2026)
 
-**The agent now clears Tartarus regularly and has beaten Megaera, the first boss, several times. It has reached the Asphodel mini-boss, but has not yet beaten the other two Furies or got past Asphodel.** It plays full escape attempts on its own: it fights, picks boons and hammers, clicks through dialogue, collects rewards, buys from Charon's shop, chooses doors, and between attempts walks through the House of Hades to buy Mirror of Night upgrades, give gifts and equip keepsakes.
+**The agent clears Tartarus regularly and has now beaten all three Furies (Megaera, Alecto and Tisiphone). It has reached the Asphodel mini-boss, but has not yet got past Asphodel.** It plays full escape attempts on its own: it fights, picks boons and hammers, clicks through dialogue, collects rewards, buys from Charon's shop, chooses doors, and between attempts walks through the House of Hades to buy Mirror of Night upgrades, give gifts and equip keepsakes.
 
-Megaera was first beaten on 29 November 2026 (Heat 0, normal speed, no God Mode).
+Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December 2026 (all at Heat 0, normal speed, no God Mode).
 
 | Milestone | State |
 |---|---|
@@ -18,33 +18,35 @@ Megaera was first beaten on 29 November 2026 (Heat 0, normal speed, no God Mode)
 | Permanent upgrades: Mirror of Night, Nectar gifts, keepsakes | Done |
 | Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
-| Clear Tartarus, beat Megaera | Done (5 of 8 attempts in the latest session) |
-| Beat Alecto and Tisiphone (the other Furies) | Not yet |
+| Clear Tartarus, beat Megaera | Done (2 of 2 in the latest session) |
+| Beat Alecto and Tisiphone (the other Furies) | Done (latest session: Alecto 1 of 2, Tisiphone 2 of 3) |
 | Clear Asphodel, Elysium and the Styx | Not yet (deepest: the Asphodel mini-boss, depth 20) |
-| Learning pipeline (behaviour cloning, then PPO) | Running; matches the hand-written policy, no reliable gain yet |
+| Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet |
 | Beat Hades at Heat 0 | Not yet |
 
-### Latest results (live session, 4 December 2026)
+### Latest results (live session, 12 December 2026)
 
-Hand-written policy, normal game speed, Heat 0, no God Mode, over several batches while fixes were merged. Combat chambers only; the easy opening chamber is excluded.
+Hand-written policy, normal game speed, Heat 0, no God Mode, one batch of about two hours. Counts are rooms as the batch logs them.
 
-| Batch | Chambers | Cleared | Deaths | Cut off by the time limit | Fury fights won | Deepest |
-|---|---|---|---|---|---|---|
-| Whole session | 140 | 126 (90%) | 11 | 3 | 5 of 10 | depth 20 (Asphodel mini-boss) |
-| Final batch, all fixes merged | 44 | 40 (91%) | 4 | 0 | 2 of 4 (Megaera 2 of 2) | depth 20 |
+| Rooms | Cleared | Deaths | Fury fights won | Deepest |
+|---|---|---|---|---|
+| 116 | 106 (91%) | 10 | 5 of 7 (Megaera 2 of 2, Alecto 1 of 2, Tisiphone 2 of 3) | depth 19 |
 
-In the final batch the agent beat Megaera in both runs that reached her and bought goods from Charon at both shop visits. It lost once each to Alecto and Tisiphone; the Tisiphone attempt started on 12 HP.
+The lost Tisiphone fight ended with her 19 HP from death, after a slow fight with a weak boon build in which she fired many rings of slow orbs.
 
-Fixes made during this session: longer time limits in boss and mini-boss rooms (one mini-boss fight was being cut off), walking up to each shop item until its own "use" prompt shows, handling the Tartarus crushers and Asphodel lava, walking right up to doors, and passing Megaera's drawn lightning warnings to the agent.
+Recent fixes, each checked offline against recorded fights and reviewed by two other agents:
 
-Earlier comparison of policies (28 November 2026, 32 chambers each): hand-written 91% cleared, behaviour cloning 88%, PPO started from the cloned policy 91%. These are within noise of each other.
+- **Tisiphone's whip**: the agent steps off the line of her drawn whip charge. Whip damage in her fights fell from about 120-130 per fight (7 December) to 8 in the one fight on 12 December.
+- **Fury lightning**: the agent walks or dashes out of drawn lightning circles. Lightning damage across the Fury fights fell from 825 to 24 between the 7 and 12 December sessions.
+- **Stuck at an edge**: when the agent cannot match the hero's position to the room map, it no longer keeps pressing into a wall it has already failed to move through. Edge-stall damage in Tisiphone fights fell from 20 to 10 or less.
+- **Tisiphone's ring of orbs**: the agent's model of the orbs now turns the way the game data says, which cuts recorded ring hits the model called safe from 51 to 32 of 66. Not yet tested in the game.
 
 ### What is being worked on next
 
-1. **Retrain the learned policies** on games from the improved hand-written policy, then compare them live over at least 30 chambers each.
-2. **Alecto and Tisiphone**, the other two Furies at the end of Tartarus.
+1. **Tisiphone's ring**: a live check of the new orb model, then the remaining gaps (orbs that arrive later than modelled, and safe-looking gaps between orbs far from her), and attacking more while a ring is in flight.
+2. **Fury whip follow-ups**: dodging the second whip lash when its pose is on screen only briefly.
 3. **Asphodel**: its enemies, lava and mini-bosses.
-4. Smaller items: making the clean-quit script confirm that the pause menu opened, and a detour fallback for narrow corridors.
+4. **Retrain the learned policies** on games from the improved hand-written policy, then compare them live.
 
 ## Scope
 

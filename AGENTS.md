@@ -70,3 +70,4 @@ The lead asks the user through the host's interactive question tool, not in plai
 - Clips cover each room visit end to end: entering the room, combat, the reward and leaving through the door, not combat alone (user instruction, 2026-11-28).
 - After combat the agent does not walk to dropped Bloodstones; the game returns them on leaving the room (user instruction, 2026-11-28).
 - Calls and other pop-ups (e.g. a WhatsApp call) must not end a run: the agent pauses on an interruption and resumes on its own once the Mac is idle; a STOP file still ends a run at once (user instruction, 2026-12-04).
+- Before every push, review what has changed in the repo since the last push (`git log --oneline origin/main..main` and the diff) and update `README.md` if its status, results or next steps are out of date (user instruction, 2026-12-13).
