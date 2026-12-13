@@ -1901,26 +1901,29 @@ class HeuristicPolicy:
             self._alecto_release = None
             self._alecto_rage_until = 0.0
             self._alecto_rage_spokes = None
-        if position is None:
-            return [], False
         now = self._game_now
-        threats = []
-        urgent = []
         windup = (boss or {}).get("windup") or {}
         pose = windup.get("name")
+        age = windup.get("ago") or 0.0
+        if pose == "AlectoRageBuild_Start":
+            self._alecto_rage_until = now + _ALECTO_RAGE_HOLD - age
+        raging = now < self._alecto_rage_until
+        if not raging:
+            self._alecto_rage_spokes = None
+        elif boss is not None and boss.get("angle") is not None:
+            # Each volley uses Alecto's pose at fire time, including after
+            # the build pose disappears. Keep the last anchor if facing is absent.
+            axes = [math.radians(boss["angle"] + 36 * spoke) for spoke in range(10)]
+            normals = tuple((math.sin(axis), math.cos(axis)) for axis in axes)
+            self._alecto_rage_spokes = _RangedZone(unit_position(boss), _ALECTO_SPOKE_MARGIN, normals,
+                                                  forward_reach=_ALECTO_SPOKE_REACH)
+        if position is None:
+            return [], False
+        threats = []
+        urgent = []
         zone = None
         if boss is not None:
             origin = unit_position(boss)
-            if pose == "AlectoRageBuild_Start":
-                self._alecto_rage_until = now + _ALECTO_RAGE_HOLD - (windup.get("ago") or 0.0)
-                angle = boss.get("angle")
-                self._alecto_rage_spokes = None
-                if angle is not None:
-                    axes = [math.radians(angle + 36 * spoke) for spoke in range(10)]
-                    normals = tuple((math.sin(axis), math.cos(axis)) for axis in axes)
-                    self._alecto_rage_spokes = _RangedZone(origin, _ALECTO_SPOKE_MARGIN, normals,
-                                                          forward_reach=_ALECTO_SPOKE_REACH)
-            raging = now < self._alecto_rage_until
             spacing = _RangedZone(origin, _ALECTO_RAGE_ESCAPE if raging else _ALECTO_RAGE_SPACING)
             inside_spacing = spacing.clearance(position, position) < 1
             self._alecto_close_escape = inside_spacing and (
@@ -1932,7 +1935,6 @@ class HeuristicPolicy:
                 threats.append(spacing)
             if raging:
                 urgent.append(spacing)
-            age = windup.get("ago") or 0.0
             if pose in _ALECTO_POSES:
                 charge, tail = _ALECTO_POSES[pose]
                 if pose == "Fury2BeamCharge":
@@ -3040,7 +3042,9 @@ class HeuristicPolicy:
             return None
         guarded_escape = bool(self._asphodel_zones)
         room = obs.get("room") or {}
-        if not reflex and not retry_failed:
+        # The preferred-action pass uses the same stall evidence as the
+        # first pass. Recording it again can blacklist the previous cue's walk.
+        if preferred is None and not reflex and not retry_failed:
             cue = ("ranged", room.get("name"), room.get("depth"))
             # A failed gap walk is local to the build. A later attack can
             # need the same heading for a dodge from a different position.
@@ -3280,6 +3284,10 @@ class HeuristicPolicy:
                         candidates.append((rage_spokes.clearance(end, end), choice == self._previous_move, choice))
                 if candidates:
                     return max(candidates)[-1], IDLE, preferred_aim
+            if initial_gap >= 1 and button == ATTACK:
+                return 0, ATTACK, preferred_aim
+            if can_retry:
+                return retry_unknown_terrain()
             return 0, IDLE, preferred_aim
 
         def heading_rank(move, rank):
