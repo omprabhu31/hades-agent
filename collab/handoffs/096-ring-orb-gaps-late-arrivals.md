@@ -50,4 +50,98 @@ Close the two remaining holes in the policy's model of Tisiphone's ring (HarpySl
 - These must be clean: `HADES_TEST_RUNTIME=<repo>/runtime /opt/miniconda3/bin/conda run -n hades python -B -m pytest -q -p no:cacheprovider tests`, `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`, and `git diff --check`. Here `<repo>` is the main checkout.
 
 ## Report
-(owner fills in: changes, verification, open issues, disagreements)
+
+Implemented on `fix/096-ring-gaps-late`, against main at `baa19cc`.
+`agent/policy/heuristic.py` widens the ring lanes from 40 units up to a
+46-unit cap as the spokes spread apart. It also keeps each lane active for
+up to 0.12 s after its nominal sweep and allows the last orb that much
+longer to travel. Both allowances use the ring reconstructed from the drawn
+charge, facing and position. The hit and shot ledgers are used offline.
+
+### Evidence and assumptions
+
+- **Between spokes.** In live072 frame 34885 the stationary hero was 45.1
+  units perpendicular to a spoke at a distance of 624.7 units from
+  Tisiphone. The baseline sweep reached that range with a 40-unit margin.
+  The installed `EnemyProjectiles.sjson` gives the inherited orb polygon
+  transverse points at ±14 units. `PlayerUnits.sjson` describes a player
+  polygon spanning ±48 in X and ±24 in Y with `Thing.Scale` set to 0.7. These
+  entries support a combined footprint, but the effective collision size
+  and the contribution of ledger timing remain unknown. The width starts
+  at 40, grows to the perpendicular distance to the spoke from the
+  angular midpoint, and caps at 46. The replay chose the cap to cover
+  observed gaps while limiting extra predicted contacts.
+- **Late arrivals.** In live071b frame 59125 the hero was 12.1 units off a
+  nominal spoke but was hit about 0.17 s after its expected centre had
+  passed. `EnemyWeapons.sjson` specifies 36 projectiles at 0.025 s
+  intervals with 10-degree offsets, zero spread and zero barrel length.
+  The weapon and its parent contain no start offset. The inherited
+  projectile range is 2,000 and the slow variant's speed is 475.
+  `WeaponData.lua` sets three ticks 0.9 s apart and disables tracking
+  during the charge. The recorded facing stayed constant in 183 tick
+  comparisons, and 122 tick pairs measured 0.90 to 0.91 s using shot ages
+  from the same observation. `info.shots` records each tick's timing and
+  shooter pose, and `obs` has no orb positions. The cause of the later
+  arrivals remains unknown. The extra 0.12 s complements the existing
+  clock allowance and collision margin while preserving the nominal
+  start of each sweep.
+
+### Fit on the recorded path
+
+The fit covers 66 ledger hits, 36 of them stationary (at most 3 units of
+movement from the prior bridge row). Distance is to the nearest possible
+orb centre at the hit time, across the allowed arrival window. The nominal
+centre median remains 38.4 units. Safe calls use each model's margin.
+Predicted contact rows within 3 rows form one event. An event is unpaired
+when there is no ring hit within it or within 2 rows either side.
+
+| Model | Safe hits | Safe stationary hits | Median distance (units) | Events without a hit |
+| --- | ---: | ---: | ---: | ---: |
+| Main | 32 | 15 | 38.4 | 70 |
+| Wider lanes only | 29 | 12 | 38.4 | 104 |
+| Late window only | 17 | 9 | 22.8 | 82 |
+| Both allowances | 10 | 3 | 22.8 | 116 |
+
+The total number of predicted events increased from 111 to 167. A 48-unit
+cap would cover one extra recorded hit and add nine unpaired events
+relative to the 46-unit cap.
+
+### Replay against main
+
+`tests/offline_tisiphone_replay.py` compares each decision from the same
+recorded state and projects both policies against the same reconstructed
+hazards. It now reports idle runs of at least 10 decisions both during
+rings and across fights. The ring window is the union of frames where
+either policy tracks a ring, totalling 4,060 decisions.
+
+| Metric | Main | 096 |
+| --- | ---: | ---: |
+| Projected ring contacts | 188 | 183 |
+| Projected whip contacts | 166 | 166 |
+| Projected side-beam contacts | 37 | 37 |
+| Idle decisions during rings | 1,543 | 1,488 |
+| Attack or special presses during rings | 52 | 52 |
+| Idle runs of at least 10 decisions during rings | 30 | 29 |
+| Idle runs of at least 10 decisions across fights | 46 | 44 |
+
+Changed decisions by boss were 620 of 11,953 for Tisiphone, 0 of 9,245
+for Megaera, and 0 of 5,426 for Alecto.
+
+### Verification and limits
+
+- Saved the baseline with `git show baa19cc:agent/policy/heuristic.py`
+  and ran `python -B tests/offline_tisiphone_replay.py runtime/096/baseline.py "$MAIN_CHECKOUT"`
+  in the hades environment. The replay and fit variants are in the
+  git-ignored `runtime/096/`.
+- `tests/test_tisiphone.py` adds fixtures from live072 frame 34885, live071b
+  frame 59125 and live073 frame 116588. All three fail with the baseline
+  policy and pass with 096. Disabling either allowance makes its own test
+  and the combined test fail.
+- Ran `HADES_TEST_RUNTIME="$MAIN_CHECKOUT/runtime" /opt/miniconda3/bin/conda run -n hades python -B -m pytest -q -p no:cacheprovider tests`,
+  `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`
+  and `git diff --check`. Pytest reported 1,564 passed and 16 skipped.
+  Pyflakes and the diff check passed.
+- The wider fit raises unpaired events and still calls some recorded hits
+  safe. The replay uses the fights that informed the allowances and projects
+  individual actions from recorded positions, omitting subsequent movement
+  and dash invulnerability. The effect on live fights remains unverified.

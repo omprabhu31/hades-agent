@@ -286,8 +286,11 @@ _TISIPHONE_RING_RAYS = tuple(
 )
 _TISIPHONE_RING_SPEED = 475.0
 _TISIPHONE_RING_RANGE = 2000.0
-_TISIPHONE_RING_MARGIN = 40.0  # orb half-width plus the hero's footprint
+_TISIPHONE_RING_MARGIN = 40.0  # baseline allowance for the orb and hero
+_TISIPHONE_RING_MAX_MARGIN = 46.0
+_TISIPHONE_RING_HALF_GAP = math.sin(_TISIPHONE_RING_SPOKE_TURN / 2)
 _TISIPHONE_RING_CLOCK_PAD = 0.05  # one bridge frame of clock error each way
+_TISIPHONE_RING_LATE_PAD = 0.12  # extra time for recorded late arrivals (handoff 096)
 _TISIPHONE_RING_REACH = 400.0  # only orbs that can meet a walk or dash this decision
 # Inside this radius neighbouring spokes are closer than two margins
 # (2 * 40 / sin 10 degrees), so there is no gap to stand in: keep out of it
@@ -2215,15 +2218,23 @@ class HeuristicPolicy:
     _tisiphone_ring_last = ((_TISIPHONE_RING_TICKS - 1) * _TISIPHONE_RING_TICK
                             + (_TISIPHONE_RING_SPOKES - 1) * _TISIPHONE_RING_SPOKE_TIME)
 
+    @staticmethod
+    def _tisiphone_ring_margin(distance):
+        # Cover the midpoint between adjacent spokes as they spread apart,
+        # up to the bounded allowance for observed hits between spokes.
+        return max(_TISIPHONE_RING_MARGIN,
+                   min(_TISIPHONE_RING_MAX_MARGIN, distance * _TISIPHONE_RING_HALF_GAP))
+
     def _tisiphone_ring_lanes(self, position, now):
         """Each ring orb's path over the next decision, or None once every
         orb of the last tick is past its range."""
         at, facing, start = self._tisiphone_ring
         step = self._decision_seconds
-        last = start + self._tisiphone_ring_last
+        last = start + self._tisiphone_ring_last + _TISIPHONE_RING_LATE_PAD
         if now - last > _TISIPHONE_RING_RANGE / _TISIPHONE_RING_SPEED + _TISIPHONE_RING_CLOCK_PAD:
             return None
         distance = math.dist(position, at)
+        margin = self._tisiphone_ring_margin(distance)
         pad = _TISIPHONE_RING_SPEED * _TISIPHONE_RING_CLOCK_PAD
         lanes = []
         for tick in range(_TISIPHONE_RING_TICKS):
@@ -2231,15 +2242,17 @@ class HeuristicPolicy:
                 age = now - (start + tick * _TISIPHONE_RING_TICK + spoke * _TISIPHONE_RING_SPOKE_TIME)
                 if age + step + _TISIPHONE_RING_CLOCK_PAD < 0:
                     continue  # not fired before the next decision
-                near = max(0.0, _TISIPHONE_RING_SPEED * age - pad)
+                # Allow later arrivals while keeping the nominal start of
+                # the sweep.
+                near = max(0.0, _TISIPHONE_RING_SPEED * (age - _TISIPHONE_RING_LATE_PAD) - pad)
                 far = _TISIPHONE_RING_SPEED * max(0.0, age + step) + pad
                 if near > _TISIPHONE_RING_RANGE:
                     continue
-                if (far + _TISIPHONE_RING_MARGIN < distance - _TISIPHONE_RING_REACH
-                        or near - _TISIPHONE_RING_MARGIN > distance + _TISIPHONE_RING_REACH):
+                if (far + margin < distance - _TISIPHONE_RING_REACH
+                        or near - margin > distance + _TISIPHONE_RING_REACH):
                     continue
                 ray = facing + offset
-                lanes.append(_RangedZone(at, _TISIPHONE_RING_MARGIN, ((math.sin(ray), math.cos(ray)),),
+                lanes.append(_RangedZone(at, margin, ((math.sin(ray), math.cos(ray)),),
                                          forward_reach=min(far, _TISIPHONE_RING_RANGE), near=near))
         return lanes
 

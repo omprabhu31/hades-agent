@@ -187,6 +187,25 @@ def test_tisiphone_ring_uses_only_anticlockwise_timing_away_from_facing():
     assert all(lane.clearance(position, position) >= 1 for lane in late)
 
 
+@pytest.mark.parametrize("origin,facing,position,age", [
+    # live072 frame 34885: the stationary hero is about 45 units off the
+    # nearest spoke's line, while its radial sweep already reaches him.
+    ((6894.2, 4467.1), 145.2, (6498.2, 3984.0), 2.2039),
+    # live071b frame 59125: the closest aligned spoke has nominally passed
+    # the hero. He is well inside its width once the later arrival is allowed.
+    ((5272.9, 4884.0), 21.3, (5444.6, 4414.5), 1.3484),
+    # live073 frame 116588: the late arrival meets the hero between spokes.
+    ((6435.0, 4409.5), 14.8, (6616.1, 3898.1), 1.4693),
+], ids=["spoke-gap", "late-arrival", "gap-and-late"])
+def test_tisiphone_ring_covers_recorded_misses(origin, facing, position, age):
+    policy = HeuristicPolicy()
+    policy._tisiphone_ring = origin, math.radians(facing), 0.0
+
+    lanes = policy._tisiphone_ring_lanes(position, age)
+
+    assert any(lane.clearance(position, position) < 1 for lane in lanes)
+
+
 def test_lasso_charge_sidesteps_instead_of_attacking():
     # live070b 40000-40019: the lasso charge tracked the hero for 1.0 s while
     # he stood and attacked. The lasso reaches about 1100.
