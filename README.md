@@ -39,11 +39,11 @@ Recent fixes, each checked offline against recorded fights and reviewed by two o
 - **Tisiphone's whip**: the agent steps off the line of her drawn whip charge. Whip damage in her fights fell from about 120-130 per fight (7 December) to 8 in the one fight on 12 December.
 - **Fury lightning**: the agent walks or dashes out of drawn lightning circles. Lightning damage across the Fury fights fell from 825 to 24 between the 7 and 12 December sessions.
 - **Stuck at an edge**: when the agent cannot match the hero's position to the room map, it no longer keeps pressing into a wall it has already failed to move through. Edge-stall damage in Tisiphone fights fell from 20 to 10 or less.
-- **Tisiphone's ring of orbs**: the agent's model of the orbs now turns the way the game data says, which cuts recorded ring hits the model called safe from 51 to 32 of 66. Not yet tested in the game.
+- **Tisiphone's ring of orbs**: the agent's model of the orbs now turns the way the game data says, covers the gaps between orbs far from her and allows for orbs that arrive slightly late. Together these cut recorded ring hits the model called safe from 51 to 10 of 66. Not yet tested in the game.
 
 ### What is being worked on next
 
-1. **Tisiphone's ring**: a live check of the new orb model, then the remaining gaps (orbs that arrive later than modelled, and safe-looking gaps between orbs far from her), and attacking more while a ring is in flight.
+1. **Tisiphone's ring**: a live check of the new orb model, then attacking more while a ring is in flight.
 2. **Fury whip follow-ups**: dodging the second whip lash when its pose is on screen only briefly.
 3. **Asphodel**: its enemies, lava and mini-bosses.
 4. **Retrain the learned policies** on games from the improved hand-written policy, then compare them live.
