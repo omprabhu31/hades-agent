@@ -40,4 +40,40 @@ During Alecto's rage build (HarpyBuildRageBlast), the hero should stand or move 
 - Clean: `HADES_TEST_RUNTIME=<repo>/runtime /opt/miniconda3/bin/conda run -n hades python -B -m pytest -q -p no:cacheprovider tests`, `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`, `git diff --check`.
 
 ## Report
-(owner fills in: changes, verification, open issues, disagreements)
+
+The policy projects the rage spokes from Alecto's visible build position and facing, and keeps that geometry through the existing hold. Outside the 235-unit escape, it vetoes a walk into a spoke and uses the wall-, trap- and fuse-checked walk that gains the most clearance when the hero is exposed. Wind-up reflexes, close escape and overlapping ranged zones take priority. Failed gap walks are scoped to the gap-walking cue so they do not rule out a subsequent saw or lunge dodge. The change uses the visible observation and input history.
+
+- **Geometry.** Local `EnemyWeapons.sjson` specifies 10 projectiles with 36-degree increments and zero spread for `HarpyBuildRageBlast`. `HarpyBeamAlecto` inherits `HarpyBeam`'s projectile geometry, with a lateral half-width of 14, speed of 800 and range of 2,000. `WeaponData.lua` specifies 5 volleys with a 0.75 s cooldown. The replay used the existing 3.4 s hold for decisions. Re-running `b02_spokegap.py` with anticlockwise world bearings, measured as `atan2(-dy, dx)`, gave 75 hit volleys among 102 arrivals within 45 units and 5 among 108 farther away. This supports the facing anchor, the mid-gap bearings at facing + 18 + 36k degrees, and the 45-unit clearance including the hero. `b02_ragefacing.py` showed that the facing is fixed during the visible build and can change once Alecto resumes other attacks.
+- **Standing still.** The comparison replay instrumented main's second `_evade_ranged` call. Outside 235 units during the hold, it vetoed 887 movement preferences and 76 cast preferences to idle on decisions that ended idle. For example, at live074 fight 0 frame 10738, main stands 30.7 units off the spoke and the fix walks down-left to a projected lateral clearance of 81.1. At frame 11144, main's leftward approach reduces clearance from 58.8 to 43.7, and the fix holds position.
+
+Open-loop replay of live071 to live074 against main `9b28a37` changed 275 of 7,070 decisions, including 267 of 1,362 hold decisions. Travel is projected from recorded positions using nominal strides, without wall collision, attack locks or dash invulnerability. The hold hazard counts use each decision's recorded pose and include the retained departure or release zone.
+
+| Measure | Main | Fix |
+| --- | ---: | ---: |
+| Projected volley arrivals within 45 units of a spoke, out of 210 | 92 | 76 |
+| Stand-still decisions during holds, including stationary presses | 983 | 832 |
+| Stand-still decisions on a spoke outside 235 during holds | 413 | 241 |
+| Steps outside 235 that improve clearance from a spoke | 53 | 255 |
+| Steps outside 235 that reach a gap from a spoke | 27 | 186 |
+| Steps outside 235 that end on a spoke from a gap | 34 | 17 |
+| Attack presses during holds | 7 | 6 |
+| Attack presses outside holds | 441 | 441 |
+| Saw departure exposure, intersecting steps / endpoints | 7 / 6 | 7 / 6 |
+| Lunge exposure, intersecting steps / endpoints | 32 / 21 | 32 / 21 |
+| Whip arc exposure, intersecting steps / endpoints | 29 / 17 | 29 / 17 |
+| Drawn lightning exposure, intersecting steps / endpoints | 10 / 8 | 10 / 7 |
+
+The existing Fury replay reported 0 changed decisions across 9,245 Megaera and 11,953 Tisiphone decisions. The two recorded-frame regression tests fail with main's heuristic and pass with the fix. The missing-facing test checks the spacing fallback.
+
+Reproduce from the worktree after setting `REPO` to the main checkout and copying the extracts to `runtime/097/live074`. The Alecto replay writes each hold decision's heading, button, aim, projected endpoint and gap status to the ignored trace.
+
+```sh
+git show 9b28a37:agent/policy/heuristic.py > runtime/097/heuristic_main.py
+python -B runtime/097/alecto/b02_spokegap.py runtime/097/live074/b02_{live071b*,live072*,live073*,074*}.jsonl
+python -B tests/offline_alecto_rage_replay.py runtime/097/heuristic_main.py "$REPO" runtime/097/live074 runtime/097/directions.jsonl
+python -B tests/offline_tisiphone_replay.py runtime/097/heuristic_main.py "$REPO"
+```
+
+Verification with `HADES_TEST_RUNTIME="$REPO/runtime"`: `python -B -m pytest -q -p no:cacheprovider tests` passed 1,567 tests with 16 skipped in the `hades` environment. `python -m pyflakes scripts agent`, pyflakes on both changed test files and `git diff --check` all passed.
+
+The replay measures modelled exposure. Point-blank build starts and homing saws after the departure guard remain open, and volleys after an interrupted build may use a different origin or facing. Live damage and fight outcomes remain unverified.

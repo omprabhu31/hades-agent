@@ -1,10 +1,11 @@
 """Offline decisions from trimmed, visible Alecto bridge frames."""
 
 from copy import deepcopy
+import math
 
 import pytest
 
-from agent.env.actions import ATTACK, DASH
+from agent.env.actions import ATTACK, DASH, IDLE
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
 from agent.macro import planner
@@ -191,3 +192,49 @@ def test_point_blank_escape_releases_sword_without_a_sampled_rage_pose():
     assert offset(action)[0] < 0
     assert action[1] != ATTACK
     assert policy.reflex_movement
+
+
+def spoke_clearance(hero, boss, action):
+    move, button, _ = action
+    x, y = hero[:2]
+    if move:
+        dx, dy = combat_direction(move - 1)
+        stride = 300 if button == DASH else 54
+        x += dx * stride
+        y += dy * stride
+    x, y = x - boss[0], y - boss[1]
+    off = (math.degrees(math.atan2(-y, x)) - boss[2] + 18) % 36 - 18
+    return math.hypot(x, y) * abs(math.sin(math.radians(off)))
+
+
+def test_rage_spoke_walks_to_a_gap_after_the_pose_is_gone():
+    # live074 fight 0, frames 10735 and 10738. The spacing guard would idle.
+    boss = (5457.6, 3623.3, 317.8)
+    start = frame((5693.4, 3863.8, 153.4), boss, ("AlectoRageBuild_Start", 0.55))
+    hero = (5657, 3845.6, 153.4)
+    later = frame(hero, boss)
+    later["elapsed_frames"] = 3
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(start)
+    assert spoke_clearance(hero, boss, (0, IDLE, 0)) < 45
+    action = policy.act(later)
+    assert action[0] and action[1] == IDLE
+    assert spoke_clearance(hero, boss, action) >= 45
+
+
+def test_rage_gap_refuses_an_approach_into_a_spoke():
+    # live074 fight 0, frame 11144. The leftward approach enters a spoke.
+    hero = (5467.1, 4393, 180)
+    boss = (5020.6, 4324.5, 19.8)
+    obs = frame(hero, boss, ("AlectoRageBuild_Start", 0.23))
+    assert spoke_clearance(hero, boss, (0, IDLE, 0)) >= 45
+    action = HeuristicPolicy(infer_stalls=False).act(obs)
+    assert spoke_clearance(hero, boss, action) >= 45
+
+
+def test_missing_rage_facing_keeps_the_spacing_guard():
+    obs = frame((5622.8, 3828.5, 333.4), (5457.6, 3623.3, 317.8),
+                ("AlectoRageBuild_Start", 0.18))
+    del obs["enemies"][0]["angle"]
+    action = HeuristicPolicy(infer_stalls=False).act(obs)
+    assert tuple(action[:2]) == (0, IDLE)
