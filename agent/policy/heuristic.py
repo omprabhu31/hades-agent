@@ -199,6 +199,11 @@ _ALECTO_RAGE_ESCAPE = 235.0
 # HarpyBuildRageBlast fires five volleys 0.75 s apart. Allow the last
 # 800-unit/s volley to travel through the close-range zone.
 _ALECTO_RAGE_HOLD = 3.4
+# HarpyBuildRageBlast fires ten HarpyBeamAlecto bolts from her facing,
+# 36 degrees apart. The bolt is 14 units wide on each side of its axis;
+# live071-074 volleys put the practical clearance with the hero at 45.
+_ALECTO_SPOKE_MARGIN = 45.0
+_ALECTO_SPOKE_REACH = 2000.0  # HarpyBeam range
 # Fury lightning (HarpyLightning, HarpyLightningAlecto, HarpyLightningTisiphone):
 # a 300 x 150 strike ellipse 0.75 s after launch
 # (Game/Projectiles/EnemyProjectiles.sjson). The env passes only rows whose
@@ -1071,6 +1076,7 @@ class HeuristicPolicy:
         self._alecto_source: tuple | None = None
         self._alecto_release: tuple[_RangedZone, float, float] | None = None
         self._alecto_rage_until = 0.0
+        self._alecto_rage_spokes: _RangedZone | None = None
         self._under_lightning = False
         # Drawn lightning circles this decision, and those holding the hero
         # with the seconds left before they strike (handoff 091).
@@ -1743,13 +1749,18 @@ class HeuristicPolicy:
         walls (review). Skipped during the 0.2 s move lock after a dash, and
         when the applied movement is unknown (log replay: `infer_stalls` off).
         """
-        if self._walk_cue != cue:
+        changed_cue = self._walk_cue != cue
+        gap_walk_changed = changed_cue and (
+            cue[-1] == "rage spokes" or (self._walk_cue and self._walk_cue[-1] == "rage spokes")
+        )
+        if changed_cue:
             self._walk_cue, self._failed_moves = cue, set()
             self._ranged_stall_origins.clear()
             self._unknown_terrain_failures.clear()
         recovering = self._dash_wait > self.config.dash_cooldown_steps - 3
-        if (self.infer_stalls and not recovering and self._previous_move and position is not None
-                and self._previous_position is not None and math.dist(position, self._previous_position) < 5):
+        if (self.infer_stalls and not gap_walk_changed and not recovering and self._previous_move
+                and position is not None and self._previous_position is not None
+                and math.dist(position, self._previous_position) < 5):
             self._failed_moves.add(self._previous_move)
             # Expire by distance Tisiphone's failures and, in any room, those
             # pressed while terrain was unknown (which stay excluded there).
@@ -1880,6 +1891,7 @@ class HeuristicPolicy:
         if (obs.get("room") or {}).get("name") != "A_Boss02":
             self._alecto_source = self._alecto_release = None
             self._alecto_rage_until = 0.0
+            self._alecto_rage_spokes = None
             return [], False
 
         boss = next((row[3] for row in targets if row[3].get("name") == "Harpy2"), None)
@@ -1888,19 +1900,30 @@ class HeuristicPolicy:
             self._alecto_source = key
             self._alecto_release = None
             self._alecto_rage_until = 0.0
-        if position is None:
-            return [], False
+            self._alecto_rage_spokes = None
         now = self._game_now
-        threats = []
-        urgent = []
         windup = (boss or {}).get("windup") or {}
         pose = windup.get("name")
+        age = windup.get("ago") or 0.0
+        if pose == "AlectoRageBuild_Start":
+            self._alecto_rage_until = now + _ALECTO_RAGE_HOLD - age
+        raging = now < self._alecto_rage_until
+        if not raging:
+            self._alecto_rage_spokes = None
+        elif boss is not None and boss.get("angle") is not None:
+            # Each volley uses Alecto's pose at fire time, including after
+            # the build pose disappears. Keep the last anchor if facing is absent.
+            axes = [math.radians(boss["angle"] + 36 * spoke) for spoke in range(10)]
+            normals = tuple((math.sin(axis), math.cos(axis)) for axis in axes)
+            self._alecto_rage_spokes = _RangedZone(unit_position(boss), _ALECTO_SPOKE_MARGIN, normals,
+                                                  forward_reach=_ALECTO_SPOKE_REACH)
+        if position is None:
+            return [], False
+        threats = []
+        urgent = []
         zone = None
         if boss is not None:
             origin = unit_position(boss)
-            if pose == "AlectoRageBuild_Start":
-                self._alecto_rage_until = now + _ALECTO_RAGE_HOLD - (windup.get("ago") or 0.0)
-            raging = now < self._alecto_rage_until
             spacing = _RangedZone(origin, _ALECTO_RAGE_ESCAPE if raging else _ALECTO_RAGE_SPACING)
             inside_spacing = spacing.clearance(position, position) < 1
             self._alecto_close_escape = inside_spacing and (
@@ -1912,7 +1935,6 @@ class HeuristicPolicy:
                 threats.append(spacing)
             if raging:
                 urgent.append(spacing)
-            age = windup.get("ago") or 0.0
             if pose in _ALECTO_POSES:
                 charge, tail = _ALECTO_POSES[pose]
                 if pose == "Fury2BeamCharge":
@@ -3013,15 +3035,20 @@ class HeuristicPolicy:
 
     def _evade_ranged(self, threats, obs, position, facing, targets, hazards, fuses, release_dash,
                       preferred=None, *, reflex=False, emergency=False, source=None, escape_zone=None,
-                      inset_preference=True, retry_failed=False):
+                      inset_preference=True, retry_failed=False, rage_spokes=None):
         if not threats or position is None:
             if self._walk_cue and self._walk_cue[0] == "ranged":
                 self._walk_cue = None
             return None
         guarded_escape = bool(self._asphodel_zones)
         room = obs.get("room") or {}
-        if not reflex and not retry_failed:
-            self._note_stall(("ranged", room.get("name"), room.get("depth")), position)
+        # The preferred-action pass uses the same stall evidence as the
+        # first pass. Recording it again can blacklist the previous cue's walk.
+        if preferred is None and not reflex and not retry_failed:
+            cue = ("ranged", room.get("name"), room.get("depth"))
+            # A failed gap walk is local to the build. A later attack can
+            # need the same heading for a dodge from a different position.
+            self._note_stall(cue + ("rage spokes",) if rage_spokes is not None else cue, position)
         _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
         mapped_start = planner.transform(position, mirror)
         lava_zones = [(*unit_position(row[3]), _LAVA_CLEARANCE) for row in hazards
@@ -3132,7 +3159,7 @@ class HeuristicPolicy:
             return self._evade_ranged(
                 threats, obs, position, facing, targets, hazards, fuses, release_dash, preferred,
                 reflex=reflex, emergency=emergency, source=source, escape_zone=escape_zone,
-                inset_preference=inset_preference, retry_failed=True,
+                inset_preference=inset_preference, retry_failed=True, rage_spokes=rage_spokes,
             )
 
         def dash_score(move):
@@ -3223,6 +3250,45 @@ class HeuristicPolicy:
         # Unstick may still rewrite the move while terrain is unknown; it must
         # not turn it into a pit (review of 9c88ed2).
         self._gap_veto = (lambda move: not move or no_gap(move, COMBAT_GUARD_STEP)) if terrain_unknown else None
+
+        if rage_spokes is not None and preferred is not None:
+            initial_gap = rage_spokes.clearance(position, position)
+
+            def gap_walk(move):
+                if not move or not walk_clear(move):
+                    return False
+                if initial_gap >= 1:
+                    return rage_spokes.clearance(position, endpoint(move, walk_guard)) >= 1
+                end = endpoint(move, walk_stride)
+                return rage_spokes.clearance(end, end) > initial_gap + 1e-9
+
+            move, button, preferred_aim = preferred
+            self._ranged_walk_check = gap_walk
+            if initial_gap >= 1 and (
+                not move or (button != DASH and gap_walk(move))
+                or (button == DASH and dash_score(move) == start and all(
+                    rage_spokes.clearance(end, end) >= 1
+                    for end in (endpoint(move, self.config.dash_distance * fraction)
+                                for fraction in _LANDING_FRACTIONS)
+                ))
+            ):
+                return None
+            self.reflex_movement = self._ranged_walk = True
+            if initial_gap < 1:
+                # From a spoke take the walk that opens the most lateral
+                # clearance. The spacing and terrain guard still vets it.
+                candidates = []
+                for choice in moves:
+                    if gap_walk(choice):
+                        end = endpoint(choice, walk_stride)
+                        candidates.append((rage_spokes.clearance(end, end), choice == self._previous_move, choice))
+                if candidates:
+                    return max(candidates)[-1], IDLE, preferred_aim
+            if initial_gap >= 1 and button == ATTACK:
+                return 0, ATTACK, preferred_aim
+            if can_retry:
+                return retry_unknown_terrain()
+            return 0, IDLE, preferred_aim
 
         def heading_rank(move, rank):
             return (rank, math.cos((move - 1 - aim) * SECTOR_ANGLE),
@@ -3712,7 +3778,14 @@ class HeuristicPolicy:
                     if self._sidestep is not previous_dodge[2]:
                         self._sidestep = (position, checked[0], self._sidestep[2])
             return lightning_reflex_dash(checked, source)
-        dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, release_dash)
+        # Go to a gap only after the existing escape and wind-up reflexes
+        # have had their turn. Saw, lunge and lightning zones take priority.
+        rage_spokes = None
+        if (len(ranged) == len(alecto_threats) == 1 and not self._alecto_close_escape
+                and self._game_now < self._alecto_rage_until and self._alecto_release is None):
+            rage_spokes = self._alecto_rage_spokes
+        dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, release_dash,
+                                   rage_spokes=rage_spokes)
         if dodge is not None:
             return dodge
         if unmapped_lava:
@@ -3726,7 +3799,8 @@ class HeuristicPolicy:
         preferred = self._choose_combat(obs, hero, hud, position, facing, targets, hazards, fuses, lava,
                                         combined=bool(ranged), adjacent=adjacent)
         if ranged:
-            dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, False, preferred)
+            dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, False, preferred,
+                                       rage_spokes=rage_spokes)
             if dodge is not None:
                 self._spawn_walks = None
                 self._island_repositioning = False

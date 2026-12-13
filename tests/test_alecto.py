@@ -1,10 +1,11 @@
 """Offline decisions from trimmed, visible Alecto bridge frames."""
 
 from copy import deepcopy
+import math
 
 import pytest
 
-from agent.env.actions import ATTACK, DASH
+from agent.env.actions import ATTACK, DASH, IDLE, MOVEMENTS
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
 from agent.macro import planner
@@ -191,3 +192,120 @@ def test_point_blank_escape_releases_sword_without_a_sampled_rage_pose():
     assert offset(action)[0] < 0
     assert action[1] != ATTACK
     assert policy.reflex_movement
+
+
+def spoke_clearance(hero, boss, action):
+    move, button, _ = action
+    x, y = hero[:2]
+    if move:
+        dx, dy = combat_direction(move - 1)
+        stride = 300 if button == DASH else 54
+        x += dx * stride
+        y += dy * stride
+    x, y = x - boss[0], y - boss[1]
+    off = (math.degrees(math.atan2(-y, x)) - boss[2] + 18) % 36 - 18
+    return math.hypot(x, y) * abs(math.sin(math.radians(off)))
+
+
+def test_rage_spoke_walks_to_a_gap_after_the_pose_is_gone():
+    # live074 fight 0, frames 10735 and 10738. The spacing guard would idle.
+    boss = (5457.6, 3623.3, 317.8)
+    start = frame((5693.4, 3863.8, 153.4), boss, ("AlectoRageBuild_Start", 0.55))
+    hero = (5657, 3845.6, 153.4)
+    later = frame(hero, boss)
+    later["elapsed_frames"] = 3
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(start)
+    assert spoke_clearance(hero, boss, (0, IDLE, 0)) < 45
+    action = policy.act(later)
+    assert action[0] and action[1] == IDLE
+    assert spoke_clearance(hero, boss, action) >= 45
+
+
+def test_rage_gap_refuses_an_approach_into_a_spoke():
+    # live074 fight 0, frame 11144. The leftward approach enters a spoke.
+    hero = (5467.1, 4393, 180)
+    boss = (5020.6, 4324.5, 19.8)
+    obs = frame(hero, boss, ("AlectoRageBuild_Start", 0.23))
+    assert spoke_clearance(hero, boss, (0, IDLE, 0)) >= 45
+    action = HeuristicPolicy(infer_stalls=False).act(obs)
+    assert spoke_clearance(hero, boss, action) >= 45
+
+
+def test_missing_rage_facing_keeps_the_spacing_guard():
+    obs = frame((5622.8, 3828.5, 333.4), (5457.6, 3623.3, 317.8),
+                ("AlectoRageBuild_Start", 0.18))
+    del obs["enemies"][0]["angle"]
+    action = HeuristicPolicy(infer_stalls=False).act(obs)
+    assert tuple(action[:2]) == (0, IDLE)
+
+
+def test_rage_spokes_follow_a_turn_after_the_build_pose():
+    hero = (5300, 4000, 180)
+    old_boss = (5000, 4000, 18)
+    new_boss = (5000, 4000, 0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(frame(hero, old_boss, ("AlectoRageBuild_Start", 0.1)))
+    assert spoke_clearance(hero, old_boss, (0, IDLE, 0)) >= 45
+    assert spoke_clearance(hero, new_boss, (0, IDLE, 0)) < 45
+    action = policy.act(frame(hero, new_boss))
+    assert action[0] and action[1] == IDLE
+    assert spoke_clearance(hero, new_boss, action) >= 45
+
+
+def test_rage_spokes_keep_facing_when_missing_then_clear_on_expiry():
+    hero = (5300, 4000, 180)
+    boss = (5000, 4000, 0)
+    obs = frame(hero, boss, ("AlectoRageBuild_Start", 0.1))
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    del obs["enemies"][0]["angle"]
+    action = policy.act(obs)
+    assert action[0] and spoke_clearance(hero, boss, action) >= 45
+    del obs["enemies"][0]["windup"]
+    obs["elapsed_frames"] = 80
+    policy.act(obs)
+    assert policy._alecto_rage_spokes is None
+
+
+def test_gap_walk_stall_does_not_carry_over_into_lunge():
+    hero = (5300, 4000, 180)
+    policy = HeuristicPolicy()
+    move, _, _ = policy.act(frame(hero, (5000, 4000, 0), ("AlectoRageBuild_Start", 0.1)))
+    assert move
+    # The hero has not moved. Alecto begins charging away from the hero,
+    # so the new ranged cue needs both the reflex and preferred-action passes.
+    policy.act(frame(hero, (5000, 4000, 180), ("Fury2LungeCharge", 0.1)))
+    assert policy._walk_cue == ("ranged", "A_Boss02", 14)
+    assert move not in policy._failed_moves
+
+
+def test_rage_gap_keeps_the_attack_when_the_walk_would_enter_a_spoke(monkeypatch):
+    hero = (5467.1, 4393, 180)
+    boss = (5020.6, 4324.5, 19.8)
+    policy = HeuristicPolicy(infer_stalls=False)
+    left = (MOVEMENTS.index("left"), ATTACK, 4)
+    assert spoke_clearance(hero, boss, left) < 45
+    monkeypatch.setattr(policy, "_choose_combat", lambda *args, **kwargs: left)
+    action = policy.act(frame(hero, boss, ("AlectoRageBuild_Start", 0.23)))
+    assert tuple(action) == (0, ATTACK, 4)
+
+
+def test_rage_spoke_retries_failed_headings_when_terrain_is_unknown(monkeypatch):
+    hero = (5300, 4000, 180)
+    boss = (5000, 4000, 0)
+    obs = frame(hero, boss, ("AlectoRageBuild_Start", 0.1))
+    door = {"id": 10, "x": 6200, "y": 4000}
+    obs["doors"] = [door]
+    wall = {"id": 2, "vertices": [(5210, 3910), (5390, 3910), (5390, 4090), (5210, 4090)]}
+    grid = planner.RoomGrid({"room": "A_Boss02", "blocking_polygons": [wall], "gap_polygons": [],
+                             "anchors": {door["id"]: (door["x"], door["y"])}})
+    monkeypatch.setattr(planner, "load", lambda *args, **kwargs: grid)
+    policy = HeuristicPolicy()
+    policy._walk_cue = ("ranged", "A_Boss02", 14, "rage spokes")
+    # The sole untried walk approaches the core along the spoke.
+    policy._failed_moves = set(range(1, len(MOVEMENTS))) - {MOVEMENTS.index("left")}
+    action = policy.act(obs)
+    assert policy._ranged_terrain_unknown
+    assert action[0] in policy._failed_moves and action[1] == IDLE
+    assert spoke_clearance(hero, boss, action) >= 45
