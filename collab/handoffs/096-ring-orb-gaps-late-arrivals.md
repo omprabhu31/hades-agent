@@ -1,5 +1,5 @@
 # 096: Tisiphone ring orbs: gaps between spokes and late arrivals
-Status: IN PROGRESS
+Status: DONE (merged 2026-12-13; needs a live check)
 Owner: Codex
 
 ## Goal
