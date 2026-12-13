@@ -16,7 +16,8 @@ shot ledger (offline only). Each hit is paired with its own charge (the
 latest drawn before it), counted once per frame.
 
 For the ring fit it scores the recorded hero position against each policy's
-point orbs and prints distances at every ledger hit. For the action comparison
+orb centres, allowing for the policy's late arrival window if any, and
+prints distances at every ledger hit. For the action comparison
 it projects each policy's step against the same hazards rebuilt from recorded
 launches. The shot ledger has launch poses, so ring paths are inferred.
 Both comparisons are open loop: the hero and boss start at their recorded
@@ -25,6 +26,7 @@ positions on every decision, with no wall collision or dash invulnerability.
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from datetime import datetime
+from itertools import groupby
 import json
 import math
 from pathlib import Path
@@ -341,14 +343,29 @@ def point_orbs(origin, face, start, rays, interval):
             for spoke, offset in rays]
 
 
+def late_orb_gap(position, now, orbs, late_pad):
+    """Distance to the closest possible orb centre at this instant."""
+    best = math.inf
+    for launch, x, y, ux, uy in orbs:
+        near = max(0.0, RING_SPEED * (now - launch - late_pad))
+        far = min(RING_RANGE, RING_SPEED * (now - launch))
+        if near <= far:
+            dx, dy = position[0] - x, position[1] - y
+            along = min(far, max(near, dx * ux + dy * uy))
+            best = min(best, math.hypot(dx - ux * along, dy - uy * along))
+    return best
+
+
 def ring_fit(frames, hits, samples, model, distances):
     rays = getattr(model, "_TISIPHONE_RING_RAYS", None)
     if rays is None:
         rays = tuple((spoke, spoke * model._TISIPHONE_RING_SPOKE_TURN)
                      for spoke in range(model._TISIPHONE_RING_SPOKES))
+    late_pad = getattr(model, "_TISIPHONE_RING_LATE_PAD", 0.0)
+    margin_at = getattr(model.HeuristicPolicy, "_tisiphone_ring_margin", None)
     active, orbs = None, []
     now = 0.0
-    gaps, stationary, contact_events, by_frame = {}, set(), [], {}
+    gaps, safe, stationary, contact_events, by_frame = {}, set(), set(), [], {}
     prev = None
     for index, row in enumerate(frames):
         f = row["f"]
@@ -368,16 +385,23 @@ def ring_fit(frames, hits, samples, model, distances):
                     for tick in range(model._TISIPHONE_RING_TICKS):
                         orbs.extend(point_orbs(origin, face, start + tick * model._TISIPHONE_RING_TICK,
                                                rays, model._TISIPHONE_RING_SPOKE_TIME))
-        gap = point_orb_gap(hero, now + (f - sampled) * seconds, orbs) if orbs else math.inf
+        gap, margin = math.inf, RING_MARGIN
+        if orbs:
+            time = now + (f - sampled) * seconds
+            gap = late_orb_gap(hero, time, orbs, late_pad) if late_pad else point_orb_gap(hero, time, orbs)
+            if margin_at:
+                margin = margin_at(math.dist(hero, active[0]))
         gaps[f] = gap
-        if gap <= RING_MARGIN:
+        if gap > margin:
+            safe.add(f)
+        else:
             if contact_events and index - contact_events[-1][1] <= 3:
                 contact_events[-1][1] = index
             else:
                 contact_events.append([index, index])
-    misses = sum(gaps[f] > RING_MARGIN for f in hits)
+    misses = sum(f in safe for f in hits)
     stationary_hits = [f for f in hits if f in stationary]
-    still_misses = sum(gaps[f] > RING_MARGIN for f in stationary_hits)
+    still_misses = sum(f in safe for f in stationary_hits)
     hit_indices = [by_frame[f] for f in hits]
     unpaired = sum(not any(first - 2 <= hit <= last + 2 for hit in hit_indices)
                    for first, last in contact_events)
@@ -462,6 +486,11 @@ def idle(decision):
     return decision[:2] == (0, IDLE)
 
 
+def long_idle_runs(idle_states):
+    lengths = (sum(1 for _ in run) for is_idle, run in groupby(idle_states) if is_idle)
+    return sum(length >= 10 for length in lengths)
+
+
 def ring_report(label, frames, actions, old, new, old_samples, new_samples, old_model, side,
                 totals, distances):
     hits = [f for f, weapon in hit_frames(frames) if weapon == RING_WEAPON]
@@ -482,6 +511,8 @@ def ring_report(label, frames, actions, old, new, old_samples, new_samples, old_
         counts["idle"] = sum(map(idle, decisions.values()))
         counts["ring_idle"] = sum(idle(decisions[f]) for f in ring_frames)
         counts["ring_attack"] = sum(attacks(decisions[f]) for f in ring_frames)
+        counts["idle_runs_10"] = long_idle_runs(idle(decisions[f]) for f in rows)
+        counts["ring_idle_runs_10"] = long_idle_runs(f in ring_frames and idle(decisions[f]) for f in rows)
         totals[name].update(counts)
         print(f"  {name} fit and replay {dict(counts)}, median gap "
               f"{median(fight_distances) if fight_distances else math.nan:.1f}")
