@@ -1,5 +1,5 @@
 # 097: Alecto rage bolts: stand in a spoke gap, not on a spoke
-Status: IN PROGRESS
+Status: DONE (merged 2026-12-13; needs a live check)
 Owner: Codex
 
 ## Goal
