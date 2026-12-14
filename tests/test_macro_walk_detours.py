@@ -339,7 +339,10 @@ def _run_loop_on(monkeypatch, tmp_path, frames, rec=None, env=None, macro=None, 
     args = types.SimpleNamespace(max_minutes=1, rooms=99, runs=0, speed=1.0, max_episodes=0, seed=0)
     rec = rec or types.SimpleNamespace(dir=tmp_path, start_visit=lambda room: None, end_visit=lambda: None,
                                        cut_clip=lambda: None, start_capture=lambda: None, poll=lambda: None)
-    ra._loop(args, Bridge(), rec, None, episode_fn, None)
+    bridge = Bridge()
+    if isinstance(env, _FightEnv):
+        env.bridge = bridge
+    ra._loop(args, bridge, rec, None, episode_fn, None)
     return calls, printed
 
 
@@ -2396,6 +2399,13 @@ def _fight_rec(tmp_path, calls):
 
 
 class _FightEnv:
+    @property
+    def metrics_message(self):
+        return self.bridge.latest_obs
+
+    def metrics_enemy_progress(self):
+        return None
+
     def reset(self, seed=None):
         return None, {"raw_obs": {}}
 

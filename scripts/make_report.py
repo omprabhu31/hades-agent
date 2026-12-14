@@ -7,14 +7,30 @@ page must stay in runs/). Regenerate after each run:
 import html
 import json
 
-from agent.runs import RUNS
+from agent.runs import RUNS, episode_excluded, episode_input_lost, episode_interrupted
 
-SUMMARY_COLS = [("episodes", "Episodes"), ("cleared", "Cleared"), ("deaths", "Deaths"),
+SUMMARY_COLS = [("episodes", "Episodes"), ("excluded", "Excluded"), ("input_lost", "Input lost"),
+                ("interrupted", "Interrupted"), ("rescued", "Rescue attempts"),
+                ("cleared", "Cleared"), ("deaths", "Deaths"),
                 ("clear_rate", "Clear rate"), ("mean_return", "Mean return"),
                 ("mean_damage_dealt", "Dmg dealt"), ("mean_damage_taken", "Dmg taken"),
                 ("mean_kills", "Kills"), ("mean_game_seconds", "Game s")]
 EP_COLS = ["episode", "room", "depth", "outcome", "return", "damage_dealt", "damage_taken",
-           "kills", "game_seconds", "hp_end", "max_hp"]
+           "kills", "game_seconds", "hp_end", "max_hp", "excluded", "rescue"]
+
+
+def episode_status(episode):
+    reasons = []
+    if episode_input_lost(episode):
+        reasons.append("input lost")
+    if episode_interrupted(episode):
+        reasons.append("interrupted")
+    rescue = ""
+    if episode.get("rescued"):
+        outcome = episode.get("rescue_outcome") or "outcome unavailable"
+        rescue = f"Heuristic rescue: {outcome}"
+    return {**episode, "excluded": ", ".join(reasons), "rescue": rescue}
+
 
 CSS = """
 :root { --bg:#fbfaf7; --fg:#1f1d1a; --muted:#6b665e; --line:#e4e0d8; --card:#fff; --ok:#1d7a46; --bad:#b3261e; }
@@ -51,6 +67,13 @@ def main():
             if (d / "episodes.jsonl").exists() else []
         notes = json.loads((d / "notes.json").read_text()) if (d / "notes.json").exists() else {}
         meta["_notes"] = notes
+        for key, count in (
+            ("excluded", sum(episode_excluded(e) for e in eps)),
+            ("input_lost", sum(episode_input_lost(e) for e in eps)),
+            ("interrupted", sum(episode_interrupted(e) for e in eps)),
+            ("rescued", sum(bool(e.get("rescued")) for e in eps)),
+        ):
+            summary.setdefault(key, count)
         runs.append((d, meta, summary, eps))
 
     out = ["<!doctype html><html><head><meta charset='utf-8'>",
@@ -58,7 +81,9 @@ def main():
            "<title>Hades agent runs</title><style>", CSS, "</style></head><body><main>",
            "<h1>Hades agent runs</h1>",
            "<p class='muted'>Every run in runs/, oldest first. Metrics come from the bridge's reward-only data; "
-           "clips are screen recordings of each room visit (older runs: of each combat episode).</p>",
+           "clips are screen recordings of each room visit (older runs: of each combat episode). "
+           "Aggregate scores exclude input loss and interruptions. Heuristic rescues are shown beside "
+           "the original policy outcome.</p>",
            ]
     cycles_path = RUNS / "cycles.json"
     if cycles_path.exists():
@@ -93,7 +118,8 @@ def main():
                    f"{' (dirty)' if git.get('dirty') else ''} · seed {meta.get('seed')} · "
                    f"mod {str(meta.get('mod_sha256'))[:12]}</p>")
         out.append("<div class='wrap'><table><tr>" + "".join(f"<th>{c}</th>" for c in EP_COLS) + "</tr>")
-        for e in eps:
+        for episode in eps:
+            e = episode_status(episode)
             cls = e.get("outcome") if e.get("outcome") in ("cleared", "dead") else ""
             cells = []
             for c in EP_COLS:

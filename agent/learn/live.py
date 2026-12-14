@@ -9,7 +9,7 @@ from pathlib import Path
 
 from agent.bridge import running_game_pids
 from agent.bridge.game import ROOT
-from agent.env import CombatConfig
+from agent.env import CombatConfig, RewardConfig
 from scripts import run_agent
 from scripts.run_baseline import SAVE_DIR, require_training_slot
 
@@ -29,6 +29,10 @@ def add_live_arguments(parser: argparse.ArgumentParser, *, name: str) -> None:
     parser.add_argument("--name", default=name)
     parser.add_argument("--whiff-penalty", type=float, default=0.0,
                         help="reward cost per attack with no enemy damage within 0.5 s (0 = off)")
+    parser.add_argument("--revive-penalty", type=float, default=RewardConfig().revive_penalty,
+                        help="reward cost per Death Defiance spent")
+    parser.add_argument("--last-revive-penalty", type=float, default=RewardConfig().last_revive_penalty,
+                        help="additional reward cost for spending the last Death Defiance")
     parser.add_argument("--trap-penalty", type=float, default=0.0,
                         help="extra reward cost per HP lost to traps and other Neutral sources (0 = off)")
     parser.add_argument("--dash-penalty", type=float, default=0.0, help="reward cost per dash (0 = off)")
@@ -36,7 +40,10 @@ def add_live_arguments(parser: argparse.ArgumentParser, *, name: str) -> None:
 
 def validate_live_arguments(args: argparse.Namespace) -> None:
     validate_run_name(args.name)
-    CombatConfig(game_speed=args.speed)
+    reward = RewardConfig(revive_penalty=args.revive_penalty, last_revive_penalty=args.last_revive_penalty,
+                          whiff_penalty=args.whiff_penalty, neutral_hp_penalty=args.trap_penalty,
+                          dash_penalty=args.dash_penalty)
+    CombatConfig(game_speed=args.speed, reward=reward)
     if args.episodes < 1 or args.runs < 0 or not 0 <= args.seed < 2**32:
         raise ValueError("Use a positive episode budget, non-negative run budget and 32-bit unsigned seed")
     if not math.isfinite(args.max_minutes) or args.max_minutes <= 0:
@@ -56,7 +63,8 @@ def run_live(args: argparse.Namespace, *, extra_meta: dict, **options) -> int:
          "--speed", str(args.speed), "--max-minutes", str(args.max_minutes), "--seed", str(args.seed),
          "--resume-idle-s", str(args.resume_idle_s), "--max-pause-minutes", str(args.max_pause_minutes),
          "--name", args.name, "--whiff-penalty", str(args.whiff_penalty),
-         "--trap-penalty", str(args.trap_penalty), "--dash-penalty", str(args.dash_penalty)],
+         "--trap-penalty", str(args.trap_penalty), "--dash-penalty", str(args.dash_penalty),
+         "--revive-penalty", str(args.revive_penalty), "--last-revive-penalty", str(args.last_revive_penalty)],
         extra_meta={"slot": args.slot, "save_backup": str(backup), **extra_meta},
         **options,
     )

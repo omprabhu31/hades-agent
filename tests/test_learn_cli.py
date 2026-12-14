@@ -85,6 +85,13 @@ def macro_fakes(monkeypatch, tmp_path):
             self.bridge = bridge
             self.obs = np.zeros(OBSERVATION_SIZE, dtype=np.float32)
 
+        @property
+        def metrics_message(self):
+            return self.bridge.latest_obs
+
+        def metrics_enemy_progress(self):
+            return None
+
         def reset(self, *, seed):
             self.steps = 0
             self.closed = False
@@ -147,11 +154,14 @@ def test_eval_runs_and_records_exact_episode_budget_with_fake_macro(tmp_path, ma
 def test_ppo_cli_updates_records_and_checkpoints_through_fake_macro(tmp_path, macro_fakes):
     checkpoint, events = macro_fakes
     assert train_ppo.main([str(checkpoint), "--episodes", "2", "--device", "cpu", "--speed", "3",
-                           "--checkpoint-every", "2", "--epochs", "1"]) == 0
+                           "--checkpoint-every", "2", "--epochs", "1",
+                           "--revive-penalty", "0.75", "--last-revive-penalty", "0.25"]) == 0
     run, = (tmp_path / "runs").iterdir()
     meta = json.loads((run / "meta.json").read_text())
     assert meta["args"]["checkpoint"] == str(checkpoint)
     assert meta["configs"]["combat"]["game_speed"] == 3.0
+    assert meta["configs"]["combat"]["reward"]["revive_penalty"] == 0.75
+    assert meta["configs"]["combat"]["reward"]["last_revive_penalty"] == 0.25
     assert meta["configs"]["ppo"]["epochs"] == 1
     assert events[-1] == ("speed", 1.0)
     records = read_rows(run / "episodes.jsonl")

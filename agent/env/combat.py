@@ -18,7 +18,7 @@ import numpy as np
 
 from agent.bridge.game import BridgeMessage
 from agent.input import Action
-from agent.input.watchdog import CombatInputWatchdog
+from agent.input.watchdog import CombatInputWatchdog, RUSH_FIRES
 from agent.macro.driver import MIN_PRESS_S, SETTLE_LATENCY, timed_pulse_reach
 
 from .actions import AIM_SECTORS, BUTTONS, IDLE, MOVEMENTS, decode_action
@@ -72,11 +72,11 @@ class RewardConfig:
     whiff_penalty: float = 0.0
     whiff_window_steps: int = 5        # 0.5 s of game time at two frames per step
     neutral_hp_penalty: float = 0.0    # per HP lost to Neutral sources
-    revive_penalty: float = 0.0        # per Death Defiance spent
+    revive_penalty: float = 0.5        # per Death Defiance spent
     last_revive_penalty: float = 0.0   # additional cost for the last pip
     lava_exposure_penalty: float = 0.0     # per game second
     poison_exposure_penalty: float = 0.0   # per game second
-    # Per dash the hero fires (RushWeapon in the hidden fire ledger). Live
+    # Per dash the hero fires (rush variants in the hidden fire ledger). Live
     # 2026-11-27 PPO cycle 1 dashed 64 times a game-minute at evaluation,
     # most with no wind-up near: the dash's invulnerability was free.
     dash_penalty: float = 0.0
@@ -211,24 +211,26 @@ def _decision_frame(snapshot: _Snapshot) -> bool:
 
 
 def _outcome(before: _Snapshot, after: _Snapshot) -> str | None:
-    if _dead(after):
-        return "dead"
+    ending = after.ledger.get("encounterEnding") or {}
+    encounter = before.ledger.get("encounterId")
+    if encounter is not None and ending.get("id") == encounter:
+        return ending.get("outcome")
     if _room_changed(before, after):
         return "room_changed"
-    if _combat(after) is False:
-        return "cleared"
+    if _dead(after):
+        return "dead"
+    if _combat(after) is False and not _paused(after):
+        # Live bridge snapshots require explicit completion. For older data,
+        # a false flag can count only without known live required enemies.
+        required = after.ledger.get("requiredEnemies")
+        if required is None:
+            required = any(row.get("required", True) and (row.get("hp") or 0) > 0
+                           for row in _events(after.ledger, "enemyHealth"))
+            if not isinstance(after.ledger.get("enemyHealth"), list):
+                required |= bool(after.visible.get("enemies"))
+        if not required and encounter is None:
+            return "cleared"
     return None
-
-
-def _enemy_health(reward_data: dict) -> dict | None:
-    rows = reward_data.get("enemyHealth")
-    if not isinstance(rows, list):
-        return None
-    return {
-        row["id"]: max(0, row["hp"]) + max(0, row.get("armor") or 0)
-        for row in rows
-        if "id" in row and row.get("hp") is not None
-    }
 
 
 def _events(data: dict, name: str) -> list[dict]:
@@ -236,16 +238,104 @@ def _events(data: dict, name: str) -> list[dict]:
     return rows if isinstance(rows, list) else []
 
 
+def _event_key(row: dict) -> tuple:
+    if row.get("id") is not None:
+        return ("id", row["id"])
+    return tuple(sorted(row.items()))
+
+
 def _new_events(old: dict, new: dict, name: str) -> Iterator[dict]:
-    # The ledger is a rolling window. Subtract previous occurrences so even
-    # identical events in one world tick are counted once per occurrence.
-    known = Counter(tuple(sorted(row.items())) for row in _events(old, name))
+    # Older rows can lack IDs. Subtract occurrences for those so identical
+    # events on the same world tick still count separately.
+    known = Counter(map(_event_key, _events(old, name)))
     for row in _events(new, name):
-        key = tuple(sorted(row.items()))
+        key = _event_key(row)
         if known[key]:
             known[key] -= 1
         else:
             yield row
+
+
+class EnemyProgress:
+    """Encounter-local damage and confirmed kills, shared by reward and scoring."""
+
+    def __init__(self, ledger: dict) -> None:
+        self.minimum: dict[tuple, tuple[float, float]] = {}
+        self.phase: dict[int, int | None] = {}
+        self.dead = {row["id"] for row in _events(ledger, "enemyDeaths")}
+        self.update(ledger)
+
+    def update(self, ledger: dict) -> tuple[float, int]:
+        damage, kills = 0.0, 0
+        confirmed = _events(ledger, "enemyDeaths")
+        for row in _events(ledger, "enemyHealth"):
+            enemy_id = row["id"]
+            if enemy_id in self.dead or row.get("hp") is None:
+                continue
+            hp, armour = max(0, row["hp"]), max(0, row.get("armor") or 0)
+            phase = row.get("phase")
+            key = (enemy_id, phase)
+            low_hp, low_armour = self.minimum.get(key, (hp, armour))
+            damage += max(0, low_hp - hp) + max(0, low_armour - armour)
+            self.minimum[key] = min(low_hp, hp), min(low_armour, armour)
+            self.phase[enemy_id] = phase
+            if "enemyDeaths" not in ledger and hp == 0 and phase is None and not row.get("charmed"):
+                confirmed = [*confirmed, row]
+
+        for row in confirmed:
+            enemy_id = row["id"]
+            if enemy_id in self.dead:
+                continue
+            key = (enemy_id, row.get("phase", self.phase.get(enemy_id)))
+            damage += sum(self.minimum.get(key, (0, 0)))
+            self.dead.add(enemy_id)
+            kills += 1
+        return damage, kills
+
+
+def _counter_delta(old: dict, new: dict, name: str) -> float | None:
+    if old.get(name) is not None and new.get(name) is not None:
+        return max(0, new[name] - old[name])
+    return None
+
+
+def hero_damage(old: dict, new: dict) -> tuple[float, float]:
+    """Actual HP lost and the part attributed to Neutral sources."""
+    total = _counter_delta(old, new, "heroDamageTotal")
+    neutral = _counter_delta(old, new, "neutralDamageTotal")
+    if total is not None and neutral is not None:
+        return total, neutral
+
+    # Older captures lack exact loss per hit. Reconstruct against available HP
+    # and interleave the heals, including a recorded Last Stand heal.
+    if isinstance(new.get("heroDamage"), list):
+        available = old.get("heroHealth")
+        hits = list(_new_events(old, new, "heroDamage"))
+        heals = list(_new_events(old, new, "heroHeals"))
+        events = [(row.get("t") or 0, False, row) for row in hits]
+        events += [(row.get("t") or 0, True, row) for row in heals]
+        total = neutral = 0.0
+        for _, heal, row in sorted(events, key=lambda event: event[:2]):
+            amount = max(0, row.get("amount") or 0)
+            if heal:
+                if available is not None:
+                    available += amount
+                continue
+            loss = row.get("hpLost")
+            if loss is None:
+                loss = min(amount, max(0, available)) if available is not None else amount
+            total += loss
+            if row.get("neutral") is True:
+                neutral += loss
+            if row.get("hpAfter") is not None:
+                available = row["hpAfter"]
+            elif available is not None:
+                available -= loss
+        return total, neutral
+
+    # Pre-ledger captures can only measure net loss.
+    old_hp, new_hp = old.get("heroHealth"), new.get("heroHealth")
+    return (max(0, old_hp - new_hp) if old_hp is not None and new_hp is not None else 0), 0
 
 
 def _answers_swing(hit: dict, swing: _Swing) -> bool:
@@ -262,68 +352,45 @@ def _answers_swing(hit: dict, swing: _Swing) -> bool:
     )
 
 
-def _survival_cost(before: _Snapshot, after: _Snapshot, config: RewardConfig, base_hp_cost: float) -> float:
+def _survival_cost(before: _Snapshot, after: _Snapshot, config: RewardConfig) -> float:
     old, new = before.ledger, after.ledger
-    cost = 0.0
+    lost, neutral = hero_damage(old, new)
+    max_hp = old.get("heroMaxHealth") or new.get("heroMaxHealth") or before.visible.get("hero", {}).get("maxHp")
+    cost = config.hero_damage_weight * lost / max_hp if max_hp else 0.0
+    cost += config.neutral_hp_penalty * neutral
+
+    revives = _counter_delta(old, new, "reviveTotal")
+    last_revives = _counter_delta(old, new, "lastReviveTotal")
+    if revives is None or last_revives is None:
+        events = list(_new_events(old, new, "revives"))
+        revives = len(events)
+        last_revives = sum(event.get("pipsAfter") == 0 for event in events)
+    cost += config.revive_penalty * revives + config.last_revive_penalty * last_revives
+
     seconds = max(0, after.frame - before.frame) * _FRAME_SECONDS
     on_lava = (new.get("hero") or {}).get("onLava") is True
     poisoned = (after.visible.get("hero") or {}).get("poisoned") is True
-    if config.neutral_hp_penalty or (on_lava and config.lava_exposure_penalty) or (
-        poisoned and config.poison_exposure_penalty
-    ):
-        for hit in _new_events(old, new, "heroDamage"):
-            hp_lost = max(0, hit.get("amount") or 0)
-            neutral_cost = config.neutral_hp_penalty * hp_lost if hit.get("neutral") is True else 0.0
-            cost += neutral_cost
-            if hp_lost > 0 and (base_hp_cost > 0 or neutral_cost > 0):
-                # Skip exposure in a decision interval where damage from the
-                # same source was already charged. Other hits leave it intact.
-                labels = (hit.get("attacker"), hit.get("effect"), hit.get("weapon"))
-                on_lava &= not any(isinstance(label, str) and label.startswith("Lava") for label in labels)
-                poisoned &= "StyxPoison" not in labels
-    if config.revive_penalty or config.last_revive_penalty:
-        for event in _new_events(old, new, "revives"):
-            cost += config.revive_penalty
-            if event.get("pipsAfter") == 0:
-                cost += config.last_revive_penalty
-    cost += seconds * (config.lava_exposure_penalty * on_lava + config.poison_exposure_penalty * poisoned)
-    return cost
-
-
-_DASH_WEAPON = "RushWeapon"
+    return cost + seconds * (config.lava_exposure_penalty * on_lava + config.poison_exposure_penalty * poisoned)
 
 
 def _dash_cost(before: _Snapshot, after: _Snapshot, config: RewardConfig) -> float:
     if config.dash_penalty <= 0:
         return 0.0
-    dashes = sum(fire.get("weapon") == _DASH_WEAPON and fire.get("parent") is None
+    dashes = sum(fire.get("weapon") in RUSH_FIRES and fire.get("parent") is None
                  for fire in _new_events(before.ledger, after.ledger, "heroFires"))
     return config.dash_penalty * dashes
 
 
-def _combat_reward(before: _Snapshot, after: _Snapshot, outcome: str | None, config: RewardConfig) -> float:
+def _combat_reward(before: _Snapshot, after: _Snapshot, outcome: str | None, config: RewardConfig,
+                   enemies: EnemyProgress | None = None) -> float:
     """Hidden bridge data is read here for reward calculation only."""
-    old, new = before.ledger, after.ledger
-    reward = -config.time_penalty
-
-    old_enemies, new_enemies = _enemy_health(old), _enemy_health(new)
-    if old_enemies is not None and new_enemies is not None:
-        for enemy_id, health in old_enemies.items():
-            if enemy_id in new_enemies:
-                reward += max(0, health - new_enemies[enemy_id]) / config.enemy_damage_scale
-            elif outcome != "dead":
-                # A removed enemy in the same room is the available kill proxy.
-                # On death the room may unload all units, so skip removals then.
-                reward += health / config.enemy_damage_scale + config.kill_bonus
-
-    old_hp, new_hp = old.get("heroHealth"), new.get("heroHealth")
-    max_hp = before.visible.get("hero", {}).get("maxHp") or 0
-    base_hp_cost = 0.0
-    if old_hp is not None and new_hp is not None and max_hp > 0:
-        base_hp_cost = config.hero_damage_weight * max(0, old_hp - new_hp) / max_hp
-    reward -= base_hp_cost + _survival_cost(before, after, config, base_hp_cost)
-    reward -= _dash_cost(before, after, config)
-
+    reward = -config.time_penalty - _survival_cost(before, after, config)
+    if not _room_changed(before, after):
+        if enemies is None:
+            enemies = EnemyProgress(before.ledger)
+        damage, kills = enemies.update(after.ledger)
+        reward += damage / config.enemy_damage_scale + config.kill_bonus * kills
+        reward -= _dash_cost(before, after, config)
     if outcome == "cleared":
         reward += config.room_clear_bonus
     if outcome == "dead":
@@ -361,6 +428,10 @@ class HadesCombatEnv(gym.Env):
         self.action_space = gym.spaces.MultiDiscrete([len(MOVEMENTS), len(BUTTONS), AIM_SECTORS])
         self.observation_space = gym.spaces.Box(-1.0, 1.0, (OBSERVATION_SIZE,), np.float32)
         self._snapshot: _Snapshot | None = None
+        self._last_seen: _Snapshot | None = None
+        self.metrics_message: BridgeMessage | None = None
+        self._enemies = EnemyProgress({})
+        self._reward_encounter = None
         self._steps = 0
         self._pending_swings: dict[int, _Swing] = {}
         self._speed_set = False
@@ -415,10 +486,10 @@ class HadesCombatEnv(gym.Env):
 
         def settled(snapshot: _Snapshot) -> bool:
             nonlocal ready_at, previous, previous_pose
-            if not _decision_frame(snapshot):
-                return False
             if _outcome(before, snapshot) is not None:
                 return True
+            if not _decision_frame(snapshot) or _combat(snapshot) is not True:
+                return False
             if rest is not None and snapshot.message is rest.message:
                 return True
             if previous is not None and snapshot.frame == previous.frame:
@@ -455,7 +526,9 @@ class HadesCombatEnv(gym.Env):
         # the vector and reward always describe the same frame.
         if visible is None or self.bridge.latest_obs is not message:
             return None
-        return _Snapshot(message.frame, visible, message)
+        snapshot = _Snapshot(message.frame, visible, message)
+        self._last_seen = snapshot
+        return snapshot
 
     def _await_snapshot(
         self, predicate: Callable[[_Snapshot], bool], deadline: float, held: bool = True,
@@ -490,6 +563,10 @@ class HadesCombatEnv(gym.Env):
             else:
                 time.sleep(min(self.config.poll_interval, remaining))
 
+    def metrics_enemy_progress(self) -> EnemyProgress:
+        """Copy the paid progress at reset for the episode's metrics."""
+        return deepcopy(self._enemies)
+
     def reset(self, *, seed: int | None = None, options: dict | None = None) -> tuple[np.ndarray, dict]:
         super().reset(seed=seed)
         self.close()
@@ -500,7 +577,7 @@ class HadesCombatEnv(gym.Env):
         deadline = time.monotonic() + self.config.reset_timeout
 
         def active(snapshot: _Snapshot) -> bool:
-            return _combat(snapshot) is True and not _dead(snapshot) and not _paused(snapshot)
+            return _combat(snapshot) is True and _outcome(snapshot, snapshot) is None and not _paused(snapshot)
 
         snapshot = self._await_snapshot(active, deadline, held=False)
         speed = self.config.game_speed
@@ -517,6 +594,15 @@ class HadesCombatEnv(gym.Env):
         if snapshot is None:
             raise TimeoutError(f"No active combat within {self.config.reset_timeout:g} wall seconds")
         self._snapshot = snapshot
+        self.metrics_message = snapshot.message
+        encounter = snapshot.ledger.get("encounterId")
+        if encounter is None or encounter != self._reward_encounter:
+            self._enemies = EnemyProgress(snapshot.ledger)
+            self._reward_encounter = encounter
+        else:
+            # Reset can resume the same fight after a gap. Progress already
+            # paid in this encounter remains spent and the gap itself scores nothing.
+            self._enemies.update(snapshot.ledger)
         self._encoder.reset()
         if self._navigator is not None:
             self._navigator.reset()
@@ -539,6 +625,13 @@ class HadesCombatEnv(gym.Env):
         if not self.action_space.contains(action):
             raise ValueError(f"Invalid combat action: {action!r}")
 
+        self._last_seen = before
+        watchdog_recovery = self.input_watchdog is not None and self.input_watchdog.recovering
+
+        def ready(snapshot):
+            return _outcome(before, snapshot) is not None or (
+                _decision_frame(snapshot) and _combat(snapshot) is True)
+
         bank_guard = self.bank_pulse_guard if self.short_bank_pulse and action[1] == IDLE else None
         if bank_guard is not None:
             if self._bank_release is None:
@@ -551,15 +644,13 @@ class HadesCombatEnv(gym.Env):
         else:
             self._bank_release = self._bank_rest = None
             # The room may have ended while the caller was deciding.
-            after = self._await_snapshot(_decision_frame, time.monotonic() + self.config.step_timeout)
+            after = self._await_snapshot(ready, time.monotonic() + self.config.step_timeout)
         outcome = None if after is None else _outcome(before, after)
         applied_action = None
         input_error = None
         if after is not None and outcome is None:
-            # The navigator may re-route the movement or add a gap dash. The
-            # history records what was sent (review: a forced dash must show
-            # in the dash recency), and so does PPO: it stores the sent action
-            # (info["applied_action"]) with its log-probability (review 028).
+            # History records the action sent after navigation, including a
+            # forced dash. PPO retains the policy's original sample.
             applied = action if self._navigator is None else self._navigator.adjust(
                 action, after.visible, frame=after.frame, paused=self.navigation_paused,
                 approach_pulse=self.approach_pulse, bank_guard=bank_guard,
@@ -585,7 +676,9 @@ class HadesCombatEnv(gym.Env):
                 start_frame = after.frame if message is None or message.frame is None else message.frame
                 target_frame = start_frame + self.config.frames_per_step
                 after = self._await_snapshot(
-                    lambda snapshot: snapshot.frame >= target_frame and _decision_frame(snapshot),
+                    lambda snapshot: _outcome(before, snapshot) is not None or (
+                        snapshot.frame >= target_frame and ready(snapshot)
+                    ),
                     time.monotonic() + self.config.step_timeout, held=bank_guard is None,
                 )
             outcome = None if after is None else _outcome(before, after)
@@ -596,23 +689,23 @@ class HadesCombatEnv(gym.Env):
 
         self._steps += 1
         if after is None:
+            after = self._last_seen or before
             outcome = "timeout"
-            after = before
-            reward = -self.config.reward.time_penalty
-        elif outcome == "room_changed":
-            reward = -self.config.reward.time_penalty
-        else:
-            if outcome is None and self._steps >= step_limit(self.config, before.visible.get("room")):
-                outcome = "step_limit"
-            reward = _combat_reward(before, after, outcome, self.config.reward)
+        elif outcome is None and self._steps >= step_limit(self.config, before.visible.get("room")):
+            outcome = "step_limit"
+        reward = _combat_reward(before, after, outcome, self.config.reward, self._enemies)
+        if outcome not in ("timeout", "room_changed"):
             reward -= self._whiff_cost(before, after)
 
         terminated = outcome in ("cleared", "dead")
         truncated = outcome in ("timeout", "step_limit", "room_changed", "input_lost")
         self._snapshot = after
+        self.metrics_message = after.message
         if terminated or truncated:
             self.close()
         info = {"raw_obs": _policy_view(after, before), "outcome": outcome, "applied_action": applied_action}
+        if self.input_watchdog is not None and (watchdog_recovery or self.input_watchdog.recovering):
+            info["watchdog_recovery"] = True
         if input_error is not None:
             info["input_error"] = input_error
         if self._navigator is not None and applied_action is not None:

@@ -24,7 +24,9 @@ from datetime import datetime, timezone
 
 from agent.bridge import LogTailBridge, running_game_pids
 from agent.env import CombatConfig, HadesCombatEnv, RewardConfig
-from agent.env.combat import DEATH_DEFIANCE_GRACE_S, death_defiance_pending, step_limit
+from agent.env.combat import (
+    DEATH_DEFIANCE_GRACE_S, EnemyProgress, death_defiance_pending, hero_damage, step_limit,
+)
 from agent.input import Action, Controller
 from agent.input.controller import InputOverride, InputStopped
 from agent.input.quartz import FocusUnavailable, GameWindowNotFound, QuartzBackend, focus_game, hid_idle_seconds
@@ -60,32 +62,30 @@ class EpisodeMetrics:
     """Damage dealt/taken, kills and game time from the bridge's hidden info
     (used for measurement only, never as policy input)."""
 
-    def __init__(self, msg):
+    def __init__(self, msg, enemy_progress=None):
         self.f0 = msg.frame
         self.frame = msg.frame
         info = msg.data.get("info") or {}
-        self.enemies = {r["id"]: (r.get("hp") or 0) + (r.get("armor") or 0) for r in info.get("enemyHealth") or []}
-        self.hp = info.get("heroHealth")
+        self.ledger = info
+        self.enemies = enemy_progress if enemy_progress is not None else EnemyProgress(info)
+        room = (msg.data.get("obs") or {}).get("room") or {}
+        self.room = room.get("name"), room.get("depth")
         self.dealt = self.taken = 0.0
         self.kills = 0
 
-    def update(self, msg, dead=False):
-        if msg is None or msg.frame == self.frame:
+    def update(self, msg):
+        if msg is None or msg.frame <= self.frame:
             return
         self.frame = msg.frame
-        info = msg.data.get("info") or {}
-        now = {r["id"]: (r.get("hp") or 0) + (r.get("armor") or 0) for r in info.get("enemyHealth") or []}
-        for i, h in self.enemies.items():
-            if i in now:
-                self.dealt += max(0.0, h - now[i])
-            elif not dead:
-                self.dealt += h
-                self.kills += 1
-        self.enemies = now
-        hp = info.get("heroHealth")
-        if hp is not None and self.hp is not None:
-            self.taken += max(0.0, self.hp - hp)
-        self.hp = hp
+        ledger = msg.data.get("info") or {}
+        room = (msg.data.get("obs") or {}).get("room") or {}
+        room_key = room.get("name"), room.get("depth")
+        if all(old is None or new is None or old == new for old, new in zip(self.room, room_key)):
+            damage, kills = self.enemies.update(ledger)
+            self.dealt += damage
+            self.kills += kills
+        self.taken += hero_damage(self.ledger, ledger)[0]
+        self.ledger = ledger
 
     def as_dict(self):
         return {"damage_dealt": round(self.dealt, 1), "damage_taken": round(self.taken, 1),
@@ -219,6 +219,10 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
     p.add_argument("--max-episodes", type=int, default=0, help="stop after this many combat episodes (0 = no limit)")
     p.add_argument("--whiff-penalty", type=float, default=0.0,
                    help="reward cost per attack with no enemy damage within 0.5 s (0 = off)")
+    p.add_argument("--revive-penalty", type=float, default=RewardConfig().revive_penalty,
+                   help="reward cost per Death Defiance spent")
+    p.add_argument("--last-revive-penalty", type=float, default=RewardConfig().last_revive_penalty,
+                   help="additional reward cost for spending the last Death Defiance")
     p.add_argument("--trap-penalty", type=float, default=0.0,
                    help="extra reward cost per HP lost to traps and other Neutral sources (0 = off)")
     p.add_argument("--dash-penalty", type=float, default=0.0, help="reward cost per dash (0 = off)")
@@ -229,6 +233,8 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
         raise SystemExit("no observations: start scripts.run_game --obs-every 1 first")
     combat_cfg = CombatConfig(reset_timeout=5.0, game_speed=a.speed,
                               reward=RewardConfig(whiff_penalty=a.whiff_penalty, neutral_hp_penalty=a.trap_penalty,
+                                                  revive_penalty=a.revive_penalty,
+                                                  last_revive_penalty=a.last_revive_penalty,
                                                   dash_penalty=a.dash_penalty))
     policy_cfg = HeuristicConfig()
     freeze_geometry = policy is None and episode_fn is None and gc.get_freeze_count() == 0
@@ -807,9 +813,9 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                   "outcome": "interrupted" if info is None else info["outcome"],
                                   "return": return_value, "steps": None if interrupted else steps,
                                   # Measurement only: the HUD hides when combat ends.
-                                  "hp_end": ((bridge.latest_obs.data.get("info") or {}).get("heroHealth")
-                                             if bridge.latest_obs else None),
-                                  "max_hp": (raw.get("hero") or {}).get("maxHp"),
+                                  "hp_end": metrics.ledger.get("heroHealth") if metrics is not None else None,
+                                  "max_hp": ((metrics.ledger.get("heroMaxHealth") if metrics is not None else None)
+                                             or (raw.get("hero") or {}).get("maxHp")),
                                   "navigation": None if interrupted else info.get("navigation"),
                                   **(metrics.as_dict() if metrics is not None else {}),
                                   "time": datetime.now(timezone.utc).isoformat()}
@@ -831,7 +837,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             macro.use_interactable("curePool", approach=False)
 
                     def after_step(step):
-                        metrics.update(bridge.latest_obs, dead=step.get("outcome") == "dead")
+                        metrics.update(env.metrics_message)
                         guard_step(step)
 
                     try:
@@ -856,7 +862,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                         print("combat reset timed out", flush=True)
                                     break
                                 if metrics is None:
-                                    metrics = EpisodeMetrics(bridge.latest_obs)
+                                    metrics = EpisodeMetrics(env.metrics_message, env.metrics_enemy_progress())
                                 initial["retry_room"] = bool(visit_truncations or pause.count != pause_count)
                                 info, total, steps = episode_fn(env, obs, initial, after_step)
                             except InputOverride as error:

@@ -49,6 +49,9 @@ class Rollout:
     log_probs: list[float] = field(default_factory=list)
     values: list[float] = field(default_factory=list)
     bootstrap_value: float = 0.0
+    trace_cuts: dict[int, float] = field(default_factory=dict)
+    episode_return: float = 0.0
+    episode_steps: int = 0
 
 
 def generalised_advantages(rollout: Rollout, config: PPOConfig) -> tuple[np.ndarray, np.ndarray]:
@@ -60,6 +63,9 @@ def generalised_advantages(rollout: Rollout, config: PPOConfig) -> tuple[np.ndar
         next_value = float(values[end]) if end < len(values) else rollout.bootstrap_value
         trace = 0.0
         for index in range(end - 1, start - 1, -1):
+            if index + 1 in rollout.trace_cuts:
+                next_value = rollout.trace_cuts[index + 1]
+                trace = 0.0
             delta = rollout.rewards[index] + config.gamma * next_value - float(values[index])
             trace = delta + config.gamma * config.gae_lambda * trace
             advantages[index] = trace
@@ -82,30 +88,31 @@ class PPOTrainer:
         """Collect one room from an already reset env. Release input before returning."""
         rollout = Rollout()
         self.policy.eval()
+        gap: list[float] = []  # rewards of excluded steps since the last stored one
         try:
             while True:
                 # Copy before stepping because a Gym environment may reuse its
                 # observation array. Info never contributes policy features.
-                rollout.observations.append(observation.copy())
+                sent_from = observation.copy()
                 action, log_prob, value = self.policy.decide(observation, generator=self.sampling)
-                sent_from = rollout.observations[-1]  # the copy: an env may reuse its array (review 028)
                 observation, reward, terminated, truncated, info = env.step(action)
-                applied = info.get("applied_action")
-                if applied is not None and list(applied) != [int(a) for a in action]:
-                    # The env's navigator re-routed or added a gap dash: learn
-                    # from what was sent, with its probability under the policy
-                    # that sampled (review 028: the history encoder records the
-                    # sent action, so the pair must match).
-                    action = np.asarray(applied, dtype=np.int64)
-                    with torch.no_grad():
-                        lp, _, _ = self.policy.evaluate_actions(
-                            torch.as_tensor(sent_from, dtype=torch.float32, device=self.policy.device).unsqueeze(0),
-                            torch.as_tensor(action, device=self.policy.device).unsqueeze(0))
-                    log_prob = float(lp.item())
-                rollout.actions.append(action)
-                rollout.rewards.append(reward)
-                rollout.log_probs.append(log_prob)
-                rollout.values.append(value)
+                rollout.episode_return += reward
+                rollout.episode_steps += 1
+                if (("applied_action" in info and info["applied_action"] is None)
+                        or info.get("watchdog_recovery")):
+                    if rollout.rewards:
+                        # Cut the trace at the first excluded step in a gap.
+                        # The cut bootstraps from the critic at the gap's
+                        # first state unless the episode ends inside it.
+                        rollout.trace_cuts.setdefault(len(rollout.rewards), value)
+                        gap.append(reward)
+                else:
+                    rollout.observations.append(sent_from)
+                    rollout.actions.append(action)
+                    rollout.rewards.append(reward)
+                    rollout.log_probs.append(log_prob)
+                    rollout.values.append(value)
+                    gap = []
                 if after_step is not None:
                     after_step(info)
                 if terminated or truncated:
@@ -113,10 +120,21 @@ class PPOTrainer:
         finally:
             env.close()
 
-        # A step-limit observation still describes the chamber. A bridge
-        # timeout repeats the previous frame, and a room change crosses tasks.
-        if truncated and not terminated and info.get("outcome") not in ("timeout", "room_changed"):
+        # The step limit is external to the policy. The last observation
+        # still describes the same chamber, so bootstrap the critic there.
+        if truncated and not terminated and info.get("outcome") == "step_limit":
             rollout.bootstrap_value = self.policy.value(observation)
+        if gap and len(rollout.rewards) in rollout.trace_cuts:
+            # The episode ended inside an excluded gap (an ending seen before
+            # the next input was sent, or during watchdog recovery). The gap's
+            # outcome is then known: replace the critic estimate at the cut
+            # with the gap's discounted return plus the episode's own terminal
+            # (0) or step-limit bootstrap, so a clear or death always enters
+            # the update and nothing is counted twice (reviews 098 r2).
+            known = rollout.bootstrap_value
+            for gap_reward in reversed(gap):
+                known = gap_reward + self.config.gamma * known
+            rollout.trace_cuts[len(rollout.rewards)] = known
         return rollout, info
 
     def train_step(
@@ -124,10 +142,12 @@ class PPOTrainer:
     ) -> tuple[dict, float, int, dict]:
         """Collect and update for one already reset combat episode."""
         rollout, info = self.collect_episode(env, observation, after_step)
-        return info, sum(rollout.rewards), len(rollout.rewards), self.update(rollout)
+        return info, rollout.episode_return, rollout.episode_steps, self.update(rollout)
 
     def update(self, rollout: Rollout) -> dict:
         """Update after the room so optimisation never leaves active inputs held."""
+        if not rollout.rewards:
+            return {}
         cfg = self.config
         device = self.policy.device
         observations = torch.as_tensor(np.stack(rollout.observations), device=device)

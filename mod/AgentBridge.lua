@@ -255,6 +255,44 @@ end
 local Sections = {}
 
 -- Hero: everything here is printed or drawn on the HUD (section 1 of the ref).
+-- Reward bookkeeping stays local to the bridge and out of the save.
+local encounterIds = setmetatable({}, { __mode = "k" })
+local endedEncounters = setmetatable({}, { __mode = "k" })
+local encounterSequence = 0
+local lastEnding
+
+local function activeEncounter(room)
+  if not room then return nil end
+  if room.StartedChallengeEncounter and room.ChallengeEncounter then return room.ChallengeEncounter end
+  return room.Encounter
+end
+
+local function encounterId(encounter)
+  if not encounter then return nil end
+  if not encounterIds[encounter] then
+    encounterSequence = encounterSequence + 1
+    encounterIds[encounter] = encounterSequence
+  end
+  return encounterIds[encounter]
+end
+
+local function hasRequiredEnemies()
+  for _, enemy in pairs(RequiredKillEnemies or {}) do
+    if not enemy.IsDead then return true end
+  end
+  return false
+end
+
+local function endEncounter(encounter, outcome)
+  if encounter and not endedEncounters[encounter] then
+    endedEncounters[encounter] = true
+    lastEnding = { id = encounterId(encounter), outcome = outcome, frame = AB.Frame }
+  end
+end
+
+local heroDamageTotal, neutralDamageTotal, reviveTotal, lastReviveTotal = 0, 0, 0, 0
+local enemyDeaths = {}
+
 function Sections.hero(obs, info, run)
   local hero = run.Hero
   local hx, hy = loc(hero.ObjectId)
@@ -294,6 +332,7 @@ function Sections.hero(obs, info, run)
   obs.hero = h
   info.hero = { onLava = hero.OnLava == true }
   info.heroHealth = hero.Health
+  info.heroMaxHealth = hero.MaxHealth
 end
 
 -- Room: name and biome are shown on doors/the boon list; combat state is
@@ -307,6 +346,15 @@ function Sections.room(obs, info, run)
   obs.room = r
   -- Hidden: future spawns.
   if room.Encounter ~= nil then info.remainingSpawns = room.Encounter.RemainingSpawns end
+  local encounter = activeEncounter(room)
+  info.encounterId = encounterId(encounter)
+  info.requiredEnemies = hasRequiredEnemies()
+  -- Timed encounters can clean up required enemies after EndEncounterEffects.
+  if encounter and encounter.Completed and encounter.EncounterType ~= "NonCombat"
+      and not run.Hero.IsDead and not info.requiredEnemies then
+    endEncounter(encounter, "cleared")
+  end
+  info.encounterEnding = lastEnding
 end
 
 -- A friendly character met in a run (Sisyphus, Eurydice, Patroclus). The
@@ -318,6 +366,13 @@ local function isRunCharacter(e)
     and not Contains(e.Groups, "RequiredKillEnemies")
 end
 
+local function rewardEnemy(e, allied)
+  local name = tostring(e.Name)
+  return not UndrawnUnits[name] and not allied[name] and not isRunCharacter(e)
+    and not e.ToggleTrap and name ~= "DartTrapEmitter"
+    and not e.HideHealthBar and name:sub(1, 9) ~= "Breakable"
+end
+
 -- Enemies and traps (section 2). Health is exported the way the bar draws it.
 function Sections.units(obs, info, run)
   local enemies, traps, breakables, spawns = {}, {}, {}, {}
@@ -327,6 +382,10 @@ function Sections.units(obs, info, run)
   local exact = {}
   for id, e in pairs(ActiveEnemies or {}) do
     if not e.IsDead and not UndrawnUnits[e.Name] then
+      if rewardEnemy(e, allied) then
+        exact[#exact + 1] = { id = id, hp = e.Health, armor = e.HealthBuffer,
+                             phase = e.CurrentPhase, charmed = e.Charmed and true or nil }
+      end
       local ex, ey = loc(id)
       if ex ~= nil then
         local name = tostring(e.Name)
@@ -338,8 +397,6 @@ function Sections.units(obs, info, run)
           -- Hades in phase 1: not on screen, so position is reward/log only.
           info.invisibleEnemies = info.invisibleEnemies or {}
           info.invisibleEnemies[#info.invisibleEnemies + 1] = { id = id, name = name, x = round1(ex), y = round1(ey) }
-          -- Keep it in the reward's health table, or vanishing would read as a kill.
-          exact[#exact + 1] = { id = id, hp = e.Health, armor = e.HealthBuffer }
         elseif isRunCharacter(e) then
           -- Characters go out only as obs.npcs (position and prompt): the
           -- unit name can reveal one the game still shows as "? ? ?" (review).
@@ -353,8 +410,6 @@ function Sections.units(obs, info, run)
                                           fusing = AB.Fusing(e) }
         elseif spawn and not e.Charmed and not allied[name] then
           observePendingSpawn(spawn, id, name, ex, ey, spawns, info)
-          -- Keep exact health in the reward ledger during the presentation.
-          exact[#exact + 1] = { id = id, hp = e.Health, armor = e.HealthBuffer }
         elseif not e.Charmed and not allied[name] then
           local u = { id = id, name = name, x = round1(ex), y = round1(ey), angle = angle(id),
                       boss = (e.IsBoss or e.UseBossHealthBar) == true }
@@ -367,7 +422,6 @@ function Sections.units(obs, info, run)
           end
           if u.boss then
             u.hpFrac = frac2(e.Health, e.MaxHealth)
-            u.phase = e.CurrentPhase
           elseif e.HitShields ~= nil and e.HitShields > 0 then
             u.hpFrac = 1
             u.shields = e.HitShields
@@ -396,7 +450,6 @@ function Sections.units(obs, info, run)
           if pips > 0 then u.storedAmmo = pips end
           AB.VisibleAttackers[id] = true
           enemies[#enemies + 1] = u
-          exact[#exact + 1] = { id = id, hp = e.Health, armor = e.HealthBuffer }
         end
       end
     end
@@ -945,7 +998,11 @@ local SectionOrder = { "hero", "room", "units", "interactables", "doors", "picku
 -- hidden values go in info (reward and logging only, AGENTS.md rule 5).
 function AB.Snapshot()
   local obs = { screen = nil }
-  local info = {}
+  -- Preserve loss and the first ending across load screens and rolling
+  -- ledger expiry, even if the reader sees only the latest frame.
+  local info = { heroDamageTotal = heroDamageTotal, neutralDamageTotal = neutralDamageTotal,
+                 reviveTotal = reviveTotal, lastReviveTotal = lastReviveTotal,
+                 encounterEnding = lastEnding, enemyDeaths = enemyDeaths }
   local okScreen, screen = pcall(GetTopScreenName, {})
   if okScreen then obs.screen = screen end
   -- Nothing of the world is drawn behind these screens.
@@ -1106,8 +1163,28 @@ hook("KillEnemy", "enemy_killed", function(victim)
   end
   return { name = victim and victim.Name, boss = victim and victim.IsBoss == true }
 end)
+observe("EndEncounterEffects", function(run, room, encounter)
+  if room == run.CurrentRoom and encounter == activeEncounter(room) and encounter.Completed
+      and encounter.EncounterType ~= "NonCombat" and not run.Hero.IsDead and not hasRequiredEnemies() then
+    endEncounter(encounter, "cleared")
+  end
+end)
+observe("Kill", function(victim, args)
+  local allied = HeroData and HeroData.DefaultHero and HeroData.DefaultHero.HeroAlliedUnits or {}
+  -- Damage sets Killed before Kill. The Demeter shatter calls Kill with
+  -- direct hero attribution. Cleanup and SelfDestruct have neither. A charmed
+  -- unit killed by damage is a real death: Kill clears the charm only later
+  -- (Combat.lua 3092), and CharmApply/CharmClear never call Kill.
+  local hero = CurrentRun and CurrentRun.Hero
+  local confirmed = args and (args.Killed or (hero and args.AttackerTable == hero))
+  if confirmed and victim and ActiveEnemies and ActiveEnemies[victim.ObjectId] == victim
+      and not (hero and hero.HandlingDeath) and not victim.IsDead and rewardEnemy(victim, allied) then
+    enemyDeaths[#enemyDeaths + 1] = { id = victim.ObjectId, phase = victim.CurrentPhase }
+  end
+end)
 hook("KillHero", "hero_died", function()
   AB.Petrified, AB.TargetMarkers = nil, {}
+  endEncounter(activeEncounter(CurrentRun and CurrentRun.CurrentRoom), "dead")
 end)
 hook("RecordRunCleared", "run_cleared")
 hook("LeaveRoom", "leave_room", function(run)
@@ -1832,15 +1909,30 @@ local function pips(hero)
   return hero.LastStands and TableLength(hero.LastStands) or 0
 end
 
--- Damage has already subtracted HP when it calls DamageHero. Capture before
--- DamageHero rounds the amount for display and before CheckLastStand heals.
+-- DamageHero runs after Damage applies the HP floor and before Last Stand.
+-- Capture the HP before Damage so overkill and HP floors charge actual loss.
+local damageStart = setmetatable({}, { __mode = "k" })
+observe("Damage", function(victim, args)
+  if victim == heroUnit() and victim and args then
+    local previous = damageStart[args]
+    damageStart[args] = victim.Health
+    return previous
+  end
+end, nil, function(previous, _, victim, args)
+  if victim == heroUnit() and args then damageStart[args] = previous end
+end)
 observe("DamageHero", function(victim, args)
   if victim ~= heroUnit() or type(args.DamageAmount) ~= "number" or args.DamageAmount <= 0 then return end
   local attacker = args.AttackerTable or (EnemyData and EnemyData[args.AttackerName])
   local rows = AB.Ledger.heroDamage
+  local neutral = attacker ~= nil and attacker.DamageType == "Neutral"
+  local before = damageStart[args]
+  local lost = before and math.max(0, before - math.max(0, victim.Health)) or args.DamageAmount
+  heroDamageTotal = heroDamageTotal + lost
+  if neutral then neutralDamageTotal = neutralDamageTotal + lost end
   rows[#rows + 1] = { t = now(), attacker = args.AttackerName or (attacker and attacker.Name),
                      weapon = args.SourceWeapon, effect = args.EffectName,
-                     neutral = attacker ~= nil and attacker.DamageType == "Neutral",
+                     neutral = neutral, hpLost = lost,
                      amount = args.DamageAmount, hpAfter = victim.Health, pipsAfter = pips(victim) }
 end)
 
@@ -1857,7 +1949,10 @@ end)
 observe("PlayerLastStandHeal", function(victim)
   if victim == heroUnit() then
     local rows = AB.Ledger.revives
-    rows[#rows + 1] = { t = now(), pipsAfter = pips(victim) }
+    local remaining = pips(victim)
+    reviveTotal = reviveTotal + 1
+    if remaining == 0 then lastReviveTotal = lastReviveTotal + 1 end
+    rows[#rows + 1] = { t = now(), pipsAfter = remaining }
   end
 end)
 
@@ -1945,6 +2040,7 @@ end
 
 OnAnyLoad{ function(triggerArgs)
   AB.Gen = AB.Gen + 1
+  enemyDeaths = {}
   AB.ExitingWareRoom = nil
   resetGroundWarnings(CurrentRun and CurrentRun.CurrentRoom)
   AB.Fired, AB.Shots, AB.VisibleAttackers = {}, {}, {}  -- ids are per map

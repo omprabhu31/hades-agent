@@ -285,8 +285,8 @@ def test_room_change_before_apply_truncates_without_input(harness):
         (scene(), {"enemyHealth": [{"id": 1, "hp": 17, "armor": 4}, {"id": 99, "hp": 500}]}, None, 0.08),
         (scene(), {"heroHealth": 38.5}, None, -0.05),
         (scene(), {"heroHealth": 45}, None, -0.01),
-        (scene(), {"enemyHealth": []}, None, 0.54),
-        (scene(active=False), {"enemyHealth": []}, "cleared", 2.54),
+        (scene(), {"enemyHealth": []}, None, -0.01),
+        (scene(active=False), {"enemyHealth": [], "enemyDeaths": [{"id": 1}]}, "cleared", 2.54),
         (scene(hp=0, active=False, dead=True), {"heroHealth": 0, "enemyHealth": []}, "dead", -3.59),
         (scene(hp=0), {"heroHealth": 0}, None, -1.59),
     ],
@@ -333,7 +333,7 @@ def test_runner_executes_heuristic_with_only_fake_events(harness, monkeypatch, t
         def mouse_button(self, button, pressed, point):
             super().mouse_button(button, pressed, point)
             if pressed:
-                clock.after(0.01, lambda: bridge.publish(3, scene(active=False), {"enemyHealth": []}))
+                clock.after(0.01, lambda: bridge.publish(3, scene(active=False), {"enemyHealth": [], "enemyDeaths": [{"id": 1}]}))
 
     backend = EpisodeBackend(bounds)
     slots = []
@@ -439,11 +439,11 @@ def test_neutral_loss_and_revives_charge_ledger_events_once_through_heals(harnes
     # Two coincident damage rows both count, even with a heal masking the HP drop.
     ledger = {"heroHealth": 40, "heroDamage": [damage, damage], "revives": [first, last],
               "heroHeals": [{"t": 0.06, "amount": 6}]}
-    assert step(ledger) == pytest.approx(-3.2)
+    assert step(ledger) == pytest.approx(-3.44)
     assert step(ledger) == 0
 
 
-def test_exposure_charges_game_time_and_skips_intervals_with_the_same_damage(harness):
+def test_exposure_charges_game_time_even_in_intervals_with_damage(harness):
     step = reward_stepper(harness, RewardConfig(time_penalty=0, lava_exposure_penalty=0.5,
                                                poison_exposure_penalty=1.0), info={"heroHealth": 40})
     poisoned = scene()
@@ -453,10 +453,10 @@ def test_exposure_charges_game_time_and_skips_intervals_with_the_same_damage(har
 
     lava_tick = {"t": 0.15, "weapon": "LavaTileWeapon", "neutral": True, "amount": 2}
     ledger = {**ledger, "heroHealth": 38, "heroDamage": [lava_tick]}
-    assert step(ledger, poisoned) == pytest.approx(-0.18)  # HP and poison exposure
+    assert step(ledger, poisoned) == pytest.approx(-0.23)  # HP and both exposures
     poison_tick = {"t": 0.25, "effect": "StyxPoison", "amount": 1}
     ledger = {**ledger, "heroHealth": 37, "heroDamage": [lava_tick, poison_tick]}
-    assert step(ledger, poisoned) == pytest.approx(-0.09)  # HP and lava exposure
+    assert step(ledger, poisoned) == pytest.approx(-0.19)  # HP and both exposures
 
     dry = scene()
     dry["hero"]["lava"] = True
@@ -476,15 +476,15 @@ def test_dash_penalty_charges_each_fired_dash_once(harness):
     assert step({"heroFires": pair}) == pytest.approx(-0.06)  # two dashes in one interval cost twice
 
 
-def test_ledger_penalties_are_off_by_default_and_reject_negative_values(harness):
+def test_default_revive_cost_and_penalty_validation(harness):
     step = reward_stepper(harness, RewardConfig())
     obs = scene()
     obs["hero"]["poisoned"] = True
     assert step({"hero": {"onLava": True}, "heroDamage": [{"neutral": True, "amount": 5}],
-                 "revives": [{"pipsAfter": 0}]}, obs) == -RewardConfig().time_penalty
+                 "revives": [{"pipsAfter": 0}]}, obs) == pytest.approx(-0.71)
     for name in ("whiff_penalty", "neutral_hp_penalty", "revive_penalty", "last_revive_penalty",
                  "lava_exposure_penalty", "poison_exposure_penalty", "dash_penalty"):
-        assert getattr(RewardConfig(), name) == 0.0
+        assert getattr(RewardConfig(), name) == (0.5 if name == "revive_penalty" else 0.0)
         with pytest.raises(ValueError, match=name):
             RewardConfig(**{name: -1})
 
@@ -505,6 +505,7 @@ def test_combat_input_watchdog_replays_held_action_then_stops_if_needed(harness,
     bridge.publish(1, scene(enemies=[{"id": 1, "x": 202, "y": 200}]))
     env.reset()
 
+    masked = []
     for frame in range(3, 141, 2):
         enemy_x = 202 + frame if recovers else 202
         hp = 40 if recovers else 40 - frame // 10
@@ -516,6 +517,8 @@ def test_combat_input_watchdog_replays_held_action_then_stops_if_needed(harness,
         _, _, terminated, truncated, info = env.step(np.array([1, 1, 0]))
 
         assert not terminated
+        if info.get("watchdog_recovery"):
+            masked.append(frame)
         if truncated:
             break
 
@@ -526,11 +529,13 @@ def test_combat_input_watchdog_replays_held_action_then_stops_if_needed(harness,
     assert controller.actions[24] == controller.actions[25]  # replay the held action
     if recovers:
         assert not truncated
+        assert masked == [51, 53]
         assert recovery == [("resync", 51), ("resync_action", 51), ("recovered", 53)]
         assert focus_calls == []
         assert controller.releases == 2  # initial reset and re-sync
     else:
         assert truncated and info["outcome"] == "input_lost"
+        assert masked == list(range(51, 132, 2))
         assert "RoomA at frame 131" in info["input_error"]
         assert recovery == [("resync", 51), ("resync_action", 51), ("refocus", 91), ("input_lost", 131)]
         assert focus_calls == [(91, 3)]
@@ -1002,3 +1007,144 @@ def test_bank_pulse_certifies_from_settled_pose(harness, monkeypatch, with_watch
         assert clock.now >= releases[-1] + 0.20 - 1e-6
     if watchdog is not None:
         assert watchdog._applied.movement is None
+
+
+def test_unconfirmed_removals_and_confirmed_death_pay_only_once(harness):
+    enemy = {"id": 1, "hp": 100, "armor": 20}
+    step = reward_stepper(harness, RewardConfig(time_penalty=0), info={"enemyHealth": [enemy]})
+    assert step({"enemyHealth": []}) == 0
+    assert step({"enemyHealth": [{**enemy, "charmed": True}]}) == 0
+    assert step({"enemyHealth": []}) == 0
+    death = {"enemyHealth": [], "enemyDeaths": [{"id": 1}]}
+    assert step(death) == pytest.approx(1.45)
+    assert step({"enemyHealth": [enemy]}) == 0
+    assert step(death) == 0
+
+
+def test_enemy_damage_does_not_refarm_heals_but_new_boss_phases_pay(harness):
+    def ledger(hp, armour, phase):
+        return {"enemyHealth": [{"id": 1, "hp": hp, "armor": armour, "phase": phase}], "enemyDeaths": []}
+
+    step = reward_stepper(harness, RewardConfig(time_penalty=0), info=ledger(100, 20, 1))
+    assert step(ledger(20, 0, 1)) == 1
+    assert step(ledger(100, 20, 1)) == 0
+    assert step(ledger(20, 0, 1)) == 0
+    assert step(ledger(0, 0, 1)) == pytest.approx(0.2)  # phase depletion is not a kill
+    assert step(ledger(100, 20, 2)) == 0
+    assert step(ledger(20, 0, 2)) == 1
+
+
+def test_lethal_hit_cost_is_clamped_even_with_revive_and_hidden_hud(harness):
+    obs = scene()
+    obs["hero"].pop("maxHp")
+    step = reward_stepper(harness, RewardConfig(time_penalty=0), obs=obs,
+                          info={"heroHealth": 40, "heroMaxHealth": 50, "heroDamage": []})
+    hidden = {"heroHealth": 50, "heroMaxHealth": 50,
+              "heroDamage": [{"id": 1, "t": 0.02, "amount": 100, "hpAfter": 0}],
+              "heroHeals": [{"t": 0.03, "amount": 50}], "revives": [{"pipsAfter": 0}]}
+    assert step(hidden, obs) == pytest.approx(-2.1)
+    assert step(hidden, obs) == 0
+
+
+def test_fire_attribution_update_is_not_a_second_event():
+    old = {"heroFires": [{"id": 2, "weapon": "SwordThrustWave"}]}
+    new = {"heroFires": [{**old["heroFires"][0], "parent": 1}, {"id": 3, "weapon": "SwordWeapon"}]}
+    assert list(combat._new_events(old, new, "heroFires")) == new["heroFires"][1:]
+
+
+def test_optional_dash_cost_covers_rush_variants(harness):
+    step = reward_stepper(harness, RewardConfig(time_penalty=0, dash_penalty=0.1))
+    rows = [{"id": 1, "weapon": "RamWeapon"}, {"id": 2, "weapon": "RushWeaponGilgamesh"}]
+    assert step({"heroFires": rows}) == pytest.approx(-0.2)
+    assert step({"heroFires": [{**rows[0], "parent": 5}, rows[1]]}) == 0
+
+
+@pytest.mark.parametrize("outcome", ["timeout", "room_changed"])
+def test_hero_damage_is_charged_on_truncation(harness, outcome):
+    bridge, controller, clock = harness
+    totals = {"heroDamageTotal": 10, "neutralDamageTotal": 0, "heroMaxHealth": 50}
+    bridge.publish(1, scene(), totals)
+    env = HadesCombatEnv(bridge, controller, config=CombatConfig(step_timeout=0.03))
+    env.reset()
+    after = scene(name="RoomB", depth=3) if outcome == "room_changed" else scene()
+    controller.on_apply = lambda: clock.after(
+        0.01, lambda: bridge.publish(2, after, {**totals, "heroDamageTotal": 20}))
+    _, reward, terminated, truncated, info = env.step(np.array([0, 0, 0]))
+    assert not terminated and truncated and info["outcome"] == outcome
+    assert reward == pytest.approx(-0.41)
+
+
+def test_false_combat_flag_waits_for_real_clear(harness):
+    bridge, controller, clock = harness
+    ledger = {"encounterId": 1, "enemyHealth": [{"id": 1, "hp": 50}]}
+    bridge.publish(1, scene(), ledger)
+    env = HadesCombatEnv(bridge, controller)
+    env.reset()
+
+    def apply():
+        clock.after(0.01, lambda: bridge.publish(3, scene(active=False), ledger))
+        clock.after(0.02, lambda: bridge.publish(4, scene(), ledger))
+
+    controller.on_apply = apply
+    _, reward, terminated, truncated, info = env.step(np.array([0, 0, 0]))
+    assert not terminated and not truncated and info["outcome"] is None
+    assert reward == -RewardConfig().time_penalty
+
+    # The decision reader can miss the scene that contained the ending.
+    bridge.publish(5, scene(name="RoomB", depth=3), {
+        "encounterId": 2, "encounterEnding": {"id": 1, "outcome": "cleared"},
+    })
+    _, reward, terminated, truncated, info = env.step(np.array([0, 0, 0]))
+    assert terminated and not truncated and info["outcome"] == "cleared"
+    assert reward == pytest.approx(1.99)
+    assert len(controller.actions) == 1
+    assert info["applied_action"] is None
+
+
+def test_episode_metrics_reject_unconfirmed_kills_and_count_gross_loss():
+    from scripts.run_agent import EpisodeMetrics
+
+    ledger = {"enemyHealth": [{"id": 1, "hp": 100}], "heroHealth": 40, "heroDamage": []}
+    metrics = EpisodeMetrics(BridgeMessage("obs", 0, {"info": ledger}, 0))
+    metrics.update(BridgeMessage("obs", 2, {"info": {
+        "enemyHealth": [], "heroHealth": 50, "heroDamage": [{"amount": 100, "hpAfter": 0}],
+    }}, 0))
+    assert metrics.as_dict() == {"damage_dealt": 0, "damage_taken": 40, "kills": 0, "game_seconds": 0.1}
+
+
+def test_report_labels_excluded_episodes_and_rescued_progress(monkeypatch, tmp_path):
+    import json
+    from scripts import make_report
+
+    monkeypatch.setattr(make_report, "RUNS", tmp_path)
+    run = tmp_path / "example"
+    run.mkdir()
+    (run / "meta.json").write_text("{}")
+    (run / "episodes.jsonl").write_text("\n".join(map(json.dumps, [
+        {"outcome": "input_lost"},
+        {"outcome": "cleared", "interrupted": True},
+        {"outcome": "step_limit", "rescued": True, "rescue_outcome": "cleared"},
+    ])))
+    make_report.main()
+    report = (tmp_path / "report.html").read_text()
+    assert "<th>Excluded</th>" in report and "<td>input lost</td>" in report
+    assert "<td>interrupted</td>" in report
+    assert ">step_limit</td>" in report and "<td>Heuristic rescue: cleared</td>" in report
+
+
+def test_retry_cannot_refarm_damage_in_same_encounter(harness):
+    bridge, controller, clock = harness
+    enemy = {"id": 1, "hp": 100}
+    ledger = {"encounterId": 1, "enemyHealth": [enemy]}
+    bridge.publish(1, scene(), ledger)
+    env = HadesCombatEnv(bridge, controller, config=CombatConfig(max_steps=1))
+    action = np.array([0, 0, 0])
+    hurt = {**ledger, "enemyHealth": [{**enemy, "hp": 20}]}
+
+    env.reset()
+    controller.on_apply = lambda: clock.after(0.01, lambda: bridge.publish(3, scene(), hurt))
+    assert env.step(action)[1] == pytest.approx(0.79)
+    bridge.publish(4, scene(), ledger)
+    env.reset()
+    controller.on_apply = lambda: clock.after(0.01, lambda: bridge.publish(6, scene(), hurt))
+    assert env.step(action)[1] == pytest.approx(-0.01)
