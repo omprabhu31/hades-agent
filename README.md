@@ -49,7 +49,8 @@ Recent fixes, each checked offline against recorded fights and reviewed by two o
 2. **Off-screen enemies**: pass the policy only enemies inside the camera view. The game has no direct query for it, so the mod now logs what the scripts ask of the camera (zoom, lock and pan targets), and an offline checker will calibrate a camera box against recorded clips.
 3. **Alecto's homing saw**: about half her damage, and not visible once thrown. For 4 s after her drawn saw charge the agent now circles her instead of standing still or swinging close to her. The agent lost all four live fights with the first version. A follow-up (merged, not yet tested in the game) keeps ordinary combat moves inside the circle, never stands still casting or swinging next to her, and steps round the saw's launch path instead of freezing; in replays, changes of circling direction fell from 46 to 16 and standing-still decisions from 197 to 163.
 4. **Asphodel**: its enemies, lava and mini-bosses.
-5. **Retrain the learned policies** on games from the improved hand-written policy with the fixed reward, then compare them live.
+5. **Stuck in A_Combat11**: the last session's final two rooms both ran out of time there, with the hero wedged on a pit-ledge tip while enemy spawners across the pit kept sending enemies. The combat route search only looked in a fixed area round the hero, and the only way to the spawners left it. The fix (merged, not yet tested in the game) searches the whole room once that search has genuinely failed; in replays from the stuck spot the hero reaches the spawner 12 times in 12, against 1 before, and Fury fights are unchanged.
+6. **Retrain the learned policies** on games from the improved hand-written policy with the fixed reward, then compare them live.
 
 ## Scope
 

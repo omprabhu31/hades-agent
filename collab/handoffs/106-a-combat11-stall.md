@@ -1,5 +1,5 @@
 # 106: A_Combat11 step-limit stall (live075d episodes 26 and 27)
-Status: DONE (offline; live check pending)
+Status: DONE (merged 2026-12-14; needs a live check)
 Owner: Claude subagent
 
 ## Goal
