@@ -112,7 +112,7 @@ def test_ppo_releases_input_when_a_step_callback_fails():
     assert env.closed
 
 
-def test_rollout_records_the_action_the_env_sent_with_its_own_probability():
+def test_rollout_keeps_the_sampled_action_and_its_own_probability_after_rerouting():
     class Rerouting(FakeCombat):
         def step(self, action):
             # Reuses and changes its observation array in place, as a real
@@ -129,8 +129,10 @@ def test_rollout_records_the_action_the_env_sent_with_its_own_probability():
     trainer = PPOTrainer(policy, PPOConfig(rollout_steps=8, batch_size=8), seed=5)
     env = Rerouting(steps=4)
     observation, _ = env.reset()
-    rollout, _ = trainer.collect_episode(env, observation)
-    assert all(int(a[0]) == 3 for a in rollout.actions)
+    applied = []
+    rollout, _ = trainer.collect_episode(env, observation, lambda info: applied.append(info["applied_action"]))
+    np.testing.assert_array_equal(rollout.actions, env.actions)
+    assert any(int(action[0]) != sent[0] for action, sent in zip(rollout.actions, applied))
     for stored, action, log_prob in zip(rollout.observations, rollout.actions, rollout.log_probs):
         act = torch.as_tensor(action).unsqueeze(0)
         before = torch.as_tensor(np.asarray(stored), dtype=torch.float32).unsqueeze(0)
@@ -140,3 +142,33 @@ def test_rollout_records_the_action_the_env_sent_with_its_own_probability():
         post, _, _ = policy.evaluate_actions(after, act)
         assert log_prob == pytest.approx(float(expected.item()), abs=1e-5)
         assert abs(float(post.item()) - float(expected.item())) > 1e-4  # the test can tell the two apart
+
+
+def test_ppo_masks_unsent_and_watchdog_recovery_steps_without_changing_episode_score():
+    class Recovery(FakeCombat):
+        def step(self, action):
+            obs, reward, terminated, truncated, info = super().step(action)
+            index = len(self.actions)
+            info["applied_action"] = None if terminated else action.tolist()
+            if index == 2:
+                info["watchdog_recovery"] = True
+            return obs, index, terminated, truncated, info
+
+    trainer = PPOTrainer(ActorCritic(), PPOConfig(), seed=0)
+    env = Recovery(steps=4)
+    observation, _ = env.reset()
+    rollout, _ = trainer.collect_episode(env, observation)
+    assert rollout.rewards == [1, 3]
+    assert set(rollout.trace_cuts) == {1, 2}
+    assert (rollout.episode_return, rollout.episode_steps) == (10, 4)
+
+    env = Recovery(steps=1)
+    observation, _ = env.reset()
+    _, total, steps, update = trainer.train_step(env, observation)
+    assert (total, steps, update) == (1, 1, {})
+
+
+def test_gae_cuts_the_trace_at_a_watchdog_intervention():
+    rollout = Rollout(rewards=[1, 10], values=[0, 0], trace_cuts={1: 2})
+    advantages, _ = generalised_advantages(rollout, PPOConfig(gamma=0.5, gae_lambda=1))
+    np.testing.assert_allclose(advantages, [2, 10])

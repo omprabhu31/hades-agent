@@ -40,7 +40,7 @@ def main(argv: list[str] | None = None) -> int:
     def collect_episode(env, observation, _info, after_step):
         nonlocal pending
         pending, info = trainer.collect_episode(env, observation, after_step)
-        return info, sum(pending.rewards), len(pending.rewards)
+        return info, pending.episode_return, pending.episode_steps
 
     saved: list = []  # (episode clip, checkpoint path) of periodic checkpoints
     recorders: list = []
@@ -55,6 +55,8 @@ def main(argv: list[str] | None = None) -> int:
         # The macro runner has released inputs and stopped the room clip.
         metrics = trainer.update(pending)
         pending = None
+        if not metrics:
+            return
         update = {"kind": "update", "episode": record["episode"], **metrics}
         with (recorder.dir / "train.jsonl").open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(update) + "\n")

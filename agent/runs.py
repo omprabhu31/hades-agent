@@ -214,6 +214,10 @@ def episode_input_lost(episode: dict) -> bool:
     return bool(episode.get("input_lost")) or episode.get("outcome") == "input_lost"
 
 
+def episode_excluded(episode: dict) -> bool:
+    return episode_input_lost(episode) or episode_interrupted(episode)
+
+
 class RunRecorder:
     def __init__(self, name: str, args: dict, configs: dict, seed: int, bridge_log: str | None,
                  clips: bool = True) -> None:
@@ -471,7 +475,7 @@ class RunRecorder:
         self.write_summary()
 
     def write_summary(self) -> None:
-        eps = [e for e in self.episodes if not (episode_input_lost(e) or episode_interrupted(e))]
+        eps = [e for e in self.episodes if not episode_excluded(e)]
         n = len(eps)
 
         def mean(key):
@@ -480,6 +484,7 @@ class RunRecorder:
 
         summary = {
             "episodes": len(self.episodes),
+            "excluded": len(self.episodes) - n,
             "input_lost": sum(episode_input_lost(e) for e in self.episodes),
             "interrupted": sum(episode_interrupted(e) for e in self.episodes),
             "rescued": sum(e.get("rescued", False) for e in self.episodes),

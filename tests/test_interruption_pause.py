@@ -168,6 +168,11 @@ def test_combat_resumes_same_record_and_skips_training_callback(
             return {"room": {"name": "A_Combat01", "depth": 1, "combat": combat}}
 
     class Env:
+        metrics_message = Bridge.latest_obs
+
+        def metrics_enemy_progress(self):
+            return None
+
         def reset(self, *, seed):
             seeds.append(seed)
             return object(), {"raw_obs": {}}

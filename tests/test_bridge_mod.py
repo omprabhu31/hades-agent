@@ -136,6 +136,10 @@ function CheckPlayerOnFirePowers(args)
   end
 end
 function DamageHero(victim, args) args.DamageAmount = math.ceil(args.DamageAmount) end
+function Damage(victim, args)
+  victim.Health = math.max(args.MinHealth or 0, victim.Health - args.DamageAmount)
+  DamageHero(victim, args)
+end
 function DamageEnemy(victim, args) victim.Health = victim.Health - args.DamageAmount end
 function Heal(victim, args)
   if victim.Health == victim.MaxHealth then return end
@@ -159,6 +163,9 @@ function StartRoom(run, room)
   return "orig"
 end
 function KillEnemy(v) calls[#calls + 1] = "KillEnemy" end
+function Kill(v, args) v.IsDead = true; KillEnemy(v) end
+function KillHero(v) v.IsDead = true end
+function EndEncounterEffects(run, room, encounter) end
 secret = 0
 function DangerousGameFn() secret = secret + 1 end
 CurrentRun = { Hero = { ObjectId = 1, Health = 39.2, MaxHealth = 50, LastStands = { {}, {} },
@@ -257,7 +264,7 @@ def test_hello_and_observation_are_valid_json(lua):
     # Hidden values stay out of obs.
     assert obs["info"]["depth"] == 3 and obs["info"]["heroHealth"] == 39.2
     assert obs["info"]["hero"] == {"onLava": False}
-    assert obs["info"]["enemyHealth"] == [{"id": 7, "hp": 25}]
+    assert sorted(obs["info"]["enemyHealth"], key=lambda row: row["id"]) == [{"id": 7, "hp": 25}, {"id": 9, "hp": 5}]
     assert "39.2" not in json.dumps(obs["obs"])
     assert all("hp" not in e for e in obs["obs"]["enemies"])
 
@@ -1519,7 +1526,7 @@ def test_hero_damage_heal_and_revive_ledger_samples_before_rounding_or_healing(l
     obs, info = lua.eval("AgentBridge.Snapshot()")
     assert obs.heroDamage is None and obs.heroHeals is None and obs.revives is None
     assert dict(info.heroDamage[1]) == {"t": 15, "attacker": "SpikeTrap", "weapon": "SpikeTrapWeapon",
-                                        "effect": "HazardEffect", "amount": 39.2, "hpAfter": 0,
+                                        "effect": "HazardEffect", "amount": 39.2, "hpLost": 39.2, "hpAfter": 0,
                                         "neutral": True, "pipsAfter": 2}
     assert [dict(x) for x in info.heroHeals.values()] == [
         {"t": 15, "source": "LastStandHealTrait", "amount": 15},
@@ -2293,3 +2300,73 @@ def test_forked_brimstone_burrow_exposes_only_the_cue_until_activation(lua):
     obs, info = lua.eval("AgentBridge.Snapshot()")
     assert _rows(obs.spawns) == [] and info.spawning is None
     assert [row for row in _rows(obs.enemies) if row["id"] == 101][0]["shields"] == 3
+
+
+def test_reward_ledger_keeps_charm_and_distinguishes_cleanup_from_kills(lua):
+    lua.execute("""
+      local boss = ActiveEnemies[7]
+      boss.ObjectId, boss.IsBoss, boss.CurrentPhase = 7, true, 2
+    """)
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert obs.enemies[1].phase is None
+    assert {row["id"]: row for row in _rows(info.enemyHealth)}[7]["phase"] == 2
+
+    lua.execute("ActiveEnemies[7].Charmed = true")
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert len(obs.enemies) == 0
+    assert {row["id"]: row for row in _rows(info.enemyHealth)}[7]["charmed"] is True
+
+    lua.execute("""
+      ActiveEnemies[7].Charmed = false
+      ActiveEnemies[9].ObjectId = 9
+      Kill(ActiveEnemies[9])
+      ActiveEnemies[7].Health = 0
+      Kill(ActiveEnemies[7], { Killed = true })
+    """)
+    _, info = lua.eval("AgentBridge.Snapshot()")
+    assert _rows(info.enemyDeaths) == [{"id": 7, "phase": 2}]
+
+
+@pytest.mark.parametrize("first", ["dead", "cleared"])
+def test_encounter_ending_latches_through_cleanup_and_loading(lua, first):
+    lua.execute("""
+      run = CurrentRun
+      room = run.CurrentRoom
+      room.Encounter = { EncounterType = "Default", Completed = true }
+      RequiredKillEnemies = { ActiveEnemies[7] }
+      EndEncounterEffects(run, room, room.Encounter)
+    """)
+    _, info = lua.eval("AgentBridge.Snapshot()")
+    assert info.encounterEnding is None
+    encounter_id = info.encounterId
+
+    if first == "dead":
+        lua.execute("KillHero(run.Hero)")
+    lua.execute("""
+      ActiveEnemies[7].IsDead = true
+      EndEncounterEffects(run, room, room.Encounter)
+      AgentBridge.Snapshot()
+      KillHero(run.Hero)
+      topScreen = "LoadScreen"
+    """)
+    _, info = lua.eval("AgentBridge.Snapshot()")
+    assert info.encounterEnding.outcome == first
+    assert info.encounterEnding.id == encounter_id
+
+
+def test_damage_totals_clamp_overkill_and_survive_ledger_expiry_and_loading(lua):
+    lua.execute("""
+      hero = CurrentRun.Hero
+      Damage(hero, { DamageAmount = 100, MinHealth = 10, AttackerName = "SpikeTrap" })
+      Damage(hero, { DamageAmount = 50 })
+      Heal(hero, { HealAmount = 50 })
+      ShowingCombatUI = false
+    """)
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert obs.hero.maxHp is None and info.heroMaxHealth == 50
+    assert info.heroDamageTotal == pytest.approx(39.2)
+    assert info.neutralDamageTotal == pytest.approx(29.2)
+    lua.execute('_worldTime = 60; topScreen = "LoadScreen"')
+    run_one_tick(lua)
+    _, info = lua.eval("AgentBridge.Snapshot()")
+    assert info.heroDamageTotal == pytest.approx(39.2)

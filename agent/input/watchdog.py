@@ -31,7 +31,7 @@ COMBAT_BUTTONS = frozenset({"attack", "special", "cast", "dash", "call"})
 # RushWeaponGilgamesh, WeaponData.lua CompleteObjectivesOnFire), a call is a
 # god's *ShoutWeapon, and a companion's NPC_*_Assist is fired from the hero
 # only by the Assist press (AssistScripts.lua DoAssist).
-INPUT_FIRES = frozenset({"RushWeapon", "RamWeapon", "RushWeaponGilgamesh"})
+RUSH_FIRES = frozenset({"RushWeapon", "RamWeapon", "RushWeaponGilgamesh"})
 # The cast. UnloadAmmoThread (Powers.lua) also fires it from the hero when a
 # Beowulf-loaded shield hits, after the press that threw or rushed, so a cast
 # fire answers only a window that requested a cast (review round 4).
@@ -99,10 +99,13 @@ REPEATING_SWORD_TRAITS = frozenset({"SwordTwoComboTrait"})
 class CombatInputWatchdog:
     """Track the response to submitted actions, independently of the policy.
 
-    Run-safety infrastructure, not policy input: the hidden fire ledger it
-    reads decides only whether to recover or stop, and nothing it computes
-    reaches an observation (AGENTS.md rule 5; lead's decision, review round 4).
+    Its hidden fire evidence is for input recovery. The environment marks
+    recovery steps so PPO excludes them from optimisation.
     """
+
+    @property
+    def recovering(self):
+        return self._stage != 0
 
     def __init__(self, controller, focus, log):
         self.controller = controller
@@ -337,7 +340,7 @@ def _repeats_when_held(equipped, tray):
 def _input_fire(name, equipped):
     if not isinstance(name, str):
         return False
-    if name in INPUT_FIRES or name.endswith("ShoutWeapon") or (
+    if name in RUSH_FIRES or name.endswith("ShoutWeapon") or (
             name.startswith("NPC_") and name.endswith("_Assist")):
         return True
     # Unknown equipped arm: accept any arm's fires rather than miss a response.

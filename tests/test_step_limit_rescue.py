@@ -39,6 +39,13 @@ def test_step_limit_rescue(rig, monkeypatch, tmp_path, case, expected_outcome, e
                     "doors": [] if self.combat or self.dead else [{"lit": True}]}
 
     class Env:
+        @property
+        def metrics_message(self):
+            return bridge.latest_obs
+
+        def metrics_enemy_progress(self):
+            return None
+
         def close(self):
             rig.controller.release_all()
 
