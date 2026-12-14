@@ -1101,6 +1101,93 @@ def test_false_combat_flag_waits_for_real_clear(harness):
     assert info["applied_action"] is None
 
 
+def test_boss_death_presentation_waits_for_the_latched_clear(harness):
+    # live075 A_Boss01: combat turned false 158 frames (about 8 s) before the
+    # encounter completed, with no required enemy left; a 3 s step timeout
+    # logged every won Fury fight as a timeout (handoff 101).
+    bridge, controller, clock = harness
+    ledger = {"encounterId": 4, "requiredEnemies": True}
+    bridge.publish(1, scene(), ledger)
+    env = HadesCombatEnv(bridge, controller, config=CombatConfig(step_timeout=0.05))
+    env.reset()
+    done = {"encounterId": 4, "requiredEnemies": False}
+
+    def apply():
+        for index in range(30):  # 0.3 s of presentation, six step timeouts
+            clock.after(0.01 * (index + 1), lambda f=3 + index: bridge.publish(f, scene(active=False), done))
+        clock.after(0.31, lambda: bridge.publish(
+            40, scene(active=False), {**done, "encounterEnding": {"id": 4, "outcome": "cleared"}}))
+
+    controller.on_apply = apply
+    _, _, terminated, truncated, info = env.step(np.array([0, 0, 0]))
+    assert terminated and not truncated and info["outcome"] == "cleared"
+
+
+def test_encounter_end_grace_is_one_budget_per_wait(harness, monkeypatch):
+    # Antigravity, 101: flipping out of the pending state and back must not
+    # restart the grace, so a latch that never comes still times out.
+    import agent.env.combat as combat
+    monkeypatch.setattr(combat, "ENCOUNTER_END_GRACE_S", 0.1)
+    bridge, controller, clock = harness
+    ledger = {"encounterId": 4, "requiredEnemies": True}
+    bridge.publish(1, scene(), ledger)
+    env = HadesCombatEnv(bridge, controller, config=CombatConfig(step_timeout=0.05))
+    env.reset()
+    done = {"encounterId": 4, "requiredEnemies": False}
+
+    def apply():
+        # Pending, then a one-frame flicker of required enemies, repeatedly.
+        for index in range(100):
+            frame = 3 + index
+            flicker = index % 11 == 10  # 0.1 s pending (one budget), then one frame out
+            clock.after(0.01 * (index + 1), lambda f=frame, x=flicker: bridge.publish(
+                f, scene(active=False), ledger if x else done))
+
+    controller.on_apply = apply
+    _, _, terminated, truncated, info = env.step(np.array([0, 0, 0]))
+    # The wait ends after one budget; the outcome depends on the last frame
+    # (cleared if it shows no required enemy, else timeout).
+    assert info["outcome"] in ("cleared", "timeout")
+    # About step_timeout + one grace budget (0.15 s, frame ~18), not the whole
+    # 1 s stream that per-streak budgets would wait through.
+    assert bridge.latest_obs.frame < 40
+
+
+def test_hades_dialogue_after_the_kill_still_scores_a_clear(harness, monkeypatch):
+    # Grok, 101: after Hades dies his dialogue and the run-clear screen wait
+    # for input, so the latch cannot arrive inside the step.
+    import agent.env.combat as combat
+    monkeypatch.setattr(combat, "ENCOUNTER_END_GRACE_S", 0.1)
+    bridge, controller, clock = harness
+    ledger = {"encounterId": 9, "requiredEnemies": True}
+    bridge.publish(1, scene(), ledger)
+    env = HadesCombatEnv(bridge, controller, config=CombatConfig(step_timeout=0.05))
+    env.reset()
+    done = {"encounterId": 9, "requiredEnemies": False}
+
+    def apply():
+        clock.after(0.01, lambda: bridge.publish(3, scene(active=False), done))
+        for index in range(40):
+            clock.after(0.02 + 0.01 * index, lambda f=4 + index: bridge.publish(
+                f, {**scene(active=False), "screen": "Dialog"}, done))
+
+    controller.on_apply = apply
+    _, reward, terminated, truncated, info = env.step(np.array([0, 0, 0]))
+    assert terminated and not truncated and info["outcome"] == "cleared"
+    assert reward > 1.5  # the clear bonus is paid
+
+
+def test_combat_off_with_required_enemies_still_times_out(harness):
+    bridge, controller, clock = harness
+    ledger = {"encounterId": 4, "requiredEnemies": True}
+    bridge.publish(1, scene(), ledger)
+    env = HadesCombatEnv(bridge, controller, config=CombatConfig(step_timeout=0.05))
+    env.reset()
+    controller.on_apply = lambda: clock.after(0.01, lambda: bridge.publish(3, scene(active=False), ledger))
+    _, _, terminated, truncated, info = env.step(np.array([0, 0, 0]))
+    assert not terminated and truncated and info["outcome"] == "timeout"
+
+
 def test_episode_metrics_reject_unconfirmed_kills_and_count_gross_loss():
     from scripts.run_agent import EpisodeMetrics
 
