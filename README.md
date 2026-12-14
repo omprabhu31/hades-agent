@@ -18,21 +18,21 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Permanent upgrades: Mirror of Night, Nectar gifts, keepsakes | Done |
 | Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
-| Clear Tartarus, beat Megaera | Done (3 of 3 in the latest session) |
-| Beat Alecto and Tisiphone (the other Furies) | Done (latest session: Alecto 0 of 2, Tisiphone 1 of 1) |
+| Clear Tartarus, beat Megaera | Done (4 of 8 in the latest session) |
+| Beat Alecto and Tisiphone (the other Furies) | Done (latest session: Alecto 2 of 7, Tisiphone 7 of 7) |
 | Clear Asphodel, Elysium and the Styx | Not yet (deepest: the Asphodel mini-boss, depth 20) |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet |
 | Beat Hades at Heat 0 | Not yet |
 
-### Latest results (live session, 13 December 2026)
+### Latest results (live session, 14 December 2026)
 
-Hand-written policy, normal game speed, Heat 0, no God Mode, one batch of 100 minutes. Counts are rooms as the batch logs them.
+Hand-written policy, normal game speed, Heat 0, no God Mode, four batches (about 5 h 40 min of play). Counts are rooms as the batches log them.
 
 | Rooms | Cleared | Deaths | Fury fights won | Deepest |
 |---|---|---|---|---|
-| 97 | 90 (93%) | 7 | 4 of 6 (Megaera 3 of 3, Alecto 0 of 2, Tisiphone 1 of 1) | depth 19 |
+| 318 | 283 (89%) | 24 | 13 of 22 (Megaera 4 of 8, Alecto 2 of 7, Tisiphone 7 of 7) | depth 20 (Asphodel mini-boss) |
 
-The one Tisiphone fight was won on 7 HP; her ring of orbs did 8 of the 100 damage taken. Alecto is now the hardest Fury: 2 wins in her last 10 fights. An offline analysis found her homing saw causes about half her damage and her rage bolts about a quarter.
+Tisiphone is no longer a problem: the agent beat her in all seven fights. Alecto is now the main Tartarus wall: both wins came in the first batch, and the agent lost all four fights after the new homing-saw response went in, so that response is being reworked. Nine of the 318 rooms were won Fury fights that the batch logged as timeouts, because the game confirms a boss clear several seconds after the death animation starts; that was fixed before the third batch, which logged no timeouts. Half of the 24 deaths (12) were in Asphodel, where the agent's movement around lava and fire attacks is the next thing to fix.
 
 Recent fixes, each checked offline against recorded fights and reviewed by two other agents:
 
@@ -45,9 +45,9 @@ Recent fixes, each checked offline against recorded fights and reviewed by two o
 
 ### What is being worked on next
 
-1. **Live checks**: Alecto's rage-bolt gaps, and more Tisiphone fights for the new orb model.
+1. **Asphodel movement**: the agent makes many small corrections and hesitates around lava and fire attacks. Being analysed from recorded runs.
 2. **Off-screen enemies**: pass the policy only enemies inside the camera view. The game has no direct query for it, so the mod now logs what the scripts ask of the camera (zoom, lock and pan targets), and an offline checker will calibrate a camera box against recorded clips.
-3. **Alecto's homing saw**: about half her damage, and not visible once thrown. For 4 s after her drawn saw charge the agent now circles her instead of standing still or swinging close to her; in replays of recorded fights this removes nearly all idle and close swings in that window without adding back-and-forth movement. Being checked live.
+3. **Alecto's homing saw**: about half her damage, and not visible once thrown. For 4 s after her drawn saw charge the agent now circles her instead of standing still or swinging close to her. The agent lost all four live fights with this in place, and a review found two ways ordinary combat moves still break the circle; both are being fixed.
 4. **Asphodel**: its enemies, lava and mini-bosses.
 5. **Retrain the learned policies** on games from the improved hand-written policy with the fixed reward, then compare them live.
 
