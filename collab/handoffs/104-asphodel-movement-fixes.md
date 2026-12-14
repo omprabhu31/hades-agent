@@ -32,4 +32,34 @@ Cut the back-and-forth movement the user saw in Asphodel, and the lava damage th
 - Note the replay is open loop; say what it cannot show.
 
 ## Report
-(owner fills in: changes, commits, before/after table, commands, open issues, disagreements with this brief)
+
+Implementation commit `2da8032` on `fix/104-asphodel-movement`. The policy changes are scoped to Asphodel combat and mini-boss rooms.
+
+- A close retreat can continue after movement turns Zagreus away, for at most 0.35 seconds or until the target is 180 units away. Within clear sword reach he can stand and aim the attack. The ordinary bomber backstep requires a drawn wind-up. Drawn blast and dive reflexes still take priority.
+- The policy remembers the last visible lava contact for one second, using the aligned footprint or the start of the visible vignette. An ordinary walking pulse cannot approach the contact within 35 units. The guard can remove movement from a cast while keeping the cast and its aim. Active hazard escapes take priority.
+- Spawn wait remembers the last applied heading for 0.6 seconds. When a dry, safe stance is available, the policy holds instead of immediately reversing by 135 degrees or more. Movement off lava margins, plates or other active hazards still takes priority.
+
+### Live075 offline replay
+
+Both versions received identical recorded visible observations and applied-input feedback, then ran through the heuristic, Unstick and Navigator. The baseline used `6f4d143`. The Fury observations came from a streaming pass over the original bridge log using the same input join as handoff 103. Reversals count A, B, A within 0.6 seconds, skipping stationary decisions, with B 135–180 degrees away from A. Idle means no movement and includes stationary attacks and casts. A changed decision differs in the final movement, button or aim.
+
+The lava column counts moving decisions with a projected landing on aligned mapped lava or within 35 units of a recorded lava-contact onset in the same room, depth and log epoch. Walks use the 50-unit nominal pulse, capped at the timed bank reach when applicable. Dashes use the projected landing span. The recorded contact ledger was used only to score replay output.
+
+| Area | Decisions | Reversals/min before → after | Idle before → after | Changed decisions | Projected lava entries before → after |
+|---|---:|---:|---:|---:|---:|
+| Asphodel combat | 8,961 | 16.64 → 2.44 | 29.6% → 40.2% | 1,582 (17.7%) | 165 → 150 |
+| Asphodel mini-boss | 130 | 7.70 → 0.00 | 42.3% → 46.2% | 7 (5.4%) | 0 → 0 |
+| Tartarus combat | 68,875 | 8.02 → 8.02 | 32.0% → 32.0% | 0 | |
+| Fury `A_Boss01` | 7,713 | 14.25 → 14.25 | 33.1% → 33.1% | 0 | |
+| Fury `A_Boss02` | 6,146 | 8.22 → 8.22 | 27.7% → 27.7% | 0 | |
+| Fury `A_Boss03` | 10,104 | 13.76 → 13.76 | 26.1% → 26.1% | 0 | |
+
+Asphodel combat reversals fell 85% (402 to 59). The lava reduction came from fewer endpoints near recorded contacts (134 to 119). Mapped lava endpoints were 43 in each replay. Stationary attack decisions rose from 461 to 906, contributing to the rise in idle fraction. The single 15.6-second mini-boss sample had two reversals before the patch. All 92,838 Tartarus combat and Fury decisions were identical between versions, consistent with the Asphodel room scope.
+
+Baseline movement matched the recording in 96.7% of Asphodel combat decisions and 97.8% of Tartarus combat decisions. The Fury matches were 97.3%, 85.1% and 94.7% in room order. The paired Fury comparison still tests identical replay inputs, with the weakest live fidelity in `A_Boss02`.
+
+### Verification and open issues
+
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` finished with 1,563 passed and 86 skipped in the fresh worktree. With `HADES_TEST_RUNTIME` pointing at the main checkout fixtures, the same command finished with 1,633 passed and 16 skipped. `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.
+- Offline extraction, replay and comparison commands ran with `nice -n 19` and the `hades` interpreter. In `runtime/analysis/asphodel/104/`, run `extract_furies.py <main-checkout>`, `replay.py <baseline-source> baseline B_ A_Combat A_Boss`, `replay.py <patched-checkout> patched B_ A_Combat A_Boss` and `compare.py` with Python. Baseline source was extracted with `git archive 6f4d143 agent`. The compressed inputs and outputs and the comparison log are in the same ignored directory.
+- Replay is open loop. Positions, enemy states, and input feedback follow the recording regardless of policy output. It measures proposed heading and lava-endpoint changes. Live lava damage, clear times, survival and the effect of additional stationary attacks still require live validation.
