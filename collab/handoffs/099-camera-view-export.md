@@ -31,4 +31,20 @@ Give us the data to decide which enemies are on screen. The bridge logs, as hidd
 - Targeted tests and `pyflakes scripts agent` and `git diff --check` clean; Lua compiles (say how).
 
 ## Report
-(Codex fills in.)
+- Added `info.camera` in `mod/AgentBridge.lua`. It carries base and optional dynamic zoom, optional hero tracking, room zoom and clamp settings, lock and pan requests with target coordinates and offsets, and zoom, clamp and wall requests. The [camera note](../../docs/knowledge/camera_view.md#sources) maps each field to the installed script or engine symbol. Lupa verifies the emitted JSON, original call forwarding, room and map boundaries and omission from `obs`.
+- Added `scripts/camera_view_check.py` and focused tests. It matches media timestamps against bridge observations, estimates a world rectangle, extracts sample images and compares manually labelled enemy visibility. It reports when a centre or match is unavailable. The model uses base zoom and a settled single-target approximation. Dynamic zoom, clamp geometry and the rendered camera centre still need live measurement.
+- Archived check, from the main checkout: `nice -n 19 python3 <worktree>/scripts/camera_view_check.py runs/20261207T041858Z-heuristic-live071 --clip room_0024 --offset 2.997 --sample 95.797 --sample 95.864 --frames-dir <scratch>`. Inspected both images and reran with `--labels <scratch>/labels.json` in place of `--frames-dir`. Alecto (ID 510595) was visible and predicted inside on both samples. Both lightning centres fell inside the legacy inset. Log alignment deltas were +0.020 s and +0.003 s. The archived log has no camera export on those frames, so this exercises the legacy Fury calibration.
+- `HADES_TEST_RUNTIME=<main-checkout>/runtime nice -n 19 /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests/test_bridge_mod.py tests/test_camera_view_check.py` passed (138 tests). `nice -n 19 /opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed. Compiled the mod with `lupa.lua52.LuaRuntime().compile` in the `hades` environment. An additional lint run that included the existing bridge tests flagged a placeholder-free f-string from the base commit.
+- Open: independent review, a new live recording with the camera export, and calibration on enemy edge crossings and off-screen examples. This handoff ran offline. The current enemy observation filter still awaits the follow-up.
+
+### Round 2
+
+1. The estimator uses the live position of a settled single-target pan, including pans without `Retarget`. It honours affirmative hero tracking after settling and declines when the target disappears and hero tracking is unconfirmed. Tests cover live positions that differ from request-time points, an active transition, and hero tracking with a previous request for another target. Updated the camera note.
+2. Camera metadata and trace ownership now use `CurrentDeathAreaRoom` on House maps. Tests cover `DeathAreaBedroom`, `RoomPreRun` and a missing House room during transition.
+3. Frame extraction replaces existing sample images and reports an error when ffmpeg produces no frame. A regression test starts with a stale sample and simulates a successful ffmpeg call that writes nothing.
+4. A null or missing `bridge_log` now produces an argument error directing the caller to `--log`. The CLI test covers null.
+5. The Lua harness now exercises `AdjustZoom`, `HaltCamera` and `DestroyCameraWalls`, including the recorded requests and original return values.
+
+`HADES_TEST_RUNTIME=<main-checkout>/runtime nice -n 19 /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests/test_bridge_mod.py tests/test_camera_view_check.py` passed (144 tests). `nice -n 19 /opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`, Lua 5.2 compilation with `lupa.lua52.LuaRuntime().compile`, and `git diff --check` passed. Verification was offline and limited to the two requested test files.
+
+Open work includes independent round 2 review and calibration on a live recording with the new export, including enemy edge crossings, dynamic zoom and clamp effects.
