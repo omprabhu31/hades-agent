@@ -10,7 +10,7 @@ from gymnasium.utils.env_checker import check_env
 from agent.bridge import BridgeMessage
 from agent.env import CombatConfig, HadesCombatEnv, RewardConfig, combat
 from agent.env.actions import decode_action
-from agent.env.observations import BASE_SIZE, encode_observation
+from agent.env.observations import BASE_SIZE, HistoryEncoder, encode_observation
 from agent.input import Action, Bounds, FakeBackend, InputStopped
 from agent.policy import HeuristicPolicy
 from scripts import run_baseline
@@ -1252,14 +1252,26 @@ def test_camera_filter_only_changes_policy_enemies(harness, enabled):
     env = HadesCombatEnv(bridge, controller, config=CombatConfig(filter_offscreen_enemies=enabled))
     bridge.publish(10, obs, ledger)
 
+    # The full vector, history tail included, comes from the filtered bridge
+    # obs alone, as if the hidden rows had never been sent.
+    reference = HistoryEncoder()
+    seen = []
+    navigator = env._navigator
+    adjust = navigator.adjust
+    navigator.adjust = lambda action, visible, **kw: (seen.append(deepcopy(visible)), adjust(action, visible, **kw))[1]
+
     vector, info = env.reset()
     assert info["raw_obs"] == expected
     np.testing.assert_array_equal(vector[:BASE_SIZE], encode_observation(expected))
+    np.testing.assert_array_equal(vector, reference.encode(expected, 10))
 
     controller.on_apply = lambda: clock.after(0.01, lambda: bridge.publish(12, obs, ledger))
     vector, _, _, _, info = env.step(np.array([0, 0, 0]))
     assert info["raw_obs"] == {**expected, "elapsed_frames": 2}
     np.testing.assert_array_equal(vector[:BASE_SIZE], encode_observation(expected))
+    reference.record_action(np.array([0, 0, 0]))
+    np.testing.assert_array_equal(vector, reference.encode(expected, 12))
+    assert seen == [expected]
     assert env.metrics_message.data["info"] == ledger
     assert [unit["id"] for unit in bridge.policy_obs()["enemies"]] == [1, 2, 3]
 

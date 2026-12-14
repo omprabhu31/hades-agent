@@ -29,7 +29,8 @@ def half_extents(room: str) -> tuple[float, float] | None:
 
 def _point(unit: dict) -> tuple[float, float] | None:
     x, y = unit.get("x"), unit.get("y")
-    if all(isinstance(value, (int, float)) and math.isfinite(value) for value in (x, y)):
+    if all(isinstance(value, (int, float)) and not isinstance(value, bool)
+           and math.isfinite(value) for value in (x, y)):
         return x, y
     return None
 

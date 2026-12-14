@@ -106,3 +106,7 @@ same current heuristic receiving the pre-filter view.
   Boss cameras and scripted entrances and fades were excluded. Live 099
   telemetry is still needed to validate the margin near clamps and during
   camera changes. The game, saves and installed mod were untouched.
+
+### Review rounds (lead)
+- Round 1 (d3b1fcb): Antigravity APPROVE (P3: booleans accepted as coordinates; the test checks neither the navigator input nor the full vector). Grok REQUEST CHANGES: P2, the box is not supported at a fixed zoom (0.88 pairs: B_Combat05 1161 to 1205, B_Combat06 984, nominal 1091); P3, the test compares only `vector[:BASE_SIZE]`, so the encoder should take the filtered bridge obs rather than `_policy_view`; P3, the input watchdog still reads unfiltered enemy motion as a liveness signal.
+- Lead fixes: the encoder and navigator share `HadesCombatEnv._visible` (the filtered bridge obs, no lightning rows or frame counts); the test compares the full vector with a reference `HistoryEncoder` and checks the navigator's input; booleans are not coordinates; `docs/knowledge/camera_view.md` states the box is provisional and that the live 099 export must settle the 0.88 width before the flag is switched on. The flag stays off, so Grok's P2 is recorded as an open precondition, not fixed here. The watchdog note is left open: it reads enemy motion only to decide whether the game world is live, never as a policy input.

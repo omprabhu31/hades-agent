@@ -649,8 +649,7 @@ class HadesCombatEnv(gym.Env):
         if self._navigator is not None:
             self._navigator.reset()
         view = _policy_view(snapshot, filter_offscreen_enemies=self.config.filter_offscreen_enemies)
-        encoded = view if self.config.filter_offscreen_enemies else snapshot.visible
-        return self._encoder.encode(encoded, snapshot.frame), {"raw_obs": view}
+        return self._encoder.encode(self._visible(snapshot), snapshot.frame), {"raw_obs": view}
 
     def step(self, action: np.ndarray) -> tuple[np.ndarray, float, bool, bool, dict]:
         before = self._snapshot
@@ -695,7 +694,7 @@ class HadesCombatEnv(gym.Env):
         if after is not None and outcome is None:
             # History records the action sent after navigation, including a
             # forced dash. PPO retains the policy's original sample.
-            visible = enemy_view(after.visible) if self.config.filter_offscreen_enemies else after.visible
+            visible = self._visible(after)
             applied = action if self._navigator is None else self._navigator.adjust(
                 action, visible, frame=after.frame, paused=self.navigation_paused,
                 approach_pulse=self.approach_pulse, bank_guard=bank_guard,
@@ -763,8 +762,15 @@ class HadesCombatEnv(gym.Env):
             info["input_error"] = input_error
         if self._navigator is not None and applied_action is not None:
             info["rerouted"] = self._navigator.rerouted
-        encoded = view if self.config.filter_offscreen_enemies else after.visible
-        return self._encoder.encode(encoded, after.frame), float(reward), terminated, truncated, info
+        return self._encoder.encode(self._visible(after), after.frame), float(reward), terminated, truncated, info
+
+    def _visible(self, snapshot: _Snapshot) -> dict:
+        """The bridge obs the encoder and navigator act on: off-screen enemy
+        rows removed when the experimental camera filter is on (handoff 107).
+        Unlike _policy_view it adds no lightning rows or frame counts."""
+        if self.config.filter_offscreen_enemies:
+            return enemy_view(snapshot.visible)
+        return snapshot.visible
 
     def _whiff_cost(self, before: _Snapshot, after: _Snapshot) -> float:
         cfg = self.config.reward

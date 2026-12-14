@@ -154,6 +154,19 @@ in-sample comparisons and the sample has little horizontal boundary
 coverage at the smaller zooms. The margin needs the live 099 checks
 before enabling the filter.
 
+The box is provisional, not a calibration of record. At the single zoom
+0.88 the horizontal pairs disagree: B_Combat05 gave 1161 to 1205 and
+B_Combat06 gave 984, against a nominal 1091 (a spread of about 220 world
+units, the size of the margin). The screen has a fixed shape, so one
+scale per zoom is expected, and the short pixel separations behind these
+pairs (56 to 94 pixels in `room_0007`, one 60-pixel pair in `room_0008`)
+carry roughly 100 world units of error each; that noise, rather than a
+room-specific view, is the likely cause, but these clips cannot show it.
+A rectangle chosen to match B_Combat06 alone would drop enemies that
+B_Combat05 shows drawn, so the filter keeps the recall-first margin. The
+live 099 export (`info.camera`) must settle the 0.88 width before the
+flag is switched on.
+
 ### Reproducing the comparison
 
 The local evidence under `runtime/analysis/camera/` in the main

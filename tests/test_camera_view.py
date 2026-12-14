@@ -21,3 +21,4 @@ def test_camera_edges_with_and_without_margin(axis, sign):
 def test_camera_keeps_units_without_a_complete_location():
     assert on_screen({}, "B_Combat05", {"x": 3000, "y": 200})
     assert on_screen({"x": 100, "y": 300}, "B_Combat05", {"x": float("nan"), "y": 200})
+    assert on_screen({"x": 100, "y": 300}, "B_Combat05", {"x": True, "y": 200})
