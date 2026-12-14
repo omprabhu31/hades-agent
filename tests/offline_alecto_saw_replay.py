@@ -1,6 +1,9 @@
 """Compare main's and the current Alecto policy around her homing saw.
 
-Usage: offline_alecto_saw_replay.py MAIN_HEURISTIC MAIN_CHECKOUT EXTRACT_DIR
+Usage: offline_alecto_saw_replay.py MAIN_HEURISTIC MAIN_CHECKOUT EXTRACT_DIR [EARLIER_HEURISTIC]
+
+EARLIER_HEURISTIC, if given, is replayed as a third policy ("earlier",
+e.g. an earlier round of the fix) beside main and the current tree ("fix").
 
 Replays the recorded A_Boss02 fights of live071 to live074 with bridge obs
 and elapsed frames only, as in offline_alecto_rage_replay.py.
@@ -31,7 +34,18 @@ attack locks or invulnerability are modelled, and a route search pending
 at the checkpoint restarts in the copy. Per window it counts radial
 reversals (the distance to her changing sense by at least REVERSAL units
 between two decisions), entries into reach (from at least 240 to under
-240), idle and swing decisions within 240, and attack presses.
+240), idle and swing decisions within 240, and attack and cast presses.
+
+Dithering (100 round 3), per window over the closed-loop actions. A step
+is moving when it sends a heading without a rooting attack or special.
+"heading changes": consecutive moving steps with different headings.
+"flips": A->B->A, three consecutive moving steps where the third repeats
+the first and the second differs, by the angle between A and B (45 to 180
+degrees). "saw/passthrough 180 flips": 180-degree flips in which the
+middle step came from the saw walk and an end step did not, or the other
+way round (the decision is tagged by whether `_alecto_saw_walk` changed
+the action; main has no saw walk, so every step is a passthrough there).
+"orbit-side flips": the recorded orbit side changing to the other side.
 
 Scoring only: the info ledger. A saw is "alive by ledger" for its 12 s
 fuse after each launch in info.shots, and the saw hits are info.heroDamage
@@ -50,7 +64,7 @@ import sys
 from offline_alecto_rage_replay import RUNS, observations
 from offline_tisiphone_replay import fury, info, live_actions, load_policy, point
 
-from agent.env.actions import ATTACK, DASH, SPECIAL
+from agent.env.actions import AIM_SECTORS, ATTACK, CAST, DASH, SPECIAL
 from agent.env.navigation import combat_direction
 from agent.macro import planner
 from agent.policy import HeuristicPolicy, UnstickPolicy
@@ -119,6 +133,43 @@ def to_game(wall, times, clock):
     return clock[j] + (wall - times[j])
 
 
+def tag_saw_walk(policy_class):
+    """Mark each decision by whether the saw walk changed its action."""
+    original = getattr(policy_class, "_alecto_saw_walk", None)
+    if original is None or getattr(original, "tagged", False):
+        return
+
+    def wrapped(self, action, *args, **kwargs):
+        result = original(self, action, *args, **kwargs)
+        self._replay_saw_took = tuple(result) != tuple(action)
+        return result
+
+    wrapped.tagged = True
+    policy_class._alecto_saw_walk = wrapped
+
+
+def dithering(steps, totals):
+    """Heading changes, A->B->A flips by angle and saw/passthrough flips.
+
+    `steps` holds (move or 0 when not moving, saw tag, orbit side)."""
+    for (a, _, _), (b, _, _) in zip(steps, steps[1:]):
+        totals["heading changes"] += bool(a and b and a != b)
+    for (a, ta, _), (b, tb, _), (c, tc, _) in zip(steps, steps[1:], steps[2:]):
+        if not (a and b and c) or a != c or a == b:
+            continue
+        sectors = (b - a) % AIM_SECTORS
+        angle = round(min(sectors, AIM_SECTORS - sectors) * 360 / AIM_SECTORS)
+        totals["flips"] += 1
+        totals[f"flips {angle:03d} deg"] += 1
+        if angle == 180 and (tb != ta or tb != tc):
+            totals["saw/passthrough 180 flips"] += 1
+    last = 0
+    for _, _, side in steps:
+        if side:
+            totals["orbit-side flips"] += bool(last) and side != last
+            last = side
+
+
 def clone(policy, grid):
     """Copy a policy, sharing the room grid. A route search still pending
     in the combat approach is a generator, which cannot be copied; the copy
@@ -149,24 +200,29 @@ def step(position, action, seconds):
 def closed_loop(checkpoint, samples, clock, first, start, grid, totals):
     policy = clone(checkpoint, grid)
     position = point(samples[first]["hero"])
-    distances = []
+    distances, steps = [], []
     for index in range(first, len(samples)):
         if clock[index] - start > WINDOW:
             break
         obs = samples[index]
         obs = {**obs, "hero": {**obs["hero"], "x": position[0], "y": position[1]}}
+        policy.base._replay_saw_took = False
         action = tuple(map(int, policy.act(obs)))
         boss = next((unit for unit in obs.get("enemies") or () if unit.get("name") == "Harpy2"), None)
         distance = math.dist(position, point(boss)) if boss is not None else None
         kind = state(action)
+        moving = action[0] if action[0] and action[1] not in (ATTACK, SPECIAL) else 0
+        steps.append((moving, policy.base._replay_saw_took, getattr(policy.base, "_alecto_saw_side", 0)))
         totals["decisions"] += 1
         totals["attack presses"] += kind == "attack"
+        totals["cast presses"] += action[1] == CAST
         if distance is not None:
             distances.append(distance)
             totals[f"idle within {REACH:.0f}"] += kind == "idle" and distance < REACH
             totals[f"swing within {REACH:.0f}"] += kind == "attack" and distance < REACH
         seconds = clock[index + 1] - clock[index] if index + 1 < len(clock) else 0.1
         position = step(position, action, seconds)
+    dithering(steps, totals)
     sense = 0
     for before, after in zip(distances, distances[1:]):
         totals[f"entries into {REACH:.0f}"] += before >= REACH > after
@@ -181,11 +237,16 @@ def closed_loop(checkpoint, samples, clock, first, start, grid, totals):
         totals["distance samples"] += len(distances)
 
 
-def main(baseline, checkout, extracts):
+def main(baseline, checkout, extracts, earlier=None):
     main_policy = load_policy(baseline, "agent.policy.before_saw_walk")
     load = planner.load
     planner.load = lambda room: load(room, checkout / "runtime" / "geometry")
-    policies = {"main": main_policy, "fix": HeuristicPolicy}
+    policies = {"main": main_policy}
+    if earlier is not None:
+        policies["earlier"] = load_policy(earlier, "agent.policy.earlier_saw_walk")
+    policies["fix"] = HeuristicPolicy
+    for policy_class in policies.values():
+        tag_saw_walk(policy_class)
     overall = Counter()
     transitions = Counter()
     for path in sorted(extracts.glob("b02_*.jsonl")):
@@ -215,7 +276,7 @@ def main(baseline, checkout, extracts):
                 indices = {index for _, index in game_poses(samples, clock)}
                 results[name], clocks[name], checkpoints[name] = replay(
                     policy_class, samples, False, indices, grid)
-            if clocks["main"] != clocks["fix"]:
+            if any(clocks[name] != clocks["fix"] for name in policies):
                 raise ValueError(f"Game clocks differ in {path.name}")
             clock = clocks["fix"]
             starts = game_poses(samples, clock)
@@ -235,7 +296,7 @@ def main(baseline, checkout, extracts):
         if samples:
             print(f"closed {name} mean distance: {overall[f'closed {name} distance sum'] / samples:.0f}")
     for key, value in sorted(transitions.items()):
-        print(f"hit transition (main -> fix, last changed decision), {key}: {value}")
+        print(f"hit transition (main -> policy, last changed decision), {key}: {value}")
 
 
 def score(label, mode, actions, samples, results, clock, starts, wall_poses, launches, hits, overall,
@@ -254,12 +315,16 @@ def score(label, mode, actions, samples, results, clock, starts, wall_poses, lau
         totals["window decisions"] += window
         totals["wall window decisions"] += wall_window
         totals["ledger alive decisions"] += alive
-        pair = results["main"][index], results["fix"][index]
-        changed = pair[0] != pair[1]
-        totals["changed"] += changed
-        totals["changed in window"] += changed and window
-        totals["changed in wall window"] += changed and wall_window
-        for name, action in zip(("main", "fix"), pair):
+        for name in results:
+            if name == "main":
+                continue
+            changed = results[name][index] != results["main"][index]
+            prefix = "" if name == "fix" else f"{name} "
+            totals[f"{prefix}changed"] += changed
+            totals[f"{prefix}changed in window"] += changed and window
+            totals[f"{prefix}changed in wall window"] += changed and wall_window
+        for name in results:
+            action = results[name][index]
             kind = state(action)
             totals[f"{name} attack presses"] += kind == "attack"
             totals[f"{name} attack presses in window"] += kind == "attack" and window
@@ -273,17 +338,21 @@ def score(label, mode, actions, samples, results, clock, starts, wall_poses, lau
         g = to_game(t, times, clock)
         last = [j for j, when in enumerate(clock) if g - HIT_LOOKBACK <= when <= g]
         totals["hits in window"] += any(0 <= g - start <= WINDOW for start, _ in starts)
-        changed = [j for j in last if results["main"][j] != results["fix"][j]]
-        if changed:
-            totals["hits with a changed decision in the last 1 s"] += 1
-            totals["raw of those hits"] += amount
-            j = changed[-1]
-            transitions[f"{mode}: {state(results['main'][j])} -> {state(results['fix'][j])}"] += 1
+        for name in results:
+            if name == "main":
+                continue
+            prefix = "" if name == "fix" else f"{name} "
+            changed = [j for j in last if results["main"][j] != results[name][j]]
+            if changed:
+                totals[f"{prefix}hits with a changed decision in the last 1 s"] += 1
+                totals[f"{prefix}raw of those hits"] += amount
+                j = changed[-1]
+                transitions[f"{mode}: {prefix}{state(results['main'][j])} -> {state(results[name][j])}"] += 1
     overall.update({f"{mode} {key}": value for key, value in totals.items()})
     print(label, mode, dict(sorted(totals.items())), flush=True)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4:
+    if len(sys.argv) not in (4, 5):
         sys.exit(__doc__)
     main(*map(Path, sys.argv[1:]))

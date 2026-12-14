@@ -5,7 +5,7 @@ import math
 
 import pytest
 
-from agent.env.actions import ATTACK, DASH, IDLE, MOVEMENTS, SPECIAL
+from agent.env.actions import ATTACK, CAST, DASH, IDLE, MOVEMENTS, SPECIAL
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
 from agent.macro import planner
@@ -495,3 +495,148 @@ def test_saw_side_resets_with_the_boss():
     other["enemies"][0]["id"] = 1
     policy._alecto_threats(other, [(215.0, 0.0, 0.0, other["enemies"][0])], hero[:2])
     assert policy._alecto_saw_start is None and policy._alecto_saw_side == 0
+
+
+# Round 3: smooth movement. Each test fails on round 2 (70080a2).
+
+def reverse(move):
+    return (move - 1 + 4) % 8 + 1
+
+
+def bearing_point(boss, distance, degrees=0.0):
+    angle = math.radians(degrees)
+    return (boss[0] + distance * math.cos(angle), boss[1] + distance * math.sin(angle), 0)
+
+
+def radial_unit(hero, boss, move):
+    return radial_step(hero, boss, (move,)) / math.dist(hero[:2], boss[:2])
+
+
+def test_saw_takeover_holds_inward_walks_until_release():
+    # Codex and Antigravity, 100 round 2 (a): once the walk has taken over,
+    # an approach between 380 and 430 is still replaced (Schmitt trigger).
+    boss = (5000, 4000, 0)
+    hero = bearing_point(boss, 405)
+    policy, obs, targets = saw_policy(hero, boss)
+    inward = min(range(1, len(MOVEMENTS)), key=lambda move: radial_step(hero, boss, (move,)))
+    policy.reflex_movement = False  # reset at the start of every decision
+    policy._alecto_saw_engaged = True
+    move, button, _ = policy._alecto_saw_walk((inward, IDLE, 0), obs, hero[:2], targets, [], takeover=True)
+    assert move != inward and button == IDLE
+    # Beyond the release distance the approach is the chooser's again.
+    far = bearing_point(boss, 450)
+    policy._alecto_saw_engaged = True
+    assert policy._alecto_saw_walk((inward, IDLE, 0), obs, far[:2], targets, [], takeover=True)[0] == inward
+    assert not policy._alecto_saw_engaged
+
+
+def test_saw_walk_avoids_a_180_degree_turn_against_the_last_move():
+    # 100 round 2 (b): the walk turned straight back against the previous
+    # move. With the best heading the reverse of it, another clear heading
+    # on the same side is taken.
+    boss = (5000, 4000, 0)
+    hero = bearing_point(boss, 215)
+    policy, obs, targets = saw_policy(hero, boss)
+    probe = deepcopy(policy)
+    probe._previous_move = 0
+    best = probe._alecto_saw_walk((0, IDLE, 0), obs, hero[:2], targets, [])[0]
+    policy._alecto_saw_side = probe._alecto_saw_side
+    policy._previous_move = reverse(best)
+    move = policy._alecto_saw_walk((0, IDLE, 0), obs, hero[:2], targets, [])[0]
+    assert move and move not in (best, reverse(best))
+
+
+def test_saw_walk_outside_the_ring_follows_the_side_already_walked():
+    # 100 round 2 (b): outside the ring a hold became a walk on the recorded
+    # side, against the way the hero was already moving.
+    boss = (5000, 4000, 0)
+    hero = bearing_point(boss, 450)
+    policy, obs, targets = saw_policy(hero, boss)
+    policy._alecto_saw_side = -1
+    # Heading 3 or 7 is tangential here; take the one with positive sense.
+    sense = {move: combat_direction(move - 1)[1] for move in range(1, len(MOVEMENTS))}
+    policy._previous_move = max(sense, key=sense.get)
+    move = policy._alecto_saw_walk((0, IDLE, 0), obs, hero[:2], targets, [])[0]
+    assert move and combat_direction(move - 1)[1] > 0 and policy._alecto_saw_side == 1
+
+
+def test_saw_walk_has_no_inward_cliff_just_outside_the_orbit():
+    # 100 round 2 (c): at 330 units round 2 allowed headings up to about
+    # 67 degrees inward, at 310 none. Offered only steep inward headings
+    # at 330, the walk now refuses them.
+    boss = (5000, 4000, 0)
+    hero = bearing_point(boss, 330, 10)
+    policy, obs, targets = saw_policy(hero, boss)
+    steep = [move for move in range(1, len(MOVEMENTS)) if radial_unit(hero, boss, move) < -0.5]
+    assert steep
+    policy._ranged_walk_check = lambda move: move in steep
+    move = policy._alecto_saw_walk((0, IDLE, 0), obs, hero[:2], targets, [])[0]
+    assert not move or radial_unit(hero, boss, move) >= -0.25
+
+
+def test_saw_walk_keeps_a_clear_heading_near_the_best():
+    # 100 round 2 (d): the walk switched to the best heading at every
+    # decision. A clear previous heading 45 degrees from it is kept.
+    boss = (5000, 4000, 0)
+    hero = bearing_point(boss, 215)
+    policy, obs, targets = saw_policy(hero, boss)
+    probe = deepcopy(policy)
+    probe._previous_move = 0
+    best = probe._alecto_saw_walk((0, IDLE, 0), obs, hero[:2], targets, [])[0]
+    policy._alecto_saw_side = probe._alecto_saw_side
+    neighbours = [best % 8 + 1, (best - 2) % 8 + 1]
+    kept = []
+    for previous in neighbours:
+        trial = deepcopy(policy)
+        trial._previous_move = previous
+        kept.append(trial._alecto_saw_walk((0, IDLE, 0), obs, hero[:2], targets, [])[0] == previous)
+    assert any(kept)
+
+
+def test_saw_side_flips_only_after_two_blocked_decisions():
+    # 100 round 2 (e): one blocked decision flipped the side at once.
+    boss = (5000, 4000, 0)
+    hero = bearing_point(boss, 300)
+    policy, obs, targets = saw_policy(hero, boss)
+    policy._alecto_saw_side = 1
+    rx, ry = 1.0, 0.0
+    other = [move for move in range(1, len(MOVEMENTS))
+             if (-ry * combat_direction(move - 1)[0] + rx * combat_direction(move - 1)[1]) < 0]
+    policy._ranged_walk_check = lambda move: move in other
+    assert policy._alecto_saw_walk((0, IDLE, 0), obs, hero[:2], targets, []) == (0, IDLE, 0)
+    assert policy._alecto_saw_side == 1
+    policy._game_now += policy._decision_seconds
+    move = policy._alecto_saw_walk((0, IDLE, 0), obs, hero[:2], targets, [])[0]
+    assert move in other and policy._alecto_saw_side == -1
+
+
+def test_saw_walk_keeps_the_unknown_terrain_marker_of_a_ranged_walk():
+    # Codex, 100 round 2: a ranged walk on unknown terrain stalls, its
+    # threat expires, and the saw walk took the stall as a wall.
+    boss = (5000, 4000, 0)
+    hero = bearing_point(boss, 300)
+    policy, obs, targets = saw_policy(hero, boss, infer_stalls=True)
+    probe = deepcopy(policy)
+    best = probe._alecto_saw_walk((0, IDLE, 0), obs, hero[:2], targets, [])[0]
+    policy._alecto_saw_side = probe._alecto_saw_side
+    policy._walk_cue = None  # the expired ranged threat cleared its cue
+    policy._previous_move = best
+    policy._previous_position = hero[:2]
+    policy._previous_terrain_unknown = True
+    policy._dash_wait = 0
+    move = policy._alecto_saw_walk((0, IDLE, 0), obs, hero[:2], targets, [])[0]
+    assert best in policy._unknown_terrain_failures
+    assert move == best
+
+
+@pytest.mark.parametrize("planted", [False, True])
+def test_saw_walk_keeps_a_cast(planted):
+    # Antigravity, 100 round 2: the takeover dropped the chooser's cast.
+    boss = (5000, 4000, 0)
+    hero = bearing_point(boss, 300)
+    policy, obs, targets = saw_policy(hero, boss)
+    inward = min(range(1, len(MOVEMENTS)), key=lambda move: radial_step(hero, boss, (move,)))
+    action = (0 if planted else inward, CAST, 4)
+    policy.reflex_movement = False
+    move, button, aim = policy._alecto_saw_walk(action, obs, hero[:2], targets, [], takeover=True)
+    assert move and move != inward and button == CAST and aim == 4

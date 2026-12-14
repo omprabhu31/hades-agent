@@ -151,3 +151,104 @@ git diff --check   # clean
 - The full suite was not run (live session). Only `tests/test_alecto.py`.
 - The closed loop does not model walls, her reaction to the hero or the saw itself, so live uptime and hit rates are unverified. Saw hits more than 4 s after the pose, and rage-hold idling inside the window, are still not addressed.
 - The ring costs presses in the window (39 to 4 open loop) by design; overall presses fall 7.6%.
+
+### Round 3
+
+Claude subagent (Opus 5.5), 2026-12-14, same branch, from 70080a2. Fixes the round 2 findings of Codex and Antigravity (both REQUEST CHANGES): movement dithering. Offline only: no game, saves or mod.
+
+Lead decisions recorded: the open-loop 097 arrival 64 to 65 (074 fight 1, decision 869, frame 104688, game time 91.04 s) is accepted as an exception. It is one decision before `AlectoRageBuild_Start` is first drawn (91.14 s) and round 3 makes the same choice there as round 2 (heading 2 where main chose 3; `runtime/100/rage_check.py`). Losing most swings in the window is accepted for a live trial, provided the movement is smooth.
+
+#### Change per finding (`agent/policy/heuristic.py`)
+
+1a. Schmitt trigger. `_alecto_saw_engaged` is set when the walk returns a heading inside 380 (`ORBIT + BAND`). While set, the combat chooser's inward walks are taken over up to `_ALECTO_SAW_RELEASE` = 430; beyond 430, or when the window ends, it clears.
+1b. No turning back. A heading that is the exact reverse of `_previous_move` ranks below every other heading and is taken only when nothing else is clear. Outside the ring (380 or more, not engaged) the walk takes the side the hero already moves along when the previous move has a clear tangential sense.
+1c. No cliff. The lowest radial component allowed falls linearly from 0 at 260 to -0.4 (`_ALECTO_SAW_INWARD`) at 380, so no steep inward heading switches on at 320. The desired heading also bends continuously: outwards inside 320, inwards (at most half) outside it, over `_ALECTO_SAW_BEND` = 120 units.
+1d. Persistence. The previous heading earns `_ALECTO_SAW_HOLD` = 0.25 over the best heading's alignment, so it is kept while it is clear, on the side and passes the radial rule. Walls, pits, traps, lava, the ranged guard and stall memory still exclude it at once.
+1e. Side flips. When no heading on the orbit side passes, the walk now leaves the action alone for that decision and notes the game time. The side may flip only if it was blocked at the previous decision too (`_ALECTO_SAW_FLIP` = 2). The test uses game time, not a counter, so a block followed by decisions where the walk is not reached does not count as two in a row.
+2 (Codex). `_note_stall` keeps the unknown-terrain marker under the saw cue as under the ranged cue. A stall left by a ranged walk on unknown terrain whose threat expired is now an unknown-terrain failure, which the saw walk ignores, not an ordinary wall.
+3 (Antigravity). Cast kept: the walk replaces only the movement, so `(toward, CAST, aim)` becomes `(walk, CAST, aim)`, and a planted cast also keeps its button. In Hades a cast does not root the hero (game knowledge, not measured here), and the policy already sends movement with CAST elsewhere (`_choose_combat`). Takeover of approaches is now limited to IDLE or CAST buttons; a moving attack or special outside reach is left alone.
+
+Tests (`tests/test_alecto.py`, 47 passed): nine new, one per finding (1a, 1b turn-back, 1b side outside the ring, 1c, 1d, 1e, 2, 3 approach, 3 planted). With round 2's heuristic (70080a2) swapped in temporarily: 9 failed, 38 passed. All nine new tests fail there.
+
+`tests/offline_alecto_saw_replay.py` now takes an optional fourth argument, an earlier heuristic replayed as a third policy (`earlier`). The closed loop also reports cast presses and the dithering metrics: heading changes among moving steps, A->B->A flips by angle, saw/passthrough 180-degree flips (each decision tagged by whether `_alecto_saw_walk` changed its action) and orbit-side flips. Definitions are in its docstring. With round 2 as both `earlier` and `fix` it gives 200 flips, 84 of them 180-degree, and 45 orbit-side flips, the same as the reviewers' figures. It gives 68 saw/passthrough 180-degree flips where they had 66; the definitions may differ slightly.
+
+#### Replay (071-074, 9 fights)
+
+Closed loop, 37 windows, 1,327 decisions each:
+
+| Measure | Main | Round 2 | Round 3 |
+| --- | ---: | ---: | ---: |
+| Radial reversals | 233 | 419 | 329 |
+| A->B->A flips, all | 75 | 200 | 101 |
+| of which 45 / 90 / 135 degrees | 28 / 3 / 10 | 42 / 43 / 31 | 25 / 29 / 31 |
+| of which 180 degrees | 34 | 84 | **16** |
+| Saw/passthrough 180-degree flips | 0 (no saw walk) | 68 | 9 |
+| Heading changes among moving steps | 286 | 679 | 503 |
+| Orbit-side flips | - | 45 | 46 |
+| Entries into 240 | 45 | 20 | 21 |
+| Mean distance to her | 333 | 385 | 388 |
+| Attack presses | 40 | 4 | 2 |
+| Cast presses | 34 | 46 | 130 |
+| Idle within 240 | 117 | 2 | 2 |
+| Swing within 240 | 35 | 0 | 1 |
+
+Against the targets:
+- 180-degree flips are 16, below main's 34.
+- Saw/passthrough 180-degree flips fall from 68 to 9. Main scores 0 because it has no saw walk, so "at or below main" cannot be met literally. The 9 that remain are saw walks next to reflexes or ranged evasions, which keep priority.
+- Radial reversals are 329: 96 above main, 90 below round 2. Main spends 152 decisions inside 240 idle or swinging, where only her own movement changes the distance, so it reverses less. The round 3 walk keeps a ring with 8 headings, so it turns every one to two decisions. Heading changes, final configuration (`runtime/100/quick_closed.py`, scratch, not committed):
+  - Saw walk to saw walk: 71, of which 65 are 45 degrees.
+  - Between the saw walk and a passthrough decision: 265 (pass to saw 21 / 61 / 38 / 11 at 45 / 90 / 135 / 180 degrees; saw to pass 10 / 50 / 62 / 12).
+  - Passthrough to passthrough: 167, of which 35 are 180 degrees (main has 34 of those in all).
+  - Moving passthrough decisions inside 380: 667 are reflexes or ranged evasions, 14 are dashes and 34 come from the combat chooser. So most of the remaining turns follow hazards, not the ring.
+- Orbit-side flips did not fall (45 to 46). A scratch diagnostic on an intermediate variant (`runtime/100/side_diag.py`) found that in most blocked decisions this decision's ranged guard (her departure, lunge or whip lanes) or a wall rejected every heading on the side. The side was blocked for two decisions in a row, so the flip follows a hazard rather than a single noisy decision.
+- Cast presses rise to 130 because finding 3 keeps the chooser's cast. Each row is a decision whose button is CAST, not necessarily a separate cast in the game.
+
+Parameter choice (closed loop only, `runtime/100/quick_closed.py`). An intermediate variant, with BEND 60 and a counter in place of the game-time block check, gave 180-degree flips 23, all flips 116, reversals 328 and orbit-side flips 48. With BEND 60, HOLD 0.4 gave 19 / 111 / 342 / 50 and HOLD 0.6 gave 18 / 109 / 336 / 48 (same four measures). BEND 120 gave 16 / 101 / 329 / 46 and is the choice. On top of BEND 120:
+- RELEASE 480: 14 / 101 / 310 / 50.
+- INWARD 0.25: 24 / 133 / 366 / 51.
+- Engaging up to 430 instead of 380: 28 / 113 / 344 / 45.
+- HOLD 0.4: 15 / 104 / 349 / 47.
+
+RELEASE stays at the brief's 430; 480 was only marginally better.
+
+Open loop, window = 4 s of game time after the pose (1,051 decisions). Stalls off, with stalls on in brackets:
+
+| Measure | Main | Round 2 | Round 3 |
+| --- | ---: | ---: | ---: |
+| Decisions changed (all / in window) | - | 401 / 394 (389 / 368) | 394 / 387 (352 / 334) |
+| Idle within 240 in window | 54 (54) | 5 (9) | 6 (10) |
+| Swing within 240 in window | 29 (29) | 1 (1) | 4 (2) |
+| Idle anywhere in window | 342 (406) | 81 (210) | 94 (236) |
+| Idle or swing within 240, saw alive by ledger | 223 (210) | 150 (141) | 154 (143) |
+| Attack presses, all decisions | 446 (446) | 412 (412) | 415 (413) |
+| Attack presses in window | 39 (39) | 4 (4) | 7 (5) |
+
+Saw hits: 93 (641 raw), 68 in the game-time window. 73 hits (501 raw) had a changed decision in the game-time second before them for round 3, against 71 (487 raw) for round 2 (stalls off). The last changed decision, main to round 3, was idle to walk 48, attack to walk 8, walk to walk 16 and walk to attack 1. Whether those walks avoid the saw is still not measurable.
+
+Rage bolts (097 replay, main as both baselines, current tree as round2):
+- Projected arrivals within 45 units: open 64 to 65 (the accepted exception above), closed 23 to **23** (of 210).
+- Stand-still decisions in holds: 767 to 767 (open), 493 to 493 (closed).
+- Changed decisions in holds: 0 (open), 3 (closed).
+- Lightning, lunge, whip and saw step exposure in holds unchanged: open 10 / 32 / 29 / 7, closed 7 / 20 / 21 / 2.
+
+Megaera and Tisiphone (`tests/offline_tisiphone_replay.py`): A_Boss01 0 changed in 9,245 decisions, A_Boss03 0 in 11,953.
+
+#### Commands (round 3)
+
+From the worktree, under `nice -n 19` and `conda run -n hades`, one at a time. `runtime/100/heuristic_round2.py` is `git show 70080a2:agent/policy/heuristic.py`:
+
+```sh
+(cd tests && python -B offline_alecto_saw_replay.py ../runtime/100/heuristic_main.py "$REPO" ../runtime/100/live074 ../runtime/100/heuristic_round2.py)   # saw_replay_round3.txt
+python -B tests/offline_alecto_rage_replay.py runtime/100/heuristic_main.py runtime/100/heuristic_main.py "$REPO" runtime/100/live074 runtime/100/rage_trace_r3.jsonl   # rage_replay_round3.txt
+python -B tests/offline_tisiphone_replay.py runtime/100/heuristic_main.py "$REPO"   # fury_replay_round3.txt
+HADES_TEST_RUNTIME="$REPO/runtime" python -B -m pytest -q -p no:cacheprovider tests/test_alecto.py   # 47 passed
+python -m pyflakes scripts agent tests/test_alecto.py tests/offline_alecto_saw_replay.py   # clean
+git diff --check   # clean
+```
+
+#### Open (round 3)
+
+- Heading changes (503) and radial reversals (329) are still above main (286, 233). Most of the remaining turns are at the boundary between the saw walk and reflexes or ranged evasions, which keep priority on purpose. A further cut would mean handing those evasions to one controller, a larger change than this round.
+- Orbit-side flips are unchanged (46). They follow two consecutive blocked decisions, mostly from the ranged guard or walls (diagnostic on an intermediate variant, not on the final code).
+- Cast presses rise (34 main, 130 round 3) because the cast is kept while walking. If casting while orbiting proves wasteful live, restrict takeover to IDLE approaches instead.
+- The closed loop still has no walls, her reaction or the saw itself. Live smoothness, uptime and saw hits are unverified until a live fight. The full suite was not run (live session); only `tests/test_alecto.py`.
