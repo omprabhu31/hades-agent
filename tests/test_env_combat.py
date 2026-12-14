@@ -1101,6 +1101,39 @@ def test_false_combat_flag_waits_for_real_clear(harness):
     assert info["applied_action"] is None
 
 
+def test_boss_death_presentation_waits_for_the_latched_clear(harness):
+    # live075 A_Boss01: combat turned false 158 frames (about 8 s) before the
+    # encounter completed, with no required enemy left; a 3 s step timeout
+    # logged every won Fury fight as a timeout (handoff 101).
+    bridge, controller, clock = harness
+    ledger = {"encounterId": 4, "requiredEnemies": True}
+    bridge.publish(1, scene(), ledger)
+    env = HadesCombatEnv(bridge, controller, config=CombatConfig(step_timeout=0.05))
+    env.reset()
+    done = {"encounterId": 4, "requiredEnemies": False}
+
+    def apply():
+        for index in range(30):  # 0.3 s of presentation, six step timeouts
+            clock.after(0.01 * (index + 1), lambda f=3 + index: bridge.publish(f, scene(active=False), done))
+        clock.after(0.31, lambda: bridge.publish(
+            40, scene(active=False), {**done, "encounterEnding": {"id": 4, "outcome": "cleared"}}))
+
+    controller.on_apply = apply
+    _, _, terminated, truncated, info = env.step(np.array([0, 0, 0]))
+    assert terminated and not truncated and info["outcome"] == "cleared"
+
+
+def test_combat_off_with_required_enemies_still_times_out(harness):
+    bridge, controller, clock = harness
+    ledger = {"encounterId": 4, "requiredEnemies": True}
+    bridge.publish(1, scene(), ledger)
+    env = HadesCombatEnv(bridge, controller, config=CombatConfig(step_timeout=0.05))
+    env.reset()
+    controller.on_apply = lambda: clock.after(0.01, lambda: bridge.publish(3, scene(active=False), ledger))
+    _, _, terminated, truncated, info = env.step(np.array([0, 0, 0]))
+    assert not terminated and truncated and info["outcome"] == "timeout"
+
+
 def test_episode_metrics_reject_unconfirmed_kills_and_count_gross_loss():
     from scripts.run_agent import EpisodeMetrics
 
