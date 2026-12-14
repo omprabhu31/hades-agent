@@ -548,16 +548,21 @@ class HadesCombatEnv(gym.Env):
         encounter_end: bool = False,
     ) -> _Snapshot | None:
         revive_started = revive_until = None
+        # One encounter-end budget per wait: leaving and re-entering the
+        # pending state must not restart it (Antigravity, 101).
         end_started = end_until = None
+        end_budget = ENCOUNTER_END_GRACE_S if encounter_end else 0.0
         while True:
             snapshot = self._latest_snapshot()
             now = time.monotonic()
             if snapshot is not None:
                 if encounter_end and _encounter_end_pending(snapshot):
-                    if end_started is None:
-                        end_started, end_until = now, now + ENCOUNTER_END_GRACE_S
+                    if end_started is None and end_budget > 0:
+                        end_started, end_until = now, now + end_budget
                 elif end_started is not None:
-                    deadline += min(now, end_until) - end_started
+                    used = min(now, end_until) - end_started
+                    deadline += used
+                    end_budget = max(0.0, end_budget - used)
                     end_started = None
                 if death_defiance_pending(snapshot.visible):
                     if revive_started is None:

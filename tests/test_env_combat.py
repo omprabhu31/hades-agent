@@ -1123,6 +1123,34 @@ def test_boss_death_presentation_waits_for_the_latched_clear(harness):
     assert terminated and not truncated and info["outcome"] == "cleared"
 
 
+def test_encounter_end_grace_is_one_budget_per_wait(harness, monkeypatch):
+    # Antigravity, 101: flipping out of the pending state and back must not
+    # restart the grace, so a latch that never comes still times out.
+    import agent.env.combat as combat
+    monkeypatch.setattr(combat, "ENCOUNTER_END_GRACE_S", 0.1)
+    bridge, controller, clock = harness
+    ledger = {"encounterId": 4, "requiredEnemies": True}
+    bridge.publish(1, scene(), ledger)
+    env = HadesCombatEnv(bridge, controller, config=CombatConfig(step_timeout=0.05))
+    env.reset()
+    done = {"encounterId": 4, "requiredEnemies": False}
+
+    def apply():
+        # Pending, then a one-frame flicker of required enemies, repeatedly.
+        for index in range(100):
+            frame = 3 + index
+            flicker = index % 11 == 10  # 0.1 s pending (one budget), then one frame out
+            clock.after(0.01 * (index + 1), lambda f=frame, x=flicker: bridge.publish(
+                f, scene(active=False), ledger if x else done))
+
+    controller.on_apply = apply
+    _, _, terminated, truncated, info = env.step(np.array([0, 0, 0]))
+    assert not terminated and truncated and info["outcome"] == "timeout"
+    # About step_timeout + one grace budget (0.15 s, frame ~18), not the whole
+    # 1 s stream that per-streak budgets would wait through.
+    assert bridge.latest_obs.frame < 40
+
+
 def test_combat_off_with_required_enemies_still_times_out(harness):
     bridge, controller, clock = harness
     ledger = {"encounterId": 4, "requiredEnemies": True}
