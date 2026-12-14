@@ -46,8 +46,8 @@ Recent fixes, each checked offline against recorded fights and reviewed by two o
 ### What is being worked on next
 
 1. **Live checks**: Alecto's rage-bolt gaps, and more Tisiphone fights for the new orb model.
-2. **Off-screen enemies**: pass the policy only enemies inside the camera view (the game has no direct query for it, so this needs a calibrated camera box).
-3. **Alecto's homing saw**: about half her damage, and not visible once thrown.
+2. **Off-screen enemies**: pass the policy only enemies inside the camera view. The game has no direct query for it, so the mod now logs what the scripts ask of the camera (zoom, lock and pan targets), and an offline checker will calibrate a camera box against recorded clips.
+3. **Alecto's homing saw**: about half her damage, and not visible once thrown. For 4 s after her drawn saw charge the agent now circles her instead of standing still or swinging close to her; in replays of recorded fights this removes nearly all idle and close swings in that window without adding back-and-forth movement. Being checked live.
 4. **Asphodel**: its enemies, lava and mini-bosses.
 5. **Retrain the learned policies** on games from the improved hand-written policy with the fixed reward, then compare them live.
 
