@@ -260,3 +260,9 @@ git diff --check   # clean
 - Round 1 (5613dae): Codex and Antigravity REQUEST CHANGES (inward steps, short terrain guard, stale failed moves, 240 ping-pong, stale side, wall-time window).
 - Round 2 (70080a2): Codex and Antigravity REQUEST CHANGES (real dithering: 180-degree A->B->A flips 34 -> 84; unknown-terrain marker; dropped casts). Lead accepted the open-loop 097 arrival 64 -> 65 one decision before the rage pose.
 - Round 3 (10ced3f): Antigravity and Grok (Codex out of usage) REQUEST CHANGES: kept casts root the hero. Round 3b (lead, c6d29c5) drops casts. Grok verified c6d29c5 on the replay (180-degree flips 16 vs main 34; cast presses 49); Antigravity APPROVE.
+
+### Follow-ups (late Codex round 3 review, after the merge)
+- P2: while the saw orbit is engaged, rank ordinary combat headings through the orbit's clearance and persistence checks (dodge and reflex keep priority).
+- P2: seed an unset side from the previous heading, but reverse an established side only after a block on the immediately preceding decision.
+- Disagreement: Codex would keep casts eligible; the lead keeps them dropped (RangedWeapon RootOwnerWhileFiring). Settle with a live check of cast rooting.
+- Live: batch 2 of live075 reached Alecto twice and died both times.
