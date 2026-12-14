@@ -98,6 +98,64 @@ local function liveId(id)
   return id ~= nil and IdExists ~= nil and IdExists({ Id = id }) == true
 end
 
+local function cameraIds(ids)
+  if type(ids) == "number" then return { ids } end
+  if type(ids) ~= "table" then return nil end
+  local copy = {}
+  for _, id in ipairs(ids) do
+    if type(id) == "number" then copy[#copy + 1] = id end
+  end
+  return copy
+end
+
+local function cameraPoints(request)
+  local ids = request.Ids or cameraIds(request.Id) or {}
+  local points = {}
+  for _, id in ipairs(ids) do
+    local ok, exists = pcall(liveId, id)
+    if ok and exists then
+      local located, x, y = pcall(loc, id)
+      if located and type(x) == "number" and type(y) == "number" then
+        points[#points + 1] = { id = id, x = x, y = y }
+      end
+    end
+  end
+  return points
+end
+
+local function cameraQuery(fn, expectedType)
+  if type(fn) ~= "function" then return nil end
+  local ok, value = pcall(fn, {})
+  if ok and type(value) == expectedType then return value end
+end
+
+local function cameraSnapshot(run)
+  local room = run.CurrentRoom
+  local camera = {
+    zoom = cameraQuery(GetCameraZoom, "number"),
+    dynamicZoom = cameraQuery(GetCameraDynamicZoom, "number"),
+    trackingPlayer = cameraQuery(IsCameraTrackingPlayer, "boolean"),
+    heroId = run.Hero.ObjectId, width = ScreenWidth, height = ScreenHeight,
+    time = now(),
+  }
+  if room then
+    camera.room = {
+      zoomFraction = room.ZoomFraction, cameraWalls = room.CameraWalls,
+      clampIds = cameraIds(room.CameraClamps), softClamp = room.SoftClamp,
+      ignoreClamps = room.IgnoreClamps,
+    }
+  end
+  local trace = AB.CameraTrace
+  if trace and trace.room == room and trace.run == run then
+    camera.lock, camera.pan, camera.position = trace.lock, trace.pan, trace.position
+    local request = trace[trace.position or ""]
+    if request then camera.targets = cameraPoints(request) end
+    camera.zoomRequest = trace.zoomRequest
+    camera.clamp, camera.softClamp, camera.walls = trace.clamp, trace.softClamp, trace.walls
+  end
+  return camera
+end
+
 -- SpawnUnit starts the configured activation presentation before the enemy
 -- finishes activating (RoomEvents.lua HandleNextSpawn, RoomManager.lua
 -- OnActivationFinished). Only these ActivateFx assets draw a ground rune
@@ -1025,6 +1083,9 @@ function AB.Snapshot()
     end
   end
   info.depth = run.RunDepthCache
+  -- Camera diagnostics must stay out of obs, including on probe failure.
+  local okCamera, camera = pcall(cameraSnapshot, run)
+  if okCamera then info.camera = camera end
   -- Logging only until the live check confirms each row is on screen (the
   -- bridge has no camera check) and that the callback does not lag the decal
   -- (Codex review 050, P1 and P2). Then it moves to obs for the policy.
@@ -1148,7 +1209,10 @@ local function resetWare()
   AB.WareCamera = nil
 end
 resetWare()
-observe("LoadMap", resetWare)
+observe("LoadMap", function()
+  resetWare()
+  AB.CameraTrace = nil
+end)
 observe("RestoreUnlockRoomExits", resetWare)
 hook("StartRoom", "room_start", function(run, room)
   -- Shop stock is drawn during StartRoom, before its first presentation wait
@@ -1219,8 +1283,57 @@ local function observeWareCamera(previous, args)
     AB.WareCamera = { room = run.CurrentRoom, settledAt = settledAt }
   end
 end
-observe("LockCamera", clearWareCamera, observeWareCamera)
-observe("PanCamera", clearWareCamera, observeWareCamera)
+do
+  local fields = {
+    "Id", "OffsetX", "OffsetY", "Fraction", "Duration", "EaseIn", "EaseOut",
+    "Retarget", "FromCurrentLocation", "ZoomType", "LerpTime", "SoftClamp", "SoftClampOnly",
+  }
+  local function recordCamera(name, args)
+    local run = CurrentRun
+    local room = run and run.CurrentRoom
+    local trace = AB.CameraTrace
+    if not trace or trace.room ~= room or trace.run ~= run then
+      trace = { run = run, room = room }
+      AB.CameraTrace = trace
+    end
+    local request = { command = name, time = now() }
+    if type(args) == "table" then
+      for _, key in ipairs(fields) do
+        local value = args[key]
+        local kind = type(value)
+        if kind == "number" or kind == "boolean" or kind == "string" then request[key] = value end
+      end
+      request.Ids = cameraIds(args.Ids)
+      if name == "PanCamera" or name == "SetCameraClamp" then request.points = cameraPoints(request) end
+    end
+    if name == "LockCamera" then
+      trace.lock, trace.position = request, "lock"
+    elseif name == "PanCamera" then
+      trace.pan, trace.position = request, "pan"
+    elseif name == "UnlockCamera" or name == "HaltCamera" then
+      trace.position = name
+    elseif name == "FocusCamera" or name == "AdjustZoom" then
+      trace.zoomRequest = request
+    elseif name == "SetCameraClamp" and request.SoftClampOnly then
+      trace.softClamp = request
+    elseif name == "SetCameraClamp" or name == "ClearCameraClamp" then
+      trace.clamp, trace.softClamp = request, nil
+    else
+      trace.walls = request
+    end
+  end
+
+  for _, name in ipairs({ "LockCamera", "PanCamera" }) do
+    observe(name, clearWareCamera, function(previous, args)
+      pcall(observeWareCamera, previous, args)
+      recordCamera(name, args)
+    end)
+  end
+  for _, name in ipairs({ "UnlockCamera", "HaltCamera", "FocusCamera", "AdjustZoom",
+                         "SetCameraClamp", "ClearCameraClamp", "CreateCameraWalls", "DestroyCameraWalls" }) do
+    observe(name, nil, function(_, args) recordCamera(name, args) end)
+  end
+end
 
 -- EnemyAI.lua draws these in AttackOnce and RamAILoop. An idle graphic is
 -- never a wind-up, even when the game also uses it in PreAttackAnimation.

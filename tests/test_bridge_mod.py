@@ -155,7 +155,17 @@ function AdjustSimulationSpeed(a) speeds[#speeds + 1] = a.Fraction end
 calls = {}
 function LeaveRoom(run, door) coroutine.yield() end
 function LockCamera(args) end
-function PanCamera(args) if args.Error then error(args.Error, 0) end end
+function PanCamera(args, extra)
+  calls[#calls + 1] = "PanCamera"
+  if args.Error then error(args.Error, 0) end
+  return args, nil, extra
+end
+function FocusCamera(args) end
+function SetCameraClamp(args) end
+function ClearCameraClamp(args) end
+function UnlockCamera(args) end
+function CreateCameraWalls(args) end
+function LoadMap(args) end
 function IsInputAllowed() return true end
 function StartRoom(run, room)
   calls[#calls + 1] = "StartRoom:" .. room.Name
@@ -237,6 +247,81 @@ def messages(rt):
         assert m is not None and m.kind != "bad_json", s
         out.append(m)
     return out
+
+
+def test_camera_queries_and_script_requests_are_logging_only(lua):
+    lua.execute("""
+      CurrentRun.CurrentRoom.ZoomFraction = 0.9
+      CurrentRun.CurrentRoom.CameraWalls = false
+      CurrentRun.CurrentRoom.CameraClamps = { 7, 1 }
+      ScreenWidth, ScreenHeight = 1920, 1080
+      GetCameraDynamicZoom = function(a) assert(type(a) == "table"); return 0.85 end
+      cameraTrackingPlayer = false
+      _worldTime = 5
+      LockCamera({ Id = 7, OffsetX = -50, OffsetY = 20, Duration = 0, Fraction = 0.95 })
+      FocusCamera({ Fraction = 0.98, Duration = 0.4, ZoomType = "Ease" })
+      local args = { Ids = { 7, 1 }, EaseOut = 0.3, Retarget = false, Duration = 2 }
+      local a, b, c = PanCamera(args, "tail")
+      assert(a == args and b == nil and c == "tail")
+      assert(#calls == 1 and args.Ids[1] == 7 and args.OffsetX == nil)
+      args.Ids[1] = 999
+      locs[7].X = 15
+      SetCameraClamp({ Ids = { 7, 1 }, SoftClamp = 0.8 })
+      SetCameraClamp({ SoftClampOnly = true, SoftClamp = 0.001 })
+      CreateCameraWalls({})
+      local err = {}
+      local ok, actual = pcall(PanCamera, { Id = 1, Error = err })
+      assert(not ok and actual == err)
+      local o, i = AgentBridge.Snapshot()
+      assert(o.camera == nil and SaveIgnores.AgentBridge == true)
+      AgentBridge.Emit("obs", { obs = o, info = i })
+    """)
+    data = messages(lua)[-1].data
+    assert "camera" not in data["obs"] and "errors" not in data["obs"]
+    camera = data["info"]["camera"]
+    assert (camera["zoom"], camera["dynamicZoom"], camera["trackingPlayer"]) == (1, 0.85, False)
+    assert (camera["heroId"], camera["width"], camera["height"], camera["time"]) == (1, 1920, 1080, 5)
+    assert camera["room"] == {"zoomFraction": 0.9, "cameraWalls": False, "clampIds": [7, 1]}
+    assert camera["lock"] == {"command": "LockCamera", "Id": 7, "OffsetX": -50, "OffsetY": 20,
+                              "Duration": 0, "Fraction": 0.95, "time": 5}
+    assert camera["position"] == "pan"
+    assert camera["pan"]["Ids"] == [7, 1] and camera["pan"]["Retarget"] is False
+    assert camera["pan"]["points"][0] == {"id": 7, "x": 1, "y": 2}
+    assert camera["targets"][0] == {"id": 7, "x": 15, "y": 2}
+    assert camera["zoomRequest"] == {"command": "FocusCamera", "Fraction": 0.98, "Duration": 0.4,
+                                     "ZoomType": "Ease", "time": 5}
+    assert camera["clamp"]["Ids"] == [7, 1] and camera["clamp"]["SoftClamp"] == 0.8
+    assert camera["softClamp"]["SoftClamp"] == 0.001 and camera["walls"]["command"] == "CreateCameraWalls"
+
+
+def test_camera_trace_lifecycle_and_optional_queries(lua):
+    lua.execute("""
+      GetCameraZoom = function() error("unavailable") end
+      IsCameraTrackingPlayer = nil
+      LockCamera({ Ids = 7 })
+      assert(AgentBridge.Snapshot().errors == nil)
+    """)
+    _, info = lua.eval("AgentBridge.Snapshot()")
+    assert info.camera.zoom is None and info.camera.dynamicZoom is None and info.camera.trackingPlayer is None
+    assert list(info.camera.lock.Ids.values()) == [7]
+    lua.execute('''
+      UnlockCamera({})
+      SetCameraClamp({ Ids = { 7, 1 } })
+      ClearCameraClamp({ LerpTime = 0 })
+    ''')
+    _, info = lua.eval("AgentBridge.Snapshot()")
+    assert info.camera.position == "UnlockCamera" and info.camera.targets is None
+    assert info.camera.clamp.command == "ClearCameraClamp" and info.camera.clamp.LerpTime == 0
+    lua.execute("CurrentRun.CurrentRoom = { Name = CurrentRun.CurrentRoom.Name }")
+    _, info = lua.eval("AgentBridge.Snapshot()")
+    assert info.camera.lock is None and info.camera.clamp is None
+    lua.execute("LockCamera({ Id = 7 }); LoadMap({}); PanCamera({ Id = 1 })")
+    run_one_tick(lua)
+    camera = messages(lua)[-1].data["info"]["camera"]
+    assert "lock" not in camera and camera["position"] == "pan"
+    lua.execute('topScreen = "LoadScreen"')
+    _, info = lua.eval("AgentBridge.Snapshot()")
+    assert info.camera is None
 
 
 def run_one_tick(rt):
