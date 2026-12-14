@@ -15,6 +15,11 @@ fresh, settled bridge state (the mod running in this game; no load, death or
 screen in progress) and checks that Escape paused the game; otherwise it stops
 and leaves the menus to a person. --keep-run is for debugging outside live
 sessions only: it skips the give-up and these checks.
+Known limit: the bridge logs nothing while the pause menu is open, so the menu
+and its dialog are inferred, not seen: silence straight after a live frame is
+taken as the pause. If the logger itself died in that 0.3 s window and the
+Escape was lost, the clicks could land on the game; the game then stays up and
+the script exits 1 (it never kills the game).
 Give Up was checked on screen on 2026-12-14.
 Usage: python -m scripts.quit_game [--from-menu] [--keep-run]
 """
@@ -172,7 +177,7 @@ def main():
             click(c, PAUSE_GIVE_UP if give_up else PAUSE_QUIT, 1.2)
             click(c, CONFIRM_OK, 6.0)
             if give_up:
-                print("chose Give Up on the escape attempt")
+                print("requested Give Up on the escape attempt")
         click(c, MAIN_QUIT, 0.5)
     for _ in range(40):
         if not running_game_pids():
