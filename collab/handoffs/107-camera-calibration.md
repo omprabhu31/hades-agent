@@ -1,5 +1,5 @@
 # 107: Calibrate the on-screen box from existing clips; off-screen enemy filter behind a flag
-Status: OPEN
+Status: DONE (merged f1467c4, 2026-12-14; filter off until the live camera export settles the box)
 Owner: Codex
 
 ## Goal
