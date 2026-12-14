@@ -406,6 +406,11 @@ _LANDING_CLEARANCE = 120.0
 _LANDING_FRACTIONS = (0.75, 1.0, 1.3)
 _HALF_TURN = AIM_SECTORS // 2
 _QUARTER_TURN = AIM_SECTORS // 4
+_ASPHODEL_SKIRMISHES = ("B_Combat", "B_MiniBoss")
+_CLOSE_RETREAT_SECONDS = 0.35
+_LAVA_CONTACT_SECONDS = 1.0
+_LAVA_CONTACT_CLEARANCE = 35.0
+_SPAWN_REVERSE_SECONDS = 0.6
 
 
 # Decisions without a route, with the visit-wide island search budgets spent,
@@ -1084,6 +1089,11 @@ class HeuristicPolicy:
         self._lava_exit_heading = None
         self._unmapped_lava_heading = None
         self._lava_bank_exit = False
+        self._recent_lava_contact = None
+        self._lava_vignette = False
+        self._close_retreat = None
+        self._spawn_heading = 0
+        self._spawn_heading_until = 0.0
         self._lava_escape: int | None = None
         self._sidestep: tuple[tuple[float, float], int, int] | None = None
         self._blocked_move: int | None = None
@@ -1208,6 +1218,10 @@ class HeuristicPolicy:
         room = _room_visit(raw_obs)
         if room != self._frame_room:
             self._frame_room = room
+            self._recent_lava_contact = None
+            self._lava_vignette = False
+            self._close_retreat = None
+            self._spawn_heading_until = 0.0
             self._decision_steps.clear()
             self._lob_zones.clear()
             self._dive_charges.clear()
@@ -1433,6 +1447,11 @@ class HeuristicPolicy:
             if any(trait.get("name") == "AphroditeRangedTrait" for trait in hud["traits"]):
                 self._cast_reach = min(self.config.cast_max, self.config.crush_cast_max)
 
+        room = (raw_obs.get("room") or {}).get("name") or ""
+        if (room.startswith(_ASPHODEL_SKIRMISHES) and self._frame_room == _room_visit(raw_obs)
+                and self._spawn_walks is not None and self._previous_move):
+            self._spawn_heading = self._previous_move
+            self._spawn_heading_until = self._game_now + _SPAWN_REVERSE_SECONDS
         self._observe_frame(raw_obs)
         position = unit_position(hero)
         self._observe_island_progress(raw_obs, position)
@@ -1472,6 +1491,8 @@ class HeuristicPolicy:
         self._gap_veto = None
         self._lava_view = None
         self._spawn_walks = None
+        self._hold_spawn_position = False
+        self._guard_lava_reentry = False
         self.spawn_wait_ranged_clear = None
         self._lava_ranged = ()
         self._leaving_lava = self._emergency_move = False
@@ -1484,7 +1505,6 @@ class HeuristicPolicy:
         self._alecto_close_escape = False
         self._tisiphone_exposed = False
         self._dash_landing_preference = None
-        room = (raw_obs.get("room") or {}).get("name") or ""
         if position is not None and (room.startswith("B_") or any(planner.visible_lava(raw_obs))):
             _, grid, (aligned, mirror) = self._combat_approach.terrain_view(raw_obs)
             self._lava_view = LavaView(raw_obs, grid if aligned else None, mirror)
@@ -1533,7 +1553,32 @@ class HeuristicPolicy:
                 movement = next(iter(self._spawn_walks), 0)
                 self._exit.clear()
                 self._reset_skirt()
-            self.reflex_movement = False  # the navigator still checks its route and the latest hazards
+            # Retain an intentional reversal hold through Unstick and the
+            # navigator. Moving spawn waits still use input-time safety checks.
+            self.reflex_movement = self._hold_spawn_position
+        if (button != DASH and self._guard_lava_reentry and self._recent_lava_contact is not None
+                and self._game_now < self._recent_lava_contact[1]):
+            if movement and not self._lava_contact_clear(raw_obs, position, movement):
+                # Keep the aimed attack or cast, and keep wrappers from
+                # steering the hold straight back into the contact.
+                movement = 0
+                self.approach_pulse = False
+                self.reflex_movement = True
+                if self._spawn_walks is not None:
+                    self._hold_spawn_position = True
+                if button == ATTACK:
+                    # A standing swing turns towards the aim before firing.
+                    # Recheck fuses using that facing instead of the walk's.
+                    hazards = (*raw_obs.get("traps", []), *raw_obs.get("breakables", []))
+                    fuses = nearest_units(hero, [unit for unit in hazards if hazard_class(unit) == "fuse"])
+                    if fuses and not _safe_to_fire(
+                            fuses, nearest_units(hero, raw_obs.get("enemies", [])), aim,
+                            line_range=1050 if self._piercing_wave else 0, melee_facing=aim * SECTOR_ANGLE):
+                        button = IDLE
+            gap_veto = self._gap_veto
+            self._gap_veto = lambda move: (
+                (gap_veto is None or gap_veto(move)) and self._lava_contact_clear(raw_obs, position, move)
+            )
         if (movement and self._alecto_close_escape or self._tisiphone_exposed) and button in (ATTACK, SPECIAL):
             # An attack can root Zagreus even with movement held.
             button = IDLE
@@ -1549,7 +1594,9 @@ class HeuristicPolicy:
             and bool(movement) and not self.short_bank_pulse
         )
         # Navigation can recheck ranged clearance from the latest hero pose.
-        self.guarded_spawn_wait = self._spawn_walks is not None and check_walk is not None
+        self.guarded_spawn_wait = (
+            self._spawn_walks is not None and check_walk is not None and not self._hold_spawn_position
+        )
         if not self.guarded_spawn_wait:
             self.spawn_wait_ranged_clear = None
         self.reflex_movement |= self.ranged_guard_only or self.guarded_spawn_wait
@@ -1586,6 +1633,19 @@ class HeuristicPolicy:
             self._exit.clear()
         self._dash_wait = max(0, self._dash_wait - 1)
         return np.array([movement, button, aim], dtype=np.int64)
+
+    def _lava_contact_clear(self, obs, position, movement):
+        if not movement or position is None:
+            return True
+        contact, _ = self._recent_lava_contact
+        reach = self.bank_pulse_guard if self.short_bank_pulse else COMBAT_GUARD_STEP
+        end = LavaView.end(position, movement, reach)
+        initial = math.dist(contact, position)
+        if _point_segment_distance(contact, position, end) >= min(initial, _LAVA_CONTACT_CLEARANCE) - 1e-6:
+            return True
+        # Leave an active hazard even if its only exit heads toward the old
+        # contact. The ordinary terrain and lava checks still apply.
+        return any(planner.zone_gap(zone, position, position) < zone[2] for zone in lava_escape_zones(obs))
 
     def _guard_lava(self, obs, position, movement, button, check_walk):
         view = self._lava_view
@@ -3704,6 +3764,13 @@ class HeuristicPolicy:
         mapped_lava = view is not None and view.grid is not None and bool(view.grid.lava_ids)
         on_visible_lava = ((mapped_lava or bool(hero.get("lava"))) and view is not None
                            and bool(view.intervals(position, position)))
+        if view is not None and (self._frame_room[0] or "").startswith(_ASPHODEL_SKIRMISHES):
+            vignette = bool(hero.get("lava"))
+            # Refresh the last mapped contact until back on dry ground. Off
+            # the map only the onset is local evidence: the vignette lingers.
+            if on_visible_lava or (vignette and not self._lava_vignette and not self._lava_exit_heading):
+                self._recent_lava_contact = position, self._game_now + _LAVA_CONTACT_SECONDS
+            self._lava_vignette = vignette
         was_on_mapped_lava = self._lava_exit_heading is not None
         if on_visible_lava:
             choices = view.escapes(position, COMBAT_GUARD_STEP, zones=lava_escape_zones(obs))
@@ -3852,6 +3919,7 @@ class HeuristicPolicy:
                 self._following_approach = self.approach_pulse = self._strafed = False
                 self._strafe_side, self._strafe_steps, self._strafe_move = strafe
                 return self._alecto_saw_walk(dodge, obs, position, targets, fuses)
+        self._guard_lava_reentry = not lava
         return self._alecto_saw_walk(preferred, obs, position, targets, fuses, takeover=True)
 
     def _reset_alecto_saw(self):
@@ -4033,6 +4101,7 @@ class HeuristicPolicy:
         config = self.config
         circles = nearest_units(hero, obs.get("spawns") or [])
         if not circles:
+            self._spawn_heading_until = 0.0
             return 0, IDLE, aim_sector(facing)
         aim = aim_sector(_bearing(circles[0], facing))
         radius = config.spawn_standoff_min
@@ -4046,6 +4115,16 @@ class HeuristicPolicy:
             _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
             lava = LavaView(obs, grid if aligned else None, mirror)
         self._spawn_walks = navigation.spawn_wait_walks(obs, unit_position(hero), circles, intent, lava, radius)
+        move = next(iter(self._spawn_walks), 0)
+        if (move and self._game_now < self._spawn_heading_until
+                and (move - self._spawn_heading) % AIM_SECTORS in (3, 4, 5)):
+            position = unit_position(hero)
+            if (not hero.get("lava") and lava.walk_clear(position, position, position)
+                    and lava.terrain_clear(position, position)
+                    and not any(planner.zone_gap(zone, position, position) <= zone[2]
+                                for zone in lava_escape_zones(obs))):
+                self._spawn_walks = [0]
+                self._hold_spawn_position = True
         return next(iter(self._spawn_walks), 0), IDLE, aim
 
     def _leave_unmapped_lava(self, obs, position, facing):
@@ -4230,7 +4309,9 @@ class HeuristicPolicy:
     def _choose_combat(self, obs, hero, hud, position, facing, targets, hazards, fuses, lava, *, combined, adjacent):
         config = self.config
         if not targets:
+            self._close_retreat = None
             return self._await_spawns(obs, hero, facing)
+        self._spawn_heading_until = 0.0
 
         # Boss rooms: hit the boss unless an add is close enough to hit back.
         # Live 2026-11-27 the first Meg fight dealt 1634 damage in 66 s but
@@ -4410,9 +4491,28 @@ class HeuristicPolicy:
 
         movement = 0
         aimed_from_standstill = False
-        if ((adjacent is None or threat == "bomber") and distance < config.retreat_below
-                and facing_target and threat not in _HOLD_CLOSE):
+        asphodel = (_room_visit(obs)[0] or "").startswith(_ASPHODEL_SKIRMISHES)
+        retreat = ((adjacent is None or threat == "bomber") and distance < config.retreat_below
+                   and facing_target and threat not in _HOLD_CLOSE)
+        if asphodel:
+            # Once backing away, the movement itself turns Zagreus. Finish
+            # the short retreat without using facing to decide whether to stop.
+            if threat == "bomber" and not target[3].get("windup"):
+                retreat = False
+                self._close_retreat = None
+            elif (self._close_retreat is not None and self._close_retreat[0] == turn_key
+                  and distance < config.preferred_min):
+                retreat = self._game_now < self._close_retreat[1]
+            else:
+                self._close_retreat = (turn_key, self._game_now + _CLOSE_RETREAT_SECONDS) if retreat else None
+        if retreat:
             movement = away
+        elif (asphodel and distance <= config.attack_range and not facing_target
+              and (not fuses or adjacent is None)
+              and self._adjacent_attack_clear(obs, position, target)):
+            # Let the aimed press turn him. During recovery bombers can
+            # still use their normal strafe when facing the target.
+            aimed_from_standstill = True
         elif adjacent is not None and not facing_target and position is not None:
             if not repositioning and self._stall_origin is None:
                 movement = self._turn_to_adjacent(obs, position, target, angle, aim, fuses)
@@ -4447,7 +4547,8 @@ class HeuristicPolicy:
                 and (facing_target or aimed_from_standstill)):
             # The controller aims the cursor before a stationary press. The
             # engine turns Zagreus to it, even if the last walk faced elsewhere.
-            swing_facing = aim * SECTOR_ANGLE if movement == 0 and adjacent is not None else facing
+            swing_facing = (aim * SECTOR_ANGLE if movement == 0 and (adjacent is not None or aimed_from_standstill)
+                            else facing)
             if _safe_to_fire(fuses, targets, aim, line_range=wave_reach, melee_facing=swing_facing):
                 self._adjacent_fuse_trail.clear()
                 return movement, ATTACK, aim
@@ -4458,7 +4559,7 @@ class HeuristicPolicy:
                 if movement:
                     return movement, IDLE, aim
                 movement = self._guarded_heading(obs, position, toward, fuses)
-            elif movement == 0 and facing_target:
+            elif movement == 0 and (facing_target or aimed_from_standstill):
                 # The swing would light an urn: step sideways to a new angle
                 # instead of standing idle in front of the target (review).
                 movement = (aim + _QUARTER_TURN) % AIM_SECTORS + 1
