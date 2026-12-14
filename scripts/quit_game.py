@@ -1,7 +1,8 @@
 """Quit Hades cleanly through its menus (a hard kill can corrupt the save).
 
-From gameplay: Esc -> Quit -> OK (returns to the main menu after saving),
-then main menu Quit, which exits at once. Coordinates are window-normalised
+In an escape attempt: Esc -> Give Up -> OK (discards the run); in the House:
+Esc -> Quit -> OK (saves). Both return to the main menu, whose Quit exits at
+once; --from-menu does only that last step. Coordinates are window-normalised
 and were read from screenshots on 2026-11-26 (1512x982 window).
 
 Live sessions always end by abandoning the run (user instruction, 2026-12-14):
@@ -40,8 +41,9 @@ def click(c, uv, wait):
     time.sleep(wait)
 
 
-FRESH_S = 1.0        # the bridge logs about 20 observations a second while unpaused
+FRESH_S = 0.5        # the bridge logs about 20 observations a second while unpaused
 STABLE_S = 0.6       # the same state over this long counts as settled
+MIN_FRAMES = 5       # distinct, advancing frames seen while settling
 SETTLE_TIMEOUT_S = 60.0
 PAUSE_CHECK_S = 1.0  # the bridge stops logging while the pause menu is open
 
@@ -50,6 +52,8 @@ def _run_state(obs):
     """'run', 'house', or None while loading, dying or on any other screen."""
     if not obs or obs.get("loading") or obs.get("screen") != "InGameUI":
         return None
+    if obs.get("screens"):
+        return None  # a Lua overlay (boon menu, dialogue, shop...) would take the Escape
     if obs.get("house"):
         return "house"
     if (obs.get("hero") or {}).get("dead"):
@@ -66,22 +70,29 @@ def settled_state(bridge, now=time.time, sleep=time.sleep, timeout=SETTLE_TIMEOU
     gives no fresh observations, so it is left for a person to handle.
     """
     deadline = now() + timeout
-    since, last = None, None
+    since, last, frames, top = None, None, 0, -1
     while now() < deadline:
         m = bridge.latest_obs
         state = None
-        if m is not None and now() - m.t <= FRESH_S:
+        if m is not None and now() - m.t <= FRESH_S and (m.frame or 0) >= top:
             state = _run_state(m.data.get("obs"))
         if state is None or state != last:
-            since, last = (now(), state) if state else (None, None)
-        elif now() - since >= STABLE_S:
-            return state
+            since, last, frames, top = (now(), state, 0, -1) if state else (None, None, 0, -1)
+        if state is not None:
+            if (m.frame or 0) > top:  # a cached, frozen frame does not count
+                frames, top = frames + 1, m.frame or 0
+            if now() - since >= STABLE_S and frames >= MIN_FRAMES:
+                return state
         sleep(0.1)
     return None
 
 
 def paused(bridge, frame, now=time.time, sleep=time.sleep):
-    """True once no observation newer than frame arrives for PAUSE_CHECK_S."""
+    """True once no observation newer than frame arrives for PAUSE_CHECK_S.
+
+    The caller then checks the last frame logged before the pause, so a room
+    change between settling and Escape cannot slip through.
+    """
     start = now()
     end = start + PAUSE_CHECK_S
     while now() < end:
@@ -121,9 +132,16 @@ def main():
                 frame = bridge.latest_obs.frame or 0
             c.tap("escape")
             time.sleep(0.2)
-            if bridge is not None and not paused(bridge, frame):
-                print("Escape did not open the pause menu; check the screen", file=sys.stderr)
-                return 1
+            if bridge is not None:
+                if not paused(bridge, frame):
+                    print("Escape did not open the pause menu; check the screen", file=sys.stderr)
+                    return 1
+                last = bridge.latest_obs
+                if _run_state(last.data.get("obs")) != state:
+                    # The state changed just before the pause: do not guess.
+                    print("game state changed as Escape was pressed; the pause menu is open, "
+                          "finish by hand", file=sys.stderr)
+                    return 1
             time.sleep(1.0)
             # Give Up discards the run; Quit saves it. Both confirm, then load the main menu.
             click(c, PAUSE_GIVE_UP if give_up else PAUSE_QUIT, 1.2)

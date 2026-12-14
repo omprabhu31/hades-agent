@@ -84,3 +84,15 @@ def test_not_paused_while_frames_keep_coming():
     clock = Clock()
     bridge = Bridge(clock, lambda t: (RUN, t, int(t * 20)))
     assert paused(bridge, 0, clock.now, clock.sleep) is False
+
+
+def test_overlay_blocks_the_escape():
+    assert _run_state({**RUN, "screens": ["BoonMenu"]}) is None
+    assert _run_state({**HOUSE, "screens": ["MetaUpgrade"]}) is None
+
+
+def test_frozen_frame_never_settles():
+    # One cached frame, 0.1 s old when first read (e.g. the game already paused).
+    clock = Clock()
+    bridge = Bridge(clock, lambda t: (RUN, 999.9, 42))
+    assert settled_state(bridge, clock.now, clock.sleep, timeout=5) is None
