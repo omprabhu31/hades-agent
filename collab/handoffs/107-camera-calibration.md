@@ -36,4 +36,77 @@ Measure, from the footage we already have, which world rectangle around the hero
 - `nice -n 19 /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` and `python -m pyflakes scripts agent` clean; `git diff --check` clean.
 
 ## Report
-(owner fills in)
+Implemented on `fix/107-camera-calibration`. The experimental
+`CombatConfig.filter_offscreen_enemies` defaults to off. Enabling it filters
+enemy rows in the raw and encoded combat observations and in the inputs to
+navigation. The decision uses the hero and enemy locations, the visible combat
+and screen state, and static room zoom, with the bridge ledger kept intact.
+`scripts/camera_view_check.py` reports the fitted box for ordinary rooms
+without camera telemetry. Lightning keeps the Fury calibration. The tests
+cover both sides of both axes, the margin, missing locations, bypassed
+views, reset and step, the default path, and ledger integrity.
+
+### Calibration
+
+Inspected 30 combat frames and annotated 94 unambiguous enemy instances
+from live075. Offsets came from HUD health changes matched to bridge health.
+Half extents are medians of visual pair measurements, with observed ranges
+in brackets. The centre estimates are relative to the hero and likewise
+show median and observed range. A single pair per axis provides no
+observed range.
+
+| Room and clip | Zoom | Frames | Drawn / absent | Measured half extents X, Y | Centre X, Y | Nominal / padded label errors |
+| --- | ---: | ---: | ---: | --- | --- | ---: |
+| A_Combat17, 0002 | 0.95 | 5 | 21 / 10 | 997 [984, 1011], 598 [557, 605] | +27 [25, 29], +41 [34, 47] | 1 / 6 |
+| B_Combat05, 0007 | 0.88 | 5 | 3 / 11 | 1200 [1161, 1205], 551 [510, 736] | +11 [-55, 18], 0 [-23, 32] | 0 / 7 |
+| B_Combat06, 0008 | 0.88 | 5 | 5 / 2 | 984, 624 | 0 [-5, 45], +5 [5, 28] | 0 / 1 |
+| A_Combat12, 0010 | 0.90 | 5 | 10 / 0 | 1008, 604 | +7 [4, 13], +18 [-5, 32] | 0 / 0 |
+| A_Combat04, 0011 | 0.95 | 5 | 18 / 0 | 1015 [967, 1015], 561 [533, 568] | +4 [4, 8], -4 [-112, 13] | 0 / 0 |
+| A_Combat02, 0017 | 0.85 | 5 | 9 / 5 | 1202 [1161, 1243], 622 [617, 628] | +47 [-5, 99], -43 [-120, 34] | 0 / 0 |
+
+At unit zoom the pooled medians were 964 × 534, with observed ranges of
+866–1060 × 448–648. Eighteen hero anchors gave median offsets (+9, +7)
+and ranges [-55, 99] and [-120, 47]. Adopted half extents are
+(960 / zoom, 550 / zoom), centred on the hero, with a 250-world-unit
+outward margin. The nominal box missed one partially drawn target whose
+centre was 66 units outside the box. The padded box kept all 66 drawn
+targets and dropped 14 of 28 absent targets. The farthest retained absent
+centre was 247 units beyond the nominal box.
+
+### Replay
+
+Matched 119,375 action frames across live075, live075b, live075c and
+live075d. This is open-loop replay with movement-stall inference disabled.
+Changed decisions are differences in movement, button or aim against the
+same current heuristic receiving the pre-filter view.
+
+| Type | Decisions | Before rows | Dropped rows | Decisions dropping rows | Dropped rows / decision | Changed off | Changed on |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Combat | 77,836 | 255,556 | 26,228 | 14,689 | 0.337 | 0 | 2,960 |
+| Boss / mini-boss / Fury | 36,736 | 103,872 | 0 | 0 | 0 | 0 | 0 |
+| Other | 4,803 | 9,253 | 0 | 0 | 0 | 0 | 0 |
+
+### Verification and open questions
+
+- Ran `ffprobe` and single-threaded `ffmpeg` for the clip dimensions, HUD
+  strips and sampled frames. Streamed the bridge log with
+  `extract_calibration.py` and ran `sample.py` and `fit.py`. The evidence is
+  under the main checkout's `runtime/analysis/camera/`.
+- Ran `scripts/camera_view_check.py` with each clip's offset and labels.
+  It scored all 94 labels with one nominal-box disagreement.
+- Ran `PYTHONPATH=. python tests/offline_camera_replay.py CHECKOUT EXTRACT`
+  first with `--extract`, then without it. The extraction matched all
+  119,375 recorded action rows and the replay produced the table above.
+- The three targeted pytest files passed all 132 tests. The full
+  `python -m pytest -q tests` suite passed 1,621 tests with 88 skipped in
+  the worktree. `python -m pyflakes scripts agent` and `git diff --check`
+  passed. The pytest and pyflakes runs used the `hades` conda environment.
+- The measurement is in-sample. Camera lag, tether and room clamps can move
+  the rendered centre, and the footage cannot isolate their contributions.
+  Boss cameras and scripted entrances and fades were excluded. Live 099
+  telemetry is still needed to validate the margin near clamps and during
+  camera changes. The game, saves and installed mod were untouched.
+
+### Review rounds (lead)
+- Round 1 (d3b1fcb): Antigravity APPROVE (P3: booleans accepted as coordinates; the test checks neither the navigator input nor the full vector). Grok REQUEST CHANGES: P2, the box is not supported at a fixed zoom (0.88 pairs: B_Combat05 1161 to 1205, B_Combat06 984, nominal 1091); P3, the test compares only `vector[:BASE_SIZE]`, so the encoder should take the filtered bridge obs rather than `_policy_view`; P3, the input watchdog still reads unfiltered enemy motion as a liveness signal.
+- Lead fixes: the encoder and navigator share `HadesCombatEnv._visible` (the filtered bridge obs, no lightning rows or frame counts); the test compares the full vector with a reference `HistoryEncoder` and checks the navigator's input; booleans are not coordinates; `docs/knowledge/camera_view.md` states the box is provisional and that the live 099 export must settle the 0.88 width before the flag is switched on. The flag stays off, so Grok's P2 is recorded as an open precondition, not fixed here. The watchdog note is left open: it reads enemy motion only to decide whether the game world is live, never as a policy input.

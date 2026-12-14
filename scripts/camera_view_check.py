@@ -9,6 +9,12 @@ import math
 from pathlib import Path
 import re
 import subprocess
+import sys
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from agent.env.camera_view import half_extents
 
 
 # Session 071 fixture from docs/knowledge/lightning_warnings.md.
@@ -41,9 +47,17 @@ def estimate_view(obs, camera, offset=(0.0, 0.0)):
         if camera["time"] - request["time"] < request.get("Duration", 0.3):
             return None, "camera transition in progress"
     if not camera:
-        if obs.get("room", {}).get("name") not in FURY_ROOMS:
-            return None, "legacy log without a room calibration"
-        centre, zoom, source = hero, 0.9, "legacy Fury hero-centred fixture"
+        room = obs.get("room", {}).get("name")
+        if room in FURY_ROOMS:
+            centre, zoom, source = hero, 0.9, "legacy Fury hero-centred fixture"
+        else:
+            bounds = half_extents(room)
+            if bounds is None:
+                return None, "legacy log without a room calibration"
+            if hero.get("x") is None or hero.get("y") is None:
+                return None, "centre has no world location"
+            return View("footage-calibrated ordinary combat",
+                        hero["x"] + offset[0], hero["y"] + offset[1], *bounds), None
     else:
         hero_id = camera.get("heroId")
         ids = request.get("Ids", [request.get("Id")]) if request is not None else []
@@ -151,7 +165,7 @@ def check_samples(clip, log, samples, offset, tolerance, centre_offset, labels, 
                       unavailable=reason, enemies=checks)
         if camera:
             result["camera"] = camera
-        elif view:
+        elif view and clip["room"] in FURY_ROOMS:
             hero = obs["hero"]
             gate = View("legacy Fury lightning inset", hero["x"], hero["y"], 910, 450)
             result["lightning_fixture"] = [
