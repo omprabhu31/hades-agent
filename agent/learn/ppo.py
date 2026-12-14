@@ -88,6 +88,7 @@ class PPOTrainer:
         """Collect one room from an already reset env. Release input before returning."""
         rollout = Rollout()
         self.policy.eval()
+        gap: list[float] = []  # rewards of excluded steps since the last stored one
         try:
             while True:
                 # Copy before stepping because a Gym environment may reuse its
@@ -99,24 +100,19 @@ class PPOTrainer:
                 rollout.episode_steps += 1
                 if (("applied_action" in info and info["applied_action"] is None)
                         or info.get("watchdog_recovery")):
-                    if (rollout.rewards and (terminated or truncated)
-                            and len(rollout.rewards) not in rollout.trace_cuts):
-                        # An ending seen before the next input was sent (or
-                        # during recovery) follows from the last stored
-                        # action: credit it there and let the episode's own
-                        # terminal or step-limit bootstrap apply (review 098).
-                        # Not across an earlier excluded gap: that trace is
-                        # already cut, and the ending belongs to the gap.
-                        rollout.rewards[-1] += reward
-                    elif rollout.rewards:
+                    if rollout.rewards:
                         # Cut the trace at the first excluded step in a gap.
+                        # The cut bootstraps from the critic at the gap's
+                        # first state unless the episode ends inside it.
                         rollout.trace_cuts.setdefault(len(rollout.rewards), value)
+                        gap.append(reward)
                 else:
                     rollout.observations.append(sent_from)
                     rollout.actions.append(action)
                     rollout.rewards.append(reward)
                     rollout.log_probs.append(log_prob)
                     rollout.values.append(value)
+                    gap = []
                 if after_step is not None:
                     after_step(info)
                 if terminated or truncated:
@@ -128,6 +124,17 @@ class PPOTrainer:
         # still describes the same chamber, so bootstrap the critic there.
         if truncated and not terminated and info.get("outcome") == "step_limit":
             rollout.bootstrap_value = self.policy.value(observation)
+        if gap and len(rollout.rewards) in rollout.trace_cuts:
+            # The episode ended inside an excluded gap (an ending seen before
+            # the next input was sent, or during watchdog recovery). The gap's
+            # outcome is then known: replace the critic estimate at the cut
+            # with the gap's discounted return plus the episode's own terminal
+            # (0) or step-limit bootstrap, so a clear or death always enters
+            # the update and nothing is counted twice (reviews 098 r2).
+            known = rollout.bootstrap_value
+            for gap_reward in reversed(gap):
+                known = gap_reward + self.config.gamma * known
+            rollout.trace_cuts[len(rollout.rewards)] = known
         return rollout, info
 
     def train_step(

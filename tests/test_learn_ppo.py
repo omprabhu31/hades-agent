@@ -158,10 +158,12 @@ def test_ppo_masks_unsent_and_watchdog_recovery_steps_without_changing_episode_s
     env = Recovery(steps=4)
     observation, _ = env.reset()
     rollout, _ = trainer.collect_episode(env, observation)
-    # The unsent terminal step's reward (4) is credited to the last stored
-    # action, with no cut, so the clear or death enters the update (review 098).
-    assert rollout.rewards == [1, 3 + 4]
-    assert set(rollout.trace_cuts) == {1}
+    # The unsent terminal step's reward (4) is the known outcome of the gap
+    # after the last stored action, so the clear or death enters the update
+    # (reviews 098 r2): the cut there holds 4 + gamma * 0, not a critic guess.
+    assert rollout.rewards == [1, 3]
+    assert set(rollout.trace_cuts) == {1, 2}
+    assert rollout.trace_cuts[2] == pytest.approx(4.0)
     assert (rollout.episode_return, rollout.episode_steps) == (10, 4)
 
     env = Recovery(steps=1)
@@ -184,12 +186,13 @@ def test_ppo_keeps_the_step_limit_bootstrap_when_the_limit_step_is_masked():
     env = LimitRecovery(steps=5)
     observation, _ = env.reset()
     rollout, _ = trainer.collect_episode(env, observation)
-    assert rollout.rewards == [2.0]
-    assert rollout.trace_cuts == {}
-    assert rollout.bootstrap_value == pytest.approx(trainer.policy.value(env.observation))
+    bootstrap = trainer.policy.value(env.observation)
+    assert rollout.rewards == [1.0]
+    assert rollout.bootstrap_value == pytest.approx(bootstrap)
+    assert rollout.trace_cuts == {1: pytest.approx(1.0 + trainer.config.gamma * bootstrap)}
 
 
-def test_ppo_does_not_credit_an_ending_across_an_open_recovery_gap():
+def test_ppo_ending_inside_an_open_recovery_gap_uses_the_gap_return():
     class LateEnding(FakeCombat):
         def step(self, action):
             obs, _, terminated, truncated, info = super().step(action)
@@ -203,9 +206,14 @@ def test_ppo_does_not_credit_an_ending_across_an_open_recovery_gap():
     env = LateEnding(steps=3)
     observation, _ = env.reset()
     rollout, _ = trainer.collect_episode(env, observation)
+    gamma = trainer.config.gamma
+    # Not added to the stored reward (no double count with the cut value), and
+    # not lost: the cut is the gap's realised return, 2 + gamma * 3 (+ 0).
     assert rollout.rewards == [1.0]
-    assert set(rollout.trace_cuts) == {1}
+    assert rollout.trace_cuts == {1: pytest.approx(2.0 + gamma * 3.0)}
     assert (rollout.episode_return, rollout.episode_steps) == (6.0, 3)
+    _, returns = generalised_advantages(rollout, trainer.config)
+    assert returns[0] == pytest.approx(1.0 + gamma * (2.0 + gamma * 3.0))
 
 
 def test_gae_cuts_the_trace_at_a_watchdog_intervention():
