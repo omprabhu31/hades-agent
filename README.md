@@ -4,7 +4,7 @@ An agent that learns to play [Hades](https://www.supergiantgames.com/games/hades
 
 This is a hobby project. It is not affiliated with or endorsed by Supergiant Games, and it needs your own copy of the game.
 
-## Status (13 December 2026)
+## Status (14 December 2026)
 
 **The agent clears Tartarus regularly and has now beaten all three Furies (Megaera, Alecto and Tisiphone). It has reached the Asphodel mini-boss, but has not yet got past Asphodel.** It plays full escape attempts on its own: it fights, picks boons and hammers, clicks through dialogue, collects rewards, buys from Charon's shop, chooses doors, and between attempts walks through the House of Hades to buy Mirror of Night upgrades, give gifts and equip keepsakes.
 
@@ -18,35 +18,38 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Permanent upgrades: Mirror of Night, Nectar gifts, keepsakes | Done |
 | Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
-| Clear Tartarus, beat Megaera | Done (2 of 2 in the latest session) |
-| Beat Alecto and Tisiphone (the other Furies) | Done (latest session: Alecto 1 of 2, Tisiphone 2 of 3) |
+| Clear Tartarus, beat Megaera | Done (3 of 3 in the latest session) |
+| Beat Alecto and Tisiphone (the other Furies) | Done (latest session: Alecto 0 of 2, Tisiphone 1 of 1) |
 | Clear Asphodel, Elysium and the Styx | Not yet (deepest: the Asphodel mini-boss, depth 20) |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet |
 | Beat Hades at Heat 0 | Not yet |
 
-### Latest results (live session, 12 December 2026)
+### Latest results (live session, 13 December 2026)
 
-Hand-written policy, normal game speed, Heat 0, no God Mode, one batch of about two hours. Counts are rooms as the batch logs them.
+Hand-written policy, normal game speed, Heat 0, no God Mode, one batch of 100 minutes. Counts are rooms as the batch logs them.
 
 | Rooms | Cleared | Deaths | Fury fights won | Deepest |
 |---|---|---|---|---|
-| 116 | 106 (91%) | 10 | 5 of 7 (Megaera 2 of 2, Alecto 1 of 2, Tisiphone 2 of 3) | depth 19 |
+| 97 | 90 (93%) | 7 | 4 of 6 (Megaera 3 of 3, Alecto 0 of 2, Tisiphone 1 of 1) | depth 19 |
 
-The lost Tisiphone fight ended with her 19 HP from death, after a slow fight with a weak boon build in which she fired many rings of slow orbs.
+The one Tisiphone fight was won on 7 HP; her ring of orbs did 8 of the 100 damage taken. Alecto is now the hardest Fury: 2 wins in her last 10 fights. An offline analysis found her homing saw causes about half her damage and her rage bolts about a quarter.
 
 Recent fixes, each checked offline against recorded fights and reviewed by two other agents:
 
 - **Tisiphone's whip**: the agent steps off the line of her drawn whip charge. Whip damage in her fights fell from about 120-130 per fight (7 December) to 8 in the one fight on 12 December.
 - **Fury lightning**: the agent walks or dashes out of drawn lightning circles. Lightning damage across the Fury fights fell from 825 to 24 between the 7 and 12 December sessions.
 - **Stuck at an edge**: when the agent cannot match the hero's position to the room map, it no longer keeps pressing into a wall it has already failed to move through. Edge-stall damage in Tisiphone fights fell from 20 to 10 or less.
-- **Tisiphone's ring of orbs**: the agent's model of the orbs now turns the way the game data says, covers the gaps between orbs far from her and allows for orbs that arrive slightly late. Together these cut recorded ring hits the model called safe from 51 to 10 of 66. Not yet tested in the game.
+- **Tisiphone's ring of orbs**: the agent's model of the orbs now turns the way the game data says, covers the gaps between orbs far from her and allows for orbs that arrive slightly late. Together these cut recorded ring hits the model called safe from 51 to 10 of 66.
+- **Alecto's rage bolts**: during her rage build the agent works out where her ten bolt lines will run from her drawn position and facing, and moves into a gap between them instead of standing on one. In replays of recorded fights, volleys landing on the hero fell from 91 to 23 of 210. Not yet tested in the game.
+- **Reward hacking**: three agents audited the learning code for ways a learned policy could raise its reward without playing better. Fixed: a charmed or despawned enemy no longer counts as a kill, healing and Death Defiance can no longer hide damage taken, enemy healing no longer pays twice, a room clear must be confirmed by the game, and PPO learns from the actions it actually chose. The audit also found that the mod passes positions of enemies that are off screen; that is not fixed yet.
 
 ### What is being worked on next
 
-1. **Tisiphone's ring**: a live check of the new orb model, then attacking more while a ring is in flight.
-2. **Fury whip follow-ups**: dodging the second whip lash when its pose is on screen only briefly.
-3. **Asphodel**: its enemies, lava and mini-bosses.
-4. **Retrain the learned policies** on games from the improved hand-written policy, then compare them live.
+1. **Live checks**: Alecto's rage-bolt gaps, and more Tisiphone fights for the new orb model.
+2. **Off-screen enemies**: pass the policy only enemies inside the camera view (the game has no direct query for it, so this needs a calibrated camera box).
+3. **Alecto's homing saw**: about half her damage, and not visible once thrown.
+4. **Asphodel**: its enemies, lava and mini-bosses.
+5. **Retrain the learned policies** on games from the improved hand-written policy with the fixed reward, then compare them live.
 
 ## Scope
 
@@ -79,7 +82,7 @@ agent/runs.py  per-run records: parameters, code snapshot, metrics, screen-recor
 - shop items, their prices and the "use" prompt, as drawn;
 - attack warnings that are drawn on the floor, such as Megaera's lightning.
 
-Exact enemy health, unrevealed rewards and similar hidden values are used only to compute rewards and metrics, never as policy input. This is tested.
+Exact enemy health, unrevealed rewards and similar hidden values are used only to compute rewards and metrics, never as policy input. This is tested. One known gap: enemies outside the camera view are still passed with their positions (see next steps).
 
 **Game speed.** Training runs use a faster game speed: 3.0 gives about 2.3x real time. Evaluations always run at 1.0.
 

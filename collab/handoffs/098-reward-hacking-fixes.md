@@ -1,5 +1,5 @@
 # 098: Close the reward-hacking holes found in the 2026-12-14 audit
-Status: OPEN
+Status: DONE (merged 2026-12-14 as 3216995; finding 7, off-screen enemies, still open)
 Owner: Codex
 
 ## Goal
@@ -73,3 +73,9 @@ Implemented on `fix/098-reward-hacking`. Finding 7 remains open pending a verifi
 - Copied the updated regression tests to a temporary `git archive a5b1ba3` directory. The selected reward, visibility-ledger, watchdog, PPO and report cases produced 22 failures against the original source. The full branch suite includes those cases.
 - `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed. Lupa's Lua 5.2 `load` compiled `mod/AgentBridge.lua`.
 - Replayed `live071b`, `live072`, `live073` and `live074` extracts with matching `runs/*/inputs.jsonl` frame/time pairs where needed. Compared the current heuristic with and without enemy `phase` using `offline_meg_replay`, `offline_tisiphone_replay` and `offline_alecto_rage_replay`. Megaera changed 0 of 2,405 beam and 0 of 1,912 lunge decisions. Tisiphone changed 0 of 12,407. Alecto changed 0 of 7,070 open-loop and 0 of 859 closed-loop decisions. The extracts contained zero exact boss-phase rows, so this comparison verifies replay parity on the captures only. The viewport comparison remains open.
+
+### Review rounds (lead)
+- Round 1 (8c4814a): Antigravity REQUEST CHANGES (P1 a charmed enemy killed while still charmed was not recorded, because Kill runs before CharmClear; P3 EpisodeMetrics across an interruption retry, left open as interrupted episodes are excluded). Grok REQUEST CHANGES (P1 an ending seen before the next input was sent was masked out of the PPO update). Both agree no viewport query exists for finding 7.
+- Round 2 (lead, aa299e9, b90781d): count charmed kills; credit unsent endings. Antigravity P1: folding into the last stored reward double-counted with an open cut. Grok P1: with that guard, an ending inside an open gap was dropped.
+- Round 3 (lead, fa79369): if the episode ends inside an excluded gap, the cut at the gap holds the gap's discounted return plus the terminal or step-limit bootstrap; nothing is folded into stored rewards. Grok and Antigravity APPROVE, no findings.
+- Main after merge: 1,620 passed / 10 skipped / 1 xfailed; pyflakes and diff check clean.
