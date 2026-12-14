@@ -30,4 +30,64 @@ Close the two P2 findings from the late Codex review of 100, so that while the s
 - `nice -n 19 conda run -n hades python -m pytest -q tests` (full suite) and `python -m pyflakes scripts agent` clean; `git diff --check` clean.
 
 ## Report
-(owner fills in: changes, verification with commands and results, open issues, disagreements)
+Implemented offline on `fix/105-alecto-saw-followups` from main `0bc1fae`.
+
+- `agent/policy/heuristic.py` ranks ordinary combat walks, including planner walks, through the engaged orbit's existing checks. If no heading passes, it holds the movement and prevents generic stall recovery from substituting a walk. Dodge, wind-up and rage priorities stay in place.
+- The previous heading seeds an unset side. An established side can flip only after the immediately preceding decision was blocked and the current side still fails independently of the current ranged guard. The first trial with the two-decision check alone produced 54 orbit-side flips and 22 reversals of 180 degrees. Letting the ranged guard veto individual walks without steering the orbit side brought both measures below main.
+- The Context's cast note describes round 3 before the lead's round 3b change. This patch preserves the merged round 3b rule: when the orbit substitutes a walk, it uses IDLE to keep the cast from rooting the hero.
+- `tests/test_alecto.py` covers ordinary and planner walk takeover, side seeding and retention, a skipped orbit decision between blocks, and the temporary ranged guard. The replay documentation now describes saw/passthrough tags for either baseline.
+
+### Closed-loop saw replay
+
+Nine fights from live071 to live074, 37 windows and 1,327 decisions per policy.
+
+| Measure | Main | Fix |
+| --- | ---: | ---: |
+| Radial reversals | 329 | 286 |
+| A->B->A flips, all | 101 | 76 |
+| A->B->A flips, 45 / 90 / 135 degrees | 25 / 29 / 31 | 27 / 24 / 14 |
+| A->B->A flips, 180 degrees | 16 | 11 |
+| Saw/passthrough 180-degree flips | 9 | 1 |
+| Heading changes among moving steps | 503 | 424 |
+| Orbit-side flips | 46 | 26 |
+| Entries into 240 | 21 | 10 |
+| Mean distance to her | 388 | 395 |
+| Attack presses | 2 | 2 |
+| Cast presses | 49 | 48 |
+| Idle within 240 | 2 | 2 |
+| Swing within 240 | 1 | 0 |
+
+### Open-loop saw replay
+
+7,070 decisions. The policy sees the recorded hero positions in both runs.
+
+| Measure | Main, stalls off | Fix, stalls off | Main, stalls on | Fix, stalls on |
+| --- | ---: | ---: | ---: | ---: |
+| Decisions changed vs main, all / in window | 0 / 0 | 97 / 92 | 0 / 0 | 119 / 85 |
+| Idle within 240 in window | 6 | 7 | 10 | 11 |
+| Swing within 240 in window | 4 | 5 | 2 | 1 |
+| Idle anywhere in window | 94 | 128 | 236 | 263 |
+| Idle or swing within 240 while saw alive by ledger | 154 | 156 | 143 | 143 |
+| Attack presses | 415 | 416 | 413 | 412 |
+
+Rage replay: projected arrivals within 45 units stayed at 65 open loop and 23 closed loop out of 210 volleys. Stand-stills in holds stayed at 767 open loop and 493 closed loop, with zero changed decisions in the holds. Cross-Fury replay: Megaera 0 of 9,245 decisions changed, Tisiphone 0 of 11,953.
+
+### Verification
+
+`REPO` was the main checkout. Copied the nine fight extracts to `runtime/105/live074` and saved the main policy with `git show 0bc1fae:agent/policy/heuristic.py`. Ran each Python command below under `nice -n 19 /opt/miniconda3/bin/conda run -n hades`, sequentially, with `PYTHONPATH=.:tests` and `HADES_TEST_RUNTIME="$REPO/runtime"`.
+
+```sh
+python -B tests/offline_alecto_saw_replay.py runtime/105/heuristic_main.py "$REPO" runtime/105/live074
+python -B tests/offline_alecto_rage_replay.py runtime/105/heuristic_main.py runtime/105/heuristic_main.py "$REPO" runtime/105/live074 runtime/105/rage_trace.jsonl
+python -B tests/offline_tisiphone_replay.py runtime/105/heuristic_main.py "$REPO"
+python -m pytest -q tests/test_alecto.py
+python -m pytest -q tests
+python -m pyflakes scripts agent tests/test_alecto.py tests/offline_alecto_saw_replay.py
+git diff --check
+```
+
+All replays completed. Alecto tests passed (51). Full suite passed (1,655 passed, 16 skipped). Pyflakes and diff checks were clean. To check the regressions on main, loaded the saved main heuristic with `offline_tisiphone_replay.load_policy`, assigned it to `agent.policy.HeuristicPolicy` before test collection, and ran `pytest -q tests/test_alecto.py -k 'engaged_saw_orbit or seeds_an_unset or intervening_reflex or only_the_ranged_guard'`. All five selected cases failed at their behavioural assertions on main. Logs are under `runtime/105/` (git-ignored).
+
+### Open
+
+The replay projects movement with recorded boss and hazards. It cannot measure saw hits avoided, collision outcomes or live attack uptime. Open-loop idle decisions increased as blocked orbit walks held their position.

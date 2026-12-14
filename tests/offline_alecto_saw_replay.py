@@ -44,7 +44,7 @@ the first and the second differs, by the angle between A and B (45 to 180
 degrees). "saw/passthrough 180 flips": 180-degree flips in which the
 middle step came from the saw walk and an end step did not, or the other
 way round (the decision is tagged by whether `_alecto_saw_walk` changed
-the action; main has no saw walk, so every step is a passthrough there).
+the action; a baseline without a saw walk tags every step as passthrough).
 "orbit-side flips": the recorded orbit side changing to the other side.
 
 Scoring only: the info ledger. A saw is "alive by ledger" for its 12 s

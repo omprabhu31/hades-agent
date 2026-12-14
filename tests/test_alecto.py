@@ -546,18 +546,21 @@ def test_saw_walk_avoids_a_180_degree_turn_against_the_last_move():
     assert move and move not in (best, reverse(best))
 
 
-def test_saw_walk_outside_the_ring_follows_the_side_already_walked():
-    # 100 round 2 (b): outside the ring a hold became a walk on the recorded
-    # side, against the way the hero was already moving.
+def test_saw_walk_seeds_an_unset_side_but_keeps_an_established_side():
+    # The previous heading seeds the orbit on entry. Once recorded, the
+    # side is kept even if a reflex has moved against it outside the ring.
     boss = (5000, 4000, 0)
     hero = bearing_point(boss, 450)
     policy, obs, targets = saw_policy(hero, boss)
-    policy._alecto_saw_side = -1
-    # Heading 3 or 7 is tangential here; take the one with positive sense.
-    sense = {move: combat_direction(move - 1)[1] for move in range(1, len(MOVEMENTS))}
-    policy._previous_move = max(sense, key=sense.get)
-    move = policy._alecto_saw_walk((0, IDLE, 0), obs, hero[:2], targets, [])[0]
-    assert move and combat_direction(move - 1)[1] > 0 and policy._alecto_saw_side == 1
+    policy._alecto_saw_side = 0
+    policy._previous_move = min(range(1, len(MOVEMENTS)), key=lambda move: combat_direction(move - 1)[1])
+    action = (0, IDLE, 0)
+    move, _, _ = policy._alecto_saw_walk(action, obs, hero[:2], targets, [])
+    assert move and combat_direction(move - 1)[1] < 0 and policy._alecto_saw_side == -1
+
+    policy._previous_move = reverse(policy._previous_move)
+    move, _, _ = policy._alecto_saw_walk(action, obs, hero[:2], targets, [])
+    assert move and combat_direction(move - 1)[1] < 0 and policy._alecto_saw_side == -1
 
 
 def test_saw_walk_has_no_inward_cliff_just_outside_the_orbit():
@@ -602,10 +605,10 @@ def test_saw_side_flips_only_after_two_blocked_decisions():
     rx, ry = 1.0, 0.0
     other = [move for move in range(1, len(MOVEMENTS))
              if (-ry * combat_direction(move - 1)[0] + rx * combat_direction(move - 1)[1]) < 0]
-    policy._ranged_walk_check = lambda move: move in other
+    policy._walk_clears_walls = lambda obs, position, move, reach: move in other
     assert policy._alecto_saw_walk((0, IDLE, 0), obs, hero[:2], targets, []) == (0, IDLE, 0)
     assert policy._alecto_saw_side == 1
-    policy._game_now += policy._decision_seconds
+    policy._observe_frame(obs)
     move = policy._alecto_saw_walk((0, IDLE, 0), obs, hero[:2], targets, [])[0]
     assert move in other and policy._alecto_saw_side == -1
 
@@ -641,3 +644,65 @@ def test_saw_walk_drops_a_cast_so_the_hero_keeps_moving(planted):
     policy.reflex_movement = False
     move, button, aim = policy._alecto_saw_walk(action, obs, hero[:2], targets, [], takeover=True)
     assert move and move != inward and button == IDLE and aim == 4
+
+
+@pytest.mark.parametrize("planned", [False, True])
+def test_engaged_saw_orbit_ranks_combat_walks(planned):
+    boss = (5000, 4000, 0)
+    hero = bearing_point(boss, 300)
+    policy, obs, targets = saw_policy(hero, boss)
+    policy._alecto_saw_side = 1
+    policy._alecto_saw_engaged = True
+    previous = max(range(1, len(MOVEMENTS)), key=lambda move: combat_direction(move - 1)[1])
+    outward = max(range(1, len(MOVEMENTS)), key=lambda move: radial_unit(hero, boss, move))
+    policy._previous_move = previous
+    policy.reflex_movement = policy._following_approach = planned
+    policy._ranged_walk_check = lambda move: move in (outward, previous)
+
+    action = (outward, IDLE, 0)
+    assert policy._alecto_saw_walk(action, obs, hero[:2], targets, [], takeover=True) == (previous, IDLE, 0)
+
+    policy.reflex_movement = policy._following_approach = planned
+    policy._ranged_walk_check = lambda move: False
+    assert policy._alecto_saw_walk(action, obs, hero[:2], targets, [], takeover=True) == (0, IDLE, 0)
+
+
+def test_saw_side_does_not_flip_over_an_intervening_reflex(monkeypatch):
+    boss = (5000, 4000, 0)
+    hero = bearing_point(boss, 300)
+    policy, obs, targets = saw_policy(hero, boss)
+    policy._alecto_saw_side = 1
+    policy._walk_clears_walls = lambda obs, position, move, reach: combat_direction(move - 1)[1] < -0.1
+    action = (0, IDLE, 0)
+    assert policy._alecto_saw_walk(action, obs, hero[:2], targets, []) == action
+
+    # An early reflex bypasses the orbit, even when no game frames elapse.
+    obs["elapsed_frames"] = 0
+    policy._previous_button = IDLE
+    with monkeypatch.context() as reflex:
+        reflex.setattr(policy, "_choose", lambda *args: (1, DASH, 0))
+        assert tuple(policy.act(obs)) == (1, DASH, 0)
+
+    obs["elapsed_frames"] = 1
+    policy._observe_frame(obs)
+    assert policy._alecto_saw_walk(action, obs, hero[:2], targets, []) == action
+    assert policy._alecto_saw_side == 1
+
+
+def test_saw_side_keeps_its_direction_when_only_the_ranged_guard_blocks_it():
+    boss = (5000, 4000, 0)
+    hero = bearing_point(boss, 300)
+    policy, obs, targets = saw_policy(hero, boss)
+    policy._alecto_saw_side = 1
+    policy._ranged_walk_check = lambda move: combat_direction(move - 1)[1] < -0.1
+    action = (0, IDLE, 0)
+
+    for _ in range(2):
+        policy._observe_frame(obs)
+        assert policy._alecto_saw_walk(action, obs, hero[:2], targets, []) == action
+        assert policy._alecto_saw_side == 1
+
+    policy._observe_frame(obs)
+    policy._ranged_walk_check = None
+    assert policy._alecto_saw_walk(action, obs, hero[:2], targets, [])[0]
+    assert policy._alecto_saw_side == 1
