@@ -99,11 +99,14 @@ class PPOTrainer:
                 rollout.episode_steps += 1
                 if (("applied_action" in info and info["applied_action"] is None)
                         or info.get("watchdog_recovery")):
-                    if rollout.rewards and (terminated or truncated):
+                    if (rollout.rewards and (terminated or truncated)
+                            and len(rollout.rewards) not in rollout.trace_cuts):
                         # An ending seen before the next input was sent (or
                         # during recovery) follows from the last stored
                         # action: credit it there and let the episode's own
                         # terminal or step-limit bootstrap apply (review 098).
+                        # Not across an earlier excluded gap: that trace is
+                        # already cut, and the ending belongs to the gap.
                         rollout.rewards[-1] += reward
                     elif rollout.rewards:
                         # Cut the trace at the first excluded step in a gap.

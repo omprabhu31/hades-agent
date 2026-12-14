@@ -189,6 +189,25 @@ def test_ppo_keeps_the_step_limit_bootstrap_when_the_limit_step_is_masked():
     assert rollout.bootstrap_value == pytest.approx(trainer.policy.value(env.observation))
 
 
+def test_ppo_does_not_credit_an_ending_across_an_open_recovery_gap():
+    class LateEnding(FakeCombat):
+        def step(self, action):
+            obs, _, terminated, truncated, info = super().step(action)
+            index = len(self.actions)
+            info["applied_action"] = action.tolist()
+            if index >= 2:
+                info["watchdog_recovery"] = True
+            return obs, float(index), terminated, truncated, info
+
+    trainer = PPOTrainer(ActorCritic(), PPOConfig(), seed=0)
+    env = LateEnding(steps=3)
+    observation, _ = env.reset()
+    rollout, _ = trainer.collect_episode(env, observation)
+    assert rollout.rewards == [1.0]
+    assert set(rollout.trace_cuts) == {1}
+    assert (rollout.episode_return, rollout.episode_steps) == (6.0, 3)
+
+
 def test_gae_cuts_the_trace_at_a_watchdog_intervention():
     rollout = Rollout(rewards=[1, 10], values=[0, 0], trace_cuts={1: 2})
     advantages, _ = generalised_advantages(rollout, PPOConfig(gamma=0.5, gae_lambda=1))
