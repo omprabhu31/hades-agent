@@ -95,3 +95,33 @@ Ran the same live075 replay with `nice -n 19`, the `hades` interpreter and the s
 The two focused files passed with 275 tests. Running the new cases against `772e628` produced four expected failures for bomber recovery, side approaches with and without cast ammo, and spawn-circle exits. The stationary swing with cooldown zero passed on both versions. `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` completed with 1,566 passed and 86 skipped. `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.
 
 With `HADES_TEST_RUNTIME` pointing to the saved fixtures in the main checkout, the full suite completed with 1,636 passed and 16 skipped.
+
+### Round 3
+
+- The same target can trigger a fresh close retreat after the 0.35-second commitment expires, provided the ordinary spacing conditions still apply. While the commitment is active, backing away can turn Zagreus without interrupting the retreat. A bomber still needs a drawn wind-up.
+- While the recent-lava buffer is active, stall recovery applies it when ranking substitute walks, alongside the existing ranged checks. It can try another sector when its preferred heading leads towards the previous contact. A regression test reproduces a dry heading that passed the mapped terrain check, approached the recent contact and was previously zeroed.
+
+| Retreat rule, with Round 2 lava recovery | Asphodel combat reversals/min | Suppressed retreats | Standing idle within 100 units facing target | Tartarus changed vs main | Fury changed vs main |
+|---|---:|---:|---:|---:|---:|
+| Round 2 latch | 3.02 (73) | 187 | 427 | 0 | 0 |
+| Restart on expiry with a fresh cue | 3.10 (75) | 0 | 365 | 0 | 0 |
+| Wait another 0.40 seconds before accepting a fresh cue | 3.23 (78) | 104 | 405 | 0 | 0 |
+
+The counters use all 8,961 Asphodel combat decisions. A suppression requires the late spacing branch to see a fresh retreat opportunity, including a target under 100 units, facing it and a drawn wind-up for bombers, and then reject it because of the expired timer or cooldown. This replay counted 187 latch suppressions and reproduced the cited frames 6707, 7342 and 7518. The review reported 205. Counting only the review's stated range, facing and wind-up conditions at the spacing branch gave the same 187. Close idle requires zero movement and no button after navigation. There were 270 attack decisions within that facing and distance band for each variant.
+
+The immediate restart cleared every measured suppression and reduced close idle by 62 decisions. It added two reversals relative to the latch and produced three fewer than the cooldown. The timed commitment still prevents switching back towards the target on the next decision merely because the first retreat turned Zagreus.
+
+| Area | Decisions | Reversals/min main → Round 3 | Idle main → Round 3 | Changed decisions | Projected lava entries main → Round 3 |
+|---|---:|---:|---:|---:|---:|
+| Asphodel combat | 8,961 | 16.64 → 3.10 | 29.6% → 34.2% | 1,262 (14.1%) | 165 → 160 |
+| Asphodel mini-boss | 130 | 7.70 → 0.00 | 42.3% → 42.3% | 2 (1.5%) | 0 → 0 |
+| Tartarus combat | 68,875 | 8.02 → 8.02 | 32.0% → 32.0% | 0 | |
+| Fury `A_Boss01` | 7,713 | 14.25 → 14.25 | 33.1% → 33.1% | 0 | |
+| Fury `A_Boss02` | 6,146 | 8.22 → 8.22 | 27.7% → 27.7% | 0 | |
+| Fury `A_Boss03` | 10,104 | 13.76 → 13.76 | 26.1% → 26.1% | 0 | |
+
+Projected lava entries were five higher than Round 2 and five lower than main. All 43 mapped-lava projections still started on mapped lava. Applying the recovery veto to the immediate-restart variant changed zero final replay actions. Its effect is covered by the synthetic regression. The open-loop replay keeps recorded poses, enemies and input feedback fixed. Live route safety, damage and survival remain unverified, and the sample still has no `B_Wrapping01` combat decisions.
+
+From the ignored `runtime/analysis/asphodel/104/` directory, run the replay commands with `nice -n 19` and the `hades` interpreter. `r3/prepare_variants.py <round-2-source>` takes the source at `9eedd45`. Run `r3/replay.py r3/<variant> r3/<variant> B_ A_Combat A_Boss` for `latch`, `immediate` and `cooldown`, followed by `r3/variant_metrics.py latch immediate cooldown`. Run `replay.py <round-3-checkout> r3/final B_ A_Combat A_Boss`, `r3/compare.py` and `r3/recovery_metrics.py` for the final policy. Each full replay evaluated 101,929 decisions.
+
+`/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` passed with 1,568 passed and 86 skipped. With `HADES_TEST_RUNTIME` pointing to the saved fixtures, it passed with 1,638 passed and 16 skipped. Both regression cases failed as expected against the Round 2 policy. `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.

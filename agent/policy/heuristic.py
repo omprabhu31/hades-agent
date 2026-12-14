@@ -1555,7 +1555,14 @@ class HeuristicPolicy:
         splitter_hold = self._splitter_only_guard and not movement and not self.reflex_movement
         if (self._stall_origin is not None and not (splitter_hold or search_hold or self._island_repositioning)
                 and self._spawn_walks is None):
-            movement, button = self._recover_movement(raw_obs, position, movement, button, aim, check_walk)
+            recovery_walk = check_walk
+            if contact_active:
+                # Rank only walks that clear the recent contact. Dashes use
+                # their own landing checks inside recovery.
+                recovery_walk = lambda move: (
+                    (check_walk is None or check_walk(move)) and self._lava_contact_clear(raw_obs, position, move)
+                )
+            movement, button = self._recover_movement(raw_obs, position, movement, button, aim, recovery_walk)
             self.reflex_movement = True  # keep the vetted recovery heading through the wrappers
         if self._spawn_walks is not None:
             if contact_active:
@@ -4518,12 +4525,14 @@ class HeuristicPolicy:
         if asphodel:
             # Once backing away, the movement itself turns Zagreus. Finish
             # the short retreat without using facing to decide whether to stop.
+            # After it expires, require the usual cues to start another.
             if threat == "bomber" and not target[3].get("windup"):
                 retreat = False
                 self._close_retreat = None
             elif (self._close_retreat is not None and self._close_retreat[0] == turn_key
-                  and distance < config.preferred_min):
-                retreat = self._game_now < self._close_retreat[1]
+                  and distance < config.preferred_min
+                  and self._game_now < self._close_retreat[1]):
+                retreat = True
             else:
                 self._close_retreat = (turn_key, self._game_now + _CLOSE_RETREAT_SECONDS) if retreat else None
         if retreat:

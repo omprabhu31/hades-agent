@@ -160,6 +160,31 @@ def test_asphodel_retreat_continues_when_walking_turns_the_hero():
     np.testing.assert_array_equal(policy.act(obs), [0, ATTACK, 0])
 
 
+def test_asphodel_close_retreat_can_restart_when_the_same_target_is_still_close():
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = scene((70, 0))
+    obs["room"] = {"name": "B_Combat01", "depth": 18, "combat": True}
+    obs["enemies"][0].update(id=1, name="BloodlessNaked")
+
+    # The target stays close. After starting the retreat, backing away
+    # changes Zagreus's facing for the rest of the commitment.
+    np.testing.assert_array_equal(policy.act(obs), [5, ATTACK, 0])
+    obs["hero"]["angle"] = 180
+    for _ in range(3):
+        np.testing.assert_array_equal(policy.act(obs), [5, IDLE, 0])
+
+    # The usual facing cue can start a fresh commitment as soon as the old
+    # one expires, even though the enemy never left the close band.
+    obs["hero"]["angle"] = 0
+    np.testing.assert_array_equal(policy.act(obs), [5, IDLE, 0])
+    obs["hero"]["angle"] = 180
+    for _ in range(3):
+        assert policy.act(obs)[0] == 5
+
+    # Without the facing cue, the next expiry allows an aimed swing.
+    np.testing.assert_array_equal(policy.act(obs), [0, ATTACK, 0])
+
+
 @pytest.mark.parametrize("windup", [False, True])
 def test_asphodel_close_bomber_backstep_needs_a_drawn_windup(windup, monkeypatch):
     policy = HeuristicPolicy(infer_stalls=False)
@@ -2742,6 +2767,28 @@ def test_recent_mapped_lava_contact_deflects_side_approach_and_keeps_cast(monkey
     # The same motion is available again after the short contact window.
     moves = [policy.act(dry_obs)[0] for _ in range(12)]
     assert moves[-1] == 1
+
+
+def test_stall_recovery_tries_another_heading_clear_of_recent_lava(monkeypatch):
+    obs = _asphodel_lava_scene(monkeypatch, scene((400, -22)), [(105, 210, 115, 250)])
+    obs["room"]["name"] = "B_Combat01"
+    policy = HeuristicPolicy()
+    obs["hero"].update(x=112, y=212)
+    policy.act(obs)
+    assert policy._leaving_lava
+
+    obs["hero"].update(x=100, y=160)
+    # Reproduce a stalled pose whose previously chosen escape heads east,
+    # over dry terrain but towards the recent contact.
+    policy._stall_origin = (100, 160)
+    policy._previous_position = policy._stall_origin
+    policy._escape_heading = 1
+    move, button, aim = policy.act(obs)
+
+    assert not policy.movement_allowed(1)
+    assert (button, aim) == (IDLE, 0)
+    assert move not in (0, 1) and policy.movement_allowed(move)
+    assert move == policy._escape_heading and policy.approach_pulse
 
 
 def test_lava_escape_rechecks_shortest_bank_across_a_tile_seam(monkeypatch):
