@@ -352,7 +352,7 @@ def test_moving_enemy_keeps_valid_route_and_preserves_stall_retry(monkeypatch):
     calls = []
     legs = [planner.Leg((175, -225)), planner.Leg((525, -150)), planner.Leg((725, -50))]
 
-    def search(*args):
+    def search(*args, **_options):
         calls.append(args)
         yield legs
 
@@ -664,9 +664,9 @@ def test_budget_exhaustion_resumes_search_out_of_u_pocket(monkeypatch):
     original = getattr(grid, "combat_search", None)
     calls = []
 
-    def counted(*args):
+    def counted(*args, **kwargs):
         calls.append(args)
-        return original(*args)
+        return original(*args, **kwargs)
 
     monkeypatch.setattr(grid, "combat_search", counted, raising=False)
     monkeypatch.setattr(navigation, "COMBAT_PLAN_EXPANSIONS", 32, raising=False)
@@ -725,7 +725,7 @@ def test_short_interrupt_keeps_pending_work_and_hold_budget(monkeypatch):
     grid, obs = pocket(monkeypatch)
     calls = []
 
-    def pending(*args):
+    def pending(*args, **_options):
         calls.append(args)
         while True:
             yield planner.SEARCH_PENDING
@@ -771,7 +771,7 @@ def test_pending_reverse_search_survives_fallback_cell_crossings(monkeypatch):
     calls = []
     updates = []
 
-    def pending(start, goal, *args, reverse=False):
+    def pending(start, goal, *args, reverse=False, **_options):
         calls.append((start, reverse))
         while True:
             updates.append((yield planner.SEARCH_PENDING))
@@ -853,7 +853,7 @@ def test_trap_jitter_bounds_holds_and_preserves_unaffected_search(monkeypatch, t
     ])
     calls = []
 
-    def pending(*args):
+    def pending(*args, **_options):
         calls.append(args)
         while True:
             yield planner.SEARCH_PENDING
@@ -876,7 +876,7 @@ def test_exhausted_search_does_not_poison_another_position_in_same_cell(monkeypa
     ])
     calls = []
 
-    def search(start, goal, *args):
+    def search(start, goal, *args, **_options):
         calls.append((start, goal))
         if start == (0, 0) and goal == (321, 0):
             yield planner.SEARCH_PENDING

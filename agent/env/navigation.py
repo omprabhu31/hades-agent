@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Generator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 
 import numpy as np
@@ -405,6 +405,13 @@ class _PendingCombatSearch:
     search: Generator
     reverse: bool
     handover_slices: int | None = None
+    # Set once the padded search has failed and the room-wide one runs.
+    widened: list = field(default_factory=list)
+    # Every zone the search started with. The context crops zones to the
+    # padded box; a room-wide search restarts when a hazard appears anywhere
+    # that matches none of these (moving lanes within the match distance
+    # do not restart it, and zones_clear still checks every step).
+    zones: tuple = ()
 
 
 class CombatApproach:
@@ -751,11 +758,19 @@ class CombatApproach:
                 return (grid.terrain_step_clear(start, point)
                         and grid.zones_clear(start, point, zones, escape=True, tight=True))
 
-            reverse = bool(not grid.lava_ids and pending and (
-                pending.reverse or (start_cell != root_cell and not can_join(origin))))
+            if pending is not None and pending.widened:
+                # A room-wide search keeps its direction until it ends: a
+                # forward one must not restart as a padded reverse search and
+                # its holds (handoff 106), and a reverse one must resume rather
+                # than restart forward (Grok review of 252dd00).
+                reverse = pending.reverse
+            else:
+                reverse = bool(not grid.lava_ids and pending and (
+                    pending.reverse or (start_cell != root_cell and not can_join(origin))))
             destination = pending.failure_key[1] if pending else goal
             search_context = reach, planner.search_zones(root_cell, planner.cell_at(*destination), reach, zones)
             restart = (pending is None or pending.context != search_context or pending.reverse != reverse
+                       or (pending.widened and any(not _zone_present(zone, pending.zones) for zone in zones))
                        or (island and not escalating and math.dist(destination, goal) >= ISLAND_RETRY_DISTANCE)
                        or max(abs(a - b) for a, b in zip(start_cell, root_cell)) >= planner.SEARCH_PAD)
             if (island and not escalating and self._island_search_slices >= MAX_VISIT_ISLAND_SEARCH_SLICES
@@ -786,9 +801,15 @@ class CombatApproach:
                 if escalating:
                     budget = ISLAND_ESCALATION_EXPANSIONS
                     options["split_crossing"] = True
+                widened = []
+                if not island:
+                    options["on_widen"] = lambda: widened.append(True)
+                    # Bosses roam the arena and come to the hero: a room-wide
+                    # detour after one is not worth it (handoff 106).
+                    options["widen"] = not enemy.get("boss")
                 search = grid.combat_search(start, goal, reach, zones, budget, **options)
                 pending = self._pending_plans[plan_key] = _PendingCombatSearch(
-                    search_context, failure_key, search, reverse)
+                    search_context, failure_key, search, reverse, widened=widened, zones=zones)
                 legs = next(search)
             else:
                 if pending.handover_slices is not None:
@@ -836,7 +857,9 @@ class CombatApproach:
                         legs = None  # defer this target just as for an exhausted search
                     else:
                         self._island_pending = True
-                elif self._search_holds < MAX_SEARCH_HOLDS:
+                elif self._search_holds < MAX_SEARCH_HOLDS and not pending.widened:
+                    # The room-wide search (handoff 106) is a long shot: keep
+                    # moving as before it existed until it returns a route.
                     self._search_holds += 1
                 else:
                     return None
