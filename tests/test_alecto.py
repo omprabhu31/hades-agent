@@ -630,8 +630,9 @@ def test_saw_walk_keeps_the_unknown_terrain_marker_of_a_ranged_walk():
 
 
 @pytest.mark.parametrize("planted", [False, True])
-def test_saw_walk_keeps_a_cast(planted):
-    # Antigravity, 100 round 2: the takeover dropped the chooser's cast.
+def test_saw_walk_drops_a_cast_so_the_hero_keeps_moving(planted):
+    # Antigravity, 100 round 3: a cast roots the hero (RangedWeapon
+    # RootOwnerWhileFiring), so the walk replaces it while a saw may be alive.
     boss = (5000, 4000, 0)
     hero = bearing_point(boss, 300)
     policy, obs, targets = saw_policy(hero, boss)
@@ -639,4 +640,4 @@ def test_saw_walk_keeps_a_cast(planted):
     action = (0 if planted else inward, CAST, 4)
     policy.reflex_movement = False
     move, button, aim = policy._alecto_saw_walk(action, obs, hero[:2], targets, [], takeover=True)
-    assert move and move != inward and button == CAST and aim == 4
+    assert move and move != inward and button == IDLE and aim == 4

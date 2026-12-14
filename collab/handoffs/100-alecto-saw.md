@@ -252,3 +252,6 @@ git diff --check   # clean
 - Orbit-side flips are unchanged (46). They follow two consecutive blocked decisions, mostly from the ranged guard or walls (diagnostic on an intermediate variant, not on the final code).
 - Cast presses rise (34 main, 130 round 3) because the cast is kept while walking. If casting while orbiting proves wasteful live, restrict takeover to IDLE approaches instead.
 - The closed loop still has no walls, her reaction or the saw itself. Live smoothness, uptime and saw hits are unverified until a live fight. The full suite was not run (live session); only `tests/test_alecto.py`.
+
+### Round 3b (lead)
+- Antigravity r3 P1: a cast roots the hero (RangedWeapon: RootOwnerWhileFiring, BlockMoveInput, CancelMovement, RangedDisable in PlayerWeapons.sjson; live071-074 moving casts median 2 units/s on the following step). The Round 3 claim that a cast does not root is wrong. The saw walk now always returns IDLE, so a cast the chooser wanted is dropped while a saw may be alive. tests/test_alecto.py 47 passed.

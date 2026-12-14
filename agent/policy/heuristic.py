@@ -4013,7 +4013,13 @@ class HeuristicPolicy:
                 self._spawn_walks = None
                 self._island_repositioning = False
                 self._following_approach = self.approach_pulse = False
-                return choice, (CAST if button == CAST else IDLE), aim
+                # Never keep a cast here: RangedWeapon roots the hero while
+                # firing (RootOwnerWhileFiring, BlockMoveInput, RangedDisable
+                # in PlayerWeapons.sjson), which stalls the walk under a homing
+                # saw and teaches the stall memory a false wall (Antigravity,
+                # 100 r3; live071-074 moving casts: median 2 units/s on the
+                # following step).
+                return choice, IDLE, aim
         # The side is blocked: hold it for now (Antigravity, 100 r2).
         self._alecto_saw_blocked_at = self._game_now
         return action
