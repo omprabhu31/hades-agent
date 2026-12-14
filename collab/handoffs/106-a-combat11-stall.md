@@ -122,3 +122,38 @@ Claude subagent, branch `fix/106-a-combat11-stall`. Full write-up: `runtime/anal
 **Open issues.**
 - A live A_Combat11 check is still needed.
 - After a genuine padded failure, the room-wide phase runs from its origin. A fresh padded route from the hero's newer pose can therefore come one or two decisions late, as at A_Combat18 74945.
+
+### Round 3 (Grok and Antigravity changes requested on 252dd00)
+
+**P2 (Grok): a widened reverse search restarted forward.**
+- `on_widen` runs before the handover slice, so `pending.widened` was set when the next decision computed `reverse`. Round 2 then forced `reverse` to False while `pending.reverse` stayed True, the mismatch restarted the search, and the room-wide reverse phase never ran.
+- Navigation now keeps `pending.reverse` once a search has widened. A widened forward search still never flips to reverse, and a widened reverse search now resumes.
+- The flip test now runs at budgets 16 and 384, with the hero held still or walking. It asserts `reverse` calls `[False, True]` with no later forward start, and that the reverse search's own legs leave the padded box.
+
+**P2 (Antigravity): reverse room-wide phase started from a stale pose.**
+- `_widen_on_failure` now passes the latest hero pose to `wider(hero)`. A reverse room-wide `_plan` starts from that pose; a forward one still starts from its origin, as round 2 chose.
+- New test: a divider room. The hero walks behind the divider while the padded search exhausts, and the room-wide search joins on its first slice. On 252dd00 it returned `Leg((112.5, 262.5))`, which the hero cannot reach from (280, -40); it now returns a leg he can reach.
+
+**P3 (Antigravity): widening after 0 expansions.**
+- The forward A* and `_combat_route` report `SEARCH_EXHAUSTED` only after at least one expansion. A start inside a hazard buffer whose escape cells are all blocked now ends with `None` at once, without widening.
+- New test: hero at (0, 0) on a SpikeCube trap; `None`, 0 pending slices, no `on_widen`.
+
+**Tests.** `tests/test_combat_room_search.py` now has 18 tests. On an archive of 252dd00, 6 fail (the 4 flip variants, the divider test and the SpikeCube test); all 18 pass on the new code.
+
+**Verification, round 3 code.**
+- A_Combat11 projection (12 frames): identical to round 2 at strides 40, 50, 54, 60 and 65 and with all logged enemies frozen, apart from timing. Stride 54: 12/12 in 49-65 decisions (49-75 with all enemies). Stride 65: 11/12 (352500), as before.
+- Full live075 open-loop replay against main (125,189 decisions):
+  - 2,191 decisions changed by `diff` hunk lines, as round 2 counted (2,183 by exact line comparison; round 2 was 2,308 and 2,303).
+  - By room: A_Combat11 2,019, A_Combat14 136, A_Combat15 25, A_Combat08A 4, A_Combat24 2, and 1 each in A_Combat18, A_Combat13, A_Combat12, A_Combat05 and A_Combat04. 0 in the Fury rooms.
+  - Outside A_Combat11: 172, down from 195.
+  - Against round 2 (by line): A_Combat11 1,018, A_Combat14 34, A_Combat15 22, A_Combat10 4, A_MiniBoss01 1.
+  - Mean decision time 0.60 ms; maximum 187.0 ms, which includes map loading.
+- A_Combat15 frames 303981-304021, traced with `debug_visit.py`: on 252dd00 a reverse search widened at 303981, restarted forward at 303983 and left the hero on the fallback action for 19 decisions. With this round the widened reverse search returns a 4-leg route at 303985. The 3 holds at 304001-304005 belong to a fresh padded search after that route ran out.
+- `tests/offline_tisiphone_replay.py`: 0 changed decisions in A_Boss01 (9,245), A_Boss02 (5,426) and A_Boss03 (11,953).
+- `pytest -q tests`: 1666 passed, 42 skipped, 1 xfailed.
+- `pyflakes scripts agent` and `git diff --check` are clean.
+
+**Open issues.**
+- A live A_Combat11 check is still needed.
+- `wide_routes.py` was not re-run this round.
+- A widened forward search still runs from its origin, so a fresh padded route from a newer pose can come a decision or two late (round 2, A_Combat18 74945).

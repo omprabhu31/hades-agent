@@ -758,12 +758,15 @@ class CombatApproach:
                 return (grid.terrain_step_clear(start, point)
                         and grid.zones_clear(start, point, zones, escape=True, tight=True))
 
-            # A room-wide search continues from its origin. Its legs are
-            # dropped if the hero can no longer join them, and the next search
-            # starts afresh; flipping to a reverse search would restart the
-            # padded phase and its holds (handoff 106).
-            reverse = bool(not grid.lava_ids and pending and not pending.widened and (
-                pending.reverse or (start_cell != root_cell and not can_join(origin))))
+            if pending is not None and pending.widened:
+                # A room-wide search keeps its direction until it ends: a
+                # forward one must not restart as a padded reverse search and
+                # its holds (handoff 106), and a reverse one must resume rather
+                # than restart forward (Grok review of 252dd00).
+                reverse = pending.reverse
+            else:
+                reverse = bool(not grid.lava_ids and pending and (
+                    pending.reverse or (start_cell != root_cell and not can_join(origin))))
             destination = pending.failure_key[1] if pending else goal
             search_context = reach, planner.search_zones(root_cell, planner.cell_at(*destination), reach, zones)
             restart = (pending is None or pending.context != search_context or pending.reverse != reverse

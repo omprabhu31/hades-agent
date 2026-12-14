@@ -258,15 +258,18 @@ def test_widened_search_neither_holds_nor_turns_reverse(monkeypatch):
     assert calls == [False]  # one forward search, never restarted as a reverse one
 
 
-def test_reverse_flip_after_spent_holds_still_reaches_the_room_wide_route(monkeypatch):
+@pytest.mark.parametrize("budget, walking", [(16, False), (16, True), (384, False), (384, True)])
+def test_reverse_flip_after_spent_holds_still_reaches_the_room_wide_route(monkeypatch, budget, walking):
     # Antigravity review of 2c60ea0: with the holds spent, the hero walks
     # while the padded search is pending; once he cannot step back to its
-    # origin the search turns reverse. The reverse search must widen too.
+    # origin the search turns reverse. The reverse search must widen too, and
+    # (Grok review of 252dd00) resume as a reverse search: the room-wide legs
+    # come from it, with no later forward restart, also while he keeps walking.
     grid = planner.RoomGrid({"anchors": {"1": (0, 0)}, "gap_polygons": [],
                              "blocking_polygons": [*ROOM, rectangle(-60, 40, 200, 60)]})
     _, obs = synthetic(monkeypatch)
     monkeypatch.setattr(planner, "load", lambda room: grid)
-    monkeypatch.setattr(navigation, "COMBAT_PLAN_EXPANSIONS", 16)
+    monkeypatch.setattr(navigation, "COMBAT_PLAN_EXPANSIONS", budget)
     reverse = []
     original = grid.combat_search
 
@@ -276,20 +279,64 @@ def test_reverse_flip_after_spent_holds_still_reaches_the_room_wide_route(monkey
 
     monkeypatch.setattr(grid, "combat_search", spy)
     approach = navigation.CombatApproach()
+    approach._failure_context = None
     enemy = obs["enemies"][0]
-    # The padded search outlasts the holds at this budget: the hero walks on.
-    holds = [approach.move(obs, (0.0, 0.0), enemy, 240, False, infer_stalls=False)
-             for _ in range(navigation.MAX_SEARCH_HOLDS + 1)]
-    assert holds == [0] * navigation.MAX_SEARCH_HOLDS + [None] and not approach._legs
+    # Spend the holds on the padded forward search (or a quick first one).
+    approach.move(obs, (0.0, 0.0), enemy, 240, False, infer_stalls=False)
+    approach._search_holds = navigation.MAX_SEARCH_HOLDS
+    approach._legs = ()
+    hero = (0.0, 120.0)
     for decision in range(2000):
-        approach.move(obs, (0.0, 120.0), enemy, 240, False, infer_stalls=False)
+        approach.move(obs, hero, enemy, 240, False, infer_stalls=False)
         if approach._legs:
             break
+        if walking:
+            hero = (max(hero[0] - 3, -50.0), hero[1])  # the fallback walk west under the divider
     else:
         pytest.fail("no room-wide route after the reverse flip")
-    assert reverse[:2] == [False, True]
-    box = grid._search_box(planner.cell_at(0, 120), planner.cell_at(*ENEMY))
+    assert reverse == [False, True], reverse
+    box = grid._search_box(planner.cell_at(*hero), planner.cell_at(*ENEMY))
     assert max(planner.cell_at(*leg.point)[0] for leg in approach._legs) > box[1]
+
+
+def test_reverse_room_search_joins_the_pose_it_widened_at(monkeypatch):
+    # Antigravity review of 252dd00: the room-wide phase started from the
+    # stale origin, so its legs joined (0, 0) on the far side of a divider
+    # from the hero and were dropped. It must join from the pose sent when it
+    # widened.
+    divider = rectangle(140, -250, 160, 200)
+    grid = planner.RoomGrid({"anchors": {"1": (0, 0)}, "gap_polygons": [],
+                             "blocking_polygons": [*ROOM, divider]})
+    widened = []
+    # An unbounded slice joins on the room-wide search's first slice, before
+    # any later pose could be sent to it.
+    search = grid.combat_search((0.0, 0.0), ENEMY, 190.0, (), math.inf, reverse=True,
+                                on_widen=lambda: widened.append(True))
+    hero = (0.0, 0.0)
+    legs = next(search)
+    slices = 0
+    while legs is planner.SEARCH_PENDING:
+        if widened:
+            hero = (280.0, -40.0)  # walked round the divider meanwhile
+        legs = search.send(hero)
+        slices += 1
+    assert widened and legs and slices == 1
+    assert not grid.terrain_step_clear((0.0, 0.0), hero)
+    assert grid.terrain_step_clear(hero, legs[0].point), legs[0]
+
+
+def test_a_start_with_no_free_entry_does_not_widen(monkeypatch):
+    # Antigravity review of 252dd00: a hero inside a SpikeCube buffer, whose
+    # 7x7 escape cells are all inside it too, never runs the A*. That is not
+    # an exhaustion and must not start a room-wide search.
+    grid, obs = synthetic(monkeypatch)
+    obs["traps"] = [{"id": 9, "name": "SpikeCube", "x": 0.0, "y": 0.0}]
+    zones, _ = planner.combat_zones(obs)
+    assert (0.0, 0.0, planner.SPIKE_CUBE_RADIUS) in zones
+    widened = []
+    legs, slices = run_search(grid.combat_search((0.0, 0.0), ENEMY, 190.0, tuple(zones), COMBAT_PLAN_EXPANSIONS,
+                                                 on_widen=lambda: widened.append(True)))
+    assert legs is None and slices == 0 and not widened
 
 
 def test_widened_search_restarts_for_a_new_hazard_outside_the_box(monkeypatch):

@@ -853,9 +853,11 @@ class RoomGrid:
             # The room-wide phase keeps the padded search's direction. Rooting
             # it at the target to follow the walking hero gave poorer routes:
             # the A_Combat11 projection took 59-226 decisions instead of 49-65.
-            return self._widen_on_failure(dry, lambda: self._plan(
-                start, target, radius, zones, narrow=bool(zones), reverse=reverse, room_box=True, **options),
-                on_widen)
+            # A reverse search joins from the hero's latest pose; it may have
+            # walked behind a wall since the padded search started (review).
+            return self._widen_on_failure(dry, lambda hero: self._plan(
+                hero if reverse and hero is not None else start, target, radius, zones,
+                narrow=bool(zones), reverse=reverse, room_box=True, **options), on_widen)
         dry = self._plan(start, target, radius, zones, narrow=bool(zones), reverse=reverse, **options)
         if not self.lava_ids or reverse:
             return dry
@@ -883,7 +885,8 @@ class RoomGrid:
         a fresh search from the hero's next pose (Antigravity review of 2c60ea0).
         The pending slice between the searches keeps each decision within one
         expansion budget. The room-wide search stops at ROOM_SEARCH_EXPANSIONS.
-        Hero positions sent to a reverse search are passed on to both.
+        Hero positions sent to a reverse search are passed on to both, and
+        wider(hero) receives the latest one.
         """
         legs = next(search)
         while legs is SEARCH_PENDING:
@@ -894,7 +897,7 @@ class RoomGrid:
         if on_widen is not None:
             on_widen()
         hero = yield SEARCH_PENDING
-        wide = wider()
+        wide = wider(hero)
         legs = next(wide)
         while legs is SEARCH_PENDING:
             hero = yield legs
@@ -1170,7 +1173,9 @@ class RoomGrid:
                     previous[nxt] = cell, dash
                     heappush(queue, (new_rank, new_cost + heuristic(nxt), new_cost, nxt))
         else:
-            yield SEARCH_EXHAUSTED if report_exhausted else None
+            # With no entry at all (a start in a hazard buffer whose escape
+            # cells are all blocked) the A* never ran: not an exhaustion.
+            yield SEARCH_EXHAUSTED if report_exhausted and expansions else None
             return
 
         goal = centre(cell)
@@ -1276,7 +1281,7 @@ class RoomGrid:
             if joined is not None:
                 break
             if not queue:
-                yield SEARCH_EXHAUSTED if report_exhausted else None
+                yield SEARCH_EXHAUSTED if report_exhausted and expansions else None
                 return
             updated = yield SEARCH_PENDING
             if updated is not None:
