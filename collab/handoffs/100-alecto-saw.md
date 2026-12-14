@@ -81,3 +81,73 @@ Results: `tests/test_alecto.py` 30 passed. With main's heuristic swapped in temp
 - Open loop only: the hero never follows the replayed walk, so whether the walk avoids saws, and its effect on damage dealt, is unverified until a live fight. No saw path model exists (dead reckoning was inconclusive in the analysis).
 - Not addressed: 27 saw hits more than 4 s after the pose, dash-cooling hits (14 in the analysis), and the 50 rage-hold idle decisions inside the saw window (097 priority kept; a combined rule needs a saw model).
 - The orbit can alternate with the combat approach (approach to 240, then step out), which keeps the hero moving but may cost more uptime live than the open-loop 7% suggests.
+
+### Round 2
+
+Claude subagent (Opus 5.5), 2026-12-14, same branch, from 5613dae. Fixes the round 1 findings of Codex and Antigravity (both REQUEST CHANGES). Offline only.
+
+Changes in `agent/policy/heuristic.py` (`_alecto_saw_walk`, `_reset_alecto_saw`, `_alecto_threats`), per finding:
+
+1. Inside the orbit a heading must have non-negative radial component (never closes in on her), and its tangential component must match the orbit side before that side is recorded. A pure radial step no longer records a side.
+2. Walls, pits, trap zones and (new) lava are checked over the ranged guard's decision-scaled distance, `max(54, 540 x decision seconds) + 105 - 54` (213 units at 0.3 s), whether or not a ranged zone is active.
+3. Stall memory as in the ranged walks: when `_evade_ranged` noted a ranged cue this decision, the saw walk shares its `_failed_moves`, filtered by `_unknown_terrain_failures` the same way; otherwise it notes stalls under its own cue `("alecto saw", room, depth)`, which drops failures left by an earlier, unrelated walk (a lunge or rage walk whose cue was cleared). The wind-up pass keeps that cue. Headings in `_stall_headings` are skipped, and the walk sets `_ranged_walk`, so `_recover_movement` keeps it instead of an older `_escape_heading`. It also clears the approach and spawn-wait flags, as the ranged evasion does.
+4. Oscillation. Chosen behaviour: during the window the hero keeps one ring round her instead of trading hits. The combat chooser's own walk towards her (not a reflex, not a dash) is taken over within `_ALECTO_SAW_ORBIT + _ALECTO_SAW_BAND` = 380 units; the orbit steps outwards only inside 260 and walks tangentially elsewhere. A first variant took over approaches only inside 320. In the closed-loop replay it dithered round 320 (radial reversals 514, swings of 30-80 units 339). With the 380 hysteresis the closed-loop numbers below hold (30-80 unit swings 228). `runtime/100/trace.py` (scratch, not committed) gave the swing amplitudes.
+5. `_reset_alecto_saw` clears start, side and the saw cue together, on a room or boss change and when the window expires. A fresh pose after the old window expired resets the side before the new start is taken.
+6. The replay now uses the policy's game clock (read from each replayed policy; main and the fix share the clock code, and the script checks they match). Pose starts are the game time of the first decision that drew the pose minus its age. Ledger hits and launches (wall time) map to game time from the last decision before them. Round 1's wall-time window is still reported for reference.
+
+Tests (`tests/test_alecto.py`, 38 passed): eight new. Seven fail on round 1's heuristic (5613dae swapped in temporarily: 7 failed, 31 passed). They cover the inward heading inside the cone, the 0.3 s stride guard, stale failures ignored, own stalls noted (live074 frames), approach takeover inside the ring, side reset on a fresh throw after expiry and on a boss change. The eighth (tangential sense of the recorded side) passes on both and is an invariance check.
+
+`tests/offline_alecto_saw_replay.py`: game-time window, plus a closed-loop pass. From the fix's or main's own state at each of the 37 pose starts, it replays up to 4 s of game time with the hero moved by the policy's actions: a walk moves 540 units/s over the game time to the next decision, a dash 300, and an attack roots. She and the hazards stay as recorded, with no collisions. A route search pending at the checkpoint (a generator, which cannot be copied) restarts in the copy.
+
+#### Replay (071-074, 9 fights, 7,070 decisions)
+
+Open loop, window = 4 s of game time after the pose (1,051 decisions; the round 1 wall-time window had 936):
+
+| Measure | Main | Fix, stalls off | Fix, stalls on (main on) |
+| --- | ---: | ---: | ---: |
+| Decisions changed (all / in window / in wall window) | - | 401 / 394 / 351 | 389 / 368 / 319 |
+| Idle within 240 of her in window | 54 | 5 | 9 (54) |
+| Swing within 240 in window | 29 | 1 | 1 (29) |
+| Idle anywhere in window | 342 | 81 | 210 (406) |
+| Idle or swing within 240, saw alive by ledger | 223 | 150 | 141 (210) |
+| Attack presses, all decisions | 446 | 412 (-34, 7.6%) | 412 |
+| Attack presses in window | 39 | 4 | 4 |
+
+Saw hits: 93 (641 raw), 68 in the game-time window. 71 hits (487 raw) had a changed decision in the game-time second before them with stalls off (68, 466 raw, with stalls on). Last changed decision, main to fix, stalls off: idle to walk 48, attack to walk 8, walk to walk 15. Stalls on: idle to walk 44, attack to walk 8, walk to walk 12, walk to idle 4. Whether those walks avoid the saw is still not measurable (no saw path model).
+
+Closed loop, 37 windows, 1,327 decisions each policy:
+
+| Measure | Main | Fix |
+| --- | ---: | ---: |
+| Idle within 240 | 117 | 2 |
+| Swing within 240 | 35 | 0 |
+| Attack presses | 40 | 4 |
+| Entries into 240 (from at least 240 to under) | 45 | 20 |
+| Radial reversals (distance changes sense by at least 10 units) | 233 | 419 |
+| Mean distance to her | 333 | 385 |
+
+Reversals rise because the fix keeps walking, while main idles (117 idle decisions within 240, with only her motion changing the distance). Most of the fix's reversals are small ring corrections with 8 headings: swings between turning points of under 30 / 30-80 / 80+ units are 57 / 228 / 171 for the fix and 31 / 94 / 145 for main. The approach-and-step-out cycle through 240 that Antigravity described (entries into 240) falls from 45 to 20.
+
+Rage bolts (097 replay, main as both baselines): projected arrivals within 45 units, open loop 64 to **65**, closed loop 23 to 23 (of 210). Stand-still decisions in holds: 767 to 767 (open), 493 to 492 (closed). Changed decisions in holds: 1 (open), 3 (closed). Lightning, lunge, whip and saw step exposure in holds unchanged (open 10/32/29/7, closed 7/20/21/2). The extra open-loop arrival is one volley in 074 fight 1, decision 869 (frame 104688, game time 91.04 s). The rage build pose is first drawn at the next decision (91.14 s), so the policy's hold had not started. The saw walk, 2.1 s into its window, chose heading 2 where main chose 3, and the projection over the volley's four decisions ends in a spoke. Visible information cannot guard a decision taken before the pose is drawn; the lead must decide whether this counts as a rise.
+
+Megaera and Tisiphone (`tests/offline_tisiphone_replay.py`): A_Boss01 0 changed in 9,245 decisions, A_Boss03 0 in 11,953.
+
+#### Commands (round 2)
+
+As round 1, from the worktree under `nice -n 19` and `conda run -n hades`:
+
+```sh
+(cd tests && python -B offline_alecto_saw_replay.py ../runtime/100/heuristic_main.py "$REPO" ../runtime/100/live074)   # saw_replay_round2.txt
+python -B tests/offline_alecto_rage_replay.py runtime/100/heuristic_main.py runtime/100/heuristic_main.py "$REPO" runtime/100/live074 runtime/100/rage_trace.jsonl   # rage_replay_round2.txt
+python -B tests/offline_tisiphone_replay.py runtime/100/heuristic_main.py "$REPO"   # fury_replay_round2.txt
+HADES_TEST_RUNTIME="$REPO/runtime" python -B -m pytest -q -p no:cacheprovider tests/test_alecto.py   # 38 passed
+python -m pyflakes scripts agent tests/test_alecto.py tests/offline_alecto_saw_replay.py   # clean
+git diff --check   # clean
+```
+
+#### Open (round 2)
+
+- The open-loop rage arrival count rose by one (64 to 65), explained above; closed loop unchanged.
+- The full suite was not run (live session). Only `tests/test_alecto.py`.
+- The closed loop does not model walls, her reaction to the hero or the saw itself, so live uptime and hit rates are unverified. Saw hits more than 4 s after the pose, and rage-hold idling inside the window, are still not addressed.
+- The ring costs presses in the window (39 to 4 open loop) by design; overall presses fall 7.6%.

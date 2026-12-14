@@ -378,3 +378,120 @@ def test_rage_hold_keeps_priority_over_the_saw_walk():
     reference = HeuristicPolicy(infer_stalls=False)
     reference.act(frame(hero, boss))
     assert tuple(action) == tuple(reference.act(rage))
+
+
+def saw_policy(hero, boss, *, age=0.5, infer_stalls=False):
+    """A policy inside the saw window at the given positions, and its targets."""
+    policy = HeuristicPolicy(infer_stalls=infer_stalls)
+    policy.act(frame(hero, boss, ("AlectoWhipShotCharge", age)))
+    obs = frame(hero, boss)
+    enemy = obs["enemies"][0]
+    targets = [(math.dist(hero[:2], boss[:2]), 0.0, 0.0, enemy)]
+    return policy, obs, targets
+
+
+def end_distance(hero, boss, move, stride=54.0):
+    dx, dy = combat_direction(move - 1)
+    return math.dist((hero[0] + dx * stride, hero[1] + dy * stride), boss[:2])
+
+
+def test_saw_walk_never_closes_in_inside_the_orbit():
+    # Codex, 100 round 1: at 215 units, with only an inward heading inside
+    # the orbit cone passing the ranged guard, round 1 walked towards her.
+    # At 10 degrees, heading 7 lies inside round 1's cone yet closes in.
+    bearing = math.radians(10)
+    hero, boss = (5000 + 215 * math.cos(bearing), 4000 - 215 * math.sin(bearing), 0), (5000, 4000, 0)
+    policy, obs, targets = saw_policy(hero, boss)
+    inward = [move for move in range(1, len(MOVEMENTS)) if end_distance(hero, boss, move) < 215]
+    assert inward
+    policy._ranged_walk_check = lambda move: move in inward
+    move, button, _ = policy._alecto_saw_walk((0, IDLE, 0), obs, hero[:2], targets, [])
+    assert not move or end_distance(hero, boss, move) > 215
+
+
+def test_saw_walk_records_only_a_side_it_moves_along():
+    hero, boss = (5215, 4000, 0), (5000, 4000, 0)
+    policy, obs, targets = saw_policy(hero, boss)
+    move, _, _ = policy._alecto_saw_walk((0, IDLE, 0), obs, hero[:2], targets, [])
+    dx, dy = combat_direction(move - 1)
+    rx, ry = 1.0, 0.0
+    assert (-ry * dx + rx * dy) * policy._alecto_saw_side > 0
+    assert end_distance(hero, boss, move) > 215
+
+
+def test_saw_walk_guards_the_whole_decision_stride():
+    # Codex, 100 round 1: a 0.3 s decision carries the hero 162 units, so
+    # the walls are checked past that, not over the 105-unit guard step.
+    hero, boss = (5215, 4000, 0), (5000, 4000, 0)
+    policy, obs, targets = saw_policy(hero, boss)
+    policy._decision_seconds = 0.3
+    reaches = []
+    policy._walk_clears_walls = lambda obs, position, move, reach: reaches.append(reach) or True
+    move, _, _ = policy._alecto_saw_walk((0, IDLE, 0), obs, hero[:2], targets, [])
+    assert move and reaches
+    assert min(reaches) >= 540 * 0.3
+
+
+def test_saw_walk_ignores_stale_failures_from_another_walk():
+    # Antigravity, 100 round 1: failures left by an earlier lunge or rage
+    # walk, whose cue was cleared, must not veto the saw walk.
+    hero, boss = (5215, 4000, 0), (5000, 4000, 0)
+    policy, obs, targets = saw_policy(hero, boss)
+    policy._walk_cue = None
+    policy._failed_moves = set(range(1, len(MOVEMENTS)))
+    move, _, _ = policy._alecto_saw_walk((0, IDLE, 0), obs, hero[:2], targets, [])
+    assert move
+    assert policy._ranged_walk and policy.reflex_movement
+
+
+def test_saw_walk_notes_its_own_stalls():
+    # Antigravity, 100 round 1: a saw walk blocked by an unmapped pillar or
+    # her body must not repeat the same heading. live074 frames as above.
+    first, later = saw_sequence((4719.5, 4686.5, 270), (5349.4, 4358.8, 203.9), 0.58,
+                                (4632.9, 4954.9, 174.2), (4419, 4933.1, 212.9), 44)
+    policy = HeuristicPolicy(infer_stalls=True)
+    policy.act(first)
+    blocked = policy.act(later)[0]
+    later["elapsed_frames"] = 6
+    retry = policy.act(later)[0]  # the hero did not move
+    assert blocked and retry and retry != blocked
+    assert blocked in policy._failed_moves
+
+
+def test_saw_window_takes_over_an_approach_inside_the_orbit():
+    # Antigravity, 100 round 1: between 240 and 320 the combat chooser
+    # walked in, then the saw walk stepped out, every other decision.
+    hero, boss = (5280, 4000, 180), (5000, 4000, 0)
+    reference = HeuristicPolicy(infer_stalls=False)
+    approach = reference.act(frame(hero, boss))
+    assert approach[0] and end_distance(hero, boss, approach[0]) < 280
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(frame(hero, boss, ("AlectoWhipShotCharge", 0.3)))
+    later = frame(hero, boss)
+    later["elapsed_frames"] = 2
+    for _ in range(15):  # 1.5 s of 0.1 s decisions, past the departure guard
+        move, button, _ = policy.act(later)
+    assert policy._game_now - policy._alecto_saw_start < 4.0
+    assert move and button == IDLE
+    assert end_distance(hero, boss, move) >= 280
+
+
+def test_saw_side_resets_with_a_fresh_throw_after_expiry():
+    hero, boss = (5215, 4000, 0), (5000, 4000, 0)
+    policy, obs, targets = saw_policy(hero, boss)
+    policy._alecto_saw_side = -1
+    policy._game_now = policy._alecto_saw_start + 5.0
+    pose = frame(hero, boss, ("AlectoWhipShotCharge", 0.1))
+    policy._alecto_threats(pose, [(215.0, 0.0, 0.0, pose["enemies"][0])], hero[:2])
+    assert policy._alecto_saw_side == 0
+    assert policy._alecto_saw_start == pytest.approx(policy._game_now - 0.1)
+
+
+def test_saw_side_resets_with_the_boss():
+    hero, boss = (5215, 4000, 0), (5000, 4000, 0)
+    policy, obs, targets = saw_policy(hero, boss)
+    policy._alecto_saw_side = 1
+    other = frame(hero, boss)
+    other["enemies"][0]["id"] = 1
+    policy._alecto_threats(other, [(215.0, 0.0, 0.0, other["enemies"][0])], hero[:2])
+    assert policy._alecto_saw_start is None and policy._alecto_saw_side == 0
