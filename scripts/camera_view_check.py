@@ -34,37 +34,40 @@ def estimate_view(obs, camera, offset=(0.0, 0.0)):
     position = camera.get("position")
     width, height = camera.get("width", 1920), camera.get("height", 1080)
     zoom = camera.get("zoom")
-    if not camera:
-        if obs.get("room", {}).get("name") not in FURY_ROOMS:
-            return None, "legacy log without a room calibration"
-        centre, zoom, source = hero, 0.9, "legacy Fury hero-centred fixture"
-    elif position in ("lock", "pan"):
-        request = camera[position]
+    request = camera[position] if position in ("lock", "pan") else None
+    if request is not None:
         # The bridge records game time. Duration defaults to the Well's
         # current settling assumption when a script omits it.
         if camera["time"] - request["time"] < request.get("Duration", 0.3):
             return None, "camera transition in progress"
-        targets = camera.get("targets", [])
-        if position == "pan" and not request.get("Retarget"):
-            targets = request.get("points", [])
-        ids = request.get("Ids", [request.get("Id")])
-        if len(ids) != 1 or len(targets) != 1 or targets[0]["id"] != ids[0]:
-            return None, "camera target unresolved or multiple targets"
-        centre = {
-            "x": targets[0]["x"] + request.get("OffsetX", 0),
-            "y": targets[0]["y"] + request.get("OffsetY", 0),
-        }
-        target = "hero" if ids[0] == camera.get("heroId") else "object"
-        source = f"{position} on {target} {ids[0]}"
-    elif position is None and camera.get("trackingPlayer") is True:
-        centre, source = hero, "engine hero tracking"
+    if not camera:
+        if obs.get("room", {}).get("name") not in FURY_ROOMS:
+            return None, "legacy log without a room calibration"
+        centre, zoom, source = hero, 0.9, "legacy Fury hero-centred fixture"
     else:
-        return None, "camera centre unresolved"
+        hero_id = camera.get("heroId")
+        ids = request.get("Ids", [request.get("Id")]) if request is not None else []
+        if camera.get("trackingPlayer") is True:
+            centre, source = hero, "engine hero tracking"
+            if hero_id is None or ids != [hero_id]:
+                request = None
+        elif request is not None:
+            targets = camera.get("targets", [])
+            if len(ids) != 1 or len(targets) != 1 or targets[0]["id"] != ids[0]:
+                return None, "camera target unresolved or multiple targets"
+            centre = targets[0]
+            target = "hero" if ids[0] == hero_id else "object"
+            source = f"{position} on {target} {ids[0]}"
+        else:
+            return None, "camera centre unresolved"
     if zoom is None or zoom <= 0:
         return None, "engine zoom unavailable"
     if centre.get("x") is None or centre.get("y") is None:
         return None, "centre has no world location"
-    return View(source, centre["x"] + offset[0], centre["y"] + offset[1],
+    request = request or {}
+    x = centre["x"] + request.get("OffsetX", 0) + offset[0]
+    y = centre["y"] + request.get("OffsetY", 0) + offset[1]
+    return View(source, x, y,
                 width / (2 * zoom), height / (2 * zoom)), None
 
 
@@ -123,8 +126,10 @@ def check_samples(clip, log, samples, offset, tolerance, centre_offset, labels, 
         result = {"media_s": media_time}
         if frame_dir:
             frame = frame_dir / f"sample_{index:03d}.png"
+            # ffmpeg can exit successfully without producing a frame at EOF.
+            frame.unlink(missing_ok=True)
             subprocess.run(
-                ["ffmpeg", "-v", "error", "-nostdin", "-n", "-threads", "1",
+                ["ffmpeg", "-v", "error", "-nostdin", "-y", "-threads", "1",
                  "-ss", str(media_time), "-i", str(clip["path"]), "-frames:v", "1",
                  "-threads", "1", str(frame)],
                 check=True,
@@ -189,7 +194,11 @@ def main():
         if not clip["path"].is_file():
             raise ValueError(f"clip file missing: {clip['path']}")
         if args.log is None:
-            args.log = Path(json.loads((args.run / "meta.json").read_text())["bridge_log"])
+            meta = json.loads((args.run / "meta.json").read_text())
+            bridge_log = meta.get("bridge_log") if isinstance(meta, dict) else None
+            if not isinstance(bridge_log, str) or not bridge_log.strip():
+                raise ValueError("meta.json has no bridge_log path; pass --log")
+            args.log = Path(bridge_log)
         labels = {}
         if args.labels:
             labels = {float(time): rows for time, rows in json.loads(args.labels.read_text()).items()}

@@ -161,10 +161,13 @@ function PanCamera(args, extra)
   return args, nil, extra
 end
 function FocusCamera(args) end
+function AdjustZoom(args, extra) return args, nil, extra end
 function SetCameraClamp(args) end
 function ClearCameraClamp(args) end
 function UnlockCamera(args) end
+function HaltCamera(args, extra) return args, nil, extra end
 function CreateCameraWalls(args) end
+function DestroyCameraWalls(args, extra) return args, nil, extra end
 function LoadMap(args) end
 function IsInputAllowed() return true end
 function StartRoom(run, room)
@@ -322,6 +325,47 @@ def test_camera_trace_lifecycle_and_optional_queries(lua):
     lua.execute('topScreen = "LoadScreen"')
     _, info = lua.eval("AgentBridge.Snapshot()")
     assert info.camera is None
+
+
+def test_camera_adjust_zoom_halt_and_wall_removal_are_observed(lua):
+    lua.execute("""
+      LockCamera({ Id = 1 })
+      FocusCamera({ Fraction = 0.9 })
+      CreateCameraWalls({})
+      local function checkReturns(fn, args)
+        local a, b, c = fn(args, "tail")
+        assert(a == args and b == nil and c == "tail")
+      end
+      checkReturns(AdjustZoom, { Fraction = 1.2, LerpTime = 0.5 })
+      checkReturns(HaltCamera, {})
+      checkReturns(DestroyCameraWalls, {})
+    """)
+    _, info = lua.eval("AgentBridge.Snapshot()")
+    assert info.camera.zoomRequest.command == "AdjustZoom"
+    assert info.camera.zoomRequest.Fraction == 1.2 and info.camera.zoomRequest.LerpTime == 0.5
+    assert info.camera.position == "HaltCamera" and info.camera.targets is None
+    assert info.camera.walls.command == "DestroyCameraWalls"
+
+
+@pytest.mark.parametrize("house_map", ["DeathAreaBedroom", "RoomPreRun"])
+def test_camera_uses_house_room_and_discards_stale_run_trace(lua, house_map):
+    lua.execute("""
+      CurrentRun.CurrentRoom.ZoomFraction = 0.9
+      CurrentRun.CurrentRoom.CameraClamps = { 7 }
+      LockCamera({ Id = 7 })
+      CurrentDeathAreaRoom = { ZoomFraction = 1.2, CameraWalls = false }
+    """)
+    lua.globals().houseMap = house_map
+    lua.execute('function GetMapName() return houseMap end')
+    _, info = lua.eval("AgentBridge.Snapshot()")
+    assert dict(info.camera.room.items()) == {"zoomFraction": 1.2, "cameraWalls": False}
+    assert info.camera.lock is None
+    lua.execute("LockCamera({ Id = 1 })")
+    _, info = lua.eval("AgentBridge.Snapshot()")
+    assert info.camera.lock.Id == 1
+    lua.execute("CurrentDeathAreaRoom = nil")
+    _, info = lua.eval("AgentBridge.Snapshot()")
+    assert info.camera.room is None and info.camera.lock is None
 
 
 def run_one_tick(rt):

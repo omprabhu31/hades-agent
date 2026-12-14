@@ -129,8 +129,18 @@ local function cameraQuery(fn, expectedType)
   if ok and type(value) == expectedType then return value end
 end
 
+local function isHouseMap(map)
+  return type(map) == "string" and (map == "RoomPreRun" or map:sub(1, 9) == "DeathArea")
+end
+
+local function cameraRoom(run)
+  local okMap, map = pcall(GetMapName, {})
+  if okMap and isHouseMap(map) then return CurrentDeathAreaRoom end
+  return run and run.CurrentRoom
+end
+
 local function cameraSnapshot(run)
-  local room = run.CurrentRoom
+  local room = cameraRoom(run)
   local camera = {
     zoom = cameraQuery(GetCameraZoom, "number"),
     dynamicZoom = cameraQuery(GetCameraDynamicZoom, "number"),
@@ -748,10 +758,6 @@ end
 -- plus the exits a player walks through: the courtyard door
 -- (DeathAreaSwitchRoom, DeathLoopData.lua:3951) and the new-run door
 -- (UseEscapeDoor / type NewRunDoor, DeathLoopData.lua:6200, PlayerAIData.lua:184).
-local function isHouseMap(map)
-  return type(map) == "string" and (map == "RoomPreRun" or map:sub(1, 9) == "DeathArea")
-end
-
 function Sections.house(obs, info, run)
   local okMap, map = pcall(GetMapName, {})
   if not okMap or not isHouseMap(map) then return end
@@ -1290,7 +1296,7 @@ do
   }
   local function recordCamera(name, args)
     local run = CurrentRun
-    local room = run and run.CurrentRoom
+    local room = cameraRoom(run)
     local trace = AB.CameraTrace
     if not trace or trace.room ~= room or trace.run ~= run then
       trace = { run = run, room = room }

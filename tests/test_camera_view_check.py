@@ -1,5 +1,9 @@
 import json
+import sys
 
+import pytest
+
+from scripts import camera_view_check
 from scripts.camera_view_check import check_samples, estimate_view
 
 
@@ -37,6 +41,54 @@ def test_camera_estimate_uses_boss_lock_and_settled_non_retargeting_pan():
     camera["pan"] = {"Ids": [7], "time": 12, "Duration": 0, "Retarget": False,
                      "points": [{"id": 7, "x": 150, "y": 250}]}
     view, _ = estimate_view(obs, camera)
-    assert (view.x, view.y) == (150, 250)
+    assert (view.x, view.y) == (100, 200)
+    camera["targets"] = []
+    assert estimate_view(obs, camera) == (None, "camera target unresolved or multiple targets")
+    camera["targets"] = [{"id": 7, "x": 100, "y": 200}]
     camera["pan"]["Ids"].append(1)
     assert estimate_view(obs, camera) == (None, "camera target unresolved or multiple targets")
+
+
+def test_camera_estimate_honours_hero_tracking_after_pan_settles():
+    obs = {"hero": {"x": 500, "y": 600}}
+    camera = {"position": "pan", "heroId": 1, "trackingPlayer": True, "zoom": 1,
+              "pan": {"Id": 1, "time": 10, "Duration": 2, "OffsetY": -20,
+                      "points": [{"id": 1, "x": 100, "y": 200}]},
+              "targets": [{"id": 1, "x": 500, "y": 600}], "time": 11}
+    assert estimate_view(obs, camera) == (None, "camera transition in progress")
+    camera["time"] = 12
+    view, reason = estimate_view(obs, camera)
+    assert reason is None and (view.x, view.y) == (500, 580)
+    assert view.source == "engine hero tracking"
+    camera["pan"]["Id"] = 7
+    camera["targets"] = [{"id": 7, "x": 300, "y": 400}]
+    view, reason = estimate_view(obs, camera)
+    assert reason is None and (view.x, view.y) == (500, 600)
+
+
+def test_frame_extraction_rejects_an_old_sample_when_ffmpeg_produces_nothing(tmp_path, monkeypatch):
+    log = tmp_path / "bridge.jsonl"
+    log.touch()
+    frame = tmp_path / "sample_001.png"
+    frame.write_bytes(b"stale")
+
+    def no_frame(command, *, check):
+        assert "-y" in command and check
+        assert command[-1] == str(frame) and not frame.exists()
+
+    monkeypatch.setattr(camera_view_check.subprocess, "run", no_frame)
+    clip = {"start": 0, "room": "A_Boss02", "path": tmp_path / "clip.mp4"}
+    with pytest.raises(ValueError, match="no video frame at 8 s"):
+        list(check_samples(clip, log, [8], 0, 0.1, (0, 0), {}, tmp_path))
+
+
+def test_null_bridge_log_gives_an_argument_error(tmp_path, monkeypatch, capsys):
+    (tmp_path / "room_0024.mp4").touch()
+    (tmp_path / "clips.jsonl").write_text('{"clip": "room_0024.mp4", "ok": true}\n')
+    (tmp_path / "meta.json").write_text('{"bridge_log": null}')
+    monkeypatch.setattr(sys, "argv", ["camera_view_check.py", str(tmp_path), "--clip", "room_0024",
+                                      "--sample", "1", "--offset", "0"])
+    with pytest.raises(SystemExit) as error:
+        camera_view_check.main()
+    assert error.value.code == 2
+    assert "meta.json has no bridge_log path; pass --log" in capsys.readouterr().err
