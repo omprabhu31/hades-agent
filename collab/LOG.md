@@ -660,3 +660,5 @@
 - 2026-12-14 Claude: reward-hacking audit of main 0b18ebd (Claude, Codex, Grok; read only). Findings merged in runtime/analysis/reward_hacking_audit.md (git-ignored). Opened handoff 098 (reward-hacking fixes) for Codex.
 
 - 2026-12-14: 098 round 1 (Codex) at 8c4814a on fix/098-reward-hacking: findings 1-6 and 8-12 fixed; only default change revive_penalty 0 -> 0.5; finding 7 (off-screen enemies) blocked, no viewport API found. Branch suite 1,589 passed / 16 skipped (lead: extra skips are worktree-only data tests, 3 tests replaced). Reviews out to Grok and Antigravity.
+
+- 2026-12-14: 098 round 1 reviews: Antigravity REQUEST CHANGES (P1 charmed enemies killed while still charmed were not recorded; P3 metrics across an interruption retry, left open), Grok REQUEST CHANGES (P1 an ending seen before the next input was masked out of the PPO update and a masked step-limit step lost its bootstrap). Both agree no viewport API exists for finding 7. Lead fixed both P1s at aa299e9 (new tests fail without the fixes; worktree suite 1,590 passed / 16 skipped). Round 2 reviews out.
