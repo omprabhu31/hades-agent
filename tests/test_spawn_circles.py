@@ -130,6 +130,40 @@ def test_spawn_wait_moves_off_lava_edge_at_standoff():
     assert end[1] < 200 and planner.RoomGrid.zones_clear((100, 200), end, [(330, 200, 200)], tight=True)
 
 
+def test_asphodel_spawn_wait_holds_a_quick_reversal_but_allows_a_trap_exit():
+    policy = UnstickPolicy(HeuristicPolicy(infer_stalls=False))
+    nav = Navigator(graphs={})
+    obs = scene(circles=[(-450, 0)])
+    obs["room"]["name"] = "B_Combat01"
+
+    def decide():
+        action = policy.act(obs)
+        sent = nav.adjust(action, obs, paused=policy.reflex_movement,
+                          guarded_spawn_wait=policy.guarded_spawn_wait)
+        policy.note_applied_movement(int(sent[0]))
+        return tuple(sent)
+
+    assert decide() == (5, IDLE, 4)
+    obs["spawns"][0]["x"] = 550
+    assert decide() == (0, IDLE, 0)
+    assert decide() == (0, IDLE, 0)
+    assert [decide()[0] for _ in range(5)][-1] == 1
+
+    obs["traps"] = [{"name": "SpikeTrap", "x": 150, "y": 200}]
+    assert decide()[0] == 5
+
+
+def test_asphodel_spawn_wait_reverses_to_leave_a_spawn_circle():
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = scene(circles=[(-450, 0)])
+    obs["room"]["name"] = "B_Combat01"
+    np.testing.assert_array_equal(policy.act(obs), [5, IDLE, 4])
+    policy.note_applied_movement(5)
+
+    obs["spawns"][0]["x"] = 20
+    np.testing.assert_array_equal(policy.act(obs), [1, IDLE, 4])
+
+
 def test_death_lob_vetoes_advance_towards_next_wave():
     def after_death(circles):
         obs = scene(enemies=[(250, 0)], circles=circles)

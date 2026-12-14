@@ -145,6 +145,81 @@ def test_adjacent_bomber_retreats_while_swinging_at_close_range(boss):
     np.testing.assert_array_equal(policy.act(obs), [3, IDLE, 2])
 
 
+def test_asphodel_retreat_continues_when_walking_turns_the_hero():
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = scene((70, 0))
+    obs["room"] = {"name": "B_Combat01", "depth": 18, "combat": True}
+    obs["enemies"][0].update(id=1, name="BloodlessNaked")
+    for _ in range(2):
+        action = policy.act(obs)
+        assert action[0] == 5
+        _apply_ranged_move(obs, action, stride=55)
+    assert obs["hero"]["angle"] == 180
+    for _ in range(3):
+        np.testing.assert_array_equal(policy.act(obs), [1, IDLE, 0])
+    np.testing.assert_array_equal(policy.act(obs), [0, ATTACK, 0])
+
+
+def test_asphodel_close_retreat_can_restart_when_the_same_target_is_still_close():
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = scene((70, 0))
+    obs["room"] = {"name": "B_Combat01", "depth": 18, "combat": True}
+    obs["enemies"][0].update(id=1, name="BloodlessNaked")
+
+    # The target stays close. After starting the retreat, backing away
+    # changes Zagreus's facing for the rest of the commitment.
+    np.testing.assert_array_equal(policy.act(obs), [5, ATTACK, 0])
+    obs["hero"]["angle"] = 180
+    for _ in range(3):
+        np.testing.assert_array_equal(policy.act(obs), [5, IDLE, 0])
+
+    # The usual facing cue can start a fresh commitment as soon as the old
+    # one expires, even though the enemy never left the close band.
+    obs["hero"]["angle"] = 0
+    np.testing.assert_array_equal(policy.act(obs), [5, IDLE, 0])
+    obs["hero"]["angle"] = 180
+    for _ in range(3):
+        assert policy.act(obs)[0] == 5
+
+    # Without the facing cue, the next expiry allows an aimed swing.
+    np.testing.assert_array_equal(policy.act(obs), [0, ATTACK, 0])
+
+
+@pytest.mark.parametrize("windup", [False, True])
+def test_asphodel_close_bomber_backstep_needs_a_drawn_windup(windup, monkeypatch):
+    policy = HeuristicPolicy(infer_stalls=False)
+    # Isolate the ordinary spacing decision. The drawn blast reflex has its
+    # own coverage and otherwise takes priority over this backstep.
+    monkeypatch.setattr(policy, "_windup_reflex", lambda *_: None)
+    monkeypatch.setattr(policy, "_asphodel_threats", lambda *_: ([], False))
+    obs = scene((80, 0))
+    obs["room"] = {"name": "B_MiniBoss01", "depth": 18, "combat": True}
+    bomber = obs["enemies"][0]
+    bomber.update(id=1, name="BloodlessGrenadierElite", firedAgo=0.2)
+    if windup:
+        bomber["windup"] = {"name": "Enemy_BloodlessGrenadierAttack_Charge", "ago": 0.1}
+    np.testing.assert_array_equal(policy.act(obs), [5 if windup else 0, ATTACK, 0])
+    bomber.pop("windup", None)
+    obs["hero"]["angle"] = 180
+    np.testing.assert_array_equal(policy.act(obs), [2, IDLE, 0])
+
+
+@pytest.mark.parametrize("cooldown", [0, 3])
+def test_asphodel_bomber_outside_facing_swings_only_when_ready(cooldown):
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = scene((80, 0), facing=180)
+    obs["room"] = {"name": "B_MiniBoss01", "depth": 18, "combat": True}
+    obs["enemies"][0].update(id=1, name="BloodlessGrenadierElite")
+    policy._attack_cooldown = cooldown
+
+    if cooldown:
+        # Both recovery steps must move even when facing away.
+        for _ in range(2):
+            np.testing.assert_array_equal(policy.act(obs), [2, IDLE, 0])
+    else:
+        np.testing.assert_array_equal(policy.act(obs), [0, ATTACK, 0])
+
+
 def test_dashes_away_on_recent_visible_damage_and_then_lets_memory_expire():
     policy = HeuristicPolicy()
     np.testing.assert_array_equal(policy.act(scene((50, 0))), [5, ATTACK, 0])
@@ -2668,6 +2743,52 @@ def test_adjacent_bomber_retreat_turns_away_from_lava(monkeypatch):
     assert not policy.movement_allowed(5)  # the direct retreat crosses lava
     assert move and policy.movement_allowed(move)
     assert combat_direction(move - 1)[0] < 0
+
+
+@pytest.mark.parametrize("ammo", [0, 1], ids=["walk", "moving-cast"])
+def test_recent_mapped_lava_contact_deflects_side_approach_and_keeps_cast(monkeypatch, ammo):
+    obs = _asphodel_lava_scene(monkeypatch, scene((400, -22), ammo=ammo), [(105, 210, 115, 250)])
+    obs["room"]["name"] = "B_Combat01"
+    # The eastward path misses the old 35-unit contact buffer by 17 units.
+    dry_pose = {**obs["hero"], "y": 160}
+    dry_obs = {**obs, "hero": dry_pose}
+    button = CAST if ammo else IDLE
+    np.testing.assert_array_equal(HeuristicPolicy(infer_stalls=False).act(dry_obs), [1, button, 0])
+
+    policy = UnstickPolicy(HeuristicPolicy(infer_stalls=False))
+    obs["hero"].update(x=112, y=212)
+    assert policy.act(obs)[0] != 0
+    assert policy.base._leaving_lava
+    np.testing.assert_array_equal(policy.act(dry_obs), [2, button, 0])
+    assert not policy.base.movement_allowed(1)
+    assert policy.base.movement_allowed(2)
+    assert policy.reflex_movement
+
+    # The same motion is available again after the short contact window.
+    moves = [policy.act(dry_obs)[0] for _ in range(12)]
+    assert moves[-1] == 1
+
+
+def test_stall_recovery_tries_another_heading_clear_of_recent_lava(monkeypatch):
+    obs = _asphodel_lava_scene(monkeypatch, scene((400, -22)), [(105, 210, 115, 250)])
+    obs["room"]["name"] = "B_Combat01"
+    policy = HeuristicPolicy()
+    obs["hero"].update(x=112, y=212)
+    policy.act(obs)
+    assert policy._leaving_lava
+
+    obs["hero"].update(x=100, y=160)
+    # Reproduce a stalled pose whose previously chosen escape heads east,
+    # over dry terrain but towards the recent contact.
+    policy._stall_origin = (100, 160)
+    policy._previous_position = policy._stall_origin
+    policy._escape_heading = 1
+    move, button, aim = policy.act(obs)
+
+    assert not policy.movement_allowed(1)
+    assert (button, aim) == (IDLE, 0)
+    assert move not in (0, 1) and policy.movement_allowed(move)
+    assert move == policy._escape_heading and policy.approach_pulse
 
 
 def test_lava_escape_rechecks_shortest_bank_across_a_tile_seam(monkeypatch):
