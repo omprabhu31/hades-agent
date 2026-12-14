@@ -560,7 +560,7 @@ def test_saw_walk_seeds_an_unset_side_but_keeps_an_established_side():
 
     policy._previous_move = reverse(policy._previous_move)
     move, _, _ = policy._alecto_saw_walk(action, obs, hero[:2], targets, [])
-    assert move and combat_direction(move - 1)[1] < 0 and policy._alecto_saw_side == -1
+    assert move and policy._alecto_saw_side == -1
 
 
 def test_saw_walk_has_no_inward_cliff_just_outside_the_orbit():
@@ -656,15 +656,15 @@ def test_engaged_saw_orbit_ranks_combat_walks(planned):
     previous = max(range(1, len(MOVEMENTS)), key=lambda move: combat_direction(move - 1)[1])
     outward = max(range(1, len(MOVEMENTS)), key=lambda move: radial_unit(hero, boss, move))
     policy._previous_move = previous
-    policy.reflex_movement = policy._following_approach = planned
+    policy.reflex_movement = policy._following_approach = policy.approach_pulse = planned
     policy._ranged_walk_check = lambda move: move in (outward, previous)
 
     action = (outward, IDLE, 0)
     assert policy._alecto_saw_walk(action, obs, hero[:2], targets, [], takeover=True) == (previous, IDLE, 0)
 
-    policy.reflex_movement = policy._following_approach = planned
+    policy.reflex_movement = policy._following_approach = policy.approach_pulse = planned
     policy._ranged_walk_check = lambda move: False
-    assert policy._alecto_saw_walk(action, obs, hero[:2], targets, [], takeover=True) == (0, IDLE, 0)
+    assert policy._alecto_saw_walk(action, obs, hero[:2], targets, [], takeover=True) == action
 
 
 def test_saw_side_does_not_flip_over_an_intervening_reflex(monkeypatch):
@@ -689,20 +689,98 @@ def test_saw_side_does_not_flip_over_an_intervening_reflex(monkeypatch):
     assert policy._alecto_saw_side == 1
 
 
-def test_saw_side_keeps_its_direction_when_only_the_ranged_guard_blocks_it():
+def test_saw_side_walks_through_a_temporary_ranged_block(monkeypatch):
     boss = (5000, 4000, 0)
     hero = bearing_point(boss, 300)
-    policy, obs, targets = saw_policy(hero, boss)
+    policy, obs, _ = saw_policy(hero, boss)
     policy._alecto_saw_side = 1
-    policy._ranged_walk_check = lambda move: combat_direction(move - 1)[1] < -0.1
-    action = (0, IDLE, 0)
+    policy._alecto_saw_engaged = True
+    opposite = {move for move in range(1, len(MOVEMENTS)) if combat_direction(move - 1)[1] < -0.1}
 
-    for _ in range(2):
-        policy._observe_frame(obs)
-        assert policy._alecto_saw_walk(action, obs, hero[:2], targets, []) == action
+    def combat(*args, **kwargs):
+        policy._ranged_walk_check = opposite.__contains__
+        return 1, IDLE, 0
+
+    with monkeypatch.context() as mock:
+        mock.setattr(policy, "_choose_combat", combat)
+        for _ in range(3):
+            move, button, _ = policy.act(obs)
+            assert move in opposite and button == IDLE
+            assert policy._alecto_saw_side == 1
+
+    with monkeypatch.context() as mock:
+        mock.setattr(policy, "_choose_combat", lambda *args, **kwargs: (1, IDLE, 0))
+        move, _, _ = policy.act(obs)
+        assert combat_direction(move - 1)[1] > 0
         assert policy._alecto_saw_side == 1
 
-    policy._observe_frame(obs)
-    policy._ranged_walk_check = None
-    assert policy._alecto_saw_walk(action, obs, hero[:2], targets, [])[0]
+
+@pytest.mark.parametrize("move,button,expected_move,expected_button", [
+    (0, CAST, 0, IDLE),
+    (1, CAST, 1, CAST),
+    (1, ATTACK, 1, IDLE),
+    (0, SPECIAL, 0, IDLE),
+])
+def test_saw_orbit_act_falls_back_without_planting_buttons(
+        monkeypatch, move, button, expected_move, expected_button):
+    boss = (5000, 4000, 0)
+    hero = bearing_point(boss, 215)
+    policy, obs, _ = saw_policy(hero, boss)
+    policy._alecto_saw_side = 1
+    policy._alecto_saw_engaged = True
+    monkeypatch.setattr(policy, "_choose_combat", lambda *args, **kwargs: (move, button, 0))
+    monkeypatch.setattr(policy, "_walk_clears_walls", lambda *args: False)
+
+    assert tuple(policy.act(obs)) == (expected_move, expected_button, 0)
+    assert policy._ranged_walk_check is None
+    assert policy.movement_allowed(1)
+    assert not policy.reflex_movement
+
+
+def test_saw_orbit_act_leaves_a_non_planner_reflex_walk_alone(monkeypatch):
+    boss = (5000, 4000, 0)
+    hero = bearing_point(boss, 300)
+    policy, obs, _ = saw_policy(hero, boss)
+    policy._alecto_saw_side = 1
+    policy._alecto_saw_engaged = True
+
+    def adjacent_reflex(*args, **kwargs):
+        # The route planner had no step, so combat diverted around a fuse.
+        policy._following_approach = policy.reflex_movement = True
+        return 1, IDLE, 0
+
+    monkeypatch.setattr(policy, "_choose_combat", adjacent_reflex)
+    assert tuple(policy.act(obs)) == (1, IDLE, 0)
+    assert not policy._ranged_walk
+
+
+def test_saw_orbit_act_drops_a_fallback_cast_when_the_trap_filter_stops_the_walk(monkeypatch):
+    boss = (5000, 4000, 0)
+    hero = bearing_point(boss, 300)
+    policy, obs, _ = saw_policy(hero, boss)
+    policy._alecto_saw_side = 1
+    policy._alecto_saw_engaged = True
+    monkeypatch.setattr(policy, "_choose_combat", lambda *args, **kwargs: (1, CAST, 0))
+    monkeypatch.setattr(policy, "_walk_clears_walls", lambda *args: False)
+    monkeypatch.setattr(policy, "_keep_off_traps", lambda *args: 0)
+
+    assert tuple(policy.act(obs)) == (0, IDLE, 0)
+    assert policy._ranged_walk_check is None
+
+
+def test_saw_orbit_act_takes_a_clear_radial_step_before_reversing(monkeypatch):
+    boss = (5000, 4000, 0)
+    hero = bearing_point(boss, 300)
+    policy, obs, _ = saw_policy(hero, boss)
+    policy._alecto_saw_side = 1
+    policy._alecto_saw_engaged = True
+    policy._previous_move = min(range(1, len(MOVEMENTS)), key=lambda move: combat_direction(move - 1)[1])
+    backwards = reverse(policy._previous_move)
+
+    def combat(*args, **kwargs):
+        policy._ranged_walk_check = {1, backwards}.__contains__
+        return 0, IDLE, 0
+
+    monkeypatch.setattr(policy, "_choose_combat", combat)
+    assert tuple(policy.act(obs)) == (1, IDLE, 0)
     assert policy._alecto_saw_side == 1

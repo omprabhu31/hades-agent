@@ -1128,7 +1128,7 @@ class HeuristicPolicy:
         self._lightning_drawn = False
         self._lightning_zones: list[_RangedZone] = []
         self._lightning_urgent: list[tuple[_RangedZone, float]] = []
-        self._alecto_close_escape = False
+        self._alecto_close_escape = self._alecto_saw_cast_fallback = False
         self._tisiphone_source: tuple | None = None
         self._tisiphone_origin: tuple[float, float] | None = None
         self._tisiphone_pose: tuple | None = None  # (last age, game time, origin, facing)
@@ -1502,7 +1502,7 @@ class HeuristicPolicy:
         self._lightning_drawn = False
         self._lightning_zones = []
         self._lightning_urgent = []
-        self._alecto_close_escape = False
+        self._alecto_close_escape = self._alecto_saw_cast_fallback = False
         self._tisiphone_exposed = False
         self._dash_landing_preference = None
         if position is not None and (room.startswith("B_") or any(planner.visible_lava(raw_obs))):
@@ -1595,6 +1595,9 @@ class HeuristicPolicy:
                         button = IDLE
         if (movement and self._alecto_close_escape or self._tisiphone_exposed) and button in (ATTACK, SPECIAL):
             # An attack can root Zagreus even with movement held.
+            button = IDLE
+        # Terrain and recovery can stop a moving cast after the saw fallback.
+        if self._alecto_saw_cast_fallback and not movement and button == CAST:
             button = IDLE
         if button == ATTACK and self._attack_blocked_by_hazard(position):
             button = IDLE
@@ -3978,7 +3981,9 @@ class HeuristicPolicy:
         the best one, a 180-degree turn against it is taken only when
         nothing else is clear, and the orbit side flips only after it has
         been blocked on the immediately preceding decision and is still
-        blocked independently of the current ranged guard.
+        blocked independently of the current ranged guard. If just the
+        ranged guard blocks that side, take a clear step on the other side
+        for this decision and keep the established side.
         Headings must pass the walls, pits, traps, lava, this decision's
         ranged guard and the stall memory the ranged walks use.
         The rage hold (handoff 097), close-range escape and moving reflexes
@@ -4026,7 +4031,7 @@ class HeuristicPolicy:
         # The planner sets reflex_movement to protect its own route from
         # generic detours. It is still an ordinary walk for the saw orbit.
         orbit_walk = (self._alecto_saw_engaged and takeover and move and button != DASH
-                      and (not self.reflex_movement or self._following_approach))
+                      and (not self.reflex_movement or self.approach_pulse))
         if not (planted or swing or approach or orbit_walk):
             return action
 
@@ -4089,13 +4094,29 @@ class HeuristicPolicy:
         # Seed from the last move if it had a tangential sense.
         side = established or (-1 if previous and tangential(previous) < -1e-6 else 1)
         choice = heading(side)
-        if choice is None and (not established or (
-                self._alecto_saw_blocked_at == self._decision_index - 1
-                and (check is None or heading(side, guard_ranged=False) is None))):
-            # A temporary ranged guard can veto inputs without reversing the
-            # orbit. Flip only when the old side is blocked without it too.
-            side = -side
-            choice = heading(side)
+        ranged_only = (choice is None and check is not None
+                       and heading(side, guard_ranged=False) is not None)
+        if choice is None and (ranged_only or not established
+                               or self._alecto_saw_blocked_at == self._decision_index - 1):
+            choice = heading(-side)
+            if not ranged_only or not established:
+                side = -side
+        if established and previous and choice == reverse:
+            # A ranged detour or reflex can leave the best orbit heading
+            # pointing back the way we came. Prefer the smallest turn that
+            # clears terrain, ranged hazards and the radial limit. Such a
+            # step can be straight outwards and leaves the orbit side alone.
+            def turn_gap(step):
+                gap = abs(step - previous)
+                return min(gap, AIM_SECTORS - gap)
+
+            steps = sorted(range(1, AIM_SECTORS + 1), key=turn_gap)
+            detour = next((step for step in steps
+                           if step != reverse and radial(step) >= lowest - 1e-6
+                           and clear(step, guard_ranged=True)), None)
+            if detour is not None:
+                choice = detour
+                side = established
         if choice is not None:
             self._alecto_saw_side = side
             self._alecto_saw_blocked_at = None
@@ -4107,15 +4128,12 @@ class HeuristicPolicy:
             self._following_approach = self.approach_pulse = False
             # RangedWeapon roots the hero while casting (handoff 100 r3b).
             return choice, IDLE, aim
-        # The side is blocked: hold it for now (Antigravity, 100 r2).
-        self._alecto_saw_blocked_at = self._decision_index
-        if orbit_walk:
-            # Hold an engaged orbit when no heading passes its checks. Keep
-            # generic stall recovery from substituting an unchecked walk.
-            self._ranged_walk_check = lambda move: False
-            self.reflex_movement = self._ranged_walk = True
-            self._following_approach = self.approach_pulse = False
-            return 0, button, aim
+        # No orbit step passed. Retain the original movement and let the
+        # usual recovery run. A temporary ranged veto cannot start a flip.
+        self._alecto_saw_blocked_at = None if ranged_only else self._decision_index
+        if swing or (button == CAST and not move):
+            return move, IDLE, aim
+        self._alecto_saw_cast_fallback = button == CAST
         return action
 
     def _await_spawns(self, obs, hero, facing):
