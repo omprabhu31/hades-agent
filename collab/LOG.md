@@ -666,3 +666,5 @@
 - 2026-12-14: 098 round 2 reviews: Antigravity P1 (masked ending folded across an open cut double-counted), lead fix b90781d; Grok P1 (with that guard an ending inside an open gap was dropped and the cut replaced the terminal bootstrap). Round 3 (lead, fa79369): an episode ending inside an excluded gap sets the cut to the gap's discounted return plus the terminal or step-limit bootstrap; no folding. Worktree suite 1,591 passed / 16 skipped. Round 3 reviews out.
 
 - 2026-12-14: 098 round 3 Grok and Antigravity APPROVE, no findings. Merged 3216995. Main 1,620 passed / 10 skipped / 1 xfailed, pyflakes and diff check clean. README updated (live074 results, 097, 098, off-screen gap). Pushed with the user's approval.
+
+- 2026-12-14 01:51 UTC: live075 started with the user's go-ahead (until 08:00 UTC): 097 live check plus first live run of the 098 bridge. Saves backed up to backups/saves-20261214T015034Z-live075, mod installed, slot 2 loaded (mid-run, Tartarus). Batch 1 heuristic-live075, seed 75, 100 min. Plan: three batches of about 100 min.
