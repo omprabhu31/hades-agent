@@ -240,11 +240,10 @@ _ALECTO_SAW_BAND = 60.0
 # cliff where steep inward headings switch on. The previous heading earns
 # HOLD over the best heading while it stays clear, so the hero turns only
 # when the ring has moved about 45 degrees round, and the orbit side flips
-# only after that side has been blocked for FLIP decisions in a row.
+# only after that side has been blocked on consecutive decisions.
 _ALECTO_SAW_RELEASE = 430.0
 _ALECTO_SAW_INWARD = 0.4
 _ALECTO_SAW_HOLD = 0.25
-_ALECTO_SAW_FLIP = 2
 # Distance from ORBIT over which the walk bends fully outwards (or half
 # inwards). 120 rather than BAND: fewer flips in the closed-loop replay.
 _ALECTO_SAW_BEND = 120.0
@@ -1107,6 +1106,7 @@ class HeuristicPolicy:
         # Game time from the bridge frame, and the recent decision lengths
         # in this room (see _observe_frame).
         self._game_now = 0.0
+        self._decision_index = 0
         self._frame_room: tuple | None = None
         self._decision_steps: deque[float] = deque(maxlen=_DECISION_HISTORY)
         self._decision_seconds = _DECISION_GAME_SECONDS
@@ -1121,15 +1121,14 @@ class HeuristicPolicy:
         self._alecto_saw_start: float | None = None  # game time the saw pose was first drawn
         self._alecto_saw_side = 0  # orbit direction round her while a saw may be alive
         self._alecto_saw_engaged = False  # took over inside the ring; holds until RELEASE
-        # Game time of the last decision that found no heading on the orbit side.
-        self._alecto_saw_blocked_at: float | None = None
+        self._alecto_saw_blocked_at: int | None = None  # decision index, even when game time stands still
         self._under_lightning = False
         # Drawn lightning circles this decision, and those holding the hero
         # with the seconds left before they strike (handoff 091).
         self._lightning_drawn = False
         self._lightning_zones: list[_RangedZone] = []
         self._lightning_urgent: list[tuple[_RangedZone, float]] = []
-        self._alecto_close_escape = False
+        self._alecto_close_escape = self._alecto_saw_cast_fallback = False
         self._tisiphone_source: tuple | None = None
         self._tisiphone_origin: tuple[float, float] | None = None
         self._tisiphone_pose: tuple | None = None  # (last age, game time, origin, facing)
@@ -1215,6 +1214,7 @@ class HeuristicPolicy:
         scripted tests) a decision counts as 0.1 s, the normal-speed step
         that every version before round 3 assumed. Decision lengths for the
         walk are kept per room."""
+        self._decision_index += 1
         room = _room_visit(raw_obs)
         if room != self._frame_room:
             self._frame_room = room
@@ -1502,7 +1502,7 @@ class HeuristicPolicy:
         self._lightning_drawn = False
         self._lightning_zones = []
         self._lightning_urgent = []
-        self._alecto_close_escape = False
+        self._alecto_close_escape = self._alecto_saw_cast_fallback = False
         self._tisiphone_exposed = False
         self._dash_landing_preference = None
         if position is not None and (room.startswith("B_") or any(planner.visible_lava(raw_obs))):
@@ -1595,6 +1595,9 @@ class HeuristicPolicy:
                         button = IDLE
         if (movement and self._alecto_close_escape or self._tisiphone_exposed) and button in (ATTACK, SPECIAL):
             # An attack can root Zagreus even with movement held.
+            button = IDLE
+        # Terrain and recovery can stop a moving cast after the saw fallback.
+        if self._alecto_saw_cast_fallback and not movement and button == CAST:
             button = IDLE
         if button == ATTACK and self._attack_blocked_by_hazard(position):
             button = IDLE
@@ -3967,22 +3970,25 @@ class HeuristicPolicy:
         or a swing within attack range becomes a walk round her: tangential
         to the line from her, bending outwards inside ORBIT and inwards
         outside it, so the hero keeps a ring of about ORBIT. With
-        `takeover` (the combat chooser's own action), a walk towards her
-        within ORBIT + BAND is replaced as well, and once taken over, within
-        RELEASE. A cast is kept: only the movement is replaced.
+        `takeover` (the combat chooser's own action), an approach towards
+        her within ORBIT + BAND can also engage the orbit. Once engaged,
+        ordinary combat walks go through the orbit until RELEASE. A walk
+        supplied by the orbit uses IDLE so a cast cannot root the hero.
 
         Movement stays smooth (round 3): the lowest radial component allowed
         changes continuously with the distance (none inward inside ORBIT -
         BAND), the previous heading is kept while it is clear and close to
         the best one, a 180-degree turn against it is taken only when
         nothing else is clear, and the orbit side flips only after it has
-        been blocked for _ALECTO_SAW_FLIP decisions. Headings must pass the
-        walls, pits, traps, lava, this decision's ranged guard and the stall
-        memory the ranged walks use; those override the persistence at once.
-        The rage hold (handoff 097) and the close-range escape keep their
-        own actions, and so does any action that already dashes or walks
-        elsewhere. Uses only her drawn pose, its age and her position; the
-        policy never sees the saw."""
+        been blocked on the immediately preceding decision and is still
+        blocked independently of the current ranged guard. If just the
+        ranged guard blocks that side, take a clear step on the other side
+        for this decision and keep the established side.
+        Headings must pass the walls, pits, traps, lava, this decision's
+        ranged guard and the stall memory the ranged walks use.
+        The rage hold (handoff 097), close-range escape and moving reflexes
+        keep priority. Uses her drawn pose, its age, her position and the
+        hero's own movement history."""
         start = self._alecto_saw_start
         if start is None or self._game_now - start > _ALECTO_SAW_WINDOW:
             self._reset_alecto_saw()
@@ -4020,10 +4026,13 @@ class HeuristicPolicy:
 
         planted = not move and button != DASH
         swing = button in (ATTACK, SPECIAL) and distance < self.config.attack_range
-        reach = _ALECTO_SAW_RELEASE if self._alecto_saw_engaged else _ALECTO_SAW_ORBIT + _ALECTO_SAW_BAND
         approach = (takeover and move and button in (IDLE, CAST) and not self.reflex_movement
-                    and distance < reach and radial(move) < -1e-6)
-        if not (planted or swing or approach):
+                    and distance < _ALECTO_SAW_ORBIT + _ALECTO_SAW_BAND and radial(move) < -1e-6)
+        # The planner sets reflex_movement to protect its own route from
+        # generic detours. It is still an ordinary walk for the saw orbit.
+        orbit_walk = (self._alecto_saw_engaged and takeover and move and button != DASH
+                      and (not self.reflex_movement or self.approach_pulse))
+        if not (planted or swing or approach or orbit_walk):
             return action
 
         # The same stall memory as the ranged walks (Antigravity, 100 r1).
@@ -4051,7 +4060,7 @@ class HeuristicPolicy:
         previous = self._previous_move
         reverse = (previous - 1 + AIM_SECTORS // 2) % AIM_SECTORS + 1 if previous else 0
 
-        def clear(choice):
+        def clear(choice, *, guard_ranged):
             if choice in excluded or choice in self._stall_headings:
                 return False
             end = endpoint(choice, guard)
@@ -4059,9 +4068,9 @@ class HeuristicPolicy:
                     and self._dash_clears_pits(obs, position, choice, reach=guard)
                     and _beam_step_clear(position, end, zones, fuses)
                     and (view is None or not view.intervals(position, end))
-                    and (check is None or check(choice)))
+                    and (not guard_ranged or check is None or check(choice)))
 
-        def heading(side):
+        def heading(side, *, guard_ranged=True):
             want_x, want_y = -side * ry + bend * rx, side * rx + bend * ry
             norm = math.hypot(want_x, want_y)
             ranked = []
@@ -4078,46 +4087,59 @@ class HeuristicPolicy:
                 # near the best; never prefer a 180-degree turn (100 r2).
                 score = alignment + (_ALECTO_SAW_HOLD if choice == previous else 0.0)
                 ranked.append((choice != reverse, score, choice))
-            return next((choice for _, _, choice in sorted(ranked, reverse=True) if clear(choice)), None)
+            return next((choice for _, _, choice in sorted(ranked, reverse=True)
+                         if clear(choice, guard_ranged=guard_ranged)), None)
 
-        side = self._alecto_saw_side
-        if previous and distance >= _ALECTO_SAW_ORBIT + _ALECTO_SAW_BAND and not self._alecto_saw_engaged:
-            # Outside the ring take the side the hero already moves along,
-            # so the walk does not turn back against it (Codex, 100 r2).
-            sense = tangential(previous)
-            if abs(sense) > 0.38:
-                side = 1 if sense > 0 else -1
-        turns = (side,)
-        if not side:
-            # Start on the side the hero already moves towards, if any.
-            side = 1
-            if previous:
-                side = 1 if tangential(previous) >= 0 else -1
-            turns = (side, -side)
-        elif (self._alecto_saw_blocked_at is not None and self._game_now - self._alecto_saw_blocked_at
-              <= (_ALECTO_SAW_FLIP - 0.5) * self._decision_seconds):
-            # Blocked at the decision before too: now the side may flip.
-            turns = (side, -side)
-        for turn in turns:
-            choice = heading(turn)
-            if choice is not None:
-                self._alecto_saw_side = turn
-                self._alecto_saw_blocked_at = None
-                if distance < _ALECTO_SAW_ORBIT + _ALECTO_SAW_BAND:
-                    self._alecto_saw_engaged = True
-                self.reflex_movement = self._ranged_walk = True
-                self._spawn_walks = None
-                self._island_repositioning = False
-                self._following_approach = self.approach_pulse = False
-                # Never keep a cast here: RangedWeapon roots the hero while
-                # firing (RootOwnerWhileFiring, BlockMoveInput, RangedDisable
-                # in PlayerWeapons.sjson), which stalls the walk under a homing
-                # saw and teaches the stall memory a false wall (Antigravity,
-                # 100 r3; live071-074 moving casts: median 2 units/s on the
-                # following step).
-                return choice, IDLE, aim
-        # The side is blocked: hold it for now (Antigravity, 100 r2).
-        self._alecto_saw_blocked_at = self._game_now
+        established = self._alecto_saw_side
+        # Seed from the last move if it had a tangential sense.
+        side = established or (-1 if previous and tangential(previous) < -1e-6 else 1)
+        choice = heading(side)
+        ranged_only = (choice is None and check is not None
+                       and heading(side, guard_ranged=False) is not None)
+        if choice is None and (ranged_only or not established
+                               or self._alecto_saw_blocked_at == self._decision_index - 1):
+            choice = heading(-side)
+            if not ranged_only or not established:
+                side = -side
+        if established and previous and choice == reverse:
+            # Compare the reverse with other clear steps at the same
+            # nominal endpoint used by the ranged guard. A centreline step
+            # can pass that guard by tying the current clearance. Prefer
+            # progress out of occupied zones before avoiding the turn.
+            exposed = sorted(((zone, gap) for zone in self._lava_ranged
+                              if (gap := zone.clearance(position, position)) < 1),
+                             key=lambda row: row[1])
+
+            def detour_rank(step):
+                end = endpoint(step, stride)
+                stalled = tuple(zone.clearance(end, end) <= gap + 1e-9 for zone, gap in exposed)
+                turn = abs(step - previous)
+                return stalled, min(turn, AIM_SECTORS - turn)
+
+            steps = [step for step in range(1, AIM_SECTORS + 1)
+                     if step != reverse and radial(step) >= lowest - 1e-6
+                     and clear(step, guard_ranged=True)]
+            detour = min([choice, *steps], key=detour_rank)
+            if detour != choice:
+                choice = detour
+                side = established
+        if choice is not None:
+            self._alecto_saw_side = side
+            self._alecto_saw_blocked_at = None
+            if distance < _ALECTO_SAW_ORBIT + _ALECTO_SAW_BAND:
+                self._alecto_saw_engaged = True
+            self.reflex_movement = self._ranged_walk = True
+            self._spawn_walks = None
+            self._island_repositioning = False
+            self._following_approach = self.approach_pulse = False
+            # RangedWeapon roots the hero while casting (handoff 100 r3b).
+            return choice, IDLE, aim
+        # No orbit step passed. Retain the original movement and let the
+        # usual recovery run. A temporary ranged veto cannot start a flip.
+        self._alecto_saw_blocked_at = None if ranged_only else self._decision_index
+        if swing or (button == CAST and not move):
+            return move, IDLE, aim
+        self._alecto_saw_cast_fallback = button == CAST
         return action
 
     def _await_spawns(self, obs, hero, facing):

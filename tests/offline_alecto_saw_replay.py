@@ -35,6 +35,9 @@ at the checkpoint restarts in the copy. Per window it counts radial
 reversals (the distance to her changing sense by at least REVERSAL units
 between two decisions), entries into reach (from at least 240 to under
 240), idle and swing decisions within 240, and attack and cast presses.
+Still decisions send no movement. Report both the number of windows with
+a run of at least three consecutive non-rage still decisions and the number
+of those runs. A decision inside the policy's rage hold breaks the run.
 
 Dithering (100 round 3), per window over the closed-loop actions. A step
 is moving when it sends a heading without a rooting attack or special.
@@ -44,7 +47,7 @@ the first and the second differs, by the angle between A and B (45 to 180
 degrees). "saw/passthrough 180 flips": 180-degree flips in which the
 middle step came from the saw walk and an end step did not, or the other
 way round (the decision is tagged by whether `_alecto_saw_walk` changed
-the action; main has no saw walk, so every step is a passthrough there).
+the action; a baseline without a saw walk tags every step as passthrough).
 "orbit-side flips": the recorded orbit side changing to the other side.
 
 Scoring only: the info ledger. A saw is "alive by ledger" for its 12 s
@@ -201,6 +204,8 @@ def closed_loop(checkpoint, samples, clock, first, start, grid, totals):
     policy = clone(checkpoint, grid)
     position = point(samples[first]["hero"])
     distances, steps = [], []
+    non_rage_streak = 0
+    window_has_streak = False
     for index in range(first, len(samples)):
         if clock[index] - start > WINDOW:
             break
@@ -214,6 +219,13 @@ def closed_loop(checkpoint, samples, clock, first, start, grid, totals):
         moving = action[0] if action[0] and action[1] not in (ATTACK, SPECIAL) else 0
         steps.append((moving, policy.base._replay_saw_took, getattr(policy.base, "_alecto_saw_side", 0)))
         totals["decisions"] += 1
+        still = action[0] == 0
+        totals["still decisions"] += still
+        raging = policy.base._game_now < policy.base._alecto_rage_until
+        non_rage_streak = non_rage_streak + 1 if still and not raging else 0
+        if non_rage_streak == 3:
+            totals["non-rage still streaks of 3+"] += 1
+            window_has_streak = True
         totals["attack presses"] += kind == "attack"
         totals["cast presses"] += action[1] == CAST
         if distance is not None:
@@ -222,6 +234,7 @@ def closed_loop(checkpoint, samples, clock, first, start, grid, totals):
             totals[f"swing within {REACH:.0f}"] += kind == "attack" and distance < REACH
         seconds = clock[index + 1] - clock[index] if index + 1 < len(clock) else 0.1
         position = step(position, action, seconds)
+    totals["windows with non-rage still streaks of 3+"] += window_has_streak
     dithering(steps, totals)
     sense = 0
     for before, after in zip(distances, distances[1:]):
