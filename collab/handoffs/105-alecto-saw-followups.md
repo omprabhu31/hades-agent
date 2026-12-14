@@ -156,3 +156,57 @@ The replays completed. The Alecto file had 58 passing tests. The full suite had 
 #### Open
 
 Round 2 increases radial reversals and heading changes against main, even as it reduces still decisions and orbit-side flips. Closed-loop attack presses fall to zero over the sampled windows. Live saw damage, collisions and attack uptime remain unverified.
+
+### Round 3
+
+Fixed the departure-lane detour on `fix/105-alecto-saw-followups` after the review of `fe195dd`. In `agent/policy/heuristic.py`, the 180-degree branch now ranks the original reverse and all otherwise clear detours by whether they strictly improve clearance from each occupied ranged zone, considering the most exposed zone first. It uses the same nominal endpoint as the ranged walk guard. Turn size breaks ties, so a radial detour remains available at equal hazard progress. This keeps the existing clearance and radial checks and prevents a centreline step that only ties the ranged guard from beating a step that exits the lane.
+
+`tests/test_alecto.py` builds the departure lane from Alecto's visible saw pose and uses the actual ranged guard. The guard accepts both east and south, but the previous policy picked east (move 1) along the centreline. The corrected policy picks south (move 7) to gain clearance. The radial detour case without an occupied lane still passes.
+
+#### Closed-loop saw replay
+
+Nine fights from live071 to live074, 37 windows and 1,327 decisions per policy.
+
+| Measure | Main | Round 2 | Round 3 |
+| --- | ---: | ---: | ---: |
+| Still decisions | 197 | 163 | 163 |
+| Non-rage still streaks of 3+ decisions | 9 | 9 | 9 |
+| Windows with a non-rage still streak of 3+ decisions | 9 | 9 | 9 |
+| Radial reversals | 329 | 346 | 346 |
+| A->B->A flips, all | 101 | 106 | 106 |
+| A->B->A flips, 45 / 90 / 135 degrees | 25 / 29 / 31 | 26 / 22 / 42 | 26 / 22 / 42 |
+| A->B->A flips, 180 degrees | 16 | 16 | 16 |
+| Saw/passthrough 180-degree flips | 9 | 0 | 0 |
+| Heading changes among moving steps | 503 | 560 | 560 |
+| Orbit-side flips | 46 | 16 | 16 |
+| Entries into 240 | 21 | 11 | 11 |
+| Mean distance to her | 388 | 390 | 390 |
+| Attack presses | 2 | 0 | 0 |
+| Cast presses | 49 | 49 | 49 |
+| Idle within 240 | 2 | 5 | 5 |
+| Swing within 240 | 1 | 0 | 0 |
+
+Across the 7,070 open-loop decisions, round 3 matched round 2's totals. Against main, 75 decisions changed with stalls off (73 in the saw window) and 79 with stalls on (71 in the window). Swings within 240 in the saw window stayed at zero in both modes.
+
+Rage projected arrivals within 45 units remained at 65 open loop and 23 closed loop out of 210 volleys. Hold stand-stills remained at 767 open loop and 493 closed loop. No decisions changed in the rage holds. Megaera had 0 changed decisions out of 9,245 and Tisiphone had 0 out of 11,953.
+
+#### Verification
+
+Ran each Python command sequentially under `nice -n 19 /opt/miniconda3/bin/conda run -n hades` with `PYTHONPATH=.:tests` and `HADES_TEST_RUNTIME="$REPO/runtime"` for the replays and full suite. Used the same main heuristic and extracts as earlier rounds and saved the round 2 heuristic with `git show fe195dd:agent/policy/heuristic.py`.
+
+```sh
+python -m pytest -q tests/test_alecto.py -k detour_leaves_the_departure_lane
+python -m pytest -q tests/test_alecto.py
+python -B tests/offline_alecto_saw_replay.py runtime/105/heuristic_main.py "$REPO" runtime/105/live074 runtime/105/round3/heuristic_round2.py
+python -B tests/offline_alecto_rage_replay.py runtime/105/heuristic_main.py runtime/105/round3/heuristic_round2.py "$REPO" runtime/105/live074 runtime/105/round3/rage_trace.jsonl
+python -B tests/offline_tisiphone_replay.py runtime/105/heuristic_main.py "$REPO"
+python -m pytest -q tests
+python -m pyflakes scripts agent tests/test_alecto.py tests/offline_alecto_saw_replay.py
+git diff --check
+```
+
+Ran the new regression against the unchanged round 2 policy first. It failed on the chosen heading. With the fix, all 59 Alecto tests passed. All replays completed and the full suite returned 1,663 passed and 16 skipped. Pyflakes and diff checks were clean. Logs are under `runtime/105/round3/` (git-ignored).
+
+#### Open
+
+The regression directly exercises the centreline tie. The fight replays retain round 2's aggregate results. Live saw damage, collisions and attack uptime remain unverified.

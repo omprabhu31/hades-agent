@@ -784,3 +784,28 @@ def test_saw_orbit_act_takes_a_clear_radial_step_before_reversing(monkeypatch):
     monkeypatch.setattr(policy, "_choose_combat", combat)
     assert tuple(policy.act(obs)) == (1, IDLE, 0)
     assert policy._alecto_saw_side == 1
+
+
+def test_saw_orbit_detour_leaves_the_departure_lane_before_avoiding_a_turn(monkeypatch):
+    boss = (5000, 4000, 0)
+    hero = bearing_point(boss, 300)
+    policy, obs, targets = saw_policy(hero, boss)
+    pose = frame(hero, boss, ("AlectoWhipShotCharge", 0.5))
+    targets = [(distance, dx, dy, pose["enemies"][0]) for distance, dx, dy, _ in targets]
+    position = hero[:2]
+    threats, _ = policy._alecto_threats(pose, targets, position)
+    lane, _, _ = policy._alecto_release
+    policy._lava_ranged = threats
+    policy._alecto_saw_engaged = True
+    policy._alecto_saw_side = 1
+    policy._previous_move = 3  # north
+    south = reverse(policy._previous_move)
+    monkeypatch.setattr(policy, "_walk_clears_walls", lambda obs, position, move, reach: move in (1, south))
+
+    # Build the actual ranged guard. It allows both the eastward tie and
+    # the improving southward step. Give the orbit a held action to rank.
+    policy._evade_ranged(threats, obs, position, 0, targets, [], [], False)
+    assert lane.clearance(position, position) == 0
+    assert policy._ranged_walk_check(1) and policy._ranged_walk_check(south)
+    move, button, _ = policy._alecto_saw_walk((0, IDLE, 0), obs, position, targets, [])
+    assert (move, button) == (south, IDLE)

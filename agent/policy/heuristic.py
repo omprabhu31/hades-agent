@@ -4102,19 +4102,25 @@ class HeuristicPolicy:
             if not ranged_only or not established:
                 side = -side
         if established and previous and choice == reverse:
-            # A ranged detour or reflex can leave the best orbit heading
-            # pointing back the way we came. Prefer the smallest turn that
-            # clears terrain, ranged hazards and the radial limit. Such a
-            # step can be straight outwards and leaves the orbit side alone.
-            def turn_gap(step):
-                gap = abs(step - previous)
-                return min(gap, AIM_SECTORS - gap)
+            # Compare the reverse with other clear steps at the same
+            # nominal endpoint used by the ranged guard. A centreline step
+            # can pass that guard by tying the current clearance. Prefer
+            # progress out of occupied zones before avoiding the turn.
+            exposed = sorted(((zone, gap) for zone in self._lava_ranged
+                              if (gap := zone.clearance(position, position)) < 1),
+                             key=lambda row: row[1])
 
-            steps = sorted(range(1, AIM_SECTORS + 1), key=turn_gap)
-            detour = next((step for step in steps
-                           if step != reverse and radial(step) >= lowest - 1e-6
-                           and clear(step, guard_ranged=True)), None)
-            if detour is not None:
+            def detour_rank(step):
+                end = endpoint(step, stride)
+                stalled = tuple(zone.clearance(end, end) <= gap + 1e-9 for zone, gap in exposed)
+                turn = abs(step - previous)
+                return stalled, min(turn, AIM_SECTORS - turn)
+
+            steps = [step for step in range(1, AIM_SECTORS + 1)
+                     if step != reverse and radial(step) >= lowest - 1e-6
+                     and clear(step, guard_ranged=True)]
+            detour = min([choice, *steps], key=detour_rank)
+            if detour != choice:
                 choice = detour
                 side = established
         if choice is not None:
