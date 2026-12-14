@@ -217,6 +217,37 @@ _ALECTO_POSES = {
     "Fury2LungeCharge": (0.7, 0.35),
     "AlectoWhipShotCharge": (1.0, 0.6),  # guard the saw's departure, then it homes
 }
+# The homing saw (HarpyWhipShot, 400 units/s, 12 s fuse) is not in obs once
+# thrown. In live071-074, 66 of 93 saw hits came within 4 s of the drawn
+# AlectoWhipShotCharge pose, which covered 13% of decisions and 33 of 473
+# attack presses (handoff 100). For that long the hero keeps walking round
+# her (540 units/s outruns the saw) instead of holding still or swinging
+# within reach, and steps outwards when closer than the orbit radius.
+_ALECTO_SAW_POSE = "AlectoWhipShotCharge"
+_ALECTO_SAW_WINDOW = 4.0
+_ALECTO_SAW_ORBIT = 320.0
+# Within ORBIT + BAND an approach towards her is taken over too, so the
+# hero keeps one ring (about 260-380 units) instead of walking in to 240
+# and stepping out again (Antigravity, 100 round 1). Only closer than
+# ORBIT - BAND does the orbit also step outwards; elsewhere it walks
+# tangentially. Closed-loop replay, handoff 100 round 2.
+_ALECTO_SAW_BAND = 60.0
+# Smooth movement (handoff 100 round 3; round 2 dithered in the closed-loop
+# replay). Once the walk has taken over inside ORBIT + BAND it keeps the
+# combat chooser's approaches until the hero is beyond RELEASE (a Schmitt
+# trigger, not one 380 boundary). The lowest radial component allowed falls
+# smoothly from 0 at ORBIT - BAND to -INWARD at ORBIT + BAND, so there is no
+# cliff where steep inward headings switch on. The previous heading earns
+# HOLD over the best heading while it stays clear, so the hero turns only
+# when the ring has moved about 45 degrees round, and the orbit side flips
+# only after that side has been blocked for FLIP decisions in a row.
+_ALECTO_SAW_RELEASE = 430.0
+_ALECTO_SAW_INWARD = 0.4
+_ALECTO_SAW_HOLD = 0.25
+_ALECTO_SAW_FLIP = 2
+# Distance from ORBIT over which the walk bends fully outwards (or half
+# inwards). 120 rather than BAND: fewer flips in the closed-loop replay.
+_ALECTO_SAW_BEND = 120.0
 # Tisiphone (Harpy3). One drawn pose, Fury3BeamCharge, starts two attacks
 # (WeaponData.lua): the whip chain (HarpyWhipCombo1, 0.65 s charge, then
 # combo2 with a 0.1 s charge and the 450-radius combo3 burst) and the ring
@@ -1077,6 +1108,11 @@ class HeuristicPolicy:
         self._alecto_release: tuple[_RangedZone, float, float] | None = None
         self._alecto_rage_until = 0.0
         self._alecto_rage_spokes: _RangedZone | None = None
+        self._alecto_saw_start: float | None = None  # game time the saw pose was first drawn
+        self._alecto_saw_side = 0  # orbit direction round her while a saw may be alive
+        self._alecto_saw_engaged = False  # took over inside the ring; holds until RELEASE
+        # Game time of the last decision that found no heading on the orbit side.
+        self._alecto_saw_blocked_at: float | None = None
         self._under_lightning = False
         # Drawn lightning circles this decision, and those holding the hero
         # with the seconds left before they strike (handoff 091).
@@ -1766,7 +1802,9 @@ class HeuristicPolicy:
             # pressed while terrain was unknown (which stay excluded there).
             if cue[0] == "ranged" and (cue[1] == "A_Boss03" or self._previous_terrain_unknown):
                 self._ranged_stall_origins[self._previous_move] = self._previous_position
-            if cue[0] == "ranged" and self._previous_terrain_unknown:
+            # The saw walk can follow a ranged walk on unknown terrain whose
+            # threat just expired; that stall keeps its marker (Codex, 100 r2).
+            if cue[0] in ("ranged", "alecto saw") and self._previous_terrain_unknown:
                 self._unknown_terrain_failures.add(self._previous_move)
             else:
                 self._unknown_terrain_failures.discard(self._previous_move)
@@ -1892,6 +1930,7 @@ class HeuristicPolicy:
             self._alecto_source = self._alecto_release = None
             self._alecto_rage_until = 0.0
             self._alecto_rage_spokes = None
+            self._reset_alecto_saw()
             return [], False
 
         boss = next((row[3] for row in targets if row[3].get("name") == "Harpy2"), None)
@@ -1901,10 +1940,16 @@ class HeuristicPolicy:
             self._alecto_release = None
             self._alecto_rage_until = 0.0
             self._alecto_rage_spokes = None
+            self._reset_alecto_saw()
         now = self._game_now
         windup = (boss or {}).get("windup") or {}
         pose = windup.get("name")
         age = windup.get("ago") or 0.0
+        if pose == _ALECTO_SAW_POSE:
+            if self._alecto_saw_start is None or now - self._alecto_saw_start > _ALECTO_SAW_WINDOW:
+                # A fresh throw after the last window ended starts afresh.
+                self._reset_alecto_saw()
+            self._alecto_saw_start = now - age
         if pose == "AlectoRageBuild_Start":
             self._alecto_rage_until = now + _ALECTO_RAGE_HOLD - age
         raging = now < self._alecto_rage_until
@@ -2435,7 +2480,7 @@ class HeuristicPolicy:
 
         self._dodge_cue = None
         self._whirl_cue = None
-        if self._walk_cue is not None and self._walk_cue[0] not in ("beam fire", "ranged"):
+        if self._walk_cue is not None and self._walk_cue[0] not in ("beam fire", "ranged", "alecto saw"):
             self._walk_cue = None
         return None
 
@@ -3787,7 +3832,7 @@ class HeuristicPolicy:
         dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, release_dash,
                                    rage_spokes=rage_spokes)
         if dodge is not None:
-            return dodge
+            return self._alecto_saw_walk(dodge, obs, position, targets, fuses)
         if unmapped_lava:
             # A fuse, wind-up or released projectile can demand another
             # direction while the vignette from temporary magma lingers.
@@ -3806,8 +3851,178 @@ class HeuristicPolicy:
                 self._island_repositioning = False
                 self._following_approach = self.approach_pulse = self._strafed = False
                 self._strafe_side, self._strafe_steps, self._strafe_move = strafe
-                return dodge
-        return preferred
+                return self._alecto_saw_walk(dodge, obs, position, targets, fuses)
+        return self._alecto_saw_walk(preferred, obs, position, targets, fuses, takeover=True)
+
+    def _reset_alecto_saw(self):
+        """Forget the saw window, its orbit side and its stall cue together."""
+        self._alecto_saw_start = None
+        self._alecto_saw_side = 0
+        self._alecto_saw_engaged = False
+        self._alecto_saw_blocked_at = None
+        if self._walk_cue is not None and self._walk_cue[0] == "alecto saw":
+            self._walk_cue = None
+
+    def _alecto_saw_walk(self, action, obs, position, targets, fuses, *, takeover=False):
+        """Keep walking round Alecto while a thrown saw may be alive.
+
+        The saw is invisible once thrown, so for _ALECTO_SAW_WINDOW after
+        her drawn AlectoWhipShotCharge pose a hold (no movement, no dash)
+        or a swing within attack range becomes a walk round her: tangential
+        to the line from her, bending outwards inside ORBIT and inwards
+        outside it, so the hero keeps a ring of about ORBIT. With
+        `takeover` (the combat chooser's own action), a walk towards her
+        within ORBIT + BAND is replaced as well, and once taken over, within
+        RELEASE. A cast is kept: only the movement is replaced.
+
+        Movement stays smooth (round 3): the lowest radial component allowed
+        changes continuously with the distance (none inward inside ORBIT -
+        BAND), the previous heading is kept while it is clear and close to
+        the best one, a 180-degree turn against it is taken only when
+        nothing else is clear, and the orbit side flips only after it has
+        been blocked for _ALECTO_SAW_FLIP decisions. Headings must pass the
+        walls, pits, traps, lava, this decision's ranged guard and the stall
+        memory the ranged walks use; those override the persistence at once.
+        The rage hold (handoff 097) and the close-range escape keep their
+        own actions, and so does any action that already dashes or walks
+        elsewhere. Uses only her drawn pose, its age and her position; the
+        policy never sees the saw."""
+        start = self._alecto_saw_start
+        if start is None or self._game_now - start > _ALECTO_SAW_WINDOW:
+            self._reset_alecto_saw()
+            return action
+        if position is None or self._game_now < self._alecto_rage_until or self._alecto_close_escape:
+            return action
+        boss = next((row[3] for row in targets if row[3].get("name") == "Harpy2"), None)
+        origin = unit_position(boss) if boss is not None else None
+        if origin is None:
+            return action
+        move, button, aim = action
+        rx, ry = position[0] - origin[0], position[1] - origin[1]
+        distance = math.hypot(rx, ry)
+        if distance < 1:
+            return action
+        rx, ry = rx / distance, ry / distance
+        if distance > _ALECTO_SAW_RELEASE:
+            self._alecto_saw_engaged = False
+        # Size the step to how far the hero really walks in one decision,
+        # as the ranged guard does (Codex, 100 round 1: 0.3 s carries 162).
+        stride = max(_RANGED_WALK_STRIDE, _HERO_SPEED * self._decision_seconds)
+        guard = stride + COMBAT_GUARD_STEP - _RANGED_WALK_STRIDE
+
+        def endpoint(choice, reach):
+            dx, dy = combat_direction(choice - 1)
+            return position[0] + dx * reach, position[1] + dy * reach
+
+        def radial(choice):
+            dx, dy = combat_direction(choice - 1)
+            return dx * rx + dy * ry
+
+        def tangential(choice):
+            dx, dy = combat_direction(choice - 1)
+            return -ry * dx + rx * dy
+
+        planted = not move and button != DASH
+        swing = button in (ATTACK, SPECIAL) and distance < self.config.attack_range
+        reach = _ALECTO_SAW_RELEASE if self._alecto_saw_engaged else _ALECTO_SAW_ORBIT + _ALECTO_SAW_BAND
+        approach = (takeover and move and button in (IDLE, CAST) and not self.reflex_movement
+                    and distance < reach and radial(move) < -1e-6)
+        if not (planted or swing or approach):
+            return action
+
+        # The same stall memory as the ranged walks (Antigravity, 100 r1).
+        # A ranged cue noted this decision by _evade_ranged is shared;
+        # otherwise the saw walk keeps a cue of its own, which also drops
+        # failures left by an earlier, unrelated walk.
+        room = obs.get("room") or {}
+        if self._walk_cue is not None and self._walk_cue[0] == "ranged":
+            terrain_unknown = self._ranged_terrain_unknown
+        else:
+            self._note_stall(("alecto saw", room.get("name"), room.get("depth")), position)
+            terrain_unknown = False
+        excluded = (self._failed_moves if terrain_unknown
+                    else self._failed_moves - self._unknown_terrain_failures)
+        inner = _ALECTO_SAW_ORBIT - _ALECTO_SAW_BAND
+        # Lowest radial component allowed: 0 inside the inner edge, falling
+        # linearly to -INWARD at the outer edge (Codex and Antigravity, r2:
+        # a cliff at ORBIT made it dive in and bounce out).
+        lowest = -_ALECTO_SAW_INWARD * min(1.0, max(0.0, distance - inner) / (2 * _ALECTO_SAW_BAND))
+        # Desired radial bend: outwards inside the ring, inwards outside it.
+        bend = min(1.0, max(-0.5, (_ALECTO_SAW_ORBIT - distance) / _ALECTO_SAW_BEND))
+        check = self._ranged_walk_check
+        zones = walkgraph.trap_zones(obs)
+        view = self._lava_view
+        previous = self._previous_move
+        reverse = (previous - 1 + AIM_SECTORS // 2) % AIM_SECTORS + 1 if previous else 0
+
+        def clear(choice):
+            if choice in excluded or choice in self._stall_headings:
+                return False
+            end = endpoint(choice, guard)
+            return (self._walk_clears_walls(obs, position, choice, guard)
+                    and self._dash_clears_pits(obs, position, choice, reach=guard)
+                    and _beam_step_clear(position, end, zones, fuses)
+                    and (view is None or not view.intervals(position, end))
+                    and (check is None or check(choice)))
+
+        def heading(side):
+            want_x, want_y = -side * ry + bend * rx, side * rx + bend * ry
+            norm = math.hypot(want_x, want_y)
+            ranked = []
+            for choice in range(1, AIM_SECTORS + 1):
+                dx, dy = combat_direction(choice - 1)
+                alignment = (dx * want_x + dy * want_y) / norm
+                if alignment <= 0.38:  # beyond about 67 degrees of the ring
+                    continue
+                if tangential(choice) * side <= 1e-6:
+                    continue  # no motion in this orbit's sense (Codex, 100 r1)
+                if radial(choice) < lowest - 1e-6:
+                    continue
+                # Keep the heading already walked while it is clear and
+                # near the best; never prefer a 180-degree turn (100 r2).
+                score = alignment + (_ALECTO_SAW_HOLD if choice == previous else 0.0)
+                ranked.append((choice != reverse, score, choice))
+            return next((choice for _, _, choice in sorted(ranked, reverse=True) if clear(choice)), None)
+
+        side = self._alecto_saw_side
+        if previous and distance >= _ALECTO_SAW_ORBIT + _ALECTO_SAW_BAND and not self._alecto_saw_engaged:
+            # Outside the ring take the side the hero already moves along,
+            # so the walk does not turn back against it (Codex, 100 r2).
+            sense = tangential(previous)
+            if abs(sense) > 0.38:
+                side = 1 if sense > 0 else -1
+        turns = (side,)
+        if not side:
+            # Start on the side the hero already moves towards, if any.
+            side = 1
+            if previous:
+                side = 1 if tangential(previous) >= 0 else -1
+            turns = (side, -side)
+        elif (self._alecto_saw_blocked_at is not None and self._game_now - self._alecto_saw_blocked_at
+              <= (_ALECTO_SAW_FLIP - 0.5) * self._decision_seconds):
+            # Blocked at the decision before too: now the side may flip.
+            turns = (side, -side)
+        for turn in turns:
+            choice = heading(turn)
+            if choice is not None:
+                self._alecto_saw_side = turn
+                self._alecto_saw_blocked_at = None
+                if distance < _ALECTO_SAW_ORBIT + _ALECTO_SAW_BAND:
+                    self._alecto_saw_engaged = True
+                self.reflex_movement = self._ranged_walk = True
+                self._spawn_walks = None
+                self._island_repositioning = False
+                self._following_approach = self.approach_pulse = False
+                # Never keep a cast here: RangedWeapon roots the hero while
+                # firing (RootOwnerWhileFiring, BlockMoveInput, RangedDisable
+                # in PlayerWeapons.sjson), which stalls the walk under a homing
+                # saw and teaches the stall memory a false wall (Antigravity,
+                # 100 r3; live071-074 moving casts: median 2 units/s on the
+                # following step).
+                return choice, IDLE, aim
+        # The side is blocked: hold it for now (Antigravity, 100 r2).
+        self._alecto_saw_blocked_at = self._game_now
+        return action
 
     def _await_spawns(self, obs, hero, facing):
         """Hold fire and take up a position while only spawn circles are drawn.
