@@ -217,6 +217,15 @@ _ALECTO_POSES = {
     "Fury2LungeCharge": (0.7, 0.35),
     "AlectoWhipShotCharge": (1.0, 0.6),  # guard the saw's departure, then it homes
 }
+# The homing saw (HarpyWhipShot, 400 units/s, 12 s fuse) is not in obs once
+# thrown. In live071-074, 66 of 93 saw hits came within 4 s of the drawn
+# AlectoWhipShotCharge pose, which covered 13% of decisions and 33 of 473
+# attack presses (handoff 100). For that long the hero keeps walking round
+# her (540 units/s outruns the saw) instead of holding still or swinging
+# within reach, and steps outwards when closer than the orbit radius.
+_ALECTO_SAW_POSE = "AlectoWhipShotCharge"
+_ALECTO_SAW_WINDOW = 4.0
+_ALECTO_SAW_ORBIT = 320.0
 # Tisiphone (Harpy3). One drawn pose, Fury3BeamCharge, starts two attacks
 # (WeaponData.lua): the whip chain (HarpyWhipCombo1, 0.65 s charge, then
 # combo2 with a 0.1 s charge and the 450-radius combo3 burst) and the ring
@@ -1077,6 +1086,8 @@ class HeuristicPolicy:
         self._alecto_release: tuple[_RangedZone, float, float] | None = None
         self._alecto_rage_until = 0.0
         self._alecto_rage_spokes: _RangedZone | None = None
+        self._alecto_saw_start: float | None = None  # game time the saw pose was first drawn
+        self._alecto_saw_side = 0  # orbit direction round her while a saw may be alive
         self._under_lightning = False
         # Drawn lightning circles this decision, and those holding the hero
         # with the seconds left before they strike (handoff 091).
@@ -1892,6 +1903,7 @@ class HeuristicPolicy:
             self._alecto_source = self._alecto_release = None
             self._alecto_rage_until = 0.0
             self._alecto_rage_spokes = None
+            self._alecto_saw_start = None
             return [], False
 
         boss = next((row[3] for row in targets if row[3].get("name") == "Harpy2"), None)
@@ -1901,10 +1913,13 @@ class HeuristicPolicy:
             self._alecto_release = None
             self._alecto_rage_until = 0.0
             self._alecto_rage_spokes = None
+            self._alecto_saw_start = None
         now = self._game_now
         windup = (boss or {}).get("windup") or {}
         pose = windup.get("name")
         age = windup.get("ago") or 0.0
+        if pose == _ALECTO_SAW_POSE:
+            self._alecto_saw_start = now - age
         if pose == "AlectoRageBuild_Start":
             self._alecto_rage_until = now + _ALECTO_RAGE_HOLD - age
         raging = now < self._alecto_rage_until
@@ -3787,7 +3802,7 @@ class HeuristicPolicy:
         dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, release_dash,
                                    rage_spokes=rage_spokes)
         if dodge is not None:
-            return dodge
+            return self._alecto_saw_walk(dodge, obs, position, targets, fuses)
         if unmapped_lava:
             # A fuse, wind-up or released projectile can demand another
             # direction while the vignette from temporary magma lingers.
@@ -3806,8 +3821,78 @@ class HeuristicPolicy:
                 self._island_repositioning = False
                 self._following_approach = self.approach_pulse = self._strafed = False
                 self._strafe_side, self._strafe_steps, self._strafe_move = strafe
-                return dodge
-        return preferred
+                return self._alecto_saw_walk(dodge, obs, position, targets, fuses)
+        return self._alecto_saw_walk(preferred, obs, position, targets, fuses)
+
+    def _alecto_saw_walk(self, action, obs, position, targets, fuses):
+        """Keep walking round Alecto while a thrown saw may be alive.
+
+        The saw is invisible once thrown, so for _ALECTO_SAW_WINDOW after
+        her drawn AlectoWhipShotCharge pose a hold (no movement, no dash)
+        or a swing within attack range becomes a walk round her, tangential
+        to the line from her and stepping outwards inside _ALECTO_SAW_ORBIT.
+        The orbit direction is kept for the window and flips only when no
+        heading on that side passes the walls, pits, traps and this
+        decision's ranged guard. The rage hold (handoff 097) and the
+        close-range escape keep their own actions, and so does any action
+        that already moves or dashes. Uses only her drawn pose, its age and
+        her position; the policy never sees the saw itself."""
+        start = self._alecto_saw_start
+        if start is None or self._game_now - start > _ALECTO_SAW_WINDOW:
+            self._alecto_saw_side = 0
+            return action
+        if position is None or self._game_now < self._alecto_rage_until or self._alecto_close_escape:
+            return action
+        boss = next((row[3] for row in targets if row[3].get("name") == "Harpy2"), None)
+        origin = unit_position(boss) if boss is not None else None
+        if origin is None:
+            return action
+        move, button, aim = action
+        rx, ry = position[0] - origin[0], position[1] - origin[1]
+        distance = math.hypot(rx, ry)
+        planted = not move and button != DASH
+        swing = button in (ATTACK, SPECIAL) and distance < self.config.attack_range
+        if not (planted or swing) or distance < 1:
+            return action
+        rx, ry = rx / distance, ry / distance
+        outward = 1.0 if distance < _ALECTO_SAW_ORBIT else 0.0
+        check = self._ranged_walk_check
+        zones = walkgraph.trap_zones(obs)
+
+        def clear(choice):
+            if choice in self._failed_moves:
+                return False
+            dx, dy = combat_direction(choice - 1)
+            end = position[0] + dx * COMBAT_GUARD_STEP, position[1] + dy * COMBAT_GUARD_STEP
+            return (self._walk_clears_walls(obs, position, choice, COMBAT_GUARD_STEP)
+                    and self._dash_clears_pits(obs, position, choice, reach=COMBAT_GUARD_STEP)
+                    and _beam_step_clear(position, end, zones, fuses)
+                    and (check is None or check(choice)))
+
+        def heading(side):
+            want_x, want_y = -side * ry + outward * rx, side * rx + outward * ry
+            ranked = []
+            for choice in range(1, AIM_SECTORS + 1):
+                dx, dy = combat_direction(choice - 1)
+                alignment = (dx * want_x + dy * want_y) / math.hypot(want_x, want_y)
+                if alignment > 0.38:  # within about 67 degrees of the orbit
+                    ranked.append((alignment, choice))
+            return next((choice for _, choice in sorted(ranked, reverse=True) if clear(choice)), None)
+
+        side = self._alecto_saw_side
+        if not side:
+            # Start on the side the hero already moves towards, if any.
+            side = 1
+            if self._previous_move:
+                dx, dy = combat_direction(self._previous_move - 1)
+                side = 1 if -ry * dx + rx * dy >= 0 else -1
+        for turn in (side, -side):
+            choice = heading(turn)
+            if choice is not None:
+                self._alecto_saw_side = turn
+                self.reflex_movement = True
+                return choice, IDLE, aim
+        return action
 
     def _await_spawns(self, obs, hero, facing):
         """Hold fire and take up a position while only spawn circles are drawn.

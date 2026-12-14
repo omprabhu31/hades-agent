@@ -5,7 +5,7 @@ import math
 
 import pytest
 
-from agent.env.actions import ATTACK, DASH, IDLE, MOVEMENTS
+from agent.env.actions import ATTACK, DASH, IDLE, MOVEMENTS, SPECIAL
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
 from agent.macro import planner
@@ -309,3 +309,72 @@ def test_rage_spoke_retries_failed_headings_when_terrain_is_unknown(monkeypatch)
     assert policy._ranged_terrain_unknown
     assert action[0] in policy._failed_moves and action[1] == IDLE
     assert spoke_clearance(hero, boss, action) >= 45
+
+
+def saw_sequence(pose_hero, pose_boss, age, hero, boss, frames):
+    """The first decision that drew AlectoWhipShotCharge, then a later one."""
+    return frame(pose_hero, pose_boss, ("AlectoWhipShotCharge", age)), {
+        **frame(hero, boss), "elapsed_frames": frames}
+
+
+def radial_step(hero, boss, action):
+    dx, dy = combat_direction(action[0] - 1)
+    return dx * (hero[0] - boss[0]) + dy * (hero[1] - boss[1])
+
+
+@pytest.mark.parametrize("pose_hero,pose_boss,age,hero,boss,frames", [
+    # live071 fight 1, frames 22035 and 22043: main held still 246 units
+    # from her inside the departure guard; a saw hit followed.
+    ((6353.6, 4121.5, 153.4), (6599.8, 4130.1, 116.8), 0.61,
+     (6353.6, 4121.5, 153.4), (6599.8, 4130.1, 116.8), 8),
+    # live074 fight 1, frames 104888 and 104932: main swung 215 units from
+    # her 2.6 s after the pose; a saw hit followed.
+    ((4719.5, 4686.5, 270), (5349.4, 4358.8, 203.9), 0.58,
+     (4632.9, 4954.9, 174.2), (4419, 4933.1, 212.9), 44),
+])
+def test_saw_window_walks_instead_of_holding_or_swinging(pose_hero, pose_boss, age, hero, boss, frames):
+    first, later = saw_sequence(pose_hero, pose_boss, age, hero, boss, frames)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(first)
+    move, button, _ = policy.act(later)
+    assert move
+    assert button not in (ATTACK, SPECIAL, DASH)
+    # Both start inside the 320-unit orbit radius, so the walk steps outwards.
+    assert radial_step(hero, boss, (move,)) > 0
+
+
+def test_saw_window_keeps_one_orbit_direction():
+    first, later = saw_sequence((4719.5, 4686.5, 270), (5349.4, 4358.8, 203.9), 0.58,
+                                (4632.9, 4954.9, 174.2), (4419, 4933.1, 212.9), 44)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(first)
+    side = None
+    for _ in range(5):
+        policy.act(later)
+        later["elapsed_frames"] = 2
+        assert side in (None, policy._alecto_saw_side)
+        side = policy._alecto_saw_side
+    assert side
+
+
+def test_saw_window_expires_and_the_swing_returns():
+    # The same live074 swing, 4.6 s after the pose: past the window.
+    first, later = saw_sequence((4719.5, 4686.5, 270), (5349.4, 4358.8, 203.9), 0.58,
+                                (4632.9, 4954.9, 174.2), (4419, 4933.1, 212.9), 80)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(first)
+    assert policy.act(later)[1] == ATTACK
+    assert not policy._alecto_saw_side
+
+
+def test_rage_hold_keeps_priority_over_the_saw_walk():
+    # A rage build inside the saw window keeps 097's gap logic unchanged.
+    hero, boss = (5300, 4000, 180), (5000, 4000, 18)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(frame(hero, boss, ("AlectoWhipShotCharge", 0.3)))
+    rage = frame(hero, boss, ("AlectoRageBuild_Start", 0.1))
+    rage["elapsed_frames"] = 10
+    action = policy.act(rage)
+    reference = HeuristicPolicy(infer_stalls=False)
+    reference.act(frame(hero, boss))
+    assert tuple(action) == tuple(reference.act(rage))
