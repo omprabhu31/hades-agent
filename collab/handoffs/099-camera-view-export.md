@@ -1,5 +1,5 @@
 # 099: Camera view export for the off-screen enemy filter (rule 5)
-Status: OPEN
+Status: DONE (merged 2026-12-14; live calibration and the obs filter still open)
 Owner: Codex
 
 ## Goal
@@ -48,3 +48,7 @@ Give us the data to decide which enemies are on screen. The bridge logs, as hidd
 `HADES_TEST_RUNTIME=<main-checkout>/runtime nice -n 19 /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests/test_bridge_mod.py tests/test_camera_view_check.py` passed (144 tests). `nice -n 19 /opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`, Lua 5.2 compilation with `lupa.lua52.LuaRuntime().compile`, and `git diff --check` passed. Verification was offline and limited to the two requested test files.
 
 Open work includes independent round 2 review and calibration on a live recording with the new export, including enemy edge crossings, dynamic zoom and clamp effects.
+
+### Review rounds (lead)
+- Round 1 (fde60e2): Grok and Antigravity REQUEST CHANGES (P1 settled non-retarget pan pinned to pan.points; P3s House room, ffmpeg -n, null bridge_log, missing stubs).
+- Round 2 (f6f2be2): both APPROVE, no findings. Lead fixed the DeathLoop.lua line citation Antigravity noted. Merged during live075; full suite run between batches.
