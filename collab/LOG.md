@@ -658,3 +658,5 @@
 - 2026-12-13: 097 round 2 Grok review: APPROVE, no findings (facing change during holds median 0, p90 0; closed-loop reversals main 19, round 1 24, round 2 22; the two extra lunge endpoints in live073 fight 0 come after the lunge release is set, from where the gap walk left the hero). Merged 810ed99. Main: 1,601 passed / 10 skipped / 1 xfailed, pyflakes clean, diff check clean. Next: live check of 097.
 
 - 2026-12-14 Claude: reward-hacking audit of main 0b18ebd (Claude, Codex, Grok; read only). Findings merged in runtime/analysis/reward_hacking_audit.md (git-ignored). Opened handoff 098 (reward-hacking fixes) for Codex.
+
+- 2026-12-14: 098 round 1 (Codex) at 8c4814a on fix/098-reward-hacking: findings 1-6 and 8-12 fixed; only default change revive_penalty 0 -> 0.5; finding 7 (off-screen enemies) blocked, no viewport API found. Branch suite 1,589 passed / 16 skipped (lead: extra skips are worktree-only data tests, 3 tests replaced). Reviews out to Grok and Antigravity.
