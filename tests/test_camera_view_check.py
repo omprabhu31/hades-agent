@@ -92,3 +92,11 @@ def test_null_bridge_log_gives_an_argument_error(tmp_path, monkeypatch, capsys):
         camera_view_check.main()
     assert error.value.code == 2
     assert "meta.json has no bridge_log path; pass --log" in capsys.readouterr().err
+
+
+def test_legacy_ordinary_combat_uses_its_calibrated_zoom():
+    obs = {"room": {"name": "B_Combat05"}, "hero": {"x": 50, "y": 100}}
+    view, reason = estimate_view(obs, {}, (10, -5))
+    assert reason is None and (view.x, view.y) == (60, 95)
+    assert view.half_width == pytest.approx(960 / 0.88)
+    assert view.half_height == pytest.approx(550 / 0.88)

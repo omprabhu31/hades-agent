@@ -64,8 +64,9 @@ cross the boundary before its centre does, or be hidden behind scenery.
 
 ## Archived fixture and live calibration
 
-Without camera fields, the tool uses the legacy hero-centred approximation
-only in the Fury rooms. The fixture uses the inherited `ZoomFraction = 0.9`
+Without camera fields, the tool reports the measured ordinary combat box
+in supported rooms or the legacy hero-centred approximation in Fury rooms.
+The Fury fixture uses the inherited `ZoomFraction = 0.9`
 (`Scripts/RoomDataTartarus.lua:310,428,525`), giving approximately 1066.7 by
 600 world-unit half extents. For lightning rows it separately reports
 membership in the documented 910 by 450 inset. In live071's `room_0024`,
@@ -77,3 +78,118 @@ A recording with the new fields is still needed. Check hero and boss locks,
 pans, room edges and zoom changes, including frames with enemies entering
 and leaving the image. Measure the centre error and the contribution of
 dynamic zoom and clamp geometry before using the rectangle for filtering.
+
+## Ordinary combat calibration from live075
+
+Six clips from the first live075 run supplied 30 inspected combat frames
+and 94 enemy labels. Five frames came from each clip, including compact
+Tartarus arenas and the larger Tartarus and Asphodel layouts. The labels
+refer to a recognisable sprite or a clipped part of it. Ambiguous IDs,
+spawn effects and occlusion were omitted. One frame in B_Combat06 had no
+enemy rows. The sample excludes bosses, fades, entrances and other
+scripted presentations. The A_Boss02 fixture above is separate.
+
+The clips are 960 × 602 at 15 fps. Measurements used the 480-pixel-wide
+contact sheets with a 480 × 270 picture centred at approximately (240,
+156). The HUD strips matched the first rendered health change to the
+first bridge row with the new value. Offsets below are media time minus
+the bridge time since clip start. Nearest-row discrepancies were at most
+0.025 s in 29 of the 30 combat samples and 0.067 s in A_Combat12 at 10.2 s
+during a hit. The HUD transition itself adds roughly one video or bridge
+frame of timing uncertainty.
+
+Half extents came from the median pixel/world separation on each axis,
+using pressure-plate centres in A_Combat04 and A_Combat12 and identified
+enemy ground contacts or shadows in the other rooms. The centre estimate
+uses the visible hero's ground contact relative to the picture centre,
+with the adopted scale. Square brackets give the observed range, which
+includes annotation and alignment noise. A single measurement has no
+observed spread. The tall and airborne sprites in Asphodel make its
+vertical scale particularly uncertain.
+
+| Room and clip | Zoom | Offset (s) | Frames | Drawn / absent | Measured half extents X, Y (world units) | Centre offsets X, Y (world units) |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| A_Combat17, `room_0002` | 0.95 | 2.366 | 5 | 21 / 10 | 997 [984, 1011], 598 [557, 605] | +27 [25, 29], +41 [34, 47] |
+| B_Combat05, `room_0007` | 0.88 | 3.900 | 5 | 3 / 11 | 1200 [1161, 1205], 551 [510, 736] | +11 [-55, 18], 0 [-23, 32] |
+| B_Combat06, `room_0008` | 0.88 | 3.800 | 5 | 5 / 2 | 984, 624 (one pair) | 0 [-5, 45], +5 [5, 28] |
+| A_Combat12, `room_0010` | 0.90 | 3.411 | 5 | 10 / 0 | 1008, 604 (one pair per axis) | +7 [4, 13], +18 [-5, 32] |
+| A_Combat04, `room_0011` | 0.95 | 3.219 | 5 | 18 / 0 | 1015 [967, 1015], 561 [533, 568] | +4 [4, 8], -4 [-112, 13] |
+| A_Combat02, `room_0017` | 0.85 | 3.925 | 5 | 9 / 5 | 1202 [1161, 1243], 622 [617, 628] | +47 [-5, 99], -43 [-120, 34] |
+
+Zoom sources are `Scripts/RoomDataTartarus.lua` at the
+`A_Combat02`, `A_Combat04`, `A_Combat12` and `A_Combat17` entries, and
+`Scripts/RoomDataAsphodel.lua` at `BaseAsphodel`, inherited by B_Combat05
+and B_Combat06. `Scripts/RunData.lua:83–84` substitutes the room's
+`ZoomFractionSwitch` when console menus are enabled.
+
+Pooling the pairs at unit zoom gives median half extents of 964 × 534
+and observed ranges of 866–1060 × 448–648. The samples do not resolve a
+systematic vertical stretch relative to the horizontal scale and the
+logical 16:9 viewport. The 18 usable hero anchors give median offsets
+(+9, +7), with ranges [-55, 99] horizontally and [-120, 47] vertically.
+An offset fitted to a moving frame combines camera lag, tether, clamps,
+screen shake and the estimate of the ground contact. For example, at
+15.4 s in A_Combat02 the hero sits about 21 pixels left and 25 pixels
+below picture centre in the contact sheet. A constant offset cannot
+explain both that frame and the near-centred 17.2 s frame in the same
+room. These clips cannot isolate the clamp boundary or dynamics.
+
+The policy estimate uses the rounded scales `960 / zoom` and
+`550 / zoom` with the hero as centre. In order from zoom 0.85 to 0.95,
+the nominal boxes are 1129 × 647, 1091 × 625, 1067 × 611 and 1011 × 579
+in world-unit half extents. The nominal box separates 93 of 94 labels.
+The miss is an armoured ranged enemy drawn against the lower edge of
+A_Combat17 at 40.2 s, with its logged centre 66 units beyond the box.
+In B_Combat05, the upper-edge SpreadShotUnit is absent at 20.8 s and
+drawn at 21.8 s. Its logged vertical displacement changes from -651 to
+-486 units. Both observations agree with the nominal 625-unit half
+height.
+
+The filter pads each world edge outward by 250 units for camera motion
+and partial sprites. It retains all 66 drawn labels and removes 14 of
+28 absent labels. The outward allowance favours preserving a visible
+target in the uncertain edge band. The farthest absent centre retained
+in the labelled set was 247 units outside the nominal box. These are
+in-sample comparisons and the sample has little horizontal boundary
+coverage at the smaller zooms. The margin needs the live 099 checks
+before enabling the filter.
+
+### Reproducing the comparison
+
+The local evidence under `runtime/analysis/camera/` in the main
+checkout contains `labels_*.json`, the frame contact sheets, HUD strips,
+`sample.txt`, `fit.py` and `calibration_results.txt`. The selected frames
+and their offsets are listed in `sample.py`. Use the label files with
+`python -m scripts.camera_view_check` as above. For example, for
+`room_0007` pass `--offset 3.9`, `--labels labels_0007.json` and
+`--sample 20.8 --sample 21.8 --sample 22.4 --sample 23.2 --sample 24.8`.
+
+`CombatConfig(filter_offscreen_enemies=True)` applies the estimate to
+enemy rows in the raw and encoded policy observations and navigation.
+The flag defaults to off. It only applies in supported ordinary
+Tartarus and Asphodel combat rooms during gameplay. Boss, mini-boss,
+unknown-room, loading and menu views bypass it. The bridge ledger is
+preserved for scoring and diagnostics. Fury lightning keeps its own
+calibrated inset. The next live comparison should sample camera clamps,
+lag after dashes, scripted locks and partial sprites against
+`info.camera` and the footage.
+
+### Open-loop replay
+
+The four live075 run directories share one bridge log.
+`tests/offline_camera_replay.py` streams that log and matches the input
+action records by bridge frame and wall time, following the Fury replay
+pattern. It evaluates the current heuristic with the pre-filter view, the
+default flag off and the flag on. Policy state is reset per room visit.
+Movement-stall inference is disabled because the hero follows the
+recording regardless of each policy's proposed action. Changed tuples
+count movement, button or aim differences, including later differences
+caused by changed policy state. The replay samples recorded action
+frames, including macro frames in the other category. It does not
+compare against the recorded applied inputs or simulate any room outcome.
+
+| Room type | Decisions | Original enemy rows | Dropped rows | Decisions dropping rows | Dropped rows / decision | Changed off | Changed on |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Combat | 77,836 | 255,556 | 26,228 | 14,689 | 0.337 | 0 | 2,960 |
+| Boss / mini-boss / Fury | 36,736 | 103,872 | 0 | 0 | 0 | 0 | 0 |
+| Other | 4,803 | 9,253 | 0 | 0 | 0 | 0 | 0 |

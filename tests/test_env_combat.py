@@ -1235,3 +1235,42 @@ def test_retry_cannot_refarm_damage_in_same_encounter(harness):
     env.reset()
     controller.on_apply = lambda: clock.after(0.01, lambda: bridge.publish(6, scene(), hurt))
     assert env.step(action)[1] == pytest.approx(-0.01)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_camera_filter_only_changes_policy_enemies(harness, enabled):
+    bridge, controller, clock = harness
+    obs = scene(name="A_Combat17", enemies=[
+        {"id": 1, "x": 200, "y": 300},
+        {"id": 2, "x": 100, "y": 850},  # outside the nominal box, inside the margin
+        {"id": 3, "x": 1500, "y": 200},
+    ])
+    ledger = {"enemyHealth": [{"id": 3, "hp": 60}], "camera": {"zoom": 0.1}}
+    expected = deepcopy(obs)
+    if enabled:
+        expected["enemies"].pop()
+    env = HadesCombatEnv(bridge, controller, config=CombatConfig(filter_offscreen_enemies=enabled))
+    bridge.publish(10, obs, ledger)
+
+    vector, info = env.reset()
+    assert info["raw_obs"] == expected
+    np.testing.assert_array_equal(vector[:BASE_SIZE], encode_observation(expected))
+
+    controller.on_apply = lambda: clock.after(0.01, lambda: bridge.publish(12, obs, ledger))
+    vector, _, _, _, info = env.step(np.array([0, 0, 0]))
+    assert info["raw_obs"] == {**expected, "elapsed_frames": 2}
+    np.testing.assert_array_equal(vector[:BASE_SIZE], encode_observation(expected))
+    assert env.metrics_message.data["info"] == ledger
+    assert [unit["id"] for unit in bridge.policy_obs()["enemies"]] == [1, 2, 3]
+
+
+@pytest.mark.parametrize("room,screen,combat_active", [
+    ("A_Boss01", "InGameUI", True),
+    ("C_Combat01", "InGameUI", True),
+    ("A_Combat17", "PauseMenu", True),
+    ("A_Combat17", "InGameUI", False),
+])
+def test_camera_filter_skips_unsupported_views(room, screen, combat_active):
+    obs = scene(name=room, active=combat_active, enemies=[{"id": 1, "x": 3000, "y": 200}])
+    obs["screen"] = screen
+    assert combat.enemy_view(obs) is obs

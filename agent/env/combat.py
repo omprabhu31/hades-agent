@@ -22,6 +22,7 @@ from agent.input.watchdog import CombatInputWatchdog, RUSH_FIRES
 from agent.macro.driver import MIN_PRESS_S, SETTLE_LATENCY, timed_pulse_reach
 
 from .actions import AIM_SECTORS, BUTTONS, IDLE, MOVEMENTS, decode_action
+from .camera_view import enemy_view
 from .lightning import visible_lightning
 from .navigation import COMBAT_GUARD_STEP, Navigator
 from .observations import ATTACK_MEMORY_S, OBSERVATION_SIZE, HistoryEncoder
@@ -116,6 +117,8 @@ class CombatConfig:
     # Route stalled walks round walls over known floor (agent/env/navigation.py).
     navigate: bool = True
     reward: RewardConfig = RewardConfig()
+    # Experimental until measured against a live camera export.
+    filter_offscreen_enemies: bool = False
 
     def __post_init__(self) -> None:
         for value in (self.frames_per_step, self.max_steps,
@@ -188,7 +191,8 @@ def _room_changed(before: _Snapshot, after: _Snapshot) -> bool:
     return any(key in old and key in new and old[key] != new[key] for key in ("name", "depth"))
 
 
-def _policy_view(snapshot: _Snapshot, before: _Snapshot | None = None) -> dict:
+def _policy_view(snapshot: _Snapshot, before: _Snapshot | None = None, *,
+                 filter_offscreen_enemies: bool = False) -> dict:
     """The visible observation, plus after a step the bridge frames (0.05 s
     of game time each) since the previous decision. That is elapsed game
     time, which the history encoder already takes as input; the heuristic
@@ -198,7 +202,8 @@ def _policy_view(snapshot: _Snapshot, before: _Snapshot | None = None) -> dict:
     Fury lightning rows move from the logging-only ledger into the view only
     once their ring is drawn and on screen (agent/env/lightning.py, handoff
     091). The encoded vector never sees them."""
-    view = deepcopy(snapshot.visible)
+    visible = enemy_view(snapshot.visible) if filter_offscreen_enemies else snapshot.visible
+    view = deepcopy(visible)
     ledger = snapshot.ledger
     rows = ledger.get("groundWarnings") if isinstance(ledger, dict) else None
     # Only gated rows: anything else under this key is dropped.
@@ -643,7 +648,9 @@ class HadesCombatEnv(gym.Env):
         self._encoder.reset()
         if self._navigator is not None:
             self._navigator.reset()
-        return self._encoder.encode(snapshot.visible, snapshot.frame), {"raw_obs": _policy_view(snapshot)}
+        view = _policy_view(snapshot, filter_offscreen_enemies=self.config.filter_offscreen_enemies)
+        encoded = view if self.config.filter_offscreen_enemies else snapshot.visible
+        return self._encoder.encode(encoded, snapshot.frame), {"raw_obs": view}
 
     def step(self, action: np.ndarray) -> tuple[np.ndarray, float, bool, bool, dict]:
         before = self._snapshot
@@ -688,8 +695,9 @@ class HadesCombatEnv(gym.Env):
         if after is not None and outcome is None:
             # History records the action sent after navigation, including a
             # forced dash. PPO retains the policy's original sample.
+            visible = enemy_view(after.visible) if self.config.filter_offscreen_enemies else after.visible
             applied = action if self._navigator is None else self._navigator.adjust(
-                action, after.visible, frame=after.frame, paused=self.navigation_paused,
+                action, visible, frame=after.frame, paused=self.navigation_paused,
                 approach_pulse=self.approach_pulse, bank_guard=bank_guard,
                 guarded_spawn_wait=self.guarded_spawn_wait, spawn_wait_ranged_clear=self.spawn_wait_ranged_clear)
             decoded = (Action(movement=MOVEMENTS[int(applied[0])]) if bank_guard is not None
@@ -747,14 +755,16 @@ class HadesCombatEnv(gym.Env):
         self.metrics_message = after.message
         if terminated or truncated:
             self.close()
-        info = {"raw_obs": _policy_view(after, before), "outcome": outcome, "applied_action": applied_action}
+        view = _policy_view(after, before, filter_offscreen_enemies=self.config.filter_offscreen_enemies)
+        info = {"raw_obs": view, "outcome": outcome, "applied_action": applied_action}
         if self.input_watchdog is not None and (watchdog_recovery or self.input_watchdog.recovering):
             info["watchdog_recovery"] = True
         if input_error is not None:
             info["input_error"] = input_error
         if self._navigator is not None and applied_action is not None:
             info["rerouted"] = self._navigator.rerouted
-        return self._encoder.encode(after.visible, after.frame), float(reward), terminated, truncated, info
+        encoded = view if self.config.filter_offscreen_enemies else after.visible
+        return self._encoder.encode(encoded, after.frame), float(reward), terminated, truncated, info
 
     def _whiff_cost(self, before: _Snapshot, after: _Snapshot) -> float:
         cfg = self.config.reward
