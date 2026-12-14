@@ -201,3 +201,26 @@ def test_main_stops_if_frames_continue_after_escape(monkeypatch):
     rc, log, _ = _run_main(monkeypatch, script)
     assert rc == 1
     assert log == [("tap", "escape")]
+
+
+def test_main_stops_if_the_state_changes_as_escape_lands(monkeypatch):
+    # Settles in the House, then the last frame before the pause is a run.
+    pressed = {}
+
+    def script(t):
+        f = int(t * 20)
+        if "escape" in pressed:
+            return (RUN, pressed["escape"] / 20, pressed["escape"])
+        return (HOUSE, f / 20, f)
+
+    orig = FakeController.tap
+
+    def tap(self, button, hold_s=0.08):
+        if button == "escape":
+            pressed["escape"] = int(qg.time.time() * 20) + 1
+        orig(self, button, hold_s)
+
+    monkeypatch.setattr(FakeController, "tap", tap)
+    rc, log, _ = _run_main(monkeypatch, script)
+    assert rc == 1
+    assert log == [("tap", "escape")]
