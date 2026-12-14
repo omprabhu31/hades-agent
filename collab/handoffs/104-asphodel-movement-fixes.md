@@ -1,5 +1,5 @@
 # 104: Asphodel movement fixes (close-range ping-pong, lava-exit loop, spawn-wait shuttle)
-Status: IN PROGRESS
+Status: DONE (merged 2026-12-14, 1cdc3a0; needs a live check)
 Owner: Codex (GPT-6.2 Sol, medium)
 
 ## Goal
