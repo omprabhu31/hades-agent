@@ -158,14 +158,35 @@ def test_ppo_masks_unsent_and_watchdog_recovery_steps_without_changing_episode_s
     env = Recovery(steps=4)
     observation, _ = env.reset()
     rollout, _ = trainer.collect_episode(env, observation)
-    assert rollout.rewards == [1, 3]
-    assert set(rollout.trace_cuts) == {1, 2}
+    # The unsent terminal step's reward (4) is credited to the last stored
+    # action, with no cut, so the clear or death enters the update (review 098).
+    assert rollout.rewards == [1, 3 + 4]
+    assert set(rollout.trace_cuts) == {1}
     assert (rollout.episode_return, rollout.episode_steps) == (10, 4)
 
     env = Recovery(steps=1)
     observation, _ = env.reset()
     _, total, steps, update = trainer.train_step(env, observation)
     assert (total, steps, update) == (1, 1, {})
+
+
+def test_ppo_keeps_the_step_limit_bootstrap_when_the_limit_step_is_masked():
+    class LimitRecovery(FakeCombat):
+        def step(self, action):
+            obs, reward, terminated, truncated, info = super().step(action)
+            if len(self.actions) == 2:
+                terminated, truncated = False, True
+                info["outcome"] = "step_limit"
+                info["watchdog_recovery"] = True
+            return obs, 1.0, terminated, truncated, info
+
+    trainer = PPOTrainer(ActorCritic(), PPOConfig(), seed=0)
+    env = LimitRecovery(steps=5)
+    observation, _ = env.reset()
+    rollout, _ = trainer.collect_episode(env, observation)
+    assert rollout.rewards == [2.0]
+    assert rollout.trace_cuts == {}
+    assert rollout.bootstrap_value == pytest.approx(trainer.policy.value(env.observation))
 
 
 def test_gae_cuts_the_trace_at_a_watchdog_intervention():

@@ -2316,9 +2316,11 @@ def test_reward_ledger_keeps_charm_and_distinguishes_cleanup_from_kills(lua):
     assert len(obs.enemies) == 0
     assert {row["id"]: row for row in _rows(info.enemyHealth)}[7]["charmed"] is True
 
+    # Kill runs while the charm is still set (CharmClear comes later in Kill),
+    # so a lethal hit on a charmed unit must still count (review 098).
     lua.execute("""
-      ActiveEnemies[7].Charmed = false
       ActiveEnemies[9].ObjectId = 9
+      ActiveEnemies[9].Charmed = true
       Kill(ActiveEnemies[9])
       ActiveEnemies[7].Health = 0
       Kill(ActiveEnemies[7], { Killed = true })

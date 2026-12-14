@@ -1172,11 +1172,13 @@ end)
 observe("Kill", function(victim, args)
   local allied = HeroData and HeroData.DefaultHero and HeroData.DefaultHero.HeroAlliedUnits or {}
   -- Damage sets Killed before Kill. The Demeter shatter calls Kill with
-  -- direct hero attribution. Cleanup and SelfDestruct have neither.
+  -- direct hero attribution. Cleanup and SelfDestruct have neither. A charmed
+  -- unit killed by damage is a real death: Kill clears the charm only later
+  -- (Combat.lua 3092), and CharmApply/CharmClear never call Kill.
   local hero = CurrentRun and CurrentRun.Hero
   local confirmed = args and (args.Killed or (hero and args.AttackerTable == hero))
   if confirmed and victim and ActiveEnemies and ActiveEnemies[victim.ObjectId] == victim
-      and not (hero and hero.HandlingDeath) and not victim.IsDead and not victim.Charmed and rewardEnemy(victim, allied) then
+      and not (hero and hero.HandlingDeath) and not victim.IsDead and rewardEnemy(victim, allied) then
     enemyDeaths[#enemyDeaths + 1] = { id = victim.ObjectId, phase = victim.CurrentPhase }
   end
 end)
