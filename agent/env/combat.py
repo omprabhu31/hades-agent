@@ -213,8 +213,11 @@ def _policy_view(snapshot: _Snapshot, before: _Snapshot | None = None) -> dict:
 
 def _encounter_end_pending(snapshot: _Snapshot) -> bool:
     """Combat is over on screen and the bridge sees no live required enemy,
-    but the encounter has not completed yet (hidden, wait timing only)."""
-    return (_combat(snapshot) is False and not _paused(snapshot) and not _dead(snapshot)
+    but the encounter has not completed yet (hidden; wait timing and outcome
+    only, never policy input). Menus count: after Hades dies his dialogue and
+    the run-clear screen wait for input before the encounter completes
+    (Grok, 101)."""
+    return (_combat(snapshot) is False and not _dead(snapshot)
             and snapshot.ledger.get("requiredEnemies") is False)
 
 
@@ -441,6 +444,7 @@ class HadesCombatEnv(gym.Env):
         self.observation_space = gym.spaces.Box(-1.0, 1.0, (OBSERVATION_SIZE,), np.float32)
         self._snapshot: _Snapshot | None = None
         self._last_seen: _Snapshot | None = None
+        self._timed_out_pending: _Snapshot | None = None
         self.metrics_message: BridgeMessage | None = None
         self._enemies = EnemyProgress({})
         self._reward_encounter = None
@@ -552,6 +556,7 @@ class HadesCombatEnv(gym.Env):
         # pending state must not restart it (Antigravity, 101).
         end_started = end_until = None
         end_budget = ENCOUNTER_END_GRACE_S if encounter_end else 0.0
+        self._timed_out_pending = None
         while True:
             snapshot = self._latest_snapshot()
             now = time.monotonic()
@@ -582,6 +587,10 @@ class HadesCombatEnv(gym.Env):
                 # in progress, including time for the bank pose to settle afterwards.
                 remaining += min(now, revive_until) - revive_started
             if remaining <= 0:
+                if encounter_end and snapshot is not None and _encounter_end_pending(snapshot):
+                    # The grace ran out with combat still over and no required
+                    # enemy alive: the caller scores it as a clear.
+                    self._timed_out_pending = snapshot
                 return None
             # With input held it spins: a sleep wakes late with a key held
             # (agent.input.timing). Reset waits with everything released, so
@@ -717,7 +726,13 @@ class HadesCombatEnv(gym.Env):
                     outcome = "input_lost"
 
         self._steps += 1
-        if after is None:
+        if after is None and self._timed_out_pending is not None:
+            # The encounter-end grace ran out with no live required enemy and
+            # combat off, e.g. Hades' dialogue and run-clear screen waiting for
+            # input: a clear the latch could not confirm in time (Grok, 101).
+            after = self._timed_out_pending
+            outcome = "room_changed" if _room_changed(before, after) else "cleared"
+        elif after is None:
             after = self._last_seen or before
             outcome = "timeout"
         elif outcome is None and self._steps >= step_limit(self.config, before.visible.get("room")):

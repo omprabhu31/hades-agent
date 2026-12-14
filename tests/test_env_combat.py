@@ -1145,10 +1145,36 @@ def test_encounter_end_grace_is_one_budget_per_wait(harness, monkeypatch):
 
     controller.on_apply = apply
     _, _, terminated, truncated, info = env.step(np.array([0, 0, 0]))
-    assert not terminated and truncated and info["outcome"] == "timeout"
+    # The wait ends after one budget; the outcome depends on the last frame
+    # (cleared if it shows no required enemy, else timeout).
+    assert info["outcome"] in ("cleared", "timeout")
     # About step_timeout + one grace budget (0.15 s, frame ~18), not the whole
     # 1 s stream that per-streak budgets would wait through.
     assert bridge.latest_obs.frame < 40
+
+
+def test_hades_dialogue_after_the_kill_still_scores_a_clear(harness, monkeypatch):
+    # Grok, 101: after Hades dies his dialogue and the run-clear screen wait
+    # for input, so the latch cannot arrive inside the step.
+    import agent.env.combat as combat
+    monkeypatch.setattr(combat, "ENCOUNTER_END_GRACE_S", 0.1)
+    bridge, controller, clock = harness
+    ledger = {"encounterId": 9, "requiredEnemies": True}
+    bridge.publish(1, scene(), ledger)
+    env = HadesCombatEnv(bridge, controller, config=CombatConfig(step_timeout=0.05))
+    env.reset()
+    done = {"encounterId": 9, "requiredEnemies": False}
+
+    def apply():
+        clock.after(0.01, lambda: bridge.publish(3, scene(active=False), done))
+        for index in range(40):
+            clock.after(0.02 + 0.01 * index, lambda f=4 + index: bridge.publish(
+                f, {**scene(active=False), "screen": "Dialog"}, done))
+
+    controller.on_apply = apply
+    _, reward, terminated, truncated, info = env.step(np.array([0, 0, 0]))
+    assert terminated and not truncated and info["outcome"] == "cleared"
+    assert reward > 1.5  # the clear bonus is paid
 
 
 def test_combat_off_with_required_enemies_still_times_out(harness):

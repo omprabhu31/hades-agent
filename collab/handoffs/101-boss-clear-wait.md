@@ -23,3 +23,8 @@ live075 batch 1: all six Fury fights the agent survived ended as "timeout" (3 Me
 - Antigravity P1: the 20 s cap restarted on every re-entry into the pending state. Now one budget per wait (`end_budget`), reduced by the time used in each pending streak. Test `test_encounter_end_grace_is_one_budget_per_wait` (100 ms budget, 0.1 s streaks with one-frame flickers) fails on round 1 (frame 46 reached) and passes.
 - Antigravity P2: the encounter-end and Death Defiance graces can add while both are pending; accepted, still bounded (step_timeout + 20 + 3.5 s). P3 (held wait spins): unchanged, as for the existing graces.
 - Antigravity confirmed 20 s covers the scripted boss presentations at speed 1.0 (Furies 8.15 s, Hydra 6.15 s, Theseus 6.65 s, Hades 11.95-13.15 s without dialogue; dialogue and the run-clear screen pause the game).
+
+## Round 3 (lead)
+- Grok P1: after Hades dies, his dialogue and the run-clear screen wait for input, so the latch cannot arrive inside the step (scripted waits alone 13.15 s; dialogue and the screen do not advance). `_encounter_end_pending` now counts menu screens, and when the wait gives up on a frame that is still pending (combat off, hero alive, no live required enemy) the step scores "cleared" (room change if the room changed). The hidden `requiredEnemies` is used for wait timing and outcome only, never policy input. Test `test_hades_dialogue_after_the_kill_still_scores_a_clear` fails on round 2 and passes. With required enemies alive the outcome is still "timeout".
+- Grok P3 (tests never reach the cap): the budget and Hades tests now run to the cap with a 0.1 s budget.
+- tests/test_env_combat.py 115 passed.
