@@ -45,7 +45,7 @@ Recent fixes, each checked offline against recorded fights and reviewed by two o
 
 ### What is being worked on next
 
-1. **Asphodel movement**: the agent makes many small corrections and hesitates around lava and fire attacks. Being analysed from recorded runs.
+1. **Asphodel movement**: the agent turned back and forth about twice as often in Asphodel as in Tartarus. An analysis of recorded runs traced 80% of it to a close-range step-away, step-back loop (mostly against bomb-throwing enemies), with lava re-entry a smaller cause. A fix cuts these reversals by 85% in replays of recorded fights without changing Tartarus or Fury play; it is in review and then needs a live check.
 2. **Off-screen enemies**: pass the policy only enemies inside the camera view. The game has no direct query for it, so the mod now logs what the scripts ask of the camera (zoom, lock and pan targets), and an offline checker will calibrate a camera box against recorded clips.
 3. **Alecto's homing saw**: about half her damage, and not visible once thrown. For 4 s after her drawn saw charge the agent now circles her instead of standing still or swinging close to her. The agent lost all four live fights with this in place, and a review found two ways ordinary combat moves still break the circle; both are being fixed.
 4. **Asphodel**: its enemies, lava and mini-bosses.
