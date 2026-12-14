@@ -87,6 +87,22 @@ def settled_state(bridge, now=time.time, sleep=time.sleep, timeout=SETTLE_TIMEOU
     return None
 
 
+def next_frame(bridge, frame, now=time.time, sleep=time.sleep, timeout=0.3):
+    """The first observation newer than frame within timeout, or None.
+
+    Pressing Escape straight after a new frame means the stream was live at
+    that moment, so its silence afterwards is evidence of the pause menu; a
+    room load keeps logging LoadScreen frames instead of going quiet.
+    """
+    end = now() + timeout
+    while now() < end:
+        m = bridge.latest_obs
+        if m is not None and (m.frame or 0) > frame:
+            return m
+        sleep(0.01)
+    return None
+
+
 def paused(bridge, frame, now=time.time, sleep=time.sleep):
     """True once no observation newer than frame arrives for PAUSE_CHECK_S.
 
@@ -133,7 +149,12 @@ def main():
                           file=sys.stderr)
                     return 1
                 give_up = state == "run"
-                frame = bridge.latest_obs.frame or 0
+                live = next_frame(bridge, bridge.latest_obs.frame or 0)
+                if live is None or _run_state(live.data.get("obs")) != state:
+                    print("bridge stream stalled or changed before Escape; quit through the "
+                          "menus by hand", file=sys.stderr)
+                    return 1
+                frame = live.frame or 0
             c.tap("escape")
             time.sleep(0.2)
             if bridge is not None:
