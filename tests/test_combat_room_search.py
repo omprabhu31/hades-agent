@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from agent.env import navigation
 from agent.env.navigation import COMBAT_PLAN_EXPANSIONS, Navigator, combat_direction
 from agent.macro import planner
 from agent.policy import HeuristicPolicy, UnstickPolicy
@@ -161,3 +162,158 @@ def test_recorded_ledge_search_leaves_the_padded_box(ac11):
                                tight=True, narrow=bool(zones), expansion_budget=math.inf)) is None
         cells = [planner.cell_at(*leg.point) for leg in legs]
         assert any(not (box[0] <= x <= box[1] and box[2] <= y <= box[3]) for x, y in cells), (spawner["id"], box, cells)
+
+
+# Round 2 (Antigravity and Grok reviews of 2c60ea0).
+
+
+def widening(grid, start, target, **options):
+    widened = []
+    search = grid.combat_search(start, target, 190.0, (), COMBAT_PLAN_EXPANSIONS,
+                                on_widen=lambda: widened.append(True), **options)
+    legs, slices = run_search(search)
+    return legs, slices, widened
+
+
+@pytest.mark.parametrize("case", ["no goal", "unsnapped start"])
+def test_failures_a_wider_box_cannot_fix_end_at_once(monkeypatch, case):
+    # A target sealed inside a block has no goal cell, and a start deep inside
+    # one has no free entry. Neither runs the A*, so neither widens: the
+    # search ends on its first slice and the next decision starts afresh.
+    walls = [*ROOM, rectangle(-60, -660, 60, -540) if case == "no goal" else rectangle(-120, -120, 120, 120)]
+    grid = planner.RoomGrid({"anchors": {"1": (0, 0)}, "blocking_polygons": walls, "gap_polygons": []})
+    legs, slices, widened = widening(grid, (0.0, 0.0), ENEMY)
+    assert legs is None and slices == 0 and not widened
+
+
+def test_an_exhausted_padded_search_widens(monkeypatch):
+    grid, _ = synthetic(monkeypatch)
+    legs, slices, widened = widening(grid, (0.0, 0.0), ENEMY)
+    assert legs and widened == [True] and slices >= 1
+
+
+def test_reverse_search_widens_and_follows_the_hero(monkeypatch):
+    grid, _ = synthetic(monkeypatch)
+    box = grid._search_box(planner.cell_at(0, 0), planner.cell_at(*ENEMY))
+    widened = []
+    search = grid.combat_search((0.0, 0.0), ENEMY, 190.0, (), COMBAT_PLAN_EXPANSIONS, reverse=True,
+                                on_widen=lambda: widened.append(True))
+    hero = (0.0, 0.0)
+    legs = next(search)
+    while legs is planner.SEARCH_PENDING:
+        hero = (hero[0] + 5, hero[1])  # the fallback walk keeps moving him
+        legs = search.send(hero)
+    assert legs and widened == [True]
+    cells = [planner.cell_at(*leg.point) for leg in legs]
+    assert max(x for x, _ in cells) > box[1]
+    assert grid.terrain_step_clear(hero, legs[0].point)  # joined from the latest pose
+
+
+def test_lava_rooms_and_bosses_do_not_widen(monkeypatch):
+    grid, obs = synthetic(monkeypatch)
+    grid.lava_ids = {"lava"}
+    legs, _, widened = widening(grid, (0.0, 0.0), ENEMY)
+    assert legs is None and not widened
+    grid.lava_ids = set()
+    _, _, widened = widening(grid, (0.0, 0.0), ENEMY, widen=False)
+    assert not widened
+
+    seen = []
+    original = grid.combat_search
+
+    def spy(*args, **options):
+        seen.append(options.get("widen"))
+        return original(*args, **options)
+
+    monkeypatch.setattr(grid, "combat_search", spy)
+    enemy = obs["enemies"][0]
+    for boss in (True, False):
+        approach = navigation.CombatApproach()
+        approach.move(obs, (0.0, 0.0), dict(enemy, boss=boss), 240, False, infer_stalls=False)
+    assert seen == [False, True]
+
+
+def test_widened_search_neither_holds_nor_turns_reverse(monkeypatch):
+    # A wall between the old origin and the hero's later pose would turn an
+    # ordinary pending search into a reverse one (see test_combat_approach).
+    grid = planner.RoomGrid({"anchors": {"1": (0, 0)}, "gap_polygons": [],
+                             "blocking_polygons": [*ROOM, rectangle(-60, 40, 200, 60)]})
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    _, obs = synthetic(monkeypatch)
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    calls = []
+
+    def widened_at_once(start, goal, *args, reverse=False, on_widen=None, **_options):
+        calls.append(reverse)
+        on_widen()
+        while True:
+            yield planner.SEARCH_PENDING
+
+    monkeypatch.setattr(grid, "combat_search", widened_at_once)
+    approach = navigation.CombatApproach()
+    enemy = obs["enemies"][0]
+    results = [approach.move(obs, (0.0, 0.0), enemy, 240, False, infer_stalls=False) for _ in range(3)]
+    results += [approach.move(obs, (0.0, 120.0), enemy, 240, False, infer_stalls=False) for _ in range(3)]
+    assert results == [None] * 6  # no holds: he keeps walking
+    assert calls == [False]  # one forward search, never restarted as a reverse one
+
+
+def test_reverse_flip_after_spent_holds_still_reaches_the_room_wide_route(monkeypatch):
+    # Antigravity review of 2c60ea0: with the holds spent, the hero walks
+    # while the padded search is pending; once he cannot step back to its
+    # origin the search turns reverse. The reverse search must widen too.
+    grid = planner.RoomGrid({"anchors": {"1": (0, 0)}, "gap_polygons": [],
+                             "blocking_polygons": [*ROOM, rectangle(-60, 40, 200, 60)]})
+    _, obs = synthetic(monkeypatch)
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    monkeypatch.setattr(navigation, "COMBAT_PLAN_EXPANSIONS", 16)
+    reverse = []
+    original = grid.combat_search
+
+    def spy(*args, **options):
+        reverse.append(options.get("reverse", False))
+        return original(*args, **options)
+
+    monkeypatch.setattr(grid, "combat_search", spy)
+    approach = navigation.CombatApproach()
+    enemy = obs["enemies"][0]
+    # The padded search outlasts the holds at this budget: the hero walks on.
+    holds = [approach.move(obs, (0.0, 0.0), enemy, 240, False, infer_stalls=False)
+             for _ in range(navigation.MAX_SEARCH_HOLDS + 1)]
+    assert holds == [0] * navigation.MAX_SEARCH_HOLDS + [None] and not approach._legs
+    for decision in range(2000):
+        approach.move(obs, (0.0, 120.0), enemy, 240, False, infer_stalls=False)
+        if approach._legs:
+            break
+    else:
+        pytest.fail("no room-wide route after the reverse flip")
+    assert reverse[:2] == [False, True]
+    box = grid._search_box(planner.cell_at(0, 120), planner.cell_at(*ENEMY))
+    assert max(planner.cell_at(*leg.point)[0] for leg in approach._legs) > box[1]
+
+
+def test_widened_search_restarts_for_a_new_hazard_outside_the_box(monkeypatch):
+    # Review P3: the search context only keeps zones inside the padded box.
+    # A room-wide search restarts when a hazard appears anywhere, but not
+    # for a zone that only shifts within the match distance.
+    grid, obs = synthetic(monkeypatch)
+    calls = []
+
+    def widened_at_once(*args, on_widen=None, **_options):
+        calls.append(args[3])
+        on_widen()
+        while True:
+            yield planner.SEARCH_PENDING
+
+    monkeypatch.setattr(grid, "combat_search", widened_at_once)
+    approach = navigation.CombatApproach()
+    enemy = obs["enemies"][0]
+    far = 1300.0, 300.0  # outside the padded box round (0, 0) and the enemy
+    obs["traps"] = [{"name": "SpikeTrap", "id": 7, "x": far[0], "y": far[1]}]
+    approach.move(obs, (0.0, 0.0), enemy, 240, False, infer_stalls=False)
+    obs["traps"][0]["x"] += 20  # the same plate, seen a little apart
+    approach.move(obs, (0.0, 0.0), enemy, 240, False, infer_stalls=False)
+    assert len(calls) == 1
+    obs["traps"].append({"name": "SpikeTrap", "id": 8, "x": 1300.0, "y": -800.0})
+    approach.move(obs, (0.0, 0.0), enemy, 240, False, infer_stalls=False)
+    assert len(calls) == 2

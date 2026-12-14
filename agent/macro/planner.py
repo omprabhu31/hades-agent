@@ -34,6 +34,10 @@ LANE_LENGTH = {"SawTrap": 9999, "SpearTrap": 9999, "ArcherTrap": 9999, "DartTrap
 SPIKE_CUBE_RADIUS = 210.0
 SEARCH_PENDING = object()
 UNSNAPPED_START = object()
+# A budgeted combat search that ran its A* and exhausted its box (handoff 106).
+# Only combat_search asks for it, to tell a real failure from one that a wider
+# box could not change (no free start, no goal cell, no mapped cells).
+SEARCH_EXHAUSTED = object()
 _NO_GOAL = object()
 # A long route can spend more time checking shortcuts than expanding nodes.
 COMBAT_SHORTCUT_CHECKS = 400
@@ -837,15 +841,22 @@ class RoomGrid:
         """
         options = dict(allow_dash=False, approach=True, door=False, tight=True,
                        expansion_budget=expansion_budget, goal_ok=goal_ok)
-        dry = self._plan(start, target, radius, zones, narrow=bool(zones), reverse=reverse, **options)
-        if widen and not self.lava_ids and not reverse and self._room_box_wider(cell_at(*start), cell_at(*target)):
+        if widen and not self.lava_ids and self._room_box_wider(cell_at(*start), cell_at(*target)):
             # Live075d A_Combat11 (handoff 106): the only walk from the hero to
             # the LightSpawners rounds the pit 40 cells east, outside the
             # padded box, so every search failed and the hero pushed into the
             # wall below the spawners for two full step limits. Widen to the
-            # mapped room as the macro planner does (handoff 073).
+            # mapped room as the macro planner does (handoff 073), but only
+            # after the padded A* has run and exhausted its box.
+            dry = self._plan(start, target, radius, zones, narrow=bool(zones), reverse=reverse,
+                             report_exhausted=True, **options)
+            # The room-wide phase keeps the padded search's direction. Rooting
+            # it at the target to follow the walking hero gave poorer routes:
+            # the A_Combat11 projection took 59-226 decisions instead of 49-65.
             return self._widen_on_failure(dry, lambda: self._plan(
-                start, target, radius, zones, narrow=bool(zones), room_box=True, **options), on_widen)
+                start, target, radius, zones, narrow=bool(zones), reverse=reverse, room_box=True, **options),
+                on_widen)
+        dry = self._plan(start, target, radius, zones, narrow=bool(zones), reverse=reverse, **options)
         if not self.lava_ids or reverse:
             return dry
 
@@ -865,21 +876,30 @@ class RoomGrid:
 
     @staticmethod
     def _widen_on_failure(search, wider, on_widen=None):
-        """Run search; if it finds nothing, run wider() from the next slice.
+        """Run search; if its A* exhausts the padded box, run wider() from the next slice.
 
-        The pending slice between them keeps each decision within one
+        Any other failure (no free start, no goal cell) is final at once: the
+        room box cannot change it, and a stale pending search would only delay
+        a fresh search from the hero's next pose (Antigravity review of 2c60ea0).
+        The pending slice between the searches keeps each decision within one
         expansion budget. The room-wide search stops at ROOM_SEARCH_EXPANSIONS.
+        Hero positions sent to a reverse search are passed on to both.
         """
-        for legs in search:
-            if legs is None:
-                break
+        legs = next(search)
+        while legs is SEARCH_PENDING:
+            legs = search.send((yield legs))
+        if legs is not SEARCH_EXHAUSTED:
             yield legs
-            if legs is not SEARCH_PENDING:
-                return
+            return
         if on_widen is not None:
             on_widen()
-        yield SEARCH_PENDING
-        yield from wider()
+        hero = yield SEARCH_PENDING
+        wide = wider()
+        legs = next(wide)
+        while legs is SEARCH_PENDING:
+            hero = yield legs
+            legs = wide.send(hero)
+        yield None if legs is SEARCH_EXHAUSTED else legs
 
     def attack_clear(self, start, target):
         """Check attack and cast sight against projectile-blocking obstacles."""
@@ -889,7 +909,7 @@ class RoomGrid:
 
     def _plan(self, start, target, radius, zones, *, allow_dash, approach, door, tight,
               narrow=False, expansion_budget=None, reverse=False, crossing=None, static_gaps=False, goal_ok=None,
-              walk_ok=None, room_box=False, report_unsnapped=False):
+              walk_ok=None, room_box=False, report_unsnapped=False, report_exhausted=False):
         combat = expansion_budget is not None
         if not self.cells:
             yield None
@@ -974,8 +994,13 @@ class RoomGrid:
                     and (visible(centre(cell)) if approach else clear(centre(cell), target))}
 
         if reverse:
-            yield from self._combat_route(start, start_cell, target_cell, goal_cells(), zones,
-                                          free, clear, narrow, near_dynamic, expansion_budget)
+            goals = goal_cells()
+            if not goals:
+                yield None
+                return
+            yield from self._combat_route(start, start_cell, target_cell, goals, zones,
+                                          free, clear, narrow, near_dynamic, expansion_budget,
+                                          room_box=room_box, report_exhausted=report_exhausted)
             return
 
         # Align a clearance-band start to the nearest free cell that can be
@@ -1145,7 +1170,7 @@ class RoomGrid:
                     previous[nxt] = cell, dash
                     heappush(queue, (new_rank, new_cost + heuristic(nxt), new_cost, nxt))
         else:
-            yield None
+            yield SEARCH_EXHAUSTED if report_exhausted else None
             return
 
         goal = centre(cell)
@@ -1167,13 +1192,12 @@ class RoomGrid:
         yield from _simplify(start, points, clear, checks=checks, prefix=prefix)
 
     def _combat_route(self, start, start_cell, target_cell, goals, zones, free,
-                      clear, narrow, near_dynamic, expansion_budget):
+                      clear, narrow, near_dynamic, expansion_budget, *, room_box=False, report_exhausted=False):
         # Keep the original region and priority for the lifetime of the search.
         # Only the local connection to the goal-rooted tree follows the hero.
-        sx, sy = start_cell
-        tx, ty = target_cell
-        x0, x1 = min(sx, tx) - SEARCH_PAD, max(sx, tx) + SEARCH_PAD
-        y0, y1 = min(sy, ty) - SEARCH_PAD, max(sy, ty) + SEARCH_PAD
+        # The room box keeps out of room_exterior through free().
+        x0, x1, y0, y1 = self._search_box(start_cell, target_cell, room_box)
+        expansions = 0
 
         def priority(cell, cost):
             return cost + 4.0 * math.dist(centre(cell), start)
@@ -1216,6 +1240,10 @@ class RoomGrid:
             work = 0
             while joined is None and queue and work < expansion_budget:
                 work += 1
+                expansions += 1
+                if room_box and expansions > ROOM_SEARCH_EXPANSIONS:
+                    yield None
+                    return
                 _, cost, cell = heappop(queue)
                 if cost != costs[cell]:
                     continue
@@ -1248,7 +1276,7 @@ class RoomGrid:
             if joined is not None:
                 break
             if not queue:
-                yield None
+                yield SEARCH_EXHAUSTED if report_exhausted else None
                 return
             updated = yield SEARCH_PENDING
             if updated is not None:

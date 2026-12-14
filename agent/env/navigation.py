@@ -407,6 +407,11 @@ class _PendingCombatSearch:
     handover_slices: int | None = None
     # Set once the padded search has failed and the room-wide one runs.
     widened: list = field(default_factory=list)
+    # Every zone the search started with. The context crops zones to the
+    # padded box; a room-wide search restarts when a hazard appears anywhere
+    # that matches none of these (moving lanes within the match distance
+    # do not restart it, and zones_clear still checks every step).
+    zones: tuple = ()
 
 
 class CombatApproach:
@@ -753,13 +758,16 @@ class CombatApproach:
                 return (grid.terrain_step_clear(start, point)
                         and grid.zones_clear(start, point, zones, escape=True, tight=True))
 
-            # A room-wide search continues from its origin: a reverse search
-            # is padded, and restarting into one held the hero (handoff 106).
+            # A room-wide search continues from its origin. Its legs are
+            # dropped if the hero can no longer join them, and the next search
+            # starts afresh; flipping to a reverse search would restart the
+            # padded phase and its holds (handoff 106).
             reverse = bool(not grid.lava_ids and pending and not pending.widened and (
                 pending.reverse or (start_cell != root_cell and not can_join(origin))))
             destination = pending.failure_key[1] if pending else goal
             search_context = reach, planner.search_zones(root_cell, planner.cell_at(*destination), reach, zones)
             restart = (pending is None or pending.context != search_context or pending.reverse != reverse
+                       or (pending.widened and any(not _zone_present(zone, pending.zones) for zone in zones))
                        or (island and not escalating and math.dist(destination, goal) >= ISLAND_RETRY_DISTANCE)
                        or max(abs(a - b) for a, b in zip(start_cell, root_cell)) >= planner.SEARCH_PAD)
             if (island and not escalating and self._island_search_slices >= MAX_VISIT_ISLAND_SEARCH_SLICES
@@ -798,7 +806,7 @@ class CombatApproach:
                     options["widen"] = not enemy.get("boss")
                 search = grid.combat_search(start, goal, reach, zones, budget, **options)
                 pending = self._pending_plans[plan_key] = _PendingCombatSearch(
-                    search_context, failure_key, search, reverse, widened=widened)
+                    search_context, failure_key, search, reverse, widened=widened, zones=zones)
                 legs = next(search)
             else:
                 if pending.handover_slices is not None:

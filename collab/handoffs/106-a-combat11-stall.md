@@ -67,3 +67,58 @@ Claude subagent, branch `fix/106-a-combat11-stall`. Full write-up: `runtime/anal
 - Needs a live A_Combat11 check: Swarmers chasing the hero along the ~2.4k-unit route were not modelled.
 - Room-wide detours of 1.6-3.8 times the straight distance now occur in A_Combat14, A_Combat15, A_Combat03, RoomSimple01 and A_Combat13. They are untested live, and no length cap was added, because the A_Combat11 fix itself needs a ratio of 4.
 - Lava rooms, reverse searches and boss targets keep the padded box.
+
+### Round 2 (Antigravity changes requested, Grok approved 2c60ea0)
+
+**P2: widening after a failure a wider box cannot fix.**
+- `_plan` now reports a distinct `SEARCH_EXHAUSTED` result when its A* (or the reverse goal-rooted search) actually ran and exhausted the padded box. Only `combat_search` asks for this result.
+- `_widen_on_failure` widens only on that result. A missing goal, an unsnapped start or no mapped cells return `None` on the first slice: no `on_widen()`, no pending slice and no stale origin.
+- In live075 the three cited spots no longer change: A_MiniBoss04 103296-103316, A_Combat04 9796-9806 and A_Combat02 71708-71712.
+
+**P2: reverse flip bypassing widening.**
+- Reverse searches now widen too. `_combat_route` takes the room box (with the `room_exterior` exclusion and the `ROOM_SEARCH_EXPANSIONS` cap), and `_widen_on_failure` passes the hero positions sent by navigation on to both phases.
+- So once the padded search really fails, forward or reverse, the room-wide retry is reached.
+- I did not reset holds on a target switch. That would undo the review of 18e285d (alternating targets holding the hero still), and with reverse widening it is not needed.
+- A widened forward search still never flips to reverse, so it never restarts the padded phase and its holds. Its legs are dropped if the hero cannot join them.
+
+**P3: zones cropped to the padded box.**
+- A widened search remembers every zone it started with. It restarts when a hazard appears anywhere that matches none of them; matching uses the existing `_zone_present` tolerance.
+- Exact equality would restart it every decision for moving lane zones (SpikeCube enemies). `zones_clear` still checks every step.
+
+**Tests** (`tests/test_combat_room_search.py`, now 13):
+- No goal and unsnapped start end at once: 2 cases.
+- An exhausted padded search widens.
+- A reverse search widens and joins the hero's latest pose.
+- Lava rooms and boss targets (`widen=False`) do not widen.
+- A widened search neither holds nor turns reverse.
+- After the holds are spent, a reverse flip still reaches the room-wide route (`reverse` calls `[False, True]`).
+- A new hazard outside the box restarts a widened search; a plate shifted 20 units does not.
+- On an archive of 2c60ea0, 5 of these fail: both "end at once" cases, the reverse widening, the reverse flip and the zone restart. The lava, boss and no-hold tests pass on both, as intended guards.
+
+**Considered and not kept.** I tried making the room-wide phase goal-rooted, so it follows the walking hero.
+- It fixed a one-decision delay at A_Combat18 frame 74945: the padded search exhausted from the old origin, and a fresh one from the new pose would have found a 2-leg route at once.
+- But it made the A_Combat11 projection slower: 59-226 decisions at stride 54 instead of 49-65, and the recorded-frame test failed. The forward room-wide phase stays.
+
+**Verification, round 2 code.**
+- A_Combat11 projection (12 frames):
+  - Stride 54: 12/12 in 49-65 decisions; 12/12 in 49-75 with all logged enemies frozen.
+  - Strides 40, 50 and 60: 12/12 each. Stride 65: 11/12 (352500).
+  - Frames 353500 and 354000, whose start pose the map puts inside the wall, fail at every stride, as before and on HEAD.
+  - Maximum decision time: 15.9 ms.
+- Full live075 open-loop replay against main (125,189 decisions):
+  - 2,308 decisions changed: A_Combat11 2,113, A_Combat14 170, A_Combat15 9, A_Combat08A 4, A_Combat10 4, A_Combat24 2, and 1 each in A_Combat18, A_Combat12, A_Combat13, A_MiniBoss01, A_Combat04 and A_Combat05.
+  - 0 in the Fury rooms.
+  - Outside A_Combat11 that is 195 decisions, down from 399 in round 1. Mean decision time was 0.61 ms; maximum 189.4 ms, which includes map loading.
+- `wide_routes.py`, with attribution fixed to the pending plan the call consumed, logged 187 room-wide route adoptions:
+  - 166 in A_Combat11, with a ratio up to 5.11 of route length to straight distance.
+  - 10 in A_Combat14 and 3 in A_Combat15.
+  - 1 each in A_Combat06, A_Combat03, A_MiniBoss01, A_Combat16, RoomSimple01, A_Combat07, A_Combat08A and A_Combat24.
+  - Ratio above 1.6: A_Combat11 164, A_Combat14 9, A_Combat15 2.
+- Of the 19 divergence points outside A_Combat11, 15 are single decisions not at an adoption. They are inferred to be the delay above (checked at A_Combat18 74945 only).
+- `tests/offline_tisiphone_replay.py`: 0 changed decisions in A_Boss01 (9,245), A_Boss02 (5,426) and A_Boss03 (11,953).
+- `pytest -q tests`: 1661 passed, 42 skipped, 1 xfailed.
+- `pyflakes scripts agent` and `git diff --check` are clean.
+
+**Open issues.**
+- A live A_Combat11 check is still needed.
+- After a genuine padded failure, the room-wide phase runs from its origin. A fresh padded route from the hero's newer pose can therefore come one or two decisions late, as at A_Combat18 74945.
