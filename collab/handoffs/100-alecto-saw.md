@@ -1,5 +1,5 @@
 # 100: Alecto's homing saw: keep moving and stop planted swings while a saw may be alive
-Status: OPEN
+Status: DONE (merged 2026-12-14; needs a live check)
 Owner: Claude subagent
 
 ## Goal
@@ -255,3 +255,8 @@ git diff --check   # clean
 
 ### Round 3b (lead)
 - Antigravity r3 P1: a cast roots the hero (RangedWeapon: RootOwnerWhileFiring, BlockMoveInput, CancelMovement, RangedDisable in PlayerWeapons.sjson; live071-074 moving casts median 2 units/s on the following step). The Round 3 claim that a cast does not root is wrong. The saw walk now always returns IDLE, so a cast the chooser wanted is dropped while a saw may be alive. tests/test_alecto.py 47 passed.
+
+### Review rounds (lead)
+- Round 1 (5613dae): Codex and Antigravity REQUEST CHANGES (inward steps, short terrain guard, stale failed moves, 240 ping-pong, stale side, wall-time window).
+- Round 2 (70080a2): Codex and Antigravity REQUEST CHANGES (real dithering: 180-degree A->B->A flips 34 -> 84; unknown-terrain marker; dropped casts). Lead accepted the open-loop 097 arrival 64 -> 65 one decision before the rage pose.
+- Round 3 (10ced3f): Antigravity and Grok (Codex out of usage) REQUEST CHANGES: kept casts root the hero. Round 3b (lead, c6d29c5) drops casts. Grok verified c6d29c5 on the replay (180-degree flips 16 vs main 34; cast presses 49); Antigravity APPROVE.
