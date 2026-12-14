@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Generator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 
 import numpy as np
@@ -405,6 +405,8 @@ class _PendingCombatSearch:
     search: Generator
     reverse: bool
     handover_slices: int | None = None
+    # Set once the padded search has failed and the room-wide one runs.
+    widened: list = field(default_factory=list)
 
 
 class CombatApproach:
@@ -751,7 +753,9 @@ class CombatApproach:
                 return (grid.terrain_step_clear(start, point)
                         and grid.zones_clear(start, point, zones, escape=True, tight=True))
 
-            reverse = bool(not grid.lava_ids and pending and (
+            # A room-wide search continues from its origin: a reverse search
+            # is padded, and restarting into one held the hero (handoff 106).
+            reverse = bool(not grid.lava_ids and pending and not pending.widened and (
                 pending.reverse or (start_cell != root_cell and not can_join(origin))))
             destination = pending.failure_key[1] if pending else goal
             search_context = reach, planner.search_zones(root_cell, planner.cell_at(*destination), reach, zones)
@@ -786,9 +790,15 @@ class CombatApproach:
                 if escalating:
                     budget = ISLAND_ESCALATION_EXPANSIONS
                     options["split_crossing"] = True
+                widened = []
+                if not island:
+                    options["on_widen"] = lambda: widened.append(True)
+                    # Bosses roam the arena and come to the hero: a room-wide
+                    # detour after one is not worth it (handoff 106).
+                    options["widen"] = not enemy.get("boss")
                 search = grid.combat_search(start, goal, reach, zones, budget, **options)
                 pending = self._pending_plans[plan_key] = _PendingCombatSearch(
-                    search_context, failure_key, search, reverse)
+                    search_context, failure_key, search, reverse, widened=widened)
                 legs = next(search)
             else:
                 if pending.handover_slices is not None:
@@ -836,7 +846,9 @@ class CombatApproach:
                         legs = None  # defer this target just as for an exhausted search
                     else:
                         self._island_pending = True
-                elif self._search_holds < MAX_SEARCH_HOLDS:
+                elif self._search_holds < MAX_SEARCH_HOLDS and not pending.widened:
+                    # The room-wide search (handoff 106) is a long shot: keep
+                    # moving as before it existed until it returns a route.
                     self._search_holds += 1
                 else:
                     return None

@@ -826,16 +826,26 @@ class RoomGrid:
         return self._search_box(start_cell, target_cell, True) != self._search_box(start_cell, target_cell)
 
     def combat_search(self, start, target, radius, zones, expansion_budget, *, reverse=False, goal_ok=None,
-                      split_crossing=False):
+                      split_crossing=False, on_widen=None, widen=True):
         """Yield after each slice, or use math.inf to search to completion.
 
         A reverse search accepts the latest hero position via send().
         Split the crossing phase when the caller needs a strict per-slice
-        expansion bound across both searches.
+        expansion bound across both searches. With widen, a dry search outside
+        lava rooms that fails moves on to the whole mapped room, calling
+        on_widen() first.
         """
         options = dict(allow_dash=False, approach=True, door=False, tight=True,
                        expansion_budget=expansion_budget, goal_ok=goal_ok)
         dry = self._plan(start, target, radius, zones, narrow=bool(zones), reverse=reverse, **options)
+        if widen and not self.lava_ids and not reverse and self._room_box_wider(cell_at(*start), cell_at(*target)):
+            # Live075d A_Combat11 (handoff 106): the only walk from the hero to
+            # the LightSpawners rounds the pit 40 cells east, outside the
+            # padded box, so every search failed and the hero pushed into the
+            # wall below the spawners for two full step limits. Widen to the
+            # mapped room as the macro planner does (handoff 073).
+            return self._widen_on_failure(dry, lambda: self._plan(
+                start, target, radius, zones, narrow=bool(zones), room_box=True, **options), on_widen)
         if not self.lava_ids or reverse:
             return dry
 
@@ -852,6 +862,24 @@ class RoomGrid:
             yield from self._plan(start, target, radius, zones, crossing="dash", **options)
 
         return search()
+
+    @staticmethod
+    def _widen_on_failure(search, wider, on_widen=None):
+        """Run search; if it finds nothing, run wider() from the next slice.
+
+        The pending slice between them keeps each decision within one
+        expansion budget. The room-wide search stops at ROOM_SEARCH_EXPANSIONS.
+        """
+        for legs in search:
+            if legs is None:
+                break
+            yield legs
+            if legs is not SEARCH_PENDING:
+                return
+        if on_widen is not None:
+            on_widen()
+        yield SEARCH_PENDING
+        yield from wider()
 
     def attack_clear(self, start, target):
         """Check attack and cast sight against projectile-blocking obstacles."""

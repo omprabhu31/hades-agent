@@ -1,5 +1,5 @@
 # 106: A_Combat11 step-limit stall (live075d episodes 26 and 27)
-Status: OPEN
+Status: DONE (offline; live check pending)
 Owner: Claude subagent
 
 ## Goal
@@ -29,4 +29,41 @@ Find out why the hero hit the 1,800-step limit twice in a row in A_Combat11 (dep
 - If the cause cannot be fixed safely offline (for example it needs a mod change or a live check), say so with the evidence and stop after the diagnosis.
 
 ## Report
-(owner fills in: diagnosis, changes, verification with commands and results, open issues)
+Claude subagent, branch `fix/106-a-combat11-stall`. Full write-up: `runtime/analysis/acombat11/report.md`, with scripts and outputs beside it (git-ignored).
+
+**Diagnosis.** Episodes 26 and 27 are one A_Combat11 visit (frames 349629-356852). The hero spent most of both episodes in the wedge under the two northern LightSpawners: 3,066 of 3,619 frames in episode 26 and 3,024 of 3,605 in episode 27. The wedge ends at the pit-edge ledge tip (5667, 8342), the same tip as handoff 073.
+
+- He pushed "up" into the wall below spawner 1000001, about 616 units away. Unstick's sidesteps slid him back to the tip about every 120 frames.
+- The spawners kept making Swarmers. He killed 46 and 35 of them at the tip, but was within 240 units of a spawner on only 41 frames (episode 26) and 0 frames (episode 27).
+- At the limit, 2 spawners were alive after episode 26 and 1 after episode 27.
+- An open-loop replay reproduces every live movement. `CombatApproach.move` returned no route on every decision: the only walk loops round the pit to cell x 193, outside the combat search's 32-cell padded box (x 119-184).
+- 073 added the room-wide retry to `RoomGrid.plan` (macro) only.
+
+**Changes.**
+
+- `agent/macro/planner.py`: `combat_search` retries with a room-wide search after a failed padded one. This applies outside lava rooms, to forward searches only and when `widen` is set. A pending slice sits between the two searches.
+- `agent/env/navigation.py`: a widened search never holds the hero and never switches to a reverse search. Boss targets pass `widen=False`.
+- Tests:
+  - New file `tests/test_combat_room_search.py`, with 5 tests: synthetic room, sealed target, 12 recorded frames, recorded search.
+  - Eight `combat_search` stubs in `tests/test_combat_approach.py` now accept extra keyword arguments; their assertions are unchanged.
+
+**Verification.**
+
+- Closed-loop projection from the 12 stuck frames at the measured live stride of 54 units:
+  - Fix: 12/12 reach melee range of the spawner with sight in 49-65 decisions, and 12/12 in 49-75 decisions with all logged enemies frozen.
+  - HEAD: 1/12.
+  - Fix at strides 40, 50 and 60: 12/12 each. At stride 65: 11/12.
+- Full live075 open-loop regression (125,189 combat decisions):
+  - 2,654 decisions changed: 2,255 in A_Combat11, 399 in 20 other Tartarus rooms and mini-boss rooms.
+  - 0 in A_Boss01, A_Boss02 or A_Boss03.
+  - Each divergence starts at a room-wide route adoption.
+- `tests/offline_tisiphone_replay.py`: 0 decisions changed in A_Boss01, A_Boss02 and A_Boss03.
+- Regression tests: 4 of the 5 new tests fail on a HEAD archive and all pass here.
+- `pytest -q tests`: 1653 passed, 42 skipped, 1 xfailed.
+- `pyflakes scripts agent` and `git diff --check` are clean.
+
+**Open issues.**
+
+- Needs a live A_Combat11 check: Swarmers chasing the hero along the ~2.4k-unit route were not modelled.
+- Room-wide detours of 1.6-3.8 times the straight distance now occur in A_Combat14, A_Combat15, A_Combat03, RoomSimple01 and A_Combat13. They are untested live, and no length cap was added, because the A_Combat11 fix itself needs a ratio of 4.
+- Lava rooms, reverse searches and boss targets keep the padded box.
