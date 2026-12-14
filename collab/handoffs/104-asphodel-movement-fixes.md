@@ -63,3 +63,35 @@ Baseline movement matched the recording in 96.7% of Asphodel combat decisions an
 - `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` finished with 1,563 passed and 86 skipped in the fresh worktree. With `HADES_TEST_RUNTIME` pointing at the main checkout fixtures, the same command finished with 1,633 passed and 16 skipped. `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.
 - Offline extraction, replay and comparison commands ran with `nice -n 19` and the `hades` interpreter. In `runtime/analysis/asphodel/104/`, run `extract_furies.py <main-checkout>`, `replay.py <baseline-source> baseline B_ A_Combat A_Boss`, `replay.py <patched-checkout> patched B_ A_Combat A_Boss` and `compare.py` with Python. Baseline source was extracted with `git archive 6f4d143 agent`. The compressed inputs and outputs and the comparison log are in the same ignored directory.
 - Replay is open loop. Positions, enemy states, and input feedback follow the recording regardless of policy output. It measures proposed heading and lava-endpoint changes. Live lava damage, clear times, survival and the effect of additional stationary attacks still require live validation.
+
+### Round 2
+
+- The Asphodel stand-and-swing branch now takes a stationary swing only when the attack can be pressed. During recovery an in-range bomber can be strafed even when Zagreus is facing away. This also covers the elite Grenadier cluster mortar whose idle-pose wind-up leaves the ordinary retreat without a cue.
+- A known lava footprint now gets a 105-unit contact buffer for one second. The vignette-only buffer remains 35 units. The contact veto is available when the lava guard ranks substitute headings and when spawn wait rechecks them before input. The existing exemptions for active hazard exits still apply.
+- Spawn wait can reverse immediately when inside a spawn circle's standoff. The room gate stays on Asphodel combat and mini-boss rooms. Live075's replay extract contained no `B_Wrapping01` combat decisions.
+
+| Area | Decisions | Reversals/min main → round 2 | Idle main → round 2 | Changed decisions | Projected lava entries main → round 2 |
+|---|---:|---:|---:|---:|---:|
+| Asphodel combat | 8,961 | 16.64 → 3.02 | 29.6% → 35.9% | 1,410 (15.7%) | 165 → 155 |
+| Asphodel mini-boss | 130 | 7.70 → 0.00 | 42.3% → 42.3% | 2 (1.5%) | 0 → 0 |
+| Tartarus combat | 68,875 | 8.02 → 8.02 | 32.0% → 32.0% | 0 | |
+| Fury `A_Boss01` | 7,713 | 14.25 → 14.25 | 33.1% → 33.1% | 0 | |
+| Fury `A_Boss02` | 6,146 | 8.22 → 8.22 | 27.7% → 27.7% | 0 | |
+| Fury `A_Boss03` | 10,104 | 13.76 → 13.76 | 26.1% → 26.1% | 0 | |
+
+| Asphodel combat measure | Main | Round 1 | Round 2 |
+|---|---:|---:|---:|
+| Idle with bomber in sword reach, facing away (498 decisions) | 24 | 246 | 12 |
+| Projected endpoints within 35 units of a recorded lava contact | 134 | 119 | 124 |
+| Projected landings on mapped lava | 43 | 43 | 43 |
+| Projected mapped-lava landings from a dry start | 0 | 0 | 0 |
+
+Bomber idle counts require zero movement and no button. The mini-boss sample had zero in-range, facing-away bomber decisions and zero projected lava entries in all three versions. Asphodel combat reversals fell from 402 on main to 73 (82% lower). Round two restored movement during cooldown and had 14 more reversals and five more near-contact endpoints than round one.
+
+The 43 mapped-lava projections all start on mapped lava in each replay. Thirty-three are moves already identified by the policy as lava exits. A regression test exercises the wider buffer on a side approach that misses the old buffer and checks that the lava guard chooses a dry sector while preserving a cast. The recorded poses give no dry-to-mapped entries to score, so live effects on re-entry and lava damage remain open.
+
+Ran the same live075 replay with `nice -n 19`, the `hades` interpreter and the stored `6f4d143` baseline. From the ignored `runtime/analysis/asphodel/104/` directory, run `replay.py <round-2-checkout> r2/patched B_ A_Combat A_Boss`, `r2/compare.py` and `r2/extra_metrics.py`. The full open-loop replay evaluated 101,929 decisions. It follows recorded poses and input feedback, so live movement, damage, enemy reactions and survival remain unverified.
+
+The two focused files passed with 275 tests. Running the new cases against `772e628` produced four expected failures for bomber recovery, side approaches with and without cast ammo, and spawn-circle exits. The stationary swing with cooldown zero passed on both versions. `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests` completed with 1,566 passed and 86 skipped. `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` and `git diff --check` passed.
+
+With `HADES_TEST_RUNTIME` pointing to the saved fixtures in the main checkout, the full suite completed with 1,636 passed and 16 skipped.

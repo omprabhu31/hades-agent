@@ -153,6 +153,17 @@ def test_asphodel_spawn_wait_holds_a_quick_reversal_but_allows_a_trap_exit():
     assert decide()[0] == 5
 
 
+def test_asphodel_spawn_wait_reverses_to_leave_a_spawn_circle():
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = scene(circles=[(-450, 0)])
+    obs["room"]["name"] = "B_Combat01"
+    np.testing.assert_array_equal(policy.act(obs), [5, IDLE, 4])
+    policy.note_applied_movement(5)
+
+    obs["spawns"][0]["x"] = 20
+    np.testing.assert_array_equal(policy.act(obs), [1, IDLE, 4])
+
+
 def test_death_lob_vetoes_advance_towards_next_wave():
     def after_death(circles):
         obs = scene(enemies=[(250, 0)], circles=circles)

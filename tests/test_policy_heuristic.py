@@ -155,7 +155,8 @@ def test_asphodel_retreat_continues_when_walking_turns_the_hero():
         assert action[0] == 5
         _apply_ranged_move(obs, action, stride=55)
     assert obs["hero"]["angle"] == 180
-    assert all(policy.act(obs)[0] == 0 for _ in range(3))
+    for _ in range(3):
+        np.testing.assert_array_equal(policy.act(obs), [1, IDLE, 0])
     np.testing.assert_array_equal(policy.act(obs), [0, ATTACK, 0])
 
 
@@ -175,7 +176,23 @@ def test_asphodel_close_bomber_backstep_needs_a_drawn_windup(windup, monkeypatch
     np.testing.assert_array_equal(policy.act(obs), [5 if windup else 0, ATTACK, 0])
     bomber.pop("windup", None)
     obs["hero"]["angle"] = 180
-    assert policy.act(obs)[0] == 0
+    np.testing.assert_array_equal(policy.act(obs), [2, IDLE, 0])
+
+
+@pytest.mark.parametrize("cooldown", [0, 3])
+def test_asphodel_bomber_outside_facing_swings_only_when_ready(cooldown):
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = scene((80, 0), facing=180)
+    obs["room"] = {"name": "B_MiniBoss01", "depth": 18, "combat": True}
+    obs["enemies"][0].update(id=1, name="BloodlessGrenadierElite")
+    policy._attack_cooldown = cooldown
+
+    if cooldown:
+        # Both recovery steps must move even when facing away.
+        for _ in range(2):
+            np.testing.assert_array_equal(policy.act(obs), [2, IDLE, 0])
+    else:
+        np.testing.assert_array_equal(policy.act(obs), [0, ATTACK, 0])
 
 
 def test_dashes_away_on_recent_visible_damage_and_then_lets_memory_expire():
@@ -2704,10 +2721,11 @@ def test_adjacent_bomber_retreat_turns_away_from_lava(monkeypatch):
 
 
 @pytest.mark.parametrize("ammo", [0, 1], ids=["walk", "moving-cast"])
-def test_recent_mapped_lava_contact_vetoes_reentry_and_keeps_cast(monkeypatch, ammo):
+def test_recent_mapped_lava_contact_deflects_side_approach_and_keeps_cast(monkeypatch, ammo):
     obs = _asphodel_lava_scene(monkeypatch, scene((400, -22), ammo=ammo), [(105, 210, 115, 250)])
     obs["room"]["name"] = "B_Combat01"
-    dry_pose = {**obs["hero"], "y": 178}
+    # The eastward path misses the old 35-unit contact buffer by 17 units.
+    dry_pose = {**obs["hero"], "y": 160}
     dry_obs = {**obs, "hero": dry_pose}
     button = CAST if ammo else IDLE
     np.testing.assert_array_equal(HeuristicPolicy(infer_stalls=False).act(dry_obs), [1, button, 0])
@@ -2716,8 +2734,9 @@ def test_recent_mapped_lava_contact_vetoes_reentry_and_keeps_cast(monkeypatch, a
     obs["hero"].update(x=112, y=212)
     assert policy.act(obs)[0] != 0
     assert policy.base._leaving_lava
-    np.testing.assert_array_equal(policy.act(dry_obs), [0, button, 0])
+    np.testing.assert_array_equal(policy.act(dry_obs), [2, button, 0])
     assert not policy.base.movement_allowed(1)
+    assert policy.base.movement_allowed(2)
     assert policy.reflex_movement
 
     # The same motion is available again after the short contact window.
