@@ -672,3 +672,5 @@
 - 2026-12-14: user instruction recorded in AGENTS.md: approval only for live sessions; offline fixes, reviews, merges and pushes need no approval.
 
 - 2026-12-14: offline work during live075: 099 camera view export (Codex) and 100 Alecto saw (Claude subagent) opened; targeted tests only, under nice, while the batch runs.
+
+- 2026-12-14: 099 round 1 (Codex, fde60e2): bridge logs info.camera; offline scripts/camera_view_check.py. Antigravity REQUEST CHANGES (P1 checker pins the view at a non-retarget pan that the game later reattaches; P3s House room, ffmpeg -n, null bridge_log, missing stubs); Grok review pending. 100 (Claude subagent, 5613dae): 4 s saw window after AlectoWhipShotCharge, circle instead of idling or swinging within 240; replay idle/swing in window 68 -> 2, presses -7.6%, rage-bolt metric unchanged, Megaera/Tisiphone 0 changed. Reviews out to Codex and Antigravity.
