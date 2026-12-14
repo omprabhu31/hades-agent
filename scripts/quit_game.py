@@ -121,7 +121,11 @@ def main():
             give_up, bridge = False, None
             if not a.keep_run:
                 from agent.bridge.tail import LogTailBridge
-                bridge = LogTailBridge()
+                try:
+                    bridge = LogTailBridge()
+                except (OSError, ValueError) as e:
+                    print(f"no bridge log ({e}); quit through the menus by hand", file=sys.stderr)
+                    return 1
                 state = settled_state(bridge)
                 if state is None:
                     print("no fresh, settled bridge state (mod not loaded, game paused, or a "
