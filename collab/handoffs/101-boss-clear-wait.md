@@ -1,5 +1,5 @@
 # 101: Won Fury fights logged as timeouts (098 regression)
-Status: IN REVIEW
+Status: DONE (merged 2026-12-14; live check in batch 3)
 Owner: Claude (lead)
 
 ## Goal
@@ -28,3 +28,7 @@ live075 batch 1: all six Fury fights the agent survived ended as "timeout" (3 Me
 - Grok P1: after Hades dies, his dialogue and the run-clear screen wait for input, so the latch cannot arrive inside the step (scripted waits alone 13.15 s; dialogue and the screen do not advance). `_encounter_end_pending` now counts menu screens, and when the wait gives up on a frame that is still pending (combat off, hero alive, no live required enemy) the step scores "cleared" (room change if the room changed). The hidden `requiredEnemies` is used for wait timing and outcome only, never policy input. Test `test_hades_dialogue_after_the_kill_still_scores_a_clear` fails on round 2 and passes. With required enemies alive the outcome is still "timeout".
 - Grok P3 (tests never reach the cap): the budget and Hades tests now run to the cap with a 0.1 s budget.
 - tests/test_env_combat.py 115 passed.
+
+## Reviews (lead)
+- Round 1 (0fe0bee): Antigravity REQUEST CHANGES (cap restarts on re-entry; grace stacking), Grok REQUEST CHANGES (Hades dialogue and run-clear screen: a Hades win still timed out).
+- Rounds 2-3 (da9a7ab, 01b3662): Grok and Antigravity APPROVE (Antigravity P3s: a microsecond reader race can still score timeout; a false clear needs an Infernal Trove plus a boon menu in a wave gap, which the agent never does).

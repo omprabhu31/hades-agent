@@ -678,3 +678,5 @@
 - 2026-12-14: 099 round 2 Grok and Antigravity APPROVE; merged. 100 round 2 (Claude, 70080a2): Codex and Antigravity REQUEST CHANGES (real dithering: closed-loop 180-degree A->B->A flips 34 -> 84, radial reversals 233 -> 419; stale unknown-terrain marker; dropped casts). Lead accepted the open-loop 097 arrival 64 -> 65 (one decision before the rage pose is drawn). Round 3 (Claude) started with hysteresis requirements.
 
 - 2026-12-14: live075 batch 1 (03:33): 97 episodes, 85 cleared, 6 dead, 6 timeout, max depth 18. All six won-or-survived Fury fights ended as timeout: 098 regression (encounter latch comes about 8 s after combat turns false in boss rooms; 3 s step timeout). Fix 101 (lead, 0fe0bee on fix/101-boss-clear-wait) out to Grok and Antigravity. 100 merged (Grok and Antigravity approve c6d29c5). Main full suite 1,652 passed / 10 skipped / 1 xfailed. Batch 2 heuristic-live075b (seed 76, 100 min) started 03:34 with 100.
+
+- 2026-12-14: 101 merged (Grok and Antigravity approve rounds 2-3). Takes effect in batch 3 after the full suite.
