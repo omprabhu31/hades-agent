@@ -97,7 +97,7 @@ python -m scripts.run_game --session s1 --obs-every 1 &   # launch the single ga
 # load a spare save slot in the game, then:
 python -m scripts.run_agent --runs 3 --rooms 80 --max-minutes 20 --name my-run
 python -m scripts.make_report                 # runs/report.html: comparison table and clips
-python -m scripts.quit_game                   # always quit through the game menus
+python -m scripts.quit_game                   # gives up a run in progress, then quits through the menus
 ```
 
 Learned policies: `scripts/train_bc.py`, `scripts/train_ppo.py` and `scripts/eval_policy.py`. Checks: `python -m pytest -q tests` (over 1,000 tests) and `python -m pyflakes scripts agent`.

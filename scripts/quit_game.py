@@ -28,7 +28,8 @@ from agent.input.quartz import QuartzBackend, focus_game
 PAUSE_QUIT = (0.5, 0.643)
 CONFIRM_OK = (0.38, 0.522)
 MAIN_QUIT = (0.089, 0.635)
-# PauseScreen.sjson puts Give Up 60 UI px (of 1080) above Exit.
+# Measured on screen; the 1080-px UI is letterboxed in the 1512x982 window, so do
+# not derive it from the 60 px gap to Exit in PauseScreen.sjson.
 PAUSE_GIVE_UP = (0.5, 0.595)  # checked on screen 2026-12-14
 
 
