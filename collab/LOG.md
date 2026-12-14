@@ -668,3 +668,5 @@
 - 2026-12-14: 098 round 3 Grok and Antigravity APPROVE, no findings. Merged 3216995. Main 1,620 passed / 10 skipped / 1 xfailed, pyflakes and diff check clean. README updated (live074 results, 097, 098, off-screen gap). Pushed with the user's approval.
 
 - 2026-12-14 01:51 UTC: live075 started with the user's go-ahead (until 08:00 UTC): 097 live check plus first live run of the 098 bridge. Saves backed up to backups/saves-20261214T015034Z-live075, mod installed, slot 2 loaded (mid-run, Tartarus). Batch 1 heuristic-live075, seed 75, 100 min. Plan: three batches of about 100 min.
+
+- 2026-12-14: user instruction recorded in AGENTS.md: approval only for live sessions; offline fixes, reviews, merges and pushes need no approval.
