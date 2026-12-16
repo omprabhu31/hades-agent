@@ -24,15 +24,25 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet |
 | Beat Hades at Heat 0 | Not yet |
 
-### Latest results (live session, 14 December 2026)
+### Latest results (live session, 15 December 2026)
 
-Hand-written policy, normal game speed, Heat 0, no God Mode, four batches (about 5 h 40 min of play). Counts are rooms as the batches log them.
+Hand-written policy, normal game speed, Heat 0, no God Mode, one batch of 100 minutes. Counts are rooms as the batch logs them.
+
+| Rooms | Cleared | Deaths | Fury fights won | Deepest |
+|---|---|---|---|---|
+| 91 | 84 (92%) | 7 | 5 of 5 (Megaera 2 of 2, Alecto 1 of 1, Tisiphone 2 of 2) | depth 20 (Asphodel mini-boss) |
+
+Every Fury fight was won, though three of the five ended with 10 health or less. Asphodel is now the wall: five of the seven deaths were there, in 10 rooms. One session is a small sample, and one Alecto win does not show that the reworked saw response is the reason.
+
+### Previous session (14 December 2026)
+
+Four batches, about 5 h 40 min of play.
 
 | Rooms | Cleared | Deaths | Fury fights won | Deepest |
 |---|---|---|---|---|
 | 318 | 283 (89%) | 24 | 13 of 22 (Megaera 4 of 8, Alecto 2 of 7, Tisiphone 7 of 7) | depth 20 (Asphodel mini-boss) |
 
-Tisiphone is no longer a problem: the agent beat her in all seven fights. Alecto is now the main Tartarus wall: both wins came in the first batch, and the agent lost all four fights after the new homing-saw response went in, so that response has been reworked (not yet tested in the game). Nine of the 318 rooms were won Fury fights that the batch logged as timeouts, because the game confirms a boss clear several seconds after the death animation starts; that was fixed before the third batch, which logged no timeouts. Half of the 24 deaths (12) were in Asphodel, where the agent's movement around lava and fire attacks is the next thing to fix.
+Tisiphone is no longer a problem: the agent beat her in all seven fights. Alecto is now the main Tartarus wall: both wins came in the first batch, and the agent lost all four fights after the new homing-saw response went in, so that response was reworked before the 15 December session. Nine of the 318 rooms were won Fury fights that the batch logged as timeouts, because the game confirms a boss clear several seconds after the death animation starts; that was fixed before the third batch, which logged no timeouts. Half of the 24 deaths (12) were in Asphodel, where the agent's movement around lava and fire attacks is the next thing to fix.
 
 Recent fixes, each checked offline against recorded fights and reviewed by two other agents:
 
@@ -45,11 +55,11 @@ Recent fixes, each checked offline against recorded fights and reviewed by two o
 
 ### What is being worked on next
 
-1. **Asphodel movement**: the agent turned back and forth about twice as often in Asphodel as in Tartarus. An analysis of recorded runs traced 80% of it to a close-range step-away, step-back loop (mostly against bomb-throwing enemies), with lava re-entry a smaller cause. The fix (merged, not yet tested in the game) cuts these reversals from 16.6 to 3.1 per minute in replays of recorded fights, keeps the hero moving between swings at bombers, blocks stepping straight back onto lava, and leaves Tartarus and Fury play unchanged. Next: a live check of damage and lava burns in Asphodel.
-2. **Off-screen enemies**: pass the policy only enemies inside the camera view. The game has no direct query for it, so the mod now logs what the scripts ask of the camera (zoom, lock and pan targets). A first box round the hero, fitted on recorded clips (agreeing with 93 of 94 hand-labelled enemies), is in place behind a filter that is still off: the next live session must log the camera fields to settle the box width in Asphodel and the safety margin, and boss rooms are not covered yet.
-3. **Alecto's homing saw**: about half her damage, and not visible once thrown. For 4 s after her drawn saw charge the agent now circles her instead of standing still or swinging close to her. The agent lost all four live fights with the first version. A follow-up (merged, not yet tested in the game) keeps ordinary combat moves inside the circle, never stands still casting or swinging next to her, and steps round the saw's launch path instead of freezing; in replays, changes of circling direction fell from 46 to 16 and standing-still decisions from 197 to 163.
-4. **Asphodel**: its enemies, lava and mini-bosses.
-5. **Stuck in A_Combat11**: the last session's final two rooms both ran out of time there, with the hero wedged on a pit-ledge tip while enemy spawners across the pit kept sending enemies. The combat route search only looked in a fixed area round the hero, and the only way to the spawners left it. The fix (merged, not yet tested in the game) searches the whole room once that search has genuinely failed; in replays from the stuck spot the hero reaches the spawner 12 times in 12, against 1 before, and Fury fights are unchanged.
+1. **Asphodel movement**: the agent turned back and forth about twice as often in Asphodel as in Tartarus. An analysis of recorded runs traced 80% of it to a close-range step-away, step-back loop (mostly against bomb-throwing enemies), with lava re-entry a smaller cause. The fix cuts these reversals from 16.6 to 3.1 per minute in replays of recorded fights, keeps the hero moving between swings at bombers, blocks stepping straight back onto lava, and leaves Tartarus and Fury play unchanged. In its first live session, damage per Asphodel combat room was 52 against 72 the day before, and lava damage 6 against 10, but over only 9 rooms, so this is not yet proof.
+2. **Off-screen enemies**: pass the policy only enemies inside the camera view. The game has no direct query for it, so the mod now logs what the scripts ask of the camera (zoom, lock and pan targets). A first box round the hero, fitted on recorded clips (agreeing with 93 of 94 hand-labelled enemies), is in place behind a filter that is still off: the 15 December session logged the camera fields and confirmed the box width in Asphodel, and showed that the camera follows the hero in Fury fights too. Still to measure: how far the hero is off centre when the camera stops at a room edge.
+3. **Alecto's homing saw**: about half her damage, and not visible once thrown. For 4 s after her drawn saw charge the agent now circles her instead of standing still or swinging close to her. The agent lost all four live fights with the first version. A follow-up, which won its one live fight with 10 health left, keeps ordinary combat moves inside the circle, never stands still casting or swinging next to her, and steps round the saw's launch path instead of freezing; in replays, changes of circling direction fell from 46 to 16 and standing-still decisions from 197 to 163. Her enraged saws still did most of the damage in that fight (112 of 140).
+4. **Asphodel**: its enemies, lava and mini-bosses. The shockwave-punching Bloodless were the main damage in two of the five latest deaths. In one room (B_Combat03) the agent also spent about 400 seconds wandering on the far side of the lava from two enemies before closing in.
+5. **Stuck in A_Combat11**: the 14 December session's final two rooms both ran out of time there, with the hero wedged on a pit-ledge tip while enemy spawners across the pit kept sending enemies. The combat route search only looked in a fixed area round the hero, and the only way to the spawners left it. The fix searches the whole room once that search has genuinely failed; in replays from the stuck spot the hero reaches the spawner 12 times in 12, against 1 before. The room came up once in the 15 December session and cleared normally; whether the hero met the same ledge has not been checked.
 6. **Retrain the learned policies** on games from the improved hand-written policy with the fixed reward, then compare them live.
 
 ## Scope

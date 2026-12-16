@@ -154,18 +154,34 @@ in-sample comparisons and the sample has little horizontal boundary
 coverage at the smaller zooms. The margin needs the live 099 checks
 before enabling the filter.
 
-The box is provisional, not a calibration of record. At the single zoom
-0.88 the horizontal pairs disagree: B_Combat05 gave 1161 to 1205 and
-B_Combat06 gave 984, against a nominal 1091 (a spread of about 220 world
-units, the size of the margin). The screen has a fixed shape, so one
-scale per zoom is expected, and the short pixel separations behind these
-pairs (56 to 94 pixels in `room_0007`, one 60-pixel pair in `room_0008`)
-carry roughly 100 world units of error each; that noise, rather than a
-room-specific view, is the likely cause, but these clips cannot show it.
-A rectangle chosen to match B_Combat06 alone would drop enemies that
-B_Combat05 shows drawn, so the filter keeps the recall-first margin. The
-live 099 export (`info.camera`) must settle the 0.88 width before the
-flag is switched on.
+### Live check of the scale (live076, 2026-12-15)
+
+The first session with `info.camera` settles the scale at zoom 0.88. The
+export read base zoom 0.88 at the median of every Asphodel combat room
+(0.8846 at most, in B_Combat01). The picture shift between two moments
+when the hero was still, divided by the hero's displacement, gives the
+scale without labels. The 10 Asphodel clips checked (9 combat, 1
+mini-boss) gave 9 usable results and one, a B_Combat10 clip, with no
+usable shift. The expected value is `0.5 * zoom` (960-pixel clips of the
+1920-unit logical screen): 0.440 at 0.88 and 0.425 in B_MiniBoss01. The
+eight usable combat clips gave X medians of 0.418 to 0.442 pixels per
+unit (seven of them 0.439 to 0.442) and Y medians of 0.435 to 0.439.
+B_MiniBoss01 gave 0.425 and 0.420. The half extents are therefore 1091 by 614 at zoom 0.88,
+that is 960 / zoom by 540 / zoom. The earlier pairs (984 and 1161 to
+1205) were measurement error. The filter's 550 / zoom height is about 10
+units too tall, which the margin absorbs.
+
+The export also showed, over every logged combat observation:
+`trackingPlayer` was false, the latest lock or pan target was the hero in
+ordinary rooms, mini-boss rooms and all five Fury fights, and
+`dynamicZoom` stayed near 0.6 whatever the base zoom.
+
+Still open: the centre. Many Tartarus clips gave shifts well below the
+expected scale. Camera clamps at room edges would do that, and so would a
+wrong clip alignment; this check does not separate them. If the camera
+stops while the hero walks on, a hero-centred box is off centre, so the
+clamp offset must be measured before the filter is switched on or its
+margin reduced.
 
 ### Reproducing the comparison
 
