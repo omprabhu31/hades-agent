@@ -1,5 +1,5 @@
 # 110: Dodge the Wave-Maker's wave and the Bone-Raker's follow-up swing
-Status: OPEN
+Status: PARKED (2026-12-16, missed the lava bar in round 3; unreviewed)
 Owner: Codex
 
 ## Goal
@@ -131,3 +131,41 @@ Tartarus, Fury and other rooms had zero changed actions. None of the 272 live076
 `extract_round2.py`, `recover_actions.py`, `validate_round2.py --fit`, `trace_round2.py`, `counterfactual_round2.py --first-only` and the full `compare_replay.py` runs wrote their outputs to the main checkout's `runtime/analysis/110/`. Per-hit rows are in `live075-round2-first-funnel.jsonl` and `live076-round2-first-funnel.jsonl`. No game process, install or save was touched.
 
 `HADES_TEST_RUNTIME=<main checkout runtime> python -m pytest -q -rs tests` in the `hades` environment passed 1,710 tests, with 16 skipped in 40.83 s. Remaining skips require worktree-specific live032, agent3 or session 055 fixtures and geometry. `python -m pyflakes scripts agent` and `git diff --check` were clean.
+
+### Round 3
+
+**Park the branch.** The frozen live076 projection met the wave-hit target, with 30 of 41 avoided and zero added, but projected lava entries rose from one to ten. No policy tuning followed that result.
+
+#### Why round 2 reacted late
+
+I checked the 12 previously unflagged live076 hit rows against the saved decision snapshots, using the fitted model only to associate each hit with a release. Four had a launched wave in memory but the short footprint never flagged before the hit. Two had a stock flag only at the end of the decision sequence or failed the earlier funnel's release association. Four had no sampled charge and two lost the charge-to-fire handoff across a blank sample. All six had an early visible `firedAgo` sample by about 0.35 s after launch. Two records share a bridge frame and have distinct damage timestamps. The old flagged-wave median lead was 0.293 s. Matched release samples gave a median hit age of 1.13 s in both extracts. The 1.07 s earlier figure used attacker `firedAgo` at the damage observation, with a different sample and release-association rule.
+
+The candidate uses the remaining corridor from visible release until the tail passes. Near-term fire observations can recover a missed charge-to-fire handoff from the most recent visible position or a bounded recoil correction when no pre-fire position is available. I kept the trigger at release. In live075 the last sampled charge and launch angles differed by a median 0.65° and p90 6.5° on matched hits, so earlier movement could commit to the wrong side of the final axis. A chosen path must clear the full lane on the same heading, including a terrain-checked pulse margin and up to 0.35 s of bank cadence when a short pulse applies. The policy keeps the normal action when neither side can be certified. It checks the ordinary approach for re-entry after it reaches safety and keeps stationary attack and cast inputs available. Existing higher-priority combat reflexes still run first. The proposed Bone-Raker follow-up and its tests were removed.
+
+#### Frozen evaluation
+
+The policy was tuned on live075 and frozen before this live076 evaluation. Sustained projection is primary. It replaces every changed movement or dash pulse with its projected displacement from the shifted hero position. The first-deviation projection replaces only the first changed pulse. Both use the validated recorded-path fit from round 2 and keep enemies and action decision observations recorded. A certified action on the recorded snapshot can still produce lava entry when replayed from a displaced position. A live policy would see that displacement and recheck terrain, so the projection measures a safety failure under the stated model without establishing a live damage count.
+
+| Extract and projection | Wave hits avoided / added | Lava entries main → candidate | Pit entries main → candidate |
+| --- | ---: | ---: | ---: |
+| live075, sustained | 29 / 2 of 48 recorded hits | 1 → 4 | 0 → 0 |
+| live075, first deviation | 14 / 2 of 48 recorded hits | 1 → 1 | 0 → 0 |
+| live076, sustained | 30 / 0 of 41 recorded hits | 1 → 10 | 0 → 0 |
+| live076, first deviation | 20 / 2 of 41 recorded hits | 1 → 4 | 0 → 0 |
+
+On live076, 35 recorded wave-hit windows had a movement or dash difference. The candidate flagged 39 of 41 at a median lead of 0.893 s. It flagged all 12 previously unflagged rows, walked in 11 and projected eight avoids among them. Its two still-unflagged hits had sparse samples. The first matching fire ages in the replay trace were about 0.85 s and 0.76 s, older than the release inference window. By then the visible position can be post-recoil and the heading may no longer be the launch heading. The full wave funnel records 30 walks, four dashes and seven windows with no new escape input. There were zero changed actions in the seven recorded Bone-Raker hit windows.
+
+Full replay against main (filled in by the lead from Codex's `replay-round3-summary.log`; Codex reached its usage limit first):
+
+| Extract | Asphodel decisions changed | Sword lost / gained | Cast lost | 180-degree reversals/min | Decision CPU p99 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| live075 | 41 / 3,650 | 3 / 2 | 1 | 2.19 to 2.19 | 24.24 to 23.99 ms |
+| live076 | 216 / 4,119 | 6 / 3 | 7 | 0.60 to 0.60 | 43.37 to 39.45 ms |
+
+Tartarus, Fury and other rooms: 0 changed.
+
+#### Verification and disposition
+
+Suite with `HADES_TEST_RUNTIME` set: 1,706 passed, 16 skipped. Pyflakes and `git diff --check` clean.
+
+Every bar on live076 is met except lava entries (1 to 10, bar 1). The branch is parked and unreviewed. Open question, not settled: the projection replays actions chosen at the recorded position from a displaced one, while the live policy rechecks lava at its real position every decision. Measuring that needs a closed loop in which the policy decides again from the displaced position.

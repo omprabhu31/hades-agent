@@ -1,4 +1,4 @@
-"""The two Asphodel telegraphs use only drawn poses and visible fire ages."""
+"""Wave-Maker escape from visible release cues and certified terrain."""
 
 import pytest
 
@@ -7,171 +7,154 @@ from agent.macro import planner
 from agent.policy.heuristic import HeuristicPolicy
 
 WAVE = "Enemy_BloodlessWaveAttacks_Start"
-SWING = "Enemy_BloodlessNakedBerserkAttacks_PreFire2"
 
 
-def enemy(name="BloodlessWaveFist", pose=WAVE, *, ident=1, age=0.7, x=-140, y=0, angle=0):
+def enemy(name="BloodlessWaveFist", *, ident=1, age=0.7, x=-140, y=0, angle=0):
     return {"name": name, "id": ident, "x": x, "y": y, "angle": angle,
-            "windup": {"name": pose, "ago": age}}
+            "windup": {"name": WAVE, "ago": age}}
 
 
 def scene(*enemies, room="B_Combat06", y=0, **fields):
     return {"room": {"name": room, "combat": True}, "hero": {"x": 0, "y": y, "angle": 180},
-            "enemies": list(enemies), **fields}
+            "enemies": list(enemies), "doors": [{"id": 10, "x": 0, "y": 0}], **fields}
 
 
 def release(unit, *, age=0.02):
-    unit.pop("windup")
+    unit.pop("windup", None)
     unit["firedAgo"] = age
 
 
-def test_wave_watches_early_charge_and_preserves_an_attack_beside_it():
-    policy = HeuristicPolicy(infer_stalls=False)
-    unit = enemy(age=0.1)
-    assert policy.act(scene(unit))[1] == ATTACK
-    unit["windup"]["ago"] = 0.75
-    other = HeuristicPolicy(infer_stalls=False)
-    assert other.act(scene(unit, y=130))[1] == ATTACK
-    assert not policy._asphodel_zones
+def grid(lava=(), pits=()):
+    wall = {"id": 30, "vertices": [(1900, 1900), (2000, 1900), (2000, 2000), (1900, 2000)]}
+    return planner.RoomGrid({"blocking_polygons": [wall], "gap_polygons": list(pits),
+                             "lava_polygons": list(lava), "anchors": {10: (0, 0)}})
 
 
-def test_wave_walks_across_late_lane_then_keeps_pre_recoil_origin():
+@pytest.fixture(autouse=True)
+def dry_room(monkeypatch):
+    floor = grid()
+    monkeypatch.setattr(planner, "load", lambda _: floor)
+
+
+def test_wave_orders_a_sidestep_only_once_released():
+    unit = enemy(x=-900)
     policy = HeuristicPolicy(infer_stalls=False)
-    unit = enemy()
-    obs = scene(unit)
-    move, button, _ = policy.act(obs)
-    assert move in (2, 3, 4, 6, 7, 8) and button == IDLE
+    policy.act(scene(unit))
+    assert not policy._wave_lanes
     release(unit)
-    unit["x"] = -200
-    policy.act(obs)
-    assert [shot[0] for shot in policy._wave_shots] == [(-140, 0)]
+    unit["x"] = -950
+    move, button, _ = policy.act(scene(unit))
+    assert (move, button) in ((3, IDLE), (7, IDLE))
+    assert policy._wave_shots[0][0] == (-900, 0)
     unit["firedAgo"] = 0.12
-    policy.act(obs)
+    policy.act(scene(unit))
     assert len(policy._wave_shots) == 1
-    obs["enemies"].clear()
-    policy.act(obs)
+    policy.act(scene())
     assert policy._wave_shots  # a wave already in flight survives its source
-    obs["elapsed_frames"] = 40
-    policy.act(obs)
-    assert not policy._wave_shots
 
 
-def test_nearby_released_wave_prefers_a_dash_when_the_walk_is_too_late():
+@pytest.mark.parametrize("x,age", [(-1700, 0.02), (-100, 0.9)])
+def test_waves_beyond_range_or_past_the_hero_do_not_interrupt(x, age):
+    unit = enemy(x=x)
+    release(unit, age=age)
+    ordinary = HeuristicPolicy(infer_stalls=False)
+    control = dict(unit)
+    control.pop("firedAgo")
     policy = HeuristicPolicy(infer_stalls=False)
-    unit = enemy()
-    assert policy.act(scene(unit))[1] == IDLE
-    release(unit, age=0.18)
-    assert policy.act(scene(unit, elapsed_frames=4))[1] == DASH
+    if age > 0.4:
+        unit["firedAgo"] = 0.02
+        policy.act(scene(unit))
+        unit["firedAgo"] = age
+    obs = scene(unit, elapsed_frames=17 if age > 0.4 else 2)
+    policy.act(obs)
+    assert policy._wave_commitment is None
+    assert not any(lane.clearance((0, 0), (0, 0)) < 1 for lane in policy._wave_lanes)
+    assert ordinary.act(scene(control))[1] != DASH
 
 
-def test_wave_flight_only_guards_near_the_front_and_expires_on_room_change():
+def test_wave_does_not_lose_a_release_after_a_blank_pose_sample():
     policy = HeuristicPolicy(infer_stalls=False)
-    unit = enemy(x=-1000)
-    obs = scene(unit)
-    policy.act(obs)
-    release(unit)
-    policy.act(obs)
-    assert policy._wave_shots and not policy._asphodel_zones
-    obs["elapsed_frames"] = 17
-    unit["firedAgo"] = 0.87
-    policy.act(obs)
-    assert policy._asphodel_zones
-    obs["room"]["depth"] = 18
-    policy.act(obs)
-    assert not policy._wave_shots
-
-
-@pytest.mark.parametrize("dies", [False, True])
-def test_interrupted_wave_never_turns_into_a_shot(dies):
-    policy = HeuristicPolicy(infer_stalls=False)
-    unit = enemy()
+    unit = enemy(x=-700)
     policy.act(scene(unit))
     unit.pop("windup")
-    policy.act(scene() if dies else scene(unit))
-    unit["firedAgo"] = 0.01
-    policy.act(scene(unit))
-    assert not policy._wave_shots and not policy._asphodel_zones
+    policy.act(scene(unit, elapsed_frames=1))
+    assert not policy._wave_shots
+    release(unit, age=0.05)
+    unit["x"] = -760
+    policy.act(scene(unit, elapsed_frames=2))
+    assert policy._wave_shots[0][0] == (-700, 0)
 
 
-def test_simultaneous_wave_makers_and_short_elite_followup_keep_separate_launches():
+def test_wave_can_start_from_recent_fire_when_no_charge_was_sampled():
+    unit = enemy(x=-700)
+    release(unit)
     policy = HeuristicPolicy(infer_stalls=False)
-    elite = enemy("BloodlessWaveFistElite")
-    other = enemy(ident=2, x=0, y=-140, angle=270)
-    policy.act(scene(elite, other))
-    assert len(policy._asphodel_zones) == 2
+    assert policy.act(scene(unit))[0] in (3, 7)
+    assert len(policy._wave_shots) == 1
+
+
+def test_two_wave_makers_and_elite_followup_keep_separate_launches():
+    policy = HeuristicPolicy(infer_stalls=False)
+    elite = enemy("BloodlessWaveFistElite", x=-900)
+    other = enemy(ident=2, x=0, y=-900, angle=270)
     release(elite)
     release(other)
     policy.act(scene(elite, other))
-    assert len(policy._wave_shots) == 2
-    elite.update(x=0, y=140, angle=90, firedAgo=0.72, windup={"name": WAVE, "ago": 0.3})
-    policy.act(scene(elite, elapsed_frames=14))
-    assert any(zone.origin == (0, 140) for zone in policy._asphodel_zones)
-    release(elite)
+    assert [shot[3] for shot in policy._wave_shots] == [1, 2]
+    elite["firedAgo"] = 0.8
+    policy.act(scene(elite, elapsed_frames=15))
+    elite["firedAgo"] = 0.02
     policy.act(scene(elite, elapsed_frames=2))
-    assert [(origin, round(axis, 2)) for origin, axis, _ in policy._wave_shots] == [
-        ((-140, 0), 0), ((0, -140), 4.71), ((0, 140), 1.57)]
+    assert [shot[3] for shot in policy._wave_shots] == [1, 2, 1]
+    policy.act(scene(elite, room="B_Combat07", elapsed_frames=2))
+    assert all(shot[3] == 1 for shot in policy._wave_shots)
 
 
-def test_elite_second_release_can_land_between_drawn_charge_samples():
-    policy = HeuristicPolicy(infer_stalls=False)
-    elite = enemy("BloodlessWaveFistElite")
-    policy.act(scene(elite))
-    release(elite)
-    policy.act(scene(elite))
-    elite.update(x=-240, firedAgo=1.4)
-    policy.act(scene(elite, elapsed_frames=27))
-    elite.update(x=-300, firedAgo=0.02)
-    policy.act(scene(elite, elapsed_frames=2))
-    assert policy._wave_shots[-1][0] == (-240, 0)
-    assert not policy._wave_samples
+def band(y1, y2, ident):
+    return {"id": ident, "vertices": [(-1500, y1), (1500, y1), (1500, y2), (-1500, y2)]}
 
 
-@pytest.mark.parametrize("name,pose,button", [
-    ("BloodlessWaveFist", WAVE, IDLE), ("BloodlessNakedBerserker", SWING, DASH),
-])
+@pytest.mark.parametrize("hazard", ["lava", "pit"])
 @pytest.mark.parametrize("both", [False, True])
-def test_asphodel_sidestep_rejects_lava(name, pose, button, both, monkeypatch):
-    # A narrow strip allows east/west movement but puts lava on both sides
-    # of the wave corridor. A single bank leaves the opposite sidestep open.
-    def band(y1, y2, ident):
-        return {"id": ident, "vertices": [(-1500, y1), (1500, y1), (1500, y2), (-1500, y2)]}
-
-    lava = [band(-1000, -30, 20)]
+def test_the_full_sidestepping_path_must_be_clear(hazard, both, monkeypatch):
+    obstacles = [band(-1000, -100, 20)]
     if both:
-        lava.append(band(30, 1000, 21))
-    walls = ([{"id": ident, "vertices": [(x1, -100), (x2, -100), (x2, 100), (x1, 100)]}
-              for x1, x2, ident in [(-500, -100, 30), (100, 500, 31)]]
-             if both and pose == WAVE else [])
-    grid = planner.RoomGrid({"blocking_polygons": walls, "gap_polygons": [], "lava_polygons": lava,
-                             "anchors": {10: (0, 0)}})
-    monkeypatch.setattr(planner, "load", lambda _: grid)
-    unit = enemy(name, pose, x=-180 if pose == SWING else (-210 if both else -140))
+        obstacles.append(band(100, 1000, 21))
+    floor = grid(lava=obstacles) if hazard == "lava" else grid(pits=obstacles)
+    monkeypatch.setattr(planner, "load", lambda _: floor)
+    unit = enemy(x=-900)
+    release(unit)
     policy = HeuristicPolicy(infer_stalls=False)
-    move, chosen, _ = policy.act(scene(unit, doors=[{"id": 10, "x": 0, "y": 0}]))
-    if both and pose == WAVE:
-        assert (move, chosen) == (0, IDLE)
+    action = policy.act(scene(unit))
+    if both:
+        ordinary = HeuristicPolicy(infer_stalls=False)
+        control = dict(unit)
+        control.pop("firedAgo")
+        assert tuple(action) == tuple(ordinary.act(scene(control)))
+        assert policy._wave_commitment is None
     else:
-        assert move and chosen == button
-        stride = 300 if button == DASH else 54
-        end = policy._lava_view.end((0, 0), move, stride)
-        assert not policy._lava_view.intervals(end, end)
+        assert tuple(action[:2]) == (7, IDLE)
 
 
-@pytest.mark.parametrize("room,name,pose", [
-    ("A_Combat06", "BloodlessWaveFist", WAVE),
-    ("A_Boss01", "BloodlessNakedBerserker", SWING),
-    ("B_Combat06", "BloodlessGrenadier", WAVE),
-    ("B_Combat06", "BloodlessWaveFist", SWING),
-])
-def test_telegraphs_are_scoped_to_the_correct_asphodel_enemy(room, name, pose):
+def test_wave_keeps_its_side_then_allows_attacking_from_clear_ground():
+    unit = enemy(x=-900)
+    release(unit)
     policy = HeuristicPolicy(infer_stalls=False)
-    policy.act(scene(enemy(name, pose), room=room))
-    assert not policy._asphodel_zones and not policy._wave_samples
+    move, _, _ = policy.act(scene(unit))
+    side = -1 if move == 3 else 1
+    unit["firedAgo"] = 0.12
+    assert policy.act(scene(unit, y=40 * side))[0] == move
+    unit["firedAgo"] = 0.22
+    other = enemy("BloodlessGrenadier", ident=2, x=-180, y=135 * side)
+    other.pop("windup")
+    action = policy.act(scene(unit, other, y=135 * side))
+    assert action[1] == ATTACK
 
 
-def test_bone_followup_beyond_swing_reach_preserves_ordinary_action():
+@pytest.mark.parametrize("room,name", [("A_Combat06", "BloodlessWaveFist"), ("B_Combat06", "BloodlessGrenadier")])
+def test_telegraph_is_scoped_to_asphodel_wave_makers(room, name):
+    unit = enemy(name)
+    release(unit)
     policy = HeuristicPolicy(infer_stalls=False)
-    unit = enemy("BloodlessNakedBerserker", SWING, x=-225)
-    baseline = HeuristicPolicy(infer_stalls=False)
-    ordinary = {key: value for key, value in unit.items() if key != "windup"}
-    assert tuple(policy.act(scene(unit))) == tuple(baseline.act(scene(ordinary)))
+    policy.act(scene(unit, room=room))
+    assert not policy._wave_lanes and not policy._wave_samples

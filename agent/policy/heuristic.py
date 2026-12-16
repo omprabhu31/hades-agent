@@ -158,16 +158,13 @@ _WAVE_SPEED = 150.0
 _WAVE_ACCELERATION = 1050.0
 _WAVE_DELAY = 0.08
 _WAVE_HALF_LENGTH = 65.0
-_WAVE_CLEARANCE = 110.0  # 80 half-width plus the hero and sampled aim drift
-_WAVE_LOOKAHEAD = 0.48
+_WAVE_CLEARANCE = 120.0  # projectile half-width, hero footprint and aim sampling
+_WAVE_RECOIL = 120.0  # observed motion along the launch line before the next sample
+_WAVE_RECENT_FIRE = 0.4
+_WAVE_BANK_CADENCE = 0.35
 _WAVE_FLIGHT = _WAVE_DELAY + (
     math.sqrt(_WAVE_SPEED ** 2 + 2 * _WAVE_ACCELERATION * _WAVE_RANGE) - _WAVE_SPEED
 ) / _WAVE_ACCELERATION
-_WAVE_CHAIN_WINDOW = 2.25  # includes recoil and the elite's second drawn charge
-_BONE_RAKER = "BloodlessNakedBerserker"
-_BONE_FOLLOWUP = "Enemy_BloodlessNakedBerserkAttacks_PreFire2"
-# PreFire2 is short. Spend a dash only if the drawn swing is already in reach.
-_BONE_SWING_REACH = 210.0
 
 
 # Meg's beam (WeaponData.lua HarpyBeam): FuryBeamCharge for 0.5 s, then five
@@ -667,23 +664,30 @@ class _RangedZone:
 
 @dataclass(frozen=True)
 class _WaveLane(_RangedZone):
-    """A moving Wave-Maker footprint, scored by the shared ranged reflex."""
+    """The part of a released wave's corridor that its tail has yet to leave."""
 
     age: float = 0.0
+    launch: float = 0.0
+    owner: int = 0
 
-    def needs_dash(self, position):
-        if self.age < 0:
-            return False
+    def side_distance(self, point):
         nx, ny = self.normals[0]
-        dx, dy = position[0] - self.origin[0], position[1] - self.origin[1]
-        approach = max(0.0, dx * ny - dy * nx - _WAVE_BARREL - _WAVE_HALF_LENGTH)
-        arrival = _WAVE_DELAY + (
-            math.sqrt(_WAVE_SPEED ** 2 + 2 * _WAVE_ACCELERATION * approach) - _WAVE_SPEED
-        ) / _WAVE_ACCELERATION
-        # Upgrade to a dash if even a straight walk would still be inside
-        # when the leading edge arrives.
-        distance = self.margin - abs(dx * nx + dy * ny)
-        return self.age + distance / _HERO_SPEED >= arrival
+        return (point[0] - self.origin[0]) * nx + (point[1] - self.origin[1]) * ny
+
+    def exit_distance(self, start, direction):
+        nx, ny = self.normals[0]
+        speed = nx * direction[0] + ny * direction[1]
+        if abs(speed) < 1e-6:
+            return math.inf
+        return (math.copysign(self.margin + 5.0, speed) - self.side_distance(start)) / speed
+
+    def time_to_front(self, point):
+        nx, ny = self.normals[0]
+        dx, dy = point[0] - self.origin[0], point[1] - self.origin[1]
+        along = dx * ny - dy * nx
+        distance = max(0.0, along - _WAVE_BARREL - _WAVE_HALF_LENGTH)
+        travel = (math.sqrt(_WAVE_SPEED ** 2 + 2 * _WAVE_ACCELERATION * distance) - _WAVE_SPEED)
+        return _WAVE_DELAY + travel / _WAVE_ACCELERATION - self.age
 
 
 _UNION_TIE_WEIGHT = 0.2
@@ -869,9 +873,7 @@ class _WaveSample:
     time: float
     origin: tuple[float, float]
     axis: float
-    charging: bool
     fired_age: float | None
-    first_elite_launch: float | None
 
 
 @dataclass
@@ -1208,7 +1210,9 @@ class HeuristicPolicy:
         self._spread_ages: dict = {}
         self._spread_shots: list[tuple[tuple[float, float], float, float]] = []
         self._wave_samples: dict[int, _WaveSample] = {}
-        self._wave_shots: list[tuple[tuple[float, float], float, float]] = []
+        self._wave_shots: list[tuple[tuple[float, float], float, float, int]] = []
+        self._wave_lanes: list[_WaveLane] = []
+        self._wave_commitment: tuple[int, float, int] | None = None
         self._asphodel_zones: list[_RangedZone] = []
         self._lob_zones: list[tuple[tuple, _RangedZone, float]] = []
         self._ranged_walk_check = None
@@ -1284,6 +1288,7 @@ class HeuristicPolicy:
             self._spread_shots.clear()
             self._wave_samples.clear()
             self._wave_shots.clear()
+            self._wave_commitment = None
             self._lob_pose_elapsed.clear()
             self._bomber_samples.clear()
             self._bomber_ranges.clear()
@@ -2891,14 +2896,11 @@ class HeuristicPolicy:
     def _asphodel_threats(self, position, obs, targets):
         """Track whole volleys and brief blasts from visible enemy observations."""
         threats = []
-        urgent = False
-        asphodel = (_room_visit(obs)[0] or "").startswith(_ASPHODEL_SKIRMISHES)
-        wave_samples, wave_lanes = {}, []
+        late_dive = False
         dive_charges, lob_sources, spread_charges, spread_ages = {}, {}, {}, {}
         now = self._game_now
         if position is None:
-            self._wave_samples.clear()
-            return threats, urgent
+            return threats, late_dive
 
         for row in targets:
             enemy = row[3]
@@ -2932,7 +2934,7 @@ class HeuristicPolicy:
                         dive_charges[key] = charge
                         threats.append(blast)
                         age = charge[1] + now - charge[0]
-                        urgent |= age >= 0.55 and blast.clearance(position, position) < 1
+                        late_dive |= age >= 0.55 and blast.clearance(position, position) < 1
                     else:
                         self._asphodel_blasts.append((blast, now + _DIVE_RELEASE - fired))
             elif name in _SPREAD_CHARGE_TIMES:
@@ -2954,19 +2956,6 @@ class HeuristicPolicy:
                     if axis is not None and fired <= 0.25 and fired < self._spread_ages.get(key, math.inf):
                         self._spread_shots.append((origin, axis, now - fired))
                     spread_ages[key] = fired
-            elif asphodel and name in _WAVE_UNITS and ident is not None:
-                sample, zone = self._wave_charge(enemy, origin, pose, fired)
-                if sample is not None:
-                    wave_samples[ident] = sample
-                if zone is not None:
-                    wave_lanes.append(zone)
-            elif (asphodel and name == _BONE_RAKER and pose.get("name") == _BONE_FOLLOWUP
-                  and row[0] <= _BONE_SWING_REACH):
-                # PreFire2 usually gives less than a walking pulse. The
-                # follow-up turns and lunges, so score escape from its reach
-                # and try a safe dash first, then a walk if still on cooldown.
-                threats.append(_RangedZone(origin, _BONE_SWING_REACH))
-                urgent = True
 
         if "enemies" in obs:
             present = {enemy.get("id") for enemy in obs.get("enemies", [])}
@@ -2985,81 +2974,142 @@ class HeuristicPolicy:
                               if now - launch <= _SPREAD_RANGE / _SPREAD_SPEED]
         for origin, axis, launch in self._spread_shots:
             threats.extend(self._spread_lanes(origin, axis, now - launch))
-        self._wave_samples = wave_samples
-        if self._wave_shots:
-            self._wave_shots = [shot for shot in self._wave_shots if now - shot[2] < _WAVE_FLIGHT + 0.12]
-            for origin, axis, launch in self._wave_shots:
-                zone = self._wave_lane(origin, axis, now - launch)
-                if zone is not None:
-                    wave_lanes.append(zone)
-        for lane in wave_lanes:
-            # The short lookahead already sweeps the approaching front.
-            # Keep a clear hero's ordinary action. Once exposed, running
-            # along the lane ahead of the front does not clear it.
-            if lane.clearance(position, position) < 1:
-                urgent |= lane.needs_dash(position)
-                threats.append(_WaveLane(
-                    lane.origin, lane.margin, lane.normals,
-                    forward_reach=_WAVE_BARREL + _WAVE_RANGE + _WAVE_HALF_LENGTH,
-                    near=lane.near, age=lane.age,
-                ))
         # Ignore remote footprints that cannot intersect a guarded decision.
         reach = max(self.config.dash_distance * _LANDING_FRACTIONS[-1],
                     _HERO_SPEED * self._decision_seconds + COMBAT_GUARD_STEP)
         threats = [zone for zone in threats if self._asphodel_zone_near(zone, position, reach)]
-        return threats, urgent
+        return threats, late_dive
 
-    def _wave_charge(self, enemy, origin, pose, fired):
+    def _observe_waves(self, obs, targets):
+        self._wave_lanes = []
+        if not (_room_visit(obs)[0] or "").startswith(_ASPHODEL_SKIRMISHES):
+            return
+        seen = {}
         now = self._game_now
-        previous = self._wave_samples.get(enemy["id"])
-        age = (pose.get("ago") or 0.0) if pose.get("name") == _WAVE_CHARGE else None
-        angle = enemy.get("angle")
-        if angle is None and previous is None:
-            return None, None
-        axis = math.radians(angle) if angle is not None else previous.axis
-        first = previous.first_elite_launch if previous is not None else None
-        if first is not None and now - first > _WAVE_CHAIN_WINDOW:
-            first = None
+        for _, _, _, enemy in targets:
+            ident = enemy.get("id")
+            if enemy.get("name") not in _WAVE_UNITS or ident is None:
+                continue
+            previous = self._wave_samples.get(ident)
+            angle = enemy.get("angle")
+            if angle is None and previous is None:
+                continue
+            origin = unit_position(enemy)
+            axis = math.radians(angle) if angle is not None else previous.axis
+            fired = enemy.get("firedAgo")
+            seen[ident] = _WaveSample(now, origin, axis, fired)
+            if fired is None or fired > _WAVE_RECENT_FIRE:
+                continue
+            old_age = previous.fired_age if previous is not None else None
+            dt = now - previous.time if previous is not None else 0.0
+            if old_age is not None and fired >= old_age and fired + 0.16 >= old_age + dt:
+                continue
+            launch = now - fired
+            if any(shot[3] == ident and abs(shot[2] - launch) <= _ASPHODEL_CUE_GRACE
+                   for shot in self._wave_shots):
+                continue
+            if previous is not None and fired <= dt + _FRAME_SECONDS:
+                # Even an animation-free sample just before fire supplies
+                # a pre-recoil position. Use the final locked launch facing.
+                launch_origin = previous.origin
+            else:
+                # The first observation may already be post-release. Recoil
+                # is along the shot's axis, so this only shifts its endpoints.
+                recoil = min(_WAVE_RECOIL, fired * 1200.0)
+                launch_origin = (origin[0] + recoil * math.cos(axis),
+                                 origin[1] - recoil * math.sin(axis))
+            pose = enemy.get("windup") or {}
+            if previous is not None and pose.get("name") == _WAVE_CHARGE and (pose.get("ago") or 0.0) <= fired:
+                axis = previous.axis  # already charging the next shot
+            self._wave_shots.append((launch_origin, axis, launch, ident))
+        self._wave_samples = seen
+        self._wave_shots = [shot for shot in self._wave_shots if now - shot[2] < _WAVE_FLIGHT + 0.12]
+        for origin, axis, launch, owner in self._wave_shots:
+            age = now - launch
+            elapsed = max(0.0, age - _WAVE_DELAY - 0.12)
+            travelled = min(_WAVE_RANGE, elapsed * (_WAVE_SPEED + 0.5 * _WAVE_ACCELERATION * elapsed))
+            near = _WAVE_BARREL + travelled - _WAVE_HALF_LENGTH
+            far = _WAVE_BARREL + _WAVE_RANGE + _WAVE_HALF_LENGTH
+            self._wave_lanes.append(_WaveLane(
+                origin, _WAVE_CLEARANCE, ((math.sin(axis), math.cos(axis)),),
+                near=near + _WAVE_CLEARANCE, forward_reach=far - _WAVE_CLEARANCE,
+                age=age, launch=launch, owner=owner,
+            ))
 
-        if previous is not None and fired is not None and (previous.charging or first is not None):
-            dt = now - previous.time
-            old_fire = previous.fired_age
-            fresh = old_fire is None or fired < old_fire or fired + 0.16 < old_fire + dt
-            if fresh and fired <= dt + _ASPHODEL_CUE_GRACE:
-                # On release the unit recoils. Keep its last drawn position.
-                # A fresh fire sample can supply the final aim before rotation
-                # unlocks, unless it already shows the next charge.
-                release_axis = axis if age is None and fired <= 0.25 else previous.axis
-                self._wave_shots.append((previous.origin, release_axis, now - fired))
-                if enemy["name"] == _WAVE_ELITE:
-                    first = now - fired if first is None else None
-                if age is not None and age > fired:
-                    age = None  # this is still the preceding pose
-
-        sample = _WaveSample(now, origin, axis, age is not None, fired, first)
-        if age is None:
-            # Keep an elite's first launch only while a visible chained fire
-            # can still follow it. A cancelled pose has no active lane.
-            return (sample if first is not None else None), None
-        duration = 0.4 if first is not None else 0.8
-        # Use the latest facing throughout the charge. At close range, keep
-        # enough time to strafe clear even when the next pulse is delayed.
-        remaining = max(0.0, duration - age)
-        return sample, self._wave_lane(origin, axis, -remaining)
-
-    @staticmethod
-    def _wave_lane(origin, axis, age):
-        def distance(t):
-            t = max(0.0, t - _WAVE_DELAY)
-            return min(_WAVE_RANGE, t * (_WAVE_SPEED + 0.5 * _WAVE_ACCELERATION * t))
-
-        if age + _WAVE_LOOKAHEAD <= _WAVE_DELAY:
+    def _wave_sidestep(self, obs, position, preferred, ranged, fuses):
+        """Commit to a dry heading until outside the remaining sweep."""
+        if not self._wave_lanes or position is None:
+            self._wave_commitment = None
             return None
-        near = _WAVE_BARREL + distance(age - 0.12) - _WAVE_HALF_LENGTH
-        far = _WAVE_BARREL + distance(age + _WAVE_LOOKAHEAD) + _WAVE_HALF_LENGTH
-        # _RangedZone pads the ends by its lateral margin already.
-        return _WaveLane(origin, _WAVE_CLEARANCE, ((math.sin(axis), math.cos(axis)),),
-                         forward_reach=far - _WAVE_CLEARANCE, near=near + _WAVE_CLEARANCE, age=age)
+        move, button, aim = preferred
+        exposed = [lane for lane in self._wave_lanes if lane.clearance(position, position) < 1]
+        bank_pulse = self.short_bank_pulse or (
+            self.bank_pulse_guard is not None and self._previous_approach_pulse)
+        cadence = max(self._decision_seconds, _WAVE_BANK_CADENCE if bank_pulse else 0.0)
+        pulse_guard = max(COMBAT_GUARD_STEP, _HERO_SPEED * cadence + 50)
+        if not exposed:
+            # Outside the side edge, allow stationary attacks and hold only
+            # a movement that would cross back into the committed corridor.
+            current = next((lane for lane in self._wave_lanes if self._wave_commitment is not None
+                            and (lane.owner, lane.launch) == self._wave_commitment[:2]), None)
+            if current is None or abs(current.side_distance(position)) < current.margin:
+                self._wave_commitment = None  # the wave has passed along the lane
+            elif move:
+                reach = self.config.dash_distance * _LANDING_FRACTIONS[-1] if button == DASH else pulse_guard
+                end = LavaView.end(position, move, reach)
+                if current.clearance(position, end) < 1:
+                    return 0, IDLE if button == DASH else button, aim
+            return None
+        view = self._lava_view
+        if view is None or view.grid is None or view.intervals(position, position):
+            return None
+
+        committed = self._wave_commitment
+        available = min(lane.time_to_front(position) for lane in exposed)
+        first = next((lane for lane in exposed if committed is not None
+                      and (lane.owner, lane.launch) == committed[:2]), None)
+        headings = (committed[2],) if first is not None else range(1, AIM_SECTORS + 1)
+        if first is None:
+            first = min(exposed, key=lambda lane: lane.time_to_front(position))
+        # Account for the next observation and a possible short bank pulse
+        # already in progress. The sidestep itself uses normal held input.
+        delay = cadence
+        zones = lava_escape_zones(obs)
+        clear_lanes = [lane for lane in self._wave_lanes if lane not in exposed]
+
+        def safe(end):
+            return (view.terrain_clear(position, end) and not view.intervals(position, end)
+                    and planner.RoomGrid.zones_clear(position, end, zones, escape=True, tight=True)
+                    and _beam_step_clear(position, end, [], fuses)
+                    and all(zone.clearance(position, end) >= 1 for zone in (*ranged, *clear_lanes)))
+
+        walks, dashes = [], []
+        dash_ready = not self._dash_wait and self._previous_button != DASH
+        dash_distance = self.config.dash_distance
+        for heading in headings:
+            if heading in self._failed_moves or heading in self._stall_headings:
+                continue
+            direction = combat_direction(heading - 1)
+            distance = max(lane.exit_distance(position, direction) for lane in exposed)
+            if distance > dash_distance or not math.isfinite(distance):
+                continue
+            turn = abs((heading - (self._previous_move or move or heading) + 4) % AIM_SECTORS - 4)
+            if delay + distance / _HERO_SPEED <= available:
+                end = LavaView.end(position, heading, max(distance + 25.0, pulse_guard))
+                if safe(end):
+                    # An ordinary walk that already clears the wave needs
+                    # no input change. Keep it as the committed heading.
+                    priority = (heading != move or button != IDLE, turn == _HALF_TURN)
+                    walks.append((priority, distance + 8 * turn, heading))
+            elif dash_ready and distance < dash_distance * _LANDING_FRACTIONS[0]:
+                near, far = view.landing_span(position, heading, dash_distance)
+                if safe(far) and view.landing_clear(near, far):
+                    dashes.append((turn == _HALF_TURN, distance + 8 * turn, heading))
+        if not walks and not dashes:
+            return None
+        _, _, chosen = min(walks or dashes)
+        self._wave_commitment = first.owner, first.launch, chosen
+        return chosen, IDLE if walks else DASH, aim
 
     @staticmethod
     def _spread_lanes(origin, axis, age):
@@ -3317,7 +3367,6 @@ class HeuristicPolicy:
                 self._walk_cue = None
             return None
         guarded_escape = bool(self._asphodel_zones)
-        wave_only = isinstance(threats[0], _WaveLane) and all(isinstance(zone, _WaveLane) for zone in threats)
         room = obs.get("room") or {}
         # The preferred-action pass uses the same stall evidence as the
         # first pass. Recording it again can blacklist the previous cue's walk.
@@ -3568,12 +3617,8 @@ class HeuristicPolicy:
             return 0, IDLE, preferred_aim
 
         def heading_rank(move, rank):
-            continuity = math.cos((move - self._previous_move) * SECTOR_ANGLE)
-            aim_alignment = math.cos((move - 1 - aim) * SECTOR_ANGLE)
-            if wave_only and self._previous_move:
-                # With equal clearance, keep crossing on the side we started.
-                return rank, continuity, aim_alignment
-            return rank, aim_alignment, continuity
+            return (rank, math.cos((move - 1 - aim) * SECTOR_ANGLE),
+                    math.cos((move - self._previous_move) * SECTOR_ANGLE))
 
         if reflex:
             move, button, reflex_aim = preferred
@@ -3708,10 +3753,6 @@ class HeuristicPolicy:
             if not clear and terrain_unknown and not guarded_escape:
                 clear = {move: rank for move in moves if (rank := walk_score(move)) is not None}
             if clear:
-                if wave_only and self._previous_move:
-                    reversing = (self._previous_move - 1 + _HALF_TURN) % AIM_SECTORS + 1
-                    if len(clear) > 1:
-                        clear.pop(reversing, None)
                 move = max(clear, key=lambda move: heading_rank(move, clear[move]))
                 if bomber is not None and len(threats) == 1:
                     # One additional walk pulse can keep the escape on the
@@ -3734,10 +3775,7 @@ class HeuristicPolicy:
                 if attack is not None and self._attack_cooldown == 0 and not guarded_escape:
                     return move, ATTACK, attack
                 return move, IDLE, aim
-            # The wave's early lookahead gives time to wait on a tight bank.
-            # Only the timed release path above can escalate it to a dash.
-            if not wave_only and (
-                    guarded_escape or self._splitter_cues or not any(walk_score(move) is not None for move in moves)):
+            if guarded_escape or self._splitter_cues or not any(walk_score(move) is not None for move in moves):
                 dash = escape_dash(close_to=unit_position(bomber[3])) if bomber is not None else None
                 if dash is None:
                     dash = escape_dash()
@@ -3883,6 +3921,7 @@ class HeuristicPolicy:
         self._asphodel_zones, asphodel_dash = self._asphodel_threats(position, obs, targets)
         ranged.extend(self._asphodel_zones)
         release_dash |= asphodel_dash
+        self._observe_waves(obs, targets)
         self._lava_ranged = ranged
 
         def check_reflex(action, *, emergency=False, source=None, escape_zone=None, inset_preference=True):
@@ -4102,6 +4141,15 @@ class HeuristicPolicy:
                 self._following_approach = self.approach_pulse = self._strafed = False
                 self._strafe_side, self._strafe_steps, self._strafe_move = strafe
                 return self._alecto_saw_walk(dodge, obs, position, targets, fuses)
+        if self._wave_lanes or self._wave_commitment is not None:
+            wave_dodge = self._wave_sidestep(obs, position, preferred, ranged, fuses)
+            if wave_dodge is not None and wave_dodge != preferred:
+                self._spawn_walks = None
+                self._following_approach = self.approach_pulse = self._strafed = False
+                self._island_repositioning = False
+                self.reflex_movement = self._ranged_walk = True
+                self._strafe_side, self._strafe_steps, self._strafe_move = strafe
+                return wave_dodge
         self._guard_lava_reentry = not lava
         return self._alecto_saw_walk(preferred, obs, position, targets, fuses, takeover=True)
 
@@ -4218,7 +4266,8 @@ class HeuristicPolicy:
             end = endpoint(choice, guard)
             return (self._walk_clears_walls(obs, position, choice, guard)
                     and self._dash_clears_pits(obs, position, choice, reach=guard)
-                    and _beam_step_clear(position, end, zones, fuses)
+                    and planner.RoomGrid.zones_clear(position, end, zones, escape=True, tight=True)
+                    and _beam_step_clear(position, end, [], fuses)
                     and (view is None or not view.intervals(position, end))
                     and (not guard_ranged or check is None or check(choice)))
 
