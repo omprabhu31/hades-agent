@@ -421,6 +421,13 @@ route failed and marked the target as unreachable. The crossing is now kept
 only while mapped lava lies between hero and enemy and none lies between the
 hero and the next waypoint. One test per case; both fail on 23cc2dd.
 
+Round 4 (lead): Antigravity APPROVE on 9f2b734; Grok REQUEST CHANGES, rightly:
+with the hero's centre inside the channel, the second condition dropped a
+crossing under way and recorded an island failure. The condition now asks
+whether the hero is already on the far bank (lava back to the takeoff, none
+to the landing). Tests cover the near bank and three poses in the channel;
+the three channel cases fail on 9f2b734.
+
 Replays against main: live075 13 and live076 686 changed Asphodel decisions,
 Tartarus and Fury 0, and no decision differs from round 2. All 45 warm
 projections are unchanged from round 2 (B_Combat03 31 of 31, 9 starts slower

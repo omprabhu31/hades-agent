@@ -648,15 +648,16 @@ class CombatApproach:
                 # Enemy drift can invalidate the final shot before the hero
                 # reaches the bank. Finish the still-useful crossing, then
                 # plan to the new target position from the observed landing.
-                # The crossing must still be needed (lava between hero and
-                # enemy) and still ahead (none before the next waypoint): the
-                # enemy may have come back, or a hit carried the hero across.
-                ahead = self._legs[0].takeoff or self._legs[0].point
-                useful = any(grid.lava_intervals(start, goal)) and not any(grid.lava_intervals(start, ahead))
-                for index, leg in enumerate(self._legs if useful else ()):
+                # The crossing must still be needed: the enemy may have come
+                # back, or a hit may have carried the hero to the far bank. A
+                # hero still inside the channel is not across yet.
+                needed = any(grid.lava_intervals(start, goal))
+                for index, leg in enumerate(self._legs if needed else ()):
                     if leg.takeoff is None:
                         continue
-                    if (not leg.static_gap and not leg.lava_walk
+                    across = (any(grid.lava_intervals(leg.takeoff, start))
+                              and not any(grid.lava_intervals(start, leg.point)))
+                    if (not across and not leg.static_gap and not leg.lava_walk
                             and not any(grid.lava_intervals(leg.point, goal))):
                         self._end_escalation()
                         self._legs = self._legs[:index + 1]

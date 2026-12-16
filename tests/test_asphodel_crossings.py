@@ -453,3 +453,28 @@ def test_island_target_drift_drops_a_crossing_that_is_no_longer_useful(monkeypat
     assert crossing not in approach._legs
     assert not approach._island_failures
     assert not approach.no_route
+
+
+@pytest.mark.parametrize("x", [40, 60, 70, 120])
+def test_island_target_drift_finishes_a_crossing_already_under_way(monkeypatch, x):
+    """With the real search: on the near bank, then with the centre in the channel."""
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    start = (12.5, 12.5)
+    obs = {"room": {"name": "B_Test", "combat": True},
+           "hero": {"x": start[0], "y": start[1]},
+           "doors": [{"id": 10, "x": 425, "y": 12.5}]}
+    enemy = {"id": 1, "x": 500, "y": 12.5}
+    approach = navigation.CombatApproach()
+    for _ in range(40):
+        approach.move(obs, start, enemy, 150, False, infer_stalls=False, island=True)
+        if any(leg.takeoff is not None for leg in approach._legs):
+            break
+    crossing = next(leg for leg in approach._legs if leg.takeoff is not None)
+
+    obs["hero"].update(x=x)
+    enemy["x"] = 650
+    assert approach.move(obs, (x, 12.5), enemy, 150, False, infer_stalls=False, island=True) is not None
+    assert crossing in approach._legs
+    assert not approach._island_failures
+    assert not approach.no_route
