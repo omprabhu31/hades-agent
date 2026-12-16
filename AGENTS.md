@@ -64,6 +64,7 @@ The lead asks the user through the host's interactive question tool, not in plai
   - Cursor: Composer 2.5.
   - Antigravity: Gemini 4 Hydrogen, high effort.
   - Claude: Opus 5.5, medium effort.
+- Never run subagents in fast mode; it costs more. The host defaults to fast for Codex and Grok, so every delegation must switch it off explicitly: Codex `serviceTier: "default"`, Grok and Cursor `fastMode: false`, Claude `fastMode: false` (user instruction, 2026-12-16).
 - Fixes are validated by at least two of Codex, Grok and Antigravity. While Grok and Antigravity are out of usage, the two reviewers are a fresh Codex session (not the author) and a Claude session (user instruction, 2026-11-29).
 - While Codex is out of usage, Claude subagents (Opus 5.5, medium effort) take Codex's tasks, both implementation and review (user instruction, 2026-12-06; Codex usage reset the same day, so new tasks go to Codex again).
 - Claude cannot read its own usage limits, so it keeps `collab/STATUS.md`, `collab/LOG.md` and the lead handoff current after every milestone during long autonomous work, so that a usage cut-off loses at most one step (user instruction, 2026-11-27: save state when near the limit).
