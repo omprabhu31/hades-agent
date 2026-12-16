@@ -185,7 +185,7 @@ The round 3 lava rise was largely a projection fault: it moved the hero up to 18
 
 live075 (movement model fitted there, dodge tuned there): hits 45 to 26 and 43 to 18; lava 0 in both; clear-release contacts 6 to 3 and 14 to 9 of 26. Six live076 hit windows (14 in live075) had no differing decision and count as hits for both arms in the first loop.
 
-Stress run (walks 20% longer, input one frame later), live076 lava entries including the tail: first loop main 0, candidate 2; second loop main 1, candidate 2. Hits stay at 13 and 11 for the candidate.
+Stress run (walks 20% longer, input one frame later), live076 lava entries including the tail: first loop main 0, candidate 2; second loop main 1, candidate 2. Hits: first loop main 39, candidate 19 (so 20 avoided, just under half); second loop main 35, candidate 11.
 
 Both added contacts follow an earlier sidestep that brought the hero nearer the recorded axis of the next wave. The recorded enemy does not re-aim at the moved hero, so these may not be real hits; that is an inference. The same limit could flatter avoided hits, but 21 of the 24 had their first differing decision at or after the release. The detector was checked on recorded positions: 8 entries against 7 in the game's own lava flag (live075 15 against 10). It misses some flagged frames (114 of 156 in live076), so zero entries is not proof of zero lava contact. No knockback or dash invulnerability is modelled.
 
