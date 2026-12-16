@@ -349,3 +349,64 @@ def test_fusing_blood_mine_dodge_chooses_dry_alternate_dash(monkeypatch):
     assert tuple(action[:2]) == (3, DASH)
     sent = navigation.Navigator({}, {}).adjust(action, obs, frame=1, paused=True)
     assert tuple(sent[:2]) == (3, DASH)
+
+
+def test_open_island_route_uses_full_step_and_rechecks_new_obstacle(monkeypatch):
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    route = [planner.Leg((-80, 12.5)), planner.Leg((312.5, 12.5), (12.5, 12.5))]
+    monkeypatch.setattr(grid, "combat_search", lambda *args, **kwargs: iter([route]))
+    start = (-300, 12.5)
+    obs = {"room": {"name": "B_Test", "combat": True},
+           "hero": {"x": start[0], "y": start[1]},
+           "doors": [{"id": 10, "x": 425, "y": 12.5}]}
+    enemy = {"id": 1, "x": 425, "y": 12.5}
+    approach = navigation.CombatApproach()
+    movement = approach.move(obs, start, enemy, 150, False, infer_stalls=True,
+                             island=True, bank_guard=40)
+
+    assert movement == 1
+    assert not approach.short_bank_pulse
+    action = np.array([movement, 0, 0])
+    navigator = navigation.Navigator({}, {})
+    assert navigator.adjust(action, obs, paused=True, approach_pulse=True)[0] == movement
+    # This pot is clear of a 40-unit pulse and intersects the full step.
+    obs["breakables"] = [{"name": "BreakablePot", "x": -195, "y": 12.5}]
+    assert navigator.adjust(action, obs, paused=True, approach_pulse=True)[0] == 0
+
+
+def test_walk_clearance_reuses_start_across_headings(monkeypatch):
+    grid = island_grid()
+    view = navigation.LavaView({}, grid)
+    clearance = grid.lava_clearance
+    seen = []
+
+    def count(start, end, limit):
+        seen.append((start, end))
+        return clearance(start, end, limit)
+
+    monkeypatch.setattr(grid, "lava_clearance", count)
+    start = (-300, 12.5)
+    for heading in (1, 2, 8, 1):
+        end = view.end(start, heading, 40)
+        assert view.walk_clear(start, end, end)
+    assert len(seen) == 4
+    assert seen.count((start, start)) == 1
+
+
+def test_bank_dash_links_reuse_static_launch_checks(monkeypatch):
+    grid = island_grid()
+    crossings = grid._lava_crossings
+    seen = []
+
+    def count(cell, walking):
+        seen.append(cell)
+        return crossings(cell, walking)
+
+    monkeypatch.setattr(grid, "_lava_crossings", count)
+    cell = planner.cell_at(12.5, 12.5)
+    links = grid._bank_dash_links(cell)
+    assert links and seen
+    checked = len(seen)
+    assert grid._bank_dash_links(cell) == links
+    assert len(seen) == checked

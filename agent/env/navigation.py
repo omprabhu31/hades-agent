@@ -101,6 +101,7 @@ class LavaView:
         mapped_ids = grid.lava_ids if grid else ()
         self.centres = [(row["x"], row["y"]) for row in planner.visible_lava(obs)
                         if row.get("id") not in mapped_ids]
+        self._walk_clearances = {}
 
     def intervals(self, start, end, *, live_only=False, live_margin=0):
         intervals = []
@@ -156,21 +157,29 @@ class LavaView:
             planner.transform(near, self.mirror), planner.transform(far, self.mirror),
             planner.HERO_RADIUS) >= planner.HERO_RADIUS
 
+    def _walk_clearance(self, start, end):
+        # The same start or pulse is checked for several candidate headings.
+        # The view owns the visible tiles and lasts for only this observation.
+        key = start, end
+        if key not in self._walk_clearances:
+            mapped = self.grid.lava_clearance(
+                planner.transform(start, self.mirror), planner.transform(end, self.mirror),
+                LAVA_WALK_CLEARANCE) if self.grid else LAVA_WALK_CLEARANCE
+            self._walk_clearances[key] = min(
+                mapped, min((_segment_distance(centre, start, end) - walkgraph._LAVA_CLEARANCE
+                             for centre in self.centres), default=LAVA_WALK_CLEARANCE))
+        return self._walk_clearances[key]
+
     def walk_clear(self, start, pulse_end, guard_end):
         """Keep the centre clear, allowing a dry pose near the edge to retreat."""
-        def clearance(a, b):
-            mapped = self.grid.lava_clearance(
-                planner.transform(a, self.mirror), planner.transform(b, self.mirror),
-                LAVA_WALK_CLEARANCE) if self.grid else LAVA_WALK_CLEARANCE
-            return min(mapped, min((_segment_distance(centre, a, b) - walkgraph._LAVA_CLEARANCE
-                                    for centre in self.centres), default=LAVA_WALK_CLEARANCE))
-
-        initial = clearance(start, start)
-        along = clearance(start, guard_end)
-        if initial <= 0 or along <= 0 or along < initial - 1e-6:
+        initial = self._walk_clearance(start, start)
+        if initial <= 0:
+            return False
+        along = self._walk_clearance(start, guard_end)
+        if along <= 0 or along < initial - 1e-6:
             return False
         return (initial >= LAVA_WALK_CLEARANCE
-                or clearance(pulse_end, pulse_end) >= min(LAVA_WALK_CLEARANCE, initial + 1e-6))
+                or self._walk_clearance(pulse_end, pulse_end) >= min(LAVA_WALK_CLEARANCE, initial + 1e-6))
 
     def dash_clear(self, start, move, distance):
         near, far = self.landing_span(start, move, distance)
@@ -1055,6 +1064,17 @@ class CombatApproach:
                     return self._fallback()
         self._legs = self._legs[skip:]
         self.short_bank_pulse = bank_view is not None and bank_guard is not None
+        if self.short_bank_pulse and not waypoint_blocked and math.dist(start, waypoint) > COMBAT_GUARD_STEP:
+            # The normal frame cadence is sufficient on an open stretch of
+            # an island approach. Keep precise pulses at turns and launches.
+            dx, dy = directions[sector]
+            end = (start[0] + dx * COMBAT_GUARD_STEP, start[1] + dy * COMBAT_GUARD_STEP)
+            travel = (start[0] + dx * COMBAT_WALK_STEP, start[1] + dy * COMBAT_WALK_STEP)
+            if (math.dist(travel, waypoint) < math.dist(start, waypoint) - STALL_UNITS
+                    and grid.terrain_step_clear(start, end, include_lava=False)
+                    and bank_view.walk_clear(*(planner.transform(p, mirror) for p in (start, travel, end)))
+                    and grid.zones_clear(start, end, zones, escape=True, tight=True)):
+                self.short_bank_pulse = False
         return sector + 1
 
     @staticmethod
@@ -1216,8 +1236,11 @@ class Navigator:
                     hazard_class(enemy) is None for enemy in obs.get("enemies") or ())))):
             spawn_circles = nearest_units(hero, obs["spawns"])
         walk_reach = bank_guard or COMBAT_GUARD_STEP
-        if bank_guard is not None and intent:
-            # Recheck the exact, timed pulse against the input-time scene.
+        held_island_walk = (lava is not None and lava.grid is not None and lava.grid.lava_ids
+                            and approach_pulse and paused and button == IDLE
+                            and not lava.intervals(position, position))
+        if intent and (bank_guard is not None or held_island_walk):
+            # Recheck the route step at input time, using its full hold length.
             end = LavaView.end(position, intent, walk_reach)
             pulse_end = LavaView.end(position, intent, min(COMBAT_WALK_STEP, walk_reach))
             zones, _ = planner.combat_zones(obs)
