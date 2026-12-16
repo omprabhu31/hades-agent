@@ -238,12 +238,8 @@ def segments_intersect(a, b, c, d):
     def side(p, q, r):
         return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
 
-    ax, ay = a
-    bx, by = b
-    cx, cy = c
-    dx, dy = d
-    return (min(ax, bx) <= max(cx, dx) and min(cx, dx) <= max(ax, bx)
-            and min(ay, by) <= max(cy, dy) and min(cy, dy) <= max(ay, by)
+    return (all(max(min(p, q), min(r, s)) <= min(max(p, q), max(r, s))
+                for p, q, r, s in zip(a, b, c, d))
             and side(a, b, c) * side(a, b, d) <= 0
             and side(c, d, a) * side(c, d, b) <= 0)
 
@@ -341,7 +337,6 @@ class RoomGrid:
         self.dashes = ()
         self._terrain_edges = {}
         self._lava_links = {}
-        self._lava_bank_links = {}
         self._gap_floor = unpack_cells(geometry.get("gap_floor", ()))
         self._gap_links = {}
         self._door_meshes = [item for item in geometry["blocking_polygons"]
@@ -554,8 +549,6 @@ class RoomGrid:
                       for i in self._polygon_bins.get(cell, ())}
         ax, ay = a
         bx, by = b
-        x0, x1 = sorted((ax, bx))
-        y0, y1 = sorted((ay, by))
         for i in candidates:
             if (kind == "wall" and i >= self._blocker_count
                     or kind == "gap" and not self._blocker_count <= i < self._lava_start
@@ -563,7 +556,7 @@ class RoomGrid:
                     or kind == "lava" and i < self._lava_start):
                 continue
             left, right, top, bottom = self._bounds[i]
-            if x1 < left or x0 > right or y1 < top or y0 > bottom:
+            if max(ax, bx) < left or min(ax, bx) > right or max(ay, by) < top or min(ay, by) > bottom:
                 continue
             item = self._polygons[i]
             vertices = item["vertices"]
@@ -695,7 +688,6 @@ class RoomGrid:
         if not any(left - max_reach <= start[0] <= right + max_reach
                    and top - max_reach <= start[1] <= bottom + max_reach
                    for left, right, top, bottom in self._bounds[self._lava_start:]):
-            self._lava_links[key] = links
             return links
         for sector in range(8):
             dx, dy = combat_direction(sector)
@@ -732,24 +724,6 @@ class RoomGrid:
                 links.append((landing, Leg(end, start, walking), width, end if walking else far))
         self._lava_links[key] = links
         return links
-
-    def _bank_dash_links(self, cell):
-        """Cache static launches from a bank cell and its dry neighbours."""
-        if cell not in self._lava_bank_links:
-            bank = centre(cell)
-            links = list(self._lava_crossings(cell, False))
-            for dx, dy, _ in NEIGHBOURS:
-                launch_cell = cell[0] + dx, cell[1] + dy
-                if launch_cell not in self.cells:
-                    continue
-                # The walking raster is conservative near an angled bank.
-                # A neighbouring dry centre can still be a precise launch.
-                launch = centre(launch_cell)
-                if (self.terrain_step_clear(bank, launch, include_lava=False)
-                        and not any(self.lava_intervals(bank, launch))):
-                    links.extend(self._lava_crossings(launch_cell, False))
-            self._lava_bank_links[cell] = tuple(links)
-        return self._lava_bank_links[cell]
 
     def plan(self, start, target, radius, zones=(), *, allow_dash=True, approach=False, door=False,
              tight=False, lava_crossing=False, goal_ok=None, narrow=False, walk_ok=None, report_unsnapped=False):
@@ -1169,7 +1143,17 @@ class RoomGrid:
             if crossing and cell not in self.cells:
                 bank = centre(cell)
                 if cell != start_cell or clear(start, bank):
-                    links = self._bank_dash_links(cell)
+                    links = self._lava_crossings(cell, False)
+                    # The walking raster is conservative near an angled bank.
+                    # A neighbouring dry centre can still be a precise launch.
+                    for dx, dy, _ in NEIGHBOURS:
+                        launch_cell = cell[0] + dx, cell[1] + dy
+                        if launch_cell not in self.cells:
+                            continue
+                        launch = centre(launch_cell)
+                        if (self.terrain_step_clear(bank, launch, include_lava=False)
+                                and not any(self.lava_intervals(bank, launch))):
+                            links = [*links, *self._lava_crossings(launch_cell, False)]
                     if crossing == "mixed":
                         links = [*links, *self._lava_crossings(cell, True)]
                     for nxt, leg, width, far in links:
