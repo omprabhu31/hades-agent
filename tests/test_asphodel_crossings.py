@@ -349,3 +349,40 @@ def test_fusing_blood_mine_dodge_chooses_dry_alternate_dash(monkeypatch):
     assert tuple(action[:2]) == (3, DASH)
     sent = navigation.Navigator({}, {}).adjust(action, obs, frame=1, paused=True)
     assert tuple(sent[:2]) == (3, DASH)
+
+
+def test_walk_clearance_reuses_start_across_headings(monkeypatch):
+    grid = island_grid()
+    view = navigation.LavaView({}, grid)
+    clearance = grid.lava_clearance
+    seen = []
+
+    def count(start, end, limit):
+        seen.append((start, end))
+        return clearance(start, end, limit)
+
+    monkeypatch.setattr(grid, "lava_clearance", count)
+    start = (-300, 12.5)
+    for heading in (1, 2, 8, 1):
+        end = view.end(start, heading, 40)
+        assert view.walk_clear(start, end, end)
+    assert len(seen) == 4
+    assert seen.count((start, start)) == 1
+
+
+def test_bank_dash_links_reuse_static_launch_checks(monkeypatch):
+    grid = island_grid()
+    crossings = grid._lava_crossings
+    seen = []
+
+    def count(cell, walking):
+        seen.append(cell)
+        return crossings(cell, walking)
+
+    monkeypatch.setattr(grid, "_lava_crossings", count)
+    cell = planner.cell_at(12.5, 12.5)
+    links = grid._bank_dash_links(cell)
+    assert links and seen
+    checked = len(seen)
+    assert grid._bank_dash_links(cell) == links
+    assert len(seen) == checked
