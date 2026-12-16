@@ -224,6 +224,7 @@ def test_substituted_walks_do_not_reenter_a_lane():
     assert policy._wave_walk_clear((0, -135), 3)
     assert not policy._wave_walk_clear((0, -60), 7)
     assert policy._wave_walk_clear((0, -60), 3)
+    assert not policy._wave_walk_clear((0, -60), 1)  # along the wave
     unit["firedAgo"] = 0.12
     policy.act(scene(unit, y=-60, elapsed_frames=2))
     assert policy.movement_allowed(3)
@@ -252,3 +253,51 @@ def test_a_sidestep_matching_a_planned_bank_pulse_is_held(monkeypatch):
     monkeypatch.setattr(policy, "_choose", choose)
     policy.act(scene(unit))
     assert seen == [False]
+
+
+def test_a_walk_into_a_later_lane_is_held_after_both_are_dodged():
+    policy = HeuristicPolicy(infer_stalls=False)
+    first, second = enemy(x=-900), enemy(ident=2, x=0, y=-900, angle=270)
+    release(first)
+    policy.act(scene(first))
+    release(second)
+    first["firedAgo"] = 0.12
+    policy.act(scene(first, second, elapsed_frames=2))
+    assert policy._wave_commitment[0] == 1
+    for lane in policy._wave_lanes:
+        assert lane.clearance((200, -200), (200, -200)) >= 1
+    held = policy._wave_sidestep(scene(first, second), (200, -200), (5, IDLE, 4), [], [])
+    assert held == (0, IDLE, 4)
+    assert policy._wave_sidestep(scene(first, second), (200, -200), (1, IDLE, 0), [], []) is None
+
+
+def test_pulse_rests_do_not_count_as_held_steps(monkeypatch):
+    policy = HeuristicPolicy(infer_stalls=False)
+    unit = enemy(x=-900)
+    policy.act(scene(unit, elapsed_frames=2))
+    for _ in range(6):
+        policy.approach_pulse = policy._following_approach = True
+        policy._combat_approach.short_bank_pulse = True
+        policy.act(scene(unit, elapsed_frames=7))
+    assert policy._decision_seconds > 0.3
+    assert policy._held_decision_seconds < 0.15
+
+
+def test_substitutes_beside_a_lane_are_checked_without_a_dodge():
+    policy = HeuristicPolicy(infer_stalls=False)
+    unit = enemy(x=-900)
+    release(unit)
+    policy.act(scene(unit))
+    unit["firedAgo"] = 0.12
+    seen = []
+    original = policy._choose
+
+    def choose(*args):
+        result = original(*args)
+        seen.append(policy._ranged_walk_check)
+        return result
+
+    policy._choose = choose
+    policy._wave_sidestep = lambda *args: None
+    policy.act(scene(unit, y=-135, elapsed_frames=2))
+    assert seen[0] is not None and not seen[0](7) and seen[0](3)

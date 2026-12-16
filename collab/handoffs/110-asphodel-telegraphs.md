@@ -1,5 +1,5 @@
 # 110: Dodge the Wave-Maker's wave and the Bone-Raker's follow-up swing
-Status: IN PROGRESS (round 5 fixes in re-review)
+Status: IN PROGRESS (round 6 fixes in re-review)
 Owner: Codex
 
 ## Goal
@@ -218,3 +218,24 @@ All three pre-set bars are met. live076 is no longer a clean holdout, because tw
 Negative result: under stress (walks 20% longer, input one frame later) live076 lava entries are 0 to 4 and 1 to 3. The wider guard removed here had given 0 to 2 and 1 to 2.
 
 Full replay against main: Asphodel changes 68 of 3,650 (live075) and 268 of 4,119 (live076); Tartarus, Fury and other rooms 0. Attacks lost / gained: live075 3 / 0, live076 8 / 5; casts lost 1 and 8. 180-degree reversals unchanged (2.19 and 0.60 per minute). Decision CPU p99, one run each: 17.5 to 16.9 ms and 42.4 to 42.9 ms. Suite: 1,722 passed, 16 skipped; pyflakes and `git diff --check` clean.
+
+### Round 6 (lead): second review fixes
+
+Re-reviews of 9550cef: both REQUEST CHANGES, earlier findings confirmed fixed. Changes:
+
+- Outside the lanes, a move that would enter any live lane is held, not only the committed one (Grok P2).
+- Near a lane, substituted walks are checked even when no dodge was needed (Antigravity P2). Inside a lane a substitute must gain at least 20 units sideways, so it cannot run along the wave (Antigravity P3).
+- Held decision time is the median of held steps only; bank pulse rests are not counted (both).
+- A dodge always takes over the decision, also when its heading equals the plan.
+- Lava guard: 150 units, as Grok suggested. Compared with 105 in the closed loop, both lava entries under stress and clear-release contacts on live076 are equal or lower; hits are equal except one more (4 against 3) in one run.
+
+| live076, guard 150 | Wave hits main / candidate, of 41 | Contacts on clear releases | Lava | Lava under stress |
+| --- | ---: | ---: | ---: | ---: |
+| First differing decision, drawn axis | 39 / 9 | 1 / 0 of 13 | 0 / 0 | 0 / 2 |
+| Window start, drawn axis | 37 / 6 | 4 / 3 of 13 | 0 / 0 | 1 / 2 |
+| First differing decision, launch axis | 39 / 8 | 1 / 0 of 9 | 0 / 0 | 0 / 2 |
+| Window start, launch axis | 37 / 4 | 3 / 0 of 9 | 0 / 0 | 1 / 2 |
+
+live075, drawn axis: hits 46 to 18 and 43 to 18 of 48; clear contacts 7 to 4 and 14 to 5 of 26; lava 0. The guard was chosen on these same recordings, so a live session is the real test.
+
+Replay against main: Asphodel changes 76 and 247 decisions, other rooms 0; attacks lost / gained 3 / 0 and 8 / 5, casts lost 1 and 8; 180-degree reversals unchanged; p99 17.5 to 16.9 ms and 42.4 to 42.5 ms. Suite: 1,725 passed, 16 skipped; pyflakes and `git diff --check` clean.
