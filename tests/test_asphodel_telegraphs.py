@@ -158,3 +158,97 @@ def test_telegraph_is_scoped_to_asphodel_wave_makers(room, name):
     policy = HeuristicPolicy(infer_stalls=False)
     policy.act(scene(unit, room=room))
     assert not policy._wave_lanes and not policy._wave_samples
+
+
+def test_a_lane_that_appears_after_the_commitment_gets_a_new_heading():
+    policy = HeuristicPolicy(infer_stalls=False)
+    first, second = enemy(x=-900), enemy(ident=2, x=0, y=-900, angle=270)
+    release(first)
+    assert policy.act(scene(first))[0] == 3
+    release(second)
+    first["firedAgo"] = 0.12
+    move, _, _ = policy.act(scene(first, second, elapsed_frames=2))
+    assert move in (2, 4, 6, 8)  # only a diagonal leaves both lanes
+    assert policy._wave_commitment[2] == move
+
+
+def test_a_committed_heading_closed_by_lava_is_replaced(monkeypatch):
+    policy = HeuristicPolicy(infer_stalls=False)
+    unit = enemy(x=-900)
+    release(unit)
+    move = policy.act(scene(unit))[0]
+    side = -1 if move == 3 else 1
+    # 15 units short of the edge, with lava straight ahead but not diagonally.
+    near, far = sorted((190 * side, 400 * side))
+    pool = {"id": 20, "vertices": [(-20, near), (20, near), (20, far), (-20, far)]}
+    floor = grid(lava=[pool])
+    monkeypatch.setattr(planner, "load", lambda _: floor)
+    unit["firedAgo"] = 0.12
+    chosen = policy.act(scene(unit, y=105 * side, elapsed_frames=2))[0]
+    assert chosen in {3: (2, 4), 7: (6, 8)}[move]
+
+
+def test_a_release_during_a_bank_pulse_rest_is_still_seen():
+    policy = HeuristicPolicy(infer_stalls=False)
+    unit = enemy(x=-900)
+    policy.act(scene(unit))
+    release(unit, age=0.42)
+    policy.act(scene(unit, elapsed_frames=9))
+    assert len(policy._wave_shots) == 1
+    # Without an earlier sample an old shot's launch pose is unknown.
+    late = HeuristicPolicy(infer_stalls=False)
+    late.act(scene(unit))
+    assert not late._wave_shots
+
+
+def test_a_previous_bank_pulse_does_not_stop_a_walk_clear_of_the_lane():
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.configure_bank_pulses(40.0)
+    unit = enemy(x=-900)
+    release(unit)
+    policy.act(scene(unit))
+    policy._previous_approach_pulse = True
+    policy._observe_waves(scene(unit), [(0, 0, 0, unit)])
+    lane = policy._wave_lanes[0]
+    policy._wave_commitment = lane.owner, lane.launch, 3
+    assert policy._wave_sidestep(scene(unit), (0, -200), (6, IDLE, 0), [], []) is None
+    assert policy._wave_sidestep(scene(unit), (0, -135), (7, IDLE, 0), [], [])[0] == 0
+
+
+def test_substituted_walks_do_not_reenter_a_lane():
+    policy = HeuristicPolicy(infer_stalls=False)
+    unit = enemy(x=-900)
+    release(unit)
+    policy.act(scene(unit))
+    assert not policy._wave_walk_clear((0, -135), 7)
+    assert policy._wave_walk_clear((0, -135), 3)
+    assert not policy._wave_walk_clear((0, -60), 7)
+    assert policy._wave_walk_clear((0, -60), 3)
+    unit["firedAgo"] = 0.12
+    policy.act(scene(unit, y=-60, elapsed_frames=2))
+    assert policy.movement_allowed(3)
+
+
+def test_a_sidestep_matching_a_planned_bank_pulse_is_held(monkeypatch):
+    policy = HeuristicPolicy(infer_stalls=False)
+    unit = enemy(x=-900)
+    release(unit)
+
+    def matching(obs, position, preferred, ranged, fuses):
+        # The approach planned a short pulse along the heading the dodge picks.
+        policy._following_approach = policy.approach_pulse = True
+        policy._combat_approach.short_bank_pulse = True
+        assert policy.short_bank_pulse
+        return preferred
+
+    monkeypatch.setattr(policy, "_wave_sidestep", matching)
+    original, seen = policy._choose, []
+
+    def choose(*args):
+        result = original(*args)
+        seen.append(policy.short_bank_pulse)
+        return result
+
+    monkeypatch.setattr(policy, "_choose", choose)
+    policy.act(scene(unit))
+    assert seen == [False]

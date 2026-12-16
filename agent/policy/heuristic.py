@@ -161,7 +161,6 @@ _WAVE_HALF_LENGTH = 65.0
 _WAVE_CLEARANCE = 120.0  # projectile half-width, hero footprint and aim sampling
 _WAVE_RECOIL = 120.0  # observed motion along the launch line before the next sample
 _WAVE_RECENT_FIRE = 0.4
-_WAVE_BANK_CADENCE = 0.35
 _WAVE_FLIGHT = _WAVE_DELAY + (
     math.sqrt(_WAVE_SPEED ** 2 + 2 * _WAVE_ACCELERATION * _WAVE_RANGE) - _WAVE_SPEED
 ) / _WAVE_ACCELERATION
@@ -1162,6 +1161,7 @@ class HeuristicPolicy:
         self._frame_room: tuple | None = None
         self._decision_steps: deque[float] = deque(maxlen=_DECISION_HISTORY)
         self._decision_seconds = _DECISION_GAME_SECONDS
+        self._held_decision_seconds = _DECISION_GAME_SECONDS
         self._meg_before: tuple[float, ...] = ()
         self._meg_volley: _MegVolley | None = None
         self._meg_lunge: tuple[_RangedZone, float] | None = None  # lane and the game time it ends
@@ -1312,6 +1312,8 @@ class HeuristicPolicy:
         steps = sorted(self._decision_steps)
         self._decision_seconds = (max(_DECISION_GAME_SECONDS, steps[(len(steps) - 1) // 2]) if steps
                                   else _DECISION_GAME_SECONDS)
+        # Bank pulses only lengthen a step, so the shortest is a held one.
+        self._held_decision_seconds = max(_DECISION_GAME_SECONDS, steps[0]) if steps else _DECISION_GAME_SECONDS
 
     def _calibrate(self, raw_obs: dict, room: tuple, framed: bool) -> None:
         """Seconds per frame from each visible pose's whole run of samples:
@@ -2998,16 +3000,21 @@ class HeuristicPolicy:
             axis = math.radians(angle) if angle is not None else previous.axis
             fired = enemy.get("firedAgo")
             seen[ident] = _WaveSample(now, origin, axis, fired)
-            if fired is None or fired > _WAVE_RECENT_FIRE:
-                continue
             old_age = previous.fired_age if previous is not None else None
             dt = now - previous.time if previous is not None else 0.0
+            # A bank pulse can rest for longer than the recent-fire window.
+            # A shot fired since the caster's last sample still counts.
+            if fired is None or fired > max(_WAVE_RECENT_FIRE, dt + _FRAME_SECONDS):
+                continue
             if old_age is not None and fired >= old_age and fired + 0.16 >= old_age + dt:
                 continue
             launch = now - fired
             if any(shot[3] == ident and abs(shot[2] - launch) <= _ASPHODEL_CUE_GRACE
                    for shot in self._wave_shots):
                 continue
+            pose = enemy.get("windup") or {}
+            if previous is not None and pose.get("name") == _WAVE_CHARGE and (pose.get("ago") or 0.0) <= fired:
+                axis = previous.axis  # already charging the next shot
             if previous is not None and fired <= dt + _FRAME_SECONDS:
                 # Even an animation-free sample just before fire supplies
                 # a pre-recoil position. Use the final locked launch facing.
@@ -3018,9 +3025,6 @@ class HeuristicPolicy:
                 recoil = min(_WAVE_RECOIL, fired * 1200.0)
                 launch_origin = (origin[0] + recoil * math.cos(axis),
                                  origin[1] - recoil * math.sin(axis))
-            pose = enemy.get("windup") or {}
-            if previous is not None and pose.get("name") == _WAVE_CHARGE and (pose.get("ago") or 0.0) <= fired:
-                axis = previous.axis  # already charging the next shot
             self._wave_shots.append((launch_origin, axis, launch, ident))
         self._wave_samples = seen
         self._wave_shots = [shot for shot in self._wave_shots if now - shot[2] < _WAVE_FLIGHT + 0.12]
@@ -3036,6 +3040,15 @@ class HeuristicPolicy:
                 age=age, launch=launch, owner=owner,
             ))
 
+    def _wave_walk_clear(self, position, move):
+        """Whether a substituted walk neither enters a lane nor heads deeper into one."""
+        end = LavaView.end(position, move, COMBAT_GUARD_STEP)
+        return not move or all(
+            lane.clearance(position, end) >= 1 if lane.clearance(position, position) >= 1
+            else lane.side_distance(position) * lane.side_distance(end) >= 0
+            and abs(lane.side_distance(end)) >= abs(lane.side_distance(position))
+            for lane in self._wave_lanes)
+
     def _wave_sidestep(self, obs, position, preferred, ranged, fuses):
         """Commit to a dry heading until outside the remaining sweep."""
         if not self._wave_lanes or position is None:
@@ -3043,10 +3056,11 @@ class HeuristicPolicy:
             return None
         move, button, aim = preferred
         exposed = [lane for lane in self._wave_lanes if lane.clearance(position, position) < 1]
-        bank_pulse = self.short_bank_pulse or (
-            self.bank_pulse_guard is not None and self._previous_approach_pulse)
-        cadence = max(self._decision_seconds, _WAVE_BANK_CADENCE if bank_pulse else 0.0)
-        pulse_guard = max(COMBAT_GUARD_STEP, _HERO_SPEED * cadence + 50)
+        # The sidestep is a held walk, and an earlier bank pulse has already
+        # come to rest before this observation. The rests lengthen the usual
+        # decision estimate, so take the quickest recent step instead.
+        cadence = self._held_decision_seconds
+        walk_guard = max(COMBAT_GUARD_STEP, _HERO_SPEED * cadence + 50)
         if not exposed:
             # Outside the side edge, allow stationary attacks and hold only
             # a movement that would cross back into the committed corridor.
@@ -3055,7 +3069,8 @@ class HeuristicPolicy:
             if current is None or abs(current.side_distance(position)) < current.margin:
                 self._wave_commitment = None  # the wave has passed along the lane
             elif move:
-                reach = self.config.dash_distance * _LANDING_FRACTIONS[-1] if button == DASH else pulse_guard
+                reach = (self.config.dash_distance * _LANDING_FRACTIONS[-1] if button == DASH
+                         else self.bank_pulse_guard if self.short_bank_pulse else walk_guard)
                 end = LavaView.end(position, move, reach)
                 if current.clearance(position, end) < 1:
                     return 0, IDLE if button == DASH else button, aim
@@ -3068,12 +3083,9 @@ class HeuristicPolicy:
         available = min(lane.time_to_front(position) for lane in exposed)
         first = next((lane for lane in exposed if committed is not None
                       and (lane.owner, lane.launch) == committed[:2]), None)
-        headings = (committed[2],) if first is not None else range(1, AIM_SECTORS + 1)
+        kept = committed[2] if first is not None else None
         if first is None:
             first = min(exposed, key=lambda lane: lane.time_to_front(position))
-        # Account for the next observation and a possible short bank pulse
-        # already in progress. The sidestep itself uses normal held input.
-        delay = cadence
         zones = lava_escape_zones(obs)
         clear_lanes = [lane for lane in self._wave_lanes if lane not in exposed]
 
@@ -3086,7 +3098,12 @@ class HeuristicPolicy:
         walks, dashes = [], []
         dash_ready = not self._dash_wait and self._previous_button != DASH
         dash_distance = self.config.dash_distance
-        for heading in headings:
+        # Keep the committed heading while it still works. Lava, a hazard, a
+        # stall or a later lane can close it, so then search the others.
+        headings = [move for move in range(1, AIM_SECTORS + 1) if move != kept]
+        for heading in ([kept] if kept else []) + headings:
+            if heading != kept and kept and (walks or dashes):
+                break
             if heading in self._failed_moves or heading in self._stall_headings:
                 continue
             direction = combat_direction(heading - 1)
@@ -3094,9 +3111,11 @@ class HeuristicPolicy:
             if distance > dash_distance or not math.isfinite(distance):
                 continue
             turn = abs((heading - (self._previous_move or move or heading) + 4) % AIM_SECTORS - 4)
-            if delay + distance / _HERO_SPEED <= available:
-                end = LavaView.end(position, heading, max(distance + 25.0, pulse_guard))
-                if safe(end):
+            if cadence + distance / _HERO_SPEED <= available:
+                end = LavaView.end(position, heading, max(distance + 25.0, walk_guard))
+                # _guard_lava would replace a walk that fails its own margin.
+                nominal = LavaView.end(position, heading, navigation.COMBAT_WALK_STEP)
+                if safe(end) and view.walk_clear(position, nominal, end):
                     # An ordinary walk that already clears the wave needs
                     # no input change. Keep it as the committed heading.
                     priority = (heading != move or button != IDLE, turn == _HALF_TURN)
@@ -3106,6 +3125,7 @@ class HeuristicPolicy:
                 if safe(far) and view.landing_clear(near, far):
                     dashes.append((turn == _HALF_TURN, distance + 8 * turn, heading))
         if not walks and not dashes:
+            self._wave_commitment = None
             return None
         _, _, chosen = min(walks or dashes)
         self._wave_commitment = first.owner, first.launch, chosen
@@ -4143,7 +4163,15 @@ class HeuristicPolicy:
                 return self._alecto_saw_walk(dodge, obs, position, targets, fuses)
         if self._wave_lanes or self._wave_commitment is not None:
             wave_dodge = self._wave_sidestep(obs, position, preferred, ranged, fuses)
-            if wave_dodge is not None and wave_dodge != preferred:
+            if wave_dodge is not None:
+                # The lava guard and stall recovery may still replace this
+                # move. Their choices must respect the lanes too.
+                check = self._ranged_walk_check
+                self._ranged_walk_check = lambda move: (
+                    (check is None or check(move)) and self._wave_walk_clear(position, move))
+            # A certified heading may match a planned bank pulse. Hold it, as
+            # an 18-unit pulse would stay in the lane.
+            if wave_dodge is not None and (wave_dodge != preferred or self.short_bank_pulse):
                 self._spawn_walks = None
                 self._following_approach = self.approach_pulse = self._strafed = False
                 self._island_repositioning = False

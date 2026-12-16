@@ -1,5 +1,5 @@
 # 110: Dodge the Wave-Maker's wave and the Bone-Raker's follow-up swing
-Status: BLOCKED (round 4: lava bar met in a closed loop, 2 added contacts; unreviewed)
+Status: IN PROGRESS (round 5 fixes in re-review)
 Owner: Codex
 
 ## Goal
@@ -190,3 +190,31 @@ Stress run (walks 20% longer, input one frame later), live076 lava entries inclu
 Both added contacts follow an earlier sidestep that brought the hero nearer the recorded axis of the next wave. The recorded enemy does not re-aim at the moved hero, so these may not be real hits; that is an inference. The same limit could flatter avoided hits, but 21 of the 24 had their first differing decision at or after the release. The detector was checked on recorded positions: 8 entries against 7 in the game's own lava flag (live075 15 against 10). It misses some flagged frames (114 of 156 in live076), so zero entries is not proof of zero lava contact. No knockback or dash invulnerability is modelled.
 
 Merged branch: 1,716 passed, 16 skipped; pyflakes clean. Still unreviewed.
+
+### Round 5 (lead): review fixes
+
+Reviews of 7bd57e5: Grok and Antigravity both REQUEST CHANGES. Both found that a committed heading was never replaced once lava, a stall or a second lane closed it. Fixed here:
+
+- Commitment: the kept heading is tried first, then all others; it is cleared when nothing is safe.
+- Release seen late (Antigravity P1): a shot fired since the caster's last sample counts, even after a bank rest of more than 0.4 s.
+- Bank timing (both): the sidestep is a held walk, so it uses the shortest recent decision step and a 105-unit guard. The 239-unit guard is gone.
+- Overrides (Antigravity P2): walks substituted by the lava guard or stall recovery must not enter a lane or go deeper into one. The sidestep also uses the lava guard's own margin.
+- Recoil axis order (Antigravity P3).
+- Found by the lead while tracing vid 210: a certified heading equal to a planned bank pulse stayed an 18-unit pulse. It is now held.
+
+Six new tests; each fails without its fix.
+
+Correction to round 4: the added vid 210 contact was a policy fault. The vid 168 one was a scoring fault: the fit uses the caster's last drawn angle (178.2 degrees) while the shot left at 185.5. Both angles reproduce all 41 recorded hits, so both are reported. Antigravity also found that a late contact could fall outside the scoring window; the same wave now counts for 1 s longer, in both arms.
+
+| live076 | Wave hits main / candidate, of 41 | Contacts on clear releases | Lava entries |
+| --- | ---: | ---: | ---: |
+| First differing decision, drawn axis | 39 / 9 | 1 / 1 of 13 | 0 / 0 |
+| Window start, drawn axis | 37 / 6 | 4 / 4 of 13 | 0 / 0 |
+| First differing decision, launch axis | 39 / 8 | 1 / 0 of 9 | 0 / 0 |
+| Window start, launch axis | 37 / 4 | 3 / 1 of 9 | 0 / 0 |
+
+All three pre-set bars are met. live076 is no longer a clean holdout, because two fixes came from tracing its windows. live075 hits (drawn axis): 46 to 17 and 43 to 15 of 48, clear-release contacts 7 to 5 and 14 to 8, lava 0.
+
+Negative result: under stress (walks 20% longer, input one frame later) live076 lava entries are 0 to 4 and 1 to 3. The wider guard removed here had given 0 to 2 and 1 to 2.
+
+Full replay against main: Asphodel changes 68 of 3,650 (live075) and 268 of 4,119 (live076); Tartarus, Fury and other rooms 0. Attacks lost / gained: live075 3 / 0, live076 8 / 5; casts lost 1 and 8. 180-degree reversals unchanged (2.19 and 0.60 per minute). Decision CPU p99, one run each: 17.5 to 16.9 ms and 42.4 to 42.9 ms. Suite: 1,722 passed, 16 skipped; pyflakes and `git diff --check` clean.
