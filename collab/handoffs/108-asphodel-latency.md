@@ -1,5 +1,5 @@
 # 108: Slow decisions in Asphodel, and the B_Combat03 near stall
-Status: OPEN
+Status: DONE (merged 2026-12-16; live check pending)
 Owner: Codex
 
 ## Goal
@@ -434,7 +434,12 @@ projections are unchanged from round 2 (B_Combat03 31 of 31, 9 starts slower
 and 16 faster than main). Asphodel decision CPU p99, one run each and noisy:
 live075 23.8 to 18.0 ms, live076 40.0 to 44.5 ms.
 
-Open: Antigravity's P3 (an unrelated zone change still drops a kept crossing,
+Final check of e90e1de: Grok and Antigravity both APPROVE, no findings. Merged;
+main: 1,732 passed, 10 skipped, 1 xfailed; pyflakes clean.
+
+Open: Grok notes that if the enemy returns to the hero's island while the hero
+is still inside the channel, the route is dropped and recorded as a failure,
+as on 9f2b734. Antigravity's P3 (an unrelated zone change still drops a kept crossing,
 as on main) is left as is.
 
 ## Hard rules

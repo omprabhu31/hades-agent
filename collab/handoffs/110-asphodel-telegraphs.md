@@ -1,5 +1,5 @@
 # 110: Dodge the Wave-Maker's wave and the Bone-Raker's follow-up swing
-Status: OPEN
+Status: BLOCKED (parked 2026-12-16 on fix/110-asphodel-telegraphs: round 3 missed the lava-entry bar)
 Owner: Codex
 
 ## Goal
