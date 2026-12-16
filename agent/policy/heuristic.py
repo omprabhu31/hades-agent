@@ -166,7 +166,8 @@ _WAVE_FLIGHT = _WAVE_DELAY + (
 _WAVE_CHAIN_WINDOW = 2.25  # includes recoil and the elite's second drawn charge
 _BONE_RAKER = "BloodlessNakedBerserker"
 _BONE_FOLLOWUP = "Enemy_BloodlessNakedBerserkAttacks_PreFire2"
-_BONE_SWING_REACH = 400.0  # swing footprint plus the forward lunge
+# PreFire2 is short. Spend a dash only if the drawn swing is already in reach.
+_BONE_SWING_REACH = 210.0
 
 
 # Meg's beam (WeaponData.lua HarpyBeam): FuryBeamCharge for 0.5 s, then five
@@ -2991,19 +2992,17 @@ class HeuristicPolicy:
                 zone = self._wave_lane(origin, axis, now - launch)
                 if zone is not None:
                     wave_lanes.append(zone)
-        if wave_lanes:
-            # From safety guard the next walk. Once exposed, the front of
-            # the moving corridor is no escape: it would overtake the hero.
-            walk_reach = max(_RANGED_WALK_STRIDE, _HERO_SPEED * self._decision_seconds)
-            walk_reach += COMBAT_GUARD_STEP - _RANGED_WALK_STRIDE
-            for lane in wave_lanes:
-                if self._asphodel_zone_near(lane, position, walk_reach):
-                    if lane.clearance(position, position) < 1:
-                        urgent |= lane.needs_dash(position)
-                        lane = _WaveLane(lane.origin, lane.margin, lane.normals,
-                                         forward_reach=_WAVE_BARREL + _WAVE_RANGE + _WAVE_HALF_LENGTH,
-                                         near=lane.near, age=lane.age)
-                    threats.append(lane)
+        for lane in wave_lanes:
+            # The short lookahead already sweeps the approaching front.
+            # Keep a clear hero's ordinary action. Once exposed, running
+            # along the lane ahead of the front does not clear it.
+            if lane.clearance(position, position) < 1:
+                urgent |= lane.needs_dash(position)
+                threats.append(_WaveLane(
+                    lane.origin, lane.margin, lane.normals,
+                    forward_reach=_WAVE_BARREL + _WAVE_RANGE + _WAVE_HALF_LENGTH,
+                    near=lane.near, age=lane.age,
+                ))
         # Ignore remote footprints that cannot intersect a guarded decision.
         reach = max(self.config.dash_distance * _LANDING_FRACTIONS[-1],
                     _HERO_SPEED * self._decision_seconds + COMBAT_GUARD_STEP)
@@ -3318,6 +3317,7 @@ class HeuristicPolicy:
                 self._walk_cue = None
             return None
         guarded_escape = bool(self._asphodel_zones)
+        wave_only = isinstance(threats[0], _WaveLane) and all(isinstance(zone, _WaveLane) for zone in threats)
         room = obs.get("room") or {}
         # The preferred-action pass uses the same stall evidence as the
         # first pass. Recording it again can blacklist the previous cue's walk.
@@ -3567,8 +3567,6 @@ class HeuristicPolicy:
                 return retry_unknown_terrain()
             return 0, IDLE, preferred_aim
 
-        wave_only = isinstance(threats[0], _WaveLane) and all(isinstance(zone, _WaveLane) for zone in threats)
-
         def heading_rank(move, rank):
             continuity = math.cos((move - self._previous_move) * SECTOR_ANGLE)
             aim_alignment = math.cos((move - 1 - aim) * SECTOR_ANGLE)
@@ -3710,6 +3708,10 @@ class HeuristicPolicy:
             if not clear and terrain_unknown and not guarded_escape:
                 clear = {move: rank for move in moves if (rank := walk_score(move)) is not None}
             if clear:
+                if wave_only and self._previous_move:
+                    reversing = (self._previous_move - 1 + _HALF_TURN) % AIM_SECTORS + 1
+                    if len(clear) > 1:
+                        clear.pop(reversing, None)
                 move = max(clear, key=lambda move: heading_rank(move, clear[move]))
                 if bomber is not None and len(threats) == 1:
                     # One additional walk pulse can keep the escape on the
@@ -3732,7 +3734,10 @@ class HeuristicPolicy:
                 if attack is not None and self._attack_cooldown == 0 and not guarded_escape:
                     return move, ATTACK, attack
                 return move, IDLE, aim
-            if guarded_escape or self._splitter_cues or not any(walk_score(move) is not None for move in moves):
+            # The wave's early lookahead gives time to wait on a tight bank.
+            # Only the timed release path above can escalate it to a dash.
+            if not wave_only and (
+                    guarded_escape or self._splitter_cues or not any(walk_score(move) is not None for move in moves)):
                 dash = escape_dash(close_to=unit_position(bomber[3])) if bomber is not None else None
                 if dash is None:
                     dash = escape_dash()
@@ -3761,8 +3766,6 @@ class HeuristicPolicy:
                 # route or turning a rejected dash into an uncertified dash.
                 turns = [(move - 1 + offset) % AIM_SECTORS + 1 for offset in (0, 1, -1)]
                 for choice in turns:
-                    if wave_only and self._previous_move and (choice - self._previous_move) % AIM_SECTORS == _HALF_TURN:
-                        continue  # already clear of the lane, so hold rather than double back
                     if walk_clear(choice):
                         self.reflex_movement = self._ranged_walk = True
                         return choice, IDLE, preferred_aim

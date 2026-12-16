@@ -145,7 +145,7 @@ def test_asphodel_sidestep_rejects_lava(name, pose, button, both, monkeypatch):
     grid = planner.RoomGrid({"blocking_polygons": walls, "gap_polygons": [], "lava_polygons": lava,
                              "anchors": {10: (0, 0)}})
     monkeypatch.setattr(planner, "load", lambda _: grid)
-    unit = enemy(name, pose, x=-250 if pose == SWING else (-210 if both else -140))
+    unit = enemy(name, pose, x=-180 if pose == SWING else (-210 if both else -140))
     policy = HeuristicPolicy(infer_stalls=False)
     move, chosen, _ = policy.act(scene(unit, doors=[{"id": 10, "x": 0, "y": 0}]))
     if both and pose == WAVE:
@@ -167,3 +167,11 @@ def test_telegraphs_are_scoped_to_the_correct_asphodel_enemy(room, name, pose):
     policy = HeuristicPolicy(infer_stalls=False)
     policy.act(scene(enemy(name, pose), room=room))
     assert not policy._asphodel_zones and not policy._wave_samples
+
+
+def test_bone_followup_beyond_swing_reach_preserves_ordinary_action():
+    policy = HeuristicPolicy(infer_stalls=False)
+    unit = enemy("BloodlessNakedBerserker", SWING, x=-225)
+    baseline = HeuristicPolicy(infer_stalls=False)
+    ordinary = {key: value for key, value in unit.items() if key != "windup"}
+    assert tuple(policy.act(scene(unit))) == tuple(baseline.act(scene(ordinary)))

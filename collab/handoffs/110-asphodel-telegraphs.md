@@ -71,3 +71,63 @@ A sensitivity run with `project-anchored.py` starts at the first changed movemen
 `python -m pytest -q tests` in the `hades` environment passed 1,637 tests with 88 skipped. `python -m pyflakes scripts agent` and `git diff --check` were clean. The 16 new tests exercise late charge, release memory and expiry, simultaneous casters, both elite waves, missing elite pose samples, cancellation and death, terrain checks on single and double lava banks, stationary attacks outside the corridor, and Asphodel/enemy scoping.
 
 The replay and projection commands ran under `nice -n 19` with a single heavy process at a time. The scripts, CSVs, projections and logs are in the main checkout under `runtime/analysis/110/`. The 108 and 109 extracts were read in place.
+
+### Round 2
+
+**Do not merge.** The fitted recorded-path model reproduced 47 of 48 holdout hits (97.9%). The first-deviation projection estimates six avoided hits and zero added on live076, with one additional lava entry. Exact 180° reversal frequency improved over round 1 and remains above main.
+
+#### Recorded-path validation
+
+The 108 extract opened the input and episode ledgers for the first live075 run only. All 50 missing action windows were later batches (35 in live075b, 15 in live075c). Reusing the 109 visit index to filter the raw logs recovered 5,441 action rows across live075b/c/d. All 125 hit windows now have action observations. The five missing elite-wave proxies had no lane passing the earlier pose-and-residual filter. One Bone-Raker row had no same-type unit present at the damage observation and the other had same-type units 1,983 and 2,412 units away. Earlier shot samples recovered the relevant releases for all seven. The fitted model reproduces six of these seven hits.
+
+I streamed only the Asphodel visit frames into compact path extracts. The bridge's diagnostic shot events timestamp releases and distinguish the two Bone-Raker projectiles. They supply measurement labels only. Policy traces use the same visible observations as the original replay. Clock tolerance is ±0.15 s around the first logged damage observation.
+
+The wave fit kept speed 150, acceleration 1,050, range 1,300 and the 85-unit barrel offset. The selected delay was 0.04 s with a 150-unit longitudinal half-length and a 120-unit lateral half-width, using the last drawn origin and angle. These are effective collision tolerances for the sampled path. The fitted Bone-Raker proxy uses a 180-unit reach from the visible moving owner, an 80° angular pad around the script's alternating arcs, and tests 0.025–0.17 s after release. I selected both on live075 using twice the reproduced-hit count minus unconfirmed overlaps and applied the same models to live076.
+
+| Extract | Attack | Script-shaped model | Fitted model | Fitted overlaps without a hit / overlaps | Fitted overlaps without a hit / drawn releases |
+| --- | --- | ---: | ---: | ---: | ---: |
+| live075, fit | Wave-Maker, both variants | 40/48 | 48/48 | 6/54 | 6/80 |
+| live076, holdout | Wave-Maker | 37/41 | 41/41 | 5/47 | 5/60 |
+| live075, fit | Bone-Raker, both swings | 27/29 | 29/29 | 11/27 | 11/126 |
+| live076, holdout | Bone-Raker, both swings | 6/7 | 6/7 | 2/4 | 2/33 |
+
+For the unfitted wave misses, the median/p90 absolute lateral residual was 27/96 units in live075 and 9/30 in live076. Where a missed hit had a geometric contact outside the time tolerance, the median/p90 timing error was 0.205/0.258 s (4 of 8) and 0.199/0.199 s (2 of 4). The other misses had no predicted contact. The sole fitted miss was a holdout Bone-Raker hit with no geometric contact. The closest sampled footprint within tolerance was 24.5 units beyond reach and 0.02° off the axis. An unconfirmed overlap can include obstruction, invulnerability, or incomplete attack attribution. The Bone-Raker holdout is small.
+
+#### Counterfactual and decision funnel
+
+The primary comparison follows the recorded path until the first applied movement, button or aim difference between main and the candidate on the same observation. It applies only that changed input pulse, then translates subsequent measured displacement from the new position. Only movement or dash differences produce simulated displacement. Changed walks use 540 units/s and changed dashes use 300 units over 0.12 s. Terrain comes from the aligned room map and visible lava footprints. Enemies, aiming, timing and hit reactions remain recorded. Contacts within the original hit window count as retained hits. Added hits are new geometric contacts on drawn releases that had no modelled contact or attributed hit on the recorded path.
+
+| Extract | Attacker | Applied-action / movement deviations in recorded hit windows | Projected avoided / added | Projected lava entries main → candidate |
+| --- | --- | ---: | ---: | ---: |
+| live075 | Wave-Maker | 23 / 20 | 3 / 1 | 0 → 2 |
+| live075 | Elite Wave-Maker | 14 / 14 | 4 / 3 | 1 → 3 |
+| live075 | Bone-Raker | 14 / 14 | 5 / 0 | 0 → 0 |
+| live076 | Wave-Maker | 32 / 30 | 5 / 0 | 1 → 1 |
+| live076 | Bone-Raker | 2 / 2 | 1 / 0 | 0 → 1 |
+
+Lava totals include hit windows and deviating initially clear release windows. Counts are per projected window and may include repeated regions of a visit. There were zero pit entries. Simulating every changed movement or dash instead of only the first gave 12 avoided and zero added in live076, with lava entries rising from one to five. These are counterfactual model results. They omit live enemy re-aiming and dash invulnerability.
+
+| Extract | Attacker | Flagged / recorded hits | Median lead when flagged | Walk / dash / no new escape input |
+| --- | --- | ---: | ---: | ---: |
+| live075 | Wave-Maker | 22/30 | 0.280 s | 16 / 1 / 13 |
+| live075 | Elite Wave-Maker | 15/18 | 0.276 s | 12 / 1 / 5 |
+| live075 | Bone-Raker | 9/29 | 0.244 s | 6 / 1 / 22 |
+| live076 | Wave-Maker | 29/41 | 0.293 s | 23 / 3 / 15 |
+| live076 | Bone-Raker | 2/7 | 0.246 s | 2 / 0 / 5 |
+
+In live076, 12 wave hits and five Bone-Raker hits had no matching exposed footprint flagged by the policy before impact. No changed movement was emitted for one wave window with dash cooldown and one with no new escape. Two wave windows and one Bone-Raker window had under 0.12 s of lead. The live075 funnel also records a standard wave with lava or pit/wall constraining exits. The funnel records the limiting factor inferred from each replay, including when an earlier reflex owns the decision. It does not identify the game's true collision result. Frame 97930 is the held-out avoided Bone-Raker hit. Its recorded damage weapon was `BloodlessMeleeBerserker2`. The narrower follow-up is retained on this branch for that measured benefit despite the lava result elsewhere in its windows.
+
+#### Changes, replay and checks
+
+The wave guard now leaves safe actions alone, prefers an improving heading that does not reverse when one is available, and reserves wave dashes for the urgent escape check. The Bone-Raker follow-up now uses a 210-unit reach. On the recovered live075 actions, the narrow follow-up offered a benefit in the multi-deviation ablation. The wave-only variant projected zero avoided Bone-Raker hits and the narrow follow-up variant six, with one additional lava entry in the hit windows. A longer bank guard worsened the elite-wave projection in training and was dropped. The choices were made on live075 before evaluating round 2 on live076.
+
+| Original 108 extracts | Asphodel decisions changed | Sword lost / gained | Cast lost | Asphodel 180° reversals/min | Asphodel 135–180° reversals/min | Decision CPU p99 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| live075 | 90/3,650 | 10 / 6 | 0 | 2.19 → 2.19 (24 → 24) | 4.20 → 4.20 | 23.85 → 24.09 ms |
+| live076 | 254/4,119 | 23 / 0 | 5 | 0.60 → 0.78 (10 → 13) | 1.08 → 1.32 | 42.14 → 31.69 ms |
+
+Tartarus, Fury and other rooms had zero changed actions. None of the 272 live076 Asphodel mini-boss decisions changed. The live076 reversal regression is smaller than round 1's 0.96/min and remains above main. The fitted model predicts a contact within 0.15 s on the recorded path for 3 of round 1's 42 lost presses and within 0.48 s for 6. Round 2 lost 28 presses, 3 within 0.15 s and 5 within 0.48 s. The check measures upcoming geometric exposure to either enemy type, so it does not prove that every suppressed press would have led to damage.
+
+`extract_round2.py`, `recover_actions.py`, `validate_round2.py --fit`, `trace_round2.py`, `counterfactual_round2.py --first-only` and the full `compare_replay.py` runs wrote their outputs to the main checkout's `runtime/analysis/110/`. Per-hit rows are in `live075-round2-first-funnel.jsonl` and `live076-round2-first-funnel.jsonl`. No game process, install or save was touched.
+
+`HADES_TEST_RUNTIME=<main checkout runtime> python -m pytest -q -rs tests` in the `hades` environment passed 1,710 tests, with 16 skipped in 40.83 s. Remaining skips require worktree-specific live032, agent3 or session 055 fixtures and geometry. `python -m pyflakes scripts agent` and `git diff --check` were clean.
