@@ -1565,6 +1565,7 @@ class HeuristicPolicy:
         self._guard_lava_reentry = False
         self.spawn_wait_ranged_clear = None
         self._lava_ranged = ()
+        self._wave_lanes = []  # rebuilt from the remembered shots by _observe_waves
         self._leaving_lava = self._emergency_move = False
         self._stall_windup = None
         self._damage_dash = False
@@ -1809,7 +1810,7 @@ class HeuristicPolicy:
                 near, far = view.landing_span(position, choice, distance)
                 if (view.dash_clear(position, choice, distance)
                         and planner.RoomGrid.zones_clear(near, far, zones, tight=True)
-                        and all(zone.clearance(near, far) >= 1 for zone in self._lava_ranged)):
+                        and all(zone.clearance(near, far) >= 1 for zone in (*self._lava_ranged, *self._wave_lanes))):
                     return choice, DASH
         for turn in turns:
             choice = (movement - 1 + turn) % AIM_SECTORS + 1
@@ -4171,8 +4172,9 @@ class HeuristicPolicy:
                 return self._alecto_saw_walk(dodge, obs, position, targets, fuses)
         if self._wave_lanes or self._wave_commitment is not None:
             wave_dodge = self._wave_sidestep(obs, position, preferred, ranged, fuses)
-            if any(lane.clearance(position, LavaView.end(position, heading, COMBAT_GUARD_STEP)) < 1
-                   for lane in self._wave_lanes for heading in range(1, AIM_SECTORS + 1)):
+            if position is not None and any(
+                    lane.clearance(position, LavaView.end(position, heading, COMBAT_GUARD_STEP)) < 1
+                    for lane in self._wave_lanes for heading in range(1, AIM_SECTORS + 1)):
                 # The lava guard, stall recovery and the wrappers may replace
                 # this move, or the ordinary one beside a lane.
                 check = self._ranged_walk_check

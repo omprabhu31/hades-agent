@@ -1,5 +1,5 @@
 # 110: Dodge the Wave-Maker's wave and the Bone-Raker's follow-up swing
-Status: IN PROGRESS (round 6 fixes in re-review)
+Status: DONE for the Wave-Maker (merged 2026-12-16; live check pending); Bone-Raker swing not done
 Owner: Codex
 
 ## Goal
@@ -239,3 +239,7 @@ Re-reviews of 9550cef: both REQUEST CHANGES, earlier findings confirmed fixed. C
 live075, drawn axis: hits 46 to 18 and 43 to 18 of 48; clear contacts 7 to 4 and 14 to 5 of 26; lava 0. The guard was chosen on these same recordings, so a live session is the real test.
 
 Replay against main: Asphodel changes 76 and 247 decisions, other rooms 0; attacks lost / gained 3 / 0 and 8 / 5, casts lost 1 and 8; 180-degree reversals unchanged; p99 17.5 to 16.9 ms and 42.4 to 42.5 ms. Suite: 1,725 passed, 16 skipped; pyflakes and `git diff --check` clean.
+
+### Round 7 (lead): approval and follow-ups
+
+Grok and Antigravity both APPROVE f88eab0 with no blockers. Antigravity's two P3 follow-ups are fixed after that approval: a missing hero position during a wave no longer raises, and a dash substituted by the lava guard must not land in a wave lane. One test each, both failing without the fix. These two small edits were not reviewed again. The closed loop (drawn axis, both recordings, normal and stress) gives the same counts as round 6. The Bone-Raker follow-up swing was dropped in round 3 and is not covered.

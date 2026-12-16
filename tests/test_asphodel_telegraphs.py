@@ -301,3 +301,35 @@ def test_substitutes_beside_a_lane_are_checked_without_a_dodge():
     policy._wave_sidestep = lambda *args: None
     policy.act(scene(unit, y=-135, elapsed_frames=2))
     assert seen[0] is not None and not seen[0](7) and seen[0](3)
+
+
+def test_a_missing_hero_position_during_a_wave_is_tolerated():
+    policy = HeuristicPolicy(infer_stalls=False)
+    unit = enemy(x=-900)
+    release(unit)
+    policy.act(scene(unit))
+    obs = scene(unit, elapsed_frames=2)
+    obs["hero"] = {"angle": 180}
+    policy.act(obs)
+    assert policy._wave_lanes
+
+
+def test_a_dash_substituted_by_the_lava_guard_does_not_land_in_a_lane(monkeypatch):
+    pool = {"id": 20, "vertices": [(60, -1000), (1000, -1000), (1000, -100), (60, -100)]}
+    floor = grid(lava=[pool])
+    monkeypatch.setattr(planner, "load", lambda _: floor)
+    policy = HeuristicPolicy(infer_stalls=False)
+    unit = enemy(x=-900)
+    release(unit)
+    policy.act(scene(unit))
+    unit["firedAgo"] = 0.12
+    original = policy._choose
+
+    def choose(*args):
+        original(*args)
+        assert policy._wave_lanes
+        return 1, DASH, 0
+
+    policy._choose = choose
+    move, button, _ = policy.act(scene(unit, y=-135, elapsed_frames=2))
+    assert button != DASH or move not in (6, 7, 8)
