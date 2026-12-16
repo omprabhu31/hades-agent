@@ -1,5 +1,5 @@
 # 110: Dodge the Wave-Maker's wave and the Bone-Raker's follow-up swing
-Status: PARKED (2026-12-16, missed the lava bar in round 3; unreviewed)
+Status: BLOCKED (round 4: lava bar met in a closed loop, 2 added contacts; unreviewed)
 Owner: Codex
 
 ## Goal
@@ -169,3 +169,24 @@ Tartarus, Fury and other rooms: 0 changed.
 Suite with `HADES_TEST_RUNTIME` set: 1,706 passed, 16 skipped. Pyflakes and `git diff --check` clean.
 
 Every bar on live076 is met except lava entries (1 to 10, bar 1). The branch is parked and unreviewed. Open question, not settled: the projection replays actions chosen at the recorded position from a displaced one, while the live policy rechecks lava at its real position every decision. Measuring that needs a closed loop in which the policy decides again from the displaced position.
+
+### Round 4 (lead): closed loop
+
+`runtime/analysis/110/closed_loop_lead.py` (git-ignored) lets each policy decide again from its own simulated position. Enemies, shots and lava stay recorded; the hero moves by per-frame medians measured on live075. The branch was first merged with main (108 included), so both arms share that code. The pass bar was written into the script before any live076 run.
+
+The round 3 lava rise was largely a projection fault: it moved the hero up to 18 units on every frame of a bank pulse decision. The recorded median is 18 units per whole decision, which lasts about seven frames.
+
+| live076 (holdout), 41 recorded wave hits | main | candidate | Bar |
+| --- | ---: | ---: | --- |
+| Loop from the first differing decision: hits | 39 | 15 (24 avoided) | half avoided: met |
+| Loop from the window start: hits | 37 | 10 (27 avoided) | half avoided: met |
+| Lava entries, both loops, with a 1 s tail | 0 | 0 | no more than main: met |
+| Contacts on 13 previously clear releases, first / second loop | 0 / 4 | 2 / 6 | no more than main: **missed by 2** |
+
+live075 (movement model fitted there, dodge tuned there): hits 45 to 26 and 43 to 18; lava 0 in both; clear-release contacts 6 to 3 and 14 to 9 of 26. Six live076 hit windows (14 in live075) had no differing decision and count as hits for both arms in the first loop.
+
+Stress run (walks 20% longer, input one frame later), live076 lava entries including the tail: first loop main 0, candidate 2; second loop main 1, candidate 2. Hits stay at 13 and 11 for the candidate.
+
+Both added contacts follow an earlier sidestep that brought the hero nearer the recorded axis of the next wave. The recorded enemy does not re-aim at the moved hero, so these may not be real hits; that is an inference. The same limit could flatter avoided hits, but 21 of the 24 had their first differing decision at or after the release. The detector was checked on recorded positions: 8 entries against 7 in the game's own lava flag (live075 15 against 10). It misses some flagged frames (114 of 156 in live076), so zero entries is not proof of zero lava contact. No knockback or dash invulnerability is modelled.
+
+Merged branch: 1,716 passed, 16 skipped; pyflakes clean. Still unreviewed.

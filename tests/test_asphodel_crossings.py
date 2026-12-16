@@ -14,7 +14,7 @@ from agent.policy.unstick import UnstickPolicy
 from offline_lava_replay import samples
 
 
-def island_grid(width=130):
+def island_grid(width=130, slit=False):
     def rectangle(left, top, right, bottom, object_id):
         return {"id": object_id, "vertices": [(left, top), (right, top), (right, bottom), (left, bottom)]}
 
@@ -23,7 +23,9 @@ def island_grid(width=130):
         "blocking_polygons": [rectangle(-1200, -500, 1200, -70, 2),
                               rectangle(-1200, 100, 1200, 500, 3)],
         "gap_polygons": [],
-        "lava_polygons": [rectangle(55, -70, 55 + width, 100, 1)],
+        # A slit too narrow for the hero still lets a straight line through.
+        "lava_polygons": ([rectangle(55, -70, 55 + width, 5, 1), rectangle(55, 20, 55 + width, 100, 4)]
+                          if slit else [rectangle(55, -70, 55 + width, 100, 1)]),
         "anchors": {10: (425, 12.5)},
     })
 
@@ -349,3 +351,130 @@ def test_fusing_blood_mine_dodge_chooses_dry_alternate_dash(monkeypatch):
     assert tuple(action[:2]) == (3, DASH)
     sent = navigation.Navigator({}, {}).adjust(action, obs, frame=1, paused=True)
     assert tuple(sent[:2]) == (3, DASH)
+
+
+def test_walk_clearance_reuses_start_across_headings(monkeypatch):
+    grid = island_grid()
+    view = navigation.LavaView({}, grid)
+    clearance = grid.lava_clearance
+    seen = []
+
+    def count(start, end, limit):
+        seen.append((start, end))
+        return clearance(start, end, limit)
+
+    monkeypatch.setattr(grid, "lava_clearance", count)
+    start = (-300, 12.5)
+    for heading in (1, 2, 8, 1):
+        end = view.end(start, heading, 40)
+        assert view.walk_clear(start, end, end)
+    assert len(seen) == 4
+    assert seen.count((start, start)) == 1
+
+
+def test_bank_dash_links_reuse_static_launch_checks(monkeypatch):
+    grid = island_grid()
+    crossings = grid._lava_crossings
+    seen = []
+
+    def count(cell, walking):
+        seen.append(cell)
+        return crossings(cell, walking)
+
+    monkeypatch.setattr(grid, "_lava_crossings", count)
+    cell = planner.cell_at(12.5, 12.5)
+    links = grid._bank_dash_links(cell)
+    assert links and seen
+    checked = len(seen)
+    assert grid._bank_dash_links(cell) == links
+    assert len(seen) == checked
+
+
+def test_island_target_drift_keeps_crossing_and_drops_old_strike_waypoint(monkeypatch):
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    crossing = planner.Leg((312.5, 12.5), (12.5, 12.5))
+    route = [planner.Leg((-80, 12.5)), crossing, planner.Leg((412.5, 12.5))]
+    dry_route = [planner.Leg((600, 12.5))]
+    searches = []
+
+    def search(start, target, *args, **kwargs):
+        searches.append(target)
+        yield route if len(searches) == 1 else dry_route
+
+    monkeypatch.setattr(grid, "combat_search", search)
+    start = (-300, 12.5)
+    obs = {"room": {"name": "B_Test", "combat": True},
+           "hero": {"x": start[0], "y": start[1]},
+           "doors": [{"id": 10, "x": 425, "y": 12.5}]}
+    enemy = {"id": 1, "x": 500, "y": 12.5}
+    approach = navigation.CombatApproach()
+    assert approach.move(obs, start, enemy, 150, False, infer_stalls=False, island=True) == 1
+    assert approach._legs[-1] == route[-1]
+
+    enemy["x"] = 650
+    assert approach.move(obs, start, enemy, 150, False, infer_stalls=False, island=True) == 1
+    assert approach._legs[-1] == crossing
+    assert searches == [(500, 12.5)]
+
+    obs["hero"].update(x=crossing.point[0], y=crossing.point[1])
+    assert approach.move(obs, crossing.point, enemy, 150, False, infer_stalls=False) == 1
+    assert searches == [(500, 12.5), (650, 12.5)]
+    assert approach._legs[-1] == dry_route[-1]
+
+
+@pytest.mark.parametrize("pose,enemy_x,slit", [
+    ((-300, 12.5), -500, True),  # the enemy came back to the hero's island
+    ((312.5, 12.5), 650, False),  # the hero is already across, near-side walks unspent
+])
+def test_island_target_drift_drops_a_crossing_that_is_no_longer_useful(monkeypatch, pose, enemy_x, slit):
+    grid = island_grid(slit=slit)
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    crossing = planner.Leg((312.5, 12.5), (12.5, 12.5))
+    route = [planner.Leg((-80, 12.5)), crossing, planner.Leg((412.5, 12.5))]
+    searches = []
+
+    def search(start, target, *args, **kwargs):
+        searches.append((start, target))
+        yield route if len(searches) == 1 else [planner.Leg((600, 12.5))]
+
+    monkeypatch.setattr(grid, "combat_search", search)
+    start = (-300, 12.5)
+    obs = {"room": {"name": "B_Test", "combat": True},
+           "hero": {"x": start[0], "y": start[1]},
+           "doors": [{"id": 10, "x": 425, "y": 12.5}]}
+    enemy = {"id": 1, "x": 500, "y": 12.5}
+    approach = navigation.CombatApproach()
+    assert approach.move(obs, start, enemy, 150, False, infer_stalls=False, island=True) == 1
+
+    obs["hero"].update(x=pose[0], y=pose[1])
+    enemy["x"] = enemy_x
+    approach.move(obs, pose, enemy, 150, False, infer_stalls=False, island=True)
+    assert crossing not in approach._legs
+    assert not approach._island_failures
+    assert not approach.no_route
+
+
+@pytest.mark.parametrize("x", [40, 60, 70, 120])
+def test_island_target_drift_finishes_a_crossing_already_under_way(monkeypatch, x):
+    """With the real search: on the near bank, then with the centre in the channel."""
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    start = (12.5, 12.5)
+    obs = {"room": {"name": "B_Test", "combat": True},
+           "hero": {"x": start[0], "y": start[1]},
+           "doors": [{"id": 10, "x": 425, "y": 12.5}]}
+    enemy = {"id": 1, "x": 500, "y": 12.5}
+    approach = navigation.CombatApproach()
+    for _ in range(40):
+        approach.move(obs, start, enemy, 150, False, infer_stalls=False, island=True)
+        if any(leg.takeoff is not None for leg in approach._legs):
+            break
+    crossing = next(leg for leg in approach._legs if leg.takeoff is not None)
+
+    obs["hero"].update(x=x)
+    enemy["x"] = 650
+    assert approach.move(obs, (x, 12.5), enemy, 150, False, infer_stalls=False, island=True) is not None
+    assert crossing in approach._legs
+    assert not approach._island_failures
+    assert not approach.no_route

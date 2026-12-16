@@ -101,6 +101,7 @@ class LavaView:
         mapped_ids = grid.lava_ids if grid else ()
         self.centres = [(row["x"], row["y"]) for row in planner.visible_lava(obs)
                         if row.get("id") not in mapped_ids]
+        self._walk_clearances = {}
 
     def intervals(self, start, end, *, live_only=False, live_margin=0):
         intervals = []
@@ -156,21 +157,29 @@ class LavaView:
             planner.transform(near, self.mirror), planner.transform(far, self.mirror),
             planner.HERO_RADIUS) >= planner.HERO_RADIUS
 
+    def _walk_clearance(self, start, end):
+        # The same start or pulse is checked for several candidate headings.
+        # The view owns the visible tiles and lasts for only this observation.
+        key = start, end
+        if key not in self._walk_clearances:
+            mapped = self.grid.lava_clearance(
+                planner.transform(start, self.mirror), planner.transform(end, self.mirror),
+                LAVA_WALK_CLEARANCE) if self.grid else LAVA_WALK_CLEARANCE
+            self._walk_clearances[key] = min(
+                mapped, min((_segment_distance(centre, start, end) - walkgraph._LAVA_CLEARANCE
+                             for centre in self.centres), default=LAVA_WALK_CLEARANCE))
+        return self._walk_clearances[key]
+
     def walk_clear(self, start, pulse_end, guard_end):
         """Keep the centre clear, allowing a dry pose near the edge to retreat."""
-        def clearance(a, b):
-            mapped = self.grid.lava_clearance(
-                planner.transform(a, self.mirror), planner.transform(b, self.mirror),
-                LAVA_WALK_CLEARANCE) if self.grid else LAVA_WALK_CLEARANCE
-            return min(mapped, min((_segment_distance(centre, a, b) - walkgraph._LAVA_CLEARANCE
-                                    for centre in self.centres), default=LAVA_WALK_CLEARANCE))
-
-        initial = clearance(start, start)
-        along = clearance(start, guard_end)
-        if initial <= 0 or along <= 0 or along < initial - 1e-6:
+        initial = self._walk_clearance(start, start)
+        if initial <= 0:
+            return False
+        along = self._walk_clearance(start, guard_end)
+        if along <= 0 or along < initial - 1e-6:
             return False
         return (initial >= LAVA_WALK_CLEARANCE
-                or clearance(pulse_end, pulse_end) >= min(LAVA_WALK_CLEARANCE, initial + 1e-6))
+                or self._walk_clearance(pulse_end, pulse_end) >= min(LAVA_WALK_CLEARANCE, initial + 1e-6))
 
     def dash_clear(self, start, move, distance):
         near, far = self.landing_span(start, move, distance)
@@ -631,10 +640,30 @@ class CombatApproach:
             endpoint = self._legs[-1].point
             points = [start, *(leg.point for leg in self._legs)]
             old_enemy, _, old_zones, old_range = self._route_key[1:]
-            if (enemy_key != old_enemy or old_range != strike_range
-                    or math.dist(endpoint, goal) > strike_range
-                    or (cast_ok is not None and not goal_ok(endpoint))
-                    or not grid.attack_clear(endpoint, goal)
+            endpoint_lost = (math.dist(endpoint, goal) > strike_range
+                             or (cast_ok is not None and not goal_ok(endpoint))
+                             or not grid.attack_clear(endpoint, goal))
+            if (endpoint_lost and island and enemy_key == old_enemy
+                    and old_range == strike_range and zones == old_zones):
+                # Enemy drift can invalidate the final shot before the hero
+                # reaches the bank. Finish the still-useful crossing, then
+                # plan to the new target position from the observed landing.
+                # The crossing must still be needed: the enemy may have come
+                # back, or a hit may have carried the hero to the far bank. A
+                # hero still inside the channel is not across yet.
+                needed = any(grid.lava_intervals(start, goal))
+                for index, leg in enumerate(self._legs if needed else ()):
+                    if leg.takeoff is None:
+                        continue
+                    across = (any(grid.lava_intervals(leg.takeoff, start))
+                              and not any(grid.lava_intervals(start, leg.point)))
+                    if (not across and not leg.static_gap and not leg.lava_walk
+                            and not any(grid.lava_intervals(leg.point, goal))):
+                        self._end_escalation()
+                        self._legs = self._legs[:index + 1]
+                        endpoint_lost = False
+                    break
+            if (enemy_key != old_enemy or old_range != strike_range or endpoint_lost
                     or (zones != old_zones and any(
                         not grid.zones_clear(a, b, zones, escape=i == 0, tight=True)
                         for i, (a, b) in enumerate(zip(points, points[1:]))))):
