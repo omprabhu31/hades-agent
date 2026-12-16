@@ -1,5 +1,5 @@
 # 109: Why the agent dies in Asphodel (analysis only)
-Status: OPEN
+Status: DONE (2026-12-16; report in runtime/analysis/asphodel2/report.md, fixes 1 and 2 briefed as 110)
 Owner: Grok
 
 ## Goal
