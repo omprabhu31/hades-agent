@@ -640,10 +640,24 @@ class CombatApproach:
             endpoint = self._legs[-1].point
             points = [start, *(leg.point for leg in self._legs)]
             old_enemy, _, old_zones, old_range = self._route_key[1:]
-            if (enemy_key != old_enemy or old_range != strike_range
-                    or math.dist(endpoint, goal) > strike_range
-                    or (cast_ok is not None and not goal_ok(endpoint))
-                    or not grid.attack_clear(endpoint, goal)
+            endpoint_lost = (math.dist(endpoint, goal) > strike_range
+                             or (cast_ok is not None and not goal_ok(endpoint))
+                             or not grid.attack_clear(endpoint, goal))
+            if (endpoint_lost and island and enemy_key == old_enemy
+                    and old_range == strike_range and zones == old_zones):
+                # Enemy drift can invalidate the final shot before the hero
+                # reaches the bank. Finish the still-useful crossing, then
+                # plan to the new target position from the observed landing.
+                for index, leg in enumerate(self._legs):
+                    if leg.takeoff is None:
+                        continue
+                    if (not leg.static_gap and not leg.lava_walk
+                            and not any(grid.lava_intervals(leg.point, goal))):
+                        self._end_escalation()
+                        self._legs = self._legs[:index + 1]
+                        endpoint_lost = False
+                    break
+            if (enemy_key != old_enemy or old_range != strike_range or endpoint_lost
                     or (zones != old_zones and any(
                         not grid.zones_clear(a, b, zones, escape=i == 0, tight=True)
                         for i, (a, b) in enumerate(zip(points, points[1:]))))):

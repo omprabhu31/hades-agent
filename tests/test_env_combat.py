@@ -1286,3 +1286,47 @@ def test_camera_filter_skips_unsupported_views(room, screen, combat_active):
     obs = scene(name=room, active=combat_active, enemies=[{"id": 1, "x": 3000, "y": 200}])
     obs["screen"] = screen
     assert combat.enemy_view(obs) is obs
+
+
+def test_bank_pulse_releases_before_a_late_observation(harness, monkeypatch):
+    from agent.macro import planner
+    from test_asphodel_crossings import island_grid
+
+    bridge, controller, clock = harness
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+
+    def publish(x):
+        frame = bridge.latest_obs.frame + 1 if bridge.latest_obs else 1
+        obs = scene(name="B_Test", enemies=[{"id": 1, "x": 425, "y": 12.5}])
+        obs["hero"].update(x=x, y=12.5)
+        obs["doors"] = [{"id": 10, "x": 425, "y": 12.5}]
+        bridge.publish(frame, obs)
+        bridge.latest_obs.t = clock.time()
+
+    publish(-100)
+    env = HadesCombatEnv(bridge, controller, config=CombatConfig(game_speed=1.0))
+    env.reset()
+    env.short_bank_pulse = True
+    pressed = []
+    released = []
+    controller.on_apply = lambda: pressed.append(clock.now)
+
+    def release():
+        released.append(clock.now)
+        if len(released) == 1:
+            for delay in (0.05, 0.10, 0.15, 0.20):
+                clock.after(delay, lambda: publish(-100))
+        elif len(released) == 2:
+            for delay in (0.65, 0.70, 0.75, 0.80, 0.85):
+                clock.after(delay, lambda: publish(-82))
+
+    monkeypatch.setattr(controller, "release_all", release)
+    _, _, terminated, truncated, info = env.step(np.array([1, 0, 0]))
+
+    assert not (terminated or truncated)
+    assert info["applied_action"] == [1, 0, 0]
+    assert len(pressed) == 1 and len(released) == 2
+    assert released[-1] - pressed[0] == pytest.approx(0.035)
+    assert clock.now - released[-1] >= 0.80
+    assert info["raw_obs"]["hero"]["x"] == -82

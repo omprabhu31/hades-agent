@@ -29,6 +29,14 @@ May edit `agent/policy/heuristic.py`, `agent/env/navigation.py`, `agent/macro/pl
 - Full suite, `pyflakes scripts agent` and `git diff --check` clean.
 
 ## Report
+
+### Round 1 status
+
+The held-walk promotion in `1becf13` was withdrawn in round 2. Review
+found the ordinary input path could keep a promoted movement key down
+past its checked 105 units on a late observation. The round 1 timings
+and action counts below describe that withdrawn build.
+
 ### Diagnosis
 
 An aimless action with movement is a timed bank pulse. The watchdog logs
@@ -146,6 +154,13 @@ counts under the new code, not measurements of the next live cadence.
 
 ### B_Combat03 projection
 
+The seven starts below demonstrate the result for that subset only. The
+expanded review found regressions in `1becf13`. On cold starts 0, 200,
+400, 600, 800, 1000 and 1200, main reached both targets from five starts
+and the promoted-walk build from four. Warm start 650 reached both on
+main and stopped short on the promoted-walk build. Round 2 supersedes
+the earlier stall conclusion.
+
 Frozen visible targets, measured median movement rounded to 18 units for a
 bank pulse and 53 units for an ordinary step, mapped terrain and the same
 navigator. A target counts once the hero is in melee range with a clear
@@ -195,6 +210,206 @@ drawn-and-on-screen gate before reaching the policy view.
 - `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`
   and `git diff --check` were clean. Analysis and verification processes
   ran at nice 19.
+
+### Round 2
+
+#### Commits and input timing
+
+`2650f0c` backed out the promoted held walk and its input-time veto.
+`46086cb` contains the geometry work as a separate commit, including
+consistent immutable values for empty and populated lava-link cache
+entries. Geometry alone changed zero actions, bank modes or navigation
+pause flags across 36,079 live075 and 34,142 live076 decisions.
+
+There is no bank-timing change. The existing timed press releases after
+35 ms and uses the same 48-unit downstream checks. At 760 units/s with
+the existing 5 ms release allowance, the continuous movement budget is
+30.4 units. The implementation allows for up to six 120 Hz updates
+(38 units) and adds 10 units of drift margin. The fake-clock regression
+delayed the next observation by 650 ms and still measured a 35 ms hold.
+The existing input-time fuse veto test also verifies the policy retires
+an adopted route after a full window of withheld pulses. The candidate
+introduces zero longer holds and no new clearance budget.
+
+#### B_Combat03 diagnosis
+
+The live action log records an upward dash from approximately
+(3445, 7328) at frame 105992, 409.2 s after the first room action. The
+389.55 s window from frame 98200 to 105991 had 957 recorded decisions.
+The logs did not retain planner events or exact policy-time snapshots.
+I streamed the live bridge recording for the visit and used the run's
+archived policy. Warm reconstruction chose the earliest eligible
+ordinary observation or the first consecutive settled pose after a
+logged timed key-up. It reproduced 593/957 movement-and-button choices
+and 803/957 pulse modes in that window. The route counts below are
+reconstructed, with uncertainty about the unseen live planner state.
+
+The reconstructed policy adopted and dropped 17 routes. Eleven losses
+followed an attack endpoint that fell outside strike range or no longer
+satisfied the strike predicate as the same enemy moved. Three losses
+used the prior failed-escalation marker at the current pose, two
+followed low progress on two sent steps, and one came from the
+policy's motion trail stall check.
+
+| Route | Adopted at | Dropped at | Reconstructed reason |
+| ---: | ---: | ---: | --- |
+| 1 | 98468 | 98473 | endpoint outside strike range |
+| 2 | 98546 | 98592 | endpoint outside strike range |
+| 3 | 98610 | 99095 | two low-progress steps |
+| 4 | 99272 | 99331 | previous failed escalation at pose |
+| 5 | 99394 | 99458 | endpoint outside strike range |
+| 6 | 99516 | 99588 | endpoint fails strike predicate within cap |
+| 7 | 99686 | 99992 | endpoint fails strike predicate within cap |
+| 8 | 100246 | 100362 | endpoint fails strike predicate within cap |
+| 9 | 100852 | 100953 | endpoint outside strike range |
+| 10 | 100981 | 101000 | previous failed escalation at pose |
+| 11 | 101168 | 101410 | endpoint outside strike range |
+| 12 | 101626 | 101986 | previous failed escalation at pose |
+| 13 | 102355 | 102420 | two low-progress steps |
+| 14 | 102774 | 102806 | endpoint outside strike range |
+| 15 | 103633 | 103670 | endpoint outside strike range |
+| 16 | 104005 | 104157 | policy motion trail stall |
+| 17 | 104806 | 104929 | endpoint outside strike range |
+
+The candidate keeps the dry approach and first mapped magma crossing
+when the final strike waypoint becomes stale for the same target,
+strike range and hazard zones, and the new target lies beyond that
+crossing on a dry line from the landing. It drops the stale strike
+waypoint and ends the stale escalation. Once the crossing is consumed
+the planner can use the observed far-bank pose. The existing steering,
+dash corridor, landing, pulse and input-time checks still apply.
+
+#### Warm projection
+
+I fixed 31 roughly evenly spaced game-time starts between frames
+98200 and 105970 before inspecting projection outcomes. Each start
+warms policy and navigator on the preceding recorded actions. The
+two additional rooms each use seven evenly spaced starts across that
+visit's recorded moving bank pulses. The model advances 18 units on
+timed walks, 53 on ordinary walks and the configured distance on a dash,
+checking mapped physical terrain and lava for every proposed movement.
+
+The round 1 model froze target positions and kept the recorded cast
+ammo. A stationary CAST could be counted as a hold even when the frozen
+target was out of damaging range, and repeated decisions could cast
+again with the same ammo. With a 300-decision cap, the old promoted
+build's warm start 650 logged 213 holds, including 104 stationary
+CAST requests. Its objective required melee range, so the frozen
+enemy could never be retired by a cast. Round 2 spends ammo on
+each simulated cast.
+It records a target only after a legal aimed action in damaging range
+and with a clear line. Each run stops after 64 consecutive holds or
+320 decisions. These are frozen-scene projections. Movement, damage
+and cast timing against live enemies remain to be verified.
+
+| Room and sample | Main reached all | Candidate reached all | Median decisions to stop, main → candidate |
+| --- | ---: | ---: | ---: |
+| B_Combat03, live076 ep84 | 30/31 | 31/31 | 88 → 80 |
+| B_Combat05, live075 ep3 | 2/7 | 2/7 | 320 → 320 |
+| B_Combat10, live076 ep70 | 7/7 | 7/7 | 52 → 52 |
+
+Every start solved by main remained solved. For the 30 B_Combat03
+starts solved by both, median completion improved from 87 to 79.5
+decisions. Nine completed more slowly, with the largest increase
+52 to 106 decisions at frame 102345. Neither version attempted or
+entered lava or pits in these projections.
+
+**B_Combat03, live076 episode 84**
+
+| Bridge frame | Main decisions (targets) | Candidate decisions (targets) |
+| ---: | --- | --- |
+| 98200 | 107 (2/2) | 107 (2/2) |
+| 98460 | 88 (2/2) | 88 (2/2) |
+| 98722 | 63 (2/2) | 63 (2/2) |
+| 98986 | 53 (2/2) | 53 (2/2) |
+| 99239 | 91 (2/2) | 98 (2/2) |
+| 99504 | 77 (2/2) | 66 (2/2) |
+| 99764 | 45 (2/2) | 45 (2/2) |
+| 100013 | 116 (2/2) | 81 (2/2) |
+| 100277 | 92 (2/2) | 133 (2/2) |
+| 100548 | 206 (2/2) | 92 (2/2) |
+| 100794 | 320 (0/2, cap) | 99 (2/2) |
+| 101052 | 311 (2/2) | 78 (2/2) |
+| 101316 | 177 (2/2) | 85 (2/2) |
+| 101576 | 84 (2/2) | 64 (2/2) |
+| 101827 | 202 (2/2) | 79 (2/2) |
+| 102089 | 86 (2/2) | 123 (2/2) |
+| 102345 | 52 (2/2) | 106 (2/2) |
+| 102612 | 140 (2/2) | 88 (2/2) |
+| 102862 | 74 (2/2) | 80 (2/2) |
+| 103133 | 54 (2/2) | 55 (2/2) |
+| 103386 | 85 (2/2) | 80 (2/2) |
+| 103643 | 42 (2/2) | 42 (2/2) |
+| 103905 | 133 (2/2) | 61 (2/2) |
+| 104157 | 73 (2/2) | 91 (2/2) |
+| 104418 | 150 (2/2) | 77 (2/2) |
+| 104679 | 58 (2/2) | 46 (2/2) |
+| 104939 | 219 (2/2) | 263 (2/2) |
+| 105197 | 92 (2/2) | 100 (2/2) |
+| 105456 | 59 (2/2) | 40 (2/2) |
+| 105715 | 79 (2/2) | 61 (2/2) |
+| 105980 | 258 (2/2) | 72 (2/2) |
+
+**B_Combat05, live075 episode 3**
+
+| Bridge frame | Main decisions (targets) | Candidate decisions (targets) |
+| ---: | --- | --- |
+| 4764 | 320 (1/3, cap) | 320 (1/3, cap) |
+| 5099 | 320 (1/2, cap) | 320 (1/2, cap) |
+| 5435 | 320 (0/2, cap) | 320 (0/2, cap) |
+| 5761 | 320 (1/2, cap) | 320 (1/2, cap) |
+| 6093 | 29 (1/1) | 29 (1/1) |
+| 6427 | 320 (4/5, cap) | 320 (4/5, cap) |
+| 6758 | 46 (2/2) | 46 (2/2) |
+
+**B_Combat10, live076 episode 70**
+
+| Bridge frame | Main decisions (targets) | Candidate decisions (targets) |
+| ---: | --- | --- |
+| 80823 | 54 (3/3) | 54 (3/3) |
+| 81098 | 28 (3/3) | 28 (3/3) |
+| 81372 | 67 (2/2) | 67 (2/2) |
+| 81649 | 52 (2/2) | 52 (2/2) |
+| 81921 | 66 (2/2) | 66 (2/2) |
+| 82208 | 44 (2/2) | 44 (2/2) |
+| 82468 | 52 (2/2) | 52 (2/2) |
+
+#### Full replay
+
+| Run | Asphodel changed actions | Asphodel changed bank mode | Tartarus changed | Fury changed | Opening and other changed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| live075 | 13/3650 | 1 | 0/23873 | 0/6680 | 0/1876 |
+| live076 | 686/4119 | 171 | 0/21631 | 0/6570 | 0/1822 |
+
+Of the 686 live076 action changes, 683 occurred in B_Combat03 and
+three in B_Combat09. In the frozen-pose replay these count the
+downstream consequences of retaining or dropping a route, including
+later movement, aim and button choices. The existing input dispatch
+rules select the duration for each replayed action.
+
+Live075 Asphodel p99 was 23.76 → 17.71 ms. Live076 Asphodel p99 was
+39.95 → 42.50 ms, while total policy and navigator CPU fell from
+9.16 to 8.08 seconds. The 50 ms room-visit target remains unmet in
+live076 B_Combat03 (63.47 → 61.92 ms) and B_Combat07 episode 57
+(78.74 → 56.72 ms). The local `round2-replay-data.md` has median,
+p90, p99, maximum and the share over 50 ms for each map and visit.
+
+#### Verification
+
+- `round2_extract.py` reused the action extracts and streamed the
+  live076 bridge log to recover 8,750 visible observation frames for
+  the B_Combat03 trace. `round2_replay.py … trace` used the run archive.
+  `round2_replay.py … project` ran each visit on main and the candidate.
+  `round2_summarise.py` produced the per-start and per-route tables.
+- `compare_replay.py round2-geometry live075 live076` verified the
+  isolated geometry commit. `compare_replay.py round2-final live075
+  live076` verified the final candidate.
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests`
+  with `HADES_TEST_RUNTIME` pointing at the main runtime passed
+  1,697 tests with 16 skipped. It covers endpoint retention and
+  replanning, timed release during a late observation, and the
+  existing fuse-veto route retirement. `pyflakes scripts agent` and
+  `git diff --check` were clean. Work ran offline at nice 19.
 
 ## Hard rules
 - The user is working on this Mac. Run everything under `nice -n 19`, one heavy process at a time, and stream the large logs line by line (`runtime/logs/live076.jsonl` is 874 MB). Never launch the game, touch saves or install the mod.

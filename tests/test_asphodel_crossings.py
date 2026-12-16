@@ -386,3 +386,36 @@ def test_bank_dash_links_reuse_static_launch_checks(monkeypatch):
     checked = len(seen)
     assert grid._bank_dash_links(cell) == links
     assert len(seen) == checked
+
+
+def test_island_target_drift_keeps_crossing_and_drops_old_strike_waypoint(monkeypatch):
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    crossing = planner.Leg((312.5, 12.5), (12.5, 12.5))
+    route = [planner.Leg((-80, 12.5)), crossing, planner.Leg((412.5, 12.5))]
+    dry_route = [planner.Leg((600, 12.5))]
+    searches = []
+
+    def search(start, target, *args, **kwargs):
+        searches.append(target)
+        yield route if len(searches) == 1 else dry_route
+
+    monkeypatch.setattr(grid, "combat_search", search)
+    start = (-300, 12.5)
+    obs = {"room": {"name": "B_Test", "combat": True},
+           "hero": {"x": start[0], "y": start[1]},
+           "doors": [{"id": 10, "x": 425, "y": 12.5}]}
+    enemy = {"id": 1, "x": 500, "y": 12.5}
+    approach = navigation.CombatApproach()
+    assert approach.move(obs, start, enemy, 150, False, infer_stalls=False, island=True) == 1
+    assert approach._legs[-1] == route[-1]
+
+    enemy["x"] = 650
+    assert approach.move(obs, start, enemy, 150, False, infer_stalls=False, island=True) == 1
+    assert approach._legs[-1] == crossing
+    assert searches == [(500, 12.5)]
+
+    obs["hero"].update(x=crossing.point[0], y=crossing.point[1])
+    assert approach.move(obs, crossing.point, enemy, 150, False, infer_stalls=False) == 1
+    assert searches == [(500, 12.5), (650, 12.5)]
+    assert approach._legs[-1] == dry_route[-1]
