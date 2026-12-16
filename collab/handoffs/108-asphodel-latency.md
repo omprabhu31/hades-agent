@@ -411,6 +411,25 @@ p90, p99, maximum and the share over 50 ms for each map and visit.
   existing fuse-veto route retirement. `pyflakes scripts agent` and
   `git diff --check` were clean. Work ran offline at nice 19.
 
+### Round 3 (lead)
+
+Round 2 review of 23cc2dd: Grok and Antigravity both REQUEST CHANGES on the
+endpoint retention, each with one P2. Antigravity: the crossing could be kept
+after the enemy had returned to the hero's island (B_Combat01 geometry).
+Grok: if the hero was already across with near-side walks still queued, the
+route failed and marked the target as unreachable. The crossing is now kept
+only while mapped lava lies between hero and enemy and none lies between the
+hero and the next waypoint. One test per case; both fail on 23cc2dd.
+
+Replays against main: live075 13 and live076 686 changed Asphodel decisions,
+Tartarus and Fury 0, and no decision differs from round 2. All 45 warm
+projections are unchanged from round 2 (B_Combat03 31 of 31, 9 starts slower
+and 16 faster than main). Asphodel decision CPU p99, one run each and noisy:
+live075 23.8 to 18.0 ms, live076 40.0 to 44.5 ms.
+
+Open: Antigravity's P3 (an unrelated zone change still drops a kept crossing,
+as on main) is left as is.
+
 ## Hard rules
 - The user is working on this Mac. Run everything under `nice -n 19`, one heavy process at a time, and stream the large logs line by line (`runtime/logs/live076.jsonl` is 874 MB). Never launch the game, touch saves or install the mod.
 - Visible information only (AGENTS.md rule 5): the policy reads obs, never `info`. Hidden fields are for measurement only.
