@@ -46,3 +46,10 @@ May edit: `agent/policy/`, new tests in `tests/`, this handoff's Report. Must no
 
 - Round 2 deferred the spawner twice from each of 72400 and 78000, with and without the added bite cue. It still failed to cross from those poses within 1,800 decisions. At 72400 without the added cue, the closest distance improved from 913 to 724 units versus round 1. The frozen poses compare behaviour only and cannot establish survival or clear rates. The game was left alone.
 - Tests cover the bite response and route resumption, cooldown after search exhaustion, a second spawner, repeated progress at the same pose, and same-bank combat. Targeted pytest for the heuristic, navigator, Unstick, combat approach, narrow bank, still-stall and spawner tests returned 452 passed and 2 skipped. Pyflakes on `agent scripts` and `git diff --check` passed. Python checks ran through `nice -n 19 /opt/miniconda3/bin/conda run -n hades`.
+
+### Lead follow-up after the Claude review of 3229100
+- Stall limit 640 -> 400 decisions. The reviewer found both simulated crossings still finish (599 and 342 decisions in total; longest gap without progress 364), and the live080 trace then releases. The pause after a timeout is 150 decisions (48 after a spent search); 150 is a judgement, not measured.
+- The defensive swing now answers any enemy in reach that is winding up or has just fired, not only Swarmers. Test added with a bomber.
+- The same fault showed up live in a second room: live081, B_Combat07, depth 17, from frame about 12893. The hero paced the south bank for about 35 s, reached the spawner by frame 13877, took its armour to 52%, was pushed back across the lava and had not returned by frame 15188; HP went from 97 to 8, then one Death Defiance.
+- Replay of that fight to frame 15150 (522 joined decisions, recorded movement fed back, so it compares decisions and not outcomes): main never holds the spawner as its goal; this branch holds it on all 522. Attacks 22 on main, 12 here; dashes 20 and casts 6 on both; idle 30 and 43.
+- Targeted tests: 353 passed, 2 skipped; pyflakes clean. Not yet re-reviewed, not run live.

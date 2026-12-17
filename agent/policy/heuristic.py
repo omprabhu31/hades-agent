@@ -545,8 +545,11 @@ def _away(aim: int) -> int:
 _SPAWNER_PRIORITY = {"LightSpawner": 2}
 _ISLAND_SPAWNERS = {"LightSpawner", "FlurrySpawner"}
 # A live080 bank pose took 599 decisions to reach a swing in offline play.
-_SPAWNER_STALL_DECISIONS = 640
+_SPAWNER_STALL_DECISIONS = 400
 _SPAWNER_RETRY_DECISIONS = 48
+# After a timeout the search still has budget, so a short pause would go
+# straight back to the same crossing.
+_SPAWNER_TIMEOUT_RETRY_DECISIONS = 150
 _SPAWNER_DEFENCE_INTERVAL = 12
 
 
@@ -1512,10 +1515,11 @@ class HeuristicPolicy:
                 self._spawner_progress_at = self._decision_index
                 self._spawner_progress_poses.append(position)
                 self._spawner_best_distance = min(self._spawner_best_distance, distance)
-        if (self._decision_index - self._spawner_progress_at >= _SPAWNER_STALL_DECISIONS
-                or (self._following_approach and approach.no_route
-                    and approach.island_searches_spent(key[1:]))):
-            self._spawner_deferred[key] = self._decision_index + _SPAWNER_RETRY_DECISIONS
+        spent = (self._following_approach and approach.no_route
+                 and approach.island_searches_spent(key[1:]))
+        if spent or self._decision_index - self._spawner_progress_at >= _SPAWNER_STALL_DECISIONS:
+            self._spawner_deferred[key] = self._decision_index + (
+                _SPAWNER_RETRY_DECISIONS if spent else _SPAWNER_TIMEOUT_RETRY_DECISIONS)
             self._spawner_pursuit = None
             self._island_progress_visit = None
             approach.interrupt()
@@ -5182,13 +5186,11 @@ class HeuristicPolicy:
                 or any(zone.clearance(position, position) < 1
                        for zone in (*self._lava_ranged, *self._wave_lanes))):
             return None
-        spawner_name = self._spawner_pursuit[2].removesuffix("Elite")
-        summon_prefix = "Swarmer" if spawner_name == "LightSpawner" else "ShadeNaked"
         for row in targets:
             enemy = row[3]
             if row[0] > self.config.attack_range:
                 break
-            if (not (enemy.get("name") or "").startswith(summon_prefix) or enemy.get("invulnerable")
+            if ((enemy.get("id"), enemy.get("name")) == self._spawner_pursuit[1:] or enemy.get("invulnerable")
                     or enemy.get("los") is False or not self._adjacent_attack_clear(obs, position, row)):
                 continue
             fired_ago = enemy.get("firedAgo")

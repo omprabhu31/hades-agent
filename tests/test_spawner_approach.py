@@ -162,7 +162,21 @@ def test_gives_up_after_a_bounded_stall_even_with_search_left(bank, monkeypatch)
         assert policy._spawner_pursuit is not None
     policy.act(obs)
     assert policy._spawner_pursuit is None
-    assert policy._spawner_deferred
+    (until,) = policy._spawner_deferred.values()
+    assert until - policy._decision_index == heuristic._SPAWNER_TIMEOUT_RETRY_DECISIONS
+
+
+def test_a_bomber_beside_the_hero_also_gets_a_swing(bank):
+    obs, _ = bank
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.configure_bank_pulses(bank_pulse_reach(1))
+    policy.act(obs)
+    pursuit = policy._spawner_pursuit
+    hero = obs["hero"]
+    obs["enemies"][1].update(name="BloodlessNaked", x=hero["x"] + 100, y=hero["y"], firedAgo=0.2)
+    _, button, aim = policy.act(obs)
+    assert (button, aim) == (ATTACK, 0)
+    assert policy._spawner_pursuit == pursuit
 
 
 def test_same_bank_spawner_does_not_change_normal_combat(bank, monkeypatch):
