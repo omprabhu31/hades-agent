@@ -114,6 +114,9 @@ TALK_STALL_DISTANCE = 10.0
 # Map coordinates.
 STORY_LEDGES = {"B_Story01": ((8969.0, 9584.0), (8685.0, 9442.0), (8912.5, 9687.5))}
 STORY_LEDGE_TRIES = 3
+STORY_LEDGE_HOP_S = 0.75  # press, dash and settle
+STORY_LEDGE_APPROACH = 80.0  # the straight walk to the takeoff starts this near the route's end
+STORY_LEDGE_REACH = 40.0  # dash only from this near the takeoff: there is lava beside the stairs
 
 
 def in_kitchen(x, y):
@@ -1156,6 +1159,7 @@ class Macro:
 
         def blocked(current):
             return (self._geometry_visit(current) != visit or bool(current.get("screens"))
+                    or current.get("screen") not in (None, "InGameUI") or None in self._obs_xy(current)
                     or (current.get("room") or {}).get("combat") or (current.get("hero") or {}).get("dead"))
 
         takeoff, landing = (planner.transform(point, mirror) for point in (ledge[:2] if inside else ledge[1::-1]))
@@ -1167,13 +1171,19 @@ class Macro:
             if across(obs):
                 return True
             left = deadline - time.monotonic()
-            if left <= 0 or blocked(obs):
+            if left <= STORY_LEDGE_HOP_S or blocked(obs):
                 return False
             self._walk_geometry(*start, 40, time.monotonic() + left, until=blocked, retry=True)
-            self.walk_to(*takeoff, radius=25, timeout=min(2.0, max(0.0, deadline - time.monotonic())),
-                         until=blocked)
-            if blocked(self.obs()) or self._past_walk_stop() or time.monotonic() >= deadline:
+            if math.dist(self.hero_xy(), start) <= STORY_LEDGE_APPROACH:
+                # No sidestep: at the wall it would slide him off the takeoff.
+                self.walk_to(*takeoff, radius=25, timeout=min(2.0, max(0.0, deadline - time.monotonic())),
+                             until=blocked, sidestep=False)
+            obs = self.obs()
+            if (blocked(obs) or self._past_walk_stop()
+                    or deadline - time.monotonic() < STORY_LEDGE_HOP_S):
                 return False
+            if math.dist(self._obs_xy(obs), takeoff) > STORY_LEDGE_REACH:
+                continue
             self._ensure_safe()
             try:
                 self.c.apply(Action(movement=movement))

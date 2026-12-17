@@ -123,8 +123,9 @@ def ledge_macro(monkeypatch):
                          "hero": {"x": state["xy"][0], "y": state["xy"][1]},
                          "doors": [{"id": 522112, "x": 7151.5, "y": 9699.9, "lit": True}]}
     macro._ensure_safe = lambda: None
-    macro.walk_to = walk
-    macro._walk_geometry = walk
+    state["walk"] = walk
+    macro.walk_to = lambda *args, **kwargs: state["walk"](*args, **kwargs)
+    macro._walk_geometry = lambda *args, **kwargs: state["walk"](*args, **kwargs)
     monkeypatch.setattr(driver, "_wait", sleep)
     monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
     return macro, state
@@ -161,3 +162,23 @@ def test_no_hop_with_a_screen_open_or_in_another_room(ledge_macro):
     state.update(screens=[], room="A_Story01")
     assert macro.cross_story_ledge(*EURYDICE)
     assert state["dashes"] == []
+
+
+@pytest.mark.parametrize("stop", [(9300.0, 10200.0), (8912.5, 9687.5)], ids=["on-the-way", "below-the-takeoff"])
+def test_no_dash_when_the_walk_falls_short_of_the_takeoff(ledge_macro, stop):
+    """There is lava beside the stairs, so a dash from anywhere else is unsafe."""
+    macro, state = ledge_macro
+
+    def short(*args, **kwargs):
+        state["xy"] = stop
+        return False
+
+    state["walk"] = short
+    assert not macro.cross_story_ledge(*EURYDICE)
+    assert state["dashes"] == []
+
+
+def test_no_hop_without_time_for_it(ledge_macro):
+    macro, state = ledge_macro
+    assert not macro.cross_story_ledge(*EURYDICE, timeout=0.5)
+    assert state["dashes"] == [] and state["xy"] == (9619.0, 11223.0)
