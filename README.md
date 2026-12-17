@@ -32,9 +32,11 @@ Hand-written policy, normal game speed, Heat 0, no God Mode, one batch of 100 mi
 |---|---|---|---|---|
 | 92 | 84 (91%) | 6 | 3 of 6 (Megaera 2 of 2, Alecto 1 of 3, Tisiphone 0 of 1) | depth 20 (Asphodel mini-boss) |
 
-From the second attempt on, the agent played with far more permanent upgrades than before: its Mirror of Night buyer had been stopping early and had left 7,413 Darkness unspent. Earlier sessions are therefore not a fair comparison. The two remaining rooms were stalls, both cleared on a retry: standing still in a notch beside a spike plate (a fix is merged, not yet tried live), and spending 11 minutes killing what an enemy spawner sent across the lava instead of the spawner (being fixed).
+From the second attempt on, the agent played with far more permanent upgrades than before: its Mirror of Night buyer had been stopping early and had left 7,413 Darkness unspent. Earlier sessions are therefore not a fair comparison. The two remaining rooms were stalls, both cleared on a retry: standing still in a notch beside a spike plate (a fix is merged, not yet tried live), and spending 11 minutes killing what an enemy spawner sent across the lava instead of the spawner (fixed, see below).
 
-Merged since, checked offline and not yet tried live: buying some permanent upgrades from the House Contractor, a better answer to Alecto's saw, dodging Asphodel bombs and the elite Witches' bolts, and attacking more of the time. A full three-hit sword combo is built but switched off until it has been compared live.
+A shorter batch followed (40 rooms, 37 cleared, 2 deaths) with a better answer to Alecto's saw, dodges for Asphodel bombs and the elite Witches' bolts, and more attacking. Alecto lost both fights, which is too few to call her solved. The batch was stopped early because watching it showed why Asphodel goes badly: on any route across lava the agent moved in tiny taps meant for the last step before the edge, at about a tenth of walking speed. It now walks normally and taps only near the edge, and it heads for an enemy spawner across the lava instead of fighting what the spawner sends. In simulations from 15 recorded positions, 11 reach an enemy faster than before or for the first time, and none is worse. The first live run is in progress.
+
+A full three-hit sword combo is built but switched off; replays suggest it would add only about 3% damage as it stands.
 
 ### Earlier on 17 December 2026 (two batches)
 

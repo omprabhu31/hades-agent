@@ -1,5 +1,5 @@
 # 123: Walk at full speed in Asphodel unless the lava edge is close
-Status: IN REVIEW
+Status: DONE (merged; live check in live082)
 Owner: Claude (lead; Codex ran out of usage before starting)
 ## Goal
 In Asphodel the hero moves at normal walking speed wherever a normal step is safe, and uses short bank pulses only for the last stretch before lava.
