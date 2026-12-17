@@ -168,6 +168,45 @@ def test_gives_up_after_a_bounded_stall_even_with_search_left(bank, monkeypatch)
     assert until - policy._decision_index == heuristic._SPAWNER_TIMEOUT_RETRY_DECISIONS
 
 
+def test_pacing_new_ground_without_getting_nearer_ends_the_pursuit(bank, monkeypatch):
+    obs, _ = bank
+    policy = HeuristicPolicy(infer_stalls=False)
+    monkeypatch.setattr(heuristic, "_SPAWNER_NO_NEARER_DECISIONS", 6)
+    monkeypatch.setattr(policy._combat_approach, "route_progress",
+                        lambda position, enemy=None: navigation.COMBAT_GUARD_STEP if enemy else None)
+    policy.act(obs)
+    for _ in range(5):
+        obs["hero"]["x"] += 60  # along the bank, away from the spawner
+        policy.act(obs)
+        assert policy._spawner_pursuit is not None
+        assert policy._spawner_progress_at == policy._decision_index
+    obs["hero"]["x"] += 60
+    policy.act(obs)
+    assert policy._spawner_pursuit is None
+
+
+def test_a_given_up_spawner_is_not_the_target_and_keeps_the_narrow_pulse(bank, monkeypatch):
+    obs, _ = bank
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.configure_bank_pulses(bank_pulse_reach(1))
+    policy.act(obs)
+    policy.act(obs)
+    spawner = policy._spawner_pursuit[1]
+    policy._island_stuck_decisions = 300
+    policy.bank_pulse_guard = 30
+    policy._spawner_nearer_at = -10_000
+    asked = []
+    move = navigation.CombatApproach.move
+    # On the class: the narrow-bank recovery replaces the approach object.
+    monkeypatch.setattr(navigation.CombatApproach, "move", lambda self, o, p, enemy, *a, **k: (
+        asked.append(enemy["id"]) or move(self, o, p, enemy, *a, **k)))
+    for _ in range(5):
+        policy.act(obs)
+    assert policy._spawner_pursuit is None
+    assert asked and spawner not in asked
+    assert policy.bank_pulse_guard == 30
+
+
 def test_a_bomber_beside_the_hero_also_gets_a_swing(bank):
     obs, _ = bank
     policy = HeuristicPolicy(infer_stalls=False)

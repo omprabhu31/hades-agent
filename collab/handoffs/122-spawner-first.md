@@ -53,3 +53,8 @@ May edit: `agent/policy/`, new tests in `tests/`, this handoff's Report. Must no
 - The same fault showed up live in a second room: live081, B_Combat07, depth 17, from frame about 12893. The hero paced the south bank for about 35 s, reached the spawner by frame 13877, took its armour to 52%, was pushed back across the lava and had not returned by frame 15188; HP went from 97 to 8, then one Death Defiance.
 - Replay of that fight to frame 15150 (522 joined decisions, recorded movement fed back, so it compares decisions and not outcomes): main never holds the spawner as its goal; this branch holds it on all 522. Attacks 22 on main, 12 here; dashes 20 and casts 6 on both; idle 30 and 43.
 - Targeted tests: 353 passed, 2 skipped; pyflakes clean. Not yet re-reviewed, not run live.
+
+### Lead follow-up after the Grok review of 3229100 (request changes, both findings taken)
+- Pacing new ground still counted as progress. Pursuit now also ends after 800 decisions without getting 105 units nearer. On the recorded hover it releases at frame 75658, through the 400-decision limit (3229100 never released there); the 800 limit is covered by a test only.
+- After giving up, the hero still walked at the same spawner, because the normal kill order ranks it first, and the narrow-bank counter and pulse were wiped. A spawner on its pause is now left out of target choice unless it is the only enemy, and the bank state is kept. Both tested.
+- Simulated crossings unchanged by this (same times as in handoff 123). 521 targeted tests passed, 13 skipped. Not re-reviewed.
