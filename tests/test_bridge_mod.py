@@ -1495,6 +1495,31 @@ def test_trial_door_reads_drawn_gods_from_encounter(lua):
     assert "gods" not in doors[21]
 
 
+def test_door_mark_is_the_drawn_preview_icon(lua):
+    lua.execute("""
+      for i = 20, 24 do locs[i] = { X = i, Y = 5 } end
+      local function room(t) t.ChosenRewardType = "Boon"; return t end
+      OfferedExitDoors = {
+        [20] = { Room = room({ RewardPreviewIcon = "RoomElitePreview2" }), ReadyToUse = true },
+        [21] = { Room = room({ RewardPreviewIcon = "RoomElitePreview2" }) },
+        [22] = { Room = room({}), ReadyToUse = true },
+        [23] = { Room = room({ Encounter = { RewardPreviewIcon = "RoomElitePreview3" },
+          RewardPreviewIcon = "RoomElitePreview2" }), ReadyToUse = true },
+        [24] = { Room = room({ RewardOverrides = { RewardPreviewIcon = "RoomElitePreview" },
+          Encounter = { RewardPreviewIcon = "RoomElitePreview3" } }), ReadyToUse = true } }
+    """)
+    doors = rows_by_id(lua.eval("AgentBridge.Snapshot()")[0].doors)
+    assert doors[20]["mark"] == "RoomElitePreview2"
+    assert "mark" not in doors[21]  # not lit yet, so nothing is drawn
+    assert "mark" not in doors[22]
+    assert doors[23]["mark"] == "RoomElitePreview3"
+    assert doors[24]["mark"] == "RoomElitePreview"
+
+    lua.execute('HasHeroTraitValue = function(name) return name == "HiddenRoomReward" end')
+    doors = rows_by_id(lua.eval("AgentBridge.Snapshot()")[0].doors)
+    assert doors[20]["reward"] == "Hidden" and "mark" not in doors[20]
+
+
 def test_status_and_fountains_follow_presentation(lua):
     lua.execute("""
       CurrentRun.Hero.OnLava = true

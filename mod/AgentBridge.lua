@@ -573,6 +573,12 @@ function Sections.doors(obs, info, run)
           local enc = room.Encounter or {}
           if room.ChosenRewardType == "Devotion" then d.gods = { enc.LootAName, enc.LootBName } end
         end
+        -- The small icon beside the reward, e.g. a mini-boss skull. Same order and
+        -- condition as CreateDoorPreviewIcon (RoomPresentation.lua:1651, 1677).
+        if HasHeroTraitValue == nil or not HasHeroTraitValue("HiddenRoomReward") then
+          d.mark = (room.RewardOverrides or {}).RewardPreviewIcon or (room.Encounter or {}).RewardPreviewIcon
+            or room.RewardPreviewIcon
+        end
         -- The reroll prompt is drawn only when rerolls remain (UIScripts.lua:2039).
         d.reroll = door.CanBeRerolled == true and (run.NumRerolls or 0) > 0
       end

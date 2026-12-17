@@ -198,7 +198,31 @@ def ware_order(ware: dict, hero: dict | None = None) -> int:
     return 2 if kind in _RUN_UPGRADES else 3
 
 
+# The icon the game draws beside the reward of a mini-boss room.
+MINIBOSS_MARK = "RoomElitePreview2"
+
+
+def _miniboss_penalty(door: dict, obs: dict) -> int:
+    """How much less a door is worth because its drawn mark announces a mini-boss.
+
+    From 12 to 17 December 2026 a mini-boss room cost about 20 HP more than an
+    ordinary room in Tartarus and about 30 more in Asphodel (few visits there).
+    Its reward is better, so a healthy hero still takes it in Tartarus.
+    """
+    if door.get("mark") != MINIBOSS_MARK:
+        return 0
+    hp = _hp_fraction(obs.get("hero") or {})
+    if hp is not None and hp <= 0.5:
+        return 45
+    return 20 if (obs.get("room") or {}).get("biome") == "Asphodel" else 0
+
+
 def door_score(door: dict, obs: dict) -> int:
+    """The reward's worth now, less the risk of a marked mini-boss room."""
+    return _reward_score(door, obs) - _miniboss_penalty(door, obs)
+
+
+def _reward_score(door: dict, obs: dict) -> int:
     reward = door.get("reward")
     reward = _RUN_PROGRESS_REWARDS.get(reward, reward)
     base = DOOR_PRIORITY.get(reward, 0)
