@@ -2151,6 +2151,27 @@ def test_released_witch_bolt_allows_approach_outside_the_lane():
     assert policy.ranged_guard_only
 
 
+def test_elite_witch_guards_a_late_bolt_until_it_passes():
+    obs = scene((750, 0))
+    witch = obs["enemies"][0]
+    witch.update(id=1, name="LightRangedElite", angle=180, firedAgo=0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+
+    obs["elapsed_frames"] = 2
+    for tick in range(1, 12):
+        witch["firedAgo"] = tick / 10
+        action = policy.act(obs)
+    # This bolt still threatens the hero after the old 0.7 s guard.
+    assert tuple(action[:2]) in ((3, IDLE), (7, IDLE))
+
+    for tick in range(12, 17):
+        witch["firedAgo"] = tick / 10
+        action = policy.act(obs)
+    # The hero can approach once the bolt has passed.
+    assert tuple(action[:2]) == (1, IDLE)
+
+
 def test_unstick_keeps_a_checked_approach_during_a_witch_volley():
     obs = scene((500, -40))
     witch = obs["enemies"][0]
