@@ -110,6 +110,7 @@ _CLUSTER_WINDUP_TIME = 0.5
 _CLUSTER_MAX_SOURCE_STEP = 30.0
 _CLUSTER_SETTLE_TIME = 0.4  # the 0.5 s cluster wind-up is stationary
 _CLUSTER_CLEARANCE = 280.0
+_ASPHODEL_CLUSTER_CLEARANCE = 425.0  # 3 bombs fly ~144 outward (Speed 1200, Gravity 10000), DamageRadius 280
 _CLUSTER_Y_SCALE = 0.58
 _WITCH_SPREAD = math.tan(math.radians(20))
 _WITCH_CHARGE_CLEARANCE = 105.0
@@ -124,6 +125,7 @@ _LAVA_CLEARANCE = 150.0  # also used by walkgraph for visible lava tile centres
 _RANGED_WALK_STRIDE = 54.0  # nominal movement; guard the full pulse separately
 _FUSE_REPOSITION_PULSES = 7
 _CLUSTER_WINDOW = 1.3
+_ASPHODEL_CLUSTER_WINDOW = 0.95  # StartDelay 0.2 + ~0.17 flight + 0.15 stagger + 0.3 fuse
 _LOB_CHARGE = "Enemy_BloodlessGrenadierAttack_Charge"
 _LOB_CHARGE_MEMORY = 1.0
 _LOB_APPROACH_RANGE = 600.0  # close under the charge and save the dash for release
@@ -142,6 +144,16 @@ _DIVE_RELEASE = 0.32
 _DIVE_RADIUS = 380.0  # 340 plus hero clearance; widen Y during the tracking charge
 _DEATH_LOB_RADIUS = 240.0
 _DEATH_LOB_WINDOW = 0.95  # 0.05 delay + 2 * 1300 / 3500 flight, padded for sampling
+_DEATH_DROP_RADIUS = 310.0  # BloodlessGrenadierDrop DamageRadius 280 + clearance
+_DEATH_DROP_WINDOW = 0.85  # StartDelay 0.15 + short drop + 0.3 fuse, padded
+_PITCHER_UNITS = {"BloodlessPitcher", "BloodlessPitcherElite", "BloodlessPitcherSuperElite"}
+_PITCHER_CHARGE = "Enemy_BloodlessPitcherAttack_Charge"
+_PITCHER_CHARGE_AGE = 0.20  # dodge late in the ~0.46 s charge before release aim snaps
+_PITCHER_CHARGE_CLEARANCE = 95.0
+_PITCHER_LANE_WIDTH = 65.0  # covers straight BloodlessPitch and curving BloodlessPitchCurve
+_PITCHER_RANGE = 1400.0
+_PITCHER_FLIGHT = 0.90  # recorded hits land within 0.01-0.84 s after release
+_PITCHER_RECENT_FIRE = 0.35
 _SPREAD_CHARGE = "EnemyWretchCasterAttackCharge_SpreadShot"
 _SPREAD_CHARGE_TIMES = {"SpreadShotUnit": 0.25, "SpreadShotUnitElite": 0.5}
 _SPREAD_BARREL = 70.0
@@ -1207,12 +1219,16 @@ class HeuristicPolicy:
         self._witch_ages: dict[tuple, float] = {}
         self._witch_bolts: dict[tuple, list[_TimedRangedZone]] = {}
         self._cluster_launches: dict[tuple, tuple[float, float]] = {}
-        self._bomber_samples: dict[tuple, tuple[float, tuple[float, float], float]] = {}
+        self._bomber_samples: dict[tuple, tuple] = {}
         self._bomber_ranges: dict[tuple, list[tuple[float, float]]] = {}
         self._lob_pose_elapsed: dict[tuple, float] = {}
+        self._hero_trail: deque[tuple[float, tuple[float, float]]] = deque(maxlen=16)
         self._dive_charges: dict[tuple, tuple[float, float]] = {}
         self._death_lob_sources: dict = {}
         self._asphodel_blasts: list[tuple[_RangedZone, float]] = []
+        self._death_bomb_dash_until = 0.0
+        self._pitcher_samples: dict[tuple, tuple[float, tuple[float, float], float | None]] = {}
+        self._pitcher_shots: list[tuple[tuple[float, float], float, float, tuple]] = []
         self._spread_charges: dict[tuple, tuple[float, float, tuple[float, float], float]] = {}
         self._spread_ages: dict = {}
         self._spread_shots: list[tuple[tuple[float, float], float, float]] = []
@@ -1291,6 +1307,9 @@ class HeuristicPolicy:
             self._dive_charges.clear()
             self._death_lob_sources.clear()
             self._asphodel_blasts.clear()
+            self._death_bomb_dash_until = 0.0
+            self._pitcher_samples.clear()
+            self._pitcher_shots.clear()
             self._spread_charges.clear()
             self._spread_ages.clear()
             self._spread_shots.clear()
@@ -1298,6 +1317,7 @@ class HeuristicPolicy:
             self._wave_shots.clear()
             self._wave_commitment = None
             self._lob_pose_elapsed.clear()
+            self._hero_trail.clear()
             self._bomber_samples.clear()
             self._bomber_ranges.clear()
             self._cluster_launches.clear()
@@ -2997,7 +3017,9 @@ class HeuristicPolicy:
         threats = []
         late_dive = False
         dive_charges, lob_sources, spread_charges, spread_ages = {}, {}, {}, {}
+        pitcher_samples = {}
         now = self._game_now
+        asphodel = (self._frame_room[0] or "").startswith("B_")
         if position is None:
             return threats, late_dive
 
@@ -3012,7 +3034,7 @@ class HeuristicPolicy:
             if name in _DIVE_UNITS:
                 health = enemy.get("hpFrac")
                 if ident is not None and health is not None and health <= 0.25:
-                    lob_sources[ident] = origin
+                    lob_sources[ident] = (origin, _DEATH_LOB_RADIUS, _DEATH_LOB_WINDOW, False)
                 charge = self._dive_charges.get(key)
                 if pose.get("name") == _DIVE_CHARGE:
                     charge = now, pose.get("ago") or 0
@@ -3036,6 +3058,36 @@ class HeuristicPolicy:
                         late_dive |= age >= 0.55 and blast.clearance(position, position) < 1
                     else:
                         self._asphodel_blasts.append((blast, now + _DIVE_RELEASE - fired))
+            elif asphodel and name in _BOMBERS:
+                health = enemy.get("hpFrac")
+                if ident is not None and enemy.get("armorFrac") is None and health is not None and health <= 0.70:
+                    lob_sources[ident] = (origin, _DEATH_DROP_RADIUS, _DEATH_DROP_WINDOW, True)
+            elif asphodel and name in _PITCHER_UNITS:
+                health = enemy.get("hpFrac")
+                if ident is not None and enemy.get("armorFrac") is None and health is not None and health <= 0.70:
+                    lob_sources[ident] = (origin, _DEATH_LOB_RADIUS, _DEATH_LOB_WINDOW, True)
+                if pose.get("name") == _PITCHER_CHARGE and row[0] <= _PITCHER_RANGE:
+                    age = pose.get("ago") or 0.0
+                    if age >= _PITCHER_CHARGE_AGE or (row[0] <= 400.0 and age >= 0.12):
+                        axis = _bearing(row, 0.0) + math.pi
+                        zone = _RangedZone(origin, _PITCHER_CHARGE_CLEARANCE,
+                                           ((math.sin(axis), math.cos(axis)),), forward_reach=_PITCHER_RANGE)
+                        threats.append(zone)
+                        if row[0] <= 300.0 and age >= 0.25 and zone.clearance(position, position) < 1:
+                            late_dive = True
+                prev = self._pitcher_samples.get(key)
+                old_age = prev[2] if prev is not None else None
+                dt = now - prev[0] if prev is not None else _DECISION_GAME_SECONDS
+                pitcher_samples[key] = (now, origin, fired)
+                if (fired is not None and fired <= max(_PITCHER_RECENT_FIRE, dt + _FRAME_SECONDS)
+                        and (old_age is None or fired < old_age
+                             or (dt > 0.35 and fired < dt - 0.10 and fired + 0.08 < old_age + dt))):
+                    launch = now - fired
+                    axis = (math.radians(enemy["angle"]) if enemy.get("angle") is not None
+                            else _bearing(row, 0.0) + math.pi)
+                    if not any(shot[3] == key and abs(shot[2] - launch) <= _ASPHODEL_CUE_GRACE
+                               for shot in self._pitcher_shots):
+                        self._pitcher_shots.append((origin, axis, launch, key))
             elif name in _SPREAD_CHARGE_TIMES:
                 # The Spreader locks its heading during the drawn charge.
                 # Retain this sample over a cue gap and track each visible
@@ -3058,17 +3110,34 @@ class HeuristicPolicy:
 
         if "enemies" in obs:
             present = {enemy.get("id") for enemy in obs.get("enemies", [])}
-            for key, origin in self._death_lob_sources.items():
+            for key, (origin, radius, window, dash_on_spawn) in self._death_lob_sources.items():
                 if key not in present:
                     # The bridge drops the defeated unit before exporting a
                     # projectile. Its near-empty bar and disappearance are
-                    # the observable proxy for the vertical death lob.
-                    blast = _RangedZone(origin, _DEATH_LOB_RADIUS, y_scale=0.68)
-                    self._asphodel_blasts.append((blast, now + _DEATH_LOB_WINDOW))
+                    # the observable proxy for the vertical death drop/lob.
+                    blast = _RangedZone(origin, radius, y_scale=0.68)
+                    self._asphodel_blasts.append((blast, now + window))
+                    if dash_on_spawn and blast.clearance(position, position) < 1:
+                        self._death_bomb_dash_until = max(self._death_bomb_dash_until, now + 0.25)
         self._dive_charges, self._death_lob_sources = dive_charges, lob_sources
         self._spread_charges, self._spread_ages = spread_charges, spread_ages
+        self._pitcher_samples = pitcher_samples
         self._asphodel_blasts = [(blast, end) for blast, end in self._asphodel_blasts if now < end]
         threats.extend(blast for blast, _ in self._asphodel_blasts)
+        if now <= self._death_bomb_dash_until:
+            if any(blast.clearance(position, position) < 0.75
+                   or (self._decision_seconds > 0.15 and blast.clearance(position, position) < 1)
+                   for blast, _ in self._asphodel_blasts):
+                late_dive = True
+        self._pitcher_shots = [(origin, axis, launch, key)
+                               for origin, axis, launch, key in self._pitcher_shots
+                               if now - launch <= _PITCHER_FLIGHT]
+        for origin, axis, launch, _ in self._pitcher_shots:
+            zone = _RangedZone(origin, _PITCHER_LANE_WIDTH, ((math.sin(axis), math.cos(axis)),),
+                               forward_reach=_PITCHER_RANGE)
+            threats.append(zone)
+            if now - launch <= 0.25 and math.dist(origin, position) <= 600.0 and zone.clearance(position, position) < 1:
+                late_dive = True
         self._spread_shots = [(origin, axis, launch) for origin, axis, launch in self._spread_shots
                               if now - launch <= _SPREAD_RANGE / _SPREAD_SPEED]
         for origin, axis, launch in self._spread_shots:
@@ -3248,8 +3317,27 @@ class HeuristicPolicy:
         return (abs(lateral) <= reach + zone.margin
                 and zone.near - reach - zone.margin <= along <= zone.forward_reach + reach + zone.margin)
 
+    def _hero_position_at(self, target_time: float, fallback: tuple[float, float]) -> tuple[float, float]:
+        """Interpolate the recorded hero position at `target_time` in the current room."""
+        trail = self._hero_trail
+        if not trail:
+            return fallback
+        if target_time >= trail[-1][0]:
+            return trail[-1][1]
+        for (t0, p0), (t1, p1) in zip(trail, list(trail)[1:]):
+            if t0 <= target_time <= t1:
+                span = t1 - t0
+                if span <= 1e-6:
+                    return p1
+                frac = (target_time - t0) / span
+                return (p0[0] + frac * (p1[0] - p0[0]), p0[1] + frac * (p1[1] - p0[1]))
+        return trail[0][1]
+
     def _ranged_threats(self, position, facing, targets):
         """Track visible poses and generic fire cues independently of movement."""
+        if position is not None and (not self._hero_trail or self._hero_trail[-1][0] < self._game_now):
+            self._hero_trail.append((self._game_now, position))
+        asphodel = (self._frame_room[0] or "").startswith("B_")
         charges, witch_ages, bolts, clusters, splitters = {}, {}, {}, {}, {}
         bomber_samples, bomber_ranges, lob_poses = {}, {}, {}
         splitter_samples, splitter_anchors = {}, {}
@@ -3298,12 +3386,16 @@ class HeuristicPolicy:
                     charges[key] = charge
                     threats.append(charge.zone)
             elif name in _BOMBERS:
-                previous_age, previous_origin, quiet = self._bomber_samples.get(key, (math.inf, origin, math.inf))
+                prev = self._bomber_samples.get(key)
+                previous_age, previous_origin, quiet = prev[:3] if prev is not None else (math.inf, origin, math.inf)
+                prev_now = (prev[3] if prev is not None and len(prev) >= 4
+                            else self._game_now - _DECISION_GAME_SECONDS)
+                dt = max(0.0, self._game_now - prev_now) if prev is not None else _DECISION_GAME_SECONDS
                 interval = (age - previous_age if math.isfinite(age) and age > previous_age
-                            else _DECISION_GAME_SECONDS)
+                            else (dt if asphodel and prev is not None and dt > 0 else _DECISION_GAME_SECONDS))
                 stationary = math.dist(previous_origin, origin) <= _CLUSTER_MAX_SOURCE_STEP
                 quiet = quiet + interval if stationary else 0.0
-                bomber_samples[key] = age, origin, quiet
+                bomber_samples[key] = age, origin, quiet, self._game_now
                 samples = [(elapsed + interval, gap)
                            for elapsed, gap in self._bomber_ranges.get(key, [])
                            if stationary and elapsed + interval <= _CLUSTER_WINDUP_TIME + 0.15]
@@ -3316,17 +3408,23 @@ class HeuristicPolicy:
                 # Classify each fire onset once, before simulated hero movement
                 # can cross the cluster's selection range in either direction.
                 launch = self._cluster_launches.get(key)
-                if age <= 0.15 and age < previous_age:
-                    lob = pose_elapsed - age <= _LOB_CHARGE_MEMORY
-                    fraction = min(1.0, age / _DECISION_GAME_SECONDS)
+                fresh_fire = (
+                    asphodel and prev is not None and age <= max(0.45, dt + _FRAME_SECONDS)
+                    and (not math.isfinite(previous_age) or age < previous_age
+                         or (dt > 0.35 and age < dt - 0.10 and age + 0.08 < previous_age + dt))
+                ) or (age <= 0.15 and age < previous_age)
+                if fresh_fire:
+                    fraction = min(1.0, age / max(dt if asphodel else _DECISION_GAME_SECONDS, _FRAME_SECONDS))
                     launch_origin = origin
                     launch_hero = position
                     launch_distance = distance
-                    if (position is not None and self._previous_position is not None
-                            and key in self._bomber_samples):
+                    if position is not None and prev is not None:
                         launch_origin = tuple(a + fraction * (b - a) for a, b in zip(origin, previous_origin))
-                        launch_hero = tuple(a + fraction * (b - a)
-                                            for a, b in zip(position, self._previous_position))
+                        if asphodel and age > _DECISION_GAME_SECONDS:
+                            launch_hero = self._hero_position_at(self._game_now - age, position)
+                        elif self._previous_position is not None:
+                            launch_hero = tuple(a + fraction * (b - a)
+                                                for a, b in zip(position, self._previous_position))
                         launch_distance = math.dist(launch_origin, launch_hero)
                     # The nearest sample to selection can be half a decision
                     # away. A release-only observation keeps the usual cap.
@@ -3334,6 +3432,9 @@ class HeuristicPolicy:
                         age < elapsed <= age + _CLUSTER_WINDUP_TIME
                         and gap <= _CLUSTER_SELECTION_RANGE + _RANGED_WALK_STRIDE / 2
                         for elapsed, gap in samples
+                    )
+                    lob = pose_elapsed - age <= _LOB_CHARGE_MEMORY or (
+                        asphodel and dt > 0.25 and not in_range and age <= max(0.45, dt + _FRAME_SECONDS)
                     )
                     if lob and launch_hero is not None:
                         release_dash |= distance <= self.config.attack_range
@@ -3346,9 +3447,11 @@ class HeuristicPolicy:
                     release_dash |= launch is not None
                     samples = []
                 bomber_ranges[key] = [(0.0, distance), *samples]
-                if launch is not None and age <= _CLUSTER_WINDOW:
+                cluster_window = _ASPHODEL_CLUSTER_WINDOW if asphodel else _CLUSTER_WINDOW
+                cluster_clearance = _ASPHODEL_CLUSTER_CLEARANCE if asphodel else _CLUSTER_CLEARANCE
+                if launch is not None and age <= cluster_window:
                     clusters[key] = launch
-                    threats.append(_RangedZone(launch, _CLUSTER_CLEARANCE, y_scale=_CLUSTER_Y_SCALE))
+                    threats.append(_RangedZone(launch, cluster_clearance, y_scale=_CLUSTER_Y_SCALE))
             elif name == _DOOMSTONE and distance <= _SPLITTER_REACH and enemy.get("angle") is not None:
                 axis = math.radians(enemy["angle"])
                 previous_age, previous_origin = self._splitter_samples.get(key, (math.inf, origin))
@@ -3395,7 +3498,15 @@ class HeuristicPolicy:
         self._lob_pose_elapsed = lob_poses
         # When the same attacker moves on to a cluster, give its fresh
         # cluster cue priority over its older inferred lob centre.
-        threats.extend(zone for key, zone, _ in self._lob_zones if key not in clusters)
+        for key, zone, expires in self._lob_zones:
+            if key in clusters:
+                continue
+            threats.append(zone)
+            if (asphodel and position is not None and zone.clearance(position, position) < 1
+                    and (self._decision_seconds > 0.15
+                         or (expires - self._game_now <= _LOB_WINDOW - 0.30
+                             and zone.clearance(position, position) < 0.75))):
+                release_dash = True
         beams = {}
         for row in targets:
             enemy = row[3]
@@ -3482,8 +3593,8 @@ class HeuristicPolicy:
             if self._walk_cue and self._walk_cue[0] == "ranged":
                 self._walk_cue = None
             return None
-        guarded_escape = bool(self._asphodel_zones)
         room = obs.get("room") or {}
+        guarded_escape = bool(self._asphodel_zones) or ((room.get("name") or "").startswith("B_") and bool(threats))
         # The preferred-action pass uses the same stall evidence as the
         # first pass. Recording it again can blacklist the previous cue's walk.
         if preferred is None and not reflex and not retry_failed:
@@ -3617,7 +3728,8 @@ class HeuristicPolicy:
                 if ((view is not None and not view.landing_clear(near, far))
                         or not _beam_step_clear(near, far, zones, [])
                         or not planner.RoomGrid.zones_clear(position, far, escape_zones, escape=True, tight=True)
-                        or any(zone.clearance(near, far) < 1 for zone in threats)):
+                        or any(zone.clearance(near, far) < 1 for zone, gap in zip(threats, initial)
+                               if gap >= 1 or zone.normals)):
                     return None
             if (not terrain_clear(move, dash_reach)
                     or (self._lava_view is not None
