@@ -25,6 +25,8 @@ class Clock:
 
 
 class SpeedBridge:
+    latest_obs = SimpleNamespace(t=0.0, frame=0, data={"obs": {"hero": {}, "screen": "InGameUI"}})
+
     def __init__(self, slow_timeout=False, restore_timeout=False):
         self.speeds = []
         self.slow_timeout = slow_timeout
@@ -127,6 +129,23 @@ def test_focus_lost_during_the_resync_leaves_nothing_held(rig, monkeypatch):
     downs = [code for kind, code in backend.events if kind == "key_down"]
     assert len(downs) == 2
     assert sorted(code for kind, code in backend.events if kind == "key_up") == sorted(downs)
+
+
+@pytest.mark.parametrize("menu", [{"screens": ["Dialog"]}, {"boonMenu": {}}, {"screen": "PauseScreen"}, None],
+                         ids=["dialogue", "boons", "paused", "unknown"])
+def test_no_movement_press_with_a_menu_open_or_unknown(rig, menu):
+    """A movement press in a menu turns the game's mouse mode off."""
+    bridge = SpeedBridge()
+    bridge.latest_obs = None if menu is None else SimpleNamespace(
+        t=0.0, frame=0, data={"obs": {"hero": {}, "screen": "InGameUI", **menu}})
+    rig.make(bridge).wait(InputOverride("foreground"))
+    assert {event[0] for event in rig.backend.events} == {"key_up", "mouse_up"}
+
+
+def test_no_mouse_release_outside_the_game_window(rig):
+    rig.backend.cursor = (500, 500)
+    rig.controller.resync(hold_s=0)
+    assert {event[0] for event in rig.backend.events} == {"key_down", "key_up"}
 
 
 def test_keys_wait_for_focus_to_settle_after_the_refocus(rig, monkeypatch):
@@ -491,7 +510,8 @@ def test_macro_replans_from_new_screen_after_pause(rig, monkeypatch, tmp_path):
 
     assert run_agent._loop(rig.args, bridge, rec, None, None, None) == 0
     assert actions == ["dialog", "shop"]
-    assert_resynced(backend.events[:-2])
+    # A dialogue is open, so the resume sends releases only.
+    assert {event[0] for event in backend.events[:-2]} == {"key_up", "mouse_up"}
     assert backend.events[-2:] == [("key_down", 0x35), ("key_up", 0x35)]
     events = [json.loads(line) for line in (tmp_path / "inputs.jsonl").read_text().splitlines()]
     assert [event["event"] for event in events] == ["interrupted", "input_resync", "resumed"]

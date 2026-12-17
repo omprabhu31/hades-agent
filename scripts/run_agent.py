@@ -471,8 +471,13 @@ class InterruptionPause:
                         # Space is still sliding and keys could go elsewhere.
                         time.sleep(min(FOCUS_SETTLE_S, remaining()))
                         check_activation()
-                        self.controller.resync()
-                        self.log("input_resync", **context)
+                        latest = self.bridge.latest_obs
+                        obs = (latest.data.get("obs") if latest is not None else None) or {}
+                        # Unknown counts as a menu: releases alone are always safe.
+                        menu = (obs.get("screen") != "InGameUI" or "hero" not in obs or bool(obs.get("screens"))
+                                or any(key.endswith("Menu") for key in obs))
+                        self.controller.resync(press_movement=not menu)
+                        self.log("input_resync", menu=menu, **context)
                     except (FocusUnavailable, HumanActivityResumed, InputOverride):
                         pass
                     else:

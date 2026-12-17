@@ -219,7 +219,7 @@ class Controller:
         if first_error is not None:
             raise first_error
 
-    def resync(self, hold_s: float = 0.1) -> None:
+    def resync(self, hold_s: float = 0.1, *, press_movement: bool = True) -> None:
         """Put every bound input up in the game, whatever this class believes.
 
         When focus or the cursor is disturbed the game can miss a release this
@@ -229,20 +229,29 @@ class Controller:
         ignored if only part of the game's input state is stale, so movement
         keys get a full press and release, held together (opposites cancel)
         long enough for the game to see them down. The others get the release
-        alone, because their press would act. Raises InputOverride, before
-        sending anything, when Hades is not in front.
+        alone, because their press would act. Pass press_movement=False while
+        a menu is open: there a movement press switches the game out of mouse
+        mode (HandleWASDInput, MetaUpgrades.lua) and later clicks would miss.
+        Raises InputOverride when Hades is not in front, before sending
+        anything or, if it lost focus on the way, after the last release.
         """
         self.release_all()
         self.check_stop()
         self._backend.window_bounds()
         try:
-            for name in ("up", "left", "down", "right"):
-                self._press(self._bindings[name], self._backend.window_bounds(), self._backend.cursor_position())
-            wait(hold_s, sleep=time.sleep)
+            if press_movement:
+                for name in ("up", "left", "down", "right"):
+                    self._press(self._bindings[name], self._backend.window_bounds(),
+                                self._backend.cursor_position())
+                wait(hold_s, sleep=time.sleep)
         finally:
             self.release_all()
+        bounds = self._backend.window_bounds()
+        over_game = bounds.contains(self._backend.cursor_position())
         for binding in dict.fromkeys(self._bindings.values()):
-            self._release(binding)
+            if isinstance(binding, int) or over_game:
+                self._release(binding)
+        self._backend.window_bounds()  # a release sent elsewhere did not free the game's key
 
     def ensure_safe(self) -> None:
         """Raise InputStopped on a STOP file or human override, even while idle.
