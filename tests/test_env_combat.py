@@ -1330,3 +1330,36 @@ def test_bank_pulse_releases_before_a_late_observation(harness, monkeypatch):
     assert released[-1] - pressed[0] == pytest.approx(0.035)
     assert clock.now - released[-1] >= 0.80
     assert info["raw_obs"]["hero"]["x"] == -82
+
+
+@pytest.mark.parametrize("room,timed", [("B_Combat02", True), ("A_Combat02", False)])
+def test_island_walk_releases_before_a_late_observation(harness, monkeypatch, room, timed):
+    """The guard segment covers a 0.1 s hold, not a slow decision after it."""
+    bridge, controller, clock = harness
+    obs = scene()
+    obs["room"]["name"] = room
+    bridge.publish(0, obs)
+    env = HadesCombatEnv(bridge, controller)
+    env.reset()
+    env.approach_pulse = env.navigation_paused = True
+    pressed, released = [], []
+
+    def apply():
+        pressed.append(clock.now)
+        clock.after(0.65, lambda: bridge.publish(2, obs))
+
+    release_all = controller.release_all
+
+    def release():
+        released.append(clock.now)
+        release_all()
+
+    controller.on_apply = apply
+    monkeypatch.setattr(controller, "release_all", release)
+    env.step(np.array([1, 0, 0]))
+    assert len(pressed) == 1
+    if timed:
+        assert released[-1] - pressed[0] == pytest.approx(combat.island_walk_seconds(1.0))
+    else:
+        assert not released
+    assert combat.timed_pulse_reach(combat.island_walk_seconds(1.0), 1.0) <= combat.COMBAT_GUARD_STEP

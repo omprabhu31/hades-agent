@@ -72,6 +72,9 @@ def run_episode(bridge: GameBridge, config: CombatConfig, policy: HeuristicPolic
                 require_training_slot(slot)
                 action = policy.act(info["raw_obs"])
                 env.short_bank_pulse = policy.short_bank_pulse
+                # Both are needed for the timed release of island walks.
+                env.approach_pulse = policy.approach_pulse
+                env.navigation_paused = policy.reflex_movement
                 env.bank_guard_limit = getattr(policy, "bank_pulse_guard", None)
                 _, reward, terminated, truncated, info = env.step(action)
                 applied = info.get("applied_action")
