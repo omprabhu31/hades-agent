@@ -1957,6 +1957,20 @@ def test_doomstone_aims_on_the_spot_when_the_turn_would_cross_a_spoke():
     assert tuple(policy.act(obs)) == (0, ATTACK, 3)
 
 
+def test_doomstone_uses_a_clear_gap_to_aim_and_attack_without_walking():
+    obs = scene((-204, -125))
+    stone = obs["enemies"][0]
+    stone.update(id=1, name="HeavyRangedSplitterMiniboss", angle=0, firedAgo=0, los=True)
+    policy = UnstickPolicy(HeuristicPolicy(infer_stalls=False))
+    policy._escape = 3
+    policy._escape_move = 7
+    assert _stone_clearance(obs) >= 50
+    assert tuple(policy.act(obs)) == (0, ATTACK, 3)
+    assert policy._escape == 0
+    stone["firedAgo"] = 0.1
+    assert tuple(policy.act(obs)) == (0, IDLE, 3)
+
+
 def test_doomstone_safe_hold_vetoes_an_armed_unstick_escape():
     obs = scene((-204, -125))
     obs["enemies"][0].update(id=1, name="HeavyRangedSplitterMiniboss", angle=0, firedAgo=0)

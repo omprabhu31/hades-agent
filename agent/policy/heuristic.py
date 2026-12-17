@@ -3986,6 +3986,17 @@ class HeuristicPolicy:
 
         # Aim from the current position if the route would enter a live zone.
         self.reflex_movement = self._ranged_walk = not self._splitter_only_guard
+        if (self._splitter_only_guard and stone[0] <= self.config.attack_range
+                and stone[3].get("los") is True and not stone[3].get("invulnerable")
+                and self._attack_cooldown == 0 and self._previous_button != ATTACK
+                and self._adjacent_attack_clear(obs, position, stone)):
+            # Turn with the cursor while holding the gap. Walking to turn
+            # would cross a spoke, and killing the main stone clears its adds.
+            stone_aim = aim_sector(_bearing(stone, facing))
+            wave = 1050 if self._piercing_wave else 0
+            if _safe_to_fire(fuses, targets, stone_aim, line_range=wave,
+                             melee_facing=stone_aim * SECTOR_ANGLE):
+                return 0, ATTACK, stone_aim
         if attack is not None and self._attack_cooldown == 0 and not (guarded_escape and exposed):
             return 0, ATTACK, attack
         return 0, IDLE, preferred_aim
