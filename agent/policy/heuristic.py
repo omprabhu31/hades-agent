@@ -136,6 +136,16 @@ _ASPHODEL_CLUSTER_CLEARANCE = 465.0
 _CLUSTER_Y_SCALE = 0.58
 _WITCH_SPREAD = math.tan(math.radians(20))
 _WITCH_CHARGE_CLEARANCE = 105.0
+# Several elite Witches always have a charge drawn, so dodging each one leaves
+# no decision for closing in (live082, A_Combat10 and A_Combat20: 8 and 5
+# swings in 98 and 141 s, both lost to bolts of 4 or 5 HP). After this long
+# without a swing the hero takes the bolts, closes in and keeps the pressure
+# on for a moment after each swing.
+_WITCH_PRESS_AFTER = 1.5
+_WITCH_PRESS_HOLD = 1.0
+# A press that cannot reach anyone (a wall, a failed route) gives way to the
+# dodge for one quiet spell; 700 units take about 1.3 s to walk (review).
+_WITCH_PRESS_LIMIT = 4.0
 # EnemyProjectiles.sjson, LightRangedWeapon: vertices at lateral ±24.
 # Pad to a 55-unit full lane for the rounded pose and projectile proxy.
 _BOLT_HALF_WIDTH = 27.5
@@ -554,6 +564,33 @@ _SPAWNER_RETRY_DECISIONS = 48
 # straight back to the same crossing.
 _SPAWNER_TIMEOUT_RETRY_DECISIONS = 150
 _SPAWNER_DEFENCE_INTERVAL = 12
+# A skull's lunge costs 3 HP. Dodging each one kept the hero from a spawner
+# 4 to 7 s away for four minutes (live082, B_Combat09), so a pursuit takes them.
+# Only while it gets closer: pinned for this long, it dodges again (review).
+_SKULL_LUNGE = "EnemyWretchSwarmerAttackCharge"
+_SKULL_LUNGE_PROGRESS_DECISIONS = 80
+# The burn vignette lingers for about 1.4 s after one touch. On mapped ground
+# this far from where it started (or last cost HP) the escape is over; without
+# a limit it ran 500 units across the bank and back into the lava (live082).
+_UNMAPPED_LAVA_ESCAPE = 150.0
+# Lava ticks every 0.2 s. A single loss beside an enemy that has just attacked
+# is taken for its hit, not for a new burn (review).
+_BURN_TICK_GAP = 0.45
+_BURN_ATTACKER_RANGE = 250.0
+
+
+def _hydra_goals(targets: list[UnitRow]) -> list[UnitRow]:
+    """Drop the Hydra's main head while its side heads live.
+
+    At 66% and 33% health it summons them and takes no damage, under a drawn
+    dome, until they are dead (EnemyData.lua, HydraHeadImmortal AIStages). In
+    the first fight (live082) the hero kept swinging at it from 66% on."""
+    def side(row):
+        name = row[3].get("name") or ""
+        return name.startswith("HydraHead") and not name.startswith("HydraHeadImmortal")
+    if not any(side(row) for row in targets):
+        return targets
+    return [row for row in targets if not (row[3].get("name") or "").startswith("HydraHeadImmortal")]
 
 
 def _point_segment_distance(p: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -1249,6 +1286,9 @@ class HeuristicPolicy:
         self._unmapped_lava_heading = None
         self._lava_bank_exit = False
         self._recent_lava_contact = None
+        self._burn_origin = None
+        self._burn_escaped = False
+        self._burn_loss_at = -math.inf
         self._lava_vignette = False
         self._close_retreat = None
         self._spawn_heading = 0
@@ -1309,6 +1349,10 @@ class HeuristicPolicy:
         self._joint_beams: dict[tuple, _TimedRangedZone] = {}
         self._witch_ages: dict[tuple, float] = {}
         self._witch_bolts: list[tuple[_RangedZone, float]] = []
+        self._witch_quiet_since: float | None = None  # last swing, or when the Witches came into view
+        self._witch_press_start = 0.0
+        self._witch_press_swing: float | None = None  # first swing of the current press
+        self._witch_pressing = False
         self._cluster_launches: dict[tuple, tuple[float, float]] = {}
         self._bomber_samples: dict[tuple, tuple] = {}
         self._bomber_ranges: dict[tuple, list[tuple[float, float]]] = {}
@@ -1391,6 +1435,7 @@ class HeuristicPolicy:
         if room != self._frame_room:
             self._frame_room = room
             self._recent_lava_contact = None
+            self._burn_origin = None
             self._lava_vignette = False
             self._close_retreat = None
             self._spawn_heading_until = 0.0
@@ -1399,6 +1444,8 @@ class HeuristicPolicy:
             self._witch_charges.clear()
             self._witch_ages.clear()
             self._witch_bolts.clear()
+            self._witch_quiet_since = self._witch_press_swing = None
+            self._witch_pressing = False
             self._lob_zones.clear()
             self._dive_charges.clear()
             self._death_lob_sources.clear()
@@ -2970,6 +3017,9 @@ class HeuristicPolicy:
                 continue  # Close or swing during the charge and save the dash for the visible release.
             if enemy.get("name") == "LightRangedElite" and name == _ELITE_WITCH_CHARGE:
                 continue  # the sustained volley reflex also covers the released shots
+            if (name == _SKULL_LUNGE and self._spawner_pursuit is not None
+                    and self._decision_index - self._spawner_progress_at < _SKULL_LUNGE_PROGRESS_DECISIONS):
+                continue
             if (enemy.get("name") == "Harpy" and enemy.get("angle") is not None
                     and (name in _BEAM_CUES or name == _MEG_LUNGE_CUE)):
                 continue  # Meg's aimed lanes are scored with the other ranged threats.
@@ -3690,6 +3740,29 @@ class HeuristicPolicy:
                 return (p0[0] + frac * (p1[0] - p0[0]), p0[1] + frac * (p1[1] - p0[1]))
         return trail[0][1]
 
+    def _update_witch_press(self, targets) -> None:
+        """Decide whether elite Witch bolts are ignored on this decision."""
+        now = self._game_now
+        if (not any(row[3].get("name") == "LightRangedElite" for row in targets)
+                or not (self._frame_room[0] or "").startswith("A_")
+                or (self._frame_room[0] or "").startswith("A_Boss")):
+            self._witch_quiet_since = self._witch_press_swing = None
+            self._witch_pressing = False
+            return
+        swung = self._previous_button in (ATTACK, SPECIAL)
+        if self._witch_pressing:
+            if swung and self._witch_press_swing is None:
+                self._witch_press_swing = now
+            if (now - self._witch_press_start >= _WITCH_PRESS_LIMIT if self._witch_press_swing is None
+                    else now - self._witch_press_swing >= _WITCH_PRESS_HOLD):
+                self._witch_pressing, self._witch_press_swing = False, None
+                self._witch_quiet_since = now
+            return
+        if swung or self._witch_quiet_since is None:
+            self._witch_quiet_since = now
+        self._witch_pressing = now - self._witch_quiet_since >= _WITCH_PRESS_AFTER
+        self._witch_press_start = now
+
     def _ranged_threats(self, position, facing, targets):
         """Track visible poses and generic fire cues independently of movement."""
         if position is not None and (not self._hero_trail or self._hero_trail[-1][0] < self._game_now):
@@ -3699,6 +3772,8 @@ class HeuristicPolicy:
         bomber_samples, bomber_ranges, lob_poses = {}, {}, {}
         splitter_samples, splitter_anchors = {}, {}
         threats, release_dash = [], False
+        self._update_witch_press(targets)
+        ignored = False  # a Witch line left out by the press still counts as ranged danger below
         self._lob_zones = [(key, zone, expires) for key, zone, expires in self._lob_zones
                            if self._game_now < expires - 1e-6]
         for row in targets:
@@ -3721,7 +3796,7 @@ class HeuristicPolicy:
                     normal = (math.sin(angle), math.cos(angle))
                     zone = _RangedZone(origin, _BOLT_HALF_WIDTH, (normal,), forward_reach=_BOLT_REACH)
                     self._witch_bolts.append((zone, self._game_now - age))
-                    release_dash |= distance <= 400
+                    release_dash |= distance <= 400 and not self._witch_pressing
                 if charging and distance <= _BOLT_REACH:
                     pose_age = pose.get("ago") or 0
                     charge = self._witch_charges.get(key)
@@ -3732,7 +3807,10 @@ class HeuristicPolicy:
                         charge = _TimedRangedZone(zone, 0, pose_age)
                     charge.age = pose_age
                     charges[key] = charge
-                    threats.append(charge.zone)
+                    if self._witch_pressing:
+                        ignored = True
+                    else:
+                        threats.append(charge.zone)
             elif name in _BOMBERS:
                 prev = self._bomber_samples.get(key)
                 previous_age, previous_origin, quiet = prev[:3] if prev is not None else (math.inf, origin, math.inf)
@@ -3850,6 +3928,9 @@ class HeuristicPolicy:
             if rear > _BOLT_REACH:
                 continue
             bolts.append((zone, launch))
+            if self._witch_pressing:
+                ignored = True
+                continue
             if age <= _BOLT_INITIAL_GUARD + 1e-9:
                 threats.append(zone)
             else:
@@ -3879,7 +3960,7 @@ class HeuristicPolicy:
             beam = self._joint_beams.get(key)
             if beam is not None:
                 beam.elapsed += _DECISION_GAME_SECONDS
-            if (threats or beam is not None) and recent_beam_fire(enemy):
+            if (threats or ignored or beam is not None) and recent_beam_fire(enemy):
                 age = enemy["beamFiredAgo"]
                 if beam is None or age < beam.age:
                     cue = self._beam_fire_cues.get(key)
@@ -4497,7 +4578,8 @@ class HeuristicPolicy:
         hazards = nearest_units(hero, [*obs.get("traps", []), *obs.get("breakables", [])])
         targets = nearest_units(hero, [enemy for enemy in obs.get("enemies", [])
                                        if hazard_class(enemy) is None])
-        adjacent = self._adjacent_target(obs, position, targets)
+        goals = _hydra_goals(targets)
+        adjacent = self._adjacent_target(obs, position, goals)
         fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
 
         if self._beam_fire_cues:
@@ -4637,6 +4719,23 @@ class HeuristicPolicy:
         elif was_on_mapped_lava:
             self._lava_bank_exit = True
         unmapped_lava = mapped_lava and hero.get("lava") and not on_visible_lava and not self._lava_bank_exit
+        if not hero.get("lava"):
+            self._burn_origin, self._burn_escaped = None, False
+        elif position is not None:
+            burned = False
+            if self._damage_steps == self.config.recent_damage_steps:
+                attacked = any(row[0] <= _BURN_ATTACKER_RANGE
+                               and 0 <= (row[3].get("firedAgo") if row[3].get("firedAgo") is not None else -1)
+                               <= _ADJACENT_FIRE_WINDOW for row in targets)
+                burned = not attacked or self._game_now - self._burn_loss_at <= _BURN_TICK_GAP
+                self._burn_loss_at = self._game_now
+            if self._burn_origin is None or burned:
+                self._burn_origin, self._burn_escaped = position, False
+                if burned and (self._frame_room[0] or "").startswith(_ASPHODEL_SKIRMISHES):
+                    # The vignette's onset was an older burn: keep off this one.
+                    self._recent_lava_contact = position, self._game_now + _LAVA_CONTACT_SECONDS, on_visible_lava
+            self._burn_escaped |= math.dist(position, self._burn_origin) >= _UNMAPPED_LAVA_ESCAPE
+            unmapped_lava = unmapped_lava and not self._burn_escaped
         if not unmapped_lava:
             self._unmapped_lava_heading = None
 
@@ -4735,8 +4834,8 @@ class HeuristicPolicy:
                 self._leaving_lava = self.reflex_movement = True
                 return escape
         strafe = self._strafe_side, self._strafe_steps, self._strafe_move
-        preferred = self._choose_combat(obs, hero, hud, position, facing, targets, hazards, fuses, lava,
-                                        combined=bool(ranged), adjacent=adjacent)
+        preferred = self._choose_combat(obs, hero, hud, position, facing, goals, hazards, fuses, lava,
+                                        combined=bool(ranged), adjacent=adjacent, threats=targets)
         if ranged:
             dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, False, preferred,
                                        rage_spokes=rage_spokes)
@@ -5217,7 +5316,9 @@ class HeuristicPolicy:
             return move, ATTACK, aim
         return None
 
-    def _choose_combat(self, obs, hero, hud, position, facing, targets, hazards, fuses, lava, *, combined, adjacent):
+    def _choose_combat(self, obs, hero, hud, position, facing, targets, hazards, fuses, lava, *, combined, adjacent,
+                       threats=None):
+        """Pick a target among `targets`; `threats` are all enemies, for dodging."""
         config = self.config
         if not targets:
             self._spawner_pursuit = None
@@ -5315,9 +5416,10 @@ class HeuristicPolicy:
         toward, away = aim + 1, _away(aim)
         facing_delta = math.remainder(angle - facing, math.tau)
         facing_target = abs(facing_delta) <= math.radians(config.facing_tolerance)
-        if targets[0][0] < config.dash_range and self._damage_steps:
+        threats = threats or targets
+        if threats[0][0] < config.dash_range and self._damage_steps:
             self.reflex_movement = True
-            close_away = (aim_sector(_bearing(targets[0], facing)) + _HALF_TURN) % AIM_SECTORS
+            close_away = (aim_sector(_bearing(threats[0], facing)) + _HALF_TURN) % AIM_SECTORS
             move, clear = self._pick_dash(
                 [(close_away + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2)], _landing_rows(hazards))
             self._damage_dash = bool(clear and not self._dash_wait)
@@ -5336,7 +5438,7 @@ class HeuristicPolicy:
             return 0, SPECIAL, aim
 
         if config.sword_combo and not (combined or lava or self._wave_lanes or self._wave_commitment):
-            self._sword_opening = self._sword_combo_opening(obs, hud, position, target, targets, fuses, aim)
+            self._sword_opening = self._sword_combo_opening(obs, hud, position, target, threats, fuses, aim)
 
         can_cast = (threat not in _CLOSE_THREATS and cast_ammo
                     and config.cast_min < distance <= self._cast_reach

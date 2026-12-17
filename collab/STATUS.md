@@ -1,6 +1,6 @@
 # Status
 
-**2026-12-17 (17:30 UTC): live082 stopped itself with no room played (a narrator line in the House was never clicked; fixed, review pending); live082b restarting on the same open game.**
+**2026-12-17 (17:18 UTC): live082 stopped itself with no room played (a narrator line in the House was never clicked; fixed, review pending); live082b restarting on the same open game.**
 
 **2026-12-17 (17:10 UTC): live081 ENDED early by the lead; 122 and 123 merged and pushed; live082 starting (seed 86, 100 min, main, no combo flags).** live081: 40 rooms, 37 cleared, 2 dead, 1 step limit, Alecto 2 of 2. The main finding is 123: in Asphodel every step of a lava route was a 35 ms tap (about 50 units/s against 530 walking). live082 is its first live run. Watch: lava entries per Asphodel room (by last input), time per Asphodel room, share of time creeping, the spawner rooms, the Contractor walk. Open: 120 combo off (replay suggests about 3% more damage); 122's limits count decisions; watchdog cannot see a freeze during a run of timed walks; a lava-guard substitute walk is not timed.
 

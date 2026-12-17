@@ -2944,10 +2944,49 @@ def test_lava_vignette_on_mapped_dry_floor_sustains_escape(monkeypatch):
     assert tuple(nav.adjust(action, obs, paused=policy.reflex_movement)[:2]) == (1, DASH)
     # The emitter goes away after firing, but the visible contact cue lasts.
     obs["breakables"].pop()
-    obs["hero"]["x"] = 400
+    obs["hero"]["x"] = 200
     action = policy.act(obs)
-    assert policy.reflex_movement
+    assert policy.base._unmapped_lava_heading == 1
     assert tuple(nav.adjust(action, obs, paused=True)[:2]) == (1, IDLE)
+    # 300 units from the touch the hero stands on dry ground (live082).
+    obs["hero"]["x"] = 400
+    policy.act(obs)
+    assert policy.base._unmapped_lava_heading is None
+
+
+def test_a_new_burn_restarts_the_unmapped_lava_escape(monkeypatch):
+    obs = _asphodel_lava_scene(monkeypatch, scene((0, -675)), [(-300, 100, 65, 350)])
+    obs["enemies"][0].update(id=2, name="CrusherUnit")
+    obs["room"]["name"] = "B_Combat01"
+    policy = HeuristicPolicy()
+    obs["hero"].update(x=100, lava=True, hp=40)
+    policy.act(obs)
+    obs["hero"]["x"] = 400
+    policy.act(obs)
+    assert policy._unmapped_lava_heading is None
+    obs["hero"]["x"] = 200  # back inside the limit with the vignette still drawn: still over
+    policy.act(obs)
+    assert policy._unmapped_lava_heading is None
+    for _ in range(6):
+        policy.act(obs)
+    # One loss beside a skull that has just struck is its hit, not a burn.
+    skull = {"id": 9, "name": "SwarmerElite", "x": 420, "y": 200, "firedAgo": 0.05, "hpFrac": 1}
+    obs["enemies"].append(skull)
+    obs["hero"].update(x=400, hp=37)
+    policy.act(obs)
+    assert policy._unmapped_lava_heading is None
+    obs["hero"]["hp"] = 36  # a second loss 0.1 s later ticks like lava
+    policy.act(obs)
+    assert policy._unmapped_lava_heading is not None
+    obs["enemies"].remove(skull)
+    obs["hero"]["x"] = 700
+    for _ in range(6):
+        policy.act(obs)
+    assert policy._unmapped_lava_heading is None
+    obs["hero"]["hp"] = 34  # nobody near
+    policy.act(obs)
+    assert policy._unmapped_lava_heading is not None
+    assert policy._recent_lava_contact[0] == (700, 200)
 
 
 def test_crusher_retry_cycles_through_three_peers(monkeypatch):
