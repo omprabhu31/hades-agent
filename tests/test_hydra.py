@@ -1,5 +1,7 @@
 """Target choice against the Bone Hydra (first fight: live082, B_Boss01)."""
+
 from agent.env.actions import ATTACK, DASH
+from agent.macro import planner
 from agent.policy import HeuristicPolicy
 
 
@@ -45,3 +47,259 @@ def test_a_hit_beside_the_shielded_main_head_still_dashes_away():
     obs["hero"]["hp"] = 80
     move, button, _ = map(int, policy.act(obs))
     assert button == DASH and move in (6, 7, 8)  # away from the head to the north
+
+
+def step(policy, hero, head, *others, hp=100):
+    """One decision two frames after the last; `head` and `others` are enemy rows."""
+    obs = fight() | {"hero": {"x": hero[0], "y": hero[1], "angle": 90, "hp": hp}, "elapsed_frames": 2}
+    obs["enemies"] = [{"los": True, "boss": True, "hpFrac": 0.9, "angle": 270} | head, *others]
+    return tuple(map(int, policy.act(obs)))
+
+
+MAIN = {"id": 1, "name": "HydraHeadImmortal", "x": 0, "y": -140}
+POSE = "EnemyHydraRangedPreAttack"
+
+
+def test_leaves_the_slam_blast_on_its_fire_cue():
+    policy = HeuristicPolicy()
+    step(policy, (0, 0), MAIN)
+    move, button, _ = step(policy, (0, 0), MAIN | {"firedAgo": 0.05})
+    assert (move, button) == (7, DASH)  # south, the short way out of a flat ellipse
+    # It does not walk back in before the blast.
+    for age in (0.15, 0.26, 0.37, 0.48):
+        move, button, _ = step(policy, (0, 180), MAIN | {"firedAgo": age})
+        assert move not in (2, 3, 4) and button != DASH
+
+
+def test_the_touchdown_is_not_taken_for_another_slam():
+    policy = HeuristicPolicy()
+    step(policy, (0, 0), MAIN)
+    step(policy, (0, 0), MAIN | {"firedAgo": 0.05})
+    slam = policy._hydra_heads[1].slam
+    for age in (0.2, 0.4, 0.55, 0.05, 0.2):
+        step(policy, (0, 180), MAIN | {"firedAgo": age})
+    assert policy._hydra_heads[1].slam == slam
+    assert policy._hydra_heads[1].landed == (0, -140)
+    # The head pulls back, the blast stays where it landed.
+    threats, _ = policy._hydra_threats((0, 310), [(600, 0, -600, MAIN | {"y": -300, "firedAgo": 0.3})])
+    assert threats[0].origin == (0, -140)
+
+
+def charge(policy, hero, head):
+    for age in (1.2, 1.31, 1.42, 1.53):
+        action = step(policy, hero, head | {"windup": {"name": POSE, "ago": age}})
+    return action
+
+
+def test_stands_against_the_head_while_it_fires_darts_and_keeps_swinging():
+    policy = HeuristicPolicy()
+    walks = []
+    for age, y in ((1.2, 0), (1.31, -45), (1.42, -90), (1.53, -90)):
+        walks.append(step(policy, (0, y), MAIN | {"windup": {"name": POSE, "ago": age}}))
+    assert [action[:2] for action in walks[:2]] == [(3, 0), (3, 0)]
+    actions = []
+    for volley in range(5):
+        for age in (0.05, 0.16, 0.27, 0.38, 0.49, 0.59):
+            actions.append(step(policy, (0, -90), MAIN | {"firedAgo": age}))
+    assert all(move == 0 for move, _, _ in actions[:25])
+    assert sum(button == ATTACK for _, button, _ in actions) >= 4
+    assert not policy._hydra_darts
+
+
+def dart_attack(policy, hero, head, *others, charge=1.6, gap=0.6, shots=5):
+    """A whole dart attack with the hero held in place: his actions after the pose."""
+    age, actions = 0.5, []
+    while age < charge:
+        actions.append(step(policy, hero, head | {"windup": {"name": POSE, "ago": age}}, *others))
+        age += 0.1
+    time = age - charge
+    while time < gap * shots:
+        actions.append(step(policy, hero, head | {"firedAgo": time % gap}, *others))
+        time += 0.1
+    return actions
+
+
+def slammer(x, y):
+    return {"id": 9, "name": "HydraHeadSlammer", "x": x, "y": y, "angle": 180, "armorFrac": 1, "los": True}
+
+
+def test_stays_on_a_side_head_while_the_shielded_head_fires_darts():
+    actions = dart_attack(HeuristicPolicy(), (0, 0), MAIN | {"x": -300, "y": 0, "hpFrac": 0.66}, slammer(0, -100))
+    assert sum(button == ATTACK for _, button, _ in actions) >= 6
+    assert not any(move == 5 and button != DASH for move, button, _ in actions)  # never walks off to it
+
+
+def test_a_hero_held_off_the_head_still_swings():
+    actions = dart_attack(HeuristicPolicy(), (0, 0), MAIN | {"y": -110})
+    assert sum(button == ATTACK for _, button, _ in actions) >= 5
+
+
+def test_every_slam_of_the_last_stage_makes_a_blast():
+    # Fires at 0, 0.65 and 1.3 s, each with its landing 0.58 s later. Sampling
+    # every 0.1 s misses some landings.
+    for offset in (0.02, 0.05, 0.08):
+        policy = HeuristicPolicy()
+        low = MAIN | {"hpFrac": 0.2}
+        step(policy, (0, 0), low)
+        fires = [0, 0.58, 0.65, 1.23, 1.3, 1.88]
+        for index in range(22):
+            now = offset + 0.1 * index
+            step(policy, (0, 170), low | {"firedAgo": round(now - max(t for t in fires if t <= now), 2)})
+            threats, _ = policy._hydra_threats((0, 170), [])
+            head = policy._hydra_heads[1]
+            assert policy._game_now - head.slam <= 0.95, (offset, now)
+
+
+def test_the_fan_of_the_later_stages_is_told_from_the_five_aimed_darts():
+    policy = HeuristicPolicy()
+    low = MAIN | {"hpFrac": 0.5, "y": -900}
+    for age in (1.0, 1.1, 1.2):
+        step(policy, (0, 0), low | {"windup": {"name": POSE, "ago": age}})
+    for index in range(12):
+        step(policy, (0, 0), low | {"firedAgo": 0.02 + 0.003 * index})
+    head = policy._hydra_heads[1]
+    assert head.slam < 0  # none of the thirteen is a slam
+    assert len(policy._hydra_darts) >= 4
+    assert head.kind.speed > 1000
+    # A slam after the fan is a slam.
+    for _ in range(18):
+        step(policy, (0, 0), low)
+    step(policy, (0, 0), low | {"firedAgo": 0.05})
+    assert head.slam > 0
+
+
+def test_a_slam_right_after_the_fifth_dart_is_a_slam():
+    policy = HeuristicPolicy()
+    dart_attack(policy, (0, -90), MAIN)
+    for age in (0.65, 0.75, 0.85):
+        step(policy, (0, -90), MAIN | {"firedAgo": age})
+    step(policy, (0, -90), MAIN | {"firedAgo": 0.05})
+    assert policy._hydra_heads[1].slam > 0
+
+
+def test_the_lunge_is_not_a_slam():
+    policy = HeuristicPolicy()
+    for age in (1.3, 1.4, 1.5):
+        step(policy, (0, 300), MAIN | {"windup": {"name": "EnemyHydraLungePreAttack", "ago": age}})
+    step(policy, (0, 300), MAIN | {"firedAgo": 0.05})
+    assert policy._hydra_heads[1].slam < 0
+
+
+def test_the_walk_to_the_head_does_not_enter_a_roar():
+    policy = HeuristicPolicy()
+    head = MAIN | {"y": -330}
+    caster = wave(None) | {"x": 500, "y": -200}
+    posed = [head | {"windup": {"name": POSE, "ago": 1.0 + 0.1 * index}} for index in range(4)]
+    step(policy, (0, 0), posed[0], caster)
+    step(policy, (0, 0), posed[1], caster | {"firedAgo": 0.05})
+    # The caster dies, its Roar flies on, and the main head is the goal again.
+    for row in posed[2:]:
+        move, _, _ = step(policy, (0, 0), row)
+        assert policy._hydra_roars and move not in (2, 3, 4)
+
+
+def test_a_snap_only_ends_its_own_roar():
+    policy = HeuristicPolicy()
+    far, quiet = MAIN | {"y": -2000}, wave(None)
+    other = quiet | {"id": 6, "x": -700, "angle": 0}
+    step(policy, (0, 0), far, quiet, other)
+    step(policy, (0, 0), far, quiet, other | {"firedAgo": 0.05})
+    for _ in range(3):
+        step(policy, (0, 0), far, quiet, other)
+    step(policy, (0, 0), far, wave(0.05), other)
+    for _ in range(6):
+        step(policy, (0, 0), far, quiet, other)
+    step(policy, (0, 0), far, wave(0.05), other)  # a snap: only head 5's lane goes
+    assert [lane[3] for lane in policy._hydra_roars] == [6]
+
+
+def test_the_dart_dash_does_not_land_on_an_armed_plate():
+    for plate in (False, True):
+        policy = HeuristicPolicy()
+        policy._hydra_darts = []
+        head, dashes = MAIN | {"y": -700}, []
+        traps = [{"id": 70 + x, "name": "SpikeTrap", "x": x * 300, "y": 0, "disabled": False} for x in (1, -1)]
+        for index in range(22):
+            cue = ({"windup": {"name": POSE, "ago": 1.2 + 0.1 * index}} if index < 4
+                   else {"firedAgo": 0.05 + 0.1 * ((index - 4) % 6)})
+            obs = fight() | {"hero": {"x": 0, "y": 0, "angle": 90, "hp": 100}, "elapsed_frames": 2}
+            obs["enemies"] = [{"los": True, "boss": True, "hpFrac": 0.9, "angle": 270} | head | cue, slammer(0, -150)]
+            obs["traps"] = traps if plate else []
+            move, button, _ = map(int, policy.act(obs))
+            dashes += [move] if button == DASH else []
+        assert dashes
+        assert (dashes[0] in (1, 5)) != plate
+
+
+def test_dashes_across_a_dart_from_afar_just_before_it_arrives():
+    policy = HeuristicPolicy()
+    far = MAIN | {"y": -700}
+    side = {"id": 9, "name": "HydraHeadSlammer", "x": 0, "y": -150, "angle": 270, "armorFrac": 1, "los": True}
+    for age in (1.4, 1.5, 1.6):
+        step(policy, (0, 0), far | {"windup": {"name": POSE, "ago": age}}, side)
+    dashes = []
+    for index in range(10):
+        move, button, _ = step(policy, (0, 0), far | {"firedAgo": 0.05 + 0.107 * (index % 5)}, side)
+        if button == DASH:
+            dashes.append((index, move))
+    assert dashes and dashes[0][0] >= 6 and dashes[0][1] in (1, 5)  # across, not early
+
+
+def wave(age):
+    return {"id": 5, "name": "HydraHeadWavemaker", "x": 700, "y": 0, "angle": 180, "armorFrac": 1, "los": True,
+            "firedAgo": age}
+
+
+def test_steps_out_of_the_roar_but_not_for_the_bite_that_follows():
+    policy = HeuristicPolicy()
+    quiet = wave(None)
+    far = MAIN | {"y": -2000}
+    step(policy, (0, 0), far, quiet)
+    move, _, _ = step(policy, (0, 0), far, wave(0.05))
+    assert move in (3, 7) and len(policy._hydra_roars) == 1
+    for _ in range(60):
+        step(policy, (0, 400), far, quiet)
+    assert not policy._hydra_roars
+    step(policy, (0, 400), far, wave(0.05))  # the bite
+    assert not policy._hydra_roars
+
+
+def test_other_rooms_keep_no_hydra_state():
+    policy = HeuristicPolicy()
+    obs = fight() | {"room": {"name": "A_Boss01", "depth": 14, "combat": True}}
+    obs["enemies"][0]["firedAgo"] = 0.05
+    policy.act(obs)
+    assert not policy._hydra_heads
+
+
+def test_a_missed_bite_does_not_turn_the_next_roar_into_a_bite():
+    policy = HeuristicPolicy()
+    far = MAIN | {"y": -2000}
+    step(policy, (0, 0), far, wave(None))
+    step(policy, (0, 0), far, wave(0.05))  # a Roar
+    for _ in range(40):
+        step(policy, (0, 400), far, wave(None))
+    step(policy, (0, 400), far, wave(0.6))  # the bite's cue came during a gap
+    for _ in range(40):
+        step(policy, (0, 400), far, wave(None))
+    assert not policy._hydra_roars
+    step(policy, (0, 0), far, wave(0.05))
+    assert len(policy._hydra_roars) == 1
+
+
+def test_leaves_a_magma_puddle_instead_of_standing_against_the_head(monkeypatch):
+    grid = planner.RoomGrid({"anchors": {"1": (0, 0)}, "blocking_polygons": [], "gap_polygons": [],
+                             "lava_polygons": [{"id": 1, "kind": "LavaTile", "vertices": [
+                                 (2000, 2000), (2300, 2000), (2300, 2300), (2000, 2300)]}]})
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    monkeypatch.setattr(planner.RoomGrid, "alignment", lambda *args, **kwargs: (True, None))
+
+    def stand(burning):
+        policy = HeuristicPolicy()
+        charge(policy, (0, -90), MAIN)
+        obs = fight() | {"hero": {"x": 0, "y": -90, "angle": 90, "hp": 100, "lava": burning}, "elapsed_frames": 2}
+        obs["enemies"] = [{"los": True, "boss": True, "hpFrac": 0.9, "angle": 270, "firedAgo": 0.05} | MAIN]
+        return policy.act(obs)[0]
+
+    assert stand(False) == 0
+    assert stand(True) != 0
