@@ -1,5 +1,5 @@
 # 111: Break out of petrification
-Status: DONE (merged; live check pending)
+Status: DONE (merged; live check passed)
 Owner: Claude (lead)
 ## Goal
 When Zagreus is petrified, the agent breaks free as fast as a player mashing buttons would, instead of waiting out the effect.
@@ -21,3 +21,4 @@ Policy and, if presses need it, the action-to-key layer; tests. Not the mod, the
 - Replay of round 1 (ca692c1) against main: live077 12,488 decisions, 112 petrified, 28 later ones changed, all in B_Combat01 after a petrification; live076 39,726, 58 petrified, 56 changed, all in B_MiniBoss01 after one. Not rerun after round 2.
 - Reviews: Codex on ca692c1, request changes (entry position lost, fixed in f54d03e; navigator may add an exit heading to a press, kept on purpose because only the button counts and the heading leads off the lava). Codex did not re-review. Grok on f54d03e, APPROVE; Low, not changed: Meg's beam counter pauses while petrified (no petrifying enemy in that fight).
 - Full suite on f54d03e: 1,767 passed, 10 skipped, 1 xfailed; pyflakes clean.
+- Live (live078b, B_MiniBoss01): petrified 23 times, 0.47 to 0.87 s each, 6 HP of lava in all. live076 in the same room: five times, up to 4.2 s.

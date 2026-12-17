@@ -1,5 +1,5 @@
 # 112: Leave a dry strip narrower than the pulse check
-Status: IN REVIEW
+Status: DONE (merged; live check pending)
 Owner: Claude (lead)
 ## Goal
 The hero must not stand still for good on a narrow dry strip while enemies wait across the lava.
@@ -20,3 +20,4 @@ After 240 decisions (`NARROW_BANK_IDLE_DECISIONS`) without an enemy hurt or 105 
 - Codex review of 5a19a4e: request changes, all four taken. The restart also waits while the mapped footprint says lava; armour and shield loss count as hurting an enemy and a progress decision no longer counts as stuck; the runner clears the env's limit after an episode; tests cover the env path and no longer cap a simulated pulse at the check.
 - Accepted risk: a pulse that overshoots (about 1% above 54 units) can touch lava where 48 units would have refused it. Only after the long stall.
 - Grok review of 372999e: request changes, taken. An armour bar or last shield that disappears now counts as hurting an enemy; the rest approved.
+- Full suite on 89610a0: 1,777 passed, 10 skipped, 1 xfailed; pyflakes clean. Neither reviewer re-read the last round.
