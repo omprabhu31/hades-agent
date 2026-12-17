@@ -2420,7 +2420,7 @@ class HeuristicPolicy:
             if choice := dry_turn(turn):
                 self.approach_pulse = route_failed
                 return choice, walk_button
-        if crosses_pool and (obs.get("room") or {}).get("name") != "B_Boss01":
+        if crosses_pool:
             # When a pool fills the way forward, keep the static safety
             # checks and let the next decision continue through the pool.
             static = LavaView(obs, view.grid, view.mirror)
@@ -5054,19 +5054,26 @@ class HeuristicPolicy:
                 # or an approaching bank can make a different exit safer.
                 guard = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds
                             + COMBAT_GUARD_STEP - _RANGED_WALK_STRIDE)
-                checked = []
-                for distance, move in choices:
-                    end = view.end(position, move, guard)
-                    if (view.terrain_clear(position, end)
-                            and not view.intervals(position, end, include_magma=False)
-                            and all(zone.clearance(position, end) >= min(1.0, zone.clearance(position, position))
-                                    for zone in ranged)
-                            and self._wave_walk_clear(position, move)):
-                        checked.append((distance, move))
-                if not checked:
+                def shot_clear(end):
+                    return all(zone.clearance(position, end) >= min(1.0, zone.clearance(position, position))
+                               for zone in ranged)
+
+                unshot = [(distance, move) for distance, move in choices
+                          if shot_clear(view.end(position, move, min(distance + 5, COMBAT_GUARD_STEP)))
+                          and self._wave_walk_clear(position, move)]
+                if choices and not unshot:
+                    # Every way out crosses a shot. It passes sooner than the pool ends.
                     self._leaving_lava = self.reflex_movement = True
                     return 0, IDLE, aim_sector(facing)
-                choices = checked
+                checked = []
+                for distance, move in unshot:
+                    end = view.end(position, move, guard)
+                    if (view.terrain_clear(position, end)
+                            and not view.intervals(position, end, include_magma=False) and shot_clear(end)):
+                        checked.append((distance, move))
+                # `escapes` has checked each exit itself. A bank further on
+                # is no reason to stay in the pool and burn.
+                choices = checked or unshot
 
             def ranked(choice):
                 distance, move = choice

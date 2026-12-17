@@ -3308,6 +3308,27 @@ def test_magma_crossing_with_live_ranged_threat_keeps_moving(monkeypatch, lob_x)
         assert obs["hero"]["x"] > 410
 
 
+def test_magma_leaves_a_pool_with_lava_beyond_every_exit(monkeypatch):
+    # Antigravity review of e841081: the look-ahead past the pool reached a
+    # bank on every side, and he stood in the pool until it ended.
+    from agent.env.navigation import COMBAT_GUARD_STEP, LavaView
+
+    obs = _magma_scene(monkeypatch, (700, 0), (100, 200))
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    obs.pop("magmaLandings")
+    policy._magma_crossing = 1
+    intervals = LavaView.intervals
+
+    def banks_beyond(self, start, end, **kwargs):
+        if kwargs.get("include_magma") is False and math.dist(start, end) >= COMBAT_GUARD_STEP - 1:
+            return [(0.9, 1.0)]
+        return intervals(self, start, end, **kwargs)
+
+    monkeypatch.setattr(LavaView, "intervals", banks_beyond)
+    assert policy.act(obs)[0] != 0
+
+
 def test_magma_uses_rear_heading_if_pool_crossing_hits_static_lava(monkeypatch):
     from agent.env.navigation import LavaView
 
