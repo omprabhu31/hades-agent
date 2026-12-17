@@ -241,6 +241,37 @@ def test_a_windup_blocks_recovery_whether_or_not_its_owner_can_be_hurt(row):
     assert not policy.stuck_recovery and 4 in policy._failed_moves
 
 
+def test_a_brief_cue_every_few_seconds_only_pauses_the_window():
+    obs = _scene()
+    policy = HeuristicPolicy()
+    policy.act(obs)
+    fired = []
+    for cycle in range(8):
+        _advance(policy, obs, 80)  # 4 s without a cue
+        if policy.stuck_recovery:
+            fired.append(cycle)
+        obs["enemies"][0]["windup"] = {"name": "Beam", "ago": 0.1}
+        _advance(policy, obs, 20)
+        assert not policy.stuck_recovery
+        del obs["enemies"][0]["windup"]
+    # The clean time adds up to 12 s; the cues do not count towards it.
+    assert fired and fired[0] >= 2
+
+
+def test_a_route_nobody_walks_does_not_hold_off_recovery():
+    obs = _scene()
+    policy = HeuristicPolicy()
+    policy.act(obs)
+    policy._failed_moves.add(4)
+    for _ in range(14):
+        policy._combat_approach._legs = ((9000.0, 9000.0),)
+        policy._observe_stuck({**obs, "hero": dict(obs["hero"])}, (100.0, 200.0))
+        if policy.stuck_recovery:
+            break
+        policy._game_now += 1.0
+    assert policy.stuck_recovery and not policy._failed_moves
+
+
 def test_petrify_clears_a_recovery_and_restarts_the_window():
     obs = _scene()
     policy = HeuristicPolicy()

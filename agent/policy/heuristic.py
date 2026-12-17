@@ -1188,6 +1188,7 @@ class HeuristicPolicy:
         self._escape_heading = 0
         self._stuck_anchor: tuple[float, float] | None = None
         self._stuck_since = 0.0
+        self._stuck_seen = 0.0
         self._stuck_hp: float | None = None
         self._stuck_toughness: dict = {}
         self._stuck_clear_until = 0.0
@@ -1638,7 +1639,7 @@ class HeuristicPolicy:
         self._island_recovery_visit = None
 
     def _restart_stuck(self, obs, enemies) -> None:
-        self._stuck_since = self._game_now
+        self._stuck_since = self._stuck_seen = self._game_now
         self._stuck_hp = (obs.get("hero") or {}).get("hp")
         self._stuck_toughness = {enemy.get("id"): self._toughness(enemy) for enemy in enemies}
 
@@ -1649,15 +1650,22 @@ class HeuristicPolicy:
         room = obs.get("room") or {}
         enemies = [enemy for enemy in obs.get("enemies") or () if self._hittable_enemy(enemy)]
         approach = self._combat_approach
-        # A search or a route still in hand is retired by its own stall limit.
-        route_open = approach.escalation_holding or approach._island_pending or bool(approach._legs)
-        if (position is None or not room.get("combat") or obs.get("screens") or not enemies
-                or route_open or self._drawn_stuck_threat(obs, position)):
+        # A search in hand ends by itself. Route legs do not: when every step
+        # is vetoed later, nothing retires them (live078, 195 s on one leg).
+        searching = approach.escalation_holding or approach._island_pending
+        if position is None or not room.get("combat") or obs.get("screens") or not enemies or searching:
             self._stuck_anchor = None
             return
         if self._stuck_anchor is None or math.dist(position, self._stuck_anchor) > _STALL_DISPLACEMENT:
             self._stuck_anchor = position
             self._restart_stuck(obs, enemies)
+            return
+        waited = self._game_now - self._stuck_seen
+        self._stuck_seen = self._game_now
+        if self._drawn_stuck_threat(obs, position):
+            # Pause the clock. Restarting it would let one far windup every
+            # few seconds hold off recovery for good.
+            self._stuck_since += waited
             return
         hero_hp = (obs.get("hero") or {}).get("hp")
         hurt = hero_hp is not None and self._stuck_hp is not None and hero_hp < self._stuck_hp - 1e-6
