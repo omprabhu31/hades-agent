@@ -13,6 +13,19 @@ _SURVIVAL_RANKS = (
     ("StoredAmmoVulnerabilityMetaUpgrade", 1),  # Boiling Blood
 )
 _DEFIANCE = "ExtraChanceMetaUpgrade"
+# Bought in this order once the ranks above and the second Death Defiance are
+# in (MetaUpgradeData.lua:11-30, 362-511). live079 showed 7,413 Darkness idle
+# because the plan ended there. Not listed, because the agent cannot use them:
+# the rerolls (no reroll action) and Privileged Status (no status-curse plan).
+_LATER_RANKS = (
+    (_DEFIANCE, 3),
+    ("HealthMetaUpgrade", 10),
+    ("StoredAmmoVulnerabilityMetaUpgrade", 5),
+    ("MoneyMetaUpgrade", 10),  # Deep Pockets: spent at Charon's shop
+    ("RareBoonDropMetaUpgrade", 40),  # Olympian Favor, behind the 20-key panel
+    ("EpicBoonDropMetaUpgrade", 20),  # Gods' Pride, behind the 30-key panel
+)
+_PANEL_COSTS = (5, 10, 20, 30)  # MetaUpgradeLockOrder.LockedSetCosts
 # The Mirror stands against the bedroom wall: live on 2026-11-26 the hero
 # could get no closer than about 122 units to its anchor, so a 90-unit walk
 # radius never arrived. Doors interact from up to 260, so 160 is assumed to
@@ -21,6 +34,7 @@ _REACH = 160.0
 _OPEN_TIMEOUT = 5.0
 _PURCHASE_TIMEOUT = 3.0
 _CLOSE_TIMEOUT = 3.0
+_VISIT_SECONDS = 120.0  # well inside run_agent's 240 s room watchdog; the next visit continues
 _POLL_INTERVAL = 0.05
 
 
@@ -47,11 +61,18 @@ def choose_mirror_upgrade(menu: dict | None) -> dict | None:
         if defiance["rank"] == 1 and all(rows.get(name, {}).get("rank", 0) >= rank
                                          for name, rank in _SURVIVAL_RANKS):
             return defiance
+    if not defiance or defiance["rank"] < 2:
+        return None
+    for name, rank in _LATER_RANKS:
+        row = rows.get(name)
+        # A row with no next cost is at its cap.
+        if row and not row.get("locked") and row["rank"] < rank and row.get("nextCost") is not None:
+            return row if affordable(row) else None
     return None
 
 
 def _choose_unlock_button(menu: dict) -> dict | None:
-    button = min((row for row in menu.get("unlockButtons") or () if row.get("cost") in (5, 10)),
+    button = min((row for row in menu.get("unlockButtons") or () if row.get("cost") in _PANEL_COSTS),
                  key=lambda row: row["cost"], default=None)
     if button and button.get("affordable") and button.get("x") is not None and button.get("y") is not None:
         return button
@@ -130,7 +151,7 @@ def _close_mirror(macro, bridge) -> None:
     _wait_for(bridge, lambda obs: not _mirror_open(obs), _CLOSE_TIMEOUT, safe=_safety(macro))
 
 
-def spend_darkness(macro, bridge, max_purchases: int = 10) -> list[dict]:
+def spend_darkness(macro, bridge, max_purchases: int = 100) -> list[dict]:
     """Visit the bedroom Mirror and log confirmed key-panel and rank purchases."""
     obs = bridge.policy_obs() or {}
     if max_purchases <= 0 or not _in_bedroom(obs) or obs.get("screen") == "PauseScreen":
@@ -151,7 +172,10 @@ def spend_darkness(macro, bridge, max_purchases: int = 10) -> list[dict]:
     purchases = []
     try:
         obs = _wait_for(bridge, lambda obs: obs.get("mirror") is not None, _OPEN_TIMEOUT, safe=_safety(macro))
+        started = time.monotonic()
         for _ in range(max_purchases):
+            if time.monotonic() - started >= _VISIT_SECONDS:
+                break
             menu = (obs or {}).get("mirror") or {}
             unlock = _choose_unlock_button(menu)
             if unlock is not None:

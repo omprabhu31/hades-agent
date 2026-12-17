@@ -24,7 +24,43 @@ def test_mirror_priority_is_applied_to_visible_rows():
         choice = choose_mirror_upgrade(menu)
         assert choice["name"] == name
         choice["rank"] = target
-    assert choose_mirror_upgrade(menu) is None
+    assert choose_mirror_upgrade(menu)["name"] == "ExtraChanceMetaUpgrade"
+
+
+def test_mirror_keeps_buying_after_the_second_defiance():
+    """The live079 menu: 7,413 Darkness and every early target met."""
+    rows = [row("BackstabMetaUpgrade", rank=5, cost=None, can_buy=False),
+            row("ExtraChanceMetaUpgrade", rank=2, cost=1000), row("StaminaMetaUpgrade", rank=1, cost=None, can_buy=False),
+            row("StoredAmmoVulnerabilityMetaUpgrade", rank=1, cost=30),
+            row("AmmoMetaUpgrade", rank=2, cost=None, can_buy=False),
+            row("MoneyMetaUpgrade", cost=30), row("HealthMetaUpgrade", rank=5, cost=65)]
+    menu = {"darkness": 7413, "upgrades": rows}
+    caps = {"ExtraChanceMetaUpgrade": 3, "HealthMetaUpgrade": 10, "StoredAmmoVulnerabilityMetaUpgrade": 5,
+            "MoneyMetaUpgrade": 10, "RareBoonDropMetaUpgrade": 40, "EpicBoonDropMetaUpgrade": 20}
+
+    def buy_out():
+        order = []
+        while (choice := choose_mirror_upgrade(menu)) is not None:
+            order += [choice["name"]] if choice["name"] not in order else []
+            choice["rank"] += 1
+            if choice["rank"] == caps[choice["name"]]:
+                choice.update(nextCost=None, canBuy=False)
+        return order
+
+    assert buy_out() == list(caps)[:4]
+    rows += [row("RareBoonDropMetaUpgrade", cost=50), row("EpicBoonDropMetaUpgrade", cost=100),
+             row("RerollMetaUpgrade", cost=500)]
+    assert buy_out() == list(caps)[4:]
+    rows[1].update(rank=2, nextCost=1000, canBuy=False)
+    menu["darkness"] = 999
+    rows[-3].update(rank=0, nextCost=50, canBuy=True)
+    assert choose_mirror_upgrade(menu) is None  # saves for the third Death Defiance
+
+
+@pytest.mark.parametrize("cost", [5, 10, 20, 30])
+def test_every_key_panel_is_opened(cost):
+    button = {"x": 960, "y": 760, "affordable": True, "cost": cost}
+    assert mirror._choose_unlock_button({"unlockButtons": [button]}) is button
 
 
 def test_mirror_skips_unavailable_and_unplanned_upgrades():
@@ -154,19 +190,22 @@ def test_spend_unlocks_drawn_panels_in_order_before_ranks_without_key_subtitle(c
     before["mirror"]["unlockButtons"] = [twenty, ten, five]
     after_five = {**before, "mirror": {**before["mirror"], "unlockButtons": [ten, twenty]}}
     after_ten = {**before, "mirror": {**before["mirror"], "unlockButtons": [twenty]}}
+    after_twenty = {**before, "mirror": {**before["mirror"], "unlockButtons": []}}
     after_dash = open_mirror(0, row("StaminaMetaUpgrade", rank=1, cost=None))
     bridge = Mock()
     bridge.policy_obs.side_effect = [
-        before, before, before, after_five, after_five, after_ten, after_dash, after_dash, BEDROOM,
+        before, before, before, after_five, after_five, after_ten, after_ten, after_twenty,
+        after_dash, after_dash, BEDROOM,
     ]
     macro = Mock()
     assert spend_darkness(macro, bridge) == [
         {"name": "unlock_panel", "cost": 5, "currency": "keys"},
         {"name": "unlock_panel", "cost": 10, "currency": "keys"},
+        {"name": "unlock_panel", "cost": 20, "currency": "keys"},
         {"name": "StaminaMetaUpgrade", "rank": 1, "cost": 50},
     ]
     assert [call.args for call in macro.click_ui.call_args_list] == [
-        (500, 555), (500, 645), (1155, 372), (954, 996),
+        (500, 555), (500, 645), (500, 735), (1155, 372), (954, 996),
     ]
 
 
@@ -208,3 +247,19 @@ def test_spend_uses_cancel_when_close_coordinates_are_unavailable(clock):
     assert spend_darkness(macro, bridge) == []
     macro.c.tap.assert_called_once_with("escape")
     macro.click_ui.assert_not_called()
+
+
+def test_a_long_visit_stops_before_the_room_watchdog(clock, monkeypatch):
+    menu = open_mirror(5000, row("StaminaMetaUpgrade", cost=50))
+    bridge = Mock()
+    bridge.policy_obs.return_value = menu
+    macro = Mock()
+    ranks = iter(range(1, 200))
+
+    def confirm(obs, choice):
+        clock.sleep(1.0)
+        return {"name": choice["name"], "rank": next(ranks)}
+    monkeypatch.setattr(mirror, "_confirm_purchase", confirm)
+    bought = spend_darkness(macro, bridge, max_purchases=1000)
+    assert 0 < len(bought) <= 120
+    assert macro.click_ui.call_args.args == (954, 996)  # the Mirror is closed
