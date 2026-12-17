@@ -60,6 +60,9 @@ _STALL_WINDOW = 10  # 1 s on the default 0.1 s combat decision grid
 _STALL_MIN_MOVES = 8  # allow for release decisions and brief search holds
 _STALL_HEADING_RETRY = 15  # retry after 1.5 s at the default decision cadence
 _ESCAPE_STALL_WINDOW = 3  # advance to the next heading if the committed step also fails
+# Live076-080: the longest clean stand in a fight that then moved again was
+# 11.2 s (A_Combat21). The two step-limit stands were 154 s and 338 s.
+_STUCK_RECOVERY_SECONDS = 12.0
 _CRUSHER_APPROACH_PULSES = 16
 _CRUSHER_RETRY_COOLDOWN = 64  # combat decisions before revisiting a failed approach
 
@@ -1207,6 +1210,13 @@ class HeuristicPolicy:
         self._stall_headings: dict[int, int] = {}  # heading to next eligible decision
         self._motion_decision = 0
         self._escape_heading = 0
+        self._stuck_anchor: tuple[float, float] | None = None
+        self._stuck_since = 0.0
+        self._stuck_seen = 0.0
+        self._stuck_hp: float | None = None
+        self._stuck_toughness: dict = {}
+        self._stuck_clear_until = 0.0
+        self.stuck_recovery = False
         self._previous_hp: float | None = None
         self._damage_steps = 0
         self._previous_button = IDLE
@@ -1577,6 +1587,153 @@ class HeuristicPolicy:
             self._escape_heading = 0
         self._motion_trail.clear()
 
+    def _hittable_enemy(self, enemy) -> bool:
+        """A foe the sword can hurt. Invulnerable rows and hazards are not."""
+        if enemy.get("invulnerable") or hazard_class(enemy) is not None:
+            return False
+        # An armoured foe's row carries armorFrac and no hpFrac until the
+        # armour breaks (mod/AgentBridge.lua).
+        return (enemy.get("hpFrac") or 0) > 0 or (enemy.get("armorFrac") or 0) > 0
+
+    @staticmethod
+    def _toughness(enemy) -> tuple:
+        # Armour and shields vanish from the row once broken, same as the
+        # island bank counter.
+        return (enemy.get("hpFrac"), enemy.get("armorFrac") or 0, enemy.get("shields") or 0)
+
+    def _pattern_active(self) -> bool:
+        """Boss patterns that are still inside their own window.
+
+        `_alecto_saw_start` is left set after the saw walk's window, so the
+        field alone would block recovery for the rest of the fight.
+        """
+        now = self._game_now
+        saw = self._alecto_saw_start
+        if saw is not None and now - saw <= _ALECTO_SAW_WINDOW:
+            return True
+        if now < self._alecto_rage_until or self._meg_volley is not None or self._meg_lunge is not None:
+            return True
+        if self._tisiphone_ring is not None or now < self._tisiphone_whip_until:
+            return True
+        return False
+
+    def _drawn_stuck_threat(self, obs, position) -> bool:
+        """Something drawn this decision that makes standing a real wait."""
+        if obs.get("spawns") or self.guarded_spawn_wait or self._spawn_walks is not None:
+            return True
+        if self._pattern_active() or self._beam_left or self._beam_fire_cues or self._joint_beams:
+            return True
+        if (self._witch_bolts or self._wave_lanes or self._wave_shots or self._asphodel_blasts
+                or self._lob_zones or self._splitter_cues or self._splitter_only_guard
+                or self._lightning_zones or self._asphodel_zones):
+            return True
+        hero = obs.get("hero") or {}
+        if hero.get("lava") or hero.get("petrified"):
+            return True
+        for enemy in obs.get("enemies") or ():
+            # A foe that cannot be hurt right now can still land this hit.
+            if enemy.get("windup"):
+                return True
+        if position is None:
+            return False
+        view = self._lava_view
+        if view is not None and view.intervals(position, position):
+            return True
+        routes, _ = planner.combat_zones(obs)
+        for zone in routes:
+            # Pot bodies share this list. An armed plate, lane or blast does not.
+            if len(zone) == 3 and abs(zone[2] - planner.POT_RADIUS) < 1:
+                continue
+            if planner.zone_gap(zone, position, position) <= zone[2]:
+                return True
+        return False
+
+    def _clear_stuck_route(self) -> None:
+        """Drop remembered failures that keep the hero from trying again.
+
+        Left in place, because clearing them would drop a guard or a shot
+        that is still the right action: the certified trap exit (`_exit`),
+        the lava-contact timer and exit heading, the narrow-bank idle counter
+        (handoff 112), and `_crush_no_search` (zeroing it postpones the only
+        cast left once the searches are spent). Island search budgets stay
+        spent, as they do on a retry. The navigator drops only its detour.
+        """
+        self._stall_origin = None
+        self._stall_headings.clear()
+        self._motion_trail.clear()
+        self._escape_heading = 0
+        self._failed_moves.clear()
+        self._ranged_stall_origins.clear()
+        self._unknown_terrain_failures.clear()
+        self._walk_cue = None
+        self._lava_unreachable.clear()
+        self._lava_target_context = None
+        self._approach_progress = None
+        self._approach_retry_target = None
+        self._crusher_retry_visit = None
+        self._crusher_retry_after.clear()
+        self._reset_skirt()
+        self._adjacent_turn_blocked.clear()
+        self._adjacent_fuse_trail.clear()
+        self._combat_approach = self._combat_approach.fresh_attempt()
+        self._following_approach = False
+        self._island_idle_decisions = 0
+        self._island_route_gain = 0.0
+        self._island_recovery_visit = None
+
+    def _restart_stuck(self, obs, enemies) -> None:
+        self._stuck_since = self._stuck_seen = self._game_now
+        self._stuck_hp = (obs.get("hero") or {}).get("hp")
+        self._stuck_toughness = {enemy.get("id"): self._toughness(enemy) for enemy in enemies}
+
+    def _observe_stuck(self, obs, position) -> None:
+        """After a long still stand with a hittable enemy and no drawn threat,
+        forget the failed route. The same stand in live080 lasted 154 s."""
+        self.stuck_recovery = False
+        room = obs.get("room") or {}
+        enemies = [enemy for enemy in obs.get("enemies") or () if self._hittable_enemy(enemy)]
+        approach = self._combat_approach
+        # A search in hand ends by itself. Route legs do not: when every step
+        # is vetoed later, nothing retires them (live078, 195 s on one leg).
+        searching = approach.escalation_holding or approach._island_pending
+        if position is None or not room.get("combat") or obs.get("screens") or not enemies or searching:
+            self._stuck_anchor = None
+            return
+        if self._stuck_anchor is None or math.dist(position, self._stuck_anchor) > _STALL_DISPLACEMENT:
+            self._stuck_anchor = position
+            self._restart_stuck(obs, enemies)
+            return
+        waited = self._game_now - self._stuck_seen
+        self._stuck_seen = self._game_now
+        if self._drawn_stuck_threat(obs, position):
+            # Pause the clock. Restarting it would let one far windup every
+            # few seconds hold off recovery for good.
+            self._stuck_since += waited
+            return
+        hero_hp = (obs.get("hero") or {}).get("hp")
+        hurt = hero_hp is not None and self._stuck_hp is not None and hero_hp < self._stuck_hp - 1e-6
+        current = {enemy.get("id"): self._toughness(enemy) for enemy in enemies}
+        dealt = False
+        for ident, old in self._stuck_toughness.items():
+            now = current.get(ident)
+            # Gone, or a bar that reached 0: the fight moved on.
+            if now is None or (old[0] is not None and now[0] is not None and now[0] <= 0):
+                dealt = True
+                break
+            if any(None not in (left, right) and left < right for left, right in zip(now, old)):
+                dealt = True
+                break
+        if hurt or dealt:
+            self._restart_stuck(obs, enemies)
+            return
+        if (self._game_now - self._stuck_since < _STUCK_RECOVERY_SECONDS
+                or self._game_now < self._stuck_clear_until):
+            return
+        self._clear_stuck_route()
+        self.stuck_recovery = True
+        self._restart_stuck(obs, enemies)
+        self._stuck_clear_until = self._game_now + _STUCK_RECOVERY_SECONDS
+
     def _recover_movement(self, obs, position, movement, button, aim, check_walk):
         if self._leaving_lava or self._emergency_move or self._stall_windup is not None:
             return movement, button
@@ -1643,6 +1800,10 @@ class HeuristicPolicy:
         # Keep the ranged reflex available even if every alternative fails.
         if self._ranged_walk:
             return movement, button
+        # A shorter step is not used here. A 35 ms pulse travels a median of
+        # 18 units and about 1% go past 54, so the only north step out of the
+        # live080 notch (clear at 50, into the plate at 105) cannot be
+        # certified. Holding the key for a whole decision walks even further.
         return 0, IDLE if button == DASH else button
 
     def act(self, raw_obs: dict) -> np.ndarray:
@@ -1878,6 +2039,9 @@ class HeuristicPolicy:
             self._reset_skirt()  # a dash bypasses the trap filter and moves him far: start afresh (review 028)
             self._exit.clear()
         self._dash_wait = max(0, self._dash_wait - 1)
+        # Threats for this decision exist only after _choose. A check any
+        # earlier misses a Doomstone volley that 119 holds still inside.
+        self._observe_stuck(raw_obs, position)
         return np.array([movement, button, aim], dtype=np.int64)
 
     def _break_petrify(self, raw_obs, hero, position) -> np.ndarray:
@@ -1890,6 +2054,10 @@ class HeuristicPolicy:
         dash, a cast stone or the Call.
         """
         button = SPECIAL if self._previous_button == ATTACK else ATTACK
+        # Petrify returns before the stuck check. Drop a recovery armed on
+        # the previous decision, and start the still window again afterwards.
+        self.stuck_recovery = False
+        self._stuck_anchor = None
         # The hero cannot move, so this is no evidence about walls, and the
         # plans made before it are stale.
         self._combat_approach.interrupt()

@@ -468,6 +468,14 @@ class HadesCombatEnv(gym.Env):
         self.guarded_spawn_wait = False
         self.spawn_wait_ranged_clear = None
 
+    def reset_navigation(self) -> None:
+        """Forget the current detour after a stuck-stand recovery.
+
+        The walk graph, trap exit, lava alignment and gap-dash recharge stay.
+        """
+        if self._navigator is not None:
+            self._navigator.reset_route()
+
     @property
     def bank_pulse_guard(self) -> float | None:
         speed = self.config.game_speed

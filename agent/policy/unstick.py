@@ -42,6 +42,12 @@ class UnstickPolicy:
 
     def act(self, raw_obs: dict) -> np.ndarray:
         action = self.base.act(raw_obs)
+        if getattr(self.base, "stuck_recovery", False):
+            # The base just forgot a failed route. A sidestep armed from that
+            # route would walk straight back into it.
+            self._trail.clear()
+            self._escape = 0
+            return action
         if self.reflex_movement or self.short_bank_pulse:
             # Dodges, hazard escapes and certified pulses steer themselves.
             self._trail.clear()
@@ -90,6 +96,10 @@ class UnstickPolicy:
                 action[0] = self._escape_move
                 self._note_applied(action)
         return action
+
+    @property
+    def stuck_recovery(self) -> bool:
+        return bool(getattr(self.base, "stuck_recovery", False))
 
     @property
     def reflex_movement(self) -> bool:
