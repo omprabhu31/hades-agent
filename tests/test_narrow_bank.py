@@ -93,7 +93,12 @@ def test_hero_leaves_the_strip_and_reaches_the_enemies(strip, stride):
     assert reached and narrow and not wet
 
 
-@pytest.mark.parametrize("before,hurt", [({}, {"hpFrac": 0.8}), ({"hpFrac": None, "armorFrac": 1.0}, {"armorFrac": 0.5})])
+@pytest.mark.parametrize("before,hurt", [
+    ({}, {"hpFrac": 0.8}),
+    ({"hpFrac": None, "armorFrac": 1.0}, {"armorFrac": 0.5}),
+    ({"hpFrac": None, "armorFrac": 0.25}, {"hpFrac": 1.0, "armorFrac": None}),  # armour broken
+    ({"shields": 1}, {"shields": None}),  # last shield
+])
 def test_wide_check_returns_once_an_enemy_is_hurt(strip, before, hurt):
     obs, _, _ = strip
     obs["enemies"][0].update(before)

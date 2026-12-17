@@ -1392,9 +1392,10 @@ class HeuristicPolicy:
             self._island_route_gain = 0.0
         elif not self._combat_approach.escalation_holding:
             self._island_idle_decisions += 1
-        # Armour and shields stand in for health while they last.
-        toughness = {(enemy.get("id"), enemy.get("name")): tuple(enemy.get(field) for field in
-                                                                 ("hpFrac", "armorFrac", "shields"))
+        # Armour and shields stand in for health while they last. The bridge
+        # omits them once gone, so a bar that disappears was broken.
+        toughness = {(enemy.get("id"), enemy.get("name")): (
+                         enemy.get("hpFrac"), enemy.get("armorFrac") or 0, enemy.get("shields") or 0)
                      for enemy in obs.get("enemies") or ()}
         hurt = any(None not in (now, then) and now < then
                    for key, values in toughness.items() if key in self._island_toughness
