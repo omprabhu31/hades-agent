@@ -546,6 +546,9 @@ _SPAWNER_PRIORITY = {"LightSpawner": 2}
 _ISLAND_SPAWNERS = {"LightSpawner", "FlurrySpawner"}
 # A live080 bank pose took 599 decisions to reach a swing in offline play.
 _SPAWNER_STALL_DECISIONS = 400
+# New ground along a bank can go on counting for the whole visit (Grok review
+# of 3229100), so getting no nearer ends the pursuit as well.
+_SPAWNER_NO_NEARER_DECISIONS = 800
 _SPAWNER_RETRY_DECISIONS = 48
 # After a timeout the search still has budget, so a short pause would go
 # straight back to the same crossing.
@@ -1197,7 +1200,7 @@ class HeuristicPolicy:
         self.bank_pulse_guard = self._full_bank_guard
         self._spawner_pursuit = None
         self._spawner_deferred = {}
-        self._spawner_progress_at = 0
+        self._spawner_progress_at = self._spawner_nearer_at = 0
         self._spawner_route_gain = 0.0
         self._spawner_progress_poses = []
         self._spawner_best_distance = math.inf
@@ -1508,6 +1511,8 @@ class HeuristicPolicy:
         # only on new ground so repeated replans cannot reward a loop.
         routed_gain = self._spawner_route_gain >= COMBAT_GUARD_STEP
         closer = distance <= self._spawner_best_distance - COMBAT_GUARD_STEP
+        if closer:
+            self._spawner_nearer_at = self._decision_index
         if routed_gain or closer:
             self._spawner_route_gain = 0.0
             if closer or all(math.dist(position, past) >= COMBAT_GUARD_STEP / 2
@@ -1517,11 +1522,13 @@ class HeuristicPolicy:
                 self._spawner_best_distance = min(self._spawner_best_distance, distance)
         spent = (self._following_approach and approach.no_route
                  and approach.island_searches_spent(key[1:]))
-        if spent or self._decision_index - self._spawner_progress_at >= _SPAWNER_STALL_DECISIONS:
+        if (spent or self._decision_index - self._spawner_progress_at >= _SPAWNER_STALL_DECISIONS
+                or self._decision_index - self._spawner_nearer_at >= _SPAWNER_NO_NEARER_DECISIONS):
             self._spawner_deferred[key] = self._decision_index + (
                 _SPAWNER_RETRY_DECISIONS if spent else _SPAWNER_TIMEOUT_RETRY_DECISIONS)
             self._spawner_pursuit = None
-            self._island_progress_visit = None
+            # Keep the narrow-bank counter and pulse (handoff 112): the hero
+            # is still on the same bank.
             approach.interrupt()
 
     def _observe_island_progress(self, obs, position):
@@ -5247,7 +5254,7 @@ class HeuristicPolicy:
         if spawner is not None:
             key = visit, spawner[3].get("id"), spawner[3].get("name")
             if self._spawner_pursuit != key:
-                self._spawner_progress_at = self._decision_index
+                self._spawner_progress_at = self._spawner_nearer_at = self._decision_index
                 self._spawner_route_gain = 0.0
                 self._spawner_progress_poses = [position]
                 self._spawner_best_distance = spawner[0]
@@ -5264,13 +5271,17 @@ class HeuristicPolicy:
         elif spawner is not None:
             target = spawner
         else:
-            target = min(targets, key=_target_priority)
+            # A spawner just given up on ranks first in the kill order. Leave
+            # it out until its pause ends, unless nothing else is left.
+            open_targets = [row for row in targets if self._decision_index >= self._spawner_deferred.get(
+                (visit, row[3].get("id"), row[3].get("name")), 0)] or targets
+            target = min(open_targets, key=_target_priority)
             if (self.infer_stalls and self._lava_view is not None
                     and self._lava_view.grid is not None and self._lava_view.grid.lava_ids
                     and (target[3].get("name") or "").startswith("CrusherUnit")):
-                target = self._retry_lava_approach(obs, position, targets, target, hud, facing, fuses)
+                target = self._retry_lava_approach(obs, position, open_targets, target, hud, facing, fuses)
             elif mapped_lava and self._lava_view.intervals(position, unit_position(target[3])):
-                target = self._reachable_lava_target(obs, position, targets, hazards, fuses, cast_ammo, facing)
+                target = self._reachable_lava_target(obs, position, open_targets, hazards, fuses, cast_ammo, facing)
         # Give the attacker we just dodged a brief opening after the active
         # swing, when it is close enough to punish.
         for row in (targets if spawner is None else ()):
