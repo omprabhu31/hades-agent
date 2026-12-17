@@ -46,6 +46,9 @@ _STALL_WINDOW = 10  # 1 s on the default 0.1 s combat decision grid
 _STALL_MIN_MOVES = 8  # allow for release decisions and brief search holds
 _STALL_HEADING_RETRY = 15  # retry after 1.5 s at the default decision cadence
 _ESCAPE_STALL_WINDOW = 3  # advance to the next heading if the committed step also fails
+# Live076-080: the longest clean stand in a fight that then moved again was
+# 11.2 s (A_Combat21). The two step-limit stands were 154 s and 338 s.
+_STUCK_RECOVERY_SECONDS = 12.0
 _CRUSHER_APPROACH_PULSES = 16
 _CRUSHER_RETRY_COOLDOWN = 64  # combat decisions before revisiting a failed approach
 
@@ -1169,6 +1172,12 @@ class HeuristicPolicy:
         self._stall_headings: dict[int, int] = {}  # heading to next eligible decision
         self._motion_decision = 0
         self._escape_heading = 0
+        self._stuck_anchor: tuple[float, float] | None = None
+        self._stuck_since = 0.0
+        self._stuck_hp: float | None = None
+        self._stuck_enemy_hp: dict = {}
+        self._stuck_clear_until = 0.0
+        self.stuck_recovery = False
         self._previous_hp: float | None = None
         self._damage_steps = 0
         self._previous_button = IDLE
@@ -1518,6 +1527,91 @@ class HeuristicPolicy:
             self._escape_heading = 0
         self._motion_trail.clear()
 
+    def _drawn_stuck_threat(self, obs, position) -> bool:
+        """A wait the hero should keep: a spawn, a boss pattern, or a blast
+        that reaches him. A mine across the room is not one of these."""
+        if obs.get("spawns") or self.guarded_spawn_wait or self._spawn_walks is not None:
+            return True
+        if (self._alecto_saw_start is not None or self._meg_volley is not None
+                or self._tisiphone_ring is not None or self._lightning_zones or self._beam_left):
+            return True
+        hero = obs.get("hero") or {}
+        if hero.get("lava") or hero.get("petrified"):
+            return True
+        for enemy in obs.get("enemies") or ():
+            if enemy.get("windup"):
+                return True
+        if position is None:
+            return False
+        for key in ("traps", "breakables", "enemies"):
+            for row in obs.get(key) or ():
+                name = row.get("name") or ""
+                if row.get("x") is None or not (row.get("fusing") or name.startswith(("BloodMine", "ImpulseMine"))):
+                    continue
+                radius, scale = _blast_shape(name)
+                if math.hypot(row["x"] - position[0], (row["y"] - position[1]) / scale) <= radius:
+                    return True
+        return False
+
+    def _clear_stuck_route(self) -> None:
+        """Drop the route and stall memory a room retry drops.
+
+        Lava, pit and trap checks stay in place: this only forgets headings
+        and plans that already failed. Island search budgets stay spent, as
+        they do on a retry.
+        """
+        self._stall_origin = None
+        self._stall_headings.clear()
+        self._motion_trail.clear()
+        self._escape_heading = 0
+        self._failed_moves.clear()
+        self._ranged_stall_origins.clear()
+        self._unknown_terrain_failures.clear()
+        self._exit.clear()
+        self._combat_approach = self._combat_approach.fresh_attempt()
+        self._following_approach = False
+        self._island_idle_decisions = 0
+        self._island_stuck_decisions = 0
+        self._island_route_gain = 0.0
+        self._island_recovery_visit = None
+
+    def _observe_stuck(self, obs, position) -> None:
+        """After a long still stand with a hittable enemy and no drawn threat,
+        forget the failed route. The same stand in live080 lasted 154 s."""
+        self.stuck_recovery = False
+        room = obs.get("room") or {}
+        enemies = [enemy for enemy in obs.get("enemies") or () if (enemy.get("hpFrac") or 0) > 0]
+        if (position is None or not room.get("combat") or obs.get("screens") or not enemies
+                or self._drawn_stuck_threat(obs, position)):
+            self._stuck_anchor = None
+            return
+        if self._stuck_anchor is None or math.dist(position, self._stuck_anchor) > _STALL_DISPLACEMENT:
+            self._stuck_anchor = position
+            self._stuck_since = self._game_now
+            self._stuck_hp = (obs.get("hero") or {}).get("hp")
+            self._stuck_enemy_hp = {enemy.get("id"): enemy.get("hpFrac") for enemy in enemies}
+            return
+        hero_hp = (obs.get("hero") or {}).get("hp")
+        hurt = hero_hp is not None and self._stuck_hp is not None and hero_hp < self._stuck_hp - 1e-6
+        dealt = False
+        for enemy in enemies:
+            previous = self._stuck_enemy_hp.get(enemy.get("id"))
+            frac = enemy.get("hpFrac")
+            if previous is not None and frac is not None and frac < previous - 1e-6:
+                dealt = True
+        if hurt or dealt:
+            self._stuck_since = self._game_now
+            self._stuck_hp = hero_hp
+            self._stuck_enemy_hp = {enemy.get("id"): enemy.get("hpFrac") for enemy in enemies}
+            return
+        if (self._game_now - self._stuck_since < _STUCK_RECOVERY_SECONDS
+                or self._game_now < self._stuck_clear_until):
+            return
+        self._clear_stuck_route()
+        self.stuck_recovery = True
+        self._stuck_since = self._game_now
+        self._stuck_clear_until = self._game_now + _STUCK_RECOVERY_SECONDS
+
     def _recover_movement(self, obs, position, movement, button, aim, check_walk):
         if self._leaving_lava or self._emergency_move or self._stall_windup is not None:
             return movement, button
@@ -1584,6 +1678,24 @@ class HeuristicPolicy:
         # Keep the ranged reflex available even if every alternative fails.
         if self._ranged_walk:
             return movement, button
+        if not bank:
+            # A full guard step can meet a plate or wall that a normal walking
+            # pulse never reaches. live080 A_Combat15 left only a 50-unit step
+            # out of a notch; 105 units crossed the spike plate, so every
+            # heading was refused and the hero stood until the step limit.
+            for move in choices:
+                if not move or move in self._stall_headings or (check_walk is not None and not check_walk(move)):
+                    continue
+                end = LavaView.end(position, move, navigation.COMBAT_WALK_STEP)
+                if view is not None and view.intervals(position, end):
+                    continue
+                if aligned and not grid.terrain_step_clear(start, planner.transform(end, mirror)):
+                    continue
+                if not planner.RoomGrid.zones_clear(position, end, zones, escape=True, tight=True):
+                    continue
+                self._escape_heading = move
+                self.approach_pulse = True
+                return move, IDLE if button == DASH else button
         return 0, IDLE if button == DASH else button
 
     def act(self, raw_obs: dict) -> np.ndarray:
@@ -1612,6 +1724,7 @@ class HeuristicPolicy:
             return self._break_petrify(raw_obs, hero, position)
         self._observe_island_progress(raw_obs, position)
         self._observe_motion(raw_obs, position)
+        self._observe_stuck(raw_obs, position)
         if position is not None:
             # Like the motion stall headings, Tisiphone's ranged stall
             # memory expires one terrain guard step from the failed input.

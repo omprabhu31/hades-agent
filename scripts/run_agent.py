@@ -153,6 +153,11 @@ def policy_episode(policy, *, prepare_geometry=None):
         try:
             while True:
                 action = policy.act(info["raw_obs"])
+                if getattr(policy, "stuck_recovery", False):
+                    # Same route reset a room retry gets from env.reset.
+                    reset_navigation = getattr(env, "reset_navigation", None)
+                    if reset_navigation is not None:
+                        reset_navigation()
                 # A dodge or hazard escape steers itself; navigation must not
                 # re-route it (review). The heuristic hears what was applied.
                 env.approach_pulse = bool(getattr(policy, "approach_pulse", False))
