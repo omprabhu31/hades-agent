@@ -72,3 +72,48 @@ attacks, forced crossings and expiry. A later authorised session needs to
 check the engine callback against the actual visible impact, the inset at
 camera transitions, and damage and attack cadence against overlapping real
 pools. No live game actions or mod installs were performed.
+
+### Review follow-up on the night batch
+
+Fast-forwarded `fix/126-magma-pools` to `merge/night-batch` at `c059d5c`
+before editing. The ranged guard now checks a forced crossing with only
+temporary magma relaxed. The projectile, terrain and static lava checks
+still apply. Dry forward steps take priority, with rear dry steps tried
+if the straight crossing fails. The policy rechecks the crossing from
+each new pose. Stationary swings use the ranged hold and cursor-facing
+fuse checks.
+
+The bridge now uses an 800 by 400 unit hero-centred inset and retains
+impacts through menus and nil screens. It reports elapsed game time
+since impact and discards events at eight seconds. The policy subtracts
+that age from the pool lifetime. The combat environment also accounts
+for skipped observation frames, drops replayed timeout events, and
+bounds skipped events by the snapshots' receive times as well as frame
+numbers. GameBridge takes its condition lock when copying the history.
+
+`WeaponData.lua:7639–7730` defines the Hydra spit variants.
+`EnemyWeapons.sjson:877–915` confirms that Spit 2, 3 and Frenzy share
+`HydraLavaSpit`, while Exterior and Interior use
+`HydraLavaSpitAccurate`. The latter inherits the former's
+`LavaPuddleLarge` spawn (`EnemyProjectiles.sjson:1611–1663`). Both
+projectile names now publish impacts. In the Hydra arena a firing head
+can still be attacked from dry sword range when the next approach step
+would enter a pool. The general movement guard rules out deliberate
+pool crossings there.
+
+The ellipse walk margin still uses the short-axis scale as a
+conservative bound. A uniform world-space margin would need a different
+distance calculation.
+
+Checks run individually with
+`nice -n 19 /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests/<file>`:
+
+- `test_policy_heuristic.py` passed 277 tests.
+- `test_hydra.py` passed 24 tests.
+- `test_bridge_mod.py` passed 142 tests.
+- `test_env_combat.py` passed 125 tests.
+- `test_asphodel_crossings.py` passed 24 tests with 11 skipped.
+- `test_combat_approach.py` passed 56 tests with 2 skipped.
+
+`nice -n 19 /opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent`
+and `git diff --check` passed. No live checks or installs were performed.

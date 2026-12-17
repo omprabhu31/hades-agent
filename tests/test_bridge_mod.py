@@ -2588,11 +2588,19 @@ def test_magma_exports_only_nearby_lob_impacts_in_the_next_observation(lua):
       projectileEnd("LavaPuddleLarge", 1, 2)
       projectileEnd("LavaSplash", 900, 0)
       projectileEnd("LavaSplash", 0, 900)
-      projectileEnd("LavaSplash", 20, 30)
+      projectileEnd("LavaSplash", 810, 395)
+      projectileEnd("LavaSplash", 811, 0)
+      projectileEnd("LavaSplash", 10, 396)
       projectileEnd("EliteLavaSplash", 21, 31)
+      projectileEnd("HydraLavaSpit", 22, 32)
+      projectileEnd("HydraLavaSpitAccurate", 23, 33)
+      projectileEnd("HydraLavaSpit2", 24, 34)
     """)
     obs, info = lua.eval("AgentBridge.Snapshot()")
-    assert _rows(obs.magmaLandings) == [{"x": 20, "y": 30}, {"x": 21, "y": 31}]
+    assert _rows(obs.magmaLandings) == [
+        {"x": 810, "y": 395, "age": 0}, {"x": 21, "y": 31, "age": 0},
+        {"x": 22, "y": 32, "age": 0}, {"x": 23, "y": 33, "age": 0},
+    ]
     assert info.magmaLandings is None
     assert lua.eval("AgentBridge.Snapshot().magmaLandings") is None
     lua.execute("""
@@ -2602,4 +2610,24 @@ def test_magma_exports_only_nearby_lob_impacts_in_the_next_observation(lua):
       CurrentRun.CurrentRoom.Encounter.InProgress = false
       projectileEnd("LavaSplash", 20, 30)
     """)
+    assert lua.eval("AgentBridge.Snapshot().magmaLandings") is None
+
+
+def test_magma_impacts_survive_menu_and_nil_screen_until_eight_seconds(lua):
+    lua.execute("""
+      _worldTime = 100
+      CurrentRun.CurrentRoom.Encounter = { InProgress = true }
+      local hook = projectileDeathHooks[1]
+      hook({ name = "LavaSplash", LocationX = 20, LocationY = 30 })
+      topScreen = "PauseScreen"
+      assert(AgentBridge.Snapshot().magmaLandings == nil)
+      _worldTime = 105
+      hook({ name = "LavaSplash", LocationX = 50, LocationY = 60 })
+      topScreen = nil
+      assert(AgentBridge.Snapshot().magmaLandings == nil)
+      _worldTime = 108
+      topScreen = "InGameUI"
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert _rows(obs.magmaLandings) == [{"x": 50, "y": 60, "age": 3}]
     assert lua.eval("AgentBridge.Snapshot().magmaLandings") is None
