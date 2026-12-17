@@ -1760,7 +1760,10 @@ class HeuristicPolicy:
         self._attack_cooldown = max(0, self._attack_cooldown - 1)
         self._special_wait = max(0, self._special_wait - 1)
         self._dash_wait = max(0, self._dash_wait - 1)
-        self._previous_position = position
+        # Keep the position from before the stone: the lava exits back out
+        # along the way in, and the hero has not moved since.
+        if self._previous_position is None:
+            self._previous_position = position
         self._previous_move = 0
         self._previous_button = button
         self._petrify_press = True

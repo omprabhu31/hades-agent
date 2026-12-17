@@ -1,9 +1,15 @@
 """Break out of petrification with presses the game counts (handoff 111)."""
 
+import time
+
+import numpy as np
 import pytest
 
+from agent.bridge import BridgeMessage
+from agent.env import CombatConfig, HadesCombatEnv, combat
 from agent.env.actions import ATTACK, IDLE, SPECIAL, decode_action
 from agent.input.controller import Bounds, Controller
+from agent.input.watchdog import CombatInputWatchdog
 from agent.macro import planner
 from agent.policy import HeuristicPolicy, UnstickPolicy
 
@@ -90,3 +96,44 @@ def test_free_hero_is_unaffected():
         without = scene(False, x=x)
         del without["hero"]["petrified"]
         assert list(plain.act(without)) == list(flagged.act(scene(False, x=x)))
+
+
+@pytest.mark.parametrize("petrified", [0, 1, 5])
+def test_unmapped_lava_is_left_the_way_it_was_entered(monkeypatch, petrified):
+    # Walked east onto lava while facing west, then turned to stone there.
+    monkeypatch.setattr(planner, "load", lambda _: None)
+    policy = HeuristicPolicy()
+    policy.act(scene(False, lava=False, x=0))
+    for _ in range(petrified):
+        policy.act(scene(True, x=40))
+    move, _, _ = policy.act(scene(False, x=40))
+    assert move in (4, 5, 6)  # west, or a diagonal next to it
+
+
+def test_presses_reach_the_keys_through_the_environment(monkeypatch, tmp_path):
+    """From a bank pulse's released keys, through navigator and watchdog."""
+    class Bridge:
+        def publish(self, frame, obs):
+            self.latest_obs = BridgeMessage("obs", frame, {"obs": obs, "info": {}}, time.time())
+
+        def policy_obs(self):
+            return self.latest_obs.data["obs"]
+
+    bridge, keys, policy = Bridge(), Keys(), UnstickPolicy(HeuristicPolicy())
+    bridge.publish(1, scene(True))
+    monkeypatch.setattr(combat, "wait", lambda *a, **k: bridge.publish(bridge.latest_obs.frame + 1, scene(True)))
+    with Controller(keys, stop_file=tmp_path / "STOP") as controller:
+        watchdog = CombatInputWatchdog(controller, lambda: None, lambda *a, **k: None)
+        env = HadesCombatEnv(bridge, controller, window_size=(1000, 600),
+                             config=CombatConfig(navigate=True, game_speed=None), input_watchdog=watchdog)
+        _, info = env.reset()
+        env.short_bank_pulse = True  # left over from the decision before
+        env._mark_bank_release()
+        for step in range(6):
+            keys.downs.clear()
+            action = policy.act(info["raw_obs"])
+            env.navigation_paused = policy.reflex_movement
+            env.approach_pulse, env.short_bank_pulse = policy.approach_pulse, policy.short_bank_pulse
+            _, _, _, _, info = env.step(np.asarray(action))
+            button = controller._bindings["attack" if action[1] == ATTACK else "special"]
+            assert button in keys.downs, step
