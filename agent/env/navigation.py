@@ -388,6 +388,12 @@ MAX_BANK_RECOVERY_SLICES = 64  # per attempt, including frontier restarts
 # escalation_failed_at still bars repeating a failed search from the same pose.
 BANK_RECOVERY_WAIT_DECISIONS = 48
 ISLAND_STALL_DECISIONS = 48
+# A dry strip can be narrower than the worst-case pulse reach (48 units at
+# normal speed), so that every heading is refused and the hero stands there
+# for good (live078 B_Combat02). Recorded pulses travel 18 units, 95% under 23.
+# After this many decisions without progress the check drops to this reach.
+NARROW_BANK_GUARD = 30.0
+NARROW_BANK_IDLE_DECISIONS = 96
 MAX_BANK_APPROACH_DECISIONS = 24
 MAX_FAILED_SEARCHES = 32
 # Changes large enough to invalidate an ordinary search or failure record.

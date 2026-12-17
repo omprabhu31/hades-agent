@@ -1092,11 +1092,11 @@ class HeuristicPolicy:
         # Wall inference compares this policy's last movement with the hero's
         # motion; turn it off when replay motion does not follow our choices.
         self.infer_stalls = infer_stalls
-        self.bank_pulse_guard = None
+        self.bank_pulse_guard = self._full_bank_guard = None
         self.reset()
 
     def configure_bank_pulses(self, guard: float | None) -> None:
-        self.bank_pulse_guard = guard
+        self.bank_pulse_guard = self._full_bank_guard = guard
 
     @property
     def short_bank_pulse(self) -> bool:
@@ -1110,9 +1110,11 @@ class HeuristicPolicy:
 
     def _reset(self, approach: CombatApproach) -> None:
         self._combat_approach = approach
+        self.bank_pulse_guard = self._full_bank_guard
         self._island_progress_visit = None
         self._island_recovery_visit = None
         self._island_idle_decisions = 0
+        self._island_stuck_decisions = 0  # like idle, but a new route alone does not clear it
         self._island_route_gain = 0.0
         self._island_hp = {}
         self._lava_target_context = None
@@ -1369,8 +1371,10 @@ class HeuristicPolicy:
             self._island_progress_visit = None
             self._island_recovery_visit = None
             self._island_idle_decisions = 0
+            self._island_stuck_decisions = 0
             self._island_route_gain = 0.0
             self._island_hp.clear()
+            self.bank_pulse_guard = self._full_bank_guard
             return
         if position is None or obs.get("screens"):
             return
@@ -1382,9 +1386,26 @@ class HeuristicPolicy:
         if damaged or self._island_route_gain >= COMBAT_GUARD_STEP:
             self._island_recovery_visit = None
             self._island_idle_decisions = 0
+            self._island_stuck_decisions = 0
             self._island_route_gain = 0.0
         elif not self._combat_approach.escalation_holding:
             self._island_idle_decisions += 1
+        if damaged:
+            self.bank_pulse_guard = self._full_bank_guard
+        elif not self._combat_approach.escalation_holding:
+            self._island_stuck_decisions += 1
+            if self._full_bank_guard is not None and self._island_stuck_decisions >= navigation.NARROW_BANK_IDLE_DECISIONS:
+                # Failures found under the wider check say nothing about
+                # the narrow one, and a spent budget must not be final.
+                self._island_stuck_decisions = 0
+                self.bank_pulse_guard = min(self._full_bank_guard, navigation.NARROW_BANK_GUARD)
+                self._combat_approach = CombatApproach()
+                self._island_recovery_visit = None
+                self._island_idle_decisions = 0
+                self._lava_unreachable.clear()
+                self._stall_origin = None
+                self._stall_headings.clear()
+                self._motion_trail.clear()
 
     def _observe_motion(self, obs, position):
         if (not self.infer_stalls or position is None or self._previous_position is None
