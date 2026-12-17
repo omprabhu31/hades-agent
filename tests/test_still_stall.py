@@ -1,6 +1,8 @@
 """Long-stand recovery. A short notch step is not taken: a 35 ms pulse
 overshoots into the plate that blocks the full guard step."""
 
+import pytest
+
 from agent.env.actions import IDLE
 from agent.env.navigation import CombatApproach, Navigator
 from agent.policy.heuristic import (
@@ -197,6 +199,46 @@ def test_armour_loss_and_a_kill_restart_the_window():
     assert not policy.stuck_recovery and 4 in policy._failed_moves
     _advance(policy, obs, 260)
     assert policy.stuck_recovery
+
+
+def _armoured(obs, frac=1):
+    """The bridge's row for an armoured foe: armorFrac and no hpFrac."""
+    del obs["enemies"][0]["hpFrac"]
+    obs["enemies"][0]["armorFrac"] = frac
+    return obs
+
+
+def test_a_room_of_armoured_foes_still_arms_the_window():
+    obs = _armoured(_scene())
+    policy = HeuristicPolicy()
+    policy.act(obs)
+    policy._failed_moves.add(4)
+    _stand(policy, obs)
+    assert policy.stuck_recovery and not policy._failed_moves
+
+
+def test_breaking_the_armour_restarts_the_window():
+    obs = _armoured(_scene(), 0.2)
+    policy = HeuristicPolicy()
+    policy.act(obs)
+    policy._failed_moves.add(4)
+    _advance(policy, obs, 200)
+    del obs["enemies"][0]["armorFrac"]
+    obs["enemies"][0]["hpFrac"] = 1
+    _advance(policy, obs, 80)
+    assert not policy.stuck_recovery and 4 in policy._failed_moves
+
+
+@pytest.mark.parametrize("row", [{"armorFrac": 1}, {"hpFrac": 1, "invulnerable": True}])
+def test_a_windup_blocks_recovery_whether_or_not_its_owner_can_be_hurt(row):
+    obs = _scene()
+    obs["enemies"].append({"id": 2, "name": "ThiefMineLayer", "x": 520.0, "y": 200.0,
+                           "windup": {"name": "Beam", "ago": 0.1}, **row})
+    policy = HeuristicPolicy()
+    policy.act(obs)
+    policy._failed_moves.add(4)
+    _stand(policy, obs)
+    assert not policy.stuck_recovery and 4 in policy._failed_moves
 
 
 def test_petrify_clears_a_recovery_and_restarts_the_window():

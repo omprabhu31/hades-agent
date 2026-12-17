@@ -57,3 +57,7 @@ The two "yes" rows are the step-limit visits in `episodes.jsonl` (live080 episod
 
 ### Open
 The B_Combat02 stand can trigger the reset once no route or search is left in hand. The reset keeps the island search budget, matching a room retry. live078 episode 43 is that retry and still stood for the whole limit, so this does not by itself get that room moving. The notch itself is unchanged: there is no certified short step out of it.
+
+### Lead follow-up after the Codex review of ecaf15e
+- Codex, medium: taken. An armoured foe's row has `armorFrac` and no `hpFrac`, so a room of armoured foes never armed the window and an armoured windup did not block it. Both fixed and tested; any visible windup now blocks, whoever owns it.
+- Codex, high (no proven escape from the recorded pose): answered from the live log, no code change. The retry in live080 cleared the same memory with the hero still at (5758, 6077). It sent down_right at frame 48020, was at (5809, 6053) by frame 48029, then left up_left and up, reaching (5713, 5722) at frame 48051 (health 46 at the step limit and 46 at the clear). The replayed recovery also starts with down_right. So the game floor allows a step the map rejects there, and forgetting the failure was enough. It is one case, and the recovery itself has not run live.

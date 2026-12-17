@@ -1547,7 +1547,9 @@ class HeuristicPolicy:
         """A foe the sword can hurt. Invulnerable rows and hazards are not."""
         if enemy.get("invulnerable") or hazard_class(enemy) is not None:
             return False
-        return (enemy.get("hpFrac") or 0) > 0
+        # An armoured foe's row carries armorFrac and no hpFrac until the
+        # armour breaks (mod/AgentBridge.lua).
+        return (enemy.get("hpFrac") or 0) > 0 or (enemy.get("armorFrac") or 0) > 0
 
     @staticmethod
     def _toughness(enemy) -> tuple:
@@ -1585,7 +1587,8 @@ class HeuristicPolicy:
         if hero.get("lava") or hero.get("petrified"):
             return True
         for enemy in obs.get("enemies") or ():
-            if self._hittable_enemy(enemy) and enemy.get("windup"):
+            # A foe that cannot be hurt right now can still land this hit.
+            if enemy.get("windup"):
                 return True
         if position is None:
             return False
