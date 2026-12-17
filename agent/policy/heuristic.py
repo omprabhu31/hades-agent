@@ -579,6 +579,20 @@ _BURN_TICK_GAP = 0.45
 _BURN_ATTACKER_RANGE = 250.0
 
 
+def _hydra_goals(targets: list[UnitRow]) -> list[UnitRow]:
+    """Drop the Hydra's main head while its side heads live.
+
+    At 66% and 33% health it summons them and takes no damage, under a drawn
+    dome, until they are dead (EnemyData.lua, HydraHeadImmortal AIStages). In
+    the first fight (live082) the hero kept swinging at it from 66% on."""
+    def side(row):
+        name = row[3].get("name") or ""
+        return name.startswith("HydraHead") and not name.startswith("HydraHeadImmortal")
+    if not any(side(row) for row in targets):
+        return targets
+    return [row for row in targets if not (row[3].get("name") or "").startswith("HydraHeadImmortal")]
+
+
 def _point_segment_distance(p: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
     ax, ay = b[0] - a[0], b[1] - a[1]
     length2 = ax * ax + ay * ay
@@ -4564,7 +4578,8 @@ class HeuristicPolicy:
         hazards = nearest_units(hero, [*obs.get("traps", []), *obs.get("breakables", [])])
         targets = nearest_units(hero, [enemy for enemy in obs.get("enemies", [])
                                        if hazard_class(enemy) is None])
-        adjacent = self._adjacent_target(obs, position, targets)
+        goals = _hydra_goals(targets)
+        adjacent = self._adjacent_target(obs, position, goals)
         fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
 
         if self._beam_fire_cues:
@@ -4816,7 +4831,7 @@ class HeuristicPolicy:
                 self._leaving_lava = self.reflex_movement = True
                 return escape
         strafe = self._strafe_side, self._strafe_steps, self._strafe_move
-        preferred = self._choose_combat(obs, hero, hud, position, facing, targets, hazards, fuses, lava,
+        preferred = self._choose_combat(obs, hero, hud, position, facing, goals, hazards, fuses, lava,
                                         combined=bool(ranged), adjacent=adjacent)
         if ranged:
             dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, False, preferred,
