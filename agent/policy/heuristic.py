@@ -1394,7 +1394,9 @@ class HeuristicPolicy:
             self.bank_pulse_guard = self._full_bank_guard
         elif not self._combat_approach.escalation_holding:
             self._island_stuck_decisions += 1
-            if self._full_bank_guard is not None and self._island_stuck_decisions >= navigation.NARROW_BANK_IDLE_DECISIONS:
+            # On lava the route under way is the way off: restart it once dry.
+            if (self._full_bank_guard is not None and not (obs.get("hero") or {}).get("lava")
+                    and self._island_stuck_decisions >= navigation.NARROW_BANK_IDLE_DECISIONS):
                 # Failures found under the wider check say nothing about
                 # the narrow one, and a spent budget must not be final.
                 self._island_stuck_decisions = 0
