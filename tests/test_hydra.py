@@ -1,5 +1,7 @@
 """Target choice against the Bone Hydra (first fight: live082, B_Boss01)."""
 
+import math
+
 from agent.env.actions import ATTACK, DASH
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
@@ -303,3 +305,34 @@ def test_leaves_a_magma_puddle_instead_of_standing_against_the_head(monkeypatch)
 
     assert stand(False) == 0
     assert stand(True) != 0
+
+
+def test_does_not_walk_back_into_the_puddle_to_stand_against_the_head(monkeypatch):
+    grid = planner.RoomGrid({"anchors": {"1": (0, 0)}, "blocking_polygons": [], "gap_polygons": [],
+                             "lava_polygons": [{"id": 1, "kind": "LavaTile", "vertices": [
+                                 (2000, 2000), (2300, 2000), (2300, 2300), (2000, 2300)]}]})
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    monkeypatch.setattr(planner.RoomGrid, "alignment", lambda *args, **kwargs: (True, None))
+
+    def closest(burning):
+        """Nearest he comes to the puddle at his starting point, after the dash out of it."""
+        policy = HeuristicPolicy()
+        start = (0, -108)
+        charge(policy, start, MAIN)
+        x, y = start
+        gaps = []
+        for i in range(12):
+            obs = fight() | {"hero": {"x": x, "y": y, "angle": 90, "hp": 100, "lava": burning}, "elapsed_frames": 2}
+            obs["enemies"] = [{"los": True, "boss": True, "hpFrac": 0.9, "angle": 270,
+                               "firedAgo": 0.05 + 0.1 * (i % 3)} | MAIN]
+            move, button, _ = map(int, policy.act(obs))
+            if move:
+                angle = (move - 1) * math.pi / 4
+                reach = 300 if button == DASH else 50
+                x, y = x + reach * math.cos(angle), y - reach * math.sin(angle)
+            gaps.append(math.dist((x, y), start))
+        assert not burning or gaps[0] > 150
+        return min(gaps[1:])
+
+    assert closest(False) < 50
+    assert closest(True) > 100

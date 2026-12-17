@@ -3810,6 +3810,9 @@ class HeuristicPolicy:
         head = self._hydra_heads.get(row[3].get("id")) if row is not None else None
         if head is None or row[0] > _HYDRA_HUG_RANGE:
             return None
+        if self._burn_origin is not None and _point_segment_distance(
+                self._burn_origin, position, unit_position(row[3])) < _UNMAPPED_LAVA_ESCAPE:
+            return None  # the puddle he just left lies between them, or under the head
         now = self._game_now
         charging = head.posed == now and head.pose_age >= head.kind.charge - row[0] / _HERO_SPEED - 0.3
         firing = head.release >= head.posed and now - head.release <= head.kind.window
