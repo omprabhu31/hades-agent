@@ -1802,9 +1802,11 @@ class HeuristicPolicy:
         saw = self._alecto_saw_start
         if saw is not None and now - saw <= _ALECTO_SAW_WINDOW:
             return True
-        if now < self._alecto_rage_until or self._meg_volley is not None or self._meg_lunge is not None:
+        if (now < self._alecto_rage_until or self._alecto_release is not None
+                or self._meg_volley is not None or self._meg_lunge is not None):
             return True
-        if self._tisiphone_ring is not None or now < self._tisiphone_whip_until:
+        if (self._tisiphone_ring is not None or self._tisiphone_lunge is not None
+                or now < self._tisiphone_whip_until):
             return True
         return False
 
@@ -5561,6 +5563,13 @@ class HeuristicPolicy:
                 or any(zone.clearance(position, position) < 1
                        for zone in (*self._lava_ranged, *self._wave_lanes))):
             return None
+        # A stalled hero can clear a blocker once on the spawner's bank.
+        # While crossing, reserve defensive swings for active threats.
+        stalled_on_bank = self._stall_origin is not None and any(
+            (row[3].get("id"), row[3].get("name")) == self._spawner_pursuit[1:]
+            and not self._lava_view.intervals(position, unit_position(row[3]))
+            for row in targets
+        )
         for row in targets:
             enemy = row[3]
             if row[0] > self.config.attack_range:
@@ -5569,7 +5578,8 @@ class HeuristicPolicy:
                     or enemy.get("los") is False or not self._adjacent_attack_clear(obs, position, row)):
                 continue
             fired_ago = enemy.get("firedAgo")
-            if not (enemy.get("windup") or (fired_ago is not None and 0 <= fired_ago <= _ADJACENT_FIRE_WINDOW)):
+            if not (stalled_on_bank or enemy.get("windup")
+                    or (fired_ago is not None and 0 <= fired_ago <= _ADJACENT_FIRE_WINDOW)):
                 continue
             aim = aim_sector(_bearing(row, facing))
             # Walk and swing together if both actions face the threat.
@@ -5605,7 +5615,7 @@ class HeuristicPolicy:
         mapped_lava = (not bosses and not lava and self._lava_view is not None
                        and self._lava_view.grid is not None and bool(self._lava_view.grid.lava_ids))
         cast_ammo = (hud.get("castAmmo") or 0) > 0
-        spawner = None
+        spawner = local_spawner = None
         visit = _room_visit(obs)
         if mapped_lava:
             # Keep the same goal after the crossing, when the straight line
@@ -5616,11 +5626,23 @@ class HeuristicPolicy:
                     spawner = row
                     break
             if spawner is None:
-                spawner = next((row for row in targets
-                                if (row[3].get("name") or "").removesuffix("Elite") in _ISLAND_SPAWNERS
-                                and self._decision_index >= self._spawner_deferred.get(
-                                    (visit, row[3].get("id"), row[3].get("name")), 0)
-                                and self._lava_view.intervals(position, unit_position(row[3]))), None)
+                for row in targets:
+                    enemy = row[3]
+                    key = visit, enemy.get("id"), enemy.get("name")
+                    if ((enemy.get("name") or "").removesuffix("Elite") not in _ISLAND_SPAWNERS
+                            or self._decision_index < self._spawner_deferred.get(key, 0)):
+                        continue
+                    if self._lava_view.intervals(position, unit_position(enemy)):
+                        spawner = spawner or row
+                    else:
+                        local_spawner = local_spawner or row
+                    if spawner is not None and local_spawner is not None:
+                        # Prefer the dry approach before committing to a crossing.
+                        spawner = None
+                        break
+                else:
+                    # With no competing crossing, use ordinary same-bank combat.
+                    local_spawner = None
         if spawner is not None:
             key = visit, spawner[3].get("id"), spawner[3].get("name")
             if self._spawner_pursuit != key:
@@ -5638,8 +5660,8 @@ class HeuristicPolicy:
             target = bosses[0]
         elif bosses:
             target = min(close_adds, key=_target_priority)
-        elif spawner is not None:
-            target = spawner
+        elif spawner is not None or local_spawner is not None:
+            target = spawner or local_spawner
         else:
             # A spawner just given up on ranks first in the kill order. Leave
             # it out until its pause ends, unless nothing else is left.

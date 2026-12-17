@@ -346,3 +346,52 @@ def test_skull_lunges_are_dodged_without_a_pursuit():
     policy = HeuristicPolicy()
     policy.act(obs)
     assert policy._recovery_target == (20, "SwarmerElite")
+
+
+@pytest.fixture
+def two_banks(monkeypatch):
+    grid = planner.RoomGrid({
+        "anchors": {"1": (100, 200)},
+        "blocking_polygons": [], "gap_polygons": [],
+        "lava_polygons": [{"id": 1, "vertices": [(400, -2000), (900, -2000),
+                                                 (900, 2000), (400, 2000)]}],
+    })
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    return {
+        "room": {"name": "B_Test", "combat": True},
+        "hero": {"x": 250, "y": 200, "angle": 0},
+        "doors": [{"id": 1, "x": 100, "y": 200}],
+        "enemies": [
+            {"id": 1, "name": "LightSpawnerElite", "x": 1050, "y": 200, "hpFrac": 1, "los": True},
+            {"id": 2, "name": "SwarmerElite", "x": 320, "y": 200, "hpFrac": 1, "los": True},
+        ],
+        "elapsed_frames": 2,
+    }
+
+
+def test_stalled_pursuit_swings_at_a_summon_after_crossing(two_banks):
+    obs = two_banks
+    spawner, summon = obs["enemies"]
+    spawner["x"] = 1250
+    policy = HeuristicPolicy()
+    near_bank = [tuple(policy.act(obs)) for _ in range(15)]
+    assert all(button != ATTACK for _, button, _ in near_bank)
+    pursuit = policy._spawner_pursuit
+    assert pursuit is not None
+
+    obs["hero"]["x"] = 1000
+    summon.update(x=1000, y=130)
+    actions = [tuple(policy.act(obs)) for _ in range(15)]
+    assert policy._stall_origin == (1000, 200)
+    assert any((button, aim) == (ATTACK, 2) for _, button, aim in actions)
+    assert policy._spawner_pursuit == pursuit
+
+
+def test_prefers_the_spawner_on_the_hero_side(two_banks):
+    obs = two_banks
+    obs["enemies"].append(dict(obs["enemies"][0], id=3, x=180))
+    obs["hero"]["angle"] = 180
+    policy = HeuristicPolicy()
+    _, button, aim = policy.act(obs)
+    assert (button, aim) == (ATTACK, 4)
+    assert policy._spawner_pursuit is None
