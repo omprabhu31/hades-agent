@@ -119,6 +119,11 @@ _BOLT_HALF_WIDTH = 27.5
 _BOLT_REFLEX_CLEARANCE = 150.0
 _LUNGE_REFLEX_CLEARANCE = 55.0
 _BOLT_REACH = 1200.0
+_BOLT_SPEED = 570.0  # LightRangedWeapon, EnemyProjectiles.sjson
+_BOLT_BARREL = 55.0  # LightRangedWeapon, EnemyWeapons.sjson
+_BOLT_INITIAL_GUARD = 0.7
+_BOLT_LATE_LOOKAHEAD = 0.45
+_BOLT_SAMPLE_SLACK = 0.15
 _JOINT_BEAM_WINDOW = 0.6  # let a four-pulse diagonal escape clear the 100-unit buffer
 _LAVA_CLEARANCE = 150.0  # also used by walkgraph for visible lava tile centres
 _RANGED_WALK_STRIDE = 54.0  # nominal movement; guard the full pulse separately
@@ -1207,7 +1212,7 @@ class HeuristicPolicy:
         self._witch_charges: dict[tuple, _TimedRangedZone] = {}
         self._joint_beams: dict[tuple, _TimedRangedZone] = {}
         self._witch_ages: dict[tuple, float] = {}
-        self._witch_bolts: dict[tuple, list[_TimedRangedZone]] = {}
+        self._witch_bolts: list[tuple[_RangedZone, float]] = []
         self._cluster_launches: dict[tuple, tuple[float, float]] = {}
         self._bomber_samples: dict[tuple, tuple[float, tuple[float, float], float]] = {}
         self._bomber_ranges: dict[tuple, list[tuple[float, float]]] = {}
@@ -1289,6 +1294,9 @@ class HeuristicPolicy:
             self._spawn_heading_until = 0.0
             self._decision_steps.clear()
             self._held_steps.clear()
+            self._witch_charges.clear()
+            self._witch_ages.clear()
+            self._witch_bolts.clear()
             self._lob_zones.clear()
             self._dive_charges.clear()
             self._death_lob_sources.clear()
@@ -3252,7 +3260,7 @@ class HeuristicPolicy:
 
     def _ranged_threats(self, position, facing, targets):
         """Track visible poses and generic fire cues independently of movement."""
-        charges, witch_ages, bolts, clusters, splitters = {}, {}, {}, {}, {}
+        charges, witch_ages, clusters, splitters = {}, {}, {}, {}
         bomber_samples, bomber_ranges, lob_poses = {}, {}, {}
         splitter_samples, splitter_anchors = {}, {}
         threats, release_dash = [], False
@@ -3270,24 +3278,15 @@ class HeuristicPolicy:
                 pose = enemy.get("windup") or {}
                 charging = pose.get("name") == _ELITE_WITCH_CHARGE
                 previous_age = self._witch_ages.get(key, math.inf)
-                interval = (age - previous_age if math.isfinite(age) and age > previous_age
-                            else _DECISION_GAME_SECONDS)
                 witch_ages[key] = age
-                active = self._witch_bolts.get(key, [])
-                for bolt in active:
-                    bolt.elapsed += interval
-                active = [bolt for bolt in active if bolt.elapsed <= 0.7]
                 if (not charging and age <= 0.15 and (key in self._witch_charges or age < previous_age)
                         and distance <= _BOLT_REACH):
                     angle = (math.radians(enemy["angle"]) if enemy.get("angle") is not None
                              else _bearing(row, facing))
                     normal = (math.sin(angle), math.cos(angle))
                     zone = _RangedZone(origin, _BOLT_HALF_WIDTH, (normal,), forward_reach=_BOLT_REACH)
-                    active.append(_TimedRangedZone(zone, age, age))
+                    self._witch_bolts.append((zone, self._game_now - age))
                     release_dash |= distance <= 400
-                if active:
-                    bolts[key] = active
-                    threats.extend(bolt.zone for bolt in active)
                 if charging and distance <= _BOLT_REACH:
                     pose_age = pose.get("ago") or 0
                     charge = self._witch_charges.get(key)
@@ -3390,7 +3389,24 @@ class HeuristicPolicy:
                 if patterns:
                     splitters[key] = patterns
                     threats.extend(cue.zone for cue in patterns)
-        self._witch_charges, self._witch_ages, self._witch_bolts = charges, witch_ages, bolts
+        self._witch_charges, self._witch_ages = charges, witch_ages
+        # A bolt is still in flight after its caster moves or dies. Keep the
+        # early volley guard, then guard only the part the bolt can still reach
+        # on the next few decisions. The visible release supplied its axis.
+        bolts = []
+        for zone, launch in self._witch_bolts:
+            age = self._game_now - launch
+            rear = _BOLT_BARREL + max(0.0, age - _BOLT_SAMPLE_SLACK) * _BOLT_SPEED
+            if rear > _BOLT_REACH:
+                continue
+            bolts.append((zone, launch))
+            if age <= _BOLT_INITIAL_GUARD + 1e-9:
+                threats.append(zone)
+            else:
+                front = min(_BOLT_REACH, _BOLT_BARREL + (age + _BOLT_LATE_LOOKAHEAD) * _BOLT_SPEED)
+                threats.append(_RangedZone(zone.origin, zone.margin, zone.normals,
+                                           forward_reach=front, near=rear))
+        self._witch_bolts = bolts
         self._cluster_launches, self._splitter_cues = clusters, splitters
         self._splitter_samples, self._splitter_anchors = splitter_samples, splitter_anchors
         self._bomber_samples, self._bomber_ranges = bomber_samples, bomber_ranges
