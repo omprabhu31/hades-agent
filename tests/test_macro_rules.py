@@ -176,6 +176,21 @@ def test_progress_door_variants_match_base_and_outrank_biome_exit(resource):
     assert door_score({"reward": resource}, obs) > door_score({"reward": "BiomeExit"}, obs)
 
 
+@pytest.mark.parametrize("biome, hp, expected", [
+    ("Asphodel", 100, 2), ("Asphodel", 40, 2), ("Tartarus", 100, 1), ("Tartarus", 40, 2)])
+def test_marked_miniboss_door_loses_to_a_plain_one_when_the_hero_cannot_afford_it(biome, hp, expected):
+    obs = {"room": {"biome": biome}, "hero": {"x": 0, "y": 0, "hp": hp, "maxHp": 100}, "doors": [
+        {"id": 1, "x": 10, "y": 0, "lit": True, "reward": "Boon", "mark": "RoomElitePreview2"},
+        {"id": 2, "x": 900, "y": 0, "lit": True, "reward": "Boon"}]}
+    assert choose_door(obs)["id"] == expected
+    # Another mark (here a boss room) is not a reason to avoid the door.
+    obs["doors"][0]["mark"] = "RoomElitePreview4"
+    assert choose_door(obs)["id"] == 1
+    # With no other exit the marked door is still taken.
+    obs["doors"] = [dict(obs["doors"][0], mark="RoomElitePreview2")]
+    assert choose_door(obs)["id"] == 1
+
+
 def test_door_scores_cover_reward_store_and_adjust_to_hp_and_money():
     food = {"reward": "RoomRewardHealDrop"}
     heart = {"reward": "RoomRewardMaxHealthDrop"}

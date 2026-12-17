@@ -1495,6 +1495,43 @@ def test_trial_door_reads_drawn_gods_from_encounter(lua):
     assert "gods" not in doors[21]
 
 
+def test_door_mark_is_the_drawn_preview_icon(lua):
+    lua.execute("""
+      for i = 20, 25 do locs[i] = { X = i, Y = 5 } end
+      for i = 70, 75 do liveIds[i] = true end
+      local function door(t, ready, icons)
+        t.ChosenRewardType = "Boon"
+        return { Room = t, ReadyToUse = ready, AdditionalIcons = icons }
+      end
+      local mini = "RoomElitePreview2"
+      OfferedExitDoors = {
+        [20] = door({ RewardPreviewIcon = mini }, true, { 69, 70 }),
+        [21] = door({ RewardPreviewIcon = mini }, nil, { 71 }),
+        [22] = door({}, true, { 72 }),
+        [23] = door({ Encounter = { RewardPreviewIcon = "RoomElitePreview3" },
+          RewardPreviewIcon = mini }, true, { 73 }),
+        [24] = door({ RewardOverrides = { RewardPreviewIcon = "RoomElitePreview" },
+          Encounter = { RewardPreviewIcon = "RoomElitePreview3" } }, true, { 74 }),
+        [25] = door({ RewardPreviewIcon = "RoomElitePreview4", HideRewardPreview = true }, true, nil) }
+    """)
+
+    def marks():
+        doors = rows_by_id(lua.eval("AgentBridge.Snapshot()")[0].doors)
+        return {i: row["mark"] for i, row in doors.items() if "mark" in row}
+
+    # 21 is not lit, 22 has no mark and 25 hides its whole preview.
+    assert marks() == {20: "RoomElitePreview2", 23: "RoomElitePreview3", 24: "RoomElitePreview"}
+
+    # Leaving the room destroys the icon; a reroll also clears the list, then draws a new one.
+    lua.execute("liveIds[70] = nil; OfferedExitDoors[23].AdditionalIcons = nil")
+    assert marks() == {24: "RoomElitePreview"}
+    lua.execute("OfferedExitDoors[23].Room = { ChosenRewardType = 'Boon' }; OfferedExitDoors[23].AdditionalIcons = {}")
+    assert marks() == {24: "RoomElitePreview"}
+
+    lua.execute('HasHeroTraitValue = function(name) return name == "HiddenRoomReward" end')
+    assert marks() == {}
+
+
 def test_status_and_fountains_follow_presentation(lua):
     lua.execute("""
       CurrentRun.Hero.OnLava = true
