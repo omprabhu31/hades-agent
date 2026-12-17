@@ -1,5 +1,5 @@
 # 128: dodge the Bone Hydra
-Status: READY FOR REVIEW (not run live)
+Status: READY FOR REVIEW, round 2 (not run live)
 Owner: Claude subagent
 ## Goal
 The hero loses clearly less health to the Hydra's attacks while still hitting it, so that the fight can be won with about 200 HP and the Death Defiances.
@@ -43,11 +43,11 @@ One row per hit: `table.py`. Summary:
 ### Changed
 `agent/policy/heuristic.py`, active only in `B_Boss` rooms and only from `obs`:
 - `_hydra_threats`: the slam blast and the Roar's lanes join the existing ranged threats.
-- `_hydra_hug`: within 350 units of the main head, stand against it (55 units) while it fires darts, and keep swinging at a target in reach.
+- `_hydra_hug`: while the main head is the goal and within 350 units, stand against it (55 units) while it fires darts, and keep swinging at it. Given up for the rest of the attack after two steps that bring him no closer, or eight in all.
 - `_hydra_dart_dash` and `_fly_hydra_darts`: follow darts fired from range from their fire cue, and dash across the nearest 0.3 s before it arrives.
-- `tests/test_hydra.py`: six tests. `mod/AgentBridge.lua` is unchanged.
+- `tests/test_hydra.py`: 15 tests (six in round 1, nine in round 2). `mod/AgentBridge.lua` is unchanged.
 
-### Modelled saving
+### Modelled saving (round 1 code, 188f78d; round 2 figures are below)
 `closed.py` replays the recorded heads and cues while the hero moves by the policy's own actions. Both fights together, 3 seeds, mean and standard deviation, darts, slams and Roars only:
 
 | Code | HP lost | Darts | Slams | Roars | Swings at a head that can be hurt |
@@ -68,11 +68,56 @@ Limits:
 - The 0.25 s of dash immunity and the Roar's hit box are assumptions from the game data, not measured here.
 
 ### Checks
-- `pytest` on `test_hydra.py`, `test_witch_press.py`, `test_policy_heuristic.py`, `test_asphodel_telegraphs.py`: 309 passed. The full suite was not run because the game was running.
+- `pytest` on `test_hydra.py`, `test_witch_press.py`, `test_policy_heuristic.py`, `test_asphodel_telegraphs.py`: 318 passed (round 2). The full suite was not run because the game was running.
 - `pyflakes scripts agent tests/test_hydra.py`: clean.
-- Replay digests equal to integration: A_Combat (4000 decisions, 11 rooms), A_Boss (2998, 2 rooms), B_Combat (4000, 2 rooms).
+- Replay digests equal to integration, round 2 code: A_Combat (4000 decisions, 11 rooms), A_Boss (2998, 2 rooms), B_Combat (4000, 2 rooms).
+
+### Round 2: review of 188f78d
+Each point was checked against the code, the log and the game data. Each fix has a test that fails on 188f78d.
+
+| Point | Verdict | Change |
+|---|---|---|
+| 1. The hug looped over all targets, not the goals | Holds. Slammer 100 east, main head 300 west, 44 decisions: 7 swings on integration, 1 on 188f78d, 7 now | Only a main head that is the goal |
+| 2. Endless walk if he cannot reach 55 units | Holds. Held at 110 units: 9 swings on integration, 4 on 188f78d, 9 now | Gives up after two stalled steps or eight walks, then swings as usual. The log does not show a collision that holds him off: he came within 1 to 16 units of the main head and 16 of the Slammer |
+| 3. Later stages | Holds | The fan (HydraDartVolley) is told from the aimed darts by the length of the drawn pose (1.3 against 1.6 s), the health bar and whether side heads are drawn. Last-stage slams 0.65 s apart each make a blast |
+| 4. The hug's step skipped the ranged guard | Holds | Each step must pass the shared guards |
+| 5. A snap cleared every head's lanes | Holds | Lanes carry the head's id |
+| 6. Slam after the fifth dart; dart dash checks | The chain holds in code, but by the game data no slam can follow that soon (2.0 s of PostAttack). The missing checks hold | Darts end with their own window; the dash now checks walls, armed plates and fuses |
+
+Own find: the lunge's fire cue was read as a slam. Fixed, with a test.
+
+Model rerun, 3 seeds, mean +- standard deviation, both fights. "Closest" is the distance the heads keep him at: 16 is from the log, 60 and 110 are stress cases that the log does not support.
+
+| Closest | Code | HP lost | Darts | Slams | Roars | Swings, side heads | Swings, main head |
+|---|---|---|---|---|---|---|---|
+| 16 | integration | 634 +- 25 | 67 | 4 | 9 | 278 | 58 |
+| 16 | 188f78d | 228 +- 19 | 26 | 1 | 3 | 225 | 52 |
+| 16 | round 2 | 231 +- 14 | 26 | 1 | 3 | 226 | 52 |
+| 60 | integration | 609 +- 15 | 64 | 4 | 9 | 275 | 59 |
+| 60 | 188f78d | 349 +- 11 | 40 | 1 | 5 | 233 | 40 |
+| 60 | round 2 | 281 +- 24 | 32 | 1 | 3 | 226 | 45 |
+| 110 | integration | 620 +- 15 | 65 | 4 | 9 | 275 | 59 |
+| 110 | 188f78d | 335 +- 25 | 41 | 1 | 3 | 233 | 41 |
+| 110 | round 2 | 360 +- 11 | 42 | 1 | 4 | 236 | 52 |
+
+With no closest distance, round 2 loses 187 +- 11. With the hero put back at his recorded position before each slam, integration and round 2 lose 680 +- 21 and 231 +- 21 (closest 16), 678 +- 11 and 281 +- 27 (closest 60).
+
+The same recorded attacks with the main head alone and open throughout, which is an invented case that exercises the hug more:
+
+| Closest | Integration: HP, swings | 188f78d | Round 2 |
+|---|---|---|---|
+| 16 | 620 +- 21, 339 | 16 +- 0, 307 | 70 +- 4, 314 |
+| 60 | 680 +- 28, 343 | 511 +- 0, 221 | 320 +- 37, 271 |
+| 110 | 711 +- 25, 345 | 546 +- 0, 224 | 550 +- 4, 311 |
+
+Not shown by any of this:
+- **The final stages are not in the data.** No log has a HydraDartVolley or a HydraSlamFrenzy. Their handling comes from the game data and synthetic tests only.
+- **"Darts within 60 units never hit" is assumed** from 15 shots with the hero at 33 to 55 units. It is also assumed, without any shot, to hold for the fan.
+- The saving at the main head depends on that assumption and on getting that close. If heads kept him at 110 units, most of it would be gone.
+- Side-head swings fall by 19% (closest 16). No model here says whether the fight is won.
 
 ### Open
+- Other main heads (Lavamaker, Summoner, Slammer and Wavemaker variants) and falling rocks may give false slam cues; none is in the log.
 - Live check, full test suite and a second reviewer.
 - A Slammer's slam (16 HP once) looks like its bite, which came 17 times. Exporting the drawn `EnemyHydraSlamCharge` pose would separate them.
 - Spit and puddles (90 HP) need the drawn warning decal or puddle in the observations.
