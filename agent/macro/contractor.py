@@ -11,6 +11,9 @@ _PRIORITY = (
     "TartarusReprieve", "PostBossGiftRack", "QuestLog", "AsphodelReprieve",
     "ElysiumReprieve", "HealthFountainHeal1", "HealthFountainHeal2",
 )
+# The hero enters the hall about 3,200 units from the desk and slides along a
+# wall on the way: live081 was 300 to 500 units short after 10 s.
+_WALK_TIMEOUT = 25.0
 _OPEN_TIMEOUT = 5.0
 _REFRESH_TIMEOUT = 15.0  # The vanilla purchase presentation closes and reopens the menu.
 _PAGE_TIMEOUT = 2.0
@@ -89,7 +92,7 @@ def buy_work_orders(macro, bridge) -> dict:
         if not _prompt(obs, desk["id"]):
             try:
                 macro.walk_to(
-                    desk["x"], desk["y"], radius=110, timeout=10,
+                    desk["x"], desk["y"], radius=110, timeout=_WALK_TIMEOUT,
                     until=lambda frame: _unexpected(frame) or bool(frame.get("screens"))
                     or _prompt(frame, desk["id"]),
                 )
