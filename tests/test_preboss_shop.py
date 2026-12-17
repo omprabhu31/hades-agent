@@ -264,6 +264,56 @@ def test_unreachable_meal_leaves_time_to_buy_a_reachable_boon(monkeypatch):
     assert room.presses == [(2000086, True)] and room.hero["money"] == 150
 
 
+@pytest.mark.parametrize("room_name, start, money", [
+    ("B_PreBoss01", (9308.5, 7696.4), 321),  # live083, left without a purchase at 21 of 225 HP
+    ("B_Shop01", (4456.4, 5588.9), 270),  # live083, ran out of time beside a 150 Obol boon
+])
+def test_the_walk_from_the_entrance_leaves_time_to_buy(monkeypatch, room_name, start, money):
+    wares = {
+        "B_PreBoss01": {2000090: (10418.5, 6352.3, "loot", "ArtemisUpgrade", 150, "boon"),
+                        2000091: (10211.5, 6457.6, "consumable", None, 50, "heal")},
+        "B_Shop01": {2000090: (5316.5, 4256.7, "loot", "AthenaUpgrade", 150, "boon"),
+                     2000091: (5491.9, 4337.7, "consumable", None, 50, "heal")},
+    }[room_name]
+    room = FakePreBoss(21, 225, money, wares, room=room_name)
+    room.hero.update(x=start[0], y=start[1])
+    macro = macro_for(room, monkeypatch)
+    clock = [0.0]
+
+    def walk(x, y, *, timeout, **kwargs):
+        """330 units a second in a straight line: the recorded visits' pace, detours included."""
+        x0, y0 = room.hero["x"], room.hero["y"]
+        distance = math.dist((x0, y0), (x, y))
+        share = min(1.0, timeout * 330 / distance) if distance else 1.0
+        clock[0] += share * distance / 330
+        room.hero.update(x=x0 + share * (x - x0), y=y0 + share * (y - y0))
+        if share < 1:
+            return False
+        return room.walk(x, y)
+
+    macro.walk_to = walk
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    run_room(room, macro)
+    assert room.bought == [2000091, 2000090]
+
+
+def test_an_unreachable_ware_ends_the_visit(monkeypatch):
+    room = FakePreBoss(21, 225, 321, {2000091: (30000.0, 6457.6, "consumable", None, 50, "heal")},
+                       room="B_PreBoss01")
+    macro = macro_for(room, monkeypatch)
+    clock = [0.0]
+
+    def walk(x, y, *, timeout, **kwargs):
+        clock[0] += timeout
+        return False
+
+    macro.walk_to = walk
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    for _ in range(5):
+        assert macro.collect_pickups() == 0
+    assert clock[0] <= driver.SHOP_VISIT_S + driver.WARE_TRAVEL_MAX_S
+
+
 def test_incomplete_scan_does_not_end_the_ware_approach(monkeypatch):
     room = FakePreBoss(20, 150, 50, {2000087: (*FOOD_SLOT, "consumable", None, 50, "heal")},
                        room="B_Shop01")

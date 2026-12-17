@@ -53,9 +53,14 @@ MAX_PICKUP_TRIES = 3
 MAX_WARE_PRESSES = 2
 SHOP_VISIT_S = 8.0
 WARE_WALK_S = 3.0
-# The A_Shop01 entrance is roughly 2,000 units from the counter; live052c
-# first saw a prompt after 4.9 s. Nearby wares use the shorter leg budget.
-SHOP_ENTRY_WALK_S = 5.25
+# The wares stand up to 2,000 units from a shop's entrance. With 3 s a ware
+# and 8 s in all, every recorded visit to B_PreBoss01 ended without a price
+# read (live082 and live083: 3 of 3, with 113 to 334 Obols). First prices came
+# 3.8 to 5.4 s after the HUD from 1,300 to 1,900 units away, so a walk from
+# beyond WARE_NEAR gets extra time, at a pace slow enough for a detour.
+WARE_NEAR = 600.0
+WARE_TRAVEL_SPEED = 250.0
+WARE_TRAVEL_MAX_S = 8.0
 # A door walk or a walk back to the room start that moved the hero less than
 # this was no headway: try elsewhere rather than repeat it (handoff 073).
 ROOM_START_MIN_MOVE = 50.0
@@ -1653,14 +1658,15 @@ class Macro:
                 continue
             key = (room, p.get("id"))
             if is_ware(p, obs):
-                deadline = self.__dict__.setdefault("_shop_deadline", time.monotonic() + SHOP_VISIT_S)
+                travel = 0.0
+                if None not in here:
+                    travel = min(WARE_TRAVEL_MAX_S, max(
+                        0.0, (math.dist(here, (p["x"], p["y"])) - WARE_NEAR) / WARE_TRAVEL_SPEED))
+                deadline = self.__dict__.setdefault("_shop_deadline", time.monotonic() + SHOP_VISIT_S + travel)
                 if time.monotonic() >= deadline:
                     continue
                 modern = obs.get("wareLabels") or p.get("ware") or "cost" in p
-                far_from_counter = (room == "A_Shop01" and None not in here
-                                    and math.dist(here, (p["x"], p["y"])) > 1200)
-                walk_budget = SHOP_ENTRY_WALK_S if far_from_counter else WARE_WALK_S
-                walk_deadline = min(deadline, time.monotonic() + walk_budget)
+                walk_deadline = min(deadline, time.monotonic() + WARE_WALK_S + travel)
                 if modern:
                     target = p["x"], p["y"]
 
