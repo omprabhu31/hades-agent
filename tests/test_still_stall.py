@@ -1,9 +1,11 @@
-"""Stall recovery when a full step is walled in, and the long-stand reset."""
+"""Long-stand recovery. A short notch step is not taken: a 35 ms pulse
+overshoots into the plate that blocks the full guard step."""
 
-import math
-
-from agent.env.navigation import COMBAT_WALK_STEP, CombatApproach, combat_direction
-from agent.policy.heuristic import HeuristicPolicy, _STUCK_RECOVERY_SECONDS
+from agent.env.actions import IDLE
+from agent.env.navigation import CombatApproach, Navigator
+from agent.policy.heuristic import (
+    HeuristicPolicy, _ALECTO_SAW_WINDOW, _DOOMSTONE, _STUCK_RECOVERY_SECONDS,
+)
 from agent.policy.unstick import UnstickPolicy
 
 
@@ -15,66 +17,99 @@ def _scene():
     }
 
 
-class _Notch:
-    """Only a short step due north is on the floor. A full guard step is not."""
+def _advance(policy, obs, frames):
+    step = {
+        **obs,
+        "elapsed_frames": frames,
+        "hero": dict(obs["hero"]),
+        "enemies": [dict(enemy) for enemy in obs.get("enemies") or ()],
+    }
+    if "traps" in obs:
+        step["traps"] = [dict(trap) for trap in obs["traps"]]
+    return policy.act(step)
+
+
+def _stand(policy, obs):
+    """Two decisions, together longer than the 12 s window, anchor left alone."""
+    _advance(policy, obs, 20)
+    return _advance(policy, obs, 260)
+
+
+class _North:
+    """North is mapped floor at any length. Every other heading is a wall."""
 
     def terrain_step_clear(self, start, end):
-        dx, dy = end[0] - start[0], end[1] - start[1]
-        if abs(dx) > 1e-6 or dy >= -1:
-            return False
-        return math.hypot(dx, dy) <= COMBAT_WALK_STEP + 1e-6
+        return abs(end[0] - start[0]) < 1e-6 and end[1] < start[1] - 1
 
     def attack_clear(self, start, goal):
         return True
 
 
-def _patch_notch(monkeypatch):
-    def terrain_view(self, obs):
-        return ("A_Test", 1), _Notch(), (True, None)
-
-    monkeypatch.setattr(CombatApproach, "terrain_view", terrain_view)
-
-
-def test_stall_recovery_takes_the_short_step_out_of_a_notch(monkeypatch):
+def test_recover_movement_refuses_the_only_heading_into_a_plate(monkeypatch):
     obs = _scene()
-    policy = HeuristicPolicy()
-    policy.act(obs)
-    _patch_notch(monkeypatch)
-    policy._stall_origin = (obs["hero"]["x"], obs["hero"]["y"])
-    policy._previous_position = policy._stall_origin
-    move = int(policy.act(obs)[0])
-    dx, dy = combat_direction(move - 1)
-    assert move and dy < 0 and abs(dx) < 1e-6
-
-
-def test_short_step_still_stops_at_a_plate(monkeypatch):
-    obs = _scene()
-    # The hero is already inside this plate, and north goes further in.
+    # The 105-unit step north runs through this armed plate.
     obs["traps"] = [{"name": "SpikeTrap", "x": 100.0, "y": 140.0}]
     policy = HeuristicPolicy()
     policy.act(obs)
-    _patch_notch(monkeypatch)
-    policy._stall_origin = (100.0, 200.0)
-    policy._previous_position = policy._stall_origin
-    assert int(policy.act(obs)[0]) == 0
+
+    def terrain_view(self, raw):
+        return ("A_Test", 1), _North(), (True, None)
+
+    monkeypatch.setattr(CombatApproach, "terrain_view", terrain_view)
+    policy._lava_view = None
+    move, button = HeuristicPolicy._recover_movement(
+        policy, obs, (100.0, 200.0), 3, IDLE, 0, None)
+    assert (move, button) == (0, IDLE)
 
 
-def _advance(policy, obs, frames):
-    obs = {**obs, "elapsed_frames": frames, "hero": dict(obs["hero"]), "enemies": [dict(obs["enemies"][0])]}
-    return policy.act(obs)
+def test_each_end_of_a_corridor_does_not_send_the_opposite_heading(monkeypatch):
+    sent = []
+    for x, sign in ((0.0, 1.0), (80.0, -1.0)):
+        class _OneWay:
+            def terrain_step_clear(self, start, end, **_kwargs):
+                return (end[0] - start[0]) * sign > 20
+
+            def attack_clear(self, start, goal):
+                return True
+
+            def zones_clear(self, *args, **kwargs):
+                return True
+
+        obs = _scene()
+        obs["hero"]["x"] = x
+        obs["traps"] = [{"name": "SpikeTrap", "x": x + sign * 40, "y": 200.0}]
+        policy = HeuristicPolicy()
+        policy.act(obs)
+        monkeypatch.setattr(
+            CombatApproach, "terrain_view",
+            lambda self, raw, grid=_OneWay(): (("A_Test", 1), grid, (True, None)))
+        policy._lava_view = None
+        move, _ = HeuristicPolicy._recover_movement(policy, obs, (x, 200.0), 1, IDLE, 0, None)
+        applied = Navigator({}, {}).adjust([move, IDLE, 0], obs, frame=1, paused=True)
+        sent.append(int(applied[0]))
+    assert sent == [0, 0]
 
 
-def test_long_still_stand_clears_the_failed_route():
+def test_long_still_stand_clears_failed_routes_and_keeps_the_trap_exit():
     obs = _scene()
     policy = HeuristicPolicy()
     policy.act(obs)
     policy._failed_moves.add(4)
     policy._stall_origin = (100.0, 200.0)
     policy._combat_approach._legs = ("old-route",)
-    # 0.1 s from the first decision, then 12.5 s. The window is 12 s.
-    action = _advance(policy, obs, 250)
+    policy._crush_no_search[(1,)] = 7
+    policy._exit["plate"] = (1, 2)
+    policy._lava_unreachable[(1, "ThiefMineLayer")] = ((0, 0), (1, 1))
+    policy._skirt = (1, (100.0, 200.0))
+    policy._island_stuck_decisions = 40
+    policy._clear_stuck_route()
+    assert policy._lava_unreachable == {}
+    assert policy._skirt is None
+    assert policy._crush_no_search[(1,)] == 7
+    assert policy._exit["plate"] == (1, 2)
+    assert policy._island_stuck_decisions == 40
+    _stand(policy, obs)
     assert policy.stuck_recovery
-    assert action is not None
     assert not policy._failed_moves
     assert policy._stall_origin is None
     assert policy._combat_approach._legs == ()
@@ -85,46 +120,132 @@ def test_long_still_stand_clears_the_failed_route():
 def test_still_stand_does_not_fire_during_a_wait():
     obs = _scene()
     policy = HeuristicPolicy()
+    obs["enemies"][0]["windup"] = {"name": "Beam", "ago": 0.1}
     policy.act(obs)
     policy._failed_moves.add(4)
-    obs["enemies"][0]["windup"] = {"name": "Beam", "ago": 0.1}
-    _advance(policy, obs, 250)
+    _stand(policy, obs)
     assert not policy.stuck_recovery and 4 in policy._failed_moves
 
-    obs["enemies"][0].pop("windup")
+    obs = _scene()
     obs["enemies"][0]["hpFrac"] = 0
-    policy._stuck_anchor = None
-    _advance(policy, obs, 250)
+    policy = HeuristicPolicy()
+    policy.act(obs)
+    policy._failed_moves.add(4)
+    _stand(policy, obs)
     assert not policy.stuck_recovery and 4 in policy._failed_moves
 
-    obs["enemies"][0]["hpFrac"] = 1
+    obs = _scene()
+    obs["enemies"][0]["invulnerable"] = True
+    policy = HeuristicPolicy()
+    policy.act(obs)
+    policy._failed_moves.add(4)
+    _stand(policy, obs)
+    assert not policy.stuck_recovery and 4 in policy._failed_moves
+
+    obs = _scene()
+    obs["enemies"][0]["name"] = "BloodMine"
+    policy = HeuristicPolicy()
+    policy.act(obs)
+    policy._failed_moves.add(4)
+    _stand(policy, obs)
+    assert not policy.stuck_recovery and 4 in policy._failed_moves
+
+    obs = _scene()
     obs["spawns"] = [{"x": 100, "y": 100}]
-    policy._stuck_anchor = None
-    _advance(policy, obs, 250)
+    policy = HeuristicPolicy()
+    policy.act(obs)
+    policy._failed_moves.add(4)
+    _stand(policy, obs)
     assert not policy.stuck_recovery and 4 in policy._failed_moves
 
-    obs.pop("spawns")
+    obs = _scene()
+    obs["traps"] = [{"name": "SpikeTrap", "x": 100.0, "y": 200.0}]
+    policy = HeuristicPolicy()
+    policy.act(obs)
+    policy._failed_moves.add(4)
+    _stand(policy, obs)
+    assert not policy.stuck_recovery and 4 in policy._failed_moves
+
+    obs = _scene()
     obs["hero"]["lava"] = True
-    policy._stuck_anchor = None
-    _advance(policy, obs, 250)
+    policy = HeuristicPolicy()
+    policy.act(obs)
+    policy._failed_moves.add(4)
+    _stand(policy, obs)
     assert not policy.stuck_recovery and 4 in policy._failed_moves
 
 
-def test_still_stand_waits_out_a_boss_pattern_and_a_hit():
+def test_armour_loss_and_a_kill_restart_the_window():
+    obs = _scene()
+    obs["enemies"][0]["armorFrac"] = 1
+    policy = HeuristicPolicy()
+    policy.act(obs)
+    policy._failed_moves.add(4)
+    _advance(policy, obs, 200)
+    obs["enemies"][0]["armorFrac"] = 0.5
+    _advance(policy, obs, 80)
+    assert not policy.stuck_recovery and 4 in policy._failed_moves
+
+    obs = _scene()
+    obs["enemies"].append({"id": 2, "name": "ThiefMineLayer", "x": 520.0, "y": 200.0, "hpFrac": 1})
+    policy = HeuristicPolicy()
+    policy.act(obs)
+    policy._failed_moves.add(4)
+    _advance(policy, obs, 200)
+    obs["enemies"][0]["hpFrac"] = 0
+    _advance(policy, obs, 80)
+    assert not policy.stuck_recovery and 4 in policy._failed_moves
+    _advance(policy, obs, 260)
+    assert policy.stuck_recovery
+
+
+def test_petrify_clears_a_recovery_and_restarts_the_window():
     obs = _scene()
     policy = HeuristicPolicy()
     policy.act(obs)
     policy._failed_moves.add(4)
-    policy._beam_left = 1
-    _advance(policy, obs, 250)
+    _advance(policy, obs, 200)
+    policy.stuck_recovery = True
+    obs["hero"]["petrified"] = True
+    obs["elapsed_frames"] = 40
+    policy.act(obs)
+    assert policy.stuck_recovery is False
+    obs["hero"]["petrified"] = False
+    _advance(policy, obs, 40)
     assert not policy.stuck_recovery and 4 in policy._failed_moves
 
-    policy._beam_left = 0
-    policy._stuck_anchor = None
-    _advance(policy, obs, 10)
-    obs["hero"]["hp"] = 30
-    _advance(policy, obs, 250)
-    assert not policy.stuck_recovery and 4 in policy._failed_moves
+
+def test_saw_window_expires_even_if_the_field_stays_set():
+    """The saw walk clears the field only when it runs. The stuck check uses the window."""
+    obs = _scene()
+    policy = HeuristicPolicy()
+    policy.act(obs)
+    position = (obs["hero"]["x"], obs["hero"]["y"])
+
+    def ready(start):
+        policy._alecto_saw_start = start
+        policy._stuck_anchor = position
+        policy._stuck_since = policy._game_now - _STUCK_RECOVERY_SECONDS - 1
+        policy._stuck_hp = obs["hero"]["hp"]
+        policy._stuck_toughness = {1: (1, 0, 0)}
+        policy._stuck_clear_until = 0
+        policy._observe_stuck(obs, position)
+
+    ready(policy._game_now - _ALECTO_SAW_WINDOW - 1)
+    assert policy.stuck_recovery and policy._alecto_saw_start is not None
+    ready(policy._game_now)
+    assert not policy.stuck_recovery and policy._alecto_saw_start is not None
+
+
+def test_doomstone_spokes_block_recovery_on_the_decision_they_appear():
+    obs = _scene()
+    policy = HeuristicPolicy()
+    policy.act(obs)
+    _advance(policy, obs, 200)
+    obs["enemies"][0].update(name=_DOOMSTONE, angle=0, firedAgo=0.0, hpFrac=1)
+    _advance(policy, obs, 80)
+    assert policy._splitter_cues
+    assert not policy.stuck_recovery
 
 
 def test_unstick_drops_an_escape_when_the_route_is_forgotten():
@@ -134,12 +255,19 @@ def test_unstick_drops_an_escape_when_the_route_is_forgotten():
     policy._escape = 4
     policy._escape_move = 1
     policy.base._failed_moves.add(2)
-    _advance(policy, obs, 250)
+    _stand(policy, obs)
     assert policy.stuck_recovery
     assert policy._escape == 0 and not policy._trail
 
 
-def test_recovery_window_is_longer_than_the_longest_ordinary_stand():
-    # live076 A_Combat21 stood 11.2 s and then the room moved on. The
-    # step-limit stands were 154 s and 338 s.
-    assert _STUCK_RECOVERY_SECONDS == 12.0
+def test_route_reset_keeps_the_trap_exit_and_the_gap_dash():
+    navigator = Navigator({}, {})
+    alignment = navigator._lava_alignment
+    navigator._exit_state["plate"] = (1, 2)
+    navigator._next_gap_dash = 40
+    navigator._route = [(1.0, 2.0)]
+    navigator.reset_route()
+    assert navigator._route == []
+    assert navigator._exit_state["plate"] == (1, 2)
+    assert navigator._next_gap_dash == 40
+    assert navigator._lava_alignment is alignment

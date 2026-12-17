@@ -156,3 +156,21 @@ def test_env_checks_the_pulse_at_the_policys_reach(harness, monkeypatch, limit, 
     with pytest.raises(InputStopped):
         env.step(np.array([7, 0, 0]))
     assert seen == [pytest.approx(expected, abs=0.5)]
+
+
+def test_still_stand_recovery_leaves_the_narrow_bank_counter(strip):
+    """12 s forgets the route and 240 decisions still shorten the pulse."""
+    obs, _, _ = strip
+    policy = HeuristicPolicy()
+    policy.configure_bank_pulses(bank_pulse_reach(1.0))
+    fired = None
+    for step in range(1, navigation.NARROW_BANK_IDLE_DECISIONS + 2):
+        obs["elapsed_frames"] = 2
+        policy.act(obs)
+        if policy.stuck_recovery and fired is None:
+            fired = step
+            assert policy._island_stuck_decisions > 0
+        if step < navigation.NARROW_BANK_IDLE_DECISIONS:
+            assert policy.bank_pulse_guard == bank_pulse_reach(1.0)
+    assert fired is not None and fired < navigation.NARROW_BANK_IDLE_DECISIONS
+    assert policy.bank_pulse_guard == navigation.NARROW_BANK_GUARD
