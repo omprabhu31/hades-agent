@@ -142,13 +142,20 @@ def _close_mirror(macro, bridge) -> None:
     if not _mirror_open(obs) or obs.get("screen") == "PauseScreen":
         return
     close = (obs.get("mirror") or {}).get("close")
+
+    def closed():
+        return _wait_for(bridge, lambda obs: not _mirror_open(obs), _CLOSE_TIMEOUT, safe=_safety(macro))
     if close:
         macro.click_ui(close["x"], close["y"])
-    else:
-        # The game also binds the close button to Cancel (MetaUpgrades.lua:267-272).
-        _guard(macro)
-        macro.c.tap("escape")
-    _wait_for(bridge, lambda obs: not _mirror_open(obs), _CLOSE_TIMEOUT, safe=_safety(macro))
+        if closed() is not None:
+            return
+        if (bridge.policy_obs() or {}).get("screen") == "PauseScreen":
+            return
+    # The game also binds the close button to Cancel (MetaUpgrades.lua:267-272).
+    _guard(macro)
+    macro.c.tap("escape")
+    if closed() is None:
+        print("mirror still open after the close button and Cancel", flush=True)
 
 
 def spend_darkness(macro, bridge, max_purchases: int = 100) -> list[dict]:

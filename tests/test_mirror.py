@@ -38,19 +38,24 @@ def test_mirror_keeps_buying_after_the_second_defiance():
     caps = {"ExtraChanceMetaUpgrade": 3, "HealthMetaUpgrade": 10, "StoredAmmoVulnerabilityMetaUpgrade": 5,
             "MoneyMetaUpgrade": 10, "RareBoonDropMetaUpgrade": 40, "EpicBoonDropMetaUpgrade": 20}
 
+    GAME_CAPS = dict(caps)  # MetaUpgradeData.lua cost tables and MaxInvestment
+
     def buy_out():
         order = []
         while (choice := choose_mirror_upgrade(menu)) is not None:
             order += [choice["name"]] if choice["name"] not in order else []
             choice["rank"] += 1
-            if choice["rank"] == caps[choice["name"]]:
+            if choice["rank"] == GAME_CAPS[choice["name"]]:
                 choice.update(nextCost=None, canBuy=False)
         return order
 
     assert buy_out() == list(caps)[:4]
+    assert {r["name"]: r["rank"] for r in rows if r["name"] in caps} == dict(list(caps.items())[:4])
     rows += [row("RareBoonDropMetaUpgrade", cost=50), row("EpicBoonDropMetaUpgrade", cost=100),
              row("RerollMetaUpgrade", cost=500)]
     assert buy_out() == list(caps)[4:]
+    assert {r["name"]: r["rank"] for r in rows if r["name"] in caps} == caps
+    assert rows[-1]["rank"] == 0  # no reroll action, so no rerolls
     rows[1].update(rank=2, nextCost=1000, canBuy=False)
     menu["darkness"] = 999
     rows[-3].update(rank=0, nextCost=50, canBuy=True)
@@ -182,30 +187,32 @@ def test_spend_closes_without_retrying_an_unconfirmed_purchase(clock):
     assert clock.monotonic() >= mirror._PURCHASE_TIMEOUT
 
 
-def test_spend_unlocks_drawn_panels_in_order_before_ranks_without_key_subtitle(clock):
-    before = open_mirror(50, row("StaminaMetaUpgrade", cost=50))
-    five = {"x": 500, "y": 555, "cost": 5, "affordable": True}
-    ten = {"x": 500, "y": 645, "cost": 10, "affordable": True}
-    twenty = {"x": 500, "y": 735, "cost": 20, "affordable": True}
-    before["mirror"]["unlockButtons"] = [twenty, ten, five]
-    after_five = {**before, "mirror": {**before["mirror"], "unlockButtons": [ten, twenty]}}
-    after_ten = {**before, "mirror": {**before["mirror"], "unlockButtons": [twenty]}}
-    after_twenty = {**before, "mirror": {**before["mirror"], "unlockButtons": []}}
-    after_dash = open_mirror(0, row("StaminaMetaUpgrade", rank=1, cost=None))
-    bridge = Mock()
-    bridge.policy_obs.side_effect = [
-        before, before, before, after_five, after_five, after_ten, after_ten, after_twenty,
-        after_dash, after_dash, BEDROOM,
-    ]
-    macro = Mock()
+def test_spend_unlocks_one_panel_at_a_time_before_ranks(clock):
+    """The game draws one unlock button and replaces it after each purchase."""
+    dash = row("StaminaMetaUpgrade", cost=50)
+    costs = (5, 10, 20, 30)
+    stages = []
+    for index, cost in enumerate(costs):
+        stage = open_mirror(50, dash)
+        stage["mirror"]["unlockButtons"] = [{"x": 960, "y": 500 + 90 * index, "cost": cost, "affordable": True}]
+        stages.append(stage)
+    stages += [open_mirror(50, dash), open_mirror(0, row("StaminaMetaUpgrade", rank=1, cost=None)), BEDROOM]
+    for after in stages[4:6]:
+        after["mirror"]["unlockButtons"] = []  # the bridge always sends the list
+    stage = 0
+
+    def click(x, y):
+        nonlocal stage
+        stage += 1
+    bridge, macro = Mock(), Mock()
+    bridge.policy_obs.side_effect = lambda: stages[stage]
+    macro.click_ui.side_effect = click
     assert spend_darkness(macro, bridge) == [
-        {"name": "unlock_panel", "cost": 5, "currency": "keys"},
-        {"name": "unlock_panel", "cost": 10, "currency": "keys"},
-        {"name": "unlock_panel", "cost": 20, "currency": "keys"},
+        *({"name": "unlock_panel", "cost": cost, "currency": "keys"} for cost in costs),
         {"name": "StaminaMetaUpgrade", "rank": 1, "cost": 50},
     ]
     assert [call.args for call in macro.click_ui.call_args_list] == [
-        (500, 555), (500, 645), (500, 735), (1155, 372), (954, 996),
+        (960, 500), (960, 590), (960, 680), (960, 770), (1155, 372), (954, 996),
     ]
 
 
@@ -262,4 +269,16 @@ def test_a_long_visit_stops_before_the_room_watchdog(clock, monkeypatch):
     monkeypatch.setattr(mirror, "_confirm_purchase", confirm)
     bought = spend_darkness(macro, bridge, max_purchases=1000)
     assert 0 < len(bought) <= 120
-    assert macro.click_ui.call_args.args == (954, 996)  # the Mirror is closed
+    assert macro.click_ui.call_args.args == (954, 996)
+    macro.c.tap.assert_called_once_with("escape")  # the close click did nothing, so Cancel
+
+
+def test_cancel_follows_a_close_click_that_did_nothing(clock, capsys):
+    bridge, macro = Mock(), Mock()
+    open_ = [True]
+    bridge.policy_obs.side_effect = lambda: open_mirror(0) if open_[0] else BEDROOM
+    macro.c.tap.side_effect = lambda key: open_.__setitem__(0, False)
+    assert spend_darkness(macro, bridge) == []
+    macro.click_ui.assert_called_once_with(954, 996)
+    macro.c.tap.assert_called_once_with("escape")
+    assert "still open" not in capsys.readouterr().out
