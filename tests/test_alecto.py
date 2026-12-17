@@ -358,9 +358,9 @@ def test_saw_window_keeps_one_orbit_direction():
 
 
 def test_saw_window_expires_and_the_swing_returns():
-    # The same live074 swing, 4.6 s after the pose: past the window.
+    # The same live074 positions after the pose's six-second window.
     first, later = saw_sequence((4719.5, 4686.5, 270), (5349.4, 4358.8, 203.9), 0.58,
-                                (4632.9, 4954.9, 174.2), (4419, 4933.1, 212.9), 80)
+                                (4632.9, 4954.9, 174.2), (4419, 4933.1, 212.9), 120)
     policy = HeuristicPolicy(infer_stalls=False)
     policy.act(first)
     assert policy.act(later)[1] == ATTACK
@@ -480,7 +480,7 @@ def test_saw_side_resets_with_a_fresh_throw_after_expiry():
     hero, boss = (5215, 4000, 0), (5000, 4000, 0)
     policy, obs, targets = saw_policy(hero, boss)
     policy._alecto_saw_side = -1
-    policy._game_now = policy._alecto_saw_start + 5.0
+    policy._game_now = policy._alecto_saw_start + 7.0
     pose = frame(hero, boss, ("AlectoWhipShotCharge", 0.1))
     policy._alecto_threats(pose, [(215.0, 0.0, 0.0, pose["enemies"][0])], hero[:2])
     assert policy._alecto_saw_side == 0
@@ -809,3 +809,30 @@ def test_saw_orbit_detour_leaves_the_departure_lane_before_avoiding_a_turn(monke
     assert policy._ranged_walk_check(1) and policy._ranged_walk_check(south)
     move, button, _ = policy._alecto_saw_walk((0, IDLE, 0), obs, position, targets, [])
     assert (move, button) == (south, IDLE)
+
+
+def test_saw_walk_still_moves_after_four_seconds_from_the_drawn_pose():
+    boss = (5000, 4000, 0)
+    hero = bearing_point(boss, 300)
+    policy, obs, targets = saw_policy(hero, boss)
+    start = policy._alecto_saw_start
+    policy._game_now = start + 5.0
+    assert policy._alecto_saw_walk((0, IDLE, 0), obs, hero[:2], targets, [])[0]
+
+    policy._game_now = start + 6.1
+    assert policy._alecto_saw_walk((0, IDLE, 0), obs, hero[:2], targets, []) == (0, IDLE, 0)
+
+
+def test_saw_walk_takes_clear_outward_step_when_both_orbit_sides_are_blocked(monkeypatch):
+    boss = (5000, 4000, 0)
+    hero = bearing_point(boss, 215)
+    policy, obs, targets = saw_policy(hero, boss)
+    policy._alecto_saw_side = 1
+    monkeypatch.setattr(policy, "_walk_clears_walls", lambda obs, position, move, reach: move == 1)
+
+    assert policy._alecto_saw_walk((0, ATTACK, 0), obs, hero[:2], targets, []) == (1, IDLE, 0)
+    assert policy._alecto_saw_side == 1
+    assert policy._alecto_saw_blocked_at == policy._decision_index
+
+    policy._ranged_walk_check = lambda move: False
+    assert policy._alecto_saw_walk((0, ATTACK, 0), obs, hero[:2], targets, []) == (0, IDLE, 0)
