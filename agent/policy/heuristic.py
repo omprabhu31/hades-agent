@@ -36,8 +36,10 @@ _NOVA_X, _NOVA_Y = 300.0, 150.0
 _NOVA_BARREL = 80.0  # SwordParry offsets the blast along the aim
 # These traits change the base attack, the thrust charge, or the thrust's
 # reach and damage trade-off. Keep the established tap for these builds.
+# Cruel Thrust (SwordCriticalTrait, TraitData.lua:20212) is not one of them:
+# it triples the third hit and adds 40% crit chance without new timing.
 _SWORD_COMBO_TAP_TRAITS = frozenset({
-    "SwordHeavySecondStrikeTrait", "SwordCriticalTrait", "SwordThirdStrikeChargeTrait",
+    "SwordHeavySecondStrikeTrait", "SwordThirdStrikeChargeTrait",
     "SwordThrustWaveTrait", "SwordConsecrationTrait",
 })
 _SWORD_COMBO_FIRST_TIME = 0.3  # hit 1 charge plus its attack lock, rounded up

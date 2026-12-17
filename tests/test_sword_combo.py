@@ -19,8 +19,9 @@ def combo():
     return HeuristicPolicy(HeuristicConfig(sword_combo=True), infer_stalls=False)
 
 
-def test_base_sword_releases_between_swaps_and_holds_through_charges():
-    policy, obs = combo(), opening()
+@pytest.mark.parametrize("traits", [(), ("SwordCriticalTrait",)])  # Cruel Thrust pays only on hit 3
+def test_base_sword_releases_between_swaps_and_holds_through_charges(traits):
+    policy, obs = combo(), opening(*traits)
     assert [policy.act(obs)[1] for _ in range(17)] == [
         ATTACK, IDLE, IDLE, ATTACK, ATTACK, IDLE, IDLE, ATTACK, ATTACK,
         ATTACK, ATTACK, IDLE, IDLE, IDLE, IDLE, IDLE, ATTACK,
@@ -41,7 +42,7 @@ def test_flurry_uses_automatic_hold():
 
 
 @pytest.mark.parametrize("trait", [
-    "SwordHeavySecondStrikeTrait", "SwordCriticalTrait", "SwordThirdStrikeChargeTrait",
+    "SwordHeavySecondStrikeTrait", "SwordThirdStrikeChargeTrait",
     "SwordThrustWaveTrait", "SwordConsecrationTrait",
 ])
 def test_changed_hammer_or_aspect_keeps_parent_tap(trait):
