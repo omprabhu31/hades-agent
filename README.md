@@ -18,13 +18,23 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Permanent upgrades: Mirror of Night, Nectar gifts, keepsakes | Done |
 | Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
-| Clear Tartarus, beat Megaera | Done (4 of 8 in the latest session) |
-| Beat Alecto and Tisiphone (the other Furies) | Done (latest session: Alecto 2 of 7, Tisiphone 7 of 7) |
-| Clear Asphodel, Elysium and the Styx | Not yet (deepest: the Asphodel mini-boss, depth 20) |
+| Clear Tartarus, beat Megaera | Done (latest sessions: 1 of 2) |
+| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (latest sessions: Alecto 0 of 3, Tisiphone 3 of 4) |
+| Clear Asphodel, Elysium and the Styx | Not yet (deepest: the room after the Asphodel mini-boss, depth 21) |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet |
 | Beat Hades at Heat 0 | Not yet |
 
-### Latest results (live session, 15 December 2026)
+### Latest results (live sessions, 17 December 2026)
+
+Hand-written policy, normal game speed, Heat 0, no God Mode. Two batches, about 2 h 15 min of play; a third, cut short by a low battery after 32 rooms, is left out. Counts are rooms as the batch logs them.
+
+| Rooms | Cleared | Deaths | Fury fights won | Deepest |
+|---|---|---|---|---|
+| 122 | 112 (92%) | 8 | 4 of 9 (Megaera 1 of 2, Alecto 0 of 3, Tisiphone 3 of 4) | depth 21 (first time past the Asphodel mini-boss) |
+
+The agent beat the Asphodel mini-boss for the first time and went one room further. Five of the eight deaths were Fury fights, three of them against Alecto, and three were in Asphodel. Two more logged rooms are one visit in which it got stuck (see step 4 below).
+
+### Earlier session (15 December 2026)
 
 Hand-written policy, normal game speed, Heat 0, no God Mode, one batch of 100 minutes. Counts are rooms as the batch logs them.
 

@@ -1,6 +1,6 @@
 # Status
 
-**2026-12-17 (11:45 UTC): live078 and 078b ENDED; game quit, mod uninstalled, Profile1 unchanged; 111 and 112 merged.** 122 rooms, 114 cleared, max depth 21 (a new high). 111 confirmed live, 110 promising (3 contacts from 14 waves), 108 and 112 still need a live check. Next: Alecto (lost all 3 fights), then Asphodel bombers (Grenadiers and Pitchers, 327 of 706 HP).
+**2026-12-17 (11:45 UTC): live078 and 078b ENDED; game quit, mod uninstalled, Profile1 unchanged; 111 and 112 merged.** 122 rooms, 112 cleared, 8 dead, max depth 21 (a new high). 111 confirmed live, 110 promising (3 contacts from 14 waves), 108 and 112 still need a live check. Next: Alecto (lost all 3 fights), then Asphodel bombers (Grenadiers and Pitchers, 327 of 706 HP).
 
 **2026-12-17 (01:45 UTC): live077 ENDED early on low battery (32 of 100 min); run given up, game quit, mod uninstalled, Profile1 unchanged from backups/saves-20261217T010512Z-live077.** 32 rooms, 30 cleared, 2 dead, Furies 1/1. One Asphodel room only (B_Combat01, no Wave-Makers), so 108 and 110 still need their live check. New: the agent does not press an escape button when petrified (8.5 s on lava, 67 HP and the Death Defiance lost). Next: handoff 111, then a full live batch on mains power.
 
