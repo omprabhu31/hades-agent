@@ -34,6 +34,17 @@ SKIRT_COMMIT = 6        # decisions spent going round after a detected loop
 # room for movement during the 0.3 s charge (Player{Weapons,Projectiles}.sjson).
 _NOVA_X, _NOVA_Y = 300.0, 150.0
 _NOVA_BARREL = 80.0  # SwordParry offsets the blast along the aim
+# These traits change the base attack, the thrust charge, or the thrust's
+# reach and damage trade-off. Keep the established tap for these builds.
+_SWORD_COMBO_TAP_TRAITS = frozenset({
+    "SwordHeavySecondStrikeTrait", "SwordCriticalTrait", "SwordThirdStrikeChargeTrait",
+    "SwordThrustWaveTrait", "SwordConsecrationTrait",
+})
+_SWORD_COMBO_FIRST_TIME = 0.3  # hit 1 charge plus its attack lock, rounded up
+_SWORD_COMBO_SECOND_TIME = 0.4  # hit 2 charge plus its attack lock
+_SWORD_COMBO_THRUST_RECOVERY = 0.85  # 0.3 s charge plus 33 frames of rotation lock
+_SWORD_COMBO_THRUST_PATH = 240  # conservative clearance along the thrust heading
+
 _NOVA_HOLD = 4  # 0.4 s on the default decision grid, including a charge margin
 # Witches fire to 1200 and Bomber bombs cover a large area. Press these
 # targets and nearby Swarmers instead of spending the approach on cast taps
@@ -481,6 +492,7 @@ class HeuristicConfig:
     # 0.8 s of game time (review: seven is exactly 0.70 s at the 0.1 s floor).
     # The encoder's dash recency feature spans the same window.
     dash_cooldown_steps: int = 8
+    sword_combo: bool = False
     use_special: bool = False  # opt in after verifying Nova fires live
     # Drawn spawn circles (obs.spawns, handoff 071) with no enemy on screen:
     # wait in this band from the nearest circle. Live069 units became
@@ -1144,6 +1156,8 @@ class HeuristicPolicy:
         self._previous_button = IDLE
         self._petrify_press = False  # the held button was an escape press
         self._attack_cooldown = 0
+        self._sword_chain = None
+        self._sword_opening = None
         self._special_hold = 0
         self._special_aim = 0
         self._special_wait = 0
@@ -1636,6 +1650,7 @@ class HeuristicPolicy:
             _, grid, (aligned, mirror) = self._combat_approach.terrain_view(raw_obs)
             self._lava_view = LavaView(raw_obs, grid if aligned else None, mirror)
         self._narrow_stuck_bank(raw_obs, position)
+        self._sword_opening = None
         movement, button, aim = self._choose(raw_obs, hero, hud, position)
         planned_pulse = (movement, button) if self._following_approach and self.approach_pulse else None
         search_hold = self._following_approach and self._combat_approach.escalation_holding
@@ -1763,7 +1778,11 @@ class HeuristicPolicy:
         # A held button emits one down event. Nova needs the hold to charge.
         # Insert a release between the other presses.
         # A special left held by the petrify escape must also come up first.
-        if button == self._previous_button and (button != SPECIAL or self._petrify_press):
+        continuing_sword = False
+        if self.config.sword_combo:
+            button, continuing_sword = self._sword_combo_button(movement, button, aim)
+        if (button == self._previous_button and not continuing_sword
+                and (button != SPECIAL or self._petrify_press)):
             button = IDLE
         self._petrify_press = False
         if button == SPECIAL:
@@ -1810,6 +1829,7 @@ class HeuristicPolicy:
         self.ranged_guard_only = self.guarded_spawn_wait = False
         self.reflex_movement = True  # neither wrapper nor navigator may steer
         self._special_hold = 0
+        self._sword_chain = None
         self._damage_steps = max(0, self._damage_steps - 1)
         self._attack_cooldown = max(0, self._attack_cooldown - 1)
         self._special_wait = max(0, self._special_wait - 1)
@@ -2027,7 +2047,9 @@ class HeuristicPolicy:
         if self._following_approach and self.approach_pulse and self._previous_button != button:
             self._combat_approach.note_applied_movement(0)
         if self._previous_button == ATTACK and button != ATTACK:
-            self._attack_cooldown = 0  # the swing was not taken (review 028)
+            if self._sword_chain is None:
+                self._attack_cooldown = 0  # the swing was not taken (review 028)
+            self._sword_chain = None
         if self._previous_button == SPECIAL and button != SPECIAL:
             self._special_hold = 0
         if button == DASH and self._previous_button != DASH:
@@ -4806,6 +4828,9 @@ class HeuristicPolicy:
                 and self._nova_worthwhile(targets, fuses, aim)):
             return 0, SPECIAL, aim
 
+        if config.sword_combo and not (combined or lava or self._wave_lanes or self._wave_commitment):
+            self._sword_opening = self._sword_combo_opening(obs, hud, position, target, targets, fuses, aim)
+
         can_cast = (threat not in _CLOSE_THREATS and cast_ammo
                     and config.cast_min < distance <= self._cast_reach
                     and _safe_to_fire(fuses, targets, aim, line_range=self._cast_reach))
@@ -5001,6 +5026,83 @@ class HeuristicPolicy:
         elif can_cast:
             return (0 if island else movement), CAST, aim
         return movement, IDLE, aim
+
+    def _sword_combo_opening(self, obs, hud, position, target, targets, fuses, aim):
+        enemy = target[3]
+        if (hud.get("weapon") != "SwordWeapon" or hud.get("traits") is None
+                or position is None or enemy.get("id") is None or enemy.get("los") is not True
+                or enemy.get("invulnerable") or target[0] > min(200, self.config.attack_range)
+                or any(unit.get("windup") or ((age := unit.get("firedAgo")) is not None and 0 <= age <= 0.3)
+                       for *_, unit in targets)
+                or self._damage_steps or self._lightning_drawn or self._attack_blocked_by_hazard(position)
+                or not self._adjacent_attack_clear(obs, position, target)
+                or not _safe_to_fire(fuses, targets, aim, line_range=0, melee_facing=aim * SECTOR_ANGLE)):
+            return None
+        traits = {trait.get("name") for trait in hud["traits"]}
+        if traits & _SWORD_COMBO_TAP_TRAITS:
+            return None
+        zones = lava_escape_zones(obs)
+        if not planner.RoomGrid.zones_clear(position, position, zones, tight=True):
+            return None
+        key = (_room_visit(obs), enemy["id"], aim, "SwordTwoComboTrait" in traits)
+        # The thrust moves Zagreus even with neutral movement. Check its path
+        # against the same walls, pits and hazard footprints as combat movement.
+        end = LavaView.end(position, aim + 1, _SWORD_COMBO_THRUST_PATH)
+        thrust_clear = (
+            self._walk_clears_walls(obs, position, aim + 1, _SWORD_COMBO_THRUST_PATH)
+            and self._dash_clears_pits(obs, position, aim + 1, reach=_SWORD_COMBO_THRUST_PATH)
+            and (self._lava_view is None or not self._lava_view.intervals(position, end))
+            and planner.RoomGrid.zones_clear(position, end, zones, tight=True)
+            and not any(distance <= _SWORD_COMBO_THRUST_PATH + _blast_shape(unit.get("name") or "")[0]
+                        for distance, _, _, unit in fuses)
+        )
+        return key, thrust_clear
+
+    def _sword_combo_button(self, movement, button, aim):
+        """Schedule physical edges and charges after the existing safety vetoes."""
+        opening = self._sword_opening
+        chain = self._sword_chain
+        if (movement or self.reflex_movement or self._petrify_press or self._dash_wait
+                or button not in (IDLE, ATTACK) or opening is None or opening[0][2] != aim
+                or (chain is not None and chain[0] != opening[0])):
+            self._sword_chain = None
+            # A tap while a swap is still armed could start the attack we
+            # just decided to cancel. Keep any escape movement or button.
+            return (IDLE if chain is not None and button == ATTACK else button), False
+        key, thrust_clear = opening
+        now = self._game_now
+        if chain is None:
+            self._sword_chain = (key, 1, now) if button == ATTACK and self._previous_button != ATTACK else None
+            return button, False
+
+        _, hit, pressed = chain
+        elapsed = now - pressed + 1e-9
+        if key[3]:
+            # Flurry switches the first two attacks to automatic and loops.
+            return ATTACK, True
+        if hit == 1 and elapsed < _SWORD_COMBO_FIRST_TIME:
+            return IDLE, False
+        if hit == 1 and elapsed < 4 / 60 + 0.425 and self._previous_button != ATTACK:
+            self._sword_chain = key, 2, now
+            return ATTACK, False
+        if hit == 2 and elapsed < 0.2:
+            return ATTACK, True
+        if hit == 2 and elapsed < _SWORD_COMBO_SECOND_TIME:
+            return IDLE, False
+        if hit == 2 and elapsed < 10 / 60 + 0.35 and thrust_clear and self._previous_button != ATTACK:
+            self._sword_chain = key, 3, now
+            return ATTACK, False
+        if hit == 2 and elapsed < 10 / 60 + 0.35:
+            return IDLE, False
+        if hit == 3 and elapsed < 0.35:
+            if thrust_clear:
+                return ATTACK, True
+            self._sword_chain = None
+            return IDLE, False
+        if hit == 3 and elapsed < _SWORD_COMBO_THRUST_RECOVERY:
+            return IDLE, False
+        self._sword_chain = (key, 1, now) if button == ATTACK and self._previous_button != ATTACK else None
+        return button, False
 
     def _crush_cast_after_failed_bank(self, obs, position, target, targets, fuses, aim) -> bool:
         """Whether Crush Shot may use the old stone range after the near bank is gone.

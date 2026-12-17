@@ -74,6 +74,9 @@ def run_episode(bridge: GameBridge, config: CombatConfig, policy: HeuristicPolic
                 env.short_bank_pulse = policy.short_bank_pulse
                 env.bank_guard_limit = getattr(policy, "bank_pulse_guard", None)
                 _, reward, terminated, truncated, info = env.step(action)
+                applied = info.get("applied_action")
+                if policy.config.sword_combo and applied is not None and applied[1] != action[1]:
+                    policy.note_applied_button(applied[1])
                 total_reward += reward
                 steps += 1
                 if terminated or truncated:
@@ -133,6 +136,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--frames-per-step", type=int, default=2)
     parser.add_argument("--max-steps", type=int, default=1800)
     parser.add_argument("--reset-timeout", type=float, default=180.0, help="wall seconds to enter combat")
+    parser.add_argument("--sword-combo", action="store_true", help="chain safe sword attacks")
+    parser.add_argument("--use-special", action="store_true", help="enable sword Nova")
     args = parser.parse_args(argv)
     if args.episodes < 1 or args.seed < 0:
         parser.error("--episodes must be positive and --seed must be non-negative")
@@ -153,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     shutil.copytree(SAVE_DIR, backup)
     run_dir = ROOT / "runtime" / "runs" / stamp
     run_dir.mkdir(parents=True)
-    policy_config = HeuristicConfig()
+    policy_config = HeuristicConfig(sword_combo=args.sword_combo, use_special=args.use_special)
     policy = HeuristicPolicy(policy_config)
     metadata = {
         **git_metadata(), "slot": args.slot,
