@@ -1,0 +1,98 @@
+"""Keep pursuing the spawner when its summons take damage near the bank."""
+
+import math
+import os
+from pathlib import Path
+
+import pytest
+
+from agent.env import navigation
+from agent.env.actions import ATTACK, CAST, DASH, aim_sector
+from agent.env.combat import bank_pulse_reach
+from agent.macro import planner
+from agent.policy import HeuristicPolicy, UnstickPolicy
+
+
+@pytest.fixture
+def bank(monkeypatch):
+    """Local combat geometry from live080, frame 74800."""
+    runtime = Path(os.environ.get("HADES_TEST_RUNTIME", planner.GEOMETRY_DIR.parent))
+    grid = planner.load("B_Combat02", runtime / "geometry")
+    if grid is None:
+        pytest.skip("requires B_Combat02 geometry")
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    obs = {
+        "room": {"name": "B_Combat02", "depth": 18, "combat": True},
+        "hero": {"x": 3622, "y": 7687.4, "angle": 270, "castAmmo": 3},
+        "hud": True,
+        "doors": [{"id": 543985, "x": 6404.9, "y": 6600.2},
+                  {"id": 543989, "x": 6108.1, "y": 7174.7}],
+        "enemies": [{"id": 1, "name": "LightSpawnerElite", "x": 3691.8, "y": 6571.3,
+                     "armorFrac": 1, "los": True},
+                    {"id": 2, "name": "SwarmerElite", "x": 3552.3, "y": 6661,
+                     "hpFrac": 1, "los": True},
+                    *[{"id": key, "name": "SwarmerElite", "x": x, "y": y, "armorFrac": 1, "los": True}
+                      for key, (x, y) in enumerate(((3649.9, 6506.8), (3736.8, 6468.6),
+                                                   (3545, 6597.6), (3885.6, 6446.9),
+                                                   (3801.7, 6482.9)), start=3)]],
+        "breakables": [{"name": "BreakableAsphodel", "x": x, "y": y}
+                       for x, y in ((3032.1, 6919), (3071.9, 6913.6), (3193.3, 7692.2),
+                                    (4046.8, 6590.4), (4004.8, 6565.5), (3974, 6613.5),
+                                    (4023.4, 6632.4))],
+        "elapsed_frames": 7,
+    }
+    aligned, mirror = grid.alignment(obs["doors"])
+    assert aligned
+    return obs, navigation.LavaView(obs, grid, mirror)
+
+
+def test_reaches_and_attacks_the_spawner_from_the_recorded_bank(bank):
+    obs, view = bank
+    hero = obs["hero"]
+    spawner = obs["enemies"][0]
+    goal = spawner["x"], spawner["y"]
+    assert view.intervals((hero["x"], hero["y"]), goal)
+
+    policy, navigator = UnstickPolicy(HeuristicPolicy()), navigation.Navigator({}, {})
+    policy.configure_bank_pulses(bank_pulse_reach(1))
+    for step in range(1, 401):
+        start = hero["x"], hero["y"]
+        action = policy.act(obs)
+        pulse = policy.short_bank_pulse
+        move, button, aim = map(int, navigator.adjust(
+            action, obs, frame=7 * step, paused=policy.reflex_movement,
+            approach_pulse=policy.approach_pulse,
+            bank_guard=policy.bank_pulse_guard if pulse else None))
+        policy.note_applied_movement(move)
+        if button != action[1]:
+            policy.note_applied_button(button)
+        spawner_aim = aim_sector(math.atan2(start[1] - goal[1], goal[0] - start[0]))
+        if button == ATTACK and aim == spawner_aim and math.dist(start, goal) <= policy.base.config.attack_range:
+            assert view.grid.attack_clear(planner.transform(start, view.mirror),
+                                          planner.transform(goal, view.mirror))
+            return
+        if button == CAST:
+            hero["castAmmo"] -= 1
+        if move:
+            stride = planner.LAVA_DASH_DISTANCE if button == DASH else (18 if pulse else 50)
+            end = view.end(start, move, stride)
+            if button == DASH or view.terrain_clear(start, end):
+                assert not view.intervals(end, end)
+                hero.update(x=end[0], y=end[1], angle=(move - 1) * 45)
+    pytest.fail("the hero never reached melee range and swung towards the spawner")
+
+
+def test_summon_damage_does_not_reset_spawner_progress(bank):
+    obs, _ = bank
+    policy = HeuristicPolicy()
+    policy.configure_bank_pulses(bank_pulse_reach(1))
+    policy.act(obs)
+    policy.act(obs)
+    before = policy._island_stuck_decisions
+    obs["enemies"][1]["hpFrac"] = 0.5
+    policy.act(obs)
+    assert policy._island_stuck_decisions > before
+
+    obs["enemies"][0]["armorFrac"] = 0.5
+    policy.act(obs)
+    assert policy._island_stuck_decisions == 0

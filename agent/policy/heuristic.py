@@ -540,6 +540,7 @@ def _away(aim: int) -> int:
 # Spawners keep refilling the room; live 2026-11-27 two of six baseline deaths
 # were in the Skullomat room A_Combat07 (Witch shots and Numbskull bites).
 _SPAWNER_PRIORITY = {"LightSpawner": 2}
+_ISLAND_SPAWNERS = {"LightSpawner", "FlurrySpawner"}
 
 
 def _point_segment_distance(p: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -1184,6 +1185,7 @@ class HeuristicPolicy:
     def _reset(self, approach: CombatApproach) -> None:
         self._combat_approach = approach
         self.bank_pulse_guard = self._full_bank_guard
+        self._spawner_pursuit = None
         self._island_progress_visit = None
         self._island_recovery_visit = None
         self._island_idle_decisions = 0
@@ -1470,8 +1472,15 @@ class HeuristicPolicy:
             return
         if position is None or obs.get("screens"):
             return
+        enemies = obs.get("enemies") or ()
+        if self._spawner_pursuit is not None:
+            # Damage to summons does not make the crossing any closer.
+            key = self._spawner_pursuit
+            focus = [enemy for enemy in enemies
+                     if (visit, enemy.get("id"), enemy.get("name")) == key]
+            enemies = focus or enemies
         health = {(enemy.get("id"), enemy.get("name")): enemy["hpFrac"]
-                  for enemy in obs.get("enemies") or () if enemy.get("hpFrac") is not None}
+                  for enemy in enemies if enemy.get("hpFrac") is not None}
         damaged = any(hp < self._island_hp.get(key, hp) for key, hp in health.items())
         self._island_hp = health
         self._island_route_gain += self._combat_approach.route_progress(position) or 0.0
@@ -1486,7 +1495,7 @@ class HeuristicPolicy:
         # omits them once gone, so a bar that disappears was broken.
         toughness = {(enemy.get("id"), enemy.get("name")): (
                          enemy.get("hpFrac"), enemy.get("armorFrac") or 0, enemy.get("shields") or 0)
-                     for enemy in obs.get("enemies") or ()}
+                     for enemy in enemies}
         hurt = any(None not in (now, then) and now < then
                    for key, values in toughness.items() if key in self._island_toughness
                    for now, then in zip(values, self._island_toughness[key]))
@@ -4944,6 +4953,7 @@ class HeuristicPolicy:
     def _choose_combat(self, obs, hero, hud, position, facing, targets, hazards, fuses, lava, *, combined, adjacent):
         config = self.config
         if not targets:
+            self._spawner_pursuit = None
             self._close_retreat = None
             return self._await_spawns(obs, hero, facing)
         self._spawn_heading_until = 0.0
@@ -4958,12 +4968,33 @@ class HeuristicPolicy:
         mapped_lava = (not bosses and not lava and self._lava_view is not None
                        and self._lava_view.grid is not None and bool(self._lava_view.grid.lava_ids))
         cast_ammo = (hud.get("castAmmo") or 0) > 0
+        spawner = None
+        visit = _room_visit(obs)
+        if mapped_lava:
+            # Keep the same goal after the crossing, when the straight line
+            # no longer intersects lava. Immediate dodge reflexes still run.
+            for row in targets:
+                enemy = row[3]
+                if (visit, enemy.get("id"), enemy.get("name")) == self._spawner_pursuit:
+                    spawner = row
+                    break
+            if spawner is None:
+                spawner = next((row for row in targets
+                                if (row[3].get("name") or "").removesuffix("Elite") in _ISLAND_SPAWNERS
+                                and self._lava_view.intervals(position, unit_position(row[3]))), None)
+        if spawner is not None:
+            self._spawner_pursuit = visit, spawner[3].get("id"), spawner[3].get("name")
+            adjacent = adjacent if adjacent is spawner else None
+        elif not lava:
+            self._spawner_pursuit = None
         add_range = config.attack_range if doomstone else _ADD_CLEAR_RANGE
         close_adds = [row for row in targets if row not in bosses and row[0] <= add_range]
         if bosses and (not close_adds or (doomstone and doomstone[0] <= config.attack_range)):
             target = bosses[0]
         elif bosses:
             target = min(close_adds, key=_target_priority)
+        elif spawner is not None:
+            target = spawner
         else:
             target = min(targets, key=_target_priority)
             if (self.infer_stalls and self._lava_view is not None
@@ -4974,7 +5005,7 @@ class HeuristicPolicy:
                 target = self._reachable_lava_target(obs, position, targets, hazards, fuses, cast_ammo, facing)
         # Give the attacker we just dodged a brief opening after the active
         # swing, when it is close enough to punish.
-        for row in targets:
+        for row in (targets if spawner is None else ()):
             enemy = row[3]
             fired_ago = enemy.get("firedAgo")
             # In a boss room an add beyond the add range is not worth the
@@ -4985,7 +5016,7 @@ class HeuristicPolicy:
                     and not enemy.get("windup")):
                 target = row
                 break
-        if (adjacent is None and targets[0][0] <= config.attack_range < target[0]
+        if (spawner is None and adjacent is None and targets[0][0] <= config.attack_range < target[0]
                 and self.infer_stalls and self._adjacent_room == _room_visit(obs)
                 and self._previous_move and position is not None and self._previous_position is not None
                 and math.dist(position, self._previous_position) < _STALL_DISPLACEMENT):
@@ -4993,7 +5024,7 @@ class HeuristicPolicy:
                              and self._adjacent_attack_clear(obs, position, row)), None)
             if adjacent is not None and adjacent[3].get("id") is not None:
                 self._adjacent_focus = adjacent[3]["id"], adjacent[3].get("name")
-        if self._stall_origin is not None:
+        if spawner is None and self._stall_origin is not None:
             adjacent = adjacent or next((row for row in targets if row[0] <= config.attack_range
                                          and self._adjacent_attack_clear(obs, position, row)), None)
         if adjacent is not None:
@@ -5107,7 +5138,7 @@ class HeuristicPolicy:
                 self._lava_unreachable.setdefault(key, (position, self._lava_failed_target))
                 toward = away
                 if not can_cast and adjacent is None:
-                    reposition = self._island_reposition(obs, position, targets, cast_ammo)
+                    reposition = self._island_reposition(obs, position, [spawner] if spawner else targets, cast_ammo)
                     if reposition:
                         self._lava_failed_target = None
                         self._island_repositioning = self.approach_pulse = True
