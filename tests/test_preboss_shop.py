@@ -297,6 +297,26 @@ def test_the_walk_from_the_entrance_leaves_time_to_buy(monkeypatch, room_name, s
     assert room.bought == [2000091, 2000090]
 
 
+def test_an_unreachable_meal_at_the_far_end_leaves_time_for_the_boon(monkeypatch):
+    # Codex review of 6328eca: the meal's walk used 6.7 s of an 11.7 s visit.
+    meal, boon = (10211.5, 6457.6), (10418.5, 6352.3)
+    room = FakePreBoss(21, 225, 321, {2000091: (*meal, "consumable", None, 50, "heal"),
+                                      2000090: (*boon, "loot", "ArtemisUpgrade", 150, "boon")}, room="B_PreBoss01")
+    room.hero.update(x=9308.5, y=7696.4)
+    macro = macro_for(room, monkeypatch)
+    clock = [0.0]
+
+    def walk(x, y, *, timeout, **kwargs):
+        spent = timeout if (x, y) == meal else min(timeout, 4.5)
+        clock[0] += spent
+        return (x, y) == boon and spent == 4.5 and room.walk(x, y)
+
+    macro.walk_to = walk
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    assert macro.collect_pickups() == 1
+    assert room.bought == [2000090]
+
+
 def test_an_unreachable_ware_ends_the_visit(monkeypatch):
     room = FakePreBoss(21, 225, 321, {2000091: (30000.0, 6457.6, "consumable", None, 50, "heal")},
                        room="B_PreBoss01")
@@ -311,7 +331,7 @@ def test_an_unreachable_ware_ends_the_visit(monkeypatch):
     monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
     for _ in range(5):
         assert macro.collect_pickups() == 0
-    assert clock[0] <= driver.SHOP_VISIT_S + driver.WARE_TRAVEL_MAX_S
+    assert clock[0] <= driver.SHOP_VISIT_S + 2 * driver.WARE_TRAVEL_MAX_S
 
 
 def test_incomplete_scan_does_not_end_the_ware_approach(monkeypatch):

@@ -1662,7 +1662,10 @@ class Macro:
                 if None not in here:
                     travel = min(WARE_TRAVEL_MAX_S, max(
                         0.0, (math.dist(here, (p["x"], p["y"])) - WARE_NEAR) / WARE_TRAVEL_SPEED))
-                deadline = self.__dict__.setdefault("_shop_deadline", time.monotonic() + SHOP_VISIT_S + travel)
+                if "_shop_deadline" not in self.__dict__:
+                    self._shop_deadline = time.monotonic() + SHOP_VISIT_S + travel
+                    self._shop_refund = WARE_TRAVEL_MAX_S
+                deadline = self._shop_deadline
                 if time.monotonic() >= deadline:
                     continue
                 modern = obs.get("wareLabels") or p.get("ware") or "cost" in p
@@ -1721,6 +1724,10 @@ class Macro:
                 if ware is not None or current.get("pickupsComplete") is not False:
                     tries[key] = previous_tries + 1
                 if not ready:
+                    # A ware he cannot get to must not use up the next one's time.
+                    refund = min(travel, self._shop_refund)
+                    self._shop_refund -= refund
+                    self._shop_deadline += refund
                     continue
                 if (self._geometry_visit(current) != visit or current.get("screens")
                         or (current.get("hero") or {}).get("dead")):
