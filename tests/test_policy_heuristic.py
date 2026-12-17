@@ -39,6 +39,14 @@ def test_turns_towards_enemy_and_handles_angle_wrap():
     np.testing.assert_array_equal(policy.act(scene((120, 0), facing=350)), [0, ATTACK, 0])
 
 
+def test_clear_sword_target_can_be_aimed_at_without_a_turn_step():
+    obs = scene((120, 0), facing=180)
+    obs["enemies"][0]["los"] = True
+    policy = HeuristicPolicy()
+    assert tuple(policy.act(obs)) == (0, ATTACK, 0)
+    assert policy.act(obs)[1] == IDLE
+
+
 def test_cast_releases_between_presses_and_requires_ammo():
     policy = HeuristicPolicy()
     np.testing.assert_array_equal(policy.act(scene((-400, 0), ammo=0)), [5, IDLE, 4])
@@ -1947,6 +1955,20 @@ def test_doomstone_aims_on_the_spot_when_the_turn_would_cross_a_spoke():
     # Once the observed hero faces the target, use the safe swing.
     obs["hero"]["angle"] = 135
     assert tuple(policy.act(obs)) == (0, ATTACK, 3)
+
+
+def test_doomstone_uses_a_clear_gap_to_aim_and_attack_without_walking():
+    obs = scene((-204, -125))
+    stone = obs["enemies"][0]
+    stone.update(id=1, name="HeavyRangedSplitterMiniboss", angle=0, firedAgo=0, los=True)
+    policy = UnstickPolicy(HeuristicPolicy(infer_stalls=False))
+    policy._escape = 3
+    policy._escape_move = 7
+    assert _stone_clearance(obs) >= 50
+    assert tuple(policy.act(obs)) == (0, ATTACK, 3)
+    assert policy._escape == 0
+    stone["firedAgo"] = 0.1
+    assert tuple(policy.act(obs)) == (0, IDLE, 3)
 
 
 def test_doomstone_safe_hold_vetoes_an_armed_unstick_escape():
