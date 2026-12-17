@@ -1195,6 +1195,22 @@ class Navigator:
         self._last_waypoint: tuple[float, float] | None = None  # last waypoint reached or passed
         self.rerouted = False      # whether the last adjust changed the movement
 
+    def reset_route(self) -> None:
+        """Drop the detour only.
+
+        The certified trap exit, the lava alignment and the gap-dash
+        recharge stay. A full reset would forget those on a still stand.
+        """
+        self._route = []
+        self._route_intent = None
+        self._suppress = 0
+        self._stalls = 0
+        self._failed_anchors = set()
+        self._route_from_trail = False
+        self._route_anchor = (0.0, 0.0)
+        self._last_waypoint = None
+        self.rerouted = False
+
     def adjust(self, action, obs: dict, *, frame: int | None = None, paused: bool = False,
                approach_pulse: bool = False, bank_guard: float | None = None,
                guarded_spawn_wait: bool = False, spawn_wait_ranged_clear=None) -> np.ndarray:
