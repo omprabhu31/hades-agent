@@ -1132,6 +1132,7 @@ class HeuristicPolicy:
         self._previous_hp: float | None = None
         self._damage_steps = 0
         self._previous_button = IDLE
+        self._petrify_press = False  # the held button was an escape press
         self._attack_cooldown = 0
         self._special_hold = 0
         self._special_aim = 0
@@ -1524,6 +1525,8 @@ class HeuristicPolicy:
             self._spawn_heading_until = self._game_now + _SPAWN_REVERSE_SECONDS
         self._observe_frame(raw_obs)
         position = unit_position(hero)
+        if hero.get("petrified"):
+            return self._break_petrify(raw_obs, hero, position)
         self._observe_island_progress(raw_obs, position)
         self._observe_motion(raw_obs, position)
         if position is not None:
@@ -1705,8 +1708,10 @@ class HeuristicPolicy:
 
         # A held button emits one down event. Nova needs the hold to charge.
         # Insert a release between the other presses.
-        if button == self._previous_button and button != SPECIAL:
+        # A special left held by the petrify escape must also come up first.
+        if button == self._previous_button and (button != SPECIAL or self._petrify_press):
             button = IDLE
+        self._petrify_press = False
         if button == SPECIAL:
             if self._previous_button != SPECIAL:
                 self._special_hold = _NOVA_HOLD
@@ -1726,6 +1731,44 @@ class HeuristicPolicy:
             self._exit.clear()
         self._dash_wait = max(0, self._dash_wait - 1)
         return np.array([movement, button, aim], dtype=np.int64)
+
+    def _break_petrify(self, raw_obs, hero, position) -> np.ndarray:
+        """Tap out of the stone drawn on the hero.
+
+        Only button presses count, each taking 1.3 s off a nominal 6 s;
+        movement does nothing (Scripts/Combat.lua:3822-3848). Attack and
+        special take turns, so each press also releases the other and every
+        decision is a fresh one. A press landing late costs a swing, not a
+        dash, a cast stone or the Call.
+        """
+        button = SPECIAL if self._previous_button == ATTACK else ATTACK
+        # The hero cannot move, so this is no evidence about walls, and the
+        # plans made before it are stale.
+        self._combat_approach.interrupt()
+        self._motion_trail.clear()
+        self._sidestep = None
+        self._walk_cue = None
+        self._skirt_trail.clear()
+        self._following_approach = self.approach_pulse = self._previous_approach_pulse = False
+        self._strafed = self._orbited = False
+        self._adjacent_turn_move = self._adjacent_fuse_move = 0
+        self._ranged_walk_check = self.spawn_wait_ranged_clear = None
+        self.ranged_guard_only = self.guarded_spawn_wait = False
+        self.reflex_movement = True  # neither wrapper nor navigator may steer
+        self._special_hold = 0
+        self._damage_steps = max(0, self._damage_steps - 1)
+        self._attack_cooldown = max(0, self._attack_cooldown - 1)
+        self._special_wait = max(0, self._special_wait - 1)
+        self._dash_wait = max(0, self._dash_wait - 1)
+        # Keep the position from before the stone: the lava exits back out
+        # along the way in, and the hero has not moved since.
+        if self._previous_position is None:
+            self._previous_position = position
+        self._previous_move = 0
+        self._previous_button = button
+        self._petrify_press = True
+        self._adjacent_room = _room_visit(raw_obs)
+        return np.array([0, button, aim_sector(math.radians(hero.get("angle") or 0.0))], dtype=np.int64)
 
     def _attack_blocked_by_hazard(self, position):
         return self._under_lightning or (
