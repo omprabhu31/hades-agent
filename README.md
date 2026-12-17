@@ -6,7 +6,7 @@ This is a hobby project. It is not affiliated with or endorsed by Supergiant Gam
 
 ## Status (17 December 2026)
 
-**The agent clears Tartarus regularly and has now beaten all three Furies (Megaera, Alecto and Tisiphone). It has reached the Asphodel mini-boss, but has not yet got past Asphodel.** It plays full escape attempts on its own: it fights, picks boons and hammers, clicks through dialogue, collects rewards, buys from Charon's shop, chooses doors, and between attempts walks through the House of Hades to buy Mirror of Night upgrades, give gifts and equip keepsakes.
+**The agent clears Tartarus regularly and has now beaten all three Furies (Megaera, Alecto and Tisiphone). It has now crossed Asphodel twice to its boss, the Bone Hydra, and lost both of those fights.** It plays full escape attempts on its own: it fights, picks boons and hammers, clicks through dialogue, collects rewards, buys from Charon's shop, chooses doors, and between attempts walks through the House of Hades to buy Mirror of Night upgrades, give gifts and equip keepsakes.
 
 Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December 2026 (all at Heat 0, normal speed, no God Mode).
 
@@ -18,13 +18,25 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Permanent upgrades: Mirror of Night, Nectar gifts, keepsakes | Done |
 | Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
-| Clear Tartarus, beat Megaera | Done (latest session: 2 of 2) |
-| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (latest session: Alecto 1 of 3, Tisiphone 0 of 1) |
-| Clear Asphodel, Elysium and the Styx | Not yet (deepest: the room after the Asphodel mini-boss, depth 21) |
+| Clear Tartarus, beat Megaera | Done (latest session: 1 of 1) |
+| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (latest session: Tisiphone 2 of 2; Alecto 2 of 2 the session before, 1 of 3 before that) |
+| Clear Asphodel, Elysium and the Styx | Not yet (deepest: the Bone Hydra, Asphodel's boss, depth 24) |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet |
 | Beat Hades at Heat 0 | Not yet |
 
-### Latest results (live session, evening of 17 December 2026)
+### Latest results (live session, night of 17 December 2026)
+
+Hand-written policy, normal game speed, Heat 0, no God Mode, one batch of 100 minutes. Counts are rooms as the batch logs them.
+
+| Rooms | Cleared | Deaths | Fury fights won | Deepest |
+|---|---|---|---|---|
+| 87 | 81 (93%) | 6 | 3 of 3 (Megaera 1 of 1, Tisiphone 2 of 2) | depth 24 (the Bone Hydra, reached twice) |
+
+This was the first session with the repaired movement in Asphodel: 11 of 12 ordinary and mini-boss rooms there were cleared, against 6 of 9 and 1 of 3 in the two sessions before. The samples are small. Both Hydra fights were lost. In the first, the agent kept hitting the main head, which takes no damage while its side heads live. Three of the other four deaths were in Tartarus rooms with several elite Witches, where it dodged every weak bolt and hardly ever attacked; the fourth was in Asphodel, chasing an enemy spawner.
+
+All three causes now have a fix (side heads first; close in on the Witches after 1.5 s without a swing; do not let a spawner's summons turn the hero back). They hold up in replays and simulations; the first live run with them is in progress. The magma pools that Asphodel's geysers throw are still invisible to the agent.
+
+### Evening of 17 December 2026 (two batches)
 
 Hand-written policy, normal game speed, Heat 0, no God Mode, one batch of 100 minutes. Counts are rooms as the batch logs them.
 
@@ -34,7 +46,7 @@ Hand-written policy, normal game speed, Heat 0, no God Mode, one batch of 100 mi
 
 From the second attempt on, the agent played with far more permanent upgrades than before: its Mirror of Night buyer had been stopping early and had left 7,413 Darkness unspent. Earlier sessions are therefore not a fair comparison. The two remaining rooms were stalls, both cleared on a retry: standing still in a notch beside a spike plate (a fix is merged, not yet tried live), and spending 11 minutes killing what an enemy spawner sent across the lava instead of the spawner (fixed, see below).
 
-A shorter batch followed (40 rooms, 37 cleared, 2 deaths) with a better answer to Alecto's saw, dodges for Asphodel bombs and the elite Witches' bolts, and more attacking. Alecto lost both fights, which is too few to call her solved. The batch was stopped early because watching it showed why Asphodel goes badly: on any route across lava the agent moved in tiny taps meant for the last step before the edge, at about a tenth of walking speed. It now walks normally and taps only near the edge, and it heads for an enemy spawner across the lava instead of fighting what the spawner sends. In simulations from 15 recorded positions, 11 reach an enemy faster than before or for the first time, and none is worse. The first live run is in progress.
+A shorter batch followed (40 rooms, 37 cleared, 2 deaths) with a better answer to Alecto's saw, dodges for Asphodel bombs and the elite Witches' bolts, and more attacking. Alecto lost both fights, which is too few to call her solved. The batch was stopped early because watching it showed why Asphodel goes badly: on any route across lava the agent moved in tiny taps meant for the last step before the edge, at about a tenth of walking speed. It now walks normally and taps only near the edge, and it heads for an enemy spawner across the lava instead of fighting what the spawner sends. In simulations from 15 recorded positions, 11 reach an enemy faster than before or for the first time, and none is worse. The results of its first live run are above.
 
 A full three-hit sword combo is built but switched off; replays suggest it would add only about 3% damage as it stands.
 
@@ -84,7 +96,8 @@ Recent fixes, each checked offline against recorded fights and reviewed by two o
 3. **Alecto's homing saw**: about half her damage, and not visible once thrown. For 4 s after her drawn saw charge the agent now circles her instead of standing still or swinging close to her. The agent lost all four live fights with the first version. A follow-up, which won its one live fight with 10 health left, keeps ordinary combat moves inside the circle, never stands still casting or swinging next to her, and steps round the saw's launch path instead of freezing; in replays, changes of circling direction fell from 46 to 16 and standing-still decisions from 197 to 163. Her enraged saws still did most of the damage in that fight (112 of 140).
 4. **Asphodel**: its enemies, lava and mini-bosses. The shockwave-punching Bloodless were the main damage in two of the five latest deaths. In one room (B_Combat03) the agent also spent about 400 seconds wandering on the far side of the lava from two enemies before closing in. A fix is in place, not yet tried live: when the enemy moves, the agent now keeps a lava crossing that is still useful instead of dropping its route. Across the two latest sessions, shockwave-punching Bloodless caused 27% of Asphodel damage (590 of 2,215 health). The agent now sidesteps their wave: in a simulation on the 15 December session's recordings, wave hits fall from 39 to 9 of 41 with no extra lava entries. In two live sessions on 17 December, 3 of 14 waves hit, against 41 of 60 on 15 December, over few rooms; B_Combat03 did not come up, so that fix is still untried live. Those sessions also brought two new faults, both fixed. When a Gorgon petrified the hero, the agent only held movement keys, which do not break the stone; it now taps attack and special, and broke out 23 times in under 0.9 seconds each. And in B_Combat02 the hero stood still for 7 minutes on a strip of dry ground too narrow for the agent's own safety check; after a long stall it now accepts a smaller margin (not yet tried live). Bomb throwers were the largest source of Asphodel damage in the earlier 17 December sessions; a dodge for their bombs is merged, not yet tried live.
 5. **Stuck in A_Combat11**: the 14 December session's final two rooms both ran out of time there, with the hero wedged on a pit-ledge tip while enemy spawners across the pit kept sending enemies. The combat route search only looked in a fixed area round the hero, and the only way to the spawners left it. The fix searches the whole room once that search has genuinely failed; in replays from the stuck spot the hero reaches the spawner 12 times in 12, against 1 before. The room came up once in the 15 December session and cleared normally; whether the hero met the same ledge has not been checked.
-6. **Retrain the learned policies** on games from the improved hand-written policy with the fixed reward, then compare them live.
+6. **The Bone Hydra**: dodge the main head's darts and slams and the side heads' roar, about 100 health each per fight, and show the agent the magma pools on the floor, which a player can see.
+7. **Retrain the learned policies** on games from the improved hand-written policy with the fixed reward, then compare them live.
 
 ## Scope
 
