@@ -3193,3 +3193,95 @@ def test_lob_escape_walk_avoids_a_swing_from_inside_the_blast():
     bomber["firedAgo"] = 0
     move, button, _ = policy.act(obs)
     assert move and button == IDLE
+
+
+def _magma_scene(monkeypatch, target, *pools):
+    monkeypatch.setattr(planner, "load", lambda room: None)
+    obs = scene(target)
+    obs["room"] = {"name": "B_Combat09", "depth": 17, "combat": True}
+    obs["magmaLandings"] = [{"x": x, "y": y} for x, y in pools]
+    return obs
+
+
+def test_magma_walk_routes_round_ellipse(monkeypatch):
+    obs = _magma_scene(monkeypatch, (700, 0), (300, 200))
+    policy = HeuristicPolicy(infer_stalls=False)
+    for _ in range(11):
+        start = obs["hero"]["x"], obs["hero"]["y"]
+        action = policy.act(obs)
+        obs.pop("magmaLandings", None)
+        _apply_ranged_move(obs, action)
+        end = obs["hero"]["x"], obs["hero"]["y"]
+        assert not policy._lava_view.intervals(start, end, magma_only=True)
+    assert obs["hero"]["x"] > 450
+
+
+def test_magma_leaves_by_short_axis_then_swings_with_lingering_vignette(monkeypatch):
+    obs = _magma_scene(monkeypatch, (0, -200), (100, 220))
+    policy = HeuristicPolicy(infer_stalls=False)
+    assert tuple(policy.act(obs)[:2]) == (3, IDLE)
+    obs.pop("magmaLandings")
+    obs["hero"].update(y=100, angle=90, lava=True)
+    assert policy.act(obs)[1] == ATTACK
+
+
+def test_magma_keeps_swinging_from_dry_ground(monkeypatch):
+    obs = _magma_scene(monkeypatch, (80, 0), (-75, 200))
+    policy = HeuristicPolicy(infer_stalls=False)
+    for decision in range(11):
+        action = policy.act(obs)
+        obs.pop("magmaLandings", None)
+        if decision % 5 == 0:
+            assert tuple(action[:2]) == (0, ATTACK)
+
+
+def test_magma_crosses_if_every_forward_step_is_wet(monkeypatch):
+    obs = _magma_scene(monkeypatch, (700, 0), (260, 200), (100, 300), (100, 100))
+    policy = HeuristicPolicy(infer_stalls=False)
+    first = policy.act(obs)
+    assert tuple(first[:2]) == (1, IDLE)
+    obs.pop("magmaLandings")
+    _apply_ranged_move(obs, first)
+    for _ in range(7):
+        _apply_ranged_move(obs, policy.act(obs))
+    assert obs["hero"]["x"] > 410
+
+
+@pytest.mark.parametrize("change_room", [True, False])
+def test_magma_memory_expires_after_eight_seconds_or_a_new_room(monkeypatch, change_room):
+    obs = _magma_scene(monkeypatch, (200, 0), (100, 200))
+    policy = HeuristicPolicy(infer_stalls=False)
+    assert policy.act(obs)[1] == IDLE
+    obs.pop("magmaLandings")
+    if change_room:
+        obs["room"]["depth"] += 1
+    else:
+        for _ in range(79):
+            assert policy.act(obs)[0]
+        obs["elapsed_frames"] = 4
+    assert policy.act(obs)[1] == ATTACK
+    assert not policy._lava_view.magma
+
+
+def test_magma_routes_on_the_same_bank_without_triggering_an_island_search(monkeypatch):
+    obs = _asphodel_lava_scene(monkeypatch, scene((700, 0)), [(700, 600, 900, 800)])
+    obs["magmaLandings"] = [{"x": 300, "y": 200}]
+    policy = HeuristicPolicy(infer_stalls=False)
+    routes = []
+
+    def record_route(*args, **kwargs):
+        routes.append((kwargs["island"], kwargs["magma"]))
+
+    monkeypatch.setattr(policy._combat_approach, "move", record_route)
+    policy.act(obs)
+    assert routes == [(False, ((300, 200, 150, 0.6),))]
+
+
+def test_magma_memory_survives_retry_in_same_room(monkeypatch):
+    obs = _magma_scene(monkeypatch, (200, 0), (100, 200))
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    obs.pop("magmaLandings")
+    policy.retry_room()
+    assert policy.act(obs)[1] == IDLE
+    assert policy._lava_view.magma == ((100, 200, 150, 0.6),)

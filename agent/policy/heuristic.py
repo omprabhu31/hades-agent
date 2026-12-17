@@ -1230,7 +1230,10 @@ class HeuristicPolicy:
         self._reset(CombatApproach())
 
     def retry_room(self) -> None:
+        room = self._magma_room
+        magma = {point: expiry - self._game_now for point, expiry in self._magma_pools.items()}
         self._reset(self._combat_approach.fresh_attempt())
+        self._magma_room, self._magma_pools = room, magma
 
     def _reset(self, approach: CombatApproach) -> None:
         self._combat_approach = approach
@@ -1286,6 +1289,10 @@ class HeuristicPolicy:
         self._unmapped_lava_heading = None
         self._lava_bank_exit = False
         self._recent_lava_contact = None
+        self._magma_room = None
+        self._magma_pools: dict[tuple[float, float], float] = {}
+        self._magma_crossing = 0
+        self._magma_exit = False
         self._burn_origin = None
         self._burn_escaped = False
         self._burn_loss_at = -math.inf
@@ -1435,6 +1442,8 @@ class HeuristicPolicy:
         if room != self._frame_room:
             self._frame_room = room
             self._recent_lava_contact = None
+            self._magma_crossing = 0
+            self._magma_exit = False
             self._burn_origin = None
             self._lava_vignette = False
             self._close_retreat = None
@@ -1938,6 +1947,15 @@ class HeuristicPolicy:
             self._spawn_heading_until = self._game_now + _SPAWN_REVERSE_SECONDS
         self._observe_frame(raw_obs)
         position = unit_position(hero)
+        if self._magma_room != self._frame_room:
+            self._magma_room = self._frame_room
+            self._magma_pools.clear()
+        self._magma_pools = {point: expiry for point, expiry in self._magma_pools.items()
+                             if expiry > self._game_now}
+        for landing in raw_obs.get("magmaLandings") or ():
+            point = unit_position(landing)
+            if point is not None and all(math.isfinite(axis) for axis in point):
+                self._magma_pools[point] = self._game_now + 8.0
         if hero.get("petrified"):
             return self._break_petrify(raw_obs, hero, position)
         self._observe_spawner_pursuit(raw_obs, position)
@@ -1993,9 +2011,10 @@ class HeuristicPolicy:
         self._alecto_close_escape = self._alecto_saw_cast_fallback = False
         self._tisiphone_exposed = False
         self._dash_landing_preference = None
-        if position is not None and (room.startswith("B_") or any(planner.visible_lava(raw_obs))):
+        if position is not None and (self._magma_pools or room.startswith("B_")
+                                     or any(planner.visible_lava(raw_obs))):
             _, grid, (aligned, mirror) = self._combat_approach.terrain_view(raw_obs)
-            self._lava_view = LavaView(raw_obs, grid if aligned else None, mirror)
+            self._lava_view = LavaView(raw_obs, grid if aligned else None, mirror, magma=self._magma_pools)
         self._narrow_stuck_bank(raw_obs, position)
         self._sword_opening = None
         movement, button, aim = self._choose(raw_obs, hero, hud, position)
@@ -2250,13 +2269,20 @@ class HeuristicPolicy:
                         and planner.RoomGrid.zones_clear(position, end, route_zones, escape=True, tight=True))))
 
         self._gap_veto = walk_dry
-        if self.short_bank_pulse and not walk_dry(movement):
+        reach = (self.config.dash_distance * planner.LAVA_DASH_FRACTIONS[-1]
+                 if button == DASH else walk_guard)
+        end = view.end(position, movement, reach) if movement else position
+        crosses_pool = bool(movement and any(
+            planner.zone_gap(zone, position, end) <= zone[2] + navigation.LAVA_WALK_CLEARANCE / zone[3]
+            for zone in view.magma))
+        bank_detour = self.short_bank_pulse and not walk_dry(movement)
+        if bank_detour:
             # A substituted heading would no longer be the certified pulse.
             self._following_approach = self.approach_pulse = False
             self._combat_approach.abandon_stalled_route()
-            return 0, button
-        reach = (self.config.dash_distance * planner.LAVA_DASH_FRACTIONS[-1]
-                 if button == DASH else COMBAT_GUARD_STEP)
+            if not crosses_pool:
+                return 0, button
+            walk_guard = COMBAT_GUARD_STEP
         if not movement:
             return movement, button
         if button == DASH:
@@ -2264,7 +2290,7 @@ class HeuristicPolicy:
             if ((dry(movement, reach) and view.landing_clear(near, far))
                     or view.dash_clear(position, movement, self.config.dash_distance)):
                 return movement, button
-        elif walk_dry(movement):
+        elif not bank_detour and walk_dry(movement):
             if route_failed:
                 self.reflex_movement = self.approach_pulse = True
             return movement, button
@@ -2272,6 +2298,8 @@ class HeuristicPolicy:
         self.reflex_movement = True
         self._following_approach = self.approach_pulse = False
         self._combat_approach.interrupt()
+        if crosses_pool and button in (ATTACK, SPECIAL):
+            return 0, button
         turns = (0, 1, -1, 2, -2, 3, -3, 4)
         zones = lava_escape_zones(obs)
         if button == DASH:
@@ -2284,6 +2312,8 @@ class HeuristicPolicy:
                         and all(zone.clearance(near, far) >= 1 for zone in (*self._lava_ranged, *self._wave_lanes))):
                     return choice, DASH
         for turn in turns:
+            if crosses_pool and abs(turn) > 2:
+                break
             choice = (movement - 1 + turn) % AIM_SECTORS + 1
             if (walk_dry(choice) and (check_walk is None or check_walk(choice))
                     and view.terrain_clear(position, view.end(position, choice, COMBAT_GUARD_STEP))
@@ -2293,6 +2323,19 @@ class HeuristicPolicy:
                     and (button != DASH or (abs(turn) <= 1 and self._lava_dodge_walk(position, choice)))):
                 self.approach_pulse = route_failed
                 return choice, IDLE if button == DASH else button
+        if crosses_pool:
+            # When a pool fills the way forward, keep the static safety
+            # checks and let the next decision continue through the pool.
+            static = LavaView(obs, view.grid, view.mirror)
+            if (static.open_walk(position, movement, zones)
+                    and (walk_veto is None or walk_veto(movement))
+                    and (check_walk is None or check_walk(movement))):
+                self._gap_veto = walk_veto
+                self._leaving_lava = True  # keep the certified crossing through stall recovery
+                if button == DASH and view.dash_clear(position, movement, self.config.dash_distance):
+                    return movement, DASH
+                self._magma_crossing = movement
+                return movement, IDLE if button == DASH else button
         return 0, IDLE if button == DASH else button
 
     def _lava_dodge_walk(self, position, move):
@@ -4671,16 +4714,21 @@ class HeuristicPolicy:
 
         view = self._lava_view
         mapped_lava = view is not None and view.grid is not None and bool(view.grid.lava_ids)
-        on_visible_lava = ((mapped_lava or bool(hero.get("lava"))) and view is not None
+        on_pool = bool(view and view.magma and position is not None
+                       and view.intervals(position, position, magma_only=True))
+        on_visible_lava = ((on_pool or mapped_lava or bool(hero.get("lava"))) and view is not None
                            and bool(view.intervals(position, position)))
         if view is not None and (self._frame_room[0] or "").startswith(_ASPHODEL_SKIRMISHES):
             vignette = bool(hero.get("lava"))
             # Refresh the last mapped contact until back on dry ground. Off
             # the map only the onset is local evidence: the vignette lingers.
-            if on_visible_lava or (vignette and not self._lava_vignette and not self._lava_exit_heading):
+            if on_pool:
+                self._recent_lava_contact = None  # the ellipse replaces the contact estimate
+            elif on_visible_lava or (vignette and not self._lava_vignette and not self._lava_exit_heading):
                 self._recent_lava_contact = position, self._game_now + _LAVA_CONTACT_SECONDS, on_visible_lava
             self._lava_vignette = vignette
         was_on_mapped_lava = self._lava_exit_heading is not None
+        just_left_pool = was_on_mapped_lava and self._magma_exit and not on_pool
         if on_visible_lava:
             choices = view.escapes(position, COMBAT_GUARD_STEP, zones=lava_escape_zones(obs))
 
@@ -4693,17 +4741,22 @@ class HeuristicPolicy:
                     return min(1.0, zone.clearance(end, end) if initial < 1 and sweep >= initial else sweep)
 
                 safety = tuple(sorted(clearance(zone) for zone in ranged))
+                if on_pool:
+                    across = move == self._magma_crossing and not view.intervals(
+                        position, view.end(position, move, distance + 5), include_magma=False)
+                    return safety, across, -distance
                 return safety, move == self._lava_exit_heading, -distance
 
             if choices:
                 distance, move = max(choices, key=ranked)
                 self._lava_exit_heading = move
+                self._magma_exit = on_pool
                 self._on_lava, self._lava_escape = True, None
                 self._leaving_lava = self.reflex_movement = True
                 button = IDLE
                 reach = self.config.dash_distance * _LANDING_FRACTIONS[-1]
                 end = view.end(position, move, reach)
-                if (_RANGED_WALK_STRIDE / 2 < distance < self.config.dash_distance * _LANDING_FRACTIONS[0]
+                if (not on_pool and _RANGED_WALK_STRIDE / 2 < distance < self.config.dash_distance * _LANDING_FRACTIONS[0]
                         and not self._dash_wait and self._previous_button != DASH
                         and view.dash_clear(position, move, self.config.dash_distance)
                         and planner.RoomGrid.zones_clear(position, end, lava_escape_zones(obs),
@@ -4713,8 +4766,11 @@ class HeuristicPolicy:
                 return move, button, aim_sector(facing)
         else:
             self._lava_exit_heading = None
+            self._magma_crossing = 0
+            if not hero.get("lava"):
+                self._magma_exit = False
 
-        if not hero.get("lava") or not mapped_lava or on_visible_lava:
+        if not hero.get("lava") or (not mapped_lava and not self._magma_exit) or on_visible_lava:
             self._lava_bank_exit = False
         elif was_on_mapped_lava:
             self._lava_bank_exit = True
@@ -4723,12 +4779,15 @@ class HeuristicPolicy:
             self._burn_origin, self._burn_escaped = None, False
         elif position is not None:
             burned = False
-            if self._damage_steps == self.config.recent_damage_steps:
+            if self._damage_steps == self.config.recent_damage_steps and not just_left_pool:
                 attacked = any(row[0] <= _BURN_ATTACKER_RANGE
                                and 0 <= (row[3].get("firedAgo") if row[3].get("firedAgo") is not None else -1)
                                <= _ADJACENT_FIRE_WINDOW for row in targets)
                 burned = not attacked or self._game_now - self._burn_loss_at <= _BURN_TICK_GAP
                 self._burn_loss_at = self._game_now
+            if burned and self._magma_exit:
+                self._magma_exit = self._lava_bank_exit = False
+                unmapped_lava = mapped_lava and not on_visible_lava
             if self._burn_origin is None or burned:
                 self._burn_origin, self._burn_escaped = position, False
                 if burned and (self._frame_room[0] or "").startswith(_ASPHODEL_SKIRMISHES):
@@ -4742,7 +4801,7 @@ class HeuristicPolicy:
         # The vignette can linger after leaving a tile. On an aligned map,
         # prefer the footprint, while retaining the emergency entry-side
         # fallback when an exit cannot be resolved or the map is unavailable.
-        lava = (bool(hero.get("lava")) and not mapped_lava) or on_visible_lava
+        lava = (bool(hero.get("lava")) and not mapped_lava and not self._lava_bank_exit) or on_visible_lava
         if lava and not self._on_lava:
             # Backtrack the path into the lava when the existing rows do not
             # tell us where the lava edge lies.
@@ -5351,7 +5410,8 @@ class HeuristicPolicy:
                                 if (row[3].get("name") or "").removesuffix("Elite") in _ISLAND_SPAWNERS
                                 and self._decision_index >= self._spawner_deferred.get(
                                     (visit, row[3].get("id"), row[3].get("name")), 0)
-                                and self._lava_view.intervals(position, unit_position(row[3]))), None)
+                                and self._lava_view.intervals(
+                                    position, unit_position(row[3]), include_magma=False)), None)
         if spawner is not None:
             key = visit, spawner[3].get("id"), spawner[3].get("name")
             if self._spawner_pursuit != key:
@@ -5381,7 +5441,8 @@ class HeuristicPolicy:
                     and self._lava_view.grid is not None and self._lava_view.grid.lava_ids
                     and (target[3].get("name") or "").startswith("CrusherUnit")):
                 target = self._retry_lava_approach(obs, position, open_targets, target, hud, facing, fuses)
-            elif mapped_lava and self._lava_view.intervals(position, unit_position(target[3])):
+            elif mapped_lava and self._lava_view.intervals(
+                    position, unit_position(target[3]), include_magma=False):
                 target = self._reachable_lava_target(obs, position, open_targets, hazards, fuses, cast_ammo, facing)
         # Give the attacker we just dodged a brief opening after the active
         # swing, when it is close enough to punish.
@@ -5451,7 +5512,8 @@ class HeuristicPolicy:
                     self.reflex_movement = True
                     return 0, IDLE if self._attack_cooldown else ATTACK, pot_aim
         island = (mapped_lava and not (target[3].get("name") or "").startswith("CrusherUnit")
-                  and bool(self._lava_view.intervals(position, unit_position(target[3]))))
+                  and bool(self._lava_view.intervals(
+                      position, unit_position(target[3]), include_magma=False)))
         wave_reach = 1050 if self._piercing_wave else 0
         turn_key = _room_visit(obs), target[3].get("id"), target[3].get("name")
         repositioning = (
@@ -5491,6 +5553,7 @@ class HeuristicPolicy:
                 obs, position, target[3], config.attack_range, can_cast, infer_stalls=self.infer_stalls,
                 cast_range=cast_range, cast_ok=cast_from if cast_range else None, island=island,
                 bank_guard=self.bank_pulse_guard, replan=replan,
+                magma=self._lava_view.magma if self._lava_view and not island else (),
             )
             if self._combat_approach.escalation_started or self._combat_approach.route_adopted:
                 if self._combat_approach.route_adopted:
@@ -5779,7 +5842,7 @@ class HeuristicPolicy:
                 reach = self.config.attack_range
                 if cast_ammo and enemy_threat_class(enemy) not in _CLOSE_THREATS:
                     reach = max(reach, self._cast_reach)
-                if (not view.intervals(position, goal) or (
+                if (not view.intervals(position, goal, include_magma=False) or (
                         not self._combat_approach.island_search_capped(key)
                         and not self._combat_approach.island_failed_at(
                             start, planner.transform(goal, view.mirror), key, reach, mapped_zones)

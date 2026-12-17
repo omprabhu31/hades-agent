@@ -1363,3 +1363,37 @@ def test_island_walk_releases_before_a_late_observation(harness, monkeypatch, ro
     else:
         assert not released
     assert combat.timed_pulse_reach(combat.island_walk_seconds(1.0), 1.0) <= combat.COMBAT_GUARD_STEP
+
+
+def test_policy_view_delivers_visible_magma_from_skipped_bridge_frames(tmp_path):
+    import json
+
+    from agent.bridge import LogTailBridge
+
+    def observation(frame, depth=17, landing=None):
+        obs = scene(name="B_Combat09", depth=depth)
+        if landing is not None:
+            obs["magmaLandings"] = [landing]
+        return {"k": "obs", "f": frame, "d": {"obs": obs, "info": {
+            "magmaLandings": [{"x": -666, "y": -666}],
+        }}}
+
+    first = {"x": 220, "y": 300}
+    latest = {"x": 240, "y": 300}
+    path = tmp_path / "observations.jsonl"
+    rows = [observation(1), observation(2), observation(3, landing=first),
+            observation(4, depth=16, landing={"x": 0, "y": 0}),
+            observation(5, landing=latest), observation(6)]
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    bridge = LogTailBridge(path)
+
+    def snapshot(row):
+        msg = BridgeMessage("obs", row["f"], row["d"], 0.0)
+        return combat._Snapshot(msg.frame, msg.data["obs"], msg)
+
+    view = combat._policy_view(snapshot(rows[4]), snapshot(rows[1]),
+                               magma_observations=bridge.magma_observations)
+    assert view["magmaLandings"] == [first, latest]
+    next_view = combat._policy_view(snapshot(rows[5]), snapshot(rows[4]),
+                                    magma_observations=bridge.magma_observations)
+    assert "magmaLandings" not in next_view

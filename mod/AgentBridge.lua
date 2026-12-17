@@ -1129,6 +1129,8 @@ end
 local SectionOrder = { "hero", "room", "units", "interactables", "doors", "pickups", "screens", "house", "mirror", "houseGifts",
                        "contractor", "runCharacters" }
 
+AB.MagmaLandings = nil
+
 -- Builds the observation. Everything in obs is on screen for a human;
 -- hidden values go in info (reward and logging only, AGENTS.md rule 5).
 function AB.Snapshot()
@@ -1140,6 +1142,8 @@ function AB.Snapshot()
                  encounterEnding = lastEnding, enemyDeaths = enemyDeaths }
   local okScreen, screen = pcall(GetTopScreenName, {})
   if okScreen then obs.screen = screen end
+  local landings = AB.MagmaLandings
+  AB.MagmaLandings = nil
   -- Nothing of the world is drawn behind these screens.
   if obs.screen == "LoadScreen" then
     obs.inRun = false
@@ -1158,6 +1162,10 @@ function AB.Snapshot()
       obs.errors = obs.errors or {}
       obs.errors[#obs.errors + 1] = name .. ": " .. tostring(err)
     end
+  end
+  if landings and landings.room == run.CurrentRoom and obs.screen == "InGameUI"
+    and (obs.room or {}).combat then
+    obs.magmaLandings = landings.rows
   end
   info.depth = run.RunDepthCache
   -- Camera diagnostics must stay out of obs, including on probe failure.
@@ -1289,6 +1297,7 @@ resetWare()
 observe("LoadMap", function()
   resetWare()
   AB.CameraTrace = nil
+  AB.MagmaLandings = nil
 end)
 observe("RestoreUnlockRoomExits", resetWare)
 hook("StartRoom", "room_start", function(run, room)
@@ -2193,6 +2202,26 @@ if OnProjectileDeath ~= nil and not AB.GroundWarningDeathHook then
   AB.GroundWarningDeathHook = true
   OnProjectileDeath{ function(args)
     pcall(function()
+      if args.name == "LavaSplash" or args.name == "EliteLavaSplash" then
+        local run = CurrentRun
+        local room = run and run.CurrentRoom
+        local hero = run and run.Hero
+        local x, y = args.LocationX, args.LocationY
+        if room and room.Encounter and room.Encounter.InProgress and hero and not hero.IsDead
+          and type(x) == "number" and type(y) == "number" then
+          local hx, hy = loc(hero.ObjectId)
+          -- The bridge has no live camera rectangle. Use a central inset
+          -- about the hero at impact, allowing room for normal camera lag.
+          if hx and hy and math.abs(x - hx) <= 450 and math.abs(y - hy) <= 300 then
+            local landings = AB.MagmaLandings
+            if not landings or landings.room ~= room then
+              landings = { room = room, rows = {} }
+              AB.MagmaLandings = landings
+            end
+            landings.rows[#landings.rows + 1] = { x = round1(x), y = round1(y) }
+          end
+        end
+      end
       -- Combat.lua's death event includes the source, name and world position.
       -- If strikes overlap, retire the oldest matching decal first.
       local owner = args.AttackerTable and args.AttackerTable.ObjectId
@@ -2230,6 +2259,7 @@ end
 
 OnAnyLoad{ function(triggerArgs)
   AB.Gen = AB.Gen + 1
+  AB.MagmaLandings = nil
   enemyDeaths = {}
   AB.ExitingWareRoom = nil
   resetGroundWarnings(CurrentRun and CurrentRun.CurrentRoom)

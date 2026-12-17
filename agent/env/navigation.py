@@ -90,31 +90,39 @@ SPAWN_CLEARANCE = 200.0  # covers the large Styx rat's activation blast
 # Task 063 measured LavaTile hits up to 9 units outside the mapped edge.
 LAVA_WALK_CLEARANCE = 10.0
 GUARD_MARGIN = walkgraph.TRAP_MARGIN  # trap zones carry this margin over the true trigger
+MAGMA_RADIUS = 150.0
+MAGMA_Y_SCALE = 0.6
 
 
 class LavaView:
     """Visible lava footprints in world coordinates for one observation."""
 
-    def __init__(self, obs, grid=None, mirror=None):
+    def __init__(self, obs, grid=None, mirror=None, *, magma=()):
         self.grid = grid
         self.mirror = mirror
         mapped_ids = grid.lava_ids if grid else ()
         self.centres = [(row["x"], row["y"]) for row in planner.visible_lava(obs)
                         if row.get("id") not in mapped_ids]
+        self.magma = tuple((x, y, MAGMA_RADIUS, MAGMA_Y_SCALE) for x, y in magma)
         self._walk_clearances = {}
 
-    def intervals(self, start, end, *, live_only=False, live_margin=0):
+    def intervals(self, start, end, *, live_only=False, live_margin=0, magma_only=False,
+                  include_magma=True):
         intervals = []
-        if self.grid and not live_only:
+        if self.grid and not live_only and not magma_only:
             intervals.extend(self.grid.lava_intervals(planner.transform(start, self.mirror),
                                                        planner.transform(end, self.mirror)))
         # A bridge row without a map gives a centre but no scale or orientation.
         # Keep the existing conservative radius for these unmatched tiles.
-        radius = walkgraph._LAVA_CLEARANCE + live_margin
-        dx, dy = end[0] - start[0], end[1] - start[1]
-        length_sq = dx * dx + dy * dy
-        for x, y in self.centres:
-            sx, sy = start[0] - x, start[1] - y
+        zones = [(x, y, walkgraph._LAVA_CLEARANCE, 1.0)
+                 for x, y in self.centres] if not magma_only else []
+        for x, y, size, scale in (*zones, *(self.magma if include_magma else ())):
+            # Elliptical Y coordinates; scaling the margin keeps it at
+            # least live_margin world units on the short axis as well.
+            radius = size + live_margin / scale
+            dx, dy = end[0] - start[0], (end[1] - start[1]) / scale
+            length_sq = dx * dx + dy * dy
+            sx, sy = start[0] - x, (start[1] - y) / scale
             offset = sx * sx + sy * sy - radius * radius
             if not length_sq:
                 if offset <= 0:
@@ -167,7 +175,9 @@ class LavaView:
                 LAVA_WALK_CLEARANCE) if self.grid else LAVA_WALK_CLEARANCE
             self._walk_clearances[key] = min(
                 mapped, min((_segment_distance(centre, start, end) - walkgraph._LAVA_CLEARANCE
-                             for centre in self.centres), default=LAVA_WALK_CLEARANCE))
+                             for centre in self.centres), default=LAVA_WALK_CLEARANCE),
+                min(((planner.zone_gap(zone, start, end) - zone[2]) * zone[3] for zone in self.magma),
+                    default=LAVA_WALK_CLEARANCE))
         return self._walk_clearances[key]
 
     def walk_clear(self, start, pulse_end, guard_end):
@@ -190,7 +200,7 @@ class LavaView:
     def dash_clear(self, start, move, distance):
         near, far = self.landing_span(start, move, distance)
         if not self.grid:
-            return not self.intervals(start, far) and self.landing_clear(near, far)
+            return not self.intervals(start, far, include_magma=False) and self.landing_clear(near, far)
         return (not self.intervals(near, far, live_only=True, live_margin=planner.HERO_RADIUS)
                 and self.grid.lava_dash_clear(*(planner.transform(point, self.mirror)
                                                 for point in (start, near, far))))
@@ -577,7 +587,7 @@ class CombatApproach:
         return self._view
 
     def move(self, obs, position, enemy, attack_range, can_cast, *, infer_stalls,
-             cast_range=0, cast_ok=None, island=False, bank_guard=None, replan=False):
+             cast_range=0, cast_ok=None, island=False, bank_guard=None, replan=False, magma=()):
         self.no_route = False
         self.short_bank_pulse = False
         self.route_adopted = False
@@ -624,7 +634,7 @@ class CombatApproach:
             self.interrupt()
 
         routes, hazards = planner.combat_zones(obs)
-        zones = tuple(sorted(planner.transform_zones(routes, mirror)))
+        zones = tuple(sorted(planner.transform_zones((*routes, *magma), mirror)))
         inside = tuple(sorted(zone for zone in planner.transform_zones(hazards, mirror)
                               if planner.zone_gap(zone, start, start) <= zone[2]))
         inside_zone = bool(inside)

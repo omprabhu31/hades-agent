@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from collections import deque
 from pathlib import Path
 
 from .game import ROOT, BridgeMessage, send_command
@@ -28,6 +29,7 @@ class LogTailBridge:
         self._f.readline()
         self._buf = b""
         self._latest: BridgeMessage | None = None
+        self.magma_observations: deque[BridgeMessage] = deque(maxlen=64)
         self.messages: list[BridgeMessage] = []
         self.poll()
 
@@ -47,6 +49,8 @@ class LogTailBridge:
                 continue
             msg = BridgeMessage(m.get("k", "?"), m.get("f"), m.get("d"), m.get("t", 0.0))
             if msg.kind == "obs":
+                if (msg.data.get("obs") or {}).get("magmaLandings"):
+                    self.magma_observations.append(msg)
                 self._latest = msg
             else:
                 self.messages.append(msg)

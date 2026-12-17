@@ -1,5 +1,5 @@
 # 126: show the agent the magma pools in Asphodel
-Status: BLOCKED
+Status: DONE
 Owner: Codex
 ## Goal
 The agent sees and avoids the temporary magma pools that the Asphodel geysers throw, as a player does.
@@ -18,34 +18,57 @@ Only what is drawn on screen may reach the policy: no aim, landing point or timi
 - Tests for the observation and the avoidance; pytest and pyflakes clean.
 ## Report
 
-The Lua landing signal is `OnProjectileDeath`. The handler in
-`Scripts/Combat.lua:2807` reads the projectile name, and its branches at
-2856 and 2961 read `LocationX` and `LocationY`. It gives a position when
-the lob dies. It cannot supply the warning centre while the decal is drawn
-or confirm that the death produced a pool.
+The lead revised the observation contract to report the impact a player can
+see. The bridge publishes only the `x` and `y` of nearby `LavaSplash` and
+`EliteLavaSplash` impacts in the first observation after their death callback.
+There is no decal export. The bridge has no authoritative live camera
+rectangle, so a conservative hero-centred inset accepts impacts within 450
+units horizontally and 300 vertically at the callback. Active combat and
+the in-game HUD gate the export. The existing save-ignored `AgentBridge`
+table owns the transient rows.
 
-- `Game/Projectiles/EnemyProjectiles.sjson:3207–3232` defines the geyser lob's
-  native reticle and detonation spawn. `SkipSpawnsIfBlocked` makes a
-  landing insufficient evidence that a pool appeared.
-- The pool uses a native projectile graphic
-  (`Game/Projectiles/EnemyProjectiles.sjson:1669–1708`). The Lua reference to
-  the pool in `Scripts/Powers.lua:447–448` reacts to damage after contact.
-  `Scripts/RoomEvents.lua:895` can also expire pools before their normal fuse.
-- The script search found no draw callback for either graphic. The
-  documented projectile API has a name-based existence check and a
-  weapon-property query, with no list of live projectile positions
-  (`docs/game_state_reference.md:379–400`). There is no verified per-zone
-  draw signal to gate by camera visibility.
+`Scripts/Combat.lua:2807` defines `OnProjectileDeath`. Its branches at
+2856 and 2961 read the world impact coordinates.
+`Game/Projectiles/EnemyProjectiles.sjson:3207–3232` defines the lob's reticle
+and detonation spawn. `SkipSpawnsIfBlocked` makes a landing without a pool
+possible. The lead accepted the resulting false positive.
 
-Stopped at the observation gate. No bridge or policy code changed.
-Commands run offline:
+Both bridge readers retain a bounded history of the event frames so the
+combat environment can deliver impacts skipped between policy decisions.
+The heuristic remembers a 150 by 90 unit ellipse for eight seconds of
+estimated game time per impact and clears it on a new room visit. It uses
+the existing lava view for walk clearance, safe landings and exits.
+Same-bank approach searches include pool footprints. Actual mapped lava
+still determines when to invoke island routing. The policy leaves a newly
+inferred pool on foot by the shortest clear exit, keeps a safe stationary
+swing if the proposed attack step is wet, and crosses a pool when no
+forward dry step passes and the original heading clears static hazards.
+The existing burn escape still covers unobserved impacts.
 
-- `nice -n 19 /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests/test_asphodel_telegraphs.py` passed all 24 tests.
-- `nice -n 19 /opt/miniconda3/bin/conda run -n hades python -m pytest -q tests/test_bridge_mod.py` passed all 140 tests.
-- `nice -n 19 /opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent` passed.
+### Recorded B_Combat09 check
 
-Open: find a read-only signal for both drawn graphics. A later authorised
-live check must match any proposed signal to recorded frames at first draw,
-camera entry and exit, and removal, including blocked landings. Once the
-signal is verified, check overlapping zones during combat and confirm that
-the hero still attacks from safe ground.
+A read-only Python scan of `runtime/logs/live082.jsonl` selected live082b
+observations for B_Combat09 at depth 17. Across 6,604 observations, filtering
+`info.heroDamage` for weapon `LavaSplash` and deduplicating its rolling rows
+by event time and HP after the hit gives 100 damaging ticks and 170 HP lost.
+The `info.shots` rows have shooter position, heading and age. The log has no
+lob impact coordinates or pool centres, so the number of those 100 ticks
+inside a pool inferred from a recorded landing cannot be determined.
+
+### Verification
+
+All commands used `nice -n 19 /opt/miniconda3/bin/conda run -n hades`.
+
+- `python -m pytest -q tests/test_bridge_mod.py` passed 141 tests.
+- `python -m pytest -q tests/test_env_combat.py` passed 125 tests.
+- `python -m pytest -q tests/test_policy_heuristic.py` passed 271 tests.
+- `python -m pytest -q tests/test_asphodel_crossings.py` passed 24 tests with 11 skipped.
+- `python -m pytest -q tests/test_combat_approach.py` passed 56 tests with 2 skipped.
+- `python -m pyflakes scripts agent` and `git diff --check` passed.
+
+The synthetic checks cover impact timing, type, distance and room gating,
+delivery across skipped bridge frames, dry detours, egress, sustained
+attacks, forced crossings and expiry. A later authorised session needs to
+check the engine callback against the actual visible impact, the inset at
+camera transitions, and damage and attack cadence against overlapping real
+pools. No live game actions or mod installs were performed.
