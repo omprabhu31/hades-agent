@@ -235,6 +235,8 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
     p.add_argument("--trap-penalty", type=float, default=0.0,
                    help="extra reward cost per HP lost to traps and other Neutral sources (0 = off)")
     p.add_argument("--dash-penalty", type=float, default=0.0, help="reward cost per dash (0 = off)")
+    p.add_argument("--sword-combo", action="store_true", help="chain safe sword attacks")
+    p.add_argument("--use-special", action="store_true", help="enable sword Nova")
     a = p.parse_args(argv)
 
     bridge = LogTailBridge()
@@ -245,7 +247,7 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
                                                   revive_penalty=a.revive_penalty,
                                                   last_revive_penalty=a.last_revive_penalty,
                                                   dash_penalty=a.dash_penalty))
-    policy_cfg = HeuristicConfig()
+    policy_cfg = HeuristicConfig(sword_combo=a.sword_combo, use_special=a.use_special)
     freeze_geometry = policy is None and episode_fn is None and gc.get_freeze_count() == 0
     geometry_frozen = False
 

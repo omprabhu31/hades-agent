@@ -200,6 +200,16 @@ def test_small_hp_deficit_preserves_obols_for_a_boon(monkeypatch):
     assert room.hero["money"] == 40 and room.hero["hp"] == 148
 
 
+def test_identified_meal_beats_closer_heart_with_only_one_purchase_in_budget(monkeypatch):
+    room = FakePreBoss(47, 150, 153, {
+        1: (10180, 6650, "consumable", None, 125, "heart"),
+        2: (10255, 6700, "consumable", None, 50, "heal"),
+    })
+    run_room(room, macro_for(room, monkeypatch))
+    assert room.bought == [2]
+    assert room.hero["hp"] == 107 and room.hero["money"] == 103
+
+
 def test_movement_reveals_balance_for_an_affordable_meal(monkeypatch):
     room = FakePreBoss(20, 150, 50, {2000087: (*FOOD_SLOT, "consumable", None, 50, "heal")})
     room.hud_until_move = True

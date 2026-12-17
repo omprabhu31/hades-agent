@@ -178,6 +178,10 @@ def ware_wanted(ware: dict, hero: dict | None, room: str | None = None, *, appro
 def ware_approach_order(ware: dict) -> int:
     """Keep the 045 consumable-first order when a price comes into range."""
     kind = ware.get("kind")
+    if kind == _FOOD and ware.get("cost") is not None:
+        # Visit a recognised meal before an equally ranked Heart. The
+        # buyer still checks the current HP, price and purchase prompt.
+        return -1
     return 1 if kind == "loot" or kind in _RUN_UPGRADES else 0
 
 
