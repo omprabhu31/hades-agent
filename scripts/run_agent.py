@@ -464,7 +464,8 @@ class InterruptionPause:
                     try:
                         target = self.refocus(check_activation)
                         check_activation()
-                    except (FocusUnavailable, GameWindowNotFound, HumanActivityResumed, ObservationStalled):
+                        self.controller.resync()
+                    except (FocusUnavailable, HumanActivityResumed, InputOverride):
                         pass
                     else:
                         break
