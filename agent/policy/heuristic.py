@@ -5410,7 +5410,8 @@ class HeuristicPolicy:
                     if reposition:
                         self._lava_failed_target = None
                         self._island_repositioning = self.approach_pulse = True
-                        self._combat_approach.short_bank_pulse = self.bank_pulse_guard is not None
+                        self._combat_approach.short_bank_pulse = self.bank_pulse_guard is not None and not (
+                            self._lava_view.open_walk(position, reposition, planner.combat_zones(obs)[0]))
                         self.reflex_movement = not self.short_bank_pulse
                         return reposition, IDLE, aim
             if isinstance(movement, tuple):

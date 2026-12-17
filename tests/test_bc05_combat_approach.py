@@ -570,11 +570,11 @@ def test_island_recovery_relatches_after_search_budgets_run_out(monkeypatch):
     move, button, _ = policy.act(obs)
     assert approach.no_route
     assert policy._island_recovery_visit == visit
-    assert move and button == IDLE and policy.short_bank_pulse
+    assert move and button == IDLE and policy.approach_pulse
     policy._island_idle_decisions = navigation.ISLAND_STALL_DECISIONS
     move, button, _ = policy.act(obs)
     assert approach.no_route and not approach.escalation_started
-    assert move and button == IDLE and policy.short_bank_pulse
+    assert move and button == IDLE and policy.approach_pulse
 
 
 def test_capped_island_recovery_searches_from_a_new_pose_and_crosses(monkeypatch):

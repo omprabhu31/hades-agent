@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from agent.env import navigation
-from agent.env.actions import ATTACK, CAST, DASH, aim_sector
+from agent.env.actions import ATTACK, CAST, DASH, IDLE, aim_sector
 from agent.env.combat import bank_pulse_reach
 from agent.macro import planner
 from agent.policy import HeuristicPolicy, UnstickPolicy, heuristic
@@ -55,7 +55,9 @@ def test_reaches_and_attacks_the_spawner_from_the_recorded_bank(bank):
 
     policy, navigator = UnstickPolicy(HeuristicPolicy()), navigation.Navigator({}, {})
     policy.configure_bank_pulses(bank_pulse_reach(1))
-    for step in range(1, 401):
+    # 403 decisions since ordinary steps replaced pulses on open ground (385
+    # before), but sooner on the clock: 61.5 s against 76.1 s.
+    for step in range(1, 451):
         start = hero["x"], hero["y"]
         action = policy.act(obs)
         pulse = policy.short_bank_pulse
@@ -192,3 +194,70 @@ def test_same_bank_spawner_does_not_change_normal_combat(bank, monkeypatch):
     monkeypatch.setattr(heuristic, "_ISLAND_SPAWNERS", set())
     normal = HeuristicPolicy(infer_stalls=False)
     assert actual == [tuple(normal.act(obs)) for _ in range(12)]
+
+
+def _walk_to_swing(obs, view, seconds):
+    """Closed loop with still enemies: (time to a close swing, pulses, steps)."""
+    hero, spawner = obs["hero"], obs["enemies"][0]
+    policy, navigator = UnstickPolicy(HeuristicPolicy()), navigation.Navigator({}, {})
+    policy.configure_bank_pulses(bank_pulse_reach(1))
+    frame = pulses = steps = 0
+    while frame * 0.05 < seconds:
+        start = hero["x"], hero["y"]
+        action = policy.act(obs)
+        pulse = policy.short_bank_pulse and int(action[1]) == IDLE
+        move, button, _ = map(int, navigator.adjust(
+            action, obs, frame=frame, paused=policy.reflex_movement, approach_pulse=policy.approach_pulse,
+            bank_guard=policy.base.bank_pulse_guard if pulse else None))
+        policy.note_applied_movement(move)
+        if button != action[1]:
+            policy.note_applied_button(button)
+        if button == ATTACK and math.dist(start, (spawner["x"], spawner["y"])) <= policy.base.config.attack_range:
+            return frame * 0.05, pulses, steps
+        if move:
+            dash = button == DASH
+            end = view.end(start, move, planner.LAVA_DASH_DISTANCE if dash else 18 if pulse else 53)
+            if not pulse and not dash:
+                # The key may stay down for the whole guard segment.
+                assert not view.intervals(start, view.end(start, move, navigation.COMBAT_GUARD_STEP))
+            if dash or view.terrain_clear(start, end):
+                assert not view.intervals(end, end)
+                hero.update(x=end[0], y=end[1], angle=(move - 1) * 45)
+            pulses += pulse
+            steps += not pulse and not dash
+        obs["elapsed_frames"] = 7 if pulse else 2
+        frame += obs["elapsed_frames"]
+    pytest.fail("never reached the spawner")
+
+
+def test_open_ground_on_a_crossing_route_is_walked(bank):
+    obs, view = bank
+    seconds, pulses, steps = _walk_to_swing(obs, view, 120)
+    assert steps > pulses  # every one of these was a pulse before
+    assert pulses  # the edge itself still gets them
+
+
+def test_open_walk_needs_the_whole_guard_segment_dry(bank):
+    _, view = bank
+    start = 3622, 7687.4
+    open_moves = [move for move in range(1, 9) if view.open_walk(start, move)]
+    assert open_moves
+    for move in range(1, 9):
+        wet = view.intervals(start, view.end(start, move, navigation.COMBAT_GUARD_STEP))
+        assert not (wet and view.open_walk(start, move))
+    move = open_moves[0]
+    x, y = view.end(start, move, navigation.COMBAT_GUARD_STEP)
+    assert not view.open_walk(start, move, [(x, y, 40.0)])
+
+
+def test_navigator_stops_a_planned_walk_when_the_scene_changed(bank):
+    obs, view = bank
+    start = obs["hero"]["x"], obs["hero"]["y"]
+    move = next(move for move in range(1, 9) if view.open_walk(start, move))
+    action = [move, IDLE, 0]
+    kwargs = dict(frame=0, paused=True, approach_pulse=True)
+    assert navigation.Navigator({}, {}).adjust(action, obs, **kwargs)[0] == move
+    blocked = next(move for move in range(1, 9) if not view.open_walk(start, move)) if any(
+        not view.open_walk(start, move) for move in range(1, 9)) else None
+    if blocked is not None:
+        assert navigation.Navigator({}, {}).adjust([blocked, IDLE, 0], obs, **kwargs)[0] == 0

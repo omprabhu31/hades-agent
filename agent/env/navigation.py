@@ -181,6 +181,12 @@ class LavaView:
         return (initial >= LAVA_WALK_CLEARANCE
                 or self._walk_clearance(pulse_end, pulse_end) >= min(LAVA_WALK_CLEARANCE, initial + 1e-6))
 
+    def open_walk(self, start, move, zones=()):
+        """An ordinary held step keeps its whole guard segment dry and safe."""
+        step, end = self.end(start, move, COMBAT_WALK_STEP), self.end(start, move, COMBAT_GUARD_STEP)
+        return (self.terrain_clear(start, end) and self.walk_clear(start, step, end)
+                and planner.RoomGrid.zones_clear(start, end, zones, escape=True, tight=True))
+
     def dash_clear(self, start, move, distance):
         near, far = self.landing_span(start, move, distance)
         if not self.grid:
@@ -1090,7 +1096,11 @@ class CombatApproach:
                 if not narrow or sector != reverse or len(steps) != 1 or visits >= 2:
                     return self._fallback()
         self._legs = self._legs[skip:]
-        self.short_bank_pulse = bank_view is not None and bank_guard is not None
+        # A pulse moves about 18 units in 0.35 s, an ordinary step 53 in 0.1 s.
+        # Only the last stretch before an edge, turn or hazard needs the pulse.
+        self.short_bank_pulse = bank_view is not None and bank_guard is not None and not (
+            not waypoint_blocked and math.dist(start, waypoint) > COMBAT_WALK_STEP
+            and bank_view.open_walk(position, sector + 1, routes))
         return sector + 1
 
     @staticmethod
@@ -1278,6 +1288,12 @@ class Navigator:
                     or not planner.RoomGrid.zones_clear(position, end, zones, escape=True, tight=True)):
                 applied = 0
             approach_pulse = True
+        elif (approach_pulse and paused and intent and button == IDLE and lava is not None
+              and lava.grid is not None and lava.grid.lava_ids and not lava.intervals(position, position)
+              and not lava.open_walk(position, intent, planner.combat_zones(obs)[0])):
+            # An island step planned as an ordinary walk: the scene or the
+            # pose moved since. Stop for this decision; the next one replans.
+            applied = 0
         if paused or guarded_spawn_wait or bank_guard is not None or intent == 0 or button == DASH:
             self._route = []
         else:

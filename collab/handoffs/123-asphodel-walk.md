@@ -1,6 +1,6 @@
 # 123: Walk at full speed in Asphodel unless the lava edge is close
-Status: OPEN
-Owner: Codex
+Status: IN REVIEW
+Owner: Claude (lead; Codex ran out of usage before starting)
 ## Goal
 In Asphodel the hero moves at normal walking speed wherever a normal step is safe, and uses short bank pulses only for the last stretch before lava.
 ## Context
@@ -18,4 +18,36 @@ May edit: `agent/env/navigation.py`, `agent/env/combat.py` if needed, `agent/pol
 - Tests that fail without the change. Relevant test files and pyflakes clean.
 - Commit on `fix/123-asphodel-walk` only. Live behaviour is untested until a live run: say so.
 ## Report
-(owner fills in)
+### Change
+`LavaView.open_walk` accepts an ordinary step only if the whole 105-unit guard segment is clear of walls, pits, lava (with the walking clearance) and hazard zones. `CombatApproach.move` and `_island_reposition` use a pulse only when it refuses. The navigator checks it again against the scene at input time and stops for one decision if it fails. This is 108's `1becf13` with a looser turn rule (a waypoint more than 50 units away, not 105) and the reposition case added.
+
+### Simulated time to a close swing
+Frozen enemies, 18 units and 0.35 s per pulse, 53 units and 0.1 s per step, 120 s limit (`runtime/analysis/123/sim.py`, git-ignored). Old is fix/122-spawner 5dabe60.
+
+| Pose | Old | New |
+| --- | ---: | ---: |
+| live080 B_Combat02 71200 | not in 120 s | 78.9 s |
+| live080 B_Combat02 72400 | not in 120 s | not in 120 s |
+| live080 B_Combat02 74800 | 76.1 s | 61.5 s |
+| live080 B_Combat02 78000 | not in 120 s | not in 120 s |
+| live081 B_Combat07 12893 | 24.2 s | 17.1 s |
+| live081 B_Combat07 13302 | 59.4 s | 22.6 s |
+| live081 B_Combat07 15188 | 32.1 s | 12.4 s |
+| live081 B_Combat07 16388 | 29.2 s | 9.6 s |
+| live076 B_Combat03 98365 | 20.4 s | 7.4 s |
+| live076 B_Combat03 99090 | 9.4 s | 8.8 s |
+| live076 B_Combat03 99716 | 56.2 s | 6.8 s |
+| live076 B_Combat03 101346 | 14.5 s | 7.5 s |
+| live076 B_Combat03 102886 | 52.7 s | 11.2 s |
+| live076 B_Combat03 104437 | 3.7 s | 3.7 s |
+| live076 B_Combat03 106000 | 1.6 s | 1.6 s |
+
+No start that worked before fails now. The two that fail failed before too. No simulated step ended in lava on either version; the simulation has no overshoot or knockback, so that is weak evidence, and the guard segment is the real protection.
+
+### Replay
+Recorded movement fed back, Asphodel moves without a dash. live080 to frame 75000: pulses 1,414 of 2,573 (55%) before, 204 of 2,573 (8%) after. live081 to frame 17000: 461 of 887 (52%) before, 164 of 888 (18%) after. All 23,001 Tartarus and Fury decisions are identical.
+
+### Open
+- Not run live. Watch lava contacts per Asphodel room and the creeping share.
+- 122's limits count decisions, which now pass faster on open ground: 400 without progress is nearer 40 s than 140 s. The simulated crossings still finish.
+- Poses 72400 and 78000 still fail.
