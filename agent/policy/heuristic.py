@@ -578,6 +578,47 @@ _UNMAPPED_LAVA_ESCAPE = 150.0
 _BURN_TICK_GAP = 0.45
 _BURN_ATTACKER_RANGE = 250.0
 
+# The Bone Hydra (handoff 128; measured on the two fights in live082, B_Boss01).
+# Its slam has no wind-up pose: the main head fires from idle, hops, and the
+# 510 by 0.55 blast follows 0.55 s later (17 of 17 such cues were slams). The
+# blast front grows at 2000 units/s, so it takes another 0.25 s to the edge.
+_HYDRA_SLAM_WINDOW = 0.95
+_HYDRA_SLAM_CLEARANCE = 540.0
+_HYDRA_SLAM_Y_SCALE = 0.55
+_HYDRA_CHAIN = 1.0  # fires closer together than this belong to one attack
+# HydraDart leaves the mouth 150 units out (BarrelLength), so it starts beyond
+# a hero who stands against the head: 0 of 15 darts hit at 33 to 55 units,
+# while 4 or 5 of each volley of 5 hit a hero standing at 97 to 215.
+_HYDRA_DART_POSE = "EnemyHydraRangedPreAttack"
+_HYDRA_DART_CHARGE = 1.6
+_HYDRA_DARTS = 5
+_HYDRA_DART_BARREL = 150.0
+_HYDRA_DART_SPEED = 550.0
+_HYDRA_DART_TURN = math.radians(90)  # MaxAdjustRate, per second
+_HYDRA_DART_LIFE = 2.9
+_HYDRA_DART_CONTACT = 45.0  # replays 33 of the 40 recorded hits, most to the frame
+_HYDRA_DART_DASH = 0.3  # dash across a dart this long before it arrives
+_HYDRA_HUG = 55.0
+_HYDRA_HUG_RANGE = 350.0
+# HydraRoar: three waves 10 degrees apart, 120 by 160, speed 300 + 450/s.
+_HYDRA_ROAR_CLEARANCE = 110.0
+_HYDRA_ROAR_SPREAD = math.tan(math.radians(10))
+_HYDRA_ROAR_RANGE = 1600.0
+_HYDRA_ROAR_DELAY = 0.08
+
+
+@dataclass
+class _HydraHead:
+    """One head's attack, read from its drawn pose and fire cue."""
+
+    fired: float = math.inf  # last firedAgo
+    posed: float = -math.inf  # when the dart pose was last drawn
+    onset: float = -math.inf  # when it last fired
+    darts: int = 0  # volleys fired since the pose
+    slam: float = -math.inf
+    landed: tuple[float, float] | None = None  # where the slam came down
+    roared: bool = False
+
 
 def _hydra_goals(targets: list[UnitRow]) -> list[UnitRow]:
     """Drop the Hydra's main head while its side heads live.
@@ -1272,6 +1313,9 @@ class HeuristicPolicy:
         self.stuck_recovery = False
         self._previous_hp: float | None = None
         self._damage_steps = 0
+        self._hydra_heads: dict = {}
+        self._hydra_darts: list = []  # [x, y, heading, launch], dead reckoned
+        self._hydra_roars: list = []  # (origin, axis, launch)
         self._previous_button = IDLE
         self._petrify_press = False  # the held button was an escape press
         self._attack_cooldown = 0
@@ -1460,6 +1504,9 @@ class HeuristicPolicy:
             self._spread_shots.clear()
             self._wave_samples.clear()
             self._wave_shots.clear()
+            self._hydra_heads.clear()
+            self._hydra_darts.clear()
+            self._hydra_roars.clear()
             self._wave_commitment = None
             self._lob_pose_elapsed.clear()
             self._hero_trail.clear()
@@ -3555,6 +3602,133 @@ class HeuristicPolicy:
         threats = [zone for zone in threats if self._asphodel_zone_near(zone, position, reach)]
         return threats, late_dive
 
+    def _hydra_threats(self, position, targets):
+        """Slam blasts and Roar lanes; also dead reckons the darts in flight."""
+        if position is None or not (self._frame_room[0] or "").startswith("B_Boss"):
+            return [], False
+        now, threats, dash = self._game_now, [], False
+        self._fly_hydra_darts(position)
+        for row in targets:
+            enemy = row[3]
+            name = enemy.get("name") or ""
+            if not name.startswith("HydraHead"):
+                continue
+            head = self._hydra_heads.setdefault(enemy.get("id"), _HydraHead())
+            origin = unit_position(enemy)
+            fired = enemy["firedAgo"] if enemy.get("firedAgo") is not None else math.inf
+            if (enemy.get("windup") or {}).get("name") == _HYDRA_DART_POSE:
+                head.posed, head.darts = now, 0
+            if fired < head.fired and fired <= self._frame_delta_seconds + 0.1:
+                launch = now - fired
+                chained = launch - head.onset <= _HYDRA_CHAIN
+                head.onset = launch
+                axis = math.radians(enemy["angle"]) if enemy.get("angle") is not None else _bearing(row, 0) + math.pi
+                if name.startswith("HydraHeadImmortal"):
+                    if launch - head.posed <= 0.3 or (chained and 0 < head.darts < _HYDRA_DARTS):
+                        head.darts += 1
+                        if row[0] > _HYDRA_DART_BARREL + _HYDRA_DART_CONTACT:
+                            flown = _HYDRA_DART_BARREL + _HYDRA_DART_SPEED * fired
+                            self._hydra_darts.append([origin[0] + flown * math.cos(axis),
+                                                      origin[1] - flown * math.sin(axis), axis, launch])
+                    elif not chained:
+                        head.slam, head.landed = launch, None
+                    elif head.landed is None:
+                        head.landed = origin  # it pulls back at once; the blast stays
+                elif name.startswith("HydraHeadWavemaker") and not chained:
+                    # It alternates the Roar with a bite whose snap follows
+                    # 0.8 s later (18 Roars and 16 bites in the log).
+                    head.roared = not head.roared
+                    if head.roared:
+                        self._hydra_roars.append((origin, axis, launch))
+                elif name.startswith("HydraHeadWavemaker"):
+                    head.roared = False  # a snap: the Roar is next
+                    self._hydra_roars = [shot for shot in self._hydra_roars if now - shot[2] > 1.5]
+            head.fired = fired
+            if now - head.slam <= _HYDRA_SLAM_WINDOW:
+                blast = _RangedZone(head.landed or origin, _HYDRA_SLAM_CLEARANCE, y_scale=_HYDRA_SLAM_Y_SCALE)
+                threats.append(blast)
+                dash |= blast.clearance(position, position) < 1
+        roars = []
+        for origin, axis, launch in self._hydra_roars:
+            age = max(0.0, now - launch - _HYDRA_ROAR_DELAY)
+            tail = 300 * age + 225 * age * age - 60
+            if tail > _HYDRA_ROAR_RANGE:
+                continue
+            roars.append((origin, axis, launch))
+            threats.append(_RangedZone(origin, _HYDRA_ROAR_CLEARANCE, ((math.sin(axis), math.cos(axis)),),
+                                       _HYDRA_ROAR_SPREAD, forward_reach=_HYDRA_ROAR_RANGE, near=max(0.0, tail)))
+        self._hydra_roars = roars
+        reach = max(self.config.dash_distance * _LANDING_FRACTIONS[-1],
+                    _HERO_SPEED * self._decision_seconds + COMBAT_GUARD_STEP)
+        return [zone for zone in threats if math.dist(position, zone.origin) <= reach + zone.margin
+                or zone.normals], dash
+
+    def _fly_hydra_darts(self, position):
+        step, flying = 0.025, []
+        for x, y, heading, launch in self._hydra_darts:
+            if self._game_now - launch > _HYDRA_DART_LIFE:
+                continue
+            for _ in range(round(self._frame_delta_seconds / step)):
+                turn = math.remainder(math.atan2(y - position[1], position[0] - x) - heading, math.tau)
+                heading += max(-_HYDRA_DART_TURN * step, min(_HYDRA_DART_TURN * step, turn))
+                x += _HYDRA_DART_SPEED * step * math.cos(heading)
+                y -= _HYDRA_DART_SPEED * step * math.sin(heading)
+                if math.dist((x, y), position) <= _HYDRA_DART_CONTACT:
+                    break
+            else:
+                flying.append([x, y, heading, launch])
+        self._hydra_darts = flying
+
+    def _hydra_hug(self, position, facing, targets, goals, fuses):
+        """Stand against the main head while it fires, inside its darts' start."""
+        for row in targets:
+            enemy = row[3]
+            head = self._hydra_heads.get(enemy.get("id"))
+            if head is None or not enemy["name"].startswith("HydraHeadImmortal") or row[0] > _HYDRA_HUG_RANGE:
+                continue
+            age = (enemy.get("windup") or {}).get("ago") or 0.0
+            charging = (head.posed == self._game_now
+                        and age >= _HYDRA_DART_CHARGE - row[0] / _HERO_SPEED - 0.3)
+            firing = (0 < head.darts < _HYDRA_DARTS and self._game_now - head.onset <= _HYDRA_CHAIN
+                      or head.darts == _HYDRA_DARTS and self._game_now - head.onset <= 0.2)
+            if not (charging or firing):
+                return None
+            aim = aim_sector(_bearing(row, facing))
+            self.reflex_movement = True
+            if row[0] > _HYDRA_HUG:
+                return aim + 1, IDLE, aim
+            if goals and goals[0][0] <= self.config.attack_range and not self._attack_cooldown:
+                swing = aim_sector(_bearing(goals[0], facing))
+                if _safe_to_fire(fuses, targets, swing, line_range=1050 if self._piercing_wave else 0,
+                                 melee_facing=swing * SECTOR_ANGLE):
+                    return 0, ATTACK, swing
+            return 0, IDLE, aim
+        return None
+
+    def _hydra_dart_dash(self, obs, position, facing, goals, check_reflex):
+        """Dash across the nearest dart just before it arrives: it turns too slowly to follow."""
+        if not self._hydra_darts or self._dash_wait or self._previous_button == DASH:
+            return None
+        dart = min(self._hydra_darts, key=lambda row: math.dist(row[:2], position))
+        if math.dist(dart[:2], position) > _HYDRA_DART_DASH * _HYDRA_DART_SPEED:
+            return None
+        across = aim_sector(dart[2] + math.pi / 2)
+        aim = aim_sector(_bearing(goals[0], facing)) if goals else aim_sector(facing)
+        # Keep to the side the target is on, to lose less time on it.
+        # A dash slanting back past the dart is the fallback beside magma.
+        sides = sorted(((across + turn) % AIM_SECTORS for turn in (0, _HALF_TURN, 1, _HALF_TURN - 1)),
+                       key=lambda sector: ((sector - across) % _HALF_TURN != 0,
+                                           -math.cos((sector - aim) * SECTOR_ANGLE)))
+        for sector in sides:
+            dodge = sector + 1, DASH, aim
+            if (self._dash_clears_pits(obs, position, sector + 1)
+                    and (self._lava_view is None
+                         or self._lava_view.dash_clear(position, sector + 1, self.config.dash_distance))
+                    and check_reflex(dodge) is None):
+                self.reflex_movement = True
+                return dodge
+        return None
+
     def _observe_waves(self, obs, targets):
         self._wave_lanes = []
         if not (_room_visit(obs)[0] or "").startswith(_ASPHODEL_SKIRMISHES):
@@ -4608,6 +4782,9 @@ class HeuristicPolicy:
         self._asphodel_zones, asphodel_dash = self._asphodel_threats(position, obs, targets)
         ranged.extend(self._asphodel_zones)
         release_dash |= asphodel_dash
+        hydra_threats, hydra_dash = self._hydra_threats(position, targets)
+        ranged.extend(hydra_threats)
+        release_dash |= hydra_dash
         self._observe_waves(obs, targets)
         self._lava_ranged = ranged
 
@@ -4826,6 +5003,11 @@ class HeuristicPolicy:
                                    rage_spokes=rage_spokes)
         if dodge is not None:
             return self._alecto_saw_walk(dodge, obs, position, targets, fuses)
+        if self._hydra_heads and position is not None:
+            hold = (self._hydra_hug(position, facing, targets, goals, fuses)
+                    or self._hydra_dart_dash(obs, position, facing, goals, check_reflex))
+            if hold is not None:
+                return hold
         if unmapped_lava:
             # A fuse, wind-up or released projectile can demand another
             # direction while the vignette from temporary magma lingers.
