@@ -369,3 +369,20 @@ def test_does_not_walk_back_into_the_puddle_to_stand_against_the_head(monkeypatc
 
     assert closest(False) < 50
     assert closest(True) > 100
+
+
+def test_dashes_darts_when_a_puddle_keeps_him_off_the_head(monkeypatch):
+    # Grok review of e841081: he stood 210 units out and swung through the volley.
+    monkeypatch.setattr(planner, "load", lambda room: None)
+    policy = HeuristicPolicy(infer_stalls=False)
+    pool = {"magmaLandings": [{"x": 0, "y": -108, "age": 0}]}
+    buttons = []
+    for index in range(25):
+        head = {"los": True, "boss": True, "hpFrac": 0.9, "angle": 270} | MAIN
+        if index < 5:
+            head["windup"] = {"name": POSE, "ago": 1.2 + 0.1 * index}
+        else:
+            head["firedAgo"] = 0.05 + 0.1 * ((index - 5) % 6)
+        obs = fight() | {"hero": {"x": 0, "y": 70, "angle": 90, "hp": 100}, "elapsed_frames": 2, "enemies": [head]}
+        buttons.append(int(policy.act(obs | (pool if index == 0 else {}))[1]))
+    assert DASH in buttons and buttons.count(ATTACK) >= 2

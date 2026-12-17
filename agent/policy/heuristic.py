@@ -3844,8 +3844,10 @@ class HeuristicPolicy:
             pool_ahead = view and view.magma and view.intervals(
                 position, view.end(position, aim + 1, COMBAT_GUARD_STEP), magma_only=True)
             if pool_ahead:
-                if row[0] > self.config.attack_range:
-                    return None  # let the ordinary approach route around the pool
+                if row[0] > self.config.attack_range or self._hydra_darts:
+                    # The ordinary approach routes round the pool, and this
+                    # far out the darts still reach him: let him dash them.
+                    return None
             else:
                 head.stalls += head.gap - row[0] < 15
                 if head.stalls >= 2 or head.walks >= _HYDRA_HUG_WALKS:
