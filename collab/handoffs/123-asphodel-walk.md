@@ -51,3 +51,9 @@ Recorded movement fed back, Asphodel moves without a dash. live080 to frame 7500
 - Not run live. Watch lava contacts per Asphodel room and the creeping share.
 - 122's limits count decisions, which now pass faster on open ground: 400 without progress is nearer 40 s than 140 s. The simulated crossings still finish.
 - Poses 72400 and 78000 still fail.
+
+### Claude review of 2b63d86: approve, safe to run live
+- Measured in live080 and live081: a held step travels a median 65 to 71 units before the next input takes hold, p99 up to 92, inside the 105-unit guard. 3 of 1,331 went past it (116, 176, 192 units), all after slow decisions of 0.17 to 0.35 s.
+- Its simulation with motion error: 0 lava entries at normal decision timing for old and new; with 10% slow decisions (about 50 times the live rate) 1 for old and 8 for new. So slow decisions are the remaining risk.
+- Its finding that the input-time recheck had no working test is fixed: the test now fails with the recheck disabled.
+- Open: release the key when a decision overruns; count 122's limits in game time.

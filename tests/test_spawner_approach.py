@@ -289,14 +289,17 @@ def test_open_walk_needs_the_whole_guard_segment_dry(bank):
     assert not view.open_walk(start, move, [(x, y, 40.0)])
 
 
-def test_navigator_stops_a_planned_walk_when_the_scene_changed(bank):
+def test_navigator_stops_a_planned_walk_that_the_edge_has_come_too_close_for(bank):
     obs, view = bank
-    start = obs["hero"]["x"], obs["hero"]["y"]
-    move = next(move for move in range(1, 9) if view.open_walk(start, move))
-    action = [move, IDLE, 0]
+    hero = obs["hero"]
+    up = 3
     kwargs = dict(frame=0, paused=True, approach_pulse=True)
-    assert navigation.Navigator({}, {}).adjust(action, obs, **kwargs)[0] == move
-    blocked = next(move for move in range(1, 9) if not view.open_walk(start, move)) if any(
-        not view.open_walk(start, move) for move in range(1, 9)) else None
-    if blocked is not None:
-        assert navigation.Navigator({}, {}).adjust([blocked, IDLE, 0], obs, **kwargs)[0] == 0
+    assert view.open_walk((hero["x"], hero["y"]), up)
+    assert navigation.Navigator({}, {}).adjust([up, IDLE, 0], obs, **kwargs)[0] == up
+    # The pose at input time is nearer the bank than the one planned from.
+    while view.open_walk((hero["x"], hero["y"]), up):
+        hero["y"] -= 10
+    assert not view.intervals((hero["x"], hero["y"]), (hero["x"], hero["y"]))
+    short = view.end((hero["x"], hero["y"]), up, navigation.COMBAT_WALK_STEP)
+    assert not view.intervals((hero["x"], hero["y"]), short)  # only the recheck refuses it
+    assert navigation.Navigator({}, {}).adjust([up, IDLE, 0], obs, **kwargs)[0] == 0
