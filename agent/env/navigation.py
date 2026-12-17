@@ -392,8 +392,9 @@ ISLAND_STALL_DECISIONS = 48
 # normal speed), so that every heading is refused and the hero stands there
 # for good (live078 B_Combat02). Recorded pulses travel 18 units, 95% under 23.
 # After this many decisions without progress the check drops to this reach.
+# The wait leaves the budgeted searches and bank recovery above their turn.
 NARROW_BANK_GUARD = 30.0
-NARROW_BANK_IDLE_DECISIONS = 96
+NARROW_BANK_IDLE_DECISIONS = 240
 MAX_BANK_APPROACH_DECISIONS = 24
 MAX_FAILED_SEARCHES = 32
 # Changes large enough to invalidate an ordinary search or failure record.
