@@ -4914,7 +4914,9 @@ class HeuristicPolicy:
                 self._close_retreat = (turn_key, self._game_now + _CLOSE_RETREAT_SECONDS) if retreat else None
         if retreat:
             movement = away
-        elif (asphodel and distance <= config.attack_range and not facing_target
+        elif ((asphodel or (not combined and not lava and target[3].get("los") is True
+                            and not target[3].get("invulnerable") and not target[3].get("windup")))
+              and distance <= config.attack_range and not facing_target
               and self._attack_cooldown == 0 and self._previous_button != ATTACK
               and not self._attack_blocked_by_hazard(position)
               and (not fuses or adjacent is None)

@@ -39,6 +39,14 @@ def test_turns_towards_enemy_and_handles_angle_wrap():
     np.testing.assert_array_equal(policy.act(scene((120, 0), facing=350)), [0, ATTACK, 0])
 
 
+def test_clear_sword_target_can_be_aimed_at_without_a_turn_step():
+    obs = scene((120, 0), facing=180)
+    obs["enemies"][0]["los"] = True
+    policy = HeuristicPolicy()
+    assert tuple(policy.act(obs)) == (0, ATTACK, 0)
+    assert policy.act(obs)[1] == IDLE
+
+
 def test_cast_releases_between_presses_and_requires_ammo():
     policy = HeuristicPolicy()
     np.testing.assert_array_equal(policy.act(scene((-400, 0), ammo=0)), [5, IDLE, 4])
