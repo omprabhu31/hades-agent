@@ -1404,3 +1404,44 @@ def test_policy_view_delivers_visible_magma_from_skipped_bridge_frames(tmp_path)
     old_run = BridgeMessage("obs", 3, {"obs": rows[2]["d"]["obs"]}, -1)
     view = combat._policy_view(snapshot(rows[4]), snapshot(rows[1]), magma_observations=[old_run])
     assert view["magmaLandings"] == [latest]
+
+
+@pytest.mark.parametrize("room", ["B_Boss01", "C_MiniBoss01"])
+def test_boss_presentation_with_a_required_unit_waits_for_confirmed_end(harness, room):
+    bridge, controller, clock = harness
+    waiting = {"encounterId": 4, "requiredEnemies": True}
+    side = {"id": 2, "name": "HydraHeadSlammer" if room == "B_Boss01" else "Minotaur",
+            "x": 200, "y": 200, "hpFrac": 0.2}
+    bridge.publish(1, scene(name=room, enemies=[side]), waiting)
+    clicks = []
+    env = HadesCombatEnv(bridge, controller, config=CombatConfig(step_timeout=0.05),
+                         advance_boss_dialogue=lambda: clicks.append(clock.now))
+    env.reset()
+
+    def apply():
+        outro = scene(name=room, active=False, enemies=[side]) | {"hud": False}
+        if room == "C_MiniBoss01":
+            outro["screens"] = ["Dialog"]
+        clock.after(0.01, lambda: bridge.publish(3, outro, waiting))
+        clock.after(0.3, lambda: bridge.publish(4, scene(name=room, active=False), {
+            "encounterId": 4, "requiredEnemies": False, "encounterEnding": {"id": 4, "outcome": "cleared"},
+        }))
+
+    controller.on_apply = apply
+    _, _, terminated, truncated, info = env.step(np.array([1, 0, 0]))
+    assert terminated and not truncated and info["outcome"] == "cleared"
+    assert len(clicks) == int(room == "C_MiniBoss01")
+
+
+def test_hydra_presentation_cannot_clear_with_a_required_unit(harness, monkeypatch):
+    monkeypatch.setattr(combat, "ENCOUNTER_END_GRACE_S", 0.1)
+    bridge, controller, clock = harness
+    waiting = {"encounterId": 4, "requiredEnemies": True}
+    bridge.publish(1, scene(name="B_Boss01"), waiting)
+    env = HadesCombatEnv(bridge, controller, config=CombatConfig(step_timeout=0.05))
+    env.reset()
+    controller.on_apply = lambda: clock.after(0.01, lambda: bridge.publish(
+        3, scene(name="B_Boss01", active=False) | {"hud": False}, waiting))
+    _, _, terminated, truncated, info = env.step(np.array([0, 0, 0]))
+    assert not terminated and truncated and info["outcome"] == "timeout"
+    assert 0.15 <= clock.now < 0.2

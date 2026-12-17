@@ -105,6 +105,8 @@ def test_nearby_use_target_blocks_both_region_exit_presses(monkeypatch, visit, c
 @pytest.mark.parametrize("name,biome,mirror", [
     ("A_Boss01", "Tartarus", None),
     ("C_Boss01", "Elysium", None),
+    ("B_Boss01", "Asphodel", None),
+    ("C_Intro", "Elysium", None),
     ("B_PostBoss01", "Asphodel", 12000),
     ("C_PostBoss01", "Elysium", None),
 ])
@@ -114,7 +116,7 @@ def test_mapped_boss_exit_approaches(monkeypatch, name, biome, mirror):
     if grid is None:
         pytest.skip(f"requires {name} geometry")
     postboss = "PostBoss" in name
-    (door_id, anchor), = grid.geometry["exits"].items()
+    door_id, anchor = next(iter(grid.geometry["exits"].items()))
     target = planner.transform(anchor, mirror)
     start = planner.transform(grid.geometry["entrances"][0], mirror)
     door = dict(id=int(door_id), x=target[0], y=target[1], lit=True,
@@ -144,6 +146,13 @@ def test_mapped_boss_exit_approaches(monkeypatch, name, biome, mirror):
         assert 260 <= distance <= driver.REGION_EXIT_APPROACH
         assert grid.arrived(planner.transform(pose, mirror), anchor, driver.REGION_EXIT_APPROACH, door=True)
         assert state["clock"] < 10
+        if name == "B_PostBoss01":
+            assert macro.take_door(budget=20) == door  # a refused first far press
+            assert len(presses) == 2
+    elif name == "B_Boss01":
+        x, y, radius = grid.boat_interactions[door["id"]]
+        assert grid.arrived(pose, (x, y), radius, door=True)
+        assert not list(grid.lava_intervals(pose, pose))
     else:
         assert distance <= driver.DOOR_WALK_RADIUS
 

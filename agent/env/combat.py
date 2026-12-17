@@ -466,6 +466,7 @@ class HadesCombatEnv(gym.Env):
         config: CombatConfig | None = None,
         input_watchdog: CombatInputWatchdog | None = None,
         check_observations: Callable[[BridgeMessage | None], None] | None = None,
+        advance_boss_dialogue: Callable[[], None] | None = None,
     ) -> None:
         if len(window_size) != 2 or any(not math.isfinite(side) or side <= 0 for side in window_size):
             raise ValueError("Window dimensions must be positive and finite")
@@ -475,6 +476,7 @@ class HadesCombatEnv(gym.Env):
         self.config = config or CombatConfig()
         self.input_watchdog = input_watchdog
         self._check_observations = check_observations
+        self._advance_boss_dialogue = advance_boss_dialogue
         self.action_space = gym.spaces.MultiDiscrete([len(MOVEMENTS), len(BUTTONS), AIM_SECTORS])
         self.observation_space = gym.spaces.Box(-1.0, 1.0, (OBSERVATION_SIZE,), np.float32)
         self._snapshot: _Snapshot | None = None
@@ -606,13 +608,22 @@ class HadesCombatEnv(gym.Env):
         # One encounter-end budget per wait: leaving and re-entering the
         # pending state must not restart it (Antigravity, 101).
         end_started = end_until = None
+        next_dialogue_click = 0.0
         end_budget = ENCOUNTER_END_GRACE_S if encounter_end else 0.0
         self._timed_out_pending = None
         while True:
             snapshot = self._latest_snapshot()
             now = time.monotonic()
             if snapshot is not None:
-                if encounter_end and _encounter_end_pending(snapshot):
+                visible = snapshot.visible
+                room = (visible.get("room") or {}).get("name") if encounter_end else None
+                # Asterius walks out and speaks before the game kills his
+                # required unit. Hydra cleanup can also leave required units
+                # briefly present. Extend the wait on the visible HUD fade.
+                presentation = (room in ("B_Boss01", "B_Boss02", "B_Boss03", "C_MiniBoss01")
+                                and visible.get("hud") is False and _combat(snapshot) is False
+                                and not _dead(snapshot))
+                if encounter_end and (presentation or _encounter_end_pending(snapshot)):
                     if end_started is None and end_budget > 0:
                         end_started, end_until = now, now + end_budget
                 elif end_started is not None:
@@ -630,6 +641,14 @@ class HadesCombatEnv(gym.Env):
                     revive_started = None
                 if predicate(snapshot):
                     return snapshot
+                if presentation and held:
+                    self.controller.release_all()
+                    held = False
+                if (presentation and room == "C_MiniBoss01" and "Dialog" in (visible.get("screens") or ())
+                        and self._advance_boss_dialogue is not None and now >= next_dialogue_click
+                        and end_started is not None and now < end_until):
+                    self._advance_boss_dialogue()
+                    next_dialogue_click = time.monotonic() + 0.8
             remaining = deadline - now
             if end_started is not None:
                 remaining += min(now, end_until) - end_started
