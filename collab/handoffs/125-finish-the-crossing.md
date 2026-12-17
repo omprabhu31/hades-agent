@@ -8,10 +8,10 @@ live082b, B_Combat09 (depth 17, log live082): dead after 320 s; 189 HP to elite 
 ## Scope
 `agent/policy/heuristic.py` (`_windup_reflex_rows`, the unmapped-lava branch of `_choose`), `tests/test_spawner_approach.py`, `tests/test_policy_heuristic.py`. Based on 124.
 ## Decisions
-- A pursuit of a spawner ignores the skulls' lunge wind-up only (`EnemyWretchSwarmerAttackCharge`).
-- The unmapped-lava escape ends 150 units from where the burn started; a further HP loss while the vignette is drawn restarts it from there.
+- A pursuit of a spawner ignores the skulls' lunge wind-up only (`EnemyWretchSwarmerAttackCharge`), and only within 80 decisions of its last progress.
+- The unmapped-lava escape ends 150 units from where the burn started; once ended it stays ended, unless a further HP loss looks like a burn (nobody within 250 units has just attacked, or it follows another loss within 0.45 s).
 ## Acceptance criteria
 - Other wind-ups, fuses, traps and ranged lanes are still dodged during a pursuit. Skulls are dodged as before without one.
 - Live: time to kill a spawner across lava; lava damage per Asphodel room.
 ## Report
-Open-loop replay of 70 to 341 s: route decisions 395 -> 959, wind-up dodges 453 -> 38, lava escapes 377 -> 166. Not yet run live. Reviews pending.
+Open-loop replay of 70 to 341 s: route decisions 395 -> 863, wind-up dodges 453 -> 171, lava escapes 377 -> 143 (before the review fixes 959, 38 and 166). Grok blocked the first version on two points, both changed with tests. Not yet run live; the changes are not re-reviewed.

@@ -323,6 +323,22 @@ def test_a_pursuit_takes_skull_lunges_but_no_other_wind_up(bank):
     assert policy._recovery_target == (20, "BloodlessNaked")
 
 
+def test_a_pursuit_that_gets_no_closer_dodges_skull_lunges_again(bank):
+    obs, _ = bank
+    hero = obs["hero"]
+    obs["enemies"].append({"id": 20, "name": "SwarmerElite", "x": hero["x"] + 120, "y": hero["y"], "angle": 180,
+                           "hpFrac": 1, "los": True, "windup": {"name": "EnemyWretchSwarmerAttackCharge", "ago": 0.1}})
+    policy = HeuristicPolicy()
+    policy.configure_bank_pulses(bank_pulse_reach(1))
+    for _ in range(3):
+        policy.act(obs)
+    assert policy._recovery_target is None
+    policy._spawner_progress_at -= heuristic._SKULL_LUNGE_PROGRESS_DECISIONS
+    policy.act(obs)
+    assert policy._spawner_pursuit is not None
+    assert policy._recovery_target == (20, "SwarmerElite")
+
+
 def test_skull_lunges_are_dodged_without_a_pursuit():
     obs = {"room": {"name": "A_Combat05", "depth": 4, "combat": True}, "hero": {"x": 0, "y": 0, "angle": 0},
            "enemies": [{"id": 20, "name": "SwarmerElite", "x": 150, "y": 0, "angle": 180, "hpFrac": 1, "los": True,

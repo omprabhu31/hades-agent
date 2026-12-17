@@ -566,11 +566,17 @@ _SPAWNER_TIMEOUT_RETRY_DECISIONS = 150
 _SPAWNER_DEFENCE_INTERVAL = 12
 # A skull's lunge costs 3 HP. Dodging each one kept the hero from a spawner
 # 4 to 7 s away for four minutes (live082, B_Combat09), so a pursuit takes them.
+# Only while it gets closer: pinned for this long, it dodges again (review).
 _SKULL_LUNGE = "EnemyWretchSwarmerAttackCharge"
+_SKULL_LUNGE_PROGRESS_DECISIONS = 80
 # The burn vignette lingers for about 1.4 s after one touch. On mapped ground
 # this far from where it started (or last cost HP) the escape is over; without
 # a limit it ran 500 units across the bank and back into the lava (live082).
 _UNMAPPED_LAVA_ESCAPE = 150.0
+# Lava ticks every 0.2 s. A single loss beside an enemy that has just attacked
+# is taken for its hit, not for a new burn (review).
+_BURN_TICK_GAP = 0.45
+_BURN_ATTACKER_RANGE = 250.0
 
 
 def _point_segment_distance(p: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -1267,6 +1273,8 @@ class HeuristicPolicy:
         self._lava_bank_exit = False
         self._recent_lava_contact = None
         self._burn_origin = None
+        self._burn_escaped = False
+        self._burn_loss_at = -math.inf
         self._lava_vignette = False
         self._close_retreat = None
         self._spawn_heading = 0
@@ -2995,7 +3003,8 @@ class HeuristicPolicy:
                 continue  # Close or swing during the charge and save the dash for the visible release.
             if enemy.get("name") == "LightRangedElite" and name == _ELITE_WITCH_CHARGE:
                 continue  # the sustained volley reflex also covers the released shots
-            if name == _SKULL_LUNGE and self._spawner_pursuit is not None:
+            if (name == _SKULL_LUNGE and self._spawner_pursuit is not None
+                    and self._decision_index - self._spawner_progress_at < _SKULL_LUNGE_PROGRESS_DECISIONS):
                 continue
             if (enemy.get("name") == "Harpy" and enemy.get("angle") is not None
                     and (name in _BEAM_CUES or name == _MEG_LUNGE_CUE)):
@@ -4696,12 +4705,19 @@ class HeuristicPolicy:
             self._lava_bank_exit = True
         unmapped_lava = mapped_lava and hero.get("lava") and not on_visible_lava and not self._lava_bank_exit
         if not hero.get("lava"):
-            self._burn_origin = None
+            self._burn_origin, self._burn_escaped = None, False
         elif position is not None:
-            if self._burn_origin is None or self._damage_steps == self.config.recent_damage_steps:
-                self._burn_origin = position
-            if math.dist(position, self._burn_origin) >= _UNMAPPED_LAVA_ESCAPE:
-                unmapped_lava = False
+            burned = False
+            if self._damage_steps == self.config.recent_damage_steps:
+                attacked = any(row[0] <= _BURN_ATTACKER_RANGE
+                               and 0 <= (row[3].get("firedAgo") if row[3].get("firedAgo") is not None else -1)
+                               <= _ADJACENT_FIRE_WINDOW for row in targets)
+                burned = not attacked or self._game_now - self._burn_loss_at <= _BURN_TICK_GAP
+                self._burn_loss_at = self._game_now
+            if self._burn_origin is None or burned:
+                self._burn_origin, self._burn_escaped = position, False
+            self._burn_escaped |= math.dist(position, self._burn_origin) >= _UNMAPPED_LAVA_ESCAPE
+            unmapped_lava = unmapped_lava and not self._burn_escaped
         if not unmapped_lava:
             self._unmapped_lava_heading = None
 
