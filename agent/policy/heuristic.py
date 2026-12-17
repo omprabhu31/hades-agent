@@ -237,11 +237,13 @@ _ALECTO_POSES = {
 # The homing saw (HarpyWhipShot, 400 units/s, 12 s fuse) is not in obs once
 # thrown. In live071-074, 66 of 93 saw hits came within 4 s of the drawn
 # AlectoWhipShotCharge pose, which covered 13% of decisions and 33 of 473
-# attack presses (handoff 100). For that long the hero keeps walking round
+# attack presses (handoff 100). During the window the hero keeps walking round
 # her (540 units/s outruns the saw) instead of holding still or swinging
 # within reach, and steps outwards when closer than the orbit radius.
 _ALECTO_SAW_POSE = "AlectoWhipShotCharge"
-_ALECTO_SAW_WINDOW = 4.0
+# Two more seconds cover late hits after a drawn throw in live076-078b
+# (handoff 116) without assuming that a particular saw is still on screen.
+_ALECTO_SAW_WINDOW = 6.0
 _ALECTO_SAW_ORBIT = 320.0
 # Within ORBIT + BAND an approach towards her is taken over too, so the
 # hero keeps one ring (about 260-380 units) instead of walking in to 240
@@ -4450,11 +4452,21 @@ class HeuristicPolicy:
             if detour != choice:
                 choice = detour
                 side = established
+        orbit_blocked = choice is None
+        if orbit_blocked and (planted or swing):
+            # A clear step away is preferable to standing still while a
+            # saw homes. Keep the blocked-side history for the next orbit step.
+            outward = sorted((step for step in range(1, AIM_SECTORS + 1) if radial(step) > 0.9),
+                             key=lambda step: (step != reverse, radial(step)), reverse=True)
+            choice = next((step for step in outward if clear(step, guard_ranged=True)), None)
         if choice is not None:
-            self._alecto_saw_side = side
-            self._alecto_saw_blocked_at = None
-            if distance < _ALECTO_SAW_ORBIT + _ALECTO_SAW_BAND:
-                self._alecto_saw_engaged = True
+            if orbit_blocked:
+                self._alecto_saw_blocked_at = None if ranged_only else self._decision_index
+            else:
+                self._alecto_saw_side = side
+                self._alecto_saw_blocked_at = None
+                if distance < _ALECTO_SAW_ORBIT + _ALECTO_SAW_BAND:
+                    self._alecto_saw_engaged = True
             self.reflex_movement = self._ranged_walk = True
             self._spawn_walks = None
             self._island_repositioning = False
