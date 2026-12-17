@@ -143,6 +143,9 @@ _WITCH_CHARGE_CLEARANCE = 105.0
 # on for a moment after each swing.
 _WITCH_PRESS_AFTER = 1.5
 _WITCH_PRESS_HOLD = 1.0
+# A press that cannot reach anyone (a wall, a failed route) gives way to the
+# dodge for one quiet spell; 700 units take about 1.3 s to walk (review).
+_WITCH_PRESS_LIMIT = 4.0
 # EnemyProjectiles.sjson, LightRangedWeapon: vertices at lateral ±24.
 # Pad to a 55-unit full lane for the rounded pose and projectile proxy.
 _BOLT_HALF_WIDTH = 27.5
@@ -1317,6 +1320,7 @@ class HeuristicPolicy:
         self._witch_ages: dict[tuple, float] = {}
         self._witch_bolts: list[tuple[_RangedZone, float]] = []
         self._witch_quiet_since: float | None = None  # last swing, or when the Witches came into view
+        self._witch_press_start = 0.0
         self._witch_press_swing: float | None = None  # first swing of the current press
         self._witch_pressing = False
         self._cluster_launches: dict[tuple, tuple[float, float]] = {}
@@ -3715,13 +3719,15 @@ class HeuristicPolicy:
         if self._witch_pressing:
             if swung and self._witch_press_swing is None:
                 self._witch_press_swing = now
-            if self._witch_press_swing is not None and now - self._witch_press_swing >= _WITCH_PRESS_HOLD:
+            if (now - self._witch_press_start >= _WITCH_PRESS_LIMIT if self._witch_press_swing is None
+                    else now - self._witch_press_swing >= _WITCH_PRESS_HOLD):
                 self._witch_pressing, self._witch_press_swing = False, None
                 self._witch_quiet_since = now
             return
         if swung or self._witch_quiet_since is None:
             self._witch_quiet_since = now
         self._witch_pressing = now - self._witch_quiet_since >= _WITCH_PRESS_AFTER
+        self._witch_press_start = now
 
     def _ranged_threats(self, position, facing, targets):
         """Track visible poses and generic fire cues independently of movement."""
@@ -3733,6 +3739,7 @@ class HeuristicPolicy:
         splitter_samples, splitter_anchors = {}, {}
         threats, release_dash = [], False
         self._update_witch_press(targets)
+        ignored = False  # a Witch line left out by the press still counts as ranged danger below
         self._lob_zones = [(key, zone, expires) for key, zone, expires in self._lob_zones
                            if self._game_now < expires - 1e-6]
         for row in targets:
@@ -3766,7 +3773,9 @@ class HeuristicPolicy:
                         charge = _TimedRangedZone(zone, 0, pose_age)
                     charge.age = pose_age
                     charges[key] = charge
-                    if not self._witch_pressing:
+                    if self._witch_pressing:
+                        ignored = True
+                    else:
                         threats.append(charge.zone)
             elif name in _BOMBERS:
                 prev = self._bomber_samples.get(key)
@@ -3886,6 +3895,7 @@ class HeuristicPolicy:
                 continue
             bolts.append((zone, launch))
             if self._witch_pressing:
+                ignored = True
                 continue
             if age <= _BOLT_INITIAL_GUARD + 1e-9:
                 threats.append(zone)
@@ -3916,7 +3926,7 @@ class HeuristicPolicy:
             beam = self._joint_beams.get(key)
             if beam is not None:
                 beam.elapsed += _DECISION_GAME_SECONDS
-            if (threats or beam is not None) and recent_beam_fire(enemy):
+            if (threats or ignored or beam is not None) and recent_beam_fire(enemy):
                 age = enemy["beamFiredAgo"]
                 if beam is None or age < beam.age:
                     cue = self._beam_fire_cues.get(key)

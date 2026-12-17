@@ -1,7 +1,7 @@
 """Closing in on elite Witches instead of dodging every charge (live082)."""
 import pytest
 
-from agent.env.actions import ATTACK
+from agent.env.actions import ATTACK, DASH
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
 
@@ -80,4 +80,61 @@ def test_a_new_room_starts_the_wait_again():
     play(policy, fight(), 20)
     assert policy._witch_pressing
     policy.act(fight("A_Combat20"))
+    assert not policy._witch_pressing
+
+
+def test_a_press_that_reaches_nobody_gives_way_to_the_dodge():
+    policy = HeuristicPolicy()
+    pressing = []
+    for step in range(120):
+        obs = fight()  # the hero is back at the start each time, as if behind a wall
+        for i, enemy in enumerate(obs["enemies"]):
+            enemy["windup"]["ago"] = round(0.1 * ((step + i) % 5), 2)
+        policy.act(obs)
+        pressing.append(policy._witch_pressing)
+    assert pressing[20] and pressing[-60:].count(False) >= 10
+    assert max(len(run) for run in "".join("x" if on else " " for on in pressing).split()) <= 41
+
+
+def test_a_brimstone_beam_is_still_tracked_during_the_press():
+    policy = HeuristicPolicy()
+    play(policy, fight(), 20)
+    assert policy._witch_pressing
+    obs = fight()
+    obs["enemies"].append({"id": 60, "name": "HeavyRanged", "x": 0, "y": 900, "angle": 90, "health": 1.0, "los": True,
+                           "beamFiredAgo": 0.05})
+    move, _, _ = map(int, policy.act(obs))
+    assert policy._witch_pressing and len(policy._lava_ranged) == 1
+    assert move
+
+
+def test_released_bolts_are_ignored_during_the_press_only():
+    def release(policy):
+        obs = fight(distance=350)
+        for enemy in obs["enemies"]:
+            del enemy["windup"]
+            enemy["firedAgo"] = 0.02
+        policy.act(obs)
+        return policy._lava_ranged
+
+    policy = HeuristicPolicy()
+    play(policy, fight(), 5)
+    assert release(policy)
+    play(policy, fight(), 20)
+    assert policy._witch_pressing
+    assert not release(policy)
+    assert policy._previous_button != DASH
+
+
+def test_regular_witches_start_no_press():
+    policy = HeuristicPolicy()
+    play(policy, fight(name="LightRanged"), 25)
+    assert not policy._witch_pressing
+
+
+def test_swings_keep_the_dodge_on():
+    policy = HeuristicPolicy()
+    for _ in range(40):
+        policy._previous_button = ATTACK
+        policy.act(fight())
     assert not policy._witch_pressing

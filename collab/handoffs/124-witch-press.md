@@ -11,4 +11,4 @@ live082b lost both its first runs to them. With four or five alive, one charge i
 - Other threats are still dodged during a press; no change in boss rooms, Asphodel, or rooms without elite Witches.
 - Live: less damage per room with two or more elite Witches, and more time within 300 units of an enemy (5% and 11% in the two lost rooms).
 ## Report
-Open-loop replay in LOG.md (2026-12-17 17:45 UTC). Reviews pending.
+Open-loop replay and review outcome in LOG.md (2026-12-17 17:45 and 18:00 UTC). Open notes (P3): Brimstones outrank Witches as the target during a press; targets flip about every 2 s in replay; live check pending.
