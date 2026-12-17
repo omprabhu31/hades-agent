@@ -2172,6 +2172,48 @@ def test_elite_witch_guards_a_late_bolt_until_it_passes():
     assert tuple(action[:2]) == (1, IDLE)
 
 
+def _late_bolt(hero_distance, ticks, *, gone=False, room=None):
+    """A bolt flown straight at the hero; the caster then leaves its spot."""
+    obs = scene((hero_distance, 0))
+    obs["room"] = {**(obs.get("room") or {}), "name": "A_Combat01"}
+    witch = obs["enemies"][0]
+    witch.update(id=1, name="LightRangedElite", angle=180, firedAgo=0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    obs["elapsed_frames"] = 2
+    far = scene((1500, 900))["enemies"][0]
+    for tick in range(1, ticks + 1):
+        if gone:
+            obs["enemies"] = [{**far, "id": 2, "name": "LightMelee"}]  # the witch died
+        else:
+            witch.update(x=far["x"], y=far["y"], firedAgo=tick / 10)  # it blinked away
+        if room and tick == ticks:
+            obs["room"] = {**obs["room"], "name": room}
+        action = policy.act(obs)
+    return policy, action
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_a_late_bolt_keeps_its_lane_when_the_caster_moves_or_dies(gone):
+    policy, action = _late_bolt(750, 11, gone=gone)
+    (zone, _launch), = policy._witch_bolts
+    assert zone.origin == (850, 200)  # where it was fired from
+    assert tuple(action[:2]) in ((3, IDLE), (7, IDLE))
+
+
+def test_space_behind_a_flying_bolt_is_free():
+    policy, near = _late_bolt(450, 11)
+    assert policy._witch_bolts  # still in flight, past this hero
+    assert tuple(near[:2]) not in ((3, IDLE), (7, IDLE))
+    policy, _ = _late_bolt(750, 25)
+    assert not policy._witch_bolts
+
+
+def test_a_late_bolt_does_not_follow_the_hero_into_the_next_room():
+    policy, _ = _late_bolt(750, 11, room="A_Combat02")
+    assert not policy._witch_bolts
+
+
 def test_unstick_keeps_a_checked_approach_during_a_witch_volley():
     obs = scene((500, -40))
     witch = obs["enemies"][0]
