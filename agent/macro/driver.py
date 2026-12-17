@@ -106,6 +106,24 @@ TALK_POINTS = 6
 TALK_ESCAPE_DISTANCE = 120.0  # step far enough to replan beyond the contact point
 TALK_ESCAPE_RADIUS = 20.0
 TALK_STALL_DISTANCE = 10.0
+# Eurydice's kitchen (B_Story01) is closed by a low wall the hero can dash
+# over but not walk over, so the map shows no route to her or back out. Live
+# 2026-12-17 (live083): 12 walks failed, then one dash up-left from the first
+# point landed at the second. The first touches the wall, where the map has no
+# clearance, so a route ends at the third and a straight walk does the rest.
+# Map coordinates.
+STORY_LEDGES = {"B_Story01": ((8969.0, 9584.0), (8685.0, 9442.0), (8912.5, 9687.5))}
+STORY_LEDGE_TRIES = 3
+STORY_LEDGE_HOP_S = 0.75  # press, dash and settle
+STORY_LEDGE_APPROACH = 80.0  # the straight walk to the takeoff starts this near the route's end
+STORY_LEDGE_REACH = 40.0  # dash only from this near the takeoff: there is lava beside the stairs
+
+
+def in_kitchen(x, y):
+    """On Eurydice's side of the low wall (map coordinates)."""
+    return 8000 < x < 8850 and 9200 < y < min(9640.0, 9763 - 0.511 * (x - 8536))
+
+
 # After a press that did not take the hero through (the run loop calls
 # take_door again in the same visit), only press from within this distance
 # (accepted at 129 in live032), so the route fallbacks run instead of a second
@@ -1053,6 +1071,8 @@ class Macro:
             return False
         rings = self.__dict__.setdefault("_talk_rings", {})
         key = visit, npc_id
+        if not self.cross_story_ledge(x, y, timeout=deadline - time.monotonic()):
+            return dialogue()
         if key not in rings:  # the straight approach once per visit; retries go round him
             approach(x, y, TALK_RADIUS, 4.0)
             if press():
@@ -1119,6 +1139,60 @@ class Macro:
             if math.dist(now, here) >= TALK_STALL_DISTANCE:
                 return True
         return False
+
+    def cross_story_ledge(self, x, y, timeout=12.0) -> bool:
+        """Dash over the low wall when (x, y) is on its other side.
+
+        True once the hero is on the target's side, or at once when he
+        already is or the room has no such wall."""
+        obs = self.obs()
+        visit = self._geometry_visit(obs)
+        ledge = STORY_LEDGES.get(visit[0])
+        grid, mirror = self._geometry_view(obs) if ledge else (None, None)
+        if grid is None:
+            return True
+        inside = in_kitchen(*planner.transform((x, y), mirror))
+
+        def across(current):
+            here = self._obs_xy(current)
+            return None not in here and in_kitchen(*planner.transform(here, mirror)) == inside
+
+        def blocked(current):
+            return (self._geometry_visit(current) != visit or bool(current.get("screens"))
+                    or current.get("screen") not in (None, "InGameUI") or None in self._obs_xy(current)
+                    or (current.get("room") or {}).get("combat") or (current.get("hero") or {}).get("dead"))
+
+        takeoff, landing = (planner.transform(point, mirror) for point in (ledge[:2] if inside else ledge[1::-1]))
+        start = planner.transform(ledge[2], mirror) if inside else takeoff
+        movement = world_dir_to_movement(landing[0] - takeoff[0], landing[1] - takeoff[1])
+        deadline = time.monotonic() + timeout
+        for _ in range(STORY_LEDGE_TRIES):
+            obs = self.obs()
+            if across(obs):
+                return True
+            left = deadline - time.monotonic()
+            if left <= STORY_LEDGE_HOP_S or blocked(obs):
+                return False
+            self._walk_geometry(*start, 40, time.monotonic() + left, until=blocked, retry=True)
+            if math.dist(self.hero_xy(), start) <= STORY_LEDGE_APPROACH:
+                # No sidestep: at the wall it would slide him off the takeoff.
+                self.walk_to(*takeoff, radius=25, timeout=min(2.0, max(0.0, deadline - time.monotonic())),
+                             until=blocked, sidestep=False)
+            obs = self.obs()
+            if (blocked(obs) or self._past_walk_stop()
+                    or deadline - time.monotonic() < STORY_LEDGE_HOP_S):
+                return False
+            if math.dist(self._obs_xy(obs), takeoff) > STORY_LEDGE_REACH:
+                continue
+            self._ensure_safe()
+            try:
+                self.c.apply(Action(movement=movement))
+                self.c.tap("dash", hold_s=0.06)
+                _wait(0.3)
+            finally:
+                self.c.apply(Action())
+            _wait(0.3)
+        return across(self.obs())
 
     def _known_landing(self, hx: float, hy: float, x: float, y: float) -> bool:
         """The dash's landing (250-400 along the line) is floor the hero has
@@ -2513,6 +2587,13 @@ class Macro:
         unreachable door must not end a live batch). A missed boat yields
         to another lit boat that still has a route (handoff 082)."""
         self._door_attempt = None
+        started = time.monotonic()
+        target = choose_door(self.obs())
+        if target is not None:
+            # A failed hop still falls through, so the miss is counted below.
+            self.cross_story_ledge(target["x"], target["y"], timeout=12.0 if budget is None else min(12.0, budget))
+        if budget is not None:
+            budget = max(0.0, budget - (time.monotonic() - started))
         door = self._take_door(budget, before_press)
         if door is None:
             self._record_door_miss()
