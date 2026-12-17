@@ -3268,13 +3268,14 @@ def test_pot_swing_after_a_slow_aim_is_dropped(monkeypatch):
     assert taps == []
 
 
-def test_runner_stays_on_pickups_after_an_unconfirmed_press(monkeypatch, tmp_path):
+@pytest.mark.parametrize(("room_name", "next_room"), [("A_Combat09", "A_Combat10"), ("B_Boss01", "B_PostBoss01")])
+def test_runner_stays_on_pickups_after_an_unconfirmed_press(monkeypatch, tmp_path, room_name, next_room):
     # Grok review of 1fc3f94: a missed press on a heart must not leave by a lit door.
-    room = _scene("A_Combat09", 2, [])
+    room = _scene(room_name, 2, [])
     room["pickups"] = [{"id": 7, "x": 10, "y": 0, "kind": "consumable"}]
     room["doors"] = [{"id": 11, "x": 400, "y": 0, "lit": True, "reward": "Boon"}]
     room["room"]["exitsUnlocked"] = True
-    arrived = _scene("A_Combat10", 3, [])
+    arrived = _scene(next_room, 3, [])
     events, pressed = [], iter([True, False])
     last = [False]
 

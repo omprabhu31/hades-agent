@@ -125,12 +125,14 @@ MAX_SHOP_REOPENINGS = 5   # reopenings allowed in one room visit; the next one e
 
 def overlay_response(screens) -> str:
     """How the run loop answers an open overlay: 'dialog' (click the text box
-    or a choice), 'close' (Esc) or 'interact'."""
+    or a choice), 'close' (Esc), 'wait' or 'interact'."""
     screens = set(screens or ())
     if "Dialog" in screens:
         return "dialog"
     if screens & CLOSE_SCREENS:
         return "close"
+    if "BiomePresentation" in screens:
+        return "wait"
     return "interact"
 
 def policy_episode(policy, *, prepare_geometry=None):
@@ -595,9 +597,10 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         if walking is None:
             walking = {}
         pause = InterruptionPause(a, c, bridge, refocus, watchdog, log_input, walking)
-        env = HadesCombatEnv(bridge, c, window_size=(bounds.width, bounds.height),
-                             config=combat_cfg, input_watchdog=watchdog, check_observations=pause.check_observations)
         macro = Macro(bridge, c, bounds, pause.check_observations)
+        env = HadesCombatEnv(bridge, c, window_size=(bounds.width, bounds.height),
+                             config=combat_cfg, input_watchdog=watchdog, check_observations=pause.check_observations,
+                             advance_boss_dialogue=lambda: macro.click_ui(1150, 850))
         walking["macro"] = macro
         stall_place, stall_since = None, time.monotonic()
         dialog_clicks = 0
@@ -1050,7 +1053,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         if shop_closes - 1 > MAX_SHOP_REOPENINGS:
                             print("a shop keeps opening in", room.get("name"), "; stopping", flush=True)
                             break
-                    else:
+                    elif response == "interact":
                         macro.interact()
                     time.sleep(0.8)
                     continue
@@ -1164,7 +1167,10 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         c.check_stop()
                         latest = bridge.latest_obs
                         arrived = bridge.policy_obs() or {}
-                        loading = loading or arrived.get("screen") == "LoadScreen"
+                        # The post-boss map plays automatically before LoadScreen.
+                        # Keep the accepted press in this wait so the room is counted.
+                        loading = (loading or arrived.get("screen") == "LoadScreen"
+                                   or "BiomePresentation" in (arrived.get("screens") or ()))
                         if not loading:
                             try:
                                 pause.check_observations(latest)

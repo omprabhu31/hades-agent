@@ -280,3 +280,32 @@ def test_stalled_boat_walk_retries_same_boat_without_a_miss(boat_batch, capsys):
     output = capsys.readouterr().out
     assert "door press refused" not in output and "cannot reach a door" not in output
     assert "done; rooms left 1 episodes 0" in output
+
+
+def test_biome_presentation_keeps_accepted_door_in_transition_wait(batch, monkeypatch, capsys):
+    door = {"id": 1, "x": 100, "y": 100, "lit": True}
+    postboss = {"room": {"name": "B_PostBoss01", "depth": 24}, "hero": {"x": 100, "y": 100},
+                "doors": [door], "screen": "InGameUI"}
+    presses = []
+
+    def take_door(self, *, budget, before_press):
+        presses.append(batch.clock.now)
+        return door
+
+    monkeypatch.setattr(driver.Macro, "take_door", take_door)
+    monkeypatch.setattr(driver.Macro, "interact", lambda self: pytest.fail("pressed interact during biome map"))
+
+    def observation():
+        elapsed = batch.clock.now - presses[0] if presses else 0
+        if elapsed < 0.25:
+            return postboss
+        if elapsed < 5:
+            return postboss | {"screens": ["BiomePresentation"]}
+        return {"room": {"name": "C_Intro", "depth": 25}, "hero": {"x": 100, "y": 100}, "screen": "InGameUI"}
+
+    bridge = ScriptedBridge(batch.clock, observation)
+    assert batch.run(bridge) == 0
+    assert len(presses) == 1
+    assert batch.visits == ["B_PostBoss01", "C_Intro"]
+    assert "done; rooms left 1 episodes 0" in capsys.readouterr().out
+    assert run_agent.overlay_response(["BiomePresentation"]) == "wait"

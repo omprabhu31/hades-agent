@@ -702,6 +702,10 @@ def _landing_rows(hazards: list[UnitRow]) -> list[UnitRow]:
 
 
 def _target_priority(row: UnitRow) -> int:
+    # Unarmed Exalted can rearm and regain a body. Take the visible shade
+    # first while it is in sword reach, before starting another pursuit.
+    if row[0] <= _ADD_CLEAR_RANGE and (row[3].get("name") or "").startswith("ShadeNaked"):
+        return 0
     spawner = _SPAWNER_PRIORITY.get((row[3].get("name") or "").removesuffix("Elite"))
     if spawner is not None:
         return spawner

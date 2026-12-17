@@ -2812,9 +2812,10 @@ class Macro:
                         return press_boat(current)
 
         # The stairs' anchor can lie inside solid tiles. Plan to their use
-        # range on the first attempt. A refused press still gets a closer
-        # approach on the next attempt, and the far-press cap still applies.
-        early_exit = exit_grid is not None and not retry
+        # range while there are far presses left. The mapped B_PostBoss01
+        # stairs have no close approach, even after a refused first press.
+        far_count = far_presses.get(press_key, 0)
+        early_exit = exit_grid is not None and press_count == far_count < MAX_FAR_PRESSES
 
         def at_exit(current):
             return exit_reach(current, REGION_EXIT_APPROACH) and exit_grid.arrived(
