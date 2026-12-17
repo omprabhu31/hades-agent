@@ -1,5 +1,5 @@
 # 117: Asphodel bomb throwers
-Status: OPEN
+Status: DONE (merged; live check pending)
 Owner: Antigravity
 ## Goal
 Cut the health lost to Grenadiers and Pitchers in Asphodel.

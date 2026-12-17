@@ -1,5 +1,5 @@
 # 114: Buy run-relevant House Contractor work
-Status: OPEN
+Status: DONE (merged; live check pending)
 Owner: Codex
 ## Goal
 The agent spends its idle gems on House Contractor items that make an escape attempt easier, as a normal player would, between runs and without supervision.

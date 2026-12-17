@@ -1,5 +1,5 @@
 # 115: Use the idle Nectar for keepsakes that win runs
-Status: OPEN
+Status: PARKED (built, not merged)
 Owner: Grok
 ## Goal
 The agent gifts Nectar to the House characters whose keepsakes help it finish a run, and equips the best keepsake it owns for the part of the run it is in.

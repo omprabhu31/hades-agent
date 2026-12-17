@@ -1,5 +1,5 @@
 # 113: The Mirror buyer stopped at a short list
-Status: DONE (reviewed by Codex and Grok; all findings taken, last round not re-reviewed; live purchases pending)
+Status: DONE (merged, confirmed live in live080)
 Owner: Claude (lead)
 ## Goal
 Spend idle Darkness and keys on Mirror ranks that help, as a normal player would.

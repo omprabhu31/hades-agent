@@ -1,5 +1,5 @@
 # 116: Win more Fury fights, Alecto first
-Status: OPEN
+Status: DONE (merged; live check pending)
 Owner: Codex
 ## Goal
 Cut the health lost to the Furies, above all Alecto, with fixes backed by the recorded fights.

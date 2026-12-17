@@ -1,5 +1,5 @@
 # 122: Reach the spawner instead of farming what it spawns
-Status: OPEN
+Status: IN PROGRESS (round 2)
 Owner: Codex
 ## Goal
 When a visible spawner keeps producing enemies, the hero crosses to it and kills it, instead of fighting its spawns from the wrong bank until the step limit.

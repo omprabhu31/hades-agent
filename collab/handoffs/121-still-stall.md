@@ -1,5 +1,5 @@
 # 121: Standing still for minutes with enemies in the room
-Status: DONE
+Status: DONE (merged; live check pending)
 Owner: Grok
 ## Goal
 The hero never stands still for long in a combat room while enemies are left and nothing threatens it.

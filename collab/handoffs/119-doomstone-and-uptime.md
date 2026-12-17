@@ -1,5 +1,5 @@
 # 119: Doomstone fragments, and hits taken while standing idle
-Status: IMPLEMENTED (offline, review and live validation pending)
+Status: DONE (merged; live check pending)
 Owner: Codex
 ## Goal
 Cut the two largest remaining Tartarus losses found by 118: the Doomstone mini-boss, and health lost while the hero stands still doing nothing.

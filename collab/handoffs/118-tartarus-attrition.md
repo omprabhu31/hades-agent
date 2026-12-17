@@ -1,5 +1,5 @@
 # 118: Reach the Furies with more health
-Status: OPEN
+Status: DONE (merged; live check pending)
 Owner: Codex
 ## Goal
 Find what costs the agent most health and revives in Tartarus before the Fury room, and implement the fixes with the best evidence.

@@ -1,5 +1,5 @@
 # 120: Use the whole sword
-Status: DONE
+Status: DONE (merged, off by default; second review and live check pending)
 Owner: Codex
 ## Goal
 Raise the agent's damage per second against enemies it can safely hit, so that fights are shorter.
