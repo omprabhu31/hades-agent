@@ -8,6 +8,7 @@ import numpy as np
 
 from agent.env import navigation
 from agent.env.actions import AIM_SECTORS, ATTACK, CAST, DASH, IDLE, SPECIAL, SECTOR_ANGLE, aim_sector
+from agent.env.camera_view import EDGE_MARGIN as _VIEW_EDGE_MARGIN, on_screen as _in_view
 from agent.env.lightning import LANDING_HALF_HEIGHT, LANDING_HALF_WIDTH
 from agent.macro import planner, walkgraph
 from agent.macro.planner import blast_shape as _blast_shape
@@ -110,7 +111,12 @@ _CLUSTER_WINDUP_TIME = 0.5
 _CLUSTER_MAX_SOURCE_STEP = 30.0
 _CLUSTER_SETTLE_TIME = 0.4  # the 0.5 s cluster wind-up is stationary
 _CLUSTER_CLEARANCE = 280.0
-_ASPHODEL_CLUSTER_CLEARANCE = 425.0  # 3 bombs fly ~144 outward (Speed 1200, Gravity 10000), DamageRadius 280
+# Three cluster shots fly ~144 outward (Speed 1200, Gravity 10000) with
+# ProjectileAngleOffsetScaleY 0.75 and 280 blast at y_scale 0.58 (worst-case
+# Y reach 144 * 0.75 / 0.58 + 280 = 466.2); obs cannot separate the three
+# headings cleanly, so 465 is the smallest round bound covering all 10 recorded
+# cluster hits (max ellipse distance 462.0 at live078b frame 52136).
+_ASPHODEL_CLUSTER_CLEARANCE = 465.0
 _CLUSTER_Y_SCALE = 0.58
 _WITCH_SPREAD = math.tan(math.radians(20))
 _WITCH_CHARGE_CLEARANCE = 105.0
@@ -152,7 +158,11 @@ _PITCHER_CHARGE_AGE = 0.20  # dodge late in the ~0.46 s charge before release ai
 _PITCHER_CHARGE_CLEARANCE = 95.0
 _PITCHER_LANE_WIDTH = 65.0  # covers straight BloodlessPitch and curving BloodlessPitchCurve
 _PITCHER_RANGE = 1400.0
-_PITCHER_FLIGHT = 0.90  # recorded hits land within 0.01-0.84 s after release
+# BloodlessPitch has Fuse 1.4 s (Accel -450), and BloodlessPitchCurve homes
+# with MaxAdjustRate 200; 0.90 s covers all recorded hits (0.01-0.84 s) before
+# deceleration or late curvature pulls the shot outside the 65-unit straight lane.
+_PITCHER_FLIGHT = 0.90
+_PITCHER_FIRST_RELEASE = 0.12
 _PITCHER_RECENT_FIRE = 0.35
 _SPREAD_CHARGE = "EnemyWretchCasterAttackCharge_SpreadShot"
 _SPREAD_CHARGE_TIMES = {"SpreadShotUnit": 0.25, "SpreadShotUnitElite": 0.5}
@@ -1225,7 +1235,9 @@ class HeuristicPolicy:
         self._hero_trail: deque[tuple[float, tuple[float, float]]] = deque(maxlen=16)
         self._dive_charges: dict[tuple, tuple[float, float]] = {}
         self._death_lob_sources: dict = {}
+        self._death_track: dict[int, tuple[float, float, float, float, float]] = {}
         self._asphodel_blasts: list[tuple[_RangedZone, float]] = []
+        self._asphodel_blast_owners: dict[int, int] = {}
         self._death_bomb_dash_until = 0.0
         self._pitcher_samples: dict[tuple, tuple[float, tuple[float, float], float | None]] = {}
         self._pitcher_shots: list[tuple[tuple[float, float], float, float, tuple]] = []
@@ -1306,7 +1318,9 @@ class HeuristicPolicy:
             self._lob_zones.clear()
             self._dive_charges.clear()
             self._death_lob_sources.clear()
+            self._death_track.clear()
             self._asphodel_blasts.clear()
+            self._asphodel_blast_owners.clear()
             self._death_bomb_dash_until = 0.0
             self._pitcher_samples.clear()
             self._pitcher_shots.clear()
@@ -3017,6 +3031,7 @@ class HeuristicPolicy:
         threats = []
         late_dive = False
         dive_charges, lob_sources, spread_charges, spread_ages = {}, {}, {}, {}
+        death_track = {}
         pitcher_samples = {}
         now = self._game_now
         asphodel = (self._frame_room[0] or "").startswith("B_")
@@ -3028,6 +3043,13 @@ class HeuristicPolicy:
             name, ident = enemy.get("name"), enemy.get("id")
             key = ident, name
             origin = unit_position(enemy)
+            if ident is not None:
+                prev_pos = self._death_track.get(ident)
+                vel = (0.0, 0.0)
+                if prev_pos is not None and now > prev_pos[0]:
+                    inv_dt = 1.0 / (now - prev_pos[0])
+                    vel = ((origin[0] - prev_pos[1]) * inv_dt, (origin[1] - prev_pos[2]) * inv_dt)
+                death_track[ident] = (now, origin[0], origin[1], vel[0], vel[1])
             pose = enemy.get("windup") or {}
             fired = enemy.get("firedAgo")
             missing = not pose and fired is None
@@ -3079,7 +3101,9 @@ class HeuristicPolicy:
                 old_age = prev[2] if prev is not None else None
                 dt = now - prev[0] if prev is not None else _DECISION_GAME_SECONDS
                 pitcher_samples[key] = (now, origin, fired)
-                if (fired is not None and fired <= max(_PITCHER_RECENT_FIRE, dt + _FRAME_SECONDS)
+                if (fired is not None
+                        and fired <= (_PITCHER_FIRST_RELEASE if old_age is None
+                                      else max(_PITCHER_RECENT_FIRE, dt + _FRAME_SECONDS))
                         and (old_age is None or fired < old_age
                              or (dt > 0.35 and fired < dt - 0.10 and fired + 0.08 < old_age + dt))):
                     launch = now - fired
@@ -3108,21 +3132,46 @@ class HeuristicPolicy:
                         self._spread_shots.append((origin, axis, now - fired))
                     spread_ages[key] = fired
 
+        kept_blasts = []
+        present = {enemy.get("id") for enemy in obs.get("enemies", [])} if "enemies" in obs else set()
+        for blast, end in self._asphodel_blasts:
+            owner = self._asphodel_blast_owners.get(id(blast))
+            if now < end and (owner is None or owner not in present):
+                kept_blasts.append((blast, end))
+            else:
+                self._asphodel_blast_owners.pop(id(blast), None)
+        self._asphodel_blasts = kept_blasts
+
         if "enemies" in obs:
-            present = {enemy.get("id") for enemy in obs.get("enemies", [])}
+            hero = obs.get("hero") or {}
+            room_name = (obs.get("room") or {}).get("name") or ""
             for key, (origin, radius, window, dash_on_spawn) in self._death_lob_sources.items():
                 if key not in present:
+                    # Skip disappearing units near or outside the camera's padded
+                    # view edge (including leaping units moving out of view) so
+                    # an off-screen filter cull never triggers a false death blast.
+                    track = self._death_track.get(key)
+                    predicted = origin
+                    if track is not None:
+                        dt_gap = min(max(now - track[0], 0.0), 0.75)
+                        predicted = (origin[0] + track[3] * dt_gap, origin[1] + track[4] * dt_gap)
+                    if (not _in_view(hero, room_name, {"x": origin[0], "y": origin[1]},
+                                     margin=_VIEW_EDGE_MARGIN - 100.0)
+                            or not _in_view(hero, room_name, {"x": predicted[0], "y": predicted[1]},
+                                            margin=_VIEW_EDGE_MARGIN)):
+                        continue
                     # The bridge drops the defeated unit before exporting a
                     # projectile. Its near-empty bar and disappearance are
                     # the observable proxy for the vertical death drop/lob.
                     blast = _RangedZone(origin, radius, y_scale=0.68)
                     self._asphodel_blasts.append((blast, now + window))
+                    self._asphodel_blast_owners[id(blast)] = key
                     if dash_on_spawn and blast.clearance(position, position) < 1:
                         self._death_bomb_dash_until = max(self._death_bomb_dash_until, now + 0.25)
         self._dive_charges, self._death_lob_sources = dive_charges, lob_sources
+        self._death_track = death_track
         self._spread_charges, self._spread_ages = spread_charges, spread_ages
         self._pitcher_samples = pitcher_samples
-        self._asphodel_blasts = [(blast, end) for blast, end in self._asphodel_blasts if now < end]
         threats.extend(blast for blast, _ in self._asphodel_blasts)
         if now <= self._death_bomb_dash_until:
             if any(blast.clearance(position, position) < 0.75
@@ -3728,8 +3777,8 @@ class HeuristicPolicy:
                 if ((view is not None and not view.landing_clear(near, far))
                         or not _beam_step_clear(near, far, zones, [])
                         or not planner.RoomGrid.zones_clear(position, far, escape_zones, escape=True, tight=True)
-                        or any(zone.clearance(near, far) < 1 for zone, gap in zip(threats, initial)
-                               if gap >= 1 or zone.normals)):
+                        or any(zone.clearance(near, far) < (1 if gap >= 1 or zone.normals else gap)
+                               for zone, gap in zip(threats, initial))):
                     return None
             if (not terrain_clear(move, dash_reach)
                     or (self._lava_view is not None
@@ -4080,7 +4129,7 @@ class HeuristicPolicy:
 
         # Aim from the current position if the route would enter a live zone.
         self.reflex_movement = self._ranged_walk = not self._splitter_only_guard
-        if attack is not None and self._attack_cooldown == 0 and not (guarded_escape and exposed):
+        if attack is not None and self._attack_cooldown == 0:
             return 0, ATTACK, attack
         return 0, IDLE, preferred_aim
 
