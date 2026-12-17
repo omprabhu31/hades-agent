@@ -114,15 +114,15 @@ def test_alecto_state_does_not_change_other_rooms(name, room):
     ((5169.2, 4545.7, 180), (5302.7, 4573.4, 155.3), 1),
     ((4691.5, 4143.5, 333.4), (4570.2, 4082.9, 330), -1),
 ])
-def test_alecto_spacing_allows_turning_into_sword_range(hero, boss, turn):
+def test_alecto_spacing_allows_a_swing_from_any_facing(hero, boss, turn):
     policy = HeuristicPolicy(infer_stalls=False)
     obs = frame(hero, boss)
-    assert offset(policy.act(obs))[0] * turn > 0
+    # The press itself turns the hero to the cursor (handoff 119), so facing
+    # away no longer costs a walk first.
+    move, button, aim = policy.act(obs)
+    assert (move, button) == (0, ATTACK)
+    assert combat_direction(aim)[0] * turn > 0  # the swing goes her way
     assert not policy.reflex_movement
-
-    # The turn exposes the next sword swing.
-    obs["hero"]["angle"] = 0 if turn > 0 else 135
-    assert policy.act(obs)[1] == ATTACK
 
 
 def test_alecto_spacing_allows_skirt_around_spike_trap():
