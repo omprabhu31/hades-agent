@@ -1143,14 +1143,16 @@ function AB.Snapshot()
   local okScreen, screen = pcall(GetTopScreenName, {})
   if okScreen then obs.screen = screen end
   local landings = AB.MagmaLandings
-  AB.MagmaLandings = nil
+  local run = CurrentRun
+  if landings and (not run or landings.room ~= run.CurrentRoom) then
+    AB.MagmaLandings, landings = nil, nil
+  end
   -- Nothing of the world is drawn behind these screens.
   if obs.screen == "LoadScreen" then
     obs.inRun = false
     obs.loading = true
     return obs, info
   end
-  local run = CurrentRun
   if run == nil or run.Hero == nil or run.Hero.ObjectId == nil then
     obs.inRun = false
     return obs, info
@@ -1163,9 +1165,18 @@ function AB.Snapshot()
       obs.errors[#obs.errors + 1] = name .. ": " .. tostring(err)
     end
   end
-  if landings and landings.room == run.CurrentRoom and obs.screen == "InGameUI"
-    and (obs.room or {}).combat then
-    obs.magmaLandings = landings.rows
+  if landings then
+    local publish = obs.screen == "InGameUI" and (obs.room or {}).combat
+    local rows = {}
+    local time = now()
+    for _, landing in ipairs(landings.rows) do
+      local age = time - landing.time
+      if age >= 0 and age < 8 then
+        rows[#rows + 1] = publish and { x = landing.x, y = landing.y, age = age } or landing
+      end
+    end
+    if publish and #rows > 0 then obs.magmaLandings = rows end
+    if publish or #rows == 0 then AB.MagmaLandings = nil else landings.rows = rows end
   end
   info.depth = run.RunDepthCache
   -- Camera diagnostics must stay out of obs, including on probe failure.
@@ -2202,7 +2213,8 @@ if OnProjectileDeath ~= nil and not AB.GroundWarningDeathHook then
   AB.GroundWarningDeathHook = true
   OnProjectileDeath{ function(args)
     pcall(function()
-      if args.name == "LavaSplash" or args.name == "EliteLavaSplash" then
+      if args.name == "LavaSplash" or args.name == "EliteLavaSplash"
+        or args.name == "HydraLavaSpit" or args.name == "HydraLavaSpitAccurate" then
         local run = CurrentRun
         local room = run and run.CurrentRoom
         local hero = run and run.Hero
@@ -2210,15 +2222,15 @@ if OnProjectileDeath ~= nil and not AB.GroundWarningDeathHook then
         if room and room.Encounter and room.Encounter.InProgress and hero and not hero.IsDead
           and type(x) == "number" and type(y) == "number" then
           local hx, hy = loc(hero.ObjectId)
-          -- The bridge has no live camera rectangle. Use a central inset
-          -- about the hero at impact, allowing room for normal camera lag.
-          if hx and hy and math.abs(x - hx) <= 450 and math.abs(y - hy) <= 300 then
+          -- Inset from the 960 by 540 half-extents at unit zoom to
+          -- allow for roughly 110 units of camera lag at impact.
+          if hx and hy and math.abs(x - hx) <= 800 and math.abs(y - hy) <= 400 then
             local landings = AB.MagmaLandings
             if not landings or landings.room ~= room then
               landings = { room = room, rows = {} }
               AB.MagmaLandings = landings
             end
-            landings.rows[#landings.rows + 1] = { x = round1(x), y = round1(y) }
+            landings.rows[#landings.rows + 1] = { x = round1(x), y = round1(y), time = now() }
           end
         end
       end

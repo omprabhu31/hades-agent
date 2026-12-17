@@ -223,17 +223,24 @@ def _policy_view(snapshot: _Snapshot, before: _Snapshot | None = None, *,
         view["groundWarnings"] = lightning
     if before is not None:
         view["elapsed_frames"] = max(0, snapshot.frame - before.frame)
+        if snapshot.frame <= before.frame or snapshot.message.t < before.message.t:
+            view.pop("magmaLandings", None)
+            return view
         # Decisions sample the stream and can skip the frame of an impact.
         # Carry forward its visible event once, within this room visit.
         room = view.get("room") or {}
         landings = []
         for message in magma_observations:
-            if message.frame is None or not before.frame < message.frame < snapshot.frame:
+            if (message.frame is None or not before.frame < message.frame < snapshot.frame
+                    or not before.message.t < message.t <= snapshot.message.t):
                 continue
             observed = message.data.get("obs") or {}
             source = observed.get("room") or {}
             if (source.get("name"), source.get("depth")) == (room.get("name"), room.get("depth")):
-                landings.extend(observed.get("magmaLandings") or ())
+                elapsed = (snapshot.frame - message.frame) * _FRAME_SECONDS
+                landings.extend({**row, "age": row.get("age", 0) + elapsed}
+                                for row in observed.get("magmaLandings") or ()
+                                if row.get("age", 0) + elapsed < 8)
         if landings:
             view["magmaLandings"] = landings + (view.get("magmaLandings") or [])
     return view
@@ -801,9 +808,9 @@ class HadesCombatEnv(gym.Env):
         self.metrics_message = after.message
         if terminated or truncated:
             self.close()
-        magma = getattr(self.bridge, "magma_observations", None)
+        magma = getattr(self.bridge, "recent_magma_observations", None)
         view = _policy_view(after, before, filter_offscreen_enemies=self.config.filter_offscreen_enemies,
-                            magma_observations=magma.copy() if magma is not None else ())
+                            magma_observations=magma() if magma is not None else ())
         info = {"raw_obs": view, "outcome": outcome, "applied_action": applied_action}
         if self.input_watchdog is not None and (watchdog_recovery or self.input_watchdog.recovering):
             info["watchdog_recovery"] = True

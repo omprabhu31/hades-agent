@@ -2037,8 +2037,9 @@ class HeuristicPolicy:
                              if expiry > self._game_now}
         for landing in raw_obs.get("magmaLandings") or ():
             point = unit_position(landing)
-            if point is not None and all(math.isfinite(axis) for axis in point):
-                self._magma_pools[point] = self._game_now + 8.0
+            age = landing.get("age", 0)
+            if point is not None and all(math.isfinite(axis) for axis in point) and 0 <= age < 8:
+                self._magma_pools[point] = self._game_now + 8.0 - age
         if hero.get("petrified"):
             return self._break_petrify(raw_obs, hero, position)
         self._observe_spawner_pursuit(raw_obs, position)
@@ -2071,6 +2072,7 @@ class HeuristicPolicy:
         self._previous_approach_pulse = self.approach_pulse and bool(self._previous_move)
         self.approach_pulse = False
         self._ranged_walk_check = None
+        self._ranged_magma_check = None
         # The stall check in _evade_ranged runs after this reset, so keep the
         # terrain state of the decision whose input it judges.
         self._previous_terrain_unknown = self._ranged_terrain_unknown
@@ -2143,7 +2145,7 @@ class HeuristicPolicy:
             )
             contact_blocked = button != DASH and not self._lava_contact_clear(raw_obs, position, movement)
         if self._lava_view is not None and not self._leaving_lava:
-            movement, button = self._guard_lava(raw_obs, position, movement, button, check_walk)
+            movement, button = self._guard_lava(raw_obs, position, movement, button, aim, check_walk)
         splitter_hold = self._splitter_only_guard and not movement and not self.reflex_movement
         if (self._stall_origin is not None and not (splitter_hold or search_hold or self._island_repositioning)
                 and self._spawn_walks is None):
@@ -2176,15 +2178,8 @@ class HeuristicPolicy:
                 self.approach_pulse = False
             if not movement and contact_blocked:
                 self.reflex_movement = True
-                if button == ATTACK:
-                    # A standing swing turns towards the aim before firing.
-                    # Recheck fuses using that facing instead of the walk's.
-                    hazards = (*raw_obs.get("traps", []), *raw_obs.get("breakables", []))
-                    fuses = nearest_units(hero, [unit for unit in hazards if hazard_class(unit) == "fuse"])
-                    if fuses and not _safe_to_fire(
-                            fuses, nearest_units(hero, raw_obs.get("enemies", [])), aim,
-                            line_range=1050 if self._piercing_wave else 0, melee_facing=aim * SECTOR_ANGLE):
-                        button = IDLE
+                if button == ATTACK and not self._standing_swing_clear(raw_obs, aim):
+                    button = IDLE
         if (movement and self._alecto_close_escape or self._tisiphone_exposed) and button in (ATTACK, SPECIAL):
             # An attack can root Zagreus even with movement held.
             button = IDLE
@@ -2322,7 +2317,16 @@ class HeuristicPolicy:
         # contact. The ordinary terrain and lava checks still apply.
         return any(planner.zone_gap(zone, position, position) < zone[2] for zone in lava_escape_zones(obs))
 
-    def _guard_lava(self, obs, position, movement, button, check_walk):
+    def _standing_swing_clear(self, obs, aim):
+        # A stationary swing turns towards the cursor before it fires.
+        hero = obs.get("hero") or {}
+        hazards = (*obs.get("traps", []), *obs.get("breakables", []))
+        fuses = nearest_units(hero, [unit for unit in hazards if hazard_class(unit) == "fuse"])
+        return not fuses or _safe_to_fire(
+            fuses, nearest_units(hero, obs.get("enemies", [])), aim,
+            line_range=1050 if self._piercing_wave else 0, melee_facing=aim * SECTOR_ANGLE)
+
+    def _guard_lava(self, obs, position, movement, button, aim, check_walk):
         view = self._lava_view
         if view.intervals(position, position):
             return movement, button  # the escape and legacy fallback handle initial overlap
@@ -2373,7 +2377,8 @@ class HeuristicPolicy:
             if ((dry(movement, reach) and view.landing_clear(near, far))
                     or view.dash_clear(position, movement, self.config.dash_distance)):
                 return movement, button
-        elif not bank_detour and walk_dry(movement):
+        elif (not bank_detour and walk_dry(movement)
+              and (self._ranged_magma_check is None or check_walk is None or check_walk(movement))):
             if route_failed:
                 self.reflex_movement = self.approach_pulse = True
             return movement, button
@@ -2381,8 +2386,11 @@ class HeuristicPolicy:
         self.reflex_movement = True
         self._following_approach = self.approach_pulse = False
         self._combat_approach.interrupt()
-        if crosses_pool and button in (ATTACK, SPECIAL):
+        standing_attack = (crosses_pool and button in (ATTACK, SPECIAL) and (check_walk is None or check_walk(0))
+                           and (button != ATTACK or self._standing_swing_clear(obs, aim)))
+        if standing_attack:
             return 0, button
+        walk_button = IDLE if button == DASH or (crosses_pool and button in (ATTACK, SPECIAL)) else button
         turns = (0, 1, -1, 2, -2, 3, -3, 4)
         zones = lava_escape_zones(obs)
         if button == DASH:
@@ -2394,32 +2402,44 @@ class HeuristicPolicy:
                         and planner.RoomGrid.zones_clear(near, far, zones, tight=True)
                         and all(zone.clearance(near, far) >= 1 for zone in (*self._lava_ranged, *self._wave_lanes))):
                     return choice, DASH
-        for turn in turns:
-            if crosses_pool and abs(turn) > 2:
-                break
+        def dry_turn(turn):
             choice = (movement - 1 + turn) % AIM_SECTORS + 1
             if (walk_dry(choice) and (check_walk is None or check_walk(choice))
                     and view.terrain_clear(position, view.end(position, choice, COMBAT_GUARD_STEP))
                     and planner.RoomGrid.zones_clear(
                         position, view.end(position, choice, COMBAT_GUARD_STEP),
                         zones, escape=True, tight=True)
-                    and (button != DASH or (abs(turn) <= 1 and self._lava_dodge_walk(position, choice)))):
+                    and (button != DASH or (
+                        (abs(turn) <= 1 or crosses_pool and abs(turn) > 2)
+                        and self._lava_dodge_walk(position, choice)))):
+                return choice
+            return 0
+
+        forward, rear = (turns[:5], turns[5:]) if crosses_pool else (turns, ())
+        for turn in forward:
+            if choice := dry_turn(turn):
                 self.approach_pulse = route_failed
-                return choice, IDLE if button == DASH else button
-        if crosses_pool:
+                return choice, walk_button
+        if crosses_pool and (obs.get("room") or {}).get("name") != "B_Boss01":
             # When a pool fills the way forward, keep the static safety
             # checks and let the next decision continue through the pool.
             static = LavaView(obs, view.grid, view.mirror)
+            crossing_check = self._ranged_magma_check or check_walk
             if (static.open_walk(position, movement, zones)
                     and (walk_veto is None or walk_veto(movement))
-                    and (check_walk is None or check_walk(movement))):
+                    and (crossing_check is None or crossing_check(movement))
+                    and self._wave_walk_clear(position, movement)):
                 self._gap_veto = walk_veto
                 self._leaving_lava = True  # keep the certified crossing through stall recovery
                 if button == DASH and view.dash_clear(position, movement, self.config.dash_distance):
                     return movement, DASH
                 self._magma_crossing = movement
-                return movement, IDLE if button == DASH else button
-        return 0, IDLE if button == DASH else button
+                return movement, walk_button
+        for turn in rear:
+            if choice := dry_turn(turn):
+                self.approach_pulse = route_failed
+                return choice, walk_button
+        return 0, walk_button
 
     def _lava_dodge_walk(self, position, move):
         end = LavaView.end(position, move, COMBAT_GUARD_STEP)
@@ -3820,15 +3840,22 @@ class HeuristicPolicy:
             return None
         aim = aim_sector(_bearing(row, facing))
         if row[0] > _HYDRA_HUG:
-            head.stalls += head.gap - row[0] < 15
-            if head.stalls >= 2 or head.walks >= _HYDRA_HUG_WALKS:
-                return None
-            if not self._hydra_step_clear((aim + 1, IDLE, aim), check_reflex):
-                return None
-            head.walks += 1
-            head.gap = row[0]
-            self.reflex_movement = True
-            return aim + 1, IDLE, aim
+            view = self._lava_view
+            pool_ahead = view and view.magma and view.intervals(
+                position, view.end(position, aim + 1, COMBAT_GUARD_STEP), magma_only=True)
+            if pool_ahead:
+                if row[0] > self.config.attack_range:
+                    return None  # let the ordinary approach route around the pool
+            else:
+                head.stalls += head.gap - row[0] < 15
+                if head.stalls >= 2 or head.walks >= _HYDRA_HUG_WALKS:
+                    return None
+                if not self._hydra_step_clear((aim + 1, IDLE, aim), check_reflex):
+                    return None
+                head.walks += 1
+                head.gap = row[0]
+                self.reflex_movement = True
+                return aim + 1, IDLE, aim
         self.reflex_movement = True
         if not self._attack_cooldown and _safe_to_fire(
                 fuses, targets, aim, line_range=1050 if self._piercing_wave else 0,
@@ -4531,21 +4558,24 @@ class HeuristicPolicy:
                     if hazard_class(row[3]) == "plate"] + lava_zones
         landing_fuses = [row for row in landing_rows if hazard_class(row[3]) == "fuse"]
 
-        def walk_score(move, *, guard=walk_guard):
+        view = self._lava_view
+        static = LavaView(obs, view.grid, view.mirror) if view and view.magma else view
+
+        def walk_score(move, *, guard=walk_guard, allow_magma=False):
             if move not in moves:
                 return None
             stride = min(walk_stride, guard)
             end = endpoint(move, guard)
+            lava = static if allow_magma else view
             if guarded_escape and (
-                (self._lava_view is not None
-                 and not self._lava_view.walk_clear(position, endpoint(move, stride), end))
+                (lava is not None and not lava.walk_clear(position, endpoint(move, stride), end))
                 or not planner.RoomGrid.zones_clear(position, end, escape_zones, escape=True, tight=True)
                 or any(gap >= 1 and zone.clearance(position, end) < 1
                        for zone, gap in zip(threats, initial))
             ):
                 return None
             if (terrain_clear(move, guard) and _beam_step_clear(position, end, zones, fuses)
-                    and (self._lava_view is None or not self._lava_view.intervals(position, end))):
+                    and (lava is None or not lava.intervals(position, end))):
                 return score(endpoint(move, stride), guard_end=end)
             return None
 
@@ -4556,6 +4586,11 @@ class HeuristicPolicy:
             return rank is not None and rank >= start
 
         self._ranged_walk_check = walk_clear
+        def magma_crossing_clear(move):
+            rank = walk_score(move, allow_magma=True)
+            return rank is not None and rank >= start
+
+        self._ranged_magma_check = None
         self._ranged_terrain_unknown = terrain_unknown
         # Unstick may still rewrite the move while terrain is unknown; it must
         # not turn it into a pit (review of 9c88ed2).
@@ -4765,6 +4800,13 @@ class HeuristicPolicy:
                     dash = escape_dash()
                 if dash is not None:
                     return dash
+            if static is not view:
+                crossings = [(heading_rank(move, rank), move) for move in moves
+                             if (rank := walk_score(move, allow_magma=True)) is not None and rank > start]
+                if crossings:
+                    self._ranged_magma_check = magma_crossing_clear
+                    self.reflex_movement = self._ranged_walk = True
+                    return max(crossings)[1], IDLE, aim
             preferred_aim = aim
         else:
             move, button, preferred_aim = preferred
@@ -4849,6 +4891,12 @@ class HeuristicPolicy:
                 return 0, ATTACK, stone_aim
         if attack is not None and self._attack_cooldown == 0:
             return 0, ATTACK, attack
+        if (not exposed and static is not view and move and button != DASH and not walk_clear(move)
+                and view.intervals(position, endpoint(move, walk_guard), magma_only=True)
+                and (magma_crossing_clear(move) or any(walk_clear(choice) for choice in moves))):
+            # The ordinary lava guard still tries dry forward headings first.
+            self._ranged_magma_check = magma_crossing_clear
+            return None
         return 0, IDLE, preferred_aim
 
     def _adjacent_attack_clear(self, obs, position, row: UnitRow) -> bool:
@@ -5000,6 +5048,25 @@ class HeuristicPolicy:
         just_left_pool = was_on_mapped_lava and self._magma_exit and not on_pool
         if on_visible_lava:
             choices = view.escapes(position, COMBAT_GUARD_STEP, zones=lava_escape_zones(obs))
+            if on_pool and self._magma_crossing and not view.intervals(
+                    position, position, include_magma=False):
+                # Recheck the committed crossing at this pose. A new shot
+                # or an approaching bank can make a different exit safer.
+                guard = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds
+                            + COMBAT_GUARD_STEP - _RANGED_WALK_STRIDE)
+                checked = []
+                for distance, move in choices:
+                    end = view.end(position, move, guard)
+                    if (view.terrain_clear(position, end)
+                            and not view.intervals(position, end, include_magma=False)
+                            and all(zone.clearance(position, end) >= min(1.0, zone.clearance(position, position))
+                                    for zone in ranged)
+                            and self._wave_walk_clear(position, move)):
+                        checked.append((distance, move))
+                if not checked:
+                    self._leaving_lava = self.reflex_movement = True
+                    return 0, IDLE, aim_sector(facing)
+                choices = checked
 
             def ranked(choice):
                 distance, move = choice

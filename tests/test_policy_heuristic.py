@@ -3285,3 +3285,59 @@ def test_magma_memory_survives_retry_in_same_room(monkeypatch):
     policy.retry_room()
     assert policy.act(obs)[1] == IDLE
     assert policy._lava_view.magma == ((100, 200, 150, 0.6),)
+
+
+@pytest.mark.parametrize("lob_x", [-500, 400])
+def test_magma_crossing_with_live_ranged_threat_keeps_moving(monkeypatch, lob_x):
+    from agent.policy.heuristic import _RangedZone
+
+    obs = _magma_scene(monkeypatch, (700, 0), (260, 200), (100, 300), (100, 100))
+    obs["enemies"].append({"id": 2, "name": "BloodlessGrenadier", "x": 600, "y": -400})
+    policy = HeuristicPolicy(infer_stalls=False)
+    lob = _RangedZone((lob_x, 200), 200 if lob_x == 400 else 300, y_scale=0.6)
+    policy._frame_room = ("B_Combat09", 17)
+    policy._lob_zones.append(((2, "BloodlessGrenadier"), lob, 4))
+    for _ in range(8):
+        start = obs["hero"]["x"], obs["hero"]["y"]
+        action = policy.act(obs)
+        obs.pop("magmaLandings", None)
+        _apply_ranged_move(obs, action)
+        end = obs["hero"]["x"], obs["hero"]["y"]
+        assert lob.clearance(start, end) >= 1
+    if lob_x == -500:
+        assert obs["hero"]["x"] > 410
+
+
+def test_magma_uses_rear_heading_if_pool_crossing_hits_static_lava(monkeypatch):
+    from agent.env.navigation import LavaView
+
+    obs = _asphodel_lava_scene(monkeypatch, scene((700, 0)), [(155, 180, 180, 220)])
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    _, grid, _ = policy._combat_approach.terrain_view(obs)
+    policy._lava_view = LavaView(obs, grid, magma=[(260, 200), (145, 300), (145, 100)])
+    action = policy._guard_lava(obs, (100, 200), 1, IDLE, 0, None)
+    assert action[0] in (4, 5, 6)
+    assert policy._lava_view.open_walk((100, 200), action[0])
+
+
+def test_magma_uses_only_remaining_life_after_delayed_publish(monkeypatch):
+    obs = _magma_scene(monkeypatch, (200, 0), (100, 200))
+    obs["magmaLandings"][0]["age"] = 7.9
+    policy = HeuristicPolicy(infer_stalls=False)
+    assert policy.act(obs)[1] == IDLE
+    obs.pop("magmaLandings")
+    obs["elapsed_frames"] = 4
+    assert policy.act(obs)[1] == ATTACK
+
+
+@pytest.mark.parametrize("blocked_by", ["ranged_hold", "fuse"])
+def test_magma_stationary_swing_respects_ranged_and_fuse_checks(monkeypatch, blocked_by):
+    obs = _magma_scene(monkeypatch, (0, -190), (260, 200))
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    if blocked_by == "fuse":
+        obs["breakables"] = [{"name": "BlastCubeFused", "x": 100, "y": 120}]
+    check_walk = (lambda move: bool(move)) if blocked_by == "ranged_hold" else None
+    _, button = policy._guard_lava(obs, (100, 200), 1, ATTACK, 2, check_walk)
+    assert button != ATTACK

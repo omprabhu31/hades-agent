@@ -190,6 +190,10 @@ class GameBridge:
             log.close()
 
     # -- observations --------------------------------------------------------
+    def recent_magma_observations(self) -> tuple[BridgeMessage, ...]:
+        with self._cv:
+            return tuple(self.magma_observations)
+
     def policy_obs(self) -> dict | None:
         """Only the on-screen part of the latest observation (hard rule 5)."""
         m = self.latest_obs

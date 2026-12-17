@@ -3,6 +3,7 @@
 import math
 
 from agent.env.actions import ATTACK, DASH
+from agent.env.navigation import LavaView, combat_direction
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
 
@@ -134,6 +135,38 @@ def test_stays_on_a_side_head_while_the_shielded_head_fires_darts():
 def test_a_hero_held_off_the_head_still_swings():
     actions = dart_attack(HeuristicPolicy(), (0, 0), MAIN | {"y": -110})
     assert sum(button == ATTACK for _, button, _ in actions) >= 5
+
+
+def test_hydra_hugs_only_as_far_as_the_dry_sword_range(monkeypatch):
+    monkeypatch.setattr(planner, "load", lambda room: None)
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = fight()
+    obs["hero"]["y"] = 192
+    obs["enemies"][0].update(MAIN, hpFrac=0.9)
+    obs["elapsed_frames"] = 2
+    obs["magmaLandings"] = [{"x": 0, "y": -108, "age": 0}]
+    pool = LavaView(obs, magma=[(0, -108)])
+    swings = 0
+    for index in range(18):
+        head = obs["enemies"][0]
+        if index < 5:
+            head["windup"] = {"name": POSE, "ago": 1.2 + 0.1 * index}
+        else:
+            head.pop("windup", None)
+            head["firedAgo"] = 0.05 + 0.1 * ((index - 5) % 6)
+        start = obs["hero"]["x"], obs["hero"]["y"]
+        move, button, _ = map(int, policy.act(obs))
+        obs.pop("magmaLandings", None)
+        if button == ATTACK:
+            assert math.dist(start, (0, -140)) <= policy.config.attack_range
+            swings += 1
+        if move:
+            dx, dy = combat_direction(move - 1)
+            stride = 300 if button == DASH else 54
+            end = start[0] + stride * dx, start[1] + stride * dy
+            assert not pool.intervals(start, end)
+            obs["hero"].update(x=end[0], y=end[1], angle=math.degrees(math.atan2(-dy, dx)))
+    assert swings >= 2
 
 
 def test_every_slam_of_the_last_stage_makes_a_blast():

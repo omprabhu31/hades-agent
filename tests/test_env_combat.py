@@ -1374,7 +1374,7 @@ def test_policy_view_delivers_visible_magma_from_skipped_bridge_frames(tmp_path)
         obs = scene(name="B_Combat09", depth=depth)
         if landing is not None:
             obs["magmaLandings"] = [landing]
-        return {"k": "obs", "f": frame, "d": {"obs": obs, "info": {
+        return {"k": "obs", "f": frame, "t": frame * 0.05, "d": {"obs": obs, "info": {
             "magmaLandings": [{"x": -666, "y": -666}],
         }}}
 
@@ -1388,12 +1388,19 @@ def test_policy_view_delivers_visible_magma_from_skipped_bridge_frames(tmp_path)
     bridge = LogTailBridge(path)
 
     def snapshot(row):
-        msg = BridgeMessage("obs", row["f"], row["d"], 0.0)
+        msg = BridgeMessage("obs", row["f"], row["d"], row["t"])
         return combat._Snapshot(msg.frame, msg.data["obs"], msg)
 
     view = combat._policy_view(snapshot(rows[4]), snapshot(rows[1]),
                                magma_observations=bridge.magma_observations)
-    assert view["magmaLandings"] == [first, latest]
+    assert view["magmaLandings"] == [{**first, "age": 0.1}, latest]
     next_view = combat._policy_view(snapshot(rows[5]), snapshot(rows[4]),
                                     magma_observations=bridge.magma_observations)
     assert "magmaLandings" not in next_view
+
+    reused = combat._policy_view(snapshot(rows[4]), snapshot(rows[4]))
+    assert "magmaLandings" not in reused
+
+    old_run = BridgeMessage("obs", 3, {"obs": rows[2]["d"]["obs"]}, -1)
+    view = combat._policy_view(snapshot(rows[4]), snapshot(rows[1]), magma_observations=[old_run])
+    assert view["magmaLandings"] == [latest]

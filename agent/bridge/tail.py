@@ -65,6 +65,9 @@ class LogTailBridge:
         m = self.latest_obs
         return None if m is None else m.data.get("obs")
 
+    def recent_magma_observations(self) -> tuple[BridgeMessage, ...]:
+        return tuple(self.magma_observations)
+
     def wait_new_obs(self, after_frame: int | None, timeout: float = 2.0) -> BridgeMessage:
         deadline = time.monotonic() + timeout
         while True:
