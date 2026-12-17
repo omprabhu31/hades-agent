@@ -2572,3 +2572,34 @@ def test_contractor_exports_only_visible_work_orders_and_controls():
         ActiveScreens.Dialog = true
         assert(AgentBridge.Snapshot().contractor == nil)
     """)
+
+
+def test_magma_exports_only_nearby_lob_impacts_in_the_next_observation(lua):
+    lua.execute("""
+      topScreen = "InGameUI"
+      CurrentRun.CurrentRoom.Encounter = { InProgress = true }
+      function projectileEnd(name, x, y)
+        for _, hook in ipairs(projectileDeathHooks) do
+          hook({ name = name, LocationX = x, LocationY = y })
+        end
+      end
+      FireEvent({ ObjectId = 7 }, "LavaSplash", 1, "LavaSplash", 20, 30)
+      assert(AgentBridge.Snapshot().magmaLandings == nil)
+      projectileEnd("LavaPuddleLarge", 1, 2)
+      projectileEnd("LavaSplash", 900, 0)
+      projectileEnd("LavaSplash", 0, 900)
+      projectileEnd("LavaSplash", 20, 30)
+      projectileEnd("EliteLavaSplash", 21, 31)
+    """)
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert _rows(obs.magmaLandings) == [{"x": 20, "y": 30}, {"x": 21, "y": 31}]
+    assert info.magmaLandings is None
+    assert lua.eval("AgentBridge.Snapshot().magmaLandings") is None
+    lua.execute("""
+      projectileEnd("LavaSplash", 20, 30)
+      CurrentRun.CurrentRoom = { Encounter = { InProgress = true } }
+      assert(AgentBridge.Snapshot().magmaLandings == nil)
+      CurrentRun.CurrentRoom.Encounter.InProgress = false
+      projectileEnd("LavaSplash", 20, 30)
+    """)
+    assert lua.eval("AgentBridge.Snapshot().magmaLandings") is None

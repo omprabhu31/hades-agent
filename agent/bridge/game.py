@@ -113,6 +113,7 @@ class GameBridge:
         self.messages: collections.deque[BridgeMessage] = collections.deque(maxlen=max_messages)
         self._cv = threading.Condition()
         self.latest_obs: BridgeMessage | None = None
+        self.magma_observations: collections.deque[BridgeMessage] = collections.deque(maxlen=64)
         self.reader_error: BaseException | None = None
         self._reader: threading.Thread | None = None
         self._lock_fd: int | None = None
@@ -179,6 +180,8 @@ class GameBridge:
                 continue
             with self._cv:
                 if msg.kind == "obs":
+                    if (msg.data.get("obs") or {}).get("magmaLandings"):
+                        self.magma_observations.append(msg)
                     self.latest_obs = msg
                 else:
                     self.messages.append(msg)
