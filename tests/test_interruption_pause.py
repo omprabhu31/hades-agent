@@ -6,7 +6,7 @@ import pytest
 
 from agent import runs
 from agent.input import Action, Bounds, Controller, FakeBackend, InputStopped
-from agent.input.controller import InputOverride
+from agent.input.controller import DEFAULT_BINDINGS, InputOverride
 from agent.input.quartz import FocusUnavailable, GameWindowNotFound
 from agent.learn import live
 from scripts import compare_cycles, eval_policy, run_agent, train_ppo
@@ -25,6 +25,8 @@ class Clock:
 
 
 class SpeedBridge:
+    latest_obs = SimpleNamespace(t=0.0, frame=0, data={"obs": {"hero": {}, "screen": "InGameUI"}})
+
     def __init__(self, slow_timeout=False, restore_timeout=False):
         self.speeds = []
         self.slow_timeout = slow_timeout
@@ -51,6 +53,7 @@ def rig(monkeypatch, tmp_path):
     monkeypatch.setattr(run_agent, "time", clock)
     monkeypatch.setattr(run_agent, "hid_idle_seconds", clock.monotonic)
     monkeypatch.setattr(run_agent, "running_game_pids", lambda: [1])
+    monkeypatch.setattr(run_agent, "FOCUS_SETTLE_S", 0.0)  # has its own test
 
     def refocus(check_stop):
         check_stop()
@@ -64,6 +67,94 @@ def rig(monkeypatch, tmp_path):
 
     return SimpleNamespace(backend=backend, stop=stop, controller=controller, args=args, clock=clock,
                            events=events, cleanup=cleanup, make=make)
+
+
+def assert_resynced(events):
+    """Every bound input is sent up last; only movement keys are pressed."""
+    last = {event[1]: event[0] for event in events}
+    assert last == {binding: "mouse_up" if isinstance(binding, str) else "key_up"
+                    for binding in DEFAULT_BINDINGS.values()}
+    assert {event[1] for event in events if event[0].endswith("down")} == {0x0D, 0x00, 0x01, 0x02}
+
+
+def test_resume_frees_a_key_whose_release_the_game_missed(rig):
+    """live083, B_Combat04: "down" stayed held in the game after a pause."""
+    backend = rig.backend
+    in_game = set()
+    deaf = False
+
+    def key(code, pressed):
+        if not deaf:
+            (in_game.add if pressed else in_game.discard)(code)
+
+    backend.key = key
+    with rig.controller as c:
+        c.apply(Action("down"))
+        deaf = True
+        c.apply(Action())
+        deaf = False
+        assert in_game == {0x01}
+        rig.make(SpeedBridge()).wait(InputOverride("cursor"))
+        assert in_game == set()
+
+
+def test_resync_sends_nothing_without_focus_and_the_pause_retries(rig, monkeypatch):
+    backend, bounds, calls = rig.backend, rig.backend.window_bounds, []
+
+    def window_bounds():
+        calls.append(len(backend.events))
+        if len(calls) == 1:
+            raise InputOverride("Hades is no longer the foreground application.")
+        return bounds()
+
+    monkeypatch.setattr(backend, "window_bounds", window_bounds)
+    rig.make(SpeedBridge()).wait(InputOverride("foreground"))
+    assert calls[:2] == [0, 0]
+    assert rig.events.count("refocus") == 2
+    assert_resynced(backend.events)
+
+
+def test_focus_lost_during_the_resync_leaves_nothing_held(rig, monkeypatch):
+    backend, bounds, calls = rig.backend, rig.backend.window_bounds, []
+
+    def window_bounds():
+        calls.append(None)
+        if len(calls) == 4:
+            raise InputOverride("Hades is no longer the foreground application.")
+        return bounds()
+
+    monkeypatch.setattr(backend, "window_bounds", window_bounds)
+    with pytest.raises(InputOverride):
+        rig.controller.resync(hold_s=0)
+    downs = [code for kind, code in backend.events if kind == "key_down"]
+    assert len(downs) == 2
+    assert sorted(code for kind, code in backend.events if kind == "key_up") == sorted(downs)
+
+
+@pytest.mark.parametrize("menu", [{"screens": ["Dialog"]}, {"boonMenu": {}}, {"screen": "PauseScreen"}, None],
+                         ids=["dialogue", "boons", "paused", "unknown"])
+def test_no_movement_press_with_a_menu_open_or_unknown(rig, menu):
+    """A movement press in a menu turns the game's mouse mode off."""
+    bridge = SpeedBridge()
+    bridge.latest_obs = None if menu is None else SimpleNamespace(
+        t=0.0, frame=0, data={"obs": {"hero": {}, "screen": "InGameUI", **menu}})
+    rig.make(bridge).wait(InputOverride("foreground"))
+    assert {event[0] for event in rig.backend.events} == {"key_up", "mouse_up"}
+
+
+def test_no_mouse_release_outside_the_game_window(rig):
+    rig.backend.cursor = (500, 500)
+    rig.controller.resync(hold_s=0)
+    assert {event[0] for event in rig.backend.events} == {"key_down", "key_up"}
+
+
+def test_keys_wait_for_focus_to_settle_after_the_refocus(rig, monkeypatch):
+    monkeypatch.setattr(run_agent, "FOCUS_SETTLE_S", 0.2)
+    times = []
+    key = rig.backend.key
+    monkeypatch.setattr(rig.backend, "key", lambda *a: (times.append(rig.clock.now), key(*a)))
+    rig.make(SpeedBridge()).wait(InputOverride("foreground"))
+    assert times[0] >= rig.args.resume_idle_s + 0.2
 
 
 def test_drift_releases_input_without_sending_more_until_resume(rig, monkeypatch):
@@ -84,12 +175,13 @@ def test_drift_releases_input_without_sending_more_until_resume(rig, monkeypatch
 
         monkeypatch.setattr(run_agent, "hid_idle_seconds", idle)
         assert pause.wait(override.value) >= 0.3
-        assert backend.events == expected
+        assert_resynced(backend.events[len(expected):])
         c.apply(Action("right"))
         assert backend.events[-1] == ("key_down", 0x02)
 
     assert bridge.speeds == [0.1, 1.0]
-    assert rig.events == ["interrupted", "pause_speed_unacknowledged", "refocus", "watchdog reset", "resumed"]
+    assert rig.events == ["interrupted", "pause_speed_unacknowledged", "refocus", "input_resync",
+                          "watchdog reset", "resumed"]
 
 
 def test_stop_file_during_pause(rig, monkeypatch):
@@ -116,7 +208,7 @@ def test_pause_cap_is_cumulative(rig, monkeypatch):
         pause.wait(InputOverride("foreground"))
     assert pause.total_s == pytest.approx(rig.args.max_pause_minutes * 60)
     assert bridge.speeds == [0.1, 1.0, 0.1]
-    assert rig.backend.events == []
+    assert_resynced(rig.backend.events)
 
 
 def test_sigint_during_pause(rig, monkeypatch):
@@ -147,7 +239,7 @@ def test_missing_restore_ack_stops_before_resuming(rig):
     with pytest.raises(run_agent.PauseStopped, match="restored game speed"):
         rig.make(bridge).wait(InputOverride("foreground"))
     assert bridge.speeds == [0.1, 1.0]
-    assert rig.backend.events == []
+    assert_resynced(rig.backend.events)
     assert rig.cleanup["pause_speed_pending"]
     assert rig.events[-1] == "pause_stopped"
 
@@ -345,7 +437,8 @@ def test_focus_unavailable_can_be_retried(rig):
 
     pause.refocus = temporarily_unavailable
     assert pause.wait(InputOverride("foreground")) == pytest.approx(0.4)
-    assert rig.events == ["interrupted", "refocus", "watchdog reset", "resumed"]
+    assert rig.events == ["interrupted", "refocus", "input_resync",
+                          "watchdog reset", "resumed"]
 
 
 def test_run_recorder_and_cycle_summary_exclude_interrupted_and_input_lost(monkeypatch, tmp_path):
@@ -417,9 +510,11 @@ def test_macro_replans_from_new_screen_after_pause(rig, monkeypatch, tmp_path):
 
     assert run_agent._loop(rig.args, bridge, rec, None, None, None) == 0
     assert actions == ["dialog", "shop"]
-    assert backend.events == [("key_down", 0x35), ("key_up", 0x35)]
+    # A dialogue is open, so the resume sends releases only.
+    assert {event[0] for event in backend.events[:-2]} == {"key_up", "mouse_up"}
+    assert backend.events[-2:] == [("key_down", 0x35), ("key_up", 0x35)]
     events = [json.loads(line) for line in (tmp_path / "inputs.jsonl").read_text().splitlines()]
-    assert [event["event"] for event in events] == ["interrupted", "resumed"]
+    assert [event["event"] for event in events] == ["interrupted", "input_resync", "resumed"]
     assert all(event["room"] == "A_Combat01" for event in events)
 
 
@@ -702,7 +797,9 @@ def test_blocking_macro_observation_stall(rig, monkeypatch, tmp_path, capsys, ta
             nonlocal recovery_pos
             now = rig.clock.now
             moved = ("key_down", 0x02) in backend.events
-            used = ("key_up", 0x0E) in backend.events
+            # The resume releases every bound key, so an up alone is no use.
+            used = (("key_down", 0x0E) in backend.events
+                    and ("key_up", 0x0E) in backend.events[backend.events.index(("key_down", 0x0E)):])
             if used and self.used_at is None:
                 self.used_at = now
             starts_gap = used if starts_at_press else moved
@@ -747,7 +844,10 @@ def test_blocking_macro_observation_stall(rig, monkeypatch, tmp_path, capsys, ta
             return self.latest_obs.data["obs"]
 
         def command(self, name, *, value, timeout, check_stop):
+            nonlocal recovery_pos
             super().command(name, value=value, timeout=timeout, check_stop=check_stop)
+            if value != 0.1:  # the resume has tapped the movement keys by now
+                recovery_pos = len(backend.events)
             if value == 0.1:
                 pauses.append(rig.clock.now)
                 assert ("key_up", 0x02) in backend.events or after_press
