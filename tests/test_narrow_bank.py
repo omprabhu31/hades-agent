@@ -4,13 +4,16 @@ import math
 import os
 from pathlib import Path
 
+import numpy as np
 import pytest
 
-from agent.env import navigation
+from agent.env import CombatConfig, HadesCombatEnv, navigation
 from agent.env.actions import ATTACK, CAST, DASH
 from agent.env.combat import bank_pulse_reach
+from agent.input import InputStopped
 from agent.macro import planner
 from agent.policy import HeuristicPolicy, UnstickPolicy
+from test_env_combat import harness  # noqa: F401
 
 DOORS = [{"id": 543985, "x": 2080.9, "y": 6600.2},
          {"id": 543989, "x": 2377.8, "y": 7174.7}]
@@ -60,7 +63,7 @@ def play(strip, stride, decisions):
         if button == DASH and move:
             end = view.end(start, move, planner.LAVA_DASH_DISTANCE)
         elif move:
-            end = view.end(start, move, min(stride, guard) if guard else 50)
+            end = view.end(start, move, stride if guard else 50)
         else:
             end = start
         if move:
@@ -90,8 +93,10 @@ def test_hero_leaves_the_strip_and_reaches_the_enemies(strip, stride):
     assert reached and narrow and not wet
 
 
-def test_wide_check_returns_once_an_enemy_is_hurt(strip):
+@pytest.mark.parametrize("before,hurt", [({}, {"hpFrac": 0.8}), ({"hpFrac": None, "armorFrac": 1.0}, {"armorFrac": 0.5})])
+def test_wide_check_returns_once_an_enemy_is_hurt(strip, before, hurt):
     obs, _, _ = strip
+    obs["enemies"][0].update(before)
     policy = HeuristicPolicy(infer_stalls=False)
     policy.configure_bank_pulses(bank_pulse_reach(1.0))
     for _ in range(navigation.NARROW_BANK_IDLE_DECISIONS):
@@ -100,6 +105,49 @@ def test_wide_check_returns_once_an_enemy_is_hurt(strip):
     policy.act(obs)
     policy.act(obs)
     assert policy.bank_pulse_guard == navigation.NARROW_BANK_GUARD
-    obs["enemies"][0]["hpFrac"] = 0.8
+    obs["enemies"][0].update(hurt)
     policy.act(obs)
     assert policy.bank_pulse_guard == bank_pulse_reach(1.0)
+
+
+def test_an_active_route_survives_until_the_hero_is_dry(strip):
+    obs, _, view = strip
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.configure_bank_pulses(bank_pulse_reach(1.0))
+    policy.act(obs)
+    approach = policy._combat_approach
+    dry = dict(obs["hero"])
+    wet = next((x, dry["y"]) for x in range(4990, 4900, -5) if view.intervals((x, dry["y"]), (x, dry["y"])))
+    # The drawn vignette is off while the mapped footprint says lava.
+    obs["hero"].update(x=wet[0], y=wet[1], lava=False)
+    for _ in range(navigation.NARROW_BANK_IDLE_DECISIONS + 5):
+        policy.act(obs)
+        policy._island_stuck_decisions = navigation.NARROW_BANK_IDLE_DECISIONS
+    assert policy._combat_approach is approach
+    obs["hero"].update(dry)
+    policy.act(obs)
+    assert policy._combat_approach is not approach
+
+
+@pytest.mark.parametrize("limit,expected", [(None, 48), (30.0, 30)])
+def test_env_checks_the_pulse_at_the_policys_reach(harness, monkeypatch, limit, expected):
+    bridge, controller, clock = harness
+    obs = {"room": {"name": "B_Combat02", "depth": 17, "combat": True},
+           "hero": {"x": 0, "y": 0, "hp": 50, "maxHp": 50, "angle": 0}, "enemies": []}
+    bridge.publish(1, obs)
+    env = HadesCombatEnv(bridge, controller, config=CombatConfig(navigate=True, game_speed=1.0))
+    env._speed_set = True
+    env.reset()
+    env.approach_pulse = env.short_bank_pulse = True
+    env.bank_guard_limit = limit
+    seen = []
+
+    def adjust(action, *args, bank_guard=None, **kwargs):
+        seen.append(bank_guard)
+        raise InputStopped("seen")
+
+    monkeypatch.setattr(env._navigator, "adjust", adjust)
+    monkeypatch.setattr(env, "_await_bank_pose", lambda before: env._latest_snapshot())
+    with pytest.raises(InputStopped):
+        env.step(np.array([7, 0, 0]))
+    assert seen == [pytest.approx(expected, abs=0.5)]

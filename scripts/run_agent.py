@@ -183,6 +183,7 @@ def policy_episode(policy, *, prepare_geometry=None):
             # must not steer the next learned episode's navigation (review 055).
             env.approach_pulse = False
             env.short_bank_pulse = False
+            env.bank_guard_limit = None
             env.navigation_paused = False
             env.guarded_spawn_wait = False
             env.spawn_wait_ranged_clear = None

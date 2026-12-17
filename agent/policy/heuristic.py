@@ -1117,6 +1117,7 @@ class HeuristicPolicy:
         self._island_stuck_decisions = 0  # like idle, but a new route alone does not clear it
         self._island_route_gain = 0.0
         self._island_hp = {}
+        self._island_toughness = {}
         self._lava_target_context = None
         self._lava_unreachable = {}
         self._crush_no_search = {}  # (visit, enemy key) -> decisions with no search left
@@ -1374,6 +1375,7 @@ class HeuristicPolicy:
             self._island_stuck_decisions = 0
             self._island_route_gain = 0.0
             self._island_hp.clear()
+            self._island_toughness.clear()
             self.bank_pulse_guard = self._full_bank_guard
             return
         if position is None or obs.get("screens"):
@@ -1383,31 +1385,48 @@ class HeuristicPolicy:
         damaged = any(hp < self._island_hp.get(key, hp) for key, hp in health.items())
         self._island_hp = health
         self._island_route_gain += self._combat_approach.route_progress(position) or 0.0
-        if damaged or self._island_route_gain >= COMBAT_GUARD_STEP:
+        progressed = damaged or self._island_route_gain >= COMBAT_GUARD_STEP
+        if progressed:
             self._island_recovery_visit = None
             self._island_idle_decisions = 0
-            self._island_stuck_decisions = 0
             self._island_route_gain = 0.0
         elif not self._combat_approach.escalation_holding:
             self._island_idle_decisions += 1
-        if damaged:
+        # Armour and shields stand in for health while they last.
+        toughness = {(enemy.get("id"), enemy.get("name")): tuple(enemy.get(field) for field in
+                                                                 ("hpFrac", "armorFrac", "shields"))
+                     for enemy in obs.get("enemies") or ()}
+        hurt = any(None not in (now, then) and now < then
+                   for key, values in toughness.items() if key in self._island_toughness
+                   for now, then in zip(values, self._island_toughness[key]))
+        self._island_toughness = toughness
+        if hurt:
             self.bank_pulse_guard = self._full_bank_guard
+        if hurt or progressed:
+            self._island_stuck_decisions = 0
         elif not self._combat_approach.escalation_holding:
             self._island_stuck_decisions += 1
-            # On lava the route under way is the way off: restart it once dry.
-            if (self._full_bank_guard is not None and not (obs.get("hero") or {}).get("lava")
-                    and self._island_stuck_decisions >= navigation.NARROW_BANK_IDLE_DECISIONS):
-                # Failures found under the wider check say nothing about
-                # the narrow one, and a spent budget must not be final.
-                self._island_stuck_decisions = 0
-                self.bank_pulse_guard = min(self._full_bank_guard, navigation.NARROW_BANK_GUARD)
-                self._combat_approach = CombatApproach()
-                self._island_recovery_visit = None
-                self._island_idle_decisions = 0
-                self._lava_unreachable.clear()
-                self._stall_origin = None
-                self._stall_headings.clear()
-                self._motion_trail.clear()
+
+    def _narrow_stuck_bank(self, obs, position):
+        """Last resort after a long stall: a shorter pulse check and a new search."""
+        if (self._full_bank_guard is None or position is None
+                or self._island_stuck_decisions < navigation.NARROW_BANK_IDLE_DECISIONS
+                # On lava the route under way is the way off: wait until dry.
+                # The vignette and the mapped footprint can each lead.
+                or (obs.get("hero") or {}).get("lava")
+                or (self._lava_view is not None and self._lava_view.intervals(position, position))):
+            return
+        # Failures found under the wider check say nothing about the narrow
+        # one, and a spent budget must not be final.
+        self._island_stuck_decisions = 0
+        self.bank_pulse_guard = min(self._full_bank_guard, navigation.NARROW_BANK_GUARD)
+        self._combat_approach = CombatApproach()
+        self._island_recovery_visit = None
+        self._island_idle_decisions = 0
+        self._lava_unreachable.clear()
+        self._stall_origin = None
+        self._stall_headings.clear()
+        self._motion_trail.clear()
 
     def _observe_motion(self, obs, position):
         if (not self.infer_stalls or position is None or self._previous_position is None
@@ -1605,6 +1624,7 @@ class HeuristicPolicy:
         if position is not None and (room.startswith("B_") or any(planner.visible_lava(raw_obs))):
             _, grid, (aligned, mirror) = self._combat_approach.terrain_view(raw_obs)
             self._lava_view = LavaView(raw_obs, grid if aligned else None, mirror)
+        self._narrow_stuck_bank(raw_obs, position)
         movement, button, aim = self._choose(raw_obs, hero, hud, position)
         planned_pulse = (movement, button) if self._following_approach and self.approach_pulse else None
         search_hold = self._following_approach and self._combat_approach.escalation_holding

@@ -17,3 +17,5 @@ After 240 decisions (`NARROW_BANK_IDLE_DECISIONS`) without an enemy hurt or 105 
 - Closed loop from the live078 stall pose on the real map (static enemies): the hero leaves the strip and reaches an enemy at 18 and 23 units per pulse, no lava contact.
 - Replay against main: live078 changes only B_Combat02; live076 changes only B_Combat03 (the 400 s stall) and 18 decisions in one B_Combat07 visit. Nothing changes before the fallback starts.
 - Recorded live059 B_Combat03 test: 18 holds and 31 idle of 1,800 decisions (main 8 and 21). Its harness now passes the policy's own reach to the navigator, as the env does.
+- Codex review of 5a19a4e: request changes, all four taken. The restart also waits while the mapped footprint says lava; armour and shield loss count as hurting an enemy and a progress decision no longer counts as stuck; the runner clears the env's limit after an episode; tests cover the env path and no longer cap a simulated pulse at the check.
+- Accepted risk: a pulse that overshoots (about 1% above 54 units) can touch lava where 48 units would have refused it. Only after the long stall.
