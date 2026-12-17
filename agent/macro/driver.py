@@ -1174,7 +1174,8 @@ class Macro:
             if left <= STORY_LEDGE_HOP_S or blocked(obs):
                 return False
             self._walk_geometry(*start, 40, time.monotonic() + left, until=blocked, retry=True)
-            if math.dist(self.hero_xy(), start) <= STORY_LEDGE_APPROACH:
+            x, y = self.hero_xy()  # missing on a load screen; `blocked` below ends the hop then
+            if x is not None and y is not None and math.dist((x, y), start) <= STORY_LEDGE_APPROACH:
                 # No sidestep: at the wall it would slide him off the takeoff.
                 self.walk_to(*takeoff, radius=25, timeout=min(2.0, max(0.0, deadline - time.monotonic())),
                              until=blocked, sidestep=False)
