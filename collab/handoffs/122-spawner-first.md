@@ -25,3 +25,24 @@ May edit: `agent/policy/`, new tests in `tests/`, this handoff's Report. Must no
 - Paired replay of live080 against integration covered 24,374 decisions in 64 episodes. Only B_Combat02 at depth 18 changed, with 916 of 1,800 decisions in episode 63 and 195 of 780 in episode 64. Across the other 62 episodes, 0 of 21,794 decisions changed.
 - Targeted pytest for the heuristic, navigator, Unstick, combat approach, narrow bank and spawner tests returned 430 passed and 2 skipped. Pyflakes on `agent scripts` and `git diff --check` passed. Commands used `nice -n 19 /opt/miniconda3/bin/conda run -n hades python -m pytest -q` with the selected test paths and `python -m pyflakes agent scripts` through the same environment. The recorded-geometry tests used `HADES_TEST_RUNTIME` to read the main checkout's runtime grid.
 - No live validation. The static simulation checks route and swing selection. The recorded-frame replay compares policy decisions and feeds the same recorded applied movement and buttons to both policies.
+
+### Round 2
+
+- Merged integration through handoff 121. The policy can swing at a nearby visible summon with a wind-up or recent release while keeping the spawner as its route target. A swing shares the planned movement when the headings agree. Otherwise, it takes one stationary decision. Existing dodge and hazard checks take precedence, and defensive swings are spaced by at least 12 decisions during pursuit. The 8-decision variant gave 50 attacks in the recorded close-range replay but needed 1,490 decisions to cross from 71200 with the repeated bite cue. The 12-decision variant gave 38 attacks and crossed in 1,066 decisions under the same cue. Summon damage does not advance the crossing timer.
+- Release a spawner when its approach reports no route after ordinary and escalated search allowances are spent, or after 640 decisions without progress. New ground along the route or a new best approach distance can extend the attempt. At 72400, repeated approaches over the same ground reported 105 units of progress every few decisions while the best distance stayed flat. The new timeout discards this repeated credit. Each released target has a 48-decision cooldown. Another visible spawner may be selected, or normal targeting resumes.
+- Open-loop live080 replay covered frames 65820–78940 inclusive, with 2,436 exact frame matches between the action records and B_Combat02 observations. The 497 decisions with a SwarmerElite within 200 units gave 89 attacks, 42 dashes and 0 casts on integration with 121, 2 attacks, 42 dashes and 0 casts on round 1, and 38 attacks, 42 dashes and 0 casts on round 2. This exact-frame join produced a smaller sample than the review's 534. Both policies received the same recorded applied inputs. Round 2 changed 51 decisions versus round 1 across the full window, 29 in episode 63 and 22 in episode 64.
+- Closed-loop results below stop at the first aimed, unobstructed sword swing within range of the spawner, or at 1,800 decisions. Parentheses give all attacks through that point, including the spawner swing. Enemies were frozen at recorded positions. The repeated bite variant added a synthetic nearby Swarmer with a fresh bite-release cue at each decision. There was no damage or enemy response simulation. There were zero dashes and zero wet landings in these eight comparisons.
+
+| Frame and added bite cue | Integration with 121 | Round 1 | Round 2 |
+| --- | --- | --- | --- |
+| 71200 without | 607 (1) | 599 (1) | 599 (1) |
+| 72400 without | Timed out (360) | Timed out (0) | Timed out (26) |
+| 74800 without | 424 (1) | 342 (1) | 342 (1) |
+| 78000 without | Timed out (0) | Timed out (0) | Timed out (0) |
+| 71200 with | Timed out (360) | 599 (1) | 1,066 (90) |
+| 72400 with | Timed out (360) | Timed out (0) | Timed out (159) |
+| 74800 with | Timed out (360) | 342 (1) | 454 (39) |
+| 78000 with | Timed out (360) | Timed out (0) | Timed out (159) |
+
+- Round 2 deferred the spawner twice from each of 72400 and 78000, with and without the added bite cue. It still failed to cross from those poses within 1,800 decisions. At 72400 without the added cue, the closest distance improved from 913 to 724 units versus round 1. The frozen poses compare behaviour only and cannot establish survival or clear rates. The game was left alone.
+- Tests cover the bite response and route resumption, cooldown after search exhaustion, a second spawner, repeated progress at the same pose, and same-bank combat. Targeted pytest for the heuristic, navigator, Unstick, combat approach, narrow bank, still-stall and spawner tests returned 452 passed and 2 skipped. Pyflakes on `agent scripts` and `git diff --check` passed. Python checks ran through `nice -n 19 /opt/miniconda3/bin/conda run -n hades`.

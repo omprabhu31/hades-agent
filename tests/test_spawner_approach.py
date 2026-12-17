@@ -10,7 +10,7 @@ from agent.env import navigation
 from agent.env.actions import ATTACK, CAST, DASH, aim_sector
 from agent.env.combat import bank_pulse_reach
 from agent.macro import planner
-from agent.policy import HeuristicPolicy, UnstickPolicy
+from agent.policy import HeuristicPolicy, UnstickPolicy, heuristic
 
 
 @pytest.fixture
@@ -96,3 +96,85 @@ def test_summon_damage_does_not_reset_spawner_progress(bank):
     obs["enemies"][0]["armorFrac"] = 0.5
     policy.act(obs)
     assert policy._island_stuck_decisions == 0
+
+
+def test_biting_summon_gets_one_swing_then_the_route_resumes(bank):
+    obs, _ = bank
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.configure_bank_pulses(bank_pulse_reach(1))
+    policy.act(obs)
+    pursuit = policy._spawner_pursuit
+    assert pursuit is not None
+    hero = obs["hero"]
+    summon = obs["enemies"][1]
+    summon.update(x=hero["x"] + 100, y=hero["y"], firedAgo=0.2)
+    _, button, aim = policy.act(obs)
+    assert (button, aim) == (ATTACK, 0)
+    assert policy._spawner_pursuit == pursuit
+
+    summon["hpFrac"] = 0.5
+    before = policy._island_stuck_decisions
+    move, button, _ = policy.act(obs)
+    assert button != ATTACK and move
+    assert policy._spawner_pursuit == pursuit
+    assert policy._island_stuck_decisions > before
+
+
+@pytest.mark.parametrize("second_spawner", [False, True])
+def test_exhausted_spawner_is_deferred(bank, monkeypatch, second_spawner):
+    obs, _ = bank
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    key = policy._spawner_pursuit
+    assert key is not None
+    if second_spawner:
+        obs["enemies"].append(dict(obs["enemies"][0], id=9, x=3720))
+
+    approach = policy._combat_approach
+    approach.no_route = True
+    assert policy._following_approach
+    monkeypatch.setattr(approach, "island_searches_spent", lambda enemy_key: enemy_key == key[1:])
+    policy.act(obs)
+    until = policy._spawner_deferred[key]
+    assert until - policy._decision_index == heuristic._SPAWNER_RETRY_DECISIONS
+    if second_spawner:
+        assert policy._spawner_pursuit[1] == 9
+        obs["enemies"].pop()
+    else:
+        assert policy._spawner_pursuit is None
+
+    while policy._decision_index < until - 1:
+        policy.act(obs)
+        assert policy._spawner_pursuit is None
+    policy.act(obs)
+    assert policy._spawner_pursuit == key
+
+
+def test_gives_up_after_a_bounded_stall_even_with_search_left(bank, monkeypatch):
+    obs, _ = bank
+    policy = HeuristicPolicy(infer_stalls=False)
+    monkeypatch.setattr(heuristic, "_SPAWNER_STALL_DECISIONS", 3)
+    # Simulate replans that report progress along a leg at the same pose.
+    monkeypatch.setattr(policy._combat_approach, "route_progress",
+                        lambda position, enemy=None: navigation.COMBAT_GUARD_STEP if enemy else None)
+    for _ in range(3):
+        policy.act(obs)
+        assert policy._spawner_pursuit is not None
+    policy.act(obs)
+    assert policy._spawner_pursuit is None
+    assert policy._spawner_deferred
+
+
+def test_same_bank_spawner_does_not_change_normal_combat(bank, monkeypatch):
+    obs, view = bank
+    hero = obs["hero"]
+    spawner, summon = obs["enemies"][:2]
+    spawner.update(x=hero["x"] + 180, y=hero["y"])
+    summon.update(x=hero["x"], y=hero["y"] + 100, firedAgo=0.2)
+    assert not view.intervals((hero["x"], hero["y"]), (spawner["x"], spawner["y"]))
+    policy = HeuristicPolicy(infer_stalls=False)
+    actual = [tuple(policy.act(obs)) for _ in range(12)]
+    assert policy._spawner_pursuit is None
+    monkeypatch.setattr(heuristic, "_ISLAND_SPAWNERS", set())
+    normal = HeuristicPolicy(infer_stalls=False)
+    assert actual == [tuple(normal.act(obs)) for _ in range(12)]
