@@ -78,3 +78,86 @@ def test_story_approach_recovers_from_visit_two_fence(monkeypatch, story_replay,
     assert walks[stalled + 2][0] == walks[stalled + 1][2]
     assert screens == ["Dialog"]
     assert clock <= 12
+
+
+@pytest.fixture
+def ledge_macro(monkeypatch):
+    """B_Story01 with the recorded hop: a dash from the takeoff lands across
+    the wall, and no walk crosses it."""
+    grid = planner.load("B_Story01")
+    if grid is None:
+        pytest.skip("requires the local B_Story01 geometry")
+    macro = driver.Macro.__new__(driver.Macro)
+    state = {"xy": (9619.0, 11223.0), "dashes": [], "screens": [], "miss": 0, "room": "B_Story01"}
+    clock = [0.0]
+
+    class Control:
+        movement = None
+
+        def apply(self, action):
+            self.movement = action.movement
+
+        def tap(self, button, hold_s=0.08):
+            assert button == "dash"
+            state["dashes"].append((state["xy"], self.movement))
+            if state["miss"]:
+                state["miss"] -= 1
+                return
+            outside, kitchen, _ = driver.STORY_LEDGES["B_Story01"]
+            for start, end, heading in ((outside, kitchen, "up_left"), (kitchen, outside, "down_right")):
+                if math.dist(state["xy"], start) <= 25 and self.movement == heading:
+                    state["xy"] = end
+                    break
+
+    def walk(x, y, *args, **kwargs):
+        if driver.in_kitchen(x, y) == driver.in_kitchen(*state["xy"]):
+            state["xy"] = (x, y)
+            return True
+        return False
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    macro.c = Control()
+    macro.obs = lambda: {"room": {"name": state["room"], "depth": 18}, "screens": state["screens"],
+                         "hero": {"x": state["xy"][0], "y": state["xy"][1]},
+                         "doors": [{"id": 522112, "x": 7151.5, "y": 9699.9, "lit": True}]}
+    macro._ensure_safe = lambda: None
+    macro.walk_to = walk
+    macro._walk_geometry = walk
+    monkeypatch.setattr(driver, "_wait", sleep)
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    return macro, state
+
+
+EURYDICE = (8488.4, 9395.1)
+KITCHEN_EXIT = (7151.5, 9699.9)
+
+
+def test_the_hero_dashes_into_the_kitchen_and_back_out(ledge_macro):
+    macro, state = ledge_macro
+    assert macro.cross_story_ledge(*EURYDICE)
+    assert driver.in_kitchen(*state["xy"])
+    assert macro.cross_story_ledge(*EURYDICE)  # already there: no second dash
+    assert len(state["dashes"]) == 1
+    assert macro.cross_story_ledge(*KITCHEN_EXIT)
+    assert not driver.in_kitchen(*state["xy"])
+    assert [heading for _, heading in state["dashes"]] == ["up_left", "down_right"]
+
+
+def test_a_missed_hop_is_retried_a_few_times_only(ledge_macro):
+    macro, state = ledge_macro
+    state["miss"] = 2
+    assert macro.cross_story_ledge(*EURYDICE)
+    state.update(miss=99, dashes=[])
+    assert not macro.cross_story_ledge(*KITCHEN_EXIT)
+    assert len(state["dashes"]) == driver.STORY_LEDGE_TRIES
+
+
+def test_no_hop_with_a_screen_open_or_in_another_room(ledge_macro):
+    macro, state = ledge_macro
+    state["screens"] = ["Dialog"]
+    assert not macro.cross_story_ledge(*EURYDICE)
+    state.update(screens=[], room="A_Story01")
+    assert macro.cross_story_ledge(*EURYDICE)
+    assert state["dashes"] == []
