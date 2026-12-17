@@ -563,8 +563,9 @@ function Sections.doors(obs, info, run)
       local d = { id = id, x = round1(dx), y = round1(dy), lit = door.ReadyToUse == true }
       if d.lit and door.Room ~= nil then
         local room = door.Room
+        local hiddenReward = HasHeroTraitValue ~= nil and HasHeroTraitValue("HiddenRoomReward")
         if room.NextRoomSet ~= nil then d.reward = "BiomeExit"
-        elseif HasHeroTraitValue ~= nil and HasHeroTraitValue("HiddenRoomReward") then d.reward = "Hidden"
+        elseif hiddenReward then d.reward = "Hidden"
         elseif room.ChosenRewardType == nil then d.reward = "Story"
         else
           d.reward = room.ChosenRewardType
@@ -573,9 +574,12 @@ function Sections.doors(obs, info, run)
           local enc = room.Encounter or {}
           if room.ChosenRewardType == "Devotion" then d.gods = { enc.LootAName, enc.LootBName } end
         end
-        -- The small icon beside the reward, e.g. a mini-boss skull. Same order and
-        -- condition as CreateDoorPreviewIcon (RoomPresentation.lua:1651, 1677).
-        if HasHeroTraitValue == nil or not HasHeroTraitValue("HiddenRoomReward") then
+        -- The small icon beside the reward, e.g. a mini-boss skull: same order as
+        -- CreateDoorPreviewIcon (RoomPresentation.lua:1677), which adds its icon
+        -- last. The game clears AdditionalIcons on a reroll and on leaving, and
+        -- never fills it for a hidden preview, so a live icon means it is drawn.
+        local icons = door.AdditionalIcons or {}
+        if not hiddenReward and liveId(icons[#icons]) then
           d.mark = (room.RewardOverrides or {}).RewardPreviewIcon or (room.Encounter or {}).RewardPreviewIcon
             or room.RewardPreviewIcon
         end
