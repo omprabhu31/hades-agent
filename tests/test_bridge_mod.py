@@ -2501,3 +2501,74 @@ def test_damage_totals_clamp_overkill_and_survive_ledger_expiry_and_loading(lua)
     run_one_tick(lua)
     _, info = lua.eval("AgentBridge.Snapshot()")
     assert info.heroDamageTotal == pytest.approx(39.2)
+
+
+def test_contractor_exports_only_visible_work_orders_and_controls():
+    rt = lupa52.LuaRuntime(unpack_returned_tuples=True)
+    rt.execute(STUBS + """
+        function GetMapName() return "DeathArea" end
+        function GetIdsByType() return {} end
+        function HasResource(currency, cost)
+          assert(currency == "Gems")
+          return cost <= 10
+        end
+        function GhostAdminUpdateVisibility(screen) screen.Rendered = true end
+
+        MapState = { ActiveObstacles = {
+          [70] = { OnUsedFunctionName = "UseGhostAdmin" },
+        }}
+        for id = 70, 84 do locs[id] = { X = id, Y = 40 } end
+        ScreenAnchors = { UsePrompts = { [70] = 71 } }
+        ActiveScreens = {}
+        GameState = { Resources = { Gems = 10 }, CosmeticsAdded = { HiddenJob = true } }
+        function order(id, name, cost, offered)
+          local row = { Id = id, TitleId = id + 1, DisplayName = name,
+                        Data = { Name = name, ResourceName = "Gems", ResourceCost = cost } }
+          if offered then row.OnPressedFunctionName = "HandleGhostAdminPurchase" end
+          return row
+        end
+        catalog = {
+          KeepOpen = true, ActiveCategory = "Critical", ItemsPerPage = 2, NumItems = 3, ScrollOffset = 0,
+          Components = {
+            CloseButton = { Id = 72 }, ScrollUp = { Id = 73 }, ScrollDown = { Id = 74 },
+            CategoryCritical = { Id = 75 },
+            PurchaseButton1 = order(76, "QuestLog", 20, true),
+            PurchaseButton2 = order(78, "PostBossGiftRack", 10, true),
+            PurchaseButton3 = order(80, "TartarusReprieve", 0, false),
+          },
+        }
+    """)
+    rt.execute(MOD.read_text())
+    rt.execute("""
+        local o = AgentBridge.Snapshot()
+        assert(o.house.contractor.id == 70 and o.house.contractor.promptTarget)
+        ScreenAnchors.UsePrompts[99] = 82
+        assert(not AgentBridge.Snapshot().house.contractor.promptTarget)
+        MapState.ActiveObstacles[70] = nil
+        assert(AgentBridge.Snapshot().house.contractor == nil)
+
+        GhostAdminUpdateVisibility(catalog)
+        assert(catalog.Rendered)
+        assert(AgentBridge.Snapshot().contractor == nil)
+        ActiveScreens.GhostAdmin = true
+        o = AgentBridge.Snapshot()
+        local menu = o.contractor
+        assert(o.errors == nil and menu.workOrders and menu.down.id == 74 and menu.up == nil)
+        assert(menu.gems == nil and #menu.rows == 2)
+        assert(menu.rows[1].cost == 20 and not menu.rows[1].affordable)
+        assert(menu.rows[2].name == "PostBossGiftRack" and menu.rows[2].affordable)
+
+        catalog.ScrollOffset = 2
+        GhostAdminUpdateVisibility(catalog)
+        menu = AgentBridge.Snapshot().contractor
+        assert(#menu.rows == 1 and menu.rows[1].purchased and menu.rows[1].cost == nil)
+        assert(menu.up.id == 73 and menu.down == nil)
+
+        catalog.ActiveCategory = "CosmeticMainHall"
+        GhostAdminUpdateVisibility(catalog)
+        menu = AgentBridge.Snapshot().contractor
+        assert(not menu.workOrders and menu.workOrdersTab.id == 75 and #menu.rows == 0)
+
+        ActiveScreens.Dialog = true
+        assert(AgentBridge.Snapshot().contractor == nil)
+    """)

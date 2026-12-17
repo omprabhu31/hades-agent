@@ -1,0 +1,128 @@
+from types import SimpleNamespace
+
+import pytest
+
+from agent.input.controller import InputStopped
+from agent.macro import contractor
+from scripts.run_agent import ObservationStalled
+
+
+def order(name, cost, *, row_id=1, **status):
+    return {"name": name, "cost": cost, "currency": "Gems", "affordable": True,
+            "id": row_id, "x": row_id, "y": 345} | status
+
+
+def hall(*screens, **fields):
+    return {"house": {"map": "DeathArea"}, "screens": list(screens), **fields}
+
+
+def menu(rows, close_id=90, **controls):
+    return hall("GhostAdmin", contractor={
+        "rows": rows, "close": {"id": close_id, "x": 960, "y": 980},
+        "workOrders": True, **controls,
+    })
+
+
+class House:
+    def __init__(self, first, responses=()):
+        self.frame = first
+        self.responses = iter(responses)
+        self.clicks = []
+        self.interactions = 0
+        self.c = SimpleNamespace(ensure_safe=lambda: None)
+        self._guard_observations = lambda: None
+
+    def policy_obs(self):
+        return self.frame
+
+    def click_ui(self, x, y):
+        self.clicks.append((x, y))
+        self.frame = next(self.responses)
+
+    def interact(self):
+        self.interactions += 1
+        self.frame = next(self.responses)
+
+
+def test_selects_run_relevant_affordable_gem_work_in_priority_order():
+    free = order("TartarusReprieve", 0)
+    rack = order("PostBossGiftRack", 10)
+    assert contractor.choose_work_order({"rows": [rack, order("HadesEMFight", 100), free]}) == free
+    assert contractor.choose_work_order({"rows": [
+        order("HadesEMFight", 100),
+        order("TartarusReprieve", 0, purchased=True),
+        order("PostBossGiftRack", 10, affordable=False),
+        order("QuestLog", 20, currency="SuperGems"),
+        # Locked work (e.g. Elysium before C_Intro) has no row.
+    ]}) is None
+
+
+def test_confirms_from_purchased_row_on_refreshed_page_before_buying_again():
+    free = order("TartarusReprieve", 0)
+    rack = order("PostBossGiftRack", 10, row_id=2)
+    purchased = order("TartarusReprieve", None, row_id=3, purchased=True)
+    rack_purchased = order("PostBossGiftRack", None, row_id=4, purchased=True)
+    down, up = {"x": 500, "y": 850}, {"x": 500, "y": 275}
+    house = House(menu([free]), [
+        menu([rack], close_id=91, down=down),
+        menu([purchased], close_id=91, up=up),
+        menu([rack], close_id=91, down=down),
+        menu([purchased, rack_purchased], close_id=92),
+        hall(),
+    ])
+    result = contractor.buy_work_orders(house, house)
+    assert result == {"status": "no_affordable_order", "purchases": [
+        {"name": "TartarusReprieve", "cost": 0, "currency": "Gems"},
+        {"name": "PostBossGiftRack", "cost": 10, "currency": "Gems"},
+    ]}
+    assert house.clicks == [(1, 345), (500, 850), (500, 275), (2, 345), (960, 980)]
+
+
+def test_purchase_refusal_does_not_repeat_click_or_count_spend(monkeypatch):
+    monkeypatch.setattr(contractor, "_REFRESH_TIMEOUT", 0)
+    original = menu([order("QuestLog", 20)])
+    house = House(original, [original, hall()])
+    assert contractor.buy_work_orders(house, house) == {"status": "purchase_unconfirmed", "purchases": []}
+    assert house.clicks == [(1, 345), (960, 980)]
+
+
+@pytest.mark.parametrize("error", [InputStopped("STOP"), ObservationStalled(10, 2.0)])
+def test_safety_failure_in_purchase_wait_emits_no_more_input(error):
+    original = menu([order("QuestLog", 20)])
+    house = House(original, [original])
+
+    def interrupt():
+        if house.clicks:
+            raise error
+
+    if isinstance(error, ObservationStalled):
+        house._guard_observations = interrupt
+    else:
+        house.c.ensure_safe = interrupt
+    with pytest.raises(type(error)):
+        contractor.buy_work_orders(house, house)
+    assert house.clicks == [(1, 345)]
+
+
+def test_unexpected_overlay_during_purchase_leaves_it_to_runner():
+    house = House(menu([order("QuestLog", 20)]), [hall("GhostAdmin", "Dialog")])
+    assert contractor.buy_work_orders(house, house) == {"status": "purchase_unconfirmed", "purchases": []}
+    assert house.clicks == [(1, 345)]
+
+
+def test_unreachable_desk_never_presses_interact():
+    initial = hall()
+    initial["house"]["contractor"] = {"id": 88, "x": 500, "y": 200, "promptTarget": False}
+    house = House(initial)
+    house.walk_to = lambda *args, **kwargs: False
+    assert contractor.buy_work_orders(house, house) == {"status": "prompt_unavailable", "purchases": []}
+    assert house.interactions == 0
+
+
+def test_sole_desk_prompt_opens_menu():
+    initial = hall()
+    initial["house"]["contractor"] = {"id": 88, "x": 500, "y": 200, "promptTarget": True}
+    house = House(initial, [menu([order("QuestLog", 20, affordable=False)]), hall()])
+    assert contractor.buy_work_orders(house, house) == {"status": "no_affordable_order", "purchases": []}
+    assert house.interactions == 1
+    assert house.clicks == [(960, 980)]

@@ -245,6 +245,7 @@ def test_a_shop_screen_is_closed_not_interacted_with():
     assert overlay_response(["Store"]) == "close"
     assert overlay_response(["SellTraitMenu"]) == "close"
     assert overlay_response(["Market"]) == "close"
+    assert overlay_response(["AwardMenu"]) == "close"
     assert overlay_response(["Dialog", "SellTraitMenu"]) == "dialog"
     assert overlay_response(["Dialog"]) == "dialog"
     assert overlay_response(["Dialog", "Store"]) == "dialog"

@@ -925,6 +925,77 @@ local function houseObject(id)
   if x ~= nil and y ~= nil then return { id = id, x = round1(x), y = round1(y) } end
 end
 
+-- GhostAdmin keeps its screen local (GhostAdminScreen.lua:308-426).
+-- Remember the screen passed to the native page renderer; never alter it.
+local contractorScreen
+local updateContractorVisibility = GhostAdminUpdateVisibility
+if type(updateContractorVisibility) == "function" then
+  GhostAdminUpdateVisibility = function(screen, ...)
+    updateContractorVisibility(screen, ...)
+    contractorScreen = screen
+  end
+end
+
+function Sections.contractor(obs)
+  local house = obs.house
+  if not house or house.map ~= "DeathArea" or obs.screen == "PauseScreen" then return end
+  if #obs.screens == 0 then
+    -- SetupObstacle registers the desk only when active (RunManager.lua:2439-2454,
+    -- DeathLoopData.lua:2524-2548). Interact only on its sole drawn use prompt.
+    local prompts = ScreenAnchors and ScreenAnchors.UsePrompts or {}
+    for id, obstacle in pairs(MapState and MapState.ActiveObstacles or {}) do
+      if obstacle.OnUsedFunctionName == "UseGhostAdmin" and not obstacle.IsInvisible and liveId(id) then
+        local row = houseObject(id)
+        if row then
+          row.promptTarget = liveId(prompts[id]) and next(prompts) == id and next(prompts, id) == nil
+          house.contractor = row
+          break
+        end
+      end
+    end
+    return
+  end
+
+  local screen = contractorScreen
+  if #obs.screens ~= 1 or obs.screens[1] ~= "GhostAdmin" or not (screen and screen.KeepOpen) then return end
+  local comps = screen.Components
+  local function button(key)
+    local component = comps[key]
+    return component and liveId(component.Id) and houseObject(component.Id) or nil
+  end
+  local close = button("CloseButton")
+  if not close then return end
+  local menu = { close = close, rows = {}, workOrders = screen.ActiveCategory == "Critical" }
+  if not menu.workOrders then
+    menu.workOrdersTab = button("CategoryCritical")
+  else
+    local offset = screen.ScrollOffset
+    local lastVisible = math.min(offset + screen.ItemsPerPage, screen.NumItems)
+    if offset > 0 then menu.up = button("ScrollUp") end
+    if lastVisible < screen.NumItems then menu.down = button("ScrollDown") end
+    -- Native page boundaries and arrows (GhostAdminScreen.lua:718-783).
+    -- Only live buttons with live title text contribute, in display order.
+    for index = offset + 1, lastVisible do
+      local item = comps["PurchaseButton" .. index]
+      local row = button("PurchaseButton" .. index)
+      if row and item.Data and liveId(item.TitleId) then
+        local purchasable = item.OnPressedFunctionName == "HandleGhostAdminPurchase" and not item.Free
+        row.name = item.DisplayName
+        -- Work orders have no removal action; their disabled rows say Purchased
+        -- (GhostAdminScreen.lua:193-267). Offer cost and colour: lines 102-139.
+        row.purchased = item.OnPressedFunctionName == nil
+        if purchasable then
+          row.currency = item.Data.ResourceName
+          row.cost = item.Data.ResourceCost
+          row.affordable = HasResource(row.currency, row.cost)
+        end
+        menu.rows[#menu.rows + 1] = row
+      end
+    end
+  end
+  obs.contractor = menu
+end
+
 local function giftPrompt(unit)
   local label = houseUseLabels[unit]
   if label == nil or label.amount == nil or label.gift == nil then return nil end
@@ -1056,7 +1127,7 @@ function Sections.runCharacters(obs, info, run)
 end
 
 local SectionOrder = { "hero", "room", "units", "interactables", "doors", "pickups", "screens", "house", "mirror", "houseGifts",
-                       "runCharacters" }
+                       "contractor", "runCharacters" }
 
 -- Builds the observation. Everything in obs is on screen for a human;
 -- hidden values go in info (reward and logging only, AGENTS.md rule 5).
