@@ -57,3 +57,10 @@ Recorded movement fed back, Asphodel moves without a dash. live080 to frame 7500
 - Its simulation with motion error: 0 lava entries at normal decision timing for old and new; with 10% slow decisions (about 50 times the live rate) 1 for old and 8 for new. So slow decisions are the remaining risk.
 - Its finding that the input-time recheck had no working test is fixed: the test now fails with the recheck disabled.
 - Open: release the key when a decision overruns; count 122's limits in game time.
+
+### Grok review of 2b63d86: request changes, taken
+- Finding: a held step stays down through the next decision, so a slow one carries the hero past the 105 units that were checked. The Claude reviewer measured the same thing (3 of 1,331 steps, up to 192 units) and called it acceptable; the disagreement is settled by removing the cause.
+- Tried first: 160 or 200 dry units ahead. Safer, but it lost the crossing from 74800 and made several others slower, so it was dropped.
+- Now an island walk is a timed press: the key goes up after 0.1 s of game time whatever the next decision takes. `timed_pulse_reach(0.1, 1)` is 98.7 units at the fastest walk, inside the 105-unit check. Unlike a bank pulse it does not wait for the hero to settle, so the next step can follow at once.
+- Cost: the key is up while the next decision is made (usually a few ms), so steps may be a little shorter than the 53 units simulated. To measure live.
+- `run_baseline.py` now passes the two flags this needs.

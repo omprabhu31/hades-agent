@@ -41,6 +41,16 @@ def bank_pulse_reach(speed: float) -> float:
     return timed_pulse_reach(bank_pulse_seconds(speed), speed)
 
 
+# A full walking step on an island route. The release is timed, so a slow
+# decision cannot carry the hero past COMBAT_GUARD_STEP towards lava (Grok
+# review of 2b63d86): timed_pulse_reach(0.1, 1) is under 99 units.
+_ISLAND_WALK_GAME_SECONDS = 0.1
+
+
+def island_walk_seconds(speed: float | None) -> float:
+    return max(MIN_PRESS_S, _ISLAND_WALK_GAME_SECONDS / max(1.0, speed or 1.0))  # None: left as it is
+
+
 _FRAME_SECONDS = 0.05  # game time, mod/AgentBridge.lua's observation interval
 # LastStand slows the game clock, so game-time observations can be about 2.6 s apart at 1x (live070).
 DEATH_DEFIANCE_GRACE_S = 3.5
@@ -497,6 +507,13 @@ class HadesCombatEnv(gym.Env):
             self.controller.release_all()
             self._mark_bank_release()
 
+    def _apply_island_walk(self, action: Action) -> None:
+        try:
+            self.controller.apply(action)
+            wait(island_walk_seconds(self.config.game_speed), sleep=time.sleep)
+        finally:
+            self.controller.release_all()
+
     def _await_bank_pose(self, before: _Snapshot) -> _Snapshot | None:
         released, previous = self._bank_release
         ready_at = released + SETTLE_LATENCY
@@ -712,7 +729,13 @@ class HadesCombatEnv(gym.Env):
                 guarded_spawn_wait=self.guarded_spawn_wait, spawn_wait_ranged_clear=self.spawn_wait_ranged_clear)
             decoded = (Action(movement=MOVEMENTS[int(applied[0])]) if bank_guard is not None
                        else decode_action(applied, self.window_size))
-            pulse = self._apply_bank_pulse if bank_guard is not None and applied[0] else None
+            pulse = None
+            if applied[0]:
+                if bank_guard is not None:
+                    pulse = self._apply_bank_pulse
+                elif (self.approach_pulse and self.navigation_paused and applied[1] == IDLE
+                      and ((visible.get("room") or {}).get("name") or "").startswith("B_")):
+                    pulse = self._apply_island_walk
             if self.input_watchdog is not None:
                 self.input_watchdog.send(decoded, after.message, pulse=pulse)
             elif pulse is not None:
@@ -722,7 +745,7 @@ class HadesCombatEnv(gym.Env):
             applied_action = [int(value) for value in applied]
             self._encoder.record_action(applied)
 
-            if pulse is not None:
+            if pulse is not None and bank_guard is not None:
                 after = self._await_bank_pose(before)
             else:
                 # Count from the end of apply so pre-action frames cannot
@@ -734,7 +757,7 @@ class HadesCombatEnv(gym.Env):
                     lambda snapshot: _outcome(before, snapshot) is not None or (
                         snapshot.frame >= target_frame and ready(snapshot)
                     ),
-                    time.monotonic() + self.config.step_timeout, held=bank_guard is None,
+                    time.monotonic() + self.config.step_timeout, held=bank_guard is None and pulse is None,
                     encounter_end=True,
                 )
             outcome = None if after is None else _outcome(before, after)
