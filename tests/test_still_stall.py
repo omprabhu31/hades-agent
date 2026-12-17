@@ -344,3 +344,30 @@ def test_route_reset_keeps_the_trap_exit_and_the_gap_dash():
     assert navigator._exit_state["plate"] == (1, 2)
     assert navigator._next_gap_dash == 40
     assert navigator._lava_alignment is alignment
+
+
+@pytest.mark.parametrize(("boss", "pattern"), [
+    ("Harpy3", "_tisiphone_lunge"),
+    ("Harpy2", "_alecto_release"),
+])
+def test_released_boss_pattern_pauses_still_recovery(boss, pattern):
+    obs = _scene()
+    number = boss[-1]
+    obs["room"]["name"] = f"A_Boss0{number}"
+    enemy = obs["enemies"][0]
+    enemy.update(name=boss, boss=True, angle=0)
+    policy = HeuristicPolicy()
+    _advance(policy, obs, 20)
+    policy._stuck_since -= _STUCK_RECOVERY_SECONDS
+    enemy["windup"] = {"name": f"Fury{number}LungeCharge", "ago": 0.7}
+    _advance(policy, obs, 1)
+    assert getattr(policy, pattern) is not None
+    del enemy["windup"]
+
+    _advance(policy, obs, 1)
+    assert getattr(policy, pattern) is not None
+    assert not policy.stuck_recovery
+
+    _advance(policy, obs, 100)
+    assert getattr(policy, pattern) is None
+    assert policy.stuck_recovery
