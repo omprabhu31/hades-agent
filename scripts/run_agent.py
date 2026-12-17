@@ -155,6 +155,7 @@ def policy_episode(policy, *, prepare_geometry=None):
                 # re-route it (review). The heuristic hears what was applied.
                 env.approach_pulse = bool(getattr(policy, "approach_pulse", False))
                 env.short_bank_pulse = bool(getattr(policy, "short_bank_pulse", False))
+                env.bank_guard_limit = getattr(policy, "bank_pulse_guard", None)
                 env.navigation_paused = bool(getattr(policy, "reflex_movement", False))
                 env.guarded_spawn_wait = bool(getattr(policy, "guarded_spawn_wait", False))
                 env.spawn_wait_ranged_clear = getattr(policy, "spawn_wait_ranged_clear", None)
@@ -182,6 +183,7 @@ def policy_episode(policy, *, prepare_geometry=None):
             # must not steer the next learned episode's navigation (review 055).
             env.approach_pulse = False
             env.short_bank_pulse = False
+            env.bank_guard_limit = None
             env.navigation_paused = False
             env.guarded_spawn_wait = False
             env.spawn_wait_ranged_clear = None

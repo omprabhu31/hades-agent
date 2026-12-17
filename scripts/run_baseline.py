@@ -72,6 +72,7 @@ def run_episode(bridge: GameBridge, config: CombatConfig, policy: HeuristicPolic
                 require_training_slot(slot)
                 action = policy.act(info["raw_obs"])
                 env.short_bank_pulse = policy.short_bank_pulse
+                env.bank_guard_limit = getattr(policy, "bank_pulse_guard", None)
                 _, reward, terminated, truncated, info = env.step(action)
                 total_reward += reward
                 steps += 1

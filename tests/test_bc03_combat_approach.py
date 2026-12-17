@@ -620,7 +620,7 @@ def test_recorded_bc03_replay_bounds_search_holds_and_idle(monkeypatch, timed_pu
         action = policy.act(obs)
         sent = navigator.adjust(action, obs, frame=frame, paused=policy.reflex_movement,
                                 approach_pulse=policy.approach_pulse,
-                                bank_guard=guard if policy.short_bank_pulse else None)
+                                bank_guard=policy.bank_pulse_guard if policy.short_bank_pulse else None)
         move, button, _ = map(int, sent)
         policy.note_applied_movement(move)
         if action[1] != button:

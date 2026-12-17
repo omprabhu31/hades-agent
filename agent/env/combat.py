@@ -463,6 +463,7 @@ class HadesCombatEnv(gym.Env):
         self._navigator = Navigator() if self.config.navigate else None
         self.approach_pulse = False
         self.short_bank_pulse = False
+        self.bank_guard_limit = None  # the policy's own, possibly narrower, pulse check
         self.navigation_paused = False  # set by the caller while a reflex steers
         self.guarded_spawn_wait = False
         self.spawn_wait_ranged_clear = None
@@ -677,6 +678,8 @@ class HadesCombatEnv(gym.Env):
 
         bank_guard = self.bank_pulse_guard if self.short_bank_pulse and action[1] == IDLE else None
         if bank_guard is not None:
+            if self.bank_guard_limit is not None:
+                bank_guard = min(bank_guard, self.bank_guard_limit)
             if self._bank_release is None:
                 if self.input_watchdog is None:
                     self.controller.release_all()

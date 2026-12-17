@@ -113,6 +113,10 @@ class UnstickPolicy:
             configure(guard)
 
     @property
+    def bank_pulse_guard(self) -> float | None:
+        return getattr(self.base, "bank_pulse_guard", None)
+
+    @property
     def short_bank_pulse(self) -> bool:
         return bool(getattr(self.base, "short_bank_pulse", False))
 
