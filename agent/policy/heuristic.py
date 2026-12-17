@@ -671,6 +671,36 @@ class _RangedZone:
 
 
 @dataclass(frozen=True)
+class _FlyingBolt(_RangedZone):
+    """The stretch of lane a released bolt covers over the next decisions."""
+
+    def exit_clearance(self, start, end):
+        """Endpoint clearance, but none for a step back through the bolt.
+
+        A long step (slow decisions) can start ahead of the bolt and end in
+        the free space behind it, meeting it on the way (Grok, 118 review).
+        """
+        nx, ny = self.normals[0]
+        ax, ay = start[0] - self.origin[0], start[1] - self.origin[1]
+        bx, by = end[0] - self.origin[0], end[1] - self.origin[1]
+        tail = self.near - self.margin
+        along_start, along_end = ax * ny - ay * nx, bx * ny - by * nx
+        if along_end < tail <= along_start:
+            part = (along_start - tail) / (along_start - along_end)
+            side = ax * nx + ay * ny
+            if abs(side + part * (bx * nx + by * ny - side)) < self.margin:
+                return 0.0
+        return self.clearance(end, end)
+
+
+def _exit_clearance(zone, start, end):
+    """Clearance of a step that starts inside `zone`: its nominal endpoint."""
+    if isinstance(zone, _FlyingBolt):
+        return zone.exit_clearance(start, end)
+    return zone.clearance(end, end)
+
+
+@dataclass(frozen=True)
 class _WaveLane(_RangedZone):
     """The part of a released wave's corridor that its tail has yet to leave."""
 
@@ -3404,7 +3434,7 @@ class HeuristicPolicy:
                 threats.append(zone)
             else:
                 front = min(_BOLT_REACH, _BOLT_BARREL + (age + _BOLT_LATE_LOOKAHEAD) * _BOLT_SPEED)
-                threats.append(_RangedZone(zone.origin, zone.margin, zone.normals,
+                threats.append(_FlyingBolt(zone.origin, zone.margin, zone.normals,
                                            forward_reach=front, near=rear))
         self._witch_bolts = bolts
         self._cluster_launches, self._splitter_cues = clusters, splitters
@@ -3570,7 +3600,7 @@ class HeuristicPolicy:
             # Rank worst clearance first. From safety guard the whole walk;
             # when escaping, require progress at the nominal endpoint.
             gaps = (zone.clearance(position, guard_end) if gap >= 1 and guard_end is not None
-                    else zone.clearance(end, end) for zone, gap in zip(threats, initial))
+                    else _exit_clearance(zone, position, end) for zone, gap in zip(threats, initial))
             return tuple(sorted(min(1.0, gap) for gap in gaps))
 
         if self._spawn_walks is not None:
@@ -3583,7 +3613,8 @@ class HeuristicPolicy:
                     gap = zone.clearance(origin, origin)
                     # Check the full guard from safety. Inside a footprint,
                     # compare clearance at the start and nominal endpoint.
-                    if (zone.clearance(origin, guard_end) if gap >= 1 else zone.clearance(end, end)) < min(1.0, gap):
+                    if (zone.clearance(origin, guard_end) if gap >= 1
+                            else _exit_clearance(zone, origin, end)) < min(1.0, gap):
                         return False
                 return True
 

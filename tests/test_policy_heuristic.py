@@ -1868,7 +1868,7 @@ def test_elite_witch_escape_swings_at_faced_target():
     obs["enemies"][0].update(id=1, name="LightRangedElite", angle=180,
                              windup={"name": "EnemyWretchCasterAttackCharge", "ago": 0})
     move, button, _ = HeuristicPolicy().act(obs)
-    assert move in (3, 7)
+    assert move in (2, 3, 7, 8)  # out of the side of the lane
     assert button == ATTACK
 
 
@@ -2199,6 +2199,21 @@ def test_a_late_bolt_keeps_its_lane_when_the_caster_moves_or_dies(gone):
     (zone, _launch), = policy._witch_bolts
     assert zone.origin == (850, 200)  # where it was fired from
     assert tuple(action[:2]) in ((3, IDLE), (7, IDLE))
+
+
+def test_a_slow_decision_does_not_walk_through_the_bolt():
+    """At 0.3 s a decision one step covers 162 units, past the bolt's tail."""
+    obs = scene((750, 0))
+    witch = obs["enemies"][0]
+    witch.update(id=1, name="LightRangedElite", angle=180, firedAgo=0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    obs["elapsed_frames"] = 6
+    for tick in range(1, 5):
+        witch["firedAgo"] = 0.3 * tick
+        move = policy.act(obs)[0]
+        assert move != 1, tick  # straight at the witch
+    assert move in (2, 3, 7, 8)  # out of the side of the lane
 
 
 def test_space_behind_a_flying_bolt_is_free():
