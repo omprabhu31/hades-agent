@@ -178,7 +178,8 @@ def test_boon_menu_close_wait_pauses_without_picking_again(batch, monkeypatch):
     assert bridge.pause_times == [pytest.approx(clicked_at + 1.5, abs=0.21)]
     assert sum(event[0] == "mouse_down" for event in batch.backend.events) == 1
     assert len([item for item in batch.logs if item[0] == "boons"]) == 1
-    assert [row["event"] for name, row in batch.logs if name == "inputs"] == ["interrupted", "resumed"]
+    assert [row["event"] for name, row in batch.logs if name == "inputs"] == ["interrupted", "input_resync",
+                                                                              "resumed"]
     assert batch.walking["macro"]._last_pick is None
     assert batch.visits == [room["name"]]
 
