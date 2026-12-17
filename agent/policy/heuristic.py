@@ -564,6 +564,13 @@ _SPAWNER_RETRY_DECISIONS = 48
 # straight back to the same crossing.
 _SPAWNER_TIMEOUT_RETRY_DECISIONS = 150
 _SPAWNER_DEFENCE_INTERVAL = 12
+# A skull's lunge costs 3 HP. Dodging each one kept the hero from a spawner
+# 4 to 7 s away for four minutes (live082, B_Combat09), so a pursuit takes them.
+_SKULL_LUNGE = "EnemyWretchSwarmerAttackCharge"
+# The burn vignette lingers for about 1.4 s after one touch. On mapped ground
+# this far from where it started (or last cost HP) the escape is over; without
+# a limit it ran 500 units across the bank and back into the lava (live082).
+_UNMAPPED_LAVA_ESCAPE = 150.0
 
 
 def _point_segment_distance(p: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -1259,6 +1266,7 @@ class HeuristicPolicy:
         self._unmapped_lava_heading = None
         self._lava_bank_exit = False
         self._recent_lava_contact = None
+        self._burn_origin = None
         self._lava_vignette = False
         self._close_retreat = None
         self._spawn_heading = 0
@@ -1405,6 +1413,7 @@ class HeuristicPolicy:
         if room != self._frame_room:
             self._frame_room = room
             self._recent_lava_contact = None
+            self._burn_origin = None
             self._lava_vignette = False
             self._close_retreat = None
             self._spawn_heading_until = 0.0
@@ -2986,6 +2995,8 @@ class HeuristicPolicy:
                 continue  # Close or swing during the charge and save the dash for the visible release.
             if enemy.get("name") == "LightRangedElite" and name == _ELITE_WITCH_CHARGE:
                 continue  # the sustained volley reflex also covers the released shots
+            if name == _SKULL_LUNGE and self._spawner_pursuit is not None:
+                continue
             if (enemy.get("name") == "Harpy" and enemy.get("angle") is not None
                     and (name in _BEAM_CUES or name == _MEG_LUNGE_CUE)):
                 continue  # Meg's aimed lanes are scored with the other ranged threats.
@@ -4684,6 +4695,13 @@ class HeuristicPolicy:
         elif was_on_mapped_lava:
             self._lava_bank_exit = True
         unmapped_lava = mapped_lava and hero.get("lava") and not on_visible_lava and not self._lava_bank_exit
+        if not hero.get("lava"):
+            self._burn_origin = None
+        elif position is not None:
+            if self._burn_origin is None or self._damage_steps == self.config.recent_damage_steps:
+                self._burn_origin = position
+            if math.dist(position, self._burn_origin) >= _UNMAPPED_LAVA_ESCAPE:
+                unmapped_lava = False
         if not unmapped_lava:
             self._unmapped_lava_heading = None
 

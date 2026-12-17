@@ -2944,10 +2944,28 @@ def test_lava_vignette_on_mapped_dry_floor_sustains_escape(monkeypatch):
     assert tuple(nav.adjust(action, obs, paused=policy.reflex_movement)[:2]) == (1, DASH)
     # The emitter goes away after firing, but the visible contact cue lasts.
     obs["breakables"].pop()
-    obs["hero"]["x"] = 400
+    obs["hero"]["x"] = 200
     action = policy.act(obs)
-    assert policy.reflex_movement
+    assert policy.base._unmapped_lava_heading == 1
     assert tuple(nav.adjust(action, obs, paused=True)[:2]) == (1, IDLE)
+    # 300 units from the touch the hero stands on dry ground (live082).
+    obs["hero"]["x"] = 400
+    policy.act(obs)
+    assert policy.base._unmapped_lava_heading is None
+
+
+def test_a_new_burn_restarts_the_unmapped_lava_escape(monkeypatch):
+    obs = _asphodel_lava_scene(monkeypatch, scene((0, -675)), [(-300, 100, 65, 350)])
+    obs["enemies"][0].update(id=2, name="CrusherUnit")
+    policy = HeuristicPolicy()
+    obs["hero"].update(x=100, lava=True, hp=40)
+    policy.act(obs)
+    obs["hero"]["x"] = 400
+    policy.act(obs)
+    assert policy._unmapped_lava_heading is None
+    obs["hero"].update(x=420, hp=38)
+    policy.act(obs)
+    assert policy._unmapped_lava_heading is not None
 
 
 def test_crusher_retry_cycles_through_three_peers(monkeypatch):
