@@ -136,6 +136,13 @@ _ASPHODEL_CLUSTER_CLEARANCE = 465.0
 _CLUSTER_Y_SCALE = 0.58
 _WITCH_SPREAD = math.tan(math.radians(20))
 _WITCH_CHARGE_CLEARANCE = 105.0
+# Several elite Witches always have a charge drawn, so dodging each one leaves
+# no decision for closing in (live082, A_Combat10 and A_Combat20: 8 and 5
+# swings in 98 and 141 s, both lost to bolts of 4 or 5 HP). After this long
+# without a swing the hero takes the bolts, closes in and keeps the pressure
+# on for a moment after each swing.
+_WITCH_PRESS_AFTER = 1.5
+_WITCH_PRESS_HOLD = 1.0
 # EnemyProjectiles.sjson, LightRangedWeapon: vertices at lateral ±24.
 # Pad to a 55-unit full lane for the rounded pose and projectile proxy.
 _BOLT_HALF_WIDTH = 27.5
@@ -1309,6 +1316,9 @@ class HeuristicPolicy:
         self._joint_beams: dict[tuple, _TimedRangedZone] = {}
         self._witch_ages: dict[tuple, float] = {}
         self._witch_bolts: list[tuple[_RangedZone, float]] = []
+        self._witch_quiet_since: float | None = None  # last swing, or when the Witches came into view
+        self._witch_press_swing: float | None = None  # first swing of the current press
+        self._witch_pressing = False
         self._cluster_launches: dict[tuple, tuple[float, float]] = {}
         self._bomber_samples: dict[tuple, tuple] = {}
         self._bomber_ranges: dict[tuple, list[tuple[float, float]]] = {}
@@ -1399,6 +1409,8 @@ class HeuristicPolicy:
             self._witch_charges.clear()
             self._witch_ages.clear()
             self._witch_bolts.clear()
+            self._witch_quiet_since = self._witch_press_swing = None
+            self._witch_pressing = False
             self._lob_zones.clear()
             self._dive_charges.clear()
             self._death_lob_sources.clear()
@@ -3690,6 +3702,27 @@ class HeuristicPolicy:
                 return (p0[0] + frac * (p1[0] - p0[0]), p0[1] + frac * (p1[1] - p0[1]))
         return trail[0][1]
 
+    def _update_witch_press(self, targets) -> None:
+        """Decide whether elite Witch bolts are ignored on this decision."""
+        now = self._game_now
+        if (not any(row[3].get("name") == "LightRangedElite" for row in targets)
+                or not (self._frame_room[0] or "").startswith("A_")
+                or (self._frame_room[0] or "").startswith("A_Boss")):
+            self._witch_quiet_since = self._witch_press_swing = None
+            self._witch_pressing = False
+            return
+        swung = self._previous_button in (ATTACK, SPECIAL)
+        if self._witch_pressing:
+            if swung and self._witch_press_swing is None:
+                self._witch_press_swing = now
+            if self._witch_press_swing is not None and now - self._witch_press_swing >= _WITCH_PRESS_HOLD:
+                self._witch_pressing, self._witch_press_swing = False, None
+                self._witch_quiet_since = now
+            return
+        if swung or self._witch_quiet_since is None:
+            self._witch_quiet_since = now
+        self._witch_pressing = now - self._witch_quiet_since >= _WITCH_PRESS_AFTER
+
     def _ranged_threats(self, position, facing, targets):
         """Track visible poses and generic fire cues independently of movement."""
         if position is not None and (not self._hero_trail or self._hero_trail[-1][0] < self._game_now):
@@ -3699,6 +3732,7 @@ class HeuristicPolicy:
         bomber_samples, bomber_ranges, lob_poses = {}, {}, {}
         splitter_samples, splitter_anchors = {}, {}
         threats, release_dash = [], False
+        self._update_witch_press(targets)
         self._lob_zones = [(key, zone, expires) for key, zone, expires in self._lob_zones
                            if self._game_now < expires - 1e-6]
         for row in targets:
@@ -3721,7 +3755,7 @@ class HeuristicPolicy:
                     normal = (math.sin(angle), math.cos(angle))
                     zone = _RangedZone(origin, _BOLT_HALF_WIDTH, (normal,), forward_reach=_BOLT_REACH)
                     self._witch_bolts.append((zone, self._game_now - age))
-                    release_dash |= distance <= 400
+                    release_dash |= distance <= 400 and not self._witch_pressing
                 if charging and distance <= _BOLT_REACH:
                     pose_age = pose.get("ago") or 0
                     charge = self._witch_charges.get(key)
@@ -3732,7 +3766,8 @@ class HeuristicPolicy:
                         charge = _TimedRangedZone(zone, 0, pose_age)
                     charge.age = pose_age
                     charges[key] = charge
-                    threats.append(charge.zone)
+                    if not self._witch_pressing:
+                        threats.append(charge.zone)
             elif name in _BOMBERS:
                 prev = self._bomber_samples.get(key)
                 previous_age, previous_origin, quiet = prev[:3] if prev is not None else (math.inf, origin, math.inf)
@@ -3850,6 +3885,8 @@ class HeuristicPolicy:
             if rear > _BOLT_REACH:
                 continue
             bolts.append((zone, launch))
+            if self._witch_pressing:
+                continue
             if age <= _BOLT_INITIAL_GUARD + 1e-9:
                 threats.append(zone)
             else:
