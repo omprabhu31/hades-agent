@@ -423,6 +423,34 @@ def test_macro_replans_from_new_screen_after_pause(rig, monkeypatch, tmp_path):
     assert all(event["room"] == "A_Combat01" for event in events)
 
 
+def test_house_dialogue_is_clicked_although_the_hero_counts_as_dead(rig, monkeypatch, tmp_path):
+    # live082: buying the Fated List started a narrator line in the bedroom.
+    class Bridge(SpeedBridge):
+        latest_obs = SimpleNamespace(frame=1, data={}, t=0.0)
+
+        def policy_obs(self):
+            return {"room": {"name": "DeathAreaBedroom", "house": True, "combat": False}, "hero": {"dead": True},
+                    "house": {"map": "DeathAreaBedroom", "exits": []}, "screens": ["Dialog"], "screen": "InGameUI"}
+
+    clicks = []
+    backend = rig.backend
+    backend.retarget = lambda wid: None
+    monkeypatch.setattr(run_agent, "Controller", lambda backend: rig.controller)
+    monkeypatch.setattr(run_agent, "QuartzBackend", lambda wid: backend)
+    monkeypatch.setattr(run_agent, "focus_game", lambda **kwargs: (1, backend.bounds))
+    monkeypatch.setattr(run_agent, "running_game_pids", lambda: [] if clicks else [1])
+    monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_agent, "HadesCombatEnv", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
+        new_visit=lambda: None, pause_shop_budget=lambda _: None, click_ui=lambda *at: clicks.append(at)))
+    rec = SimpleNamespace(dir=tmp_path, start_capture=lambda: None, poll=lambda: None, start_visit=lambda _: None,
+                          end_visit=lambda: None)
+    vars(rig.args).update(max_minutes=1, max_episodes=0, rooms=1, runs=1, seed=0)
+
+    assert run_agent._loop(rig.args, Bridge(), rec, None, None, None) == 0
+    assert clicks == [(1150, 850)]
+
+
 @pytest.mark.parametrize("interruption", ["brief", "resume", "stop", "exit", "revive-freeze"])
 def test_combat_observation_stall_in_frontmost_game(rig, monkeypatch, tmp_path, interruption):
     import numpy as np

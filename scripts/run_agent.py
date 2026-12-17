@@ -823,7 +823,10 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                     break
                                 time.sleep(0.2)
                         continue
-                if hero.get("dead"):
+                # The game counts the hero as dead for the whole House stay, so
+                # only a frame outside it waits here (live082: a narrator line in
+                # the bedroom stayed open for 240 s and ended the batch).
+                if hero.get("dead") and not room.get("house"):
                     time.sleep(0.5)  # death presentation, then the House loads
                     continue
                 if room.get("combat"):
