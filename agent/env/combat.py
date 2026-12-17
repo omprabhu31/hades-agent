@@ -645,6 +645,7 @@ class HadesCombatEnv(gym.Env):
                     self.controller.release_all()
                     held = False
                 if (presentation and room == "C_MiniBoss01" and "Dialog" in (visible.get("screens") or ())
+                        and "PauseScreen" not in (visible.get("screens") or ())
                         and self._advance_boss_dialogue is not None and now >= next_dialogue_click
                         and end_started is not None and now < end_until):
                     self._advance_boss_dialogue()

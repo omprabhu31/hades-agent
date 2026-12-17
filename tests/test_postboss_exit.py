@@ -149,6 +149,8 @@ def test_mapped_boss_exit_approaches(monkeypatch, name, biome, mirror):
         if name == "B_PostBoss01":
             assert macro.take_door(budget=20) == door  # a refused first far press
             assert len(presses) == 2
+            # Pressed again from the mapped stairs, not after a blind walk through the wall.
+            assert 260 <= math.dist(presses[1], target) <= driver.REGION_EXIT_APPROACH
     elif name == "B_Boss01":
         x, y, radius = grid.boat_interactions[door["id"]]
         assert grid.arrived(pose, (x, y), radius, door=True)

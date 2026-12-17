@@ -1406,8 +1406,10 @@ def test_policy_view_delivers_visible_magma_from_skipped_bridge_frames(tmp_path)
     assert view["magmaLandings"] == [latest]
 
 
-@pytest.mark.parametrize("room", ["B_Boss01", "C_MiniBoss01"])
-def test_boss_presentation_with_a_required_unit_waits_for_confirmed_end(harness, room):
+@pytest.mark.parametrize("room, screens, expected", [
+    ("B_Boss01", ["Dialog"], 0), ("C_MiniBoss01", ["Dialog"], 1),
+    ("C_MiniBoss01", ["Dialog", "PauseScreen"], 0)])
+def test_boss_presentation_with_a_required_unit_waits_for_confirmed_end(harness, room, screens, expected):
     bridge, controller, clock = harness
     waiting = {"encounterId": 4, "requiredEnemies": True}
     side = {"id": 2, "name": "HydraHeadSlammer" if room == "B_Boss01" else "Minotaur",
@@ -1420,8 +1422,7 @@ def test_boss_presentation_with_a_required_unit_waits_for_confirmed_end(harness,
 
     def apply():
         outro = scene(name=room, active=False, enemies=[side]) | {"hud": False}
-        if room == "C_MiniBoss01":
-            outro["screens"] = ["Dialog"]
+        outro["screens"] = screens
         clock.after(0.01, lambda: bridge.publish(3, outro, waiting))
         clock.after(0.3, lambda: bridge.publish(4, scene(name=room, active=False), {
             "encounterId": 4, "requiredEnemies": False, "encounterEnding": {"id": 4, "outcome": "cleared"},
@@ -1430,7 +1431,7 @@ def test_boss_presentation_with_a_required_unit_waits_for_confirmed_end(harness,
     controller.on_apply = apply
     _, _, terminated, truncated, info = env.step(np.array([1, 0, 0]))
     assert terminated and not truncated and info["outcome"] == "cleared"
-    assert len(clicks) == int(room == "C_MiniBoss01")
+    assert len(clicks) == expected
 
 
 def test_hydra_presentation_cannot_clear_with_a_required_unit(harness, monkeypatch):
