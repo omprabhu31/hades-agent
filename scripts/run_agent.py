@@ -7,7 +7,7 @@ Attaches to the single Hades instance started by scripts/run_game.py
   pickups in room    -> collect them
   lit exit door      -> walk through it
   Styx hub reached   -> record arrival and stop
-  House              -> service gifts, Mirror and rack before the next run
+  House              -> service gifts, Mirror, Contractor and rack before the next run
 Episodes go to runs/<stamp>-<name>/episodes.jsonl with config and git state.
 
 Usage: python -m scripts.run_agent [--rooms N] [--speed S]
@@ -33,6 +33,7 @@ from agent.input.quartz import FocusUnavailable, GameWindowNotFound, QuartzBacke
 from agent.input.watchdog import CombatInputWatchdog
 from agent.macro import planner
 from agent.macro.driver import Macro, collectable_pickups, is_ware
+from agent.macro.contractor import buy_work_orders
 from agent.macro.house import equip_keepsake, gift_nectar
 from agent.macro.house_route import HouseVisits, gift_done, mirror_done, rack_done, ready_for_action
 from agent.macro.mirror import spend_darkness
@@ -114,8 +115,9 @@ DIALOG_TOP_CHOICE = (960, 813)  # 1920x1080 UI: the first option of a three-choi
 # of Charon ("Store") stayed open for 240 s while the loop pressed interact,
 # and the watchdog ended the baseline run. The Pool of Purging after Meg
 # (SellTraitMenu) and the House Broker (Market) take Cancel the same way
-# (review: SellTraitScripts.lua, MarketScreen.lua).
-CLOSE_SCREENS = frozenset({"Store", "SellTraitMenu", "Market"})
+# (review: SellTraitScripts.lua, MarketScreen.lua). Close an accidentally
+# opened regional keepsake rack the same way (AwardMenuScripts.lua).
+CLOSE_SCREENS = frozenset({"Store", "SellTraitMenu", "Market", "AwardMenu"})
 CLOSE_SETTLE_FRAMES = 10  # 0.5 s: a frame this soon after an Esc may predate it (review: a second Esc pauses)
 MAX_CLOSE_RETRIES = 10    # Esc sent to a shop that never closed, before the run stops
 MAX_SHOP_REOPENINGS = 5   # reopenings allowed in one room visit; the next one ends the run
@@ -307,7 +309,7 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
 
 
 def _house_log(rec, runs_started, **fields) -> None:
-    """Append one House action (gift, keepsake, Mirror) to the run record."""
+    """Append one House action to the run record."""
     _run_log(rec, "house", runs_started=runs_started, **fields)
 
 
@@ -716,6 +718,22 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         _house_log(rec, runs_started, visit=visits.visit, mirror=purchases,
                                    darkness_before=house.get("darkness"), darkness_after=after)
 
+                    def do_contractor():
+                        # Reserve before any input so STOP or a frozen stream
+                        # cannot repeat a possibly committed transaction.
+                        visits.record("contractor", True)
+                        result = buy_work_orders(macro, bridge)
+                        print("contractor", result, flush=True)
+                        _house_log(rec, runs_started, visit=visits.visit, contractor=result)
+
+                    if screens == ["GhostAdmin"]:
+                        if house.get("map") == "DeathArea" and visits.pending("contractor"):
+                            do_contractor()
+                        else:
+                            macro.close_screen()
+                            time.sleep(0.8)
+                        continue
+
                     # An already-open rack or Mirror goes to its own handler, which can
                     # resume from the open menu; once that visit's action is used, close it.
                     if "AwardMenu" in screens or "MetaUpgrade" in screens:
@@ -753,6 +771,9 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                 known_keepsakes = None  # re-survey before another gift
                             visits.record("gift", gift_done(gift))
                             _house_log(rec, runs_started, visit=visits.visit, gift=gift)
+                            continue
+                        if house.get("map") == "DeathArea" and visits.pending("contractor"):
+                            do_contractor()
                             continue
                         if house.get("map") == "DeathAreaBedroom" and visits.pending("mirror"):
                             do_mirror()  # permanent upgrades before each run (docs/plan.md Stage A)
