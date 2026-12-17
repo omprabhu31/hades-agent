@@ -1,6 +1,7 @@
 """Target choice against the Bone Hydra (first fight: live082, B_Boss01)."""
 
 from agent.env.actions import ATTACK, DASH
+from agent.macro import planner
 from agent.policy import HeuristicPolicy
 
 
@@ -269,3 +270,36 @@ def test_other_rooms_keep_no_hydra_state():
     obs["enemies"][0]["firedAgo"] = 0.05
     policy.act(obs)
     assert not policy._hydra_heads
+
+
+def test_a_missed_bite_does_not_turn_the_next_roar_into_a_bite():
+    policy = HeuristicPolicy()
+    far = MAIN | {"y": -2000}
+    step(policy, (0, 0), far, wave(None))
+    step(policy, (0, 0), far, wave(0.05))  # a Roar
+    for _ in range(40):
+        step(policy, (0, 400), far, wave(None))
+    step(policy, (0, 400), far, wave(0.6))  # the bite's cue came during a gap
+    for _ in range(40):
+        step(policy, (0, 400), far, wave(None))
+    assert not policy._hydra_roars
+    step(policy, (0, 0), far, wave(0.05))
+    assert len(policy._hydra_roars) == 1
+
+
+def test_leaves_a_magma_puddle_instead_of_standing_against_the_head(monkeypatch):
+    grid = planner.RoomGrid({"anchors": {"1": (0, 0)}, "blocking_polygons": [], "gap_polygons": [],
+                             "lava_polygons": [{"id": 1, "kind": "LavaTile", "vertices": [
+                                 (2000, 2000), (2300, 2000), (2300, 2300), (2000, 2300)]}]})
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    monkeypatch.setattr(planner.RoomGrid, "alignment", lambda *args, **kwargs: (True, None))
+
+    def stand(burning):
+        policy = HeuristicPolicy()
+        charge(policy, (0, -90), MAIN)
+        obs = fight() | {"hero": {"x": 0, "y": -90, "angle": 90, "hp": 100, "lava": burning}, "elapsed_frames": 2}
+        obs["enemies"] = [{"los": True, "boss": True, "hpFrac": 0.9, "angle": 270, "firedAgo": 0.05} | MAIN]
+        return policy.act(obs)[0]
+
+    assert stand(False) == 0
+    assert stand(True) != 0

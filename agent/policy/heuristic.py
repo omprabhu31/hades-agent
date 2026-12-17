@@ -3683,6 +3683,11 @@ class HeuristicPolicy:
                         self._hydra_roars = [shot for shot in self._hydra_roars
                                              if shot[3] != enemy.get("id") or now - shot[2] > 1.5]
                 head.onset = launch
+            elif fired < head.fired and name.startswith("HydraHeadWavemaker"):
+                # Too late to dodge, but it still counts: a missed bite would
+                # turn the next Roar into a bite.
+                head.roared = launch - head.onset > _HYDRA_CHAIN and not head.roared
+                head.onset = launch
             head.fired = fired
             if now - head.slam <= _HYDRA_SLAM_WINDOW:
                 blast = _RangedZone(head.landed or origin, _HYDRA_SLAM_CLEARANCE, y_scale=_HYDRA_SLAM_Y_SCALE)
@@ -5085,7 +5090,7 @@ class HeuristicPolicy:
                                    rage_spokes=rage_spokes)
         if dodge is not None:
             return self._alecto_saw_walk(dodge, obs, position, targets, fuses)
-        if self._hydra_heads and position is not None:
+        if self._hydra_heads and position is not None and not unmapped_lava:  # a puddle comes first
             hold = (self._hydra_hug(position, facing, targets, goals, fuses, check_reflex)
                     or self._hydra_dart_dash(obs, position, facing, goals, hazards, check_reflex))
             if hold is not None:
