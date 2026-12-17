@@ -268,7 +268,8 @@ def test_a_long_visit_stops_before_the_room_watchdog(clock, monkeypatch):
         return {"name": choice["name"], "rank": next(ranks)}
     monkeypatch.setattr(mirror, "_confirm_purchase", confirm)
     bought = spend_darkness(macro, bridge, max_purchases=1000)
-    assert 0 < len(bought) <= 120
+    assert len(bought) > 10
+    assert 120 <= clock.monotonic() < 130  # budget, the last purchase and two close waits
     assert macro.click_ui.call_args.args == (954, 996)
     macro.c.tap.assert_called_once_with("escape")  # the close click did nothing, so Cancel
 
