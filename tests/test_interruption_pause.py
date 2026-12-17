@@ -51,6 +51,7 @@ def rig(monkeypatch, tmp_path):
     monkeypatch.setattr(run_agent, "time", clock)
     monkeypatch.setattr(run_agent, "hid_idle_seconds", clock.monotonic)
     monkeypatch.setattr(run_agent, "running_game_pids", lambda: [1])
+    monkeypatch.setattr(run_agent, "FOCUS_SETTLE_S", 0.0)  # has its own test
 
     def refocus(check_stop):
         check_stop()
@@ -111,6 +112,32 @@ def test_resync_sends_nothing_without_focus_and_the_pause_retries(rig, monkeypat
     assert_resynced(backend.events)
 
 
+def test_focus_lost_during_the_resync_leaves_nothing_held(rig, monkeypatch):
+    backend, bounds, calls = rig.backend, rig.backend.window_bounds, []
+
+    def window_bounds():
+        calls.append(None)
+        if len(calls) == 4:
+            raise InputOverride("Hades is no longer the foreground application.")
+        return bounds()
+
+    monkeypatch.setattr(backend, "window_bounds", window_bounds)
+    with pytest.raises(InputOverride):
+        rig.controller.resync(hold_s=0)
+    downs = [code for kind, code in backend.events if kind == "key_down"]
+    assert len(downs) == 2
+    assert sorted(code for kind, code in backend.events if kind == "key_up") == sorted(downs)
+
+
+def test_keys_wait_for_focus_to_settle_after_the_refocus(rig, monkeypatch):
+    monkeypatch.setattr(run_agent, "FOCUS_SETTLE_S", 0.2)
+    times = []
+    key = rig.backend.key
+    monkeypatch.setattr(rig.backend, "key", lambda *a: (times.append(rig.clock.now), key(*a)))
+    rig.make(SpeedBridge()).wait(InputOverride("foreground"))
+    assert times[0] >= rig.args.resume_idle_s + 0.2
+
+
 def test_drift_releases_input_without_sending_more_until_resume(rig, monkeypatch):
     bridge = SpeedBridge(slow_timeout=True)
     pause = rig.make(bridge)
@@ -134,7 +161,8 @@ def test_drift_releases_input_without_sending_more_until_resume(rig, monkeypatch
         assert backend.events[-1] == ("key_down", 0x02)
 
     assert bridge.speeds == [0.1, 1.0]
-    assert rig.events == ["interrupted", "pause_speed_unacknowledged", "refocus", "watchdog reset", "resumed"]
+    assert rig.events == ["interrupted", "pause_speed_unacknowledged", "refocus", "input_resync",
+                          "watchdog reset", "resumed"]
 
 
 def test_stop_file_during_pause(rig, monkeypatch):
@@ -390,7 +418,8 @@ def test_focus_unavailable_can_be_retried(rig):
 
     pause.refocus = temporarily_unavailable
     assert pause.wait(InputOverride("foreground")) == pytest.approx(0.4)
-    assert rig.events == ["interrupted", "refocus", "watchdog reset", "resumed"]
+    assert rig.events == ["interrupted", "refocus", "input_resync",
+                          "watchdog reset", "resumed"]
 
 
 def test_run_recorder_and_cycle_summary_exclude_interrupted_and_input_lost(monkeypatch, tmp_path):
@@ -465,7 +494,7 @@ def test_macro_replans_from_new_screen_after_pause(rig, monkeypatch, tmp_path):
     assert_resynced(backend.events[:-2])
     assert backend.events[-2:] == [("key_down", 0x35), ("key_up", 0x35)]
     events = [json.loads(line) for line in (tmp_path / "inputs.jsonl").read_text().splitlines()]
-    assert [event["event"] for event in events] == ["interrupted", "resumed"]
+    assert [event["event"] for event in events] == ["interrupted", "input_resync", "resumed"]
     assert all(event["room"] == "A_Combat01" for event in events)
 
 
@@ -762,7 +791,7 @@ def test_blocking_macro_observation_stall(rig, monkeypatch, tmp_path, capsys, ta
             recovered = self.gap_at is not None and gap_age >= gap_duration
             # Resume a walk from an updated position, still outside use range.
             if recovered and not starts_at_press:
-                if recovery_pos == 0 or len(self.speeds) == 1:  # the resume taps the movement keys too
+                if recovery_pos == 0:
                     recovery_pos = len(backend.events)
                 walked_again = ("key_down", 0x02) in backend.events[recovery_pos:]
                 x = 800 if walked_again else 400
@@ -795,7 +824,10 @@ def test_blocking_macro_observation_stall(rig, monkeypatch, tmp_path, capsys, ta
             return self.latest_obs.data["obs"]
 
         def command(self, name, *, value, timeout, check_stop):
+            nonlocal recovery_pos
             super().command(name, value=value, timeout=timeout, check_stop=check_stop)
+            if value != 0.1:  # the resume has tapped the movement keys by now
+                recovery_pos = len(backend.events)
             if value == 0.1:
                 pauses.append(rig.clock.now)
                 assert ("key_up", 0x02) in backend.events or after_press
