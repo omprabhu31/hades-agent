@@ -2957,6 +2957,7 @@ def test_lava_vignette_on_mapped_dry_floor_sustains_escape(monkeypatch):
 def test_a_new_burn_restarts_the_unmapped_lava_escape(monkeypatch):
     obs = _asphodel_lava_scene(monkeypatch, scene((0, -675)), [(-300, 100, 65, 350)])
     obs["enemies"][0].update(id=2, name="CrusherUnit")
+    obs["room"]["name"] = "B_Combat01"
     policy = HeuristicPolicy()
     obs["hero"].update(x=100, lava=True, hp=40)
     policy.act(obs)
@@ -2985,6 +2986,7 @@ def test_a_new_burn_restarts_the_unmapped_lava_escape(monkeypatch):
     obs["hero"]["hp"] = 34  # nobody near
     policy.act(obs)
     assert policy._unmapped_lava_heading is not None
+    assert policy._recent_lava_contact[0] == (700, 200)
 
 
 def test_crusher_retry_cycles_through_three_peers(monkeypatch):

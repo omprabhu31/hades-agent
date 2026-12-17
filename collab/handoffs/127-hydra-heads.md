@@ -13,4 +13,4 @@ First Hydra fight of any recorded run: live082b, B_Boss01, depth 24, lost. The m
 ## Open
 Dodging the main head's darts and slams, and the Lavamaker's spit, is not handled specially. The slam's wind-up is an idle pose (note at `_LUNGE_REACH`).
 ## Report
-Simulator 0 of 8 -> 8 of 8 (0.6 to 1.8 s). Not yet run live. Reviews pending.
+Simulator 0 of 8 -> 8 of 8 (0.6 to 1.8 s). Review (fresh Claude session): blocked because the dash after a hit no longer saw the main head beside the hero; fixed with a test, and the combo check now sees every head. Notes left open: casts can still aim through the main head, and the dodge's own swing can still hit it. Not yet run live; a second reviewer is pending.

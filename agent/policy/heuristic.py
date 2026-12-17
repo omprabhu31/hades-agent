@@ -4731,6 +4731,9 @@ class HeuristicPolicy:
                 self._burn_loss_at = self._game_now
             if self._burn_origin is None or burned:
                 self._burn_origin, self._burn_escaped = position, False
+                if burned and (self._frame_room[0] or "").startswith(_ASPHODEL_SKIRMISHES):
+                    # The vignette's onset was an older burn: keep off this one.
+                    self._recent_lava_contact = position, self._game_now + _LAVA_CONTACT_SECONDS, on_visible_lava
             self._burn_escaped |= math.dist(position, self._burn_origin) >= _UNMAPPED_LAVA_ESCAPE
             unmapped_lava = unmapped_lava and not self._burn_escaped
         if not unmapped_lava:
@@ -4832,7 +4835,7 @@ class HeuristicPolicy:
                 return escape
         strafe = self._strafe_side, self._strafe_steps, self._strafe_move
         preferred = self._choose_combat(obs, hero, hud, position, facing, goals, hazards, fuses, lava,
-                                        combined=bool(ranged), adjacent=adjacent)
+                                        combined=bool(ranged), adjacent=adjacent, threats=targets)
         if ranged:
             dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, False, preferred,
                                        rage_spokes=rage_spokes)
@@ -5313,7 +5316,9 @@ class HeuristicPolicy:
             return move, ATTACK, aim
         return None
 
-    def _choose_combat(self, obs, hero, hud, position, facing, targets, hazards, fuses, lava, *, combined, adjacent):
+    def _choose_combat(self, obs, hero, hud, position, facing, targets, hazards, fuses, lava, *, combined, adjacent,
+                       threats=None):
+        """Pick a target among `targets`; `threats` are all enemies, for dodging."""
         config = self.config
         if not targets:
             self._spawner_pursuit = None
@@ -5411,9 +5416,10 @@ class HeuristicPolicy:
         toward, away = aim + 1, _away(aim)
         facing_delta = math.remainder(angle - facing, math.tau)
         facing_target = abs(facing_delta) <= math.radians(config.facing_tolerance)
-        if targets[0][0] < config.dash_range and self._damage_steps:
+        threats = threats or targets
+        if threats[0][0] < config.dash_range and self._damage_steps:
             self.reflex_movement = True
-            close_away = (aim_sector(_bearing(targets[0], facing)) + _HALF_TURN) % AIM_SECTORS
+            close_away = (aim_sector(_bearing(threats[0], facing)) + _HALF_TURN) % AIM_SECTORS
             move, clear = self._pick_dash(
                 [(close_away + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2)], _landing_rows(hazards))
             self._damage_dash = bool(clear and not self._dash_wait)
@@ -5432,7 +5438,7 @@ class HeuristicPolicy:
             return 0, SPECIAL, aim
 
         if config.sword_combo and not (combined or lava or self._wave_lanes or self._wave_commitment):
-            self._sword_opening = self._sword_combo_opening(obs, hud, position, target, targets, fuses, aim)
+            self._sword_opening = self._sword_combo_opening(obs, hud, position, target, threats, fuses, aim)
 
         can_cast = (threat not in _CLOSE_THREATS and cast_ammo
                     and config.cast_min < distance <= self._cast_reach

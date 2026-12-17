@@ -1,5 +1,5 @@
 """Target choice against the Bone Hydra (first fight: live082, B_Boss01)."""
-from agent.env.actions import ATTACK
+from agent.env.actions import ATTACK, DASH
 from agent.policy import HeuristicPolicy
 
 
@@ -34,3 +34,14 @@ def test_the_main_head_is_the_goal_again_once_they_are_dead():
     for _ in range(3):
         policy.act(fight(("HydraHeadSlammer", 900, 0)))
     assert any(policy.act(fight())[1] == ATTACK for _ in range(8))
+
+
+def test_a_hit_beside_the_shielded_main_head_still_dashes_away():
+    policy = HeuristicPolicy()
+    obs = fight(("HydraHeadSlammer", 900, 0))
+    obs["enemies"][0]["y"] = -80
+    obs["hero"]["hp"], obs["hud"] = 100, True
+    policy.act(obs)
+    obs["hero"]["hp"] = 80
+    move, button, _ = map(int, policy.act(obs))
+    assert button == DASH and move in (6, 7, 8)  # away from the head to the north

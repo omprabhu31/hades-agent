@@ -14,4 +14,4 @@ live082b, B_Combat09 (depth 17, log live082): dead after 320 s; 189 HP to elite 
 - Other wind-ups, fuses, traps and ranged lanes are still dodged during a pursuit. Skulls are dodged as before without one.
 - Live: time to kill a spawner across lava; lava damage per Asphodel room.
 ## Report
-Open-loop replay of 70 to 341 s: route decisions 395 -> 863, wind-up dodges 453 -> 171, lava escapes 377 -> 143 (before the review fixes 959, 38 and 166). Grok blocked the first version on two points, both changed with tests. Not yet run live; the changes are not re-reviewed.
+Open-loop replay of 70 to 341 s: route decisions 395 -> 863, wind-up dodges 453 -> 171, lava escapes 377 -> 143 (before the review fixes 959, 38 and 166). Grok blocked the first version on two points, both changed with tests. Not yet run live; a fresh Claude session then approved them, and its suggestion to refresh the contact guard on each new burn is in. It warns that the hero may take more lava ticks than before while reaching more spawners (its simulator: 111 against 91 with a full pool).
