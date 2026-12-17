@@ -355,6 +355,9 @@ def _refocus(backend, env, macro, check_stop=None) -> dict:
     return {"window": wid, "bounds": [bounds.x, bounds.y, bounds.width, bounds.height]}
 
 
+FOCUS_SETTLE_S = 0.5  # between bringing Hades to the front and sending keys
+
+
 class PauseStopped(InputStopped):
     """The game exited, the pause budget expired or the run speed was not confirmed."""
 
@@ -464,7 +467,13 @@ class InterruptionPause:
                     try:
                         target = self.refocus(check_activation)
                         check_activation()
-                    except (FocusUnavailable, GameWindowNotFound, HumanActivityResumed, ObservationStalled):
+                        # Frontmost is not yet key focus: after a call the
+                        # Space is still sliding and keys could go elsewhere.
+                        time.sleep(min(FOCUS_SETTLE_S, remaining()))
+                        check_activation()
+                        self.controller.resync()
+                        self.log("input_resync", **context)
+                    except (FocusUnavailable, HumanActivityResumed, InputOverride):
                         pass
                     else:
                         break

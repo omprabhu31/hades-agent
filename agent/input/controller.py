@@ -219,6 +219,31 @@ class Controller:
         if first_error is not None:
             raise first_error
 
+    def resync(self, hold_s: float = 0.1) -> None:
+        """Put every bound input up in the game, whatever this class believes.
+
+        When focus or the cursor is disturbed the game can miss a release this
+        class has already recorded. The key then stays down in the game and
+        cancels its opposite: after a pause in live083 "down" stayed held, "up"
+        did nothing and the hero burned to death in lava. A bare key-up is
+        ignored if only part of the game's input state is stale, so movement
+        keys get a full press and release, held together (opposites cancel)
+        long enough for the game to see them down. The others get the release
+        alone, because their press would act. Raises InputOverride, before
+        sending anything, when Hades is not in front.
+        """
+        self.release_all()
+        self.check_stop()
+        self._backend.window_bounds()
+        try:
+            for name in ("up", "left", "down", "right"):
+                self._press(self._bindings[name], self._backend.window_bounds(), self._backend.cursor_position())
+            wait(hold_s, sleep=time.sleep)
+        finally:
+            self.release_all()
+        for binding in dict.fromkeys(self._bindings.values()):
+            self._release(binding)
+
     def ensure_safe(self) -> None:
         """Raise InputStopped on a STOP file or human override, even while idle.
 
