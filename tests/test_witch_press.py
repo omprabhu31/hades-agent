@@ -1,4 +1,6 @@
 """Closing in on elite Witches instead of dodging every charge (live082)."""
+import math
+
 import pytest
 
 from agent.env.actions import ATTACK, DASH
@@ -17,11 +19,24 @@ def fight(room="A_Combat10", distance=700, name="LightRangedElite"):
             "hud": {"ammo": 0}, "enemies": enemies, "traps": [], "breakables": [], "projectiles": []}
 
 
-def play(policy, obs, decisions):
+# The elite cadence (EnemyData.lua LightRangedElite): charge 0.25 s, three
+# shots 0.15 s apart, PostAttackDuration 0.5 and TakeCoverDuration 1.0, so
+# about 20 decisions per volley, with the pose drawn on 3 of them.
+CYCLE, DRAWN = 20, 3
+
+
+def play(policy, obs, decisions, *, cadence=False, offset=0):
     actions = []
-    for step in range(decisions):
+    for step in range(offset, offset + decisions):
         for i, enemy in enumerate(obs["enemies"]):
-            enemy["windup"]["ago"] = round(0.1 * ((step + i) % 5), 2)
+            if not cadence:
+                enemy["windup"] = {"name": CHARGE, "ago": round(0.1 * ((step + i) % 5), 2)}
+                continue
+            phase = (step + 5 * i) % CYCLE  # four Witches out of step
+            if phase < DRAWN:
+                enemy["windup"] = {"name": CHARGE, "ago": round(0.1 * phase, 2)}
+            else:
+                enemy.pop("windup", None)
         move, button, aim = map(int, policy.act(obs))
         if move:  # walk, or the stall memory would rule the heading out
             dx, dy = combat_direction(move - 1)
@@ -37,9 +52,13 @@ def test_the_hero_closes_in_after_a_quiet_spell():
     assert not policy._witch_pressing
     assert sum(move == 1 for move, _, _ in early) < len(early) / 2
     obs = fight()
-    play(policy, obs, 9)
+    play(policy, obs, 9, cadence=True)
     assert policy._witch_pressing
-    assert obs["hero"]["x"] > 350  # 700 units away at the start
+    # 700 units away at the start. Before 145 the press walked x past 350
+    # straight down the four Witches' lanes; since 145 it goes round them
+    # (x 224, y 312 here), closing 150 units or more on the nearest.
+    hero = obs["hero"]["x"], obs["hero"]["y"]
+    assert min(math.dist(hero, (enemy["x"], enemy["y"])) for enemy in obs["enemies"]) < 700 - 150
 
 
 def test_the_press_lasts_a_moment_after_the_first_swing_and_then_dodges_again():
@@ -138,3 +157,17 @@ def test_swings_keep_the_dodge_on():
         policy._previous_button = ATTACK
         policy.act(fight())
     assert not policy._witch_pressing
+
+
+def test_the_first_swing_comes_within_a_bound_at_every_stagger_phase():
+    """Four elite Witches at the game's cadence, the pressing hero 700 units
+    away, every one of the 20 stagger phases (Codex, 145 round 4). With the
+    volley step the first swing comes after 17-41 decisions (mean 22.4);
+    without it 16-20 (mean 18.05). The cost is about 0.4 s on average and up
+    to 2.1 s in the worst phase, paid to stay out of the lanes."""
+    firsts = []
+    for offset in range(CYCLE):
+        actions = play(HeuristicPolicy(), fight(), 60, cadence=True, offset=offset)
+        firsts.append(next(index + 1 for index, (_, button, _) in enumerate(actions) if button == ATTACK))
+    assert max(firsts) <= 45
+    assert sum(firsts) / len(firsts) <= 25

@@ -193,6 +193,44 @@ _BOLT_REACH = 1200.0
 _BOLT_SPEED = 570.0  # LightRangedWeapon, EnemyProjectiles.sjson
 _BOLT_BARREL = 55.0  # LightRangedWeapon, EnemyWeapons.sjson
 _BOLT_INITIAL_GUARD = 0.7
+# The elite Witch volley (handoff 145). LightRangedElite draws its charge
+# pose for PreAttackDuration 0.25 s, then fires AIFireTicks 3 bolts
+# AIFireTicksCooldown 0.15 s apart (EnemyData.lua), each 570 units/s from a
+# 55-unit barrel to 1200 (EnemyWeapons.sjson, EnemyProjectiles.sjson). Where
+# the bolts go is not settled. The Witch's facing stays where the hero stood
+# when the charge began (logged facing at each shot, live084-088,
+# runtime/analysis/145/spread2.py), but the bridge logs the owner's facing,
+# not the bolt's path, and the fire loop passes the hero as DestinationId to
+# every shot of an AutoLock weapon with Spread = 20 (EnemyAI.lua,
+# EnemyWeapons.sjson). Replaying every logged bolt under both paths against
+# the logged hits (runtime/analysis/145/models.py) does not separate them:
+# 63 of 97 hits fit both, 13 only a bolt aimed at the hero at its release, 6
+# only the fixed lane. So the step guards both. It leaves the fixed lane on
+# the hero's own side and never re-enters it, and against bolts aimed at him
+# at release it keeps him walking across every volleying Witch's line until
+# the last bolt has passed (runtime/analysis/145/tracking_risk.txt, per bolt
+# with a uniform aim error of up to 10 / 20 degrees: walking straight at her
+# 60-100% / 30-100%, the 2:1 diagonal 0% / 0-15% from 400 units out and
+# 24-33% / 20% at 250, straight across 0%). Out of swing range the diagonal
+# is enough, so the hero still closes in (straight across only, with four
+# Witches out of step, never gets there); in swing range the step goes
+# straight across. A hold becomes such a step; swings, casts and dashes are
+# never changed.
+_VOLLEY_CHARGE = 0.25
+_VOLLEY_LAST_SHOT = _VOLLEY_CHARGE + 2 * 0.15
+_VOLLEY_SLACK = 0.1  # one decision of sampling
+_VOLLEY_AIM_LEAD = 0.08  # aim taken this long before the pose's first drawn frame (measured)
+# Lane half-width: bolt vertices at 24 plus planner.HERO_RADIUS 20, a 10-unit
+# margin, and twice the measured facing error (2 degrees) along the lane.
+_VOLLEY_HALF_WIDTH = 24.0 + 20.0 + 10.0
+_VOLLEY_AIM_ERROR = math.tan(math.radians(2.0))
+# Straight across a Witch's line: the sideways share of a step at least
+# 0.85, which a level step against a level line (1.0) and a 2:1 diagonal
+# against an upright one (0.89) meet, and the 2:1 diagonal against a level
+# line (0.45) does not. Out of swing range 0.4 is enough, which every
+# diagonal meets.
+_VOLLEY_ACROSS = 0.85
+_VOLLEY_ACROSS_CLOSING = 0.4
 _BOLT_LATE_LOOKAHEAD = 0.45
 _BOLT_SAMPLE_SLACK = 0.15
 _JOINT_BEAM_WINDOW = 0.6  # let a four-pulse diagonal escape clear the 100-unit buffer
@@ -1674,6 +1712,9 @@ class HeuristicPolicy:
         self._witch_press_start = 0.0
         self._witch_press_swing: float | None = None  # first swing of the current press
         self._witch_pressing = False
+        self.witch_volley_steps = True  # handoff 145; off only for replay baselines
+        # Per elite Witch: [charge start, latest release since, Witch position, aim point].
+        self._witch_volleys: dict[tuple, list] = {}
         self._cluster_launches: dict[tuple, tuple[float, float]] = {}
         self._bomber_samples: dict[tuple, tuple] = {}
         self._bomber_ranges: dict[tuple, list[tuple[float, float]]] = {}
@@ -1775,6 +1816,7 @@ class HeuristicPolicy:
             self._witch_bolts.clear()
             self._witch_quiet_since = self._witch_press_swing = None
             self._witch_pressing = False
+            self._witch_volleys.clear()
             self._lob_zones.clear()
             self._dive_charges.clear()
             self._death_lob_sources.clear()
@@ -4689,6 +4731,180 @@ class HeuristicPolicy:
         self._witch_pressing = now - self._witch_quiet_since >= _WITCH_PRESS_AFTER
         self._witch_press_start = now
 
+    def _note_witch_volley(self, key, origin, position, pose_age, fired_age) -> None:
+        """Time and place the elite Witch volley from its drawn charge and the releases that follow.
+
+        Only a drawn charge starts a volley; its lane runs from the Witch
+        through the hero's own recorded position when the charge began. A
+        release with no charge seen is left to the bolt lane guard in
+        _ranged_threats."""
+        volley = self._witch_volleys.get(key)
+        current = volley is not None and self._game_now - volley[0] <= _VOLLEY_LAST_SHOT + _VOLLEY_SLACK
+        if pose_age is not None and origin is not None and position is not None:
+            begun = self._game_now - pose_age
+            if not current or begun < volley[0]:
+                aim = self._hero_position_at(begun - _VOLLEY_AIM_LEAD, position)
+                release = volley[1] if current else None
+                self._witch_volleys[key] = [begun, release, origin, aim]
+        elif fired_age is not None and current:
+            volley[1] = self._game_now - fired_age
+
+    def _volley_lanes(self, position):
+        """(Witch position, lane direction or None) of every elite Witch volley a bolt may still come from.
+
+        Kept from the stored charge, so a Witch that dies or leaves view
+        mid-volley still leaves her lane and line guarded until its last
+        bolt passes."""
+        lanes, live = [], {}
+        for key, volley in self._witch_volleys.items():
+            start, release, origin, aim = volley
+            distance = math.dist(position, origin)
+            flight = min(max(0.0, distance - _BOLT_BARREL), _BOLT_REACH) / _BOLT_SPEED
+            last_shot = max(start + _VOLLEY_LAST_SHOT, release if release is not None else -math.inf)
+            if self._game_now > last_shot + flight + _VOLLEY_SLACK:
+                continue
+            live[key] = volley
+            length = math.dist(origin, aim)
+            lane = (((aim[0] - origin[0]) / length, (aim[1] - origin[1]) / length) if length >= 1 else None)
+            lanes.append((origin, lane))
+        self._witch_volleys = live
+        return lanes
+
+    @staticmethod
+    def _lane_offset(lane, point):
+        """Signed sideways offset of `point` from the lane, and its clearance (negative inside)."""
+        (ox, oy), (ux, uy) = lane
+        dx, dy = point[0] - ox, point[1] - oy
+        along = dx * ux + dy * uy
+        side = ux * dy - uy * dx
+        if along < -_VOLLEY_HALF_WIDTH or along > _BOLT_REACH + _VOLLEY_HALF_WIDTH:
+            return side, math.inf
+        return side, abs(side) - (_VOLLEY_HALF_WIDTH + max(0.0, along) * _VOLLEY_AIM_ERROR)
+
+    def _witch_volley_step(self, action, obs, position, targets, fuses):
+        """Guard each elite Witch volley until its last bolt has passed.
+
+        Uses the drawn charge pose, the visible releases, the Witch's
+        position and the hero's own path. Swings, casts and dashes are kept.
+        A walk is kept when it stays out of every fixed lane (or leaves the
+        one he is in on his own side) and goes across every volleying
+        Witch's line (diagonally will do out of swing range, straight across
+        in it). Otherwise the step that does both and keeps
+        closest to the original heading is taken; if walls leave none, a
+        step on the hero's own side of the lanes comes before the tracking
+        rule, and a lane's centre is crossed only when that side is blocked.
+        With no Witch in bolt reach, the lanes alone decide."""
+        if not self.witch_volley_steps or position is None:
+            return action
+        volleys = self._volley_lanes(position)
+        move, button, aim = action
+        if not volleys or button != IDLE:
+            return action
+        lanes = [(origin, lane) for origin, lane in volleys if lane is not None]
+        lines = []
+        for origin, _ in volleys:
+            distance = math.dist(position, origin)
+            if 1 <= distance <= _BOLT_BARREL + _BOLT_REACH + _VOLLEY_HALF_WIDTH:
+                lines.append(((origin[0] - position[0]) / distance, (origin[1] - position[1]) / distance))
+        # The guard checks the whole path for safety; progress out of a lane
+        # and the ranking use the step the hero really walks this decision.
+        stride = max(_RANGED_WALK_STRIDE, _HERO_SPEED * self._decision_seconds)
+        guard = stride + COMBAT_GUARD_STEP - _RANGED_WALK_STRIDE
+
+        def unit(choice):
+            dx, dy = combat_direction(choice - 1)
+            norm = math.hypot(dx, dy)
+            return dx / norm, dy / norm
+
+        def reach(choice, length):
+            dx, dy = unit(choice)
+            return position[0] + dx * length, position[1] + dy * length
+
+        def path(choice):
+            return [position] if not choice else [reach(choice, guard * k / 4) for k in range(5)]
+
+        start = [self._lane_offset(lane, position) for lane in lanes]
+
+        def lane_fits(choice, *, keep_side):
+            """Never enter a lane the hero is clear of; leave one he is in by at
+            least 0.3 of the real step (a 2:1 diagonal against a level lane,
+            0.45, does; a walk along it does not); with keep_side, never cross
+            a lane's centre. A hold fits only outside every lane."""
+            points = path(choice)
+            end = reach(choice, stride) if choice else position
+            for lane, (side0, gap0) in zip(lanes, start):
+                if gap0 < 0 and self._lane_offset(lane, end)[1] < gap0 + 0.3 * stride:
+                    return False
+                offsets = [self._lane_offset(lane, point) for point in points]
+                if gap0 >= 0 and any(gap < 0 for _, gap in offsets):
+                    return False
+                if keep_side and gap0 < 0 and any(side * side0 < 0 for side, _ in offsets):
+                    return False
+            return True
+
+        closing = not targets or targets[0][0] > self.config.attack_range
+        share = _VOLLEY_ACROSS_CLOSING if closing else _VOLLEY_ACROSS
+
+        def across(choice):
+            if not lines:
+                return True  # no Witch in bolt reach: the lanes alone decide, a hold included
+            if not choice:
+                return False
+            dx, dy = unit(choice)
+            return all(abs(dx * ly - dy * lx) >= share for lx, ly in lines)
+
+        if lane_fits(move, keep_side=True) and across(move):
+            return action
+        if move:
+            want = unit(move)
+        elif targets and unit_position(targets[0][3]) is not None:
+            tx, ty = unit_position(targets[0][3])
+            gap = math.hypot(tx - position[0], ty - position[1])
+            want = ((tx - position[0]) / gap, (ty - position[1]) / gap) if gap >= 1 else (0.0, 0.0)
+        else:
+            want = (0.0, 0.0)
+        check = self._ranged_walk_check
+        zones = walkgraph.trap_zones(obs)
+        view = self._lava_view
+        excluded = self._failed_moves - self._unknown_terrain_failures
+
+        def clear(choice):
+            if choice in excluded or choice in self._stall_headings:
+                return False
+            end = reach(choice, guard)
+            return (self._walk_clears_walls(obs, position, choice, guard)
+                    and self._dash_clears_pits(obs, position, choice, reach=guard)
+                    and planner.RoomGrid.zones_clear(position, end, zones, escape=True, tight=True)
+                    and _beam_step_clear(position, end, [], fuses)
+                    and (view is None or not view.intervals(position, end))
+                    and (check is None or check(choice)))
+
+        def rank(choice):
+            dx, dy = unit(choice)
+            progress = dx * want[0] + dy * want[1]
+            end = reach(choice, stride)
+            margin = min((self._lane_offset(lane, end)[1] for lane in lanes), default=math.inf)
+            # Out of every lane in one step first; then closest to the plan.
+            return margin >= 0, progress >= -1e-6, round(progress, 6), margin
+
+        choice = None
+        # The hero's own side of a lane comes before the tracking rule: a step
+        # across a lane's centre walks through the bolts' fixed path.
+        for keep_side, crossing in ((True, True), (True, False), (False, True), (False, False)):
+            ranked = sorted((choice for choice in range(1, AIM_SECTORS + 1)
+                             if lane_fits(choice, keep_side=keep_side) and (not crossing or across(choice))),
+                            key=rank, reverse=True)
+            choice = next((choice for choice in ranked if clear(choice)), None)
+            if choice is not None:
+                break
+        if choice is None:
+            return action
+        self.reflex_movement = self._ranged_walk = True
+        self._spawn_walks = None
+        self._island_repositioning = False
+        self._following_approach = self.approach_pulse = False
+        return choice, IDLE, aim
+
     def _ranged_threats(self, position, facing, targets):
         """Track visible poses and generic fire cues independently of movement."""
         if position is not None and (not self._hero_trail or self._hero_trail[-1][0] < self._game_now):
@@ -4715,6 +4931,8 @@ class HeuristicPolicy:
                 charging = pose.get("name") == _ELITE_WITCH_CHARGE
                 previous_age = self._witch_ages.get(key, math.inf)
                 witch_ages[key] = age
+                self._note_witch_volley(key, origin, position, pose.get("ago") or 0 if charging else None,
+                                        age if age <= 0.15 and age < previous_age else None)
                 if (not charging and age <= 0.15 and (key in self._witch_charges or age < previous_age)
                         and distance <= _BOLT_REACH):
                     angle = (math.radians(enemy["angle"]) if enemy.get("angle") is not None
@@ -6495,6 +6713,8 @@ class HeuristicPolicy:
             if defence is not None:
                 return defence
         action = self._alecto_saw_walk(preferred, obs, position, targets, fuses, takeover=True)
+        # The volley step (145) first, then the beam pass (146), which is final.
+        action = self._witch_volley_step(action, obs, position, targets, fuses)
         return self._off_brimstone(obs, position, action, fuses)
 
     def _reset_alecto_saw(self):
