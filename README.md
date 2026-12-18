@@ -24,6 +24,23 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet |
 | Beat Hades at Heat 0 | Not yet |
 
+### Morning of 18 December 2026 (live088 to live095)
+
+Eight batches with the hand-written policy (normal speed, Heat 0, no God Mode): 317 rooms, 303 cleared, 14 deaths. live089 beat the Bone Hydra twice and reached depth 27 in Elysium. No batch stalled for good: 142's give-up and reload kept every batch going.
+
+| Batch | Rooms | Cleared | Deaths | Deepest |
+|---|---:|---:|---:|---:|
+| live088 | 24 | 23 | 1 | 14 |
+| live089 | 95 | 90 | 5 | 27 |
+| live090 | 46 | 44 | 2 | 24 |
+| live091 | 3 | 3 | 0 | 3 |
+| live092 | 27 | 26 | 1 | 20 |
+| live093 | 64 | 61 | 3 | 24 |
+| live094 | 25 | 24 | 1 | 17 |
+| live095 | 33 | 32 | 1 | 20 |
+
+The Witches' Circle (B_MiniBoss02) caused 5 of the 14 deaths, the most of any room (Asphodel's other mini-boss room 1, the Hydra 2). There the first Spreader fix (148) stopped the hero swinging and was reverted; with its rework (148c) in live095 the hero swung 24 times in a 54 s visit against none in live092, but still died there (165 HP lost against 262). That is one visit, not yet proof; the hero still needs to close in on the Spreaders.
+
 ### Overnight fixes and live087 (18 December 2026)
 
 live087 (hand-written policy, normal speed, Heat 0, no God Mode) beat the Bone Hydra a third time and cleared three Elysium rooms without damage from the Chariot's ram (the 139 dodge), then stood in an Elysium room with the exits locked until the runner's watchdog ended the batch. The locked room was Thanatos's kill contest: after it, the exits open only once the hero walks up and talks to him. Merged since, each reviewed by two other agents and not yet seen live:
@@ -39,8 +56,8 @@ A ranking of what cost the most health across live084 to live088 (144) led to fi
 - 146: the Brimstone beam, estimated from the visible fire and stopped at walls: step off it for its 2.5 s, keep safe swings.
 - 147: Alecto's enraged beam fans below a quarter of her health. Her thrown saws remain her largest damage source.
 - 148 (reverted): a guard against the Dire Spreaders' cones in the Witches' Circle (B_MiniBoss02). In live092 it froze the hero, which did not swing for 54 s and lost 262 HP, so it was taken out until a rework keeps the hero attacking.
-- 148c: a narrower rework. It never changes the button, only steers idle steps around the Spreaders' estimated pellets, and leaves deliberate holds alone. On recorded fights it cut the hero's standing time (for example 235 to 155 decisions) with swings unchanged; not yet checked live. Getting the hero to close in on the Spreaders is still open.
-- 150: the Dire Skull-Crusher's touchdown in Asphodel's other mini-boss room (B_MiniBoss01). The blast is an ellipse (420 wide, 252 tall for the Elite), not a circle, so the hero now escapes north or south, remembers the blast until it lands (also while petrified) and never walks back into it. On recorded fights, escape dashes that clear the blast rose from 17 to 38 of 44 and swings from 494 to 509; not yet checked live. The Megagorgon's petrifying shots, the bigger cost in that room, are still open.
+- 148c: a narrower rework. It never changes the button, only steers idle steps around the Spreaders' estimated pellets, and leaves deliberate holds alone. On recorded fights it cut the hero's standing time (for example 235 to 155 decisions) with swings unchanged. First live visit (live095): 24 swings in 54 s, against none in live092, but the hero still died (165 HP lost). Getting the hero to close in on the Spreaders is still open.
+- 150: the Dire Skull-Crusher's touchdown in Asphodel's other mini-boss room (B_MiniBoss01). The blast is an ellipse (420 wide, 252 tall for the Elite), not a circle, so the hero now escapes north or south, remembers the blast until it lands (also while petrified) and never walks back into it. On recorded fights, escape dashes that clear the blast rose from 17 to 38 of 44 and swings from 494 to 509; the room did not come up in live095, so it is not yet checked live. The Megagorgon's petrifying shots, the bigger cost in that room, are still open.
 - 149: Elysium's Splitter orbs and the shards they burst into.
 
 ### Elysium's boss reached (live086, early on 18 December 2026)
