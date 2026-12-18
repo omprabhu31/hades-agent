@@ -1,5 +1,7 @@
 """Closed-loop Charon purchases with drawn ware labels and a visible HUD."""
 import math
+import os
+from pathlib import Path
 
 import pytest
 
@@ -295,6 +297,81 @@ def test_the_walk_from_the_entrance_leaves_time_to_buy(monkeypatch, room_name, s
     monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
     run_room(room, macro)
     assert room.bought == [2000091, 2000090]
+
+
+def test_live083_shop_defers_until_the_entrance_walk_lands(monkeypatch):
+    # live083 frames 66841 and 66889. The consumable never showed a price
+    # or icon in this visit. Model it with the drawn food label from live084
+    # frame 25308 so the simulated approach can end in a purchase.
+    room = FakePreBoss(None, None, None, {
+        2000090: (10418.5, 6352.3, "loot", "ArtemisUpgrade", 150, "boon"),
+        2000091: (10211.5, 6457.6, "consumable", None, 50, "heal"),
+        2000092: (10589.3, 6265.0, "loot", "StackUpgrade", 100, "boon"),
+    }, room="B_PreBoss01")
+    room.hero.update(x=9009.3, y=7965.7)
+    macro = macro_for(room, monkeypatch)
+    clock = [0.0]
+    unlocked = False
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+
+    def obs():
+        frame = room.obs()
+        frame["room"].update(depth=23, biome="Asphodel", exitsUnlocked=unlocked)
+        frame["doors"] = [{"x": 11937.4, "y": 6134.2, "id": 543343, "lit": unlocked}]
+        if not unlocked:
+            for ware in frame["pickups"]:
+                ware.pop("cost", None)
+                ware.pop("usePrompt", None)
+        return frame
+
+    macro.obs = obs
+    assert macro.collect_pickups() == 0
+    entry_walks = list(room.walks)
+    entry_deadline = macro.__dict__.get("_shop_deadline")
+
+    clock[0] = 2.482
+    unlocked = True
+    room.hero.update(x=9280.8, y=7694, hp=21, maxHp=225, money=321)
+    assert macro.collect_pickups() == 1
+    assert room.presses == [(2000091, True)]
+    assert room.hero["money"] == 271 and room.hero["hp"] > 21
+    assert not entry_walks and entry_deadline is None
+
+
+def test_live083_geometry_can_route_to_the_consumable_after_entry():
+    runtime = Path(os.environ.get("HADES_TEST_RUNTIME", driver.planner.GEOMETRY_DIR.parent))
+    grid = driver.planner.load("B_PreBoss01", runtime / "geometry")
+    if grid is None:
+        pytest.skip("requires B_PreBoss01 geometry")
+    target = (10211.5, 6457.6)
+    options = dict(allow_dash=False, approach=True, report_unsnapped=True)
+    assert grid.plan((9009.3, 7965.7), target, 100, **options) is driver.planner.UNSNAPPED_START
+    legs = grid.plan((9280.8, 7694), target, 100, **options)
+    assert legs and legs is not driver.planner.UNSNAPPED_START
+    assert grid.arrived(legs[-1].point, target, 100)
+
+
+def test_live085b_preboss_hermes_is_an_ordinary_pickup_during_entry(monkeypatch):
+    # Frames 30577 and 30892 contain a free blocking Hermes reward and its
+    # boon menu. The locked exit must never defer a free reward.
+    room = FakePreBoss(71, 225, 644, {}, room="B_PreBoss01")
+    macro = macro_for(room, monkeypatch)
+    hermes = {"id": 2000090, "kind": "loot", "name": "HermesUpgrade",
+              "x": 10878.1, "y": 6545.7, "blocking": True}
+    opened = []
+
+    def obs():
+        frame = room.obs()
+        frame["room"].update(depth=23, biome="Asphodel", exitsUnlocked=False)
+        frame.update(pickups=[] if opened else [hermes], screens=["BoonMenu"] if opened else [])
+        return frame
+
+    macro.obs = obs
+    macro.interact = lambda: opened.append(True)
+    assert macro.collect_pickups() == 1
+    assert opened == [True]
+    assert "_shop_deadline" not in macro.__dict__
+    assert room.hero["money"] == 644
 
 
 def test_an_unreachable_meal_at_the_far_end_leaves_time_for_the_boon(monkeypatch):
