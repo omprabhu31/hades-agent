@@ -1,5 +1,5 @@
 # 145: stay across the elite Witch volley until its last bolt has passed
-Status: DONE (offline; live check pending)
+Status: DONE round 2 (offline; live check pending)
 Owner: Claude subagent (Opus 5.5)
 ## Goal
 Elite Witch bolts (`LightRangedElite` / `LightRangedWeaponElite`) stop draining Tartarus runs. The hero answers the drawn charge for the whole three-bolt volley, does not walk the line in towards a charging elite Witch, and keeps swinging.
@@ -78,3 +78,86 @@ Commands, all run:
 - A hold within attack range between swings (`attack_cooldown_steps = 5`) can now be a step across the line. At close range only a step straight across qualifies, which roughly keeps the distance, but the next swing may need a re-approach. Swings per room should be checked live against live087 and live088.
 - 31 of the 97 hits had no changed decision before them. These are swings, dashes or dodges, or walks that already crossed by the computed share. The 20° random spread is not modelled.
 - Bolts from a Witch that dies or leaves the target list mid-volley are not followed by this step. The existing lane guard still covers released bolts.
+
+## Round 2 (reviews of d84fc0c: Grok request changes, fresh Claude approve)
+
+### What Spread does: measured, and the model behind round 1 was wrong
+`Spread` is read by the engine, not by the Lua scripts, so the game files alone cannot say what it means. I measured it from the logged shot angles instead (`runtime/analysis/145/spread2.py`, labels only). For live084-088 bolts fired at a hero over 400 units away, I compared each logged `info.shots` angle with the bearing from the caster to the hero's logged position some lag L before launch. The table gives the robust spread of the aim error (1.4826 × MAD, degrees) at each lag.
+
+| Shots | n | L = 0 | 0.2 | 0.3 | 0.4 | 0.5 | 0.6 | 0.7 | 0.8 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Elite, shot 1 | 136 | 4.8 | 1.8 | 0.5 | 0.6 | 0.9 | 1.8 | 2.4 | 3.6 |
+| Elite, shot 2 | 110 | 8.4 | 4.9 | 3.3 | 0.9 | 0.5 | 0.8 | 1.0 | 3.8 |
+| Elite, shot 3 | 90 | 10.6 | 7.9 | 5.8 | 4.4 | 1.8 | 0.6 | 0.7 | 1.1 |
+| Regular (no Spread) | 185 | 10.4 | 7.1 | 5.2 | 2.6 | 1.0 | 0.7 | 1.2 | 2.2 |
+
+The three shots fit best 0.15 s apart, at the same moment. So all three bolts of a volley fly along one fixed lane, from the Witch through where the hero stood about 0.33 s before the first shot, which is when the charge began. At the best lag the error is under 1°, the same as the regular Witch. `Spread = 20` therefore adds no scatter that can be seen, whether it is meant as a half-angle or a total. No bolt follows the hero. Round 1 assumed each bolt was re-aimed at the hero's position when it fired (from reading `FireWeaponFromUnit` in `EnemyAI.lua`), and the data contradict that.
+
+### Change
+The step now works on lanes, not on a constant sideways share:
+- The lane runs from the Witch's position at the charge, through the hero's own recorded position at (pose start - 0.08 s). The 0.08 s is from the measurement.
+- Half-width is 54 (bolt 24 + hero 20 + margin 10), plus 2° of aim error along the lane (twice the measured spread).
+- It lasts until max(charge + 0.55 s, last release seen) plus the bolt's flight time.
+
+During the volley, a hold or walk that keeps clear of every lane is kept. So once beside a lane, the hero can hold or walk straight at the Witch. Otherwise:
+- The step leaves the lane it is in by at least 0.3 of the step, sideways, on the side the hero is already on. It crosses the centre only when every heading on that side is blocked (Claude's point 3).
+- It never enters another lane, prefers a heading that is out of every lane in one step, then the heading closest to the plan.
+- Swings, casts and dashes are kept.
+- Lanes are kept from the stored charge, so a Witch who dies or leaves view mid-volley still leaves her lane guarded until its last bolt has passed (Grok's point 2).
+- A release with no charge seen is still left to the existing bolt-lane guard. The regular Witch is unaffected.
+
+### Clearance (Grok's table)
+`runtime/analysis/145/clearance.py`, output in `clearance.txt`. The hero starts on the lane, reacts 0.1 s after the charge starts and walks at 540. The bolts follow the measured model, rotated by an aim error δ. The figure is the smallest bolt-to-hero distance minus 44, worst of either error side; negative means a hit. "Old" is d84fc0c's rule: a 2:1 diagonal towards her when the required share allowed it, else straight across, re-decided every 0.1 s. "New" goes straight across until outside the lane, then walks in parallel to it.
+
+| d | δ = 0 old / new | 1° | 2° | 10° | 20° |
+| ---: | --- | --- | --- | --- | --- |
+| 250 | 139 / 64 | 136 / 61 | 133 / 58 | 108 / 34 | 76 / 4 |
+| 400 | 88 / 64 | 86 / 60 | 84 / 55 | 56 / 21 | 18 / -23 |
+| 550 | 86 / 64 | 81 / 58 | 77 / 53 | 40 / 7 | -7 / -38 |
+| 700 | 120 / 64 | 114 / 57 | 108 / 50 | 60 / -6 | 0 / -40 |
+| 850 | 153 / 64 | 146 / 56 | 139 / 47 | 81 / -20 | 7 / -14 |
+| 1000 | 187 / 64 | 178 / 54 | 170 / 45 | 101 / -33 | 14 / 13 |
+
+Within the measured error (up to 2°), both rules clear at every distance, the new one by at least 45. Old clears by more because it keeps walking sideways for the whole volley, which costs approach. New would fail at 10-20° of error, but the logs show no such error.
+
+### Replay (same harness as round 1, plus lane metrics)
+Outputs are in `runtime/analysis/145/liveNNN.{out,json}`. Rooms with no casters or only regular Witches: 0 of 66,327 decisions changed. Elite Witch rooms:
+
+| Run | Decisions | Changed (holds to steps / turns) | Swings old = new | Elite hits | Hero in a predicted lane before the hit | Exposed steps old → new |
+| --- | ---: | --- | ---: | ---: | ---: | --- |
+| live084 | 312 | 13 (9 / 4) | 31 | 8 | 4 | 18 → 7 |
+| live085b | 346 | 0 | 25 | 0 | 0 | 1 → 1 |
+| live086 | 231 | 15 (6 / 9) | 16 | 3 | 3 | 21 → 8 |
+| live087 | 656 | 183 (48 / 135) | 67 | 33 | 32 | 270 → 118 |
+| live088 | 2,055 | 296 (73 / 223) | 158 | 53 | 49 | 407 → 186 |
+| Total | 3,600 | 507 (136 / 371) | 297 | 97 | 88 | 717 → 320 |
+
+- On 88 of the 97 elite hits, the hero was inside a lane predicted from the visible charge on the decision before. This independently checks the lane model.
+- An exposed step is a chosen step (54 units) that enters a lane, or stays in one without getting 16 units further out.
+- Swings and the longest no-swing stretch per room are unchanged (open loop, and no swing is replaced). Per-room rows are in the `.out` files. The live088 death room `A_Combat13`: 144 of 546 changed, exposed steps 245 → 127, 31 of 33 hits in a lane.
+
+### Tests
+`tests/test_witch_volley.py`, rewritten for lanes (23 tests):
+- a hold in the lane steps out;
+- a walk down the lane first steps straight across;
+- once beside the lane, a walk straight in and a hold are kept;
+- a walk into the lane is turned away;
+- the step keeps the hero's side, and a blocked side crosses to the other;
+- every exit blocked keeps the action;
+- swings, casts and dashes are kept;
+- the lane lasts past the pose, and survives the Witch leaving view;
+- a release with no charge is ignored, and a late release extends the volley;
+- out of reach, regular Witch, switch off and room reset;
+- an earlier `_evade_ranged` dodge in the same decision wins;
+- a bolt-intersection test: three bolts flown down the lane at 570 hit a hold and a walk down the lane with the step off, and miss both with it on;
+- an `act()` press, which before the change stayed in the lane on all 8 decisions, now leaves it on the first and still reaches swing range.
+
+`tests/test_witch_press.py::test_the_hero_closes_in_after_a_quiet_spell` was relaxed from x > 350 to x > 250. Its four Witches charge every 0.5 s without end, so every spot the hero stood becomes a lane; the real elite cadence is at most one volley per Witch every 1.05 s or so.
+
+Commands: pyflakes on `scripts`, `agent` and the two new test files is clean. `HADES_TEST_RUNTIME=$HOME/projects/hades-agent/runtime nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pytest -q tests` gave 2086 passed, 23 skipped.
+
+### Open
+- The replay is still open loop. HP saved and swings per room need a live run against live087 and live088.
+- 320 exposed steps remain. They are not broken down yet; they are presumably swings, dashes and earlier reflexes, which the step leaves alone by design.
+- 9 of the 97 hits were outside any predicted lane: a charge not seen, close-range geometry, or the aim lead.
+- The aim lead (0.08 s) and the 2° allowance come from logs at speed 1.0, measured on wall-clock time.

@@ -21,6 +21,7 @@ from pathlib import Path
 import re
 
 from agent.env.actions import ATTACK, BUTTONS, MOVEMENTS, SPECIAL
+from agent.env.navigation import combat_direction
 from agent.env.lightning import visible_lightning
 from agent.policy.heuristic import HeuristicPolicy
 
@@ -60,6 +61,10 @@ class Visit:
         self.kinds = Counter()
         self.changes = []  # wall times of changed decisions
         self.hits = {}  # elite Witch hit key -> wall time first seen (label only)
+        self.hits_in_lane = 0  # hero inside a predicted lane on the last decision before the hit
+        self.in_lane = 0  # decisions with the hero inside a predicted lane
+        self.step_in_lane = {"old": 0, "new": 0}  # chosen step enters or stays in a predicted lane
+        self.last_in_lane = False
 
     def hits_after_change(self, window):
         return sum(any(seen - window <= when <= seen for when in self.changes) for seen in self.hits.values())
@@ -94,13 +99,45 @@ def replay(run, run_dir, log):
                 previous_frame = None
             visit.casters |= {enemy.get("name") for enemy in obs.get("enemies") or []} & CASTERS
             for hit in (data.get("info") or {}).get("heroDamage") or []:
-                if hit.get("attacker") == "LightRangedElite" and (hit.get("hpLost") or 0) > 0:
-                    visit.hits.setdefault((hit.get("t"), hit.get("amount"), hit.get("hpAfter")), row["t"])
+                key = (hit.get("t"), hit.get("amount"), hit.get("hpAfter"))
+                if (hit.get("attacker") == "LightRangedElite" and (hit.get("hpLost") or 0) > 0
+                        and key not in visit.hits):
+                    visit.hits[key] = row["t"]
+                    visit.hits_in_lane += visit.last_in_lane
             view = view_of(data, previous_frame, frame)
             chosen = {}
             for label, policy in (("old", old), ("new", new)):
                 chosen[label] = tuple(int(value) for value in policy.act(json.loads(json.dumps(view))))
             previous_frame = frame
+            hero = obs.get("hero") or {}
+            visit.last_in_lane = False
+            if "x" in hero and "y" in hero:
+                position = (hero["x"], hero["y"])
+                lanes = new._volley_lanes(position)
+
+                def inside(point):
+                    return any(new._lane_offset(lane, point)[1] < 0 for lane in lanes)
+
+                def exposed(end):
+                    """The step enters a lane, or stays in one without getting 16 units
+                    (0.3 of a 54-unit walk) further out of it."""
+                    for lane in lanes:
+                        before = new._lane_offset(lane, position)[1]
+                        after = new._lane_offset(lane, end)[1]
+                        if after < 0 and (before >= 0 or after < before + 16):
+                            return True
+                    return False
+
+                visit.last_in_lane = inside(position)
+                visit.in_lane += visit.last_in_lane
+                for label in ("old", "new"):
+                    move = chosen[label][0]
+                    if move and chosen[label][1] == 0:
+                        dx, dy = combat_direction(move - 1)
+                        end = position[0] + 54 * dx, position[1] + 54 * dy
+                    else:
+                        end = position
+                    visit.step_in_lane[label] += exposed(end)
             recorded_move = MOVEMENTS.index(action["movement"])
             recorded_button = BUTTONS.index(action["buttons"][0]) if action.get("buttons") else 0
             for label, policy in (("old", old), ("new", new)):
@@ -140,24 +177,32 @@ def main():
             group = "elite" if "LightRangedElite" in visit.casters else "regular" if visit.casters else "none"
             totals[(run, group)].update(decisions=visit.decisions, changed=visit.changed,
                                         swings_old=visit.swings["old"], swings_new=visit.swings["new"],
-                                        elite_hits=len(visit.hits), hits_after_change=visit.hits_after_change(1.2))
+                                        elite_hits=len(visit.hits), hits_after_change=visit.hits_after_change(1.2),
+                                        hits_in_lane=visit.hits_in_lane, in_lane=visit.in_lane,
+                                        step_in_lane_old=visit.step_in_lane["old"],
+                                        step_in_lane_new=visit.step_in_lane["new"])
             if visit.changed or group != "none":
                 rows.append({"run": run, "room": visit.room, "depth": visit.depth, "casters": sorted(visit.casters),
                              "decisions": visit.decisions, "changed": visit.changed, "kinds": dict(visit.kinds),
                              "elite_hits": len(visit.hits), "hits_after_change": visit.hits_after_change(1.2),
+                             "hits_in_lane": visit.hits_in_lane, "in_lane": visit.in_lane,
+                             "step_in_lane": visit.step_in_lane,
                              "swings": visit.swings, "longest_no_swing_s": {k: round(v, 2) for k, v in visit.quiet.items()}})
         print(run, "done", flush=True)
-    print("run,group,decisions,changed,swings_old,swings_new,elite_hits,hits_after_change")
+    print("run,group,decisions,changed,swings_old,swings_new,elite_hits,hits_after_change,hits_in_lane,"
+          "in_lane,step_in_lane_old,step_in_lane_new")
     for (run, group), total in sorted(totals.items()):
         print(run, group, total["decisions"], total["changed"], total["swings_old"], total["swings_new"],
-              total["elite_hits"], total["hits_after_change"], sep=",")
+              total["elite_hits"], total["hits_after_change"], total["hits_in_lane"], total["in_lane"],
+              total["step_in_lane_old"], total["step_in_lane_new"], sep=",")
     print("run,room,depth,casters,decisions,changed,kinds,swings_old,swings_new,quiet_old_s,quiet_new_s,"
-          "elite_hits,hits_after_change")
+          "elite_hits,hits_after_change,hits_in_lane,in_lane,step_in_lane_old,step_in_lane_new")
     for row in rows:
         print(row["run"], row["room"], row["depth"], "+".join(row["casters"]) or "-", row["decisions"], row["changed"],
               json.dumps(row["kinds"]).replace(",", ";"), row["swings"]["old"], row["swings"]["new"],
               row["longest_no_swing_s"]["old"], row["longest_no_swing_s"]["new"],
-              row["elite_hits"], row["hits_after_change"], sep=",")
+              row["elite_hits"], row["hits_after_change"], row["hits_in_lane"], row["in_lane"],
+              row["step_in_lane"]["old"], row["step_in_lane"]["new"], sep=",")
     if args.json:
         args.json.write_text(json.dumps({"totals": {f"{r}/{g}": dict(t) for (r, g), t in totals.items()},
                                          "visits": rows}, indent=1))

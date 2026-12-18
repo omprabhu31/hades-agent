@@ -39,7 +39,11 @@ def test_the_hero_closes_in_after_a_quiet_spell():
     obs = fight()
     play(policy, obs, 9)
     assert policy._witch_pressing
-    assert obs["hero"]["x"] > 350  # 700 units away at the start
+    # 700 units away at the start. Since 145 the hero also stays out of each
+    # volley's lane; here four Witches charge every 0.5 s without end (the
+    # real elite cadence is one volley per Witch in about 1.05 s or more), so
+    # the close-in is slower than the 350 units it made before.
+    assert obs["hero"]["x"] > 250
 
 
 def test_the_press_lasts_a_moment_after_the_first_swing_and_then_dodges_again():

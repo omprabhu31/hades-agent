@@ -1,4 +1,7 @@
-"""Stay across the elite Witch volley's lines for the whole volley (handoff 145)."""
+"""Leave the elite Witch volley's lane and stay out until its last bolt has passed (handoff 145).
+
+All three bolts fly down one lane, from the Witch through where the hero
+stood when the charge began (measured on live084-088, runtime/analysis/145)."""
 import math
 
 import pytest
@@ -8,7 +11,8 @@ from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
 
 CHARGE = "EnemyWretchCasterAttackCharge"
-RIGHT, UP_RIGHT, UP, DOWN, DOWN_RIGHT, LEFT = 1, 2, 3, 7, 8, 5
+RIGHT, UP_RIGHT, UP, LEFT, DOWN, DOWN_RIGHT = 1, 2, 3, 5, 7, 8
+HIT = 24 + 20  # bolt half-width plus hero radius
 
 
 def witch(x=400, y=0, name="LightRangedElite", pose_age=0.05):
@@ -18,16 +22,15 @@ def witch(x=400, y=0, name="LightRangedElite", pose_age=0.05):
     return enemy
 
 
-def obs(*enemies, room="A_Combat13"):
-    return {"room": {"name": room, "depth": 9, "combat": True}, "hero": {"x": 0, "y": 0, "angle": 0, "health": 100},
+def obs(*enemies, room="A_Combat13", hero=(0, 0)):
+    return {"room": {"name": room, "depth": 9, "combat": True},
+            "hero": {"x": hero[0], "y": hero[1], "angle": 0, "health": 100},
             "hud": {"ammo": 0}, "enemies": list(enemies), "traps": [], "breakables": [], "projectiles": []}
 
 
 def targets(view):
-    rows = []
-    for enemy in view["enemies"]:
-        distance = math.dist((0, 0), (enemy["x"], enemy["y"]))
-        rows.append((distance, 0.0, 0.0, enemy))
+    hero = view["hero"]["x"], view["hero"]["y"]
+    rows = [(math.dist(hero, (enemy["x"], enemy["y"])), 0.0, 0.0, enemy) for enemy in view["enemies"]]
     return sorted(rows, key=lambda row: row[0])
 
 
@@ -38,51 +41,72 @@ def fresh():
     return policy
 
 
-def step(policy, view, action, *, now=10.0):
-    """Note the volley from the drawn pose as _ranged_threats does, then post-process an action."""
+def step(policy, view, action, *, now=10.0, aim=None):
+    """Note the drawn charge as _ranged_threats does (the hero stood at `aim`), then post-process."""
     policy._game_now = now
+    hero = (float(view["hero"]["x"]), float(view["hero"]["y"]))
     for _, _, _, enemy in targets(view):
         pose = enemy.get("windup") or {}
         if enemy["name"] == "LightRangedElite" and pose.get("name") == CHARGE:
-            policy._note_witch_volley((enemy["id"], enemy["name"]), pose["ago"], None)
-    return tuple(policy._witch_volley_step(action, view, (0.0, 0.0), targets(view), []))
+            policy._note_witch_volley((enemy["id"], enemy["name"]), (enemy["x"], enemy["y"]),
+                                      aim or hero, pose["ago"], None)
+    return tuple(policy._witch_volley_step(action, view, hero, targets(view), []))
 
 
-def sideways(move, line=(1.0, 0.0)):
+def end_of(move, start=(0.0, 0.0), reach=105.0):
     dx, dy = combat_direction(move - 1)
-    norm = math.hypot(dx, dy)
-    return abs(dx * line[1] - dy * line[0]) / norm, (dx * line[0] + dy * line[1]) / norm
+    return start[0] + dx * reach, start[1] + dy * reach
 
 
-def test_a_hold_during_the_charge_steps_across_the_line():
+def test_a_hold_in_the_lane_steps_out_of_it():
     move, button, _ = step(fresh(), obs(witch()), (0, IDLE, 0))
     assert move and button == IDLE
-    across, closing = sideways(move)
-    # 400 units out needs 47.5 * 1110 / (540 * 345) = 0.28 of the step sideways:
-    # a diagonal towards her (0.45) is enough.
-    assert across >= 0.28 and closing > 0
+    assert abs(end_of(move)[1]) > HIT  # the lane is y = 0
 
 
-def test_close_in_only_a_step_straight_across_is_enough():
-    move, _, _ = step(fresh(), obs(witch(x=150)), (0, IDLE, 0))
-    assert move in (UP, DOWN)
+def test_a_walk_down_the_lane_turns_out_of_it_first():
+    move, _, _ = step(fresh(), obs(witch()), (RIGHT, IDLE, 0))
+    assert move in (UP, DOWN)  # a 2:1 diagonal is still inside after one step
 
 
-def test_a_walk_straight_at_the_witch_turns_off_the_line_and_still_closes():
-    move, button, _ = step(fresh(), obs(witch()), (RIGHT, IDLE, 0))
-    across, closing = sideways(move)
-    assert move in (UP_RIGHT, DOWN_RIGHT) and button == IDLE
-    assert across > 0.4 and closing > 0.8
+def test_once_out_of_the_lane_a_walk_straight_in_is_kept():
+    policy = fresh()
+    step(policy, obs(witch()), (0, IDLE, 0), aim=(0.0, 0.0))  # the lane runs through the origin
+    view = obs(witch(pose_age=0.1), hero=(0, 120))
+    assert step(policy, view, (RIGHT, IDLE, 0), now=10.05) == (RIGHT, IDLE, 0)
+    assert step(policy, view, (0, IDLE, 0), now=10.1) == (0, IDLE, 0)  # a hold beside it too
 
 
-def test_a_walk_away_along_the_line_is_turned_but_never_backwards():
-    move, _, _ = step(fresh(), obs(witch()), (LEFT, IDLE, 0))
-    dx, _ = combat_direction(move - 1)
-    assert move != LEFT and dx < 0
+def test_a_walk_into_the_lane_is_turned_away():
+    policy = fresh()
+    step(policy, obs(witch()), (0, IDLE, 0), aim=(0.0, 0.0))
+    view = obs(witch(pose_age=0.1), hero=(0, 100))
+    move, _, _ = step(policy, view, (UP, IDLE, 0), now=10.05)  # UP is -y, towards the lane
+    assert move != UP and end_of(move, (0, 100))[1] > HIT
 
 
-def test_a_walk_already_across_the_line_is_kept():
-    assert step(fresh(), obs(witch()), (UP, IDLE, 0)) == (UP, IDLE, 0)
+def test_the_step_keeps_the_side_the_hero_is_on():
+    policy = fresh()
+    step(policy, obs(witch()), (0, IDLE, 0), aim=(0.0, 0.0))
+    view = obs(witch(pose_age=0.1), hero=(0, 10))
+    move, _, _ = step(policy, view, (0, IDLE, 0), now=10.05)
+    assert end_of(move, (0, 10))[1] > HIT
+
+
+def test_a_blocked_side_crosses_to_the_other(monkeypatch):
+    policy = fresh()
+    step(policy, obs(witch()), (0, IDLE, 0), aim=(0.0, 0.0))
+    down = {move for move in range(1, 9) if combat_direction(move - 1)[1] > 0}  # the hero's own side, +y
+    monkeypatch.setattr(policy, "_walk_clears_walls", lambda obs, position, move, reach: move not in down)
+    view = obs(witch(pose_age=0.1), hero=(0, 10))
+    move, _, _ = step(policy, view, (0, IDLE, 0), now=10.05)
+    assert end_of(move, (0, 10))[1] < -HIT
+
+
+def test_every_exit_blocked_keeps_the_action(monkeypatch):
+    policy = fresh()
+    monkeypatch.setattr(policy, "_walk_clears_walls", lambda *args: False)
+    assert step(policy, obs(witch()), (RIGHT, IDLE, 0)) == (RIGHT, IDLE, 0)
 
 
 @pytest.mark.parametrize("button", [ATTACK, CAST, DASH])
@@ -90,7 +114,7 @@ def test_swings_casts_and_dashes_are_kept(button):
     assert step(fresh(), obs(witch(x=120)), (0, button, 0)) == (0, button, 0)
 
 
-def test_the_step_lasts_past_the_pose_until_the_last_bolt_has_passed():
+def test_the_lane_lasts_past_the_pose_until_the_last_bolt_has_passed():
     policy = fresh()
     step(policy, obs(witch()), (0, IDLE, 0), now=10.0)  # charge drawn since 9.95
     gone = obs(witch(pose_age=None))
@@ -99,10 +123,16 @@ def test_the_step_lasts_past_the_pose_until_the_last_bolt_has_passed():
     assert step(policy, gone, (RIGHT, IDLE, 0), now=11.25) == (RIGHT, IDLE, 0)
 
 
+def test_a_witch_that_leaves_view_mid_volley_keeps_her_lane():
+    policy = fresh()
+    step(policy, obs(witch()), (0, IDLE, 0), now=10.0)
+    assert step(policy, obs(), (RIGHT, IDLE, 0), now=10.5)[0] != RIGHT
+
+
 def test_a_release_with_no_charge_seen_is_left_to_the_bolt_lane_guard():
     policy = fresh()
     policy._game_now = 10.0
-    policy._note_witch_volley((7, "LightRangedElite"), None, 0.05)
+    policy._note_witch_volley((7, "LightRangedElite"), (400.0, 0.0), (0.0, 0.0), None, 0.05)
     view = obs(witch(pose_age=None))
     assert policy._witch_volley_step((0, IDLE, 0), view, (0.0, 0.0), targets(view), []) == (0, IDLE, 0)
 
@@ -112,21 +142,13 @@ def test_a_late_release_in_the_volley_extends_it():
     step(policy, obs(witch()), (0, IDLE, 0), now=10.0)  # charge drawn since 9.95
     gone = obs(witch(pose_age=None))
     policy._game_now = 10.58
-    policy._note_witch_volley((7, "LightRangedElite"), None, 0.0)  # the third shot, a little late
-    # (400 - 55) / 570 = 0.61 s of flight from 10.58, not from 9.95 + 0.55:
-    # the volley ends at 11.29 instead of 11.21.
+    policy._note_witch_volley((7, "LightRangedElite"), (400.0, 0.0), (0.0, 0.0), None, 0.0)
+    # (400 - 55) / 570 = 0.61 s of flight from 10.58: the volley ends at 11.29, not 11.21.
     assert step(policy, gone, (RIGHT, IDLE, 0), now=11.25)[0] != RIGHT
     assert step(policy, gone, (RIGHT, IDLE, 0), now=11.32) == (RIGHT, IDLE, 0)
 
 
-def test_a_distant_witch_needs_less_of_the_step_sideways():
-    # 1000 units out: 47.5 * 1110 / (540 * 945) = 0.10 of the step is enough,
-    # so a diagonal approach (0.44) is kept.
-    assert step(fresh(), obs(witch(x=1000)), (UP_RIGHT, IDLE, 0)) == (UP_RIGHT, IDLE, 0)
-    assert step(fresh(), obs(witch(x=1000)), (RIGHT, IDLE, 0))[0] != RIGHT
-
-
-def test_out_of_bolt_reach_nothing_changes():
+def test_beyond_bolt_reach_nothing_changes():
     assert step(fresh(), obs(witch(x=1400)), (RIGHT, IDLE, 0)) == (RIGHT, IDLE, 0)
 
 
@@ -142,13 +164,6 @@ def test_the_switch_turns_it_off():
     assert step(policy, obs(witch()), (0, IDLE, 0)) == (0, IDLE, 0)
 
 
-def test_the_side_is_kept_through_a_volley():
-    policy = fresh()
-    first = step(policy, obs(witch()), (0, IDLE, 0), now=10.0)[0]
-    second = step(policy, obs(witch(pose_age=0.15)), (0, IDLE, 0), now=10.1)[0]
-    assert first == second
-
-
 def test_a_new_room_forgets_the_volley():
     policy = HeuristicPolicy()
     policy.act(obs(witch()))
@@ -157,16 +172,58 @@ def test_a_new_room_forgets_the_volley():
     assert not policy._witch_volleys
 
 
+def test_an_earlier_dodge_in_the_same_decision_still_wins(monkeypatch):
+    policy = HeuristicPolicy()
+    policy.act(obs(witch()))
+    reflex = (DOWN_RIGHT, DASH, 0)
+    monkeypatch.setattr(policy, "_evade_ranged", lambda *args, **kwargs: reflex)
+    monkeypatch.setattr(policy, "_alecto_saw_walk", lambda action, *args, **kwargs: action)
+    assert tuple(int(value) for value in policy.act(obs(witch(pose_age=0.1)))) == reflex
+
+
+def bolts_hit(policy, decisions, action):
+    """Fly the three bolts down the lane at 570 from a 55 barrel while the hero
+    walks the policy's steps (54 units a decision of 0.1 s). True if one comes
+    within HIT of the hero."""
+    view = obs(witch(x=500))
+    step(policy, view, action, now=10.0)  # charge drawn since 9.95, lane y = 0
+    hero = [0.0, 0.0]
+    for decision in range(decisions):
+        now = 10.0 + 0.1 * decision
+        view = obs(witch(x=500, pose_age=None), hero=hero)
+        move = step(policy, view, action, now=now)[0]
+        for tick in range(10):
+            t = now + tick * 0.01
+            for shot in (0.25, 0.40, 0.55):
+                flown = (t - (9.95 + shot)) * 570
+                if flown >= 0 and math.dist((500 - 55 - flown, 0), hero) <= HIT:
+                    return True
+            if move:
+                dx, dy = combat_direction(move - 1)
+                hero[0] += dx * 5.4
+                hero[1] += dy * 5.4
+    return False
+
+
+def test_the_chosen_steps_miss_all_three_bolts():
+    off = fresh()
+    off.witch_volley_steps = False
+    assert bolts_hit(off, 14, (0, IDLE, 0))  # a hold is hit
+    assert bolts_hit(off, 14, (RIGHT, IDLE, 0))  # so is a walk down the lane
+    assert not bolts_hit(fresh(), 14, (0, IDLE, 0))
+    assert not bolts_hit(fresh(), 14, (RIGHT, IDLE, 0))
+
+
 def run(policy, view, decisions, charging):
     moves = []
     for decision in range(decisions):
         for enemy in view["enemies"]:
-            if charging:
-                enemy["windup"] = {"name": CHARGE, "ago": round(0.05 * (decision % 5), 2)}
+            if charging and decision < 3:
+                enemy["windup"] = {"name": CHARGE, "ago": round(0.1 * decision, 2)}
             else:
                 enemy.pop("windup", None)
         move, button, _ = map(int, policy.act(view))
-        moves.append(move)
+        moves.append((move, (view["hero"]["x"], view["hero"]["y"])))
         if move and button == IDLE:
             dx, dy = combat_direction(move - 1)
             view["hero"]["x"] += 50 * dx
@@ -175,15 +232,17 @@ def run(policy, view, decisions, charging):
 
 
 @pytest.mark.parametrize("on", [True, False])
-def test_a_full_decision_never_walks_straight_at_a_charging_elite_witch(on):
-    """Through act(), during the press (live088 A_Combat13): the press used to walk the line in."""
+def test_a_full_decision_leaves_the_lane_during_the_press(on):
+    """Through act(), during the press (live088 A_Combat13): the press used to walk the lane in."""
     policy = HeuristicPolicy()
     policy.witch_volley_steps = on
     view = obs(witch(x=1100, pose_age=None))
     run(policy, view, 16, charging=False)  # walks in along y = 0; no swing, so the press starts
     assert policy._witch_pressing
-    start = view["hero"]["x"]
-    moves = run(policy, view, 6, charging=True)
-    assert (RIGHT in moves) is not on
+    moves = run(policy, view, 8, charging=True)
+    in_lane = [position for move, position in moves if abs(position[1]) < HIT]
     if on:
-        assert view["hero"]["x"] - start > 150  # still closing in: 300 units out at the start
+        assert len(in_lane) <= 1  # out on the first decision of the pose
+        assert math.dist((view["hero"]["x"], view["hero"]["y"]), (1100, 0)) <= 240  # and in swing range
+    else:
+        assert len(in_lane) == len(moves)
