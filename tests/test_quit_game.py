@@ -120,6 +120,9 @@ class FakeController:
     def __exit__(self, *exc):
         return False
 
+    def check_stop(self):
+        pass
+
     def apply(self, action):
         self.log.append(("aim", tuple(action.aim)))
 
@@ -137,6 +140,7 @@ def _run_main(monkeypatch, script, argv=()):
         monkeypatch.setattr(f, "__defaults__", tuple(
             clock.now if d is _REAL_TIME else clock.sleep if d is _REAL_SLEEP else d
             for d in f.__defaults__))
+    monkeypatch.setattr(qg.time, "monotonic", clock.now)
     monkeypatch.setattr(qg.time, "time", clock.now)
     monkeypatch.setattr(qg.time, "sleep", clock.sleep)
     monkeypatch.setattr(qg, "running_game_pids", lambda: [1])

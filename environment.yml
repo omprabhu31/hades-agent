@@ -12,5 +12,6 @@ dependencies:
       - gymnasium==1.4.0
       - pyobjc-framework-Quartz==13.1
       - pyobjc-framework-ApplicationServices==13.1
+      - pyobjc-framework-Vision==13.1
       - lupa==2.8
       - pyflakes==3.4.0

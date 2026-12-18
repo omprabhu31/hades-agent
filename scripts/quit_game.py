@@ -41,9 +41,19 @@ PAUSE_GIVE_UP = (0.5, 0.595)  # checked on screen 2026-12-14
 
 def click(c, uv, wait):
     c.apply(Action(aim=uv))
-    time.sleep(0.15)
+    menu_wait(c, 0.15)
     c.tap("attack", hold_s=0.06)
-    time.sleep(wait)
+    menu_wait(c, wait)
+
+
+def menu_wait(c, seconds):
+    deadline = time.monotonic() + seconds
+    while True:
+        c.check_stop()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(0.05, remaining))
 
 
 FRESH_S = 0.5        # the bridge logs about 20 observations a second while unpaused
@@ -92,7 +102,7 @@ def settled_state(bridge, now=time.time, sleep=time.sleep, timeout=SETTLE_TIMEOU
     return None
 
 
-def next_frame(bridge, frame, now=time.time, sleep=time.sleep, timeout=0.3):
+def next_frame(bridge, frame, now=time.time, sleep=time.sleep, timeout=0.3, *, check_stop=None):
     """The first observation newer than frame within timeout, or None.
 
     Pressing Escape straight after a new frame means the stream was live at
@@ -101,6 +111,8 @@ def next_frame(bridge, frame, now=time.time, sleep=time.sleep, timeout=0.3):
     """
     end = now() + timeout
     while now() < end:
+        if check_stop is not None:
+            check_stop()
         m = bridge.latest_obs
         if m is not None and (m.frame or 0) > frame:
             return m
@@ -125,6 +137,48 @@ def paused(bridge, frame, now=time.time, sleep=time.sleep):
                 return False  # still logging: the game is not paused
         sleep(0.1)
     return True
+
+
+def pause_menu_action(c, bridge, state, *, visible_target=None, room=None):
+    """Open Escape and confirm Give Up or Quit. Return an error if unsafe.
+
+    Recovery supplies a screen reader for the Give Up button and confirmation
+    dialog. The standalone quit command keeps its bridge-based pause check.
+    """
+    give_up = state == "run"
+
+    def matches(message):
+        obs = (message.data.get("obs") or {}) if message is not None else {}
+        observed_room = obs.get("room") or {}
+        return _run_state(obs) == state and (room is None or (
+            (observed_room.get("name"), observed_room.get("depth")) == room
+            and not observed_room.get("combat") and not obs.get("boonMenu")))
+
+    if bridge is not None:
+        last = bridge.latest_obs
+        live = next_frame(bridge, (last.frame or 0) if last is not None else 0, check_stop=c.check_stop)
+        if live is None or time.time() - live.t > FRESH_S or not matches(live):
+            return "bridge stream stalled or changed before Escape"
+    c.tap("escape")
+    menu_wait(c, 0.2)
+    if visible_target is not None:
+        button = visible_target("pause")
+        if button is None:
+            return "Give Up was not visible in the pause menu"
+    else:
+        button = PAUSE_GIVE_UP if give_up else PAUSE_QUIT
+        if bridge is not None and not paused(bridge, live.frame or 0):
+            return "Escape did not open the pause menu"
+        menu_wait(c, 1.0)
+
+    if bridge is not None and not matches(bridge.latest_obs):
+        return "game state changed as Escape was pressed"
+    click(c, button, 1.2)
+    confirm = CONFIRM_OK if visible_target is None else visible_target("confirm")
+    if confirm is None:
+        return "Give Up confirmation was not visible"
+    click(c, confirm, 6.0 if visible_target is None else 0.0)
+    return None
 
 
 def main():
@@ -154,28 +208,10 @@ def main():
                           file=sys.stderr)
                     return 1
                 give_up = state == "run"
-                live = next_frame(bridge, bridge.latest_obs.frame or 0)
-                if live is None or _run_state(live.data.get("obs")) != state:
-                    print("bridge stream stalled or changed before Escape; quit through the "
-                          "menus by hand", file=sys.stderr)
-                    return 1
-                frame = live.frame or 0
-            c.tap("escape")
-            time.sleep(0.2)
-            if bridge is not None:
-                if not paused(bridge, frame):
-                    print("Escape did not open the pause menu; check the screen", file=sys.stderr)
-                    return 1
-                last = bridge.latest_obs
-                if _run_state(last.data.get("obs")) != state:
-                    # The state changed just before the pause: do not guess.
-                    print("game state changed as Escape was pressed; the pause menu is open, "
-                          "finish by hand", file=sys.stderr)
-                    return 1
-            time.sleep(1.0)
-            # Give Up discards the run; Quit saves it. Both confirm, then load the main menu.
-            click(c, PAUSE_GIVE_UP if give_up else PAUSE_QUIT, 1.2)
-            click(c, CONFIRM_OK, 6.0)
+            error = pause_menu_action(c, bridge, "run" if give_up else "house")
+            if error:
+                print(f"{error}; quit through the menus by hand", file=sys.stderr)
+                return 1
             if give_up:
                 print("requested Give Up on the escape attempt")
         click(c, MAIN_QUIT, 0.5)
