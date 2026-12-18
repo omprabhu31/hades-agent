@@ -20,9 +20,15 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Record every run (parameters, metrics, clips) | Done |
 | Clear Tartarus, beat Megaera | Done (latest session: 2 of 2) |
 | Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (Alecto 2 of 2 in the latest session and 2 of 2 and 1 of 3 in two earlier ones; Tisiphone 2 of 2 the session before) |
-| Clear Asphodel, Elysium and the Styx | Asphodel cleared once (18 December 2026); deepest: Elysium, depth 28 |
+| Clear Asphodel, Elysium and the Styx | Asphodel cleared twice (18 December 2026); deepest: Elysium's boss, Theseus and Asterius, depth 36 |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet |
 | Beat Hades at Heat 0 | Not yet |
+
+### Elysium's boss reached (live086, early on 18 December 2026)
+
+Hand-written policy, normal game speed, Heat 0, no God Mode. The second batch in a row to beat the Bone Hydra. This time the agent bought from the shop before the Hydra (150 Obols spent) and started the fight with 243 of 250 health. It then cleared seven Elysium rooms and reached Elysium's boss, Theseus and Asterius (depth 36), where it died with Asterius at 56% and Theseus at 84% of their health. The batch had 33 rooms, 32 cleared, one death.
+
+The new movement in Asphodel (136) cost little in its first live rooms: 4, 37, 0 and 30 health, against 147 in the same B_Combat07 room in live084. These are single visits. The Elysium rooms that cost most were C_Combat02 (208: elite Longspears, a phalanx trap, an Artemis Trial) and C_Combat14 (215: arrow traps and Flame Wheels). A dodge for the Nemean Chariot's ram (139) is merged and in its first live run.
 
 ### First Hydra win (live085b, early on 18 December 2026)
 

@@ -1,5 +1,7 @@
 # Status
 
+**2026-12-18 (02:05 UTC): live086 reached Elysium's boss (depth 36), second Hydra win; 138 and 139 merged; live087 RUNNING (seed 93, 100 min from about 02:03, commit 2372c43). Open: Theseus and Asterius (spear throw, Minotaur leaps); Elysium traps (arrow, phalanx) and Flame Wheel blasts; elite Longspears; 25 slow policy decisions in B_Combat07 not profiled; Antigravity out of quota until about 05:30 on 20 December.**
+
 **2026-12-18 (01:20 UTC): FIRST HYDRA WIN (live085b, see LOG). 136 merged; live086 RUNNING (seed 92, 95 min from about 01:17, commit da08c2d). Open: the shop before the Hydra sells nothing (644 Obols in live085b); Elysium (C_Combat06 cost 145 HP, death in C_Combat08); 25 slow policy decisions in B_Combat07 not profiled; Antigravity out of quota for about 52 h.**
 
 **2026-12-18 (00:25 UTC): live084 ENDED (see LOG); 134 and 135 merged; live085 next on integration. 136 (quick lava line-up, slow steps in Asphodel) in progress, Codex's uncommitted work in its worktree.**
