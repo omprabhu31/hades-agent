@@ -116,3 +116,19 @@ def test_swings_continue_beside_a_remembered_blast():
     obs["enemies"].append({"x": 180, "y": 200, "id": 5, "name": "BloodlessNaked"})
     action = policy.act(obs)
     assert action[1] == ATTACK and not _lands_in_blast(action, -301)
+
+
+def test_guard_keeps_a_lava_exit_rather_than_standing_in_magma():
+    # Codex re-check: with every replacement heading refused, a hero leaving
+    # lava keeps its exit instead of holding in the pool.
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = crusher(0, -301, ago=0.2)
+    policy.act(obs)
+    position = (obs["hero"]["x"], obs["hero"]["y"])
+    north = 3
+    assert not policy._touchdown_step_safe(position, north, IDLE)
+    policy._failed_moves = set(range(1, 9))  # no replacement heading passes
+    policy._leaving_lava = False
+    assert policy._guard_touchdowns(obs, position, north, IDLE) == (0, IDLE)
+    policy._leaving_lava = True
+    assert policy._guard_touchdowns(obs, position, north, IDLE) == (north, IDLE)

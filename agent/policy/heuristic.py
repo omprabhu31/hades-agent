@@ -3762,16 +3762,28 @@ class HeuristicPolicy:
         self.reflex_movement = True
         self._following_approach = self.approach_pulse = False
         view = self._lava_view
+        # A turned heading must also pass the armed trap zones and, for walks,
+        # the same lava gap veto _guard_lava applies (150 re-check review).
+        trap_zones = walkgraph.trap_zones(raw_obs)
         for turn in (1, -1, 2, -2, 3, -3, 4):
             choice = (movement - 1 + turn) % AIM_SECTORS + 1
             if choice in self._failed_moves or not self._touchdown_step_safe(position, choice, button):
                 continue
+            reach = self.config.dash_distance if button == DASH else COMBAT_GUARD_STEP
+            if not _beam_step_clear(position, LavaView.end(position, choice, reach), trap_zones, []):
+                continue
             if button == DASH:
                 if self._lava_dash_ok(position, choice):
                     return choice, button
-            elif view is None or not view.intervals(position, view.end(position, choice, COMBAT_GUARD_STEP)):
+            elif ((view is None or not view.intervals(position, view.end(position, choice, COMBAT_GUARD_STEP)))
+                  and (self._gap_veto is None or self._gap_veto(choice))):
                 if self._recent_lava_contact is None or self._lava_contact_clear(raw_obs, position, choice):
                     return choice, button
+        # Never trade a lava escape for standing in magma (150 Codex re-check):
+        # keep the chosen exit when no replacement also clears the pool.
+        if movement and (self._leaving_lava or (view is not None and view.intervals(position, position))
+                         or (raw_obs.get("hero") or {}).get("lava")):
+            return movement, button
         return 0, IDLE if button == DASH else button
 
     def _lava_dash_ok(self, position, move) -> bool:
