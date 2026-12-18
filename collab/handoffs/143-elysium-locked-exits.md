@@ -39,6 +39,12 @@ Inference, not verified live: whether the 10 s `Timeout` fires the notify (so th
 - `python -m pyflakes scripts agent`: clean.
 
 ### Open
-- Not tested live. Thanatos can also teleport to an exit door when more than 800 units from the loot point (`ThanatosTeleportToExit`); `talk_to` uses his current row, so it should follow, but that path is unobserved.
-- During his post-fight walk (up to ~2 s) the branch may start walking towards a moving target; the next loop pass re-reads his position.
+- Not tested live. When Thanatos is more than 800 units from his target (`PostCombatTeleportIfPastDistance`), he teleports there after a 4 s wait (`ThanatosTeleportToExit`; despite its name the target is the loot point from `SelectLootSpawnPoint`, or the hero; correction from Grok's review). That path is unobserved; `talk_to` now rebuilds its ring when he moves (below).
 - If the contest is won, the Centaur Heart is a pickup and is collected before the talk (the branch requires no collectable pickups).
+
+### Review round 1 (Grok approved; Codex requested changes)
+1. `talk_to` cached its ring per character and visit, so after Thanatos moved the retries walked his old ring. The ring now stores its centre and is rebuilt, with a fresh straight approach, when the character's row is more than `TALK_RING_MOVED` (100 units) from it; a smaller shift keeps the ring and its cursor (`agent/macro/driver.py`).
+2. A collectable pickup appearing, or the exits unlocking, during a `talk_to` walk now ends the leg (`stop`) and returns control to the runner without spending the ring point; it compares against the state when `talk_to` started.
+3. At the 12-approach cap in a fought room the runner no longer breaks out of the batch: it stops approaching, logs once ("waiting for the room watchdog") and leaves the stop to the room watchdog, which task 142 turns into Give Up and continue. Story rooms keep the old stop.
+
+Tests (real `talk_to` through `_talk_fixture`): ring rebuilt after a 900-unit move (every walk within `TALK_RING` of his new place); ring kept for a 30-unit shift; hand-back on a new pickup and on unlocked exits; the fought-room cap waits for the watchdog (one log line, no "approaches; stopping", watchdog fires). All five new or changed tests fail on a8c75b5. Full suite: 2010 passed, 23 skipped; pyflakes clean.

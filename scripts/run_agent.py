@@ -613,6 +613,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         failed_doors = 0
         first_door_refusal = None
         tried_npcs: dict = {}
+        npc_cap_logged = None  # the fought room whose approach cap was reported
         rec.start_capture()  # one capture for the whole run, before the House exit (review)
         budget_room = None  # the room being finished after the episode or time budget was used
         # Under the time budget a room entered before the deadline still gets
@@ -1130,9 +1131,19 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             # Each dialogue counts as progress for the watchdog,
                             # so alternating characters could loop for ever
                             # (Claude review of 481d6b9).
-                            print(label + ": exit still locked after", sum(tried.values()),
-                                  "approaches; stopping", flush=True)
-                            break
+                            if story:
+                                print(label + ": exit still locked after", sum(tried.values()),
+                                      "approaches; stopping", flush=True)
+                                break
+                            # A fought room: stop approaching and leave the stop
+                            # to the room watchdog, which can give up the run and
+                            # keep the batch going (lead review of a8c75b5, task 142).
+                            if npc_cap_logged != key:
+                                print(label + ": exit still locked after", sum(tried.values()),
+                                      "approaches; waiting for the room watchdog", flush=True)
+                                npc_cap_logged = key
+                            time.sleep(0.2)
+                            continue
                         npc = min(npcs, key=rank)
                         print(label + ": approaching character", npc.get("id"), flush=True)
                         macro.talk_to(npc.get("id"), npc["x"], npc["y"], timeout=12)
