@@ -33,6 +33,14 @@ live087 (hand-written policy, normal speed, Heat 0, no God Mode) beat the Bone H
 - 142: a stalled escape attempt is given up through the pause menu and the training save reloaded, so one stuck room no longer ends a batch; it checks Profile 1's files and the active save before and after, and never quits through the menus with Profile 1 loaded.
 - 143: after a fight, the agent talks to a waiting character (Thanatos) when the exits stay locked.
 
+A ranking of what cost the most health across live084 to live088 (144) led to five more fixes, each reviewed by two other agents and not yet seen live except where noted:
+
+- 145: elite Witches' three-bolt volley (the largest source, 448 HP): stay out of the lane from her charge and keep crossing her line.
+- 146: the Brimstone beam, estimated from the visible fire and stopped at walls: step off it for its 2.5 s, keep safe swings.
+- 147: Alecto's enraged beam fans below a quarter of her health. Her thrown saws remain her largest damage source.
+- 148: the Dire Spreaders' cones in the Witches' Circle (B_MiniBoss02), the room that most often ended runs in live089 and live090.
+- 149: Elysium's Splitter orbs and the shards they burst into.
+
 ### Elysium's boss reached (live086, early on 18 December 2026)
 
 Hand-written policy, normal game speed, Heat 0, no God Mode. The second batch in a row to beat the Bone Hydra. This time the agent bought from the shop before the Hydra (150 Obols spent) and started the fight with 243 of 250 health. It then cleared seven Elysium rooms and reached Elysium's boss, Theseus and Asterius (depth 36), where it died with Asterius at 56% and Theseus at 84% of their health. The batch had 33 rooms, 32 cleared, one death.
