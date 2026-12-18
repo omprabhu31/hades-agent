@@ -1245,6 +1245,7 @@ class CombatApproach:
     def lining_up_short(self, enemy):
         """Several tries at this takeoff have failed, with taps short enough for the narrow check."""
         return (self._bank_attempts.get((enemy.get("id"), enemy.get("name")), 0) >= NARROW_BANK_ATTEMPTS
+                and self._last_short  # the latest move was a tap too: the policy asks before move() records it
                 and len(self._taps) == self._taps.maxlen and max(self._taps) <= NARROW_BANK_TAP)
 
     def following(self, enemy):

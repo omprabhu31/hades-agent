@@ -212,6 +212,7 @@ def test_the_narrow_takeoff_check_needs_tries_and_short_taps():
     def check(tries, taps):
         approach._bank_attempts = {(1, "BloodlessWaveFistElite"): tries}
         approach._taps.extend(taps)
+        approach._last_short = True  # the latest move was one of these taps
         policy._narrow_takeoff_check(enemy)
         return policy.bank_pulse_guard
 
@@ -253,9 +254,15 @@ def test_only_an_unbroken_run_of_the_latest_taps_counts():
         approach._last_short = short
         approach._record_travel(travel)
     assert list(approach._taps) == [18, 18, 18]
-    approach._last_short = False  # a timed walk
-    approach._record_travel(90)
-    assert not approach._taps
     enemy = {"id": 1, "name": "BloodlessWaveFistElite"}
     approach._bank_attempts = {(1, "BloodlessWaveFistElite"): navigation.NARROW_BANK_ATTEMPTS}
+    assert approach.lining_up_short(enemy)
+    # The policy asks before move() measures the latest move: a walk then
+    # must already close the check (Grok, 136).
+    approach._last_short = False
+    assert not approach.lining_up_short(enemy)
+    approach._record_travel(90)
+    approach._record_travel(90)
+    assert not approach._taps
+    approach._last_short = True
     assert not approach.lining_up_short(enemy)
