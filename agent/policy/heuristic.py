@@ -2979,7 +2979,9 @@ class HeuristicPolicy:
             step = volley * _ALECTO_FAN_STEP
             point = origin[0] + forward[0] * step, origin[1] + forward[1] * step
             normals = tuple((math.sin(axis + turn), math.cos(axis + turn)) for turn in _ALECTO_FAN_SPOKES)
-            lanes.append(_RangedZone(point, _ALECTO_SPOKE_MARGIN, normals, forward_reach=_ALECTO_FAN_REACH,
+            # Range counts from the muzzle, as in the replay (Codex re-check of e111506).
+            lanes.append(_RangedZone(point, _ALECTO_SPOKE_MARGIN, normals,
+                                     forward_reach=_ALECTO_FAN_BARREL + _ALECTO_FAN_REACH,
                                      near=_ALECTO_FAN_BARREL))
         reach = math.dist(origin, position) + (_ALECTO_FAN_VOLLEYS - 1) * _ALECTO_FAN_STEP + _ALECTO_SPOKE_MARGIN
         flight = min(_ALECTO_FAN_REACH, reach) / _ALECTO_FAN_SPEED

@@ -165,6 +165,7 @@ def exposed(position, now, bolts):
         lo, hi = BOLT_SPEED * (now - fired), BOLT_SPEED * (now + DECISION - fired)
         if hi < 0 or lo > BOLT_RANGE:
             continue
+        hi = min(hi, BOLT_RANGE)  # the bolt ends at its range
         dx, dy = position[0] - x, position[1] - y
         along = dx * ux + dy * uy
         if lo - MARGIN <= along <= hi + MARGIN and abs(dx * uy - dy * ux) < MARGIN:
