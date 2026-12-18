@@ -1315,6 +1315,34 @@ def test_brimstone_cue_leaves_armed_plate_with_blocked_strafe_fan(plates, exit_m
             assert math.dist(position, plates[0]) > 100
 
 
+def _brimstone_beam(origin, angle, age, length=840, ident=1):
+    return {"id": ident, "x": origin[0], "y": origin[1], "angle": angle, "length": length,
+            "age": age, "phase": "active", "source": "HeavyRangedWeapon"}
+
+
+def test_a_drawn_brimstone_beam_is_left_until_it_cannot_catch_the_hero():
+    obs = scene((400, 0))
+    obs["enemies"][0].update(name="HeavyRanged", id=1)
+    # The crystal is due east. Its beam lies along that line, through the hero.
+    obs["beams"] = [_brimstone_beam((500, 200), 180, 0.0)]
+    policy = HeuristicPolicy()
+    sides = set()
+    for tick in range(8):
+        obs["beams"][0]["age"] = tick * 0.1
+        move, button, _ = policy.act(obs)
+        assert button == IDLE
+        assert move in (3, 7)  # off the line, not along it, past the 0.15 s cue
+        sides.add(move)
+    assert len(sides) == 1  # one side for the whole fuse
+    # Far enough off the line, with little fuse left, a swing is allowed.
+    obs["hero"]["y"] = 40
+    obs["enemies"][0].update(x=180, y=40)
+    obs["beams"] = [_brimstone_beam((500, 200), 180, 2.4)]
+    armed = policy.act(obs)
+    assert armed[1] == ATTACK
+    assert armed[0] == 0
+
+
 def test_optional_beam_rows_do_not_change_heuristic_actions():
     obs = scene((0, -10), facing=90)
     obs["hero"]["y"] = 254

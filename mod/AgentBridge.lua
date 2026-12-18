@@ -498,9 +498,10 @@ function Sections.units(obs, info, run)
       if ex ~= nil then
         local name = tostring(e.Name)
         local spawn = AB.PendingSpawns[id]
-        if e.IsInvisible then
+          if e.IsInvisible then
           if spawn then spawn.cue = nil end
-          AB.UnitCues[e], AB.TargetMarkers[e], AB.BeamFired[e] = nil, nil, nil
+          AB.UnitCues[e], AB.TargetMarkers[e] = nil, nil
+          AB.ClearBeam(e)
           -- Faded to alpha 0 (EnemyInvisibility, EnemyAI.lua:3644-3662), e.g.
           -- Hades in phase 1: not on screen, so position is reward/log only.
           info.invisibleEnemies = info.invisibleEnemies or {}
@@ -595,6 +596,48 @@ function Sections.units(obs, info, run)
       end
     end
   end
+  -- HeavyRangedWeapon is a drawn beam (EnemyProjectiles.sjson: Type BEAM,
+  -- Graphic EnemyLaserPreview chaining to EnemyLaser, Range 840, TotalFuse
+  -- 2.5). The live segment is not readable (game_state_reference.md §3), so
+  -- remember the fire and turn it toward the hero at MaxAdjustRate 16
+  -- degrees per second. Lua writes that property with math.rad (EnemyData
+  -- Homing), so the sjson number is degrees. The origin flare sits on the
+  -- crystal; BarrelLength 30 is inside that span.
+  local beams, seen = {}, {}
+  local heroId = CurrentRun and CurrentRun.Hero and CurrentRun.Hero.ObjectId
+  local hx, hy = nil, nil
+  if heroId then hx, hy = loc(heroId) end
+  for _, u in ipairs(enemies) do
+    local e = ActiveEnemies and ActiveEnemies[u.id]
+    local beam = e and AB.Brimstones[e]
+    if beam then
+      seen[e] = true
+      local age = now() - beam.t
+      if age > 2.5 then
+        AB.Brimstones[e] = nil
+      else
+        local dt = math.max(0, now() - (beam.updated or beam.t))
+        if hx ~= nil and u.x ~= nil then
+          local want = math.deg(math.atan2(-(hy - u.y), hx - u.x))
+          local delta = (want - beam.angle + 180) % 360 - 180
+          local cap = 16 * dt
+          if delta > cap then delta = cap elseif delta < -cap then delta = -cap end
+          beam.angle = (beam.angle + delta) % 360
+        end
+        beam.updated = now()
+        beams[#beams + 1] = {
+          id = u.id, x = u.x, y = u.y, angle = round1(beam.angle), length = 840,
+          age = ageOf(beam.t), phase = "active", source = "HeavyRangedWeapon",
+        }
+      end
+    end
+  end
+  local drop = {}
+  for e in pairs(AB.Brimstones) do
+    if not seen[e] then drop[#drop + 1] = e end
+  end
+  for _, e in ipairs(drop) do AB.Brimstones[e] = nil end
+  if #beams > 0 then obs.beams = beams end
   obs.enemies, obs.traps, obs.breakables, obs.spawns = enemies, traps, breakables, spawns
   -- Shot rows carry the shooter's pose, not a verified projectile path, and can
   -- come from units with no drawn cue (review 016): logging only, never obs.
@@ -1398,7 +1441,8 @@ end)
 hook("DoUnlockRoomExits", "room_cleared", function(run, room) return { room = room and room.Name } end)
 hook("KillEnemy", "enemy_killed", function(victim)
   if victim then
-    AB.UnitCues[victim], AB.TargetMarkers[victim], AB.BeamFired[victim] = nil, nil, nil
+    AB.UnitCues[victim], AB.TargetMarkers[victim] = nil, nil
+    AB.ClearBeam(victim)
   end
   return { name = victim and victim.Name, boss = victim and victim.IsBoss == true }
 end)
@@ -1809,7 +1853,8 @@ local function forgetDrawnId(id)
   AB.KeySubtitles[id], AB.UnlockLabels[id], AB.RerollLabels[id] = nil, nil, nil
   local enemy = ActiveEnemies and ActiveEnemies[id]
   if enemy then
-    AB.UnitCues[enemy], AB.TargetMarkers[enemy], AB.BeamFired[enemy] = nil, nil, nil
+    AB.UnitCues[enemy], AB.TargetMarkers[enemy] = nil, nil
+    AB.ClearBeam(enemy)
   end
   if AB.Petrified and AB.Petrified.ObjectId == id then AB.Petrified = nil end
   AB.PendingSpawns[id] = nil
@@ -1849,8 +1894,13 @@ end)
 AB.Fired = AB.Fired or {}
 AB.Shots = AB.Shots or {}
 AB.BeamFired = setmetatable({}, { __mode = "k" })
--- The single-beam Brimstone projectile draws a laser on fire
--- (EnemyProjectiles.sjson). The event supplies only the onset cue.
+-- Drawn Brimstone beam, kept until TotalFuse (see the enemies section).
+AB.Brimstones = setmetatable({}, { __mode = "k" })
+function AB.ClearBeam(enemy)
+  if enemy == nil then return end
+  AB.BeamFired[enemy] = nil
+  if AB.Brimstones then AB.Brimstones[enemy] = nil end
+end
 AB.VisibleAttackers = AB.VisibleAttackers or {}
 AB.AttackMemory = 2.0  -- seconds of game (world) time
 
@@ -2279,7 +2329,16 @@ OnWeaponFired{ function(triggerArgs)
       AB.Fired[owner.ObjectId] = now()
       if enemy and not enemy.IsDead and not enemy.IsInvisible
           and triggerArgs.ProjectileName == "HeavyRangedWeapon" then
-        AB.BeamFired[enemy] = now()
+        local t = now()
+        AB.BeamFired[enemy] = t
+        local x, y = loc(owner.ObjectId)
+        local facing = angle(owner.ObjectId)
+        local hx, hy = loc(hero.ObjectId)
+        -- AutoLock aims the drawn beam at the hero. The owner's facing is
+        -- the fallback when that bearing cannot be read.
+        local aim = facing or 0
+        if x ~= nil and hx ~= nil then aim = math.deg(math.atan2(-(hy - y), hx - x)) end
+        AB.Brimstones[enemy] = { t = t, angle = aim, updated = t }
       end
     end
     if triggerArgs.ProjectileName ~= nil then
@@ -2301,6 +2360,9 @@ if OnProjectileDeath ~= nil and not AB.GroundWarningDeathHook then
   AB.GroundWarningDeathHook = true
   OnProjectileDeath{ function(args)
     pcall(function()
+      -- Same single hook as the ground warnings (a second one doubles
+      -- every death). The beam's graphic ends with the projectile.
+      if args.name == "HeavyRangedWeapon" then AB.ClearBeam(args.AttackerTable) end
       if args.name == "LavaSplash" or args.name == "EliteLavaSplash"
         or args.name == "HydraLavaSpit" or args.name == "HydraLavaSpitAccurate" then
         local run = CurrentRun
@@ -2365,6 +2427,7 @@ OnAnyLoad{ function(triggerArgs)
   AB.Fired, AB.Shots, AB.VisibleAttackers = {}, {}, {}  -- ids are per map
   AB.PendingSpawns = {}
   AB.BeamFired = setmetatable({}, { __mode = "k" })
+  AB.Brimstones = setmetatable({}, { __mode = "k" })
   resetCues()
   -- RoomManager registers its load handler before this bridge. Preserve new
   -- labels it already drew and count them for the shop diagnostics.

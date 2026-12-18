@@ -196,6 +196,13 @@ _BOLT_INITIAL_GUARD = 0.7
 _BOLT_LATE_LOOKAHEAD = 0.45
 _BOLT_SAMPLE_SLACK = 0.15
 _JOINT_BEAM_WINDOW = 0.6  # let a four-pulse diagonal escape clear the 100-unit buffer
+# HeavyRangedWeapon (EnemyProjectiles.sjson): TotalFuse 2.5, Range 840,
+# MaxAdjustRate 16. Homing writes that property with math.rad, so 16 is
+# degrees per second. The projectile has no Thing.Points; contact is the
+# hero's own polygon (PlayerUnits.sjson _PlayerUnit, furthest vertex).
+_BRIMSTONE_FUSE = 2.5
+_BRIMSTONE_TURN = math.radians(16)
+_BRIMSTONE_HALF = math.hypot(48.0, 8.0)
 _LAVA_CLEARANCE = 150.0  # also used by walkgraph for visible lava tile centres
 _RANGED_WALK_STRIDE = 54.0  # nominal movement; guard the full pulse separately
 _FUSE_REPOSITION_PULSES = 7
@@ -809,6 +816,64 @@ def _beam_step_clear(
             if _point_segment_distance((0, 0), start, finish) <= radius:
                 return False
     return True
+
+
+def _brimstone_beams(obs: dict) -> list[dict]:
+    """Drawn HeavyRangedWeapon rows. Other ray rows stay ignored."""
+    beams = []
+    for row in obs.get("beams") or ():
+        if not isinstance(row, dict) or row.get("source") != "HeavyRangedWeapon":
+            continue
+        if row.get("phase") != "active":
+            continue
+        values = [row.get(key) for key in ("x", "y", "angle", "length", "age")]
+        if not all(isinstance(value, (int, float)) and math.isfinite(value) for value in values):
+            continue
+        length, age = values[3], values[4]
+        if length <= 0 or age < 0 or age > _BRIMSTONE_FUSE:
+            continue
+        beams.append(row)
+    return beams
+
+
+def _brimstone_frame(row: dict):
+    theta = math.radians(row["angle"])
+    along = (math.cos(theta), -math.sin(theta))
+    side = (-along[1], along[0])
+    return (row["x"], row["y"]), along, side, float(row["length"]), float(row["age"]), row.get("id")
+
+
+def _brimstone_line_distance(frame, point) -> float:
+    origin, along, _, length, _, _ = frame
+    dx, dy = point[0] - origin[0], point[1] - origin[1]
+    along_d = dx * along[0] + dy * along[1]
+    clamped = min(max(along_d, 0.0), length)
+    nearest = (origin[0] + along[0] * clamped, origin[1] + along[1] * clamped)
+    return math.hypot(point[0] - nearest[0], point[1] - nearest[1])
+
+
+def _brimstone_hits(frame, point) -> bool:
+    """True while standing at `point` meets this beam before it ends.
+
+    The segment is what is drawn now. It then turns toward the hero at
+    `_BRIMSTONE_TURN` until `TotalFuse`, so a point it can still sweep counts.
+    """
+    origin, along, _, length, age, _ = frame
+    dx, dy = point[0] - origin[0], point[1] - origin[1]
+    along_d = dx * along[0] + dy * along[1]
+    clamped = min(max(along_d, 0.0), length)
+    nearest = (origin[0] + along[0] * clamped, origin[1] + along[1] * clamped)
+    if math.hypot(point[0] - nearest[0], point[1] - nearest[1]) <= _BRIMSTONE_HALF:
+        return True
+    remaining = _BRIMSTONE_FUSE - age
+    reach = math.hypot(dx, dy)
+    if remaining <= 1e-9 or reach < 1.0 or reach > length:
+        return False
+    bearing = math.atan2(-dy, dx)
+    beam_angle = math.atan2(-along[1], along[0])
+    delta = abs(math.remainder(bearing - beam_angle, math.tau))
+    alpha = math.asin(min(1.0, _BRIMSTONE_HALF / reach))
+    return delta > alpha and (delta - alpha) / _BRIMSTONE_TURN < remaining
 
 
 def _safe_to_fire(
@@ -1498,6 +1563,7 @@ class HeuristicPolicy:
         self._archer_armed: dict = {}  # id -> (angle, x, y, end) while the pre-attack is drawn
         self._archer_flights: dict = {}  # id -> (angle, x, y, fire_at, end) after a seen launch
         self._archer_commit: dict = {}  # id -> +1 or -1, the side being left
+        self._brim_side: dict = {}  # brimstone id -> +1 or -1 while leaving its beam
         self.escape_reason = None  # (branch, trap id, hold seconds) while that escape is the action
         self._chariot_move = 0
         self._decision_steps: deque[float] = deque(maxlen=_DECISION_HISTORY)
@@ -1631,6 +1697,7 @@ class HeuristicPolicy:
             self._archer_armed.clear()
             self._archer_flights.clear()
             self._archer_commit.clear()
+            self._brim_side.clear()
             self._recent_lava_contact = None
             self._magma_crossing = 0
             self._magma_exit = False
@@ -2192,7 +2259,7 @@ class HeuristicPolicy:
         self.reflex_movement = False
         self.escape_reason = None
         self._strafed = False
-        self._beam_fire_escape = self._ranged_walk = False
+        self._beam_fire_escape = self._brimstone_escape = self._ranged_walk = False
         self._following_approach = False
         self._island_repositioning = False
         self._lava_failed_target = None
@@ -2250,7 +2317,7 @@ class HeuristicPolicy:
                 self._orbited = False
         if button != DASH:
             chosen = movement
-            if (search_hold or self._leaving_lava or self._beam_fire_escape
+            if (search_hold or self._leaving_lava or self._beam_fire_escape or self._brimstone_escape
                     or (self._ranged_walk and movement) or self.approach_pulse):
                 self._skirt_trail.clear()
             else:
@@ -2271,10 +2338,11 @@ class HeuristicPolicy:
                 (gap_veto is None or gap_veto(move)) and self._lava_contact_clear(raw_obs, position, move)
             )
             contact_blocked = button != DASH and not self._lava_contact_clear(raw_obs, position, movement)
-        if self._lava_view is not None and not self._leaving_lava:
+        if self._lava_view is not None and not self._leaving_lava and not self._brimstone_escape:
             movement, button = self._guard_lava(raw_obs, position, movement, button, aim, check_walk)
         splitter_hold = self._splitter_only_guard and not movement and not self.reflex_movement
-        if (self._stall_origin is not None and not (splitter_hold or search_hold or self._island_repositioning)
+        if (self._stall_origin is not None and not (
+                splitter_hold or search_hold or self._island_repositioning or self._brimstone_escape)
                 and self._spawn_walks is None):
             recovery_walk = check_walk
             if contact_active:
@@ -2285,7 +2353,7 @@ class HeuristicPolicy:
                 )
             movement, button = self._recover_movement(raw_obs, position, movement, button, aim, recovery_walk)
             self.reflex_movement = True  # keep the vetted recovery heading through the wrappers
-        if self._spawn_walks is not None:
+        if self._spawn_walks is not None and not self._brimstone_escape:
             if contact_active:
                 self._spawn_walks = [move for move in self._spawn_walks
                                      if self._lava_contact_clear(raw_obs, position, move)]
@@ -2297,7 +2365,7 @@ class HeuristicPolicy:
             # Retain an intentional reversal hold through Unstick and the
             # navigator. Moving spawn waits still use input-time safety checks.
             self.reflex_movement = self._hold_spawn_position
-        if contact_active and button != DASH:
+        if contact_active and button != DASH and not self._brimstone_escape:
             if not self._lava_contact_clear(raw_obs, position, movement):
                 # The stall recovery can pick a new heading after the guard.
                 contact_blocked = True
@@ -2356,6 +2424,14 @@ class HeuristicPolicy:
                 and (button != SPECIAL or self._petrify_press)):
             button = IDLE
         self._petrify_press = False
+        # After every other hold, so a stall or a spawn wait cannot stand in
+        # a Brimstone beam that is still drawn. Early returns from _choose
+        # never reached the first check.
+        if position is not None and _brimstone_beams(raw_obs):
+            hazards = nearest_units(hero, [*raw_obs.get("traps", []), *raw_obs.get("breakables", [])])
+            beam_fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
+            movement, button, aim = self._off_brimstone(
+                raw_obs, position, (movement, button, aim), beam_fuses)
         if button == SPECIAL:
             if self._previous_button != SPECIAL:
                 self._special_hold = _NOVA_HOLD
@@ -5675,6 +5751,94 @@ class HeuristicPolicy:
         self._note_escape("ballista", ident, hold)
         return action
 
+    def _off_brimstone(self, obs, position, action, fuses):
+        """Stay off a drawn Brimstone beam, and attack once it cannot catch up.
+
+        No beam rows leaves the action untouched, including the 0.15 s cue.
+        """
+        rows = _brimstone_beams(obs)
+        if not rows or position is None or action[1] == DASH:
+            return action
+        frames = [_brimstone_frame(row) for row in rows]
+        move, button, aim = action
+
+        def hits(point):
+            return any(_brimstone_hits(frame, point) for frame in frames)
+
+        end = position if not move else _walk_endpoint(position, move, COMBAT_GUARD_STEP)
+        if not hits(position) and not hits(end):
+            return action
+        zones = walkgraph.trap_zones(obs)
+        if not hits(position):
+            # The chosen step walks into the beam. Keep a clear step near it,
+            # or stand and swing where the beam is not.
+            best = None
+            for sector in range(AIM_SECTORS):
+                point = _walk_endpoint(position, sector + 1, COMBAT_GUARD_STEP)
+                if hits(point) or not _beam_step_clear(position, point, zones, fuses):
+                    continue
+                score = math.cos((sector - (move - 1)) * SECTOR_ANGLE) if move else -1.0
+                if best is None or score > best[0]:
+                    best = (score, sector + 1)
+            if best is None:
+                if button not in (ATTACK, IDLE, SPECIAL):
+                    button = IDLE
+                self._brimstone_escape = True
+                self.reflex_movement = True
+                return 0, button, aim
+            if best[1] == move:
+                return action
+            self._brimstone_escape = True
+            self.reflex_movement = True
+            return best[1], IDLE, aim
+
+        # On the beam. Step to the side already chosen for this crystal and
+        # keep going until standing still would outlast the fuse.
+        touching = min(frames, key=lambda frame: _brimstone_line_distance(frame, position))
+        origin, _, side, _, _, ident = touching
+        dx, dy = position[0] - origin[0], position[1] - origin[1]
+        lateral = dx * side[0] + dy * side[1]
+        committed = self._brim_side.get(ident)
+        if committed not in (1, -1):
+            committed = 1 if lateral >= 0 else -1
+        base = aim_sector(math.atan2(-(side[1] * committed), side[0] * committed))
+        order = [(base + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2, 3, -3, 4)]
+        clear = []
+        for sector in order:
+            point = _walk_endpoint(position, sector + 1, COMBAT_GUARD_STEP)
+            if _beam_step_clear(position, point, zones, fuses):
+                clear.append((sector, point))
+        pool = clear or [(sector, _walk_endpoint(position, sector + 1, COMBAT_GUARD_STEP))
+                         for sector in order]
+
+        def rank(item):
+            sector, point = item
+            offset = (point[0] - origin[0]) * side[0] + (point[1] - origin[1]) * side[1]
+            return (0 if not hits(point) else 1, -committed * offset, sector)
+
+        chosen, _ = min(pool, key=rank)
+        # If this side cannot pull away, take the other one from now on.
+        point = _walk_endpoint(position, chosen + 1, COMBAT_GUARD_STEP)
+        gained = ((point[0] - origin[0]) * side[0] + (point[1] - origin[1]) * side[1]) - lateral
+        if committed * gained < 1:
+            committed = -committed
+            self._brim_side[ident] = committed
+            base = aim_sector(math.atan2(-(side[1] * committed), side[0] * committed))
+            order = [(base + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2, 3, -3, 4)]
+            clear = []
+            for sector in order:
+                point = _walk_endpoint(position, sector + 1, COMBAT_GUARD_STEP)
+                if _beam_step_clear(position, point, zones, fuses):
+                    clear.append((sector, point))
+            pool = clear or [(sector, _walk_endpoint(position, sector + 1, COMBAT_GUARD_STEP))
+                             for sector in order]
+            chosen, _ = min(pool, key=rank)
+        else:
+            self._brim_side[ident] = committed
+        self._brimstone_escape = True
+        self.reflex_movement = True
+        return chosen + 1, IDLE, aim
+
     def _choose(
         self, obs: dict, hero: dict, hud: dict, position: tuple[float, float] | None,
     ) -> tuple[int, int, int]:
@@ -6059,7 +6223,8 @@ class HeuristicPolicy:
             defence = self._spawner_defence(obs, position, facing, targets, fuses, preferred)
             if defence is not None:
                 return defence
-        return self._alecto_saw_walk(preferred, obs, position, targets, fuses, takeover=True)
+        action = self._alecto_saw_walk(preferred, obs, position, targets, fuses, takeover=True)
+        return self._off_brimstone(obs, position, action, fuses)
 
     def _reset_alecto_saw(self):
         """Forget the saw window, its orbit side and its stall cue together."""

@@ -1818,7 +1818,7 @@ def test_run_characters_are_exported_in_a_run_and_not_in_the_house(lua):
     assert all(r.id != 73 for r in obs.npcs.values())
 
 
-def test_beam_fire_exports_only_the_short_visible_cue(lua):
+def test_beam_fire_exports_the_drawn_brimstone_line(lua):
     lua.execute("""
       _worldTime = 10
       ActiveEnemies[7].Name = "HeavyRanged"
@@ -1833,25 +1833,47 @@ def test_beam_fire_exports_only_the_short_visible_cue(lua):
     """)
     obs, info = lua.eval("AgentBridge.Snapshot()")
     assert obs.enemies[1].beamFiredAgo == 0.1
-    assert obs.beams is None and obs.shots is None
+    assert obs.shots is None
+    beam = obs.beams[1]
+    # Hero (10.04, -5), crystal (1, 2): the beam locks on that bearing.
+    assert (beam.source, beam.phase, beam.length, beam.age, beam.id) == (
+        "HeavyRangedWeapon", "active", 840, 0.1, 7)
+    assert beam.x == 1 and beam.y == 2
+    assert beam.angle == 37.8
     assert info.shots[1].name == "HeavyRangedWeapon"
     assert lua.eval("TableLength(fireEnemy) == savedFields and fireEnemy.beamFiredAgo == nil")
     assert lua.eval("TableLength(event) == 6 and event.OwnerTable == fireEnemy")
     assert lua.eval("event.TargetX == 0 and event.TargetY == 0")
+    # The 0.15 s cue ends. The drawn beam runs for TotalFuse 2.5 s.
     lua.execute("_worldTime = 10.2")
-    assert lua.eval("AgentBridge.Snapshot().enemies[1].beamFiredAgo") is None
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.enemies[1].beamFiredAgo is None
+    assert obs.beams[1].age == 0.2 and obs.beams[1].phase == "active"
     lua.execute("fireEnemy.IsInvisible = true")
     fire(lua, 7, "HeavyRangedWeapon")
     lua.eval("AgentBridge.Snapshot()")
     lua.execute("fireEnemy.IsInvisible = false")
     assert lua.eval("AgentBridge.Snapshot().enemies[1].beamFiredAgo") is None
+    assert lua.eval("AgentBridge.Snapshot().beams") is None
     fire(lua, 7, "HeavyRangedWeapon")
     assert lua.eval("AgentBridge.Snapshot().enemies[1].beamFiredAgo") == 0
-    lua.execute('_worldTime = 10.4; fireEnemy.Name = "HeavyRangedSplitterMiniboss"')
+    assert lua.eval("AgentBridge.Snapshot().beams[1].source") == "HeavyRangedWeapon"
+    lua.execute('_worldTime = 12.8; fireEnemy.Name = "HeavyRangedSplitterMiniboss"')
     fire(lua, 7, "HeavyRangedWeaponSplitter")
     obs, info = lua.eval("AgentBridge.Snapshot()")
     assert obs.enemies[1].beamFiredAgo is None
+    assert obs.beams is None  # 2.6 s after the fire, past TotalFuse, and a splitter is not this beam
     assert any(shot.name == "HeavyRangedWeaponSplitter" for shot in info.shots.values())
+    lua.execute("""
+      _worldTime = 20
+      fireEnemy.Name = "HeavyRanged"
+      FireEvent(fireEnemy, "HeavyRangedWeapon", 1, "HeavyRangedWeapon")
+      assert(AgentBridge.Snapshot().beams[1].source == "HeavyRangedWeapon")
+      for _, hook in ipairs(projectileDeathHooks) do
+        hook({ name = "HeavyRangedWeapon", AttackerTable = fireEnemy, LocationX = 1, LocationY = 2 })
+      end
+      assert(AgentBridge.Snapshot().beams == nil)
+    """)
 
 
 @pytest.mark.parametrize("remove", ["KillEnemy(ActiveEnemies[7])", "Destroy({ Id = 7 })"])
@@ -1864,8 +1886,10 @@ def test_beam_fire_cue_cleared_when_enemy_is_removed(lua, remove):
     run_one_tick(lua)
     fire(lua, 7, "HeavyRangedWeapon")
     assert lua.eval("AgentBridge.BeamFired[fireEnemy]") is not None
+    assert lua.eval("AgentBridge.Brimstones[fireEnemy]") is not None
     lua.execute(remove)
     assert lua.eval("AgentBridge.BeamFired[fireEnemy]") is None
+    assert lua.eval("AgentBridge.Brimstones[fireEnemy]") is None
 
 
 @pytest.mark.parametrize("delivery", ["inline", "deferred"])
