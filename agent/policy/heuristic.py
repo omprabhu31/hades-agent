@@ -1459,6 +1459,7 @@ class HeuristicPolicy:
         # Archer lines kept after the 2 s fire memory, until the bolt's flight ends.
         self._archer_armed: dict = {}  # id -> (angle, x, y, end) while the pre-attack is drawn
         self._archer_flights: dict = {}  # id -> (angle, x, y, fire_at, end) after a seen launch
+        self._archer_commit: dict = {}  # id -> +1 or -1, the side being left
         self.escape_reason = None  # (branch, trap id, hold seconds) while that escape is the action
         self._chariot_move = 0
         self._decision_steps: deque[float] = deque(maxlen=_DECISION_HISTORY)
@@ -1591,6 +1592,7 @@ class HeuristicPolicy:
             self._chariot_move = 0
             self._archer_armed.clear()
             self._archer_flights.clear()
+            self._archer_commit.clear()
             self._recent_lava_contact = None
             self._magma_crossing = 0
             self._magma_exit = False
@@ -5299,17 +5301,9 @@ class HeuristicPolicy:
                   and (row[3].get("windup") or {}).get("name") == _FLAME_WHEEL_POSE
                   and _flame_wheel_contains(row[1], row[2])]
         if wheels:
-            row = min(wheels, key=lambda item: math.hypot(
-                item[1] / _FLAME_WHEEL_SCALE_X, item[2] / _FLAME_WHEEL_SCALE_Y))
-            dx, dy, enemy = row[1], row[2], row[3]
-            reach = math.hypot(dx, dy) or 1.0
-            left = reach - COMBAT_GUARD_STEP
-            walk_clears = left <= 0 or not _flame_wheel_contains(dx * left / reach, dy * left / reach)
-            action = self._away_from(dx, dy, facing, hazards, dash=not walk_clears)
-            hold = ((enemy.get("windup") or {}).get("ago")) or 0.0
-            checked = check_reflex(action, emergency=True, source=unit_position(enemy)) or action
-            self._note_escape("wheel", enemy.get("id"), hold)
-            return checked
+            action = self._flame_wheel_escape(obs, position, facing, hazards, wheels, check_reflex)
+            if action is not None:
+                return action
 
         hot = [trap for trap in traps if self._phalanx_hot(trap) and self._phalanx_contains(trap, position)]
         if hot:
@@ -5346,6 +5340,72 @@ class HeuristicPolicy:
                 return False
         return all(zone.clearance(position, end) >= 1 for zone in ranged)
 
+    def _flame_wheel_escape(self, obs, position, facing, hazards, wheels, check_reflex):
+        """Leave a death blast on a heading whose stride both clears the wall and the ellipse.
+
+        The outward point is the hero's distance from the wheel plus the stride,
+        not a step back toward it. A south step into the wall is skipped when
+        another heading does both.
+        """
+        row = min(wheels, key=lambda item: math.hypot(
+            item[1] / _FLAME_WHEEL_SCALE_X, item[2] / _FLAME_WHEEL_SCALE_Y))
+        dx, dy, enemy = row[1], row[2], row[3]
+        reach = math.hypot(dx, dy) or 1.0
+        stride = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds + 45.0)
+        toward = aim_sector(math.atan2(-dy, dx)) if dx or dy else aim_sector(facing)
+        away = (toward + _HALF_TURN) % AIM_SECTORS
+        order = [(away + turn) % AIM_SECTORS + 1 for turn in (0, 1, -1, 2, -2, 3, -3, 4)]
+        wheel = unit_position(enemy)
+        _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+
+        def step(move, distance):
+            mx, my = combat_direction(move - 1)
+            end = (position[0] + mx * distance, position[1] + my * distance)
+            if aligned and not grid.terrain_step_clear(
+                    planner.transform(position, mirror), planner.transform(end, mirror)):
+                return None
+            offset = (wheel[0] - end[0], wheel[1] - end[1])
+            separated = math.hypot(*offset)
+            # Purely away, this is the current distance plus the stride.
+            if separated <= reach + 1:
+                return None
+            return end, separated, not _flame_wheel_contains(*offset)
+
+        exits, gains = [], []
+        for move in order:
+            walked = step(move, stride)
+            if walked is not None and walked[2]:
+                exits.append(move)
+            elif walked is not None:
+                gains.append(move)
+        dash_reach = self.config.dash_distance * _LANDING_FRACTIONS[-1]
+        button = IDLE
+        if exits:
+            move = exits[0]
+        elif not self._dash_wait and self._previous_button != DASH:
+            dashed = [move for move in order if (landed := step(move, dash_reach)) is not None and landed[2]
+                      and self._dash_clear(move - 1, _landing_rows(hazards))]
+            if dashed:
+                move, button = dashed[0], DASH
+            elif gains:
+                move = gains[0]
+            else:
+                return None
+        elif gains:
+            move = gains[0]
+        else:
+            return None
+        action = move, button, toward
+        checked = check_reflex(action, emergency=True, source=wheel)
+        if checked is not None:
+            replacement = step(checked[0], stride if checked[1] != DASH else dash_reach)
+            if replacement is None:
+                return None
+            action = checked
+        hold = ((enemy.get("windup") or {}).get("ago")) or 0.0
+        self._note_escape("wheel", enemy.get("id"), hold)
+        return action
+
     def _elysium_ballista(self, obs, position, facing, hazards, fuses, targets, chariots, ranged, check_reflex):
         """Step off a ballista line without walking into a ram, another hazard or a wall.
 
@@ -5364,13 +5424,20 @@ class HeuristicPolicy:
             if side is not None:
                 exposed.append((abs(side), side, ident, record, True))
         if not exposed:
+            self._archer_commit.clear()
             return None
+        live = {item[2] for item in exposed}
+        self._archer_commit = {key: sign for key, sign in self._archer_commit.items() if key in live}
         _gap, side, ident, record, flight = min(exposed, key=lambda item: item[0])
         angle = record[0]
         _along_v, side_v = _facing_axes(angle)
-        direction = side_v if side >= 0 else (-side_v[0], -side_v[1])
-        if abs(side) < 1:
-            direction = side_v
+        # Stay with the side already being left. Flipping when a short step
+        # crosses the line keeps the hero inside the band.
+        commit = self._archer_commit.get(ident)
+        if commit is None:
+            commit = 1 if side >= 0 else -1
+            self._archer_commit[ident] = commit
+        direction = side_v if commit > 0 else (-side_v[0], -side_v[1])
         sector = aim_sector(math.atan2(-direction[1], direction[0]))
         order = [(sector + turn) % AIM_SECTORS + 1 for turn in (0, 1, -1, 2, -2, 3, -3, 4)]
         rams = list(chariots)
@@ -5393,17 +5460,28 @@ class HeuristicPolicy:
                 if trap.get("id") == ident:
                     hold = (trap.get("windup") or {}).get("ago") or 0.0
                     break
-        reach = self.config.dash_distance * _LANDING_FRACTIONS[-1] if dash else stride
+        dash_reach = self.config.dash_distance * _LANDING_FRACTIONS[-1]
         aim = aim_sector(facing)
+        origin = (record[1], record[2])
+
+        def further(move, distance):
+            """The step keeps moving out on the committed side of the line."""
+            mx, my = combat_direction(move - 1)
+            end = (position[0] + mx * distance, position[1] + my * distance)
+            end_side = _axis_offset(origin, _along_v, side_v, end)[1]
+            return (end_side - side) * commit > 1
+
         for move in order:
-            if not self._heading_clear(obs, position, move, reach, fuses, rams, ranged):
+            # A blocked dash must not hide a walk that already leaves the line.
+            walk_ok = further(move, stride) and self._heading_clear(
+                obs, position, move, stride, fuses, rams, ranged)
+            dash_ok = (dash and further(move, dash_reach)
+                       and self._heading_clear(obs, position, move, dash_reach, fuses, rams, ranged)
+                       and self._dash_clear(move - 1, _landing_rows(hazards)))
+            if not walk_ok and not dash_ok:
                 continue
-            button = DASH if dash and self._dash_clear(move - 1, _landing_rows(hazards)) else IDLE
-            if button == IDLE and dash:
-                if not self._heading_clear(obs, position, move, stride, fuses, rams, ranged):
-                    continue
-            action = move, button, aim
-            checked = check_reflex(action, source=(record[1], record[2]))
+            action = move, (DASH if dash_ok else IDLE), aim
+            checked = check_reflex(action, source=origin)
             if checked is None:
                 self._note_escape("ballista", ident, hold)
                 return action

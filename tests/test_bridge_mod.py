@@ -1198,6 +1198,39 @@ def test_elysium_traps_export_facing_and_armed_pose(lua):
     assert archer["angle"] == 90
 
 
+def test_offscreen_launch_is_not_remembered_when_the_hero_returns(lua):
+    lua.execute("""
+      locs[1] = { X = 0, Y = 0 }
+      locs[20] = { X = 10, Y = 0 }
+      ActiveEnemies[20] = { ObjectId = 20, Name = "ArcherTrap", ToggleTrap = true }
+      _worldTime = 3
+    """)
+    lua.eval("AgentBridge.Snapshot()")
+    # 810 from the statue: outside the 800 inset. The previous snapshot had it on screen.
+    lua.execute("locs[1] = { X = 820, Y = 0 }; _worldTime = 3.05")
+    fire(lua, 20, "ArcherTrapWeapon")
+    lua.execute("locs[1] = { X = 0, Y = 0 }")
+    obs, _info = lua.eval("AgentBridge.Snapshot()")
+    trap = rows_by_id(obs.traps)[20]
+    assert "firedAgo" not in trap
+
+
+def test_stale_trap_graphic_is_not_exported_as_a_windup(lua):
+    lua.execute("""
+      locs[1] = { X = 0, Y = 0 }
+      locs[20] = { X = 10, Y = 0 }
+      ActiveEnemies[20] = { ObjectId = 20, Name = "ArcherTrap", ToggleTrap = true }
+      _worldTime = 5
+      SetAnimation({ DestinationId = 20, Name = "ArcherTrapPreAttack" })
+      _worldTime = 7.25
+      animationNames[20] = "ArcherTrapIdle"
+    """)
+    obs, _info = lua.eval("AgentBridge.Snapshot()")
+    trap = rows_by_id(obs.traps)[20]
+    assert "windup" not in trap
+    assert trap["angle"] == 90
+
+
 def rows_by_id(rows):
     return {row.id: dict(row) for row in rows.values()}
 

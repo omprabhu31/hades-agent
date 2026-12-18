@@ -495,7 +495,10 @@ function Sections.units(obs, info, run)
               local facing = angle(id)
               if facing ~= nil then row.angle = facing end
               local windup = AB.Windup(e)
-              if windup then row.windup = windup end
+              -- The engine can change the graphic without a Lua SetAnimation.
+              -- Export the tell only while that graphic is still the one drawn.
+              local okG, graphic = pcall(GetAnimationName, { Id = id })
+              if windup and okG and graphic == windup.name then row.windup = windup end
               AB.VisibleAttackers[id] = true
             end
           else
@@ -2227,7 +2230,15 @@ OnWeaponFired{ function(triggerArgs)
     -- Only attackers the policy can see (listed as enemies or traps in the
     -- latest snapshot) count as "just attacked"; lava tiles, allies and
     -- auxiliary weapon owners are excluded (review 016, critical).
-    if AB.VisibleAttackers[owner.ObjectId] then
+    -- A ballista or spear that has since left the screen is not a launch
+    -- the player is watching: judge that at this moment, not from the
+    -- previous snapshot (review 141).
+    local seenLaunch = AB.VisibleAttackers[owner.ObjectId]
+    if enemy and aimedTrap(tostring(enemy.Name)) then
+      local x, y = loc(owner.ObjectId)
+      seenLaunch = heroNear(x, y)
+    end
+    if seenLaunch then
       AB.Fired[owner.ObjectId] = now()
       if enemy and not enemy.IsDead and not enemy.IsInvisible
           and triggerArgs.ProjectileName == "HeavyRangedWeapon" then

@@ -206,3 +206,53 @@ def test_ram_dodge_keeps_the_clear_heading_when_a_ballista_is_armed(monkeypatch)
     end = hero[0] + mx * COMBAT_GUARD_STEP, hero[1] + my * COMBAT_GUARD_STEP
     start = planner.transform(hero[:2], mirror)
     assert grid.terrain_step_clear(start, planner.transform(end, mirror))
+
+
+def test_ballista_keeps_one_side_of_the_line(policy):
+    trap = {"id": 7, "name": "ArcherTrap", "x": 0, "y": 0, "angle": 0, "disabled": False,
+            "windup": {"kind": "pose", "name": "ArcherTrapPreAttack", "ago": 0.4}}
+    signs = []
+    for y in (25, -25, 25, -25, 25, -25):
+        move, _button, _aim = policy.act(_scene((400, y, 0), traps=[trap]))
+        _mx, my = combat_direction(move - 1)
+        signs.append(my)
+    assert all(sign > 0 for sign in signs)
+
+
+def test_blocked_dash_still_walks_off_the_bolt(policy):
+    trap = {"id": 7, "name": "ArcherTrap", "x": 0, "y": 0, "angle": 0, "disabled": False}
+    policy.act(_scene((0, 200, 0), traps=[trap]))  # open the room before the flight is seeded
+    policy._heading_clear = lambda *args, **kwargs: args[3] <= 200
+    policy._archer_flights[7] = (0.0, 0.0, 0.0, policy._game_now + 0.1, 4000.0)
+    move, button, _aim = policy.act(_scene((200, 10, 0), traps=[trap]))
+    assert move
+    assert button == IDLE
+    assert policy.escape_reason[0] == "ballista"
+
+
+def test_flame_wheel_does_not_walk_south_into_the_wall(monkeypatch):
+    runtime = Path(os.environ.get("HADES_TEST_RUNTIME", planner.GEOMETRY_DIR.parent))
+    grid = planner.load("C_Combat14", runtime / "geometry")
+    if grid is None:
+        pytest.skip("requires C_Combat14 geometry")
+    monkeypatch.setattr(planner, "load", lambda _name: grid)
+    # live086 frame 34312. South exits the ellipse and meets the wall.
+    hero = (11928.4, 18786.1, 270)
+    wheel = {"id": 1000013, "name": "ChariotSuicide", "x": 11931.6, "y": 18715.2,
+             "angle": 267.5, "hpFrac": 1,
+             "windup": {"kind": "pose", "name": "SuicideChariotAttackCharge", "ago": 3.91}}
+    doors = [{"id": 532624, "x": 12553.1, "y": 17380.7, "lit": False},
+             {"id": 535930, "x": 12018.8, "y": 17112, "lit": False}]
+    obs = _scene(hero, enemies=[wheel], doors=doors,
+                 room={"name": "C_Combat14", "depth": 33, "combat": True})
+    policy = HeuristicPolicy(infer_stalls=False)
+    move, button, _aim = policy.act(obs)
+    assert move != 7  # south meets the wall
+    reach = (policy.config.dash_distance * 1.3 if button == DASH else COMBAT_GUARD_STEP)
+    mx, my = combat_direction(move - 1)
+    end = (hero[0] + mx * reach, hero[1] + my * reach)
+    _, _, (aligned, mirror) = policy._combat_approach.terrain_view(obs)
+    assert aligned
+    assert grid.terrain_step_clear(planner.transform(hero[:2], mirror), planner.transform(end, mirror))
+    start = math.hypot(wheel["x"] - hero[0], wheel["y"] - hero[1])
+    assert math.hypot(wheel["x"] - end[0], wheel["y"] - end[1]) > start + COMBAT_GUARD_STEP - 1

@@ -127,6 +127,27 @@ Open-loop replay after these fixes, same method as above:
 
 live086 recorded 88 escape actions. The longest hold was 4.01 s, a flame wheel (id 1000013). No escape fired outside Elysium. Related tests: 627 passed. Pyflakes clean.
 
+## Re-check
+
+A launch is recorded only when the statue is inside the inset at that moment, not because the previous snapshot listed it. The pre-attack is exported only while `GetAnimationName` still returns that graphic.
+
+The ballista keeps one side of the line, and a walk is accepted when the dash distance is blocked. The flame-wheel step uses the point a stride further from the wheel and drops any heading that meets a wall.
+
+Open-loop replay after this re-check:
+
+| Run | Biome | Decisions | Changes |
+| --- | --- | ---: | ---: |
+| live084 | Tartarus | 12,760 | 0 |
+| live084 | Asphodel | 8,349 | 0 |
+| live085b | Tartarus | 7,556 | 0 |
+| live085b | Asphodel | 5,082 | 0 |
+| live085b | Elysium | 590 | 0 |
+| live086 | Tartarus | 5,709 | 0 |
+| live086 | Asphodel | 3,281 | 0 |
+| live086 | Elysium | 3,225 | 119 |
+
+live086 recorded 87 escape actions. The longest hold was still 4.01 s, flame wheel 1000013. Nothing outside Elysium changed. Related tests: 632 passed. Pyflakes clean.
+
 ## Open
 
 The bolt graphic is still not exported, so a fire that was never on screen is not tracked. Two of the four logged bolts are not explained by a 500-speed projection of the shots that were still in the 2 s memory. The phoenix-egg hits are not tied to a fusing egg that was still in view. Whether the new tells actually reduce damage needs a live run. The `escape` field on the input log is what that run should use for ballista over-dodging.
