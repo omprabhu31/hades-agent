@@ -24,7 +24,19 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet |
 | Beat Hades at Heat 0 | Not yet |
 
-### Latest results (live session, late evening of 17 December 2026)
+### Latest results (live084, evening of 17 December 2026)
+
+Hand-written policy, normal game speed, Heat 0, no God Mode, one batch.
+
+| Rooms | Cleared | Deaths | Fury fights won | Deepest |
+|---|---|---|---|---|
+| 50 | 48 (96%) | 2 | 3 of 3 (Megaera 1, Tisiphone 1, Alecto 1) | depth 24 (the Bone Hydra) |
+
+The agent reached the Hydra with 86 of 225 health this time, against about 24 in the two fights before, but still lost, with the main head at a third of its health again. The batch ended early when the hero stood still for four minutes at Eurydice's low wall; the cause is not known yet.
+
+The clearest finding is about movement in Asphodel. When the hero lines up a dash over lava it taps a key for 35 ms and waits until it stands still, which moves it 12 to 18 units in about half a second. In the two costliest rooms of the batch these slow steps took 88 of 173 and 91 of 123 seconds while enemies kept shooting (147 and 364 health lost). A fix is in progress. Two smaller changes are merged: the agent now sees the skull a door shows for a mini-boss room and avoids such doors when its health is low, and it can carry on from the Hydra's defeat into Elysium.
+
+### Live session, late evening of 17 December 2026
 
 Hand-written policy, normal game speed, Heat 0, no God Mode, two batches in one game. Counts are rooms as the batches log them.
 
