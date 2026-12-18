@@ -162,3 +162,80 @@ Across live084, live085b and live086, the revision changed zero of 46,732
 decisions outside C_Boss01 before or after navigation. Within C_Boss01 it
 changed 256 of 392 decisions relative to the integration baseline, before
 and after navigation.
+
+## Review 2 follow-up
+
+Theseus tracks throughout the visible charge, so the guard now walks during
+that pose without requesting a spear dash. At release it compares the time
+to the hero's projection on the observed launch ray with the time needed to
+walk out of the corridor. It requests a dash for an imminent crossing.
+When the spear has already crossed the hero's projected position, or there
+is time to walk, the guard keeps strafing and saves the dash for recall.
+Other exposed hazards can still request a dash. The catch pose continues to
+guard the return segment and request a dash late in the pose.
+
+Tests cover the transition from tracking to release, a release during an
+earlier dash's cooldown, and preserving the dash after a hit for the catch.
+The existing flight-expiry test still passes.
+
+### Outbound timing in live086
+
+Actions are post-navigation. Parentheses show the dash cooldown in decisions
+at the start of that sample. The decision interval is wall time since the
+preceding observation used for a decision. Launch age is the reported game
+time since fire. Nominal flight is release-sample boss distance divided by
+4,000 units/s. The signed time to cross uses the projection onto the release
+ray, minus launch age. These are estimates based on recorded positions.
+The logs supply no measurement of input-to-motion latency.
+
+| First release sample | Decision interval (wall s) | Launch age (game s) | Nominal flight (game s) | Estimated time to cross (game s) | Review 1 action | Review 2 action |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| 35551 | 0.133 | 0.06 | 0.141 | +0.081 | Down-right (6) | Dash down (0) |
+| 35636 | 0.108 | 0.05 | 0.134 | +0.084 | Down (6) | Down (7) |
+| 35726 | 0.292 | 0.05 | 0.024 | −0.026 | Down (4) | Down (0) |
+| 35816 | 0.101 | 0.09 | 0.125 | +0.035 | Down-left (4) | Dash left (0) |
+| 35954 | 0.116 | 0.08 | 0.196 | +0.116 | Down (3) | Down (3) |
+| 36042 | 0.133 | 0.04 | 0.255 | +0.215 | Down (5) | Down (0) |
+| 36144 | 0.301 | 0.09 | 0.034 | −0.056 | Up-right (3) | Up-right (0) |
+
+At 36042 the revised policy initially walks. The next sample at 36044 still
+places the recorded hero in the lane, with less travel time left, so it
+requests a dash. At 35636 and 35954 earlier dashes still constrain the escape.
+The two negative estimates show why a release-only dash would be too late on
+some recorded approaches. Walking during the charge precedes those releases
+but the replay holds the hero at the original positions.
+
+### Return timing in live086
+
+Catch actions are shown in decision order, followed by the first recall
+sample. A direction without `dash` is a walk. Both columns use the same
+recorded hero poses and estimated return lines.
+
+| Catch frames / sampled ages (game s) | First recall sample / prior decision interval (wall s) / recall age (game s) | Review 1 catch actions → recall action | Review 2 catch actions → recall action |
+| --- | --- | --- | --- |
+| 35557–35561 / 0.08, 0.18, 0.28 | 35563 / 0.110 / 0.09 | Down-right, down-right, right → dash down (0) | Down-right, down-right, right → up-right (2) |
+| 35638–35642 / 0.10, 0.21, 0.32 | 35644 / 0.116 / 0.12 | Down, down, down → down (2) | Down, down, down → down (3) |
+| 35730–35732 / 0.11, 0.23 | 35734 / 0.103 / 0.03 | Down, down → dash left (0) | Down, dash left → down (7) |
+| 35818–35822 / 0.03, 0.14, 0.25 | 35824 / 0.115 / 0.06 | Down-left, down-left, down-left → dash left (0) | Down-left, down-left, down-left → down-left (4) |
+| 35958–35962 / 0.02, 0.13, 0.24 | 35964 / 0.141 / 0.04 | Down, dash down, down → down (6) | Down, dash down, down → down (6) |
+| 36048–36052 / 0.08, 0.19, 0.30 | 36054 / 0.108 / 0.11 | Down, down, dash down-left → down (7) | Down, down, down → down (3) |
+| 36148–36150 / 0.10, 0.20 | 36152 / 0.108 / 0.01 | Up-right, dash down → up-right (7) | Up-right, dash down → up-right (7) |
+
+The first and fourth revised outbound dashes are still cooling down at
+the catch. In particular, the 35824 return hit remains a risk if the
+outbound escape leaves the hero in the same lane. Only two returns hit in
+the recorded fight, and the archived observations lack the new lodged-spear
+coordinates. The replay cannot establish whether either dash reaches safety
+before impact.
+
+| Policy | Swings / in-range ready decisions | Swings when only Theseus was in reach | Longest gap (wall s) |
+| --- | ---: | ---: | ---: |
+| Integration baseline | 55 / 62 | 14 / 64 | 4.04 |
+| Review 1 revision | 36 / 142 | 9 / 64 | 4.04 |
+| Review 2 revision | 36 / 142 | 9 / 64 | 4.04 |
+
+The same related checks passed 518 tests, pyflakes and `git diff --check`.
+Replay across live084, live085b and live086 changed zero of 46,732 decisions
+outside C_Boss01 before or after navigation. Review 2 changed 254 of 392
+stadium decisions relative to the integration baseline, before and after
+navigation.

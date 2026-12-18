@@ -857,6 +857,7 @@ _BULL_LEAP = "MinotaurAttackSwings_PreAttackLeap"
 _BULL_SWING = "MinotaurAttackSwings_PreAttack"
 _SPEAR_RANGE = 1200
 _SPEAR_WIDTH = 100
+_SPEAR_SPEED = 4000
 
 
 @dataclass
@@ -866,6 +867,7 @@ class _StadiumSpear:
     seen: float = -math.inf
     flight: _RangedZone | None = None
     flight_until: float = -math.inf
+    outbound_at: float | None = None
     tip: tuple[float, float] | None = None
     tip_seen: float = -math.inf
 
@@ -3915,8 +3917,8 @@ class HeuristicPolicy:
 
     def _stadium_threats(self, obs, position, targets):
         if position is None or self._frame_room[0] != _STADIUM:
-            return [], False
-        zones, urgent = [], False
+            return [], False, None
+        zones, urgent, walk_spear = [], False, None
         for _, _, _, enemy in targets:
             name = enemy.get("name")
             if name == "Theseus":
@@ -3928,7 +3930,9 @@ class HeuristicPolicy:
             if zone is not None:
                 zones.append(zone)
                 urgent |= late and zone.clearance(position, position) < 1
-        return zones, urgent
+                if name == "Theseus" and not late:
+                    walk_spear = zone
+        return zones, urgent, walk_spear
 
     def _stadium_opportunistic_swing(self, obs, position, facing, targets, goals, fuses, ranged):
         # Keep Asterius as the approach goal. Take a stationary swing at
@@ -3975,16 +3979,20 @@ class HeuristicPolicy:
         if cue == _SPEAR_CHARGE:
             if state.cue != cue:
                 state.tip = state.flight = None
+                state.outbound_at = None
                 state.tip_seen = -math.inf
             state.cue, state.seen = cue, now
             if age < 1.05:
                 return None, False
             axis = math.atan2(origin[1] - position[1], position[0] - origin[0])
-            return _stadium_lane(origin, axis, _SPEAR_RANGE, _SPEAR_WIDTH), age >= 1.25
+            # The earliest launch is 1.35 s, but Theseus can keep tracking
+            # through 1.8 s. Keep strafing and reserve the dash for the release.
+            return _stadium_lane(origin, axis, _SPEAR_RANGE, _SPEAR_WIDTH), False
 
         if state.cue == _SPEAR_CHARGE and now - state.seen <= 0.32 and fired is not None and fired <= 0.30:
             state.flight = _stadium_lane(origin, angle, _SPEAR_RANGE, _SPEAR_WIDTH)
-            state.flight_until = now + max(0, 0.30 - fired)
+            state.outbound_at = now - fired
+            state.flight_until = state.outbound_at + _SPEAR_RANGE / _SPEAR_SPEED
             if state.tip is None:
                 # Older observations have no lodged spear. Extend the visible
                 # release heading to full range as an estimate of its line.
@@ -3997,11 +4005,24 @@ class HeuristicPolicy:
                 state.flight = _stadium_lane(origin, math.atan2(-dy, dx), math.hypot(dx, dy), _SPEAR_WIDTH)
                 # Up to 0.3 s of recall travel after the catch pose goes away.
                 state.flight_until = now + 0.30
+                state.outbound_at = None
             state.cue, state.seen = cue, now
             return (state.flight, age >= 0.12) if now <= state.flight_until else (None, False)
 
         state.cue = ""
-        return (state.flight, True) if now <= state.flight_until else (None, False)
+        if state.flight is None or now > state.flight_until:
+            return None, False
+        if state.outbound_at is None:
+            return state.flight, True
+        # Keep walking across the lane in preparation for the catch. A
+        # release observed after the spear has passed cannot usefully dash.
+        nx, ny = state.flight.normals[0]
+        ox, oy = state.flight.origin
+        along = (position[0] - ox) * ny - (position[1] - oy) * nx
+        until_contact = along / _SPEAR_SPEED - (now - state.outbound_at)
+        lateral = abs((position[0] - ox) * nx + (position[1] - oy) * ny)
+        walk_time = max(0, _SPEAR_WIDTH - lateral) / _HERO_SPEED
+        return state.flight, 0 < until_contact < walk_time
 
     def _stadium_bull_lane(self, position, enemy):
         now = self._game_now
@@ -4701,7 +4722,7 @@ class HeuristicPolicy:
 
     def _evade_ranged(self, threats, obs, position, facing, targets, hazards, fuses, release_dash,
                       preferred=None, *, reflex=False, emergency=False, source=None, escape_zone=None,
-                      inset_preference=True, retry_failed=False, rage_spokes=None):
+                      inset_preference=True, retry_failed=False, rage_spokes=None, reserve_dash=False):
         if not threats or position is None:
             if self._walk_cue and self._walk_cue[0] == "ranged":
                 self._walk_cue = None
@@ -4827,6 +4848,7 @@ class HeuristicPolicy:
                 threats, obs, position, facing, targets, hazards, fuses, release_dash, preferred,
                 reflex=reflex, emergency=emergency, source=source, escape_zone=escape_zone,
                 inset_preference=inset_preference, retry_failed=True, rage_spokes=rage_spokes,
+                reserve_dash=reserve_dash,
             )
 
         def dash_score(move):
@@ -5042,7 +5064,7 @@ class HeuristicPolicy:
         self._splitter_only_guard = stone_only and not exposed
 
         def escape_dash(*, prefer_away=False, allow_equal=False, close_to=None, require_in_range=False):
-            if self._dash_wait or self._previous_button == DASH:
+            if reserve_dash or self._dash_wait or self._previous_button == DASH:
                 return None
             candidates = []
             for move in moves:
@@ -5304,7 +5326,7 @@ class HeuristicPolicy:
         hydra_threats, hydra_dash = self._hydra_threats(position, targets)
         ranged.extend(hydra_threats)
         release_dash |= hydra_dash
-        stadium_threats, stadium_dash = self._stadium_threats(obs, position, targets)
+        stadium_threats, stadium_dash, walk_spear = self._stadium_threats(obs, position, targets)
         ranged.extend(stadium_threats)
         release_dash |= stadium_dash
         self._observe_waves(obs, targets)
@@ -5575,8 +5597,13 @@ class HeuristicPolicy:
         if (len(ranged) == len(alecto_threats) == 1 and not self._alecto_close_escape
                 and self._game_now < self._alecto_rage_until and self._alecto_release is None):
             rage_spokes = self._alecto_rage_spokes
+        # A recent hit alone should not spend the dash on a tracking or
+        # already-passed spear. Other exposed hazards keep their normal guard.
+        reserve_dash = (walk_spear is not None and not release_dash
+                        and walk_spear.clearance(position, position) < 1
+                        and all(zone is walk_spear or zone.clearance(position, position) >= 1 for zone in ranged))
         dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, release_dash,
-                                   rage_spokes=rage_spokes)
+                                   rage_spokes=rage_spokes, reserve_dash=reserve_dash)
         if dodge is not None:
             return self._alecto_saw_walk(dodge, obs, position, targets, fuses)
         if self._hydra_heads and position is not None and not unmapped_lava:  # a puddle comes first

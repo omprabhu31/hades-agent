@@ -9,27 +9,55 @@ THESEUS = {"id": 481705, "name": "Theseus", "boss": True}
 ASTERIUS = {"id": 481706, "name": "Minotaur", "boss": True}
 
 
-def step(policy, hero, *enemies, spear=None, room="C_Boss01"):
+def step(policy, hero, *enemies, spear=None, room="C_Boss01", hp=52):
     obs = {"room": {"name": room, "depth": 36, "combat": True},
-           "hero": {"x": hero[0], "y": hero[1], "angle": 0, "hp": 52}, "hud": {},
+           "hero": {"x": hero[0], "y": hero[1], "angle": 0, "hp": hp}, "hud": {},
            "enemies": list(enemies), "elapsed_frames": 2}
     if spear is not None:
         obs["theseusSpear"] = {"x": spear[0], "y": spear[1]}
     return tuple(map(int, policy.act(obs)))
 
 
-def test_walks_off_spear_line_and_dashes_late():
+def test_walks_through_tracking_charge_then_dashes_at_release():
     policy = HeuristicPolicy(infer_stalls=False)
     # 35720: the policy stood and attacked while the charge was tracking.
     hero = 6580, 8679
     boss = THESEUS | {"x": 6775.6, "y": 8654, "angle": 187.3}
-    for age in (1.06, 1.45):
+    for age in (1.06, 1.25, 1.45):
         move, button, _ = step(policy, hero, boss | {
             "windup": {"name": "TheseusSpearThrow_Charge", "ago": age}})
-        assert move and button != ATTACK
+        assert move and button == IDLE
         # Left/right would move largely along this nearly horizontal lane.
         assert abs(combat_direction(move - 1)[1]) >= 0.4
-    assert button == DASH
+    assert policy._dash_wait == 0
+    move, button, _ = step(policy, hero, boss | {"firedAgo": 0.02})
+    assert move and button == DASH
+
+
+def test_tracks_spear_release_while_earlier_dash_recovers():
+    policy = HeuristicPolicy(infer_stalls=False)
+    hero = 0, 0
+    boss = THESEUS | {"x": 900, "y": 0, "angle": 180}
+    policy._dash_wait = 2  # a dash spent on another threat before the charge
+    charge = boss | {"windup": {"name": "TheseusSpearThrow_Charge", "ago": 1.37}}
+    move, button, _ = step(policy, hero, charge)
+    assert move and button == IDLE and policy._dash_wait == 1
+    move, button, _ = step(policy, hero, boss | {"firedAgo": 0.02})
+    assert move and button == IDLE and policy._dash_wait == 0
+    move, button, _ = step(policy, hero, boss | {"firedAgo": 0.12})
+    assert move and button == DASH
+
+
+def test_spares_the_dash_if_outbound_spear_has_already_passed():
+    policy = HeuristicPolicy(infer_stalls=False)
+    hero = 0, 0
+    boss = THESEUS | {"x": 160, "y": 0, "angle": 180}
+    step(policy, hero, boss | {"windup": {"name": "TheseusSpearThrow_Charge", "ago": 1.67}})
+    move, button, _ = step(policy, hero, boss | {"firedAgo": 0.09}, hp=42)
+    assert move and button == IDLE and policy._dash_wait == 0
+    catch = boss | {"windup": {"name": "TheseusSpearThrow_CatchLoop", "ago": 0.15}}
+    move, button, _ = step(policy, hero, catch, hp=42)
+    assert move and button == DASH
 
 
 def test_recall_uses_drawn_spear_even_without_charge_history():
@@ -69,7 +97,7 @@ def test_overhead_dodge_carries_through_takeoff():
     airborne = boss | {"x": 6557.6, "y": 8532.2, "firedAgo": 0.08}
     move, button, _ = step(policy, hero, airborne)
     assert move and button != ATTACK
-    zones, urgent = policy._stadium_threats({}, hero, [(212, 0, 0, airborne)])
+    zones, urgent, _ = policy._stadium_threats({}, hero, [(212, 0, 0, airborne)])
     assert urgent and zones[0].clearance(hero, hero) < 1
     for _ in range(8):
         step(policy, hero, airborne | {"firedAgo": 0.8})
