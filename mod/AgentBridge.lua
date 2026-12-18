@@ -500,7 +500,8 @@ function Sections.units(obs, info, run)
         local spawn = AB.PendingSpawns[id]
         if e.IsInvisible then
           if spawn then spawn.cue = nil end
-          AB.UnitCues[e], AB.TargetMarkers[e], AB.BeamFired[e] = nil, nil, nil
+          AB.UnitCues[e], AB.TargetMarkers[e] = nil, nil
+          AB.ClearBeam(e)
           -- Faded to alpha 0 (EnemyInvisibility, EnemyAI.lua:3644-3662), e.g.
           -- Hades in phase 1: not on screen, so position is reward/log only.
           info.invisibleEnemies = info.invisibleEnemies or {}
@@ -595,6 +596,34 @@ function Sections.units(obs, info, run)
       end
     end
   end
+  -- Not the drawn segment. HeavyRangedWeapon's live ray is unreadable
+  -- (game_state_reference.md §3). This is the launch we saw: the crystal's
+  -- current position, the bearing to the hero at that instant, and when it
+  -- fired. TotalFuse is 2.5 s (EnemyProjectiles.sjson). The policy turns it
+  -- at 16 degrees per second and stops it on the first wall.
+  local beams, seen = {}, {}
+  for _, u in ipairs(enemies) do
+    local e = ActiveEnemies and ActiveEnemies[u.id]
+    local beam = e and AB.Brimstones[e]
+    if beam then
+      seen[e] = true
+      local age = now() - beam.t
+      if age > 2.5 then
+        AB.Brimstones[e] = nil
+      else
+        beams[#beams + 1] = {
+          id = u.id, est = true, x = u.x, y = u.y,
+          estBearing = round1(beam.bearing), firedAt = ageOf(beam.t),
+        }
+      end
+    end
+  end
+  local drop = {}
+  for e in pairs(AB.Brimstones) do
+    if not seen[e] then drop[#drop + 1] = e end
+  end
+  for _, e in ipairs(drop) do AB.Brimstones[e] = nil end
+  if #beams > 0 then obs.beams = beams end
   obs.enemies, obs.traps, obs.breakables, obs.spawns = enemies, traps, breakables, spawns
   -- Shot rows carry the shooter's pose, not a verified projectile path, and can
   -- come from units with no drawn cue (review 016): logging only, never obs.
@@ -1398,7 +1427,8 @@ end)
 hook("DoUnlockRoomExits", "room_cleared", function(run, room) return { room = room and room.Name } end)
 hook("KillEnemy", "enemy_killed", function(victim)
   if victim then
-    AB.UnitCues[victim], AB.TargetMarkers[victim], AB.BeamFired[victim] = nil, nil, nil
+    AB.UnitCues[victim], AB.TargetMarkers[victim] = nil, nil
+    AB.ClearBeam(victim)
   end
   return { name = victim and victim.Name, boss = victim and victim.IsBoss == true }
 end)
@@ -1809,7 +1839,8 @@ local function forgetDrawnId(id)
   AB.KeySubtitles[id], AB.UnlockLabels[id], AB.RerollLabels[id] = nil, nil, nil
   local enemy = ActiveEnemies and ActiveEnemies[id]
   if enemy then
-    AB.UnitCues[enemy], AB.TargetMarkers[enemy], AB.BeamFired[enemy] = nil, nil, nil
+    AB.UnitCues[enemy], AB.TargetMarkers[enemy] = nil, nil
+    AB.ClearBeam(enemy)
   end
   if AB.Petrified and AB.Petrified.ObjectId == id then AB.Petrified = nil end
   AB.PendingSpawns[id] = nil
@@ -1849,8 +1880,13 @@ end)
 AB.Fired = AB.Fired or {}
 AB.Shots = AB.Shots or {}
 AB.BeamFired = setmetatable({}, { __mode = "k" })
--- The single-beam Brimstone projectile draws a laser on fire
--- (EnemyProjectiles.sjson). The event supplies only the onset cue.
+-- Drawn Brimstone beam, kept until TotalFuse (see the enemies section).
+AB.Brimstones = setmetatable({}, { __mode = "k" })
+function AB.ClearBeam(enemy)
+  if enemy == nil then return end
+  AB.BeamFired[enemy] = nil
+  if AB.Brimstones then AB.Brimstones[enemy] = nil end
+end
 AB.VisibleAttackers = AB.VisibleAttackers or {}
 AB.AttackMemory = 2.0  -- seconds of game (world) time
 
@@ -2277,9 +2313,21 @@ OnWeaponFired{ function(triggerArgs)
     end
     if seenLaunch then
       AB.Fired[owner.ObjectId] = now()
-      if enemy and not enemy.IsDead and not enemy.IsInvisible
-          and triggerArgs.ProjectileName == "HeavyRangedWeapon" then
-        AB.BeamFired[enemy] = now()
+    end
+    -- A Brimstone launch counts only while that crystal is drawn and inside
+    -- the same inset as a trap, judged now (review 141), not from the
+    -- previous snapshot's VisibleAttackers list.
+    local brim = enemy and (enemy.Name == "HeavyRanged" or enemy.Name == "HeavyRangedElite")
+    if brim and triggerArgs.ProjectileName == "HeavyRangedWeapon" then
+      local x, y = loc(owner.ObjectId)
+      if activeEnemy(owner.ObjectId) ~= nil and heroNear(x, y) then
+        local t = now()
+        AB.BeamFired[enemy] = t
+        local hx, hy = loc(hero.ObjectId)
+        local aim = angle(owner.ObjectId) or 0
+        if x ~= nil and hx ~= nil then aim = math.deg(math.atan2(-(hy - y), hx - x)) end
+        -- Initial bearing only. The policy turns and clips this estimate.
+        AB.Brimstones[enemy] = { t = t, x = x, y = y, bearing = aim }
       end
     end
     if triggerArgs.ProjectileName ~= nil then
@@ -2301,6 +2349,9 @@ if OnProjectileDeath ~= nil and not AB.GroundWarningDeathHook then
   AB.GroundWarningDeathHook = true
   OnProjectileDeath{ function(args)
     pcall(function()
+      -- Same single hook as the ground warnings (a second one doubles
+      -- every death). The beam's graphic ends with the projectile.
+      if args.name == "HeavyRangedWeapon" then AB.ClearBeam(args.AttackerTable) end
       if args.name == "LavaSplash" or args.name == "EliteLavaSplash"
         or args.name == "HydraLavaSpit" or args.name == "HydraLavaSpitAccurate" then
         local run = CurrentRun
@@ -2365,6 +2416,7 @@ OnAnyLoad{ function(triggerArgs)
   AB.Fired, AB.Shots, AB.VisibleAttackers = {}, {}, {}  -- ids are per map
   AB.PendingSpawns = {}
   AB.BeamFired = setmetatable({}, { __mode = "k" })
+  AB.Brimstones = setmetatable({}, { __mode = "k" })
   resetCues()
   -- RoomManager registers its load handler before this bridge. Preserve new
   -- labels it already drew and count them for the shop diagnostics.
