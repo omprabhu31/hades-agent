@@ -196,25 +196,41 @@ _BOLT_INITIAL_GUARD = 0.7
 # The elite Witch volley (handoff 145). LightRangedElite draws its charge
 # pose for PreAttackDuration 0.25 s, then fires AIFireTicks 3 bolts
 # AIFireTicksCooldown 0.15 s apart (EnemyData.lua), each 570 units/s from a
-# 55-unit barrel to 1200 (EnemyWeapons.sjson, EnemyProjectiles.sjson). Logged
-# shot angles (live084-088, runtime/analysis/145/spread2.py, labels only)
-# show where they go: all three bolts of a volley fly along one line, from
-# the Witch through where the hero stood when the charge began (best fit
-# about 0.08 s before the pose's age says it was drawn; robust spread of the
-# aim error 0.5-0.9 degrees for shots 1, 2 and 3 at their best lag, the same
-# as the regular Witch with no Spread). So `Spread = 20` adds no visible
-# scatter, and no bolt follows the hero. The hero answers the charge by
-# leaving that lane on his own side and not walking back into it until the
-# last bolt has passed; a hold or walk that stays clear of it is kept, and
-# swings, casts and dashes are never changed.
+# 55-unit barrel to 1200 (EnemyWeapons.sjson, EnemyProjectiles.sjson). Where
+# the bolts go is not settled. The Witch's facing stays where the hero stood
+# when the charge began (logged facing at each shot, live084-088,
+# runtime/analysis/145/spread2.py), but the bridge logs the owner's facing,
+# not the bolt's path, and the fire loop passes the hero as DestinationId to
+# every shot of an AutoLock weapon with Spread = 20 (EnemyAI.lua,
+# EnemyWeapons.sjson). Replaying every logged bolt under both paths against
+# the logged hits (runtime/analysis/145/models.py) does not separate them:
+# 63 of 97 hits fit both, 13 only a bolt aimed at the hero at its release, 6
+# only the fixed lane. So the step guards both. It leaves the fixed lane on
+# the hero's own side and never re-enters it, and against bolts aimed at him
+# at release it keeps him walking across every volleying Witch's line until
+# the last bolt has passed (runtime/analysis/145/tracking_risk.txt, per bolt
+# with a uniform aim error of up to 10 / 20 degrees: walking straight at her
+# 60-100% / 30-100%, the 2:1 diagonal 0% / 0-15% from 400 units out and
+# 24-33% / 20% at 250, straight across 0%). Out of swing range the diagonal
+# is enough, so the hero still closes in (straight across only, with four
+# Witches out of step, never gets there); in swing range the step goes
+# straight across. A hold becomes such a step; swings, casts and dashes are
+# never changed.
 _VOLLEY_CHARGE = 0.25
 _VOLLEY_LAST_SHOT = _VOLLEY_CHARGE + 2 * 0.15
 _VOLLEY_SLACK = 0.1  # one decision of sampling
 _VOLLEY_AIM_LEAD = 0.08  # aim taken this long before the pose's first drawn frame (measured)
 # Lane half-width: bolt vertices at 24 plus planner.HERO_RADIUS 20, a 10-unit
-# margin, and twice the measured aim error (2 degrees) along the lane.
+# margin, and twice the measured facing error (2 degrees) along the lane.
 _VOLLEY_HALF_WIDTH = 24.0 + 20.0 + 10.0
 _VOLLEY_AIM_ERROR = math.tan(math.radians(2.0))
+# Straight across a Witch's line: the sideways share of a step at least
+# 0.85, which a level step against a level line (1.0) and a 2:1 diagonal
+# against an upright one (0.89) meet, and the 2:1 diagonal against a level
+# line (0.45) does not. Out of swing range 0.4 is enough, which every
+# diagonal meets.
+_VOLLEY_ACROSS = 0.85
+_VOLLEY_ACROSS_CLOSING = 0.4
 _BOLT_LATE_LOOKAHEAD = 0.45
 _BOLT_SAMPLE_SLACK = 0.15
 _JOINT_BEAM_WINDOW = 0.6  # let a four-pulse diagonal escape clear the 100-unit buffer
@@ -4548,10 +4564,11 @@ class HeuristicPolicy:
             volley[1] = self._game_now - fired_age
 
     def _volley_lanes(self, position):
-        """(origin, unit direction) of every elite Witch lane a bolt may still fly down.
+        """(Witch position, lane direction or None) of every elite Witch volley a bolt may still come from.
 
         Kept from the stored charge, so a Witch that dies or leaves view
-        mid-volley still leaves her lane guarded until its last bolt passes."""
+        mid-volley still leaves her lane and line guarded until its last
+        bolt passes."""
         lanes, live = [], {}
         for key, volley in self._witch_volleys.items():
             start, release, origin, aim = volley
@@ -4562,8 +4579,8 @@ class HeuristicPolicy:
                 continue
             live[key] = volley
             length = math.dist(origin, aim)
-            if length >= 1:
-                lanes.append((origin, ((aim[0] - origin[0]) / length, (aim[1] - origin[1]) / length)))
+            lane = (((aim[0] - origin[0]) / length, (aim[1] - origin[1]) / length) if length >= 1 else None)
+            lanes.append((origin, lane))
         self._witch_volleys = live
         return lanes
 
@@ -4579,54 +4596,78 @@ class HeuristicPolicy:
         return side, abs(side) - (_VOLLEY_HALF_WIDTH + max(0.0, along) * _VOLLEY_AIM_ERROR)
 
     def _witch_volley_step(self, action, obs, position, targets, fuses):
-        """Leave each elite Witch volley's lane and stay out until its last bolt has passed.
+        """Guard each elite Witch volley until its last bolt has passed.
 
         Uses the drawn charge pose, the visible releases, the Witch's
-        position and the hero's own path. A hold or walk that keeps clear of
-        every lane is kept, as are swings, casts and dashes. Otherwise the
-        step leaves the lane on the side the hero is already on (crossing
-        back over it only if that side is blocked), never enters another
-        lane, and among those keeps closest to the original heading."""
+        position and the hero's own path. Swings, casts and dashes are kept.
+        A walk is kept when it stays out of every fixed lane (or leaves the
+        one he is in on his own side) and goes across every volleying
+        Witch's line (diagonally will do out of swing range, straight across
+        in it). Otherwise the step that does both and keeps
+        closest to the original heading is taken; if walls leave none, the
+        lane alone decides, crossing a lane's centre only when the hero's own
+        side is blocked."""
         if not self.witch_volley_steps or position is None:
             return action
-        lanes = self._volley_lanes(position)
+        volleys = self._volley_lanes(position)
         move, button, aim = action
-        if not lanes or button != IDLE:
+        if not volleys or button != IDLE:
             return action
+        lanes = [(origin, lane) for origin, lane in volleys if lane is not None]
+        lines = []
+        for origin, _ in volleys:
+            distance = math.dist(position, origin)
+            if 1 <= distance <= _BOLT_BARREL + _BOLT_REACH + _VOLLEY_HALF_WIDTH:
+                lines.append(((origin[0] - position[0]) / distance, (origin[1] - position[1]) / distance))
+        # The guard checks the whole path for safety; progress out of a lane
+        # and the ranking use the step the hero really walks this decision.
         stride = max(_RANGED_WALK_STRIDE, _HERO_SPEED * self._decision_seconds)
         guard = stride + COMBAT_GUARD_STEP - _RANGED_WALK_STRIDE
 
-        def samples(choice):
-            if not choice:
-                return [position]
+        def unit(choice):
             dx, dy = combat_direction(choice - 1)
-            return [(position[0] + dx * guard * k / 4, position[1] + dy * guard * k / 4) for k in range(5)]
+            norm = math.hypot(dx, dy)
+            return dx / norm, dy / norm
+
+        def reach(choice, length):
+            dx, dy = unit(choice)
+            return position[0] + dx * length, position[1] + dy * length
+
+        def path(choice):
+            return [position] if not choice else [reach(choice, guard * k / 4) for k in range(5)]
 
         start = [self._lane_offset(lane, position) for lane in lanes]
 
-        def fits(choice, *, keep_side):
-            """The step never enters a lane it was clear of, gets further out of
-            any lane the hero is in, and (with keep_side) never crosses a lane's
-            centre. A hold fits only when the hero is in no lane."""
-            points = samples(choice)
+        def lane_fits(choice, *, keep_side):
+            """Never enter a lane the hero is clear of; leave one he is in by at
+            least 0.3 of the real step (a 2:1 diagonal against a level lane,
+            0.45, does; a walk along it does not); with keep_side, never cross
+            a lane's centre. A hold fits only outside every lane."""
+            points = path(choice)
+            end = reach(choice, stride) if choice else position
             for lane, (side0, gap0) in zip(lanes, start):
-                offsets = [self._lane_offset(lane, point) for point in points]
-                # At least 0.3 of the step sideways: a 2:1 diagonal against a
-                # level lane (0.45) qualifies, a walk along it does not.
-                if gap0 < 0 and offsets[-1][1] < gap0 + 0.3 * guard:
+                if gap0 < 0 and self._lane_offset(lane, end)[1] < gap0 + 0.3 * stride:
                     return False
+                offsets = [self._lane_offset(lane, point) for point in points]
                 if gap0 >= 0 and any(gap < 0 for _, gap in offsets):
                     return False
                 if keep_side and gap0 < 0 and any(side * side0 < 0 for side, _ in offsets):
                     return False
             return True
 
-        if fits(move, keep_side=True):
+        closing = not targets or targets[0][0] > self.config.attack_range
+        share = _VOLLEY_ACROSS_CLOSING if closing else _VOLLEY_ACROSS
+
+        def across(choice):
+            if not choice:
+                return False
+            dx, dy = unit(choice)
+            return all(abs(dx * ly - dy * lx) >= share for lx, ly in lines)
+
+        if lane_fits(move, keep_side=True) and across(move):
             return action
         if move:
-            dx, dy = combat_direction(move - 1)
-            norm = math.hypot(dx, dy)
-            want = dx / norm, dy / norm
+            want = unit(move)
         elif targets and unit_position(targets[0][3]) is not None:
             tx, ty = unit_position(targets[0][3])
             gap = math.hypot(tx - position[0], ty - position[1])
@@ -4641,8 +4682,7 @@ class HeuristicPolicy:
         def clear(choice):
             if choice in excluded or choice in self._stall_headings:
                 return False
-            dx, dy = combat_direction(choice - 1)
-            end = position[0] + dx * guard, position[1] + dy * guard
+            end = reach(choice, guard)
             return (self._walk_clears_walls(obs, position, choice, guard)
                     and self._dash_clears_pits(obs, position, choice, reach=guard)
                     and planner.RoomGrid.zones_clear(position, end, zones, escape=True, tight=True)
@@ -4651,17 +4691,17 @@ class HeuristicPolicy:
                     and (check is None or check(choice)))
 
         def rank(choice):
-            dx, dy = combat_direction(choice - 1)
-            norm = math.hypot(dx, dy)
-            progress = (dx * want[0] + dy * want[1]) / norm
-            end = samples(choice)[-1]
-            margin = min(self._lane_offset(lane, end)[1] for lane in lanes)
+            dx, dy = unit(choice)
+            progress = dx * want[0] + dy * want[1]
+            end = reach(choice, stride)
+            margin = min((self._lane_offset(lane, end)[1] for lane in lanes), default=math.inf)
             # Out of every lane in one step first; then closest to the plan.
             return margin >= 0, progress >= -1e-6, round(progress, 6), margin
 
         choice = None
-        for keep_side in (True, False):
-            ranked = sorted((choice for choice in range(1, AIM_SECTORS + 1) if fits(choice, keep_side=keep_side)),
+        for keep_side, crossing in ((True, True), (False, True), (True, False), (False, False)):
+            ranked = sorted((choice for choice in range(1, AIM_SECTORS + 1)
+                             if lane_fits(choice, keep_side=keep_side) and (not crossing or across(choice))),
                             key=rank, reverse=True)
             choice = next((choice for choice in ranked if clear(choice)), None)
             if choice is not None:

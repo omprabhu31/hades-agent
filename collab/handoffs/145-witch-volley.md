@@ -1,5 +1,5 @@
 # 145: stay across the elite Witch volley until its last bolt has passed
-Status: DONE round 2 (offline; live check pending)
+Status: DONE round 3 (offline; live check and clip check pending)
 Owner: Claude subagent (Opus 5.5)
 ## Goal
 Elite Witch bolts (`LightRangedElite` / `LightRangedWeaponElite`) stop draining Tartarus runs. The hero answers the drawn charge for the whole three-bolt volley, does not walk the line in towards a charging elite Witch, and keeps swinging.
@@ -81,7 +81,7 @@ Commands, all run:
 
 ## Round 2 (reviews of d84fc0c: Grok request changes, fresh Claude approve)
 
-### What Spread does: measured, and the model behind round 1 was wrong
+### What Spread does: measured, and the model behind round 1 was wrong (corrected in round 3: this measures the Witch's facing, not the bolt's path)
 `Spread` is read by the engine, not by the Lua scripts, so the game files alone cannot say what it means. I measured it from the logged shot angles instead (`runtime/analysis/145/spread2.py`, labels only). For live084-088 bolts fired at a hero over 400 units away, I compared each logged `info.shots` angle with the bearing from the caster to the hero's logged position some lag L before launch. The table gives the robust spread of the aim error (1.4826 × MAD, degrees) at each lag.
 
 | Shots | n | L = 0 | 0.2 | 0.3 | 0.4 | 0.5 | 0.6 | 0.7 | 0.8 |
@@ -161,3 +161,65 @@ Commands: pyflakes on `scripts`, `agent` and the two new test files is clean. `H
 - 320 exposed steps remain. They are not broken down yet; they are presumably swings, dashes and earlier reflexes, which the step leaves alone by design.
 - 9 of the 97 hits were outside any predicted lane: a charge not seen, close-range geometry, or the aim lead.
 - The aim lead (0.08 s) and the 2° allowance come from logs at speed 1.0, measured on wall-clock time.
+
+## Round 3 (Codex review of 4620596: request changes)
+
+### Correction to round 2
+`info.shots[].angle` is `angle(owner.ObjectId)` (mod/AgentBridge.lua, the shot hook). That is the Witch's facing at launch, not the bolt's direction. Round 2 established that the **facing** stays where the hero stood about 0.33 s before the first shot. It did not establish the bolt's path. The Lua fire loop passes the hero as `DestinationId` to each shot of an `AutoLock` weapon with `Spread = 20`, so tracking, with an unknown spread, is still possible.
+
+### Facing lane against tracking, on every logged bolt
+`runtime/analysis/145/models.py` (labels only), output in `models.txt`. There are 1,390 elite Witch bolts in live084-088. Each bolt is flown at 570 from a 55 barrel against the hero's logged path, and a contact within 44 units counts as a predicted hit. Bolts stop at their first contact. Walls, dash invulnerability and other units are not modelled, so every model over-predicts. An observed hit (97 in all) is explained when a predicted contact falls 0.05 s before to 0.15 s after it. The three models are: the logged facing; the lane from the Witch through the hero 0.33 s before the first shot ("aim", the policy's lane); and tracking, aimed at the hero when that bolt is released.
+
+| | facing | aim lane | tracking |
+| --- | ---: | ---: | ---: |
+| Predicted hits | 513 | 489 | 716 |
+| Confirmed by an observed hit | 174 | 170 | 239 |
+| Observed hits explained (of 97) | 70 | 69 | 76 |
+
+Where the two disagree about the same bolt: aim-lane-only predictions 70 (14 confirmed), tracking-only predictions 297 (82 confirmed). Observed hits explained by both 63, tracking only 13, aim lane only 6, neither 15.
+
+So the logs cannot separate the two. Both predict most hits, tracking explains a little more, and confirmations are loose: one observed hit can confirm several bolts' predictions, because the bolts are 0.15 s apart and the window is 0.2 s wide. The bolt path stays unresolved until the live clip check. Round 2's claims "no bolt follows the hero" and "Spread adds no scatter" are withdrawn. All that was measured is that the facing stays fixed.
+
+### Change: guard both
+- **Lane:** as in round 2.
+- **Tracking:** while a volley can still reach the hero, the step must also go across every volleying Witch's line. Out of swing range (nearest target beyond `attack_range` 240) a sideways share of at least 0.4 is enough, which every diagonal meets, so the hero still closes in. Within swing range it must be at least 0.85 (straight across). A hold becomes such a step. Swings, casts and dashes are still never changed. The line is kept from the stored Witch position after she leaves view, and dropped beyond bolt reach (55 + 1200 + 54).
+- **Order of preference:** a heading that satisfies the lane on the hero's own side and the tracking rule; then the lane on either side with tracking; then the lane alone (own side, then either). With nothing clear, the action is kept.
+- **Point 2:** progress out of a lane (at least 0.3 of the step) and the ranking now use the step actually walked (`stride`, 54 at 0.1 s). The 105-unit guard is kept only for path safety: walls, pits, traps, lava and entering a lane. So from 30 off-centre with the hero's side blocked, the step across (which ends 24 the other side, deeper in) is no longer taken; the action is kept.
+
+Risk of the tracking rule (`runtime/analysis/145/tracking_risk.py`, `tracking_risk.txt`). This is the per-bolt hit probability with a uniform aim error in ±S, for a hero holding one heading from the charge.
+
+| d | S | straight at her | 2:1 diagonal | straight across |
+| ---: | ---: | ---: | ---: | ---: |
+| 250 | 0 / 10 / 20 | 100 / 100 / 100% | 33 / 24 / 20% | 0% |
+| 400 | 0 / 10 / 20 | 100 / 100 / 93% | 0 / 0 / 15% | 0% |
+| 550 | 0 / 10 / 20 | 100 / 100 / 67% | 0 / 0 / 6% | 0% |
+| 700 | 0 / 10 / 20 | 100 / 90 / 47% | 0 / 0 / 2% | 0% |
+| 1000 | 0 / 10 / 20 | 100 / 60 / 30% | 0% | 0% |
+
+Straight across is the only heading that is safe everywhere, but with several Witches out of step it never closes in: with four Witches it never arrived. So the diagonal is accepted out of swing range. That is a residual risk between 250 and 400 units if bolts do track with spread. The test `test_the_chosen_steps_miss_bolts_aimed_at_the_hero_at_release` passes from -5° to +10°. At -7.5° to -10° (towards the hero's path) the third bolt catches the diagonal approach about 350 units out.
+
+### Point 3
+`tests/test_witch_press.py` now drives the press phase with the elite cadence from the game data: charge 0.25 s, three shots 0.15 s apart, `PostAttackDuration` 0.5, `TakeCoverDuration` 1.0, about 20 decisions per volley with the pose drawn on 3, and four Witches out of step. The original threshold (x > 350) still fails, at x 224, y 312. The press now goes round the four lanes instead of down them. The baseline reaches x 400 straight down the lanes. The assertion is now "closes at least 150 units on the nearest Witch" (700 at the start), with that reason in the test.
+
+### Replay (same harness; new column: idle-button decisions during a volley that are not straight across, sideways share < 0.85, a strict measure)
+0 of 66,327 decisions changed outside elite Witch rooms. Elite Witch rooms:
+
+| Run | Decisions | Changed (holds to steps / turns) | Swings old = new | Elite hits / in a predicted lane | Lane-exposed steps old → new | Volley decisions | Not straight across old → new |
+| --- | ---: | --- | ---: | --- | --- | ---: | --- |
+| live084 | 312 | 30 (18 / 12) | 31 | 8 / 4 | 18 → 7 | 93 | 71 → 50 |
+| live085b | 346 | 0 | 25 | 0 / 0 | 1 → 1 | 14 | 11 → 11 |
+| live086 | 231 | 14 (6 / 8) | 16 | 3 / 3 | 21 → 8 | 25 | 21 → 15 |
+| live087 | 656 | 236 (65 / 171) | 67 | 33 / 32 | 270 → 115 | 440 | 344 → 207 |
+| live088 | 2,055 | 440 (105 / 335) | 158 | 53 / 49 | 407 → 181 | 839 | 647 → 467 |
+| Total | 3,600 | 720 (194 / 526) | 297 | 97 / 88 | 717 → 312 | 1,411 | 1,094 → 750 |
+
+71 of the 97 hits had a changed decision in the 1.2 s before them. The remaining "not straight across" decisions include the diagonal approach this rule allows out of swing range, which the strict column counts.
+
+### Tests and checks
+- `tests/test_witch_volley.py`: 30 tests. New in this round: a walk down the lane leaves it diagonally and still closes; beside the lane, a walk straight in is turned across her line and a hold becomes a step; in swing range the step goes straight across; a blocked side far off-centre is not crossed deeper in. The bolt-intersection test now also flies tracking bolts (with the step off, a hold and a walk straight in are hit; with it on, neither is hit from -5° to +10°).
+- `tests/test_witch_press.py`: realistic cadence, as above.
+- pyflakes on `scripts`, `agent` and the changed tests is clean. `HADES_TEST_RUNTIME=$HOME/projects/hades-agent/runtime nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pytest -q tests` gave 2096 passed, 23 skipped.
+
+### Open
+- The bolt path is unresolved; the live clip check should settle lane or tracking, and whether the spread is real. If bolts follow the lane, the tracking rule only costs approach. If they track with large spread, the diagonal band from 250 to 400 units remains a risk.
+- The replay is open loop. Swings, approach and HP need the live run.

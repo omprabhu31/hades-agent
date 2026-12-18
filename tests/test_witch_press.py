@@ -1,4 +1,6 @@
 """Closing in on elite Witches instead of dodging every charge (live082)."""
+import math
+
 import pytest
 
 from agent.env.actions import ATTACK, DASH
@@ -17,11 +19,24 @@ def fight(room="A_Combat10", distance=700, name="LightRangedElite"):
             "hud": {"ammo": 0}, "enemies": enemies, "traps": [], "breakables": [], "projectiles": []}
 
 
-def play(policy, obs, decisions):
+# The elite cadence (EnemyData.lua LightRangedElite): charge 0.25 s, three
+# shots 0.15 s apart, PostAttackDuration 0.5 and TakeCoverDuration 1.0, so
+# about 20 decisions per volley, with the pose drawn on 3 of them.
+CYCLE, DRAWN = 20, 3
+
+
+def play(policy, obs, decisions, *, cadence=False):
     actions = []
     for step in range(decisions):
         for i, enemy in enumerate(obs["enemies"]):
-            enemy["windup"]["ago"] = round(0.1 * ((step + i) % 5), 2)
+            if not cadence:
+                enemy["windup"] = {"name": CHARGE, "ago": round(0.1 * ((step + i) % 5), 2)}
+                continue
+            phase = (step + 5 * i) % CYCLE  # four Witches out of step
+            if phase < DRAWN:
+                enemy["windup"] = {"name": CHARGE, "ago": round(0.1 * phase, 2)}
+            else:
+                enemy.pop("windup", None)
         move, button, aim = map(int, policy.act(obs))
         if move:  # walk, or the stall memory would rule the heading out
             dx, dy = combat_direction(move - 1)
@@ -37,13 +52,13 @@ def test_the_hero_closes_in_after_a_quiet_spell():
     assert not policy._witch_pressing
     assert sum(move == 1 for move, _, _ in early) < len(early) / 2
     obs = fight()
-    play(policy, obs, 9)
+    play(policy, obs, 9, cadence=True)
     assert policy._witch_pressing
-    # 700 units away at the start. Since 145 the hero also stays out of each
-    # volley's lane; here four Witches charge every 0.5 s without end (the
-    # real elite cadence is one volley per Witch in about 1.05 s or more), so
-    # the close-in is slower than the 350 units it made before.
-    assert obs["hero"]["x"] > 250
+    # 700 units away at the start. Before 145 the press walked x past 350
+    # straight down the four Witches' lanes; since 145 it goes round them
+    # (x 224, y 312 here), closing 150 units or more on the nearest.
+    hero = obs["hero"]["x"], obs["hero"]["y"]
+    assert min(math.dist(hero, (enemy["x"], enemy["y"])) for enemy in obs["enemies"]) < 700 - 150
 
 
 def test_the_press_lasts_a_moment_after_the_first_swing_and_then_dodges_again():

@@ -64,17 +64,30 @@ def test_a_hold_in_the_lane_steps_out_of_it():
     assert abs(end_of(move)[1]) > HIT  # the lane is y = 0
 
 
-def test_a_walk_down_the_lane_turns_out_of_it_first():
+def test_a_walk_down_the_lane_turns_out_of_it_and_still_closes():
     move, _, _ = step(fresh(), obs(witch()), (RIGHT, IDLE, 0))
-    assert move in (UP, DOWN)  # a 2:1 diagonal is still inside after one step
+    dx, dy = combat_direction(move - 1)
+    assert dx > 0 and abs(end_of(move, reach=54)[1]) >= 0.3 * 54  # the real step leaves by 16 or more
 
 
-def test_once_out_of_the_lane_a_walk_straight_in_is_kept():
+def test_beside_the_lane_a_walk_straight_in_turns_across_her_line():
+    """Bolts may be aimed at the hero at release (handoff 145 round 3), so a
+    walk straight at her is turned even beside the lane, to a diagonal out of
+    swing range, and a hold becomes a step."""
     policy = fresh()
     step(policy, obs(witch()), (0, IDLE, 0), aim=(0.0, 0.0))  # the lane runs through the origin
     view = obs(witch(pose_age=0.1), hero=(0, 120))
-    assert step(policy, view, (RIGHT, IDLE, 0), now=10.05) == (RIGHT, IDLE, 0)
-    assert step(policy, view, (0, IDLE, 0), now=10.1) == (0, IDLE, 0)  # a hold beside it too
+    move, _, _ = step(policy, view, (RIGHT, IDLE, 0), now=10.05)
+    dx, dy = combat_direction(move - 1)
+    assert move != RIGHT and dx > 0 and dy > 0  # closing, and away from the lane
+    assert step(policy, view, (0, IDLE, 0), now=10.1)[0] != 0
+
+
+def test_in_swing_range_the_step_goes_straight_across():
+    policy = fresh()
+    view = obs(witch(x=200), hero=(0, 0))
+    move, _, _ = step(policy, view, (0, IDLE, 0))
+    assert move in (UP, DOWN)
 
 
 def test_a_walk_into_the_lane_is_turned_away():
@@ -101,6 +114,18 @@ def test_a_blocked_side_crosses_to_the_other(monkeypatch):
     view = obs(witch(pose_age=0.1), hero=(0, 10))
     move, _, _ = step(policy, view, (0, IDLE, 0), now=10.05)
     assert end_of(move, (0, 10))[1] < -HIT
+
+
+def test_a_blocked_side_far_off_centre_is_not_crossed_deeper_in(monkeypatch):
+    """Judged by the real 54-unit step (Codex, round 3): from 30 off-centre, a
+    step across ends 24 the other side, deeper in, so it is not taken."""
+    policy = fresh()
+    step(policy, obs(witch()), (0, IDLE, 0), aim=(0.0, 0.0))
+    down = {move for move in range(1, 9) if combat_direction(move - 1)[1] > 0}
+    monkeypatch.setattr(policy, "_walk_clears_walls", lambda obs, position, move, reach: move not in down)
+    view = obs(witch(pose_age=0.1), hero=(0, 30))
+    move, _, _ = step(policy, view, (0, IDLE, 0), now=10.05)
+    assert move == 0 or combat_direction(move - 1)[1] >= 0
 
 
 def test_every_exit_blocked_keeps_the_action(monkeypatch):
@@ -181,13 +206,17 @@ def test_an_earlier_dodge_in_the_same_decision_still_wins(monkeypatch):
     assert tuple(int(value) for value in policy.act(obs(witch(pose_age=0.1)))) == reflex
 
 
-def bolts_hit(policy, decisions, action):
-    """Fly the three bolts down the lane at 570 from a 55 barrel while the hero
-    walks the policy's steps (54 units a decision of 0.1 s). True if one comes
-    within HIT of the hero."""
+def bolts_hit(policy, decisions, action, *, tracking=False, spread=0.0):
+    """Fly the three bolts at 570 from a 55 barrel while the hero walks the
+    policy's steps (54 units a decision of 0.1 s). The lane path runs from the
+    Witch through where the hero stood at the charge (y = 0); the tracking path
+    aims each bolt at the hero at its release, turned by `spread` degrees. True
+    if one comes within HIT of the hero."""
+    witch_at = (500.0, 0.0)
     view = obs(witch(x=500))
-    step(policy, view, action, now=10.0)  # charge drawn since 9.95, lane y = 0
+    step(policy, view, action, now=10.0)  # charge drawn since 9.95
     hero = [0.0, 0.0]
+    paths = {}
     for decision in range(decisions):
         now = 10.0 + 0.1 * decision
         view = obs(witch(x=500, pose_age=None), hero=hero)
@@ -195,8 +224,18 @@ def bolts_hit(policy, decisions, action):
         for tick in range(10):
             t = now + tick * 0.01
             for shot in (0.25, 0.40, 0.55):
-                flown = (t - (9.95 + shot)) * 570
-                if flown >= 0 and math.dist((500 - 55 - flown, 0), hero) <= HIT:
+                launch = 9.95 + shot
+                if t < launch:
+                    continue
+                if shot not in paths:
+                    if tracking:
+                        angle = math.atan2(hero[1] - witch_at[1], hero[0] - witch_at[0]) + math.radians(spread)
+                    else:
+                        angle = math.pi
+                    paths[shot] = (math.cos(angle), math.sin(angle))
+                ux, uy = paths[shot]
+                flown = 55 + (t - launch) * 570
+                if math.dist((witch_at[0] + ux * flown, witch_at[1] + uy * flown), hero) <= HIT:
                     return True
             if move:
                 dx, dy = combat_direction(move - 1)
@@ -212,6 +251,19 @@ def test_the_chosen_steps_miss_all_three_bolts():
     assert bolts_hit(off, 14, (RIGHT, IDLE, 0))  # so is a walk down the lane
     assert not bolts_hit(fresh(), 14, (0, IDLE, 0))
     assert not bolts_hit(fresh(), 14, (RIGHT, IDLE, 0))
+
+
+@pytest.mark.parametrize("spread", [-5.0, 0.0, 5.0, 10.0])
+@pytest.mark.parametrize("action", [(0, IDLE, 0), (RIGHT, IDLE, 0)])
+def test_the_chosen_steps_miss_bolts_aimed_at_the_hero_at_release(action, spread):
+    """Up to 5 degrees either way. At -7.5 to -10 (towards the hero's path) the
+    third bolt catches the diagonal approach about 350 units out: the residual
+    risk the handoff reports, taken so that the hero still closes in."""
+    off = fresh()
+    off.witch_volley_steps = False
+    if spread == 0.0:
+        assert bolts_hit(off, 14, action, tracking=True)
+    assert not bolts_hit(fresh(), 14, action, tracking=True, spread=spread)
 
 
 def run(policy, view, decisions, charging):
@@ -242,7 +294,7 @@ def test_a_full_decision_leaves_the_lane_during_the_press(on):
     moves = run(policy, view, 8, charging=True)
     in_lane = [position for move, position in moves if abs(position[1]) < HIT]
     if on:
-        assert len(in_lane) <= 1  # out on the first decision of the pose
+        assert len(in_lane) <= 3  # out within three decisions of the pose, diagonally
         assert math.dist((view["hero"]["x"], view["hero"]["y"]), (1100, 0)) <= 240  # and in swing range
     else:
         assert len(in_lane) == len(moves)

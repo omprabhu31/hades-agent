@@ -17,6 +17,7 @@ is read only to count elite Witch hits that had a changed decision in the
 import argparse
 from collections import Counter, defaultdict
 import json
+import math
 from pathlib import Path
 import re
 
@@ -65,6 +66,8 @@ class Visit:
         self.in_lane = 0  # decisions with the hero inside a predicted lane
         self.step_in_lane = {"old": 0, "new": 0}  # chosen step enters or stays in a predicted lane
         self.last_in_lane = False
+        self.volley_decisions = {"old": 0, "new": 0}
+        self.not_across = {"old": 0, "new": 0}  # idle-button decisions in a volley not straight across every line
 
     def hits_after_change(self, window):
         return sum(any(seen - window <= when <= seen for when in self.changes) for seen in self.hits.values())
@@ -113,7 +116,10 @@ def replay(run, run_dir, log):
             visit.last_in_lane = False
             if "x" in hero and "y" in hero:
                 position = (hero["x"], hero["y"])
-                lanes = new._volley_lanes(position)
+                volleys = new._volley_lanes(position)
+                lanes = [(origin, lane) for origin, lane in volleys if lane is not None]
+                lines = [((ox - position[0]) / d, (oy - position[1]) / d)
+                         for (ox, oy), _ in volleys if (d := math.dist(position, (ox, oy))) >= 1]
 
                 def inside(point):
                     return any(new._lane_offset(lane, point)[1] < 0 for lane in lanes)
@@ -138,6 +144,13 @@ def replay(run, run_dir, log):
                     else:
                         end = position
                     visit.step_in_lane[label] += exposed(end)
+                    if lines:
+                        visit.volley_decisions[label] += 1
+                        sideways = 0.0
+                        if move and chosen[label][1] == 0:
+                            norm = math.hypot(dx, dy)
+                            sideways = min(abs(dx * ly - dy * lx) / norm for lx, ly in lines)
+                        visit.not_across[label] += sideways < 0.85 and chosen[label][1] == 0
             recorded_move = MOVEMENTS.index(action["movement"])
             recorded_button = BUTTONS.index(action["buttons"][0]) if action.get("buttons") else 0
             for label, policy in (("old", old), ("new", new)):
@@ -180,29 +193,36 @@ def main():
                                         elite_hits=len(visit.hits), hits_after_change=visit.hits_after_change(1.2),
                                         hits_in_lane=visit.hits_in_lane, in_lane=visit.in_lane,
                                         step_in_lane_old=visit.step_in_lane["old"],
-                                        step_in_lane_new=visit.step_in_lane["new"])
+                                        step_in_lane_new=visit.step_in_lane["new"],
+                                        volley_decisions=visit.volley_decisions["new"],
+                                        not_across_old=visit.not_across["old"],
+                                        not_across_new=visit.not_across["new"])
             if visit.changed or group != "none":
                 rows.append({"run": run, "room": visit.room, "depth": visit.depth, "casters": sorted(visit.casters),
                              "decisions": visit.decisions, "changed": visit.changed, "kinds": dict(visit.kinds),
                              "elite_hits": len(visit.hits), "hits_after_change": visit.hits_after_change(1.2),
                              "hits_in_lane": visit.hits_in_lane, "in_lane": visit.in_lane,
-                             "step_in_lane": visit.step_in_lane,
+                             "step_in_lane": visit.step_in_lane, "not_across": visit.not_across,
+                             "volley_decisions": visit.volley_decisions["new"],
                              "swings": visit.swings, "longest_no_swing_s": {k: round(v, 2) for k, v in visit.quiet.items()}})
         print(run, "done", flush=True)
     print("run,group,decisions,changed,swings_old,swings_new,elite_hits,hits_after_change,hits_in_lane,"
-          "in_lane,step_in_lane_old,step_in_lane_new")
+          "in_lane,step_in_lane_old,step_in_lane_new,volley_decisions,not_across_old,not_across_new")
     for (run, group), total in sorted(totals.items()):
         print(run, group, total["decisions"], total["changed"], total["swings_old"], total["swings_new"],
               total["elite_hits"], total["hits_after_change"], total["hits_in_lane"], total["in_lane"],
-              total["step_in_lane_old"], total["step_in_lane_new"], sep=",")
+              total["step_in_lane_old"], total["step_in_lane_new"], total["volley_decisions"],
+              total["not_across_old"], total["not_across_new"], sep=",")
     print("run,room,depth,casters,decisions,changed,kinds,swings_old,swings_new,quiet_old_s,quiet_new_s,"
-          "elite_hits,hits_after_change,hits_in_lane,in_lane,step_in_lane_old,step_in_lane_new")
+          "elite_hits,hits_after_change,hits_in_lane,in_lane,step_in_lane_old,step_in_lane_new,"
+          "volley_decisions,not_across_old,not_across_new")
     for row in rows:
         print(row["run"], row["room"], row["depth"], "+".join(row["casters"]) or "-", row["decisions"], row["changed"],
               json.dumps(row["kinds"]).replace(",", ";"), row["swings"]["old"], row["swings"]["new"],
               row["longest_no_swing_s"]["old"], row["longest_no_swing_s"]["new"],
               row["elite_hits"], row["hits_after_change"], row["hits_in_lane"], row["in_lane"],
-              row["step_in_lane"]["old"], row["step_in_lane"]["new"], sep=",")
+              row["step_in_lane"]["old"], row["step_in_lane"]["new"], row["volley_decisions"],
+              row["not_across"]["old"], row["not_across"]["new"], sep=",")
     if args.json:
         args.json.write_text(json.dumps({"totals": {f"{r}/{g}": dict(t) for (r, g), t in totals.items()},
                                          "visits": rows}, indent=1))
