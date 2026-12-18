@@ -362,3 +362,32 @@ def test_dire_spreader_can_swing_during_a_late_drawn_charge():
     obs["room"]["name"] = "B_MiniBoss02"
     policy = HeuristicPolicy(infer_stalls=False)
     assert policy.act(obs)[1] == ATTACK
+
+
+def _circle_policy_at(enemy):
+    obs = dict(scene(enemy), elapsed_frames=2)
+    obs["room"]["name"] = "B_MiniBoss02"
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)  # builds the per-decision lava view and cone estimates
+    policy.reflex_movement = policy._hold_spawn_position = False
+    policy._sword_chain = None
+    return policy, obs
+
+
+def test_circle_step_keeps_a_safe_hold():
+    # No drawn cue: a hold out of reach is not turned into an approach (148c review).
+    enemy = spread(name="SpreadShotUnitMiniboss", x=-600, windup=None, los=True)
+    policy, obs = _circle_policy_at(enemy)
+    hero = obs["hero"]
+    assert policy._circle_step(obs, (hero["x"], hero["y"]), 0, IDLE, None) == 0
+    assert not policy.reflex_movement
+
+
+def test_circle_step_leaves_vetted_reflex_holds_alone():
+    enemy = spread(name="SpreadShotUnitMiniboss", x=-400, windup=None, firedAgo=0.12, los=True)
+    policy, obs = _circle_policy_at(enemy)
+    hero = obs["hero"]
+    for flag in ("reflex_movement", "_hold_spawn_position"):
+        policy.reflex_movement = policy._hold_spawn_position = False
+        setattr(policy, flag, True)
+        assert policy._circle_step(obs, (hero["x"], hero["y"]), 0, IDLE, None) == 0

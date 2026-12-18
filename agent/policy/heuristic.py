@@ -4700,7 +4700,10 @@ class HeuristicPolicy:
         ])
         lanes = list(self._circle_cone_threats(targets))
         view = self._lava_view
-        if (not targets or button != IDLE or self._leaving_lava or self._emergency_move
+        # Leave vetted reflex moves and holds (stall recovery, spawn holds,
+        # escapes) and sword chains alone, as _splitshot_step does (148c review).
+        if (not targets or button != IDLE or self.reflex_movement or self._hold_spawn_position
+                or self._sword_chain is not None or self._leaving_lava or self._emergency_move
                 or self.short_bank_pulse or self._adjacent_turn_move or obs["hero"].get("lava")
                 or view.intervals(position, position)):
             return move
@@ -4718,7 +4721,9 @@ class HeuristicPolicy:
         preferred = clearance(move)
         distance, dx, dy, target = targets[0]
         in_reach = distance <= self.config.attack_range
-        if (move or in_reach) and all(gap >= 1 for gap in preferred):
+        # Only steer when an estimated pellet lane threatens the planned step;
+        # a safe hold is not turned into an approach (148c review).
+        if all(gap >= 1 for gap in preferred):
             return move
         hazards = nearest_units(obs["hero"], [*obs.get("traps", []), *obs.get("breakables", [])])
         fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
@@ -4730,6 +4735,8 @@ class HeuristicPolicy:
         for offset in offsets:
             choice = ((move or toward) - 1 + offset) % AIM_SECTORS + 1
             if choice in self._failed_moves or choice in self._stall_headings:
+                continue
+            if self._spawn_walks is not None and choice not in self._spawn_walks:
                 continue
             end = view.end(position, choice, stride)
             far = view.end(position, choice, guard)
@@ -4746,6 +4753,9 @@ class HeuristicPolicy:
                 continue
             if not move and remaining >= distance and score <= preferred:
                 continue
+            # Never leave a hold for a step with less pellet clearance.
+            if not move and score < preferred:
+                continue
             # Stay within melee reach on recovery if already there.
             if in_reach and remaining > self.config.attack_range:
                 continue
@@ -4753,6 +4763,9 @@ class HeuristicPolicy:
 
         if options:
             self.reflex_movement = True
+            self.approach_pulse = self._following_approach = False
+            self._skirt_trail.clear()
+            self._combat_approach.interrupt()
             return max(options)[2]
         return move
 
