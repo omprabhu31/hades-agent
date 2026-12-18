@@ -596,17 +596,12 @@ function Sections.units(obs, info, run)
       end
     end
   end
-  -- HeavyRangedWeapon is a drawn beam (EnemyProjectiles.sjson: Type BEAM,
-  -- Graphic EnemyLaserPreview chaining to EnemyLaser, Range 840, TotalFuse
-  -- 2.5). The live segment is not readable (game_state_reference.md §3), so
-  -- remember the fire and turn it toward the hero at MaxAdjustRate 16
-  -- degrees per second. Lua writes that property with math.rad (EnemyData
-  -- Homing), so the sjson number is degrees. The origin flare sits on the
-  -- crystal; BarrelLength 30 is inside that span.
+  -- Not the drawn segment. HeavyRangedWeapon's live ray is unreadable
+  -- (game_state_reference.md §3). This is the launch we saw: the crystal's
+  -- current position, the bearing to the hero at that instant, and when it
+  -- fired. TotalFuse is 2.5 s (EnemyProjectiles.sjson). The policy turns it
+  -- at 16 degrees per second and stops it on the first wall.
   local beams, seen = {}, {}
-  local heroId = CurrentRun and CurrentRun.Hero and CurrentRun.Hero.ObjectId
-  local hx, hy = nil, nil
-  if heroId then hx, hy = loc(heroId) end
   for _, u in ipairs(enemies) do
     local e = ActiveEnemies and ActiveEnemies[u.id]
     local beam = e and AB.Brimstones[e]
@@ -616,18 +611,9 @@ function Sections.units(obs, info, run)
       if age > 2.5 then
         AB.Brimstones[e] = nil
       else
-        local dt = math.max(0, now() - (beam.updated or beam.t))
-        if hx ~= nil and u.x ~= nil then
-          local want = math.deg(math.atan2(-(hy - u.y), hx - u.x))
-          local delta = (want - beam.angle + 180) % 360 - 180
-          local cap = 16 * dt
-          if delta > cap then delta = cap elseif delta < -cap then delta = -cap end
-          beam.angle = (beam.angle + delta) % 360
-        end
-        beam.updated = now()
         beams[#beams + 1] = {
-          id = u.id, x = u.x, y = u.y, angle = round1(beam.angle), length = 840,
-          age = ageOf(beam.t), phase = "active", source = "HeavyRangedWeapon",
+          id = u.id, est = true, x = u.x, y = u.y,
+          estBearing = round1(beam.bearing), firedAt = ageOf(beam.t),
         }
       end
     end
@@ -2327,18 +2313,21 @@ OnWeaponFired{ function(triggerArgs)
     end
     if seenLaunch then
       AB.Fired[owner.ObjectId] = now()
-      if enemy and not enemy.IsDead and not enemy.IsInvisible
-          and triggerArgs.ProjectileName == "HeavyRangedWeapon" then
+    end
+    -- A Brimstone launch counts only while that crystal is drawn and inside
+    -- the same inset as a trap, judged now (review 141), not from the
+    -- previous snapshot's VisibleAttackers list.
+    local brim = enemy and (enemy.Name == "HeavyRanged" or enemy.Name == "HeavyRangedElite")
+    if brim and triggerArgs.ProjectileName == "HeavyRangedWeapon" then
+      local x, y = loc(owner.ObjectId)
+      if activeEnemy(owner.ObjectId) ~= nil and heroNear(x, y) then
         local t = now()
         AB.BeamFired[enemy] = t
-        local x, y = loc(owner.ObjectId)
-        local facing = angle(owner.ObjectId)
         local hx, hy = loc(hero.ObjectId)
-        -- AutoLock aims the drawn beam at the hero. The owner's facing is
-        -- the fallback when that bearing cannot be read.
-        local aim = facing or 0
+        local aim = angle(owner.ObjectId) or 0
         if x ~= nil and hx ~= nil then aim = math.deg(math.atan2(-(hy - y), hx - x)) end
-        AB.Brimstones[enemy] = { t = t, angle = aim, updated = t }
+        -- Initial bearing only. The policy turns and clips this estimate.
+        AB.Brimstones[enemy] = { t = t, x = x, y = y, bearing = aim }
       end
     end
     if triggerArgs.ProjectileName ~= nil then

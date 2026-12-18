@@ -1835,11 +1835,12 @@ def test_beam_fire_exports_the_drawn_brimstone_line(lua):
     assert obs.enemies[1].beamFiredAgo == 0.1
     assert obs.shots is None
     beam = obs.beams[1]
-    # Hero (10.04, -5), crystal (1, 2): the beam locks on that bearing.
-    assert (beam.source, beam.phase, beam.length, beam.age, beam.id) == (
-        "HeavyRangedWeapon", "active", 840, 0.1, 7)
+    # An estimate of the launch, not a measured segment. Hero (10.04, -5),
+    # crystal (1, 2): the stored bearing is that aim, and it is not turned here.
+    assert (beam.est, beam.firedAt, beam.id) == (True, 0.1, 7)
     assert beam.x == 1 and beam.y == 2
-    assert beam.angle == 37.8
+    assert beam.estBearing == 37.8
+    assert beam.phase is None and beam.length is None and beam.angle is None
     assert info.shots[1].name == "HeavyRangedWeapon"
     assert lua.eval("TableLength(fireEnemy) == savedFields and fireEnemy.beamFiredAgo == nil")
     assert lua.eval("TableLength(event) == 6 and event.OwnerTable == fireEnemy")
@@ -1848,7 +1849,7 @@ def test_beam_fire_exports_the_drawn_brimstone_line(lua):
     lua.execute("_worldTime = 10.2")
     obs, _ = lua.eval("AgentBridge.Snapshot()")
     assert obs.enemies[1].beamFiredAgo is None
-    assert obs.beams[1].age == 0.2 and obs.beams[1].phase == "active"
+    assert obs.beams[1].firedAt == 0.2 and obs.beams[1].estBearing == 37.8
     lua.execute("fireEnemy.IsInvisible = true")
     fire(lua, 7, "HeavyRangedWeapon")
     lua.eval("AgentBridge.Snapshot()")
@@ -1857,7 +1858,7 @@ def test_beam_fire_exports_the_drawn_brimstone_line(lua):
     assert lua.eval("AgentBridge.Snapshot().beams") is None
     fire(lua, 7, "HeavyRangedWeapon")
     assert lua.eval("AgentBridge.Snapshot().enemies[1].beamFiredAgo") == 0
-    assert lua.eval("AgentBridge.Snapshot().beams[1].source") == "HeavyRangedWeapon"
+    assert lua.eval("AgentBridge.Snapshot().beams[1].est") is True
     lua.execute('_worldTime = 12.8; fireEnemy.Name = "HeavyRangedSplitterMiniboss"')
     fire(lua, 7, "HeavyRangedWeaponSplitter")
     obs, info = lua.eval("AgentBridge.Snapshot()")
@@ -1868,12 +1869,38 @@ def test_beam_fire_exports_the_drawn_brimstone_line(lua):
       _worldTime = 20
       fireEnemy.Name = "HeavyRanged"
       FireEvent(fireEnemy, "HeavyRangedWeapon", 1, "HeavyRangedWeapon")
-      assert(AgentBridge.Snapshot().beams[1].source == "HeavyRangedWeapon")
+      assert(AgentBridge.Snapshot().beams[1].est == true)
       for _, hook in ipairs(projectileDeathHooks) do
         hook({ name = "HeavyRangedWeapon", AttackerTable = fireEnemy, LocationX = 1, LocationY = 2 })
       end
       assert(AgentBridge.Snapshot().beams == nil)
     """)
+
+
+def test_brimstone_launch_is_judged_when_it_fires_not_from_the_last_snapshot(lua):
+    lua.execute("""
+      _worldTime = 10
+      ActiveEnemies[7].Name = "HeavyRanged"
+      ActiveEnemies[7].ObjectId = 7
+      -- No snapshot yet, so the previous visible-attacker list is empty.
+      FireEvent(ActiveEnemies[7], "HeavyRangedWeapon", 1, "HeavyRangedWeapon")
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.beams[1].est is True
+    assert obs.beams[1].estBearing == 37.8
+
+
+def test_an_offscreen_brimstone_launch_is_not_exported(lua):
+    lua.execute("""
+      _worldTime = 10
+      ActiveEnemies[7].Name = "HeavyRanged"
+      ActiveEnemies[7].ObjectId = 7
+      locs[7] = { X = 5000, Y = 5000 }
+      FireEvent(ActiveEnemies[7], "HeavyRangedWeapon", 1, "HeavyRangedWeapon")
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.beams is None
+    assert obs.enemies[1].beamFiredAgo is None
 
 
 @pytest.mark.parametrize("remove", ["KillEnemy(ActiveEnemies[7])", "Destroy({ Id = 7 })"])

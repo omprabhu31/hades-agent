@@ -20,26 +20,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agent.env.actions import ATTACK
 from agent.policy import HeuristicPolicy, UnstickPolicy
-from agent.policy.heuristic import _BRIMSTONE_FUSE, _BRIMSTONE_HALF, _BRIMSTONE_TURN
+from agent.policy.heuristic import _BRIMSTONE_FUSE, _BRIMSTONE_HALF, _brimstone_line_distance
 
 _NAMES = {"HeavyRanged", "HeavyRangedElite"}
 _FRAME_DT = 0.05
 
 
-def _turn(angle: float, origin: dict, hero: dict, seconds: float) -> float:
-    if seconds <= 0:
-        return angle % 360
-    dx, dy = hero["x"] - origin["x"], hero["y"] - origin["y"]
-    if dx == 0 and dy == 0:
-        return angle % 360
-    want = math.degrees(math.atan2(-dy, dx))
-    delta = (want - angle + 180) % 360 - 180
-    cap = math.degrees(_BRIMSTONE_TURN) * seconds
-    if delta > cap:
-        delta = cap
-    elif delta < -cap:
-        delta = -cap
-    return (angle + delta) % 360
+def _bearing(origin: dict, hero: dict) -> float:
+    """Bearing from the crystal to the hero, the bridge's launch aim."""
+    return math.degrees(math.atan2(-(hero["y"] - origin["y"]), hero["x"] - origin["x"])) % 360
 
 
 def _fresh():
@@ -154,56 +143,36 @@ def replay(path: Path) -> tuple[_Visit, _Visit]:
                     drop.append(owner)
                     continue
                 shot = shots.pop(owner, None)
-                if shot is not None and shot["age"] + 0.02 < beam["age"]:
-                    shot_angle = shot.get("angle")
-                    if not isinstance(shot_angle, (int, float)):
-                        shot_angle = enemy.get("angle") or 0.0
-                    beam["angle"] = float(shot_angle)
-                    beam["age"] = -1.0
-                    shot = shot
-                if shot is not None and beam["age"] < 0:
-                    step = float(shot["age"])
-                    beam["age"] = step
+                if shot is not None and shot["age"] + 0.02 < beam["age"] and _point(hero) and _point(enemy):
+                    beam["bearing"] = _bearing(enemy, hero)
+                    beam["age"] = float(shot["age"])
                 elif shot is not None:
-                    step = max(0.0, float(shot["age"]) - beam["age"])
                     beam["age"] = float(shot["age"])
                 else:
-                    step = frame_dt
-                    beam["age"] += step
+                    beam["age"] += frame_dt
                 if beam["age"] > _BRIMSTONE_FUSE:
                     drop.append(owner)
                     continue
-                if _point(hero) and _point(enemy):
-                    beam["angle"] = _turn(beam["angle"], enemy, hero, step)
                 if _point(enemy):
                     rows.append({
-                        "id": owner, "x": enemy["x"], "y": enemy["y"],
-                        "angle": round(beam["angle"], 1), "length": 840,
-                        "age": round(beam["age"], 2), "phase": "active",
-                        "source": "HeavyRangedWeapon",
+                        "id": owner, "est": True, "x": enemy["x"], "y": enemy["y"],
+                        "estBearing": round(beam["bearing"], 1), "firedAt": round(beam["age"], 2),
                     })
             for owner in drop:
                 active.pop(owner, None)
             for owner, shot in shots.items():
                 enemy = enemies.get(owner)
-                if enemy is None or enemy.get("name") not in _NAMES:
+                if enemy is None or enemy.get("name") not in _NAMES or not (_point(hero) and _point(enemy)):
                     continue
-                angle = shot.get("angle")
-                if not isinstance(angle, (int, float)):
-                    angle = enemy.get("angle") or 0.0
                 age = float(shot["age"])
                 if age > _BRIMSTONE_FUSE:
                     continue
-                if _point(hero) and _point(enemy):
-                    angle = _turn(float(angle), enemy, hero, age)
-                active[owner] = {"angle": float(angle) % 360, "age": age}
-                if _point(enemy):
-                    rows.append({
-                        "id": owner, "x": enemy["x"], "y": enemy["y"],
-                        "angle": round(active[owner]["angle"], 1), "length": 840,
-                        "age": round(age, 2), "phase": "active",
-                        "source": "HeavyRangedWeapon",
-                    })
+                active[owner] = {"bearing": _bearing(enemy, hero), "age": age}
+                rows.append({
+                    "id": owner, "est": True, "x": enemy["x"], "y": enemy["y"],
+                    "estBearing": round(active[owner]["bearing"], 1),
+                    "firedAt": round(age, 2),
+                })
             supplied = obs
             if rows:
                 supplied = dict(obs)
@@ -212,8 +181,10 @@ def replay(path: Path) -> tuple[_Visit, _Visit]:
             visit.decisions += 1
             if tuple(int(value) for value in actions[0]) != tuple(int(value) for value in actions[1]):
                 visit.changed += 1
-            exposed = bool(rows) and _point(hero) and any(
-                _on_beam(row, hero) for row in rows)
+            frames = policies[1].base.estimate_brimstone(supplied) if rows and _point(hero) else ()
+            hero_at = (hero["x"], hero["y"]) if _point(hero) else None
+            exposed = bool(hero_at) and any(
+                _brimstone_line_distance(frame, hero_at) <= _BRIMSTONE_HALF for frame in frames)
             for index, action in enumerate(actions):
                 if int(action[1]) == ATTACK:
                     visit.swings[index] += 1
@@ -247,16 +218,6 @@ def replay(path: Path) -> tuple[_Visit, _Visit]:
 
 def _point(unit: dict) -> bool:
     return all(isinstance(unit.get(key), (int, float)) and math.isfinite(unit[key]) for key in ("x", "y"))
-
-
-def _on_beam(row: dict, hero: dict) -> bool:
-    theta = math.radians(row["angle"])
-    along = (math.cos(theta), -math.sin(theta))
-    dx, dy = hero["x"] - row["x"], hero["y"] - row["y"]
-    forward = dx * along[0] + dy * along[1]
-    clamped = min(max(forward, 0.0), row["length"])
-    nearest = (row["x"] + along[0] * clamped, row["y"] + along[1] * clamped)
-    return math.hypot(hero["x"] - nearest[0], hero["y"] - nearest[1]) <= _BRIMSTONE_HALF
 
 
 def _report(label: str, visit: _Visit) -> None:

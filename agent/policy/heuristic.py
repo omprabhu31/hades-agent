@@ -821,22 +821,48 @@ def _beam_step_clear(
     return True
 
 
-def _brimstone_beams(obs: dict) -> list[dict]:
-    """Drawn HeavyRangedWeapon rows. Other ray rows stay ignored."""
-    beams = []
+def _brimstone_records(obs: dict) -> list[dict]:
+    """Launch estimates only. A row without `est` is not a measured ray."""
+    records = []
     for row in obs.get("beams") or ():
-        if not isinstance(row, dict) or row.get("source") != "HeavyRangedWeapon":
+        if not isinstance(row, dict) or row.get("est") is not True:
             continue
-        if row.get("phase") != "active":
-            continue
-        values = [row.get(key) for key in ("x", "y", "angle", "length", "age")]
+        values = [row.get(key) for key in ("x", "y", "estBearing", "firedAt")]
         if not all(isinstance(value, (int, float)) and math.isfinite(value) for value in values):
             continue
-        length, age = values[3], values[4]
-        if length <= 0 or age < 0 or age > _BRIMSTONE_FUSE:
+        _, _, _, age = values
+        if age < 0 or age > _BRIMSTONE_FUSE:
             continue
-        beams.append(row)
-    return beams
+        records.append(row)
+    return records
+
+
+def _turn_bearing(bearing: float, origin, hero, seconds: float) -> float:
+    """Turn `bearing` toward the hero at 16 degrees per second, for `seconds`."""
+    if hero is None or seconds <= 0:
+        return bearing % 360
+    dx, dy = hero[0] - origin[0], hero[1] - origin[1]
+    if dx == 0 and dy == 0:
+        return bearing % 360
+    want = math.degrees(math.atan2(-dy, dx))
+    delta = (want - bearing + 180) % 360 - 180
+    cap = math.degrees(_BRIMSTONE_TURN) * seconds
+    if delta > cap:
+        delta = cap
+    elif delta < -cap:
+        delta = -cap
+    return (bearing + delta) % 360
+
+
+def _path_hits(hits, start, end) -> bool:
+    """True if any sample of the swept step meets `hits`, not only the ends."""
+    span = math.dist(start, end)
+    samples = max(1, math.ceil(span / _SIDE_BEAM_SAMPLE))
+    for step in range(samples + 1):
+        portion = step / samples
+        if hits((start[0] + (end[0] - start[0]) * portion, start[1] + (end[1] - start[1]) * portion)):
+            return True
+    return False
 
 
 def _brimstone_frame(row: dict):
@@ -878,8 +904,13 @@ def _brimstone_turn_time(frame, point) -> float:
 
 
 def _brimstone_hits(frame, point) -> bool:
-    """The drawn beam, or a turn that lands during a sword swing."""
-    return _brimstone_turn_time(frame, point) <= _SWORD_COMMIT_S
+    """On the estimated segment, or a turn that lands during the swing.
+
+    The swing window is the sword lock, and no longer than the fuse still left.
+    """
+    age = frame[4]
+    window = min(_SWORD_COMMIT_S, max(0.0, _BRIMSTONE_FUSE - age))
+    return _brimstone_turn_time(frame, point) <= window
 
 
 def _safe_to_fire(
@@ -2433,7 +2464,7 @@ class HeuristicPolicy:
         # After every other hold, so a stall or a spawn wait cannot stand in
         # a Brimstone beam that is still drawn. Early returns from _choose
         # never reached the first check.
-        if position is not None and _brimstone_beams(raw_obs):
+        if position is not None and _brimstone_records(raw_obs):
             hazards = nearest_units(hero, [*raw_obs.get("traps", []), *raw_obs.get("breakables", [])])
             beam_fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
             movement, button, aim = self._off_brimstone(
@@ -5757,6 +5788,51 @@ class HeuristicPolicy:
         self._note_escape("ballista", ident, hold)
         return action
 
+    def _beam_wall_stop(self, obs, origin, angle_deg: float) -> float:
+        """Range of the estimate, cut at the first wall the way a ballista bolt is.
+
+        `CheckObstacleImpact` stops HeavyRangedWeapon on a wall. With no aligned
+        map there is no known blocker, so the published range stands.
+        """
+        along, _side = _facing_axes(angle_deg)
+        _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+        if not aligned:
+            return 840.0
+        start = planner.transform(origin, mirror)
+        far = planner.transform(
+            (origin[0] + along[0] * 840.0, origin[1] + along[1] * 840.0), mirror)
+        if not any(grid._intersecting_polygons(start, far, kind="wall")):
+            return 840.0
+        lo, hi = 0.0, 840.0
+        for _step in range(14):
+            mid = (lo + hi) / 2
+            end = planner.transform(
+                (origin[0] + along[0] * mid, origin[1] + along[1] * mid), mirror)
+            if any(grid._intersecting_polygons(start, end, kind="wall")):
+                hi = mid
+            else:
+                lo = mid
+        return lo
+
+    def estimate_brimstone(self, obs, hero=None):
+        """Current estimated segment from a seen launch.
+
+        The bridge stores the crystal, the bearing at the launch, and how long
+        ago that was. This turns that bearing toward the hero at 16 degrees
+        per second and stops the segment on the first wall.
+        """
+        if hero is None:
+            hero = unit_position(obs.get("hero") or {})
+        frames = []
+        for row in _brimstone_records(obs):
+            origin = (float(row["x"]), float(row["y"]))
+            age = float(row["firedAt"])
+            angle = _turn_bearing(float(row["estBearing"]), origin, hero, age)
+            length = self._beam_wall_stop(obs, origin, angle)
+            along, side = _facing_axes(angle)
+            frames.append((origin, along, side, length, age, row.get("id")))
+        return frames
+
     def _brimstone_stride(self) -> float:
         """Distance this decision's walk actually covers."""
         return max(_RANGED_WALK_STRIDE, _HERO_SPEED * self._decision_seconds)
@@ -5769,16 +5845,19 @@ class HeuristicPolicy:
     def _brimstone_step_clear(self, obs, position, move, stride, fuses) -> bool:
         """The real step, not a longer planned endpoint.
 
-        Walls, lava, plates, fuses and the other live hazards. A heading into
-        a wall would leave the hero standing on the beam for the whole fuse.
+        Starting inside lava does not veto a step that is already leaving it.
+        Entering lava, a wall, a plate, a fuse or another live hazard does.
         """
         if not move:
             return True
         end = self._brimstone_end(position, move, stride)
         if not self._walk_clears_walls(obs, position, move, stride):
             return False
-        if self._lava_view is not None and self._lava_view.intervals(position, end):
-            return False
+        view = getattr(self, "_lava_view", None)
+        if view is not None:
+            intervals = view.intervals(position, end)
+            if intervals and intervals[0][0] > 1e-4:
+                return False
         zones = list(walkgraph.hazard_zones(obs))
         if not _beam_step_clear(position, end, zones, fuses):
             return False
@@ -5787,43 +5866,54 @@ class HeuristicPolicy:
         return all(zone.clearance(position, end) >= 1 for zone in (*ranged, *lanes))
 
     def _off_brimstone(self, obs, position, action, fuses):
-        """Stay off a drawn Brimstone beam, and swing while it cannot arrive.
+        """Stay off the estimated beam, and swing while it cannot arrive.
 
-        No beam rows leaves the action untouched, including the 0.15 s cue.
-        A non-dash escape is not turned into a step that enters the hazard
-        it was already leaving.
+        No estimate leaves the action untouched, including the 0.15 s cue.
+        A non-dash exit is kept unless a replacement leaves the beam without
+        entering any hazard that exit was already clear of.
         """
-        rows = _brimstone_beams(obs)
-        if not rows or position is None or action[1] == DASH:
+        frames = self.estimate_brimstone(obs, position)
+        if not frames or position is None or action[1] == DASH:
             return action
-        frames = [_brimstone_frame(row) for row in rows]
         move, button, aim = action
         stride = self._brimstone_stride()
 
         def hits(point):
             return any(_brimstone_hits(frame, point) for frame in frames)
 
-        end = self._brimstone_end(position, move, stride)
-        if not hits(position) and not hits(end):
+        def nearest_beam(point):
+            return min(_brimstone_line_distance(frame, point) for frame in frames)
+
+        def crosses(move):
+            """From outside, any contact along the step. From on it, no progress off."""
+            end = self._brimstone_end(position, move, stride)
+            if not hits(position):
+                return _path_hits(hits, position, end)
+            if not move:
+                return True
+            return nearest_beam(end) <= nearest_beam(position) + 1
+
+        if not hits(position) and not crosses(move):
             return action
         if not hits(position):
-            # Off the drawn beam, with longer than a swing before it arrives.
-            # Do not walk onto it. A stationary swing still lands.
+            # Off the estimate. Do not walk across it. A stationary swing still lands.
             if button == ATTACK:
                 return 0, ATTACK, aim
             safe = [sector + 1 for sector in range(AIM_SECTORS)
-                    if not hits(self._brimstone_end(position, sector + 1, stride))
+                    if not crosses(sector + 1)
                     and self._brimstone_step_clear(obs, position, sector + 1, stride, fuses)]
             if move in safe:
                 return action
             if not safe:
-                return action if self._brimstone_step_clear(obs, position, move, stride, fuses) else (0, IDLE, aim)
+                if button != DASH and self._brimstone_step_clear(obs, position, move, stride, fuses):
+                    return action
+                return 0, IDLE, aim
             best = max(safe, key=lambda step: math.cos((step - 1 - (move - 1)) * SECTOR_ANGLE) if move else -1)
             self._brimstone_escape = True
             self.reflex_movement = True
             return best, IDLE, aim
 
-        # On the beam, or it reaches the body during the swing. Step aside.
+        # On the estimate, or it reaches the body during the swing.
         touching = min(frames, key=lambda frame: _brimstone_line_distance(frame, position))
         origin, _, side, _, _, ident = touching
         dx, dy = position[0] - origin[0], position[1] - origin[1]
@@ -5839,22 +5929,25 @@ class HeuristicPolicy:
         def clear_steps(sign):
             found = []
             for sector in order_for(sign):
-                if self._brimstone_step_clear(obs, position, sector + 1, stride, fuses):
+                step = sector + 1
+                if self._brimstone_step_clear(obs, position, step, stride, fuses):
                     found.append(sector)
             return found
 
         def rank(sector, sign):
             point = self._brimstone_end(position, sector + 1, stride)
             offset = (point[0] - origin[0]) * side[0] + (point[1] - origin[1]) * side[1]
-            return (0 if not hits(point) else 1, -sign * offset, sector)
+            crossed = crosses(sector + 1)
+            return (0 if not crossed else 1, -sign * offset, sector)
 
-        pool = clear_steps(committed)
+        pool = [sector for sector in clear_steps(committed) if not crosses(sector + 1)]
         if not pool:
             committed = -committed
-            pool = clear_steps(committed)
+            pool = [sector for sector in clear_steps(committed) if not crosses(sector + 1)]
         if not pool:
-            # Nothing leaves the beam without entering a wall, lava or the
-            # hazard this non-dash action was already clearing.
+            # No step leaves the beam without entering a hazard. Keep a
+            # non-dash exit that is itself clear, including one that starts
+            # in lava and is already walking out.
             if button != DASH and self._brimstone_step_clear(obs, position, move, stride, fuses):
                 return action
             return 0, IDLE, aim
@@ -5862,7 +5955,7 @@ class HeuristicPolicy:
         point = self._brimstone_end(position, chosen + 1, stride)
         gained = ((point[0] - origin[0]) * side[0] + (point[1] - origin[1]) * side[1]) - lateral
         if committed * gained < 1:
-            other = clear_steps(-committed)
+            other = [sector for sector in clear_steps(-committed) if not crosses(sector + 1)]
             if other:
                 committed = -committed
                 pool = other
