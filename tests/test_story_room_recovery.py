@@ -191,13 +191,14 @@ def test_a_corner_on_the_straight_line_is_walked_round(ledge_macro):
     sidesteps = []
 
     def cornered(x, y, *args, sidestep=None, **kwargs):
+        if (x, y) == driver.STORY_LEDGES["B_Story01"][0]:
+            sidesteps.append(sidestep)
         if (x, y) == driver.STORY_LEDGES["B_Story01"][0] and not sidestep:
             state["xy"] = (8921.2, 9685.5)
             return False
-        sidesteps.append(sidestep)
         return walk(x, y)
 
     state["walk"] = cornered
     assert macro.cross_story_ledge(*EURYDICE)
     assert driver.in_kitchen(*state["xy"]) and len(state["dashes"]) == 1
-    assert True in sidesteps
+    assert sidesteps == [False, True]  # the straight walk first, then round the corner
