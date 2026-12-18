@@ -635,6 +635,9 @@ class CombatApproach:
                 self._island_failures.clear()
                 self._bank_attempts.clear()
                 self._pending_plans.clear()
+                # Tap lengths from another room, or before a speed change
+                # there, say nothing about the next tap (Grok, 136).
+                self._taps.clear()
             self._island_pending = False
             self._failure_context = failure_context
             self._failed_plans.clear()
@@ -764,8 +767,7 @@ class CombatApproach:
             self._stalls = self._stalls + 1 if stalled else 0
             if not stalled:
                 stride = min(COMBAT_GUARD_STEP, math.dist(previous, position))
-                if self._last_short:
-                    self._taps.append(stride)
+                self._record_travel(stride)
             if inside_zone and stalled:
                 self._escape_failed.add(sector)
         if inside_zone and (self._escape_exhausted or len(self._escape_failed) >= STALLS_TO_PLAN):
@@ -1230,6 +1232,15 @@ class CombatApproach:
         # The remaining legs are identical at both poses, so their lengths
         # cancel. Use the current waypoint even on a detour away from the enemy.
         return math.dist(before, waypoint) - math.dist(after, waypoint)
+
+    def _record_travel(self, travel):
+        """Keep the latest taps' travel. Only an unbroken run of the newest
+        taps counts: walks after old taps must not open the narrow check
+        (Grok, 136), as a speed boon in between would not show."""
+        if self._last_short:
+            self._taps.append(travel)
+        else:
+            self._taps.clear()
 
     def lining_up_short(self, enemy):
         """Several tries at this takeoff have failed, with taps short enough for the narrow check."""

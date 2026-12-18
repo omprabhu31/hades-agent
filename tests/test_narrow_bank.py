@@ -245,3 +245,17 @@ def test_a_step_while_the_island_search_runs_walks_only_on_open_ground(tight_tak
     assert approach.short_bank_pulse is not walk
     if walk:
         assert view.open_walk(hero, move, planner.combat_zones(obs)[0])
+
+
+def test_only_an_unbroken_run_of_the_latest_taps_counts():
+    approach = navigation.CombatApproach()
+    for short, travel in ((True, 18), (True, 18), (True, 18)):
+        approach._last_short = short
+        approach._record_travel(travel)
+    assert list(approach._taps) == [18, 18, 18]
+    approach._last_short = False  # a timed walk
+    approach._record_travel(90)
+    assert not approach._taps
+    enemy = {"id": 1, "name": "BloodlessWaveFistElite"}
+    approach._bank_attempts = {(1, "BloodlessWaveFistElite"): navigation.NARROW_BANK_ATTEMPTS}
+    assert not approach.lining_up_short(enemy)
