@@ -80,3 +80,12 @@ Outside rooms with a Brimstone: 222840 decisions, changed 0, swings 8686 both wa
 ### Still open
 
 The lava limit compares against the incoming walk only when that walk starts in lava and crosses one pool. A hero standing in lava with no walk (`move` 0) gets no exposure limit, only the one-pool rule. The outward rule uses the straight-line segment and the body half-width; it is not a read of the drawn graphic.
+
+## Re-check of d3f4aa7 (Claude, 2026-12-18)
+
+1. **Lava limit with two pools (P2).** At a 162-unit stride the lava guard's walk north cleared the first pool after 20 units and reached a second one beyond the guard's 105-unit check. Because that walk touched two pools, the beam guard dropped the limit and chose south, which stayed in the pool for the whole step (submerged 24.7% → 100%). The limit is now the incoming walk's total submerged fraction whenever it starts in lava, however many pools it touches. Replacements still must stay in one pool.
+2. **Distance along the step (P3).** The outward rule compared only the start and end. With the segment ending at (840, 0), a step from (845, 40) to about (990, -32) first came within 38.0 of the tip (from 40.3). Now the distance to the segment must not fall below its starting value anywhere along the step. The rule checks half a unit in (distance to a segment is convex along a straight step, so that point settles it) and at 10-unit samples.
+
+Tests: `test_a_beam_sidestep_keeps_the_exposure_limit_when_the_exit_touches_two_pools` and `test_a_step_that_starts_on_the_beam_never_closes_in_on_its_tip`. Both fail on d3f4aa7's `heuristic.py` (move 7; 39.8 < 40.3) and pass now.
+
+Verification: full suite under `nice -n 19` 2079 passed, 23 skipped; pyflakes clean. Replay rerun on live084-088: one more changed decision in live084 (976 → 977, total 2879). Every other figure in the d3f4aa7 table is unchanged, and other rooms are still 0 changed. The game was not touched.

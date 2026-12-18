@@ -5915,7 +5915,22 @@ class HeuristicPolicy:
                 reach = (point[0] - origin[0]) * along[0] + (point[1] - origin[1]) * along[1]
                 if -_BRIMSTONE_HALF <= reach <= length + _BRIMSTONE_HALF:
                     return False
-            return _brimstone_line_distance(frame, end) > _brimstone_line_distance(frame, position) + 1
+            start_d = _brimstone_line_distance(frame, position)
+            if _brimstone_line_distance(frame, end) <= start_d + 1:
+                return False
+            # Not only the end: near the tip a step can close in before it
+            # moves away. Distance to a segment is convex along a straight
+            # step, so the first half unit settles it; the samples are a check.
+            span = math.dist(position, end)
+            portions = [min(1.0, 0.5 / span)] if span else []
+            samples = max(1, math.ceil(span / _SIDE_BEAM_SAMPLE))
+            portions.extend(step / samples for step in range(1, samples))
+            for portion in portions:
+                point = (position[0] + (end[0] - position[0]) * portion,
+                         position[1] + (end[1] - position[1]) * portion)
+                if _brimstone_line_distance(frame, point) < start_d - 1e-6:
+                    return False
+            return True
 
         def crosses(move):
             """From outside, any contact along the step. From on it, a sweep that
@@ -5935,11 +5950,13 @@ class HeuristicPolicy:
 
         # The incoming walk has passed the lava guard. When it starts in lava,
         # no replacement may stay submerged longer, or reach another pool.
+        # The limit holds even when that walk itself touches a second pool
+        # beyond the guard's check: its total submerged fraction is the bar.
         lava_limit = None
         if move:
-            starts_in, exposure, pools = self._brimstone_lava(
+            starts_in, exposure, _pools = self._brimstone_lava(
                 position, self._brimstone_end(position, move, stride))
-            if starts_in and pools == 1:
+            if starts_in:
                 lava_limit = exposure
 
         def step_clear(step):

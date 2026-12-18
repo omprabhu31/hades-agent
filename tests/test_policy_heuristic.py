@@ -1458,6 +1458,48 @@ def test_a_step_that_starts_on_the_beam_does_not_cross_its_centreline():
         assert (40 + (end[1] - 40) * portion) > 0
 
 
+def test_a_step_that_starts_on_the_beam_never_closes_in_on_its_tip():
+    # Re-check of d3f4aa7: the segment ends at (840, 0). A step from
+    # (845, 40) to about (990, -32) ends further away, but first comes within
+    # 38 of the tip (from 40.3).
+    from agent.policy.heuristic import _brimstone_line_distance
+    obs = scene((0, 0))
+    obs["enemies"][0].update(name="HeavyRanged", id=1, x=0, y=0)
+    obs["beams"] = [_brimstone_beam((0, 0), 0, 0.0)]
+    obs["hero"].update(x=845, y=40)
+    policy = HeuristicPolicy()
+    policy._decision_seconds = 0.3  # 162 units
+    policy._brim_side[1] = -1
+    frame = policy.estimate_brimstone(obs)[0]
+    assert frame[3] == 840
+    start = _brimstone_line_distance(frame, (845, 40))
+    move, button, _ = policy._off_brimstone(obs, (845, 40), (0, IDLE, 0), [])
+    end = LavaView_end((845, 40), move, policy._brimstone_stride()) if move else (845, 40)
+    for portion in (i / 100 for i in range(101)):
+        point = (845 + (end[0] - 845) * portion, 40 + (end[1] - 40) * portion)
+        assert _brimstone_line_distance(frame, point) >= start - 1e-6
+
+
+def test_a_beam_sidestep_keeps_the_exposure_limit_when_the_exit_touches_two_pools():
+    # Re-check of d3f4aa7: at a 162-unit stride the vetted walk north clears
+    # the first pool after 20 units and reaches a second one past the lava
+    # guard's check (24.7% submerged). South stays in the first pool (100%).
+    obs = scene((400, 0))
+    obs["enemies"][0].update(name="HeavyRanged", id=1)
+    obs["beams"] = [_brimstone_beam((500, 200), 180, 0.0)]
+    obs["hero"]["y"] = 210
+    policy = HeuristicPolicy()
+    policy._decision_seconds = 0.3  # 162 units
+    policy._lava_view = _mapped_lava(obs, [(-200, 190, 400, 900), (-200, -300, 400, 68)])
+    stride = policy._brimstone_stride()
+    north = policy._brimstone_lava((100, 210), LavaView_end((100, 210), 3, stride))
+    assert north[0] and north[2] == 2 and abs(north[1] - 40 / 162) < 0.01
+    move, button, _ = policy._off_brimstone(obs, (100, 210), (3, IDLE, 0), [])
+    assert move != 7
+    exposure = policy._brimstone_lava((100, 210), LavaView_end((100, 210), move, stride))[1]
+    assert exposure <= north[1] + 1e-3
+
+
 def LavaView_end(start, move, stride):
     from agent.env.navigation import LavaView
     return LavaView.end(start, move, stride)
