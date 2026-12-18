@@ -6,9 +6,9 @@ This is a hobby project. It is not affiliated with or endorsed by Supergiant Gam
 
 ## Status (17 December 2026)
 
-**The agent clears Tartarus regularly and has now beaten all three Furies (Megaera, Alecto and Tisiphone). It has now crossed Asphodel four times to its boss, the Bone Hydra, and lost all four fights; in the best one the Hydra was down to a third of its health.** It plays full escape attempts on its own: it fights, picks boons and hammers, clicks through dialogue, collects rewards, buys from Charon's shop, chooses doors, and between attempts walks through the House of Hades to buy Mirror of Night upgrades, give gifts and equip keepsakes.
+**The agent clears Tartarus regularly, has beaten all three Furies (Megaera, Alecto and Tisiphone), and on 18 December 2026 beat the Bone Hydra, Asphodel's boss, for the first time, then cleared its first room in Elysium.** It plays full escape attempts on its own: it fights, picks boons and hammers, clicks through dialogue, collects rewards, buys from Charon's shop, chooses doors, and between attempts walks through the House of Hades to buy Mirror of Night upgrades, give gifts and equip keepsakes.
 
-Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December 2026 (all at Heat 0, normal speed, no God Mode).
+Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December 2026; the Bone Hydra on 18 December 2026 (all at Heat 0, normal speed, no God Mode).
 
 | Milestone | State |
 |---|---|
@@ -20,11 +20,15 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Record every run (parameters, metrics, clips) | Done |
 | Clear Tartarus, beat Megaera | Done (latest session: 2 of 2) |
 | Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (Alecto 2 of 2 in the latest session and 2 of 2 and 1 of 3 in two earlier ones; Tisiphone 2 of 2 the session before) |
-| Clear Asphodel, Elysium and the Styx | Not yet (deepest: the Bone Hydra, Asphodel's boss, depth 24) |
+| Clear Asphodel, Elysium and the Styx | Asphodel cleared once (18 December 2026); deepest: Elysium, depth 28 |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet |
 | Beat Hades at Heat 0 | Not yet |
 
-### Latest results (live084, evening of 17 December 2026)
+### First Hydra win (live085b, early on 18 December 2026)
+
+Hand-written policy, normal game speed, Heat 0, no God Mode. In its first escape attempt the agent crossed Asphodel, reached the Bone Hydra with 74 of 225 health and beat it in 145 seconds of game time; it took 82 damage, was healed during the fight and finished on 105. It still left the shop before the Hydra without buying anything, with 644 Obols. It carried on through the post-boss room into Elysium, cleared its first room there and died in the second (depth 28). The batch had 33 rooms, 32 cleared. It was stopped early on purpose to start a batch with the next movement fix (below).
+
+### live084, evening of 17 December 2026
 
 Hand-written policy, normal game speed, Heat 0, no God Mode, one batch.
 
@@ -34,7 +38,7 @@ Hand-written policy, normal game speed, Heat 0, no God Mode, one batch.
 
 The agent reached the Hydra with 86 of 225 health this time, against about 24 in the two fights before, but still lost, with the main head at a third of its health again. The batch ended early when the hero stood still for four minutes at Eurydice's low wall; the cause is not known yet.
 
-The clearest finding is about movement in Asphodel. When the hero lines up a dash over lava it taps a key for 35 ms and waits until it stands still, which moves it 12 to 18 units in about half a second. In the two costliest rooms of the batch these slow steps took 88 of 173 and 91 of 123 seconds while enemies kept shooting (147 and 364 health lost). A fix is in progress. Two smaller changes are merged: the agent now sees the skull a door shows for a mini-boss room and avoids such doors when its health is low, and it can carry on from the Hydra's defeat into Elysium.
+The clearest finding is about movement in Asphodel. When the hero lines up a dash over lava it taps a key for 35 ms and waits until it stands still, which moves it 12 to 18 units in about half a second. In the two costliest rooms of the batch these slow steps took 88 of 173 and 91 of 123 seconds while enemies kept shooting (147 and 364 health lost). That fix is now merged (136) and in its first live run. Two smaller changes are merged: the agent now sees the skull a door shows for a mini-boss room and avoids such doors when its health is low, and it can carry on from the Hydra's defeat into Elysium.
 
 ### Live session, late evening of 17 December 2026
 
