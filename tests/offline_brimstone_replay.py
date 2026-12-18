@@ -7,6 +7,11 @@ policy twice: once on the recorded obs, once with those rows added. With no
 row the decisions are the previous cue. Rooms are restarted so a beam room
 cannot change a later one.
 
+A launch counts only if the crystal is inside the bridge's 800 by 400 inset
+around the hero (`heroNear`). The bridge judges that at the fire. The log has
+no fire event, so this judges it once, at the first sample that shows the
+shot, which is the shot's `age` later (reported as the gate sample age).
+
     python tests/offline_brimstone_replay.py LOG.jsonl ...
 """
 from __future__ import annotations
@@ -24,6 +29,13 @@ from agent.policy.heuristic import _BRIMSTONE_FUSE, _BRIMSTONE_HALF, _brimstone_
 
 _NAMES = {"HeavyRanged", "HeavyRangedElite"}
 _FRAME_DT = 0.05
+
+
+def _on_screen(enemy: dict, hero: dict) -> bool:
+    """The bridge's launch gate (`heroNear`): the crystal inside the 800 by 400
+    inset around the hero. The bridge judges it at the fire; the log has the
+    closest sample after it, `age` seconds later."""
+    return abs(enemy["x"] - hero["x"]) <= 800 and abs(enemy["y"] - hero["y"]) <= 400
 
 
 def _bearing(origin: dict, hero: dict) -> float:
@@ -59,6 +71,9 @@ class _Visit:
         self.noswing = [0, 0]
         self.noswing_longest = [0, 0]
         self.noswing_long = [0, 0]  # runs of 40 or more decisions with enemies and no swing
+        self.launches = 0  # launches the gate kept
+        self.gated = 0  # launches dropped: crystal outside the inset at the closest sample
+        self.launch_age = []  # age of the shot at that sample (the timing approximation)
 
 
 def _add(total: _Visit, part: _Visit) -> None:
@@ -73,6 +88,9 @@ def _add(total: _Visit, part: _Visit) -> None:
         total.noswing_longest[index] = max(total.noswing_longest[index], part.noswing_longest[index])
         total.noswing_long[index] += part.noswing_long[index]
     total.beam_frames += part.beam_frames
+    total.launches += part.launches
+    total.gated += part.gated
+    total.launch_age.extend(part.launch_age)
 
 
 def replay(path: Path) -> tuple[_Visit, _Visit]:
@@ -80,6 +98,7 @@ def replay(path: Path) -> tuple[_Visit, _Visit]:
     brimstone, other = _Visit(), _Visit()
     policies = [_fresh(), _fresh()]
     active: dict = {}
+    gated_shots: dict = {}  # owner -> age of a launch the gate refused, while it lives
     visit_key = None
     visit = _Visit()
     previous_frame = None
@@ -114,6 +133,7 @@ def replay(path: Path) -> tuple[_Visit, _Visit]:
                 visit_key = key
                 policies = [_fresh(), _fresh()]
                 active = {}
+                gated_shots = {}
                 previous_frame = None
             frame_dt = _FRAME_DT
             if isinstance(frame, int) and isinstance(previous_frame, int) and frame > previous_frame:
@@ -135,6 +155,17 @@ def replay(path: Path) -> tuple[_Visit, _Visit]:
                 kept = shots.get(owner)
                 if kept is None or age < kept["age"]:
                     shots[owner] = shot
+            for owner in list(gated_shots):
+                shot = shots.get(owner)
+                if shot is None:
+                    gated_shots.pop(owner)
+                elif shot["age"] + 0.02 >= gated_shots[owner]:
+                    # The same refused launch, older now. The gate is judged
+                    # once, at the closest sample, never again as it ages.
+                    gated_shots[owner] = shot["age"]
+                    shots.pop(owner)
+                else:
+                    gated_shots.pop(owner)
             rows = []
             drop = []
             for owner, beam in active.items():
@@ -144,8 +175,17 @@ def replay(path: Path) -> tuple[_Visit, _Visit]:
                     continue
                 shot = shots.pop(owner, None)
                 if shot is not None and shot["age"] + 0.02 < beam["age"] and _point(hero) and _point(enemy):
-                    beam["bearing"] = _bearing(enemy, hero)
-                    beam["age"] = float(shot["age"])
+                    # A new launch by the same crystal, gated like the first.
+                    # Off screen, the bridge leaves the earlier record to age out.
+                    visit.launch_age.append(float(shot["age"]))
+                    if _on_screen(enemy, hero):
+                        visit.launches += 1
+                        beam["bearing"] = _bearing(enemy, hero)
+                        beam["age"] = float(shot["age"])
+                    else:
+                        visit.gated += 1
+                        gated_shots[owner] = float(shot["age"])
+                        beam["age"] += frame_dt
                 elif shot is not None:
                     beam["age"] = float(shot["age"])
                 else:
@@ -167,6 +207,12 @@ def replay(path: Path) -> tuple[_Visit, _Visit]:
                 age = float(shot["age"])
                 if age > _BRIMSTONE_FUSE:
                     continue
+                visit.launch_age.append(age)
+                if not _on_screen(enemy, hero):
+                    visit.gated += 1
+                    gated_shots[owner] = age
+                    continue
+                visit.launches += 1
                 active[owner] = {"bearing": _bearing(enemy, hero), "age": age}
                 rows.append({
                     "id": owner, "est": True, "x": enemy["x"], "y": enemy["y"],
@@ -228,7 +274,16 @@ def _report(label: str, visit: _Visit) -> None:
           f"(runs >=40 {visit.noswing_long[0]} -> {visit.noswing_long[1]}), "
           f"on the beam {visit.beam_frames} "
           f"(holds {visit.beam_holds[0]} -> {visit.beam_holds[1]}, "
-          f"longest {visit.beam_longest[0]} -> {visit.beam_longest[1]})")
+          f"longest {visit.beam_longest[0]} -> {visit.beam_longest[1]}), "
+          f"launches kept {visit.launches}, gated {visit.gated}{_ages(visit.launch_age)}")
+
+
+def _ages(ages: list[float]) -> str:
+    if not ages:
+        return ""
+    ordered = sorted(ages)
+    return (f", gate sample age median {ordered[len(ordered) // 2]:.2f} s"
+            f" max {ordered[-1]:.2f} s")
 
 
 def main(argv: list[str]) -> None:

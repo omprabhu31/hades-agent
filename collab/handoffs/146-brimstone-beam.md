@@ -1,7 +1,7 @@
 # 146: Stay out of a drawn Brimstone beam
 
 Status: DONE
-Owner: Grok
+Owner: Grok (to 22a922c), then Claude (re-check fixes)
 Base: `ac3ae42` (origin/main)
 
 ## Goal
@@ -43,3 +43,40 @@ The longest on-beam hold is 43 -> 14. Decisions outside rooms that contain a `He
 ## Open
 
 The bearing is the aim at the launch, then a turn the policy applies. It is not a read of the drawn graphic. Where the room map is not aligned, no wall is known and the range stays 840. Neither was checked live. Fork and splitter beams are not exported.
+
+## Re-check of 22a922c (Claude, 2026-12-18)
+
+Codex asked for three changes. Grok was out of usage, so Claude made them.
+
+1. **Lava exits (P2).** `_brimstone_step_clear` judged only where a step started. With mapped lava the sidestep swapped a vetted exit `[3,0,0]` (out of the pool) for `[7,0,0]` (submerged the whole step), and another probe left one pool for another. Now `_off_brimstone` takes the incoming walk's submerged fraction as a limit when that walk starts in lava and crosses one pool. A replacement that starts in lava must stay in one pool (no re-entry) and be submerged no longer than that limit. The incoming walk itself is checked as before (`vetted=True`), since the lava guard already judged it.
+2. **Steps that start on the beam (P2).** `crosses` accepted any step whose end was further from the line, so a step from (400, 40) to (400, -122) passed. Now, for each beam the hero starts in, the step must move away from it and must not cross its centreline within the segment (from the crystal to the wall, padded by the body half-width). Beams it does not start in are checked along the whole sweep. The committed side ranks only steps that pass.
+3. **Replay gate (P3).** `tests/offline_brimstone_replay.py` now applies the bridge's `heroNear` gate (crystal within 800 by 400 of the hero). The log has no fire event, so the gate is judged once, at the first sample that shows the shot, and never again as that shot ages. A refused relaunch leaves the earlier record to age out, as in the bridge. The age of that sample is the timing error: median 0.03 s, max 0.06 s.
+
+Tests added in `tests/test_policy_heuristic.py`: `test_a_step_that_starts_on_the_beam_does_not_cross_its_centreline`, `test_a_beam_sidestep_keeps_a_vetted_mapped_lava_exit`, `test_a_beam_sidestep_does_not_leave_one_pool_for_another` (mapped `lava_polygons`). Each was run against 22a922c's `heuristic.py` and failed there with the reviewer's probe (end at y = -122, submerged fraction 1.0, two pools crossed).
+
+### Replay after the fixes, live084-088
+
+Columns as above. On the beam and its holds use the gated estimate, so they are not comparable with the table above.
+
+| Log | Brimstone decisions | Changed | Swings old -> new | Longest no-swing (with enemies) | Runs of 40 or more | On beam | Holds on beam (longest) | Launches kept / gated |
+| --- | ---: | ---: | --- | --- | --- | ---: | --- | --- |
+| live084 | 11451 | 976 | 474 -> 387 | 243 -> 243 | 29 -> 40 | 841 | 401 -> 3 (31 -> 1) | 35 / 14 |
+| live085 | 0 | 0 | 0 -> 0 | 0 -> 0 | 0 -> 0 | 0 | 0 -> 0 | 0 / 0 |
+| live085b | 8822 | 588 | 371 -> 304 | 75 -> 130 | 23 -> 27 | 418 | 263 -> 0 (37 -> 0) | 18 / 9 |
+| live086 | 3823 | 415 | 175 -> 130 | 235 -> 235 | 10 -> 15 | 322 | 178 -> 7 (43 -> 5) | 13 / 2 |
+| live087 | 4837 | 265 | 175 -> 153 | 95 -> 95 | 15 -> 19 | 221 | 90 -> 0 (12 -> 0) | 12 / 7 |
+| live088 | 6423 | 634 | 310 -> 278 | 103 -> 111 | 16 -> 19 | 430 | 121 -> 48 (15 -> 9) | 13 / 9 |
+| total | 35356 | 2878 | 1505 -> 1252 | 243 -> 243 | 93 -> 120 | 2232 | 1053 -> 58 (43 -> 9) | 91 / 41 |
+
+Outside rooms with a Brimstone: 222840 decisions, changed 0, swings 8686 both ways. 41 of 132 launches (31%) fail the gate at the closest sample. Swings still fall by 17% and runs of 40 or more decisions without a swing rise from 93 to 120; live085b's longest no-swing run grows from 75 to 130.
+
+### Verification (Claude)
+
+- `HADES_TEST_RUNTIME=<main checkout>/runtime nice -n 19 python -m pytest -q tests`: 2077 passed, 23 skipped.
+- `python -m pyflakes scripts agent tests/offline_brimstone_replay.py`: clean.
+- Replay command: `python tests/offline_brimstone_replay.py runtime/logs/live08{4,5,5b,6,7,8}.jsonl` (main checkout logs), output as tabled.
+- The game was not launched or touched.
+
+### Still open
+
+The lava limit compares against the incoming walk only when that walk starts in lava and crosses one pool. A hero standing in lava with no walk (`move` 0) gets no exposure limit, only the one-pool rule. The outward rule uses the straight-line segment and the body half-width; it is not a read of the drawn graphic.

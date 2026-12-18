@@ -1440,6 +1440,78 @@ def test_a_walk_across_the_beam_is_not_clear():
     assert kept[0] != 3
 
 
+def test_a_step_that_starts_on_the_beam_does_not_cross_its_centreline():
+    # Re-check of 22a922c: committed to the north side, the policy swapped an
+    # outward step from (400, 40) for one ending at (400, -122), across the line.
+    obs = scene((0, 0))
+    obs["enemies"][0].update(name="HeavyRanged", id=1, x=0, y=0)
+    obs["beams"] = [_brimstone_beam((0, 0), 0, 0.0)]
+    obs["hero"].update(x=400, y=40)
+    policy = HeuristicPolicy()
+    policy._decision_seconds = 0.3  # 162 units
+    policy._brim_side[1] = -1
+    move, button, _ = policy._off_brimstone(obs, (400, 40), (7, IDLE, 0), [])
+    assert button == IDLE and move
+    end = LavaView_end((400, 40), move, policy._brimstone_stride())
+    assert end[1] > 40 + 1  # outward on the side it started, not across the line
+    for portion in (i / 20 for i in range(21)):
+        assert (40 + (end[1] - 40) * portion) > 0
+
+
+def LavaView_end(start, move, stride):
+    from agent.env.navigation import LavaView
+    return LavaView.end(start, move, stride)
+
+
+def _mapped_lava(obs, tiles):
+    from agent.env.navigation import LavaView
+    grid = planner.RoomGrid({
+        "room": "B_Test", "blocking_polygons": [], "gap_polygons": [],
+        "lava_polygons": [
+            {"id": i, "vertices": [(left, top), (right, top), (right, bottom), (left, bottom)]}
+            for i, (left, top, right, bottom) in enumerate(tiles)],
+    })
+    return LavaView(obs, grid)
+
+
+def test_a_beam_sidestep_keeps_a_vetted_mapped_lava_exit():
+    # Re-check of 22a922c: with mapped lava the sidestep swapped a vetted exit
+    # north (out of the pool) for a step south that stays submerged.
+    obs = scene((400, 0))
+    obs["enemies"][0].update(name="HeavyRanged", id=1)
+    obs["beams"] = [_brimstone_beam((500, 200), 180, 0.0)]
+    obs["hero"]["y"] = 210  # just south of the line, so the first side is south
+    policy = HeuristicPolicy()
+    policy._decision_seconds = 0.2  # 108 units
+    policy._lava_view = _mapped_lava(obs, [(-200, 190, 400, 900)])
+    stride = policy._brimstone_stride()
+    exit_lava = policy._brimstone_lava((100, 210), LavaView_end((100, 210), 3, stride))
+    assert exit_lava[0] and exit_lava[1] < 1  # the vetted walk leaves the pool
+    move, button, _ = policy._off_brimstone(obs, (100, 210), (3, IDLE, 0), [])
+    starts_in, exposure, pools = policy._brimstone_lava((100, 210), LavaView_end((100, 210), move, stride))
+    assert pools == 1 and exposure <= exit_lava[1] + 1e-3
+    assert move == 3
+
+
+def test_a_beam_sidestep_does_not_leave_one_pool_for_another():
+    obs = scene((400, 0))
+    obs["enemies"][0].update(name="HeavyRanged", id=1)
+    obs["beams"] = [_brimstone_beam((500, 200), 180, 0.0)]
+    obs["hero"]["y"] = 210
+    policy = HeuristicPolicy()
+    policy._decision_seconds = 0.2  # 108 units
+    # The hero stands near the south edge of one pool. South leaves it within
+    # 20 units and enters a second pool; north leaves within 70.
+    policy._lava_view = _mapped_lava(obs, [(-200, 140, 400, 230), (-200, 260, 400, 900)])
+    stride = policy._brimstone_stride()
+    south = policy._brimstone_lava((100, 210), LavaView_end((100, 210), 7, stride))
+    assert south[2] == 2  # the probe: out of one pool and into another
+    north = policy._brimstone_lava((100, 210), LavaView_end((100, 210), 3, stride))
+    move, button, _ = policy._off_brimstone(obs, (100, 210), (3, IDLE, 0), [])
+    starts_in, exposure, pools = policy._brimstone_lava((100, 210), LavaView_end((100, 210), move, stride))
+    assert move and pools == 1 and exposure <= north[1] + 1e-3
+
+
 def test_a_wall_cuts_the_estimated_beam(monkeypatch):
     grid = planner.RoomGrid({
         "anchors": {"1": (0, 0)},

@@ -5842,21 +5842,37 @@ class HeuristicPolicy:
             return position
         return LavaView.end(position, move, stride)
 
-    def _brimstone_step_clear(self, obs, position, move, stride, fuses) -> bool:
+    def _brimstone_lava(self, position, end):
+        """Visible lava along a step: (starts in it, submerged fraction, pools crossed)."""
+        view = getattr(self, "_lava_view", None)
+        if view is None:
+            return False, 0.0, 0
+        spans = view.intervals(position, end)  # merged and clipped to [0, 1]
+        return bool(spans) and spans[0][0] <= 1e-4, sum(b - a for a, b in spans), len(spans)
+
+    def _brimstone_step_clear(self, obs, position, move, stride, fuses, *,
+                              lava_limit=None, vetted=False) -> bool:
         """The real step, not a longer planned endpoint.
 
         Starting inside lava does not veto a step that is already leaving it.
         Entering lava, a wall, a plate, a fuse or another live hazard does.
+        A replacement that starts in lava must not leave one pool for another,
+        nor stay submerged longer than `lava_limit` (the fraction of the step
+        the vetted exit spends in lava). `vetted` is the incoming action, which
+        the lava guard has already judged.
         """
         if not move:
             return True
         end = self._brimstone_end(position, move, stride)
         if not self._walk_clears_walls(obs, position, move, stride):
             return False
-        view = getattr(self, "_lava_view", None)
-        if view is not None:
-            intervals = view.intervals(position, end)
-            if intervals and intervals[0][0] > 1e-4:
+        starts_in, exposure, pools = self._brimstone_lava(position, end)
+        if pools and not starts_in:
+            return False
+        if starts_in and not vetted:
+            if pools > 1:
+                return False
+            if lava_limit is not None and exposure > lava_limit + 1e-3:
                 return False
         zones = list(walkgraph.hazard_zones(obs))
         if not _beam_step_clear(position, end, zones, fuses):
@@ -5881,17 +5897,56 @@ class HeuristicPolicy:
         def hits(point):
             return any(_brimstone_hits(frame, point) for frame in frames)
 
-        def nearest_beam(point):
-            return min(_brimstone_line_distance(frame, point) for frame in frames)
+        def side_offset(frame, point):
+            origin, _, side, _, _, _ = frame
+            return (point[0] - origin[0]) * side[0] + (point[1] - origin[1]) * side[1]
+
+        def outward(frame, end):
+            """Away from this beam for the whole step, never across its segment."""
+            start_lat, end_lat = side_offset(frame, position), side_offset(frame, end)
+            if start_lat * end_lat < 0:
+                # The straight step meets the centreline at one point. Crossing
+                # it beside the drawn segment, behind the crystal or past the
+                # wall, is not contact.
+                portion = start_lat / (start_lat - end_lat)
+                point = (position[0] + (end[0] - position[0]) * portion,
+                         position[1] + (end[1] - position[1]) * portion)
+                origin, along, _, length, _, _ = frame
+                reach = (point[0] - origin[0]) * along[0] + (point[1] - origin[1]) * along[1]
+                if -_BRIMSTONE_HALF <= reach <= length + _BRIMSTONE_HALF:
+                    return False
+            return _brimstone_line_distance(frame, end) > _brimstone_line_distance(frame, position) + 1
 
         def crosses(move):
-            """From outside, any contact along the step. From on it, no progress off."""
+            """From outside, any contact along the step. From on it, a sweep that
+            does not move outward from every beam it starts in, or touches another."""
             end = self._brimstone_end(position, move, stride)
             if not hits(position):
                 return _path_hits(hits, position, end)
             if not move:
                 return True
-            return nearest_beam(end) <= nearest_beam(position) + 1
+            for frame in frames:
+                if _brimstone_hits(frame, position):
+                    if not outward(frame, end):
+                        return True
+                elif _path_hits(lambda point, frame=frame: _brimstone_hits(frame, point), position, end):
+                    return True
+            return False
+
+        # The incoming walk has passed the lava guard. When it starts in lava,
+        # no replacement may stay submerged longer, or reach another pool.
+        lava_limit = None
+        if move:
+            starts_in, exposure, pools = self._brimstone_lava(
+                position, self._brimstone_end(position, move, stride))
+            if starts_in and pools == 1:
+                lava_limit = exposure
+
+        def step_clear(step):
+            return self._brimstone_step_clear(obs, position, step, stride, fuses, lava_limit=lava_limit)
+
+        def action_clear():
+            return self._brimstone_step_clear(obs, position, move, stride, fuses, vetted=True)
 
         if not hits(position) and not crosses(move):
             return action
@@ -5901,11 +5956,11 @@ class HeuristicPolicy:
                 return 0, ATTACK, aim
             safe = [sector + 1 for sector in range(AIM_SECTORS)
                     if not crosses(sector + 1)
-                    and self._brimstone_step_clear(obs, position, sector + 1, stride, fuses)]
+                    and step_clear(sector + 1)]
             if move in safe:
                 return action
             if not safe:
-                if button != DASH and self._brimstone_step_clear(obs, position, move, stride, fuses):
+                if button != DASH and action_clear():
                     return action
                 return 0, IDLE, aim
             best = max(safe, key=lambda step: math.cos((step - 1 - (move - 1)) * SECTOR_ANGLE) if move else -1)
@@ -5930,7 +5985,7 @@ class HeuristicPolicy:
             found = []
             for sector in order_for(sign):
                 step = sector + 1
-                if self._brimstone_step_clear(obs, position, step, stride, fuses):
+                if step_clear(step):
                     found.append(sector)
             return found
 
@@ -5948,7 +6003,7 @@ class HeuristicPolicy:
             # No step leaves the beam without entering a hazard. Keep a
             # non-dash exit that is itself clear, including one that starts
             # in lava and is already walking out.
-            if button != DASH and self._brimstone_step_clear(obs, position, move, stride, fuses):
+            if button != DASH and action_clear():
                 return action
             return 0, IDLE, aim
         chosen = min(pool, key=lambda sector: rank(sector, committed))
