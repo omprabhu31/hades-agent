@@ -47,6 +47,15 @@ def _fresh():
 
 
 class _Visit:
+    def close_one(self, index: int) -> None:
+        if self.noswing[index] >= 40:
+            self.noswing_long[index] += 1
+        self.noswing[index] = 0
+
+    def close_noswing(self) -> None:
+        for index in (0, 1):
+            self.close_one(index)
+
     def __init__(self):
         self.brimstone = False
         self.decisions = 0
@@ -58,6 +67,9 @@ class _Visit:
         self.beam_holds = [0, 0]
         self.beam_hold = [0, 0]
         self.beam_longest = [0, 0]
+        self.noswing = [0, 0]
+        self.noswing_longest = [0, 0]
+        self.noswing_long = [0, 0]  # runs of 40 or more decisions with enemies and no swing
 
 
 def _add(total: _Visit, part: _Visit) -> None:
@@ -69,6 +81,8 @@ def _add(total: _Visit, part: _Visit) -> None:
         total.beam_holds[index] += part.beam_holds[index]
         total.longest[index] = max(total.longest[index], part.longest[index])
         total.beam_longest[index] = max(total.beam_longest[index], part.beam_longest[index])
+        total.noswing_longest[index] = max(total.noswing_longest[index], part.noswing_longest[index])
+        total.noswing_long[index] += part.noswing_long[index]
     total.beam_frames += part.beam_frames
 
 
@@ -84,6 +98,7 @@ def replay(path: Path) -> tuple[_Visit, _Visit]:
     def flush() -> None:
         nonlocal visit
         if visit.decisions:
+            visit.close_noswing()
             _add(brimstone if visit.brimstone else other, visit)
         visit = _Visit()
 
@@ -216,6 +231,16 @@ def replay(path: Path) -> tuple[_Visit, _Visit]:
                         visit.beam_longest[index], visit.beam_hold[index])
             if exposed:
                 visit.beam_frames += 1
+            if visit.brimstone and enemies:
+                for index, action in enumerate(actions):
+                    if int(action[1]) == ATTACK:
+                        visit.close_one(index)
+                    else:
+                        visit.noswing[index] += 1
+                        visit.noswing_longest[index] = max(
+                            visit.noswing_longest[index], visit.noswing[index])
+            elif visit.brimstone:
+                visit.close_noswing()
     flush()
     return brimstone, other
 
@@ -238,6 +263,8 @@ def _report(label: str, visit: _Visit) -> None:
     print(f"{label}: decisions {visit.decisions}, changed {visit.changed}, "
           f"swings {visit.swings[0]} -> {visit.swings[1]}, "
           f"longest hold {visit.longest[0]} -> {visit.longest[1]}, "
+          f"no-swing {visit.noswing_longest[0]} -> {visit.noswing_longest[1]} "
+          f"(runs >=40 {visit.noswing_long[0]} -> {visit.noswing_long[1]}), "
           f"on the beam {visit.beam_frames} "
           f"(holds {visit.beam_holds[0]} -> {visit.beam_holds[1]}, "
           f"longest {visit.beam_longest[0]} -> {visit.beam_longest[1]})")

@@ -1343,6 +1343,57 @@ def test_a_drawn_brimstone_beam_is_left_until_it_cannot_catch_the_hero():
     assert armed[0] == 0
 
 
+def test_a_swing_stands_when_the_beam_cannot_arrive_during_it():
+    # 85 units off the drawn line. At 16 degrees per second the turn onto the
+    # body is longer than the sword's 11-frame attack lock.
+    obs = scene((0, -100), facing=90)
+    obs["hero"].update(x=400, y=285)
+    obs["enemies"][0].update(name="HeavyRanged", id=1, x=400, y=185)
+    obs["beams"] = [_brimstone_beam((0, 200), 0, 0.0)]
+    move, button, _ = HeuristicPolicy().act(obs)
+    assert button == ATTACK
+    assert move == 0
+    # Just off the segment, the same turn lands during the swing.
+    obs["hero"]["y"] = 252
+    obs["enemies"][0]["y"] = 152
+    move, button, _ = HeuristicPolicy().act(obs)
+    assert button == IDLE
+    assert move in (3, 7)
+
+
+def test_beam_escape_does_not_walk_into_a_wall_or_lava(monkeypatch):
+    from agent.env.navigation import LavaView
+
+    grid = planner.RoomGrid({
+        "anchors": {"1": (0, 0)},
+        "blocking_polygons": [{"vertices": [(-500, 140), (700, 140), (700, 175), (-500, 175)]}],
+        "gap_polygons": [],
+    })
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    obs = scene((400, 0))
+    obs["enemies"][0].update(name="HeavyRanged", id=1)
+    obs.update(room={"name": "TestRoom", "depth": 2, "combat": True},
+               doors=[{"id": 1, "x": 0, "y": 0}],
+               beams=[_brimstone_beam((500, 200), 180, 0.0)])
+    policy = HeuristicPolicy(infer_stalls=False)
+    action = policy.act(obs)
+    _apply_ranged_move(obs, action, stride=policy._brimstone_stride())
+    assert obs["hero"]["y"] > 200  # south, not into the wall on the north
+    # Lava closes both sides. Keep the east walk that was already clear of it.
+    lava = scene((400, 0))
+    lava["enemies"][0].update(name="HeavyRanged", id=1)
+    lava["beams"] = [_brimstone_beam((500, 200), 180, 0.0)]
+    lava["traps"] = [{"name": "LavaTile", "x": 100, "y": 40},
+                     {"name": "LavaTile", "x": 100, "y": 360}]
+    held = HeuristicPolicy()
+    held._lava_view = LavaView(lava)
+    kept = held._off_brimstone(lava, (100, 200), (1, IDLE, 0), [])
+    # Both sides of the beam step into a lava tile. Keep the clear east walk.
+    assert kept[0] == 1
+    end = LavaView.end((100, 200), kept[0], held._brimstone_stride())
+    assert min(math.dist(end, (100, 40)), math.dist(end, (100, 360))) > 150
+
+
 def test_optional_beam_rows_do_not_change_heuristic_actions():
     obs = scene((0, -10), facing=90)
     obs["hero"]["y"] = 254

@@ -498,7 +498,7 @@ function Sections.units(obs, info, run)
       if ex ~= nil then
         local name = tostring(e.Name)
         local spawn = AB.PendingSpawns[id]
-          if e.IsInvisible then
+        if e.IsInvisible then
           if spawn then spawn.cue = nil end
           AB.UnitCues[e], AB.TargetMarkers[e] = nil, nil
           AB.ClearBeam(e)
