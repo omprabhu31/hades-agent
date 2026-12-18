@@ -521,7 +521,7 @@ def test_bank_search_can_take_more_than_eight_short_pulses():
         yield (point[0] + 35, point[1]), 0
 
     assert navigation.CombatApproach._bank_pulse(
-        (-175, 0), (0, 0), 35, 210, safe_steps, lambda point: point[0] >= 175) == 1
+        (-175, 0), (0, 0), 35, 210, safe_steps, lambda point: point[0] >= 175) == (1, False)
 
 
 @pytest.mark.parametrize("stride", [35, 25, 20])
@@ -759,8 +759,8 @@ def _run_visit_budget_cutoff(live068_bank, monkeypatch, *, ordinary_spent=None):
             first_sent = movement
             adopted_at = step
         if adopted_at is not None:
-            # Model a pin with one open heading after route adoption.
-            if movement == 2:
+            # Model a pin with one open heading, the route's own, after adoption.
+            if movement and movement == first_sent:
                 hero = obs["hero"]
                 hero["x"], hero["y"] = navigation.LavaView.end((hero["x"], hero["y"]), movement, 25)
             if step >= adopted_at + 2:
@@ -788,7 +788,7 @@ def test_live068_hand_over_survives_pulse_stalls_with_hero_pinned(live068_bank, 
     assert handed_over
     assert adopted == list(handed_over[0])
     if check == "heading":
-        assert first_sent == 2
+        assert first_sent  # it moves off at once; the detour may start away from the takeoff
     else:
         assert (4, "BloodlessNaked") not in approach._island_failures
 
@@ -904,3 +904,20 @@ def test_live068_retires_stalled_adopted_route(live068_bank, withheld):
             assert key in approach._island_failures
     assert adopted_at is not None and retired_at is not None, (adopted_at, retired_at, pulses)
     assert retired_at - adopted_at == (navigation.ISLAND_STALL_DECISIONS if withheld else navigation.STALLS_TO_PLAN)
+
+
+def test_bank_search_weighs_timed_walks_against_taps_at_every_step():
+    def steps(reach):
+        return lambda point: iter([((point[0] + reach, point[1]), 0)])
+
+    def search(launch, walk_steps):
+        return navigation.CombatApproach._bank_pulse(
+            (0, 0), (100, 0), 18, 210, steps(18), lambda point: launch[0] <= point[0] <= launch[1], walk_steps)
+
+    assert search((90, 110), None) == (1, False)
+    assert search((90, 110), steps(50)) == (1, True)
+    # A walk would pass the only launch pose, so the hero taps up to it.
+    assert search((34, 38), steps(50)) == (1, False)
+    # Two walks and a tap reach 118; a search that allowed a walk only as its
+    # first step would need three taps more.
+    assert search((116, 120), steps(50)) == (1, True)

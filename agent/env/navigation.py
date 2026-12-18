@@ -22,6 +22,8 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Generator
 from dataclasses import dataclass, field
+import heapq
+import itertools
 import math
 
 import numpy as np
@@ -412,6 +414,14 @@ ISLAND_STALL_DECISIONS = 48
 NARROW_BANK_GUARD = 30.0
 NARROW_BANK_IDLE_DECISIONS = 240
 MAX_BANK_APPROACH_DECISIONS = 24
+# Lining up a dash can need a pose closer to the lava than the full tap guard
+# allows. After repeated misses, three observed short taps allow the narrow check.
+NARROW_BANK_ATTEMPTS = 6
+NARROW_BANK_TAP = 24.0  # 570 of 572 recorded taps went under 27 units (live083b, live084)
+BANK_PLAN_SLACK = 6.0  # taps vary by about this much, walks by more
+BANK_PULSE_STEP = 18.0  # median travel of a 35 ms bank tap (live081, live084)
+# Relative real time: a tap settles for about 0.4 s, a timed walk takes 0.2 s.
+BANK_PULSE_COST, BANK_WALK_COST = 2, 1
 MAX_FAILED_SEARCHES = 32
 # Changes large enough to invalidate an ordinary search or failure record.
 # These do not replenish the per-visit slice budget.
@@ -480,6 +490,11 @@ class CombatApproach:
         self._legs = ()
         self._retry = 0
         self._last_move = None
+        self._last_short = False
+        self._bank_plan = None  # (key, expected pose, remaining steps, launch pose)
+        # Travel of the latest bank taps. One hit or blocked tap must not
+        # change the step length that the next plan counts on.
+        self._taps = deque(maxlen=3)
         self._paused_stride = None
         self._trail = deque(maxlen=8)
         self._stalls = 0
@@ -620,6 +635,9 @@ class CombatApproach:
                 self._island_failures.clear()
                 self._bank_attempts.clear()
                 self._pending_plans.clear()
+                # Tap lengths from another room, or before a speed change
+                # there, say nothing about the next tap (Grok, 136).
+                self._taps.clear()
             self._island_pending = False
             self._failure_context = failure_context
             self._failed_plans.clear()
@@ -749,6 +767,7 @@ class CombatApproach:
             self._stalls = self._stalls + 1 if stalled else 0
             if not stalled:
                 stride = min(COMBAT_GUARD_STEP, math.dist(previous, position))
+                self._record_travel(stride)
             if inside_zone and stalled:
                 self._escape_failed.add(sector)
         if inside_zone and (self._escape_exhausted or len(self._escape_failed) >= STALLS_TO_PLAN):
@@ -965,19 +984,24 @@ class CombatApproach:
         # Preserve outward escape when already inside a combat hazard.
         bank_view = LavaView(obs, grid, mirror) if island and not inside_zone else None
 
-        def safe_steps(point, guard=COMBAT_GUARD_STEP):
+        def candidate_steps(point, guard=COMBAT_GUARD_STEP, travel=stride):
+            """Each heading's nominal end with a check of its guard segment."""
             for sector, (dx, dy) in enumerate(directions):
                 if inside_zone and sector in self._escape_failed:
                     continue
                 end = point[0] + dx * guard, point[1] + dy * guard
-                travel = min(stride, guard)
-                nominal = point[0] + dx * travel, point[1] + dy * travel
-                if (grid.terrain_step_clear(point, end, include_lava=bank_view is None)
-                        and (bank_view is None or bank_view.walk_clear(*(
-                            planner.transform(p, mirror) for p in (point, nominal, end))))
-                        and grid.zones_clear(
-                            point, end, zones, escape=True, tight=True)):
-                    yield nominal, sector
+                step = min(travel, guard)
+                nominal = point[0] + dx * step, point[1] + dy * step
+
+                def safe(point=point, nominal=nominal, end=end):
+                    return (grid.terrain_step_clear(point, end, include_lava=bank_view is None)
+                            and (bank_view is None or bank_view.walk_clear(*(
+                                planner.transform(p, mirror) for p in (point, nominal, end))))
+                            and grid.zones_clear(point, end, zones, escape=True, tight=True))
+                yield nominal, sector, safe
+
+        def safe_steps(point, guard=COMBAT_GUARD_STEP, travel=stride):
+            return ((nominal, sector) for nominal, sector, safe in candidate_steps(point, guard, travel) if safe())
 
         walk_guard = bank_guard if bank_view is not None and bank_guard else COMBAT_GUARD_STEP
         steps = list(safe_steps(start, walk_guard))
@@ -993,7 +1017,9 @@ class CombatApproach:
         if not self._legs and self._island_pending:
             nearest = min(((math.dist(end, destination), sector) for end, sector in steps), default=None)
             if nearest and nearest[0] < math.dist(start, destination) - STALL_UNITS:
-                self.short_bank_pulse = bank_guard is not None
+                # On open ground a timed walk is as safe as on a route step.
+                self.short_bank_pulse = bank_guard is not None and not (
+                    bank_view is not None and bank_view.open_walk(position, nearest[1] + 1, routes))
                 return nearest[1] + 1
             self._paused_stride = stride
             return 0
@@ -1048,11 +1074,38 @@ class CombatApproach:
                     return self._fallback()
                 self._bank_attempts[enemy_key] = attempts + 1
                 guard = bank_guard or COMBAT_GUARD_STEP
-                pulse = self._bank_pulse(start, takeoff, min(stride, guard), launch_radius,
-                                        lambda point: safe_steps(point, guard), launch_from)
+                # Away from the edge the timed island walk covers about three
+                # taps' ground in half the time of one. The search weighs both
+                # at every step, so the first step fits the rest of its plan.
+                timed = bank_guard is not None and bank_view is not None
+                tap = stride
+                if timed:
+                    tap = sorted(self._taps)[len(self._taps) // 2] if self._taps else BANK_PULSE_STEP
+                plan_key = enemy_key, takeoff, guard, tap, timed
+                plan = self._bank_plan
+                self._bank_plan = None
+                if plan is not None and plan[0] == plan_key and plan[2]:
+                    # Reuse the next step if the observed pose matches and
+                    # the current geometry still permits the walk and takeoff.
+                    _, expected, remaining, launch_point = plan
+                    move, walk, end = remaining[0]
+                    checked = safe_steps(start, travel=COMBAT_WALK_STEP) if walk else safe_steps(start, guard, tap)
+                    if (math.dist(start, expected) <= BANK_PLAN_SLACK and launch_from(launch_point)
+                            and any(sector + 1 == move for _, sector in checked)):
+                        self._bank_plan = plan_key, end, remaining[1:], launch_point
+                        self.short_bank_pulse = bank_guard is not None and not walk
+                        return move
+                trail = []
+                pulse = self._bank_pulse(
+                    start, takeoff, min(tap, guard), launch_radius,
+                    lambda point: candidate_steps(point, guard, tap), launch_from,
+                    (lambda point: candidate_steps(point, travel=COMBAT_WALK_STEP)) if timed else None, trail)
                 if pulse is not None:
-                    self.short_bank_pulse = bank_guard is not None
-                    return pulse
+                    move, walk = pulse
+                    if timed:
+                        self._bank_plan = plan_key, trail[0][2], trail[1:], trail[-1][2]
+                    self.short_bank_pulse = bank_guard is not None and not walk
+                    return move
             break
         leg = self._legs[0]
         waypoint = leg.takeoff or leg.point
@@ -1114,29 +1167,49 @@ class CombatApproach:
         return sector + 1
 
     @staticmethod
-    def _bank_pulse(start, takeoff, stride, launch_radius, safe_steps, can_launch):
-        """Find a short sequence of guarded pulses to a usable takeoff pose."""
+    def _bank_pulse(start, takeoff, stride, launch_radius, safe_steps, can_launch, walk_steps=None, trail=None):
+        """First step of the quickest guarded way to a usable takeoff pose.
+
+        Returns (movement, whether it is a timed walk), or None. Without
+        walk_steps every step costs the same. A trail list receives the
+        planned steps as (movement, timed walk, nominal end). Step sources
+        yield (end, sector), or (end, sector, check) to check it lazily.
+        """
         # Bound the detour in world units so slowed steps get more turns.
         max_depth = math.ceil(2 * launch_radius / stride)
-        queue = deque((point, sector + 1, 1) for point, sector in safe_steps(start))
+        order = itertools.count()
+        queue = []
+
+        def add(point, path, cost, depth):
+            kinds = ((walk_steps, BANK_WALK_COST),) if walk_steps else ()
+            for steps, step_cost in (*kinds, (safe_steps, BANK_PULSE_COST)):
+                for end, sector, *safe in steps(point):
+                    heapq.heappush(queue, (cost + step_cost, next(order), end, safe,
+                                           (*path, (sector + 1, steps is walk_steps, end)), depth + 1))
+
         seen = {tuple(round(c / 10) for c in start)}
-        # The launch disk and bucket size already bound the frontier.
+        add(start, (), 0, 0)
+        # The launch disk and bucket size already bound the frontier. A step
+        # is checked only once it is taken, which is about a tenth of them.
         while queue:
-            point, first, depth = queue.popleft()
+            cost, _, point, safe, path, depth = heapq.heappop(queue)
             key = tuple(round(c / 10) for c in point)
-            if key in seen or math.dist(point, takeoff) > launch_radius:
+            if key in seen or math.dist(point, takeoff) > launch_radius or (safe and not safe[0]()):
                 continue
             seen.add(key)
             if can_launch(point):
-                return first
+                if trail is not None:
+                    trail[:] = path
+                return path[0][:2]
             if depth < max_depth:
-                queue.extend((end, first, depth + 1) for end, _ in safe_steps(point))
+                add(point, path, cost, depth)
         return None
 
     def record_move(self, position, movement):
         if self._paused_stride is not None:
             return
         self._last_move = (position, movement - 1) if movement else None
+        self._last_short = self.short_bank_pulse
         if movement:
             self._trail.append(position)
 
@@ -1159,6 +1232,21 @@ class CombatApproach:
         # The remaining legs are identical at both poses, so their lengths
         # cancel. Use the current waypoint even on a detour away from the enemy.
         return math.dist(before, waypoint) - math.dist(after, waypoint)
+
+    def _record_travel(self, travel):
+        """Keep the latest taps' travel. Only an unbroken run of the newest
+        taps counts: walks after old taps must not open the narrow check
+        (Grok, 136), as a speed boon in between would not show."""
+        if self._last_short:
+            self._taps.append(travel)
+        else:
+            self._taps.clear()
+
+    def lining_up_short(self, enemy):
+        """Several tries at this takeoff have failed, with taps short enough for the narrow check."""
+        return (self._bank_attempts.get((enemy.get("id"), enemy.get("name")), 0) >= NARROW_BANK_ATTEMPTS
+                and self._last_short  # the latest move was a tap too: the policy asks before move() records it
+                and len(self._taps) == self._taps.maxlen and max(self._taps) <= NARROW_BANK_TAP)
 
     def following(self, enemy):
         # Keep an island search selected while it is pending so nearby

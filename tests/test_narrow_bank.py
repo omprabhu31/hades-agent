@@ -174,3 +174,95 @@ def test_still_stand_recovery_leaves_the_narrow_bank_counter(strip):
             assert policy.bank_pulse_guard == bank_pulse_reach(1.0)
     assert fired is not None and fired < navigation.NARROW_BANK_IDLE_DECISIONS
     assert policy.bank_pulse_guard == navigation.NARROW_BANK_GUARD
+
+
+@pytest.fixture
+def tight_takeoff(monkeypatch):
+    """live084 B_Combat07, frame 15055: the takeoff takes a pose within about 10 by 20 units."""
+    runtime = Path(os.environ.get("HADES_TEST_RUNTIME", planner.GEOMETRY_DIR.parent))
+    grid = planner.load("B_Combat07", runtime / "geometry")
+    if grid is None:
+        pytest.skip("requires B_Combat07 geometry")
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    obs = {
+        "room": {"name": "B_Combat07", "depth": 18, "combat": True},
+        "hero": {"x": 4196.3, "y": 7356.5, "angle": 270, "castAmmo": 0}, "hud": True,
+        "doors": [{"id": 543322, "x": 3571, "y": 6485}, {"id": 543332, "x": 2953.7, "y": 6793.2}],
+        "breakables": [{"id": 430006, "name": "BlastCubeFused", "x": 5165.6, "y": 7067.5}],
+        "enemies": [{"id": 1000004, "name": "BloodlessWaveFistElite", "x": 4906, "y": 6464.9, "hpFrac": 0.57}],
+        "elapsed_frames": 2,
+    }
+    aligned, mirror = grid.alignment(obs["doors"], breakables=obs["breakables"])
+    assert aligned and mirror is not None
+    return obs, grid, navigation.LavaView(obs, grid, mirror)
+
+
+@pytest.mark.parametrize("stride", [18, 19])
+def test_a_tight_takeoff_gets_the_narrow_check_after_a_few_tries(tight_takeoff, monkeypatch, stride):
+    step, narrow, wet = play(tight_takeoff, stride, 60)
+    assert step is not None and narrow and not wet
+
+
+def test_the_narrow_takeoff_check_needs_tries_and_short_taps():
+    policy = HeuristicPolicy()
+    policy.configure_bank_pulses(bank_pulse_reach(1.0))
+    full = policy.bank_pulse_guard
+    approach, enemy = policy._combat_approach, {"id": 1, "name": "BloodlessWaveFistElite"}
+
+    def check(tries, taps):
+        approach._bank_attempts = {(1, "BloodlessWaveFistElite"): tries}
+        approach._taps.extend(taps)
+        approach._last_short = True  # the latest move was one of these taps
+        policy._narrow_takeoff_check(enemy)
+        return policy.bank_pulse_guard
+
+    assert check(navigation.NARROW_BANK_ATTEMPTS, []) == full
+    assert check(navigation.NARROW_BANK_ATTEMPTS - 1, [18, 18, 18]) == full
+    assert check(navigation.NARROW_BANK_ATTEMPTS, [18, 18, 26]) == full  # a speed boon, say
+    assert check(navigation.NARROW_BANK_ATTEMPTS, [18, 18, 18]) == navigation.NARROW_BANK_GUARD
+    assert check(0, []) == full  # crossed, or given up
+    # The long-stall fallback keeps its own narrow check until an enemy is hurt.
+    policy._takeoff_narrowed, policy.bank_pulse_guard = False, navigation.NARROW_BANK_GUARD
+    assert check(0, []) == navigation.NARROW_BANK_GUARD
+    # Above normal speed there are no bank taps and nothing to narrow.
+    policy.configure_bank_pulses(None)
+    assert check(navigation.NARROW_BANK_ATTEMPTS, [18, 18, 18]) is None
+
+
+@pytest.mark.parametrize("hero, walk", [((4315, 7883), True), ((4250, 7330), False)])
+def test_a_step_while_the_island_search_runs_walks_only_on_open_ground(tight_takeoff, monkeypatch, hero, walk):
+    obs, grid, view = tight_takeoff
+    obs = {**obs, "hero": {**obs["hero"], "x": hero[0], "y": hero[1]}}
+
+    def pending(*args, **kwargs):
+        while True:
+            yield planner.SEARCH_PENDING
+
+    monkeypatch.setattr(grid, "combat_search", pending)
+    approach = navigation.CombatApproach()
+    move = approach.move(obs, hero, obs["enemies"][0], 240, False, infer_stalls=False, island=True,
+                         bank_guard=bank_pulse_reach(1.0))
+    assert move and approach._island_pending
+    assert approach.short_bank_pulse is not walk
+    if walk:
+        assert view.open_walk(hero, move, planner.combat_zones(obs)[0])
+
+
+def test_only_an_unbroken_run_of_the_latest_taps_counts():
+    approach = navigation.CombatApproach()
+    for short, travel in ((True, 18), (True, 18), (True, 18)):
+        approach._last_short = short
+        approach._record_travel(travel)
+    assert list(approach._taps) == [18, 18, 18]
+    enemy = {"id": 1, "name": "BloodlessWaveFistElite"}
+    approach._bank_attempts = {(1, "BloodlessWaveFistElite"): navigation.NARROW_BANK_ATTEMPTS}
+    assert approach.lining_up_short(enemy)
+    # The policy asks before move() measures the latest move: a walk then
+    # must already close the check (Grok, 136).
+    approach._last_short = False
+    assert not approach.lining_up_short(enemy)
+    approach._record_travel(90)
+    approach._record_travel(90)
+    assert not approach._taps
+    approach._last_short = True
+    assert not approach.lining_up_short(enemy)

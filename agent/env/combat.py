@@ -535,6 +535,9 @@ class HadesCombatEnv(gym.Env):
             wait(island_walk_seconds(self.config.game_speed), sleep=time.sleep)
         finally:
             self.controller.release_all()
+            # A bank pulse may follow. The hero has been coming to rest since
+            # this release, so its settling wait need not start again.
+            self._mark_bank_release()
 
     def _await_bank_pose(self, before: _Snapshot) -> _Snapshot | None:
         released, previous = self._bank_release
@@ -559,8 +562,15 @@ class HadesCombatEnv(gym.Env):
                 return True
             if not _decision_frame(snapshot) or _combat(snapshot) is not True:
                 return False
-            if rest is not None and snapshot.message is rest.message:
-                return True
+            if rest is not None:
+                if snapshot.message is rest.message:
+                    return True
+                # Planning can span several observations after a pulse has
+                # settled. Reuse its certificate if the latest live pose is
+                # still exactly there, then recheck terrain at input time.
+                if (previous is rest.message and snapshot.frame > rest.frame and None not in previous_pose
+                        and pose(snapshot) == previous_pose and 0 <= time.time() - snapshot.message.t <= max_gap):
+                    return True
             if previous is not None and snapshot.frame == previous.frame:
                 return False
             # The bridge timestamps receipt. As in walk_to, allow delivery
@@ -800,6 +810,9 @@ class HadesCombatEnv(gym.Env):
                     time.monotonic() + self.config.step_timeout, held=bank_guard is None and pulse is None,
                     encounter_end=True,
                 )
+                if pulse is not None and after is not None:
+                    # Delivery was watched up to here, so only a later gap is a pause.
+                    self._bank_release = self._bank_release[0], after.message
             outcome = None if after is None else _outcome(before, after)
             if after is not None and outcome is None and self.input_watchdog is not None:
                 input_error = self.input_watchdog.check(after.message)

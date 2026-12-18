@@ -1296,6 +1296,7 @@ class HeuristicPolicy:
         # motion; turn it off when replay motion does not follow our choices.
         self.infer_stalls = infer_stalls
         self.bank_pulse_guard = self._full_bank_guard = None
+        self._takeoff_narrowed = False
         self.reset()
 
     def configure_bank_pulses(self, guard: float | None) -> None:
@@ -1317,6 +1318,7 @@ class HeuristicPolicy:
     def _reset(self, approach: CombatApproach) -> None:
         self._combat_approach = approach
         self.bank_pulse_guard = self._full_bank_guard
+        self._takeoff_narrowed = False
         self._spawner_pursuit = None
         self._spawner_deferred = {}
         self._spawner_progress_at = self._spawner_nearer_at = 0
@@ -1721,6 +1723,18 @@ class HeuristicPolicy:
         elif not self._combat_approach.escalation_holding:
             self._island_stuck_decisions += 1
 
+    def _narrow_takeoff_check(self, enemy):
+        """Use the narrow tap check for the rest of a takeoff the full one keeps missing."""
+        if self._full_bank_guard is None:
+            return
+        lining_up = self._combat_approach.lining_up_short(enemy)
+        if lining_up and self.bank_pulse_guard == self._full_bank_guard:
+            self.bank_pulse_guard = min(self._full_bank_guard, navigation.NARROW_BANK_GUARD)
+            self._takeoff_narrowed = True
+        elif self._takeoff_narrowed and not lining_up:
+            self.bank_pulse_guard = self._full_bank_guard
+            self._takeoff_narrowed = False
+
     def _narrow_stuck_bank(self, obs, position):
         """Last resort after a long stall: a shorter pulse check and a new search."""
         if (self._full_bank_guard is None or position is None
@@ -1733,6 +1747,7 @@ class HeuristicPolicy:
         # Failures found under the wider check say nothing about the narrow
         # one, and a spent budget must not be final.
         self._island_stuck_decisions = 0
+        self._takeoff_narrowed = False  # this one lasts until an enemy is hurt
         self.bank_pulse_guard = min(self._full_bank_guard, navigation.NARROW_BANK_GUARD)
         self._combat_approach = CombatApproach()
         self._island_recovery_visit = None
@@ -5922,6 +5937,7 @@ class HeuristicPolicy:
 
             if island:
                 self._island_progress_visit = _room_visit(obs)
+                self._narrow_takeoff_check(target[3])
             movement = self._combat_approach.move(
                 obs, position, target[3], config.attack_range, can_cast, infer_stalls=self.infer_stalls,
                 cast_range=cast_range, cast_ok=cast_from if cast_range else None, island=island,
