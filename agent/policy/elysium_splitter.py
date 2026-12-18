@@ -1,0 +1,120 @@
+"""Short-horizon estimates from drawn Splitter launches and bursts."""
+from dataclasses import dataclass
+import math
+
+from agent.env.observations import unit_position
+
+UNITS = {"SplitShotUnit", "SplitShotUnitElite"}
+_CHARGE = "EnemyWretchCasterAttackCharge_SplitShot"
+_SPEED = 570.0
+_FUSE = 2.1
+_RANGE = 1200.0
+_BARREL = 55.0
+_SHARD_DELAY = 0.2
+_SHARD_Y_SCALE = 0.65
+# Ten spokes are 36 degrees apart. Beyond this distance the gaps are too
+# wide to treat as a single front without seeing the individual bearings.
+_SHARD_GUARD_REACH = 220.0
+_ORB_CLEARANCE = 64.0
+_SHARD_CLEARANCE = 58.0
+_POP_CLEARANCE = 110.0
+_HORIZON = 0.30
+
+
+@dataclass
+class _Orb:
+    owner: int
+    origin: tuple[float, float]
+    direction: tuple[float, float]
+    launch: float
+    reach: float
+
+    @property
+    def pop(self):
+        return self.launch + self.reach / _SPEED
+
+    def point(self, at):
+        distance = max(0.0, min(self.reach, (at - self.launch) * _SPEED))
+        return tuple(axis + distance * step for axis, step in zip(self.origin, self.direction))
+
+
+def _orbs(owner, origin, bearing, when, elite, wall_stop):
+    for offset in (-30, 0, 30) if elite else (0,):
+        angle = bearing + offset
+        radians = math.radians(angle)
+        direction = math.cos(radians), -math.sin(radians)
+        start = tuple(axis + _BARREL * step for axis, step in zip(origin, direction))
+        reach = wall_stop(start, angle, min(_RANGE, _SPEED * _FUSE))
+        yield _Orb(owner, start, direction, when, reach)
+
+
+class SplitterThreat:
+    def __init__(self):
+        self.flights = []
+        self.bursts = []
+        self.seen = {}
+
+    def observe(self, obs, hero, now, wall_stop):
+        self.flights = [orb for orb in self.flights
+                        if now < orb.pop + _SHARD_DELAY + (_SHARD_GUARD_REACH + _SHARD_CLEARANCE) / _SPEED]
+        self.bursts = [(point, time) for point, time in self.bursts
+                       if now < time + _SHARD_DELAY + (_SHARD_GUARD_REACH + _SHARD_CLEARANCE) / _SPEED]
+        self.seen = {key: time for key, time in self.seen.items() if now - time <= 0.6}
+        for row in sorted(obs.get("splitShotEvents") or (), key=lambda event: -event["age"]):
+            point, when = unit_position(row), now - row["age"]
+            owner, kind = row["owner"], row["kind"]
+            key = kind, owner, point, row.get("bearing")
+            if point is None or abs(when - self.seen.get(key, -math.inf)) <= 0.25:
+                continue
+            self.seen[key] = when
+            if kind == "launch":
+                self.flights.extend(_orbs(owner, point, row["bearing"], when, row.get("elite"), wall_stop))
+            elif kind == "pop":
+                matches = [orb for orb in self.flights if orb.owner == owner and orb.launch <= when + 0.05]
+                if matches:
+                    nearest = min(matches, key=lambda orb: math.dist(point, orb.point(when)))
+                    if math.dist(point, nearest.point(when)) <= 200:
+                        self.flights.remove(nearest)
+                self.bursts.append((point, when))
+
+        # The last part of the visible charge buys one step against point-blank
+        # launches. Rebuild each frame so an interrupted charge cannot linger.
+        charging = []
+        for enemy in obs.get("enemies") or ():
+            pose = enemy.get("windup") or {}
+            age, bearing = pose.get("ago"), enemy.get("angle")
+            if (enemy.get("name") not in UNITS or pose.get("name") != _CHARGE
+                    or age is None or age < 0.32 or bearing is None):
+                continue
+            origin = unit_position(enemy)
+            if origin is None or abs(origin[0] - hero[0]) > 800 or abs(origin[1] - hero[1]) > 400:
+                continue
+            charging.extend(_orbs(enemy.get("id"), origin, bearing, now + max(0.0, 0.5 - age),
+                                  enemy["name"] == "SplitShotUnitElite", wall_stop))
+        return [*self.flights, *charging]
+
+    def step_cost(self, start, end, now, duration, orbs):
+        """Penetration sampled along the step and its immediate endpoint."""
+        horizon = max(duration, _HORIZON)
+        samples = math.ceil(horizon / 0.05)
+        bursts = [*self.bursts, *((orb.point(orb.pop), orb.pop) for orb in orbs if orb.pop <= now + horizon)]
+        cost = 0.0
+        for i in range(1, samples + 1):
+            elapsed = horizon * i / samples
+            fraction = min(1.0, elapsed / duration)
+            hero = tuple(a + (b - a) * fraction for a, b in zip(start, end))
+            at = now + elapsed
+            for orb in orbs:
+                if orb.launch <= at <= orb.pop:
+                    cost += max(0.0, _ORB_CLEARANCE - math.dist(hero, orb.point(at)))
+            for (x, y), pop in bursts:
+                age = at - pop
+                if age < -0.05:
+                    continue
+                gap = math.hypot(hero[0] - x, (hero[1] - y) / _SHARD_Y_SCALE)
+                front = _SPEED * max(0.0, age - _SHARD_DELAY)
+                if front <= _SHARD_GUARD_REACH + _SHARD_CLEARANCE:
+                    # Leave the burst centre before the shards start moving.
+                    clearance = _POP_CLEARANCE if age <= _SHARD_DELAY else _SHARD_CLEARANCE
+                    cost += max(0.0, clearance - abs(gap - front))
+        return cost
