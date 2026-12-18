@@ -3292,3 +3292,52 @@ def test_runner_stays_on_pickups_after_an_unconfirmed_press(monkeypatch, tmp_pat
                  macro={"collect_pickups": collect_pickups, "take_door": take_door,
                         "last_pass_pressed": lambda: last[0]})
     assert events[:2] == ["collect", "collect"]
+
+
+def _thanatos_room(combat=False):
+    # Live087, C_Combat05 (depth 29): after Thanatos's kill contest the exits
+    # stay locked and the doors unlit until the hero talks to him; the mod
+    # lists him only as an npcs row (position and drawn prompt).
+    scene = _door_scene("C_Combat05", 29, combat=combat, lit=False)
+    scene["room"]["exitsUnlocked"] = False
+    scene["doors"] = [{"lit": False, "x": 7570.5, "y": 8601.1}, {"lit": False, "x": 6945.7, "y": 8915.2}]
+    scene["npcs"] = [{"id": 1000001, "x": 8227.9, "y": 8780.5, "usePrompt": False}]
+    return scene
+
+
+def test_a_character_left_after_the_fight_is_talked_to(monkeypatch, tmp_path):
+    talks, fights = [], []
+    frames = [(1, _thanatos_room(combat=True))] + [(2 + i, _thanatos_room()) for i in range(4)]
+    _, printed = _run_loop_on(monkeypatch, tmp_path, frames, rec=_fight_rec(tmp_path, fights), env=_FightEnv(),
+                              episode_fn=_fight,
+                              macro={"talk_to": lambda *a, **k: talks.append(a[:3]) or False,
+                                     "hero_xy": lambda: (7994.5, 9231.3)})
+    assert fights == ["fight"], printed
+    assert talks and talks[0] == (1000001, 8227.9, 8780.5), printed
+    assert "locked room: approaching character 1000001" in printed
+
+
+def test_a_fought_room_that_never_unlocks_stops_the_run(monkeypatch, tmp_path):
+    import scripts.run_agent as ra
+    talks = []
+    frames = [(1, _thanatos_room(combat=True))] + [(2 + i, _thanatos_room())
+                                                   for i in range(ra.MAX_STORY_APPROACHES + 10)]
+    _, printed = _run_loop_on(monkeypatch, tmp_path, frames, rec=_fight_rec(tmp_path, []), env=_FightEnv(),
+                              episode_fn=_fight,
+                              macro={"talk_to": lambda *a, **k: talks.append(a[0]) or True,
+                                     "hero_xy": lambda: (0.0, 0.0)})
+    assert len(talks) == ra.MAX_STORY_APPROACHES
+    assert any("locked room: exit still locked" in line for line in printed), printed
+
+
+@pytest.mark.parametrize("name", ["C_Combat05", "A_Shop01"])
+def test_a_character_in_an_unfought_room_is_not_approached(monkeypatch, tmp_path, name):
+    # Before Thanatos's contest starts (his intro, exits locked, no fight
+    # yet) and in Charon's shop, walking to the character is not the way on.
+    talks = []
+    scene = _thanatos_room()
+    scene["room"]["name"] = name
+    _, printed = _run_loop_on(monkeypatch, tmp_path, [(i, scene) for i in range(6)],
+                              macro={"talk_to": lambda *a, **k: talks.append(a[0]) or False,
+                                     "hero_xy": lambda: (0.0, 0.0)})
+    assert talks == [], printed

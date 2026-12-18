@@ -94,7 +94,7 @@ class EpisodeMetrics:
 
 
 MAX_DOOR_FAILURES = 6  # per room, before the run stops itself
-MAX_STORY_APPROACHES = 12  # character approaches per story room before the run stops itself
+MAX_STORY_APPROACHES = 12  # character approaches per locked story or fought room before the run stops itself
 DOOR_IDLE_RETRY_S = 2.0  # fresh, stationary room observations after a door press
 DOOR_EXIT_MOVE = 5.0  # world units, above small position changes while settling
 DOOR_PRESS_WAIT_S = 15.0  # full wait when there is no early refusal evidence
@@ -1095,11 +1095,20 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     time.sleep(0.8)
                     continue
                 doors = o.get("doors") or []
+                story = "Story" in (room.get("name") or "")
                 if (doors and not room.get("combat") and room.get("exitsUnlocked") is False
                         and not any(d.get("lit") for d in doors) and not collectable_pickups(o)
-                        and not o.get("interactables") and "Story" in (room.get("name") or "")):
+                        and not o.get("interactables")
+                        and (story or (visit_fought and o.get("npcs")))):
+                    # A story room's exit waits on its character. So does a
+                    # fought room's when a character stays after the fight:
+                    # Thanatos's kill contest (live087, C_Combat05) leaves him
+                    # usable and the exits locked until the hero talks to him
+                    # (HandleThanatosEncounterReward, Interactables.lua:663;
+                    # ThanatosExit unlocks them, RoomPresentation.lua:4983).
                     hx, hy = macro.hero_xy()
                     npcs = o.get("npcs") or []
+                    label = "story room" if story else "locked room"
                     if npcs:
                         # The mod's in-run character rows: one with a drawn prompt
                         # first, then ones not yet tried in this room, nearest
@@ -1121,11 +1130,11 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             # Each dialogue counts as progress for the watchdog,
                             # so alternating characters could loop for ever
                             # (Claude review of 481d6b9).
-                            print("story room: exit still locked after", sum(tried.values()),
+                            print(label + ": exit still locked after", sum(tried.values()),
                                   "approaches; stopping", flush=True)
                             break
                         npc = min(npcs, key=rank)
-                        print("story room: approaching character", npc.get("id"), flush=True)
+                        print(label + ": approaching character", npc.get("id"), flush=True)
                         macro.talk_to(npc.get("id"), npc["x"], npc["y"], timeout=12)
                         tried[npc.get("id")] = tried.get(npc.get("id"), 0) + 1  # success too
                     else:
