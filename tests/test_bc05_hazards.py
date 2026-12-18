@@ -321,3 +321,44 @@ def test_real_cue_gap_is_guarded(frames, gap, ident, kind, release):
                 assert len(policy._spread_shots) == 1 and not policy._spread_charges
         elif frame == gap + 1:
             assert hero["dead"] and not targets and not policy._asphodel_blasts
+
+
+def test_dire_spreader_steps_across_a_cone_and_gets_back_to_swings():
+    enemy = spread(name="SpreadShotUnitMiniboss", x=-400, windup=None, firedAgo=0.12, los=True)
+    obs = dict(scene(enemy), elapsed_frames=2)
+    obs["room"]["name"] = "B_MiniBoss02"
+    obs["hero"]["angle"] = 180
+    policy = HeuristicPolicy(infer_stalls=False)
+    swings = []
+    sidesteps = []
+
+    # Apply walking decisions on dry ground and feed back the resulting pose
+    # while the visible firing cue ages. Attacks are planted for this fixture.
+    for decision in range(9):
+        move, button, _ = policy.act(obs)
+        hero = obs["hero"]
+        position = hero["x"], hero["y"]
+        if button == ATTACK:
+            swings.append(decision)
+        if move and button == IDLE:
+            end = LavaView.end(position, move, 54)
+            if move in (4, 6) and math.dist(end, (-400, 0)) < math.dist(position, (-400, 0)):
+                sidesteps.append(decision)
+            hero["x"], hero["y"] = end
+            hero["angle"] = (move - 1) * 45
+        enemy["firedAgo"] += 0.1
+
+    assert swings and swings[0] <= 4
+    assert len(swings) >= 2 and swings[1] - swings[0] <= 5
+    assert any(swings[0] < step < swings[1] for step in sidesteps)
+    assert policy._circle_volleys
+    assert not policy._asphodel_zones  # the estimate never joins the hard ranged veto
+
+
+def test_dire_spreader_can_swing_during_a_late_drawn_charge():
+    enemy = spread(name="SpreadShotUnitMiniboss", x=-80, los=True,
+                   windup={"name": SPREAD_POSE, "ago": 0.48})
+    obs = scene(enemy)
+    obs["room"]["name"] = "B_MiniBoss02"
+    policy = HeuristicPolicy(infer_stalls=False)
+    assert policy.act(obs)[1] == ATTACK
