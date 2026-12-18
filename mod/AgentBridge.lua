@@ -316,6 +316,20 @@ local function angle(id)
   return nil
 end
 
+-- Same inset as the magma landing: 960 by 540 at unit zoom, pulled in so
+-- camera lag cannot mark an off-screen trap as something the player saw.
+local function heroNear(x, y)
+  local hero = CurrentRun and CurrentRun.Hero
+  if hero == nil or type(x) ~= "number" or type(y) ~= "number" then return false end
+  local hx, hy = loc(hero.ObjectId)
+  if hx == nil or hy == nil then return false end
+  return math.abs(x - hx) <= 800 and math.abs(y - hy) <= 400
+end
+
+local function aimedTrap(name)
+  return name == "ArcherTrap" or name == "PhalanxTrap" or name == "PhalanxTrapPassive"
+end
+
 -- Each section reads one part of the screen. Sections run under pcall, so a
 -- failure in one (an engine call with an unexpected shape) only drops that
 -- section and is reported in obs.errors.
@@ -469,19 +483,26 @@ function Sections.units(obs, info, run)
           -- Characters go out only as obs.npcs (position and prompt): the
           -- unit name can reveal one the game still shows as "? ? ?" (review).
         elseif e.ToggleTrap or name == "DartTrapEmitter" then
+          local seen = heroNear(ex, ey)
           local row = { id = id, name = name, x = round1(ex), y = round1(ey),
-                        disabled = (e.AIDisabled or e.DisableAIWhenReady) == true,
-                        firedAgo = AB.FiredAgo(id) }
-          -- Ballista and hoplite spear face a fixed way, and that facing is
-          -- the bolt or the spear. Plates have no facing worth exporting.
-          if name == "ArcherTrap" or name == "PhalanxTrap" or name == "PhalanxTrapPassive" then
-            local facing = angle(id)
-            if facing ~= nil then row.angle = facing end
-            local windup = AB.Windup(e)
-            if windup then row.windup = windup end
+                        disabled = (e.AIDisabled or e.DisableAIWhenReady) == true }
+          -- Facing and the pre-attack are drawn only while the statue is on
+          -- screen. An off-screen launch is not a fire the player saw, so it
+          -- is not stored for firedAgo either.
+          if aimedTrap(name) then
+            if seen then
+              row.firedAgo = AB.FiredAgo(id)
+              local facing = angle(id)
+              if facing ~= nil then row.angle = facing end
+              local windup = AB.Windup(e)
+              if windup then row.windup = windup end
+              AB.VisibleAttackers[id] = true
+            end
+          else
+            row.firedAgo = AB.FiredAgo(id)
+            AB.VisibleAttackers[id] = true
           end
           traps[#traps + 1] = row
-          AB.VisibleAttackers[id] = true
         elseif e.HideHealthBar or name:sub(1, 9) == "Breakable" then
           breakables[#breakables + 1] = { id = id, x = round1(ex), y = round1(ey), name = name,
                                           fusing = AB.Fusing(e) }
@@ -2240,10 +2261,9 @@ if OnProjectileDeath ~= nil and not AB.GroundWarningDeathHook then
         local x, y = args.LocationX, args.LocationY
         if room and room.Encounter and room.Encounter.InProgress and hero and not hero.IsDead
           and type(x) == "number" and type(y) == "number" then
-          local hx, hy = loc(hero.ObjectId)
           -- Inset from the 960 by 540 half-extents at unit zoom to
           -- allow for roughly 110 units of camera lag at impact.
-          if hx and hy and math.abs(x - hx) <= 800 and math.abs(y - hy) <= 400 then
+          if heroNear(x, y) then
             local landings = AB.MagmaLandings
             if not landings or landings.room ~= room then
               landings = { room = room, rows = {} }

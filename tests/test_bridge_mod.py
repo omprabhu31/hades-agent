@@ -1164,29 +1164,38 @@ def test_attack_memory_expires_and_reload_clears(lua):
 
 def test_elysium_traps_export_facing_and_armed_pose(lua):
     lua.execute("""
+      locs[1] = { X = 0, Y = 0 }
       locs[20] = { X = 10, Y = 20 }
       locs[21] = { X = 30, Y = 40 }
+      locs[22] = { X = 5000, Y = 0 }
       ActiveEnemies[20] = { ObjectId = 20, Name = "ArcherTrap", ToggleTrap = true }
       ActiveEnemies[21] = { ObjectId = 21, Name = "PhalanxTrap", ToggleTrap = true }
+      ActiveEnemies[22] = { ObjectId = 22, Name = "ArcherTrap", ToggleTrap = true }
       _worldTime = 5
       SetAnimation({ DestinationId = 20, Name = "ArcherTrapPreAttack" })
       SetAnimation({ DestinationId = 21, Name = "PhalanxTrapPreAttack" })
+      SetAnimation({ DestinationId = 22, Name = "ArcherTrapPreAttack" })
       _worldTime = 5.4
     """)
     obs, _info = lua.eval("AgentBridge.Snapshot()")
-    by = {row.name: row for row in obs.traps.values()}
-    assert by["ArcherTrap"].angle == 90
-    assert dict(by["ArcherTrap"].windup) == {
-        "kind": "pose", "name": "ArcherTrapPreAttack", "ago": 0.4}
-    assert by["PhalanxTrap"].angle == 90
-    assert by["PhalanxTrap"].windup.name == "PhalanxTrapPreAttack"
-    assert by["PhalanxTrap"].windup.ago == 0.4
+    by = rows_by_id(obs.traps)
+    assert by[20]["angle"] == 90
+    assert by[20]["windup"]["name"] == "ArcherTrapPreAttack"
+    assert by[20]["windup"]["ago"] == 0.4
+    assert by[21]["angle"] == 90
+    assert by[21]["windup"]["name"] == "PhalanxTrapPreAttack"
+    # Off screen: position only. The pre-attack and a later launch are not cues.
+    assert "angle" not in by[22] and "windup" not in by[22] and "firedAgo" not in by[22]
+    fire(lua, 22, "ArcherTrapWeapon")
+    obs, _info = lua.eval("AgentBridge.Snapshot()")
+    far = rows_by_id(obs.traps)[22]
+    assert "firedAgo" not in far and "windup" not in far
     # The idle graphic is not the armed tell.
     lua.execute('SetAnimation({ DestinationId = 20, Name = "ArcherTrapIdle" })')
     obs, _info = lua.eval("AgentBridge.Snapshot()")
-    archer = next(row for row in obs.traps.values() if row.name == "ArcherTrap")
-    assert archer.windup is None
-    assert archer.angle == 90
+    archer = rows_by_id(obs.traps)[20]
+    assert "windup" not in archer
+    assert archer["angle"] == 90
 
 
 def rows_by_id(rows):

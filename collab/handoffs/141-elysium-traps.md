@@ -104,6 +104,29 @@ Open-loop replay of logged action frames, stall inference off, policies reset on
 
 live085b's two Elysium visits did not put the hero on a cue this reflex handles. live084 has no Elysium combat in this count.
 
+## Review fixes
+
+The ballista step now runs after the Nemean ram dodge. Its heading has to clear drawn ram bodies, the other live hazards and the room walls, and it yields when every heading is blocked. Flame-wheel and spear escapes still come first.
+
+Facing, the pre-attack and `firedAgo` for a ballista or hoplite spear are exported only while the statue is inside the same 800 by 400 hero inset the magma landing uses. An off-screen launch is not stored. Flight memory starts only when a wind-up that was on screen ends in a fresh `firedAgo`. A wind-up that ends without a fire is dropped. The bolt is at 180 + 500·t and the line stops at the first wall. The spear's trigger ellipse is centred 120 in front of the statue, and the spear covers 50 to 200.
+
+When the escape is the action, `escape_reason` is `(branch, id, hold seconds)` and the input log records it as `escape`.
+
+Open-loop replay after these fixes, same method as above:
+
+| Run | Biome | Decisions | Changes |
+| --- | --- | ---: | ---: |
+| live084 | Tartarus | 12,760 | 0 |
+| live084 | Asphodel | 8,349 | 0 |
+| live085b | Tartarus | 7,556 | 0 |
+| live085b | Asphodel | 5,082 | 0 |
+| live085b | Elysium | 590 | 0 |
+| live086 | Tartarus | 5,709 | 0 |
+| live086 | Asphodel | 3,281 | 0 |
+| live086 | Elysium | 3,225 | 142 |
+
+live086 recorded 88 escape actions. The longest hold was 4.01 s, a flame wheel (id 1000013). No escape fired outside Elysium. Related tests: 627 passed. Pyflakes clean.
+
 ## Open
 
-The bolt graphic is still not exported, so a fire the bridge never showed inside its 2 s memory is not tracked. Two of the four logged bolts are not explained by a 500-speed projection of the shots that were still in that memory. The phoenix-egg hits are not tied to a fusing egg that was still in view. Whether the new tells actually reduce damage needs a live run.
+The bolt graphic is still not exported, so a fire that was never on screen is not tracked. Two of the four logged bolts are not explained by a 500-speed projection of the shots that were still in the 2 s memory. The phoenix-egg hits are not tied to a fusing egg that was still in view. Whether the new tells actually reduce damage needs a live run. The `escape` field on the input log is what that run should use for ballista over-dodging.

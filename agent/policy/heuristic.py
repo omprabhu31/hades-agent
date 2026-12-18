@@ -97,26 +97,27 @@ _CHARIOT_RUSH_SPEED = 450.0
 _CHARIOT_TURN_GRACE = 0.18
 _CHARIOT_CONTACT = 160.0
 _CHARIOT_DASH_RANGE = 300.0
-# Elysium ballista. The sprite faces along the bolt. Pre-attack is 2.0 s
-# (EnemyData ArcherTrap); the bolt then moves at 500 (EnemyProjectiles).
-# live086's logged shots reached the hero 3.18 s and 3.87 s after the fire,
-# which is past the 2 s attack memory, so a fire that was visible stays live
-# for this flight. The two matched hits sat 52 and 56 off that line.
+# Elysium ballista. The muzzle is 180 in front of the sprite (EnemyWeapons
+# ArcherTrapWeapon BarrelLength) and the bolt moves at 500. The two matched
+# live086 hits sat 52 and 56 off the logged line.
 _ARCHER_POSE = "ArcherTrapPreAttack"
-_ARCHER_PREATTACK = 2.0
+_ARCHER_BARREL = 180.0
 _ARCHER_SPEED = 500.0
-_ARCHER_FLIGHT = 4.5
 _ARCHER_MARGIN = 80.0
-_ARCHER_TAIL = 220.0
-# Hoplite spear. Pre-attack 0.5 s, the spear stays out 1.5 s and reaches 150.
-# The trigger ellipse is the 100-unit attack distance with Y scale 0.7.
+_ARCHER_LIMIT = 4000.0  # a room-length cap when no wall map is aligned
+# Hoplite spear. The trigger ellipse is centred 120 in front of the statue
+# (SearchDistanceOffset) with radius 100 and Y scale 0.7. The spear itself
+# starts 50 out (BarrelLength) and travels 150, so it covers about 50 to 200.
 _PHALANX_NAMES = ("PhalanxTrap", "PhalanxTrapPassive")
 _PHALANX_POSE = "PhalanxTrapPreAttack"
 _PHALANX_FIRE = 1.5
-_PHALANX_REACH = 150.0
+_PHALANX_OFFSET = 120.0
+_PHALANX_BARREL = 50.0
+_PHALANX_RANGE = 150.0
+_PHALANX_END = _PHALANX_BARREL + _PHALANX_RANGE
 _PHALANX_TRIGGER = 100.0
 _PHALANX_SCALE_Y = 0.7
-_PHALANX_HALF = 40.0
+_PHALANX_HALF = 54.0  # PhalanxTrapSpear graphic half-width
 # Flame wheel death blast (ChariotRamDeathWeapon): radius 220, scales 0.9 and 0.5.
 _FLAME_WHEEL_POSE = "SuicideChariotAttackCharge"
 _FLAME_WHEEL_RADIUS = 220.0
@@ -1456,7 +1457,9 @@ class HeuristicPolicy:
         self._frame_room: tuple | None = None
         self._chariot_samples: dict[int, tuple[tuple[float, float], float, float]] = {}
         # Archer lines kept after the 2 s fire memory, until the bolt's flight ends.
-        self._archer_flights: dict = {}
+        self._archer_armed: dict = {}  # id -> (angle, x, y, end) while the pre-attack is drawn
+        self._archer_flights: dict = {}  # id -> (angle, x, y, fire_at, end) after a seen launch
+        self.escape_reason = None  # (branch, trap id, hold seconds) while that escape is the action
         self._chariot_move = 0
         self._decision_steps: deque[float] = deque(maxlen=_DECISION_HISTORY)
         self._held_steps: deque[float] = deque(maxlen=_DECISION_HISTORY)
@@ -1586,6 +1589,7 @@ class HeuristicPolicy:
             self._frame_room = room
             self._chariot_samples.clear()
             self._chariot_move = 0
+            self._archer_armed.clear()
             self._archer_flights.clear()
             self._recent_lava_contact = None
             self._magma_crossing = 0
@@ -2145,6 +2149,7 @@ class HeuristicPolicy:
             self._adjacent_turn_blocked.add(self._adjacent_turn_move)
         self._adjacent_turn_move = 0
         self.reflex_movement = False
+        self.escape_reason = None
         self._strafed = False
         self._beam_fire_escape = self._ranged_walk = False
         self._following_approach = False
@@ -5152,10 +5157,46 @@ class HeuristicPolicy:
             self._adjacent_focus = target[3]["id"], target[3].get("name")
         return target
 
-    def _remember_archers(self, traps: list[dict]) -> None:
-        """Keep a ballista line from its drawn wind-up or from a fire that was shown."""
+    def _round_facing(self, angle) -> float:
+        """Tenth of a degree, matching the bridge, so a drawn facing does not flicker."""
+        return round(float(angle) % 360, 1)
+
+    def _same_facing(self, left: float, right: float) -> bool:
+        return abs((left - right + 180) % 360 - 180) <= 1
+
+    def _bolt_stop(self, obs, origin: tuple[float, float], angle: float) -> float:
+        """Along-distance where the bolt meets the first wall, measured from the trap."""
+        along, _side = _facing_axes(angle)
+        muzzle = (origin[0] + along[0] * _ARCHER_BARREL, origin[1] + along[1] * _ARCHER_BARREL)
+        _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+        if not aligned:
+            return _ARCHER_BARREL + _ARCHER_LIMIT
+        start = planner.transform(muzzle, mirror)
+        far = planner.transform(
+            (muzzle[0] + along[0] * _ARCHER_LIMIT, muzzle[1] + along[1] * _ARCHER_LIMIT), mirror)
+        if not any(grid._intersecting_polygons(start, far, kind="wall")):
+            return _ARCHER_BARREL + _ARCHER_LIMIT
+        lo, hi = 0.0, _ARCHER_LIMIT
+        for _step in range(14):
+            mid = (lo + hi) / 2
+            end = planner.transform(
+                (muzzle[0] + along[0] * mid, muzzle[1] + along[1] * mid), mirror)
+            if any(grid._intersecting_polygons(start, end, kind="wall")):
+                hi = mid
+            else:
+                lo = mid
+        return _ARCHER_BARREL + lo
+
+    def _remember_archers(self, obs, traps: list[dict]) -> None:
+        """Track a ballista only while its tell is drawn, or after a launch we saw.
+
+        A `firedAgo` on a trap that was not armed on the previous decision is
+        not a launch the player just watched: the bolt may already have left
+        an off-screen statue. A wind-up that ends without a fire is dropped.
+        """
         now = self._game_now
-        live = {}
+        armed = {}
+        grace = max(self._frame_delta_seconds, 0.05) + 0.05
         for trap in traps:
             if trap.get("name") != "ArcherTrap" or trap.get("disabled"):
                 continue
@@ -5164,34 +5205,42 @@ class HeuristicPolicy:
             origin = unit_position(trap)
             if ident is None or angle is None or origin is None:
                 continue
-            windup = trap.get("windup") or {}
+            angle = self._round_facing(angle)
+            windup = (trap.get("windup") or {}).get("name") == _ARCHER_POSE
             fired = trap.get("firedAgo")
-            if windup.get("name") == _ARCHER_POSE:
-                ago = windup.get("ago") or 0.0
-                until = now + max(0.0, _ARCHER_PREATTACK - float(ago)) + _ARCHER_FLIGHT
-                live[ident] = (float(angle), origin[0], origin[1], until, None)
-            elif isinstance(fired, (int, float)) and fired >= 0:
-                fire_at = now - float(fired)
-                live[ident] = (float(angle), origin[0], origin[1], fire_at + _ARCHER_FLIGHT, fire_at)
-            elif ident in self._archer_flights:
-                old_angle, _ox, _oy, until, fire_at = self._archer_flights[ident]
-                if now < until and old_angle == float(angle):
-                    live[ident] = (old_angle, origin[0], origin[1], until, fire_at)
+            fired = float(fired) if isinstance(fired, (int, float)) and fired >= 0 else None
+            was = self._archer_armed.get(ident)
+            if (was is not None and self._same_facing(was[0], angle) and not windup
+                    and fired is not None and fired <= grace):
+                angle = was[0]
+                end = self._bolt_stop(obs, origin, angle)
+                self._archer_flights[ident] = (angle, origin[0], origin[1], now - fired, end)
+            if windup:
+                armed[ident] = (angle, origin[0], origin[1], self._bolt_stop(obs, origin, angle))
+        self._archer_armed = armed
+        live = {}
+        for ident, record in self._archer_flights.items():
+            _angle, _x, _y, fire_at, end = record
+            if _ARCHER_BARREL + _ARCHER_SPEED * (now - fire_at) < end:
+                live[ident] = record
         self._archer_flights = live
 
-    def _archer_side(self, record, hero: tuple[float, float]) -> float | None:
-        """Signed distance off a live bolt line, or None when the hero is clear of it."""
-        angle, x, y, until, fire_at = record
-        if self._game_now >= until:
+    def _archer_side(self, record, hero: tuple[float, float], *, flight: bool) -> float | None:
+        """Signed distance off a live bolt line, or None when the hero is clear of it.
+
+        Behind a bolt that has already passed, the line is clear. In front of
+        it, the line runs only as far as the first wall.
+        """
+        angle, x, y, fire_at, end = record if flight else (*record[:3], None, record[3])
+        along_v, _side_v = _facing_axes(angle)
+        along, side = _axis_offset((x, y), along_v, _side_v, hero)
+        if abs(side) >= _ARCHER_MARGIN or along > end:
             return None
-        along_v, side_v = _facing_axes(angle)
-        along, side = _axis_offset((x, y), along_v, side_v, hero)
-        if abs(side) >= _ARCHER_MARGIN:
-            return None
-        if fire_at is None:
-            return None if along < -_ARCHER_MARGIN else side
-        bolt = _ARCHER_SPEED * (self._game_now - fire_at)
-        if along < bolt - _ARCHER_TAIL:
+        if flight:
+            bolt = _ARCHER_BARREL + _ARCHER_SPEED * (self._game_now - fire_at)
+            if along < bolt:
+                return None
+        elif along < _ARCHER_BARREL - _ARCHER_MARGIN:
             return None
         return side
 
@@ -5208,14 +5257,15 @@ class HeuristicPolicy:
         if origin is None:
             return False
         dx, dy = point[0] - origin[0], point[1] - origin[1]
-        if math.hypot(dx, dy / _PHALANX_SCALE_Y) <= _PHALANX_TRIGGER:
-            return True
         angle = trap.get("angle")
         if angle is None:
-            return math.hypot(dx, dy) <= _PHALANX_REACH
-        along_v, side_v = _facing_axes(float(angle))
+            # No facing: both the offset trigger and the spear reach about 200.
+            return math.hypot(dx, dy) <= _PHALANX_END
+        along_v, side_v = _facing_axes(self._round_facing(angle))
         along, side = _axis_offset(origin, along_v, side_v, point)
-        return -_PHALANX_HALF <= along <= _PHALANX_REACH and abs(side) <= _PHALANX_HALF
+        trigger = math.hypot(along - _PHALANX_OFFSET, side / _PHALANX_SCALE_Y) <= _PHALANX_TRIGGER
+        spear = _PHALANX_BARREL <= along <= _PHALANX_END and abs(side) <= _PHALANX_HALF
+        return trigger or spear
 
     def _away_from(self, dx: float, dy: float, facing: float, hazards, *, dash: bool):
         """Move out from a hazard at hero-relative (dx, dy). Dash when asked and the landing is clear."""
@@ -5233,16 +5283,16 @@ class HeuristicPolicy:
         self.reflex_movement = self._emergency_move = True
         return move, button, toward
 
-    def _elysium_hazard_escape(self, obs, position, facing, hazards, targets, check_reflex):
-        """Step off an armed Elysium trap line, or out of a flame wheel's death blast.
+    def _note_escape(self, branch: str, ident, hold) -> None:
+        self.escape_reason = (branch, ident, round(float(hold or 0.0), 2))
+        self.reflex_movement = self._emergency_move = True
 
-        Own function so the Nemean Chariot ram (task 140) can merge beside it.
-        Returns None when nothing here is drawn, and does not touch the ram state.
-        """
+    def _elysium_close_escape(self, obs, position, facing, hazards, targets, check_reflex):
+        """Flame-wheel blast and hoplite spear. The ballista waits until after the ram."""
         if position is None:
             return None
         traps = [unit for unit in obs.get("traps") or [] if isinstance(unit, dict)]
-        self._remember_archers(traps)
+        self._remember_archers(obs, traps)
 
         wheels = [row for row in targets
                   if (row[3].get("name") or "").startswith("ChariotSuicide")
@@ -5256,7 +5306,10 @@ class HeuristicPolicy:
             left = reach - COMBAT_GUARD_STEP
             walk_clears = left <= 0 or not _flame_wheel_contains(dx * left / reach, dy * left / reach)
             action = self._away_from(dx, dy, facing, hazards, dash=not walk_clears)
-            return check_reflex(action, emergency=True, source=unit_position(enemy)) or action
+            hold = ((enemy.get("windup") or {}).get("ago")) or 0.0
+            checked = check_reflex(action, emergency=True, source=unit_position(enemy)) or action
+            self._note_escape("wheel", enemy.get("id"), hold)
+            return checked
 
         hot = [trap for trap in traps if self._phalanx_hot(trap) and self._phalanx_contains(trap, position)]
         if hot:
@@ -5267,39 +5320,94 @@ class HeuristicPolicy:
             walk_end = _walk_endpoint(position, (toward + _HALF_TURN) % AIM_SECTORS + 1, COMBAT_GUARD_STEP)
             action = self._away_from(dx, dy, facing, hazards,
                                      dash=self._phalanx_contains(trap, walk_end))
-            return check_reflex(action, emergency=True, source=origin) or action
+            windup = trap.get("windup") or {}
+            hold = windup.get("ago") if windup.get("name") == _PHALANX_POSE else trap.get("firedAgo")
+            checked = check_reflex(action, emergency=True, source=origin) or action
+            self._note_escape("spear", trap.get("id"), hold)
+            return checked
+        return None
 
+    def _heading_clear(self, obs, position, move, reach, fuses, rams, ranged) -> bool:
+        """Whether a step stays off walls, drawn ram bodies and the other live hazards."""
+        if not move or position is None:
+            return False
+        dx, dy = combat_direction(move - 1)
+        end = (position[0] + dx * reach, position[1] + dy * reach)
+        _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+        if aligned and not grid.terrain_step_clear(
+                planner.transform(position, mirror), planner.transform(end, mirror)):
+            return False
+        if not _beam_step_clear(position, end, walkgraph.trap_zones(obs), fuses):
+            return False
+        for row in rams:
+            centre = unit_position(row[3])
+            if centre is not None and _point_segment_distance(centre, position, end) < min(
+                    math.dist(position, centre), _CHARIOT_CONTACT) - 1e-6:
+                return False
+        return all(zone.clearance(position, end) >= 1 for zone in ranged)
+
+    def _elysium_ballista(self, obs, position, facing, hazards, fuses, targets, chariots, ranged, check_reflex):
+        """Step off a ballista line without walking into a ram, another hazard or a wall.
+
+        Runs only after the Nemean ram dodge has had the decision. Returns None
+        when every off-line heading is blocked, so a walled dodge is not forced.
+        """
+        if position is None:
+            return None
         exposed = []
-        for ident, record in self._archer_flights.items():
-            side = self._archer_side(record, position)
+        for ident, record in self._archer_armed.items():
+            side = self._archer_side(record, position, flight=False)
             if side is not None:
-                exposed.append((abs(side), side, ident, record))
+                exposed.append((abs(side), side, ident, record, False))
+        for ident, record in self._archer_flights.items():
+            side = self._archer_side(record, position, flight=True)
+            if side is not None:
+                exposed.append((abs(side), side, ident, record, True))
         if not exposed:
             return None
-        _gap, side, _ident, record = min(exposed, key=lambda item: item[0])
-        angle, x, y, _until, fire_at = record
+        _gap, side, ident, record, flight = min(exposed, key=lambda item: item[0])
+        angle = record[0]
         _along_v, side_v = _facing_axes(angle)
         direction = side_v if side >= 0 else (-side_v[0], -side_v[1])
         if abs(side) < 1:
             direction = side_v
         sector = aim_sector(math.atan2(-direction[1], direction[0]))
-        order = [(sector + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2)]
-        bolt_near = False
-        if fire_at is not None:
-            along, _side = _axis_offset((x, y), *_facing_axes(angle), position)
-            bolt_near = abs(along - _ARCHER_SPEED * (self._game_now - fire_at)) < 250
-        dash = bolt_near and not self._dash_wait and self._previous_button != DASH
-        if dash:
-            move, clear = self._pick_dash(order, _landing_rows(hazards))
-            button = DASH if clear else IDLE
-            if not clear:
-                move = self._walk_choice([item + 1 for item in order])
+        order = [(sector + turn) % AIM_SECTORS + 1 for turn in (0, 1, -1, 2, -2, 3, -3, 4)]
+        rams = list(chariots)
+        seen = {row[3].get("id") for row in rams}
+        for row in targets:
+            enemy = row[3]
+            if (enemy.get("name") in _CHARIOTS and (enemy.get("windup") or {}).get("name") == _CHARIOT_CUE
+                    and enemy.get("id") not in seen):
+                rams.append(row)
+        stride = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds + 45.0)
+        if flight:
+            along, _off = _axis_offset((record[1], record[2]), *_facing_axes(angle), position)
+            bolt_at = _ARCHER_BARREL + _ARCHER_SPEED * (self._game_now - record[3])
+            dash = abs(along - bolt_at) < 250 and not self._dash_wait and self._previous_button != DASH
+            hold = self._game_now - record[3]
         else:
-            move, button = self._walk_choice([item + 1 for item in order]), IDLE
-        self.reflex_movement = self._emergency_move = True
+            dash = False
+            hold = 0.0
+            for trap in obs.get("traps") or []:
+                if trap.get("id") == ident:
+                    hold = (trap.get("windup") or {}).get("ago") or 0.0
+                    break
+        reach = self.config.dash_distance * _LANDING_FRACTIONS[-1] if dash else stride
         aim = aim_sector(facing)
-        action = move, button, aim
-        return check_reflex(action, emergency=True, source=(x, y)) or action
+        for move in order:
+            if not self._heading_clear(obs, position, move, reach, fuses, rams, ranged):
+                continue
+            button = DASH if dash and self._dash_clear(move - 1, _landing_rows(hazards)) else IDLE
+            if button == IDLE and dash:
+                if not self._heading_clear(obs, position, move, stride, fuses, rams, ranged):
+                    continue
+            action = move, button, aim
+            checked = check_reflex(action, source=(record[1], record[2]))
+            if checked is None:
+                self._note_escape("ballista", ident, hold)
+                return action
+        return None
 
     def _choose(
         self, obs: dict, hero: dict, hud: dict, position: tuple[float, float] | None,
@@ -5578,7 +5686,7 @@ class HeuristicPolicy:
                 blast = _RangedZone(source, radius, y_scale=y_scale)
                 return check_reflex(dodge, emergency=True, source=source, escape_zone=blast) or dodge
 
-        elysium = self._elysium_hazard_escape(obs, position, facing, hazards, targets, check_reflex)
+        elysium = self._elysium_close_escape(obs, position, facing, hazards, targets, check_reflex)
         if elysium is not None:
             return elysium
 
@@ -5592,6 +5700,11 @@ class HeuristicPolicy:
             self._chariot_move = dodge[0]
             self.reflex_movement = self._emergency_move = self._ranged_walk = True
             return dodge
+
+        bolt = self._elysium_ballista(
+            obs, position, facing, hazards, fuses, targets, chariots, ranged, check_reflex)
+        if bolt is not None:
+            return bolt
 
         previous_dodge = self._dodge_cue, self._whirl_cue, self._sidestep
         windup = self._windup_reflex(targets, hazards, facing, position)
