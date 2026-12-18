@@ -595,6 +595,17 @@ _LANDING_CLEARANCE = 120.0
 _LANDING_FRACTIONS = (0.75, 1.0, 1.3)
 _HALF_TURN = AIM_SECTORS // 2
 _QUARTER_TURN = AIM_SECTORS // 4
+# Skull-Crusher touchdown (handoff 150). The drawn FallingCrusherShadow fx
+# (0.5 s, mod FxLifetime) precedes a blast of DamageRadius 380 (Elite 420)
+# with DamageRadiusScaleY 0.6 (Game/Projectiles/EnemyProjectiles.sjson,
+# CrusherUnitTouchdown{,Elite}). Live087-090 B_MiniBoss01: blasts landed
+# 0.60-0.73 s after the cue, hit at an elliptical 403-412 and missed from 420.
+# A north or south escape therefore needs 0.6 of the east or west distance.
+_CRUSHER_SHADOW = "FallingCrusherShadow"
+_TOUCHDOWN_RADIUS, _TOUCHDOWN_ELITE_RADIUS = 380.0, 420.0
+_TOUCHDOWN_Y_SCALE = 0.6
+_TOUCHDOWN_MARGIN = 40.0  # sampling lag before the blast and the hero's body
+_TOUCHDOWN_LANDS = 0.75  # game seconds from cue onset; covers the 0.73 s maximum
 _ASPHODEL_SKIRMISHES = ("B_Combat", "B_MiniBoss")
 _CLOSE_RETREAT_SECONDS = 0.35
 _LAVA_CONTACT_SECONDS = 1.0
@@ -831,6 +842,15 @@ def _target_priority(row: UnitRow) -> int:
     if threat == "wringer" and row[0] > _WRINGER_GRAB_RANGE:
         return 6
     return _KILL_PRIORITY.get(threat, 6)
+
+
+def _is_crusher(enemy: dict) -> bool:
+    return (enemy.get("name") or "").startswith("CrusherUnit")
+
+
+def _touchdown_gap(point, origin) -> float:
+    """Distance in the touchdown blast's ellipse, in its east-west units."""
+    return math.hypot(point[0] - origin[0], (point[1] - origin[1]) / _TOUCHDOWN_Y_SCALE)
 
 
 def _room_visit(obs: dict) -> tuple:
@@ -1655,6 +1675,8 @@ class HeuristicPolicy:
         self._blocked_move: int | None = None
         self._dodge_cue: tuple[tuple, float, int] | None = None
         self._whirl_cue: tuple[tuple, float] | None = None
+        # Skull-Crusher touchdowns seen drawn: id -> (origin, reach, game time it lands, room).
+        self._touchdowns: dict = {}
         self._dash_wait = 0
         self._previous_move = 0
         self._walk_cue: tuple | None = None
@@ -3640,6 +3662,88 @@ class HeuristicPolicy:
                 fallback = checked
         return fallback or (0, IDLE, aim)
 
+    def _touchdown_reflex(self, targets, landing, facing, position):
+        """Leave a Skull-Crusher's landing ellipse until its blast lands.
+
+        The footprint is remembered from the drawn shadow until the blast
+        lands, since the shadow fx ends about 0.15 s before it (handoff 150).
+        North and south leave the ellipse in 0.6 of the east-west distance,
+        so escapes are ranked by how far out of it each landing reaches.
+        """
+        if position is None:
+            self._touchdowns = {}
+            return None
+        rows = {}
+        for row in targets:
+            enemy = row[3]
+            if not _is_crusher(enemy):
+                continue
+            rows[enemy.get("id")] = row
+            windup = enemy.get("windup") or {}
+            if windup.get("name") == _CRUSHER_SHADOW:
+                radius = _TOUCHDOWN_ELITE_RADIUS if "Elite" in enemy["name"] else _TOUCHDOWN_RADIUS
+                lands = self._game_now - (windup.get("ago") or 0.0) + _TOUCHDOWN_LANDS
+                self._touchdowns[enemy.get("id")] = (unit_position(enemy), radius + _TOUCHDOWN_MARGIN,
+                                                     lands, self._frame_room)
+        self._touchdowns = {key: zone for key, zone in self._touchdowns.items()
+                            if key in rows and zone[3] == self._frame_room and self._game_now <= zone[2] + 1e-6}
+        engaged = []
+        for key, (origin, reach, lands, _) in self._touchdowns.items():
+            gap = _touchdown_gap(position, origin)
+            if gap <= reach + 40:
+                engaged.append((gap / reach, key, origin, reach, lands))
+        if not engaged:
+            return None
+        _, key, origin, reach, lands = min(engaged)
+        row = rows[key]
+        enemy = row[3]
+        aim = aim_sector(_bearing(row, facing))
+        self.reflex_movement = True
+        enemy_key = (enemy.get("id"), enemy.get("name"))
+        self._recovery_target = enemy_key
+        cue, age = (*enemy_key, _CRUSHER_SHADOW), self._game_now - (lands - _TOUCHDOWN_LANDS)
+        self._note_stall(cue, position)
+        if _touchdown_gap(position, origin) > reach:
+            return (0, IDLE, aim), row
+        dx, dy = position[0] - origin[0], position[1] - origin[1]
+        away = (aim_sector(math.atan2(-dy, dx)) if math.hypot(dx, dy) > 1
+                else (aim + _HALF_TURN) % AIM_SECTORS)
+
+        def score(sector):
+            ux, uy = combat_direction(sector)
+            stride = self.config.dash_distance
+            gap = _touchdown_gap((position[0] + ux * stride, position[1] + uy * stride), origin)
+            turn = abs((sector - away + _HALF_TURN) % AIM_SECTORS - _HALF_TURN)
+            # Every landing well clear counts the same; then nearest to away.
+            return -round(min(gap, reach + 60)), turn
+
+        # Lava-safe landings first, by the lava pass's own dash test; otherwise
+        # that pass turns a dash onto lava by angle, not by this ellipse.
+        fan = sorted(range(AIM_SECTORS), key=lambda sector: (not self._lava_dash_ok(position, sector + 1),
+                                                             *score(sector)))[:5]
+        move, clear = self._pick_dash(self._untried(fan), landing, self._failed_moves)
+        spent = (self._whirl_cue is not None and cue == self._whirl_cue[0]
+                 and age >= self._whirl_cue[1])
+        if spent:
+            self._whirl_cue = cue, age
+        if spent or not clear or self._dash_wait:
+            walks = ([s + 1 for s in fan if self._dash_clear(s, landing)]
+                     + [s + 1 for s in fan if not self._dash_clear(s, landing)])
+            return (self._walk_choice(walks), IDLE, aim), row
+        self._whirl_cue = cue, age
+        return (move, DASH, aim), row
+
+    def _lava_dash_ok(self, position, move) -> bool:
+        """The dash test _guard_lava applies before it turns a dash."""
+        view = self._lava_view
+        if view is None or view.intervals(position, position):
+            return True
+        distance = self.config.dash_distance
+        near, far = view.landing_span(position, move, distance)
+        end = view.end(position, move, distance * planner.LAVA_DASH_FRACTIONS[-1])
+        return ((not view.intervals(position, end) and view.landing_clear(near, far))
+                or view.dash_clear(position, move, distance))
+
     def _windup_reflex(
         self, targets: list[UnitRow], hazards: list[UnitRow], facing: float,
         position: tuple[float, float] | None,
@@ -3668,9 +3772,15 @@ class HeuristicPolicy:
                 self._beam_left = _BEAM_VOLLEY_DECISIONS
                 self._beam_from = (enemy.get("id"), enemy.get("name"))
                 break
+        touchdown = self._touchdown_reflex(targets, landing, facing, position)
+        if touchdown is not None:
+            return touchdown
         for row in targets:
             distance, _, _, enemy = row
             windup = enemy.get("windup") or {}
+            if (position is not None and windup.get("name") == _CRUSHER_SHADOW
+                    and _is_crusher(enemy)):
+                continue  # outside its landing ellipse: _touchdown_reflex let it go
             name = windup.get("name")
             if name == _LOB_CHARGE and enemy.get("name") in _BOMBERS and distance <= _LOB_APPROACH_RANGE:
                 continue  # Close or swing during the charge and save the dash for the visible release.
@@ -5199,6 +5309,9 @@ class HeuristicPolicy:
     def _windup_escape_zone(self, row, facing, *, reach=None, clearance=None):
         """Geometry of the particular visible cue that triggered the reflex."""
         enemy = row[3]
+        touchdown = self._touchdowns.get(enemy.get("id")) if _is_crusher(enemy) else None
+        if touchdown is not None:
+            return _RangedZone(touchdown[0], touchdown[1], y_scale=_TOUCHDOWN_Y_SCALE)
         name = enemy["windup"]["name"]
         origin = unit_position(enemy)
         radius = _WHIRL_RADIUS.get(name)
