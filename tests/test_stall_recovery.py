@@ -1,0 +1,261 @@
+"""Batch recovery uses only verified menu input and a fresh House frame."""
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from agent.input import InputStopped
+from agent.macro import driver
+from agent.learn import live
+from scripts import quit_game, run_agent, run_baseline, stall_recovery
+from test_macro_stall_guards import ScriptedBridge, batch, rig  # Shared pytest fixtures.
+
+HOUSE = {"screen": "InGameUI", "house": {"map": "RoomPreRun", "exits": [
+    {"kind": "run", "x": 20, "y": 20},
+]}, "room": {"name": "RoomPreRun", "house": True}, "hud": True, "hero": {"x": 1, "y": 1}}
+ESCAPE = {"screen": "InGameUI", "inRun": True, "hero": {"x": 1, "y": 1},
+          "room": {"name": "C_Combat05", "depth": 29}}
+
+
+@pytest.mark.parametrize(("case", "expected_recoveries", "expected_stalls"), [
+    ("continue", 1, 1), ("cap", 3, 4), ("failure", 1, 1), ("house", 0, 1), ("stop", 0, 0),
+])
+def test_batch_stall(batch, monkeypatch, case, expected_recoveries, expected_stalls):
+    state = {**HOUSE, "house": {"map": "RoomPreRun"}} if case == "house" else ESCAPE
+    recovered, started = [], []
+    batch.args.runs = 10
+    batch.args.max_minutes = 2
+    monkeypatch.setattr(run_agent, "ROOM_STALL_S", 0.5)
+    monkeypatch.setattr(run_agent.HouseVisits, "pending", lambda *a: False)
+    monkeypatch.setattr(driver.Macro, "walk_with_detours", lambda *a, **k: None)
+
+    def interact(_):
+        nonlocal state
+        started.append(True)
+        state = ESCAPE
+
+    def recover(_, bridge, wid, room, slot):
+        nonlocal state
+        recovered.append(room)
+        assert slot == 2
+        if case == "failure":
+            return "timed out waiting for the House"
+        state = HOUSE
+        return None
+
+    def game_running():
+        if case == "stop" and batch.clock.now >= 0.7:
+            batch.stop.touch()
+        return [] if case == "continue" and started else [1]
+
+    monkeypatch.setattr(driver.Macro, "interact", interact)
+    monkeypatch.setattr(run_agent, "return_to_house", recover)
+    monkeypatch.setattr(run_agent, "running_game_pids", game_running)
+    bridge = ScriptedBridge(batch.clock, lambda: state)
+    if case == "stop":
+        with pytest.raises(InputStopped, match="Stop file"):
+            batch.run(bridge)
+    else:
+        assert batch.run(bridge) == 0
+    assert recovered == [("C_Combat05", 29)] * expected_recoveries
+    assert len(started) == (expected_recoveries if case in ("continue", "cap") else 0)
+    stalls = [fields for name, fields in batch.logs if name == "stalls" and fields["event"] == "stall"]
+    assert len(stalls) == expected_stalls
+    outcomes = [fields["outcome"] for name, fields in batch.logs
+                if name == "stalls" and fields["event"] == "stall_recovery"]
+    assert outcomes == {"continue": ["returned_to_house"], "cap": ["returned_to_house"] * 3,
+                        "failure": ["failed"], "house": [], "stop": []}[case]
+    if stalls:
+        expected_room = HOUSE["room"] if case == "house" else ESCAPE["room"]
+        assert stalls[0]["event"] == "stall"
+        assert stalls[0]["place"][:2] == (expected_room["name"], expected_room.get("depth"))
+        assert stalls[0]["seconds"] > 0.5
+
+
+# Slot screen as Vision read runtime/live089_slots.png (Profile 1 in Tartarus).
+SLOTS = [("CHOOSE A SAVE SLOT TO BEGIN", .501, .239), ("LOCATION:", .253, .367), ("TARTARUS", .254, .389),
+         ("LOCATION:", .408, .367), ("THe HOUSE of HADES", .44, .389),
+         ("(EMPTY SAVE SLOT)", .594, .368), ("(EMPTY SAVE SLOT)", .75, .368)]
+MENUS = [
+    [("PAUSED", .5, .31), ("CONTINUE", .5, .38), ("GIVE UP", .5, .595)],
+    [("GIVE UP & RETURN TO MAIN MENU", .5, .31), ("OK", .38, .52)],
+    [("HADES", .26, .25), ("PLAY", .09, .48), ("OPTIONS", .11, .55), ("QUIT", .09, .64)],
+    SLOTS,
+]
+
+
+@pytest.fixture
+def saves(tmp_path, monkeypatch):
+    """A fake save folder: Profile 2 active and an untouched Profile 1."""
+    (tmp_path / "activeProfile").write_bytes(b"SGB1\x08\x00\x00\x00Profile2")
+    (tmp_path / "Profile1.sav").write_bytes(b"profile one")
+    (tmp_path / "Profile1.sjson").write_bytes(b"{}")
+    monkeypatch.setattr(run_baseline, "SAVE_DIR", tmp_path)
+    return tmp_path
+
+
+class MenuGame:
+    """The screens recovery passes through, driven by Escape and clicks."""
+    BUTTONS = {"pause": ((.5, .595), "confirm"), "confirm": ((.38, .52), "title"),
+               "title": ((.09, .48), "slot"), "slot": ((.44, .389), "house")}
+    BACK = {"pause": "run", "confirm": "pause", "slot": "title"}
+
+    def __init__(self, unreadable=None, rows=None):
+        self.screen, self.unreadable = "run", unreadable
+        self.rows = {screen: MENUS[i] for i, screen in enumerate(self.BUTTONS)} | (rows or {})
+        self.aim, self.clicks, self.escapes = None, [], []
+
+    def apply(self, action):
+        self.aim = action.aim
+
+    def tap(self, button, **kwargs):
+        if button == "escape":
+            self.escapes.append(self.screen)
+            self.screen = "pause" if self.screen == "run" else self.BACK.get(self.screen, self.screen)
+        elif button == "attack":
+            self.clicks.append(self.aim)
+            target, after = self.BUTTONS.get(self.screen, (None, None))
+            if self.aim == target:
+                self.screen = after
+
+    def scan(self, *args):
+        if self.screen == self.unreadable or self.screen not in self.BUTTONS:
+            return []
+        return self.rows[self.screen]
+
+    def observation(self):
+        # The bridge is silent while a menu is open.
+        return {"run": ESCAPE, "house": HOUSE}.get(self.screen)
+
+
+@pytest.mark.parametrize("case", ["success", "no_pause", "no_confirm", "no_ok", "no_title", "no_house", "stop",
+                                  "profile1_written", "profile1_active", "bad_scan"])
+def test_menu_recovery(rig, monkeypatch, saves, case):
+    rows = {"no_ok": {"confirm": MENUS[1][:1]},
+            "no_house": {"slot": [row for row in SLOTS if "HOUSE" not in row[0]]}}.get(case)
+    game = MenuGame(unreadable={"no_pause": "pause", "no_confirm": "confirm", "no_title": "title"}.get(case),
+                    rows=rows)
+    controller = SimpleNamespace(apply=game.apply, tap=game.tap, check_stop=rig.controller.check_stop,
+                                 ensure_safe=rig.controller.check_stop)
+
+    def observation():
+        if game.screen == "house":
+            if case == "stop":  # STOP while the save is still loading.
+                rig.stop.touch()
+                return None
+            if case == "profile1_written":
+                os.utime(saves / "Profile1.sav", ns=(1, 1))
+            elif case == "profile1_active":
+                (saves / "activeProfile").write_bytes(b"SGB1\x08\x00\x00\x00Profile1")
+        return game.observation()
+
+    def scan(*args):
+        if case == "bad_scan" and not getattr(scan, "failed", False):
+            scan.failed = True
+            raise ValueError("Expecting value: line 1 column 1 (char 0)")
+        return game.scan()
+
+    monkeypatch.setattr(stall_recovery, "_window_text", scan)
+    monkeypatch.setattr(stall_recovery.importlib.util, "find_spec", lambda _: True)
+    monkeypatch.setattr(stall_recovery, "time", rig.clock)
+    monkeypatch.setattr(quit_game, "time", rig.clock)
+    monkeypatch.setattr(quit_game.next_frame, "__defaults__", (rig.clock.time, rig.clock.sleep, .3))
+    bridge = ScriptedBridge(rig.clock, observation)
+    room = ("C_Combat05", 29)
+    if case == "stop":
+        with pytest.raises(InputStopped, match="Stop file"):
+            stall_recovery.return_to_house(controller, bridge, 1, room, 2)
+        return
+    error = stall_recovery.return_to_house(controller, bridge, 1, room, 2)
+    expected, clicks, escapes, screen = {
+        "success": (None, 4, ["run"], "house"),
+        "bad_scan": (None, 4, ["run"], "house"),
+        "no_pause": ("Give Up was not visible in the pause menu; could not reach a quit-ready screen",
+                     0, ["run"], "pause"),
+        # An unreadable screen gets no Escape: it could be a loading save.
+        "no_confirm": ("Give Up confirmation was not visible; could not reach a quit-ready screen",
+                       1, ["run"], "confirm"),
+        "no_ok": ("Give Up confirmation was not visible; closed the menus and resumed the run",
+                  1, ["run", "confirm", "pause"], "run"),
+        "no_title": ("Play was not visible on the title screen; could not reach a quit-ready screen",
+                     2, ["run"], "title"),
+        "no_house": ("training slot 2 did not visibly show the House; left at the title screen (finish with "
+                     "quit_game --from-menu)", 3, ["run", "slot"], "title"),
+        "profile1_written": ("PROFILE 1 FILES CHANGED", 4, ["run"], "house"),
+        "profile1_active": ("could not verify that training slot 2 is the loaded save", 4, ["run"], "house"),
+    }[case]
+    assert (error is None) if expected is None else error.startswith(expected), error
+    assert game.clicks == [(.5, .595), (.38, .52), (.09, .48), (.44, .389)][:clicks]
+    # Escape opens the pause menu, then backs out only from a recognised menu.
+    assert game.escapes == escapes
+    assert game.screen == screen
+
+
+def test_recovery_refuses_before_escape_without_the_training_profile(rig, saves):
+    (saves / "activeProfile").write_bytes(b"SGB1\x08\x00\x00\x00Profile1")
+    taps = []
+    controller = SimpleNamespace(tap=taps.append, check_stop=rig.controller.check_stop)
+    error = stall_recovery.return_to_house(controller, None, 1, ("C_Combat05", 29), 2)
+    assert error.startswith("could not verify the active training profile before Give Up")
+    assert taps == []
+
+
+def _without(rows, *dropped):
+    return [row for row in rows if row not in dropped]
+
+
+@pytest.mark.parametrize(("rows", "slot"), [
+    (SLOTS, 1), (SLOTS, 3), (SLOTS, 4),
+    # Review of b36bde7: a label read left of Profile 1 plus a missed card
+    # gave four boxes, so counting from the left picked Profile 1 in the House.
+    ([*_without(SLOTS, ("TARTARUS", .254, .389), ("(EMPTY SAVE SLOT)", .75, .368)),
+      ("THE HOUSE OF HADES", .285, .389), ("LOCATION:", .10, .367)], 2),
+    (_without([*SLOTS, ("LOCATION:", .10, .367)], ("(EMPTY SAVE SLOT)", .75, .368)), 2),
+    ([*SLOTS, ("LOCATION:", .10, .367)], 2),  # Inserted label, all cards present.
+    ([*SLOTS, ("LOCATION:", .41, .368)], 2),  # Duplicated label.
+    (_without([*SLOTS, ("LOCATION:", .41, .368)], ("(EMPTY SAVE SLOT)", .75, .368)), 2),
+    (_without(SLOTS, ("(EMPTY SAVE SLOT)", .594, .368)), 2),  # Missing card.
+    (_without(SLOTS, ("LOCATION:", .253, .367)), 2),  # Missing Profile 1 card.
+    ([*_without(SLOTS, ("THe HOUSE of HADES", .44, .389)), ("TARTARUS", .41, .389)], 2),  # Tartarus card.
+    ([*SLOTS, ("TARTARUS", .43, .389)], 2),  # Two readings under the card.
+    ([(text, x + .03, y) for text, x, y in SLOTS], 2),  # Cards shifted, e.g. another window size.
+    ([*SLOTS, ("LOCATION:", .33, .367)], 2),  # Label between two cards.
+])
+def test_slot_picker_refuses_unclear_cards(rows, slot):
+    assert stall_recovery.menu_target(rows, "slot", slot) is None
+
+
+def test_slot_picker_selects_the_training_card_by_position():
+    assert stall_recovery.menu_target(SLOTS, "slot", 2) == (.44, .389)
+    house_in_three = [*_without(SLOTS, ("(EMPTY SAVE SLOT)", .594, .368)),
+                      ("LOCATION:", .564, .367), ("THE HOUSE OF HADES", .596, .389)]
+    assert stall_recovery.menu_target(house_in_three, "slot", 3) == (.596, .389)
+    assert stall_recovery.menu_target(house_in_three, "slot", 2) == (.44, .389)
+
+
+def test_slot_picker_reads_the_archived_slot_screen():
+    """Vision on a real capture (main checkout runtime), when it is available."""
+    image = Path(os.environ.get("HADES_TEST_RUNTIME", Path(__file__).resolve().parents[1] / "runtime")) / "live089_slots.png"
+    pytest.importorskip("Vision")
+    if not image.exists():
+        pytest.skip("archived slot screen not available")
+    rows = stall_recovery._read_text(image)
+    target = stall_recovery.menu_target(rows, "slot", 2)
+    assert target is not None and abs(target[0] - .44) < .01
+    assert all(stall_recovery.menu_target(rows, "slot", slot) is None for slot in (1, 3, 4))
+
+
+def test_live_training_passes_its_slot_to_stall_recovery(monkeypatch, tmp_path):
+    argv = []
+    monkeypatch.setattr(live, "running_game_pids", lambda: [1])
+    monkeypatch.setattr(live, "require_training_slot", lambda slot: None)
+    monkeypatch.setattr(live, "ROOT", tmp_path)
+    monkeypatch.setattr(live, "SAVE_DIR", tmp_path / "saves")
+    (tmp_path / "saves").mkdir()
+    monkeypatch.setattr(live.run_agent, "main", lambda args, **kwargs: argv.extend(args) or 0)
+    args = SimpleNamespace(slot=3, episodes=1, runs=1, speed=1.0, max_minutes=1.0, seed=1, resume_idle_s=1.0,
+                           max_pause_minutes=1.0, name="t", whiff_penalty=0.0, trap_penalty=0.0, dash_penalty=0.0,
+                           revive_penalty=0.0, last_revive_penalty=0.0)
+    assert live.run_live(args, extra_meta={}) == 0
+    assert argv[argv.index("--save-slot") + 1] == "3"

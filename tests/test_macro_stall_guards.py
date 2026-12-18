@@ -114,7 +114,7 @@ def batch(rig, monkeypatch, tmp_path):
     logs, visits, walking = [], [], {}
     monkeypatch.setattr(run_agent, "_run_log", lambda rec, name, **fields: logs.append((name, fields)))
     rec = SimpleNamespace(dir=tmp_path, start_capture=lambda: None, poll=lambda: None, cut_clip=lambda: None,
-                          start_visit=visits.append)
+                          start_visit=visits.append, end_visit=lambda: None)
     rig.run = lambda bridge: run_agent._loop(rig.args, bridge, rec, None, None, None, walking)
     rig.logs = logs
     rig.visits = visits

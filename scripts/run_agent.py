@@ -39,6 +39,7 @@ from agent.macro.house_route import HouseVisits, gift_done, mirror_done, rack_do
 from agent.macro.mirror import spend_darkness
 from agent.policy import HeuristicConfig, HeuristicPolicy, UnstickConfig, UnstickPolicy
 from agent.runs import ClipError, RunRecorder
+from scripts.stall_recovery import return_to_house
 
 
 HOUSE_ROUTE = {"DeathArea": "DeathAreaBedroom", "DeathAreaBedroom": "RoomPreRun", "RoomPreRun": "run"}
@@ -93,6 +94,7 @@ class EpisodeMetrics:
                 "kills": self.kills, "game_seconds": round((self.frame - self.f0) * 0.05, 2)}
 
 
+MAX_STALL_GIVE_UPS = 3
 MAX_DOOR_FAILURES = 6  # per room, before the run stops itself
 MAX_STORY_APPROACHES = 12  # character approaches per locked story or fought room before the run stops itself
 DOOR_IDLE_RETRY_S = 2.0  # fresh, stationary room observations after a door press
@@ -102,7 +104,7 @@ DOOR_REFUSAL_STOP_S = MAX_DOOR_FAILURES * DOOR_PRESS_WAIT_S  # preserve the old 
 DOOR_LOAD_WAIT_S = 60.0  # once a LoadScreen shows, wait this long for the next room before carrying on
 CLIP_FAILED = 4  # exit status: a run that requires clips (evaluation, PPO) has an episode without a good one
 INPUT_LOST = 5  # exit status: combat input stayed unanswered after re-sync and refocus; the game is left open
-# Out of combat, no room may hold the run longer than this (live 2026-11-27:
+# Out of combat, a room stalls after this long without progress (live 2026-11-27:
 # 13 minutes walking for one unreachable pickup in A_Combat08A).
 ROOM_STALL_S = 240.0
 # One door walk may use this much of that window, so a room whose door walk
@@ -222,6 +224,8 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
     p = argparse.ArgumentParser()
     p.add_argument("--rooms", type=int, default=3, help="stop after this many rooms left")
     p.add_argument("--runs", type=int, default=0, help="new runs to start from the House")
+    p.add_argument("--save-slot", type=int, choices=(2, 3, 4), default=2,
+                   help="training save slot already in use, reloaded after stall recovery (default: 2)")
     p.add_argument("--speed", type=float, default=1.0)
     p.add_argument("--max-minutes", type=float, default=10.0)
     add_pause_arguments(p)
@@ -578,6 +582,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
     time.sleep(0.3)
     rooms_left = 0
     runs_started = 0
+    stall_give_ups = 0
     visits = HouseVisits()  # once-per-visit gift, Mirror and rack actions (review 016)
     known_keepsakes = None  # from the last rack survey; gifting waits for one (task 013)
     hud_hidden_since = None  # when the House HUD was first seen hidden
@@ -592,7 +597,10 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         env = macro = None
 
         def refocus(check_stop=None):
-            return _refocus(backend, env, macro, check_stop)
+            nonlocal wid
+            result = _refocus(backend, env, macro, check_stop)
+            wid = result["window"]
+            return result
 
         watchdog = CombatInputWatchdog(c, refocus, log_input)
         if walking is None:
@@ -717,10 +725,33 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                          sum(1 for d in o.get("doors") or () if d.get("lit")))
                 if place != stall_place or room.get("combat"):
                     stall_place, stall_since = place, time.monotonic()
-                elif time.monotonic() - stall_since > ROOM_STALL_S:
-                    print("stuck in", place, "for", int(time.monotonic() - stall_since), "s out of combat; stopping",
-                          flush=True)
-                    break
+                elif (stall_seconds := time.monotonic() - stall_since) > ROOM_STALL_S:
+                    _run_log(rec, "stalls", event="stall", room=room.get("name"),
+                             depth=room.get("depth"), place=place, seconds=stall_seconds)
+                    print("stuck in", place, "for", int(stall_seconds), "s out of combat", flush=True)
+                    if (room.get("house") or o.get("house") or not o.get("inRun")
+                            or stall_give_ups >= MAX_STALL_GIVE_UPS):
+                        print("stopping after room stall", flush=True)
+                        break
+                    c.ensure_safe()
+                    c.release_all()
+                    stall_give_ups += 1
+                    try:
+                        error = return_to_house(c, bridge, wid, visit_room, getattr(a, "save_slot", 2))
+                    except (InputOverride, OSError, ValueError) as exc:  # ValueError: a malformed menu scan
+                        error = str(exc)
+                    except InputStopped as exc:
+                        _run_log(rec, "stalls", event="stall_recovery", room=room.get("name"), depth=room.get("depth"),
+                                 outcome="stopped", error=str(exc))
+                        raise
+                    _run_log(rec, "stalls", event="stall_recovery", room=room.get("name"), depth=room.get("depth"),
+                             outcome="failed" if error else "returned_to_house", error=error)
+                    if error:
+                        print(f"stall recovery stopped: {error}", flush=True)
+                        break
+                    print("gave up the stalled escape and returned to the House", flush=True)
+                    stall_place, stall_since = None, time.monotonic()
+                    continue
                 house = o.get("house") or {}
                 visits.observe(house.get("map") if room.get("house") else None)
                 if room.get("house"):

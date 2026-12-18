@@ -120,6 +120,9 @@ class FakeController:
     def __exit__(self, *exc):
         return False
 
+    def check_stop(self):
+        pass
+
     def apply(self, action):
         self.log.append(("aim", tuple(action.aim)))
 
@@ -127,7 +130,7 @@ class FakeController:
         self.log.append(("tap", button))
 
 
-def _run_main(monkeypatch, script, argv=()):
+def _run_main(monkeypatch, script, argv=(), profile1=False):
     """Run main() against a scripted bridge on a fake clock; return the input log."""
     clock, log = Clock(), []
     bridge = Bridge(clock, script)
@@ -137,9 +140,11 @@ def _run_main(monkeypatch, script, argv=()):
         monkeypatch.setattr(f, "__defaults__", tuple(
             clock.now if d is _REAL_TIME else clock.sleep if d is _REAL_SLEEP else d
             for d in f.__defaults__))
+    monkeypatch.setattr(qg.time, "monotonic", clock.now)
     monkeypatch.setattr(qg.time, "time", clock.now)
     monkeypatch.setattr(qg.time, "sleep", clock.sleep)
     monkeypatch.setattr(qg, "running_game_pids", lambda: [1])
+    monkeypatch.setattr(qg, "loaded_profile1", lambda: profile1)
     monkeypatch.setattr(qg, "focus_game", lambda: (1, None))
     monkeypatch.setattr(qg, "QuartzBackend", lambda wid: None)
     monkeypatch.setattr(qg, "Controller", lambda backend: FakeController(log))
@@ -224,3 +229,23 @@ def test_main_stops_if_the_state_changes_as_escape_lands(monkeypatch):
     rc, log, _ = _run_main(monkeypatch, script)
     assert rc == 1
     assert log == [("tap", "escape")]
+
+
+def test_profile1_loaded_is_never_quit_through_the_menus(monkeypatch):
+    # Quit saves the loaded profile; with Profile 1 active nothing is sent (review of 142).
+    def script(t):
+        f = int(t * 20)
+        return (HOUSE, f / 20, f)
+
+    rc, log, _ = _run_main(monkeypatch, script, profile1=True)
+    assert rc == 1
+    assert log == []
+
+
+def test_loaded_profile1_reads_the_active_profile(tmp_path):
+    path = tmp_path / "activeProfile"
+    path.write_bytes(b"SGB1\x08\x00\x00\x00Profile1")
+    assert qg.loaded_profile1(path)
+    path.write_bytes(b"SGB1\x08\x00\x00\x00Profile2")
+    assert not qg.loaded_profile1(path)
+    assert not qg.loaded_profile1(tmp_path / "missing")
