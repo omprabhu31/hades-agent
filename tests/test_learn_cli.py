@@ -81,7 +81,7 @@ def macro_fakes(monkeypatch, tmp_path):
             pass
 
     class Env:
-        def __init__(self, bridge, _controller, *, window_size, config, input_watchdog, check_observations):
+        def __init__(self, bridge, _controller, *, window_size, config, input_watchdog, check_observations, advance_boss_dialogue=None):
             self.bridge = bridge
             self.obs = np.zeros(OBSERVATION_SIZE, dtype=np.float32)
 
