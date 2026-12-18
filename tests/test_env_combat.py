@@ -1404,3 +1404,64 @@ def test_policy_view_delivers_visible_magma_from_skipped_bridge_frames(tmp_path)
     old_run = BridgeMessage("obs", 3, {"obs": rows[2]["d"]["obs"]}, -1)
     view = combat._policy_view(snapshot(rows[4]), snapshot(rows[1]), magma_observations=[old_run])
     assert view["magmaLandings"] == [latest]
+
+
+@pytest.mark.parametrize("same_pose", [True, False])
+def test_bank_precheck_reuses_rest_only_at_an_unchanged_live_pose(harness, same_pose):
+    bridge, controller, clock = harness
+
+    def publish(frame, x):
+        obs = scene(name="B_Combat07", enemies=[{"id": 1, "x": 425, "y": 50}])
+        obs["hero"].update(x=x, y=12.5)
+        bridge.publish(frame, obs)
+        bridge.latest_obs.t = clock.time()
+
+    publish(1, 10)
+    env = HadesCombatEnv(bridge, controller, config=CombatConfig(game_speed=1.0))
+    env.reset()
+    rest = env._latest_snapshot()
+    env._bank_release = (clock.now - 0.15, rest.message)
+    env._bank_rest = rest
+    x = 10 if same_pose else 35
+    publish(5, x)
+    clock.after(0.05, lambda: publish(6, x))
+    result = env._await_bank_pose(rest)
+    assert result.frame == (5 if same_pose else 6)
+
+
+def test_a_bank_pulse_after_a_timed_walk_counts_the_settling_from_the_walk(harness, monkeypatch):
+    from agent.macro import planner
+    from test_asphodel_crossings import island_grid
+
+    bridge, controller, clock = harness
+    grid = island_grid()
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+
+    def publish():
+        frame = bridge.latest_obs.frame + 1 if bridge.latest_obs else 1
+        obs = scene(name="B_Test", enemies=[{"id": 1, "x": 425, "y": 12.5}])
+        obs["hero"].update(x=-150, y=12.5)
+        obs["doors"] = [{"id": 10, "x": 425, "y": 12.5}]
+        bridge.publish(frame, obs)
+        bridge.latest_obs.t = clock.time()
+
+    publish()
+    env = HadesCombatEnv(bridge, controller, config=CombatConfig(game_speed=1.0))
+    env.reset()
+    pressed, released = [], []
+    controller.on_apply = lambda: pressed.append(clock.now)
+
+    def release():
+        released.append(clock.now)
+        for delay in (0.05, 0.10, 0.15, 0.20, 0.25, 0.30):
+            clock.after(delay, publish)
+
+    monkeypatch.setattr(controller, "release_all", release)
+    env.approach_pulse = env.navigation_paused = True
+    env.step(np.array([1, 0, 0]))
+    assert len(pressed) == len(released) == 1
+    env.short_bank_pulse = True
+    env.step(np.array([1, 0, 0]))
+    # No second release before the tap: the hero has been stopping since the first.
+    assert len(pressed) == 2 and released[1] > pressed[1]
+    assert combat.SETTLE_LATENCY <= pressed[1] - released[0] <= 0.25
