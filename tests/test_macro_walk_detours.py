@@ -3292,3 +3292,145 @@ def test_runner_stays_on_pickups_after_an_unconfirmed_press(monkeypatch, tmp_pat
                  macro={"collect_pickups": collect_pickups, "take_door": take_door,
                         "last_pass_pressed": lambda: last[0]})
     assert events[:2] == ["collect", "collect"]
+
+
+def _thanatos_room(combat=False):
+    # Live087, C_Combat05 (depth 29): after Thanatos's kill contest the exits
+    # stay locked and the doors unlit until the hero talks to him; the mod
+    # lists him only as an npcs row (position and drawn prompt).
+    scene = _door_scene("C_Combat05", 29, combat=combat, lit=False)
+    scene["room"]["exitsUnlocked"] = False
+    scene["doors"] = [{"lit": False, "x": 7570.5, "y": 8601.1}, {"lit": False, "x": 6945.7, "y": 8915.2}]
+    scene["npcs"] = [{"id": 1000001, "x": 8227.9, "y": 8780.5, "usePrompt": False}]
+    return scene
+
+
+def test_a_character_left_after_the_fight_is_talked_to(monkeypatch, tmp_path):
+    talks, fights = [], []
+    frames = [(1, _thanatos_room(combat=True))] + [(2 + i, _thanatos_room()) for i in range(4)]
+    _, printed = _run_loop_on(monkeypatch, tmp_path, frames, rec=_fight_rec(tmp_path, fights), env=_FightEnv(),
+                              episode_fn=_fight,
+                              macro={"talk_to": lambda *a, **k: talks.append(a[:3]) or False,
+                                     "hero_xy": lambda: (7994.5, 9231.3)})
+    assert fights == ["fight"], printed
+    assert talks and talks[0] == (1000001, 8227.9, 8780.5), printed
+    assert "locked room: approaching character 1000001" in printed
+
+
+def test_a_fought_room_stops_approaching_at_the_cap(monkeypatch, tmp_path):
+    import scripts.run_agent as ra
+    talks = []
+    frames = [(1, _thanatos_room(combat=True))] + [(2 + i, _thanatos_room())
+                                                   for i in range(ra.MAX_STORY_APPROACHES + 10)]
+    _, printed = _run_loop_on(monkeypatch, tmp_path, frames, rec=_fight_rec(tmp_path, []), env=_FightEnv(),
+                              episode_fn=_fight,
+                              macro={"talk_to": lambda *a, **k: talks.append(a[0]) or True,
+                                     "hero_xy": lambda: (0.0, 0.0)})
+    assert len(talks) == ra.MAX_STORY_APPROACHES
+    assert any("locked room: exit still locked" in line and "room watchdog" in line for line in printed), printed
+
+
+@pytest.mark.parametrize("name", ["C_Combat05", "A_Shop01"])
+def test_a_character_in_an_unfought_room_is_not_approached(monkeypatch, tmp_path, name):
+    # Before Thanatos's contest starts (his intro, exits locked, no fight
+    # yet) and in Charon's shop, walking to the character is not the way on.
+    talks = []
+    scene = _thanatos_room()
+    scene["room"]["name"] = name
+    _, printed = _run_loop_on(monkeypatch, tmp_path, [(i, scene) for i in range(6)],
+                              macro={"talk_to": lambda *a, **k: talks.append(a[0]) or False,
+                                     "hero_xy": lambda: (0.0, 0.0)})
+    assert talks == [], printed
+
+
+def test_talk_to_rebuilds_its_ring_when_the_character_moves(monkeypatch):
+    # Codex review of a8c75b5: after a 900-unit teleport the retries walked
+    # the old ring, every point >= 835 units from him.
+    import math
+    from agent.macro.driver import TALK_RING
+    macro, pos, screens, walks = _talk_fixture(monkeypatch, lambda p: False)
+    assert not macro.talk_to(370001, 0.0, 0.0, timeout=12)
+    walks.clear()
+    assert not macro.talk_to(370001, 900.0, 0.0, timeout=12)
+    assert walks and all(math.dist(w, (900, 0)) <= TALK_RING + 1 for w in walks), walks
+
+
+def test_talk_to_keeps_its_ring_for_a_small_shift(monkeypatch):
+    # A character fidgeting in place keeps his ring cursor (review of beb7cce).
+    import math
+    macro, pos, screens, walks = _talk_fixture(monkeypatch, lambda p: False)
+    clock = [0.0]
+    from agent.macro import driver
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    real_walk = macro.walk_to
+
+    def walk(x, y, **k):
+        clock[0] += 2.0
+        return real_walk(x, y, **k)
+
+    macro.walk_to = walk
+    macro.talk_to(370001, 0.0, 0.0, timeout=5)
+    first = [w for w in walks if math.dist(w, (0, 0)) > 1]
+    walks.clear()
+    macro.talk_to(370001, 30.0, 0.0, timeout=5)
+    ring = [w for w in walks if math.dist(w, (0, 0)) > 1]
+    assert ring and ring[0] not in first  # resumed at the next point of the same ring
+    assert (0, 0) not in walks  # no fresh straight approach
+
+
+@pytest.mark.parametrize("event", ["pickup", "unlocked"])
+def test_talk_to_hands_back_when_a_reward_appears_or_the_exits_unlock(monkeypatch, event):
+    # Codex review of a8c75b5: Thanatos's reward can spawn, or the exits
+    # unlock, while the hero walks to him; the run loop must take over.
+    macro, pos, screens, walks = _talk_fixture(monkeypatch, lambda p: False)
+    base = macro.obs
+    stops = []
+
+    def obs():
+        frame = base()
+        if walks:
+            if event == "pickup":
+                frame["pickups"] = [{"id": 5, "x": 10.0, "y": 0.0, "kind": "consumable"}]
+            else:
+                frame["room"]["exitsUnlocked"] = True
+        else:
+            frame["room"]["exitsUnlocked"] = False
+        return frame
+
+    real_walk = macro.walk_to
+
+    def walk(x, y, radius=None, timeout=None, until=None):
+        result = real_walk(x, y, radius=radius, timeout=timeout, until=until)
+        stops.append(until is not None and until(macro.obs()))
+        return result
+
+    macro.obs = obs
+    macro.walk_to = walk
+    assert not macro.talk_to(370001, 0.0, 0.0, timeout=12)
+    assert len(walks) == 1 and stops == [True], walks
+
+
+def test_a_fought_room_at_the_approach_cap_waits_for_the_room_watchdog(monkeypatch, tmp_path):
+    # Lead review of a8c75b5 (task 142): the cap no longer ends the batch in a
+    # fought room; the watchdog decides (give up the run and continue).
+    import scripts.run_agent as ra
+    clock = [0.0]
+    monkeypatch.setattr(ra.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(ra, "ROOM_STALL_S", 20.0)  # inside the helper's 1-minute run budget
+    talks = []
+
+    class Frames(list):
+        def __getitem__(self, i):
+            clock[0] += 0.5
+            return super().__getitem__(i)
+
+    frames = Frames([(1, _thanatos_room(combat=True))] + [(2, _thanatos_room()) for _ in range(60)])
+    _, printed = _run_loop_on(monkeypatch, tmp_path, frames, rec=_fight_rec(tmp_path, []), env=_FightEnv(),
+                              episode_fn=_fight,
+                              macro={"talk_to": lambda *a, **k: talks.append(a[0]) or False,
+                                     "hero_xy": lambda: (0.0, 0.0)})
+    assert len(talks) == ra.MAX_STORY_APPROACHES
+    waiting = [line for line in printed if "waiting for the room watchdog" in line]
+    assert len(waiting) == 1, printed
+    assert not any("approaches; stopping" in line for line in printed), printed
+    assert any(line.startswith("stuck in") for line in printed), printed

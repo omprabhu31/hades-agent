@@ -108,6 +108,9 @@ DOOR_WALK_RADIUS = 120
 TALK_RADIUS = 60  # talk_to closes to this (live032: no prompt at 118, prompt at 55)
 TALK_RING = 65  # then tries points this far round the character
 TALK_POINTS = 6
+# A character that moved this far since his ring was built gets a new one
+# (Codex review of a8c75b5: Thanatos walks or teleports after his contest).
+TALK_RING_MOVED = 100.0
 TALK_ESCAPE_DISTANCE = 120.0  # step far enough to replan beyond the contact point
 TALK_ESCAPE_RADIUS = 20.0
 TALK_STALL_DISTANCE = 10.0
@@ -1015,6 +1018,9 @@ class Macro:
         only while his prompt shows, and only a dialogue counts (review: a
         press beside Bouldy or a well opened the wrong screen)."""
         deadline = time.monotonic() + timeout
+        first = self.obs()
+        had_pickups = bool(collectable_pickups(first))
+        was_unlocked = (first.get("room") or {}).get("exitsUnlocked") is True
 
         def prompt(obs=None) -> bool:
             obs = obs if obs is not None else self.obs()
@@ -1032,11 +1038,18 @@ class Macro:
             _wait(0.3)
             return dialogue()
 
+        def changed(obs) -> bool:
+            # A reward appearing or the exits unlocking mid-walk is the run
+            # loop's to handle (Codex review of a8c75b5: Thanatos's reward
+            # can spawn while the hero walks to him).
+            return ((not had_pickups and bool(collectable_pickups(obs)))
+                    or (not was_unlocked and (obs.get("room") or {}).get("exitsUnlocked") is True))
+
         def stop(obs) -> bool:
             # End a leg on his prompt, or on any screen opening mid-walk
             # (review of c807fcb: a well screen appearing during a ring leg
             # kept the walk sending input).
-            return prompt(obs) or bool(obs.get("screens"))
+            return prompt(obs) or bool(obs.get("screens")) or changed(obs)
 
         def overlay() -> bool:
             screens = self.obs().get("screens") or ()
@@ -1082,18 +1095,22 @@ class Macro:
             return False
         rings = self.__dict__.setdefault("_talk_rings", {})
         key = visit, npc_id
+        if key in rings and math.dist(rings[key][2], (x, y)) > TALK_RING_MOVED:
+            del rings[key]  # he moved: approach him afresh and ring his new place
         if not self.cross_story_ledge(x, y, timeout=deadline - time.monotonic()):
             return dialogue()
-        if key not in rings:  # the straight approach once per visit; retries go round him
+        if key not in rings:  # the straight approach once per place; retries go round him
             approach(x, y, TALK_RADIUS, 4.0)
             if press():
                 return True
+            if changed(self.obs()):
+                return dialogue()
         hx, hy = self.hero_xy()
         if hx is None:
             return False
         if key not in rings:
-            rings[key] = [ring_points(x, y, hx, hy, radius=TALK_RING, count=TALK_POINTS), 0]
-        points, start = rings[key]
+            rings[key] = [ring_points(x, y, hx, hy, radius=TALK_RING, count=TALK_POINTS), 0, (x, y)]
+        points, start, _ = rings[key]
         for k in range(len(points)):
             if time.monotonic() >= deadline:
                 break
@@ -1102,9 +1119,10 @@ class Macro:
             if press():
                 rings[key][1] = index + 1
                 return True
-            if overlay():
-                # Another screen opened (a well, a pickup): the run loop
-                # handles it; this point is not spent (review of eb1a2a5).
+            if overlay() or changed(self.obs()):
+                # Another screen opened (a well, a pickup), a reward appeared
+                # or the exits unlocked: the run loop handles it; this point
+                # is not spent (review of eb1a2a5).
                 rings[key][1] = index
                 return False
             rings[key][1] = index + 1  # a later call resumes after this point
