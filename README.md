@@ -4,7 +4,7 @@ An agent that learns to play [Hades](https://www.supergiantgames.com/games/hades
 
 This is a hobby project. It is not affiliated with or endorsed by Supergiant Games, and it needs your own copy of the game.
 
-## Status (17 December 2026)
+## Status (18 December 2026)
 
 **The agent clears Tartarus regularly, has beaten all three Furies (Megaera, Alecto and Tisiphone), and on 18 December 2026 beat the Bone Hydra, Asphodel's boss, for the first time, then cleared its first room in Elysium.** It plays full escape attempts on its own: it fights, picks boons and hammers, clicks through dialogue, collects rewards, buys from Charon's shop, chooses doors, and between attempts walks through the House of Hades to buy Mirror of Night upgrades, give gifts and equip keepsakes.
 
@@ -23,6 +23,15 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Clear Asphodel, Elysium and the Styx | Asphodel cleared twice (18 December 2026); deepest: Elysium's boss, Theseus and Asterius, depth 36 |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet |
 | Beat Hades at Heat 0 | Not yet |
+
+### Overnight fixes and live087 (18 December 2026)
+
+live087 (hand-written policy, normal speed, Heat 0, no God Mode) beat the Bone Hydra a third time and cleared three Elysium rooms without damage from the Chariot's ram (the 139 dodge), then stood in an Elysium room with the exits locked until the runner's watchdog ended the batch. The locked room was Thanatos's kill contest: after it, the exits open only once the hero walks up and talks to him. Merged since, each reviewed by two other agents and not yet seen live:
+
+- 140: the Theseus and Asterius fight (Asterius first, safe swings at Theseus, a dash kept for the spear's release and return).
+- 141: Elysium's arrow traps, hoplite spear statues and Flame Wheel death blasts, using only traps drawn on screen.
+- 142: a stalled escape attempt is given up through the pause menu and the training save reloaded, so one stuck room no longer ends a batch; it checks Profile 1's files and the active save before and after, and never quits through the menus with Profile 1 loaded.
+- 143: after a fight, the agent talks to a waiting character (Thanatos) when the exits stay locked.
 
 ### Elysium's boss reached (live086, early on 18 December 2026)
 
