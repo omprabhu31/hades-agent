@@ -1305,7 +1305,7 @@ function AB.Snapshot()
       if obs.screen == "InGameUI" and (obs.room or {}).combat and heroNear(cue.x, cue.y) then
         obs.splitShotEvents = obs.splitShotEvents or {}
         local rows = obs.splitShotEvents
-        rows[#rows + 1] = { kind = cue.kind, owner = cue.owner, x = cue.x, y = cue.y,
+        rows[#rows + 1] = { kind = cue.kind, x = cue.x, y = cue.y,
                             bearing = cue.bearing, elite = cue.elite, age = ageOf(cue.time) }
       end
     end
@@ -2363,7 +2363,7 @@ OnWeaponFired{ function(triggerArgs)
       local x, y = loc(owner.ObjectId)
       local bearing = angle(owner.ObjectId)
       if bearing ~= nil then
-        noteSplitShot({ kind = "launch", owner = owner.ObjectId, x = x, y = y,
+        noteSplitShot({ kind = "launch", x = x, y = y,
                         bearing = bearing, elite = enemy.Name == "SplitShotUnitElite" })
       end
     end
@@ -2392,7 +2392,7 @@ if OnProjectileDeath ~= nil and not AB.GroundWarningDeathHook then
       if args.name == "SplitShotWeapon" then
         local owner = args.AttackerTable
         if owner and (owner.Name == "SplitShotUnit" or owner.Name == "SplitShotUnitElite") then
-          noteSplitShot({ kind = "pop", owner = owner.ObjectId, x = args.LocationX, y = args.LocationY })
+          noteSplitShot({ kind = "pop", x = args.LocationX, y = args.LocationY })
         end
       end
       if args.name == "LavaSplash" or args.name == "EliteLavaSplash"

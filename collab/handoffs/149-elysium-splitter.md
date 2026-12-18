@@ -17,9 +17,9 @@ Task 144 item 3 attributes 304 HP over 68 hits to Splitters in live085b, live086
 ## Implementation
 
 - The existing heuristic's dedicated splitter state concerns the Tartarus Doomstone. The Elysium SplitShotUnit family previously had no orb or burst handling. Task 141 handles other Elysium hazards.
-- The bridge reports launch bearing and actual burst position as brief obs.splitShotEvents cues. It checks the combat view and the conservative hero-relative screen inset used by 141/146, both at the event and when exporting it. A launch also requires a drawn caster. A pop can be seen after the caster dies or without a previously seen launch. The queue is room-scoped and lives under the existing save-ignored AgentBridge table.
-- The policy estimates flight from the visible launch and clips it at a known aligned wall or the fuse. A visible early impact corrects the nearest matching estimate. The last part of the drawn charge covers point-blank releases. The walk checks the moving orb, burst centre and near part of the expanding elliptical shard front. The shard check is bounded because the gaps widen and individual bearings are unavailable. A safe rooted swing remains available. Walking takes priority when it improves clearance from an unsafe hold or step.
-- Existing reflexes, dashes and emergency movement retain priority. Replacement steps check ranged vetoes, lava, walls, pits, traps and fuses. The 145 Witch pass stays in place and the 146 Brimstone pass still has the final say.
+- The bridge reports launch bearing and actual burst position as brief obs.splitShotEvents cues. It checks the combat view and the conservative hero-relative screen inset used by 141/146, both at the event and when exporting it. A launch also requires a drawn caster. A pop can be seen after the caster dies or without a previously seen launch. Launch and pop cues carry no attacker ID. The queue is room-scoped and lives under the existing save-ignored AgentBridge table.
+- The policy estimates flight from the visible launch and clips it at a known aligned wall or the fuse. A visible early impact corrects the nearest plausible flight by position and timing. An unmatched burst still triggers avoidance. The last part of the drawn charge covers point-blank releases. The walk checks the moving orb, burst centre and near part of the expanding elliptical shard front. The shard check is bounded because the gaps widen and individual bearings are unavailable. A safe rooted swing remains available. Walking takes priority when it improves clearance from an unsafe hold or step.
+- Existing reflexes, dashes and emergency movement retain priority. Replacement steps honour the active spawn headings and use the trap skirt’s full guard distance. They also check ranged vetoes, lava, walls, pits and fuses. The 145 Witch pass stays in place and the 146 Brimstone pass still has the final say.
 
 ## Open-loop replay
 
@@ -34,12 +34,12 @@ Streamed one bridge line at a time and compared matched input frames against bot
 | live092 prefix | 0 | 0 | 0 | n/a | n/a | 0 / 0 |
 | Total | 6 | 2,508 | 105 | 185 to 197 | 14.62 to 14.62 s | 404 / 84 |
 
-Outside those visits, all 77,303 decisions matched, including 2,421 from the live092 prefix. A swing is a chosen ATTACK decision. The longest stretch uses log wall time while enemies are present and ends at the next swing, the end of the observed segment, or when enemies disappear. It includes time spent closing on targets.
+Outside those visits, all 79,499 decisions matched, including 4,617 from the live092 prefix. A swing is a chosen ATTACK decision. The longest stretch uses log wall time while enemies are present and ends at the next swing, the end of the observed segment, or when enemies disappear. It includes time spent closing on targets.
 
 No game session, install or input was performed. The visibility inset, callback timing, estimated elite fan centring and avoidance effectiveness still need live observation. The replay measures decisions and attack opportunities on fixed trajectories. Real HP savings depend on the resulting trajectories.
 
 ## Verification
 
-- Focused chosen-action and bridge tests: 8 passed.
-- Full suite with HADES_TEST_RUNTIME pointed at the shared project runtime and nice -n 19: 2,133 passed, 23 skipped.
+- Focused chosen-action and bridge tests: 12 passed. The review regressions cover an ownerless pop without a seen launch, malformed event rows, a spawn circle and an armed plate.
+- Full suite with HADES_TEST_RUNTIME pointed at the shared project runtime and nice -n 19: 2,137 passed, 23 skipped.
 - Pyflakes on scripts and agent, plus the new Python test and replay: clean. Git diff whitespace check: clean.

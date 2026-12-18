@@ -78,7 +78,7 @@ def replay(root, run):
                 x, y = enemy["x"], enemy["y"]
                 if hero is None or abs(x - hero[0]) > 800 or abs(y - hero[1]) > 400 or bearing is None:
                     continue
-                launch_rows.append(dict(kind="launch", owner=owner, x=x, y=y, bearing=bearing,
+                launch_rows.append(dict(kind="launch", x=x, y=y, bearing=bearing,
                                         elite=enemy["name"] == "SplitShotUnitElite", age=age))
             visit["launches"] += len(launch_rows)
             supplied = dict(view, splitShotEvents=launch_rows)

@@ -2869,6 +2869,7 @@ def test_splitshot_events_require_visible_launch_and_pop(lua):
       splitter.IsInvisible = true
       FireEvent(splitter, "SplitShotWeaponElite", 3, "SplitShotWeapon")
       _worldTime = 10.1
+      splitter.ObjectId = nil
       for _, h in ipairs(projectileDeathHooks) do
         h({ name = "SplitShotWeapon", AttackerTable = splitter, LocationX = 920, LocationY = 0 })
         h({ name = "SplitShotWeapon", AttackerTable = splitter, LocationX = 82, LocationY = 0 })
@@ -2876,9 +2877,10 @@ def test_splitshot_events_require_visible_launch_and_pop(lua):
     """)
     obs, _ = lua.eval("AgentBridge.Snapshot()")
     assert obs.errors is None
-    assert [(row.kind, row.owner, row.x, row.bearing, row.elite, row.age)
+    assert all(row.owner is None for row in obs.splitShotEvents.values())
+    assert [(row.kind, row.x, row.bearing, row.elite, row.age)
             for row in obs.splitShotEvents.values()] == [
-                ("launch", 30, 120, 90, True, 0.1), ("pop", 30, 82, None, None, 0.0),
+                ("launch", 120, 90, True, 0.1), ("pop", 82, None, None, 0.0),
             ]
     lua.execute('topScreen = "BoonMenu"')
     obs, _ = lua.eval("AgentBridge.Snapshot()")

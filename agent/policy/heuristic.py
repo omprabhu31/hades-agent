@@ -6167,7 +6167,17 @@ class HeuristicPolicy:
         if walking_cost == holding_cost == 0:
             return move, button
 
-        best, best_cost = (0, holding_cost) if roots else (move, walking_cost)
+        # Reuse the skirt's armed zones and full guard distance. Candidate
+        # checks must not advance its detour or loop state for untaken steps.
+        trap_zones = walkgraph.trap_zones(obs)
+
+        def guard_clear(heading):
+            if self._spawn_walks is not None and heading not in self._spawn_walks:
+                return False
+            end = LavaView.end(position, heading, max(stride, COMBAT_GUARD_STEP)) if heading else position
+            return _beam_step_clear(position, end, trap_zones, [])
+
+        best, best_cost = (0, holding_cost) if roots and guard_clear(0) else (move, walking_cost)
         if best_cost > 0:
             hazards = nearest_units(obs.get("hero") or {}, [*obs.get("traps", []), *obs.get("breakables", [])])
             fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
@@ -6176,7 +6186,8 @@ class HeuristicPolicy:
                 min((heading - primary) % AIM_SECTORS, (primary - heading) % AIM_SECTORS)
                 if heading and primary else AIM_SECTORS))
             for heading in headings:
-                if heading == best or (check_walk is not None and not check_walk(heading)):
+                if (heading == best or not guard_clear(heading)
+                        or (check_walk is not None and not check_walk(heading))):
                     continue
                 candidate_cost = cost(heading)
                 if candidate_cost >= best_cost - 1e-6:
@@ -6190,10 +6201,11 @@ class HeuristicPolicy:
                     break
         # Keep a safe rooted swing. Release the button only if the hero
         # actually needs to walk to improve clearance.
-        best_button = IDLE if roots and best else button
+        best_button = IDLE if roots and best and best_cost < holding_cost - 1e-6 else button
         if (best, best_button) != (move, button):
             self.reflex_movement = True
             self.approach_pulse = self._following_approach = False
+            self._skirt_trail.clear()
             self._combat_approach.interrupt()
         return best, best_button
 
