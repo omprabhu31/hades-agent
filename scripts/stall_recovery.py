@@ -9,8 +9,23 @@ import time
 from pathlib import Path
 
 from scripts.quit_game import FRESH_S, _run_state, click, menu_wait, pause_menu_action
+from scripts import run_baseline
 
-RETURN_TIMEOUT_S = 35.0
+MENU_TIMEOUT_S = 12.0
+RETURN_TIMEOUT_S = 25.0
+UNWIND_TIMEOUT_S = 8.0
+# Where Vision places each card's text, as fractions of the window width, in
+# the archived slot screens of live076-089 (3024 x 1964 window): "LOCATION:"
+# and the location under it are left-aligned in the card, "(EMPTY SAVE SLOT)"
+# is centred. Cards are 0.156 apart. Each card is identified by its expected
+# position, never by counting boxes from the left, so a misread label cannot
+# shift the choice onto Profile 1 (review of b36bde7).
+SLOT_LABEL_X = (0.253, 0.408, 0.564, 0.719)
+SLOT_EMPTY_X = (0.282, 0.438, 0.594, 0.750)
+SLOT_HOUSE_X = (0.285, 0.440, 0.596, 0.751)
+SLOT_LABEL_Y, SLOT_VALUE_Y = 0.367, 0.389
+SLOT_TOLERANCE = 0.015
+SLOT_MIN_GAP = 0.12
 
 
 def menu_target(rows, screen, slot):
@@ -20,28 +35,48 @@ def menu_target(rows, screen, slot):
     def find(label, left, right):
         return next(((x, y) for text, x, y in labels if text == label and left < x < right), None)
 
-    if screen == "pause":
-        if find("PAUSED", 0.35, 0.65) and find("CONTINUE", 0.35, 0.65):
-            return find("GIVEUP", 0.4, 0.6)
-    elif screen == "confirm":
-        if any(text.startswith("GIVEUP") and text.endswith("RETURNTOMAINMENU")
-               and 0.35 < x < 0.65 for text, x, _ in labels):
-            return find("OK", 0.28, 0.47)
-    elif screen == "title":
+    pause = find("PAUSED", 0.35, 0.65)
+    paused = pause and find("CONTINUE", 0.35, 0.65)
+    dialog = any(text.startswith("GIVEUP") and text.endswith("RETURNTOMAINMENU")
+                 and 0.35 < x < 0.65 for text, x, _ in labels)
+    slots = find("CHOOSEASAVESLOTTOBEGIN", 0.35, 0.65)
+    if screen == "pause" and paused and not dialog:
+        return find("GIVEUP", 0.4, 0.6)
+    if screen == "confirm" and dialog:
+        return find("OK", 0.28, 0.47)
+    if screen == "title" and not slots:
         if find("HADES", 0.1, 0.4) and find("OPTIONS", 0.04, 0.18) and find("QUIT", 0.04, 0.18):
             return find("PLAY", 0.04, 0.18)
-    elif screen == "slot" and slot in (2, 3, 4):
-        if find("CHOOSEASAVESLOTTOBEGIN", 0.35, 0.65):
-            cards = sorted((x, y, text) for text, x, y in labels if text in ("LOCATION", "EMPTYSAVESLOT"))
-            # Read all four cards in order before selecting a slot. Inferring
-            # the slot from its absolute x position could hit Profile1 after a resize.
-            if len(cards) == 4 and max(y for _, y, _ in cards) - min(y for _, y, _ in cards) < 0.04:
-                x, y, label = cards[slot - 1]
-                if label == "LOCATION":
-                    return next(((tx, ty) for text, tx, ty in labels if text == "THEHOUSEOFHADES"
-                                 and y < ty < y + 0.06
-                                 and min(cards, key=lambda card: abs(card[0] - tx)) == (x, y, label)), None)
+    if screen == "unwind":
+        if dialog or slots or paused:
+            return "escape"
+    if screen == "slot" and slots and slot in (2, 3, 4):
+        return _slot_target(labels, slot)
     return None
+
+
+def _slot_target(labels, slot):
+    """Return the training card's location text only if all four cards read cleanly."""
+    def near(value, expected, tolerance=SLOT_TOLERANCE):
+        return abs(value - expected) < tolerance
+
+    boxes = [(text, x, y) for text, x, y in labels if text in ("LOCATION", "EMPTYSAVESLOT")]
+    if len(boxes) != 4 or any(not near(y, SLOT_LABEL_Y, 0.02) for _, _, y in boxes):
+        return None
+    xs = sorted(x for _, x, _ in boxes)
+    if any(b - a < SLOT_MIN_GAP for a, b in zip(xs, xs[1:])):
+        return None
+    bands = [[text for text, x, _ in boxes
+              if (text == "LOCATION" and near(x, SLOT_LABEL_X[i])) or (text == "EMPTYSAVESLOT" and near(x, SLOT_EMPTY_X[i]))]
+             for i in range(4)]
+    if any(len(band) != 1 for band in bands) or bands[slot - 1] != ["LOCATION"]:
+        return None
+    # Any location text under the target card must be the House, read once.
+    values = [(text, x, y) for text, x, y in labels
+              if near(y, SLOT_VALUE_Y, 0.02) and abs(x - SLOT_HOUSE_X[slot - 1]) < 0.06]
+    if len(values) != 1 or values[0][0] != "THEHOUSEOFHADES" or not near(values[0][1], SLOT_HOUSE_X[slot - 1]):
+        return None
+    return values[0][1], values[0][2]
 
 
 def _read_text(path):
@@ -91,31 +126,99 @@ def _window_text(c, wid, deadline):
     return []
 
 
+def _profile1_files():
+    """Size and modification time of every Profile 1 file. Read only."""
+    return {path.name: (path.stat().st_size, path.stat().st_mtime_ns)
+            for path in sorted(run_baseline.SAVE_DIR.glob("Profile1*"))}
+
+
+def _training_profile_error(slot, profile1):
+    """Say why the loaded save might not be the training slot, or None."""
+    try:
+        if _profile1_files() != profile1:
+            return "PROFILE 1 FILES CHANGED during recovery; stop and check the saves by hand"
+        run_baseline.require_training_slot(slot)
+    except (OSError, RuntimeError) as exc:
+        return f"could not verify that training slot {slot} is the loaded save: {exc}"
+    return None
+
+
 def return_to_house(c, bridge, wid, room, slot):
     """Give up, reload the training save, and verify a fresh House observation."""
     if importlib.util.find_spec("Vision") is None:
         return "macOS Vision is missing; update the hades environment"
-    deadline = time.monotonic() + RETURN_TIMEOUT_S
+    try:
+        run_baseline.require_training_slot(slot)
+        profile1 = _profile1_files()
+    except (OSError, RuntimeError) as exc:
+        return f"could not verify the active training profile before Give Up: {exc}"
 
-    def visible_target(screen):
-        screen_deadline = min(deadline, time.monotonic() + 8.0)
-        while time.monotonic() < screen_deadline:
-            target = menu_target(_window_text(c, wid, screen_deadline), screen, slot)
-            if target is not None:
-                return target
+    last_scan_error = None
+    stage = None
+
+    def scan_until(screen, deadline):
+        nonlocal last_scan_error
+        while time.monotonic() < deadline:
+            try:
+                rows = _window_text(c, wid, deadline)
+            except (OSError, ValueError) as exc:  # ValueError includes JSONDecodeError
+                last_scan_error = str(exc)
+            else:
+                target = menu_target(rows, screen, slot)
+                if target is not None:
+                    return target
             menu_wait(c, 0.1)
         return None
 
+    def visible_target(screen):
+        nonlocal stage, last_scan_error
+        stage = screen
+        last_scan_error = None
+        return scan_until(screen, time.monotonic() + MENU_TIMEOUT_S)
+
+    def failed(error):
+        """Back out to a screen quit_game can finish from, naming it in the error."""
+        if stage is None:  # Escape was never sent.
+            return error
+        if last_scan_error:
+            error += f" (scan error: {last_scan_error})"
+        # Press Escape only on a recognised menu: the confirmation closes to
+        # the pause menu, the pause menu to gameplay, the slot screen to the
+        # title. An unverified Escape could pause live play or hit a loading save.
+        deadline = time.monotonic() + UNWIND_TIMEOUT_S
+        escapes = 0
+        while time.monotonic() < deadline:
+            message = bridge.latest_obs
+            # The bridge is silent while paused, so a fresh run frame means play resumed.
+            if (stage in ("pause", "confirm") and message is not None
+                    and time.time() - message.t <= FRESH_S and _run_state(message.data.get("obs")) == "run"):
+                return f"{error}; closed the menus and resumed the run (quit_game can finish)"
+            try:
+                rows = _window_text(c, wid, deadline)
+            except (OSError, ValueError):
+                rows = None
+            if rows is not None:
+                if menu_target(rows, "title", slot):
+                    return f"{error}; left at the title screen (finish with quit_game --from-menu)"
+                if escapes < 3 and menu_target(rows, "unwind", slot):
+                    c.tap("escape")
+                    escapes += 1
+                    menu_wait(c, 0.4)
+                    continue
+            menu_wait(c, 0.1)
+        return f"{error}; could not reach a quit-ready screen after the {stage} step; check the screen by hand"
+
     error = pause_menu_action(c, bridge, "run", visible_target=visible_target, room=room)
     if error:
-        return error
+        return failed(error)
     play = visible_target("title")
     if play is None:
-        return "Play was not visible on the title screen"
+        return failed("Play was not visible on the title screen")
     click(c, play, 0.0)
     save = visible_target("slot")
     if save is None:
-        return f"training slot {slot} did not visibly show the House"
+        return failed(f"training slot {slot} did not visibly show the House")
+    deadline = time.monotonic() + RETURN_TIMEOUT_S
     clicked_at = time.time()
     click(c, save, 0.0)
 
@@ -124,9 +227,10 @@ def return_to_house(c, bridge, wid, room, slot):
         message = bridge.latest_obs
         if (message is not None and message.t >= clicked_at
                 and time.time() - message.t <= FRESH_S and _run_state(message.data.get("obs")) == "house"):
-            return None
+            # A fresh House frame alone would also pass for Profile 1.
+            return _training_profile_error(slot, profile1)
         menu_wait(c, 0.05)
-    return "timed out waiting for the House"
+    return _training_profile_error(slot, profile1) or "timed out waiting for the House"
 
 
 if __name__ == "__main__":

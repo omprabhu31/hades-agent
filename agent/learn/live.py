@@ -60,7 +60,8 @@ def run_live(args: argparse.Namespace, *, extra_meta: dict, **options) -> int:
     require_training_slot(args.slot)
     return run_agent.main(
         ["--max-episodes", str(args.episodes), "--rooms", str(sys.maxsize), "--runs", str(args.runs),
-         "--speed", str(args.speed), "--max-minutes", str(args.max_minutes), "--seed", str(args.seed),
+         "--save-slot", str(args.slot), "--speed", str(args.speed), "--max-minutes", str(args.max_minutes),
+         "--seed", str(args.seed),
          "--resume-idle-s", str(args.resume_idle_s), "--max-pause-minutes", str(args.max_pause_minutes),
          "--name", args.name, "--whiff-penalty", str(args.whiff_penalty),
          "--trap-penalty", str(args.trap_penalty), "--dash-penalty", str(args.dash_penalty),

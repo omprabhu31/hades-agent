@@ -738,8 +738,14 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     stall_give_ups += 1
                     try:
                         error = return_to_house(c, bridge, wid, visit_room, getattr(a, "save_slot", 2))
-                    except (InputOverride, OSError) as exc:
+                    except (InputOverride, OSError, ValueError) as exc:  # ValueError: a malformed menu scan
                         error = str(exc)
+                    except InputStopped as exc:
+                        _run_log(rec, "stalls", event="stall_recovery", room=room.get("name"), depth=room.get("depth"),
+                                 outcome="stopped", error=str(exc))
+                        raise
+                    _run_log(rec, "stalls", event="stall_recovery", room=room.get("name"), depth=room.get("depth"),
+                             outcome="failed" if error else "returned_to_house", error=error)
                     if error:
                         print(f"stall recovery stopped: {error}", flush=True)
                         break
