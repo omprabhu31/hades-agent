@@ -39,6 +39,7 @@ A ranking of what cost the most health across live084 to live088 (144) led to fi
 - 146: the Brimstone beam, estimated from the visible fire and stopped at walls: step off it for its 2.5 s, keep safe swings.
 - 147: Alecto's enraged beam fans below a quarter of her health. Her thrown saws remain her largest damage source.
 - 148 (reverted): a guard against the Dire Spreaders' cones in the Witches' Circle (B_MiniBoss02). In live092 it froze the hero, which did not swing for 54 s and lost 262 HP, so it was taken out until a rework keeps the hero attacking.
+- 148c: a narrower rework. It never changes the button, only steers idle steps around the Spreaders' estimated pellets, and leaves deliberate holds alone. On recorded fights it cut the hero's standing time (for example 235 to 155 decisions) with swings unchanged; not yet checked live. Getting the hero to close in on the Spreaders is still open.
 - 149: Elysium's Splitter orbs and the shards they burst into.
 
 ### Elysium's boss reached (live086, early on 18 December 2026)
