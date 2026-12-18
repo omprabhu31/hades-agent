@@ -21,7 +21,7 @@ Scoring only, from the info ledger: Alecto's enraged lunge fans. Each
 recorded HarpyLungeAlecto launch followed by HarpyBeamAlecto launches along
 its line within 0.4 s is an enraged lunge. Its bolts are rebuilt from the
 ledger's volley points and times (five headings 30 degrees apart about her
-facing, 800 units/s). A decision is exposed when the hero's projected step
+facing, each starting BARREL units out along its heading, 800 units/s). A decision is exposed when the hero's projected step
 (54 units walking, 300 dashing, none otherwise; one 0.1 s decision) ends
 within MARGIN of a bolt's path over that decision. Also counted: ledger
 HarpyLungeRageBeamAlecto hits with a changed decision in the second before.
@@ -47,6 +47,7 @@ CONTROL = 150
 MARGIN = 45.0
 BOLT_SPEED = 800.0
 BOLT_RANGE = 2000.0
+BARREL = 150.0  # HarpyWhipRageBeam BarrelLength (EnemyWeapons.sjson): bolts start 150 out
 FAN = tuple(math.radians(30 * spoke) for spoke in (-2, -1, 0, 1, 2))
 DECISION = 0.1
 ROOM = re.compile(rb'"room": \{[^{}]*"name": "([^"]+)"')  # not the camera's nameless room
@@ -154,7 +155,8 @@ def fans(frames):
                 volleys.setdefault(round(along / 100), (bfired, bx, by))
         for bfired, bx, by in volleys.values():
             for turn in FAN:
-                bolts.append((bfired, bx, by, math.cos(axis + turn), -math.sin(axis + turn)))
+                ux_, uy_ = math.cos(axis + turn), -math.sin(axis + turn)
+                bolts.append((bfired, bx + ux_ * BARREL, by + uy_ * BARREL, ux_, uy_))
     return bolts
 
 

@@ -114,3 +114,29 @@ Full suite: 2069 passed, 23 skipped. pyflakes and `git diff --check`: clean.
 - Above a quarter, 13 of 57 lunges were enraged (temporary rage after a build). Those fans are not guarded, because the drawn rage state (the colour grade and "Enraged" text) is not in obs. 15 of the 33 exposed decisions left are there. A visible-only export of "enraged" (both states are drawn) would let the same lanes cover them.
 - Saws remain the biggest loss (662 of 1,092 HP). See above: they need a position export, checked live.
 - The fan geometry assumes the fan is centred on her facing, like Meg's `HarpyBeam`. The ledger records only the shooter's facing, not each bolt's angle. Recorded hits sat at -43 to +47 degrees from the volley points, which fits a centred fan but does not prove it.
+
+### Round 2 (review of 0ea0008: Grok approve, Codex request changes)
+
+Changes in `agent/policy/heuristic.py`, one per finding:
+1. Cancelled lunge (Codex P2). Once her pose ends (or another pose replaces it) before a fan's earliest release, that pending fan is dropped, the same way the lunge lane is. A fan that has already been released keeps flying.
+2. Muzzle offset (Codex P2). `HarpyWhipRageBeam` has `BarrelLength` 150 (`EnemyWeapons.sjson`). The policy's lanes now start 150 units out along each heading (`_RangedZone` `near`), and the replay starts each rebuilt bolt there too.
+3. Overlapping lunges (Grok, low). `_alecto_fans` is now a list with one entry per lunge, each dropped at its own end. A pose start within 0.3 s of the last one counts as the same charge, and it refreshes that fan only before the release.
+4. Independent test geometry (Grok, low). The tests take the volley points recorded in the live089 shot ledger for each test lunge, not the policy's 303-unit step. The headings come from the game values (five bolts, `ProjectileAngleOffset` 30, `BarrelLength` 150). Centring the fan on her facing is still an assumption: it is the engine convention fitted for Meg's `HarpyBeam` in live032. The ledger stores only the shooter's facing, so it cannot confirm the centring.
+   - Frame 12215 was dropped from the regressions. Measured against its recorded volley points, the hero already starts 44.8 units from a spoke, inside the margin, before any decision. Frame 29361 replaces it.
+
+Replay (same commands, rebuilt bolts now start at the muzzle):
+
+| Measure | Stalls off | Stalls on |
+| --- | ---: | ---: |
+| Megaera / Tisiphone decisions changed | 0 / 0 | 0 / 0 |
+| A_Boss02 decisions changed (all at `hpFrac <= 0.25`) | 474 of 6,569 | 465 of 6,569 |
+| Fan-exposed decisions, main → fix (recorded hero 58) | 62 → 30 | 62 → 31 |
+| Attack presses, main → fix | 359 → 358 | 359 → 358 |
+| Longest no-attack stretch, worst fight | 269 → 270 decisions (31.8 → 32.0 s) | same |
+| Control, other rooms | 0 of 35,336 decisions (257 visits) | |
+
+Tests: `tests/test_alecto.py` 68 passed. Two tests are new: a cancelled lunge drops its pending fan, and a second lunge keeps the first fan in flight.
+- On main, 7 fail: the 3 regressions on behaviour, the others on missing state.
+- On 0ea0008, the 4 state tests fail only because `_alecto_fan` became `_alecto_fans`. The 3 regressions pass there too, so the cancel and overlap fixes are covered by state checks, not by a recorded fight.
+
+Full suite: 2071 passed, 23 skipped. pyflakes and `git diff --check`: clean.
