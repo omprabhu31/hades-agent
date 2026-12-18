@@ -836,3 +836,80 @@ def test_saw_walk_takes_clear_outward_step_when_both_orbit_sides_are_blocked(mon
 
     policy._ranged_walk_check = lambda move: False
     assert policy._alecto_saw_walk((0, ATTACK, 0), obs, hero[:2], targets, []) == (0, IDLE, 0)
+
+
+# Handoff 147: the enraged lunge's beam fans, rebuilt here from the game data
+# (five bolts 30 degrees apart about her facing, from her lunge start and 303
+# and 606 units along it) independently of the policy's lanes.
+def fan_clearance(start, end, boss):
+    bx, by, facing = boss
+    axis = math.radians(facing)
+    best = math.inf
+    for volley in range(3):
+        ox = bx + math.cos(axis) * 303 * volley
+        oy = by - math.sin(axis) * 303 * volley
+        for spoke in (-2, -1, 0, 1, 2):
+            turn = axis + math.radians(30 * spoke)
+            ux, uy = math.cos(turn), -math.sin(turn)
+            for t in (0.0, 0.25, 0.5, 0.75, 1.0):
+                px = start[0] + (end[0] - start[0]) * t - ox
+                py = start[1] + (end[1] - start[1]) * t - oy
+                if px * ux + py * uy >= -45:
+                    best = min(best, abs(px * uy - py * ux))
+    return best
+
+
+def step_end(position, action):
+    if not action[0]:
+        return position
+    dx, dy = combat_direction(action[0] - 1)
+    stride = 300 if action[1] == DASH else 54
+    return position[0] + dx * stride, position[1] + dy * stride
+
+
+@pytest.mark.parametrize("hero,boss,age,fraction", [
+    # live089 frames 12147, 12215 and 29096: main walked from a gap into a spoke.
+    ((5702.7, 5048.2, 26.6), (6220.1, 4976.6, 193.6), 0.07, 0.19),
+    ((5696.6, 4855.6, 153.4), (5371.9, 5174.4, 27.4), 0.43, 0.19),
+    ((5727.5, 4490.9, 26.6), (5773.4, 4256.7, 242.8), 0.12, 0.22),
+])
+def test_enraged_lunge_fan_keeps_the_hero_out_of_the_spokes(hero, boss, age, fraction):
+    obs = frame(hero, boss, ("Fury2LungeCharge", age))
+    obs["enemies"][0]["hpFrac"] = fraction
+    policy = HeuristicPolicy(infer_stalls=False)
+    action = policy.act(obs)
+    start = hero[:2]
+    assert fan_clearance(start, start, boss) > 45
+    assert fan_clearance(start, step_end(start, action), boss) > 45
+
+
+def test_lunge_fan_only_while_permanently_enraged():
+    hero, boss = (5702.7, 5048.2, 26.6), (6220.1, 4976.6, 193.6)
+    for fraction, expected in ((0.26, False), (0.25, True)):
+        obs = frame(hero, boss, ("Fury2LungeCharge", 0.07))
+        obs["enemies"][0]["hpFrac"] = fraction
+        policy = HeuristicPolicy(infer_stalls=False)
+        policy.act(obs)
+        assert (policy._alecto_fan is not None) == expected
+
+
+def test_lunge_fan_outlasts_the_pose_then_expires():
+    hero, boss = (5702.7, 5048.2, 26.6), (6220.1, 4976.6, 193.6)
+    obs = frame(hero, boss, ("Fury2LungeCharge", 0.07))
+    obs["enemies"][0]["hpFrac"] = 0.19
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    _, release, end = policy._alecto_fan
+    # 0.7 s charge at the enraged 0.65, three volleys, then the flight to the hero.
+    assert release == pytest.approx(policy._game_now + 0.7 * 0.65 - 0.07)
+    assert 0.3 < end - release <= 0.3 + 2000 / 800
+    del obs["enemies"][0]["windup"]
+    obs["enemies"][0]["x"] -= 600  # she has lunged on; the fired bolts stay
+    policy.act(obs)
+    assert policy._alecto_fan is not None and policy._alecto_fan[2] == end
+    for _ in range(100):
+        if policy._game_now >= end:
+            break
+        policy.act(obs)
+    policy.act(obs)
+    assert policy._alecto_fan is None

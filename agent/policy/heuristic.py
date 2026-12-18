@@ -325,6 +325,27 @@ _ALECTO_POSES = {
     "Fury2LungeCharge": (0.7, 0.35),
     "AlectoWhipShotCharge": (1.0, 0.6),  # guard the saw's departure, then it homes
 }
+# Her enraged lunge also fires HarpyLungeRageBeamAlecto (WeaponData.lua
+# HarpyLungeAlecto RageDumbFireWeapons): FireTicks 3, each a HarpyWhipRageBeam
+# fan of five HarpyBeamAlecto bolts 30 degrees apart (EnemyWeapons.sjson,
+# NumProjectiles 5, ProjectileAngleOffset 30, Spread 0), centred on the lunge
+# like Meg's HarpyBeam fan, 800 units/s, range 2000. The facing is fixed for
+# the charge (AITrackTargetDuringCharge false). In the live089 shot ledger
+# the three volleys leave from her lunge start and 300-306 and 603-621 units
+# along her facing, about 0.1 s apart, from the launch 0.44-0.59 s after the
+# drawn Fury2LungeCharge pose. Only an enraged lunge fires them. At or below a quarter of her
+# bar her last AIStage runs EnrageHarpyPermanent (EnemyData.lua), drawn as
+# the "Permanently Enraged" text and her red colour grade. In the Alecto
+# fights of live084, live088 and live089 every lunge there fired early (28
+# of 28); above it 13 of 57 did, which the pose alone does not tell apart
+# (handoff 147).
+_ALECTO_FAN_HP = 0.25
+_ALECTO_FAN_SPOKES = tuple(math.radians(30 * spoke) for spoke in (-2, -1, 0, 1, 2))
+_ALECTO_FAN_STEP = 303.0
+_ALECTO_FAN_VOLLEYS = 3
+_ALECTO_FAN_FIRING = 0.3  # first to last volley, with a frame of slack
+_ALECTO_FAN_SPEED = 800.0
+_ALECTO_FAN_REACH = 2000.0
 # The homing saw (HarpyWhipShot, 400 units/s, 12 s fuse) is not in obs once
 # thrown. In live071-074, 66 of 93 saw hits came within 4 s of the drawn
 # AlectoWhipShotCharge pose, which covered 13% of decisions and 33 of 473
@@ -1512,6 +1533,8 @@ class HeuristicPolicy:
         self._alecto_release: tuple[_RangedZone, float, float] | None = None
         self._alecto_rage_until = 0.0
         self._alecto_rage_spokes: _RangedZone | None = None
+        # Enraged lunge beam fans: lanes, earliest release, end (game time).
+        self._alecto_fan: tuple[tuple[_RangedZone, ...], float, float] | None = None
         self._alecto_saw_start: float | None = None  # game time the saw pose was first drawn
         self._alecto_saw_side = 0  # orbit direction round her while a saw may be alive
         self._alecto_saw_engaged = False  # took over inside the ring; holds until RELEASE
@@ -1938,7 +1961,7 @@ class HeuristicPolicy:
         if saw is not None and now - saw <= _ALECTO_SAW_WINDOW:
             return True
         if (now < self._alecto_rage_until or self._alecto_release is not None
-                or self._meg_volley is not None or self._meg_lunge is not None):
+                or self._alecto_fan is not None or self._meg_volley is not None or self._meg_lunge is not None):
             return True
         if (self._tisiphone_ring is not None or self._tisiphone_lunge is not None
                 or now < self._tisiphone_whip_until):
@@ -2835,7 +2858,7 @@ class HeuristicPolicy:
         """Score Alecto's visible poses and ground decals with other hazards."""
         room = _room_visit(obs)
         if (obs.get("room") or {}).get("name") != "A_Boss02":
-            self._alecto_source = self._alecto_release = None
+            self._alecto_source = self._alecto_release = self._alecto_fan = None
             self._alecto_rage_until = 0.0
             self._alecto_rage_spokes = None
             self._reset_alecto_saw()
@@ -2845,7 +2868,7 @@ class HeuristicPolicy:
         key = (room, boss.get("id")) if boss is not None else None
         if key is not None and key != self._alecto_source:
             self._alecto_source = key
-            self._alecto_release = None
+            self._alecto_release = self._alecto_fan = None
             self._alecto_rage_until = 0.0
             self._alecto_rage_spokes = None
             self._reset_alecto_saw()
@@ -2907,6 +2930,8 @@ class HeuristicPolicy:
                     release = now + charge * _ALECTO_FAST_CHARGE_FACTOR - age
                     end = now + max(0.0, charge - age) + tail
                     self._alecto_release = zone, release, end
+                    if pose == "Fury2LungeCharge":
+                        self._alecto_fan_lanes(boss, origin, axis, position, release)
 
         if self._alecto_release is not None:
             active_zone, release, end = self._alecto_release
@@ -2918,7 +2943,37 @@ class HeuristicPolicy:
                     urgent.append(active_zone)
             else:
                 self._alecto_release = None
+        if self._alecto_fan is not None:
+            lanes, release, end = self._alecto_fan
+            if now < end:
+                threats.extend(lanes)
+                if now + 2 * self._decision_seconds >= release:
+                    urgent.extend(lanes)
+            else:
+                self._alecto_fan = None
         return threats, any(zone.clearance(position, position) < 1 for zone in urgent)
+
+    def _alecto_fan_lanes(self, boss, origin, axis, position, release):
+        """Lanes of the beam fans an enraged lunge fires (_ALECTO_FAN_*).
+
+        Only while her drawn bar is at or below _ALECTO_FAN_HP, where she is
+        permanently enraged on screen. The fans fly from fixed points on her
+        lunge line along fixed headings, so once fired they stay where they
+        are drawn whatever she does next. Held until the last volley has
+        flown past the hero's distance from the farthest launch point."""
+        fraction = boss.get("hpFrac")
+        if fraction is None or fraction > _ALECTO_FAN_HP:
+            return
+        forward = math.cos(axis), -math.sin(axis)
+        lanes = []
+        for volley in range(_ALECTO_FAN_VOLLEYS):
+            step = volley * _ALECTO_FAN_STEP
+            start = origin[0] + forward[0] * step, origin[1] + forward[1] * step
+            normals = tuple((math.sin(axis + turn), math.cos(axis + turn)) for turn in _ALECTO_FAN_SPOKES)
+            lanes.append(_RangedZone(start, _ALECTO_SPOKE_MARGIN, normals, forward_reach=_ALECTO_FAN_REACH))
+        reach = math.dist(origin, position) + (_ALECTO_FAN_VOLLEYS - 1) * _ALECTO_FAN_STEP + _ALECTO_SPOKE_MARGIN
+        flight = min(_ALECTO_FAN_REACH, reach) / _ALECTO_FAN_SPEED
+        self._alecto_fan = tuple(lanes), release, release + _ALECTO_FAN_FIRING + flight
 
     def _lightning_threats(self, obs, position):
         """Drawn Fury lightning circles (handoff 091), for every Fury.
