@@ -130,12 +130,17 @@ class MenuGame:
 
 
 @pytest.mark.parametrize("case", ["success", "no_pause", "no_confirm", "no_ok", "no_title", "no_house", "stop",
-                                  "profile1_written", "profile1_active", "bad_scan"])
+                                  "profile1_written", "profile1_active", "bad_scan", "stuck_confirm", "slot_click_lost"])
 def test_menu_recovery(rig, monkeypatch, saves, case):
-    rows = {"no_ok": {"confirm": MENUS[1][:1]},
+    rows = {"stuck_confirm": {"confirm": MENUS[1][:1]},
+            "no_ok": {"confirm": MENUS[1][:1]},
             "no_house": {"slot": [row for row in SLOTS if "HOUSE" not in row[0]]}}.get(case)
     game = MenuGame(unreadable={"no_pause": "pause", "no_confirm": "confirm", "no_title": "title"}.get(case),
                     rows=rows)
+    if case == "stuck_confirm":
+        game.BACK = {**game.BACK, "confirm": "confirm"}
+    elif case == "slot_click_lost":
+        game.BUTTONS = {**game.BUTTONS, "slot": ((.44, .389), "slot")}
     controller = SimpleNamespace(apply=game.apply, tap=game.tap, check_stop=rig.controller.check_stop,
                                  ensure_safe=rig.controller.check_stop)
 
@@ -178,6 +183,10 @@ def test_menu_recovery(rig, monkeypatch, saves, case):
                        1, ["run"], "confirm"),
         "no_ok": ("Give Up confirmation was not visible; closed the menus and resumed the run",
                   1, ["run", "confirm", "pause"], "run"),
+        "stuck_confirm": ("Give Up confirmation was not visible; could not reach a quit-ready screen",
+                          1, ["run", "confirm"], "confirm"),
+        "slot_click_lost": ("timed out waiting for the House; left at the title screen",
+                            4, ["run", "slot"], "title"),
         "no_title": ("Play was not visible on the title screen; could not reach a quit-ready screen",
                      2, ["run"], "title"),
         "no_house": ("training slot 2 did not visibly show the House; left at the title screen (finish with "

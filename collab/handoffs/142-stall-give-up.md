@@ -40,3 +40,9 @@ Built on Codex's uncommitted partial edits.
 - Tests (`tests/test_stall_recovery.py`): a fake screen state machine covers success, unreadable pause/confirmation/title, a confirmation without OK (backs out to play), a slot screen without the House (backs out to the title), STOP during the load, a malformed scan, a Profile 1 mtime change and Profile 1 made active; the picker refuses an inserted left label with a missed card (the review's scenario, with Profile 1 in the House), an inserted label, a duplicated label, a label between cards, a missing card, a Tartarus card, two readings, shifted cards; it reads the real `live089_slots.png` with Vision (slot 2 only); `run_live` passes its slot.
 - `HADES_TEST_RUNTIME=$HOME/projects/hades-agent/runtime nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pytest -q tests`: 2,062 passed, 23 skipped in 59.60 s. Pyflakes on `scripts agent` clean; `git diff --check` clean. Game not touched.
 - Open: STOP during recovery still raises at once and may leave a menu open (input after STOP would break its meaning); a fully unreadable pause menu (e.g. no screen-capture permission) is left paused. Card positions assume the 3024 x 1964 window; any other size makes recovery refuse (fail closed). Live behaviour remains unverified.
+
+### Follow-up on the merged code
+
+The branch was advanced to `origin/main` at `c72919f`, which already includes the original review fixes. During failure recovery the runner now sends Escape once per recognised screen and waits for a screen change. If the load times out and the profile check still passes, it can also close a verified slot selector left open by a missed click. Added fake cases for both failures. The focused recovery and quit tests passed with 50 tests. Pyflakes on `scripts agent` passed.
+
+The final full suite under nice level 19 passed with 2,066 tests and 23 skips in 86.35 seconds. No live verification was performed.

@@ -48,8 +48,12 @@ def menu_target(rows, screen, slot):
         if find("HADES", 0.1, 0.4) and find("OPTIONS", 0.04, 0.18) and find("QUIT", 0.04, 0.18):
             return find("PLAY", 0.04, 0.18)
     if screen == "unwind":
-        if dialog or slots or paused:
-            return "escape"
+        if dialog:
+            return "Give Up confirmation"
+        if slots:
+            return "save-slot selector"
+        if paused:
+            return "pause menu"
     if screen == "slot" and slots and slot in (2, 3, 4):
         return _slot_target(labels, slot)
     return None
@@ -157,56 +161,50 @@ def return_to_house(c, bridge, wid, room, slot):
     last_scan_error = None
     stage = None
 
-    def scan_until(screen, deadline):
+    def read_screen(deadline):
         nonlocal last_scan_error
-        while time.monotonic() < deadline:
-            try:
-                rows = _window_text(c, wid, deadline)
-            except (OSError, ValueError) as exc:  # ValueError includes JSONDecodeError
-                last_scan_error = str(exc)
-            else:
-                target = menu_target(rows, screen, slot)
-                if target is not None:
-                    return target
-            menu_wait(c, 0.1)
-        return None
+        try:
+            return _window_text(c, wid, deadline)
+        except (OSError, ValueError) as exc:  # Includes JSONDecodeError.
+            last_scan_error = str(exc)
+            return []
 
     def visible_target(screen):
         nonlocal stage, last_scan_error
         stage = screen
         last_scan_error = None
-        return scan_until(screen, time.monotonic() + MENU_TIMEOUT_S)
+        deadline = time.monotonic() + MENU_TIMEOUT_S
+        while time.monotonic() < deadline:
+            target = menu_target(read_screen(deadline), screen, slot)
+            if target is not None:
+                return target
+            menu_wait(c, 0.1)
+        return None
 
     def failed(error):
-        """Back out to a screen quit_game can finish from, naming it in the error."""
         if stage is None:  # Escape was never sent.
             return error
         if last_scan_error:
             error += f" (scan error: {last_scan_error})"
-        # Press Escape only on a recognised menu: the confirmation closes to
-        # the pause menu, the pause menu to gameplay, the slot screen to the
-        # title. An unverified Escape could pause live play or hit a loading save.
+        # Back out only from a recognised menu. Wait for it to change after
+        # each Escape instead of toggling a menu or acting during a save load.
         deadline = time.monotonic() + UNWIND_TIMEOUT_S
-        escapes = 0
+        closed = set()
         while time.monotonic() < deadline:
             message = bridge.latest_obs
-            # The bridge is silent while paused, so a fresh run frame means play resumed.
-            if (stage in ("pause", "confirm") and message is not None
-                    and time.time() - message.t <= FRESH_S and _run_state(message.data.get("obs")) == "run"):
+            if (stage in ("pause", "confirm") and message is not None and time.time() - message.t <= FRESH_S
+                    and _run_state(message.data.get("obs")) == "run"):
                 return f"{error}; closed the menus and resumed the run (quit_game can finish)"
-            try:
-                rows = _window_text(c, wid, deadline)
-            except (OSError, ValueError):
-                rows = None
-            if rows is not None:
-                if menu_target(rows, "title", slot):
-                    return f"{error}; left at the title screen (finish with quit_game --from-menu)"
-                if escapes < 3 and menu_target(rows, "unwind", slot):
-                    c.tap("escape")
-                    escapes += 1
-                    menu_wait(c, 0.4)
-                    continue
-            menu_wait(c, 0.1)
+            rows = read_screen(deadline)
+            if menu_target(rows, "title", slot):
+                return f"{error}; left at the title screen (finish with quit_game --from-menu)"
+            screen = menu_target(rows, "unwind", slot)
+            if screen and screen not in closed and len(closed) < 2:
+                c.tap("escape")
+                closed.add(screen)
+                menu_wait(c, 0.4)
+            else:
+                menu_wait(c, 0.1)
         return f"{error}; could not reach a quit-ready screen after the {stage} step; check the screen by hand"
 
     error = pause_menu_action(c, bridge, "run", visible_target=visible_target, room=room)
@@ -219,6 +217,7 @@ def return_to_house(c, bridge, wid, room, slot):
     save = visible_target("slot")
     if save is None:
         return failed(f"training slot {slot} did not visibly show the House")
+    stage = "save load"
     deadline = time.monotonic() + RETURN_TIMEOUT_S
     clicked_at = time.time()
     click(c, save, 0.0)
@@ -231,7 +230,8 @@ def return_to_house(c, bridge, wid, room, slot):
             # A fresh House frame alone would also pass for Profile 1.
             return _training_profile_error(slot, profile1)
         menu_wait(c, 0.05)
-    return _training_profile_error(slot, profile1) or "timed out waiting for the House"
+    profile_error = _training_profile_error(slot, profile1)
+    return profile_error or failed("timed out waiting for the House")
 
 
 if __name__ == "__main__":
