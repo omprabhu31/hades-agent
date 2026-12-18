@@ -1231,6 +1231,21 @@ def test_stale_trap_graphic_is_not_exported_as_a_windup(lua):
     assert trap["angle"] == 90
 
 
+def test_invisible_trap_launch_is_not_exported_once_it_is_drawn(lua):
+    lua.execute("""
+      locs[1] = { X = 0, Y = 0 }
+      locs[20] = { X = 10, Y = 0 }
+      ActiveEnemies[20] = { ObjectId = 20, Name = "ArcherTrap", ToggleTrap = true, IsInvisible = true }
+      _worldTime = 4
+    """)
+    lua.eval("AgentBridge.Snapshot()")
+    fire(lua, 20, "ArcherTrapWeapon")
+    lua.execute("ActiveEnemies[20].IsInvisible = false; _worldTime = 4.05")
+    obs, _info = lua.eval("AgentBridge.Snapshot()")
+    trap = rows_by_id(obs.traps)[20]
+    assert "firedAgo" not in trap
+
+
 def rows_by_id(rows):
     return {row.id: dict(row) for row in rows.values()}
 

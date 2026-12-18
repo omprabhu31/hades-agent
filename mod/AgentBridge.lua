@@ -2235,8 +2235,10 @@ OnWeaponFired{ function(triggerArgs)
     -- previous snapshot (review 141).
     local seenLaunch = AB.VisibleAttackers[owner.ObjectId]
     if enemy and aimedTrap(tostring(enemy.Name)) then
+      -- Drawn, like the units the snapshot exports, and inside the inset
+      -- at this instant. An invisible statue in range is not a seen launch.
       local x, y = loc(owner.ObjectId)
-      seenLaunch = heroNear(x, y)
+      seenLaunch = activeEnemy(owner.ObjectId) ~= nil and heroNear(x, y)
     end
     if seenLaunch then
       AB.Fired[owner.ObjectId] = now()

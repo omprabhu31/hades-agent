@@ -5432,14 +5432,12 @@ class HeuristicPolicy:
         angle = record[0]
         _along_v, side_v = _facing_axes(angle)
         # Stay with the side already being left. Flipping when a short step
-        # crosses the line keeps the hero inside the band.
-        commit = self._archer_commit.get(ident)
-        if commit is None:
-            commit = 1 if side >= 0 else -1
-            self._archer_commit[ident] = commit
-        direction = side_v if commit > 0 else (-side_v[0], -side_v[1])
-        sector = aim_sector(math.atan2(-direction[1], direction[0]))
-        order = [(sector + turn) % AIM_SECTORS + 1 for turn in (0, 1, -1, 2, -2, 3, -3, 4)]
+        # crosses the line keeps the hero inside the band. A wall on that
+        # side is different: try the other side, and adopt it only if a step
+        # there is actually clear.
+        preferred = self._archer_commit.get(ident)
+        if preferred is None:
+            preferred = 1 if side >= 0 else -1
         rams = list(chariots)
         seen = {row[3].get("id") for row in rams}
         for row in targets:
@@ -5464,28 +5462,42 @@ class HeuristicPolicy:
         aim = aim_sector(facing)
         origin = (record[1], record[2])
 
-        def further(move, distance):
-            """The step keeps moving out on the committed side of the line."""
-            mx, my = combat_direction(move - 1)
-            end = (position[0] + mx * distance, position[1] + my * distance)
-            end_side = _axis_offset(origin, _along_v, side_v, end)[1]
-            return (end_side - side) * commit > 1
+        def search(sign):
+            direction = side_v if sign > 0 else (-side_v[0], -side_v[1])
+            sector = aim_sector(math.atan2(-direction[1], direction[0]))
+            order = [(sector + turn) % AIM_SECTORS + 1 for turn in (0, 1, -1, 2, -2, 3, -3, 4)]
 
-        for move in order:
-            # A blocked dash must not hide a walk that already leaves the line.
-            walk_ok = further(move, stride) and self._heading_clear(
-                obs, position, move, stride, fuses, rams, ranged)
-            dash_ok = (dash and further(move, dash_reach)
-                       and self._heading_clear(obs, position, move, dash_reach, fuses, rams, ranged)
-                       and self._dash_clear(move - 1, _landing_rows(hazards)))
-            if not walk_ok and not dash_ok:
-                continue
-            action = move, (DASH if dash_ok else IDLE), aim
-            checked = check_reflex(action, source=origin)
-            if checked is None:
-                self._note_escape("ballista", ident, hold)
-                return action
-        return None
+            def further(move, distance):
+                """The step keeps moving out on this side of the line."""
+                mx, my = combat_direction(move - 1)
+                end = (position[0] + mx * distance, position[1] + my * distance)
+                end_side = _axis_offset(origin, _along_v, side_v, end)[1]
+                return (end_side - side) * sign > 1
+
+            for move in order:
+                # A blocked dash must not hide a walk that already leaves the line.
+                walk_ok = further(move, stride) and self._heading_clear(
+                    obs, position, move, stride, fuses, rams, ranged)
+                dash_ok = (dash and further(move, dash_reach)
+                           and self._heading_clear(obs, position, move, dash_reach, fuses, rams, ranged)
+                           and self._dash_clear(move - 1, _landing_rows(hazards)))
+                if not walk_ok and not dash_ok:
+                    continue
+                action = move, (DASH if dash_ok else IDLE), aim
+                if check_reflex(action, source=origin) is None:
+                    return action
+            return None
+
+        action = search(preferred)
+        chosen = preferred
+        if action is None:
+            action = search(-preferred)
+            chosen = -preferred
+        if action is None:
+            return None
+        self._archer_commit[ident] = chosen
+        self._note_escape("ballista", ident, hold)
+        return action
 
     def _choose(
         self, obs: dict, hero: dict, hud: dict, position: tuple[float, float] | None,

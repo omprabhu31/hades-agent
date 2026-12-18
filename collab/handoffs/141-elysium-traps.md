@@ -148,6 +148,12 @@ Open-loop replay after this re-check:
 
 live086 recorded 87 escape actions. The longest hold was still 4.01 s, flame wheel 1000013. Nothing outside Elysium changed. Related tests: 632 passed. Pyflakes clean.
 
+## Round 2
+
+If every step on the ballista's committed side is blocked, the other side is tried, and the commitment changes only when that step is clear. A launch from an invisible statue is not stored, even inside the inset.
+
+The same open-loop replay still changes 0 decisions outside Elysium. live086 Elysium stays at 119 of 3,225, 87 escapes, longest hold 4.01 s (wheel 1000013). Related tests: 634 passed. Pyflakes clean.
+
 ## Open
 
 The bolt graphic is still not exported, so a fire that was never on screen is not tracked. Two of the four logged bolts are not explained by a 500-speed projection of the shots that were still in the 2 s memory. The phoenix-egg hits are not tied to a fusing egg that was still in view. Whether the new tells actually reduce damage needs a live run. The `escape` field on the input log is what that run should use for ballista over-dodging.

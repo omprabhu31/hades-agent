@@ -219,6 +219,24 @@ def test_ballista_keeps_one_side_of_the_line(policy):
     assert all(sign > 0 for sign in signs)
 
 
+def test_ballista_crosses_to_the_open_side_when_its_own_side_is_walled(policy):
+    # A wall at y=+50 blocks every step further south. North to y=-80 is clear.
+    trap = {"id": 7, "name": "ArcherTrap", "x": 0, "y": 0, "angle": 0, "disabled": False,
+            "windup": {"kind": "pose", "name": "ArcherTrapPreAttack", "ago": 0.2}}
+
+    def heading(_obs, position, move, reach, *_rest):
+        _mx, my = combat_direction(move - 1)
+        return position[1] + my * reach < 50
+
+    policy._heading_clear = heading
+    move, button, _aim = policy.act(_scene((400, 25, 0), traps=[trap]))
+    _mx, my = combat_direction(move - 1)
+    assert button == IDLE
+    assert my < 0
+    assert 25 + my * COMBAT_GUARD_STEP == pytest.approx(-80)
+    assert policy._archer_commit[7] == -1
+
+
 def test_blocked_dash_still_walks_off_the_bolt(policy):
     trap = {"id": 7, "name": "ArcherTrap", "x": 0, "y": 0, "angle": 0, "disabled": False}
     policy.act(_scene((0, 200, 0), traps=[trap]))  # open the room before the flight is seeded
