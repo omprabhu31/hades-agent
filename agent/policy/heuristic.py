@@ -86,6 +86,18 @@ _LUNGE_REACH = {
     # with lobs (436 of 436 damage taken there).
     "Enemy_BloodlessGrenadierAttack_Charge": 1400,
 }
+_CHARIOT_CUE = "ChariotAttackCharge"
+_CHARIOTS = {"Chariot", "ChariotElite", "ChariotSuperElite"}
+_CHARIOT_WINDUP = 0.50
+_CHARIOT_CHASE = 2.0
+# Ordinary movement in the recording is about 250 units/s. A fast ram can
+# momentarily turn away from the hero before coming back around.
+_CHARIOT_CLOSING_SPEED = 320.0
+_CHARIOT_RUSH_SPEED = 450.0
+_CHARIOT_TURN_GRACE = 0.18
+_CHARIOT_CONTACT = 160.0
+_CHARIOT_DASH_RANGE = 300.0
+
 # In a boss room the hero stays on the boss, so ranged adds keep firing from
 # afar: a regular Witch (LightRanged, Range 1200, 0.5 s charge drawn as this pose,
 # EnemyData.lua BaseCaster) is answered by walking across the line (review).
@@ -1399,6 +1411,8 @@ class HeuristicPolicy:
         self._game_now = 0.0
         self._decision_index = 0
         self._frame_room: tuple | None = None
+        self._chariot_samples: dict[int, tuple[tuple[float, float], float, float]] = {}
+        self._chariot_move = 0
         self._decision_steps: deque[float] = deque(maxlen=_DECISION_HISTORY)
         self._held_steps: deque[float] = deque(maxlen=_DECISION_HISTORY)
         self._decision_seconds = _DECISION_GAME_SECONDS
@@ -1525,6 +1539,8 @@ class HeuristicPolicy:
         room = _room_visit(raw_obs)
         if room != self._frame_room:
             self._frame_room = room
+            self._chariot_samples.clear()
+            self._chariot_move = 0
             self._recent_lava_contact = None
             self._magma_crossing = 0
             self._magma_exit = False
@@ -3146,6 +3162,146 @@ class HeuristicPolicy:
         order = self._sidestep_order(angle, away, dangers)
         return self._walk_choice([s + 1 for s in order]), IDLE, aim
 
+    def _chariot_pursuit(self, targets):
+        """Track the drawn ram pose and the visible rush that follows it."""
+        now = self._game_now
+        samples, threats = {}, []
+        for row in targets:
+            distance, dx, dy, enemy = row
+            ident = enemy.get("id")
+            if enemy.get("name") not in _CHARIOTS or ident is None:
+                continue
+            origin = unit_position(enemy)
+            pose = enemy.get("windup") or {}
+            age = pose.get("ago", 0.0)
+            if pose.get("name") == _CHARIOT_CUE and age < _CHARIOT_WINDUP + _CHARIOT_CHASE:
+                # The pose stays drawn into the chase. A fresh pose can
+                # replace the previous charge for the same Chariot.
+                expires = now + _CHARIOT_WINDUP + _CHARIOT_CHASE - age
+                release_near = age + self._decision_seconds >= _CHARIOT_WINDUP
+                samples[ident] = origin, expires, now if release_near else -math.inf
+                active = True
+            elif not pose and ident in self._chariot_samples:
+                previous, expires, moving_at = self._chariot_samples[ident]
+                if now >= expires or moving_at == -math.inf:
+                    continue
+                elapsed = self._frame_delta_seconds
+                if elapsed > 0:
+                    mx, my = origin[0] - previous[0], origin[1] - previous[1]
+                    closing = -(mx * dx + my * dy) > _CHARIOT_CLOSING_SPEED * elapsed * max(1.0, distance)
+                    sprinting = math.hypot(mx, my) > _CHARIOT_RUSH_SPEED * elapsed
+                    if closing or sprinting:
+                        moving_at = now
+                samples[ident] = origin, expires, moving_at
+                # A ram can briefly slow at a wall before turning back. Keep
+                # steering through that gap, including outside sword range.
+                active = now - moving_at <= _CHARIOT_TURN_GRACE
+            else:
+                continue
+            if active and distance <= _LUNGE_REACH[_CHARIOT_CUE]:
+                threats.append(row)
+        self._chariot_samples = samples
+        if not threats:
+            self._chariot_move = 0
+        return threats
+
+    def _chariot_other_windups(self, targets, facing):
+        """Add other drawn attacks to the shared guard during a ram dodge."""
+        zones = []
+        for row in targets:
+            enemy = row[3]
+            cue = (enemy.get("windup") or {}).get("name")
+            if not cue or enemy.get("name") in _CHARIOTS:
+                continue
+            name = enemy.get("name") or ""
+            if cue == "ShadeSword_AttackSwordOverHeadPreAttack":
+                zones.append(self._windup_escape_zone(row, facing, reach=900))
+            elif cue in _LUNGE_REACH or cue in _WHIRL_RADIUS or cue in _BEAM_CUES:
+                zones.append(self._windup_escape_zone(row, facing))
+            elif name.startswith("ShadeSpearUnit"):
+                # The leap can land short of or past the hero's current point.
+                # Guard the approach and landing corridor along the drawn facing.
+                zones.append(self._windup_escape_zone(row, facing, reach=400, clearance=210))
+            elif name.startswith("FlurrySpawner"):
+                # Give the drawn swarm space around its source during release.
+                zones.append(_RangedZone(unit_position(enemy), 315))
+        return zones
+
+    def _chariot_escape(self, obs, position, facing, threats, hazards, fuses, check_reflex):
+        distance, dx, dy, enemy = threats[0]
+        aim = aim_sector(_bearing(threats[0], facing))
+        # A winding Chariot can face away before it turns towards the hero.
+        # Cross the current line between them, using the actual key movement
+        # vectors (diagonals travel farther in X than in Y).
+        if distance:
+            ux, uy = -dx / distance, -dy / distance
+        else:
+            angle = math.radians(enemy.get("angle") or 0.0)
+            ux, uy = math.cos(angle), -math.sin(angle)
+        self._note_stall(("chariot ram", self._frame_room), position)
+        _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+        start = planner.transform(position, mirror)
+        traps = walkgraph.trap_zones(obs)
+        landing = _landing_rows(hazards)
+        stride = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds + 45.0)
+        directions = {move: combat_direction(move - 1) for move in range(1, AIM_SECTORS + 1)}
+
+        def rank(move):
+            x, y = directions[move]
+            across, away = abs(ux * y - uy * x), ux * x + uy * y
+            lateral = across >= 0.45 and away >= -0.25
+            return lateral, move == self._chariot_move and lateral, across if lateral else away
+
+        centres = [unit_position(row[3]) for row in threats]
+
+        def endpoint(move, reach):
+            x, y = directions[move]
+            return position[0] + x * reach, position[1] + y * reach
+
+        def terrain_clear(end):
+            return ((not aligned or grid.terrain_step_clear(start, planner.transform(end, mirror)))
+                    and _beam_step_clear(position, end, traps, fuses))
+
+        def clear(move, reach):
+            end = endpoint(move, reach)
+            return terrain_clear(end) and all(
+                _point_segment_distance(centre, position, end)
+                >= min(math.dist(position, centre), _CHARIOT_CONTACT) - 1e-6
+                for centre in centres)
+
+        order = sorted(directions, key=rank, reverse=True)
+        # Prefer terrain-checked moves, retrying previously blocked headings
+        # only if all fresh ones fail. A shorter walk can still round a corner.
+        order.sort(key=lambda move: move in self._failed_moves)
+        dash_reach = self.config.dash_distance * _LANDING_FRACTIONS[-1]
+        dash_ready = distance <= _CHARIOT_DASH_RANGE and not self._dash_wait and self._previous_button != DASH
+        candidates = []
+        if dash_ready:
+            candidates.extend((move, DASH) for move in order
+                              if move not in self._failed_moves and rank(move)[0]
+                              and self._dash_clear(move - 1, landing) and clear(move, dash_reach))
+        for reach in (stride, stride / 2):
+            walks = [(move, IDLE) for move in order if clear(move, reach)]
+            if walks:
+                candidates.extend(walks)
+                break
+        if not candidates:
+            # Between a wall and the Chariot, every open step can initially
+            # get closer. Keep moving along the floor with the most clearance.
+            tucked = [(min(math.dist(end, centre) for centre in centres), move) for move in order
+                      if terrain_clear(end := endpoint(move, stride / 2))]
+            tucked.sort(key=lambda option: option[0], reverse=True)
+            candidates = [(move, IDLE) for _, move in tucked]
+        fallback = None
+        for move, button in candidates:
+            action = move, button, aim
+            checked = check_reflex(action, source=unit_position(enemy))
+            if checked is None:
+                return action
+            if fallback is None:
+                fallback = checked
+        return fallback or (0, IDLE, aim)
+
     def _windup_reflex(
         self, targets: list[UnitRow], hazards: list[UnitRow], facing: float,
         position: tuple[float, float] | None,
@@ -4345,7 +4501,7 @@ class HeuristicPolicy:
                 return aim
         return None
 
-    def _windup_escape_zone(self, row, facing):
+    def _windup_escape_zone(self, row, facing, *, reach=None, clearance=None):
         """Geometry of the particular visible cue that triggered the reflex."""
         enemy = row[3]
         name = enemy["windup"]["name"]
@@ -4354,7 +4510,7 @@ class HeuristicPolicy:
         if radius:
             return _RangedZone(origin, radius)
         angle = _bearing(row, facing)
-        reach = _LUNGE_REACH.get(name) or _BOSS_ROOM_REACH.get(name) or _BEAM_REACH
+        reach = reach or _LUNGE_REACH.get(name) or _BOSS_ROOM_REACH.get(name) or _BEAM_REACH
         if name in _BOSS_ROOM_REACH:
             hero_at_cast, _, _, origin = self._bolt_origins[enemy.get("id"), name]
             if origin != hero_at_cast:
@@ -4363,7 +4519,8 @@ class HeuristicPolicy:
             angle = math.radians(enemy["angle"])
         # Use a narrow buffer around the drawn lunge direction. Walking
         # dodges may leave it over several pulses, unlike a dash landing.
-        clearance = _BOLT_REFLEX_CLEARANCE if name in _BOSS_ROOM_REACH else _LUNGE_REFLEX_CLEARANCE
+        if clearance is None:
+            clearance = _BOLT_REFLEX_CLEARANCE if name in _BOSS_ROOM_REACH else _LUNGE_REFLEX_CLEARANCE
         return _RangedZone(origin, clearance, ((math.sin(angle), math.cos(angle)),), forward_reach=reach)
 
     def _walk_clears_walls(self, obs, position, move, stride) -> bool:
@@ -4970,6 +5127,10 @@ class HeuristicPolicy:
                     active_cues[key] = cue
             self._beam_fire_cues = active_cues
 
+        chariots = []
+        if position is not None and (self._frame_room[0] or "").startswith("C_"):
+            chariots = self._chariot_pursuit(targets)
+
         ranged, release_dash = self._ranged_threats(position, facing, targets)
         meg_lanes, meg_dash = self._meg_lanes(obs, targets, position)
         ranged.extend(meg_lanes)
@@ -4992,9 +5153,10 @@ class HeuristicPolicy:
         self._observe_waves(obs, targets)
         self._lava_ranged = ranged
 
-        def check_reflex(action, *, emergency=False, source=None, escape_zone=None, inset_preference=True):
-            return self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses,
-                                      False, action, reflex=True, emergency=emergency,
+        def check_reflex(action, *, emergency=False, source=None, escape_zone=None, inset_preference=True,
+                         threats=None):
+            return self._evade_ranged(ranged if threats is None else threats, obs, position, facing,
+                                      targets, hazards, fuses, False, action, reflex=True, emergency=emergency,
                                       source=source, escape_zone=escape_zone,
                                       inset_preference=inset_preference)
 
@@ -5220,6 +5382,17 @@ class HeuristicPolicy:
                 radius, y_scale = _blast_shape(unit.get("name") or "")
                 blast = _RangedZone(source, radius, y_scale=y_scale)
                 return check_reflex(dodge, emergency=True, source=source, escape_zone=blast) or dodge
+
+        if chariots:
+            ram_threats = ranged + self._chariot_other_windups(targets, facing)
+
+            def check_ram(action, *, source):
+                return check_reflex(action, source=source, threats=ram_threats)
+
+            dodge = self._chariot_escape(obs, position, facing, chariots, hazards, fuses, check_ram)
+            self._chariot_move = dodge[0]
+            self.reflex_movement = self._emergency_move = self._ranged_walk = True
+            return dodge
 
         previous_dodge = self._dodge_cue, self._whirl_cue, self._sidestep
         windup = self._windup_reflex(targets, hazards, facing, position)
