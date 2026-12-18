@@ -139,7 +139,8 @@ def _training_profile_error(slot, profile1):
             return "PROFILE 1 FILES CHANGED during recovery; stop and check the saves by hand"
         run_baseline.require_training_slot(slot)
     except (OSError, RuntimeError) as exc:
-        return f"could not verify that training slot {slot} is the loaded save: {exc}"
+        return (f"could not verify that training slot {slot} is the loaded save: {exc}; "
+                "do not run live_stop.sh (Quit would save this profile): quit by hand without saving")
     return None
 
 

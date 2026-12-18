@@ -26,6 +26,7 @@ Usage: python -m scripts.quit_game [--from-menu] [--keep-run]
 import argparse
 import sys
 import time
+from pathlib import Path
 
 from agent.bridge import running_game_pids
 from agent.input import Action, Controller
@@ -37,6 +38,22 @@ MAIN_QUIT = (0.089, 0.635)
 # Measured on screen; the 1080-px UI is letterboxed in the 1512x982 window, so do
 # not derive it from the 60 px gap to Exit in PauseScreen.sjson.
 PAUSE_GIVE_UP = (0.5, 0.595)  # checked on screen 2026-12-14
+
+
+ACTIVE_PROFILE = Path.home() / "Library/Application Support/Supergiant Games/Hades/activeProfile"
+
+
+def loaded_profile1(path=None):
+    """True when the game's active save is Profile 1. Read only.
+
+    Quitting from the pause menu saves the loaded profile, so a session that
+    somehow ended up on Profile 1 must never be quit through the menus (hard
+    rule 1; review of 142)."""
+    try:
+        data = (path or ACTIVE_PROFILE).read_bytes()
+    except OSError:
+        return False
+    return data.rstrip(b"\x00").endswith(b"Profile1")
 
 
 def click(c, uv, wait):
@@ -194,6 +211,11 @@ def main():
     with Controller(QuartzBackend(wid)) as c:
         if not a.from_menu:
             give_up, bridge = False, None
+            if loaded_profile1():
+                print("PROFILE 1 IS THE LOADED SAVE: not quitting through the menus, which would save it; "
+                      "quit by hand without saving (main menu, or kill -9 only at the main menu)",
+                      file=sys.stderr)
+                return 1
             if not a.keep_run:
                 from agent.bridge.tail import LogTailBridge
                 try:
