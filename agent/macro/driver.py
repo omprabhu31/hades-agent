@@ -1184,6 +1184,14 @@ class Macro:
                 # No sidestep: at the wall it would slide him off the takeoff.
                 self.walk_to(*takeoff, radius=25, timeout=min(2.0, max(0.0, deadline - time.monotonic())),
                              until=blocked, sidestep=False)
+                hx, hy = self.hero_xy()
+                if hx is not None and hy is not None and math.dist((hx, hy), takeoff) > STORY_LEDGE_REACH:
+                    # live084 and live085: from the start the straight line
+                    # runs into the wall corner and the hero stays 112 units
+                    # short. The hop that worked (live083b) went round it,
+                    # up and then right. The reach check below still decides.
+                    self.walk_to(*takeoff, radius=25, timeout=min(2.0, max(0.0, deadline - time.monotonic())),
+                                 until=blocked, sidestep=True)
             obs = self.obs()
             if (blocked(obs) or self._past_walk_stop()
                     or deadline - time.monotonic() < STORY_LEDGE_HOP_S):
