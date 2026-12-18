@@ -129,3 +129,36 @@ logs. The replay cannot measure avoided damage, recovery damage, live attack
 uptime, terrain interactions under alternative inputs or whether the camera
 inset admits the visible spear often enough. It did not reach the god phase.
 No live session was run.
+
+## Review 1 follow-up
+
+Asterius remains the approach goal. If he is outside melee reach or the
+attack line to him is blocked, the agent now takes a stationary aimed swing
+at Theseus when he is in reach, the attack is ready and the existing hazard,
+terrain and fuse guards allow it. The dodge runs first. The next approach
+decision still targets Asterius. Tests cover the adjacent swing, resuming the
+Asterius approach, declining the swing in a spear lane, and expiry of the
+outbound flight lane.
+
+The same live086 replay compared the integration baseline, first patch, and
+this revision. A swing opportunity here means a boss was within the
+configured 240-unit melee range and that policy's attack cooldown was ready.
+The denominator includes decisions where a hazard, facing or terrain might
+still prevent the swing. Taking a swing also changes later cooldowns.
+The maximum gap is bridge wall time between successive attack requests
+after navigation.
+
+| Policy | Swings / in-range ready decisions | Swings when only Theseus was in reach | Longest gap |
+| --- | ---: | ---: | ---: |
+| Integration baseline | 55 / 62 | 14 / 64 | 4.04 s |
+| First patch | 27 / 172 | 0 / 64 | 10.30 s |
+| Review 1 revision | 36 / 142 | 9 / 64 | 4.04 s |
+
+The same related checks passed 516 tests, pyflakes and `git diff --check`.
+The replay measures requests against recorded positions. It cannot measure
+which swings would connect or the total damage dealt in a live fight.
+
+Across live084, live085b and live086, the revision changed zero of 46,732
+decisions outside C_Boss01 before or after navigation. Within C_Boss01 it
+changed 256 of 392 decisions relative to the integration baseline, before
+and after navigation.

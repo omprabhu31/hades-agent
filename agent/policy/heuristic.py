@@ -3930,6 +3930,30 @@ class HeuristicPolicy:
                 urgent |= late and zone.clearance(position, position) < 1
         return zones, urgent
 
+    def _stadium_opportunistic_swing(self, obs, position, facing, targets, goals, fuses, ranged):
+        # Keep Asterius as the approach goal. Take a stationary swing at
+        # Theseus between approaches when Asterius cannot be reached in melee.
+        if (self._frame_room[0] != _STADIUM or goals is targets or position is None
+                or self._attack_cooldown or self._previous_button == ATTACK or self._special_hold
+                or (self._damage_steps and targets[0][0] < self.config.dash_range)
+                or self._attack_blocked_by_hazard(position)
+                or any(zone.clearance(position, position) < 1 for zone in ranged)):
+            return None
+        if any(row[0] <= self.config.attack_range and self._adjacent_attack_clear(obs, position, row)
+               for row in goals):
+            return None
+        for row in targets:
+            if row[0] > self.config.attack_range:
+                break
+            if row[3].get("name") != "Theseus" or row[3].get("invulnerable"):
+                continue
+            aim = aim_sector(_bearing(row, facing))
+            if (self._adjacent_attack_clear(obs, position, row)
+                    and _safe_to_fire(fuses, targets, aim, line_range=1050 if self._piercing_wave else 0,
+                                      melee_facing=aim * SECTOR_ANGLE)):
+                return 0, ATTACK, aim
+        return None
+
     def _stadium_spear_lane(self, obs, position, enemy):
         now = self._game_now
         origin = unit_position(enemy)
@@ -5568,8 +5592,11 @@ class HeuristicPolicy:
                 self._leaving_lava = self.reflex_movement = True
                 return escape
         strafe = self._strafe_side, self._strafe_steps, self._strafe_move
-        preferred = self._choose_combat(obs, hero, hud, position, facing, goals, hazards, fuses, lava,
-                                        combined=bool(ranged), adjacent=adjacent, threats=targets)
+        preferred = self._stadium_opportunistic_swing(
+            obs, position, facing, targets, goals, fuses, ranged)
+        if preferred is None:
+            preferred = self._choose_combat(obs, hero, hud, position, facing, goals, hazards, fuses, lava,
+                                            combined=bool(ranged), adjacent=adjacent, threats=targets)
         if ranged:
             dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, False, preferred,
                                        rage_spokes=rage_spokes)

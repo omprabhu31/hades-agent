@@ -1,6 +1,6 @@
 """Stadium decisions around visible poses recorded in live086."""
 
-from agent.env.actions import ATTACK, DASH
+from agent.env.actions import ATTACK, DASH, IDLE
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
 
@@ -44,6 +44,19 @@ def test_recall_uses_drawn_spear_even_without_charge_history():
     assert policy._stadium_spear.flight.clearance(hero, hero) < 1
 
 
+def test_outbound_spear_flight_lane_expires():
+    policy = HeuristicPolicy(infer_stalls=False)
+    hero = 6580, 8679
+    boss = THESEUS | {"x": 6775.6, "y": 8654, "angle": 187.3}
+    step(policy, hero, boss | {"windup": {"name": "TheseusSpearThrow_Charge", "ago": 1.1}})
+    release = boss | {"firedAgo": 0.05}
+    step(policy, hero, release)
+    assert policy._stadium_spear_lane({}, hero, release)[0] is not None
+    for age in (0.15, 0.25, 0.35, 0.45):
+        step(policy, hero, boss | {"firedAgo": age})
+    assert policy._stadium_spear_lane({}, hero, boss | {"firedAgo": 0.45}) == (None, False)
+
+
 def test_overhead_dodge_carries_through_takeoff():
     policy = HeuristicPolicy(infer_stalls=False)
     boss = ASTERIUS | {"x": 6722.1, "y": 8573.3, "angle": 166}
@@ -65,12 +78,27 @@ def test_overhead_dodge_carries_through_takeoff():
 
 def test_stadium_focus_switches_after_asterius_dies():
     hero = 0, 0
-    theseus = THESEUS | {"x": 90, "y": 0}
-    bull = ASTERIUS | {"x": 0, "y": -180}
+    theseus = THESEUS | {"x": 280, "y": 0}
+    bull = ASTERIUS | {"x": 0, "y": -360}
     policy = HeuristicPolicy()
-    move, button, aim = step(policy, hero, theseus, bull)
-    assert (move, aim) == (3, 2) and button != ATTACK
-    _, button, aim = step(policy, hero, theseus)
-    assert (button, aim) == (ATTACK, 0)
-    _, button, aim = step(HeuristicPolicy(), hero, theseus, bull, room="C_MiniBoss01")
-    assert (button, aim) == (ATTACK, 0)
+    assert step(policy, hero, theseus, bull) == (3, IDLE, 2)
+    assert step(policy, hero, theseus) == (1, IDLE, 0)
+    assert step(HeuristicPolicy(), hero, theseus, bull, room="C_MiniBoss01") == (1, IDLE, 0)
+
+
+def test_stadium_takes_safe_adjacent_swing_then_resumes_asterius_approach():
+    hero = 0, 0
+    theseus = THESEUS | {"x": 0, "y": 180}
+    bull = ASTERIUS | {"x": 0, "y": -360}
+    policy = HeuristicPolicy()
+    assert step(policy, hero, theseus, bull) == (0, ATTACK, 6)
+    assert step(policy, hero, theseus, bull) == (3, IDLE, 2)
+
+
+def test_stadium_does_not_take_free_swing_in_spear_lane():
+    hero = 0, 0
+    theseus = THESEUS | {"x": 180, "y": 0, "angle": 180,
+                         "windup": {"name": "TheseusSpearThrow_Charge", "ago": 1.45}}
+    bull = ASTERIUS | {"x": 0, "y": -360}
+    move, button, _ = step(HeuristicPolicy(), hero, theseus, bull)
+    assert move and button != ATTACK
