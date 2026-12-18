@@ -321,3 +321,56 @@ def test_real_cue_gap_is_guarded(frames, gap, ident, kind, release):
                 assert len(policy._spread_shots) == 1 and not policy._spread_charges
         elif frame == gap + 1:
             assert hero["dead"] and not targets and not policy._asphodel_blasts
+
+
+def test_dire_spreader_charge_guards_only_imminent_cone_pellets():
+    enemy = spread(name="SpreadShotUnitMiniboss", x=-65,
+                   windup={"name": SPREAD_POSE, "ago": 0.10})
+    obs = scene(enemy)
+    obs["room"]["name"] = "B_MiniBoss02"
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    assert not policy._asphodel_zones
+
+    enemy["windup"]["ago"] = 0.48
+    policy.act(obs)
+    first, second = policy._asphodel_zones
+    assert first.origin == second.origin == (-65, 0)
+    for zone, angle in zip((first, second), (40, 20)):
+        theta = math.radians(angle)
+        assert zone.normals[0] == pytest.approx((math.sin(theta), math.cos(theta)))
+        assert zone.near == 0
+    assert first.forward_reach - second.forward_reach == pytest.approx(450 * 0.075)
+
+
+def test_dire_spreader_tracks_visible_volleys_and_clears_them_on_exit():
+    enemy = spread(name="SpreadShotUnitMiniboss", x=-150, windup=None, firedAgo=0.02)
+    obs = dict(scene(enemy), elapsed_frames=2)
+    obs["room"]["name"] = "B_MiniBoss02"
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    assert len(policy._circle_volleys) == 1
+    enemy["firedAgo"] = 0.12
+    policy.act(obs)
+    assert len(policy._circle_volleys) == 1
+    enemy["firedAgo"] = 0.02
+    obs["elapsed_frames"] = 5
+    policy.act(obs)
+    assert len(policy._circle_volleys) == 2
+    obs["enemies"] = []
+    obs["elapsed_frames"] = 10
+    policy.act(obs)
+    assert policy._asphodel_zones
+    obs["elapsed_frames"] = 85
+    policy.act(obs)
+    assert not policy._circle_volleys
+    assert not policy._asphodel_zones
+
+    obs["enemies"] = [enemy]
+    obs["elapsed_frames"] = 2
+    policy.act(obs)
+    assert policy._circle_volleys
+    obs["room"]["name"] = "B_Test"
+    policy.act(obs)
+    assert not policy._circle_volleys
+    assert not policy._asphodel_zones

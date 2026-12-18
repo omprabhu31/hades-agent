@@ -240,6 +240,13 @@ _SPREAD_SPEED = 450.0
 _SPREAD_RANGE = 1600.0
 _SPREAD_MARGIN = 52.0  # projectile half-width, hero footprint and pose sampling
 _SPREAD_LOOKAHEAD = 0.5
+_WITCHES_CIRCLE = "B_MiniBoss02"
+_CIRCLE_CASTER = "SpreadShotUnitMiniboss"
+# WeaponData.lua and EnemyWeapons.sjson: the three patterns share the
+# 0.5 s charge. The cone has five pellets, staggered from the left.
+_CIRCLE_CHARGE = 0.5
+_CIRCLE_PELLET_INTERVAL = 0.075
+_CIRCLE_PELLET_OFFSETS = (40, 20, 0, -20, -40)
 _WAVE_CHARGE = "Enemy_BloodlessWaveAttacks_Start"
 _WAVE_ELITE = "BloodlessWaveFistElite"
 _WAVE_UNITS = {"BloodlessWaveFist", _WAVE_ELITE}
@@ -1587,6 +1594,8 @@ class HeuristicPolicy:
         self._spread_charges: dict[tuple, tuple[float, float, tuple[float, float], float]] = {}
         self._spread_ages: dict = {}
         self._spread_shots: list[tuple[tuple[float, float], float, float]] = []
+        self._circle_launches: dict[int, float] = {}
+        self._circle_volleys: list[tuple[tuple[float, float], float, float]] = []
         self._wave_samples: dict[int, _WaveSample] = {}
         self._wave_shots: list[tuple[tuple[float, float], float, float, int]] = []
         self._wave_lanes: list[_WaveLane] = []
@@ -1683,6 +1692,8 @@ class HeuristicPolicy:
             self._spread_charges.clear()
             self._spread_ages.clear()
             self._spread_shots.clear()
+            self._circle_launches.clear()
+            self._circle_volleys.clear()
             self._wave_samples.clear()
             self._wave_shots.clear()
             self._hydra_heads.clear()
@@ -4035,6 +4046,8 @@ class HeuristicPolicy:
                               if now - launch <= _SPREAD_RANGE / _SPREAD_SPEED]
         for origin, axis, launch in self._spread_shots:
             threats.extend(self._spread_lanes(origin, axis, now - launch))
+        if self._frame_room[0] == _WITCHES_CIRCLE:
+            threats.extend(self._circle_cone_threats(targets))
         # Ignore remote footprints that cannot intersect a guarded decision.
         reach = max(self.config.dash_distance * _LANDING_FRACTIONS[-1],
                     _HERO_SPEED * self._decision_seconds + COMBAT_GUARD_STEP)
@@ -4515,6 +4528,50 @@ class HeuristicPolicy:
         _, _, chosen = min(walks or dashes)
         self._wave_commitment = first.owner, first.launch, chosen
         return chosen, IDLE if walks else DASH, aim
+
+    def _circle_cone_threats(self, targets):
+        """Guard likely cone paths using the caster's visible charge and fire.
+
+        The other patterns share the cue. Limit the estimate to the moving
+        cone pellets rather than treating every possible spoke as occupied.
+        """
+        now = self._game_now
+        lookahead = max(0.14, self._decision_seconds)
+        live_for = _SPREAD_RANGE / _SPREAD_SPEED + 4 * _CIRCLE_PELLET_INTERVAL + 0.08
+        self._circle_volleys = [volley for volley in self._circle_volleys if now - volley[2] <= live_for]
+        self._circle_launches = {ident: launch for ident, launch in self._circle_launches.items()
+                                 if now - launch <= live_for}
+        anticipated = []
+        for _, _, _, enemy in targets:
+            if enemy.get("name") != _CIRCLE_CASTER or enemy.get("angle") is None:
+                continue
+            ident = enemy.get("id")
+            origin = unit_position(enemy)
+            axis = math.radians(enemy["angle"])
+            age = enemy.get("firedAgo")
+            pose = enemy.get("windup") or {}
+            if pose.get("name") == _SPREAD_CHARGE:
+                left = max(0.0, _CIRCLE_CHARGE - (pose.get("ago") or 0.0))
+                anticipated.append((origin, axis, now + left))
+            elif (ident is not None and age is not None
+                  and age <= max(0.20, self._decision_seconds + _FRAME_SECONDS)):
+                launch = now - age
+                # Drift between the bridge clock and the estimated policy clock
+                # is smaller than the interval between successive cone volleys.
+                if launch - self._circle_launches.get(ident, -math.inf) > 0.15:
+                    self._circle_launches[ident] = launch
+                    self._circle_volleys.append((origin, axis, launch))
+
+        for origin, axis, launch in (*self._circle_volleys, *anticipated):
+            for index, offset in enumerate(_CIRCLE_PELLET_OFFSETS):
+                age = now - launch - index * _CIRCLE_PELLET_INTERVAL
+                if not -lookahead <= age <= _SPREAD_RANGE / _SPREAD_SPEED + 0.08:
+                    continue
+                near = max(0.0, age - 0.08) * _SPREAD_SPEED
+                far = min(_SPREAD_RANGE, (age + lookahead) * _SPREAD_SPEED)
+                angle = axis + math.radians(offset)
+                yield _RangedZone(origin, _SPREAD_MARGIN, ((math.sin(angle), math.cos(angle)),),
+                                  forward_reach=far, near=near)
 
     @staticmethod
     def _spread_lanes(origin, axis, age):
