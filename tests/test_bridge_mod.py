@@ -70,7 +70,11 @@ WeaponData = { EnemyStrike = { AIData = { PreAttackAnimation = "ChargePose",
     SkipFireWeapon = true, DumbFireWeapons = { "ScriptedBlast" } } },
   OtherStrike = { AIData = { PreAttackAnimation = "Passive" } } }
 EnemyData = { Chariot = { DefaultAIData = { PreAttackAnimation = "ChariotAttackCharge" } },
-              SpikeTrap = { DamageType = "Neutral" } }
+              SpikeTrap = { DamageType = "Neutral" },
+              ArcherTrap = { DefaultAIData = { PreAttackAnimation = "ArcherTrapPreAttack",
+                IdleAnimation = "ArcherTrapIdle", FireAnimation = "ArcherTrapIdle" } },
+              PhalanxTrap = { DefaultAIData = { PreAttackAnimation = "PhalanxTrapPreAttack",
+                IdleAnimation = "PhalanxTrapIdle", FireAnimation = "PhalanxTrapFire" } } }
 function CreateTargetMarker(enemy, target, data)
   if enemy.TargetMarkerCreated then return end
   CreateAnimation({ Name = data.AIChargeTargetMarker, DestinationId = 51 })
@@ -1156,6 +1160,33 @@ def test_attack_memory_expires_and_reload_clears(lua):
     fire(lua, 7)
     lua.execute("for _, h in ipairs(loadHooks) do h({}) end")
     assert lua.eval("next(AgentBridge.Fired)") is None and lua.eval("next(AgentBridge.VisibleAttackers)") is None
+
+
+def test_elysium_traps_export_facing_and_armed_pose(lua):
+    lua.execute("""
+      locs[20] = { X = 10, Y = 20 }
+      locs[21] = { X = 30, Y = 40 }
+      ActiveEnemies[20] = { ObjectId = 20, Name = "ArcherTrap", ToggleTrap = true }
+      ActiveEnemies[21] = { ObjectId = 21, Name = "PhalanxTrap", ToggleTrap = true }
+      _worldTime = 5
+      SetAnimation({ DestinationId = 20, Name = "ArcherTrapPreAttack" })
+      SetAnimation({ DestinationId = 21, Name = "PhalanxTrapPreAttack" })
+      _worldTime = 5.4
+    """)
+    obs, _info = lua.eval("AgentBridge.Snapshot()")
+    by = {row.name: row for row in obs.traps.values()}
+    assert by["ArcherTrap"].angle == 90
+    assert dict(by["ArcherTrap"].windup) == {
+        "kind": "pose", "name": "ArcherTrapPreAttack", "ago": 0.4}
+    assert by["PhalanxTrap"].angle == 90
+    assert by["PhalanxTrap"].windup.name == "PhalanxTrapPreAttack"
+    assert by["PhalanxTrap"].windup.ago == 0.4
+    # The idle graphic is not the armed tell.
+    lua.execute('SetAnimation({ DestinationId = 20, Name = "ArcherTrapIdle" })')
+    obs, _info = lua.eval("AgentBridge.Snapshot()")
+    archer = next(row for row in obs.traps.values() if row.name == "ArcherTrap")
+    assert archer.windup is None
+    assert archer.angle == 90
 
 
 def rows_by_id(rows):

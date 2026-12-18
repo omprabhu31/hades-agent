@@ -469,9 +469,18 @@ function Sections.units(obs, info, run)
           -- Characters go out only as obs.npcs (position and prompt): the
           -- unit name can reveal one the game still shows as "? ? ?" (review).
         elseif e.ToggleTrap or name == "DartTrapEmitter" then
-          traps[#traps + 1] = { id = id, name = name, x = round1(ex), y = round1(ey),
-                                disabled = (e.AIDisabled or e.DisableAIWhenReady) == true,
-                                firedAgo = AB.FiredAgo(id) }
+          local row = { id = id, name = name, x = round1(ex), y = round1(ey),
+                        disabled = (e.AIDisabled or e.DisableAIWhenReady) == true,
+                        firedAgo = AB.FiredAgo(id) }
+          -- Ballista and hoplite spear face a fixed way, and that facing is
+          -- the bolt or the spear. Plates have no facing worth exporting.
+          if name == "ArcherTrap" or name == "PhalanxTrap" or name == "PhalanxTrapPassive" then
+            local facing = angle(id)
+            if facing ~= nil then row.angle = facing end
+            local windup = AB.Windup(e)
+            if windup then row.windup = windup end
+          end
+          traps[#traps + 1] = row
           AB.VisibleAttackers[id] = true
         elseif e.HideHealthBar or name:sub(1, 9) == "Breakable" then
           breakables[#breakables + 1] = { id = id, x = round1(ex), y = round1(ey), name = name,
