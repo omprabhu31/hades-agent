@@ -2851,3 +2851,40 @@ def test_stadium_observes_only_the_drawn_spear_and_air_loop(lua):
     obs, _ = lua.eval("AgentBridge.Snapshot()")
     assert obs.enemies[1].leaping is None
     assert obs.theseusSpear is None
+
+
+def test_splitshot_events_require_visible_launch_and_pop(lua):
+    lua.execute("""
+      topScreen = "InGameUI"
+      CurrentRun.CurrentRoom.Name = "C_Combat14"
+      CurrentRun.CurrentRoom.Encounter = { InProgress = true }
+      splitter = { ObjectId = 30, Name = "SplitShotUnitElite", Health = 100, MaxHealth = 100 }
+      ActiveEnemies[30] = splitter
+      locs[30] = { X = 120, Y = 5 }
+      _worldTime = 10
+      FireEvent(splitter, "SplitShotWeaponElite", 1, "SplitShotWeapon")
+      locs[30] = { X = 900, Y = 5 }
+      FireEvent(splitter, "SplitShotWeaponElite", 2, "SplitShotWeapon")
+      locs[30] = { X = 120, Y = 5 }
+      splitter.IsInvisible = true
+      FireEvent(splitter, "SplitShotWeaponElite", 3, "SplitShotWeapon")
+      _worldTime = 10.1
+      splitter.ObjectId = nil
+      for _, h in ipairs(projectileDeathHooks) do
+        h({ name = "SplitShotWeapon", AttackerTable = splitter, LocationX = 920, LocationY = 0 })
+        h({ name = "SplitShotWeapon", AttackerTable = splitter, LocationX = 82, LocationY = 0 })
+      end
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.errors is None
+    assert all(row.owner is None for row in obs.splitShotEvents.values())
+    assert [(row.kind, row.x, row.bearing, row.elite, row.age)
+            for row in obs.splitShotEvents.values()] == [
+                ("launch", 120, 90, True, 0.1), ("pop", 82, None, None, 0.0),
+            ]
+    lua.execute('topScreen = "BoonMenu"')
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.splitShotEvents is None
+    lua.execute('topScreen = "InGameUI"; _worldTime = 10.5')
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.splitShotEvents is None

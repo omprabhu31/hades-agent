@@ -19,6 +19,8 @@ from agent.env.observations import (
     hazard_class, nearest_units, recent_beam_fire, unit_position, visible_hud,
 )
 
+from agent.policy.elysium_splitter import SplitterThreat
+
 # Within each region, equal ranks fall back to distance. A Wringer outside
 # grab range falls back to the ordinary nearest-enemy rule.
 _KILL_PRIORITY = {
@@ -1668,6 +1670,8 @@ class HeuristicPolicy:
         self._archer_armed: dict = {}  # id -> (angle, x, y, end) while the pre-attack is drawn
         self._archer_flights: dict = {}  # id -> (angle, x, y, fire_at, end) after a seen launch
         self._archer_commit: dict = {}  # id -> +1 or -1, the side being left
+        self._elysium_splitter = SplitterThreat()
+        self.elysium_splitter_steps = True  # off only for open-loop replay
         self._brim_side: dict = {}  # brimstone id -> +1 or -1 while leaving its beam
         self.escape_reason = None  # (branch, trap id, hold seconds) while that escape is the action
         self._chariot_move = 0
@@ -1811,6 +1815,7 @@ class HeuristicPolicy:
             self._archer_flights.clear()
             self._archer_commit.clear()
             self._brim_side.clear()
+            self._elysium_splitter = SplitterThreat()
             self._recent_lava_contact = None
             self._magma_crossing = 0
             self._magma_exit = False
@@ -2499,6 +2504,8 @@ class HeuristicPolicy:
             button = IDLE
         if button == ATTACK and self._attack_blocked_by_hazard(position):
             button = IDLE
+        if self.elysium_splitter_steps and room.startswith("C_") and position is not None:
+            movement, button = self._splitshot_step(raw_obs, position, movement, button, check_walk)
         # Keep the check for Unstick's cached escape when the base policy holds.
         self._ranged_walk_check = check_walk if not movement and not self.reflex_movement else None
         # Unstick and the live navigator must retain the checked action.
@@ -6136,22 +6143,84 @@ class HeuristicPolicy:
         self._note_escape("ballista", ident, hold)
         return action
 
-    def _beam_wall_stop(self, obs, origin, angle_deg: float) -> float:
-        """Range of the estimate, cut at the first wall the way a ballista bolt is.
+    def _splitshot_step(self, obs, position, move, button, check_walk):
+        room = obs.get("room") or {}
+        if not room.get("combat") or obs.get("screen") not in (None, "InGameUI"):
+            return move, button
+        threat = self._elysium_splitter
+        orbs = threat.observe(obs, position, self._game_now,
+                              lambda point, angle, reach: self._projectile_wall_stop(obs, point, angle, reach))
+        if ((not orbs and not threat.bursts) or button == DASH or self.reflex_movement
+                or self._brimstone_escape or self._emergency_move or self._leaving_lava):
+            return move, button
 
-        `CheckObstacleImpact` stops HeavyRangedWeapon on a wall. With no aligned
-        map there is no known blocker, so the published range stands.
-        """
+        duration = self._held_decision_seconds
+        stride = _HERO_SPEED * duration
+
+        def cost(heading):
+            end = LavaView.end(position, heading, stride) if heading else position
+            return threat.step_cost(position, end, self._game_now, duration, orbs)
+
+        walking_cost = cost(move)
+        roots = button in (ATTACK, SPECIAL, CAST)
+        holding_cost = cost(0) if roots and move else walking_cost
+        if walking_cost == holding_cost == 0:
+            return move, button
+
+        # Reuse the skirt's armed zones and full guard distance. Candidate
+        # checks must not advance its detour or loop state for untaken steps.
+        trap_zones = walkgraph.trap_zones(obs)
+
+        def guard_clear(heading):
+            if self._spawn_walks is not None and heading not in self._spawn_walks:
+                return False
+            end = LavaView.end(position, heading, max(stride, COMBAT_GUARD_STEP)) if heading else position
+            return _beam_step_clear(position, end, trap_zones, [])
+
+        best, best_cost = (0, holding_cost) if roots and guard_clear(0) else (move, walking_cost)
+        if best_cost > 0:
+            hazards = nearest_units(obs.get("hero") or {}, [*obs.get("traps", []), *obs.get("breakables", [])])
+            fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
+            primary = move or self._previous_move
+            headings = sorted(range(AIM_SECTORS + 1), key=lambda heading: (
+                min((heading - primary) % AIM_SECTORS, (primary - heading) % AIM_SECTORS)
+                if heading and primary else AIM_SECTORS))
+            for heading in headings:
+                if (heading == best or not guard_clear(heading)
+                        or (check_walk is not None and not check_walk(heading))):
+                    continue
+                candidate_cost = cost(heading)
+                if candidate_cost >= best_cost - 1e-6:
+                    continue
+                if not self._brimstone_step_clear(obs, position, heading, stride, fuses, lava_limit=0.0):
+                    continue
+                if heading and not self._dash_clears_pits(obs, position, heading, reach=stride):
+                    continue
+                best, best_cost = heading, candidate_cost
+                if best_cost == 0:
+                    break
+        # Keep a safe rooted swing. Release the button only if the hero
+        # actually needs to walk to improve clearance.
+        best_button = IDLE if roots and best and best_cost < holding_cost - 1e-6 else button
+        if (best, best_button) != (move, button):
+            self.reflex_movement = True
+            self.approach_pulse = self._following_approach = False
+            self._skirt_trail.clear()
+            self._combat_approach.interrupt()
+        return best, best_button
+
+    def _projectile_wall_stop(self, obs, origin, angle_deg: float, reach: float) -> float:
+        """Clip a visible launch estimate against the aligned room walls."""
         along, _side = _facing_axes(angle_deg)
         _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
         if not aligned:
-            return 840.0
+            return reach
         start = planner.transform(origin, mirror)
         far = planner.transform(
-            (origin[0] + along[0] * 840.0, origin[1] + along[1] * 840.0), mirror)
+            (origin[0] + along[0] * reach, origin[1] + along[1] * reach), mirror)
         if not any(grid._intersecting_polygons(start, far, kind="wall")):
-            return 840.0
-        lo, hi = 0.0, 840.0
+            return reach
+        lo, hi = 0.0, reach
         for _step in range(14):
             mid = (lo + hi) / 2
             end = planner.transform(
@@ -6176,7 +6245,7 @@ class HeuristicPolicy:
             origin = (float(row["x"]), float(row["y"]))
             age = float(row["firedAt"])
             angle = _turn_bearing(float(row["estBearing"]), origin, hero, age)
-            length = self._beam_wall_stop(obs, origin, angle)
+            length = self._projectile_wall_stop(obs, origin, angle, 840.0)
             along, side = _facing_axes(angle)
             frames.append((origin, along, side, length, age, row.get("id")))
         return frames

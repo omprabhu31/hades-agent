@@ -1233,6 +1233,19 @@ local SectionOrder = { "hero", "room", "units", "interactables", "doors", "picku
                        "contractor", "runCharacters" }
 
 AB.MagmaLandings = nil
+AB.SplitShotEvents = {}
+
+-- The engine provides launch/death notifications, not live projectile IDs.
+-- Publish the visible instant and let the policy estimate subsequent travel.
+local function noteSplitShot(row)
+  local room = CurrentRun and CurrentRun.CurrentRoom
+  if not (room and room.Encounter and room.Encounter.InProgress
+      and GetTopScreenName({}) == "InGameUI" and heroNear(row.x, row.y)) then return end
+  row.time, row.room = now(), room
+  local events = AB.SplitShotEvents
+  events[#events + 1] = row
+  if #events > 32 then table.remove(events, 1) end
+end
 
 -- Builds the observation. Everything in obs is on screen for a human;
 -- hidden values go in info (reward and logging only, AGENTS.md rule 5).
@@ -1285,6 +1298,19 @@ function AB.Snapshot()
     if publish and #rows > 0 then obs.magmaLandings = rows end
     if publish or #rows == 0 then AB.MagmaLandings = nil else landings.rows = rows end
   end
+  local recent = {}
+  for _, cue in ipairs(AB.SplitShotEvents) do
+    if cue.room == run.CurrentRoom and now() - cue.time <= 0.30 then
+      recent[#recent + 1] = cue
+      if obs.screen == "InGameUI" and (obs.room or {}).combat and heroNear(cue.x, cue.y) then
+        obs.splitShotEvents = obs.splitShotEvents or {}
+        local rows = obs.splitShotEvents
+        rows[#rows + 1] = { kind = cue.kind, x = cue.x, y = cue.y,
+                            bearing = cue.bearing, elite = cue.elite, age = ageOf(cue.time) }
+      end
+    end
+  end
+  AB.SplitShotEvents = recent
   info.depth = run.RunDepthCache
   -- Camera diagnostics must stay out of obs, including on probe failure.
   local okCamera, camera = pcall(cameraSnapshot, run)
@@ -1416,6 +1442,7 @@ observe("LoadMap", function()
   resetWare()
   AB.CameraTrace = nil
   AB.MagmaLandings = nil
+  AB.SplitShotEvents = {}
 end)
 observe("RestoreUnlockRoomExits", resetWare)
 hook("StartRoom", "room_start", function(run, room)
@@ -2330,6 +2357,16 @@ OnWeaponFired{ function(triggerArgs)
         AB.Brimstones[enemy] = { t = t, x = x, y = y, bearing = aim }
       end
     end
+    if triggerArgs.ProjectileName == "SplitShotWeapon"
+      and enemy and (enemy.Name == "SplitShotUnit" or enemy.Name == "SplitShotUnitElite")
+      and activeEnemy(owner.ObjectId) then
+      local x, y = loc(owner.ObjectId)
+      local bearing = angle(owner.ObjectId)
+      if bearing ~= nil then
+        noteSplitShot({ kind = "launch", x = x, y = y,
+                        bearing = bearing, elite = enemy.Name == "SplitShotUnitElite" })
+      end
+    end
     if triggerArgs.ProjectileName ~= nil then
       local x, y = loc(owner.ObjectId)
       if x ~= nil then
@@ -2352,6 +2389,12 @@ if OnProjectileDeath ~= nil and not AB.GroundWarningDeathHook then
       -- Same single hook as the ground warnings (a second one doubles
       -- every death). The beam's graphic ends with the projectile.
       if args.name == "HeavyRangedWeapon" then AB.ClearBeam(args.AttackerTable) end
+      if args.name == "SplitShotWeapon" then
+        local owner = args.AttackerTable
+        if owner and (owner.Name == "SplitShotUnit" or owner.Name == "SplitShotUnitElite") then
+          noteSplitShot({ kind = "pop", x = args.LocationX, y = args.LocationY })
+        end
+      end
       if args.name == "LavaSplash" or args.name == "EliteLavaSplash"
         or args.name == "HydraLavaSpit" or args.name == "HydraLavaSpitAccurate" then
         local run = CurrentRun
@@ -2410,6 +2453,7 @@ end
 OnAnyLoad{ function(triggerArgs)
   AB.Gen = AB.Gen + 1
   AB.MagmaLandings = nil
+  AB.SplitShotEvents = {}
   enemyDeaths = {}
   AB.ExitingWareRoom = nil
   resetGroundWarnings(CurrentRun and CurrentRun.CurrentRoom)
