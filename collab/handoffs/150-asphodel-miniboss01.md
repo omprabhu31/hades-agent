@@ -61,12 +61,60 @@ No decision changed in any visit without a Crusher.
 
 In all three the north and south headings were turned or ranked lower by the terrain and lava checks. I did not isolate which check did it.
 
+## Review fixes (second commit)
+
+Codex approved with changes and Claude approved 100d04d. This commit addresses:
+
+1. **Petrify hid the cue.** `_observe_touchdowns` now runs in `act()` before the petrify return, so a shadow seen only while the hero is stone is remembered. The petrify presses are unchanged.
+2. **Walks re-entered a remembered blast.** `_guard_touchdowns` runs after the last movement pass, including lava, recovery, spawn and Splitter. While a footprint is active, it checks the final walk step (`COMBAT_GUARD_STEP`) or the dash landings (0.75, 1.0 and 1.3 of the dash) against every remembered ellipse:
+   - a step from outside may not end inside one, and a step from inside may not go deeper;
+   - otherwise it takes the nearest heading that passes this check and the lava checks, or stands;
+   - the button is kept (a dash becomes IDLE only when it stands).
+
+   Example: hero 301 south of the Elite with the shadow gone. 100d04d walked north (`[3, 0, 2]`); this commit walks west (`[5, 0, 2]`).
+3. `_TOUCHDOWN_LANDS` is now 0.8 s (the recorded maximum was 0.73 s).
+4. `_guard_lava` calls the shared `_lava_dash_ok` instead of its own copy of the test.
+5. The engaged footprint is chosen by the ratio alone, not by Crusher id.
+
+Tests added through `policy.act`:
+- a shadow seen while petrified, followed by `[3, DASH, 0]` once the stone breaks;
+- no walk step or dash entering the remembered blast from 301 south;
+- a swing beside a remembered blast still goes out.
+
+The petrify and re-entry tests fail on 100d04d.
+
+**Replay after the fix.** Baseline origin/main `ccbd9c4`, compared with this branch. live093 is added with two visits; its byte cutoff is 719,355,916.
+
+| Visit | Changed / decisions | Swings old → new | Longest no-swing run | Shadow dashes landing outside 420 | Projected exposure old → new |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| live087 ep 14 | 74 / 522 | 113 → 118 | 25 → 25 (2.9 s) | 1/11 → 10/11 | 46 → 32 |
+| live089 ep 32 | 22 / 464 | 97 → 100 | 31 → 31 (4.2 s) | 5/7 → 5/7 | 18 → 20 |
+| live090 ep 17 | 44 / 314 | 63 → 66 | 32 → 32 (3.3 s) | 4/7 → 7/7 | 17 → 15 |
+| live093 ep 16 (died) | 53 / 704 | 152 → 153 | 32 → 32 (4.8 s) | 3/11 → 10/11 | 37 → 27 |
+| live093 ep 31 | 36 / 339 | 69 → 72 | 32 → 32 (4.6 s) | 4/8 → 6/8 | 21 → 18 |
+| **Total** | **229 / 2343** | **494 → 509** | unchanged | **17/44 → 38/44** | **139 → 112** |
+
+Projected exposure counts the decisions whose projected step ends inside a drawn shadow's ellipse. The first three rows total 81 → 67 for live087-090, but live089 rose from 18 to 20.
+
+**Outside the room:** 273 of 155,166 decisions changed. 241 of them come while a regular Crusher is in the obs (live084, live087 and live089 Asphodel rooms). The other 32 are in the same live087 B_Combat04 visit after the Crusher left the list, as before. No decision changed in any visit without a Crusher.
+
+**live093 death.** B_MiniBoss01 episode 16 lost 263 HP:
+
+| Source | HP |
+| --- | ---: |
+| Megagorgon spray | 111 |
+| Megagorgon spread | 76 |
+| Touchdown (4 hits) | 64 |
+| Lava splash | 12 |
+
+So the Megagorgon cost most of it (187 HP). Of the four touchdown hits, two were at 389 and 417 on an east-west line, one at 285 and one where the hero did not move. The cleared visit, episode 31, lost 59 HP: 46 to the Megagorgon and 11 to one touchdown. That run used origin/main without this fix.
+
 ## Verification
 
-- `HADES_TEST_RUNTIME=$HOME/projects/hades-agent/runtime nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pytest -q tests`: 2146 passed, 23 skipped.
+- `HADES_TEST_RUNTIME=$HOME/projects/hades-agent/runtime nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pytest -q tests`: 2146 passed and 23 skipped at 100d04d, then 2149 passed and 23 skipped after the review fixes.
 - `nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pyflakes scripts agent` and `git diff --check`: clean.
-- `tests/test_asphodel_crusher.py` (9 tests through `policy.act`) covers the north and south dash, the escape from the 400 east-west edge, the ellipse guard for the Elite and the regular Crusher, the memory after the fx ends, forgetting it on a room change, and one dash per cue. 6 of the 9 fail on origin/main: it dashes west, `[5, DASH, 0]`, and holds at 400.
-- The scratch scripts are in the main checkout's `runtime/analysis/150/`: `extract.py`, `breakdown.py`, `cues.py`, `chains.py`, `replay.py` and `full.txt`. The game was not touched.
+- `tests/test_asphodel_crusher.py` (12 tests through `policy.act` after the review fixes; the original 9 are described here) covers the north and south dash, the escape from the 400 east-west edge, the ellipse guard for the Elite and the regular Crusher, the memory after the fx ends, forgetting it on a room change, and one dash per cue. 6 of the 9 fail on origin/main: it dashes west, `[5, DASH, 0]`, and holds at 400.
+- The scratch scripts are in the main checkout's `runtime/analysis/150/`: `extract.py`, `breakdown.py`, `cues.py`, `chains.py`, `replay.py`, `full.txt` (100d04d) and `full2.txt` (review fixes). The game was not touched.
 
 ## Open
 

@@ -605,7 +605,7 @@ _CRUSHER_SHADOW = "FallingCrusherShadow"
 _TOUCHDOWN_RADIUS, _TOUCHDOWN_ELITE_RADIUS = 380.0, 420.0
 _TOUCHDOWN_Y_SCALE = 0.6
 _TOUCHDOWN_MARGIN = 40.0  # sampling lag before the blast and the hero's body
-_TOUCHDOWN_LANDS = 0.75  # game seconds from cue onset; covers the 0.73 s maximum
+_TOUCHDOWN_LANDS = 0.8  # game seconds from cue onset; the recorded maximum was 0.73 s
 _ASPHODEL_SKIRMISHES = ("B_Combat", "B_MiniBoss")
 _CLOSE_RETREAT_SECONDS = 0.35
 _LAVA_CONTACT_SECONDS = 1.0
@@ -2376,6 +2376,9 @@ class HeuristicPolicy:
             age = landing.get("age", 0)
             if point is not None and all(math.isfinite(axis) for axis in point) and 0 <= age < 8:
                 self._magma_pools[point] = self._game_now + 8.0 - age
+        # Before the petrify return: a shadow drawn while the hero is stone
+        # must still be remembered for the first mobile decisions (review).
+        self._observe_touchdowns(raw_obs)
         if hero.get("petrified"):
             return self._break_petrify(raw_obs, hero, position)
         self._observe_spawner_pursuit(raw_obs, position)
@@ -2528,6 +2531,7 @@ class HeuristicPolicy:
             button = IDLE
         if self.elysium_splitter_steps and room.startswith("C_") and position is not None:
             movement, button = self._splitshot_step(raw_obs, position, movement, button, check_walk)
+        movement, button = self._guard_touchdowns(raw_obs, position, movement, button)
         # Keep the check for Unstick's cached escape when the base policy holds.
         self._ranged_walk_check = check_walk if not movement and not self.reflex_movement else None
         # Unstick and the live navigator must retain the checked action.
@@ -2721,9 +2725,7 @@ class HeuristicPolicy:
         if not movement:
             return movement, button
         if button == DASH:
-            near, far = view.landing_span(position, movement, self.config.dash_distance)
-            if ((dry(movement, reach) and view.landing_clear(near, far))
-                    or view.dash_clear(position, movement, self.config.dash_distance)):
+            if self._lava_dash_ok(position, movement):
                 return movement, button
         elif (not bank_detour and walk_dry(movement)
               and (self._ranged_magma_check is None or check_walk is None or check_walk(movement))):
@@ -3671,30 +3673,16 @@ class HeuristicPolicy:
         so escapes are ranked by how far out of it each landing reaches.
         """
         if position is None:
-            self._touchdowns = {}
             return None
-        rows = {}
-        for row in targets:
-            enemy = row[3]
-            if not _is_crusher(enemy):
-                continue
-            rows[enemy.get("id")] = row
-            windup = enemy.get("windup") or {}
-            if windup.get("name") == _CRUSHER_SHADOW:
-                radius = _TOUCHDOWN_ELITE_RADIUS if "Elite" in enemy["name"] else _TOUCHDOWN_RADIUS
-                lands = self._game_now - (windup.get("ago") or 0.0) + _TOUCHDOWN_LANDS
-                self._touchdowns[enemy.get("id")] = (unit_position(enemy), radius + _TOUCHDOWN_MARGIN,
-                                                     lands, self._frame_room)
-        self._touchdowns = {key: zone for key, zone in self._touchdowns.items()
-                            if key in rows and zone[3] == self._frame_room and self._game_now <= zone[2] + 1e-6}
+        rows = {row[3].get("id"): row for row in targets if _is_crusher(row[3])}
         engaged = []
         for key, (origin, reach, lands, _) in self._touchdowns.items():
             gap = _touchdown_gap(position, origin)
-            if gap <= reach + 40:
+            if key in rows and gap <= reach + 40:
                 engaged.append((gap / reach, key, origin, reach, lands))
         if not engaged:
             return None
-        _, key, origin, reach, lands = min(engaged)
+        _, key, origin, reach, lands = min(engaged, key=lambda zone: zone[0])
         row = rows[key]
         enemy = row[3]
         aim = aim_sector(_bearing(row, facing))
@@ -3732,6 +3720,59 @@ class HeuristicPolicy:
             return (self._walk_choice(walks), IDLE, aim), row
         self._whirl_cue = cue, age
         return (move, DASH, aim), row
+
+    def _observe_touchdowns(self, raw_obs) -> None:
+        """Remember each drawn Skull-Crusher shadow until its blast lands."""
+        present = set()
+        for enemy in raw_obs.get("enemies") or ():
+            if not _is_crusher(enemy):
+                continue
+            present.add(enemy.get("id"))
+            windup = enemy.get("windup") or {}
+            origin = unit_position(enemy)
+            if windup.get("name") == _CRUSHER_SHADOW and origin is not None:
+                radius = _TOUCHDOWN_ELITE_RADIUS if "Elite" in enemy["name"] else _TOUCHDOWN_RADIUS
+                lands = self._game_now - (windup.get("ago") or 0.0) + _TOUCHDOWN_LANDS
+                self._touchdowns[enemy.get("id")] = origin, radius + _TOUCHDOWN_MARGIN, lands, self._frame_room
+        self._touchdowns = {key: zone for key, zone in self._touchdowns.items()
+                            if key in present and zone[3] == self._frame_room and self._game_now <= zone[2] + 1e-6}
+
+    def _touchdown_step_safe(self, position, move, button) -> bool:
+        """A final step or dash landing stays out of every remembered blast,
+        or, from inside one, does not go deeper."""
+        if not move:
+            return True
+        ux, uy = combat_direction(move - 1)
+        strides = ([self.config.dash_distance * f for f in _LANDING_FRACTIONS] if button == DASH
+                   else [COMBAT_GUARD_STEP])
+        for origin, reach, _, _ in self._touchdowns.values():
+            start = _touchdown_gap(position, origin)
+            for stride in strides:
+                end = _touchdown_gap((position[0] + ux * stride, position[1] + uy * stride), origin)
+                if end <= reach and end < start:
+                    return False
+        return True
+
+    def _guard_touchdowns(self, raw_obs, position, movement, button):
+        """Keep the final heading, after every movement pass, out of a
+        remembered blast. Turn to the nearest safe heading (lava-checked);
+        else stand. The button is kept, so swings still go out (review)."""
+        if not self._touchdowns or position is None or self._touchdown_step_safe(position, movement, button):
+            return movement, button
+        self.reflex_movement = True
+        self._following_approach = self.approach_pulse = False
+        view = self._lava_view
+        for turn in (1, -1, 2, -2, 3, -3, 4):
+            choice = (movement - 1 + turn) % AIM_SECTORS + 1
+            if choice in self._failed_moves or not self._touchdown_step_safe(position, choice, button):
+                continue
+            if button == DASH:
+                if self._lava_dash_ok(position, choice):
+                    return choice, button
+            elif view is None or not view.intervals(position, view.end(position, choice, COMBAT_GUARD_STEP)):
+                if self._recent_lava_contact is None or self._lava_contact_clear(raw_obs, position, choice):
+                    return choice, button
+        return 0, IDLE if button == DASH else button
 
     def _lava_dash_ok(self, position, move) -> bool:
         """The dash test _guard_lava applies before it turns a dash."""
