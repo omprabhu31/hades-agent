@@ -290,16 +290,22 @@ def is_ware(pickup: dict, obs: dict) -> bool:
 def collectable_pickups(obs: dict) -> list[dict]:
     """List coarse shop candidates before the price is readable."""
     hero = obs.get("hero") or {}
-    room = (obs.get("room") or {}).get("name")
+    room_state = obs.get("room") or {}
+    room = room_state.get("name")
     rows = obs.get("pickups") or []
     money = hero.get("money")
+    # Asphodel's pre-boss entrance walk starts on a blocked geometry cell.
+    # The exit unlocks once the hero is on the shop floor. Keep the shop's
+    # walk budget for that pose and still allow an ordinary room reward.
+    entering_shop = room == "B_PreBoss01" and room_state.get("exitsUnlocked") is False
     legacy_shop = (preboss_shop(room) and not obs.get("wareLabels")
                    and not any("cost" in p for p in rows))
     return [
         p for p in rows
         if (p.get("name") != "AmmoPack" or p.get("blocking"))
-        and (not is_ware(p, obs) or p.get("ware") is True or "cost" in p
-             or (legacy_shop and (money is None or money > 0)))
+        and (not is_ware(p, obs)
+             or (not entering_shop and (p.get("ware") is True or "cost" in p
+                                        or (legacy_shop and (money is None or money > 0)))))
     ]
 
 
