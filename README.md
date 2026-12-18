@@ -38,7 +38,7 @@ A ranking of what cost the most health across live084 to live088 (144) led to fi
 - 145: elite Witches' three-bolt volley (the largest source, 448 HP): stay out of the lane from her charge and keep crossing her line.
 - 146: the Brimstone beam, estimated from the visible fire and stopped at walls: step off it for its 2.5 s, keep safe swings.
 - 147: Alecto's enraged beam fans below a quarter of her health. Her thrown saws remain her largest damage source.
-- 148: the Dire Spreaders' cones in the Witches' Circle (B_MiniBoss02), the room that most often ended runs in live089 and live090.
+- 148 (reverted): a guard against the Dire Spreaders' cones in the Witches' Circle (B_MiniBoss02). In live092 it froze the hero, which did not swing for 54 s and lost 262 HP, so it was taken out until a rework keeps the hero attacking.
 - 149: Elysium's Splitter orbs and the shards they burst into.
 
 ### Elysium's boss reached (live086, early on 18 December 2026)
