@@ -290,6 +290,13 @@ _SPREAD_SPEED = 450.0
 _SPREAD_RANGE = 1600.0
 _SPREAD_MARGIN = 52.0  # projectile half-width, hero footprint and pose sampling
 _SPREAD_LOOKAHEAD = 0.5
+_WITCHES_CIRCLE = "B_MiniBoss02"
+_CIRCLE_CASTER = "SpreadShotUnitMiniboss"
+# WeaponData.lua and EnemyWeapons.sjson: the three patterns share the
+# 0.5 s charge. The cone has five pellets, staggered from the left.
+_CIRCLE_CHARGE = 0.5
+_CIRCLE_PELLET_INTERVAL = 0.075
+_CIRCLE_PELLET_OFFSETS = (40, 20, 0, -20, -40)
 _WAVE_CHARGE = "Enemy_BloodlessWaveAttacks_Start"
 _WAVE_ELITE = "BloodlessWaveFistElite"
 _WAVE_UNITS = {"BloodlessWaveFist", _WAVE_ELITE}
@@ -1735,6 +1742,8 @@ class HeuristicPolicy:
         self._spread_charges: dict[tuple, tuple[float, float, tuple[float, float], float]] = {}
         self._spread_ages: dict = {}
         self._spread_shots: list[tuple[tuple[float, float], float, float]] = []
+        self._circle_launches: dict[int, float] = {}
+        self._circle_volleys: list[tuple[tuple[float, float], float, float]] = []
         self._wave_samples: dict[int, _WaveSample] = {}
         self._wave_shots: list[tuple[tuple[float, float], float, float, int]] = []
         self._wave_lanes: list[_WaveLane] = []
@@ -1834,6 +1843,8 @@ class HeuristicPolicy:
             self._spread_charges.clear()
             self._spread_ages.clear()
             self._spread_shots.clear()
+            self._circle_launches.clear()
+            self._circle_volleys.clear()
             self._wave_samples.clear()
             self._wave_shots.clear()
             self._hydra_heads.clear()
@@ -2493,6 +2504,8 @@ class HeuristicPolicy:
             button = IDLE
         if button == ATTACK and self._attack_blocked_by_hazard(position):
             button = IDLE
+        if room == _WITCHES_CIRCLE and position is not None and not contact_blocked:
+            movement = self._circle_step(raw_obs, position, movement, button, check_walk)
         if self.elysium_splitter_steps and room.startswith("C_") and position is not None:
             movement, button = self._splitshot_step(raw_obs, position, movement, button, check_walk)
         # Keep the check for Unstick's cached escape when the base policy holds.
@@ -4677,6 +4690,128 @@ class HeuristicPolicy:
         _, _, chosen = min(walks or dashes)
         self._wave_commitment = first.owner, first.launch, chosen
         return chosen, IDLE if walks else DASH, aim
+
+    def _circle_step(self, obs, position, move, button, check_walk):
+        """Steer idle steps around likely pellets without vetoing the combat plan."""
+        if not (obs.get("room") or {}).get("combat") or obs.get("screens"):
+            return move
+        targets = nearest_units(obs["hero"], [
+            enemy for enemy in obs.get("enemies", []) if enemy.get("name") == _CIRCLE_CASTER
+        ])
+        lanes = list(self._circle_cone_threats(targets))
+        view = self._lava_view
+        # Leave vetted reflex moves and holds (stall recovery, spawn holds,
+        # escapes) and sword chains alone, as _splitshot_step does (148c review).
+        if (not targets or button != IDLE or self.reflex_movement or self._hold_spawn_position
+                or self._sword_chain is not None or self._leaving_lava or self._emergency_move
+                or self.short_bank_pulse or self._adjacent_turn_move or obs["hero"].get("lava")
+                or view.intervals(position, position)):
+            return move
+        stride = max(navigation.COMBAT_WALK_STEP, _HERO_SPEED * self._decision_seconds)
+        guard = stride + COMBAT_GUARD_STEP - navigation.COMBAT_WALK_STEP
+        lanes = [lane for lane in lanes if self._asphodel_zone_near(lane, position, guard)]
+        gaps = [lane.clearance(position, position) for lane in lanes]
+
+        def clearance(choice):
+            end = view.end(position, choice, stride) if choice else position
+            return tuple(sorted(min(1.0, lane.clearance(position, end) if gap >= 1
+                                    else lane.clearance(end, end))
+                                for lane, gap in zip(lanes, gaps)))
+
+        preferred = clearance(move)
+        distance, dx, dy, target = targets[0]
+        in_reach = distance <= self.config.attack_range
+        # Only steer when an estimated pellet lane threatens the planned step;
+        # a safe hold is not turned into an approach (148c review).
+        if all(gap >= 1 for gap in preferred):
+            return move
+        hazards = nearest_units(obs["hero"], [*obs.get("traps", []), *obs.get("breakables", [])])
+        fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
+        zones, _ = planner.combat_zones(obs)
+        toward = aim_sector(math.atan2(-dy, dx)) + 1
+        destination = unit_position(target)
+        offsets = (1, -1) if move else (0, 1, -1, 2, -2)
+        options = []
+        for offset in offsets:
+            choice = ((move or toward) - 1 + offset) % AIM_SECTORS + 1
+            if choice in self._failed_moves or choice in self._stall_headings:
+                continue
+            if self._spawn_walks is not None and choice not in self._spawn_walks:
+                continue
+            end = view.end(position, choice, stride)
+            far = view.end(position, choice, guard)
+            if (not view.walk_clear(position, end, far) or view.intervals(position, far)
+                    or not planner.RoomGrid.zones_clear(position, far, zones, escape=True, tight=True)
+                    or not self._heading_clear(
+                        obs, position, choice, guard, fuses, (), (*self._lava_ranged, *self._wave_lanes))
+                    or (self._gap_veto is not None and not self._gap_veto(choice))
+                    or (check_walk is not None and not check_walk(choice))):
+                continue
+            score = clearance(choice)
+            remaining = math.dist(end, destination)
+            if (move or in_reach) and score <= preferred:
+                continue
+            if not move and remaining >= distance and score <= preferred:
+                continue
+            # Never leave a hold for a step with less pellet clearance.
+            if not move and score < preferred:
+                continue
+            # Stay within melee reach on recovery if already there.
+            if in_reach and remaining > self.config.attack_range:
+                continue
+            options.append((score, -remaining, choice))
+
+        if options:
+            self.reflex_movement = True
+            self.approach_pulse = self._following_approach = False
+            self._skirt_trail.clear()
+            self._combat_approach.interrupt()
+            return max(options)[2]
+        return move
+
+    def _circle_cone_threats(self, targets):
+        """Estimate likely cone paths using the caster's visible charge and fire.
+
+        The other patterns share the cue. Limit the estimate to the moving
+        cone pellets rather than treating every possible spoke as occupied.
+        """
+        now = self._game_now
+        lookahead = max(0.14, self._decision_seconds)
+        live_for = _SPREAD_RANGE / _SPREAD_SPEED + 4 * _CIRCLE_PELLET_INTERVAL + 0.08
+        self._circle_volleys = [volley for volley in self._circle_volleys if now - volley[2] <= live_for]
+        self._circle_launches = {ident: launch for ident, launch in self._circle_launches.items()
+                                 if now - launch <= live_for}
+        anticipated = []
+        for _, _, _, enemy in targets:
+            if enemy.get("name") != _CIRCLE_CASTER or enemy.get("angle") is None:
+                continue
+            ident = enemy.get("id")
+            origin = unit_position(enemy)
+            axis = math.radians(enemy["angle"])
+            age = enemy.get("firedAgo")
+            pose = enemy.get("windup") or {}
+            if pose.get("name") == _SPREAD_CHARGE:
+                left = max(0.0, _CIRCLE_CHARGE - (pose.get("ago") or 0.0))
+                anticipated.append((origin, axis, now + left))
+            elif (ident is not None and age is not None
+                  and age <= max(0.20, self._decision_seconds + _FRAME_SECONDS)):
+                launch = now - age
+                # Drift between the bridge clock and the estimated policy clock
+                # is smaller than the interval between successive cone volleys.
+                if launch - self._circle_launches.get(ident, -math.inf) > 0.15:
+                    self._circle_launches[ident] = launch
+                    self._circle_volleys.append((origin, axis, launch))
+
+        for origin, axis, launch in (*self._circle_volleys, *anticipated):
+            for index, offset in enumerate(_CIRCLE_PELLET_OFFSETS):
+                age = now - launch - index * _CIRCLE_PELLET_INTERVAL
+                if not -lookahead <= age <= _SPREAD_RANGE / _SPREAD_SPEED + 0.08:
+                    continue
+                near = max(0.0, age - 0.08) * _SPREAD_SPEED
+                far = min(_SPREAD_RANGE, (age + lookahead) * _SPREAD_SPEED)
+                angle = axis + math.radians(offset)
+                yield _RangedZone(origin, _SPREAD_MARGIN, ((math.sin(angle), math.cos(angle)),),
+                                  forward_reach=far, near=near)
 
     @staticmethod
     def _spread_lanes(origin, axis, age):
