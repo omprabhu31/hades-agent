@@ -2668,3 +2668,47 @@ def test_magma_impacts_survive_menu_and_nil_screen_until_eight_seconds(lua):
     obs, _ = lua.eval("AgentBridge.Snapshot()")
     assert _rows(obs.magmaLandings) == [{"x": 50, "y": 60, "age": 3}]
     assert lua.eval("AgentBridge.Snapshot().magmaLandings") is None
+
+
+def test_stadium_observes_only_the_drawn_spear_and_air_loop(lua):
+    lua.execute("""
+      CurrentRun.CurrentRoom.Name = "C_Boss01"
+      topScreen = "InGameUI"
+      ActiveEnemies = { [7] = { Name = "Minotaur", Health = 50, MaxHealth = 100 } }
+      locs[41] = { X = 65, Y = 80 }
+      locs[42] = { X = -600, Y = -800 }
+      animationNames[7] = "MinotaurAttackSwings_AirLoop"
+      animationNames[41] = "TheseusSpearReturnPoint"
+      animationNames[42] = "TheseusSpearReturnPoint"
+      function GetIdsByType(a)
+        return a.Name == "TheseusSpearReturnPoint" and {42, 41} or {}
+      end
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.enemies[1].leaping is True
+    assert dict(obs.theseusSpear) == {"x": 65, "y": 80}
+
+    lua.execute('animationNames[41] = "null"; animationNames[7] = "MinotaurIdle"')
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.enemies[1].leaping is None
+    assert obs.theseusSpear is None
+
+    lua.execute('animationNames[41] = "TheseusSpearReturnPoint"; cameraTrackingPlayer = false')
+    assert lua.eval("AgentBridge.Snapshot().theseusSpear") is None
+    lua.execute('LockCamera({Id = 1, Duration = 1.25})')
+    assert lua.eval("AgentBridge.Snapshot().theseusSpear") is None
+    lua.execute('_worldTime = 2')
+    assert lua.eval("AgentBridge.Snapshot().theseusSpear.x") == 65
+    lua.execute('PanCamera({Id = 7, Duration = 0})')
+    assert lua.eval("AgentBridge.Snapshot().theseusSpear") is None
+    lua.execute('cameraTrackingPlayer = true; Destroy({Id = 41})')
+    assert lua.eval("AgentBridge.Snapshot().theseusSpear") is None
+
+    lua.execute("""
+      CurrentRun.CurrentRoom.Name = "C_MiniBoss01"
+      locs[41] = { X = 65, Y = 80 }
+      animationNames[7] = "MinotaurAttackSwings_AirLoop"
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.enemies[1].leaping is None
+    assert obs.theseusSpear is None

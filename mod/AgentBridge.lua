@@ -425,6 +425,32 @@ function Sections.room(obs, info, run)
   info.encounterEnding = lastEnding
 end
 
+local function stadiumSpear(obs, room)
+  local graphic = "TheseusSpearReturnPoint"
+  local hero = obs.hero or {}
+  local zoom = cameraQuery(GetCameraZoom, "number")
+  local tracked = cameraQuery(IsCameraTrackingPlayer, "boolean")
+  -- In the stadium the game uses LockCamera on Zagreus. The native tracking
+  -- flag remains false. Reuse the settled hero-anchor check used in shops.
+  local anchor, trace = AB.WareCamera, AB.CameraTrace
+  local locked = anchor and anchor.room == room and now() >= anchor.settledAt
+    and trace and trace.position == "lock"
+  if type(GetIdsByType) ~= "function" or type(GetAnimationName) ~= "function"
+    or not hero.x or not hero.y or hero.dead or not zoom or zoom <= 0
+    or not (tracked or locked) then return end
+  -- The lodged spear is a rendered obstacle. Use a conservative central
+  -- inset while the camera tracks the hero, allowing for tracking lag.
+  local scale = math.max(1, zoom)
+  for _, id in pairs(GetIdsByType({ Name = graphic }) or {}) do
+    if liveId(id) and GetAnimationName({ Id = id }) == graphic then
+      local x, y = loc(id)
+      if x and y and math.abs(x - hero.x) <= 480 / scale and math.abs(y - hero.y) <= 240 / scale then
+        return { x = round1(x), y = round1(y) }
+      end
+    end
+  end
+end
+
 -- A friendly character met in a run (Sisyphus, Eurydice, Patroclus). The
 -- NPCs group alone is not enough: the Elysium bosses Theseus2 and Minotaur2
 -- end with Groups = { "NPCs" } (a later duplicate key in EnemyData.lua) and
@@ -508,6 +534,11 @@ function Sections.units(obs, info, run)
           local beamTime = AB.BeamFired[e]
           if beamTime and now() - beamTime <= 0.15 then u.beamFiredAgo = ageOf(beamTime) end
           u.windup = AB.Windup(e)
+          if obs.room and obs.room.name == "C_Boss01" and obs.room.combat and name == "Minotaur"
+            and type(GetAnimationName) == "function" then
+            local ok, graphic = pcall(GetAnimationName, { Id = id })
+            if ok and graphic == "MinotaurAttackSwings_AirLoop" then u.leaping = true end
+          end
           local anchors = EnemyHealthDisplayAnchors or {}
           local pips = 0
           if liveId(anchors[id]) then
@@ -1174,6 +1205,10 @@ function AB.Snapshot()
       obs.errors = obs.errors or {}
       obs.errors[#obs.errors + 1] = name .. ": " .. tostring(err)
     end
+  end
+  if obs.screen == "InGameUI" and obs.room and obs.room.name == "C_Boss01" and obs.room.combat then
+    local ok, spear = pcall(stadiumSpear, obs, run.CurrentRoom)
+    if ok then obs.theseusSpear = spear end
   end
   if landings then
     local publish = obs.screen == "InGameUI" and (obs.room or {}).combat

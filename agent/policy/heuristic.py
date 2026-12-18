@@ -848,6 +848,42 @@ class _RangedZone:
         return result
 
 
+# Heat 0 stadium cues (handoff 140). Spear ranges/speeds and the axe reach
+# come from EnemyProjectiles; widths include room for the hero and sampling.
+_STADIUM = "C_Boss01"
+_SPEAR_CHARGE = "TheseusSpearThrow_Charge"
+_SPEAR_CATCH = "TheseusSpearThrow_CatchLoop"
+_BULL_LEAP = "MinotaurAttackSwings_PreAttackLeap"
+_BULL_SWING = "MinotaurAttackSwings_PreAttack"
+_SPEAR_RANGE = 1200
+_SPEAR_WIDTH = 100
+_SPEAR_SPEED = 4000
+
+
+@dataclass
+class _StadiumSpear:
+    owner: int
+    cue: str = ""
+    seen: float = -math.inf
+    flight: _RangedZone | None = None
+    flight_until: float = -math.inf
+    outbound_at: float | None = None
+    tip: tuple[float, float] | None = None
+    tip_seen: float = -math.inf
+
+
+def _stadium_goals(room, targets):
+    if room == _STADIUM:
+        bull = [row for row in targets if row[3].get("name") == "Minotaur"]
+        if bull:
+            return bull
+    return targets
+
+
+def _stadium_lane(origin, axis, reach, width):
+    return _RangedZone(origin, width, ((math.sin(axis), math.cos(axis)),), forward_reach=reach)
+
+
 @dataclass(frozen=True)
 class _FlyingBolt(_RangedZone):
     """The stretch of lane a released bolt covers over the next decisions."""
@@ -1371,6 +1407,8 @@ class HeuristicPolicy:
         self._hydra_heads: dict = {}
         self._hydra_darts: list = []  # _HydraDart rows, dead reckoned
         self._hydra_roars: list = []  # (origin, axis, launch, head id)
+        self._stadium_spear: _StadiumSpear | None = None
+        self._stadium_bull: tuple[int, str, float] | None = None
         self._previous_button = IDLE
         self._petrify_press = False  # the held button was an escape press
         self._attack_cooldown = 0
@@ -1572,6 +1610,7 @@ class HeuristicPolicy:
             self._hydra_heads.clear()
             self._hydra_darts.clear()
             self._hydra_roars.clear()
+            self._stadium_spear = self._stadium_bull = None
             self._wave_commitment = None
             self._lob_pose_elapsed.clear()
             self._hero_trail.clear()
@@ -3876,6 +3915,141 @@ class HeuristicPolicy:
         threats = [zone for zone in threats if self._asphodel_zone_near(zone, position, reach)]
         return threats, late_dive
 
+    def _stadium_threats(self, obs, position, targets):
+        if position is None or self._frame_room[0] != _STADIUM:
+            return [], False, None
+        zones, urgent, walk_spear = [], False, None
+        for _, _, _, enemy in targets:
+            name = enemy.get("name")
+            if name == "Theseus":
+                zone, late = self._stadium_spear_lane(obs, position, enemy)
+            elif name == "Minotaur":
+                zone, late = self._stadium_bull_lane(position, enemy)
+            else:
+                continue
+            if zone is not None:
+                zones.append(zone)
+                urgent |= late and zone.clearance(position, position) < 1
+                if name == "Theseus" and not late:
+                    walk_spear = zone
+        return zones, urgent, walk_spear
+
+    def _stadium_opportunistic_swing(self, obs, position, facing, targets, goals, fuses, ranged):
+        # Keep Asterius as the approach goal. Take a stationary swing at
+        # Theseus between approaches when Asterius cannot be reached in melee.
+        if (self._frame_room[0] != _STADIUM or goals is targets or position is None
+                or self._attack_cooldown or self._previous_button == ATTACK or self._special_hold
+                or (self._damage_steps and targets[0][0] < self.config.dash_range)
+                or self._attack_blocked_by_hazard(position)
+                or any(zone.clearance(position, position) < 1 for zone in ranged)):
+            return None
+        if any(row[0] <= self.config.attack_range and self._adjacent_attack_clear(obs, position, row)
+               for row in goals):
+            return None
+        for row in targets:
+            if row[0] > self.config.attack_range:
+                break
+            if row[3].get("name") != "Theseus" or row[3].get("invulnerable"):
+                continue
+            aim = aim_sector(_bearing(row, facing))
+            if (self._adjacent_attack_clear(obs, position, row)
+                    and _safe_to_fire(fuses, targets, aim, line_range=1050 if self._piercing_wave else 0,
+                                      melee_facing=aim * SECTOR_ANGLE)):
+                return 0, ATTACK, aim
+        return None
+
+    def _stadium_spear_lane(self, obs, position, enemy):
+        now = self._game_now
+        origin = unit_position(enemy)
+        angle = math.radians(enemy.get("angle") or 0)
+        pose = enemy.get("windup") or {}
+        cue = pose.get("name")
+        age = pose.get("ago", 0)
+        fired = enemy.get("firedAgo")
+        state = self._stadium_spear
+        if state is None or state.owner != enemy.get("id"):
+            state = self._stadium_spear = _StadiumSpear(enemy.get("id"))
+        tip = obs.get("theseusSpear")
+        if isinstance(tip, dict) and all(isinstance(tip.get(key), (int, float)) for key in ("x", "y")):
+            state.tip = tip["x"], tip["y"]
+            state.tip_seen = now
+
+        # During the charge Theseus tracks the hero. Hold the current ray
+        # after release, when the projectile cannot track any more.
+        if cue == _SPEAR_CHARGE:
+            if state.cue != cue:
+                state.tip = state.flight = None
+                state.outbound_at = None
+                state.tip_seen = -math.inf
+            state.cue, state.seen = cue, now
+            if age < 1.05:
+                return None, False
+            axis = math.atan2(origin[1] - position[1], position[0] - origin[0])
+            # The earliest launch is 1.35 s, but Theseus can keep tracking
+            # through 1.8 s. Keep strafing and reserve the dash for the release.
+            return _stadium_lane(origin, axis, _SPEAR_RANGE, _SPEAR_WIDTH), False
+
+        if state.cue == _SPEAR_CHARGE and now - state.seen <= 0.32 and fired is not None and fired <= 0.30:
+            state.flight = _stadium_lane(origin, angle, _SPEAR_RANGE, _SPEAR_WIDTH)
+            state.outbound_at = now - fired
+            state.flight_until = state.outbound_at + _SPEAR_RANGE / _SPEAR_SPEED
+            if state.tip is None:
+                # Older observations have no lodged spear. Extend the visible
+                # release heading to full range as an estimate of its line.
+                state.tip = origin[0] + _SPEAR_RANGE * math.cos(angle), origin[1] - _SPEAR_RANGE * math.sin(angle)
+                state.tip_seen = now
+
+        if cue == _SPEAR_CATCH:
+            if state.tip is not None and now - state.tip_seen <= 1.0:
+                dx, dy = state.tip[0] - origin[0], state.tip[1] - origin[1]
+                state.flight = _stadium_lane(origin, math.atan2(-dy, dx), math.hypot(dx, dy), _SPEAR_WIDTH)
+                # Up to 0.3 s of recall travel after the catch pose goes away.
+                state.flight_until = now + 0.30
+                state.outbound_at = None
+            state.cue, state.seen = cue, now
+            return (state.flight, age >= 0.12) if now <= state.flight_until else (None, False)
+
+        state.cue = ""
+        if state.flight is None or now > state.flight_until:
+            return None, False
+        if state.outbound_at is None:
+            return state.flight, True
+        # Keep walking across the lane in preparation for the catch. A
+        # release observed after the spear has passed cannot usefully dash.
+        nx, ny = state.flight.normals[0]
+        ox, oy = state.flight.origin
+        along = (position[0] - ox) * ny - (position[1] - oy) * nx
+        until_contact = along / _SPEAR_SPEED - (now - state.outbound_at)
+        lateral = abs((position[0] - ox) * nx + (position[1] - oy) * ny)
+        walk_time = max(0, _SPEAR_WIDTH - lateral) / _HERO_SPEED
+        return state.flight, 0 < until_contact < walk_time
+
+    def _stadium_bull_lane(self, position, enemy):
+        now = self._game_now
+        pose = enemy.get("windup") or {}
+        cue = pose.get("name")
+        leap = enemy.get("leaping") or cue == _BULL_LEAP
+        swing = cue == _BULL_SWING
+        ident = enemy.get("id")
+        if leap or swing:
+            self._stadium_bull = ident, _BULL_LEAP if leap else _BULL_SWING, now
+        elif self._stadium_bull and self._stadium_bull[0] == ident and not cue:
+            _, previous, seen = self._stadium_bull
+            fired = enemy.get("firedAgo")
+            leap = previous == _BULL_LEAP and now - seen <= 0.50 and fired is not None and fired <= 0.40
+            swing = previous == _BULL_SWING and now - seen <= 0.26 and fired is not None and fired <= 0.20
+        if not leap and not swing:
+            return None, False
+        origin = unit_position(enemy)
+        axis = math.radians(enemy.get("angle") or 0)
+        if cue in (_BULL_LEAP, _BULL_SWING) and not enemy.get("leaping"):
+            # Before take-off model the line Asterius can turn towards. In
+            # flight his silhouette supplies the forward direction.
+            axis = math.atan2(origin[1] - position[1], position[0] - origin[0])
+        width, reach = (150, 780) if leap else (145, 380)
+        late = not cue or enemy.get("leaping") or pose.get("ago", 0) >= (0.24 if leap else 0.45)
+        return _stadium_lane(origin, axis, reach, width), late
+
     def _hydra_threats(self, position, targets):
         """Slam blasts and Roar lanes; also dead reckons the darts in flight."""
         if position is None or not (self._frame_room[0] or "").startswith("B_Boss"):
@@ -4548,7 +4722,7 @@ class HeuristicPolicy:
 
     def _evade_ranged(self, threats, obs, position, facing, targets, hazards, fuses, release_dash,
                       preferred=None, *, reflex=False, emergency=False, source=None, escape_zone=None,
-                      inset_preference=True, retry_failed=False, rage_spokes=None):
+                      inset_preference=True, retry_failed=False, rage_spokes=None, reserve_dash=False):
         if not threats or position is None:
             if self._walk_cue and self._walk_cue[0] == "ranged":
                 self._walk_cue = None
@@ -4674,6 +4848,7 @@ class HeuristicPolicy:
                 threats, obs, position, facing, targets, hazards, fuses, release_dash, preferred,
                 reflex=reflex, emergency=emergency, source=source, escape_zone=escape_zone,
                 inset_preference=inset_preference, retry_failed=True, rage_spokes=rage_spokes,
+                reserve_dash=reserve_dash,
             )
 
         def dash_score(move):
@@ -4889,7 +5064,7 @@ class HeuristicPolicy:
         self._splitter_only_guard = stone_only and not exposed
 
         def escape_dash(*, prefer_away=False, allow_equal=False, close_to=None, require_in_range=False):
-            if self._dash_wait or self._previous_button == DASH:
+            if reserve_dash or self._dash_wait or self._previous_button == DASH:
                 return None
             candidates = []
             for move in moves:
@@ -4939,7 +5114,8 @@ class HeuristicPolicy:
             if not exposed:
                 return None
 
-        attack = self._ranged_attack(targets, facing, fuses)
+        attack = (None if room.get("name") == _STADIUM and exposed
+                  else self._ranged_attack(targets, facing, fuses))
         if exposed:
             clear = {move: rank for move in moves if (rank := walk_score(move)) is not None and rank > start}
             if not clear and self._splitter_cues and len(start) > 1:
@@ -5113,7 +5289,7 @@ class HeuristicPolicy:
         hazards = nearest_units(hero, [*obs.get("traps", []), *obs.get("breakables", [])])
         targets = nearest_units(hero, [enemy for enemy in obs.get("enemies", [])
                                        if hazard_class(enemy) is None])
-        goals = _hydra_goals(targets)
+        goals = _stadium_goals(self._frame_room[0], _hydra_goals(targets))
         adjacent = self._adjacent_target(obs, position, goals)
         fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
 
@@ -5150,6 +5326,9 @@ class HeuristicPolicy:
         hydra_threats, hydra_dash = self._hydra_threats(position, targets)
         ranged.extend(hydra_threats)
         release_dash |= hydra_dash
+        stadium_threats, stadium_dash, walk_spear = self._stadium_threats(obs, position, targets)
+        ranged.extend(stadium_threats)
+        release_dash |= stadium_dash
         self._observe_waves(obs, targets)
         self._lava_ranged = ranged
 
@@ -5418,8 +5597,13 @@ class HeuristicPolicy:
         if (len(ranged) == len(alecto_threats) == 1 and not self._alecto_close_escape
                 and self._game_now < self._alecto_rage_until and self._alecto_release is None):
             rage_spokes = self._alecto_rage_spokes
+        # A recent hit alone should not spend the dash on a tracking or
+        # already-passed spear. Other exposed hazards keep their normal guard.
+        reserve_dash = (walk_spear is not None and not release_dash
+                        and walk_spear.clearance(position, position) < 1
+                        and all(zone is walk_spear or zone.clearance(position, position) >= 1 for zone in ranged))
         dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, release_dash,
-                                   rage_spokes=rage_spokes)
+                                   rage_spokes=rage_spokes, reserve_dash=reserve_dash)
         if dodge is not None:
             return self._alecto_saw_walk(dodge, obs, position, targets, fuses)
         if self._hydra_heads and position is not None and not unmapped_lava:  # a puddle comes first
@@ -5435,8 +5619,11 @@ class HeuristicPolicy:
                 self._leaving_lava = self.reflex_movement = True
                 return escape
         strafe = self._strafe_side, self._strafe_steps, self._strafe_move
-        preferred = self._choose_combat(obs, hero, hud, position, facing, goals, hazards, fuses, lava,
-                                        combined=bool(ranged), adjacent=adjacent, threats=targets)
+        preferred = self._stadium_opportunistic_swing(
+            obs, position, facing, targets, goals, fuses, ranged)
+        if preferred is None:
+            preferred = self._choose_combat(obs, hero, hud, position, facing, goals, hazards, fuses, lava,
+                                            combined=bool(ranged), adjacent=adjacent, threats=targets)
         if ranged:
             dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, False, preferred,
                                        rage_spokes=rage_spokes)
