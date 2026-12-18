@@ -1,5 +1,5 @@
 # 145: stay across the elite Witch volley until its last bolt has passed
-Status: DONE round 3 (offline; live check and clip check pending)
+Status: DONE round 4 (offline; live check and clip check pending)
 Owner: Claude subagent (Opus 5.5)
 ## Goal
 Elite Witch bolts (`LightRangedElite` / `LightRangedWeaponElite`) stop draining Tartarus runs. The hero answers the drawn charge for the whole three-bolt volley, does not walk the line in towards a charging elite Witch, and keeps swinging.
@@ -223,3 +223,35 @@ Straight across is the only heading that is safe everywhere, but with several Wi
 ### Open
 - The bolt path is unresolved; the live clip check should settle lane or tracking, and whether the spread is real. If bolts follow the lane, the tracking rule only costs approach. If they track with large spread, the diagonal band from 250 to 400 units remains a risk.
 - The replay is open loop. Swings, approach and HP need the live run.
+
+## Round 4 (Codex re-check of c4da5c2: guarding both paths accepted, stride fix confirmed)
+
+### Changes
+1. **Own side before crossing.** The fallback order is now: lane on the hero's own side with the tracking rule; then lane on his own side alone; then either side with the tracking rule; then either side alone. In Codex's case (a Witch 80 east, the lane just off the hero, only up-left and down clear), the hero now takes up-left on his own side. Before, he took down across the lane's centre.
+2. **A safe hold out of reach is kept.** When no volleying Witch is within bolt reach (55 + 1200 + 54), there is no tracking line and the lanes alone decide, so a hold that clears them is kept. Before, a 1,500-unit volley turned the hold into a walk towards her.
+3. **First swing, bounded.** `tests/test_witch_press.py` adds a 20-phase sweep: four elite Witches at the game's cadence, the hero pressing from 700 units, every stagger phase. With the step, the first swing comes after 17-41 decisions (mean 22.4). Without it, 16-20 (mean 18.05). The test bounds the worst phase at 45 and the mean at 25. The cost is about 0.4 s on average and up to 2.1 s in the worst phase. The earlier progress check (closes 150 or more on the nearest Witch) stays.
+
+The test helper now sets the hero's recorded path, so a test's aim point really sets the lane. Before, `fresh()` left a trail at the origin, which overrode it.
+
+### Model comparison, both matchings
+`runtime/analysis/145/models.txt`, 97 observed hits, 1,390 bolts:
+
+| | facing | fixed lane | tracking |
+| --- | ---: | ---: | ---: |
+| One-to-one within ±0.05 s | 64 | 62 | 64 |
+| Any contact 0.05 s before to 0.15 s after (round 3) | 70 | 69 | 76 |
+| Predicted contacts | 513 | 489 | 716 |
+
+With strict one-to-one matching the three models tie. The data do not separate them. Codex got the same numbers (64 / 62 / 64).
+
+### Replay (same harness)
+0 of 66,327 decisions changed outside elite Witch rooms. Elite Witch rooms: 704 of 3,600 changed (live084 30, live085b 0, live086 14, live087 228, live088 432). Swings 297 = 297. Lane-exposed steps 717 → 312. Volley decisions not straight across 1,094 → 755 (strict 0.85; the diagonal is allowed out of swing range). 67 of 97 hits had a changed decision in the 1.2 s before them.
+
+### Checks
+- `tests/test_witch_volley.py`: 34 tests, including the two new cases for points 1 and 2. Both fail on c4da5c2 and pass now.
+- `tests/test_witch_press.py`: 12 tests.
+- pyflakes on `scripts`, `agent` and the changed tests is clean.
+- `HADES_TEST_RUNTIME=$HOME/projects/hades-agent/runtime nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pytest -q tests`: 2099 passed, 23 skipped.
+
+### Open
+Unchanged from round 3: the bolt path (lane or tracking, and any spread) needs the live clip check; swings, approach and HP need a live run.

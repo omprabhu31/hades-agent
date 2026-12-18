@@ -4604,9 +4604,10 @@ class HeuristicPolicy:
         one he is in on his own side) and goes across every volleying
         Witch's line (diagonally will do out of swing range, straight across
         in it). Otherwise the step that does both and keeps
-        closest to the original heading is taken; if walls leave none, the
-        lane alone decides, crossing a lane's centre only when the hero's own
-        side is blocked."""
+        closest to the original heading is taken; if walls leave none, a
+        step on the hero's own side of the lanes comes before the tracking
+        rule, and a lane's centre is crossed only when that side is blocked.
+        With no Witch in bolt reach, the lanes alone decide."""
         if not self.witch_volley_steps or position is None:
             return action
         volleys = self._volley_lanes(position)
@@ -4659,6 +4660,8 @@ class HeuristicPolicy:
         share = _VOLLEY_ACROSS_CLOSING if closing else _VOLLEY_ACROSS
 
         def across(choice):
+            if not lines:
+                return True  # no Witch in bolt reach: the lanes alone decide, a hold included
             if not choice:
                 return False
             dx, dy = unit(choice)
@@ -4699,7 +4702,9 @@ class HeuristicPolicy:
             return margin >= 0, progress >= -1e-6, round(progress, 6), margin
 
         choice = None
-        for keep_side, crossing in ((True, True), (False, True), (True, False), (False, False)):
+        # The hero's own side of a lane comes before the tracking rule: a step
+        # across a lane's centre walks through the bolts' fixed path.
+        for keep_side, crossing in ((True, True), (True, False), (False, True), (False, False)):
             ranked = sorted((choice for choice in range(1, AIM_SECTORS + 1)
                              if lane_fits(choice, keep_side=keep_side) and (not crossing or across(choice))),
                             key=rank, reverse=True)

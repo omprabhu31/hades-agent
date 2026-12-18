@@ -45,6 +45,10 @@ def step(policy, view, action, *, now=10.0, aim=None):
     """Note the drawn charge as _ranged_threats does (the hero stood at `aim`), then post-process."""
     policy._game_now = now
     hero = (float(view["hero"]["x"]), float(view["hero"]["y"]))
+    # The lane's aim point comes from the hero's recorded path; give it the
+    # position the hero had at the charge.
+    policy._hero_trail.clear()
+    policy._hero_trail.append((now - 1.0, aim or hero))
     for _, _, _, enemy in targets(view):
         pose = enemy.get("windup") or {}
         if enemy["name"] == "LightRangedElite" and pose.get("name") == CHARGE:
@@ -126,6 +130,22 @@ def test_a_blocked_side_far_off_centre_is_not_crossed_deeper_in(monkeypatch):
     view = obs(witch(pose_age=0.1), hero=(0, 30))
     move, _, _ = step(policy, view, (0, IDLE, 0), now=10.05)
     assert move == 0 or combat_direction(move - 1)[1] >= 0
+
+
+def test_an_open_own_side_comes_before_crossing_the_lane(monkeypatch):
+    """Codex, round 4: a Witch 80 east, the lane through (0, 17), so the hero
+    stands on its -y side; only up-left (own side, not straight across her
+    line) and down (across the lane's centre) are clear. Up-left it is."""
+    policy = fresh()
+    view = obs(witch(x=80))
+    step(policy, view, (0, IDLE, 0), aim=(0.0, 17.0))
+    monkeypatch.setattr(policy, "_walk_clears_walls", lambda obs, position, move, reach: move in (4, DOWN))
+    assert step(policy, obs(witch(x=80, pose_age=0.1)), (0, IDLE, 0), now=10.05)[0] == 4
+
+
+def test_a_hold_clear_of_the_lanes_with_no_witch_in_reach_is_kept():
+    """Codex, round 4: a volley 1,500 units away has no tracking line to cross."""
+    assert step(fresh(), obs(witch(x=1500)), (0, IDLE, 0)) == (0, IDLE, 0)
 
 
 def test_every_exit_blocked_keeps_the_action(monkeypatch):
