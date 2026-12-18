@@ -836,3 +836,125 @@ def test_saw_walk_takes_clear_outward_step_when_both_orbit_sides_are_blocked(mon
 
     policy._ranged_walk_check = lambda move: False
     assert policy._alecto_saw_walk((0, ATTACK, 0), obs, hero[:2], targets, []) == (0, IDLE, 0)
+
+
+# Handoff 147: the enraged lunge's beam fans. The expected bolts come from the
+# recorded volley points in the live089 shot ledger (not the policy's step)
+# and the game data: HarpyWhipRageBeam fires five HarpyBeamAlecto bolts with
+# ProjectileAngleOffset 30 and BarrelLength 150 (EnemyWeapons.sjson), and the
+# engine centres such a fan on the aim, as fitted for Meg's HarpyBeam in
+# live032. Margin 45: the bolt plus the hero, as the rage spokes use.
+FAN_TURNS = tuple(30 * (k - (5 - 1) / 2) for k in range(5))
+FAN_BARREL = 150
+
+
+def fan_clearance(start, end, volleys, facing):
+    best = math.inf
+    for ox, oy in volleys:
+        for turn in FAN_TURNS:
+            heading = math.radians(facing + turn)
+            ux, uy = math.cos(heading), -math.sin(heading)
+            for t in (0.0, 0.25, 0.5, 0.75, 1.0):
+                px = start[0] + (end[0] - start[0]) * t - ox
+                py = start[1] + (end[1] - start[1]) * t - oy
+                if px * ux + py * uy >= FAN_BARREL - 45:
+                    best = min(best, abs(px * uy - py * ux))
+    return best
+
+
+def step_end(position, action):
+    if not action[0]:
+        return position
+    dx, dy = combat_direction(action[0] - 1)
+    stride = 300 if action[1] == DASH else 54
+    return position[0] + dx * stride, position[1] + dy * stride
+
+
+@pytest.mark.parametrize("hero,boss,age,fraction,volleys", [
+    # live089 frames 12147, 29361 and 29096: main walked from a gap into a spoke.
+    ((5702.7, 5048.2, 26.6), (6220.1, 4976.6, 193.6), 0.07, 0.19,
+     ((6220.1, 4976.6), (5925.6, 5047.6), (5631.1, 5118.5))),
+    ((5791.5, 4897.3, 90), (5228.1, 4794.4, 343.2), 0.08, 0.07,
+     ((5228.1, 4794.4), (5518.1, 4881.9), (5810.1, 4969.9))),
+    ((5727.5, 4490.9, 26.6), (5773.4, 4256.7, 242.8), 0.12, 0.22,
+     ((5773.4, 4256.7), (5634.8, 4526.1), (5493.7, 4800.3))),
+])
+def test_enraged_lunge_fan_keeps_the_hero_out_of_the_spokes(hero, boss, age, fraction, volleys):
+    obs = frame(hero, boss, ("Fury2LungeCharge", age))
+    obs["enemies"][0]["hpFrac"] = fraction
+    policy = HeuristicPolicy(infer_stalls=False)
+    action = policy.act(obs)
+    start = hero[:2]
+    assert fan_clearance(start, start, volleys, boss[2]) > 45
+    assert fan_clearance(start, step_end(start, action), volleys, boss[2]) > 45
+
+
+def lunge_obs(age, fraction=0.19, hero=(5702.7, 5048.2, 26.6), boss=(6220.1, 4976.6, 193.6)):
+    obs = frame(hero, boss, ("Fury2LungeCharge", age))
+    obs["enemies"][0]["hpFrac"] = fraction
+    return obs
+
+
+def test_lunge_fan_only_while_permanently_enraged():
+    for fraction, expected in ((0.26, 0), (0.25, 1)):
+        policy = HeuristicPolicy(infer_stalls=False)
+        policy.act(lunge_obs(0.07, fraction))
+        assert len(policy._alecto_fans) == expected
+
+
+def test_lunge_fan_outlasts_the_pose_then_expires():
+    obs = lunge_obs(0.07)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    [(_, _, release, end)] = policy._alecto_fans
+    # 0.7 s charge at the enraged 0.65, three volleys, then the flight to the hero.
+    assert release == pytest.approx(policy._game_now + 0.7 * 0.65 - 0.07)
+    assert 0.3 < end - release <= 0.3 + 2000 / 800
+    while policy._game_now < release:  # the same charge, sampled until it fires
+        obs["enemies"][0]["windup"]["ago"] += policy._decision_seconds
+        policy.act(obs)
+    [(_, _, _, end)] = policy._alecto_fans
+    del obs["enemies"][0]["windup"]
+    obs["enemies"][0]["x"] -= 600  # she has lunged on; the fired bolts stay
+    policy.act(obs)
+    assert [fan[3] for fan in policy._alecto_fans] == [end]
+    for _ in range(100):
+        if policy._game_now >= end:
+            break
+        policy.act(obs)
+    policy.act(obs)
+    assert policy._alecto_fans == []
+
+
+def test_cancelled_lunge_drops_its_pending_fan():
+    # Review 147 (Codex): the pose ends before the earliest release.
+    obs = lunge_obs(0.07)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    _, _, release, _ = policy._alecto_fans[0]
+    assert policy._game_now < release
+    del obs["enemies"][0]["windup"]
+    policy.act(obs)
+    assert policy._game_now < release
+    assert policy._alecto_fans == []
+    assert policy._alecto_release is None
+
+
+def test_second_lunge_keeps_the_first_fan_in_flight():
+    # Review 147 (Grok): MaxConsecutiveUses 2, so a second charge can start
+    # while the first fan is still flying. Each fan keeps its own end.
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = lunge_obs(0.07)
+    policy.act(obs)
+    _, _, release, first_end = policy._alecto_fans[0]
+    while policy._game_now < release + 0.1:
+        obs["enemies"][0]["windup"]["ago"] += policy._decision_seconds
+        policy.act(obs)
+    del obs["enemies"][0]["windup"]
+    policy.act(obs)
+    assert len(policy._alecto_fans) == 1
+    second = lunge_obs(0.05, boss=(5631.1, 5118.5, 13.6))
+    policy.act(second)
+    assert policy._game_now < first_end
+    assert len(policy._alecto_fans) == 2
+    assert policy._alecto_fans[0][3] == first_end
