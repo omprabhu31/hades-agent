@@ -787,7 +787,9 @@ class HadesCombatEnv(gym.Env):
                       and ((visible.get("room") or {}).get("name") or "").startswith("B_")):
                     pulse = self._apply_island_walk
             if self.input_watchdog is not None:
-                self.input_watchdog.send(decoded, after.message, pulse=pulse)
+                self.input_watchdog.send(decoded, after.message, pulse=pulse,
+                                         reason=getattr(self, "escape_reason", None))
+                self.escape_reason = None
             elif pulse is not None:
                 pulse(decoded)
             else:

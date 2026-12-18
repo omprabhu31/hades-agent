@@ -316,6 +316,20 @@ local function angle(id)
   return nil
 end
 
+-- Same inset as the magma landing: 960 by 540 at unit zoom, pulled in so
+-- camera lag cannot mark an off-screen trap as something the player saw.
+local function heroNear(x, y)
+  local hero = CurrentRun and CurrentRun.Hero
+  if hero == nil or type(x) ~= "number" or type(y) ~= "number" then return false end
+  local hx, hy = loc(hero.ObjectId)
+  if hx == nil or hy == nil then return false end
+  return math.abs(x - hx) <= 800 and math.abs(y - hy) <= 400
+end
+
+local function aimedTrap(name)
+  return name == "ArcherTrap" or name == "PhalanxTrap" or name == "PhalanxTrapPassive"
+end
+
 -- Each section reads one part of the screen. Sections run under pcall, so a
 -- failure in one (an engine call with an unexpected shape) only drops that
 -- section and is reported in obs.errors.
@@ -495,10 +509,29 @@ function Sections.units(obs, info, run)
           -- Characters go out only as obs.npcs (position and prompt): the
           -- unit name can reveal one the game still shows as "? ? ?" (review).
         elseif e.ToggleTrap or name == "DartTrapEmitter" then
-          traps[#traps + 1] = { id = id, name = name, x = round1(ex), y = round1(ey),
-                                disabled = (e.AIDisabled or e.DisableAIWhenReady) == true,
-                                firedAgo = AB.FiredAgo(id) }
-          AB.VisibleAttackers[id] = true
+          local seen = heroNear(ex, ey)
+          local row = { id = id, name = name, x = round1(ex), y = round1(ey),
+                        disabled = (e.AIDisabled or e.DisableAIWhenReady) == true }
+          -- Facing and the pre-attack are drawn only while the statue is on
+          -- screen. An off-screen launch is not a fire the player saw, so it
+          -- is not stored for firedAgo either.
+          if aimedTrap(name) then
+            if seen then
+              row.firedAgo = AB.FiredAgo(id)
+              local facing = angle(id)
+              if facing ~= nil then row.angle = facing end
+              local windup = AB.Windup(e)
+              -- The engine can change the graphic without a Lua SetAnimation.
+              -- Export the tell only while that graphic is still the one drawn.
+              local okG, graphic = pcall(GetAnimationName, { Id = id })
+              if windup and okG and graphic == windup.name then row.windup = windup end
+              AB.VisibleAttackers[id] = true
+            end
+          else
+            row.firedAgo = AB.FiredAgo(id)
+            AB.VisibleAttackers[id] = true
+          end
+          traps[#traps + 1] = row
         elseif e.HideHealthBar or name:sub(1, 9) == "Breakable" then
           breakables[#breakables + 1] = { id = id, x = round1(ex), y = round1(ey), name = name,
                                           fusing = AB.Fusing(e) }
@@ -2232,7 +2265,17 @@ OnWeaponFired{ function(triggerArgs)
     -- Only attackers the policy can see (listed as enemies or traps in the
     -- latest snapshot) count as "just attacked"; lava tiles, allies and
     -- auxiliary weapon owners are excluded (review 016, critical).
-    if AB.VisibleAttackers[owner.ObjectId] then
+    -- A ballista or spear that has since left the screen is not a launch
+    -- the player is watching: judge that at this moment, not from the
+    -- previous snapshot (review 141).
+    local seenLaunch = AB.VisibleAttackers[owner.ObjectId]
+    if enemy and aimedTrap(tostring(enemy.Name)) then
+      -- Drawn, like the units the snapshot exports, and inside the inset
+      -- at this instant. An invisible statue in range is not a seen launch.
+      local x, y = loc(owner.ObjectId)
+      seenLaunch = activeEnemy(owner.ObjectId) ~= nil and heroNear(x, y)
+    end
+    if seenLaunch then
       AB.Fired[owner.ObjectId] = now()
       if enemy and not enemy.IsDead and not enemy.IsInvisible
           and triggerArgs.ProjectileName == "HeavyRangedWeapon" then
@@ -2266,10 +2309,9 @@ if OnProjectileDeath ~= nil and not AB.GroundWarningDeathHook then
         local x, y = args.LocationX, args.LocationY
         if room and room.Encounter and room.Encounter.InProgress and hero and not hero.IsDead
           and type(x) == "number" and type(y) == "number" then
-          local hx, hy = loc(hero.ObjectId)
           -- Inset from the 960 by 540 half-extents at unit zoom to
           -- allow for roughly 110 units of camera lag at impact.
-          if hx and hy and math.abs(x - hx) <= 800 and math.abs(y - hy) <= 400 then
+          if heroNear(x, y) then
             local landings = AB.MagmaLandings
             if not landings or landings.room ~= room then
               landings = { room = room, rows = {} }

@@ -155,6 +155,7 @@ def policy_episode(policy, *, prepare_geometry=None):
         try:
             while True:
                 action = policy.act(info["raw_obs"])
+                env.escape_reason = getattr(policy, "escape_reason", None)
                 if getattr(policy, "stuck_recovery", False):
                     # Same route reset a room retry gets from env.reset.
                     reset_navigation = getattr(env, "reset_navigation", None)

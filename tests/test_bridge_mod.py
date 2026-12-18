@@ -70,7 +70,11 @@ WeaponData = { EnemyStrike = { AIData = { PreAttackAnimation = "ChargePose",
     SkipFireWeapon = true, DumbFireWeapons = { "ScriptedBlast" } } },
   OtherStrike = { AIData = { PreAttackAnimation = "Passive" } } }
 EnemyData = { Chariot = { DefaultAIData = { PreAttackAnimation = "ChariotAttackCharge" } },
-              SpikeTrap = { DamageType = "Neutral" } }
+              SpikeTrap = { DamageType = "Neutral" },
+              ArcherTrap = { DefaultAIData = { PreAttackAnimation = "ArcherTrapPreAttack",
+                IdleAnimation = "ArcherTrapIdle", FireAnimation = "ArcherTrapIdle" } },
+              PhalanxTrap = { DefaultAIData = { PreAttackAnimation = "PhalanxTrapPreAttack",
+                IdleAnimation = "PhalanxTrapIdle", FireAnimation = "PhalanxTrapFire" } } }
 function CreateTargetMarker(enemy, target, data)
   if enemy.TargetMarkerCreated then return end
   CreateAnimation({ Name = data.AIChargeTargetMarker, DestinationId = 51 })
@@ -1156,6 +1160,90 @@ def test_attack_memory_expires_and_reload_clears(lua):
     fire(lua, 7)
     lua.execute("for _, h in ipairs(loadHooks) do h({}) end")
     assert lua.eval("next(AgentBridge.Fired)") is None and lua.eval("next(AgentBridge.VisibleAttackers)") is None
+
+
+def test_elysium_traps_export_facing_and_armed_pose(lua):
+    lua.execute("""
+      locs[1] = { X = 0, Y = 0 }
+      locs[20] = { X = 10, Y = 20 }
+      locs[21] = { X = 30, Y = 40 }
+      locs[22] = { X = 5000, Y = 0 }
+      ActiveEnemies[20] = { ObjectId = 20, Name = "ArcherTrap", ToggleTrap = true }
+      ActiveEnemies[21] = { ObjectId = 21, Name = "PhalanxTrap", ToggleTrap = true }
+      ActiveEnemies[22] = { ObjectId = 22, Name = "ArcherTrap", ToggleTrap = true }
+      _worldTime = 5
+      SetAnimation({ DestinationId = 20, Name = "ArcherTrapPreAttack" })
+      SetAnimation({ DestinationId = 21, Name = "PhalanxTrapPreAttack" })
+      SetAnimation({ DestinationId = 22, Name = "ArcherTrapPreAttack" })
+      _worldTime = 5.4
+    """)
+    obs, _info = lua.eval("AgentBridge.Snapshot()")
+    by = rows_by_id(obs.traps)
+    assert by[20]["angle"] == 90
+    assert by[20]["windup"]["name"] == "ArcherTrapPreAttack"
+    assert by[20]["windup"]["ago"] == 0.4
+    assert by[21]["angle"] == 90
+    assert by[21]["windup"]["name"] == "PhalanxTrapPreAttack"
+    # Off screen: position only. The pre-attack and a later launch are not cues.
+    assert "angle" not in by[22] and "windup" not in by[22] and "firedAgo" not in by[22]
+    fire(lua, 22, "ArcherTrapWeapon")
+    obs, _info = lua.eval("AgentBridge.Snapshot()")
+    far = rows_by_id(obs.traps)[22]
+    assert "firedAgo" not in far and "windup" not in far
+    # The idle graphic is not the armed tell.
+    lua.execute('SetAnimation({ DestinationId = 20, Name = "ArcherTrapIdle" })')
+    obs, _info = lua.eval("AgentBridge.Snapshot()")
+    archer = rows_by_id(obs.traps)[20]
+    assert "windup" not in archer
+    assert archer["angle"] == 90
+
+
+def test_offscreen_launch_is_not_remembered_when_the_hero_returns(lua):
+    lua.execute("""
+      locs[1] = { X = 0, Y = 0 }
+      locs[20] = { X = 10, Y = 0 }
+      ActiveEnemies[20] = { ObjectId = 20, Name = "ArcherTrap", ToggleTrap = true }
+      _worldTime = 3
+    """)
+    lua.eval("AgentBridge.Snapshot()")
+    # 810 from the statue: outside the 800 inset. The previous snapshot had it on screen.
+    lua.execute("locs[1] = { X = 820, Y = 0 }; _worldTime = 3.05")
+    fire(lua, 20, "ArcherTrapWeapon")
+    lua.execute("locs[1] = { X = 0, Y = 0 }")
+    obs, _info = lua.eval("AgentBridge.Snapshot()")
+    trap = rows_by_id(obs.traps)[20]
+    assert "firedAgo" not in trap
+
+
+def test_stale_trap_graphic_is_not_exported_as_a_windup(lua):
+    lua.execute("""
+      locs[1] = { X = 0, Y = 0 }
+      locs[20] = { X = 10, Y = 0 }
+      ActiveEnemies[20] = { ObjectId = 20, Name = "ArcherTrap", ToggleTrap = true }
+      _worldTime = 5
+      SetAnimation({ DestinationId = 20, Name = "ArcherTrapPreAttack" })
+      _worldTime = 7.25
+      animationNames[20] = "ArcherTrapIdle"
+    """)
+    obs, _info = lua.eval("AgentBridge.Snapshot()")
+    trap = rows_by_id(obs.traps)[20]
+    assert "windup" not in trap
+    assert trap["angle"] == 90
+
+
+def test_invisible_trap_launch_is_not_exported_once_it_is_drawn(lua):
+    lua.execute("""
+      locs[1] = { X = 0, Y = 0 }
+      locs[20] = { X = 10, Y = 0 }
+      ActiveEnemies[20] = { ObjectId = 20, Name = "ArcherTrap", ToggleTrap = true, IsInvisible = true }
+      _worldTime = 4
+    """)
+    lua.eval("AgentBridge.Snapshot()")
+    fire(lua, 20, "ArcherTrapWeapon")
+    lua.execute("ActiveEnemies[20].IsInvisible = false; _worldTime = 4.05")
+    obs, _info = lua.eval("AgentBridge.Snapshot()")
+    trap = rows_by_id(obs.traps)[20]
+    assert "firedAgo" not in trap
 
 
 def rows_by_id(rows):

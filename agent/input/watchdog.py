@@ -129,7 +129,7 @@ class CombatInputWatchdog:
         self._cast = False  # a usable cast was requested in this window
         self._challenged_at = None
 
-    def send(self, action, message, *, event="action", pulse=None):
+    def send(self, action, message, *, event="action", pulse=None, reason=None):
         if self._previous is not None:
             self.check(message, recover=False)
         if pulse is None:
@@ -137,8 +137,12 @@ class CombatInputWatchdog:
         else:
             pulse(action)  # Release before logging or running another check.
         frame = message.frame
-        self.log(event, frame=frame, movement=action.movement,
-                 buttons=sorted(action.buttons), aim=action.aim)
+        fields = {"frame": frame, "movement": action.movement,
+                  "buttons": sorted(action.buttons), "aim": action.aim}
+        if reason is not None:
+            branch, ident, hold = reason
+            fields["escape"] = {"branch": branch, "id": ident, "hold": hold}
+        self.log(event, **fields)
         applied = action if pulse is None else Action()
         # Presses are measured against what the controller held until now, so
         # a release by a neutral decision makes the next request a new press
