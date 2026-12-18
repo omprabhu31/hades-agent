@@ -42,10 +42,27 @@ reuses a viable heading through the turn, and checks walls, pits, traps and
 other active Chariots. Dash is reserved for a close ram with a checked path and
 landing. When every checked route initially approaches a Chariot, a short
 floor-safe walk favours more separation. The reflex yields to normal combat as
-the Chariot stops pursuing. After the pose vanishes, visible closing or rush
-movement and a short turning grace can extend the reflex to the documented
-2.5 s maximum from the pose onset. The existing policy handles attack range
-and recovery swings. No bridge changes were needed.
+the Chariot stops pursuing. The existing policy handles attack range and
+recovery swings. No bridge changes were needed.
+
+### Review follow-up
+
+After the pose vanishes, fast visible movement keeps the chase active within
+the reflex's 600-unit reach and the documented 2.5 s cap from pose onset,
+regardless of whether the Chariot is moving towards the hero. The 0.18 s turn
+grace covers brief slowdowns across the same reach. Zero elapsed frames
+cannot renew the motion evidence. The recorded Chariot 2 sequence from 38105
+through 38112 now keeps the hero moving as the Chariot veers away, slows at
+the wall and accelerates again.
+
+Ram escapes use the existing ranged guard with the other drawn wind-up
+zones included. Known lunge and area cues use their established geometry.
+The Brightsword overhead uses a forward lane. A Longspear pose without a
+recognised thrust cue uses an estimated leap corridor, and the Soul Catcher
+uses a buffer at the visible swarm source. Those proxies cover a decision's
+escape path during the pose. The replay cannot validate their release
+geometry or projectile flight. If the shared guard redirects every candidate,
+the highest-ranked candidate's checked replacement takes priority.
 
 ### C_Combat06
 
@@ -79,9 +96,10 @@ nice -n 19 conda run -n hades python -m pyflakes scripts agent
 git diff --check
 ```
 
-478 related tests passed, including recorded wind-ups, the C_Combat08 south
-wall, movement after pose loss, and returning to attack after recovery.
-Pyflakes and the whitespace check passed.
+483 related tests passed. The added cases cover the recorded turn at
+38105–38112, concurrent Longspear thrust and Brightsword overhead cues,
+retaining a checked replacement, and a zero-frame motion sample. Pyflakes
+and the whitespace check passed.
 
 For open-loop replay, matched each run's logged `action` frames to combat
 `obs` rows, reset `UnstickPolicy` and `Navigator` on room visits, and supplied
@@ -97,11 +115,11 @@ for frame selection and attribution only.
 | live084 | Asphodel | 13 | 8,349 | 0 / 0 |
 | live085b | Tartarus | 22 | 7,556 | 0 / 0 |
 | live085b | Asphodel | 7 | 5,082 | 0 / 0 |
-| live085b | Elysium | 2 | 590 | 108 / 108 |
+| live085b | Elysium | 2 | 590 | 112 / 112 |
 
-In the patched replay's 102 Chariot reflex decisions, the baseline requested
+In the patched replay's 105 Chariot reflex decisions, the baseline requested
 6 stationary decisions, 6 attacks and 11 dashes. The patch requested movement
-on all 102, with 13 dashes and no attacks. At frames 38040 and 38130 it requested
+on all 105, with 13 dashes and no attacks. At frames 38040 and 38130 it requested
 up-left in place of the stationary attack before the hit. The C_Combat06 visit
 had no decision changes.
 
