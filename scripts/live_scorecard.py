@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Score the live checks waiting after a session (handoffs 150, 152, 156, 157, 158).
 
-Each section prints the sample, the figures, the written limit and a verdict
-of keep, revert or not enough data. A limit that the logs cannot support is
-printed as not computable, with the reason. Nothing is filled in by estimate.
+Each section prints the sample, the figures and the written limit. 152 and 156
+may print keep, revert or not enough data. 157 and 158 print not enough data,
+revert only from observed presses or lava, or that the numeric limits are met
+and the lead should check the rest. A baseline, unknown or mixed sample prints
+figures only. Nothing is filled in by estimate.
 
-Logs are streamed. Room geometry is read from --geometry, from
-HADES_TEST_RUNTIME/geometry, or from runtime/geometry beside the log. A missing
-lava map is reported; it is never treated as an empty room.
+Logs are streamed. A lava landing is hero.lava turning on, or lava damage,
+after a dash that did not start in lava.
 """
 from __future__ import annotations
 
@@ -16,7 +17,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 import json
 import math
-import os
 from pathlib import Path
 import sys
 import tarfile
@@ -58,6 +58,8 @@ HYDRA_MIN_FIGHTS = 3
 HYDRA_MIN_LAUNCHES = 100
 HYDRA_KEEP_HIT_RATE = 0.15
 HYDRA_UNFIRED = 0.05
+UNFIRED_MIN_PRESSES = 20  # lead decision, 2026-12-19: 157 gives no minimum
+UNFIRED_MIN_COUNT = 2
 # 158
 DASH_MIN_REQUESTS = 20
 DASH_MIN_TRAVERSALS = 3
@@ -69,40 +71,34 @@ def stream_obs(path):
     yield from observations(path)
 
 
-def run_dir_for(log: Path, runs_root: Path | None = None) -> Path | None:
-    """The run record whose name ends with the log stem, if one is present."""
+def runs_for(log: Path, runs_root: Path | None = None) -> list[Path]:
+    """Every run whose meta.json bridge_log is this log, oldest first."""
     roots = []
     if runs_root is not None:
         roots.append(runs_root)
     if log.parent.name == "logs":
         roots.append(log.parent.parent.parent / "runs")
     roots.append(Path("runs"))
+    found = []
     seen = set()
+    log_name = log.name
+    log_resolved = log.resolve() if log.exists() else log
     for root in roots:
         root = root.resolve() if root.exists() else root
         if root in seen or not root.is_dir():
             continue
         seen.add(root)
-        matches = sorted(path for path in root.glob(f"*{log.stem}") if path.is_dir())
-        if matches:
-            return matches[-1]
-    return None
-
-
-def geometry_dir_for(log: Path, explicit: Path | None = None) -> Path | None:
-    if explicit is not None:
-        return explicit
-    env = os.environ.get("HADES_TEST_RUNTIME")
-    candidates = []
-    if env:
-        candidates.append(Path(env) / "geometry")
-    if log.parent.name == "logs":
-        candidates.append(log.parent.parent / "geometry")
-    candidates.append(Path("runtime/geometry"))
-    for path in candidates:
-        if path.is_dir():
-            return path
-    return None
+        for path in root.iterdir():
+            meta = path / "meta.json"
+            if not path.is_dir() or not meta.is_file():
+                continue
+            bridge = json.loads(meta.read_text()).get("bridge_log")
+            if not bridge:
+                continue
+            bridge_path = Path(bridge)
+            if bridge_path.name == log_name or (bridge_path.exists() and bridge_path.resolve() == log_resolved):
+                found.append(path)
+    return sorted(found)
 
 
 def archive_has_marker(archive: Path, member: str, marker: str) -> bool | None:
@@ -138,70 +134,49 @@ def run_has_fix(run: Path | None, fix: str) -> bool | None:
     return found
 
 
-def load_inputs(run: Path | None) -> list[dict] | None:
-    if run is None:
-        return None
-    path = run / "inputs.jsonl"
-    if not path.is_file():
-        return None
+def load_inputs(runs: list[Path]) -> list[dict] | None:
     rows = []
-    with path.open() as stream:
-        for line in stream:
-            if not line.endswith("\n"):
-                break
-            row = json.loads(line)
-            if row.get("event") == "action":
-                rows.append(row)
+    found = False
+    for run in runs:
+        path = run / "inputs.jsonl"
+        if not path.is_file():
+            continue
+        found = True
+        with path.open() as stream:
+            for line in stream:
+                if not line.endswith("\n"):
+                    break
+                row = json.loads(line)
+                if row.get("event") == "action":
+                    rows.append(row)
+    return rows if found else None
+
+
+def load_episodes(runs: list[Path]) -> list[dict]:
+    rows = []
+    for run in runs:
+        path = run / "episodes.jsonl"
+        if not path.is_file():
+            continue
+        with path.open() as stream:
+            for line in stream:
+                if line.endswith("\n"):
+                    rows.append(json.loads(line))
     return rows
 
 
-def load_episodes(run: Path | None) -> list[dict]:
-    if run is None:
-        return []
-    path = run / "episodes.jsonl"
-    if not path.is_file():
-        return []
-    rows = []
-    with path.open() as stream:
-        for line in stream:
-            if line.endswith("\n"):
-                rows.append(json.loads(line))
-    return rows
-
-
-def load_lava(geometry: Path | None, room: str) -> list | None:
-    """Lava polygons for a room, or None if the map cannot be read."""
-    if geometry is None:
+def log_has_fix(runs: list[Path], fix: str) -> bool | str | None:
+    """True, False, None if unknown, or 'mixed' if the run archives disagree."""
+    if not runs:
         return None
-    path = geometry / f"{room}.json"
-    if not path.is_file():
+    flags = [run_has_fix(run, fix) for run in runs]
+    if any(flag is None for flag in flags):
         return None
-    data = json.loads(path.read_text())
-    if data.get("room") != room:
-        return None
-    polygons = data.get("lava_polygons")
-    if polygons is None:
-        return None
-    return polygons
-
-
-def point_in_polygon(x, y, vertices) -> bool:
-    inside = False
-    n = len(vertices)
-    if n < 3:
+    if all(flags):
+        return True
+    if not any(flags):
         return False
-    j = n - 1
-    for i in range(n):
-        xi, yi = vertices[i]
-        xj, yj = vertices[j]
-        if ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / (yj - yi + 0.0) + xi):
-            inside = not inside
-        j = i
-    return inside
-
-
-def on_lava(x, y, polygons) -> bool:
-    return any(point_in_polygon(x, y, poly.get("vertices") or ()) for poly in polygons)
+    return "mixed"
 
 
 def dedupe_damage(store: dict, events) -> None:
@@ -424,10 +399,11 @@ def shop_scan(path):
 
     for row in stream_obs(path):
         if row is None:
+            # A hello can be a bridge reconnect. Keep the attempt unless depth
+            # later falls, so a boss result cannot jump back to the previous run.
             close_visit()
             last_door = last_room = pending_exit = None
             saw_lit_shop = False
-            last_depth = None
             continue
         obs = row["d"].get("obs") or {}
         room = obs.get("room") or {}
@@ -611,7 +587,7 @@ class DashPress:
     combat: bool = False
 
 
-def dash_presses(path, inputs, geometry) -> tuple[list[DashPress], str | None]:
+def dash_presses(path, inputs) -> tuple[list[DashPress], str | None]:
     """Fresh dash presses with clock, decision count and whether they fired."""
     if inputs is None:
         return [], "the run record has no inputs.jsonl, so dash presses cannot be read"
@@ -629,19 +605,8 @@ def dash_presses(path, inputs, geometry) -> tuple[list[DashPress], str | None]:
     used_fires = set()
     last_room = None
     last_clock = None
-    missing_geometry = None
-    lava_cache = {}
 
-    def lava_map(room):
-        nonlocal missing_geometry
-        if room not in lava_cache:
-            lava_cache[room] = load_lava(geometry, room) if room else None
-            if lava_cache[room] is None and room and room.startswith(ASPHODEL_PREFIX):
-                missing_geometry = (
-                    f"room geometry for {room} is missing, so a dash into lava cannot be scored")
-        return lava_cache[room]
-
-    def close_pending(clock, hero, room, ending=False):
+    def close_pending(clock, hero, damage, ending=False):
         still = []
         for press in pending:
             if press.clock is None or clock is None:
@@ -652,10 +617,11 @@ def dash_presses(path, inputs, geometry) -> tuple[list[DashPress], str | None]:
             if clock - press.clock <= CLOCK_ONLY_WINDOW and not ending:
                 if not press.started_in_lava and hero.get("lava"):
                     press.lava_after = True
-                polygons = lava_map(room)
-                if (not press.started_in_lava and polygons is not None
-                        and hero.get("x") is not None and on_lava(hero["x"], hero["y"], polygons)):
-                    press.lava_after = True
+                if not press.started_in_lava:
+                    for event in damage:
+                        weapon = event.get("weapon") or ""
+                        if weapon.startswith("Lava") and 0 <= event.get("t", -1) - press.clock <= CLOCK_ONLY_WINDOW:
+                            press.lava_after = True
                 still.append(press)
             elif press.lava_after is None:
                 press.lava_after = False
@@ -673,7 +639,7 @@ def dash_presses(path, inputs, geometry) -> tuple[list[DashPress], str | None]:
     for row in stream_obs(path):
         if row is None:
             finish_fires(last_clock, ending=True)
-            close_pending(last_clock, {}, last_room[0] if last_room else None, ending=True)
+            close_pending(last_clock, {}, (), ending=True)
             last_press_clock, last_press_decisions, decisions, held = None, 0, 0, False
             pending.clear()
             last_room = None
@@ -688,7 +654,7 @@ def dash_presses(path, inputs, geometry) -> tuple[list[DashPress], str | None]:
         combat = bool(room.get("combat")) and not obs.get("screens")
         if name and last_room and (name, depth) != last_room:
             finish_fires(clock, ending=True)
-            close_pending(clock, hero, name, ending=True)
+            close_pending(clock, hero, info.get("heroDamage") or (), ending=True)
             last_press_clock, last_press_decisions, held = None, 0, False
             pending.clear()
         if name:
@@ -727,7 +693,7 @@ def dash_presses(path, inputs, geometry) -> tuple[list[DashPress], str | None]:
                 last_press_clock, last_press_decisions = clock, decisions
             held = pressed
 
-        close_pending(clock, hero, name)
+        close_pending(clock, hero, info.get("heroDamage") or ())
 
         recent_fires = []
         for event in info.get("heroFires") or ():
@@ -763,11 +729,11 @@ def dash_presses(path, inputs, geometry) -> tuple[list[DashPress], str | None]:
                         press.swing_after = True
 
     finish_fires(last_clock, ending=True)
-    close_pending(last_clock, {}, last_room[0] if last_room else None, ending=True)
+    close_pending(last_clock, {}, (), ending=True)
     for press in presses:
         if press.lava_after is None:
             press.lava_after = False
-    return presses, missing_geometry
+    return presses, None
 
 
 # --- 157 -------------------------------------------------------------------
@@ -879,7 +845,7 @@ def hydra_fights(path):
         yield fight
 
 
-def hydra_verdict(fights, presses, geometry_note, baseline_hp_per_min, baseline_sword_per_min) -> list[str]:
+def hydra_verdict(fights, presses, baseline_hp_per_min, baseline_sword_per_min) -> list[str]:
     lines = []
     launches = sum(fight.main_launches for fight in fights)
     hits = sum(fight.main_hits for fight in fights)
@@ -926,8 +892,6 @@ def hydra_verdict(fights, presses, geometry_note, baseline_hp_per_min, baseline_
                  "and before eight decisions. The detector sees inputs, not the policy's reason, "
                  "and a navigator dash looks the same.")
     lines.append(f"clock-only candidate dashes that entered lava: {len(lava)}")
-    if geometry_note:
-        lines.append(f"lava after a dash: not computable: {geometry_note}")
     lines.append("a dash leading into a slam or a Roar: not computable: a later hit is not proof the dash caused it")
     lines.append("slam, Roar or lava escape with no dash after a dart dash: not computable: "
                  "the logs do not record that a protective dash was wanted and refused")
@@ -944,7 +908,8 @@ def hydra_verdict(fights, presses, geometry_note, baseline_hp_per_min, baseline_
     if len(lava) >= 2:
         revert_reasons.append(f"{len(lava)} clock-only candidate dashes entered lava")
     decided = [press for press in hydra_presses if press.fired is not None]
-    if decided and len(unfired) / len(decided) > HYDRA_UNFIRED:
+    if (len(decided) >= UNFIRED_MIN_PRESSES and len(unfired) >= UNFIRED_MIN_COUNT
+            and len(unfired) / len(decided) > HYDRA_UNFIRED):
         revert_reasons.append(f"{len(unfired)} of {len(decided)} decided dash presses did not fire")
     if revert_reasons:
         lines.append("limit: revert if a clock-allowed dash leads into lava, a slam or a Roar twice, "
@@ -955,8 +920,9 @@ def hydra_verdict(fights, presses, geometry_note, baseline_hp_per_min, baseline_
     lines.append("limit: keep for further evaluation after at least 3 fights and 100 main-head launches, "
                  "hits at most 15% of launches, total raw HP per minute does not rise, "
                  "sword fires per minute within 5% of comparable fights")
-    if len(fights) < HYDRA_MIN_FIGHTS or launches < HYDRA_MIN_LAUNCHES:
-        lines.append(f"verdict: not enough data: {len(fights)} fights and {launches} launches, "
+    dart_fights = sum(1 for fight in fights if fight.main_launches)
+    if dart_fights < HYDRA_MIN_FIGHTS or launches < HYDRA_MIN_LAUNCHES:
+        lines.append(f"verdict: not enough data: {dart_fights} fights with HydraDart launches and {launches} launches, "
                      f"need {HYDRA_MIN_FIGHTS} and {HYDRA_MIN_LAUNCHES}")
         return lines
     unchecked = []
@@ -964,8 +930,6 @@ def hydra_verdict(fights, presses, geometry_note, baseline_hp_per_min, baseline_
         unchecked.append("dash presses were not read")
     if hp_per_min is None or sword_per_min is None:
         unchecked.append("fight rates were not measured")
-    if geometry_note:
-        unchecked.append("lava geometry is missing")
     if baseline_hp_per_min is None:
         unchecked.append("raw HP per minute against a comparable baseline")
     if baseline_sword_per_min is None:
@@ -988,27 +952,41 @@ def hydra_verdict(fights, presses, geometry_note, baseline_hp_per_min, baseline_
 
 # --- 158 -------------------------------------------------------------------
 
-def asphodel_combat(path) -> tuple[int, float, float, float]:
-    """Asphodel traversals and combat rates from those same B_ combat rooms.
+def asphodel_combat(path) -> tuple[int, int, int, float, float, float]:
+    """Asphodel entries, completed traversals and combat rates from B_ combat rooms.
 
-    A traversal is one attempt's stay in Asphodel that includes combat, closed
-    when the attempt leaves the biome or depth falls. An entry with no combat
-    is not a traversal.
+    Lead decision, 2026-12-19: print entries that include a fight and completed
+    traversals that reached B_PostBoss01 or B_Boss01. The minimum of 3 uses
+    entries with at least 3 combat rooms, so a death in the first room does
+    not count.
     """
-    traversals = 0
+    entries = completed = qualified = 0
     last_depth = None
     in_asphodel = False
-    fought = False
+    combat_rooms = set()
+    reached_end = False
     seconds = 0.0
     last_clock = None
     last_combat = False
     damage = {}
     fires = {}
+
+    def close():
+        nonlocal entries, completed, qualified, combat_rooms, reached_end, in_asphodel
+        if in_asphodel and combat_rooms:
+            entries += 1
+            if len(combat_rooms) >= 3:
+                qualified += 1
+            if reached_end:
+                completed += 1
+        in_asphodel = False
+        combat_rooms = set()
+        reached_end = False
+
     for row in stream_obs(path):
         if row is None:
-            if in_asphodel and fought:
-                traversals += 1
-            last_depth, in_asphodel, fought = None, False, False
+            close()
+            last_depth = None
             last_clock, last_combat = None, False
             continue
         obs = row["d"].get("obs") or {}
@@ -1017,22 +995,20 @@ def asphodel_combat(path) -> tuple[int, float, float, float]:
         depth = room.get("depth")
         name = room.get("name") or ""
         if depth is not None and last_depth is not None and depth < last_depth:
-            if in_asphodel and fought:
-                traversals += 1
-            in_asphodel, fought = False, False
+            close()
         if depth:
             last_depth = depth
         asphodel = name.startswith(ASPHODEL_PREFIX)
         if asphodel:
             in_asphodel = True
+            if name in ("B_Boss01", "B_PostBoss01"):
+                reached_end = True
         elif in_asphodel and name:
-            if fought:
-                traversals += 1
-            in_asphodel, fought = False, False
+            close()
         clock = camera_time(info)
         combat = asphodel and bool(room.get("combat")) and not obs.get("screens")
         if combat:
-            fought = True
+            combat_rooms.add((name, depth))
         if combat and last_combat and clock is not None and last_clock is not None and clock >= last_clock:
             seconds += clock - last_clock
         last_clock, last_combat = clock, combat
@@ -1041,14 +1017,13 @@ def asphodel_combat(path) -> tuple[int, float, float, float]:
                 damage[(event.get("t"), event.get("weapon"), event.get("hpAfter"))] = event
             for event in info.get("heroFires") or ():
                 fires[(event.get("t"), event.get("weapon"), event.get("id"))] = event
-    if in_asphodel and fought:
-        traversals += 1
+    close()
     hp = sum(hp_lost(event) for event in damage.values())
     swords = sum(1 for event in fires.values() if (event.get("weapon") or "").startswith("SwordWeapon"))
-    return traversals, seconds, hp, swords
+    return entries, completed, qualified, seconds, hp, swords
 
 
-def dash_verdict(presses, traversals, geometry_note, hp_per_min, sword_per_min,
+def dash_verdict(presses, entries, completed, traversals, hp_per_min, sword_per_min,
                  baseline_hp, baseline_sword) -> list[str]:
     clock_only = [press for press in presses
                   if press.clock_only and press.room.startswith(ASPHODEL_PREFIX) and press.combat]
@@ -1058,7 +1033,8 @@ def dash_verdict(presses, traversals, geometry_note, hp_per_min, sword_per_min,
     lava = [press for press in delivered if press.lava_after]
     swings = [press for press in delivered if press.swing_after]
     lines = [
-        f"sample: {traversals} Asphodel traversals, {len(delivered)} delivered clock-only candidates "
+        f"sample: {entries} Asphodel entries with a fight, {completed} completed traversals, "
+        f"{traversals} entries with at least 3 combat rooms, {len(delivered)} delivered clock-only candidates "
         f"(old 8-decision counter would still have refused them)",
         "clock-only candidates: delivered dashes at least 0.85 s after the previous press "
         "and before eight decisions. The detector sees inputs, not the policy's reason, "
@@ -1068,8 +1044,6 @@ def dash_verdict(presses, traversals, geometry_note, hp_per_min, sword_per_min,
         f"clock-only candidates with a sword fire within {POST_DASH_SWING:.2f} s: {len(swings)}",
         f"clock-only candidate dashes that entered lava: {len(lava)}",
     ]
-    if geometry_note:
-        lines.append(f"lava landing: not computable: {geometry_note}")
     lines.append("navigator lava vetoes: not computable: a veto never appears in the delivered inputs")
     lines.append("later slam, ring, petrify or lava escape left uncovered: not computable: "
                  "the logs do not record that a protective dash was wanted and refused")
@@ -1107,8 +1081,6 @@ def dash_verdict(presses, traversals, geometry_note, hp_per_min, sword_per_min,
         unchecked.append("press records")
     if unknown:
         unchecked.append("presses whose fire window was cut off")
-    if geometry_note:
-        unchecked.append("lava geometry")
     if hp_per_min is None or sword_per_min is None:
         unchecked.append("Asphodel combat rates")
     if baseline_hp is None:
@@ -1139,14 +1111,16 @@ def baseline_note(logs_meta, fix) -> str | None:
     unknown = []
     present = []
     for stem, has in logs_meta:
-        if has is False:
+        if has == "mixed":
+            missing.append(stem + " mixed")
+        elif has is False:
             missing.append(stem)
         elif has is None:
             unknown.append(stem)
         else:
             present.append(stem)
-    if missing and present:
-        return ("mixed sample: code.tar.gz lacks this fix in " + ", ".join(missing)
+    if any(item.endswith(" mixed") for item in missing) or (missing and present):
+        return ("mixed sample: code.tar.gz disagrees or lacks this fix in " + ", ".join(missing)
                 + "; figures only, no verdict")
     if missing:
         return ("baseline: code.tar.gz lacks this fix in " + ", ".join(missing)
@@ -1157,34 +1131,34 @@ def baseline_note(logs_meta, fix) -> str | None:
     return None
 
 
-def print_section(title, body, note):
+def print_section(title, figures, verdicts, note):
     print(f"== {title} ==")
-    for line in body:
-        if note and line.startswith("verdict:"):
-            continue
+    for line in figures:
         print(line)
     if note:
         print(note)
+    else:
+        for line in verdicts:
+            print(line)
     print()
 
 
-def score(logs, runs_root=None, geometry=None, baseline_hp=None, baseline_sword=None):
+def split_verdicts(lines):
+    figures = [line for line in lines if not line.startswith("verdict:")]
+    verdicts = [line for line in lines if line.startswith("verdict:")]
+    return figures, verdicts
+
+
+def score(logs, runs_root=None, baseline_157_hp=None, baseline_157_sword=None,
+          baseline_158_hp=None, baseline_158_sword=None):
     logs = [Path(path) for path in logs]
-    geometry = geometry_dir_for(logs[0], geometry)
-    if geometry is None or not Path(geometry).is_dir():
-        print("GEOMETRY MISSING: no room geometry directory was found. "
-              "Lava checks that need the map are not computable. "
-              "Pass --geometry or set HADES_TEST_RUNTIME.", file=sys.stderr)
-        geometry = None
-    else:
-        geometry = Path(geometry)
 
     logs_meta = []
     runs = {}
     for log in logs:
-        run = run_dir_for(log, runs_root)
-        runs[log] = run
-        logs_meta.append((log.stem, {fix: run_has_fix(run, fix) for fix in FIX_MARKERS}))
+        found = runs_for(log, runs_root)
+        runs[log] = found
+        logs_meta.append((log.stem, {fix: log_has_fix(found, fix) for fix in FIX_MARKERS}))
 
     # 150
     visits_150 = [visit for log in logs for visit in miniboss_visits(log)]
@@ -1194,8 +1168,7 @@ def score(logs, runs_root=None, geometry=None, baseline_hp=None, baseline_sword=
                     f"{visit.shadows} touchdown shadows, {visit.touchdown_hits} touchdown hits, "
                     f"{visit.touchdown_hp:.0f} touchdown HP, {visit.hp:.0f} HP lost")
     body.append("limit: none written; report only, no verdict")
-    body.append("verdict: none (handoff 150 has no numeric limit)")
-    print_section("150 Skull-Crusher touchdown", body, baseline_note(
+    print_section("150 Skull-Crusher touchdown", body, [], baseline_note(
         [(stem, flags["150"]) for stem, flags in logs_meta], "150"))
 
     # 152, reused
@@ -1213,8 +1186,7 @@ def score(logs, runs_root=None, geometry=None, baseline_hp=None, baseline_sword=
                 "a swing gap over 15 s, or no swing or cast for over 35 s in one visit or over 15 s in two")
     raw = megagorgon_verdict(fights_152)
     mapped = raw.replace("too early", "not enough data").replace("undecided", "not enough data")
-    body.append("verdict: " + mapped)
-    print_section("152 Megagorgon petrifying shots", body, baseline_note(
+    print_section("152 Megagorgon petrifying shots", body, ["verdict: " + mapped], baseline_note(
         [(stem, flags["152"]) for stem, flags in logs_meta], "152"))
 
     # 156
@@ -1261,24 +1233,19 @@ def score(logs, runs_root=None, geometry=None, baseline_hp=None, baseline_sword=
             + (f", next fight {visit.next_fight}" if visit.kind == "ordinary" else ""))
     body.append("limit: revert the ordinary-shop part if its mean HP gain is under 25 over at least 8 such visits, "
                 "and the pre-boss part likewise")
-    body.append("ordinary: " + shop_verdict(all_shops, "ordinary"))
-    body.append("pre-boss: " + shop_verdict(all_shops, "pre-boss"))
-    print_section("156 shop doors", body, baseline_note(
-        [(stem, flags["156"]) for stem, flags in logs_meta], "156"))
+    print_section("156 shop doors", body, [
+        "verdict ordinary: " + shop_verdict(all_shops, "ordinary"),
+        "verdict pre-boss: " + shop_verdict(all_shops, "pre-boss"),
+    ], baseline_note([(stem, flags["156"]) for stem, flags in logs_meta], "156"))
 
-    # dashes need inputs and maybe geometry
     all_presses = []
-    geometry_notes = []
     missing_inputs = []
     for log in logs:
-        presses, note = dash_presses(log, load_inputs(runs[log]), geometry)
+        inputs = load_inputs(runs[log])
+        presses, _ = dash_presses(log, inputs)
         all_presses.extend(presses)
-        if note:
-            geometry_notes.append(f"{log.stem}: {note}")
-        if runs[log] is None or load_inputs(runs[log]) is None:
+        if inputs is None:
             missing_inputs.append(log.stem)
-    geometry_note = "; ".join(geometry_notes) if geometry_notes else (
-        None if geometry is not None else "no room geometry directory was found")
 
     fights_157 = [fight for log in logs for fight in hydra_fights(log)]
     body = []
@@ -1295,14 +1262,18 @@ def score(logs, runs_root=None, geometry=None, baseline_hp=None, baseline_sword=
             f"phase min {fight.phase_min}, "
             f"sword fires {fight.sword_fires}"
             + (f", {fight.raw_hp / minutes:.1f} HP/min" if minutes else ""))
-    body.extend(hydra_verdict(fights_157, all_presses, geometry_note, baseline_hp, baseline_sword))
-    print_section("157 Hydra dash recharge", body, baseline_note(
+    figures, verdicts = split_verdicts(
+        hydra_verdict(fights_157, all_presses, baseline_157_hp, baseline_157_sword))
+    body.extend(figures)
+    print_section("157 Hydra dash recharge", body, verdicts, baseline_note(
         [(stem, flags["157"]) for stem, flags in logs_meta], "157"))
 
-    traversals = 0
+    entries = completed = traversals = 0
     seconds = hp = swords = 0.0
     for log in logs:
-        t, s, h, w = asphodel_combat(log)
+        e, c, t, s, h, w = asphodel_combat(log)
+        entries += e
+        completed += c
         traversals += t
         seconds += s
         hp += h
@@ -1310,11 +1281,12 @@ def score(logs, runs_root=None, geometry=None, baseline_hp=None, baseline_sword=
     minutes = seconds / 60.0 if seconds else 0.0
     hp_per_min = hp / minutes if minutes else None
     sword_per_min = swords / minutes if minutes else None
-    body = dash_verdict(all_presses, traversals, geometry_note, hp_per_min, sword_per_min,
-                        baseline_hp, baseline_sword)
+    figures, verdicts = split_verdicts(
+        dash_verdict(all_presses, entries, completed, traversals, hp_per_min, sword_per_min,
+                     baseline_158_hp, baseline_158_sword))
     if missing_inputs:
-        body.insert(0, "clock-only requests: not computable: no inputs.jsonl for " + ", ".join(missing_inputs))
-    print_section("158 protective dash recharge", body, baseline_note(
+        figures.insert(0, "clock-only requests: not computable: no inputs.jsonl for " + ", ".join(missing_inputs))
+    print_section("158 protective dash recharge", figures, verdicts, baseline_note(
         [(stem, flags["158"]) for stem, flags in logs_meta], "158"))
 
 
@@ -1322,13 +1294,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", type=Path, nargs="+", help="bridge JSONL logs")
     parser.add_argument("--runs", type=Path, help="directory of run records")
-    parser.add_argument("--geometry", type=Path, help="directory of room geometry JSON")
-    parser.add_argument("--baseline-hp-per-min", type=float,
-                        help="comparable baseline raw HP per minute, if recorded")
-    parser.add_argument("--baseline-sword-per-min", type=float,
-                        help="comparable baseline sword fires per minute, if recorded")
+    parser.add_argument("--baseline-157-hp-per-min", type=float)
+    parser.add_argument("--baseline-157-sword-per-min", type=float)
+    parser.add_argument("--baseline-158-hp-per-min", type=float)
+    parser.add_argument("--baseline-158-sword-per-min", type=float)
     args = parser.parse_args()
-    score(args.logs, args.runs, args.geometry, args.baseline_hp_per_min, args.baseline_sword_per_min)
+    score(args.logs, args.runs, args.baseline_157_hp_per_min, args.baseline_157_sword_per_min,
+          args.baseline_158_hp_per_min, args.baseline_158_sword_per_min)
 
 
 if __name__ == "__main__":

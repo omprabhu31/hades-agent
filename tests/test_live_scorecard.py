@@ -77,7 +77,7 @@ def test_152_section_reuses_megagorgon_metrics(tmp_path, capsys):
         rows.append(obs_row(step, "B_MiniBoss01", depth=20, enemies=enemies, shots=info_shots))
     rows.append(obs_row(20, "B_Shop01", depth=21, combat=False))
     log = write_log(tmp_path / "live.jsonl", rows)
-    score([log], runs_root=tmp_path / "runs", geometry=tmp_path / "geometry")
+    score([log], runs_root=tmp_path / "runs")
     out = capsys.readouterr().out
     assert "== 152 Megagorgon petrifying shots ==" in out
     assert "sample: 1 visits" in out
@@ -264,10 +264,10 @@ def test_157_lavamaker_fight_has_no_main_head_launches(tmp_path):
     (fight,) = hydra_fights(write_log(tmp_path / "live.jsonl", rows))
     assert fight.variant == "HydraHeadImmortalLavamaker"
     assert fight.main_launches == 0
-    lines = hydra_verdict([fight, fight, fight], [], None, None, None)
+    lines = hydra_verdict([fight, fight, fight], [], None, None)
     assert any("0 with any main-head HydraDart launches" in line for line in lines)
     assert any("need 3 and 100" in line for line in lines)
-    lines = hydra_verdict([fight], [], None, None, None)
+    lines = hydra_verdict([fight], [], None, None)
     assert any(line.startswith("verdict: not enough data") for line in lines)
 
 
@@ -288,7 +288,7 @@ def test_157_unfired_share_can_revert():
             self.slam_roar_after = False
 
     presses = [P(True)] * 18 + [P(False)] * 2
-    lines = hydra_verdict([F(), F(), F()], presses, None, 20.0, 80.0)
+    lines = hydra_verdict([F(), F(), F()], presses, 20.0, 80.0)
     assert any(line.startswith("verdict: revert") for line in lines)
 
 
@@ -304,8 +304,7 @@ def test_158_clock_only_press_and_missing_geometry(tmp_path):
         buttons = ["dash"] if step in frames_dash else []
         inputs.append({"event": "action", "frame": step, "buttons": buttons, "movement": "right"})
     log = write_log(tmp_path / "live.jsonl", rows)
-    presses, note = dash_presses(log, inputs, tmp_path / "missing-geometry")
-    assert note and "geometry" in note
+    presses, _ = dash_presses(log, inputs)
     clocks = [press.clock_only for press in presses]
     assert clocks[0] is False
     # 22 * 0.05 - 4 * 0.05 = 0.90 s, decisions from frame 4 to 22 = 18 >= 8, so not clock-only
@@ -316,28 +315,37 @@ def test_158_clock_only_press_and_missing_geometry(tmp_path):
     for step in range(1, 8):
         buttons = ["dash"] if step in (1, 5) else []
         inputs.append({"event": "action", "frame": step, "buttons": buttons})
-    presses, _ = dash_presses(write_log(tmp_path / "slow.jsonl", rows), inputs, None)
+    presses, _ = dash_presses(write_log(tmp_path / "slow.jsonl", rows), inputs)
     assert presses[1].seconds_since >= 0.85
     assert presses[1].decisions_since < 8
     assert presses[1].clock_only
 
 
 def test_158_too_little_data():
-    lines = dash_verdict([], 1, None, 10.0, 50.0, None, None)
+    lines = dash_verdict([], 1, 0, 0, 10.0, 50.0, None, None)
     assert any("not enough data" in line for line in lines)
 
 
-def test_missing_geometry_is_announced(tmp_path, capsys):
-    log = write_log(tmp_path / "live.jsonl", [obs_row(1, "B_Combat01", depth=17)])
-    score([log], runs_root=tmp_path / "runs", geometry=tmp_path / "no-such-geometry")
-    captured = capsys.readouterr()
-    assert "GEOMETRY MISSING" in captured.err
-    assert "not computable" in captured.out
+def test_lava_polygon_overlap_does_not_revert(tmp_path):
+    rows = []
+    inputs = []
+    for step in range(1, 25):
+        rows.append(obs_row(step, "B_Combat01", depth=17, clock=step * 0.3, hero={"lava": False, "x": 10, "y": 10}))
+        inputs.append({"event": "action", "frame": step, "buttons": ["dash"] if step % 2 else []})
+    presses, _ = dash_presses(write_log(tmp_path / "live.jsonl", rows), inputs)
+    assert len(presses) >= 12
+    assert not any(press.lava_after for press in presses)
+    for press in presses:
+        press.clock_only = True
+        press.combat = True
+        press.room = "B_Combat01"
+    lines = dash_verdict(presses, 3, 3, 3, 10.0, 50.0, 10.0, 50.0)
+    assert not any(line.startswith("verdict: revert") for line in lines)
 
 
 def test_scorecard_prints_one_section_per_fix(tmp_path, capsys):
     log = write_log(tmp_path / "live.jsonl", [obs_row(1, "A_Combat01", depth=2)])
-    score([log], runs_root=tmp_path / "empty-runs", geometry=tmp_path / "geometry")
+    score([log], runs_root=tmp_path / "empty-runs")
     out = capsys.readouterr().out
     for title in ("150", "152", "156", "157", "158"):
         assert f"== {title} " in out
@@ -369,7 +377,7 @@ def test_157_no_automatic_keep_without_presses():
         sword_fires = 50
         hits_by_phase = {"open": 0, "mid": 0, "last": 0}
 
-    lines = hydra_verdict([F(), F(), F()], [], None, 20.0, 50.0)
+    lines = hydra_verdict([F(), F(), F()], [], 20.0, 50.0)
     assert not any(line.startswith("verdict: keep") for line in lines)
     assert any("numeric limits met, lead to check" in line for line in lines)
     assert any("dash presses were not read" in line for line in lines)
@@ -384,7 +392,7 @@ def test_158_no_automatic_keep_on_a_full_fixture():
         lava_after = False
         swing_after = False
 
-    lines = dash_verdict([P() for _ in range(20)], 3, None, 10.0, 50.0, 10.0, 50.0)
+    lines = dash_verdict([P() for _ in range(20)], 3, 3, 3, 10.0, 50.0, 10.0, 50.0)
     assert not any(line.startswith("verdict: keep") for line in lines)
     assert any("numeric limits met, lead to check" in line for line in lines)
     assert any("clock-only candidates" in line for line in lines)
@@ -402,15 +410,17 @@ def test_158_traversal_needs_asphodel_combat(tmp_path):
         obs_row(5, "C_Combat01", depth=28, combat=True,
                 damage=[{"t": 0.3, "weapon": "Punch", "hpAfter": 70, "hpLost": 10}], clock=2.0),
     ]
-    traversals, seconds, hp, swords = asphodel_combat(write_log(tmp_path / "live.jsonl", rows))
-    assert traversals == 1
+    entries, completed, qualified, seconds, hp, swords = asphodel_combat(write_log(tmp_path / "live.jsonl", rows))
+    assert entries == 1
+    assert completed == 0
+    assert qualified == 0
     assert hp == 10
     assert swords == 1
     assert seconds == 0.5
 
 
 def test_158_clock_only_candidates_are_labelled():
-    lines = dash_verdict([], 0, None, None, None, None, None)
+    lines = dash_verdict([], 0, 0, 0, None, None, None, None)
     assert any("clock-only candidates" in line for line in lines)
     assert any("navigator dash looks the same" in line for line in lines)
 
@@ -426,7 +436,7 @@ def test_fire_matching_and_unknown_and_lava_start(tmp_path):
         rows.append(obs_row(step, "B_Combat01", depth=17, clock=step * 0.05, fires=fires, hero=hero))
         inputs.append({"event": "action", "frame": step, "buttons": ["dash"] if step in (1, 2) else []})
     # two presses, one fire: only one press can claim it
-    presses, _ = dash_presses(write_log(tmp_path / "live.jsonl", rows), inputs, None)
+    presses, _ = dash_presses(write_log(tmp_path / "live.jsonl", rows), inputs)
     assert sum(1 for press in presses if press.fired) == 1
     assert presses[0].started_in_lava
     assert presses[0].lava_after is False
@@ -434,7 +444,7 @@ def test_fire_matching_and_unknown_and_lava_start(tmp_path):
     # a press at the end of the log stays unknown
     rows = [obs_row(1, "B_Combat01", depth=17, clock=0.05)]
     inputs = [{"event": "action", "frame": 1, "buttons": ["dash"]}]
-    presses, _ = dash_presses(write_log(tmp_path / "end.jsonl", rows), inputs, None)
+    presses, _ = dash_presses(write_log(tmp_path / "end.jsonl", rows), inputs)
     assert presses[0].fired is None
 
     # the same input on both sides of a hello counts once
@@ -453,7 +463,7 @@ def test_fire_matching_and_unknown_and_lava_start(tmp_path):
     inputs = [{"event": "action", "frame": 1, "buttons": ["dash"], "time": "1970-01-01T00:16:40.050000+00:00"}]
     # wall-time filter may drop the input; count by frame uniqueness instead
     inputs = [{"event": "action", "frame": 1, "buttons": ["dash"]}]
-    presses, _ = dash_presses(path, inputs, None)
+    presses, _ = dash_presses(path, inputs)
     assert len(presses) == 1
 
 
@@ -503,3 +513,94 @@ def test_156_boss_result_stays_in_the_same_attempt():
     attach_boss_results([visit], episodes)
     assert visit.next_boss == "A_Boss01 cleared"
     assert visit.next_fight == "A_Combat16 cleared"
+
+
+def test_runs_for_matches_bridge_log(tmp_path):
+    from scripts.live_scorecard import runs_for
+    log = tmp_path / "live083.jsonl"
+    log.write_text("")
+    runs = tmp_path / "runs"
+    for name in ("a-live083", "b-live083b", "c-other"):
+        folder = runs / name
+        folder.mkdir(parents=True)
+        bridge = str(log if "083" in name else tmp_path / "other.jsonl")
+        (folder / "meta.json").write_text(json.dumps({"bridge_log": bridge}))
+    found = runs_for(log, runs)
+    assert [path.name for path in found] == ["a-live083", "b-live083b"]
+
+
+def test_156_baseline_hides_verdicts(tmp_path, capsys):
+    log = write_log(tmp_path / "live.jsonl", [obs_row(1, "A_Combat01", depth=2)])
+    score([log], runs_root=tmp_path / "runs")
+    out = capsys.readouterr().out
+    section = out.split("== 156 shop doors ==")[1].split("== 157")[0]
+    assert not any(line.startswith("verdict") for line in section.splitlines())
+    assert "figures only, no verdict" in section
+
+
+def test_157_one_unfired_of_four_does_not_revert():
+    class F:
+        main_launches = 40
+        main_hits = 0
+        seconds = 60
+        raw_hp = 10
+        sword_fires = 50
+        hits_by_phase = {}
+
+    class P:
+        def __init__(self, fired):
+            self.room = "B_Boss01"
+            self.fired = fired
+            self.clock_only = False
+            self.lava_after = False
+
+    presses = [P(True)] * 3 + [P(False)]
+    lines = hydra_verdict([F(), F(), F()], presses, 20.0, 50.0)
+    assert not any(line.startswith("verdict: revert") for line in lines)
+
+
+def test_157_only_dart_fights_count_toward_three():
+    class F:
+        def __init__(self, launches):
+            self.main_launches = launches
+            self.main_hits = 0
+            self.seconds = 60
+            self.raw_hp = 10
+            self.sword_fires = 50
+            self.hits_by_phase = {}
+
+    lines = hydra_verdict([F(40), F(40), F(0)], [], 20.0, 50.0)
+    assert any("2 fights with HydraDart launches" in line for line in lines)
+
+
+def test_158_completed_traversal_and_three_rooms(tmp_path):
+    from scripts.live_scorecard import asphodel_combat
+    rows = []
+    frame = 1
+    for depth, room in ((16, "B_Combat01"), (17, "B_Combat02"), (18, "B_Combat03"), (24, "B_Boss01")):
+        rows.append(obs_row(frame, room, depth=depth, combat=True, clock=frame * 0.05))
+        frame += 1
+    rows.append(obs_row(frame, "C_Combat01", depth=28, combat=True))
+    entries, completed, qualified, *_ = asphodel_combat(write_log(tmp_path / "live.jsonl", rows))
+    assert (entries, completed, qualified) == (1, 1, 1)
+
+
+def test_hello_does_not_start_a_new_attempt(tmp_path):
+    rows = [
+        obs_row(1, "A_Combat20", depth=12, combat=False, hero={"hp": 40, "maxHp": 200, "money": 220},
+                doors=_door_obs(40, 220)["doors"]),
+        {"t": 1000.1, "f": 2, "k": "hello", "d": {}},
+        obs_row(3, "A_Shop01", depth=13, combat=False, hero={"hp": 40, "maxHp": 200, "money": 220},
+                pickups=[{"id": 1, "name": "RoomRewardHealDrop", "ware": True}]),
+    ]
+    path = tmp_path / "live.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    _, visits = shop_scan(path)
+    assert visits[0].attempt == 0
+
+
+def test_separate_baseline_options_exist():
+    from scripts import live_scorecard
+    text = str(__import__("inspect").signature(live_scorecard.score))
+    assert "baseline_157_sword" in text
+    assert "baseline_158_sword" in text
