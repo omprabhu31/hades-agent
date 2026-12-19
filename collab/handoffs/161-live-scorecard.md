@@ -25,10 +25,14 @@ After a live session, one command scores the fixes waiting for a live check, so 
 - 150 reports shadows, touchdown hits and HP, with no verdict.
 - 152 calls `megagorgon_metrics.fights` and `verdict`.
 - 156 counts a visit towards the limit only when the new rule chooses the shop, the old rule chooses another lit door, and the hero entered a stocked shop. Other stocked visits are listed as not caused by 156, outside the mean. `take_door` scores the current observation and does not restore a hidden HUD; interact is not in the input log, so each exit is scored from its last lit-door frame with a readable HUD. An exit with a lit shop and no readable HUD is undecided.
-- 157 prints the main-head variant and how many fights had any main-head launches. The written limit still asks for three fights and 100 launches.
+- 157 counts `HydraDart` launches and hits only, not `HydraDartVolley`. It prints the main-head variant, hits by phase, and how many fights had any main-head launches. The written limit still asks for three fights and 100 launches.
+- 157 and 158 never print `keep`. Allowed verdicts are `not enough data`, `revert` when a written revert limit is met by observed presses or lava, and `numeric limits met, lead to check` with the checks that could not be computed. Clock-only rows are candidates: the detector sees delivered inputs, not the policy's reason.
+- 158 rates and presses come from Asphodel combat rooms of a traversal, not from every combat room and not from a bare entry.
+- Provenance is read from each run's `code.tar.gz`. A baseline, unknown or mixed sample prints figures only, with no verdict.
 - 157 and 158 apply the written keep and revert lines that the ledgers and inputs can support. A refused protective dash, a navigator lava veto, and a comparison with unnamed baseline fights are not computable.
 - live089 frame 82693 entered the shop with 39 Obols because both rules already chose the shop: StackUpgrade scored 29 without a melee trait, shop 38. That visit is not caused by 156.
 - live087 frame 10681 is a counted visit: 72/175 HP and 234 Obols, new Shop (96) against old Boon (68); the hero bought Poseidon for 150 and left on 75 HP.
 - live077 and live078 hurt shop visits are listed as not caused by 156. live089's second Hydra fight is `HydraHeadImmortalLavamaker` with 0 main-head launches.
-- Checks: `HADES_TEST_RUNTIME=... python -m pytest -q tests`: 2271 passed, 23 skipped. `python -m pyflakes scripts agent`: clean.
+- live087 and live089: 33 and 40 HydraDart launches, 10 and 13 hits; Lavamaker fight 0. Codex review fixes are in the second commit on this branch.
+- Checks: `HADES_TEST_RUNTIME=... python -m pytest -q tests`: 2280 passed, 23 skipped. `python -m pyflakes scripts agent`: clean.
 - Not computed from these logs: whether a slam, Roar or lava escape found no dash; navigator lava vetoes; HP and sword-fire comparisons with a comparable baseline that was not supplied.

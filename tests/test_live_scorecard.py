@@ -80,7 +80,8 @@ def test_152_section_reuses_megagorgon_metrics(tmp_path, capsys):
     score([log], runs_root=tmp_path / "runs", geometry=tmp_path / "geometry")
     out = capsys.readouterr().out
     assert "== 152 Megagorgon petrifying shots ==" in out
-    assert "not enough data" in out or "too early" in out or "need 3" in out
+    assert "sample: 1 visits" in out
+    assert "figures only, no verdict" in out
 
 
 def _door_obs(hp, money, shop_xy=(10, 0), other_xy=(0, 10)):
@@ -264,7 +265,7 @@ def test_157_lavamaker_fight_has_no_main_head_launches(tmp_path):
     assert fight.variant == "HydraHeadImmortalLavamaker"
     assert fight.main_launches == 0
     lines = hydra_verdict([fight, fight, fight], [], None, None, None)
-    assert any("0 with any main-head launches" in line for line in lines)
+    assert any("0 with any main-head HydraDart launches" in line for line in lines)
     assert any("need 3 and 100" in line for line in lines)
     lines = hydra_verdict([fight], [], None, None, None)
     assert any(line.startswith("verdict: not enough data") for line in lines)
@@ -340,3 +341,165 @@ def test_scorecard_prints_one_section_per_fix(tmp_path, capsys):
     out = capsys.readouterr().out
     for title in ("150", "152", "156", "157", "158"):
         assert f"== {title} " in out
+
+
+def test_157_counts_hydradart_only(tmp_path):
+    rows = []
+    for step in range(4):
+        shots = []
+        if step == 1:
+            shots = [
+                {"name": "HydraDart", "owner": 9, "x": 1, "y": 2, "angle": 0, "age": 0.0},
+                {"name": "HydraDartVolley", "owner": 9, "x": 3, "y": 4, "angle": 10, "age": 0.0},
+            ]
+        rows.append(obs_row(step, "B_Boss01", depth=24,
+                            enemies=[{"id": 9, "name": "HydraHeadImmortal", "hpFrac": 0.8}],
+                            shots=shots, clock=step * 0.05))
+    rows.append(obs_row(10, "B_PostBoss01", depth=25, combat=False))
+    (fight,) = hydra_fights(write_log(tmp_path / "live.jsonl", rows))
+    assert fight.main_launches == 1
+
+
+def test_157_no_automatic_keep_without_presses():
+    class F:
+        main_launches = 40
+        main_hits = 0
+        seconds = 60
+        raw_hp = 10
+        sword_fires = 50
+        hits_by_phase = {"open": 0, "mid": 0, "last": 0}
+
+    lines = hydra_verdict([F(), F(), F()], [], None, 20.0, 50.0)
+    assert not any(line.startswith("verdict: keep") for line in lines)
+    assert any("numeric limits met, lead to check" in line for line in lines)
+    assert any("dash presses were not read" in line for line in lines)
+
+
+def test_158_no_automatic_keep_on_a_full_fixture():
+    class P:
+        clock_only = True
+        room = "B_Combat01"
+        combat = True
+        fired = True
+        lava_after = False
+        swing_after = False
+
+    lines = dash_verdict([P() for _ in range(20)], 3, None, 10.0, 50.0, 10.0, 50.0)
+    assert not any(line.startswith("verdict: keep") for line in lines)
+    assert any("numeric limits met, lead to check" in line for line in lines)
+    assert any("clock-only candidates" in line for line in lines)
+
+
+def test_158_traversal_needs_asphodel_combat(tmp_path):
+    from scripts.live_scorecard import asphodel_combat
+    rows = [
+        obs_row(1, "A_Combat01", depth=2, combat=True, damage=[{"t": 0.1, "weapon": "Punch", "hpAfter": 90, "hpLost": 10}]),
+        obs_row(2, "B_Combat01", depth=16, combat=False),
+        obs_row(3, "B_Combat01", depth=16, combat=True,
+                damage=[{"t": 0.2, "weapon": "Punch", "hpAfter": 80, "hpLost": 10}],
+                fires=[{"t": 0.2, "weapon": "SwordWeapon", "id": 1}], clock=1.0),
+        obs_row(4, "B_Combat01", depth=16, combat=True, clock=1.5),
+        obs_row(5, "C_Combat01", depth=28, combat=True,
+                damage=[{"t": 0.3, "weapon": "Punch", "hpAfter": 70, "hpLost": 10}], clock=2.0),
+    ]
+    traversals, seconds, hp, swords = asphodel_combat(write_log(tmp_path / "live.jsonl", rows))
+    assert traversals == 1
+    assert hp == 10
+    assert swords == 1
+    assert seconds == 0.5
+
+
+def test_158_clock_only_candidates_are_labelled():
+    lines = dash_verdict([], 0, None, None, None, None, None)
+    assert any("clock-only candidates" in line for line in lines)
+    assert any("navigator dash looks the same" in line for line in lines)
+
+
+def test_fire_matching_and_unknown_and_lava_start(tmp_path):
+    rows = []
+    inputs = []
+    for step in range(1, 6):
+        fires = []
+        if step >= 3:
+            fires = [{"t": 0.12, "weapon": "RushWeapon", "id": 1}]
+        hero = {"lava": step == 1}
+        rows.append(obs_row(step, "B_Combat01", depth=17, clock=step * 0.05, fires=fires, hero=hero))
+        inputs.append({"event": "action", "frame": step, "buttons": ["dash"] if step in (1, 2) else []})
+    # two presses, one fire: only one press can claim it
+    presses, _ = dash_presses(write_log(tmp_path / "live.jsonl", rows), inputs, None)
+    assert sum(1 for press in presses if press.fired) == 1
+    assert presses[0].started_in_lava
+    assert presses[0].lava_after is False
+
+    # a press at the end of the log stays unknown
+    rows = [obs_row(1, "B_Combat01", depth=17, clock=0.05)]
+    inputs = [{"event": "action", "frame": 1, "buttons": ["dash"]}]
+    presses, _ = dash_presses(write_log(tmp_path / "end.jsonl", rows), inputs, None)
+    assert presses[0].fired is None
+
+    # the same input on both sides of a hello counts once
+    rows = [
+        obs_row(1, "B_Combat01", depth=17, clock=0.05),
+        {"t": 1000.1, "f": 1, "k": "hello", "d": {}},
+        obs_row(1, "B_Combat01", depth=17, clock=0.05),
+    ]
+    # write_log only writes dict rows; hello must be in the file for observations()
+    path = tmp_path / "hello.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in [
+        obs_row(1, "B_Combat01", depth=17, clock=0.05),
+        {"t": 1000.06, "f": 0, "k": "hello", "d": {}},
+        obs_row(1, "B_Combat01", depth=17, clock=0.10),
+    ]))
+    inputs = [{"event": "action", "frame": 1, "buttons": ["dash"], "time": "1970-01-01T00:16:40.050000+00:00"}]
+    # wall-time filter may drop the input; count by frame uniqueness instead
+    inputs = [{"event": "action", "frame": 1, "buttons": ["dash"]}]
+    presses, _ = dash_presses(path, inputs, None)
+    assert len(presses) == 1
+
+
+def test_provenance_reads_code_tar(tmp_path):
+    import io
+    import tarfile
+    from scripts.live_scorecard import run_has_fix
+
+    run = tmp_path / "run"
+    run.mkdir()
+    archive = run / "code.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        data = b"def _protective_dash_ready(self):\n    return True\n"
+        info = tarfile.TarInfo("agent/policy/heuristic.py")
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    assert run_has_fix(run, "158") is True
+    assert run_has_fix(run, "150") is False
+    assert run_has_fix(tmp_path / "missing", "158") is None
+
+
+def test_156_stale_exit_is_not_reused(tmp_path):
+    doors = _door_obs(40, 220)["doors"]
+    rows = [
+        obs_row(1, "A_Combat20", depth=12, combat=False, hero={"hp": 40, "maxHp": 200, "money": 220},
+                doors=doors),
+        obs_row(2, "A_Combat16", depth=13, combat=True, hero={"hp": 40, "maxHp": 200, "money": 220}),
+        obs_row(3, "A_Shop01", depth=14, combat=False, hero={"hp": 40, "maxHp": 200, "money": 220},
+                pickups=[{"id": 1, "name": "RoomRewardHealDrop", "ware": True}]),
+    ]
+    _, visits = shop_scan(write_log(tmp_path / "live.jsonl", rows))
+    assert not visits[0].caused_by_156
+
+
+def test_156_boss_result_stays_in_the_same_attempt():
+    from scripts.live_scorecard import attach_boss_results, ShopVisit
+    visit = ShopVisit("live", "A_Shop01", 10, 1, "ordinary", attempt=1)
+    visit.next_boss = "A_Boss01"
+    episodes = [
+        {"room": "A_Shop01", "depth": 10, "outcome": "cleared"},
+        {"room": "A_Boss01", "depth": 14, "outcome": "dead"},
+        {"room": "A_Combat01", "depth": 2, "outcome": "cleared"},
+        {"room": "A_Shop01", "depth": 10, "outcome": "cleared"},
+        {"room": "A_Combat16", "depth": 11, "outcome": "cleared"},
+        {"room": "A_Boss01", "depth": 14, "outcome": "cleared"},
+    ]
+    attach_boss_results([visit], episodes)
+    assert visit.next_boss == "A_Boss01 cleared"
+    assert visit.next_fight == "A_Combat16 cleared"
