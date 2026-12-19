@@ -37,9 +37,10 @@ class _StopGate:
             action = Action()
         self._inner.apply(action)
 
-    def tap(self, button: str, hold_s: float = 0.08) -> None:
-        if not self._past():
-            self._inner.tap(button, hold_s=hold_s)
+    def tap(self, button: str, hold_s: float = 0.08) -> bool:
+        if self._past():
+            return False
+        return self._inner.tap(button, hold_s=hold_s) is not False
 
     def __getattr__(self, name):
         return getattr(self._inner, name)
@@ -1332,9 +1333,9 @@ class Macro:
         stop_at = self.__dict__.get("_walk_stop_at")
         return stop_at is not None and time.monotonic() >= stop_at
 
-    def interact(self) -> None:
+    def interact(self) -> bool:
         self._guard_observations()
-        self.c.tap("interact", hold_s=0.08)
+        return self.c.tap("interact", hold_s=0.08) is not False
 
     def close_screen(self) -> None:
         """Close the open overlay (Esc), e.g. a shop the hero walked into."""
@@ -1493,7 +1494,7 @@ class Macro:
         return (ware.get("cost") is not None and bool(ware.get("kind"))
                 and not ware_wanted(ware, obs.get("hero"), room, approach=True))
 
-    def _ware_at_arrival(self, ware_id, visit, deadline: float) -> dict:
+    def _ware_at_arrival(self, ware_id, visit, deadline: float, *, meal_only=False) -> dict:
         obs = self.obs()
         woke_hud = False
         # Allow a fresh frame for the HUD, prompt or camera to settle.
@@ -1505,7 +1506,7 @@ class Macro:
             if ware is None:
                 if obs.get("pickupsComplete") is not False:
                     break
-            elif self._ware_ruled_out(ware, obs):
+            elif self._ware_ruled_out(ware, obs) or (meal_only and self._readable_nonfood(ware)):
                 break
             left = deadline - time.monotonic()
             if left <= 0:
@@ -1584,10 +1585,11 @@ class Macro:
                 return current, False
         if ware and self._past_walk_stop():
             return current, False
+        if self.interact() is False:
+            return current, False
         if ware:
             self._pressed_ware = True
         self._pressed_any = True
-        self.interact()
         pressed_at = time.monotonic()
         _wait(0.8)
         # The presentation runs in game time (Antigravity re-review of 1fc3f94).
@@ -1656,7 +1658,11 @@ class Macro:
         return self.walk_with_detours(target[0] + dx, target[1] + dy, radius=20, timeout=3,
                                       deadline=time.monotonic() + 3, respect_geometry_rejection=True)
 
-    def _approach_shop_ware(self, ware, current, visit, walk_deadline):
+    @staticmethod
+    def _readable_nonfood(ware):
+        return ware.get("cost") is not None and bool(ware.get("kind")) and not ware_is_food(ware)
+
+    def _approach_shop_ware(self, ware, current, visit, walk_deadline, *, meal_only=False):
         room = visit[0]
         target = ware["x"], ware["y"]
 
@@ -1667,7 +1673,8 @@ class Macro:
             row = next((w for w in frame.get("pickups") or () if w.get("id") == ware["id"]), None)
             if row is None:
                 return frame.get("pickupsComplete") is not False
-            return row.get("usePrompt") is True or self._ware_ruled_out(row, frame)
+            return (row.get("usePrompt") is True or self._ware_ruled_out(row, frame)
+                    or (meal_only and self._readable_nonfood(row)))
 
         front = self._shop_front(current)
         others = [(w["x"], w["y"]) for w in current.get("pickups") or ()
@@ -1697,41 +1704,46 @@ class Macro:
             arrived = arrived or decided(self.obs())
         return arrived
 
-    def _shop_meal_before_heart(self, heart, current, visit, candidates, deadline):
-        # Set aside a full local walk and the normal press allowance to
-        # return to the Heart if the food check fails.
-        check_until = min(time.monotonic() + WARE_WALK_S, deadline - WARE_WALK_S - WARE_PRESS_RESERVE_S)
-        if check_until - time.monotonic() < 0.75:
-            return heart, current
+    def _check_shop_meal(self, purchase, current, visit, candidates, deadline):
+        """Return the original purchase if no check is needed, or a meal if found."""
+        here = self._obs_xy(current)
+        if None in here:
+            return purchase, current
         nearby = []
         for pickup in candidates:
             candidate = self._pickup_at(current, pickup)
             if (candidate is not None and is_ware(candidate, current)
-                    and ware_meal_candidate(candidate, heart, current.get("hero"))
-                    and math.dist((heart["x"], heart["y"]), (candidate["x"], candidate["y"])) <= WARE_NEAR):
-                nearby.append(candidate)
+                    and ware_meal_candidate(candidate, purchase, current.get("hero"), visit[0])):
+                distance = math.dist((purchase["x"], purchase["y"]), (candidate["x"], candidate["y"]))
+                if distance <= WARE_NEAR:
+                    nearby.append((candidate, distance))
         if not nearby:
-            return heart, current
-        nearby.sort(key=lambda w: (ware_approach_order(w), math.dist(self._obs_xy(current), (w["x"], w["y"]))))
-        for candidate in nearby:
+            return purchase, current
+
+        # Reserve the longest local return among these candidates at the
+        # base walk speed, plus a half-second for planning and alignment.
+        return_time = max(distance for _, distance in nearby) / 540 + 0.5
+        now = time.monotonic()
+        check_until = min(now + WARE_WALK_S, deadline - return_time - WARE_PRESS_RESERVE_S)
+        if check_until - now < 0.75:
+            return purchase, current
+
+        nearby.sort(key=lambda item: (ware_approach_order(item[0]), math.dist(here, (item[0]["x"], item[0]["y"]))))
+        for candidate, _ in nearby:
             if time.monotonic() >= check_until:
                 break
-            if self._approach_shop_ware(candidate, current, visit, check_until):
-                current = self._ware_at_arrival(candidate["id"], visit, check_until)
+            if self._approach_shop_ware(candidate, current, visit, check_until, meal_only=True):
+                current = self._ware_at_arrival(candidate["id"], visit, check_until, meal_only=True)
             else:
                 current = self.obs()
             if (self._geometry_visit(current) != visit or current.get("screens")
                     or (current.get("hero") or {}).get("dead")):
-                return None, current
+                break
             row = self._pickup_at(current, candidate)
             if (row is not None and row.get("usePrompt") is True
                     and ware_wanted(row, current.get("hero"), visit[0])
-                    and ware_meal_candidate(row, heart, current.get("hero"))):
+                    and ware_meal_candidate(row, purchase, current.get("hero"), visit[0])):
                 return row, current
-        walk_deadline = deadline - WARE_PRESS_RESERVE_S
-        if self._approach_shop_ware(heart, current, visit, walk_deadline):
-            current = self._ware_at_arrival(heart["id"], visit, walk_deadline)
-            return self._pickup_at(current, heart), current
         return None, current
 
     def collect_pickups(self) -> int:
@@ -1760,12 +1772,18 @@ class Macro:
 
         current = obs
         deferred = []
-        while rows or deferred:
-            if not rows:
-                rows, deferred = deferred, []
+        return_to = None
+        checked_meal = False
+        while rows or deferred or return_to is not None:
             here = self._obs_xy(current)
-            p = min(rows, key=lambda pickup: priority(pickup, here))
-            rows.remove(p)
+            returning = return_to is not None
+            if returning:
+                p, return_to = return_to, None
+            else:
+                if not rows:
+                    rows, deferred = deferred, []
+                p = min(rows, key=lambda pickup: priority(pickup, here))
+                rows.remove(p)
             p = self._pickup_at(current, p)
             if p is None:
                 continue
@@ -1779,10 +1797,11 @@ class Macro:
                     self._shop_deadline = time.monotonic() + SHOP_VISIT_S + travel
                     self._shop_refund = WARE_TRAVEL_MAX_S
                 deadline = self._shop_deadline
-                if time.monotonic() >= deadline:
+                approach_end = deadline - WARE_PRESS_RESERVE_S if returning else deadline
+                if time.monotonic() >= approach_end:
                     continue
                 modern = obs.get("wareLabels") or p.get("ware") or "cost" in p
-                walk_deadline = min(deadline, time.monotonic() + WARE_WALK_S + travel)
+                walk_deadline = min(approach_end, time.monotonic() + WARE_WALK_S + travel)
                 if modern:
                     arrived = self._approach_shop_ware(p, current, visit, walk_deadline)
                 else:
@@ -1792,23 +1811,28 @@ class Macro:
                     arrived = self.walk_with_detours(p["x"], p["y"], radius=60,
                                                      timeout=max(0.0, deadline - time.monotonic()),
                                                      deadline=deadline)
-                ready = arrived and time.monotonic() < deadline
-                current = self._ware_at_arrival(p["id"], visit, deadline) if ready and modern else self.obs()
+                ready = arrived and time.monotonic() < approach_end
+                current = self._ware_at_arrival(p["id"], visit, approach_end) if ready and modern else self.obs()
+                if (self._geometry_visit(current) != visit or current.get("screens")
+                        or (current.get("hero") or {}).get("dead")):
+                    break
                 ware = self._pickup_at(current, p)
                 # An interrupted walk or an incomplete scan cannot spend a try
                 # for a ware whose state we could not establish.
                 previous_tries = tries.get(key, 0)
                 if ware is not None or current.get("pickupsComplete") is not False:
                     tries[key] = previous_tries + 1
+                if returning and (not ready or (ware is not None and ware.get("usePrompt") is not True)):
+                    if (ware is not None and tries[key] < MAX_PICKUP_TRIES
+                            and not self._ware_ruled_out(ware, current)):
+                        return_to = ware
+                    continue
                 if not ready:
                     # A ware he cannot get to must not use up the next one's time.
                     refund = min(travel, self._shop_refund)
                     self._shop_refund -= refund
                     self._shop_deadline += refund
                     continue
-                if (self._geometry_visit(current) != visit or current.get("screens")
-                        or (current.get("hero") or {}).get("dead")):
-                    break
                 if ware is None:
                     continue
                 if modern:
@@ -1823,14 +1847,24 @@ class Macro:
                 elif ware not in collectable_pickups(current):
                     skipped.add(key)
                     continue
-                if modern and room != "D_Hub" and None not in self._obs_xy(current):
-                    ware, current = self._shop_meal_before_heart(ware, current, visit, rows + deferred, deadline)
+                if modern and not checked_meal and room != "D_Hub":
+                    try:
+                        meal, current = self._check_shop_meal(ware, current, visit, rows + deferred, deadline)
+                    except InputOverride:
+                        tries[key] = previous_tries
+                        raise
                     if (self._geometry_visit(current) != visit or current.get("screens")
                             or (current.get("hero") or {}).get("dead")):
                         break
-                    if (ware is None or ware.get("usePrompt") is not True
-                            or not ware_wanted(ware, current.get("hero"), room)):
+                    if meal is not ware:
+                        checked_meal = True
+                    if meal is None:
+                        # The first approach reached this purchase. Count
+                        # only the return attempts against the retry limit.
+                        tries[key] = previous_tries
+                        return_to = ware
                         continue
+                    ware = meal
                 left = deadline - time.monotonic()
                 if left <= 0 or (left < WARE_PRESS_RESERVE_S and not (modern and ware_is_food(ware))):
                     continue
@@ -1844,7 +1878,8 @@ class Macro:
                 except InputOverride:
                     tries[press_key] -= 1
                     raise
-                pressed[press_key] = pressed.get(press_key, 0) + 1
+                if self._pressed_ware:
+                    pressed[press_key] = pressed.get(press_key, 0) + 1
                 return n + int(confirmed)  # choose the next ware with fresh HP and Obols
             attempt = tries.get(key, 0) + 1
             ordinary_started = time.monotonic()

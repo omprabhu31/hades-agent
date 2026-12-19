@@ -1,10 +1,10 @@
-# 160: Check for a meal before buying a Heart
+# 160: Check for a meal before buying a Heart or mystery bag
 Status: DONE offline, live check open
 Owner: Codex
 
 ## Goal
 
-A hurt hero in Charon's shop preserves the opportunity to buy an affordable meal when a nearby Heart would otherwise spend the meal money.
+A hurt hero in Charon's shop preserves the opportunity to buy an affordable meal when a nearby Heart or mystery bag would otherwise spend the meal money.
 
 ## Context
 
@@ -12,7 +12,7 @@ Handoff [156](156-shop-doors.md) increases the value of shop doors for a hurt he
 
 ## Scope
 
-The change covers the shop buyer, its ware rules and offline shop tests. The in-game change targets Centaur Heart purchases in the modern buyer outside Styx. The buyer uses the drawn ware labels, active target prompt and visible HUD. Historical stock diagnostics are used only in the log audit.
+The change covers the shop buyer, its ware rules and offline shop tests. The in-game change targets Centaur Hearts and pre-boss mystery bags in the modern buyer outside Styx. The buyer uses the drawn ware labels, active target prompt and visible HUD. Historical stock diagnostics are used only in the log audit.
 
 ## Acceptance criteria
 
@@ -36,13 +36,16 @@ A stock ID can remain unclassified for the whole visit, and the logs cannot esta
 
 ### Implementation
 
-A Heart that would spend the visible meal price, or leave less than the 50-Obol allowance for an unread consumable, can wait while the buyer checks candidates within 600 units of the Heart. The buyer shares up to three seconds among those checks and reserves a full local walk and the normal press allowance for returning to the Heart. The drawn meal price determines whether the Heart really would make the meal unaffordable. The food press uses the controller deadline gate. Confirmation after a timely press may finish after the deadline without sending input.
+A Heart or pre-boss mystery bag that would spend the visible meal price, or leave less than the 50-Obol allowance for an unread consumable, can wait while the buyer checks candidates within 600 units. The buyer shares up to three seconds among those checks. It reserves the longest candidate return at 540 units per second plus 0.5 seconds for planning and alignment, and keeps the existing 0.9-second press allowance for the deferred purchase. The drawn meal price decides whether to buy. A readable nonfood label ends its inspection immediately.
 
-An unread meal with a nonstandard price outside the allowance, a candidate outside the local search radius, or a return route that needs longer than the reserved local walk may still be missed. The mystery bag and upgrade purchases retain their existing order. Live routing and purchase timing remain open.
+If no meal qualifies, the deferred ware gets first priority on return, with another approach if the return is blocked or the target prompt is missing. Retries use the existing attempt cap and visit deadline. An interrupted meal check restores the deferred ware's try count. A rejected snapshot or a tap suppressed by the deadline gate leaves the press count and pass flags unchanged. Confirmation after a sent tap may finish after the deadline without sending input.
+
+This covers the purchase types in seven of the eight confirmed price-out visits (six Hearts and one bag). The Pom retains its existing order. An unread meal with a nonstandard price outside the allowance, a candidate outside the local search radius, or a return that stays blocked or exceeds the remaining budget may still be missed. Live routing and purchase timing remain open.
 
 ### Verification
 
+- Nine selected regressions failed on the pre-review commit `f2ee781`. They covered both failed-return cases, interruption at the detour and at the tap, both unsent tap paths, the shorter search allowance, the mystery bag, and early rejection of readable nonfood.
 - On the origin/main source at `4f41d0f`, both Tartarus reproductions failed and bought the Heart. The meal with 0.5 seconds remaining was also skipped.
-- `HADES_TEST_RUNTIME=$HOME/projects/hades-agent/runtime nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pytest -q tests` completed with 2,266 passed and 23 skipped.
+- `HADES_TEST_RUNTIME=$HOME/projects/hades-agent/runtime nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pytest -q tests` completed with 2,279 passed and 23 skipped.
 - `nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pyflakes scripts agent` passed.
 - `git diff --check` passed.

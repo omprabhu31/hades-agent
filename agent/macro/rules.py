@@ -175,11 +175,13 @@ def ware_is_food(ware: dict) -> bool:
     return ware.get("kind") == _FOOD
 
 
-def ware_meal_candidate(candidate: dict, purchase: dict, hero: dict | None) -> bool:
-    """Check for a meal that paying for a Heart could put out of reach."""
+def ware_meal_candidate(candidate: dict, purchase: dict, hero: dict | None, room: str | None) -> bool:
+    """Check for a meal that paying for a Heart or mystery bag could put out of reach."""
     hero = hero or {}
     money = hero.get("money")
-    if purchase.get("kind") != _HEART or money is None or _needs_food(hero) is not True:
+    kind = purchase.get("kind")
+    competes_with_food = kind == _HEART or (kind == "ware" and preboss_shop(room))
+    if not competes_with_food or money is None or _needs_food(hero) is not True:
         return False
     remaining = money - purchase["cost"]
     cost = candidate.get("cost")

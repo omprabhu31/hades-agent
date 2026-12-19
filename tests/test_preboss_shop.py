@@ -265,7 +265,150 @@ def test_deadline_at_the_controller_suppresses_a_late_food_press(monkeypatch):
     macro._guard_observations = slow_guard
     macro.interact = lambda: Macro.interact(macro)
     assert macro.collect_pickups() == 0
-    assert room.presses == []
+    assert room.presses == [] and not macro._ware_presses
+    assert not macro.last_pass_pressed_ware() and not macro.last_pass_pressed()
+
+
+@pytest.mark.parametrize("failed_return", ["short of prompt", "blocked"])
+def test_failed_return_retries_the_heart_before_other_wares(monkeypatch, failed_return):
+    room = FakePreBoss(20, 200, 125, {
+        1: (10180, 6700, "consumable", None, 125, "heart"),
+        2: (10180, 6525, "consumable", "RoomRewardMetaPointDrop", 25, None),
+    })
+    macro = macro_for(room, monkeypatch)
+    monkeypatch.setattr(driver.time, "monotonic", lambda: 10.0)
+    macro._shop_deadline = 15.8
+
+    heart_pose = (10180, 6700)
+
+    def walk(x, y, **kwargs):
+        if (x, y) == heart_pose and len(room.walks) == 1:
+            room.walks.append((x, y))
+            room.hero.update(x=x + 20, y=y)
+            return failed_return == "short of prompt"
+        return room.walk(x, y, **kwargs)
+
+    macro.walk_to = walk
+    assert macro.collect_pickups() == 1
+    assert room.bought == [1]
+    assert room.walks == [(10180, 6525), heart_pose, heart_pose]
+
+
+@pytest.mark.parametrize("stage", ["meal check", "purchase"])
+def test_interrupted_shop_actions_preserve_purchase_attempts(monkeypatch, stage):
+    room = FakePreBoss(20, 200, 125, {
+        1: (10180, 6700, "consumable", None, 125, "heart"),
+        2: (10180, 6525, "consumable", "RoomRewardMetaPointDrop", 25, None),
+    })
+    macro = macro_for(room, monkeypatch)
+    monkeypatch.setattr(driver.time, "monotonic", lambda: 10.0)
+
+    def interrupted(*args, **kwargs):
+        raise driver.InputOverride("fake interruption")
+
+    if stage == "meal check":
+        macro.walk_to = interrupted
+    else:
+        macro.interact = interrupted
+    for _ in range(3):
+        room.hero.update(x=10180, y=6700)
+        with pytest.raises(driver.InputOverride):
+            macro.collect_pickups()
+        assert macro._pickup_tries[(room.room, 1)] == 0
+        assert not macro._ware_presses
+        assert not macro.last_pass_pressed_ware() and not macro.last_pass_pressed()
+    macro.walk_to = room.walk
+    macro.interact = room.interact
+    assert macro.collect_pickups() == 1
+    assert room.bought == [1]
+
+
+@pytest.mark.parametrize("purchase", ["heart", "bag"])
+def test_nearby_meal_is_checked_with_less_than_a_full_return_allowance(monkeypatch, purchase):
+    room = FakePreBoss(4, 175, 164, {
+        1: (10180, 6700, "loot", "ware", 125, "boon") if purchase == "bag"
+        else (10180, 6700, "consumable", None, 125, "heart"),
+        2: (10180, 6525, "consumable", None, 50, "heal"),
+    })
+    macro = macro_for(room, monkeypatch)
+    monkeypatch.setattr(driver.time, "monotonic", lambda: 10.0)
+    macro._shop_deadline = 18.0 if purchase == "bag" else 14.64
+    assert macro.collect_pickups() == 1
+    assert room.bought == [2]
+
+
+@pytest.mark.parametrize("interrupt", ["room change", "screen", "death", "probe deadline", "press reserve"])
+def test_meal_check_stops_on_interruption_or_expiry(monkeypatch, interrupt):
+    room = FakePreBoss(20, 200, 125, {
+        1: (10180, 6700, "consumable", None, 125, "heart"),
+        2: (10180, 6525, "consumable", "RoomRewardMetaPointDrop", 25, None),
+        3: (10180, 6450, "consumable", None, 50, "heal"),
+    })
+    macro = macro_for(room, monkeypatch)
+    clock = [10.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    macro._shop_deadline = 15.0
+    macro._shop_refund = 0.0
+    if interrupt == "press reserve":
+        del room.wares[3]
+
+    def walk(x, y, **kwargs):
+        arrived = room.walk(x, y, **kwargs)
+        if (x, y) == (10180, 6525):
+            if interrupt == "room change":
+                room.room = "A_Combat01"
+            elif interrupt == "screen":
+                room.screens = ["PauseScreen"]
+            elif interrupt == "death":
+                room.hero["dead"] = True
+            else:
+                clock[0] = macro._walk_stop_at
+        elif (x, y) == (10180, 6700) and interrupt == "press reserve":
+            clock[0] = 14.2
+        return arrived
+
+    macro.walk_to = walk
+    expected = int(interrupt == "probe deadline")
+    assert macro.collect_pickups() == expected
+    assert room.presses == ([(1, True)] if expected else [])
+    assert (10180, 6450) not in room.walks
+    if interrupt == "press reserve":
+        assert (10180, 6700) in room.walks
+
+
+def test_readable_nonfood_does_not_wait_for_its_prompt(monkeypatch):
+    room = FakePreBoss(20, 200, 125, {
+        1: (10180, 6700, "consumable", None, 125, "heart"),
+        2: (10180, 6525, "consumable", None, 125, "heart"),
+    })
+    macro = macro_for(room, monkeypatch)
+    waits = []
+    monkeypatch.setattr(driver, "_wait", waits.append)
+
+    def walk(x, y, **kwargs):
+        room.stop_short = y == 6525
+        return room.walk(x, y, **kwargs)
+
+    macro.walk_to = walk
+    assert macro.collect_pickups() == 1
+    assert room.bought == [1]
+    assert waits == [0.8]
+
+
+def test_rejected_pickup_snapshot_does_not_count_a_ware_press(monkeypatch):
+    room = FakePreBoss(20, 200, 50, {1: (10180, 6700, "consumable", None, 50, "heal")})
+    macro = macro_for(room, monkeypatch)
+    snap = macro._snapshot
+
+    def snapshot_on_pause():
+        obs, frame, speed, timestamp = snap()
+        obs["screens"] = ["PauseScreen"]
+        return obs, frame, speed, timestamp
+
+    macro._snapshot = snapshot_on_pause
+    assert macro.collect_pickups() == 0
+    assert room.presses == [] and not macro._ware_presses
+    assert not macro.last_pass_pressed_ware() and not macro.last_pass_pressed()
 
 
 def test_the_styx_shop_buys_the_heart_then_a_boon_at_low_hp(monkeypatch):
