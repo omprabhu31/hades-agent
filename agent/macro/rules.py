@@ -171,6 +171,25 @@ def ware_wanted(ware: dict, hero: dict | None, room: str | None = None, *, appro
             or (kind == "ware" and preboss_shop(room)))
 
 
+def ware_is_food(ware: dict) -> bool:
+    return ware.get("kind") == _FOOD
+
+
+def ware_meal_candidate(candidate: dict, purchase: dict, hero: dict | None) -> bool:
+    """Check for a meal that paying for a Heart could put out of reach."""
+    hero = hero or {}
+    money = hero.get("money")
+    if purchase.get("kind") != _HEART or money is None or _needs_food(hero) is not True:
+        return False
+    remaining = money - purchase["cost"]
+    cost = candidate.get("cost")
+    if cost is not None:
+        return ware_is_food(candidate) and remaining < cost <= money
+    # An unread consumable might be food. Reserve the usual meal allowance
+    # when deciding whether to look. The drawn price alone authorises a buy.
+    return candidate.get("kind") == "consumable" and remaining < 50 <= money
+
+
 def ware_approach_order(ware: dict) -> int:
     """Keep the 045 consumable-first order when a price comes into range."""
     kind = ware.get("kind")

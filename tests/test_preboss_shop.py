@@ -167,6 +167,107 @@ def test_shop_inspects_nearer_consumables_before_boon(monkeypatch, name):
     assert room.hero["hp"] == 126 and room.hero["maxHp"] == 175 and room.hero["money"] == 86
 
 
+@pytest.mark.parametrize("name", ["A_PreBoss01", "A_Shop01"])
+def test_hurt_hero_checks_unread_food_before_spending_the_meal_money(monkeypatch, name):
+    room = FakePreBoss(20, 200, 125, {
+        1: (10180, 6326, "consumable", None, 125, "heart"),
+        2: (10313, 6211, "consumable", None, 50, "heal"),
+    }, room=name)
+    room.pedestal = 70
+    run_room(room, macro_for(room, monkeypatch))
+    assert room.bought == [2]
+    assert room.hero["hp"] == 100 and room.hero["money"] == 75
+
+
+@pytest.mark.parametrize(("hp", "money", "meal_price", "first"), [
+    (20, 150, 73, 2),
+    (20, 125, 135, 1),
+    (20, 175, 50, 1),
+    (190, 125, 50, 1),
+])
+def test_meal_check_respects_drawn_price_and_health(monkeypatch, hp, money, meal_price, first):
+    room = FakePreBoss(hp, 200, money, {
+        1: (10180, 6326, "consumable", None, 125, "heart"),
+        2: (10180, 6193, "consumable", None, meal_price, "heal"),
+    })
+    run_room(room, macro_for(room, monkeypatch))
+    assert room.bought[0] == first
+    if money == 175:
+        assert room.bought == [1, 2]
+
+
+@pytest.mark.parametrize("case", ["no meal", "unreachable", "short budget", "hidden HP"])
+def test_meal_check_keeps_the_heart_available(monkeypatch, case):
+    heart = (10180, 6326, "consumable", None, 125, "heart")
+    other = (10180, 6193, "consumable", None, 50, "heal")
+    if case == "no meal":
+        other = (*other[:3], "RoomRewardMetaPointDrop", 25, None)
+    room = FakePreBoss(20, 200, 125, {1: heart, 2: other})
+    macro = macro_for(room, monkeypatch)
+    clock = [10.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+
+    def walk(x, y, **kwargs):
+        if (x, y) == other[:2] and case == "unreachable":
+            room.walks.append((x, y))
+            clock[0] += kwargs["timeout"]
+            # The blocked walk made partial progress before timing out.
+            room.hero.update(x=x, y=y + 120)
+            return False
+        clock[0] += 0.1
+        return room.walk(x, y, **kwargs)
+
+    macro.walk_to = walk
+    if case == "short budget":
+        macro._shop_deadline = 11.5
+    if case == "hidden HP":
+        def obs_without_hp():
+            obs = room.obs()
+            obs["hero"].update(hp=None, maxHp=None)
+            return obs
+        macro.obs = obs_without_hp
+
+    assert macro.collect_pickups() == 1
+    assert room.bought == [1]
+    if case in {"no meal", "unreachable"}:
+        assert room.walks == [heart[:2], other[:2], heart[:2]]
+    else:
+        assert room.walks == [heart[:2]]
+
+
+@pytest.mark.parametrize("remaining", [0.5, 0])
+def test_food_prompt_can_be_pressed_before_the_deadline(monkeypatch, remaining):
+    meal = (10180, 6700, "consumable", None, 50, "heal")
+    room = FakePreBoss(20, 200, 50, {1: meal})
+    macro = macro_for(room, monkeypatch)
+    monkeypatch.setattr(driver.time, "monotonic", lambda: 10.0)
+    macro._shop_deadline = 10 + remaining
+    assert macro.collect_pickups() == int(remaining > 0)
+    assert room.presses == ([(1, True)] if remaining else [])
+
+
+def test_deadline_at_the_controller_suppresses_a_late_food_press(monkeypatch):
+    room = FakePreBoss(20, 200, 50, {1: (10180, 6700, "consumable", None, 50, "heal")})
+    macro = macro_for(room, monkeypatch)
+    clock = [10.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(driver, "_wait", lambda s: clock.__setitem__(0, clock[0] + s))
+    macro._shop_deadline = 10.5
+
+    class Controller:
+        def tap(self, button, hold_s):
+            room.interact()
+
+    def slow_guard():
+        clock[0] += 0.5
+
+    macro.c = Controller()
+    macro._guard_observations = slow_guard
+    macro.interact = lambda: Macro.interact(macro)
+    assert macro.collect_pickups() == 0
+    assert room.presses == []
+
+
 def test_the_styx_shop_buys_the_heart_then_a_boon_at_low_hp(monkeypatch):
     # D_Hub sells no food (StoreData.D_WorldShop); kept Obols are lost after
     # it, so a low hero buys there too (review of f20e406).
