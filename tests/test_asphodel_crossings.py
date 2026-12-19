@@ -57,6 +57,22 @@ def test_combat_approach_dispatches_a_crossing_dash(monkeypatch):
     assert tuple(sent[:2]) == action
 
 
+def test_approach_crossing_keeps_its_decision_cooldown(monkeypatch):
+    monkeypatch.setattr(planner, "load", lambda room: island_grid())
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = {"room": {"name": "B_Test", "combat": True},
+           "hero": {"x": 12.5, "y": 12.5, "hp": 100, "angle": 0},
+           "doors": [{"id": 10, "x": 425, "y": 12.5}], "elapsed_frames": 5}
+    policy.act(obs)
+    policy.note_applied_button(DASH)
+    monkeypatch.setattr(policy._combat_approach, "move", lambda *args, **kwargs: (1, DASH))
+    obs["enemies"] = [{"id": 20, "name": "BloodlessGrenadier", "x": 425, "y": 12.5,
+                       "los": True, "hpFrac": 1}]
+    for _ in range(7):
+        assert policy.act(obs)[1] != DASH
+    assert policy.act(obs)[1] == DASH
+
+
 def test_input_guard_tries_another_lava_exit_when_a_fuse_blocks_the_shortest(monkeypatch):
     grid = island_grid()
     monkeypatch.setattr(planner, "load", lambda room: grid)
