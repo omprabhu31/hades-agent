@@ -2,6 +2,8 @@
 
 Status: analysis complete. Base `93513b6` (local `origin/main`), branch `fix/155-hydra`. This handoff is the sole commit on the branch.
 
+Continued as 155b on `fix/155b-hydra-darts`: see "155b" at the end. It corrects some Part A statements and again ends without a policy change.
+
 ## Part A. Darts and Roar
 
 **Decision: retain the current policy.** Prioritise observation of drawn projectiles and their separation from the firing heads. A single point-blank dash rule does not cover all three sources of dart damage.
@@ -344,3 +346,101 @@ The last column gives the nearest matching replay cue and all dart decision outc
 |  | 91947 | Roar / Wavemaker | 11 | 1526 / 204° | 2.09 (1) / 1384 | down right | >0.75 / >0.75 | Roar lane |
 |  | 92106 | Roar / Wavemaker | 11 | 224 / 213° | 0.26 (1) / 246 | up right | >0.75 / 0.33 | Roar lane |
 |  | 92354 | Volley / main | 7 | 86 / 200° | -0.00 (4) / 86 | idle | >0.75 / 0.40 | range gate fan; Empty |
+
+## 155b. Dart forecast: gate failed, present dart dash stays
+
+**Decision: no policy change.** The corrected flight model fits the recordings, but the pre-registered held-out gate failed, and a policy built on the model was not better than the present one in replay. **Do not remove the "88 false" dashes: the record suggests that most of them are dodges that worked.** A small Dartmaker extension is kept as an unmerged proposal.
+
+Scripts and outputs: ignored `runtime/analysis/155b`. The flight model was fitted on live084, live085b, live086 and live089/66451. live087, live089/37442, live090 and live093 were held out. The four live082b/083b fights are extra data from before any dart dash existed, so their hits are not thinned by dodging. Launch, damage and dash ledgers were used for fitting and scoring, never as forecast input.
+
+### Corrections to Part A
+
+- **Dartmakers do draw the dart pose** (`EnemyHydraRangedPreAttack`): 404 observation rows in live089/66451 and 61 in live090. Pose, then fire cue, then cues 0.6 s apart separates darts from bites. Handoff 128's "side heads never show a wind-up pose" held for the heads in its log.
+- **The present estimator already starts shots at the 150-unit barrel**, not at the mouth centre.
+- **Launches are not the problem.** On the fit fights, 267 of 267 true launches were seen and typed correctly from visible fields, with no false ones.
+- **Volley aim.** `EnemyAI.lua:2462-2545` places each destination 1,500 units (0.55 in y) from the hero's current position, along the first head-to-hero bearing plus the slot angle, and turns the head towards it. The recorded head angle matches that destination to 0.3 degrees (median) in slots 1 and 2 and then drifts away from my reconstruction, by 8.5 degrees in slot 3 and more later. I did not resolve why. The drawn head angle fits the hits better than the computed destination, so use the head angle.
+
+### Flight model against the recorded hits
+
+True launches and the recorded hero path, scored as a point process on hit times.
+
+| Shot | Best fit on fit fights | Hits within 0.12 s of a modelled contact, fit / held out | Modelled contacts, fit / held out |
+|---|---|---|---|
+| Main, ordinary | 45 degree spread, 90 degrees/s, contact 35: the game data's values | 10.7 of 13 / 20.8 of 28 | 43.7 / 42.3 |
+| Dartmaker | Contact 70 preferred; turn rate not identified | 13.2 of 14 / 2.1 of 3 | 37.7 / 3.2 |
+| Volley | Contact 70, almost no homing (0 to 55 degrees/s, data file 110) | 5.0 of 6 / 6.0 of 6 | 16.0 / 14.0 |
+
+- The random spread matters less than expected for ordinary darts, because homing removes it within about 0.25 s. The larger gap is that many modelled contacts do no damage. Drawn rocks do not explain them, and dashes explain only some. The cause is unknown.
+- Volley hits cannot be forecast in flight: most of the 12 land as the shot appears, with the hero 90 to 150 units from the head. That is a matter of where he stands (`_hydra_hug`), not of dashing.
+
+### Registered gate: failed
+
+Rule, fixed before any held-out forecast was computed: choose motion and per-kind thresholds on the fit fights for most hits warned 0.125 to 0.35 s ahead, with no more alarm events than now. Pass on the held-out fights at 15% event precision, three times the present precision, a third of hits warned, and at most 1.25 times the present alarms.
+
+The rule chose no main-head alarm, Dartmaker share 0.73 and volley share 0.6. Entries are true / false decisions.
+
+| Fight | Present main | Present Dartmaker | Present volley | Candidate main | Candidate Dartmaker | Candidate volley |
+|---|---|---|---|---|---|---|
+| live084 (fit) | 1 / 14 | 0 / 0 | 0 / 1 | 0 / 0 | 0 / 0 | 0 / 0 |
+| live085b (fit) | 0 / 15 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| live086 (fit) | 0 / 18 | 0 / 0 | 0 / 1 | 0 / 0 | 0 / 0 | 1 / 1 |
+| live089/66451 (fit) | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 17 / 31 | 0 / 0 |
+| live087 (held out) | 0 / 14 | 0 / 0 | 0 / 1 | 0 / 0 | 0 / 0 | 0 / 0 |
+| live089/37442 (held out) | 1 / 19 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| live090 (held out) | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| live093 (held out) | 0 / 8 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+
+In this window the present estimator scores 2 / 91 over the eight fights (5 / 88 in the older 0.30 s window). On the held-out fights the candidate raised no alarm at all and warned of 0 of 37 hits.
+
+### Why 5 true / 88 false misleads
+
+This part is post hoc. The held-out fights had been seen by then. "Dash" means the ledger shows a dash from 0.05 s before to 0.35 s after the alarm.
+
+| Present main-dart alarms | n | Main-dart hit within 0.35 s | 0.5 s | 0.7 s |
+|---|---:|---:|---:|---:|
+| Eight fights, dash followed | 79 | 0 | 0 | 3 |
+| Fit fights, no dash | 5 | 20% | 20% | 20% |
+| Held-out fights, no dash | 6 | 67% | 67% | 83% |
+| live082b/083b, no dash | 31 | 48% | 48% | 68% |
+| live082b/083b, dart in flight, no alarm, no dash | 835 | 15% | 21% | 26% |
+
+A dodged dart was scored as a false alarm. This is a comparison within recordings, not a trial: whether a dash followed was not random, and alarm decisions are not independent. Still, before the dodge existed the same alarms preceded hits about three times as often as the base rate. That is good evidence against removing the dashes.
+
+### Post hoc policy candidates, replayed through the whole policy
+
+Alarm events are dart dashes the policy returned, at least 0.6 s apart. "Covered" means a returned dash 0.1 to 0.7 s before the hit. Replay fixes the hero's path, so neither row shows a saving.
+
+| Policy | Set | Events | Hit within 0.7 s if no dash followed | Covered main | Covered Dartmaker | Covered volley |
+|---|---|---:|---|---|---|---|
+| Present | Fit | 50 | 20% of 5 | 2/13 | 0/14 | 1/6 |
+| Present | Held out | 43 | 83% of 6 | 5/28 | 0/3 | 0/6 |
+| Present | live082b/083b | 32 | 63% of 30 | 18/54 | - | 3/6 |
+| Rays for every shot | Fit | 49 | 48% of 23 | 4/13 | 8/14 | 0/6 |
+| Rays for every shot | Held out | 28 | 100% of 6 | 6/28 | 0/3 | 0/6 |
+| Rays for every shot | live082b/083b | 16 | 64% of 14 | 8/54 | - | 3/6 |
+| Present, plus Dartmaker | Fit | 64 | 37% of 19 | 2/13 | 5/14 | 1/6 |
+| Present, plus Dartmaker | Held out | 43 | 83% of 6 | 5/28 | 0/3 | 0/6 |
+
+- **Ray estimator: rejected** (`rejected-ray-estimator.patch`). As a free-standing forecast it warned of 19 of 28 held-out main hits, but with the policy's cooldown and earlier branches that falls to 6. It gives up dashes of the kind that worked, halves coverage on the uncensored fights, and fails the close-range puddle test from handoff 128's review.
+- **Dartmaker extension: proposal only** (`dartmaker-proposal.patch`). It feeds Dartmaker shots to the present estimator unchanged. It alters 14 decisions, all in live089/66451, where 36% of its 14 alarms were followed by a hit within 0.35 s against 17% for other decisions with a dart in flight. That is one fight, in the fit set. Held out there are only 5 launches and 3 hits, 2 of them at spawn, and it covers none. The evidence does not meet the brief's bar.
+
+### If the lead tries the Dartmaker proposal live
+
+It needs review and the full test suite first. Only fights with a Dartmaker can judge it. These limits are proposals, not measured effects.
+
+- Baseline: 17 hits from 45 Dartmaker launches (38%), 115 raw HP over two fights.
+- Keep for further evaluation if, over at least 40 launches in at least two fights, hits fall to 25% of launches or fewer, total raw HP per minute does not rise, and swings per minute stay within 5%.
+- Revert at once if a Dartmaker dash leads into lava, a slam or a Roar twice, or if clear time rises by more than 10%.
+
+### Open
+
+- Why many modelled contacts do no damage.
+- Whether a swing soon after the dash ends its invulnerability (the 152 finding). Not tested here. Only 3 of 79 dashed alarms were hit within 0.7 s, so it is not a large loss for main-head darts.
+- What else stops the remaining main-head hits: the 19 against 6 gap says the dash is often unavailable or another branch acts first. Dash availability looks like a better next question than a finer flight model.
+
+### 155b checks
+
+- `HADES_TEST_RUNTIME=$HOME/projects/hades-agent/runtime nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pytest -q tests`: 2,152 passed, 23 skipped. This is the committed tree, with policy and tests as on `fix/155-hydra`.
+- `nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pyflakes scripts agent`: clean.
+- With `dartmaker-proposal.patch` applied, only `tests/test_hydra.py` was run: 26 passed. Both patches apply to this branch.
+- No game session was run.
