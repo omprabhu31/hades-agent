@@ -167,6 +167,316 @@ def test_shop_inspects_nearer_consumables_before_boon(monkeypatch, name):
     assert room.hero["hp"] == 126 and room.hero["maxHp"] == 175 and room.hero["money"] == 86
 
 
+@pytest.mark.parametrize("name", ["A_PreBoss01", "A_Shop01"])
+def test_hurt_hero_checks_unread_food_before_spending_the_meal_money(monkeypatch, name):
+    room = FakePreBoss(20, 200, 125, {
+        1: (10180, 6326, "consumable", None, 125, "heart"),
+        2: (10313, 6211, "consumable", None, 50, "heal"),
+    }, room=name)
+    room.pedestal = 70
+    run_room(room, macro_for(room, monkeypatch))
+    assert room.bought == [2]
+    assert room.hero["hp"] == 100 and room.hero["money"] == 75
+
+
+@pytest.mark.parametrize(("hp", "money", "meal_price", "first"), [
+    (20, 150, 73, 2),
+    (20, 125, 135, 1),
+    (20, 175, 50, 1),
+    (190, 125, 50, 1),
+])
+def test_meal_check_respects_drawn_price_and_health(monkeypatch, hp, money, meal_price, first):
+    room = FakePreBoss(hp, 200, money, {
+        1: (10180, 6326, "consumable", None, 125, "heart"),
+        2: (10180, 6193, "consumable", None, meal_price, "heal"),
+    })
+    run_room(room, macro_for(room, monkeypatch))
+    assert room.bought[0] == first
+    if money == 175:
+        assert room.bought == [1, 2]
+
+
+@pytest.mark.parametrize("case", ["no meal", "unreachable", "short budget", "hidden HP"])
+def test_meal_check_keeps_the_heart_available(monkeypatch, case):
+    heart = (10180, 6326, "consumable", None, 125, "heart")
+    other = (10180, 6193, "consumable", None, 50, "heal")
+    if case == "no meal":
+        other = (*other[:3], "RoomRewardMetaPointDrop", 25, None)
+    room = FakePreBoss(20, 200, 125, {1: heart, 2: other})
+    macro = macro_for(room, monkeypatch)
+    clock = [10.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+
+    def walk(x, y, **kwargs):
+        if (x, y) == other[:2] and case == "unreachable":
+            room.walks.append((x, y))
+            clock[0] += kwargs["timeout"]
+            # The blocked walk made partial progress before timing out.
+            room.hero.update(x=x, y=y + 120)
+            return False
+        clock[0] += 0.1
+        return room.walk(x, y, **kwargs)
+
+    macro.walk_to = walk
+    if case == "short budget":
+        macro._shop_deadline = 11.5
+    if case == "hidden HP":
+        def obs_without_hp():
+            obs = room.obs()
+            obs["hero"].update(hp=None, maxHp=None)
+            return obs
+        macro.obs = obs_without_hp
+
+    assert macro.collect_pickups() == 1
+    assert room.bought == [1]
+    if case in {"no meal", "unreachable"}:
+        assert room.walks == [heart[:2], other[:2], heart[:2]]
+    else:
+        assert room.walks == [heart[:2]]
+
+
+@pytest.mark.parametrize("remaining", [0.5, 0])
+def test_food_prompt_can_be_pressed_before_the_deadline(monkeypatch, remaining):
+    meal = (10180, 6700, "consumable", None, 50, "heal")
+    room = FakePreBoss(20, 200, 50, {1: meal})
+    macro = macro_for(room, monkeypatch)
+    monkeypatch.setattr(driver.time, "monotonic", lambda: 10.0)
+    macro._shop_deadline = 10 + remaining
+    assert macro.collect_pickups() == int(remaining > 0)
+    assert room.presses == ([(1, True)] if remaining else [])
+
+
+def test_deadline_at_the_controller_suppresses_a_late_food_press(monkeypatch):
+    room = FakePreBoss(20, 200, 50, {1: (10180, 6700, "consumable", None, 50, "heal")})
+    macro = macro_for(room, monkeypatch)
+    clock = [10.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(driver, "_wait", lambda s: clock.__setitem__(0, clock[0] + s))
+    macro._shop_deadline = 10.5
+
+    class Controller:
+        def tap(self, button, hold_s):
+            room.interact()
+
+    def slow_guard():
+        clock[0] += 0.5
+
+    macro.c = Controller()
+    macro._guard_observations = slow_guard
+    macro.interact = lambda: Macro.interact(macro)
+    assert macro.collect_pickups() == 0
+    assert room.presses == [] and not macro._ware_presses
+    assert not macro.last_pass_pressed_ware() and not macro.last_pass_pressed()
+
+
+@pytest.mark.parametrize("failed_return", ["short of prompt", "blocked"])
+def test_failed_return_retries_the_heart_before_other_wares(monkeypatch, failed_return):
+    room = FakePreBoss(20, 200, 125, {
+        1: (10180, 6700, "consumable", None, 125, "heart"),
+        2: (10180, 6525, "consumable", "RoomRewardMetaPointDrop", 25, None),
+    })
+    macro = macro_for(room, monkeypatch)
+    monkeypatch.setattr(driver.time, "monotonic", lambda: 10.0)
+    macro._shop_deadline = 15.8
+
+    heart_pose = (10180, 6700)
+
+    def walk(x, y, **kwargs):
+        if (x, y) == heart_pose and len(room.walks) == 1:
+            room.walks.append((x, y))
+            room.hero.update(x=x + 20, y=y)
+            return failed_return == "short of prompt"
+        return room.walk(x, y, **kwargs)
+
+    macro.walk_to = walk
+    assert macro.collect_pickups() == 1
+    assert room.bought == [1]
+    assert room.walks == [(10180, 6525), heart_pose, heart_pose]
+
+
+@pytest.mark.parametrize("kind", ["heal", None])
+@pytest.mark.parametrize("distance", [175, 400, 600])
+@pytest.mark.parametrize("left", [4.64, 6.2, 8.0])
+def test_a_slow_walk_never_loses_both_purchases(monkeypatch, left, distance, kind):
+    # 160 final review (Grok): at 250 units/s with 4.64 s left the check of a
+    # ware 400 or 600 units away left no time to come back for the Heart.
+    room = FakePreBoss(20, 200, 125, {
+        1: (10180, 6700, "consumable", None, 125, "heart"),
+        2: (10180, 6700 - distance, "consumable", None, 50, kind),
+    })
+    macro = macro_for(room, monkeypatch)
+    clock = [10.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    macro._shop_deadline = 10.0 + left
+    macro._shop_refund = 0.0
+
+    def walk(x, y, **kwargs):
+        gap = math.dist((room.hero["x"], room.hero["y"]), (x, y))
+        until = min(clock[0] + kwargs["timeout"], macro._walk_stop_at)
+        if clock[0] + gap / 250 > until:
+            part = (until - clock[0]) * 250 / gap
+            room.hero.update(x=room.hero["x"] + part * (x - room.hero["x"]),
+                             y=room.hero["y"] + part * (y - room.hero["y"]))
+            clock[0] = until
+            return False
+        clock[0] += gap / 250
+        return room.walk(x, y, **kwargs)
+
+    macro.walk_to = walk
+    assert macro.collect_pickups() == 1
+    if left > 6 and distance <= 400:
+        assert room.bought == [2 if kind else 1]
+
+
+def test_an_incomplete_scan_after_the_meal_check_keeps_the_heart(monkeypatch):
+    # 160 final review (Claude): one failed scan dropped the deferred Heart.
+    room = FakePreBoss(20, 200, 125, {
+        1: (10180, 6700, "consumable", None, 125, "heart"),
+        2: (10180, 6525, "consumable", "RoomRewardMetaPointDrop", 25, None),
+    })
+    macro = macro_for(room, monkeypatch)
+    monkeypatch.setattr(driver.time, "monotonic", lambda: 10.0)
+
+    def obs():
+        frame = room.obs()
+        if room.hero["y"] == 6525:
+            frame["pickupsComplete"] = False
+            frame["pickups"] = [w for w in frame["pickups"] if w["id"] != 1]
+        return frame
+
+    macro.obs = obs
+    assert macro.collect_pickups() == 1
+    assert room.bought == [1]
+
+
+def test_a_cheap_meal_is_bought_at_its_prompt_when_the_purse_covers_both(monkeypatch):
+    # 160 final review (Claude): 173 Obols cover the Heart and a 40-Obol meal,
+    # but he walked back to the Heart first and could run out of time.
+    room = FakePreBoss(20, 200, 173, {
+        1: (10180, 6700, "consumable", None, 125, "heart"),
+        2: (10180, 6525, "consumable", None, 40, "heal"),
+    })
+    run_room(room, macro_for(room, monkeypatch))
+    assert room.bought == [2, 1]
+
+
+@pytest.mark.parametrize("stage", ["meal check", "purchase"])
+def test_interrupted_shop_actions_preserve_purchase_attempts(monkeypatch, stage):
+    room = FakePreBoss(20, 200, 125, {
+        1: (10180, 6700, "consumable", None, 125, "heart"),
+        2: (10180, 6525, "consumable", "RoomRewardMetaPointDrop", 25, None),
+    })
+    macro = macro_for(room, monkeypatch)
+    monkeypatch.setattr(driver.time, "monotonic", lambda: 10.0)
+
+    def interrupted(*args, **kwargs):
+        raise driver.InputOverride("fake interruption")
+
+    if stage == "meal check":
+        macro.walk_to = interrupted
+    else:
+        macro.interact = interrupted
+    for _ in range(3):
+        room.hero.update(x=10180, y=6700)
+        with pytest.raises(driver.InputOverride):
+            macro.collect_pickups()
+        assert macro._pickup_tries[(room.room, 1)] == 0
+        assert not macro._ware_presses
+        assert not macro.last_pass_pressed_ware() and not macro.last_pass_pressed()
+    macro.walk_to = room.walk
+    macro.interact = room.interact
+    assert macro.collect_pickups() == 1
+    assert room.bought == [1]
+
+
+@pytest.mark.parametrize("purchase", ["heart", "bag"])
+def test_nearby_meal_is_checked_with_less_than_a_full_return_allowance(monkeypatch, purchase):
+    room = FakePreBoss(4, 175, 164, {
+        1: (10180, 6700, "loot", "ware", 125, "boon") if purchase == "bag"
+        else (10180, 6700, "consumable", None, 125, "heart"),
+        2: (10180, 6525, "consumable", None, 50, "heal"),
+    })
+    macro = macro_for(room, monkeypatch)
+    monkeypatch.setattr(driver.time, "monotonic", lambda: 10.0)
+    macro._shop_deadline = 18.0 if purchase == "bag" else 14.64
+    assert macro.collect_pickups() == 1
+    assert room.bought == [2]
+
+
+@pytest.mark.parametrize("interrupt", ["room change", "screen", "death", "probe deadline", "press reserve"])
+def test_meal_check_stops_on_interruption_or_expiry(monkeypatch, interrupt):
+    room = FakePreBoss(20, 200, 125, {
+        1: (10180, 6700, "consumable", None, 125, "heart"),
+        2: (10180, 6525, "consumable", "RoomRewardMetaPointDrop", 25, None),
+        3: (10180, 6450, "consumable", None, 50, "heal"),
+    })
+    macro = macro_for(room, monkeypatch)
+    clock = [10.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    macro._shop_deadline = 15.0
+    macro._shop_refund = 0.0
+    if interrupt == "press reserve":
+        del room.wares[3]
+
+    def walk(x, y, **kwargs):
+        arrived = room.walk(x, y, **kwargs)
+        if (x, y) == (10180, 6525):
+            if interrupt == "room change":
+                room.room = "A_Combat01"
+            elif interrupt == "screen":
+                room.screens = ["PauseScreen"]
+            elif interrupt == "death":
+                room.hero["dead"] = True
+            else:
+                clock[0] = macro._walk_stop_at
+        elif (x, y) == (10180, 6700) and interrupt == "press reserve":
+            clock[0] = 14.2
+        return arrived
+
+    macro.walk_to = walk
+    expected = int(interrupt == "probe deadline")
+    assert macro.collect_pickups() == expected
+    assert room.presses == ([(1, True)] if expected else [])
+    assert (10180, 6450) not in room.walks
+    if interrupt == "press reserve":
+        assert (10180, 6700) in room.walks
+
+
+def test_readable_nonfood_does_not_wait_for_its_prompt(monkeypatch):
+    room = FakePreBoss(20, 200, 125, {
+        1: (10180, 6700, "consumable", None, 125, "heart"),
+        2: (10180, 6525, "consumable", None, 125, "heart"),
+    })
+    macro = macro_for(room, monkeypatch)
+    waits = []
+    monkeypatch.setattr(driver, "_wait", waits.append)
+
+    def walk(x, y, **kwargs):
+        room.stop_short = y == 6525
+        return room.walk(x, y, **kwargs)
+
+    macro.walk_to = walk
+    assert macro.collect_pickups() == 1
+    assert room.bought == [1]
+    assert waits == [0.8]
+
+
+def test_rejected_pickup_snapshot_does_not_count_a_ware_press(monkeypatch):
+    room = FakePreBoss(20, 200, 50, {1: (10180, 6700, "consumable", None, 50, "heal")})
+    macro = macro_for(room, monkeypatch)
+    snap = macro._snapshot
+
+    def snapshot_on_pause():
+        obs, frame, speed, timestamp = snap()
+        obs["screens"] = ["PauseScreen"]
+        return obs, frame, speed, timestamp
+
+    macro._snapshot = snapshot_on_pause
+    assert macro.collect_pickups() == 0
+    assert room.presses == [] and not macro._ware_presses
+    assert not macro.last_pass_pressed_ware() and not macro.last_pass_pressed()
+
+
 def test_the_styx_shop_buys_the_heart_then_a_boon_at_low_hp(monkeypatch):
     # D_Hub sells no food (StoreData.D_WorldShop); kept Obols are lost after
     # it, so a low hero buys there too (review of f20e406).
