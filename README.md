@@ -26,7 +26,7 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 
 ### Morning of 18 December 2026 (live088 to live095)
 
-Eight batches with the hand-written policy (normal speed, Heat 0, no God Mode): 317 rooms, 303 cleared, 14 deaths. live089 beat the Bone Hydra twice and reached depth 27 in Elysium. No batch stalled for good: 142's give-up and reload kept every batch going.
+Eight batches with the hand-written policy (normal speed, Heat 0, no God Mode): 317 rooms, 303 cleared, 14 deaths. live089 beat the Bone Hydra twice and reached depth 27 in Elysium. No batch stalled, so 142's give-up and reload was never needed and is still untried live.
 
 | Batch | Rooms | Cleared | Deaths | Deepest |
 |---|---:|---:|---:|---:|
@@ -47,7 +47,7 @@ live087 (hand-written policy, normal speed, Heat 0, no God Mode) beat the Bone H
 
 - 140: the Theseus and Asterius fight (Asterius first, safe swings at Theseus, a dash kept for the spear's release and return).
 - 141: Elysium's arrow traps, hoplite spear statues and Flame Wheel death blasts, using only traps drawn on screen.
-- 142: a stalled escape attempt is given up through the pause menu and the training save reloaded, so one stuck room no longer ends a batch; it checks Profile 1's files and the active save before and after, and never quits through the menus with Profile 1 loaded.
+- 142: a stalled escape attempt is given up through the pause menu and the training save reloaded, so one stuck room no longer ends a batch; it checks Profile 1's files and the active save before and after (not yet triggered in a live batch), and never quits through the menus with Profile 1 loaded.
 - 143: after a fight, the agent talks to a waiting character (Thanatos) when the exits stay locked.
 
 A ranking of what cost the most health across live084 to live088 (144) led to five more fixes, each reviewed by two other agents and not yet seen live except where noted:
