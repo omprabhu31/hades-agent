@@ -200,13 +200,32 @@ def test_door_scores_cover_reward_store_and_adjust_to_hp_and_money():
     low = {"hero": {"hp": 30, "maxHp": 100, "money": 150}}
     assert door_score(food, full) < door_score(heart, full)
     assert door_score(food, low) > door_score(heart, low)
-    # No shop buyer yet: a shop door keeps its base score whatever the purse.
-    assert door_score(shop, low) == door_score(shop, full) == DOOR_PRIORITY["Shop"]
+    # Only a hurt hero who can pay rates a shop above its base score.
+    assert door_score(shop, low) > door_score(shop, full) == DOOR_PRIORITY["Shop"]
     assert door_score(gold, full) > door_score(gold, {})
     for reward in ("Boon", "Devotion", "HermesUpgrade", "StackUpgrade", "WeaponUpgrade", "SuperGemDrop",
                    "SuperLockKeyDrop", "SuperGiftDrop", "Shop", "Story", "Hidden", "BiomeExit"):
         assert door_score({"reward": reward}, {}) > 0
     assert door_score({"reward": "TrialUpgrade"}, {}) == 0
+
+
+@pytest.mark.parametrize("hp, money, taken", [
+    (21, 486, "Shop"),     # live090, depth 18: passed the shop for Hermes
+    (49, 437, "Shop"),     # live093, depth 18: the same at 24%
+    (80, 445, "Shop"),     # 40% health needs 200 Obols
+    (80, 199, "HermesUpgrade"),
+    (60, 50, "Shop"),      # 30% health needs the price of food
+    (60, 49, "HermesUpgrade"),
+    (91, 486, "HermesUpgrade"),    # above 45% the boon still wins
+    (200, 900, "HermesUpgrade"),
+    (21, None, "HermesUpgrade"),   # no purse on the HUD, no promise
+])
+def test_a_hurt_hero_with_obols_takes_the_shop_door(hp, money, taken):
+    obs = {"hero": {"x": 0, "y": 0, "hp": hp, "maxHp": 200, "money": money, "lastStands": 2},
+           "room": {"biome": "Asphodel"},
+           "doors": [{"id": 1, "x": 100, "y": 0, "lit": True, "reward": "HermesUpgrade"},
+                     {"id": 2, "x": 500, "y": 0, "lit": True, "reward": "Shop"}]}
+    assert choose_door(obs)["reward"] == taken
 
 
 POT = {"id": 1, "name": "BreakableAsphodel", "x": 100, "y": 35}
