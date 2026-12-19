@@ -130,10 +130,6 @@ def _hp_fraction(hero: dict) -> float | None:
     return None
 
 
-# Keep the base door score until a live run measures regular shop stock
-# and purchases. The historical shop visits give no prices for unbought wares.
-SHOP_BUYER = False
-
 _FOOD = "RoomRewardHealDrop"
 _HEART = "RoomRewardMaxHealthDrop"
 _RUN_UPGRADES = {
@@ -250,13 +246,16 @@ def _reward_score(door: dict, obs: dict) -> int:
         # A regular gold door's nominal payout is 100 Obols (ConsumableData.lua:732).
         closes_budget = money is not None and any(money < price <= money + 100 for price in (125, 150, 200))
         return base + 22 * closes_budget
-    if reward == "Shop" and money is not None and SHOP_BUYER:
-        if money >= 50 and hp is not None and hp <= 0.30:
-            return 102
+    if reward == "Shop" and money is not None and hp is not None:
+        # Food costs 50 Obols and restores 40% of maximum health. In 29 stocked
+        # visits at 45% health or less with 200 Obols the hero gained about
+        # 55 HP (live069 to live095, handoff 156). 99 stays below a first
+        # hammer and Sisyphus (both 100), whose heal is free and certain. A
+        # healthy hero keeps the base score: nothing shows a shop beats a boon.
+        if money >= 50 and hp <= 0.30:
+            return 99
         if money >= 200 and low:
             return 96
-        if money >= 125:
-            return 78
     if reward == "Devotion":
         return base - 30 * low - 14 * depleted
     if reward == "WeaponUpgrade" and tray is not None:
