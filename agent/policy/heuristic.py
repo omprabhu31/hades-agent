@@ -2367,8 +2367,8 @@ class HeuristicPolicy:
 
     @property
     def _protective_dash_ready(self) -> bool:
-        # A routed approach still counts decisions so it cannot spend a dash
-        # just returned by the clock ahead of the next protective reflex.
+        # Outside B_Boss01, a routed approach still counts decisions so it
+        # cannot spend a newly recharged dash ahead of the next reflex.
         return (not self._dash_wait or (self._dash_at is not None
                 and self._game_now - self._dash_at >= _DASH_RECHARGE - 1e-6))
 
@@ -3751,7 +3751,7 @@ class HeuristicPolicy:
                  and age >= self._whirl_cue[1])
         if spent:
             self._whirl_cue = cue, age
-        if spent or not clear or not self._protective_dash_ready:
+        if spent or not clear or not self._protective_dash_ready or self._previous_button == DASH:
             walks = ([s + 1 for s in fan if self._dash_clear(s, landing)]
                      + [s + 1 for s in fan if not self._dash_clear(s, landing)])
             return (self._walk_choice(walks), IDLE, aim), row
@@ -4032,7 +4032,7 @@ class HeuristicPolicy:
                          and age >= self._whirl_cue[1])
                 if spent:
                     self._whirl_cue = cue, age
-                if spent or not clear or not self._protective_dash_ready:
+                if spent or not clear or not self._protective_dash_ready or self._previous_button == DASH:
                     # The cue is marked spent only by an actual dash, so a
                     # blocked or cooling dodge is retried next decision. Walk
                     # out, clear landings first, past any walled direction.

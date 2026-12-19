@@ -63,7 +63,16 @@ Attempts were split when combat depth restarted or the bridge reset. The analysi
 | Refill inferred inside the 0.85 s margin | 127 | 33 | 19 | 27 | 111 |
 | Second charge from the current clip | 2,882 | 541 | 306 | 179 | 776 |
 
-At 0.24 s, the nominal uncancelled protection window, the compatible observed losses are 149 HP after clock refusals, 85 HP in the margin and 575 HP after reserve refusals. These are temporal opportunities. A refusal can recur across several decisions before one hit, and either a late press or an early swing may leave the hero exposed.
+The clock audit uses time since the last **fire**. The policy has only time since its last **press**. Splitting the 156 clock refusals by whether the most recent recorded press had a matching fire gives the following counts.
+
+| Most recent press | Refusals | Decisions before any HP loss | Decisions before compatible loss | Unique compatible hits | Compatible HP |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fired | 64 | 22 | 5 | 4 | 25 |
+| No logged fire | 92 | 36 | 30 | 20 | 148 |
+
+The 20 hits in the second row followed an unfired press 0.2–0.8 s earlier. The independent review found 65 of 4,373 fresh presses with no logged fire, including 43 within 0.3 s after a hit. That timing is consistent with hit reaction blocking many presses. With its own presses fed back, the shipped clock rule requested a new dash before three hits totalling 22 HP. This is the direct replay result. The 173 HP describes compatible recorded damage around refusals and cannot be used to estimate savings.
+
+At 0.24 s, the nominal uncancelled protection window, the compatible observed losses are 149 HP after clock refusals, 85 HP in the margin and 575 HP after reserve refusals. A refusal can recur across several decisions before one hit, and either a late press or an early swing may leave the hero exposed.
 
 | Pass | Clock refusals | Clock HP | Reserve refusals | Reserve HP |
 | --- | ---: | ---: | ---: | ---: |
@@ -81,15 +90,19 @@ The clock-linked compatible losses by room were `A_Boss02` 28 HP, `B_Combat01` 2
 
 Apply the 0.85 s game-clock bound to protective dash passes in every room. It measures from the most recent requested dash with the same calibrated frame clock, and still permits the decision counter to expire sooner. Using the last press is conservative when the navigator spent a second charge. Existing input feedback supplies that press. The change needs no save-specific config or hidden state.
 
-The initial broad clock change raised dash requests from 4,503 to 4,525 and left 14,656 swing decisions unchanged. Eight previous dash requests had no same-pass match within 0.35 s. In live095 at 1843.862, the broad change allowed a routed approach dash 0.218 s before the baseline asked for a ranged dodge. I traced the earlier decision to route dispatch in `_choose_combat`. The shipped rule keeps the decision cooldown for those routed moves and for closing on a Doomstone from outside its lane.
+The initial broad clock change raised dash requests from 4,503 to 4,525 and kept the swing count at 14,656. Eight previous dash requests had no same-pass match within 0.35 s. In live095 at 1843.862, the broad change allowed a routed approach dash 0.218 s before the baseline asked for a ranged dodge. I traced the earlier decision to route dispatch in `_choose_combat`. The shipped rule keeps the decision cooldown for those routed moves and for closing on a Doomstone from outside its lane.
 
-The movement recovery readers, key-release checks, Tisiphone combo2 timing, sword combo gate, terrain checks, encoder and navigator feedback keep their established inputs. The existing Hydra room continues to clear the counter when the clock bound is reached. Earlier protective presses can still change later actions, including swings. The live check should time each new dash and its next swing because an early swing can end protection.
+The movement recovery readers, sword combo gate, terrain checks, encoder and navigator feedback keep their established inputs. Tisiphone’s long-charge estimate intentionally still counts decisions to reserve the dash for combo2. In `B_Boss01`, handoff 157 clears the decision counter before dispatch, so routed approaches there still use the clock.
+
+Touchdown and whirl now check that the previous dash key has been released before marking a new cue spent. With a held key, each pass walks and can retry the same cue on release. The beam and directional wind-up passes already check key release before marking a new cue.
+
+Earlier protective presses can still change later actions, including swings. The live check should time each new dash and its next swing because an early swing can end protection.
 
 I kept the second charge in reserve. The one-step probe measures what could be pressed in isolation. It gives no priority comparison against the next threat, and its reserve openings include approach and repeated cues. Spending that charge needs a separate priority check and a source for the equipped charge count such as a visible Mirror selection or runner configuration.
 
 ### Before and after
 
-The full comparison of the broad clock rule covered all 12 available runs. Geometry was present for all 54,794 Asphodel decisions. The baseline refusal probe skipped 644 decisions with active route searches. I reran the shipped code on all 25 room segments where the broad rule changed a dash request or a swing, covering 14,513 input samples, and confirmed the baseline actions in those segments. The table carries forward the other segments from the full replay, so the narrowed policy was verified on the changed segments.
+The independent Claude review replayed all 12 available runs on `9e1b9ac` using room geometry and each policy's own dash presses. The full data and runner are in `runtime/analysis/158/review-claude/`. It reproduced the totals below. Four swing decisions differed, with two lost and two gained. Geometry was present for all 54,794 Asphodel decisions in the refusal audit, which skipped 644 decisions with active route searches.
 
 | Room | Dash before → after | New at frame | Earlier | Delayed | Unmatched | Swings before → after | Over before → after | Into before → after |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -125,16 +138,20 @@ Full room/pass tables and reproduction scripts are in `runtime/analysis/158/`: `
 
 ### Proposed live gate
 
-- Keep provisionally after at least three comparable Asphodel traversals with 20 clock-only dash requests. Check that at least 95% of those requests fire, raw HP lost per combat minute stays at or below the comparable baseline, and sword fires per combat minute stay within 5%. Count damage by threat type and retain separate counts for magma, slams and petrify. Compare room and enemy variants.
-- Revert if two clock-only dashes land in lava or cause a later slam, ring, petrify or lava-escape request to miss because the charge or key is unavailable. Revert if clock-only misses exceed 5% after 20 requests. Inspect sword fires in the 0.24 s post-dash window beside hits as a separate effectiveness check.
-
+- Keep provisionally after at least three comparable Asphodel traversals with 20 delivered clock-only requests. Record navigator lava vetoes separately from delivered presses with no logged fire. Check for at least 95% delivered presses firing, raw HP lost per combat minute at or below the comparable baseline, and sword fires per combat minute within 5%. Compare room and enemy variants and track damage by threat type.
+- Count late or displaced protection even if the earlier dash fired. Revert if two clock-only dashes land in lava or leave a later slam, ring, petrify or lava escape uncovered. Revert if more than 5% of delivered clock-only presses have no fire after 20 requests. Inspect sword fires in the 0.24 s post-dash window beside hits.
+- With zero misses in 20 delivered presses, the one-sided 95% upper bound on the miss rate is still about 14%. Treat the gate as provisional.
 
 ### Verification
 
-- `HADES_TEST_RUNTIME=$HOME/projects/hades-agent/runtime nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pytest -q tests` passed with 2,233 passed and 23 skipped on the shipped policy. The initial Stadium fixture sampled the first spear release, where the lane still chose to walk. The corrected fixture samples the following decision and checks both sides of the 0.85 s boundary.
+- The held-key guard can change replay state only when a previous press is still held and a dash is ready. The full review replay contained four such policy-driven decisions and one recorded-input decision across three segments in live085b and live087. Rerunning all 3,215 decisions in those segments with the fix yielded identical actions and traced state. The synthetic touchdown and whirl fixtures both exercise a cue arriving in that gap and now dash on the first decision after release.
+- One-at-a-time mutation caught nine of the 17 clock readers: beam, touchdown, petrify, whirl, directional wind-up, ranged escape, mapped lava, unmapped lava and close-damage escape. The other eight survived the focused mutation run. Removing either held-key guard or the Doomstone approach guard failed its regression. Allowing routed approaches to use the clock everywhere, or removing the Hydra counter clear, also failed their regressions. Scripts and exact results are in `followup_mut.py` and `followup_mut.out`.
+- `followup_press_audit.py` reproduces the split by prior press and `followup_replay.py` reruns the three eligible segments.
+
+- `HADES_TEST_RUNTIME=$HOME/projects/hades-agent/runtime nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pytest -q tests` reported 2,253 passed and 23 skipped after the review fixes. The initial Stadium fixture sampled the first spear release, where the lane still chose to walk. The corrected fixture samples the following decision and checks both sides of the 0.85 s boundary.
 - `nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pyflakes scripts agent` passed. `git diff --check` passed.
 - The corrected slow spear test failed on the original policy at 0.85 s and passed on the shipped policy. The approach regression failed against the broad clock prototype and passed against the shipped policy.
 
 ### Open
 
-Live effectiveness, clip-aware reserve prioritisation and independent review are open. The replay cannot tell whether a new press would have fired, preserved its full protection or prevented a hit. Between-decision and post-dash swing timing need live confirmation.
+Live effectiveness, unfired-press handling and clip-aware reserve prioritisation are open. The independent Codex and Claude reviews both approved with changes. The replay cannot tell whether a new press would have fired, preserved its full protection or prevented a hit. Between-decision and post-dash swing timing need live confirmation.
