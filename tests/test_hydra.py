@@ -460,15 +460,3 @@ def test_a_reset_forgets_when_he_dashed():
     policy.note_applied_button(DASH)
     policy.reset()
     assert policy._dash_at is None and not policy._dash_wait
-
-
-def test_other_rooms_still_count_the_dash_recharge_in_decisions():
-    for room, wait in (("B_Boss01", 0), ("B_Combat01", 3), ("A_Boss01", 3)):
-        policy = HeuristicPolicy()
-        obs = fight() | {"elapsed_frames": 5}
-        obs["room"]["name"] = room
-        policy.act(obs)
-        policy.note_applied_button(DASH)
-        for _ in range(4):
-            policy.act(obs)
-        assert policy._dash_wait == wait

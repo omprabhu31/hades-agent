@@ -753,13 +753,11 @@ _HYDRA_LUNGE_POSE = "EnemyHydraLungePreAttack"
 _HYDRA_DART_BARREL = 150.0
 _HYDRA_DART_CONTACT = 45.0  # replays 33 of the 40 recorded hits, most to the frame
 _HYDRA_DART_DASH = 0.3  # dash across a dart this long before it arrives
-# dash_cooldown_steps counts decisions, but a routed walk beside the lava makes
-# one last 0.2 to 0.3 s: before six main-head dart hits the dash read as spent
-# 0.76 to 1.37 s after it fired (handoff 157). The clip refills after 0.74 s;
-# the rest covers most of the delay from decision to fire (95% under 0.06 s, at
-# most 0.24 s) and the frame clock's error (99% under 0.05 s). With the second
-# charge of Greater Reflex, a press that is still early usually fires anyway.
-_HYDRA_DASH_RECHARGE = 0.85  # game seconds
+# The decision cooldown can outlast the 0.74 s clip refill during slow
+# walks. Allow for input latency and error in the visible frame clock
+# (handoffs 157 and 158). Measure from the most recent press, including a
+# navigator dash, so the same bound works with or without Greater Reflex.
+_DASH_RECHARGE = 0.85  # game seconds
 _HYDRA_HUG = 55.0
 _HYDRA_HUG_RANGE = 350.0
 _HYDRA_HUG_WALKS = 8  # decisions; 350 units take seven
@@ -2359,7 +2357,7 @@ class HeuristicPolicy:
             return move, IDLE if button == DASH else button
         # When the bank leaves no untried walking heading, check whether a
         # dash can escape it before waiting for the blocked headings to expire.
-        if (bank and not self._dash_wait and self._previous_button != DASH
+        if (bank and self._protective_dash_ready and self._previous_button != DASH
                 and button == IDLE and not self._ranged_walk and not self._asphodel_zones):
             distance = self.config.dash_distance
             for move in choices[1:]:
@@ -2382,6 +2380,13 @@ class HeuristicPolicy:
         # certified. Holding the key for a whole decision walks even further.
         return 0, IDLE if button == DASH else button
 
+    @property
+    def _protective_dash_ready(self) -> bool:
+        # Outside B_Boss01, a routed approach still counts decisions so it
+        # cannot spend a newly recharged dash ahead of the next reflex.
+        return (not self._dash_wait or (self._dash_at is not None
+                and self._game_now - self._dash_at >= _DASH_RECHARGE - 1e-6))
+
     def act(self, raw_obs: dict) -> np.ndarray:
         """Choose [movement, button, aim] from the env's visible raw_obs."""
         hero = raw_obs.get("hero", {})
@@ -2403,8 +2408,7 @@ class HeuristicPolicy:
             self._spawn_heading = self._previous_move
             self._spawn_heading_until = self._game_now + _SPAWN_REVERSE_SECONDS
         self._observe_frame(raw_obs)
-        if (room == "B_Boss01" and self._dash_at is not None
-                and self._game_now - self._dash_at >= _HYDRA_DASH_RECHARGE - 1e-6):
+        if room == "B_Boss01" and self._protective_dash_ready:
             self._dash_wait = 0
         position = unit_position(hero)
         if self._magma_room != self._frame_room:
@@ -3568,7 +3572,7 @@ class HeuristicPolicy:
         spent = self._dodge_cue is not None and self._dodge_cue[0] == cue and age >= self._dodge_cue[1]
         self._beam_left = _BEAM_VOLLEY_DECISIONS  # the volleys follow the pose (review)
         self._beam_from = (enemy.get("id"), enemy.get("name"))
-        if (not spent and distance <= _BEAM_DASH_THROUGH and not self._dash_wait
+        if (not spent and distance <= _BEAM_DASH_THROUGH and self._protective_dash_ready
                 and self._previous_button != DASH and self._dash_clear(aim, landing)):
             self._dodge_cue = cue, age, aim + 1
             return aim + 1, DASH, aim
@@ -3689,7 +3693,7 @@ class HeuristicPolicy:
         # only if all fresh ones fail. A shorter walk can still round a corner.
         order.sort(key=lambda move: move in self._failed_moves)
         dash_reach = self.config.dash_distance * _LANDING_FRACTIONS[-1]
-        dash_ready = distance <= _CHARIOT_DASH_RANGE and not self._dash_wait and self._previous_button != DASH
+        dash_ready = distance <= _CHARIOT_DASH_RANGE and self._protective_dash_ready and self._previous_button != DASH
         candidates = []
         if dash_ready:
             candidates.extend((move, DASH) for move in order
@@ -3767,7 +3771,7 @@ class HeuristicPolicy:
                  and age >= self._whirl_cue[1])
         if spent:
             self._whirl_cue = cue, age
-        if spent or not clear or self._dash_wait:
+        if spent or not clear or not self._protective_dash_ready or self._previous_button == DASH:
             walks = ([s + 1 for s in fan if self._dash_clear(s, landing)]
                      + [s + 1 for s in fan if not self._dash_clear(s, landing)])
             return (self._walk_choice(walks), IDLE, aim), row
@@ -3880,7 +3884,7 @@ class HeuristicPolicy:
         view = self._lava_view
 
         best, choice = (expected - _PETRIFY_GAIN, 0.0), None
-        if not self._dash_wait and self._previous_button != DASH and min(contacts) <= _PETRIFY_DASH_LEAD:
+        if self._protective_dash_ready and self._previous_button != DASH and min(contacts) <= _PETRIFY_DASH_LEAD:
             for move in headings:
                 end = LavaView.end(position, move, self.config.dash_distance)
                 if (not self._walk_clears_walls(raw_obs, position, move, self.config.dash_distance)
@@ -4048,7 +4052,7 @@ class HeuristicPolicy:
                          and age >= self._whirl_cue[1])
                 if spent:
                     self._whirl_cue = cue, age
-                if spent or not clear or self._dash_wait:
+                if spent or not clear or not self._protective_dash_ready or self._previous_button == DASH:
                     # The cue is marked spent only by an actual dash, so a
                     # blocked or cooling dodge is retried next decision. Walk
                     # out, clear landings first, past any walled direction.
@@ -4078,7 +4082,7 @@ class HeuristicPolicy:
                 # cue is not stored, so distance and landing are re-read next
                 # decision (review: a Numbskull closing to 80 kept the walk).
                 return (self._walk_choice(walks), IDLE, aim), row
-            if self._dash_wait or self._previous_button == DASH:
+            if not self._protective_dash_ready or self._previous_button == DASH:
                 # Walk now, dash once the cooldown ends.
                 return (self._walk_choice(walks), IDLE, aim), row
             self._dodge_cue = cue, age, move
@@ -4826,7 +4830,7 @@ class HeuristicPolicy:
 
     def _hydra_dart_dash(self, obs, position, facing, goals, hazards, check_reflex):
         """Dash across the nearest dart just before it arrives: it turns too slowly to follow."""
-        if not self._hydra_darts or self._dash_wait or self._previous_button == DASH:
+        if not self._hydra_darts or not self._protective_dash_ready or self._previous_button == DASH:
             return None
         dart = min(self._hydra_darts, key=lambda row: math.dist((row.x, row.y), position) / row.kind.speed)
         if math.dist((dart.x, dart.y), position) > _HYDRA_DART_DASH * dart.kind.speed:
@@ -4965,7 +4969,7 @@ class HeuristicPolicy:
                     and all(zone.clearance(position, end) >= 1 for zone in (*ranged, *clear_lanes)))
 
         walks, dashes = [], []
-        dash_ready = not self._dash_wait and self._previous_button != DASH
+        dash_ready = self._protective_dash_ready and self._previous_button != DASH
         dash_distance = self.config.dash_distance
         # Keep the committed heading while it still works. Lava, a hazard, a
         # stall or a later lane can close it, so then search the others.
@@ -5975,7 +5979,7 @@ class HeuristicPolicy:
         self._splitter_only_guard = stone_only and not exposed
 
         def escape_dash(*, prefer_away=False, allow_equal=False, close_to=None, require_in_range=False):
-            if reserve_dash or self._dash_wait or self._previous_button == DASH:
+            if reserve_dash or not self._protective_dash_ready or self._previous_button == DASH:
                 return None
             candidates = []
             for move in moves:
@@ -6133,7 +6137,7 @@ class HeuristicPolicy:
                         self.reflex_movement = self._ranged_walk = True
                         approach_aim = aim_sector(_bearing(approach, facing)) if stone_only else preferred_aim
                         return choice, IDLE, approach_aim
-                if stone_only and attack is None:
+                if stone_only and attack is None and not self._dash_wait:
                     dash = escape_dash(close_to=dest, require_in_range=True)
                     if dash is not None:
                         return dash
@@ -6308,7 +6312,7 @@ class HeuristicPolicy:
         toward = aim_sector(math.atan2(-dy, dx)) if dx or dy else aim_sector(facing)
         away = (toward + _HALF_TURN) % AIM_SECTORS
         order = [(away + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2, 3, -3, 4)]
-        button = DASH if dash and not self._dash_wait and self._previous_button != DASH else IDLE
+        button = DASH if dash and self._protective_dash_ready and self._previous_button != DASH else IDLE
         if button == DASH:
             move, clear = self._pick_dash(order, _landing_rows(hazards))
             if not clear:
@@ -6416,7 +6420,7 @@ class HeuristicPolicy:
         button = IDLE
         if exits:
             move = exits[0]
-        elif not self._dash_wait and self._previous_button != DASH:
+        elif self._protective_dash_ready and self._previous_button != DASH:
             dashed = [move for move in order if (landed := step(move, dash_reach)) is not None and landed[2]
                       and self._dash_clear(move - 1, _landing_rows(hazards))]
             if dashed:
@@ -6483,7 +6487,7 @@ class HeuristicPolicy:
         if flight:
             along, _off = _axis_offset((record[1], record[2]), *_facing_axes(angle), position)
             bolt_at = _ARCHER_BARREL + _ARCHER_SPEED * (self._game_now - record[3])
-            dash = abs(along - bolt_at) < 250 and not self._dash_wait and self._previous_button != DASH
+            dash = abs(along - bolt_at) < 250 and self._protective_dash_ready and self._previous_button != DASH
             hold = self._game_now - record[3]
         else:
             dash = False
@@ -6916,7 +6920,7 @@ class HeuristicPolicy:
             preferred to one that keeps only 0.75 and 1.0 inside it. If no
             heading passes, the reflex stands."""
             move, button, reflex_aim = action
-            if (button == DASH or self._dash_wait or self._previous_button == DASH
+            if (button == DASH or not self._protective_dash_ready or self._previous_button == DASH
                     or not self._lightning_walk_misses(position, move)):
                 return action
             late = [zone for zone, _ in self._lightning_urgent]
@@ -7024,7 +7028,7 @@ class HeuristicPolicy:
                 reach = self.config.dash_distance * _LANDING_FRACTIONS[-1]
                 end = view.end(position, move, reach)
                 if (not on_pool and _RANGED_WALK_STRIDE / 2 < distance < self.config.dash_distance * _LANDING_FRACTIONS[0]
-                        and not self._dash_wait and self._previous_button != DASH
+                        and self._protective_dash_ready and self._previous_button != DASH
                         and view.dash_clear(position, move, self.config.dash_distance)
                         and planner.RoomGrid.zones_clear(position, end, lava_escape_zones(obs),
                                                         escape=True, tight=True)
@@ -7566,7 +7570,7 @@ class HeuristicPolicy:
                                  or zone.clearance(end, end) > zone.clearance(position, position))
                             for zone in self._lava_ranged))
 
-        if not self._dash_wait and self._previous_button != DASH:
+        if self._protective_dash_ready and self._previous_button != DASH:
             blasts = tuple(planner.fuse_zones(obs))
             for move in moves:
                 near, far = view.landing_span(position, move, self.config.dash_distance)
@@ -7882,7 +7886,7 @@ class HeuristicPolicy:
             close_away = (aim_sector(_bearing(threats[0], facing)) + _HALF_TURN) % AIM_SECTORS
             move, clear = self._pick_dash(
                 [(close_away + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2)], _landing_rows(hazards))
-            self._damage_dash = bool(clear and not self._dash_wait)
+            self._damage_dash = bool(clear and self._protective_dash_ready)
             return move, (DASH if self._damage_dash else IDLE), aim
 
         threat = enemy_threat_class(target[3])
