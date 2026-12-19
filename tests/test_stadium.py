@@ -9,10 +9,10 @@ THESEUS = {"id": 481705, "name": "Theseus", "boss": True}
 ASTERIUS = {"id": 481706, "name": "Minotaur", "boss": True}
 
 
-def step(policy, hero, *enemies, spear=None, room="C_Boss01", hp=52):
+def step(policy, hero, *enemies, spear=None, room="C_Boss01", hp=52, frames=2):
     obs = {"room": {"name": room, "depth": 36, "combat": True},
            "hero": {"x": hero[0], "y": hero[1], "angle": 0, "hp": hp}, "hud": {},
-           "enemies": list(enemies), "elapsed_frames": 2}
+           "enemies": list(enemies), "elapsed_frames": frames}
     if spear is not None:
         obs["theseusSpear"] = {"x": spear[0], "y": spear[1]}
     return tuple(map(int, policy.act(obs)))
@@ -46,6 +46,24 @@ def test_tracks_spear_release_while_earlier_dash_recovers():
     assert move and button == IDLE and policy._dash_wait == 0
     move, button, _ = step(policy, hero, boss | {"firedAgo": 0.12})
     assert move and button == DASH
+
+
+def test_a_slow_walk_does_not_delay_the_dash_for_the_spear():
+    hero = 0, 0
+    boss = THESEUS | {"x": 900, "y": 0, "angle": 180}
+    for last_frames, expected in ((1, IDLE), (2, DASH)):
+        policy = HeuristicPolicy(infer_stalls=False)
+        step(policy, hero)
+        policy.note_applied_button(DASH)
+        for age in (1.10, 1.35):
+            _, button, _ = step(policy, hero, boss | {
+                "windup": {"name": "TheseusSpearThrow_Charge", "ago": age}}, frames=5)
+            assert button == IDLE
+        _, button, _ = step(policy, hero, boss | {"firedAgo": 0.02}, frames=5)
+        assert button == IDLE
+        fired_ago = 0.02 + last_frames * 0.05
+        _, button, _ = step(policy, hero, boss | {"firedAgo": fired_ago}, frames=last_frames)
+        assert button == expected
 
 
 def test_spares_the_dash_if_outbound_spear_has_already_passed():
