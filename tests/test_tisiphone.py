@@ -161,6 +161,7 @@ def test_ring_band_is_avoided_until_the_ticks_pass():
     ((5684.3, 4393.6, 191.8), ((4698.5, 4325.4, 0), (4725.4, 4325.4, 0)),
      (4995.1, 4174.9, 0), 51),
 ])
+@pytest.mark.usefixtures("open_view")
 def test_live073_ring_contact_near_facing_prompts_movement(boss, charge_samples, sighting, elapsed):
     policy = HeuristicPolicy(infer_stalls=False)
     for index, (hero, age) in enumerate(zip(charge_samples, (0.42, 0.47))):

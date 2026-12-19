@@ -104,11 +104,12 @@ def test_biting_summon_gets_one_swing_then_the_route_resumes(bank):
     obs, _ = bank
     policy = HeuristicPolicy(infer_stalls=False)
     policy.configure_bank_pulses(bank_pulse_reach(1))
+    hero = obs["hero"]
+    summon = obs["enemies"][1]
+    summon.update(x=hero["x"] + 600, y=hero["y"])  # in view before it bites
     policy.act(obs)
     pursuit = policy._spawner_pursuit
     assert pursuit is not None
-    hero = obs["hero"]
-    summon = obs["enemies"][1]
     summon.update(x=hero["x"] + 100, y=hero["y"], firedAgo=0.2)
     _, button, aim = policy.act(obs)
     assert (button, aim) == (ATTACK, 0)
@@ -211,9 +212,10 @@ def test_a_bomber_beside_the_hero_also_gets_a_swing(bank):
     obs, _ = bank
     policy = HeuristicPolicy(infer_stalls=False)
     policy.configure_bank_pulses(bank_pulse_reach(1))
+    hero = obs["hero"]
+    obs["enemies"][1].update(x=hero["x"] + 600, y=hero["y"])  # in view before it attacks
     policy.act(obs)
     pursuit = policy._spawner_pursuit
-    hero = obs["hero"]
     obs["enemies"][1].update(name="BloodlessNaked", x=hero["x"] + 100, y=hero["y"], firedAgo=0.2)
     _, button, aim = policy.act(obs)
     assert (button, aim) == (ATTACK, 0)

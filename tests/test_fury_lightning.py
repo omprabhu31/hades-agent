@@ -376,11 +376,11 @@ def lands(action, centres, fractions=(0.75, 1.0, 1.3)):
 
 
 def test_witch_reflex_dash_holds_its_own_heading_to_the_bolt_lane():
-    # Codex P2-1: a late circle centred on the hero and a charging Witch 500
+    # Codex P2-1: a late circle centred on the hero and a charging Witch 440
     # south whose bolt lane runs through him. The reflex walks south; a dash
     # that way would land in the lane at every fraction. No heading clears
     # both the lane and the circle, so the reflex stands.
-    obs = add_witch(witch_frame(False), 0, 500, 180.0)
+    obs = add_witch(witch_frame(False), 0, 440, 180.0)
     policy = HeuristicPolicy(infer_stalls=False)
     action = policy.act(obs)
     assert policy._stall_windup is not None

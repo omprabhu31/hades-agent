@@ -303,6 +303,7 @@ def _starts(facing):
 
 
 @pytest.mark.parametrize("facing", (0.0, 37.0, 45.0, 174.1, 290.6))
+@pytest.mark.usefixtures("open_view")
 def test_no_walk_during_the_charge_ends_in_the_ring_core(facing):
     # Until the age rules the ring out (0.52 s), every step (every landing,
     # for the early dash) gains distance from her while inside the 460 core,
@@ -326,6 +327,7 @@ def test_no_walk_during_the_charge_ends_in_the_ring_core(facing):
 
 
 @pytest.mark.parametrize("facing", (0.0, 37.0, 45.0, 174.1, 290.6))
+@pytest.mark.usefixtures("open_view")
 def test_whip_corridor_beyond_the_disc_is_left_without_closing_in(facing):
     # Once the age rules the ring out, on her line 600 away (past the disc,
     # inside the lunge corridor) he steps off the line and not back towards

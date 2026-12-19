@@ -176,12 +176,45 @@ The export also showed, over every logged combat observation:
 ordinary rooms, mini-boss rooms and all five Fury fights, and
 `dynamicZoom` stayed near 0.6 whatever the base zoom.
 
-Still open: the centre. Many Tartarus clips gave shifts well below the
-expected scale. Camera clamps at room edges would do that, and so would a
-wrong clip alignment; this check does not separate them. If the camera
-stops while the hero walks on, a hero-centred box is off centre, so the
-clamp offset must be measured before the filter is switched on or its
-margin reduced.
+The centre was still open here: many Tartarus clips gave shifts well below
+the expected scale. The next section settles it.
+
+### Where the camera stops at a room edge (handoff 162, 2026-12-19)
+
+The recorded clamp requests explain the missing shift. Phase correlation
+between successive clip frames gives the camera's movement. Over 1 s windows
+it was compared with the movement of a modelled centre, in 62 clips of
+live086, live089 and live090 (a 63rd, an A_Combat03 clip, failed time
+alignment). The model has no fitted parameter:
+
+    centre = P + (1 - SoftClamp) * (hero - P)
+
+`P` is the hero's position projected onto the clamp region:
+
+- Three or more clamp points (most of Tartarus, Elysium): their convex hull.
+- Two points (Asphodel, A_Boss01, a few Tartarus rooms): the rectangle they
+  span, shrunk by half a view on each side.
+
+So with `SoftClamp` 0.75 the camera follows a quarter of his movement beyond
+the region. With 0 (Asphodel) it stops. In windows where the model moves the
+centre off the hero by more than 40 units, the error in the camera's
+displacement was:
+
+| Rooms | Windows | Hero-centred, median / 90% | Model, median / 90% |
+| --- | ---: | --- | --- |
+| Tartarus, hull (live090) | 7,972 | 34 / 117 | 22 / 74 |
+| Tartarus, hull (live089, live086) | 8,266 | 33 / 144 | 16 / 80 |
+| Elysium, hull | 8,238 | 9 / 69 | 7 / 36 |
+| Tartarus, two points | 34 | 90 / 138 | 24 / 52 |
+
+The two-point case rests on few windows. No compared Asphodel clip reached
+its edge by this measure. There the hero-centred view is right to a median of
+1 to 11 units. These are errors in movement, not in absolute position.
+
+Over the active decisions of live084 to live095 the modelled centre is less
+than 50 units from the hero in 83%, at least 100 units in 12% and at least
+300 units in 1.9%. It always moves back towards the middle of the room, so
+what the view loses lies on his wall side.
 
 ### Reproducing the comparison
 
@@ -223,10 +256,56 @@ compare against the recorded applied inputs or simulate any room outcome.
 | Boss / mini-boss / Fury | 36,736 | 103,872 | 0 | 0 | 0 | 0 | 0 |
 | Other | 4,803 | 9,253 | 0 | 0 | 0 | 0 | 0 |
 
+## Attack cues
+
+`CueView` in `agent/env/camera_view.py` runs at the start of the heuristic's
+`act`, before the pose clock. It removes `windup`, `firedAgo`,
+`beamFiredAgo` and `leaping` from enemies outside the lightning inset (910 by
+450 around the hero), and estimated Brimstone rows nobody saw fire. Positions,
+facing and health stay. It is separate from `filter_offscreen_enemies` above,
+which removes whole rows outside a box padded outwards and stays off: that
+one must not lose a drawn target, this one must not use an undrawn pose.
+
+An attack counts from when the player first saw it:
+
+- A pose already running when its enemy enters view starts at age 0 and then
+  advances normally. The bridge exports an age, but not whether the drawing
+  shows it, and some poses are loops. If the player saw that same pose
+  earlier, it keeps its age.
+- A launch passes only while the enemy has stayed in view since before it.
+- An enemy that was not exported at the previous decision (a spawn, the first
+  decision in a room) keeps its exported ages.
+- What a policy site learned from a visible cue runs on after the enemy
+  leaves view. An estimated beam that was seen also lasts until it ends.
+
+Effect on timings: a release predicted from a pose that was entered late
+comes out late by the unseen part (for example Megaera's first beam tick, by
+up to her 0.5 s charge). A launch in view then corrects it. Reflexes that only
+need the pose to be present (lunges, whirls, bolts) start at once.
+
+### Why the inset and not the whole picture
+
+In the recorded decisions of live084 to live095, 74,047 enemy rows inside the
+inset had a pose or a launch at most 0.3 s old. None was outside the modelled
+picture and 17 were within 50 units of its edge.
+
+Beyond the inset but within 1067 by 600, about 98% of the cues have their
+centre in the modelled picture. That overstates what can be read. Eleven
+frames were inspected at the predicted positions. The attacker was clear in
+the two at the side with margins of 82 and 55 units, and in the two at the
+bottom. In the six near the top edge the body was cropped, hidden by the boss
+bar or not recognisable, because it stands above its ground point. One at the
+left edge (21 units) was behind the boon column.
+
+A wider box is therefore defensible at the sides (960 / zoom - 100) and the
+bottom (540 / zoom - 50), but not at the top. In replay it returned 50 of the
+327 dashes the inset loses, so the inset is the default. Changing
+`cue_in_view` is enough to switch, with the room's zoom.
+
 ## Alecto's saw pose
 
-The policy uses the lightning inset to decide whether Alecto's
-`AlectoWhipShotCharge` pose is in view. Her centre must be within 910 world
+The general filter above decides whether Alecto's `AlectoWhipShotCharge` pose
+is in view. Her centre must be within 910 world
 units horizontally and 450 vertically of Zagreus. Camera clamps at the arena
 edges can shift the rendered view relative to this hero-centred rectangle.
 

@@ -37,15 +37,15 @@ def dry_room(monkeypatch):
 
 
 def test_wave_orders_a_sidestep_only_once_released():
-    unit = enemy(x=-900)
+    unit = enemy(x=-850)
     policy = HeuristicPolicy(infer_stalls=False)
     policy.act(scene(unit))
     assert not policy._wave_lanes
     release(unit)
-    unit["x"] = -950
+    unit["x"] = -900
     move, button, _ = policy.act(scene(unit))
     assert (move, button) in ((3, IDLE), (7, IDLE))
-    assert policy._wave_shots[0][0] == (-900, 0)
+    assert policy._wave_shots[0][0] == (-850, 0)
     unit["firedAgo"] = 0.12
     policy.act(scene(unit))
     assert len(policy._wave_shots) == 1
@@ -96,16 +96,16 @@ def test_wave_can_start_from_recent_fire_when_no_charge_was_sampled():
 def test_two_wave_makers_and_elite_followup_keep_separate_launches():
     policy = HeuristicPolicy(infer_stalls=False)
     elite = enemy("BloodlessWaveFistElite", x=-900)
-    other = enemy(ident=2, x=0, y=-900, angle=270)
+    other = enemy(ident=2, x=0, y=-440, angle=270)
     release(elite)
     release(other)
     policy.act(scene(elite, other))
-    assert [shot[3] for shot in policy._wave_shots] == [1, 2]
+    assert [shot[3] for shot in policy._wave_shots] == [2, 1]
     elite["firedAgo"] = 0.8
     policy.act(scene(elite, elapsed_frames=15))
     elite["firedAgo"] = 0.02
     policy.act(scene(elite, elapsed_frames=2))
-    assert [shot[3] for shot in policy._wave_shots] == [1, 2, 1]
+    assert [shot[3] for shot in policy._wave_shots] == [2, 1, 1]
     policy.act(scene(elite, room="B_Combat07", elapsed_frames=2))
     assert all(shot[3] == 1 for shot in policy._wave_shots)
 
@@ -162,7 +162,7 @@ def test_telegraph_is_scoped_to_asphodel_wave_makers(room, name):
 
 def test_a_lane_that_appears_after_the_commitment_gets_a_new_heading():
     policy = HeuristicPolicy(infer_stalls=False)
-    first, second = enemy(x=-900), enemy(ident=2, x=0, y=-900, angle=270)
+    first, second = enemy(x=-900), enemy(ident=2, x=0, y=-440, angle=270)
     release(first)
     assert policy.act(scene(first))[0] == 3
     release(second)
@@ -257,7 +257,7 @@ def test_a_sidestep_matching_a_planned_bank_pulse_is_held(monkeypatch):
 
 def test_a_walk_into_a_later_lane_is_held_after_both_are_dodged():
     policy = HeuristicPolicy(infer_stalls=False)
-    first, second = enemy(x=-900), enemy(ident=2, x=0, y=-900, angle=270)
+    first, second = enemy(x=-900), enemy(ident=2, x=0, y=-440, angle=270)
     release(first)
     policy.act(scene(first))
     release(second)

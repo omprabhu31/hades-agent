@@ -2,6 +2,8 @@
 
 import math
 
+import pytest
+
 from agent.env.actions import ATTACK, DASH
 from agent.env.navigation import LavaView, combat_direction
 from agent.macro import planner
@@ -186,6 +188,7 @@ def test_every_slam_of_the_last_stage_makes_a_blast():
             assert policy._game_now - head.slam <= 0.95, (offset, now)
 
 
+@pytest.mark.usefixtures("open_view")
 def test_the_fan_of_the_later_stages_is_told_from_the_five_aimed_darts():
     policy = HeuristicPolicy()
     low = MAIN | {"hpFrac": 0.5, "y": -900}
@@ -249,6 +252,7 @@ def test_a_snap_only_ends_its_own_roar():
     assert [lane[3] for lane in policy._hydra_roars] == [6]
 
 
+@pytest.mark.usefixtures("open_view")
 def test_the_dart_dash_does_not_land_on_an_armed_plate():
     for plate in (False, True):
         policy = HeuristicPolicy()
@@ -267,6 +271,7 @@ def test_the_dart_dash_does_not_land_on_an_armed_plate():
         assert (dashes[0] in (1, 5)) != plate
 
 
+@pytest.mark.usefixtures("open_view")
 def test_dashes_across_a_dart_from_afar_just_before_it_arrives():
     policy = HeuristicPolicy()
     far = MAIN | {"y": -700}

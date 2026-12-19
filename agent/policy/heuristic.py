@@ -8,8 +8,8 @@ import numpy as np
 
 from agent.env import navigation
 from agent.env.actions import AIM_SECTORS, ATTACK, CAST, DASH, IDLE, SPECIAL, SECTOR_ANGLE, aim_sector
-from agent.env.camera_view import EDGE_MARGIN as _VIEW_EDGE_MARGIN, on_screen as _in_view
-from agent.env.lightning import CAMERA_HALF_HEIGHT, CAMERA_HALF_WIDTH, LANDING_HALF_HEIGHT, LANDING_HALF_WIDTH
+from agent.env.camera_view import CueView, EDGE_MARGIN as _VIEW_EDGE_MARGIN, on_screen as _in_view
+from agent.env.lightning import LANDING_HALF_HEIGHT, LANDING_HALF_WIDTH
 from agent.macro import planner, walkgraph
 from agent.macro.planner import blast_shape as _blast_shape
 from agent.env.navigation import COMBAT_GUARD_STEP, CombatApproach, LavaView, combat_direction, lava_escape_zones
@@ -1695,6 +1695,7 @@ class HeuristicPolicy:
         self._whirl_cue: tuple[tuple, float] | None = None
         # Skull-Crusher touchdowns seen drawn: id -> (origin, reach, game time it lands, room).
         self._touchdowns: dict = {}
+        self._cue_view = CueView()  # what the player saw of each attack (handoff 162)
         self._petrify_shots = petrify_shots.PetrifyShots()
         self._petrify_hold = -math.inf, 0  # game time the hold ends, decisions left
         self._dash_wait = 0
@@ -2394,8 +2395,11 @@ class HeuristicPolicy:
             self._spawn_heading = self._previous_move
             self._spawn_heading_until = self._game_now + _SPAWN_REVERSE_SECONDS
         position = unit_position(hero)
-        if room == "A_Boss02":
-            raw_obs = self._alecto_saw_view(raw_obs, position)
+        # Before the pose clock and every reflex: nothing below may read an
+        # attack cue of an enemy the player cannot see (AGENTS.md rule 5).
+        elapsed = raw_obs.get("elapsed_frames")
+        raw_obs = self._cue_view.apply(
+            raw_obs, elapsed * self.frame_seconds if type(elapsed) is int and elapsed > 0 else 0.0)
         self._observe_frame(raw_obs)
         if room == "B_Boss01" and self._protective_dash_ready:
             self._dash_wait = 0
@@ -3093,24 +3097,6 @@ class HeuristicPolicy:
         # Her facing now bounds a tick that fires before the next decision.
         self._meg_before = (axis,)
         return lanes, dash and exposed
-
-    @staticmethod
-    def _alecto_saw_view(obs, position):
-        """Hide an off-view saw wind-up from combat and the pose clock."""
-        enemies = obs.get("enemies") or ()
-        for index, enemy in enumerate(enemies):
-            if (enemy.get("name") != "Harpy2"
-                    or (enemy.get("windup") or {}).get("name") != _ALECTO_SAW_POSE):
-                continue
-            origin = unit_position(enemy)
-            if (position is not None and origin is not None
-                    and abs(origin[0] - position[0]) <= CAMERA_HALF_WIDTH
-                    and abs(origin[1] - position[1]) <= CAMERA_HALF_HEIGHT):
-                continue
-            visible_enemies = list(enemies)
-            visible_enemies[index] = {key: value for key, value in enemy.items() if key != "windup"}
-            return {**obs, "enemies": visible_enemies}
-        return obs
 
     def _alecto_threats(self, obs, targets, position):
         """Score Alecto's visible poses and ground decals with other hazards."""

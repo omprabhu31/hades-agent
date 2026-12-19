@@ -110,6 +110,7 @@ def test_continued_motion_cannot_extend_the_chase_past_its_limit(monkeypatch):
     assert not policy.reflex_movement
 
 
+@pytest.mark.usefixtures("open_view")
 def test_recorded_chariot_keeps_pursuit_when_turning_away(monkeypatch):
     monkeypatch.setattr(planner, "load", lambda _: None)
     policy = HeuristicPolicy(infer_stalls=False)

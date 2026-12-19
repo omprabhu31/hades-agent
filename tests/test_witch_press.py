@@ -120,7 +120,7 @@ def test_a_brimstone_beam_is_still_tracked_during_the_press():
     play(policy, fight(), 20)
     assert policy._witch_pressing
     obs = fight()
-    obs["enemies"].append({"id": 60, "name": "HeavyRanged", "x": 0, "y": 900, "angle": 90, "health": 1.0, "los": True,
+    obs["enemies"].append({"id": 60, "name": "HeavyRanged", "x": 0, "y": 440, "angle": 90, "health": 1.0, "los": True,
                            "beamFiredAgo": 0.05})
     move, _, _ = map(int, policy.act(obs))
     assert policy._witch_pressing and len(policy._lava_ranged) == 1

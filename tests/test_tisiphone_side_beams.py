@@ -183,6 +183,7 @@ def test_release_beside_her_line_dashes_out_of_the_wall():
     assert contacts == []
 
 
+@pytest.mark.usefixtures("open_view")
 def test_walls_are_kept_after_the_release():
     # The pose has gone but the walls are still on their way: 600 units to
     # the side, mid-span, they arrive about 0.8 s after the release.
@@ -200,6 +201,7 @@ def test_walls_are_kept_after_the_release():
     assert after and all(value < -55 or value > SPACING * (TICKS - 1) + 55 for value in along)
 
 
+@pytest.mark.usefixtures("open_view")
 def test_far_on_her_line_leaves_the_lunge_box_without_entering_the_walls():
     # 1000 units ahead on her line: past the walls, but on the lunge (she
     # travelled up to 1381 units in session 070).
@@ -212,6 +214,7 @@ def test_far_on_her_line_leaves_the_lunge_box_without_entering_the_walls():
     assert along > SPACING * (TICKS - 1) + 55  # and still past the walls
 
 
+@pytest.mark.usefixtures("open_view")
 def test_lunge_state_clears_once_the_walls_are_past_range():
     # The slowest wall is past 2000 units about 2.7 s after the release.
     boss = (6155, 4172, 222.8)
@@ -225,6 +228,7 @@ def test_lunge_state_clears_once_the_walls_are_past_range():
     assert tuple(after) == tuple(HeuristicPolicy(infer_stalls=False).act(frame(hero, boss)))
 
 
+@pytest.mark.usefixtures("open_view")
 def test_late_on_her_line_dashes_off_the_lunge():
     # First seen 0.08 s before the release, 1000 units ahead on her line:
     # a walk step stays in the lunge box, a dash leaves it.
