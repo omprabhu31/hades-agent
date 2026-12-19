@@ -19,6 +19,7 @@ from agent.env.observations import (
     hazard_class, nearest_units, recent_beam_fire, unit_position, visible_hud,
 )
 
+from agent.policy import petrify_shots
 from agent.policy.elysium_splitter import SplitterThreat
 
 # Within each region, equal ranks fall back to distance. A Wringer outside
@@ -186,6 +187,12 @@ _WITCH_PRESS_HOLD = 1.0
 # A press that cannot reach anyone (a wall, a failed route) gives way to the
 # dodge for one quiet spell; 700 units take about 1.3 s to walk (review).
 _WITCH_PRESS_LIMIT = 4.0
+# Megagorgon shots in B_MiniBoss01 (handoff 152): expected shots landing before
+# a dodge is worth it, the least it must save, and how close the first contact
+# must be for a dash's 0.24 s of invulnerability to cover it.
+_PETRIFY_WORTH_DODGING = 0.6
+_PETRIFY_GAIN = 0.5
+_PETRIFY_DASH_LEAD = 0.3
 # EnemyProjectiles.sjson, LightRangedWeapon: vertices at lateral ±24.
 # Pad to a 55-unit full lane for the rounded pose and projectile proxy.
 _BOLT_HALF_WIDTH = 27.5
@@ -1677,6 +1684,7 @@ class HeuristicPolicy:
         self._whirl_cue: tuple[tuple, float] | None = None
         # Skull-Crusher touchdowns seen drawn: id -> (origin, reach, game time it lands, room).
         self._touchdowns: dict = {}
+        self._petrify_shots = petrify_shots.PetrifyShots()
         self._dash_wait = 0
         self._previous_move = 0
         self._walk_cue: tuple | None = None
@@ -2379,6 +2387,7 @@ class HeuristicPolicy:
         # Before the petrify return: a shadow drawn while the hero is stone
         # must still be remembered for the first mobile decisions (review).
         self._observe_touchdowns(raw_obs)
+        self._petrify_shots.observe(_room_visit(raw_obs), self._game_now, position, raw_obs.get("enemies"))
         if hero.get("petrified"):
             return self._break_petrify(raw_obs, hero, position)
         self._observe_spawner_pursuit(raw_obs, position)
@@ -2533,6 +2542,7 @@ class HeuristicPolicy:
             movement = self._circle_step(raw_obs, position, movement, button, check_walk)
         if self.elysium_splitter_steps and room.startswith("C_") and position is not None:
             movement, button = self._splitshot_step(raw_obs, position, movement, button, check_walk)
+        movement, button = self._dodge_petrify(raw_obs, position, movement, button)
         movement, button = self._guard_touchdowns(raw_obs, position, movement, button)
         # Keep the check for Unstick's cached escape when the base policy holds.
         self._ranged_walk_check = check_walk if not movement and not self.reflex_movement else None
@@ -3787,6 +3797,70 @@ class HeuristicPolicy:
                          or (raw_obs.get("hero") or {}).get("lava")):
             return movement, button
         return 0, IDLE if button == DASH else button
+
+    def _dodge_petrify(self, raw_obs, position, movement, button):
+        """Dash through, or walk off, petrifying shots about to land (152).
+
+        Only when the estimate says this action lets shots land and another
+        saves at least half a shot. A dash waits until the first contact is
+        close, since its invulnerability lasts 0.24 s. A swing is never given
+        up: in simulation that cost more HP per enemy health removed.
+        """
+        shots = self._petrify_shots
+        if (position is None or not shots.shots or button not in (IDLE, SPECIAL, CAST) or self._leaving_lava
+                or (raw_obs.get("hero") or {}).get("lava")):
+            return movement, button
+        walking = movement and button == IDLE and not self.short_bank_pulse
+        contacts = []
+        expected = shots.landing(position, LavaView.end(position, movement, _HERO_SPEED * 0.2) if walking else position,
+                                 0.2, contacts=contacts)
+        if expected < _PETRIFY_WORTH_DODGING:
+            return movement, button
+        head = next((unit_position(enemy) for enemy in raw_obs.get("enemies") or ()
+                     if (enemy.get("name") or "").startswith(petrify_shots.HEAD)), None)
+
+        def rank(landed, end):
+            # Between equal escapes, stay within reach of the Megagorgon.
+            return round(landed, 2), max(0.0, math.dist(end, head) - 200.0) if head else 0.0
+
+        # The same terrain and trap checks as _guard_touchdowns' replacements.
+        trap_zones = walkgraph.trap_zones(raw_obs)
+
+        def open_way(move, reach):
+            return (move not in self._failed_moves and self._walk_clears_walls(raw_obs, position, move, reach)
+                    and _beam_step_clear(position, LavaView.end(position, move, reach), trap_zones, []))
+
+        best, choice = (expected - _PETRIFY_GAIN, 0.0), None
+        if not self._dash_wait and self._previous_button != DASH and min(contacts) <= _PETRIFY_DASH_LEAD:
+            for move in range(1, AIM_SECTORS + 1):
+                if (not open_way(move, self.config.dash_distance) or not self._lava_dash_ok(position, move)
+                        or not self._dash_clears_pits(raw_obs, position, move)
+                        or not self._touchdown_step_safe(position, move, DASH)):
+                    continue
+                end = LavaView.end(position, move, self.config.dash_distance)
+                score = rank(shots.landing(position, end, petrify_shots.DASH_SECONDS, dash=True), end)
+                if score < best:
+                    best, choice = score, (move, DASH)
+        if button == IDLE:
+            view = self._lava_view
+            for move in range(1, AIM_SECTORS + 1):
+                if (not open_way(move, COMBAT_GUARD_STEP)
+                        or (self._gap_veto is not None and not self._gap_veto(move))
+                        or (self._recent_lava_contact is not None
+                            and not self._lava_contact_clear(raw_obs, position, move))
+                        or (view is not None and view.intervals(position, view.end(position, move, COMBAT_GUARD_STEP)))
+                        or not self._touchdown_step_safe(position, move, IDLE)):
+                    continue
+                end = LavaView.end(position, move, _HERO_SPEED * 0.3)
+                landed, reach = rank(shots.landing(position, end, 0.3), end)
+                score = landed + 0.05, reach  # a dash wins a tie
+                if score < best:
+                    best, choice = score, (move, IDLE)
+        if choice is None:
+            return movement, button
+        self.reflex_movement = True
+        self._following_approach = self.approach_pulse = False
+        return choice
 
     def _lava_dash_ok(self, position, move) -> bool:
         """The dash test _guard_lava applies before it turns a dash."""
