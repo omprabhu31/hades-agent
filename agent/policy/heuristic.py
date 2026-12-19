@@ -1868,6 +1868,7 @@ class HeuristicPolicy:
         room = _room_visit(raw_obs)
         if room != self._frame_room:
             self._frame_room = room
+            self._alecto_saws.reset()
             self._chariot_samples.clear()
             self._chariot_move = 0
             self._archer_armed.clear()
@@ -2976,13 +2977,15 @@ class HeuristicPolicy:
                 and position is not None and self._previous_position is not None
                 and math.dist(position, self._previous_position) < 5):
             self._failed_moves.add(self._previous_move)
-            # Expire by distance Tisiphone's failures and, in any room, those
+            # Expire by distance Tisiphone's failures, those of the saw cloud's
+            # walks (a cloud can outlive one wall) and, in any room, those
             # pressed while terrain was unknown (which stay excluded there).
-            if cue[0] == "ranged" and (cue[1] == "A_Boss03" or self._previous_terrain_unknown):
+            if (cue[0] == "alecto cloud"
+                    or cue[0] == "ranged" and (cue[1] == "A_Boss03" or self._previous_terrain_unknown)):
                 self._ranged_stall_origins[self._previous_move] = self._previous_position
             # The saw walk can follow a ranged walk on unknown terrain whose
             # threat just expired; that stall keeps its marker (Codex, 100 r2).
-            if cue[0] in ("ranged", "alecto saw") and self._previous_terrain_unknown:
+            if cue[0] in ("ranged", "alecto saw", "alecto cloud") and self._previous_terrain_unknown:
                 self._unknown_terrain_failures.add(self._previous_move)
             else:
                 self._unknown_terrain_failures.discard(self._previous_move)
@@ -3121,6 +3124,7 @@ class HeuristicPolicy:
             self._alecto_rage_until = 0.0
             self._alecto_rage_spokes = None
             self._reset_alecto_saw()
+            self._alecto_saws.reset()
         now = self._game_now
         _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
         self._alecto_saws.observe(room, now, obs, boss, grid, aligned, mirror)
@@ -4084,7 +4088,7 @@ class HeuristicPolicy:
 
         self._dodge_cue = None
         self._whirl_cue = None
-        if self._walk_cue is not None and self._walk_cue[0] not in ("beam fire", "ranged", "alecto saw"):
+        if self._walk_cue is not None and self._walk_cue[0] not in ("beam fire", "ranged", "alecto saw", "alecto cloud"):
             self._walk_cue = None
         return None
 
@@ -7256,19 +7260,31 @@ class HeuristicPolicy:
         Nothing in flight, or little expected: the action stands, so the hero
         swings and closes in freely. Otherwise he walks the clear heading with
         the lowest expected hits, with small costs for turning about and for
-        straying from her. Walks use IDLE, since a cast roots him."""
+        straying from her. Walks use IDLE, since a cast roots him.
+
+        Every walk, his own included, is scored along the part of it that
+        the terrain lets him walk, then standing. Its stall memory lasts as
+        long as the cloud, not the orbit's window."""
         saws = self._alecto_saws
         if not saws.alive:
             return action
         move, button, aim = action
         rooted = swing or button == CAST or not move
 
-        def walk(choice, seconds=_ALECTO_SAW_LOOK):
-            dx, dy = combat_direction(choice - 1)
-            reach = _HERO_SPEED * seconds
-            return ((seconds, (position[0] + dx * reach, position[1] + dy * reach)),), 0.0
+        guard = max(_RANGED_WALK_STRIDE, _HERO_SPEED * self._decision_seconds) + COMBAT_GUARD_STEP - _RANGED_WALK_STRIDE
+        full = max(guard, _HERO_SPEED * _ALECTO_SAW_LOOK)
 
-        own = ((), 0.0) if rooted else walk(move)
+        def reach(choice):
+            """How far he can walk this heading: the whole look, half way
+            from one decision's guard to it, the guard, or nothing."""
+            return next((far for far in (full, (full + guard) / 2, guard)
+                         if self._alecto_step_clear(obs, position, choice, far, fuses)), 0.0)
+
+        def walk(choice, far):
+            dx, dy = combat_direction(choice - 1)
+            return ((far / _HERO_SPEED, (position[0] + dx * far, position[1] + dy * far)),), 0.0
+
+        own = ((), 0.0) if rooted else walk(move, reach(move))
         stand = saws.landing([own], _ALECTO_SAW_LOOK)[0]
         if stand < _ALECTO_SAW_CALM:
             return action
@@ -7276,19 +7292,17 @@ class HeuristicPolicy:
         if self._walk_cue is not None and self._walk_cue[0] == "ranged":
             terrain_unknown = self._ranged_terrain_unknown
         else:
-            self._note_stall(("alecto saw", room.get("name"), room.get("depth")), position)
+            self._note_stall(("alecto cloud", room.get("name"), room.get("depth")), position)
             terrain_unknown = False
         excluded = set(self._stall_headings) | (
             self._failed_moves if terrain_unknown else self._failed_moves - self._unknown_terrain_failures)
-        guard = max(_RANGED_WALK_STRIDE, _HERO_SPEED * self._decision_seconds) + COMBAT_GUARD_STEP - _RANGED_WALK_STRIDE
         check, previous = self._ranged_walk_check, self._previous_move
-        steps = [choice for choice in range(1, AIM_SECTORS + 1)
-                 if choice not in excluded and (check is None or check(choice))
-                 and self._alecto_step_clear(obs, position, choice, guard, fuses)]
+        steps = {choice: far for choice in range(1, AIM_SECTORS + 1)
+                 if choice not in excluded and (check is None or check(choice)) and (far := reach(choice))}
         if not steps:
             return action
         costs = []
-        for choice, hits in zip(steps, saws.landing([walk(choice) for choice in steps], _ALECTO_SAW_LOOK)):
+        for choice, hits in zip(steps, saws.landing([walk(*step) for step in steps.items()], _ALECTO_SAW_LOOK)):
             turn = abs(choice - previous) if previous else 0
             turn = min(turn, AIM_SECTORS - turn) / (AIM_SECTORS / 2)
             dx, dy = combat_direction(choice - 1)
@@ -7335,6 +7349,8 @@ class HeuristicPolicy:
         if start is None or self._game_now - start > _ALECTO_SAW_WINDOW:
             self._reset_alecto_saw()
             if not saws.alive:
+                if self._walk_cue is not None and self._walk_cue[0] == "alecto cloud":
+                    self._walk_cue = None
                 return action
         if position is None or self._game_now < self._alecto_rage_until or self._alecto_close_escape:
             return action
@@ -7369,7 +7385,8 @@ class HeuristicPolicy:
 
         planted = not move and button != DASH
         swing = button in (ATTACK, SPECIAL) and distance < self.config.attack_range
-        if saws.ready:
+        # A drawn throw without a cloud keeps the orbit below, as before 154.
+        if saws.ready and not saws.uncovered(self._game_now, _ALECTO_SAW_WINDOW):
             if button == DASH or not (takeover or planted or swing):
                 return action  # a moving dodge of something drawn keeps priority
             return self._alecto_saw_steer(action, obs, position, origin, swing, fuses)

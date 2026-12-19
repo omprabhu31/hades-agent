@@ -17,6 +17,7 @@ import math
 
 import numpy as np
 
+from agent.env.lightning import CAMERA_HALF_HEIGHT, CAMERA_HALF_WIDTH
 from agent.env.observations import unit_position, visible_hud
 from agent.macro import planner
 
@@ -33,12 +34,17 @@ _GUESSES = 48
 _TURN, _TURN_SPREAD = math.radians(35), math.radians(7)
 _AIM_SPREAD, _DELAY_SPREAD = math.radians(4), 0.04
 _WOBBLE, _DRIFT = 0.25, 70.0  # heading (rad) and position (units) noise per root second
-# The game shows a saw only inside the view (half extents from the Fury camera
-# zoom, docs/knowledge/camera_view.md). A guess outside it drifts this much
-# faster: an unseen saw is known less well, never tracked as if it were seen.
-_VIEW = 910.0, 450.0
+# What the player surely sees: 910 by 450 units either side of the hero. This
+# is the Fury arenas' view at ZoomFraction 0.9 (RoomDataTartarus.lua, half
+# extents 1067 by 600) less 150 units for camera lag, as derived in
+# agent/env/lightning.py. A throw starts a cloud only if her pose, release and
+# facing were all read inside it. A guess that later leaves it drifts faster:
+# an unseen saw is known less well, never tracked as if it were seen.
+_VIEW = CAMERA_HALF_WIDTH, CAMERA_HALF_HEIGHT
 _UNSEEN = 1.6
 _TICK = 1 / 30
+_HANDOFF = 0.35  # longest wait from the last drawn pose to its release
+_GAP = 1.0  # a longer silence (pause, hitch) loses the saws
 _DETONATE = 0.2  # seconds between two hits of one saw
 _HIT = (5, 8), (12, 15)  # HP lost to one saw hit or two
 _BLAMELESS, _UNHURT = 0.15, 0.6
@@ -77,16 +83,37 @@ class SawCloud:
     """Guesses for every saw thrown in one room visit, from visible state."""
 
     def __init__(self) -> None:
-        self._visit = self._walls = self._walls_grid = None
+        self._walls = self._walls_grid = None
+        self.reset()
+
+    def reset(self) -> None:
+        """Forget everything, on a new room visit or a new boss."""
+        # Start of the newest drawn throw without a cloud; the caller guards it.
+        self._uncovered = -math.inf
+        self._visit = None
         self._clear()
 
     def _clear(self) -> None:
         # x, y, heading, turn rate, enraged, weight; `born` names the throw
         self._rows = np.zeros((0, 6))
         self._born = np.zeros(0)
+        self._starts: dict[float, float] = {}  # throw: when its pose began
         self._random = np.random.default_rng(0)  # repeatable decisions
         self._hero = self._seen = self._hp = self._pose = self._mirror = None
         self._fired = self._dashed = -math.inf
+
+    def _lose(self) -> None:
+        """Drop the clouds but remember that their saws may still be out."""
+        starts = [start for born, start in self._starts.items() if (self._born == born).any()]
+        if self._pose is not None:
+            starts.append(self._pose[0])
+        self._uncovered = max([self._uncovered, *starts])
+        self._clear()
+
+    def uncovered(self, now, window) -> bool:
+        """A throw drawn within `window` seconds has no cloud: its launch was
+        missed or off screen, or the map lapsed while its saw was out."""
+        return 0 <= now - self._uncovered <= window
 
     @property
     def ready(self) -> bool:
@@ -100,47 +127,71 @@ class SawCloud:
     def observe(self, visit, now, obs, boss, grid, aligned, mirror) -> None:
         """Advance to `now` with the hero's visible path and note a new throw."""
         if visit != self._visit:
+            self.reset()
             self._visit = visit
-            self._clear()
-        position = unit_position(obs.get("hero"))
-        if not aligned or grid is None or position is None:
-            self._clear()
-            return
+        hero = obs.get("hero") or {}
+        position = unit_position(hero)
         if grid is not self._walls_grid:
-            self._walls_grid, self._walls = grid, arena(grid)
-        if self._walls is None:
+            self._walls_grid, self._walls = grid, None if grid is None else arena(grid)
+        if (not aligned or self._walls is None or hero.get("dead")
+                or position is None or not all(map(math.isfinite, position))):
+            self._lose()
+            self._note_pose(now, boss, False)
+            self._drop_pose()
             return
-        if self._seen is not None and (mirror != self._mirror or not 0 <= now - self._seen <= 1):
-            self._clear()
+        if self._seen is not None and (mirror != self._mirror or not 0 <= now - self._seen <= _GAP):
+            self._lose()
         self._mirror = mirror
-        hero = np.array(planner.transform(position, mirror))
+        point = np.array(planner.transform(position, mirror))
         hp = visible_hud(obs).get("hp")
         seconds = 0.0 if self._seen is None else now - self._seen
         if seconds > 0:
-            if math.dist(hero, self._hero) > _DASH_SPEED * seconds:
+            if math.dist(point, self._hero) > _DASH_SPEED * seconds:
                 self._dashed = now
             if self.alive:
-                self._fly(seconds, hero)
-                self._weigh(now, seconds, hero, hp)
-        self._hero, self._seen, self._hp = hero, now, hp
-        self._throw(now, boss, hero)
-
-    def _throw(self, now, boss, hero) -> None:
+                self._fly(seconds, point)
+                self._weigh(now, seconds, point, hp)
+        self._hero, self._seen = point, now
+        if seconds > 0 or self._hp is None:
+            self._hp = hp
         origin = unit_position(boss) if boss is not None else None
-        if origin is None or boss.get("angle") is None:
-            return
-        windup = boss.get("windup") or {}
+        seen = (origin is not None and boss.get("angle") is not None
+                and math.isfinite(boss["angle"])
+                and all(abs(there - here) <= half for there, here, half in zip(origin, position, _VIEW)))
+        self._note_pose(now, boss, seen)
+        self._throw(now, boss, origin)
+
+    def _drop_pose(self) -> None:
+        if self._pose is not None:
+            self._uncovered = max(self._uncovered, self._pose[0])
+            self._pose = None
+
+    def _note_pose(self, now, boss, seen) -> None:
+        windup = (boss or {}).get("windup") or {}
         if windup.get("name") == POSE:
-            self._pose = now - (windup.get("ago") or 0.0), now
+            start = now - (windup.get("ago") or 0.0)
+            if self._pose is not None and start > self._pose[0] + 0.3:
+                self._drop_pose()  # the last charge never showed a release
+            self._pose = start, now
+        if not seen:
+            self._drop_pose()
+
+    def _throw(self, now, boss, origin) -> None:
+        if self._pose is None:  # also whenever she is out of view
+            return
+        if now - self._pose[1] > _HANDOFF:
+            self._drop_pose()
+            return
         ago = boss.get("firedAgo")
-        if ago is None or self._pose is None:
+        if ago is None:
             return
-        fired = now - ago
-        if not (ago <= 0.3 and now - self._pose[1] < 0.35 and fired > self._pose[0] + 0.3
-                and fired - self._fired > 0.3):
+        fired, start = now - ago, self._pose[0]
+        if not (0 <= ago <= 0.3 and fired > start + 0.3 and fired - self._fired > 0.3):
             return
-        enraged = fired - self._pose[0] < _FAST_CHARGE
+        enraged = fired - start < _FAST_CHARGE
         self._pose, self._fired = None, fired
+        self._starts = {born: begun for born, begun in self._starts.items() if now - born < _LIFE}
+        self._starts[fired] = start
         facing = math.radians(boss["angle"])
         if self._mirror is not None:
             facing = math.pi - facing
@@ -211,7 +262,10 @@ class SawCloud:
         elif now - self._dashed > 0.3:
             rows[:, 5] *= np.where(gap <= 0.8, _UNHURT ** (seconds / _DETONATE), 1.0)
         for throw in throws:
-            weights = rows[throw, 5] / rows[throw, 5].sum()
+            weights, total = rows[throw, 5], rows[throw, 5].sum()
+            if not np.isfinite(total) or total < 1e-9 or (weights < 0).any():
+                weights, total = np.ones(len(throw)), len(throw)  # no guess explains it: start even
+            weights = weights / total
             rows[throw, 5] = weights
             if 1 / (weights @ weights) < 0.4 * len(throw):
                 kept = rows[self._random.choice(throw, len(throw), p=weights)]
@@ -227,6 +281,7 @@ class SawCloud:
         if not self.alive:
             return [0.0] * len(plans)
         count, size = len(plans), len(self._rows)
+        left = np.tile(self._born + _LIFE - self._seen, count)  # seconds before each saw ends
         rows = np.tile(self._rows, (count, 1))
         total = np.zeros(count)
         paths = []
@@ -242,7 +297,7 @@ class SawCloud:
             at = np.array([[np.interp(now, times, points[:, axis]) for axis in (0, 1)] for times, points in paths])
             hero = np.repeat(at, size, axis=0)
             self._step(rows, hero[:, 0], hero[:, 1], _TICK)
-            touching = (self._gap(rows, hero[:, 0], hero[:, 1]) <= 1) * rows[:, 5]
+            touching = (self._gap(rows, hero[:, 0], hero[:, 1]) <= 1) * (now < left) * rows[:, 5]
             open_ = np.array([now > immune for _, immune in plans])
             total += touching.reshape(count, size).sum(axis=1) * open_ * _TICK / _DETONATE
         return total.tolist()

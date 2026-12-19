@@ -5,6 +5,7 @@ export is needed."""
 
 import math
 
+import numpy as np
 import pytest
 
 from agent.env.actions import ATTACK, CAST, DASH, IDLE
@@ -14,6 +15,7 @@ from agent.policy import HeuristicPolicy
 from agent.policy.alecto_saws import SawCloud
 
 BOSS = 5000.0, 4500.0
+VISIT = "A_Boss02", 14
 DOOR = {"id": 1, "x": 5000.0, "y": 3400.0, "lit": False}
 
 
@@ -37,8 +39,8 @@ def mapped(monkeypatch, arena):
 class Fight:
     """Feeds policy.act a fight at 0.1 s a decision (two frames of 0.05 s)."""
 
-    def __init__(self, hero, facing=180.0, boss=BOSS):
-        self.policy = HeuristicPolicy(infer_stalls=False)
+    def __init__(self, hero, facing=180.0, boss=BOSS, stalls=False):
+        self.policy = HeuristicPolicy(infer_stalls=stalls)
         self.hero, self.facing, self.boss = hero, facing, boss
         self.hp, self.fired, self.frames = 200, None, 0
 
@@ -167,20 +169,22 @@ def observed(cloud, grid, seconds, hero, boss, start=0.0, hp=200):
     return now
 
 
-def launched(grid, hero, angle=180.0):
+def launched(grid, hero=(4300.0, 4500.0), angle=180.0, mirror=None, release=True, **late):
+    """A throw seen from `hero`; `late` changes her row at the release."""
     cloud = SawCloud()
     boss = {"x": BOSS[0], "y": BOSS[1], "angle": angle}
     obs = {"hero": {"x": hero[0], "y": hero[1], "hp": 200}}
     for ago in (0.8, 0.9, 1.0):
         pose = {"windup": {"name": "AlectoWhipShotCharge", "ago": ago}}
-        cloud.observe(("A_Boss02", 14), ago - 1.05, obs, {**boss, **pose}, grid, True, None)
-    cloud.observe(("A_Boss02", 14), 0.05, obs, {**boss, "firedAgo": 0.05}, grid, True, None)
+        cloud.observe(VISIT, ago - 1.05, obs, {**boss, **pose}, grid, True, mirror)
+    if release:
+        cloud.observe(VISIT, 0.05, obs, {**boss, "firedAgo": 0.05, **late}, grid, True, mirror)
     return cloud, boss
 
 
 def test_cloud_follows_the_launch_then_turns_back_at_a_wall_and_expires(arena):
+    cloud, boss = launched(arena)
     hero = 3600.0, 4500.0
-    cloud, boss = launched(arena, hero)
     assert cloud.alive
     observed(cloud, arena, 2.0, hero, boss, 0.05)
     assert cloud._rows[:, 0].mean() == pytest.approx(BOSS[0] - 820, abs=120)
@@ -191,7 +195,7 @@ def test_cloud_follows_the_launch_then_turns_back_at_a_wall_and_expires(arena):
 
 
 def test_cloud_forgets_when_the_visit_changes(arena):
-    cloud, boss = launched(arena, (4600.0, 4500.0))
+    cloud, boss = launched(arena)
     cloud.observe(("A_Boss02", 15), 0.1, {"hero": {"x": 4600.0, "y": 4500.0, "hp": 200}}, boss, arena, True, None)
     assert not cloud.alive
 
@@ -199,8 +203,9 @@ def test_cloud_forgets_when_the_visit_changes(arena):
 def test_unseen_guesses_spread_faster(arena):
     spreads = []
     for hero in ((4500.0, 4500.0), (6300.0, 4500.0)):  # near its path, or the whole view away
-        cloud, boss = launched(arena, hero)
+        cloud, boss = launched(arena)
         observed(cloud, arena, 1.0, hero, boss, 0.05)
+        assert cloud.alive  # following a throw out of view is fine
         spreads.append(cloud._rows[:, 1].std())
     assert spreads[1] > spreads[0]
 
@@ -212,3 +217,262 @@ def test_decisions_repeat():
         fight.throw()
         runs.append([fight.act() for _ in range(20)])
     assert runs[0] == runs[1]
+
+
+# Visible information: pose, release and facing must all be on screen.
+
+def test_a_throw_off_screen_starts_no_cloud():
+    fight = Fight((3700.0, 4500.0), boss=(4900.0, 4500.0))
+    fight.throw()
+    assert not fight.policy._alecto_saws.alive
+    fight = Fight((4600.0, 4500.0))
+    fight.throw()
+    assert fight.policy._alecto_saws.alive
+
+
+@pytest.mark.parametrize("hero", [(4080.0, 4500.0), (4300.0, 4960.0)])
+def test_the_view_box_bounds_both_axes(arena, hero):
+    assert not launched(arena, hero)[0].alive
+
+
+def test_a_release_off_screen_starts_no_cloud(arena):
+    cloud, _ = launched(arena, x=BOSS[0] + 400)
+    assert not cloud.alive
+    assert cloud.uncovered(0.1, 6.0)
+
+
+def test_a_release_without_a_facing_starts_no_cloud(arena):
+    assert not launched(arena, angle=None)[0].alive
+
+
+# Walks are scored only as far as the terrain allows.
+
+def test_scored_walks_stay_out_of_walls(monkeypatch, arena):
+    fight = Fight((6350.0, 4500.0), boss=(6000.0, 4500.0))  # 150 units from the right wall
+    fight.throw()
+    place(fight, 6150.0, 4500.0, 0.0)
+    plans, landing = [], SawCloud.landing
+    monkeypatch.setattr(SawCloud, "landing", lambda self, rows, horizon: (
+        plans.extend(rows), landing(self, rows, horizon))[1])
+    fight.act()
+    ends = [leg for legs, _ in plans for leg in legs]
+    assert len(ends) > 3
+    for _, (x, y) in ends:
+        assert not any(arena._intersecting_polygons(fight.hero, (x, y), kind="wall"))
+    lengths = [math.dist(fight.hero, point) for _, point in ends]
+    assert min(lengths) < 250 < max(lengths)  # short beside the wall, whole elsewhere
+
+
+def test_his_own_walk_is_scored_like_the_others(monkeypatch):
+    fight = Fight((6350.0, 4500.0), boss=(6000.0, 4500.0))
+    fight.throw()
+    place(fight, 6150.0, 4500.0, 0.0)
+    policy, obs = fight.policy, fight.obs()
+    plans, landing = [], SawCloud.landing
+    monkeypatch.setattr(SawCloud, "landing", lambda self, rows, horizon: (
+        plans.append(rows), landing(self, rows, horizon))[1])
+    right = next(move for move in range(1, 9) if combat_direction(move - 1)[0] > 0.999)
+    policy._alecto_saw_steer((right, IDLE, 0), obs, fight.hero, fight.boss, False, [])
+    (legs, _), = plans[0]
+    assert legs[0][1][0] <= 6500
+
+
+# A saw past its life cannot hit.
+
+def test_an_expiring_saw_lands_nothing():
+    fight = Fight((4600.0, 4500.0))
+    fight.throw()
+    place(fight, 4600.0, 4500.0, 0.0)
+    cloud = fight.policy._alecto_saws
+    stand = [((), 0.0)]
+    assert cloud.landing(stand, 0.6)[0] > 1
+    cloud._born[:] = cloud._seen - 11.999
+    assert cloud.landing(stand, 0.6)[0] == 0
+    cloud._born[:] = cloud._seen - 11.8
+    assert 0 < cloud.landing(stand, 0.6)[0] <= 1
+
+
+# A drawn throw without a cloud keeps the old orbit.
+
+def orbits(fight, decisions=8):
+    actions = [fight.act() for _ in range(decisions)]
+    return all(move and button != ATTACK for move, button, _ in actions)
+
+
+def test_a_missed_launch_keeps_the_orbit():
+    fight = Fight((5150.0, 4500.0))
+    for tick in range(10):
+        fight.act(tick / 10)
+    for _ in range(4):
+        fight.act()  # the pose ends; firedAgo never restarts
+    assert not fight.policy._alecto_saws.alive
+    assert orbits(fight)
+
+
+def test_a_map_lapse_keeps_the_orbit(monkeypatch, arena):
+    fight = Fight((5150.0, 4500.0))
+    fight.throw()
+    assert fight.policy._alecto_saws.alive
+    monkeypatch.setattr(planner, "load", lambda *args, **kwargs: None)
+    fight.act()
+    monkeypatch.setattr(planner, "load", lambda *args, **kwargs: arena)
+    fight.act()
+    assert fight.policy._alecto_saws.ready and not fight.policy._alecto_saws.alive
+    assert orbits(fight)
+
+
+def test_a_lapse_during_the_charge_keeps_the_orbit(monkeypatch, arena):
+    fight = Fight((5150.0, 4500.0))
+    for tick in range(10):
+        monkeypatch.setattr(planner, "load", lambda *args, tick=tick, **kwargs: None if tick == 9 else arena)
+        fight.act(tick / 10)
+    monkeypatch.setattr(planner, "load", lambda *args, **kwargs: arena)
+    fight.fired = 0.05
+    assert orbits(fight)
+
+
+def test_a_covered_throw_does_not_hide_an_earlier_missed_one(arena):
+    cloud, boss = launched(arena, release=False)
+    obs = {"hero": {"x": 4300.0, "y": 4500.0, "hp": 200}}
+    for tick in range(5, 15):  # the first release never shows, then a second throw
+        pose = {"windup": {"name": "AlectoWhipShotCharge", "ago": (tick - 5) / 10}}
+        cloud.observe(VISIT, tick / 10, obs, {**boss, **pose}, arena, True, None)
+    cloud.observe(VISIT, 1.55, obs, {**boss, "firedAgo": 0.05}, arena, True, None)
+    assert cloud.alive
+    assert cloud.uncovered(1.6, 6.0)
+    assert not cloud.uncovered(6.5, 6.0)
+
+
+# Failed headings last as long as the cloud.
+
+def test_blocked_headings_are_remembered_after_the_orbit_window():
+    fight = Fight((4600.0, 4500.0), stalls=True)
+    fight.throw()
+    for tick in range(65):
+        fight.hero = 4600.0, 4500.0 + 30 * (tick % 2)  # no stall on the way
+        fight.act()
+    policy = fight.policy
+    assert policy._game_now - policy._alecto_saws._starts[policy._alecto_saws._fired] > 6
+    fight.hero, moves = (4600.0, 4500.0), []
+    for _ in range(4):
+        place(fight, 4750.0, 4500.0, math.pi)
+        moves.append(fight.act()[0])  # he never moves
+    assert policy._walk_cue[0] == "alecto cloud"
+    assert len(set(moves)) == 4
+    policy._alecto_saws.reset()
+    fight.act()
+    assert policy._walk_cue is None
+
+
+def test_a_blocked_heading_returns_once_he_has_moved_on():
+    fight = Fight((4600.0, 4500.0), stalls=True)
+    fight.throw()
+    for tick in range(65):
+        fight.hero = 4600.0, 4500.0 + 30 * (tick % 2)  # no stall on the way
+        fight.act()
+    fight.hero = 4600.0, 4500.0
+    place(fight, 4750.0, 4500.0, math.pi)
+    first = fight.act()[0]
+    place(fight, 4750.0, 4500.0, math.pi)
+    fight.act()
+    assert first in fight.policy._failed_moves
+    fight.hero = 4600.0, 4700.0
+    place(fight, 4750.0, 4700.0, math.pi)
+    fight.act()
+    assert first not in fight.policy._failed_moves
+
+
+# Edges of a visit.
+
+def test_leaving_the_room_forgets_the_cloud():
+    fight = Fight((4600.0, 4500.0))
+    fight.throw()
+    obs = fight.obs()
+    obs["room"] = {"name": "A_PostBoss01", "depth": 15, "combat": False}
+    obs["enemies"] = []
+    fight.policy.act(obs)
+    cloud = fight.policy._alecto_saws
+    assert not cloud.alive and not cloud.uncovered(fight.policy._game_now, 6.0)
+    fight.act()  # the same depth again, as in the next escape attempt
+    assert not cloud.alive
+
+
+@pytest.mark.parametrize("change", ["dead", "silence"])
+def test_death_and_a_long_silence_hand_over_to_the_orbit(arena, change):
+    cloud, boss = launched(arena)
+    hero = {"x": 4300.0, "y": 4500.0, "hp": 200, "dead": change == "dead"}
+    now = 0.1 if change == "dead" else 3.0
+    cloud.observe(VISIT, now, {"hero": hero}, boss, arena, True, None)
+    assert not cloud.alive
+    assert cloud.uncovered(now, 6.0)
+
+
+def test_a_pause_leaves_the_cloud_where_it_was(arena):
+    cloud, boss = launched(arena)
+    before = cloud._rows.copy()
+    for _ in range(50):
+        cloud.observe(VISIT, 0.05, {"hero": {"x": 4300.0, "y": 4500.0, "hp": 200}},
+                      {**boss, "firedAgo": 0.05}, arena, True, None)
+    assert (cloud._rows == before).all()
+
+
+def test_a_hit_read_while_time_stands_still_still_counts(arena):
+    cloud, boss = launched(arena)
+    hero, half = (4300.0, 4500.0), len(cloud._rows) // 2
+    cloud._rows[:half, :2], cloud._rows[half:, :2] = hero, (5600.0, 5200.0)
+    cloud._rows[:, 2] = 0.0
+    cloud.observe(VISIT, 0.05, {"hero": {"x": hero[0], "y": hero[1], "hp": 193}}, boss, arena, True, None)
+    observed(cloud, arena, 0.1, hero, boss, 0.05, hp=193)
+    assert cloud._rows[:half, 5].sum() > 0.7
+
+
+@pytest.mark.parametrize("bad", [0.0, math.nan, math.inf, -1.0])
+def test_useless_weights_start_even(arena, bad):
+    cloud, boss = launched(arena)
+    cloud._rows[:, 5] = bad
+    observed(cloud, arena, 0.1, (4300.0, 4500.0), boss, 0.05)
+    assert cloud._rows[:, 5] == pytest.approx(1 / len(cloud._rows))
+
+
+# What the cloud learns.
+
+def halves(grid, hp):
+    """Half the guesses on the hero, half far off, then one step at `hp`."""
+    cloud, boss = launched(grid)
+    hero, half = (4300.0, 4500.0), len(cloud._rows) // 2
+    cloud._rows[:half, :2] = hero
+    cloud._rows[half:, :2] = 5600.0, 5200.0
+    cloud._rows[:, 2] = 0.0
+    observed(cloud, grid, 0.1, hero, boss, 0.05, hp=hp)
+    near = np.hypot(cloud._rows[:, 0] - hero[0], cloud._rows[:, 1] - hero[1]) < 400
+    return cloud._rows[near, 5].sum(), near.sum()
+
+
+def test_a_hit_favours_the_guesses_near_him(arena):
+    assert halves(arena, hp=193)[0] > 0.7
+    assert halves(arena, hp=200)[0] < 0.5
+    assert halves(arena, hp=170)[0] < 0.5  # too large for a saw
+
+
+def test_repeated_hits_resample_onto_him(arena):
+    cloud, boss = launched(arena)
+    hero, half = (4300.0, 4500.0), 6
+    cloud._rows[:, 2] = 0.0
+    cloud._rows[:, :2] = 5600.0, 5200.0
+    cloud._rows[:half, :2] = hero
+    observed(cloud, arena, 0.1, hero, boss, 0.05, hp=193)
+    observed(cloud, arena, 0.1, hero, boss, 0.15, hp=186)
+    near = np.hypot(cloud._rows[:, 0] - hero[0], cloud._rows[:, 1] - hero[1]) < 400
+    assert near.sum() > 2 * half
+    assert len(cloud._rows) == 48
+
+
+def test_a_mirrored_room_mirrors_the_launch(arena):
+    # World x 4300 is map x 5700; she stands at 5000 either way.
+    cloud, _ = launched(arena, mirror=10000.0)
+    assert cloud.alive
+    assert (np.cos(cloud._rows[:, 2]) > 0.9).all()  # drawn facing left, mapped right
+    plain, _ = launched(arena)
+    assert (np.cos(plain._rows[:, 2]) < -0.9).all()
+    up, _ = launched(arena, angle=90.0, mirror=10000.0)
+    assert (np.sin(up._rows[:, 2]) > 0.9).all()
