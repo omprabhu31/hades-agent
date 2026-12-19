@@ -4,9 +4,10 @@ import math
 import numpy as np
 import pytest
 
-from agent.env.actions import ATTACK, DASH, IDLE
+from agent.env.actions import ATTACK, CAST, DASH, IDLE
 from agent.env.navigation import COMBAT_GUARD_STEP, combat_direction
 from agent.policy import HeuristicPolicy
+from agent.policy.petrify_shots import PetrifyShots
 
 ROOM = "B_MiniBoss01"
 GORGON = (400, 0)
@@ -131,3 +132,151 @@ def test_crusher_escape_is_unchanged_by_a_megagorgon_without_shots():
 def test_without_shots_he_keeps_approaching():
     move, button, _ = HeuristicPolicy(infer_stalls=False).act(scene((0, 0)))
     assert move == 1 and button == IDLE
+
+
+def volley(gorgon, *, shoots=True, steps=6, before=0, ammo=None, infer_stalls=False, **extra):
+    """(move, button) of each decision in front of one volley, hero at the origin.
+
+    `before` decisions pass first. Casts are ready from step `ammo` on."""
+    policy = HeuristicPolicy(infer_stalls=infer_stalls)
+    angle = math.degrees(math.atan2(gorgon[1], -gorgon[0]))
+
+    def act(step=-1, **cue):
+        obs = scene((0, 0), gorgon=gorgon, angle=angle, frames=2, **cue)
+        obs["hero"]["castAmmo"] = 2 if ammo is not None and step >= ammo else 0
+        return tuple(int(value) for value in policy.act(obs)[:2])
+
+    for _ in range(before):
+        act()
+    act(pose=0.45)
+    actions = []
+    for step in range(steps):
+        ago = round(0.05 + 0.1 * step, 2)
+        cues = {key: value(ago) for key, value in extra.items()}
+        actions.append(act(step, fired=ago if shoots else None, **cues))
+    return actions
+
+
+# 1. Touchdown escape
+
+@pytest.mark.parametrize("offset", [(40, 0), (-40, 30), (200, 0)])
+@pytest.mark.parametrize("gorgon", [(400, 0), (0, -350), (-300, 200), (250, 250)])
+def test_shots_never_change_the_way_out_of_a_touchdown(offset, gorgon):
+    crusher = {"crusher": lambda ago: (*offset, ago)}
+    assert volley(gorgon, **crusher) == volley(gorgon, shoots=False, **crusher)
+
+
+# 2. Invulnerability
+
+@pytest.mark.parametrize("before", [2, 3])
+@pytest.mark.parametrize("ammo", [None, 0])
+def test_no_swing_or_cast_before_the_dash_protection_ends(before, ammo):
+    # In sword reach of the Megagorgon, with the next swing nearly due.
+    buttons = [button for _, button in volley((200, 0), before=before, ammo=ammo, steps=12)]
+    dash = buttons.index(DASH)
+    assert buttons[dash + 1:dash + 3] == [IDLE, IDLE]
+    assert ATTACK in buttons[dash + 3:dash + 6]  # and the hold is short
+
+
+def test_the_hold_ends_even_if_the_frame_clock_stalls():
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(scene((0, 0), gorgon=(200, 0), pose=0.45))
+    buttons = []
+    for step in range(16):
+        stalled = DASH in buttons
+        obs = scene((0, 0), gorgon=(200, 0), fired=round(0.05 + 0.1 * step, 2), frames=0 if stalled else 2)
+        buttons.append(int(policy.act(obs)[1]))
+    assert ATTACK in buttons[buttons.index(DASH) + 1:]
+
+
+# 3. Other passes
+
+def test_a_cast_is_not_dropped_for_a_dodge():
+    # The third decision casts. The shots are then close enough for a dash.
+    quiet = volley((350, 0), shoots=False, ammo=0, steps=3)
+    assert quiet[2][1] == CAST
+    assert volley((350, 0), ammo=0, steps=3) == quiet
+
+
+def test_stall_recovery_is_left_alone():
+    # He has been pushing against something for a while when the shots come.
+    quiet = volley((400, 0), shoots=False, before=14, infer_stalls=True, steps=4)
+    assert volley((400, 0), before=14, infer_stalls=True, steps=4) == quiet
+
+
+def test_walks_and_dashes_stay_out_of_mapped_pits(monkeypatch):
+    checked = []
+
+    def pits(self, obs, position, move, *, reach=None):
+        checked.append((move, reach))
+        return False
+
+    free = volley((400, 0))
+    assert any(action != (1, IDLE) for action in free)
+    monkeypatch.setattr(HeuristicPolicy, "_dash_clears_pits", pits)
+    assert volley((400, 0)) == volley((400, 0), shoots=False)
+    assert {reach for _, reach in checked} >= {None, COMBAT_GUARD_STEP}
+
+
+# 4. Volleys
+
+def head(ident, position, *, fired=None, angle=180):
+    unit = {"id": ident, "name": "HitAndRunUnitElite", "x": position[0], "y": position[1], "angle": angle}
+    return unit if fired is None else {**unit, "firedAgo": fired}
+
+
+def track(*frames):
+    """Feed (time, heads) pairs with the hero far enough not to be hit."""
+    shots = PetrifyShots()
+    for now, heads in frames:
+        shots.observe((ROOM, 20), now, (0, 0), heads)
+    return shots
+
+
+def weights(shots):
+    return sorted(round(shot.weight, 3) for shot in shots.shots)
+
+
+UNKNOWN = sorted([0.5] * 6 + [0.167] * 3)
+
+
+def test_an_idle_head_does_not_settle_another_heads_volley():
+    near, far = (700, 0), (-700, 0)
+    shots = track((0.0, [head(1, near), head(2, far)]), (0.1, [head(1, near, fired=0.05), head(2, far)]),
+                  (0.2, [head(1, near, fired=0.15), head(2, far)]))
+    assert weights(shots) == UNKNOWN
+
+
+def test_a_second_tick_settles_only_its_own_volley():
+    near, far = (700, 0), (-700, 0)
+    shots = track((0.0, [head(1, near), head(2, far)]),
+                  (0.1, [head(1, near, fired=0.05), head(2, far, fired=0.05, angle=0)]),
+                  (0.4, [head(1, near, fired=0.05), head(2, far, fired=0.35, angle=0)]))
+    # Head 1 sprays: two pellets, each certain, in one of three lanes.
+    assert weights(shots) == sorted([0.333] * 6 + UNKNOWN)
+
+
+def test_no_second_tick_means_a_spread():
+    shots = track((0.0, [head(1, (700, 0))]), *(
+        (0.1 * step, [head(1, (700, 0), fired=0.1 * step - 0.05)]) for step in range(1, 7)))
+    assert weights(shots) == [1.0] * 6
+
+
+@pytest.mark.parametrize("rate", [0.3, 1.4])
+def test_clock_drift_does_not_invent_a_launch(rate):
+    # firedAgo runs on the game's clock, the policy on bridge frames.
+    shots = track((0.0, [head(1, (700, 0))]), *(
+        (0.1 * step, [head(1, (700, 0), fired=0.05 + rate * 0.1 * (step - 1))]) for step in range(1, 4)))
+    assert weights(shots) == UNKNOWN
+
+
+# 5. Only what he can see
+
+def test_a_launch_off_camera_starts_no_estimate():
+    for where in ((1100, 0), (0, -600)):
+        assert not track((0.0, [head(1, where)]), (0.1, [head(1, where, fired=0.05)])).shots
+    # Nor when that head comes into view just afterwards.
+    late = track((0.0, [head(1, (1100, 0))]), (0.1, [head(1, (1100, 0), fired=0.05)]),
+                 (0.2, [head(1, (900, 0), fired=0.15)]))
+    assert not late.shots
+    assert volley((0, -600)) == volley((0, -600), shoots=False)
