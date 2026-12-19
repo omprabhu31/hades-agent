@@ -404,7 +404,15 @@ This part is post hoc. The held-out fights had been seen by then. "Dash" means t
 | live082b/083b, no dash | 31 | 48% | 48% | 68% |
 | live082b/083b, dart in flight, no alarm, no dash | 835 | 15% | 21% | 26% |
 
-A dodged dart was scored as a false alarm. This is a comparison within recordings, not a trial: whether a dash followed was not random, and alarm decisions are not independent. Still, before the dodge existed the same alarms preceded hits about three times as often as the base rate. That is good evidence against removing the dashes.
+**Correction to Part A:** its 5 true / 88 false table scored a dodged dart as a false alarm, so it does not show that the dart dash is almost never aligned with a hit. Keep the dash.
+
+Caveats:
+
+- The two groups mostly come from different fights and code versions. The 79 dashed alarms are from live084 to live093, whose policy had the dart dash. 31 of the 42 undashed ones are from live082b/083b, whose policy did not, and those alarms come from replaying the present estimator over the old recordings. Hero position, build and tactics differ too.
+- Within the same eight fights there are only 11 undashed alarms (1 of 5 and 4 of 6 hit within 0.35 s). Whether a dash followed was not random there.
+- Alarm decisions are not independent. The base rate is per decision, from live082b/083b only.
+
+So this is an association, not a measured saving. Before the dodge existed, the alarms preceded a hit within 0.35 s about three times as often as the base rate (48% against 15%).
 
 ### Post hoc policy candidates, replayed through the whole policy
 
@@ -423,6 +431,12 @@ Alarm events are dart dashes the policy returned, at least 0.6 s apart. "Covered
 
 - **Ray estimator: rejected** (`rejected-ray-estimator.patch`). As a free-standing forecast it warned of 19 of 28 held-out main hits, but with the policy's cooldown and earlier branches that falls to 6. It gives up dashes of the kind that worked, halves coverage on the uncensored fights, and fails the close-range puddle test from handoff 128's review.
 - **Dartmaker extension: proposal only** (`dartmaker-proposal.patch`). It feeds Dartmaker shots to the present estimator unchanged. It alters 14 decisions, all in live089/66451, where 36% of its 14 alarms were followed by a hit within 0.35 s against 17% for other decisions with a dart in flight. That is one fight, in the fit set. Held out there are only 5 launches and 3 hits, 2 of them at spawn, and it covers none. The evidence does not meet the brief's bar.
+
+**Which data chose and which judged.** Nothing here qualifies for the policy.
+
+- Registered candidate: chosen on the four fit fights, judged on the four held-out fights, failed.
+- Ray estimator: flight values and the 0.73 share came from the fit fights. It was built in the working tree and replayed after the gate had failed, including on the opened held-out fights, then removed. It was never committed. Those held-out rows are descriptive only and selected nothing. live082b/083b were not used for tuning, and there it did worse than the present estimator.
+- Dartmaker extension: nothing was tuned, but the idea came from looking at live089/66451, the only fight where it changes a decision. live082b/083b have no Dartmaker shots, and live090 has been opened and has 3 hits. No recording is left that can judge it independently, so it needs new fights.
 
 ### If the lead tries the Dartmaker proposal live
 
