@@ -1741,8 +1741,9 @@ class Macro:
                 break
             row = self._pickup_at(current, candidate)
             if (row is not None and row.get("usePrompt") is True
-                    and ware_wanted(row, current.get("hero"), visit[0])
-                    and ware_meal_candidate(row, purchase, current.get("hero"), visit[0])):
+                    and ware_is_food(row) and ware_wanted(row, current.get("hero"), visit[0])):
+                # Buy it here even if the purse covers both: walking back to
+                # the Heart first may leave no time to return.
                 return row, current
         return None, current
 
@@ -1784,9 +1785,14 @@ class Macro:
                     rows, deferred = deferred, []
                 p = min(rows, key=lambda pickup: priority(pickup, here))
                 rows.remove(p)
-            p = self._pickup_at(current, p)
-            if p is None:
-                continue
+            row = self._pickup_at(current, p)
+            if row is None:
+                if not returning or current.get("pickupsComplete") is not False:
+                    continue
+                # One failed scan does not show that the deferred Heart is
+                # gone, so walk back to where it stood.
+                row = p
+            p = row
             key = (room, p.get("id"))
             if is_ware(p, obs):
                 travel = 0.0

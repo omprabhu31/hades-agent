@@ -294,6 +294,38 @@ def test_failed_return_retries_the_heart_before_other_wares(monkeypatch, failed_
     assert room.walks == [(10180, 6525), heart_pose, heart_pose]
 
 
+def test_an_incomplete_scan_after_the_meal_check_keeps_the_heart(monkeypatch):
+    # 160 final review (Claude): one failed scan dropped the deferred Heart.
+    room = FakePreBoss(20, 200, 125, {
+        1: (10180, 6700, "consumable", None, 125, "heart"),
+        2: (10180, 6525, "consumable", "RoomRewardMetaPointDrop", 25, None),
+    })
+    macro = macro_for(room, monkeypatch)
+    monkeypatch.setattr(driver.time, "monotonic", lambda: 10.0)
+
+    def obs():
+        frame = room.obs()
+        if room.hero["y"] == 6525:
+            frame["pickupsComplete"] = False
+            frame["pickups"] = [w for w in frame["pickups"] if w["id"] != 1]
+        return frame
+
+    macro.obs = obs
+    assert macro.collect_pickups() == 1
+    assert room.bought == [1]
+
+
+def test_a_cheap_meal_is_bought_at_its_prompt_when_the_purse_covers_both(monkeypatch):
+    # 160 final review (Claude): 173 Obols cover the Heart and a 40-Obol meal,
+    # but he walked back to the Heart first and could run out of time.
+    room = FakePreBoss(20, 200, 173, {
+        1: (10180, 6700, "consumable", None, 125, "heart"),
+        2: (10180, 6525, "consumable", None, 40, "heal"),
+    })
+    run_room(room, macro_for(room, monkeypatch))
+    assert room.bought == [2, 1]
+
+
 @pytest.mark.parametrize("stage", ["meal check", "purchase"])
 def test_interrupted_shop_actions_preserve_purchase_attempts(monkeypatch, stage):
     room = FakePreBoss(20, 200, 125, {
