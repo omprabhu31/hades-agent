@@ -52,3 +52,24 @@ def test_thresholds():
     assert verdict(visits(3, 30)).startswith("revert")
     assert verdict(visits(1, 0, gap=15.1)).startswith("revert")
     assert verdict(visits(1, 0, touchdowns={(i, 0): {} for i in range(5)})).startswith("revert")
+
+
+def test_time_without_attacks_counts_out_of_reach_too(tmp_path):
+    (fight,) = fights(log(tmp_path))  # the Megagorgon is 370 units away
+    assert fight.gap == 0 and fight.idle >= 1.9
+    (fight,) = fights(log(tmp_path, swing=True))  # one swing, read at 0.75 s
+    assert 1.2 <= fight.idle <= 1.3
+
+
+def test_long_spells_without_attacks_revert():
+    def visits(*idle):
+        return [Fight("live", 20, 0, launches={i: 2.0 * i for i in range(10)}, idle=seconds) for seconds in idle]
+
+    assert verdict(visits(31.4, 7.4, 3.1)).startswith("keep")  # as in the old recordings
+    assert verdict(visits(35.1)).startswith("revert")
+    assert verdict(visits(15.1, 15.1)).startswith("revert")
+
+
+def test_touchdowns_soon_after_a_dash_are_counted():
+    fight = Fight("live", 20, 0, fires={(10.0, "RushWeapon"): 0}, touchdowns={(10.5, 1): {}, (11.0, 2): {}, (9.9, 3): {}})
+    assert fight.touchdowns_after_dash == 1

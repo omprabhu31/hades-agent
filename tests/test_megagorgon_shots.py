@@ -284,6 +284,26 @@ def test_clock_drift_does_not_invent_a_launch(rate):
     assert weights(shots) == UNKNOWN
 
 
+def test_later_ticks_stay_with_their_own_head():
+    # Head 1 sprays; head 2 fires a spread in between, which settles later.
+    near, far = (700, 0), (-700, 0)
+    frames = [(0.0, [head(1, near), head(2, far, angle=0)])]
+    for step in range(1, 8):
+        now = 0.1 * step
+        one = (now - 0.05) % 0.3
+        two = now - 0.15
+        frames.append((now, [head(1, near, fired=one), head(2, far, angle=0, **({"fired": two} if two > 0 else {}))]))
+    shots = track(*frames)
+    assert weights(shots) == sorted([1.0] * 6 + [0.333] * 9)
+
+
+def test_a_new_visit_forgets_the_shots():
+    shots = track((0.0, [head(1, (700, 0))]), (0.1, [head(1, (700, 0), fired=0.05)]))
+    assert shots.shots
+    shots.observe((ROOM, 21), 0.2, (0, 0), [])
+    assert not shots.shots
+
+
 # 5. Only what he can see
 
 def test_a_launch_off_camera_starts_no_estimate():
@@ -294,3 +314,57 @@ def test_a_launch_off_camera_starts_no_estimate():
                  (0.2, [head(1, (900, 0), fired=0.15)]))
     assert not late.shots
     assert volley((0, -600)) == volley((0, -600), shoots=False)
+
+
+# 6. Every yield and veto, set just before the dodge decides
+
+def dodges(monkeypatch, prepare=None, **patched):
+    """The replacement actions the dodge makes for one standing hero."""
+    original, made = HeuristicPolicy._dodge_petrify, []
+
+    def wrapped(self, obs, position, movement, button, check_walk):
+        with monkeypatch.context() as patch:
+            for name, value in patched.items():
+                patch.setattr(self, name, value, raising=True)
+            if prepare:
+                obs, check_walk = prepare(obs, check_walk)
+            action = original(self, obs, position, 0, IDLE, check_walk)
+        if action != (0, IDLE):
+            made.append(action[1])
+        return 0, IDLE
+
+    with monkeypatch.context() as patch:
+        patch.setattr(HeuristicPolicy, "_dodge_petrify", wrapped)
+        volley((400, 0), steps=8)
+    return made
+
+
+def refuse(*args, **kwargs):
+    return False
+
+
+def test_the_free_hero_walks_and_dashes_here(monkeypatch):
+    made = dodges(monkeypatch)
+    assert DASH in made and IDLE in made
+
+
+@pytest.mark.parametrize("state", [
+    {"_leaving_lava": True}, {"_emergency_move": True}, {"_brimstone_escape": True}, {"_spawn_walks": []},
+    {"_hold_spawn_position": True}, {"_stall_origin": (0, 0)}, {"_sword_chain": ()}], ids=lambda state: next(iter(state)))
+def test_the_dodge_yields_to_other_passes(monkeypatch, state):
+    assert not dodges(monkeypatch, **state)
+
+
+def test_the_dodge_yields_in_lava(monkeypatch):
+    assert not dodges(monkeypatch, lambda obs, check: ({**obs, "hero": {**obs["hero"], "lava": True}}, check))
+
+
+@pytest.mark.parametrize("name", ["_walk_clears_walls", "_lava_dash_ok", "_touchdown_step_safe"])
+def test_no_dash_that_a_check_refuses(monkeypatch, name):
+    assert DASH not in dodges(monkeypatch, **{name: refuse})
+
+
+def test_no_walk_that_a_check_refuses(monkeypatch):
+    assert IDLE not in dodges(monkeypatch, _gap_veto=refuse)
+    assert IDLE not in dodges(monkeypatch, lambda obs, check: (obs, refuse))
+    assert IDLE not in dodges(monkeypatch, _touchdown_step_safe=refuse)

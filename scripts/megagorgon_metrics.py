@@ -27,6 +27,9 @@ MIN_WEIGHT = 0.3  # ignore lanes the estimate thought unlikely
 KEEP, REVERT = 0.40, 0.50  # hits per shot
 MIN_VISITS, MIN_SHOTS = 3, 150
 MAX_TOUCHDOWNS, MAX_GAP = 4, 15.0
+# Time without any attack: the old recordings give 2.2 to 7.4 s, and 31.4 s once.
+LONG_IDLE, MAX_IDLE = 15.0, 35.0
+DASH_SPENT = 0.9  # a touchdown this soon after a dash may have lacked one
 
 
 @dataclass
@@ -38,6 +41,7 @@ class Fight:
     stone: float = 0.0
     lava_entries: int = 0
     gap: float = 0.0
+    idle: float = 0.0
     launches: dict = field(default_factory=dict)
     hits: dict = field(default_factory=dict)
     touchdowns: dict = field(default_factory=dict)
@@ -61,6 +65,10 @@ class Fight:
     @property
     def dashes(self) -> list[float]:
         return self.times("RushWeapon")
+
+    @property
+    def touchdowns_after_dash(self) -> int:
+        return sum(any(0 <= when - dash <= DASH_SPENT for dash in self.dashes) for when, _ in self.touchdowns)
 
     def dash_contacts(self) -> list[dict]:
         acts, contacts = self.times("SwordWeapon", "RangedWeapon"), []
@@ -91,7 +99,7 @@ def fights(path):
         position = unit_position(hero)
         if fight is None:
             fight = Fight(Path(path).stem, room.get("depth"), row["f"])
-            shots, waiting, wet, last_wall, offsets = PetrifyShots(), 0.0, False, wall, []
+            shots, waiting, idle, wet, last_wall, offsets = PetrifyShots(), 0.0, 0.0, False, wall, []
         # A pause stops the frames, not the wall clock.
         step = min(wall - last_wall, 0.2)
         fight.seconds += step
@@ -104,7 +112,7 @@ def fights(path):
             # Wall time minus game time: the newest event is read within a row.
             offsets.append((wall - event["t"], wall))
         offsets = [pair for pair in offsets if wall - pair[1] < 3.0]
-        swings = len(fight.times("SwordWeapon"))
+        swings, attacks = len(fight.times("SwordWeapon")), len(fight.times("SwordWeapon", "RangedWeapon"))
         for event in info.get("heroFires", []):
             fight.fires.setdefault((event["t"], event["weapon"]), wall)
         for event in info.get("heroDamage", []):
@@ -132,6 +140,11 @@ def fights(path):
             waiting += step
         fight.gap = max(fight.gap, waiting)
 
+        # And time without any swing or cast, whatever the distance: dodging
+        # may keep him out of reach, which the gap above cannot see.
+        idle = 0.0 if len(fight.times("SwordWeapon", "RangedWeapon")) > attacks else idle + step
+        fight.idle = max(fight.idle, idle)
+
         before = list(shots.shots)
         shots.observe((ROOM, fight.depth), row["f"] * FRAME_SECONDS, position, obs.get("enemies"))
         if offsets and any(shot.spent and shot.weight >= MIN_WEIGHT for shot in before):
@@ -147,6 +160,9 @@ def verdict(all_fights) -> str:
            if len(fight.touchdowns) > MAX_TOUCHDOWNS or fight.gap > MAX_GAP]
     if bad:
         return f"revert: touchdown hits or swing gap over the limit in {', '.join(bad)}"
+    idle = sorted((fight.idle for fight in all_fights), reverse=True)
+    if idle and (idle[0] > MAX_IDLE or len(idle) > 1 and idle[1] > LONG_IDLE):
+        return f"revert: no attack for {', '.join(f'{seconds:.1f} s' for seconds in idle if seconds > LONG_IDLE)}"
     if len(all_fights) < MIN_VISITS or shots < MIN_SHOTS:
         return f"too early: {len(all_fights)} visits and {shots} shots, need {MIN_VISITS} and {MIN_SHOTS}"
     if rate <= KEEP:
@@ -159,11 +175,11 @@ def main():
     parser.add_argument("logs", type=Path, nargs="+", help="bridge JSONL logs")
     args = parser.parse_args()
     found = [fight for path in args.logs for fight in fights(path)]
-    print("log depth frame seconds shots hits hits/shot dashes stone_s touchdown_hits lava_entries gap_s")
+    print("log depth frame seconds shots hits hits/shot dashes stone_s touchdown_hits after_dash lava_entries gap_s idle_s")
     for fight in found:
         print(fight.log, fight.depth, fight.frame, f"{fight.seconds:.1f}", fight.shots, len(fight.hits),
               f"{len(fight.hits) / max(1, fight.shots):.2f}", len(fight.dashes), f"{fight.stone:.1f}",
-              len(fight.touchdowns), fight.lava_entries, f"{fight.gap:.1f}")
+              len(fight.touchdowns), fight.touchdowns_after_dash, fight.lava_entries, f"{fight.gap:.1f}", f"{fight.idle:.1f}")
     print("\ndashes through a predicted shot")
     tally = Counter()
     for fight in found:

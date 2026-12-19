@@ -93,6 +93,7 @@ class PetrifyShots:
         self._fired: dict = {}  # head id: (firedAgo, when read, launch was on camera)
         self._open: dict = {}  # head id: (volley, launch time) while its kind is unknown
         self._volley = 0
+        self._current: dict = {}  # head id: the volley its later spray ticks belong to
         self._hero = self._seen = None
 
     def observe(self, visit, now, hero, enemies) -> None:
@@ -148,19 +149,21 @@ class PetrifyShots:
     def _launch(self, origin, facing, ago, hero, *, spray, key=None) -> None:
         """The obs does not say which volley began. Keep both readings at half
         weight until a second tick, or its absence, tells them apart."""
+        if not spray or key not in self._current:
+            self._volley += 1
+            self._current[key] = self._volley
         if spray:
             if key in self._open:
                 self._settle(self._open.pop(key)[0], "spray")
             readings = (("spray", _SPRAY_LANES, 1.0),)
         else:
-            self._volley += 1
-            self._open[key] = self._volley, self._seen - ago
+            self._open[key] = self._current[key], self._seen - ago
             readings = (("spread", _SPREAD_LANES, 0.5), ("spray", _SPRAY_LANES, 0.5))
         for kind, lanes, chance in readings:
             for lane in lanes:
                 heading = facing + math.radians(lane)
                 shot = _Shot(0.0, origin[0] + _BARREL * math.cos(heading), origin[1] - _BARREL * math.sin(heading),
-                             heading, chance * _WEIGHT[kind], kind, self._volley)
+                             heading, chance * _WEIGHT[kind], kind, self._current[key])
                 _fly([shot], hero, hero, ago)
                 self.shots.append(shot)
 

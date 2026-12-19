@@ -196,7 +196,7 @@ _PETRIFY_DASH_LEAD = 0.3
 # A swing or cast ends the dash's invulnerability (RushWeaponInvulnerable is
 # Cancelable), so hold them until it would have ended anyway.
 _PETRIFY_DASH_HOLD = 0.24
-_PETRIFY_HOLD_DECISIONS = 3  # hard limit, should the frame clock stall
+_PETRIFY_HOLD_DECISIONS = 5  # hard limit, should the frame clock stall (0.24 s is five frames)
 _PETRIFY_WET = 0.1  # shots' worth of preference for a dash over dry ground
 # EnemyProjectiles.sjson, LightRangedWeapon: vertices at lateral ±24.
 # Pad to a 55-unit full lane for the rounded pose and projectile proxy.

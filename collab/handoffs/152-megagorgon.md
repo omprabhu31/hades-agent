@@ -8,7 +8,7 @@ Cut what the Megagorgon's petrifying shots cost in `B_MiniBoss01` without losing
 
 ## Decision
 
-Change the policy. The shots are dead-reckoned from the drawn launch, and the hero dashes through them, or walks off, just before they land. He never gives up a swing or a cast for it. In closed-loop simulation on fresh seeds, HP lost per 1,000 enemy health removed falls from 25.6 to 10.9, with landed swings unchanged. **This is a simulated result from a simulator that is poor on absolute cost. No live saving is claimed.** The first live visits decide (see "Live check").
+Change the policy. The shots are dead-reckoned from the drawn launch, and the hero dashes through them, or walks off, just before they land. He never gives up a swing or cast already chosen for it, but holds the next one for up to 0.24 s after such a dash. In closed-loop simulation on fresh seeds, HP lost per 1,000 enemy health removed falls from 25.6 to 10.9, with landed swings unchanged. **This is a simulated result from a simulator that is poor on absolute cost. No live saving is claimed.** The first live visits decide (see "Live check").
 
 ## Diagnosis (`runtime/analysis/152/diag.py`, `state.py`, `far.py`, `timing.py`)
 
@@ -208,9 +208,9 @@ Simplifications:
 | Keep | 0.40 hits per shot or less |
 | Undecided | between 0.40 and 0.50 |
 | Revert | 0.50 hits per shot or more |
-| Revert at once | more than 4 touchdown hits in a visit, or a gap over 15 s |
+| Revert at once | more than 4 touchdown hits in a visit, a gap over 15 s, or no swing or cast for over 35 s in one visit or over 15 s in two |
 
-The old recordings give 0.59 (240 of 406), longest gap 8.3 s. They would also trip the touchdown limit (5 hits in live087 ep 14), but they predate 150. Only eight of their dashes met a predicted shot: none hit, five of them with a swing or cast in the window.
+The old recordings give 0.59 (240 of 406), longest gap 8.3 s, and a longest time without any swing or cast of 3.1, 7.4, 2.4, 31.4 and 2.2 s. They would also trip the touchdown limit (5 hits in live087 ep 14), but they predate 150. Only eight of their dashes met a predicted shot: none hit, five of them with a swing or cast in the window.
 
 ## Verification
 
@@ -218,7 +218,7 @@ The old recordings give 0.59 (240 of 406), longest gap 8.3 s. They would also tr
 - `nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pyflakes scripts agent` and `git diff --check`: clean.
 - `tests/test_megagorgon_shots.py`: 37 tests, 24 of which fail on 63ee4ef, with at least one for each of findings 1 to 5. All five have a test through `policy.act`; the other volley tests for 4 drive `PetrifyShots` directly, because their result is a shot's weight.
 - `tests/test_megagorgon_metrics.py`: 3 tests of the live check.
-- Not covered by a test: yielding to spawn walks, escalation holds and sword chains, and the bank check after a short pulse (by inspection only).
+- Not covered by a test: yielding to an escalation hold, and the bank check after a short pulse. A reviewer forced the escalation hold in a replay and saw no dodge; the bank check is by inspection only.
 - Scratch scripts and outputs are in the main checkout's `runtime/analysis/152/` (`sweep.py`, `final2.txt`, `robust2.txt`, `replay_out2/`). The game was not touched.
 
 ## Open
@@ -227,3 +227,16 @@ The old recordings give 0.59 (240 of 406), longest gap 8.3 s. They would also tr
 - **Mod (not changed):** exporting which volley was fired would remove about 0.3 s of doubt at each launch, and a camera position would settle "Visible information". A player sees both, so they look allowed by rule 5. For the lead to decide.
 - Two escape presses per decision would cut stone time, but needs a controller change.
 - A lone Gorgon over lava is the longest time out of reach. That is approach code, so I left it.
+
+## Second review and lead fixes (2026-12-19)
+
+Two fresh Claude sessions reviewed 4988533 (Codex ran out of usage): one "approve", one "approve with changes", neither blocking a supervised live trial. One re-scored the alerts at the real decision times: 68.5% of 343 followed by a hit, 80% of 145 impacts warned, close to the figures above.
+
+Fixed by the lead:
+
+- A later spray tick took the newest volley number of any head, so with two Megagorgons one head's shots could be deleted with the other's. Each head now keeps its own number. This room spawns one, so no result above changes.
+- The live check measured the swing gap only with a target in reach, so it could not see a hero kept away from the fight. `megagorgon_metrics.py` now also prints the longest time without a swing or cast at any distance, with the limits above, and how many touchdown hits came within 0.9 s after a dash (12 of 14 in the old recordings, before this dodge existed, so compare shares).
+- The hold's cap is five decisions, enough for 0.24 s at one frame each.
+- Tests for each yield and veto, set just before the dodge decides.
+
+Left open, to watch live: a petrify dash can use up the dash a touchdown needs (6 recorded decisions in replay); shots a dash is already passing through still count as a threat on the next decision; walk dodges sometimes reverse direction; a spray cut to one tick counts as six shots in the live check. Of 58 petrify dashes in replay, 34 had a recorded hit inside the protected window.
