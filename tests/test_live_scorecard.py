@@ -122,6 +122,82 @@ def test_156_records_a_changed_shop_visit(tmp_path):
     assert visit.given_up == "Boon"
     assert visit.next_boss == "A_Boss01"
     assert visit.stocked
+    assert visit.caused_by_156
+    assert exits[0].new_reward == "Shop"
+
+
+def test_156_same_door_under_both_rules_is_not_counted(tmp_path):
+    # 39 Obols: 156 does not raise the shop, so a shop entry was not caused by it.
+    doors = [
+        {"reward": "Shop", "lit": True, "x": 10, "y": 0},
+        {"reward": "StackUpgrade", "lit": True, "x": 0, "y": 10},
+    ]
+    rows = [
+        obs_row(1, "A_Combat24", depth=12, combat=False, hero={"hp": 124, "maxHp": 200, "money": 39},
+                doors=doors),
+        obs_row(2, "A_PreBoss01", depth=13, combat=False, hero={"hp": 127, "maxHp": 200, "money": 39},
+                pickups=[{"id": 1, "name": "AthenaUpgrade", "ware": True}]),
+        obs_row(3, "A_Boss01", depth=14, combat=True),
+    ]
+    _, visits = shop_scan(write_log(tmp_path / "live.jsonl", rows))
+    assert visits[0].stocked
+    assert not visits[0].caused_by_156
+    assert shop_verdict(visits, "pre-boss").startswith("not enough data")
+
+
+def test_156_hidden_hud_uses_the_last_readable_frame(tmp_path):
+    doors = _door_obs(40, 220)["doors"]
+    hidden = obs_row(2, "A_Combat20", depth=12, combat=False, doors=doors)
+    hidden["d"]["obs"]["hud"] = False
+    hidden["d"]["obs"]["hero"] = {"x": 0, "y": 0}
+    rows = [
+        obs_row(1, "A_Combat20", depth=12, combat=False, hero={"hp": 40, "maxHp": 200, "money": 220},
+                doors=doors),
+        hidden,
+        obs_row(3, "A_Shop01", depth=13, combat=False, hero={"hp": 40, "maxHp": 200, "money": 220},
+                pickups=[{"id": 1, "name": "RoomRewardHealDrop", "ware": True}]),
+        obs_row(4, "A_Boss01", depth=14, combat=True),
+    ]
+    exits, visits = shop_scan(write_log(tmp_path / "live.jsonl", rows))
+    assert exits[0].score_frame == 1
+    assert exits[0].new_reward == "Shop" and exits[0].old_reward == "Boon"
+    assert visits[0].caused_by_156
+
+
+def test_156_no_readable_hud_is_undecided(tmp_path):
+    doors = _door_obs(40, 220)["doors"]
+    hidden = obs_row(1, "A_Combat20", depth=12, combat=False, doors=doors)
+    hidden["d"]["obs"]["hud"] = False
+    hidden["d"]["obs"]["hero"] = {"x": 0, "y": 0}
+    rows = [
+        hidden,
+        obs_row(2, "A_Shop01", depth=13, combat=False, hero={"hp": 40, "maxHp": 200, "money": 220},
+                pickups=[{"id": 1, "name": "RoomRewardHealDrop", "ware": True}]),
+    ]
+    exits, visits = shop_scan(write_log(tmp_path / "live.jsonl", rows))
+    assert exits[0].decided is False
+    assert visits[0].undecided
+    assert not visits[0].caused_by_156
+
+
+def test_156_shop_bonus_matches_door_score():
+    from agent.macro.rules import door_score
+    from scripts.live_scorecard import OLD_SHOP_SCORE, _shop_bonus
+
+    shop = {"reward": "Shop", "lit": True, "x": 0, "y": 0}
+    cases = [
+        (60, 200, 50, 99),    # 30% and 50 Obols
+        (61, 200, 50, 38),    # just over 30%
+        (60, 200, 49, 38),    # 49 Obols
+        (90, 200, 200, 96),   # 45% and 200 Obols
+        (91, 200, 200, 38),   # just over 45%
+        (90, 200, 199, 38),   # 199 Obols
+        (180, 200, 400, 38),  # healthy
+    ]
+    for hp, max_hp, money, expected in cases:
+        obs = {"hero": {"hp": hp, "maxHp": max_hp, "money": money}, "room": {"biome": "Tartarus"}}
+        assert door_score(shop, obs) == expected
+        assert door_score(shop, obs) == OLD_SHOP_SCORE + _shop_bonus(obs)
 
 
 def test_156_preboss_without_a_shop_is_not_a_shop_visit(tmp_path):
@@ -142,6 +218,7 @@ def test_156_too_little_data_and_revert():
         def __init__(self, gain, kind="ordinary"):
             self.kind = kind
             self.old_would_skip = True
+            self.caused_by_156 = True
             self.stocked = True
             self.hp_gain = gain
 
@@ -172,6 +249,23 @@ def test_157_counts_main_head_launches_and_hits(tmp_path):
     assert fight.main_launches == 1
     assert fight.main_hits == 1
     assert fight.raw_hp == 7
+    assert fight.variant == "HydraHeadImmortal"
+
+
+def test_157_lavamaker_fight_has_no_main_head_launches(tmp_path):
+    rows = [
+        obs_row(step, "B_Boss01", depth=24,
+                enemies=[{"id": 3, "name": "HydraHeadImmortalLavamaker", "hpFrac": 0.5}],
+                clock=step * 0.05)
+        for step in range(4)
+    ]
+    rows.append(obs_row(10, "B_PostBoss01", depth=25, combat=False))
+    (fight,) = hydra_fights(write_log(tmp_path / "live.jsonl", rows))
+    assert fight.variant == "HydraHeadImmortalLavamaker"
+    assert fight.main_launches == 0
+    lines = hydra_verdict([fight, fight, fight], [], None, None, None)
+    assert any("0 with any main-head launches" in line for line in lines)
+    assert any("need 3 and 100" in line for line in lines)
     lines = hydra_verdict([fight], [], None, None, None)
     assert any(line.startswith("verdict: not enough data") for line in lines)
 

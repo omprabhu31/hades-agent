@@ -217,6 +217,12 @@ def hud_hp(obs) -> tuple[float | None, float | None, float | None]:
     return hero.get("hp"), hero.get("maxHp"), hero.get("money")
 
 
+def hud_readable(obs) -> bool:
+    """True when the bridge is drawing HP, max HP and Obols."""
+    hp, max_hp, money = hud_hp(obs)
+    return hp is not None and bool(max_hp) and money is not None
+
+
 def camera_time(info) -> float | None:
     clock = (info.get("camera") or {}).get("time")
     return float(clock) if clock is not None else None
@@ -347,6 +353,8 @@ class DoorExit:
     new_reward: str | None
     shop_lit: bool
     next_room: str | None = None
+    decided: bool = True
+    score_frame: int | None = None
 
 
 @dataclass
@@ -367,6 +375,11 @@ class ShopVisit:
     ware_ids: set = field(default_factory=set)
     ware_names: dict = field(default_factory=dict)
     stocked: bool = False
+    caused_by_156: bool = False
+    undecided: bool = False
+    new_reward: str | None = None
+    old_reward: str | None = None
+    score_frame: int | None = None
 
     @property
     def hp_gain(self) -> float | None:
@@ -389,7 +402,7 @@ def shop_scan(path):
     pending_exit = None
     visit = None
     next_boss_for = None
-    last_hp = last_max = last_money = None
+    saw_lit_shop = False
 
     def close_visit():
         nonlocal visit
@@ -401,7 +414,7 @@ def shop_scan(path):
         if row is None:
             close_visit()
             last_door = last_room = pending_exit = None
-            last_hp = last_max = last_money = None
+            saw_lit_shop = False
             continue
         obs = row["d"].get("obs") or {}
         room = obs.get("room") or {}
@@ -414,37 +427,50 @@ def shop_scan(path):
                 pending_exit = last_door
             close_visit()
             last_door = None
+            saw_lit_shop = False
         if name:
             last_room = key
 
         doors = obs.get("doors") or []
         hp, max_hp, money = hud_hp(obs)
-        if hp is not None:
-            last_hp, last_max, last_money = hp, max_hp, money
-        # The HUD can hide while the doors stay lit. Score the last drawn
-        # health and purse, which a player still remembers.
-        view_hp = hp if hp is not None else last_hp
-        view_max = max_hp if max_hp is not None else last_max
-        view_money = money if money is not None else last_money
-        if (doors and any(d.get("lit") for d in doors) and view_hp is not None
+        # driver.take_door calls choose_door on the current observation and
+        # does not restore a hidden HUD. Interact is not written to the input
+        # log, so the take_door frame is not recorded. Score the last lit-door
+        # frame whose HUD was readable, which is the last frame on which
+        # choose_door could see HP, Obols and traits.
+        if doors and any(d.get("lit") and d.get("reward") == "Shop" for d in doors):
+            saw_lit_shop = True
+        if (doors and any(d.get("lit") for d in doors) and hud_readable(obs)
                 and (obs.get("hero") or {}).get("x") is not None):
-            scored = dict(obs)
-            scored["hero"] = {**(obs.get("hero") or {}), "hp": view_hp, "maxHp": view_max, "money": view_money}
-            old = old_choose_door(scored)
-            new = choose_door(scored)
+            old = old_choose_door(obs)
+            new = choose_door(obs)
             last_door = DoorExit(
-                Path(path).stem, row["f"], name, depth, view_hp, view_max, view_money,
+                Path(path).stem, row["f"], name, depth, hp, max_hp, money,
                 None if old is None else old.get("reward"),
                 None if new is None else new.get("reward"),
                 any(d.get("lit") and d.get("reward") == "Shop" for d in doors),
+                decided=True, score_frame=row["f"],
+            )
+        elif saw_lit_shop and last_door is None and doors and any(d.get("lit") for d in doors):
+            last_door = DoorExit(
+                Path(path).stem, row["f"], name, depth, None, None, None,
+                None, None, True, decided=False, score_frame=None,
             )
 
         if is_shop_room(name):
             if visit is None:
                 visit = ShopVisit(Path(path).stem, name, depth, row["f"], shop_kind(name))
                 if pending_exit is not None:
+                    visit.undecided = not pending_exit.decided
+                    visit.old_reward = pending_exit.old_reward
+                    visit.new_reward = pending_exit.new_reward
+                    visit.score_frame = pending_exit.score_frame
                     visit.old_would_skip = (
                         pending_exit.shop_lit and pending_exit.old_reward not in (None, "Shop"))
+                    visit.caused_by_156 = (
+                        pending_exit.decided and pending_exit.shop_lit
+                        and pending_exit.new_reward == "Shop"
+                        and pending_exit.old_reward not in (None, "Shop"))
                     if visit.old_would_skip:
                         visit.given_up = pending_exit.old_reward
             if hp is not None:
@@ -499,11 +525,11 @@ def attach_boss_results(visits, episodes):
 
 
 def shop_verdict(visits, kind) -> str:
-    chosen = [visit for visit in visits if visit.kind == kind and visit.old_would_skip and visit.stocked]
+    chosen = [visit for visit in visits if visit.kind == kind and visit.caused_by_156 and visit.stocked]
     gains = [visit.hp_gain for visit in chosen if visit.hp_gain is not None]
     if len(gains) < SHOP_MIN_VISITS:
-        return (f"not enough data: {len(gains)} {kind} shop visits where the old rule "
-                f"would have chosen another door, need {SHOP_MIN_VISITS}")
+        return (f"not enough data: {len(gains)} {kind} shop visits caused by 156, "
+                f"need {SHOP_MIN_VISITS}")
     mean = sum(gains) / len(gains)
     if mean < SHOP_MIN_GAIN:
         return f"revert: mean HP gain {mean:.1f} over {len(gains)} {kind} visits, under {SHOP_MIN_GAIN:.0f}"
@@ -674,6 +700,7 @@ class HydraFight:
     t0: float | None = None
     t1: float | None = None
     owners: set = field(default_factory=set)
+    variant: str | None = None
     phase_min: float | None = None
 
     @property
@@ -728,6 +755,7 @@ def hydra_fights(path):
         for enemy in obs.get("enemies") or ():
             if (enemy.get("name") or "").startswith("HydraHeadImmortal"):
                 fight.owners.add(enemy.get("id"))
+                fight.variant = enemy.get("name")
                 frac = enemy.get("hpFrac")
                 if frac is not None:
                     fight.phase_min = frac if fight.phase_min is None else min(fight.phase_min, frac)
@@ -769,7 +797,9 @@ def hydra_verdict(fights, presses, geometry_note, baseline_hp_per_min, baseline_
     clock_only = [press for press in hydra_presses if press.clock_only]
     led = [press for press in clock_only if press.lava_after or press.slam_roar_after]
 
-    lines.append(f"sample: {len(fights)} fights, {launches} main-head launches, {hits} main-head hits")
+    with_launches = sum(1 for fight in fights if fight.main_launches)
+    lines.append(f"sample: {len(fights)} fights, {with_launches} with any main-head launches, "
+                 f"{launches} main-head launches, {hits} main-head hits")
     if rate is None:
         lines.append("hits per launch: not computable: no main-head launches")
     else:
@@ -1042,12 +1072,20 @@ def score(logs, runs_root=None, geometry=None, baseline_hp=None, baseline_sword=
         attach_boss_results(visits, load_episodes(runs[log]))
         all_exits.extend(exits)
         all_shops.extend(visits)
-    skipped = [visit for visit in all_shops if visit.old_would_skip and visit.stocked]
+    skipped = [visit for visit in all_shops if visit.caused_by_156 and visit.stocked]
+    other = [visit for visit in all_shops if visit.stocked and not visit.caused_by_156]
+    undecided = [door for door in all_exits if door.shop_lit and not door.decided]
     changed_exits = [door for door in all_exits
-                     if door.shop_lit and door.old_reward not in (None, "Shop")]
+                     if door.decided and door.shop_lit and door.new_reward == "Shop"
+                     and door.old_reward not in (None, "Shop")]
     body = [
-        f"sample: {len(skipped)} shop visits where the old rule (base score 38) would have chosen another lit door",
-        f"exits with a lit shop where the old rule chose another door: {len(changed_exits)}",
+        "driver: take_door scores choose_door on the current observation and does not restore a hidden HUD; "
+        "interact is not in the input log, so the take_door frame is not recorded. "
+        "Each exit is scored from its last lit-door frame with a readable HUD.",
+        f"sample: {len(skipped)} shop visits caused by 156 "
+        "(new rule chooses the shop, old rule chooses another lit door, hero entered the shop)",
+        f"exits where 156 would change the door: {len(changed_exits)}",
+        f"undecided exits: {len(undecided)} (lit shop, no readable HUD while the doors were lit)",
     ]
     for kind in ("pre-boss", "ordinary"):
         group = [visit for visit in skipped if visit.kind == kind]
@@ -1056,9 +1094,17 @@ def score(logs, runs_root=None, geometry=None, baseline_hp=None, baseline_sword=
         body.append(f"{kind}: {len(group)} visits, mean HP gain {mean}")
         for visit in group:
             body.append(
-                f"  {visit.log} {visit.room} depth {visit.depth} frame {visit.frame}: "
+                f"  {visit.log} {visit.room} depth {visit.depth} frame {visit.frame} "
+                f"scored at {visit.score_frame}: "
                 f"HP {visit.hp_in} -> {visit.hp_out}, Obols spent {visit.obols_spent}, "
                 f"bought {visit.bought or '-'}, gave up {visit.given_up}, next boss {visit.next_boss}")
+    body.append(f"not caused by 156: {len(other)} stocked shop visits, outside the mean")
+    for visit in other:
+        why = "undecided HUD" if visit.undecided else (
+            f"new {visit.new_reward}, old {visit.old_reward}")
+        body.append(
+            f"  {visit.log} {visit.room} depth {visit.depth} frame {visit.frame}: "
+            f"{why}; HP {visit.hp_in} -> {visit.hp_out}, Obols spent {visit.obols_spent}")
     body.append("limit: revert the ordinary-shop part if its mean HP gain is under 25 over at least 8 such visits, "
                 "and the pre-boss part likewise")
     body.append("ordinary: " + shop_verdict(all_shops, "ordinary"))
@@ -1088,6 +1134,7 @@ def score(logs, runs_root=None, geometry=None, baseline_hp=None, baseline_sword=
         minutes = fight.seconds / 60.0 if fight.seconds else 0.0
         body.append(
             f"{fight.log} depth {fight.depth} frame {fight.frame}: "
+            f"variant {fight.variant or 'unknown'}, "
             f"{fight.main_launches} main-head launches, {fight.main_hits} hits, "
             f"{fight.raw_hp:.0f} raw HP, {fight.seconds:.1f} s, "
             f"phase min {fight.phase_min}, "
