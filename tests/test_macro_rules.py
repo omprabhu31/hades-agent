@@ -200,13 +200,49 @@ def test_door_scores_cover_reward_store_and_adjust_to_hp_and_money():
     low = {"hero": {"hp": 30, "maxHp": 100, "money": 150}}
     assert door_score(food, full) < door_score(heart, full)
     assert door_score(food, low) > door_score(heart, low)
-    # No shop buyer yet: a shop door keeps its base score whatever the purse.
-    assert door_score(shop, low) == door_score(shop, full) == DOOR_PRIORITY["Shop"]
+    # Only a hurt hero who can pay rates a shop above its base score.
+    assert door_score(shop, low) > door_score(shop, full) == DOOR_PRIORITY["Shop"]
     assert door_score(gold, full) > door_score(gold, {})
     for reward in ("Boon", "Devotion", "HermesUpgrade", "StackUpgrade", "WeaponUpgrade", "SuperGemDrop",
                    "SuperLockKeyDrop", "SuperGiftDrop", "Shop", "Story", "Hidden", "BiomeExit"):
         assert door_score({"reward": reward}, {}) > 0
     assert door_score({"reward": "TrialUpgrade"}, {}) == 0
+
+
+@pytest.mark.parametrize("hp, max_hp, money, taken", [
+    (21, 200, 486, "Shop"),     # live090, depth 18: passed the shop for Hermes
+    (49, 175, 437, "Shop"),     # live093, depth 18: the same at 28%
+    (90, 200, 200, "Shop"),     # 45% health needs 200 Obols
+    (90, 200, 199, "HermesUpgrade"),
+    (60, 200, 50, "Shop"),      # 30% health needs the price of food
+    (60, 200, 49, "HermesUpgrade"),
+    (91, 200, 486, "HermesUpgrade"),    # above 45% the boon still wins
+    (200, 200, 900, "HermesUpgrade"),
+    (21, 200, None, "HermesUpgrade"),   # no purse on the HUD, no promise
+])
+def test_a_hurt_hero_with_obols_takes_the_shop_door(hp, max_hp, money, taken):
+    obs = {"hero": {"x": 0, "y": 0, "hp": hp, "maxHp": max_hp, "money": money, "lastStands": 2},
+           "room": {"biome": "Asphodel"},
+           "doors": [{"id": 1, "x": 100, "y": 0, "lit": True, "reward": "HermesUpgrade"},
+                     {"id": 2, "x": 500, "y": 0, "lit": True, "reward": "Shop"}]}
+    assert choose_door(obs)["reward"] == taken
+
+
+@pytest.mark.parametrize("other, biome, stands, taken", [
+    ("Story", "Tartarus", 2, "Story"),        # Sisyphus heals 40% for free
+    ("Story", "Asphodel", 2, "Shop"),         # Eurydice does not heal
+    ("Story", "Elysium", 2, "Story"),
+    ("WeaponUpgrade", "Tartarus", 2, "WeaponUpgrade"),  # a first hammer
+    ("RoomRewardMaxHealthDrop", "Tartarus", 2, "Shop"),
+    ("RoomRewardMaxHealthDrop", "Tartarus", 0, "RoomRewardMaxHealthDrop"),
+])
+def test_what_a_badly_hurt_hero_still_takes_over_the_shop(other, biome, stands, taken):
+    obs = {"hero": {"x": 0, "y": 0, "hp": 42, "maxHp": 175, "money": 247, "lastStands": stands, "traits": []},
+           "room": {"biome": biome},
+           "doors": [{"id": 1, "x": 500, "y": 0, "lit": True, "reward": other},
+                     {"id": 2, "x": 100, "y": 0, "lit": True, "reward": "Shop"}]}
+    assert choose_door(obs)["reward"] == taken
+
 
 
 POT = {"id": 1, "name": "BreakableAsphodel", "x": 100, "y": 35}
