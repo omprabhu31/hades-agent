@@ -19,6 +19,7 @@ from agent.env.observations import (
     hazard_class, nearest_units, recent_beam_fire, unit_position, visible_hud,
 )
 
+from agent.policy import alecto_saws
 from agent.policy.elysium_splitter import SplitterThreat
 
 # Within each region, equal ranks fall back to distance. A Wringer outside
@@ -437,6 +438,18 @@ _ALECTO_SAW_HOLD = 0.25
 # Distance from ORBIT over which the walk bends fully outwards (or half
 # inwards). 120 rather than BAND: fewer flips in the closed-loop replay.
 _ALECTO_SAW_BEND = 120.0
+# With the room map, a cloud of guesses (agent/policy/alecto_saws.py, handoff
+# 154) replaces the fixed window: each choice is charged the saw hits the
+# cloud expects within LOOK seconds. The cloud ranks risk and is
+# over-confident, so these are tuned scores, not probabilities. The combat
+# chooser's action stands while it is below CALM, or while nothing clear
+# beats it by more than SWING (a swing in reach) or GAIN (anything else).
+_ALECTO_SAW_LOOK = 0.6
+_ALECTO_SAW_CALM = 0.15
+_ALECTO_SAW_SWING = 0.5
+_ALECTO_SAW_GAIN = 0.15
+_ALECTO_SAW_TURN = 0.05  # cost of a full turn away from the previous heading
+_ALECTO_SAW_STRAY = 0.1  # cost per 100 units beyond RELEASE from her
 # Tisiphone (Harpy3). One drawn pose, Fury3BeamCharge, starts two attacks
 # (WeaponData.lua): the whip chain (HarpyWhipCombo1, 0.65 s charge, then
 # combo2 with a 0.1 s charge and the 450-radius combo3 burst) and the ring
@@ -1712,6 +1725,7 @@ class HeuristicPolicy:
         # Enraged lunge beam fans, one per lunge, each kept until its own end:
         # (pose start, lanes, earliest release, end), game time.
         self._alecto_fans: list[tuple[float, tuple[_RangedZone, ...], float, float]] = []
+        self._alecto_saws = alecto_saws.SawCloud()  # where thrown saws may be (154)
         self._alecto_saw_start: float | None = None  # game time the saw pose was first drawn
         self._alecto_saw_side = 0  # orbit direction round her while a saw may be alive
         self._alecto_saw_engaged = False  # took over inside the ring; holds until RELEASE
@@ -3077,6 +3091,8 @@ class HeuristicPolicy:
             self._alecto_rage_spokes = None
             self._reset_alecto_saw()
         now = self._game_now
+        _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+        self._alecto_saws.observe(room, now, obs, boss, grid, aligned, mirror)
         windup = (boss or {}).get("windup") or {}
         pose = windup.get("name")
         age = windup.get("ago") or 0.0
@@ -7096,6 +7112,71 @@ class HeuristicPolicy:
         if self._walk_cue is not None and self._walk_cue[0] == "alecto saw":
             self._walk_cue = None
 
+    def _alecto_step_clear(self, obs, position, choice, reach, fuses) -> bool:
+        """A straight step clears the walls, pits, traps, fuses and lava."""
+        dx, dy = combat_direction(choice - 1)
+        end = position[0] + dx * reach, position[1] + dy * reach
+        view = self._lava_view
+        return (self._walk_clears_walls(obs, position, choice, reach)
+                and self._dash_clears_pits(obs, position, choice, reach=reach)
+                and planner.RoomGrid.zones_clear(position, end, walkgraph.trap_zones(obs), escape=True, tight=True)
+                and _beam_step_clear(position, end, [], fuses)
+                and (view is None or not view.intervals(position, end)))
+
+    def _alecto_saw_steer(self, action, obs, position, origin, swing, fuses):
+        """Keep the combat chooser's action unless a clear walk expects
+        clearly fewer saw hits (SawCloud.landing over LOOK seconds).
+
+        Nothing in flight, or little expected: the action stands, so the hero
+        swings and closes in freely. Otherwise he walks the clear heading with
+        the lowest expected hits, with small costs for turning about and for
+        straying from her. Walks use IDLE, since a cast roots him."""
+        saws = self._alecto_saws
+        if not saws.alive:
+            return action
+        move, button, aim = action
+        rooted = swing or button == CAST or not move
+
+        def walk(choice, seconds=_ALECTO_SAW_LOOK):
+            dx, dy = combat_direction(choice - 1)
+            reach = _HERO_SPEED * seconds
+            return ((seconds, (position[0] + dx * reach, position[1] + dy * reach)),), 0.0
+
+        own = ((), 0.0) if rooted else walk(move)
+        stand = saws.landing([own], _ALECTO_SAW_LOOK)[0]
+        if stand < _ALECTO_SAW_CALM:
+            return action
+        room = obs.get("room") or {}
+        if self._walk_cue is not None and self._walk_cue[0] == "ranged":
+            terrain_unknown = self._ranged_terrain_unknown
+        else:
+            self._note_stall(("alecto saw", room.get("name"), room.get("depth")), position)
+            terrain_unknown = False
+        excluded = set(self._stall_headings) | (
+            self._failed_moves if terrain_unknown else self._failed_moves - self._unknown_terrain_failures)
+        guard = max(_RANGED_WALK_STRIDE, _HERO_SPEED * self._decision_seconds) + COMBAT_GUARD_STEP - _RANGED_WALK_STRIDE
+        check, previous = self._ranged_walk_check, self._previous_move
+        steps = [choice for choice in range(1, AIM_SECTORS + 1)
+                 if choice not in excluded and (check is None or check(choice))
+                 and self._alecto_step_clear(obs, position, choice, guard, fuses)]
+        if not steps:
+            return action
+        costs = []
+        for choice, hits in zip(steps, saws.landing([walk(choice) for choice in steps], _ALECTO_SAW_LOOK)):
+            turn = abs(choice - previous) if previous else 0
+            turn = min(turn, AIM_SECTORS - turn) / (AIM_SECTORS / 2)
+            dx, dy = combat_direction(choice - 1)
+            far = math.dist(origin, (position[0] + dx * guard, position[1] + dy * guard)) - _ALECTO_SAW_RELEASE
+            costs.append((hits + _ALECTO_SAW_TURN * turn + _ALECTO_SAW_STRAY * max(0.0, far) / 100, choice))
+        cost, choice = min(costs)
+        if choice == move and not rooted or stand - cost < (_ALECTO_SAW_SWING if swing else _ALECTO_SAW_GAIN):
+            return action
+        self.reflex_movement = self._ranged_walk = True
+        self._spawn_walks = None
+        self._island_repositioning = False
+        self._following_approach = self.approach_pulse = False
+        return choice, IDLE, aim
+
     def _alecto_saw_walk(self, action, obs, position, targets, fuses, *, takeover=False):
         """Keep walking round Alecto while a thrown saw may be alive.
 
@@ -7124,9 +7205,11 @@ class HeuristicPolicy:
         keep priority. Uses her drawn pose, its age, her position and the
         hero's own movement history."""
         start = self._alecto_saw_start
+        saws = self._alecto_saws
         if start is None or self._game_now - start > _ALECTO_SAW_WINDOW:
             self._reset_alecto_saw()
-            return action
+            if not saws.alive:
+                return action
         if position is None or self._game_now < self._alecto_rage_until or self._alecto_close_escape:
             return action
         boss = next((row[3] for row in targets if row[3].get("name") == "Harpy2"), None)
@@ -7160,6 +7243,10 @@ class HeuristicPolicy:
 
         planted = not move and button != DASH
         swing = button in (ATTACK, SPECIAL) and distance < self.config.attack_range
+        if saws.ready:
+            if button == DASH or not (takeover or planted or swing):
+                return action  # a moving dodge of something drawn keeps priority
+            return self._alecto_saw_steer(action, obs, position, origin, swing, fuses)
         approach = (takeover and move and button in (IDLE, CAST) and not self.reflex_movement
                     and distance < _ALECTO_SAW_ORBIT + _ALECTO_SAW_BAND and radial(move) < -1e-6)
         # The planner sets reflex_movement to protect its own route from
@@ -7189,20 +7276,13 @@ class HeuristicPolicy:
         # Desired radial bend: outwards inside the ring, inwards outside it.
         bend = min(1.0, max(-0.5, (_ALECTO_SAW_ORBIT - distance) / _ALECTO_SAW_BEND))
         check = self._ranged_walk_check
-        zones = walkgraph.trap_zones(obs)
-        view = self._lava_view
         previous = self._previous_move
         reverse = (previous - 1 + AIM_SECTORS // 2) % AIM_SECTORS + 1 if previous else 0
 
         def clear(choice, *, guard_ranged):
             if choice in excluded or choice in self._stall_headings:
                 return False
-            end = endpoint(choice, guard)
-            return (self._walk_clears_walls(obs, position, choice, guard)
-                    and self._dash_clears_pits(obs, position, choice, reach=guard)
-                    and planner.RoomGrid.zones_clear(position, end, zones, escape=True, tight=True)
-                    and _beam_step_clear(position, end, [], fuses)
-                    and (view is None or not view.intervals(position, end))
+            return (self._alecto_step_clear(obs, position, choice, guard, fuses)
                     and (not guard_ranged or check is None or check(choice)))
 
         def heading(side, *, guard_ranged=True):

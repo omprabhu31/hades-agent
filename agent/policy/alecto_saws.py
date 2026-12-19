@@ -1,0 +1,248 @@
+"""Where Alecto's thrown saws may be, as a cloud of guesses (handoff 154).
+
+The bridge cannot list live projectiles. Her throw is drawn: the
+AlectoWhipShotCharge pose, then `firedAgo` restarting, with her position and
+facing. From there each guess flies HarpyWhipShot's course
+(EnemyProjectiles.sjson): 400 units/s, turning towards the hero's visible
+position at about 35 degrees a second for 12 s, and turning back at the arena
+walls. A visible loss of HP of a saw's size favours guesses near the hero, and
+standing unhurt rules out guesses on top of him.
+
+This ranks risk; it does not locate a saw. On eight fights kept out of the fit
+the safest half of the decisions in the 6 s after a throw held 1.6% of hits
+0.3 s ahead against 7.3% overall, but a contact rated 0.7 came true about one
+time in five (runtime/analysis/154). Callers compare risks, not distances.
+"""
+import math
+
+import numpy as np
+
+from agent.env.observations import unit_position, visible_hud
+from agent.macro import planner
+
+ROOM = "A_Boss02"
+BOSS = "Harpy2"
+POSE = "AlectoWhipShotCharge"
+_SPEED = 400.0
+_LIFE = 12.0
+_RADIUS = {False: 125.0, True: 175.0}  # HarpyWhipShot, HarpyWhipShotRage
+_SCALE = 1.3, 0.7
+_FAST_CHARGE = 0.8  # normal throws leave 0.94 to 1.14 s after the pose, enraged ones 0.61 to 0.66 s
+# Fitted on live071-074 only.
+_GUESSES = 48
+_TURN, _TURN_SPREAD = math.radians(35), math.radians(7)
+_AIM_SPREAD, _DELAY_SPREAD = math.radians(4), 0.04
+_WOBBLE, _DRIFT = 0.25, 70.0  # heading (rad) and position (units) noise per root second
+# The game shows a saw only inside the view (half extents from the Fury camera
+# zoom, docs/knowledge/camera_view.md). A guess outside it drifts this much
+# faster: an unseen saw is known less well, never tracked as if it were seen.
+_VIEW = 910.0, 450.0
+_UNSEEN = 1.6
+_TICK = 1 / 30
+_DETONATE = 0.2  # seconds between two hits of one saw
+_HIT = (5, 8), (12, 15)  # HP lost to one saw hit or two
+_BLAMELESS, _UNHURT = 0.15, 0.6
+_DASH_SPEED = 650.0  # moving faster than any walk, so hits may pass him
+IMMUNE = 0.2  # no recorded saw hit within 0.2 s of a dash
+
+
+def arena(grid):
+    """Outward half-planes of the walls a saw turns back at: the four arena
+    edges and the two pillars. In a clip of live073 a saw flew over a smaller
+    fence prop, so the props are left out."""
+    rows = []
+    for item in grid.geometry["blocking_polygons"]:
+        if not any(kind in item.get("kind", "") for kind in ("Tile64Iso", "TartarusPillarBase04")):
+            continue
+        points = item["vertices"]
+        middle = np.mean(points, axis=0)
+        sides = []
+        for (ax, ay), (bx, by) in zip(points, [*points[1:], points[0]]):
+            normal = np.array((by - ay, ax - bx), dtype=float)
+            length = np.linalg.norm(normal)
+            if length < 1e-6:
+                continue
+            normal /= length
+            if normal @ (middle - (ax, ay)) > 0:
+                normal = -normal
+            sides.append((*normal, normal @ (ax, ay)))
+        rows.append(sides)
+    if not rows:
+        return None
+    most = max(map(len, rows))
+    return np.array([[*sides, *[sides[0]] * (most - len(sides))] for sides in rows])
+
+
+class SawCloud:
+    """Guesses for every saw thrown in one room visit, from visible state."""
+
+    def __init__(self) -> None:
+        self._visit = self._walls = self._walls_grid = None
+        self._clear()
+
+    def _clear(self) -> None:
+        # x, y, heading, turn rate, enraged, weight; `born` names the throw
+        self._rows = np.zeros((0, 6))
+        self._born = np.zeros(0)
+        self._random = np.random.default_rng(0)  # repeatable decisions
+        self._hero = self._seen = self._hp = self._pose = self._mirror = None
+        self._fired = self._dashed = -math.inf
+
+    @property
+    def ready(self) -> bool:
+        """The map is aligned and this decision's hero position is known."""
+        return self._hero is not None
+
+    @property
+    def alive(self) -> bool:
+        return len(self._rows) > 0
+
+    def observe(self, visit, now, obs, boss, grid, aligned, mirror) -> None:
+        """Advance to `now` with the hero's visible path and note a new throw."""
+        if visit != self._visit:
+            self._visit = visit
+            self._clear()
+        position = unit_position(obs.get("hero"))
+        if not aligned or grid is None or position is None:
+            self._clear()
+            return
+        if grid is not self._walls_grid:
+            self._walls_grid, self._walls = grid, arena(grid)
+        if self._walls is None:
+            return
+        if self._seen is not None and (mirror != self._mirror or not 0 <= now - self._seen <= 1):
+            self._clear()
+        self._mirror = mirror
+        hero = np.array(planner.transform(position, mirror))
+        hp = visible_hud(obs).get("hp")
+        seconds = 0.0 if self._seen is None else now - self._seen
+        if seconds > 0:
+            if math.dist(hero, self._hero) > _DASH_SPEED * seconds:
+                self._dashed = now
+            if self.alive:
+                self._fly(seconds, hero)
+                self._weigh(now, seconds, hero, hp)
+        self._hero, self._seen, self._hp = hero, now, hp
+        self._throw(now, boss, hero)
+
+    def _throw(self, now, boss, hero) -> None:
+        origin = unit_position(boss) if boss is not None else None
+        if origin is None or boss.get("angle") is None:
+            return
+        windup = boss.get("windup") or {}
+        if windup.get("name") == POSE:
+            self._pose = now - (windup.get("ago") or 0.0), now
+        ago = boss.get("firedAgo")
+        if ago is None or self._pose is None:
+            return
+        fired = now - ago
+        if not (ago <= 0.3 and now - self._pose[1] < 0.35 and fired > self._pose[0] + 0.3
+                and fired - self._fired > 0.3):
+            return
+        enraged = fired - self._pose[0] < _FAST_CHARGE
+        self._pose, self._fired = None, fired
+        facing = math.radians(boss["angle"])
+        if self._mirror is not None:
+            facing = math.pi - facing
+        normal = self._random.normal
+        heading = facing + normal(0, _AIM_SPREAD, _GUESSES)
+        flown = _SPEED * np.maximum(0, ago + normal(0, _DELAY_SPREAD, _GUESSES))
+        x, y = planner.transform(origin, self._mirror)
+        rows = np.column_stack((
+            x + flown * np.cos(heading), y - flown * np.sin(heading), heading,
+            normal(_TURN, _TURN_SPREAD, _GUESSES), np.full(_GUESSES, enraged), np.full(_GUESSES, 1 / _GUESSES)))
+        self._rows = np.vstack((self._rows, rows))
+        self._born = np.append(self._born, np.full(_GUESSES, fired))
+
+    def _step(self, rows, hero_x, hero_y, seconds) -> None:
+        """One tick of homing flight; a guess entering a wall turns back."""
+        turn = np.arctan2(rows[:, 1] - hero_y, hero_x - rows[:, 0]) - rows[:, 2]
+        turn = (turn + math.pi) % math.tau - math.pi
+        limit = rows[:, 3] * seconds
+        heading = rows[:, 2] + np.clip(turn, -limit, limit)
+        dx, dy = np.cos(heading) * _SPEED * seconds, -np.sin(heading) * _SPEED * seconds
+        x, y = rows[:, 0] + dx, rows[:, 1] + dy
+        walls = self._walls
+        depth = x[:, None, None] * walls[..., 0] + y[:, None, None] * walls[..., 1] - walls[..., 2]
+        inside, polygon = np.nonzero(depth.max(axis=2) < 0)
+        if len(inside):
+            side = walls[polygon, depth[inside, polygon].argmax(axis=1)]
+            entering = dx[inside] * side[:, 0] + dy[inside] * side[:, 1] < 0
+            back = np.unique(inside[entering])
+            x[back], y[back] = rows[back, 0] - dx[back], rows[back, 1] - dy[back]
+            heading[back] += math.pi
+        rows[:, 0], rows[:, 1], rows[:, 2] = x, y, heading
+
+    def _fly(self, seconds, hero) -> None:
+        steps = max(1, round(seconds / _TICK))
+        tick = seconds / steps
+        for index in range(steps):
+            at = self._hero + (index + 1) / steps * (hero - self._hero)
+            self._step(self._rows, at[0], at[1], tick)
+        rows = self._rows
+        unseen = (np.abs(rows[:, 0] - hero[0]) > _VIEW[0]) | (np.abs(rows[:, 1] - hero[1]) > _VIEW[1])
+        spread = math.sqrt(seconds) * np.where(unseen, _UNSEEN, 1.0)
+        normal = self._random.normal
+        rows[:, 0] += normal(0, _DRIFT, len(rows)) * spread
+        rows[:, 1] += normal(0, _DRIFT, len(rows)) * spread
+        rows[:, 2] += normal(0, _WOBBLE, len(rows)) * spread
+
+    @staticmethod
+    def _gap(rows, hero_x, hero_y):
+        """Distance to the hero in hit radii: 1 is the edge of the ellipse."""
+        radius = np.where(rows[:, 4] > 0, _RADIUS[True], _RADIUS[False])
+        return np.hypot((rows[:, 0] - hero_x) / (radius * _SCALE[0]), (rows[:, 1] - hero_y) / (radius * _SCALE[1]))
+
+    def _weigh(self, now, seconds, hero, hp) -> None:
+        alive = now - self._born < _LIFE
+        self._rows, self._born = self._rows[alive], self._born[alive]
+        if not self.alive or hp is None or self._hp is None:
+            return
+        rows, lost = self._rows, self._hp - hp
+        gap = self._gap(rows, *hero)
+        throws = [np.flatnonzero(self._born == born) for born in np.unique(self._born)]
+        if any(low <= lost <= high for low, high in _HIT):
+            near = gap <= 1.15
+            share = [rows[throw, 5] @ near[throw] for throw in throws]
+            anyone = 1 - math.prod(1 - min(1.0, part) for part in share)
+            for throw, part in zip(throws, share):
+                blame = (part + 0.02) / (anyone + 0.04)
+                rows[throw, 5] *= np.where(near[throw], 1.0, 1 - blame * (1 - _BLAMELESS))
+        elif now - self._dashed > 0.3:
+            rows[:, 5] *= np.where(gap <= 0.8, _UNHURT ** (seconds / _DETONATE), 1.0)
+        for throw in throws:
+            weights = rows[throw, 5] / rows[throw, 5].sum()
+            rows[throw, 5] = weights
+            if 1 / (weights @ weights) < 0.4 * len(throw):
+                kept = rows[self._random.choice(throw, len(throw), p=weights)]
+                kept[:, :2] += self._random.normal(0, 15.0, (len(throw), 2))
+                kept[:, 5] = 1 / len(throw)
+                rows[throw] = kept
+
+    def landing(self, plans, horizon) -> list[float]:
+        """Expected saw hits within `horizon` seconds for each plan.
+
+        A plan is (ends, immune): `ends` lists (seconds, point) legs the hero
+        walks from where he is, then he stands; hits before `immune` pass."""
+        if not self.alive:
+            return [0.0] * len(plans)
+        count, size = len(plans), len(self._rows)
+        rows = np.tile(self._rows, (count, 1))
+        total = np.zeros(count)
+        paths = []
+        for ends, _ in plans:
+            times, points = [0.0], [self._hero]
+            for seconds, point in ends:
+                times.append(times[-1] + seconds)
+                points.append(np.array(planner.transform(point, self._mirror)))
+            paths.append((times, np.array(points)))
+        steps = round(horizon / _TICK)
+        for index in range(1, steps + 1):
+            now = index * _TICK
+            at = np.array([[np.interp(now, times, points[:, axis]) for axis in (0, 1)] for times, points in paths])
+            hero = np.repeat(at, size, axis=0)
+            self._step(rows, hero[:, 0], hero[:, 1], _TICK)
+            touching = (self._gap(rows, hero[:, 0], hero[:, 1]) <= 1) * rows[:, 5]
+            open_ = np.array([now > immune for _, immune in plans])
+            total += touching.reshape(count, size).sum(axis=1) * open_ * _TICK / _DETONATE
+        return total.tolist()
