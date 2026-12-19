@@ -664,8 +664,9 @@ class HeuristicConfig:
     # Reflex dashes (wind-up dodges, the close-range fallback) wait this many
     # decisions (0.1 s of game time each, 0.12 s measured) after a dash; lava
     # and lit fuse escapes do not.
-    # RushWeapon has one charge and recharges in 0.74 s (ClipRegenInterval,
-    # PlayerWeapons.sjson; no Greater Reflex bought), so a press sooner is
+    # RushWeapon's clip refills 0.74 s after its first dash (PlayerWeapons.sjson).
+    # The save has had two charges since Greater Reflex was bought on
+    # 2026-11-27, but the policy plans with one: a press with none left is
     # dropped while its cue counts as answered. Eight decisions is at least
     # 0.8 s of game time (review: seven is exactly 0.70 s at the 0.1 s floor).
     # The encoder's dash recency feature spans the same window.
@@ -739,6 +740,13 @@ _HYDRA_LUNGE_POSE = "EnemyHydraLungePreAttack"
 _HYDRA_DART_BARREL = 150.0
 _HYDRA_DART_CONTACT = 45.0  # replays 33 of the 40 recorded hits, most to the frame
 _HYDRA_DART_DASH = 0.3  # dash across a dart this long before it arrives
+# dash_cooldown_steps counts decisions, but a routed walk beside the lava makes
+# one last 0.2 to 0.3 s: before six main-head dart hits the dash read as spent
+# 0.76 to 1.37 s after it fired (handoff 157). The clip refills after 0.74 s;
+# the rest covers most of the delay from decision to fire (95% under 0.06 s, at
+# most 0.24 s) and the frame clock's error (99% under 0.05 s). With the second
+# charge of Greater Reflex, a press that is still early usually fires anyway.
+_HYDRA_DASH_RECHARGE = 0.85  # game seconds
 _HYDRA_HUG = 55.0
 _HYDRA_HUG_RANGE = 350.0
 _HYDRA_HUG_WALKS = 8  # decisions; 350 units take seven
@@ -1692,6 +1700,7 @@ class HeuristicPolicy:
         self._petrify_shots = petrify_shots.PetrifyShots()
         self._petrify_hold = -math.inf, 0  # game time the hold ends, decisions left
         self._dash_wait = 0
+        self._dash_at: float | None = None  # game time of the decision that set _dash_wait
         self._previous_move = 0
         self._walk_cue: tuple | None = None
         self._bolt_origins: dict = {}
@@ -2379,6 +2388,9 @@ class HeuristicPolicy:
             self._spawn_heading = self._previous_move
             self._spawn_heading_until = self._game_now + _SPAWN_REVERSE_SECONDS
         self._observe_frame(raw_obs)
+        if (room == "B_Boss01" and self._dash_at is not None
+                and self._game_now - self._dash_at >= _HYDRA_DASH_RECHARGE - 1e-6):
+            self._dash_wait = 0
         position = unit_position(hero)
         if self._magma_room != self._frame_room:
             self._magma_room = self._frame_room
@@ -2615,6 +2627,7 @@ class HeuristicPolicy:
         self._attack_cooldown = max(0, self._attack_cooldown - 1)
         if button == DASH:
             self._dash_wait = self.config.dash_cooldown_steps
+            self._dash_at = self._game_now
             self._reset_skirt()  # a dash bypasses the trap filter and moves him far: start afresh (review 028)
             self._exit.clear()
         self._dash_wait = max(0, self._dash_wait - 1)
@@ -2923,6 +2936,7 @@ class HeuristicPolicy:
             self._special_hold = 0
         if button == DASH and self._previous_button != DASH:
             self._dash_wait = self.config.dash_cooldown_steps - 1
+            self._dash_at = self._game_now
             self._reset_skirt()  # like a dash of its own (review 028)
             self._exit.clear()
         self._previous_button = int(button)

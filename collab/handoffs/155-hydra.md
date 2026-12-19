@@ -414,7 +414,11 @@ Caveats:
 
 So this is an association, not a measured saving. Before the dodge existed, the alarms preceded a hit within 0.35 s about three times as often as the base rate (48% against 15%).
 
+**Correction (157 review, 2026-12-19).** The replays in this part ran without the room's lava map. With it, the two undashed rows for the eight fights shrink from 5 and 6 alarms to 3 and 3 (0% and 33% hit within 0.35 s), so they support nothing on their own. Dashed alarms go from 79 here (82 in the review's count) to 83, still with 0, 0 and 3 hits. The older fights now give 44% of 34 undashed alarms hit within 0.35 s. The conclusion to keep the dash stands.
+
 ### Post hoc policy candidates, replayed through the whole policy
+
+**Correction (157 review).** With the lava map, the present policy covers 1 of 13 and 3 of 28 main hits (not 2 and 5), and the ray estimator 3 and 4 (not 4 and 6); live082b/083b are unchanged at 18 and 8 of 54. Rejecting the ray estimator stands, mainly on the older fights.
 
 Alarm events are dart dashes the policy returned, at least 0.6 s apart. "Covered" means a returned dash 0.1 to 0.7 s before the hit. Replay fixes the hero's path, so neither row shows a saving.
 
