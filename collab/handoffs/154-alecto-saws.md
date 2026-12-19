@@ -119,7 +119,7 @@ On the tuning fights, dropping the orbit without steering left saw HP unchanged 
 - `HADES_TEST_RUNTIME=... nice -n 19 python -m pytest -q tests`: 2,163 passed, 23 skipped. `python -m pyflakes scripts agent` and `git diff --check`: clean.
 - `tests/test_alecto_saws.py` (11 tests) against origin/main's `heuristic.py`: 5 fail. Two fail on behaviour through `policy.act` (it does not swing while the saw flies away; it stands and swings into a returning one) and one on the saw walk keeping a rooting cast. The other two fail only because main has no cloud to inspect.
 - Open-loop replay (`tests/offline_alecto_fan_replay.py`, live084-089): 0 changes in 3,642 Megaera decisions, 4,786 Tisiphone decisions and 35,336 decisions over 257 other room visits. In A_Boss02, 754 of 6,569 change (757 with stall inference on), attack presses go from 358 to 373, and decisions exposed to beam fans stay at 30 (31).
-- Branch is from `93513b6`. `git merge-tree` with origin/main `8c1e8b2` reports no conflict; the merged tree was not tested.
+- Branch is from `93513b6`. Merging origin/main `8c1e8b2` conflicts on one import line in `heuristic.py`; keep both imports. With both kept, the merged tree passes: 2,243 tests, 23 skipped, pyflakes clean. The simulation was not repeated on it.
 - `policy.act` on live084's fight: median 0.34 ms against 0.22, 99th percentile about 10 ms against 2.
 
 ### First live fights
