@@ -454,7 +454,7 @@ It needs review and the full test suite first. Only fights with a Dartmaker can 
 
 ### 155b checks
 
-- `HADES_TEST_RUNTIME=$HOME/projects/hades-agent/runtime nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pytest -q tests`: 2,152 passed, 23 skipped. This is the committed tree, with policy and tests as on `fix/155-hydra`.
+- `HADES_TEST_RUNTIME=$HOME/projects/hades-agent/runtime nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pytest -q tests`: 2,225 passed, 23 skipped, after merging `origin/main` at d30b0c8 (152 and 156). Code and tests are identical to `origin/main`; this branch adds only this file.
 - `nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pyflakes scripts agent`: clean.
-- With `dartmaker-proposal.patch` applied, only `tests/test_hydra.py` was run: 26 passed. Both patches apply to this branch.
+- With `dartmaker-proposal.patch` applied, only `tests/test_hydra.py` was run, before the merge: 26 passed. Both patches still apply after it.
 - No game session was run.
