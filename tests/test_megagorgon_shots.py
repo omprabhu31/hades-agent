@@ -247,6 +247,20 @@ def test_an_idle_head_does_not_settle_another_heads_volley():
     assert weights(shots) == UNKNOWN
 
 
+def test_an_idle_second_head_does_not_change_the_dodge():
+    def actions(*others):
+        policy = HeuristicPolicy(infer_stalls=False)
+        taken = []
+        for step in range(8):
+            obs = scene((0, 0), gorgon=(300, 0), fired=round(0.05 + 0.1 * step, 2), frames=2)
+            obs["enemies"] += [{**head(9, where), "los": False} for where in others]
+            taken.append(tuple(int(value) for value in policy.act(obs)[:2]))
+        return taken
+
+    assert DASH in [button for _, button in actions()]
+    assert actions((-1000, 0)) == actions()
+
+
 def test_a_second_tick_settles_only_its_own_volley():
     near, far = (700, 0), (-700, 0)
     shots = track((0.0, [head(1, near), head(2, far)]),
