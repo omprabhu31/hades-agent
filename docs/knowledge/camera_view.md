@@ -222,3 +222,15 @@ compare against the recorded applied inputs or simulate any room outcome.
 | Combat | 77,836 | 255,556 | 26,228 | 14,689 | 0.337 | 0 | 2,960 |
 | Boss / mini-boss / Fury | 36,736 | 103,872 | 0 | 0 | 0 | 0 | 0 |
 | Other | 4,803 | 9,253 | 0 | 0 | 0 | 0 | 0 |
+
+## Alecto's saw pose
+
+The policy uses the lightning inset to decide whether Alecto's
+`AlectoWhipShotCharge` pose is in view. Her centre must be within 910 world
+units horizontally and 450 vertically of Zagreus. Camera clamps at the arena
+edges can shift the rendered view relative to this hero-centred rectangle.
+
+The six-second saw window starts at the first in-view decision for a sighting.
+A single glimpse of the animation does not establish its elapsed time. The
+window keeps running on game time if the pose or Alecto goes out of view.
+A pose seen again after a gap counts as a new sighting.
