@@ -6,6 +6,7 @@ from agent.env.actions import ATTACK, DASH
 from agent.env.navigation import LavaView, combat_direction
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
+from agent.policy.heuristic import _HYDRA_AIMED, _HydraDart
 
 
 def fight(*side_heads):
@@ -386,3 +387,70 @@ def test_dashes_darts_when_a_puddle_keeps_him_off_the_head(monkeypatch):
         obs = fight() | {"hero": {"x": 0, "y": 70, "angle": 90, "hp": 100}, "elapsed_frames": 2, "enemies": [head]}
         buttons.append(int(policy.act(obs | (pool if index == 0 else {}))[1]))
     assert DASH in buttons and buttons.count(ATTACK) >= 2
+
+
+def slow_walk_darts(policy, seconds, *, room="B_Boss01", button=None):
+    """A dash for one dart, then another dart due `seconds` later, with the
+    0.25 s decisions of a routed walk between them. Returns the last action."""
+    far = MAIN | {"y": -900}
+
+    def decide(frames):
+        obs = fight() | {"hero": {"x": 0, "y": 0, "angle": 90, "hp": 100}, "elapsed_frames": frames}
+        obs["room"]["name"] = room
+        obs["enemies"] = [{"los": True, "boss": True, "hpFrac": 0.9, "angle": 270} | far]
+        return tuple(map(int, policy.act(obs)))
+
+    def incoming():
+        policy._hydra_darts[:] = [_HydraDart(0, -120, -math.pi / 2, policy._game_now, _HYDRA_AIMED)]
+
+    decide(2)
+    if button is None:
+        incoming()
+        assert decide(0)[1] == DASH
+    else:
+        policy.note_applied_button(button)
+    for _ in range(round(seconds / 0.25) - 1):
+        policy._hydra_darts.clear()
+        assert decide(5)[1] != DASH
+    policy._hydra_darts.clear()
+    incoming()
+    policy._hydra_darts[0].y -= 137.5  # flown during the next decision
+    return decide(5)
+
+
+def test_the_dash_recharges_by_the_clock_and_not_by_slow_decisions():
+    assert slow_walk_darts(HeuristicPolicy(), 1.0)[1] == DASH  # four decisions after the last
+
+
+def test_the_dash_is_not_pressed_before_it_has_recharged():
+    assert slow_walk_darts(HeuristicPolicy(), 0.75)[1] != DASH
+
+
+def test_a_dash_of_the_navigator_recharges_by_the_clock_too():
+    assert slow_walk_darts(HeuristicPolicy(), 1.0, button=DASH)[1] == DASH
+    assert slow_walk_darts(HeuristicPolicy(), 0.75, button=DASH)[1] != DASH
+
+
+def test_the_slam_dash_is_ready_again_after_slow_decisions():
+    for frames, ready in ((5, True), (3, False)):  # 1.0 s and 0.6 s after the dash
+        policy = HeuristicPolicy()
+        step(policy, (0, 0), MAIN)
+        policy.note_applied_button(DASH)
+        for decision in range(4):
+            obs = fight() | {"hero": {"x": 0, "y": 0, "angle": 90, "hp": 100}, "elapsed_frames": frames}
+            fired = {"firedAgo": 0.05} if decision == 3 else {}
+            obs["enemies"] = [{"los": True, "boss": True, "hpFrac": 0.9, "angle": 270} | MAIN | fired]
+            button = int(policy.act(obs)[1])
+        assert (button == DASH) is ready
+
+
+def test_other_rooms_still_count_the_dash_recharge_in_decisions():
+    for room, wait in (("B_Boss01", 0), ("B_Combat01", 3), ("A_Boss01", 3)):
+        policy = HeuristicPolicy()
+        obs = fight() | {"elapsed_frames": 5}
+        obs["room"]["name"] = room
+        policy.act(obs)
+        policy.note_applied_button(DASH)
+        for _ in range(4):
+            policy.act(obs)
+        assert policy._dash_wait == wait
