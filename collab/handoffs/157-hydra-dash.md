@@ -1,5 +1,5 @@
 # 157: Why no dart dash came before the Bone Hydra's main-head hits
-Status: DONE, awaiting review
+Status: DONE offline, live check open
 Owner: Claude (implementation sub-agent)
 
 ## Goal
@@ -21,6 +21,15 @@ Find what stopped a dart dash before each of the 41 main-head dart hits (287 raw
 - The largest cause (24 of 41 hits) is that no alarm came in time. That is the estimator and slow decisions, not dash availability.
 - The largest clear fault is the dash cooldown. It counts decisions, and a routed walk stretches a decision to 0.2 to 0.3 s, so the policy refused dashes that had already recharged. It accounts for 6 hits (42 HP). **Fixed, B_Boss01 only.**
 - No hit was preceded by a dash spent on an approach. Every earlier dash that blocked an alarm for the dart that hit was itself a dart dash.
+
+## Correction: the hero has two dash charges (lead, 2026-12-19)
+
+The text below assumes one charge. It is wrong about that: the agent bought Greater Reflex (`StaminaMetaUpgrade`, `ClipSize` +1) on 27 November 2026, and the logs show dashes 0.10 to 0.49 s apart. After such a pair, presses fail until about 0.83 s after the first. So:
+
+- The three hits below called "dash really recharging", and live087 2632.58, probably had a charge to spend. The policy would not have used it: it plans with one.
+- The unfired press at 0.87 s in live087 was probably not a recharge problem.
+- The 0.85 s of the change is cautious rather than necessary. The change itself is unaffected.
+- Planning with both charges is the larger opportunity, in every room. Spending both could leave a slam uncovered, so it needs its own design (handoff 158).
 
 ## Attribution
 
@@ -76,6 +85,8 @@ In B_Boss01 the dash also counts as ready 0.85 s of game time after the decision
 - The change presses a dart dash in time for 5 of the 6 miscounted hits. The sixth (live087 2632.58) was 0.76 s after the last dash, inside the margin.
 - All 149 non-dart dashes in the eight fights are still pressed within 0.15 s. In the older fights one lava dash comes 0.3 s earlier; the other 60 stay.
 - 18 dart dashes are new in the eight fights. Some later ones move or drop out, because a new dash uses the charge. That is a real cost: a dash for one dart can leave the next one uncovered.
+- The row from 0.05 to 0.35 s (0 to 5 of 41) is the fairer one: the dash protects for 0.24 s, and two of the seven new dashes in the wider row come 0.62 and 0.69 s before the hit.
+- "Miscounted" links a hit to the alarm whose dart was due within 0.2 s. It does not prove that the same dart hit, or that the press would have fired.
 - **This is not a measured saving.** 42 HP is what the six hits cost, not a forecast.
 
 ## Live keep/revert limits (proposals)
@@ -83,14 +94,14 @@ In B_Boss01 the dash also counts as ready 0.85 s of game time after the decision
 Baseline, six fights with main-head darts: 41 hits from 202 launches (20%), 20.2 raw HP/min from main-head darts (5.7 to 34.1 by fight), 10.9 to 15.8 dashes/min, 57.6 to 86.6 sword fires/min.
 
 - **Keep** for further evaluation if, over at least three fights and 100 main-head launches, hits are at most 15% of launches, total raw HP per minute does not rise, and sword fires per minute stay within 5% of comparable fights.
-- **Revert** if a dash pressed 0.85 s or more after the last one, but before eight decisions, leads into lava, a slam or a Roar twice, or if more than 5% of dash presses do not fire (baseline 5 of 235).
+- **Revert** if a dash pressed 0.85 s or more after the last one, but before eight decisions, leads into lava, a slam or a Roar twice; if a slam, Roar or lava escape finds no dash because a dart dash went before it, twice; or if more than 5% of dash presses do not fire (baseline 5 of 235). Count presses the clock allowed separately, and compare fights by Hydra phase.
 - 100 launches cannot separate 15% from 20% reliably. Treat a pass as provisional.
 
 ## Open
 
 - **Slow decisions, 9 hits.** A routed walk beside lava holds the step for 0.1 s and then waits for two more frames. Dashing earlier for a dart due during such a step, or skipping the timed walk, might help. I did not try either: the first relies on how long dash immunity lasts, the second trades away lava protection.
 - **Late estimates, 14 hits.** This is the flight model, which was out of scope.
-- Other rooms still count the recharge in decisions. The same fault probably exists wherever walks are timed; I did not measure it.
+- Other rooms still count the recharge in decisions. The Claude review counted decisions that wanted a dash at least 0.85 s after the last and were refused: in live086, live087 and live093 together 12 in B_Boss01, 16 in seven other Asphodel rooms and 1 in C_Boss01. Damage followed within 0.5 s in 5 of the 16. Handoff 158 covers this.
 
 ## Per-hit table
 
@@ -146,3 +157,7 @@ Times are game seconds; alarm times are relative to the hit. "Miscounted" means 
 - `nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pyflakes scripts agent`: clean.
 - Five new tests in `tests/test_hydra.py`, all through `policy.act`. On the base policy four fail. The fifth, which checks that the dash is not pressed too early, passes on both.
 - Scripts and outputs: ignored `runtime/analysis/157` (`dtrace.py` replay, `attr.py` and `sub.py` causes, `compare.py` before and after, `base_rates.py`, `guards.py`, `zones.py`). Ledger data was used for scoring only. No game session was run.
+
+## Reviews (2026-12-19)
+
+Codex and a fresh Claude session, both "approve with changes", on aeb934f. Both reproduced 3 to 10 and 0 to 5 of 41, and found no fault in the timestamp, its resets or the `recovering` readers. Taken by the lead: the correction above, the narrower claims, the added revert rule, the comments, and tests for the 0.85 s boundary and the reset. The policy's behaviour is the same as in aeb934f.

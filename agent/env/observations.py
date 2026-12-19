@@ -32,8 +32,8 @@ BASE_SIZE = (
 ACTION_SIZES = (9, 5, 8)          # movement, button, aim (agent.env.actions)
 PREVIOUS_ACTIONS = 2
 ATTACK_HISTORY_STEPS = 4         # an attack edge in any of these steps blocks a five-step repeat
-# The teacher waits 8 decisions between reflex dashes (one dash charge, 0.74 s
-# recharge). Without this the student saw only two previous actions, so the
+# The teacher waits 8 decisions between reflex dashes (it plans with one
+# charge, 0.74 s recharge). Without this the student saw only two previous actions, so the
 # teacher's cooldown made identical inputs carry DASH or IDLE labels (review).
 DASH_HISTORY_STEPS = 8
 SPECIAL_HISTORY_STEPS = 9

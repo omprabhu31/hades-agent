@@ -664,8 +664,9 @@ class HeuristicConfig:
     # Reflex dashes (wind-up dodges, the close-range fallback) wait this many
     # decisions (0.1 s of game time each, 0.12 s measured) after a dash; lava
     # and lit fuse escapes do not.
-    # RushWeapon has one charge and recharges in 0.74 s (ClipRegenInterval,
-    # PlayerWeapons.sjson; no Greater Reflex bought), so a press sooner is
+    # RushWeapon's clip refills 0.74 s after its first dash (PlayerWeapons.sjson).
+    # The save has had two charges since Greater Reflex was bought on
+    # 2026-11-27, but the policy plans with one: a press with none left is
     # dropped while its cue counts as answered. Eight decisions is at least
     # 0.8 s of game time (review: seven is exactly 0.70 s at the 0.1 s floor).
     # The encoder's dash recency feature spans the same window.
@@ -741,9 +742,10 @@ _HYDRA_DART_CONTACT = 45.0  # replays 33 of the 40 recorded hits, most to the fr
 _HYDRA_DART_DASH = 0.3  # dash across a dart this long before it arrives
 # dash_cooldown_steps counts decisions, but a routed walk beside the lava makes
 # one last 0.2 to 0.3 s: before six main-head dart hits the dash read as spent
-# 0.76 to 1.37 s after it fired (handoff 157). The charge is back after 0.74 s.
-# The rest covers the delay from decision to fire (95% under 0.06 s) and the
-# frame clock's error (99% under 0.05 s over eight decisions).
+# 0.76 to 1.37 s after it fired (handoff 157). The clip refills after 0.74 s;
+# the rest covers most of the delay from decision to fire (95% under 0.06 s, at
+# most 0.24 s) and the frame clock's error (99% under 0.05 s). With the second
+# charge of Greater Reflex, a press that is still early usually fires anyway.
 _HYDRA_DASH_RECHARGE = 0.85  # game seconds
 _HYDRA_HUG = 55.0
 _HYDRA_HUG_RANGE = 350.0

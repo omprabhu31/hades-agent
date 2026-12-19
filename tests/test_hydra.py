@@ -444,6 +444,24 @@ def test_the_slam_dash_is_ready_again_after_slow_decisions():
         assert (button == DASH) is ready
 
 
+def test_the_recharge_takes_085_s_of_game_time():
+    for last, ready in ((1, False), (2, True)):  # 0.80 s and 0.85 s after the dash
+        policy = HeuristicPolicy()
+        policy.act(fight())
+        policy.note_applied_button(DASH)
+        for frames in (5, 5, 5, last):
+            policy.act(fight() | {"elapsed_frames": frames})
+        assert (policy._dash_wait == 0) is ready
+
+
+def test_a_reset_forgets_when_he_dashed():
+    policy = HeuristicPolicy()
+    policy.act(fight())
+    policy.note_applied_button(DASH)
+    policy.reset()
+    assert policy._dash_at is None and not policy._dash_wait
+
+
 def test_other_rooms_still_count_the_dash_recharge_in_decisions():
     for room, wait in (("B_Boss01", 0), ("B_Combat01", 3), ("A_Boss01", 3)):
         policy = HeuristicPolicy()
