@@ -247,12 +247,13 @@ def _reward_score(door: dict, obs: dict) -> int:
         closes_budget = money is not None and any(money < price <= money + 100 for price in (125, 150, 200))
         return base + 22 * closes_budget
     if reward == "Shop" and money is not None and hp is not None:
-        # A shop has no fight, and food there costs 50 Obols. Over 144 stocked
-        # visits (live069 to live095) a hero at 45% health or less with 200
-        # Obols left it about 55 HP better off (handoff 156). A healthy hero
-        # keeps the base score: nothing shows a shop beats a boon then.
+        # Food costs 50 Obols and restores 40% of maximum health. In 29 stocked
+        # visits at 45% health or less with 200 Obols the hero gained about
+        # 55 HP (live069 to live095, handoff 156). 99 stays below a first
+        # hammer and Sisyphus (both 100), whose heal is free and certain. A
+        # healthy hero keeps the base score: nothing shows a shop beats a boon.
         if money >= 50 and hp <= 0.30:
-            return 102
+            return 99
         if money >= 200 and low:
             return 96
     if reward == "Devotion":

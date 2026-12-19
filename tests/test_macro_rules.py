@@ -228,6 +228,23 @@ def test_a_hurt_hero_with_obols_takes_the_shop_door(hp, max_hp, money, taken):
     assert choose_door(obs)["reward"] == taken
 
 
+@pytest.mark.parametrize("other, biome, stands, taken", [
+    ("Story", "Tartarus", 2, "Story"),        # Sisyphus heals 40% for free
+    ("Story", "Asphodel", 2, "Shop"),         # Eurydice does not heal
+    ("Story", "Elysium", 2, "Story"),
+    ("WeaponUpgrade", "Tartarus", 2, "WeaponUpgrade"),  # a first hammer
+    ("RoomRewardMaxHealthDrop", "Tartarus", 2, "Shop"),
+    ("RoomRewardMaxHealthDrop", "Tartarus", 0, "RoomRewardMaxHealthDrop"),
+])
+def test_what_a_badly_hurt_hero_still_takes_over_the_shop(other, biome, stands, taken):
+    obs = {"hero": {"x": 0, "y": 0, "hp": 42, "maxHp": 175, "money": 247, "lastStands": stands, "traits": []},
+           "room": {"biome": biome},
+           "doors": [{"id": 1, "x": 500, "y": 0, "lit": True, "reward": other},
+                     {"id": 2, "x": 100, "y": 0, "lit": True, "reward": "Shop"}]}
+    assert choose_door(obs)["reward"] == taken
+
+
+
 POT = {"id": 1, "name": "BreakableAsphodel", "x": 100, "y": 35}
 
 
