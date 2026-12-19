@@ -294,6 +294,40 @@ def test_failed_return_retries_the_heart_before_other_wares(monkeypatch, failed_
     assert room.walks == [(10180, 6525), heart_pose, heart_pose]
 
 
+@pytest.mark.parametrize("kind", ["heal", None])
+@pytest.mark.parametrize("distance", [175, 400, 600])
+@pytest.mark.parametrize("left", [4.64, 6.2, 8.0])
+def test_a_slow_walk_never_loses_both_purchases(monkeypatch, left, distance, kind):
+    # 160 final review (Grok): at 250 units/s with 4.64 s left the check of a
+    # ware 400 or 600 units away left no time to come back for the Heart.
+    room = FakePreBoss(20, 200, 125, {
+        1: (10180, 6700, "consumable", None, 125, "heart"),
+        2: (10180, 6700 - distance, "consumable", None, 50, kind),
+    })
+    macro = macro_for(room, monkeypatch)
+    clock = [10.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+    macro._shop_deadline = 10.0 + left
+    macro._shop_refund = 0.0
+
+    def walk(x, y, **kwargs):
+        gap = math.dist((room.hero["x"], room.hero["y"]), (x, y))
+        until = min(clock[0] + kwargs["timeout"], macro._walk_stop_at)
+        if clock[0] + gap / 250 > until:
+            part = (until - clock[0]) * 250 / gap
+            room.hero.update(x=room.hero["x"] + part * (x - room.hero["x"]),
+                             y=room.hero["y"] + part * (y - room.hero["y"]))
+            clock[0] = until
+            return False
+        clock[0] += gap / 250
+        return room.walk(x, y, **kwargs)
+
+    macro.walk_to = walk
+    assert macro.collect_pickups() == 1
+    if left > 6 and distance <= 400:
+        assert room.bought == [2 if kind else 1]
+
+
 def test_an_incomplete_scan_after_the_meal_check_keeps_the_heart(monkeypatch):
     # 160 final review (Claude): one failed scan dropped the deferred Heart.
     room = FakePreBoss(20, 200, 125, {

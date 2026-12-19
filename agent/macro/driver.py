@@ -1720,12 +1720,13 @@ class Macro:
         if not nearby:
             return purchase, current
 
-        # Reserve the longest local return among these candidates at the
-        # base walk speed, plus a half-second for planning and alignment.
-        return_time = max(distance for _, distance in nearby) / 540 + 0.5
+        # Both legs are sized at the slow shop pace: at full walking speed a
+        # snagged return lost the Heart as well as the meal (160 review).
+        return_time = max(distance for _, distance in nearby) / WARE_TRAVEL_SPEED + 0.5
+        reach_time = min(math.dist(here, (w["x"], w["y"])) for w, _ in nearby) / WARE_TRAVEL_SPEED
         now = time.monotonic()
         check_until = min(now + WARE_WALK_S, deadline - return_time - WARE_PRESS_RESERVE_S)
-        if check_until - now < 0.75:
+        if check_until - now < max(0.75, reach_time):
             return purchase, current
 
         nearby.sort(key=lambda item: (ware_approach_order(item[0]), math.dist(here, (item[0]["x"], item[0]["y"]))))

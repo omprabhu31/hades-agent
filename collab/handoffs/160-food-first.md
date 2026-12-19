@@ -36,7 +36,7 @@ A stock ID can remain unclassified for the whole visit, and the logs cannot esta
 
 ### Implementation
 
-A Heart or pre-boss mystery bag that would spend the visible meal price, or leave less than the 50-Obol allowance for an unread consumable, can wait while the buyer checks candidates within 600 units. The buyer shares up to three seconds among those checks. It reserves the longest candidate return at 540 units per second plus 0.5 seconds for planning and alignment, and keeps the existing 0.9-second press allowance for the deferred purchase. The drawn meal price decides whether to buy. A readable nonfood label ends its inspection immediately.
+A Heart or pre-boss mystery bag that would spend the visible meal price, or leave less than the 50-Obol allowance for an unread consumable, can wait while the buyer checks candidates within 600 units. The buyer shares up to three seconds among those checks. It reserves the longest candidate return at 250 units per second (540 in the reviewed version) plus 0.5 seconds for planning and alignment, and keeps the existing 0.9-second press allowance for the deferred purchase. The drawn meal price decides whether to buy. A readable nonfood label ends its inspection immediately.
 
 If no meal qualifies, the deferred ware gets first priority on return, with another approach if the return is blocked or the target prompt is missing. Retries use the existing attempt cap and visit deadline. An interrupted meal check restores the deferred ware's try count. A rejected snapshot or a tap suppressed by the deadline gate leaves the press count and pass flags unchanged. Confirmation after a sent tap may finish after the deadline without sending input.
 
@@ -49,3 +49,13 @@ This covers the purchase types in seven of the eight confirmed price-out visits 
 - `HADES_TEST_RUNTIME=$HOME/projects/hades-agent/runtime nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pytest -q tests` completed with 2,279 passed and 23 skipped.
 - `nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pyflakes scripts agent` passed.
 - `git diff --check` passed.
+
+### Final review and lead changes
+
+Reviews of `c1a83bc`: Claude approves with one change, Grok rejects until the return reserve is safe at slower walks. The lead took these on the merge:
+
+- The return is sized at the slow shop pace (250 units/s), and a check that could not reach the nearest candidate at that pace does not start (Grok). Recorded wares stand up to 350 units apart, so a visit with about 6.2 s left still gets its full three seconds.
+- A failed scan no longer drops the deferred Heart (both reviewers).
+- A meal is bought at its prompt even if the purse covers both (Claude).
+
+Claude's randomised comparison with main, 66,000 fake visits: 5,950 gained a meal (5,992 before these changes), 89 lost a purchase (150 before), 1 of them in the slow-walk group (17 before). No healthy hero changed and no pass was endless. Most remaining losses need blocked returns or several injected faults at once. The fake replaces the route planner. Full suite after the changes: 2,335 passed, 10 skipped, 1 xfailed; pyflakes clean.
