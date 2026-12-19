@@ -1,5 +1,5 @@
 # 154: Alecto's thrown saws
-Status: DONE (offline; needs review by another provider and a live check)
+Status: review fixes done (offline; needs a re-check by the reviewers and a live trial)
 Owner: Claude (Opus 5.5, implementation subagent)
 
 ## Goal
@@ -14,7 +14,9 @@ Cut the HP that Alecto's thrown saws cost (A_Boss02, `Harpy2`) without losing da
 ## Report
 
 ### Decision
-Change the policy. From her drawn throw it now estimates where each saw may be, and steers on the expected hits instead of circling for a fixed 6 s. The estimate ranks risk; it does **not** locate a saw. On held-out fights in simulation, saw HP falls by about 20% and landed swings rise by about 9%. With noisier simulated saws the saw saving is no longer clear of zero; the extra swings are. **No live saving is claimed.**
+Keep the change, for a live trial. From her drawn throw it estimates where each saw may be, and steers on the expected hits instead of circling for a fixed 6 s. The estimate ranks risk; it does **not** locate a saw.
+
+After the review fixes, on the eight held-out fights in simulation, the change in saw HP runs **from -32 [-56, -8] to -6 [-21, +13] a fight**, depending on how noisy the simulated saws are (main: 159 to 171). Only the first case is clear of zero, and there the simulated noise equals the policy's own settings. Landed swings rise by 6-8% in every case, clear of zero. **No live saving is claimed.**
 
 ### Recorded cost (held-out fights, damage ledger amounts)
 
@@ -46,8 +48,10 @@ Forecast at decision time, held-out fights, saw hit within 0.1 s of the lead tim
 | Path model | .168 / .871 | .33 / .23 | .155 / .842 | .24 / .19 |
 | Near her after a charge | .079 / .741 | .51 / .09 | .091 / .748 | .57 / .10 |
 | Saw flies straight at him | .092 / .724 | .21 / .14 | .080 / .723 | .23 / .12 |
+| Time since the last saw hit | .127 / .799 | not computed | .087 / .746 | not computed |
 
-- The AP lead at 0.3 s is clear of zero against both (bootstrap over fights: .015 to .121 and .032 to .097). At 0.6 s it is clear against the straight saw (.029 to .116) but **not** against "near her" (-.014 to .129).
+- Against the time since the last hit, the model is **not** clearly ahead at 0.3 s (the reviewer's 95% intervals: AP -.003 to .076, AUC -.005 to .124). It is at 0.6 s (AP .022 to .109), and at both lead times when there was no hit in the last 0.5 s (AP .067 to .189 and .058 to .174).
+- The AP lead at 0.3 s is clear of zero against the first two baselines (bootstrap over fights: .015 to .121 and .032 to .097). At 0.6 s it is clear against the straight saw (.029 to .116) but **not** against "near her" (-.014 to .129).
 - Inside the 6 s window, adding the model to a mix of all naive cues lifts AUC from .697 to .797 at 0.3 s and from .643 to .725 at 0.6 s. That scope was chosen after seeing the data. One fight (live089 c) gets worse.
 - It is over-confident: a predicted .71 came true .22 of the time.
 
@@ -55,9 +59,11 @@ I read this as passing the gate for ranking risk, and failing it for dodging a l
 
 ### Step 2: the change
 - `SawCloud` keeps 48 guesses per saw. A visible HP drop of a saw's size favours guesses near him; standing unhurt counts against guesses on top of him. The seed is fixed, so decisions repeat.
-- **Off camera:** nothing is tracked as seen. Guesses outside 910 by 450 units of the hero spread 1.6 times faster. That factor is a judgement, not a fit.
-- `_alecto_saw_steer` compares the saw hits expected within 0.6 s. The chooser's action stands if it is below .15, or if no clear walk beats it by .5 (a swing) or .15 (anything else). Otherwise he takes the clear walk with the lowest expected hits.
+- **Visible information:** a throw starts a cloud only if her pose, release and facing were all read within 910 by 450 units of the hero. That is this room's view at zoom 0.9 (1,067 by 600) less 150 units for camera lag, the box `agent/env/lightning.py` already uses. The gate drops 3 of 54 registered held-out launches, and 7 of 78 on the live075-083 fights. Guesses that later leave the box spread 1.6 times faster; that factor is a judgement, not a fit.
+- `_alecto_saw_steer` compares the saw hits expected within 0.6 s. The chooser's action stands if it is below .15, or if no clear walk beats it by .5 (a swing) or .15 (anything else). Otherwise he takes the clear walk with the lowest expected hits. Every walk, his own included, is scored along the part the terrain allows (all 0.6 s, about two thirds of it, or one decision's step), then standing.
 - Rage hold, close escape, beam fans, lightning, lunges and other moving dodges keep priority. Without an aligned room map the old orbit runs unchanged.
+- **Throws without a cloud** (launch missed or off screen, map lapsed, death, or over 1 s of silence) keep the old orbit for 6 s from the pose. On the recorded held-out fights that is 273 of 9,394 decisions.
+- Failed headings are remembered as long as the cloud lives, and dropped once he has moved on. Leaving the room or a new boss clears everything.
 - A dash out of a saw was not tried, so nothing relies on dash immunity.
 
 ### Closed-loop simulation
@@ -76,57 +82,80 @@ origin/main in the simulator against the recordings, per fight:
 
 The simulator overstates held-out saw HP by about 29%. Fight length is fixed by the recording, so compare HP per landed swing. The estimator's skill there (AUC .776, AP .426, base rate .149) is close to its skill on recordings (.797, .360, .112).
 
-Settings were chosen on the tuning fights, where the surface was flat. Held-out results use 6 fresh seeds per fight; intervals are 95%, paired bootstrap over the 8 fights:
+### Regression check after the review fixes
+Main is `ae0e0e7` (with 158). Same eight held-out fights, 24 new seeds each, paired bootstrap over fights. These fights have been used before, so this is a **regression check, not a fresh validation**. Nothing was tuned on them.
 
-| Simulated case | Saw HP, main to branch | Change | Landed swings | Saw HP per swing |
+| Simulated saws | Saw HP, main to branch | Change | Landed swings | Saw HP per swing |
 | --- | ---: | ---: | ---: | ---: |
-| Baseline saws | 168 to 135 | -33 [-61, -7] | +5.1 [2.3, 8.2] | 3.05 to 2.24 |
-| Noisier saws | 167 to 148 | -20 [-50, **+13**] | +5.0 [3.2, 6.8] | 3.07 to 2.48 |
-| Noisiest saws | 146 to 134 | -12 [-38, **+14**] | +5.0 [2.7, 7.1] | 2.68 to 2.25 |
-| Saws mirror off walls | 181 to 155 | -27 [-46, -8] | +6.4 [3.7, 9.5] | 3.38 to 2.58 |
-| Estimated launch 20 degrees off | 168 to 143 | -25 [-44, -5] | +3.5 [1.3, 5.7] | 3.05 to 2.44 |
-| Estimated launch 45 degrees off | 168 to 137 | -32 [-55, -9] | +4.3 [1.6, 6.6] | 3.05 to 2.29 |
-| Estimated launch 0.3 s late | 168 to 129 | -40 [-62, -16] | +3.5 [1.4, 5.8] | 3.05 to 2.19 |
-| Every launch missed | 168 to 181 | **+13 [-11, +34]** | +8.0 [5.7, 9.9] | 3.05 to 2.86 |
+| Baseline: noise equal to the policy's own settings | 171 to 139 | -32 [-56, -8] | +4.5 [2.5, 6.4] | 3.15 to 2.36 |
+| Noisier | 159 to 154 | -6 [-21, **+13**] | +3.9 [2.0, 5.8] | 2.91 to 2.63 |
+| Noisiest | 159 to 146 | -13 [-25, **+2**] | +3.5 [1.6, 5.6] | 2.91 to 2.52 |
+| Mirror off walls | 176 to 161 | -15 [-31, **+0.1**] | +4.1 [2.1, 6.1] | 3.22 to 2.75 |
+| Every launch missed | 171 to 168 | -4 [-28, +18] | +0.6 [-1.0, 1.9] | 3.15 to 3.05 |
 
-The wrong-launch cases do about as well as the right one. So the gain does not depend on an accurate launch, and differences between these rows are noise.
+The baseline gain survives honest walk scoring. With noisier saws it shrank (the first version gave -20 and -12), and is not clear of zero. Missed launches now match main; before the fix they had no saw protection.
 
-Other measures, baseline saws, per held-out fight:
+Other measures per fight:
 
-| | main | branch | Change |
-| --- | ---: | ---: | ---: |
-| All simulated HP | 201 | 168 | -33 [-62, -3] |
-| Longest gap between landed swings | 21.8 s | 16.6 s | -5.2 [-8.8, -2.2] |
-| Bolt hits | 3.7 | 3.6 | -0.1 [-0.8, +0.5] |
-| Lunge hits | 0.8 | 0.7 | -0.1 [-0.3, +0.2] |
-| Whip arc hits | 0.1 | 0.2 | +0.1 [0.0, +0.1] |
-| Lightning hits | 0.9 | 1.0 | +0.1 [-0.2, +0.4] |
-| Dashes | 49.7 | 52.0 | +2.3 [+0.2, +4.7] |
+| | Baseline saws, main to branch | Noisier saws, main to branch |
+| --- | ---: | ---: |
+| All simulated HP | 203 to 173, -30 [-55, -5] | 189 to 186, -4 [-21, +17] |
+| Longest time without a landed swing | 22.4 to 18.3 s, -4.1 [-6.8, -1.5] | 22.3 to 18.9 s, -3.4 [-5.0, -1.6] |
+| Heading reversals (135 degrees or more) a minute | 57 to 49, -8 [-11, -5] | 57 to 49, -8 [-11, -5] |
+| Bolt hits | 3.7 to 4.0, +0.2 [-0.2, +0.6] | 3.6 to 3.8, +0.2 [-0.3, +0.7] |
+| Lunge hits | 0.66 to 0.82, **+0.16 [+0.04, +0.29]** | 0.60 to 0.74, +0.14 [-0.06, +0.35] |
+| Lightning hits | 0.97 to 0.83, -0.1 [-0.4, +0.1] | 0.85 to 0.77, -0.1 [-0.3, +0.1] |
+| Whip arc hits | 0.14 to 0.15 | 0.15 to 0.14 |
+| Dashes | 50 to 52, +1.8 [+0.5, +3.2] | 50 to 51, +1.4 [+0.1, +3.0] |
 
-Saw HP per held-out fight, main to branch: 084 220 to 148, 088 15 to 19, 089 a 174 to 201, b 153 to 164, c 150 to 79, d 218 to 196, 093 239 to 158, 094 176 to 116.
+Saw HP per fight, baseline saws: 084 237 to 206, 088 14 to 14, 089 a 204 to 200, b 203 to 129, c 125 to 87, d 230 to 152, 093 240 to 184, 094 116 to 139.
 
-On the tuning fights, dropping the orbit without steering left saw HP unchanged (95 to 95) while steering cut it to 60. The saving therefore comes from the estimate, and the extra swings mostly from dropping the orbit.
+### Saw behaviours the policy does not assume
+Change in saw HP per fight, main to branch. The reviewer ran the first version (`4aca038`) against `2dd6806`; the second column is this version with 8 new seeds.
 
-**One change after the first held-out run.** Review of the diff found that a moving cast was scored as a walk, although casts root him. That was a bug, not a tuning step, and no setting moved. The held-out runs, replays and tests were repeated and every figure above is from the final code, except the tuning-fight comparison in the last paragraph. The first run gave the same baseline result (-33), but +13 [-11, +39] for the noisiest saws, which shows how noisy that row is.
+| Saws that | First version (reviewer) | After the fixes |
+| --- | ---: | ---: |
+| do not home | -20 [-39, -2] | -21 [-32, -9] |
+| turn 90 degrees/s | -50 [-95, -9] | -39 [-65, -18] |
+| turn 180 degrees/s | -41 [-86, +15] | -31 [-73, +15] |
+| live 6 s | -27 [-55, -2] | -32 [-58, -5] |
+| live 20 s | -54 [-102, -20] | -27 [-56, -1] |
+| pass through walls | -25 [-37, -12] | -15 [-32, -0.4] |
+| fly at 250 units/s | -46 [-103, -1] | -26 [-44, -8] |
+| fly at 600 units/s | -13 [-29, +4] | -7 [-25, +11] |
+| home only when he is in front | -45 [-69, -20] | -13 [-39, +16] |
+| home on her | -6 [-12, +1] | -4 [-15, +3] |
+| wander | -13 [-24, -2] | -1 [-12, +9] |
+| **leave 90 degrees off her drawn facing** | **+26 [+10, +41]** | -1 [-25, +20] |
+| leave 180 degrees off her facing | -29 [-43, -15] | -0.1 [-16, +15] |
+
+The one clear loss is no longer seen, but with a wide interval. The savings are smaller than before in 10 of the 13 cases. Landed swings rise in all of them, by 2.2 to 4.7 a fight. Most differences between the columns are within noise.
+
+**Where the gain comes from.** On the tuning fights, dropping the orbit without steering left saw HP unchanged (95 to 95). That does not hold on the held-out fights: there it costs +15 [+3, +27] a fight (reviewer's run). So the saving comes from the estimate, and the extra swings mostly from dropping the orbit, at a price wherever the estimate is missing. That is why uncovered throws keep the orbit.
 
 ### What got worse
-- Three of eight held-out fights lose more saw HP: live088 +4, live089 a +27, live089 b +11.
-- A throw whose launch is missed gets no saw protection. 3 of 57 held-out launches were.
-- Lightning hits rise by 0.3 a fight [0.1, 0.5] with the noisier saws.
-- He spends more time close to her (median distance 317 against 325 units).
+- Lunge hits rise by about 0.16 a fight with baseline saws. He spends more time close to her (median 317 against 326 units).
+- live094 loses 23 more saw HP with baseline saws; live089 a loses 47 more with noisier ones.
+- Decisions are slower (below).
 
 ### Checks
-- `HADES_TEST_RUNTIME=... nice -n 19 python -m pytest -q tests`: 2,163 passed, 23 skipped. `python -m pyflakes scripts agent` and `git diff --check`: clean.
-- `tests/test_alecto_saws.py` (11 tests) against origin/main's `heuristic.py`: 5 fail. Two fail on behaviour through `policy.act` (it does not swing while the saw flies away; it stands and swings into a returning one) and one on the saw walk keeping a rooting cast. The other two fail only because main has no cloud to inspect.
-- Open-loop replay (`tests/offline_alecto_fan_replay.py`, live084-089): 0 changes in 3,642 Megaera decisions, 4,786 Tisiphone decisions and 35,336 decisions over 257 other room visits. In A_Boss02, 754 of 6,569 change (757 with stall inference on), attack presses go from 358 to 373, and decisions exposed to beam fans stay at 30 (31).
-- Branch is from `93513b6`. Merging origin/main `8c1e8b2` conflicts on one import line in `heuristic.py`; keep both imports. With both kept, the merged tree passes: 2,243 tests, 23 skipped, pyflakes clean. The simulation was not repeated on it.
-- `policy.act` on live084's fight: median 0.34 ms against 0.22, 99th percentile about 10 ms against 2.
+- `HADES_TEST_RUNTIME=... nice -n 19 python -m pytest -q tests` after merging origin/main `ae0e0e7`: 2,290 passed, 23 skipped. `python -m pyflakes scripts agent` and `git diff --check`: clean.
+- `tests/test_alecto_saws.py` covers each review item, through `policy.act` where practical. 17 mutations of the new code are all caught, including hit weighting, resampling, the mirrored facing and the full-step terrain check.
+- Open-loop replay (`tests/offline_alecto_fan_replay.py`, live084-089): 0 changes in 3,642 Megaera decisions, 4,786 Tisiphone decisions and 35,336 decisions over 257 other room visits. In A_Boss02, 714 of 6,569 change (717 with stall inference on), attack presses go from 358 to 372, and decisions exposed to beam fans stay at 30 (31).
+- Time per `policy.act`, live084 and live093, three passes each: median 0.27-0.36 ms against 0.19-0.24, 99th percentile 5-13 ms against 2-7, worst 27 ms against 37. A decision is about 100 ms.
+
+### Not changed, for the lead
+The old orbit still starts from her saw pose wherever she is, even outside the view box, as on main. Gating that would change main's behaviour, so it is left for a separate decision.
 
 ### First live fights
-Recorded baseline: 18.4 saw HP per throw, 2.6 saw HP per landed swing, 21.7 landed swings a minute. These thresholds are judgement calls; single fights vary widely.
-- **Keep** after at least 5 fights and 30 throws if saw HP per throw is 16 or less and landed swings stay at 21 a minute or more.
-- **Revert** if saw HP per throw is 22 or more after 20 throws, if landed swings fall below 18 a minute, or if a fight is lost mainly to saws.
-- In between, keep collecting.
+Recorded baseline: 18.4 saw HP per throw, 21.7 landed swings a minute. Judge at fixed points, not after every fight:
+- **After 5 fights, provisional pass:** saw HP per throw 16 or less, and 21 or more landed swings a minute over those 5 fights.
+- **After 10 fights, confirmed:** the same two limits over all 10.
+- **Revert at either point:** saw HP per throw 22 or more (with at least 20 throws), or fewer than 18 landed swings a minute over the last 5 fights.
+- **Revert at once:** two fights lost mainly to saws. One lost fight is not a trigger.
+- **Log each fight:** throws drawn, launches missed or gated, lightning hits and lunge hits.
+
+Resampling recorded fights, a policy that changes nothing passes at 5 fights 5-17% of the time and is confirmed at 10 in 3-11%. (Under the first limits the reviewer found 13-25%.) A policy with a quarter less saw HP is confirmed 84-94% of the time, one with 15% less only 50-57%. An unchanged policy is reverted in 10-20%. The lost-fight rule is not in these figures.
 
 ### Only a live run can show
 - Whether real saws are as predictable as the simulated ones, and whether reversal at walls is general.
