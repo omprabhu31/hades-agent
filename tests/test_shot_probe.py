@@ -820,3 +820,76 @@ def test_one_odd_or_deflected_shot_does_not_choose_the_fan():
     order, scores = choose_fan(WEAPONS["SpreadShotWeapon"], pairs)
     assert order == "engine"
     assert scores["engine"] == 0.0 and scores["symmetric"] == 25.0
+
+
+def _start_part_a(lua, extra=""):
+    lua.execute("""
+      ActiveEnemies[7].ObjectId = 7
+      locs[7] = { X = 30, Y = 0 }
+      _worldTime = 10
+    """ + extra)
+    run_one_tick(lua)
+
+
+def _sample_ids(lua, start, ticks=60):
+    """Fire once at `start` and return the part A samples completed after it."""
+    lua.execute(f"_worldTime = {start}")
+    fire_enemy(lua)
+    lua.execute(f"_worldTime = {start + 0.2}")
+    seen = {}
+    for _ in range(ticks):
+        _, info = snapshot(lua)
+        ids = info.probe163.ids
+        if ids is not None:
+            for row in [ids] if ids.t is not None else list(ids.values()):
+                seen[row.t] = row
+    return seen
+
+
+@pytest.mark.parametrize("setup, group", [
+    ("function GetIds(a) if a.Name == 'Standing' then error('x') end return {} end", "Standing"),
+    ("idsByGroup = { FX_Add_Top = { 1, 2 } }; "
+     "function GetName(a) if a.Id == 2 then error('x') end return 'Other' end", "FX_Add_Top"),
+    ("big = {}; for i = 1, 2001 do big[i] = i end; idsByGroup = { Standing = big }", "Standing"),
+])
+def test_an_empty_list_from_a_failed_or_cut_scan_is_not_evidence(lua, setup, group):
+    _start_part_a(lua, setup)
+    row, = _sample_ids(lua, 20).values()
+    assert list(row[group].values()) == []
+    assert row[group + "EmptyValid"] is False
+    assert row["FX_Standing_AddEmptyValid"] is True
+
+
+def test_a_map_load_in_mid_scan_keeps_the_quota(lua):
+    _start_part_a(lua, "big = {}; for i = 1, 500 do big[i] = i end; idsByGroup = { Standing = big }")
+    for index in range(3):
+        assert _sample_ids(lua, 20 + 10 * index, ticks=2) == {}
+        lua.execute("AgentBridge.Probe163OnLoad()")
+    done = {}
+    for index in range(9):
+        done.update(_sample_ids(lua, 60 + 10 * index))
+    assert len(done) == 7
+
+
+def test_a_table_in_an_event_field_never_reaches_the_encoder(lua):
+    _start_part_a(lua, "loop = {}; loop.self = loop")
+    lua.execute("""
+      for _, h in ipairs(firedHooks) do
+        h({ OwnerTable = CurrentRun.Hero, name = "RushWeapon", NearbyDangerId = loop })
+        h({ OwnerTable = ActiveEnemies[7], name = loop, ProjectileName = "P",
+            Volley = loop, FireIndex = loop })
+      end
+      for _, h in ipairs(projectileDeathHooks) do
+        h({ name = loop, WeaponName = loop, ProjectileVolley = loop, FireIndex = loop,
+            LocationX = 1, LocationY = 2, Angle = loop, triggeredById = loop,
+            AttackerTable = ActiveEnemies[7] })
+      end
+      for _, h in ipairs(reflectHooks) do
+        h({ name = loop, AttackerId = loop, triggeredById = loop, ProjectileVolley = loop })
+      end
+    """)
+    _, info = snapshot(lua)
+    probe = info.probe163
+    for row in (probe.launches[1], probe.deaths[1], probe.reflects[1], probe.dashes[1]):
+        assert row is not None
+        assert not any(hasattr(value, "items") for _, value in row.items())

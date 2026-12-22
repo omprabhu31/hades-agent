@@ -126,3 +126,11 @@ Live GetName cost, id lookups, death endings, fan order, barrel scale, and part 
 
 ### Open
 Lead installs the mod and runs the live session, then scores that session's jsonl and checks the part C frames.
+
+## Lead changes after the final mod review (Antigravity, approve with changes)
+
+- `EmptyValid` needs a complete scan with no failed call. It was also true after a failed or cut scan.
+- A part A quota slot is spent when a sample is complete, so a map load in mid-scan no longer uses it up. `lastIdT` resets on load.
+- Event fields are logged only as numbers, strings or booleans (a table shows as `<table>`): the encoder has no cycle check, and a cyclic table would lose the whole snapshot, `obs` included.
+- The effect groups are scanned before `Standing`, because a group of 2,000 ids takes about 1 s and can outlast the shot. Ids to follow are listed once.
+- Left as they are: one spare snapshot at exact multiples of 100 ids, and the missing-attacker names sent on every snapshot (up to about 1.2 KB). To remove the probe, also delete its four guarded call sites outside the block.

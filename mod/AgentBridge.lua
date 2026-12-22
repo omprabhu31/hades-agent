@@ -2499,7 +2499,7 @@ do
   local ID_QUOTA = {
     LightRangedWeapon = 7, SpreadShotWeapon = 7, RangedBurrowerWeapon = 6,
   }
-  local ID_GROUPS = { "Standing", "FX_Standing_Add", "FX_Standing_Top", "FX_Add_Top" }
+  local ID_GROUPS = { "FX_Standing_Add", "FX_Standing_Top", "FX_Add_Top", "Standing" }
   local DASH_WEAPONS = { RushWeapon = true, RamWeapon = true }
   local MISSING_NAME_CAP = 64
 
@@ -2522,6 +2522,16 @@ do
     state.launches, state.deaths, state.reflects = {}, {}, {}
     state.follow, state.followRows = {}, {}
     state.scan = nil
+    state.lastIdT = nil
+  end
+
+  -- Event fields go to the JSON encoder, which has no cycle check: a table in
+  -- one would lose the whole snapshot, obs included.
+  local function scalar(v)
+    local kind = type(v)
+    if kind == "number" or kind == "string" or kind == "boolean" then return v end
+    if v == nil then return nil end
+    return "<" .. kind .. ">"
   end
 
   local function countUnsent(buf)
@@ -2535,7 +2545,7 @@ do
   local function roomName()
     local run = CurrentRun
     local room = run and run.CurrentRoom
-    return room and room.Name or nil
+    return room and scalar(room.Name) or nil
   end
 
   local function heroId()
@@ -2648,7 +2658,7 @@ do
           if ok then exists = value == true end
         end
         state.dashes[#state.dashes + 1] = {
-          t = now(), weapon = args.name, nearbyDangerId = danger, idExists = exists,
+          t = now(), weapon = scalar(args.name), nearbyDangerId = scalar(danger), idExists = exists,
         }
       end
       return
@@ -2665,14 +2675,14 @@ do
     state.launchSeq = state.launchSeq + 1
     push(state.launches, {
       seq = state.launchSeq, t = now(), sent = 0,
-      weapon = args.name, projectile = tostring(args.ProjectileName),
-      volley = args.Volley, fireIndex = args.FireIndex,
-      owner = owner.ObjectId, ownerName = owner.Name,
+      weapon = scalar(args.name), projectile = tostring(args.ProjectileName),
+      volley = scalar(args.Volley), fireIndex = scalar(args.FireIndex),
+      owner = scalar(owner.ObjectId), ownerName = scalar(owner.Name),
       x = x, y = y, angle = angle(owner.ObjectId),
       heroX = hx, heroY = hy, room = roomName(),
       speed = AB.Speed, slow = slowMotion(),
       elite = owner.IsElite == true, frenzy = frenzy,
-      eliteAttrs = attrs, eliteSpeed = owner.EliteAdditionalSpeedMultiplier,
+      eliteAttrs = attrs, eliteSpeed = scalar(owner.EliteAdditionalSpeedMultiplier),
     }, "overflowLaunch", "lostLaunch")
   end
 
@@ -2708,16 +2718,16 @@ do
     state.deathSeq = state.deathSeq + 1
     push(state.deaths, {
       seq = state.deathSeq, t = now(), sent = 0,
-      name = args.name, weapon = args.WeaponName,
-      volley = args.ProjectileVolley, fireIndex = args.FireIndex,
-      x = args.LocationX, y = args.LocationY, angle = args.Angle,
+      name = scalar(args.name), weapon = scalar(args.WeaponName),
+      volley = scalar(args.ProjectileVolley), fireIndex = scalar(args.FireIndex),
+      x = args.LocationX, y = args.LocationY, angle = scalar(args.Angle),
       deflected = args.IsDeflected and true or false,
       killedVictim = args.KilledVictim and true or false,
       invulnerableImpact = args.InvulnerableImpact and true or false,
       lastProjectileDeath = args.LastProjectileDeath and true or false,
-      triggeredById = args.triggeredById,
+      triggeredById = scalar(args.triggeredById),
       victim = victimKind(args.triggeredById, hid),
-      owner = owner, onHero = hid ~= nil and args.triggeredById == hid,
+      owner = scalar(owner), onHero = hid ~= nil and args.triggeredById == hid,
       room = roomName(),
     }, "overflowDeath", "lostDeath")
   end
@@ -2728,9 +2738,9 @@ do
     state.reflectSeq = state.reflectSeq + 1
     push(state.reflects, {
       seq = state.reflectSeq, t = now(), sent = 0,
-      name = args.name or args.ProjectileName,
-      attackerId = args.AttackerId, triggeredById = args.triggeredById,
-      volley = args.ProjectileVolley or args.Volley,
+      name = scalar(args.name or args.ProjectileName),
+      attackerId = scalar(args.AttackerId), triggeredById = scalar(args.triggeredById),
+      volley = scalar(args.ProjectileVolley or args.Volley),
     }, "overflowReflect", "lostReflect")
   end
 
@@ -2770,8 +2780,11 @@ do
     sample[group .. "AgeEnd"] = shotAge
     sample[group .. "ExistsEnd"] = exists
     sample[group .. "ExistsEndOk"] = existsOk
-    -- An empty list is evidence only if the shot was still alive at the end.
-    sample[group .. "EmptyValid"] = (#scan.found == 0) and exists == true
+    -- An empty list is evidence only if every id was read without an error
+    -- and the shot was still alive at the end.
+    sample[group .. "EmptyValid"] = #scan.found == 0 and exists == true
+      and scan.groupOk == true and scan.nameFail == 0
+      and not sample[group .. "Incomplete"]
   end
 
   local function startGroup(scan, group)
@@ -2823,16 +2836,21 @@ do
     end
     if scan.group == nil and scan.pendingGroup == nil then
       local sample = scan.sample
-      local foundIds = {}
-      for _, id in ipairs(sample.byType or {}) do foundIds[#foundIds + 1] = id end
-      for _, group in ipairs(ID_GROUPS) do
-        for _, id in ipairs(sample[group] or {}) do foundIds[#foundIds + 1] = id end
+      local foundIds, seen = {}, {}
+      local function add(ids)
+        for _, id in ipairs(ids or {}) do
+          if not seen[id] then seen[id] = true; foundIds[#foundIds + 1] = id end
+        end
       end
+      add(sample.byType)
+      for _, group in ipairs(ID_GROUPS) do add(sample[group]) end
       if #foundIds > 0 then
         state.follow = { ids = foundIds, left = FOLLOW_N, rows = {} }
       end
       sample.sent = 0
       state.idRows[#state.idRows + 1] = sample
+      -- Counted here, so a map load in mid-scan doesn't use up the quota.
+      state.idUsed[sample.weapon] = (state.idUsed[sample.weapon] or 0) + 1
       state.scan = nil
     end
   end
@@ -2880,7 +2898,6 @@ do
       local okId, existsId = pcall(IdExists, { Id = shot.volley })
       sample.volleyIsId = okId and existsId == true or false
     end
-    state.idUsed[shot.weapon] = (state.idUsed[shot.weapon] or 0) + 1
     state.lastIdT = t
     state.scan = {
       sample = sample, shotT = shot.t, projectile = shot.projectile,
