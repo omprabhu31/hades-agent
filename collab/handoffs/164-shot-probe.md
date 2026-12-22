@@ -73,5 +73,56 @@ In the Lua harness, one snapshot that examined 2,000 ids in each of four groups 
 - Whether wall and range ends raise `OnProjectileDeath`.
 - Live join rates, overflow, missing attackers, and part C clip checks.
 
+### Review fixes after 5c029f1
+Engine notes below are a reviewer's static reading of the x86_64 executable, not live observations.
+
+Mod (`d0b1855`):
+1. Part A scan is spread: at most 100 `GetName` calls a snapshot, one group at a time. A group's id list is fetched once. Ids are examined from the highest down. Shot age and `ProjectileExists` are recorded at the start and end of each group. An empty list counts only if the shot still existed at the end. Worst case per snapshot: 100 `GetName`, 1 `GetIds`, and at sample start 1 `GetIdsByType`, 2 `ProjectileExists`, 1 `IdExists`, plus follow `GetLocation` calls.
+2. Quotas: 7 Witch, 7 Spreader, 6 Dracon.
+3. Death rows add `KilledVictim`, `InvulnerableImpact`, `LastProjectileDeath`, `victim` and `triggeredById`. The killed-victim position claim is the reviewer's engine reading at `0x10004386c`, not a live check.
+4. Reflect rows are logged and bounded like the others.
+5. Launch rows add `AB.Speed`, whether `MapState.SimSpeedChanges` is non-empty, `IsElite`, `EliteAttributes`, Frenzy, and `EliteAdditionalSpeedMultiplier` when that field is on the unit. Frenzy's 0.5 multiplier is plain Lua in `EnemyData.lua:147-154`.
+6. Hero and enemy fire key sketches are separate. `scanIds` walks every pair, so a hole does not stop the scan. `IdExists` runs only for a numeric volley. `missingAttackerByName` keeps 64 keys. Follow rows lost at load are counted.
+
+Script:
+7. Symmetric and engine fan orders are both scored. The choice uses the maximum death-Angle error, never position error.
+8. Default barrel is `Barrel * (1 - 0.35*|sin(angle)|)`, a reviewer engine reading. Full barrel is printed beside it.
+9. Flight-time bins and signed along/cross medians are printed. Limits must hold on all scored deaths and on flights of at least 0.6 s, with at least 20 of those.
+10. Volley None never matches. One death per launch and FireIndex. An ownerless death that fits more than one launch is ambiguous. FireIndex None counts toward pellets received.
+11. Deflected and KilledVictim deaths are counted, not scored, and their pellets are not ghosts.
+12. Missing pellets are split by expected end. A session with lost or overflowed rows is inconclusive rather than fail when ghosts exceed 5%. Cutoffs apply to matched and unmatched deaths. Expected end is min(fuse, range time). Launch room prefers the observation room.
+13. Multi-pellet deaths without FireIndex are counted and cannot produce a pass.
+14. Key sketches merge across snapshots. A hello after earlier obs starts a new session. Rows with seq None stay distinct.
+15. Clip pixel `(0.5*sx, 0.5*sy + 42)`: `agent/runs.py` crops 66 px and scales to 960; `camera_view.md` records 960x602 clips whose 960x540 picture starts at y=42. Clamp or not exactly one target skips the launch. Another object's pan offset is not applied. The pellet that entered the inset is drawn. Late-death candidates rank first, at most 3 per room visit. A frame whose nearest snapshot is more than 0.1 s away is rejected.
+
+### Mutants
+| Mutant | Result |
+| --- | --- |
+| fan spacing 25 to 20 | caught |
+| fan sign reversed | caught |
+| homing off | caught |
+| homing reversed | caught |
+| turn rate zero | caught |
+| y direction flipped | caught |
+| owner check dropped | caught |
+| volley check dropped | caught |
+| median limit 40 to 400 | caught |
+| p90 limit 80 to 800 | caught |
+| death ghost limit 5% to 50% | caught |
+| auto_fail removed | caught |
+| min deaths 50 to 5 | caught |
+
+### Worst-case size after review
+24,268 bytes of `probe163` JSON on the synthetic overflow snapshot.
+
+### Verification after review
+- Split suite, three `nice -n 19` processes: 847+774+649 passed, 65+31+46 skipped.
+- `pytest -q tests`: 2270 passed, 142 skipped.
+- `pyflakes scripts agent`: clean.
+- Existing live log, read-only, `nice -n 19`: 2.88 s real, peak RSS 120,864,768 bytes. Two sessions, 44,758 obs rows, no probe rows. Output not committed.
+
+### Still unverified
+Live GetName cost, id lookups, death endings, fan order, barrel scale, and part C clip pixels.
+
 ### Open
 Lead installs the mod and runs the live session, then scores that session's jsonl and checks the part C frames.
