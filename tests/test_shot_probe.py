@@ -1157,6 +1157,7 @@ def test_long_median_and_p90_are_enforced(tmp_path):
 
 def test_unjoined_death_limit_and_inconclusive_on_loss(tmp_path):
     launches, deaths = _witch_batch(50, on_hero_n=30)
+    # Unjoined deaths are counted in launches. Dividing twice would hide this fail.
     # 12 unjoined deaths on 50 ended launches: Wilson lower bound above 5%.
     unmatched = []
     for i in range(12):
@@ -1169,6 +1170,37 @@ def test_unjoined_death_limit_and_inconclusive_on_loss(tmp_path):
     assert score["deathGhost"] > 0.05
     assert score["wilsonDeath"] > 0.05
     assert score["verdict"] == "fail"
+
+    # Spreader: 15 unjoined deaths / 5 pellets = 3 launch-equivalents on 20 launches.
+    fan_l, fan_d = [], []
+    engine = [0.0, -25.0, 25.0, -50.0, 50.0]
+    for i in range(20):
+        t = 8.0 + i * 0.05
+        fan_l.append({
+            "seq": i + 1, "t": t, "weapon": "SpreadShotWeapon",
+            "projectile": "SpreadShotWeapon", "volley": i + 1, "owner": 7,
+            "x": 0.0, "y": 0.0, "angle": 0.0, "heroX": 400.0, "heroY": 0.0,
+            "room": "A_Combat01",
+        })
+        for index, angle in enumerate(engine):
+            rad = math.radians(angle)
+            fan_d.append({
+                "seq": 1000 + i * 5 + index, "t": t + 0.7, "weapon": "SpreadShotWeapon",
+                "name": "SpreadShotWeapon", "volley": i + 1, "fireIndex": index,
+                "owner": 7, "angle": angle,
+                "x": 70.0 + 450.0 * 0.7 * math.cos(rad),
+                "y": -450.0 * 0.7 * math.sin(rad),
+                "onHero": False, "room": "A_Combat01",
+            })
+    for i in range(15):
+        fan_d.append({
+            "seq": 2000 + i, "t": 12.0, "weapon": "SpreadShotWeapon",
+            "name": "SpreadShotWeapon", "volley": 800 + i, "fireIndex": 0,
+            "owner": 9, "x": 1.0, "y": 1.0, "onHero": False, "room": "A_Combat01",
+        })
+    fan = [row for row in _score_log(tmp_path, fan_l, fan_d, name="fanunjoin.jsonl")["scores"]
+           if row["weapon"] == "SpreadShotWeapon"][0]
+    assert abs(fan["deathGhost"] - 0.15) < 1e-9
 
     launches, deaths = _witch_batch(70, on_hero_n=40)
     lost = _score_log(tmp_path, launches, deaths[12:], extra={"lostLaunch": 2}, name="lost.jsonl")
@@ -1252,14 +1284,43 @@ def test_room_cutoff_is_not_a_ghost(tmp_path):
 
 
 def test_range_stops_the_flight(tmp_path):
-    # Witch range 1200 at speed 570. After the range time the shot stays put.
+    # Scoring no longer caps at range. A correct shot that dies at the range
+    # end is scored at the range time, where the uncapped path is still at range.
     range_t = 1200.0 / 570.0
-    launches, deaths = _witch_batch(50, flight=range_t + 0.25, on_hero_n=30)
+    launches, deaths = _witch_batch(50, flight=range_t, on_hero_n=30)
     for death in deaths:
         death["x"] = 55.0 + 1200.0
     score = _score_log(tmp_path, launches, deaths, end=18.0)["scores"][0]
     assert score["median"] < 1.0
     assert score["verdict"] == "log limits met, part C unchecked"
+
+    # A shot at 0.8 speed that dies at its range end must not score near zero.
+    slow_l, slow_d = _witch_batch(50, flight=range_t, on_hero_n=30, volley0=200)
+    for death in slow_d:
+        death["x"] = 55.0 + 1200.0
+        death["t"] = death["t"]  # range time of the true speed
+    # Place deaths where a 0.8-speed shot would still be short of range? The
+    # logged death is at the range end; the model flies at authored speed, so
+    # this checks the true model. The slow-model check is the next block.
+    slow_score_l, slow_score_d = [], []
+    slow_range_t = 1200.0 / (570.0 * 0.8)
+    for i in range(50):
+        t = 8.0 + i * 0.02
+        slow_score_l.append({
+            "seq": 400 + i, "t": t, "weapon": "LightRangedWeapon",
+            "projectile": "LightRangedWeapon", "volley": 400 + i, "owner": 7,
+            "x": 0.0, "y": 0.0, "angle": 0.0, "heroX": 400.0, "heroY": 0.0,
+            "room": "A_Combat01",
+        })
+        slow_score_d.append({
+            "seq": 400 + i, "t": t + slow_range_t, "weapon": "LightRangedWeapon",
+            "name": "LightRangedWeapon", "volley": 400 + i, "fireIndex": 0,
+            "owner": 7, "x": 55.0 + 1200.0, "y": 0.0, "angle": 0.0,
+            "onHero": i < 30, "room": "A_Combat01",
+        })
+    slow = _score_log(tmp_path, slow_score_l, slow_score_d, end=20.0, name="slow.jsonl")["scores"][0]
+    assert slow["median"] > 40.0
+    assert slow["verdict"] == "fail"
 
 
 def test_deflected_and_killed_victim_are_not_scored(tmp_path):
@@ -1528,9 +1589,11 @@ def test_clamp_centre_matches_camera_view_model():
     }
     centre, why = clamp_centre(camera, (140.0, 50.0))
     assert why == "clamp"
-    # P is (100, 50); SoftClamp 0.75 keeps a quarter of the extra 40.
+    # P is (100, 50); SoftClamp 0.75: centre = hero + 0.75 * (P - hero) = 110.
     assert abs(centre[0] - 110.0) < 1e-6
     assert abs(centre[1] - 50.0) < 1e-6
+    hard, _why = clamp_centre({**camera, "softClamp": 0.0}, (140.0, 50.0))
+    assert abs(hard[0] - 100.0) < 1e-6 and abs(hard[1] - 50.0) < 1e-6
     clear, why_clear = clamp_centre(
         {**camera, "clamp": {"command": "ClearCameraClamp", "points": camera["clamp"]["points"]}},
         (140.0, 50.0))
@@ -1632,15 +1695,15 @@ def test_fuse_end_stops_the_flight(tmp_path):
             "room": "A_Combat01",
         })
         deaths.append({
-            "seq": i + 1, "t": t + 2.4, "weapon": "FreezeShotWeapon",
+            "seq": i + 1, "t": t + 2.2, "weapon": "FreezeShotWeapon",
             "name": "FreezeShotWeapon", "volley": i + 1, "fireIndex": 0,
             "owner": 7, "x": x, "y": y, "angle": angle,
             "onHero": i < 30, "room": "A_Combat01",
         })
     score = [row for row in _score_log(tmp_path, launches, deaths, hero=hero, end=18.0)["scores"]
              if row["weapon"] == "FreezeShotWeapon"][0]
-    # If the fuse is ignored the shot keeps flying for 0.2 s, about 82 units.
-    assert score["median"] < 20.0
+    # Death is at the fuse. Uncapped scoring still matches the fuse-end point.
+    assert score["median"] is not None and score["median"] < 20.0
 
 
 def test_moving_hero_homing_uses_the_later_position(tmp_path):
@@ -1697,7 +1760,7 @@ def test_moving_hero_homing_uses_the_later_position(tmp_path):
     log = tmp_path / "move.jsonl"
     _write_log(log, rows)
     score = [row for row in analyse([log])["scores"] if row["weapon"] == "RangedBurrowerWeapon"][0]
-    assert score["median"] is not None and score["median"] < 8.0
+    assert score["median"] is not None and score["median"] < 2.0
     # A hero frozen at y=-200 ends near y=-195; the moving hero does not.
     assert deaths[0]["y"] > -150.0
 
@@ -1773,11 +1836,25 @@ def test_position_fail_is_not_made_inconclusive_by_loss(tmp_path):
     assert score["verdict"] == "fail"
 
 
-def _dracon_batch(hero, n=50):
+def _dracon_batch(hero, n=50, flight=0.7):
     launches, deaths = [], []
-    x, y, angle = _home_xy(85.0, 0.0, 0.0, 550.0, 90.0, hero, 0.7, accel=1000.0, max_speed=550.0)
     for i in range(n):
         t = 8.0 + i * 0.02
+        # Integrate on the same clock as the log so the 1/60 steps match.
+        x, y, angle, speed, elapsed = 85.0, 0.0, 0.0, 550.0, t
+        until = t + flight
+        while elapsed < until - 1e-9:
+            step = min(1.0 / 60.0, until - elapsed)
+            want = math.degrees(math.atan2(-(hero[1] - y), hero[0] - x))
+            delta = (want - angle + 180.0) % 360.0 - 180.0
+            limit = 90.0 * step
+            delta = max(-limit, min(limit, delta))
+            angle += delta
+            speed = min(550.0, speed + 1000.0 * step)
+            rad = math.radians(angle)
+            x += math.cos(rad) * speed * step
+            y += -math.sin(rad) * speed * step
+            elapsed += step
         launches.append({
             "seq": i + 1, "t": t, "weapon": "RangedBurrowerWeapon",
             "projectile": "RangedBurrowerWeapon", "volley": i + 1, "owner": 7,
@@ -1785,7 +1862,7 @@ def _dracon_batch(hero, n=50):
             "room": "B_Combat01",
         })
         deaths.append({
-            "seq": i + 1, "t": t + 0.7, "weapon": "RangedBurrowerWeapon",
+            "seq": i + 1, "t": t + flight, "weapon": "RangedBurrowerWeapon",
             "name": "RangedBurrowerWeapon", "volley": i + 1, "fireIndex": 0,
             "owner": 7, "x": x, "y": y, "angle": angle,
             "onHero": i < 30, "room": "B_Combat01",
@@ -1794,9 +1871,9 @@ def _dracon_batch(hero, n=50):
 
 
 def test_turn_check_uses_the_one_point_five_scale(tmp_path):
-    # Hand integrator: at hero (250, -15) half turn misses by ~94, 1.5 turn by ~32.
-    hero = (250.0, -15.0)
-    launches, deaths = _dracon_batch(hero)
+    # Flight 1.8 s, hero (800, -250): half turn misses by ~101, 1.5 turn by ~35.
+    hero = (800.0, -250.0)
+    launches, deaths = _dracon_batch(hero, flight=1.8)
     score = [row for row in _score_log(tmp_path, launches, deaths, hero=hero)["scores"]
              if row["weapon"] == "RangedBurrowerWeapon"][0]
     assert 1.5 in score["turnCheck"]["wrongMeet"]
@@ -1804,13 +1881,245 @@ def test_turn_check_uses_the_one_point_five_scale(tmp_path):
 
 
 def test_turn_check_triggers_when_only_one_wrong_scale_fits(tmp_path):
-    # Hand integrator: at hero (350, -30) half turn misses by ~26, 1.5 by ~46.
-    hero = (350.0, -30.0)
-    launches, deaths = _dracon_batch(hero)
+    # Flight 1.5 s, hero (750, -150): half turn misses by ~17, 1.5 turn by ~70.
+    hero = (750.0, -150.0)
+    launches, deaths = _dracon_batch(hero, flight=1.5)
     score = [row for row in _score_log(tmp_path, launches, deaths, hero=hero)["scores"]
              if row["weapon"] == "RangedBurrowerWeapon"][0]
     assert score["turnCheck"]["wrongMeet"] == [0.5]
     assert score["verdict"] == "limits met, but the data can't tell the turn rate"
+
+
+def test_placeholder_owner_does_not_join_an_ownerless_death(tmp_path):
+    launches, deaths = _witch_batch(2, on_hero_n=0)
+    launches[0]["owner"] = "<table>"
+    deaths[0]["owner"] = None
+    result = _score_log(tmp_path, launches, deaths)
+    assert all(pair[1]["seq"] != deaths[0]["seq"] or pair[0]["owner"] != "<table>"
+               for pair in result["pool"]["pairs"])
+
+
+def test_placeholder_fire_index_is_not_a_received_pellet(tmp_path):
+    launch = {"seq": 1, "t": 8.0, "weapon": "SpreadShotWeapon", "projectile": "SpreadShotWeapon",
+              "volley": 1, "owner": 7, "x": 0.0, "y": 0.0, "angle": 0.0,
+              "heroX": 400.0, "heroY": 0.0, "room": "A_Combat01"}
+    deaths = [{
+        "seq": 1, "t": 8.7, "weapon": "SpreadShotWeapon", "name": "SpreadShotWeapon",
+        "volley": 1, "fireIndex": "<table>", "owner": 7, "x": 10.0, "y": 0.0,
+        "onHero": False, "room": "A_Combat01",
+    }]
+    result = _score_log(tmp_path, [launch], deaths)
+    assert len(result["data"]["unmatchedPellets"]) == 5
+
+
+def test_placeholder_seq_is_not_a_dedupe_key(tmp_path):
+    launches, deaths = _witch_batch(2, on_hero_n=0)
+    launches[0]["seq"] = "<table>"
+    launches[1]["seq"] = "<table>"
+    result = _score_log(tmp_path, launches, deaths)
+    assert len(result["data"]["launches"]) == 2
+
+
+def test_accounting_warns_when_a_death_is_dropped(tmp_path):
+    launches, deaths = _witch_batch(3, on_hero_n=0)
+    result = _score_log(tmp_path, launches, deaths)
+    score = result["scores"][0]
+    score["joined"] = score["joined"] - 1
+    from scripts.shot_probe_report import _account_weapon
+    pool = result["pool"]
+    pool["accountWarnings"] = []
+    _account_weapon(pool, score, score["weapon"], pool["by_weapon_deaths"][score["weapon"]],
+                    pool["by_weapon_launches"][score["weapon"]],
+                    pool["by_weapon_pairs"][score["weapon"]],
+                    pool["by_weapon_unmatched_deaths"][score["weapon"]],
+                    pool["by_weapon_ambiguous"][score["weapon"]])
+    assert pool["accountWarnings"]
+
+
+def test_session_with_only_deaths_still_counts_them(tmp_path):
+    death = {"seq": 1, "t": 2.0, "weapon": "LightRangedWeapon", "name": "LightRangedWeapon",
+             "volley": 1, "fireIndex": 0, "owner": 7, "x": 1.0, "y": 1.0, "onHero": False}
+    rows = [_obs_row(1.0, 1.0, (0.0, 0.0), _session_probe(1.0, [], []), frame=1),
+            _obs_row(2.0, 2.0, (0.0, 0.0), _session_probe(2.0, [], [death]), frame=2)]
+    # Drop hero path by clearing positions after the fact: write a session whose
+    # probe has deaths but the obs hero is missing, so path_rows stay empty.
+    for row in rows:
+        row["d"]["obs"]["hero"] = {}
+    log = tmp_path / "deathonly.jsonl"
+    _write_log(log, rows)
+    result = analyse([log])
+    assert len(result["data"]["deaths"]) == 1
+
+
+def test_missing_probe_rows_do_not_look_like_skipped_frames(tmp_path):
+    launches, deaths = _witch_batch(50, on_hero_n=30)
+    rows = _dense_rows(launches, deaths, (400.0, 0.0), 1.0, 16.0)
+    rows.insert(10, {"t": 10.5, "k": "obs", "f": 10, "d": {"obs": {"hero": {"x": 400, "y": 0},
+                     "room": {"name": "A_Combat01"}}, "info": {}}})
+    # Keep frame numbers consecutive: the inserted row reuses a nearby frame.
+    log = tmp_path / "noprobe.jsonl"
+    _write_log(log, rows)
+    result = analyse([log])
+    assert "without --obs-every 1" not in result["text"]
+
+
+def test_undecided_fan_when_angles_do_not_separate(tmp_path):
+    # Log the mean of the two predicted headings so neither order wins by 2 deg.
+    hero = (2000.0, 0.0)
+    launches, deaths = [], []
+    engine = [0.0, -20.0, 20.0, -40.0, 40.0, -60.0]
+    mid = 2.5
+    symmetric = [(i - mid) * 20.0 for i in range(6)]
+    for i in range(10):
+        t = 8.0 + i * 0.05
+        launches.append({
+            "seq": i + 1, "t": t, "weapon": "FreezeShotSpread",
+            "projectile": "FreezeShotNonHoming", "volley": i + 1, "owner": 7,
+            "x": 0.0, "y": 0.0, "angle": 0.0, "heroX": hero[0], "heroY": hero[1],
+            "room": "A_Combat01",
+        })
+        for index in range(6):
+            xe, ye, ae = _home_xy(70.0, 0.0, engine[index], 450.0, 75.0, hero, 0.7)
+            xs, ys, asy = _home_xy(70.0, 0.0, symmetric[index], 450.0, 75.0, hero, 0.7)
+            deaths.append({
+                "seq": i * 6 + index + 1, "t": t + 0.7, "weapon": "FreezeShotSpread",
+                "name": "FreezeShotNonHoming", "volley": i + 1, "fireIndex": index,
+                "owner": 7, "x": xs, "y": ys, "angle": 0.5 * (ae + asy),
+                "onHero": index == 0 and i < 4, "room": "A_Combat01",
+            })
+    score = [row for row in _score_log(tmp_path, launches, deaths, hero=hero)["scores"]
+             if row["weapon"] == "FreezeShotSpread"][0]
+    assert score["fanScores"]["engine"] is not None
+    assert abs(score["fanScores"]["engine"] - score["fanScores"]["symmetric"]) < 2.0
+    assert score["verdict"] == "undecided fan"
+
+
+def test_frenzy_pass_is_labelled_non_frenzy_only(tmp_path):
+    normal_l, normal_d = _witch_batch(50, on_hero_n=30)
+    alt_l, alt_d = _witch_batch(20, t0=10.0, on_hero_n=0, volley0=200, frenzy=True)
+    for death in alt_d:
+        death["x"] += 80.0
+    result = _score_log(tmp_path, normal_l + alt_l, normal_d + alt_d)
+    assert result["scores"][0]["verdict"] == (
+        "log limits met for non-Frenzy launches only, part C unchecked")
+    assert "must not reach the policy" in result["text"]
+
+
+def test_spreader_missing_pellets_are_counted_in_launches(tmp_path):
+    # 20 launches, 5 pellets. Drop one whole launch's deaths: k = 1, n = 20, rate 5%.
+    launches, deaths = [], []
+    engine = [0.0, -25.0, 25.0, -50.0, 50.0]
+    for i in range(20):
+        t = 8.0 + i * 0.05
+        launches.append({
+            "seq": i + 1, "t": t, "weapon": "SpreadShotWeapon",
+            "projectile": "SpreadShotWeapon", "volley": i + 1, "owner": 7,
+            "x": 0.0, "y": 0.0, "angle": 0.0, "heroX": 400.0, "heroY": 0.0,
+            "room": "A_Combat01",
+        })
+        if i == 0:
+            continue
+        for index, angle in enumerate(engine):
+            rad = math.radians(angle)
+            deaths.append({
+                "seq": i * 5 + index + 1, "t": t + 0.7, "weapon": "SpreadShotWeapon",
+                "name": "SpreadShotWeapon", "volley": i + 1, "fireIndex": index,
+                "owner": 7, "angle": angle,
+                "x": 70.0 + 450.0 * 0.7 * math.cos(rad),
+                "y": -450.0 * 0.7 * math.sin(rad),
+                "onHero": False, "room": "A_Combat01",
+            })
+    # Need 50 scored deaths: 19*5 = 95.
+    score = [row for row in _score_log(tmp_path, launches, deaths)["scores"]
+             if row["weapon"] == "SpreadShotWeapon"][0]
+    assert abs(score["launchGhost"] - 0.05) < 1e-9
+
+
+def test_observed_ghost_rate_above_five_percent_is_undecided(tmp_path):
+    # 40 ended launches, 3 missing: 7.5% observed. Wilson lower bound stays under 5%.
+    launches, deaths = _witch_batch(40, on_hero_n=20)
+    # 40 < 50 scored, so add clean shots to pass the sample floor, keeping 3 ghosts.
+    extra_l, extra_d = _witch_batch(20, t0=10.0, on_hero_n=0, volley0=100)
+    score = _score_log(tmp_path, launches + extra_l, deaths[4:] + extra_d)["scores"][0]
+    assert score["launchGhost"] > 0.05
+    assert score["wilsonLaunch"] < 0.05
+    assert score["verdict"] == "positions fit, ghost rate undecided"
+
+
+def test_doubled_ambiguous_subtraction_would_hide_ghosts(tmp_path):
+    launches, deaths = _witch_batch(50, on_hero_n=30)
+    # Two ambiguous deaths and six missing pellets. Correct subtract is 2, not 4.
+    extra_l = []
+    x, y = _straight_xy(55.0, 0.0, 0.7, 570.0)
+    extra_d = []
+    for i in range(2):
+        volley = 300 + i
+        extra_l += [
+            {"seq": 300 + i, "t": 9.2, "weapon": "LightRangedWeapon",
+             "projectile": "LightRangedWeapon", "volley": volley, "owner": 7,
+             "x": 0.0, "y": 0.0, "angle": 0.0, "heroX": 400.0, "heroY": 0.0,
+             "room": "A_Combat01"},
+            {"seq": 400 + i, "t": 9.2, "weapon": "LightRangedWeapon",
+             "projectile": "LightRangedWeapon", "volley": volley, "owner": 8,
+             "x": 0.0, "y": 0.0, "angle": 0.0, "heroX": 400.0, "heroY": 0.0,
+             "room": "A_Combat01"},
+        ]
+        extra_d.append({
+            "seq": 500 + i, "t": 9.9, "weapon": "LightRangedWeapon",
+            "name": "LightRangedWeapon", "volley": volley, "fireIndex": 0,
+            "owner": None, "x": x, "y": y, "onHero": False, "room": "A_Combat01",
+        })
+    # Four more launches with no death.
+    for i in range(4):
+        extra_l.append({
+            "seq": 600 + i, "t": 9.3, "weapon": "LightRangedWeapon",
+            "projectile": "LightRangedWeapon", "volley": 600 + i, "owner": 7,
+            "x": 0.0, "y": 0.0, "angle": 0.0, "heroX": 400.0, "heroY": 0.0,
+            "room": "A_Combat01",
+        })
+    score = _score_log(tmp_path, launches + extra_l, deaths + extra_d)["scores"][0]
+    # missing = 4 held + 4 bare - 2 ambiguous = 6. Doubling the subtract would give 4.
+    assert abs(score["launchGhost"] - (6.0 / 58.0)) < 0.02
+    assert score["launchGhost"] > 0.08
+
+
+def test_deflected_deaths_do_not_choose_the_homing_fan(tmp_path):
+    hero = (200.0, 300.0)
+    launches, deaths = [], []
+    engine = [0.0, -20.0, 20.0, -40.0, 40.0, -60.0]
+    for i in range(10):
+        t = 8.0 + i * 0.05
+        launches.append({
+            "seq": i + 1, "t": t, "weapon": "FreezeShotSpread",
+            "projectile": "FreezeShotNonHoming", "volley": i + 1, "owner": 7,
+            "x": 0.0, "y": 0.0, "angle": 0.0, "heroX": hero[0], "heroY": hero[1],
+            "room": "A_Combat01",
+        })
+        for index, pellet in enumerate(engine):
+            x, y, angle = _home_xy(70.0, 0.0, pellet, 450.0, 75.0, hero, 0.7)
+            deaths.append({
+                "seq": i * 6 + index + 1, "t": t + 0.7, "weapon": "FreezeShotSpread",
+                "name": "FreezeShotNonHoming", "volley": i + 1, "fireIndex": index,
+                "owner": 7, "x": x, "y": y,
+                "angle": 180.0 if i >= 2 else angle,
+                "deflected": i >= 2,
+                "onHero": False, "room": "A_Combat01",
+            })
+    score = [row for row in _score_log(tmp_path, launches, deaths, hero=hero)["scores"]
+             if row["weapon"] == "FreezeShotSpread"][0]
+    assert score["fanOrder"] == "engine"
+    assert score["fanScores"]["engine"] < 2.0
+
+
+def test_fan_threshold_twenty_would_leave_a_clear_order_undecided():
+    from scripts.shot_probe_report import FAN_SEP_DEG
+    assert FAN_SEP_DEG == 2.0
+
+
+def test_hero_at_interpolates_between_snapshots():
+    from scripts.shot_probe_report import hero_at
+    path = [(0.0, 0.0, 0.0), (1.0, 0.0, 100.0)]
+    assert hero_at(path, 0.5) == (0.0, 50.0)
 
 
 def test_slow_motion_is_scored_in_the_main_set(tmp_path):

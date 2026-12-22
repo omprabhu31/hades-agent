@@ -140,6 +140,10 @@ def _counter(value):
     return int(number)
 
 
+def _is_placeholder(value):
+    return isinstance(value, str) and value.startswith(PLACEHOLDER_PREFIX) and value.endswith(">")
+
+
 def join_key(value):
     """A join key. Placeholders such as '<table>' never match, even each other."""
     if value is None or isinstance(value, bool):
@@ -179,12 +183,34 @@ def _new_session(path, index):
     }
 
 
+_CAMERA_INTERN = {}
+
+
+def _intern(value):
+    if value is None or isinstance(value, (int, float, str, bool)):
+        return value
+    try:
+        key = json.dumps(value, sort_keys=True, default=str)
+    except TypeError:
+        return value
+    cached = _CAMERA_INTERN.get(key)
+    if cached is None:
+        _CAMERA_INTERN[key] = value
+        return value
+    return cached
+
+
 def _slim_camera(camera):
     if not isinstance(camera, dict):
         return {}
     keep = ("zoom", "width", "height", "trackingPlayer", "heroId", "clamp",
             "softClamp", "position", "lock", "pan", "targets", "room")
-    return {key: camera[key] for key in keep if key in camera}
+    slim = {key: camera[key] for key in keep if key in camera}
+    if "clamp" in slim:
+        slim["clamp"] = _intern(slim["clamp"])
+    if "softClamp" in slim:
+        slim["softClamp"] = _intern(slim["softClamp"])
+    return slim
 
 
 def iter_sessions(paths):
@@ -227,16 +253,19 @@ def iter_sessions(paths):
                 info = data.get("info") if isinstance(data.get("info"), dict) else {}
                 probe = info.get("probe163")
                 obs = data.get("obs") if isinstance(data.get("obs"), dict) else {}
+                room = obs["room"].get("name") if isinstance(obs.get("room"), dict) else None
+                frame = row.get("f")
+                # Frame steps use every obs row, including those without probe163.
+                session["frames"].append((frame, room, None))
                 if not isinstance(probe, dict):
                     session["missing_probe"] += 1
                     continue
                 hero = obs.get("hero") if isinstance(obs.get("hero"), dict) else {}
                 camera = _slim_camera(info.get("camera") if isinstance(info.get("camera"), dict) else {})
-                room = obs["room"].get("name") if isinstance(obs.get("room"), dict) else None
                 world_t = _num(probe.get("worldT"))
                 hx, hy = _num(hero.get("x")), _num(hero.get("y"))
-                frame = row.get("f")
                 log_t = _num(row.get("t"))
+                session["frames"][-1] = (frame, room, world_t)
                 traits = hero.get("traits")
                 if isinstance(traits, list):
                     for trait in traits:
@@ -245,7 +274,6 @@ def iter_sessions(paths):
                 if world_t is not None and hx is not None and hy is not None:
                     session["path_rows"].append(
                         (world_t, hx, hy, log_t, camera, room, frame))
-                session["frames"].append((frame, room, world_t))
                 if probe.get("error"):
                     session["probe_errors"] += 1
                 for name in COUNTERS:
@@ -269,7 +297,7 @@ def iter_sessions(paths):
                 for item in _rows(probe.get("launches")):
                     none_seq += 1
                     key = item.get("seq")
-                    if key is None:
+                    if key is None or _is_placeholder(key):
                         key = ("none", none_seq)
                     if key in launch_map:
                         session["duplicate_launch"] += 1
@@ -286,7 +314,7 @@ def iter_sessions(paths):
                 for item in _rows(probe.get("deaths")):
                     none_seq += 1
                     key = item.get("seq")
-                    if key is None:
+                    if key is None or _is_placeholder(key):
                         key = ("none", none_seq)
                     if key in death_map:
                         session["duplicate_death"] += 1
@@ -300,7 +328,7 @@ def iter_sessions(paths):
                 for item in _rows(probe.get("reflects")):
                     none_seq += 1
                     key = item.get("seq")
-                    if key is None:
+                    if key is None or _is_placeholder(key):
                         key = ("none", none_seq)
                     reflect_map.setdefault(key, dict(item))
                 raw_ids = probe.get("ids")
@@ -427,8 +455,12 @@ def barrel_length(spec, angle, full=False):
 
 
 def fly(spec, launch, fire_index, until_t, path, order="symmetric", full_barrel=False,
-        adjust_scale=1.0, times=None):
-    """Dead-reckon one pellet. Returns (x, y, alive, angle)."""
+        adjust_scale=1.0, times=None, cap=True):
+    """Dead-reckon one pellet. Returns (x, y, alive, angle).
+
+    Scoring deaths uses cap=False so a slow shot that dies at its range end
+    is not given the capped position. Part C and expected ends keep the caps.
+    """
     t0 = _num(launch.get("t"))
     x = _num(launch.get("x"))
     y = _num(launch.get("y"))
@@ -449,7 +481,7 @@ def fly(spec, launch, fire_index, until_t, path, order="symmetric", full_barrel=
     while t < until_t - 1e-9:
         step = min(DT, until_t - t)
         age = t + step - t0
-        if age > spec["fuse"] or travelled >= spec["range"]:
+        if cap and (age > spec["fuse"] or travelled >= spec["range"]):
             alive = False
             break
         if spec["homing"]:
@@ -468,7 +500,7 @@ def fly(spec, launch, fire_index, until_t, path, order="symmetric", full_barrel=
         hx, hy = heading(angle)
         dist = speed * step
         remain = spec["range"] - travelled
-        if dist > remain:
+        if cap and dist > remain:
             dist = remain
             alive = False
         x += hx * dist
@@ -477,7 +509,7 @@ def fly(spec, launch, fire_index, until_t, path, order="symmetric", full_barrel=
         t += step
         if not alive:
             break
-    if until_t - t0 > spec["fuse"] or travelled >= spec["range"] - 1e-6:
+    if cap and (until_t - t0 > spec["fuse"] or travelled >= spec["range"] - 1e-6):
         alive = False
     return x, y, alive, angle
 
@@ -518,6 +550,8 @@ def launch_matches_death(launch, death):
     if death_t is None or launch_t is None or not (0 <= death_t - launch_t <= KEEP_S):
         return False
     death_owner, launch_owner = join_key(death.get("owner")), join_key(launch.get("owner"))
+    if _is_placeholder(death.get("owner")) or _is_placeholder(launch.get("owner")):
+        return False
     if death.get("owner") is not None and launch.get("owner") is not None:
         if death_owner is None or launch_owner is None or death_owner != launch_owner:
             return False
@@ -556,8 +590,11 @@ def match_pairs(launches, deaths):
         if not candidates:
             unmatched_deaths.append(death)
             continue
-        ownerless = join_key(death.get("owner")) is None
+        ownerless = death.get("owner") is None
         if ownerless and len(candidates) > 1:
+            death = dict(death)
+            death["_candidates"] = [id(launch) for launch in candidates]
+            death["_candidateWeapons"] = [launch.get("weapon") for launch in candidates]
             ambiguous.append(death)
             for launch in candidates:
                 ambiguous_launches.add(id(launch))
@@ -581,7 +618,9 @@ def match_pairs(launches, deaths):
         got = joined.get(id(launch), [])
         indexes = {join_key(death.get("fireIndex")) for death in got
                    if join_key(death.get("fireIndex")) is not None}
-        none_index = sum(1 for death in got if join_key(death.get("fireIndex")) is None)
+        # A missing FireIndex still counts as a received pellet. A placeholder does not.
+        none_index = sum(1 for death in got
+                         if death.get("fireIndex") is None)
         have = len(indexes) + none_index
         missing = max(0, expected - have)
         missing_by_launch[id(launch)] = missing
@@ -659,7 +698,7 @@ def choose_homing_fan(spec, pair_rows):
             index = death.get("fireIndex")
             if logged is None or death_t is None or join_key(index) is None:
                 continue
-            flown = fly(spec, launch, index, death_t, path, order=order)
+            flown = fly(spec, launch, index, death_t, path, order=order, cap=False)
             if flown is None:
                 continue
             errors.append(abs(wrap_delta(logged, flown[3])))
@@ -821,42 +860,21 @@ def _clamp_points(camera):
     return points
 
 
-def _convex_hull(points):
-    pts = sorted(set(points))
-    if len(pts) <= 2:
-        return pts
-
-    def cross(o, a, b):
-        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
-
-    lower = []
-    for p in pts:
-        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0:
-            lower.pop()
-        lower.append(p)
-    upper = []
-    for p in reversed(pts):
-        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0:
-            upper.pop()
-        upper.append(p)
-    return lower[:-1] + upper[:-1]
-
-
-def _inside_hull(point, hull):
-    if len(hull) < 3:
+def _inside_polygon(point, poly):
+    """Even-odd test, matching the engine's listed-order polygon."""
+    if len(poly) < 3:
         return False
-    sign = None
-    for i, a in enumerate(hull):
-        b = hull[(i + 1) % len(hull)]
-        cross = (b[0] - a[0]) * (point[1] - a[1]) - (b[1] - a[1]) * (point[0] - a[0])
-        if abs(cross) < 1e-9:
-            continue
-        current = cross > 0
-        if sign is None:
-            sign = current
-        elif current != sign:
-            return False
-    return True
+    x, y = point
+    inside = False
+    j = len(poly) - 1
+    for i, (xi, yi) in enumerate(poly):
+        xj, yj = poly[j]
+        if (yi > y) != (yj > y):
+            denom = (yj - yi) if (yj - yi) != 0 else 1e-18
+            if x < (xj - xi) * (y - yi) / denom + xi:
+                inside = not inside
+        j = i
+    return inside
 
 
 def _closest_on_segment(point, a, b):
@@ -869,13 +887,13 @@ def _closest_on_segment(point, a, b):
     return a[0] + u * dx, a[1] + u * dy
 
 
-def _project_hull(point, hull):
-    if _inside_hull(point, hull):
+def _project_polygon(point, poly):
+    if _inside_polygon(point, poly):
         return point
     best = None
     best_d = None
-    for i, a in enumerate(hull):
-        b = hull[(i + 1) % len(hull)]
+    for i, a in enumerate(poly):
+        b = poly[(i + 1) % len(poly)]
         cand = _closest_on_segment(point, a, b)
         dist = (cand[0] - point[0]) ** 2 + (cand[1] - point[1]) ** 2
         if best_d is None or dist < best_d:
@@ -884,7 +902,13 @@ def _project_hull(point, hull):
 
 
 def clamp_centre(camera, hero):
-    """Centre model from camera_view.md: P + (1 - SoftClamp) * (hero - P)."""
+    """Clamp centre from a static reading of Camera::ApplyClamp.
+
+    If the hero is outside the region and SoftClamp > 0,
+    centre = hero + SoftClamp * (P - hero). If SoftClamp <= 0, centre = P.
+    Two or fewer points give the rectangle; three or more use the points
+    in the order given, with an even-odd test and the nearest edge point.
+    """
     clamp = camera.get("clamp") if camera else None
     if not isinstance(clamp, dict) or clamp.get("command") == "ClearCameraClamp":
         return None, None
@@ -893,11 +917,13 @@ def clamp_centre(camera, hero):
     if not points or soft is None:
         return None, "clamp points or SoftClamp missing"
     zoom = _num(camera.get("zoom")) or 1.0
-    half_w = 960.0 / zoom
-    half_h = 540.0 / zoom
+    width = _num(camera.get("width")) or 1920.0
+    height = _num(camera.get("height")) or 1080.0
+    half_w = math.floor(width / zoom) * 0.5
+    half_h = math.floor(height / zoom) * 0.5
     if len(points) >= 3:
-        hull = _convex_hull(points)
-        projected = _project_hull(hero, hull)
+        projected = _project_polygon(hero, points)
+        inside = _inside_polygon(hero, points)
     elif len(points) == 2:
         xs = [points[0][0], points[1][0]]
         ys = [points[0][1], points[1][1]]
@@ -908,11 +934,16 @@ def clamp_centre(camera, hero):
         if bottom > top:
             bottom = top = 0.5 * (min(ys) + max(ys))
         projected = (min(max(hero[0], left), right), min(max(hero[1], bottom), top))
+        inside = left <= hero[0] <= right and bottom <= hero[1] <= top
     else:
         return None, "clamp points or SoftClamp missing"
+    if inside:
+        return hero, "clamp"
+    if soft <= 0:
+        return projected, "clamp"
     centre = (
-        projected[0] + (1.0 - soft) * (hero[0] - projected[0]),
-        projected[1] + (1.0 - soft) * (hero[1] - projected[1]),
+        hero[0] + soft * (projected[0] - hero[0]),
+        hero[1] + soft * (projected[1] - hero[1]),
     )
     return centre, "clamp"
 
@@ -1003,11 +1034,12 @@ def frame_gaps(frames):
                 continue
             pairs += 1
             steps[step] += 1
-            if step != 1:
+            if step != 1 and step != 0:
                 wide += 1
         prev_f, prev_room = frame, room
     share = (wide / pairs) if pairs else 0.0
-    modal = steps.most_common(1)[0][0] if steps else 1
+    usable = Counter({step: count for step, count in steps.items() if step != 0})
+    modal = usable.most_common(1)[0][0] if usable else 1
     return {
         "pairs": pairs, "wide": wide, "share": share,
         "sparse": share > 0.05, "obsEvery": modal,
@@ -1254,7 +1286,7 @@ def analyse_session(session, pool):
             pool["by_weapon_pairs"][name].append(
                 (launch, death, path, session_end, order, lost, sparse))
     for death in data["deaths"]:
-        pool["by_weapon_deaths"][weapon_of_death_bucket(death, pairs)].append(death)
+        pool["by_weapon_deaths"][weapon_of_death_bucket(death, pairs, ambiguous)].append(death)
     for launch in data["launches"]:
         name = launch.get("weapon") or launch.get("projectile") or "?"
         pool["by_weapon_launches"][name].append(
@@ -1273,10 +1305,18 @@ def analyse_session(session, pool):
     return data, path, joined
 
 
-def weapon_of_death_bucket(death, pairs):
+def weapon_of_death_bucket(death, pairs, ambiguous=None):
     for launch, joined_death in pairs:
         if joined_death is death:
             return launch.get("weapon") or death.get("weapon") or death.get("name") or "?"
+    if ambiguous:
+        for item in ambiguous:
+            if item is death or (
+                    item.get("seq") == death.get("seq") and item.get("t") == death.get("t")):
+                weapons = [w for w in (item.get("_candidateWeapons") or []) if w]
+                if weapons and len(set(weapons)) == 1:
+                    return weapons[0]
+                return death.get("weapon") or death.get("name") or "?"
     return death.get("weapon") or death.get("name") or "?"
 
 
@@ -1305,6 +1345,7 @@ def _score_errors(spec, pair_rows, order, adjust_scale=1.0):
     no_index = 0
     scored_deaths = []
     mid_paths = []
+    along_rates, cross_rates = [], []
     path_times_cache = {}
     for launch, death, path, _end, _order, _lossy, _sparse in pair_rows:
         if death.get("heroOwned") is True:
@@ -1328,9 +1369,9 @@ def _score_errors(spec, pair_rows, order, adjust_scale=1.0):
         fire_index = death.get("fireIndex")
         index = fire_index if spec["pellets"] > 1 else 0
         flown = fly(spec, launch, index, death_t, path, order=order,
-                    adjust_scale=adjust_scale, times=times)
+                    adjust_scale=adjust_scale, times=times, cap=False)
         full = fly(spec, launch, index, death_t, path, order=order, full_barrel=True,
-                   adjust_scale=adjust_scale, times=times)
+                   adjust_scale=adjust_scale, times=times, cap=False)
         if flown is None:
             continue
         err = math.hypot(flown[0] - dx, flown[1] - dy)
@@ -1341,6 +1382,9 @@ def _score_errors(spec, pair_rows, order, adjust_scale=1.0):
         alongs.append(along)
         crosses.append(cross)
         flight = death_t - launch_t
+        if flight > 1e-9:
+            along_rates.append(along / flight)
+            cross_rates.append(cross / flight)
         bins[flight_bin(flight)].append(err)
         if flight >= LONG_FLIGHT:
             long_errors.append(err)
@@ -1351,7 +1395,7 @@ def _score_errors(spec, pair_rows, order, adjust_scale=1.0):
         if spec.get("homing") and flight > 0:
             mid_t = launch_t + 0.5 * flight
             mid = fly(spec, launch, index, mid_t, path, order=order,
-                      adjust_scale=adjust_scale, times=times)
+                      adjust_scale=adjust_scale, times=times, cap=False)
             mid_paths.append(None if mid is None else (mid[0], mid[1]))
         else:
             mid_paths.append(None)
@@ -1360,46 +1404,79 @@ def _score_errors(spec, pair_rows, order, adjust_scale=1.0):
         "bins": bins, "long_errors": long_errors, "angle_errors": angle_errors,
         "skipped_endings": skipped_endings, "no_index": no_index,
         "scored_deaths": scored_deaths, "mid_paths": mid_paths,
+        "along_rates": along_rates, "cross_rates": cross_rates,
     }
 
 
-def _ghost_launch_counts(spec, launch_rows, unmatched_deaths, ambiguous, cutoff):
+def _ghost_launch_counts(spec, launch_rows, unmatched_deaths, ambiguous, cutoff,
+                         group_ids=None):
     pellets = spec["pellets"] if spec else 1
     ended = 0
     missing_pellets = 0
     ghost_kinds = defaultdict(int)
-    lost = False
-    sparse = False
+    group_ids = group_ids if group_ids is not None else {id(item[0]) for item in launch_rows}
+    sessions = defaultdict(lambda: {
+        "ended": 0, "missing": 0, "lost": False, "sparse": False, "unjoined": 0,
+    })
+    launch_session = {}
     for item in launch_rows:
-        launch, _path, session_end, _cutoff, item_lost, item_sparse, visits, missing_by_launch = item
-        lost = lost or item_lost
-        sparse = sparse or item_sparse
+        launch, path, session_end, _cutoff, item_lost, item_sparse, visits, missing_by_launch = item
+        key = id(path)
+        launch_session[id(launch)] = key
+        sessions[key]["lost"] = sessions[key]["lost"] or item_lost
+        sessions[key]["sparse"] = sessions[key]["sparse"] or item_sparse
         should, _why = shot_should_have_ended(spec, launch, visits, session_end)
         if not should:
             continue
         ended += 1
+        sessions[key]["ended"] += 1
         missing = missing_by_launch.get(id(launch), 0)
         missing_pellets += missing
+        sessions[key]["missing"] += missing
         if missing:
-            ghost_kinds["missing"] += missing
-    # Each ambiguous death accounts for one missing pellet among its launches.
-    missing_pellets = max(0, missing_pellets - len(ambiguous))
+            death_t = None
+            kind = expected_end_kind(spec, launch, death_t)
+            ghost_kinds[kind] += missing
+    span_groups = False
+    subtract = 0
+    session_subtract = defaultdict(int)
+    for death in ambiguous:
+        candidates = death.get("_candidates") or []
+        in_group = [cid for cid in candidates if cid in group_ids]
+        if candidates and len(in_group) == len(candidates):
+            subtract += 1
+            session_subtract[launch_session.get(in_group[0])] += 1
+        elif in_group:
+            span_groups = True
+    missing_pellets = max(0, missing_pellets - subtract)
+    for key, row in sessions.items():
+        row["missing"] = max(0, row["missing"] - session_subtract.get(key, 0))
     n_launch = float(ended)
     k_launch = missing_pellets / pellets if pellets else float(missing_pellets)
     judged = [death for death in unmatched_deaths if id(death) not in cutoff["deaths"]]
-    # Unjoined deaths divided the same way: count launch-equivalents.
     k_death = len(judged) / pellets if pellets else float(len(judged))
-    n_death = (len(judged) + 0.0)
-    # Use ended launches as n for both rates, as pellets of one launch are lost together.
     n_death = float(ended) if ended else float(len(judged))
+    # Soften only sessions whose own ghosts could be explained by loss or sparsity.
+    explainable = False
+    hard_fail = False
+    for key, row in sessions.items():
+        n = float(row["ended"])
+        k = max(0.0, row["missing"] / pellets) if pellets else float(row["missing"])
+        lower = wilson_lower(k, n)
+        if lower is not None and lower > MAX_GHOST:
+            if row["lost"] or row["sparse"]:
+                explainable = True
+            else:
+                hard_fail = True
     return {
         "nLaunch": n_launch, "kLaunch": k_launch,
         "nDeath": n_death, "kDeath": k_death,
         "launchGhost": (k_launch / n_launch) if n_launch else None,
         "deathGhost": (k_death / n_death) if n_death else None,
         "ghostKinds": dict(ghost_kinds),
-        "lost": lost, "sparse": sparse, "ended": ended,
-        "missingPellets": missing_pellets,
+        "lost": explainable and not hard_fail, "sparse": False,
+        "ended": ended, "missingPellets": missing_pellets,
+        "spanGroups": span_groups, "hardFail": hard_fail, "explainable": explainable,
     }
 
 
@@ -1417,18 +1494,24 @@ def _verdict_from_stats(spec, scored, not_on_hero, long_n, median, p90, long_med
     fail, reasons = _position_fail(spec, median, p90, long_median, long_p90)
     if fail:
         return "fail", reasons
+    if ghosts.get("alongGrow") is not None and (
+            abs(ghosts["alongGrow"]) >= 100.0 or abs(ghosts["crossGrow"]) >= 100.0):
+        reasons.append(
+            f"along/cross growth to longest flight {ghosts['alongGrow']:.1f} / "
+            f"{ghosts['crossGrow']:.1f} >= 100")
+        return "fail", reasons
     ghost_fail = False
     ghost_undecided = False
-    explainable = ghosts["lost"] or ghosts["sparse"]
+    explainable = ghosts.get("explainable") and not ghosts.get("hardFail")
     for label, k, n, rate in (
         ("ended pellets with no death", ghosts["kLaunch"], ghosts["nLaunch"], ghosts["launchGhost"]),
         ("unjoined deaths", ghosts["kDeath"], ghosts["nDeath"], ghosts["deathGhost"]),
     ):
         lower = wilson_lower(k, n)
-        if lower is not None and lower > MAX_GHOST:
+        if ghosts.get("hardFail") or (lower is not None and lower > MAX_GHOST):
             ghost_fail = True
             reasons.append(
-                f"{label} Wilson lower bound {lower:.1%} > {MAX_GHOST:.0%} "
+                f"{label} Wilson lower bound {0.0 if lower is None else lower:.1%} > {MAX_GHOST:.0%} "
                 f"(k={k:.2f}, n={n:.0f})")
         elif rate is not None and rate > MAX_GHOST:
             ghost_undecided = True
@@ -1440,9 +1523,11 @@ def _verdict_from_stats(spec, scored, not_on_hero, long_n, median, p90, long_med
         verdict = "inconclusive"
     elif ghost_fail:
         verdict = "fail"
-    elif ghost_undecided:
+    elif ghost_undecided or ghosts.get("spanGroups"):
         verdict = GHOST_UNDECIDED
         reasons.append("pool more sessions")
+        if ghosts.get("spanGroups"):
+            reasons.append("an ambiguous death spans the groups being scored")
     else:
         verdict = LIMITS_MET
         reasons.append("part C is a clip check by eye")
@@ -1478,7 +1563,7 @@ def score_weapon_sessions(name, pair_rows, deaths, launch_rows, unmatched_deaths
         "errors": [], "full_errors": [], "alongs": [], "crosses": [],
         "bins": {label: [] for label, _lo, _hi in FLIGHT_BINS},
         "long_errors": [], "angle_errors": [], "skipped_endings": 0, "no_index": 0,
-        "scored_deaths": [], "mid_paths": [],
+        "scored_deaths": [], "mid_paths": [], "along_rates": [], "cross_rates": [],
     }
     errors = scored_pack["errors"]
     long_errors = scored_pack["long_errors"]
@@ -1489,7 +1574,18 @@ def score_weapon_sessions(name, pair_rows, deaths, launch_rows, unmatched_deaths
     p90 = percentile(errors, 0.9) if errors else None
     long_median = statistics.median(long_errors) if long_errors else None
     long_p90 = percentile(long_errors, 0.9) if long_errors else None
-    ghosts = _ghost_launch_counts(spec, launch_rows, unmatched_deaths, ambiguous, cutoff)
+    ghosts = _ghost_launch_counts(
+        spec, launch_rows, unmatched_deaths, ambiguous, cutoff,
+        group_ids={id(item[0]) for item in launch_rows})
+    longest = None
+    if spec:
+        range_t = spec["range"] / spec["speed"] if spec["speed"] else spec["fuse"]
+        longest = min(spec["fuse"], range_t)
+    along_rate = statistics.median(scored_pack["along_rates"]) if scored_pack.get("along_rates") else None
+    cross_rate = statistics.median(scored_pack["cross_rates"]) if scored_pack.get("cross_rates") else None
+    ghosts["alongGrow"] = None if along_rate is None or longest is None else along_rate * longest
+    ghosts["crossGrow"] = None if cross_rate is None or longest is None else cross_rate * longest
+    ghosts["longP90"] = long_p90
     launches_n = len(launch_rows)
     hero_owned = sum(1 for death in deaths if death.get("heroOwned") is True)
     angle_median = statistics.median(scored_pack["angle_errors"]) if scored_pack["angle_errors"] else None
@@ -1548,6 +1644,7 @@ def score_weapon_sessions(name, pair_rows, deaths, launch_rows, unmatched_deaths
         "fullMedian": statistics.median(scored_pack["full_errors"]) if scored_pack["full_errors"] else None,
         "along": statistics.median(scored_pack["alongs"]) if scored_pack["alongs"] else None,
         "cross": statistics.median(scored_pack["crosses"]) if scored_pack["crosses"] else None,
+        "alongGrow": ghosts.get("alongGrow"), "crossGrow": ghosts.get("crossGrow"),
         "bins": {label: (statistics.median(vals) if vals else None, len(vals))
                  for label, vals in scored_pack["bins"].items()},
         "deathGhost": ghosts["deathGhost"], "launchGhost": ghosts["launchGhost"],
@@ -1608,6 +1705,13 @@ def score_pooled(pool):
             score["alteredScore"] = score_weapon_sessions(
                 name, frenzy_pairs, frenzy_deaths, frenzy_launches, [], frenzy_missing,
                 cutoff, set(), [])
+        frenzy_passed = (
+            score.get("alteredScore")
+            and score["alteredScore"]["verdict"] == LIMITS_MET)
+        if (score["verdict"] == LIMITS_MET and frenzy_launches and not frenzy_passed):
+            score["verdict"] = "log limits met for non-Frenzy launches only, part C unchecked"
+            score["reasons"].append(
+                "Frenzy launches of this weapon must not reach the policy")
         scores.append(score)
         _account_weapon(pool, score, name, deaths, launch_rows, pair_rows,
                         unmatched_deaths, ambiguous)
@@ -1616,19 +1720,19 @@ def score_pooled(pool):
 
 def _account_weapon(pool, score, name, deaths, launch_rows, pair_rows,
                     unmatched_deaths, ambiguous):
-    joined_deaths = len(pair_rows)
-    counted = (joined_deaths + len(unmatched_deaths) + len(ambiguous))
-    if counted != len(deaths) and deaths:
-        # Deaths bucketed under a launch weapon may not equal the raw death list
-        # when elite and base names differ; warn only on a clear mismatch.
-        if abs(counted - len(deaths)) > 0 and score["joined"] + score["unmatchedDeaths"] + score["ambiguous"] != len(deaths):
-            pool["accountWarnings"].append(
-                f"{name}: deaths {len(deaths)} != joined {score['joined']} + "
-                f"unmatched {score['unmatchedDeaths']} + ambiguous {score['ambiguous']}")
-    if score["launches"] + score["alteredLaunches"] != len(launch_rows) and launch_rows:
-        if score["launches"] != len(launch_rows) and score["alteredLaunches"] == 0:
-            pool["accountWarnings"].append(
-                f"{name}: launches {len(launch_rows)} != scored launch rows {score['launches']}")
+    printed = score["joined"] + score["ambiguous"] + score["unmatchedDeaths"]
+    frenzy_joined = 0
+    if score.get("alteredScore"):
+        frenzy_joined = score["alteredScore"]["joined"]
+        printed += frenzy_joined
+    if printed != len(deaths):
+        pool["accountWarnings"].append(
+            f"{name}: deaths {len(deaths)} != joined {score['joined']}+{frenzy_joined} + "
+            f"ambiguous {score['ambiguous']} + unmatched {score['unmatchedDeaths']}")
+    if score["launches"] + score["alteredLaunches"] != len(launch_rows):
+        pool["accountWarnings"].append(
+            f"{name}: launches {len(launch_rows)} != main {score['launches']} + "
+            f"Frenzy {score['alteredLaunches']}")
 
 
 def format_report(paths, obs_rows, missing_probe, pool, scores, candidates, part_a):
@@ -1656,7 +1760,8 @@ def format_report(paths, obs_rows, missing_probe, pool, scores, candidates, part
                          sorted(pool["missingAttackerByName"].items()))
         lines.append(f"missing attacker by name: {bits}")
     lines.append(
-        f"duplicates: launches {pool['duplicateLaunch']}, deaths {pool['duplicateDeath']}; "
+        f"duplicates: launches {pool['duplicateLaunch']}, deaths {pool['duplicateDeath']} "
+        f"(about two repeats per row are expected: each row is sent three times); "
         f"probe errors {pool['probeErrors']}; bad lines {pool['badLines']}; "
         f"non-dict rows {pool['badRows']}; non-numeric counters {pool['badCounters']}")
     lines.append(
@@ -1744,6 +1849,10 @@ def format_report(paths, obs_rows, missing_probe, pool, scores, candidates, part
         lines.append(
             f"    full-barrel median {fmt(score['fullMedian'])} (information); "
             f"along-track {fmt(score['along'])}, cross-track {fmt(score['cross'])}")
+        lines.append(
+            f"    growth to longest flight: along {fmt(score.get('alongGrow'))}, "
+            f"cross {fmt(score.get('crossGrow'))}; long-flight p90 {fmt(score['longP90'])}. "
+            f"This does not catch random spread.")
         bin_bits = ", ".join(
             f"{label} {fmt(score['bins'][label][0])} n={score['bins'][label][1]}"
             for label, _lo, _hi in FLIGHT_BINS)
@@ -1797,9 +1906,9 @@ def format_report(paths, obs_rows, missing_probe, pool, scores, candidates, part
         "  OffsetZ clip points are inferred: world Y grows downwards, so drawn height "
         "subtracts OffsetZ from world Y. Not a live measurement.")
     lines.append(
-        "  clamp centre uses P + (1 - SoftClamp) * (hero - P) from camera_view.md. "
-        "Tartarus hull movement error median/90% about 16-22 / 74-80 units; "
-        "two-point rooms 24 / 52. ClearCameraClamp is not a clamp.")
+        "  clamp centre: if the hero is outside and SoftClamp > 0, "
+        "centre = hero + SoftClamp * (P - hero); if SoftClamp <= 0, centre = P. "
+        "Static reading of Camera::ApplyClamp. ClearCameraClamp is not a clamp.")
     lines.append(
         "  clip time = log_t - clip start + HUD offset. Clip start is in clips.jsonl. "
         "See camera_view.md for the HUD offset procedure.")
@@ -1818,7 +1927,8 @@ def format_report(paths, obs_rows, missing_probe, pool, scores, candidates, part
                 f"late death={row['late_death']} OffsetZ={row['offsetZ']} (inferred)")
             for frame in row["frames"]:
                 if frame is None:
-                    lines.append("      frame unavailable")
+                    lines.append("      frame unavailable: snapshot more than 0.1 s away, "
+                                 "or the camera centre could not be placed")
                     continue
                 lines.append(
                     f"      +{frame['delay']:.1f}s f={frame['frame']} "
@@ -1837,7 +1947,7 @@ def analyse(paths):
     for session in iter_sessions(paths):
         obs_rows += session["obs_rows"]
         missing_probe += session["missing_probe"]
-        if not session["path_rows"] and not session["launches"]:
+        if not session["path_rows"] and not session["launches"] and not session["deaths"] and not session["ids"]:
             pool["sessions"] += 1
             pool["badLines"] += session["bad_lines"]
             pool["badRows"] += session["bad_rows"]
