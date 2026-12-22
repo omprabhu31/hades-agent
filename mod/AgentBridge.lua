@@ -1321,6 +1321,12 @@ function AB.Snapshot()
   info.groundWarnings, info.groundWarningDiagnostics = groundWarnings()
   info.windupDiagnostics = AB.WindupDiagnostics
   AB.HeroLedger(info)
+  -- Probe 163: logging only. A failure here must not drop the snapshot.
+  if AB.Probe163Enabled and AB.Probe163Snapshot then
+    local okProbe, probe = pcall(AB.Probe163Snapshot, obs, info, run)
+    if okProbe then info.probe163 = probe
+    else info.probe163 = { on = true, error = tostring(probe) } end
+  end
   return obs, info
 end
 
@@ -2308,6 +2314,10 @@ observe("PlayerLastStandHeal", function(victim)
 end)
 
 OnWeaponFired{ function(triggerArgs)
+  -- Probe 163 records first, in its own pcall, so a probe error cannot skip
+  -- the game-facing bookkeeping below and a bookkeeping error cannot skip
+  -- the probe. The switch is read inside the probe.
+  if AB.Probe163OnFire then pcall(AB.Probe163OnFire, triggerArgs) end
   pcall(function()
     local owner = triggerArgs.OwnerTable
     local hero = heroUnit()
@@ -2385,6 +2395,7 @@ end }
 if OnProjectileDeath ~= nil and not AB.GroundWarningDeathHook then
   AB.GroundWarningDeathHook = true
   OnProjectileDeath{ function(args)
+    if AB.Probe163OnDeath then pcall(AB.Probe163OnDeath, args) end
     pcall(function()
       -- Same single hook as the ground warnings (a second one doubles
       -- every death). The beam's graphic ends with the projectile.
@@ -2472,7 +2483,304 @@ OnAnyLoad{ function(triggerArgs)
   AB.WareLabelsAtLoad = labels
   resetLedger()
   AB.SpeedDirty = AB.Speed ~= 1.0  -- re-apply after every map load
+  if AB.Probe163OnLoad then pcall(AB.Probe163OnLoad) end
   thread(AB.Loop, AB.Gen)
 end }
+
+-- BEGIN probe 163 ----------------------------------------------------------------
+-- Read-only logging for handoff 163. Output is info.probe163 only. One switch:
+-- set AB.Probe163Enabled = false to silence it; delete this block to remove it.
+-- No engine write, no ExpireProjectiles, no SetThingProperty, no wait.
+AB.Probe163Enabled = true
+do
+  local KEEP_S, KEEP_N, SEND_N, SNAP_CAP = 6.0, 256, 3, 32
+  local ID_SAMPLES, ID_GAP_S, DASH_N, FOLLOW_N = 20, 1.0, 50, 5
+  local ID_WEAPONS = {
+    LightRangedWeapon = true, SpreadShotWeapon = true, RangedBurrowerWeapon = true,
+  }
+  local ID_GROUPS = { "Standing", "FX_Standing_Add", "FX_Standing_Top", "FX_Add_Top" }
+  local DASH_WEAPONS = { RushWeapon = true, RamWeapon = true }
+
+  local state = {
+    launches = {}, deaths = {}, launchSeq = 0, deathSeq = 0,
+    overflowLaunch = 0, overflowDeath = 0, lostLaunch = 0, lostDeath = 0,
+    idRows = {}, idCount = 0, lastIdT = nil, follow = {}, followRows = {},
+    keys = {}, keysSent = 0, keyCount = 0, dashes = {}, dashSent = 0, dashLen = 0,
+  }
+
+  local function reset()
+    state.launches, state.deaths = {}, {}
+    state.follow, state.followRows = {}, {}
+  end
+
+  local function heroId()
+    local hero = CurrentRun and CurrentRun.Hero
+    return hero and hero.ObjectId
+  end
+
+  local function push(buf, row, overflowKey)
+    buf[#buf + 1] = row
+    if #buf > KEEP_N then
+      local dropped = table.remove(buf, 1)
+      state[overflowKey] = state[overflowKey] + 1
+      if (dropped.sent or 0) == 0 then
+        if overflowKey == "overflowLaunch" then state.lostLaunch = state.lostLaunch + 1
+        else state.lostDeath = state.lostDeath + 1 end
+      end
+    end
+  end
+
+  local function prune(buf, lostKey)
+    local keep, t = {}, now()
+    for _, row in ipairs(buf) do
+      if t - row.t <= KEEP_S then keep[#keep + 1] = row
+      elseif (row.sent or 0) == 0 then state[lostKey] = state[lostKey] + 1 end
+    end
+    return keep
+  end
+
+  local function sketchArgs(args)
+    local keys = {}
+    if type(args) ~= "table" then return keys end
+    for k, v in pairs(args) do
+      keys[#keys + 1] = { k = tostring(k), t = type(v) }
+    end
+    table.sort(keys, function(a, b) return a.k < b.k end)
+    return keys
+  end
+
+  local function idList(raw)
+    local out = {}
+    if type(raw) ~= "table" then return out end
+    for _, id in pairs(raw) do
+      if type(id) == "number" then
+        out[#out + 1] = id
+        if #out >= 8 then break end
+      end
+    end
+    table.sort(out)
+    return out
+  end
+
+  function AB.Probe163OnLoad()
+    if not AB.Probe163Enabled then return end
+    reset()
+  end
+
+  function AB.Probe163OnFire(args)
+    if not AB.Probe163Enabled or type(args) ~= "table" then return end
+    if state.keys.fire == nil then
+      state.keys.fire = sketchArgs(args)
+      state.keyCount = state.keyCount + 1
+      state.keysSent = 0
+    end
+    local owner = args.OwnerTable
+    local hid = heroId()
+    if owner == nil or owner.ObjectId == nil then return end
+    if hid ~= nil and owner.ObjectId == hid then
+      if DASH_WEAPONS[args.name] and #state.dashes < DASH_N then
+        local danger = args.NearbyDangerId
+        local exists = nil
+        if type(danger) == "number" then
+          local ok, value = pcall(IdExists, { Id = danger })
+          if ok then exists = value == true end
+        end
+        state.dashes[#state.dashes + 1] = {
+          t = now(), weapon = args.name, nearbyDangerId = danger, idExists = exists,
+        }
+      end
+      return
+    end
+    if args.ProjectileName == nil then return end
+    local x, y = loc(owner.ObjectId)
+    local hx, hy = nil, nil
+    if hid ~= nil then hx, hy = loc(hid) end
+    state.launchSeq = state.launchSeq + 1
+    push(state.launches, {
+      seq = state.launchSeq, t = now(), sent = 0,
+      weapon = args.name, projectile = tostring(args.ProjectileName),
+      volley = args.Volley, fireIndex = args.FireIndex,
+      owner = owner.ObjectId, ownerName = owner.Name,
+      x = x, y = y, angle = angle(owner.ObjectId),
+      heroX = hx, heroY = hy,
+    }, "overflowLaunch")
+  end
+
+  function AB.Probe163OnDeath(args)
+    if not AB.Probe163Enabled or type(args) ~= "table" then return end
+    if state.keys.death == nil then
+      state.keys.death = sketchArgs(args)
+      state.keyCount = state.keyCount + 1
+      state.keysSent = 0
+    end
+    local attacker = args.AttackerTable
+    local hid = heroId()
+    local owner = attacker and attacker.ObjectId
+    if owner == nil or (hid ~= nil and owner == hid) then return end
+    if type(args.LocationX) ~= "number" or type(args.LocationY) ~= "number" then return end
+    state.deathSeq = state.deathSeq + 1
+    push(state.deaths, {
+      seq = state.deathSeq, t = now(), sent = 0,
+      name = args.name, weapon = args.WeaponName,
+      volley = args.ProjectileVolley, fireIndex = args.FireIndex,
+      x = args.LocationX, y = args.LocationY, angle = args.Angle,
+      deflected = args.IsDeflected == true,
+      owner = owner, onHero = hid ~= nil and args.triggeredById == hid,
+    }, "overflowDeath")
+  end
+
+  function AB.Probe163OnReflect(args)
+    if not AB.Probe163Enabled then return end
+    if state.keys.reflect == nil then
+      state.keys.reflect = sketchArgs(args)
+      state.keyCount = state.keyCount + 1
+      state.keysSent = 0
+    end
+  end
+
+  local function takeUnsent(buf)
+    local out = {}
+    for _, row in ipairs(buf) do
+      if (row.sent or 0) < SEND_N then
+        local copy = {}
+        for k, v in pairs(row) do
+          if k ~= "sent" then copy[k] = v end
+        end
+        out[#out + 1] = copy
+        row.sent = (row.sent or 0) + 1
+        if #out >= SNAP_CAP then break end
+      end
+    end
+    return out
+  end
+
+  local function sampleIds()
+    if state.idCount >= ID_SAMPLES then return nil end
+    local t = now()
+    if state.lastIdT ~= nil and t - state.lastIdT < ID_GAP_S then return nil end
+    local shot = nil
+    for i = #state.launches, 1, -1 do
+      local row = state.launches[i]
+      local age = t - row.t
+      if ID_WEAPONS[row.weapon] and age >= 0.1 and age <= 0.4 then
+        shot = row
+        break
+      end
+    end
+    if shot == nil then return nil end
+    local sample = {
+      t = t, weapon = shot.weapon, projectile = shot.projectile,
+      volley = shot.volley, age = ageOf(shot.t),
+    }
+    local okExists, exists = pcall(ProjectileExists, { Names = { shot.projectile } })
+    sample.exists = okExists and exists or nil
+    sample.existsOk = okExists
+    local okType, byType = pcall(GetIdsByType, { Name = shot.projectile })
+    sample.byType = okType and idList(byType) or {}
+    sample.byTypeOk = okType
+    for _, group in ipairs(ID_GROUPS) do
+      local found = {}
+      local okGroup, ids = pcall(GetIds, { Name = group })
+      if okGroup then
+        for _, id in ipairs(idList(ids)) do
+          local okName, name = pcall(GetName, { Id = id })
+          if okName and name == shot.projectile then found[#found + 1] = id end
+        end
+      end
+      sample[group] = found
+    end
+    if shot.volley ~= nil then
+      local okId, existsId = pcall(IdExists, { Id = shot.volley })
+      sample.volleyIsId = okId and existsId == true or false
+    end
+    local foundIds = {}
+    for _, id in ipairs(sample.byType) do foundIds[#foundIds + 1] = id end
+    for _, group in ipairs(ID_GROUPS) do
+      for _, id in ipairs(sample[group]) do foundIds[#foundIds + 1] = id end
+    end
+    if #foundIds > 0 then
+      state.follow = { ids = foundIds, left = FOLLOW_N, rows = {} }
+    end
+    state.idCount = state.idCount + 1
+    state.lastIdT = t
+    sample.sent = 0
+    state.idRows[#state.idRows + 1] = sample
+    return sample
+  end
+
+  local function followLocations()
+    local follow = state.follow
+    if follow.left == nil or follow.left <= 0 then return nil end
+    local row = { t = now(), locs = {} }
+    for _, id in ipairs(follow.ids or {}) do
+      local x, y = loc(id)
+      row.locs[#row.locs + 1] = { id = id, x = x, y = y }
+    end
+    follow.left = follow.left - 1
+    row.sent = 0
+    state.followRows[#state.followRows + 1] = row
+    return row
+  end
+
+  local function takeMarked(buf, cap)
+    local out = {}
+    for _, row in ipairs(buf) do
+      if (row.sent or 0) < SEND_N then
+        local copy = {}
+        for k, v in pairs(row) do
+          if k ~= "sent" then copy[k] = v end
+        end
+        out[#out + 1] = copy
+        row.sent = (row.sent or 0) + 1
+        if cap ~= nil and #out >= cap then break end
+      end
+    end
+    return out
+  end
+
+  function AB.Probe163Snapshot(obs, info, run)
+    if not AB.Probe163Enabled then return nil end
+    state.launches = prune(state.launches, "lostLaunch")
+    state.deaths = prune(state.deaths, "lostDeath")
+    local payload = {
+      on = true, worldT = now(),
+      launches = takeUnsent(state.launches),
+      deaths = takeUnsent(state.deaths),
+      overflowLaunch = state.overflowLaunch, overflowDeath = state.overflowDeath,
+      lostLaunch = state.lostLaunch, lostDeath = state.lostDeath,
+    }
+    sampleIds()
+    followLocations()
+    local ids = takeMarked(state.idRows, 3)
+    if #ids == 1 then payload.ids = ids[1]
+    elseif #ids > 1 then payload.ids = ids end
+    local follow = takeMarked(state.followRows, 3)
+    if #follow == 1 then payload.follow = follow[1]
+    elseif #follow > 1 then payload.follow = follow end
+    if state.keysSent < SEND_N and next(state.keys) ~= nil then
+      payload.keys = state.keys
+      state.keysSent = state.keysSent + 1
+    end
+    if #state.dashes > 0 then
+      if state.dashLen ~= #state.dashes then
+        state.dashLen = #state.dashes
+        state.dashSent = 0
+      end
+      if state.dashSent < SEND_N then
+        payload.dashes = state.dashes
+        state.dashSent = state.dashSent + 1
+      end
+    end
+    return payload
+  end
+
+  if OnProjectileReflect ~= nil and not AB.Probe163ReflectHook then
+    AB.Probe163ReflectHook = true
+    OnProjectileReflect{ function(args)
+      pcall(AB.Probe163OnReflect, args)
+    end }
+  end
+end
+-- END probe 163 ------------------------------------------------------------------
 
 AB.Emit("hello", { version = AB.Version })
