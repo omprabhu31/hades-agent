@@ -23,7 +23,8 @@ def lua(tmp_path):
       function ProjectileExists(a) return projectileExists == true end
       function GetIdsByType(a) return idsByType or {} end
       function GetIds(a) return idsByGroup and idsByGroup[a.Name] or {} end
-      function GetName(a) return names and names[a.Id] end
+      function GetName(a) getNameCalls = (getNameCalls or 0) + 1; return names and names[a.Id] end
+      getNameCalls = 0
       projectileExists = true
     """)
     src = MOD.read_text().replace(
@@ -179,8 +180,12 @@ def test_part_a_records_empty_id_lists_and_arg_keys(lua):
     run_one_tick(lua)
     fire_enemy(lua)
     lua.execute("_worldTime = 10.2")
-    obs, info = snapshot(lua)
-    ids = info.probe163.ids
+    ids = None
+    for _ in range(6):
+        _, info = snapshot(lua)
+        if info.probe163.ids is not None:
+            ids = info.probe163.ids
+    assert ids is not None
     assert ids.exists is True
     assert list(ids.byType.values()) == []
     assert ids.volleyIsId is False
@@ -191,9 +196,11 @@ def test_part_a_records_empty_id_lists_and_arg_keys(lua):
     """)
     _, info = snapshot(lua)
     assert info.probe163.dashes[1].nearbyDangerId == 99
-    keys = info.probe163["keys"]["fire"]
+    keys = info.probe163["keys"]["fireEnemy"]
     names = sorted(item.k for item in keys.values())
     assert "OwnerTable" in names and "name" in names
+    hero_keys = info.probe163["keys"]["fireHero"]
+    assert hero_keys is not None
 
 
 def _write_log(path, rows):
@@ -311,9 +318,14 @@ def test_part_a_finds_a_shot_that_is_last_in_a_group_of_300(lua):
     """)
     run_one_tick(lua)
     fire_enemy(lua)
-    lua.execute("_worldTime = 10.2")
-    _, info = snapshot(lua)
-    ids = info.probe163.ids
+    lua.execute("_worldTime = 10.2; getNameCalls = 0")
+    ids = None
+    for _ in range(8):
+        _, info = snapshot(lua)
+        if info.probe163.ids is not None:
+            ids = info.probe163.ids
+        assert (lua.eval("getNameCalls") or 0) <= 100
+        lua.execute("getNameCalls = 0")
     found = list(ids.Standing.values())
     assert 9999 in found
     assert ids.StandingHeld == 300
@@ -339,8 +351,13 @@ def test_part_a_sample_time_with_a_large_group(lua):
     lua.execute("_worldTime = 20.2")
     import time
     t0 = time.perf_counter()
-    snapshot(lua)
+    ids = None
+    for _ in range(8):
+        _, info = snapshot(lua)
+        if info.probe163.ids is not None:
+            ids = info.probe163.ids
     elapsed = time.perf_counter() - t0
+    assert ids is not None
     assert elapsed < 1.0
     test_part_a_sample_time_with_a_large_group.elapsed = elapsed
 
@@ -536,4 +553,42 @@ def test_hydra_is_not_failed_for_spread_alone_and_unknown_weapons_have_no_model(
     assert by_name["MysteryWeapon"]["deaths"] == 1
     assert "FreezeShotSpread" in WEAPONS
     assert WEAPONS["FreezeShotSpread"]["pellets"] == 6
+
+
+def test_scan_does_not_stop_at_a_hole_and_death_endings_are_logged(lua):
+    lua.execute("""
+      ActiveEnemies[7].ObjectId = 7
+      locs[7] = { X = 30, Y = 0 }
+      names = { [11] = "Other", [13] = "LightRangedWeapon" }
+      idsByGroup = { Standing = { [1] = 11, [3] = 13 } }
+      _worldTime = 30
+    """)
+    run_one_tick(lua)
+    fire_enemy(lua)
+    _, first = snapshot(lua)
+    assert first.probe163.launches[1].speed == 1
+    lua.execute("_worldTime = 30.2")
+    ids = None
+    for _ in range(8):
+        _, info = snapshot(lua)
+        if info.probe163.ids is not None:
+            ids = info.probe163.ids
+    assert 13 in list(ids.Standing.values())
+    lua.execute("""
+      for _, h in ipairs(projectileDeathHooks) do
+        h({ name = "LightRangedWeapon", WeaponName = "LightRangedWeapon",
+            ProjectileVolley = 3, FireIndex = 0, LocationX = 40, LocationY = 50,
+            Angle = 0, triggeredById = 1, KilledVictim = true,
+            InvulnerableImpact = false, LastProjectileDeath = true,
+            AttackerTable = ActiveEnemies[7] })
+      end
+      for _, h in ipairs(reflectHooks) do
+        h({ name = "LightRangedWeapon", AttackerId = 7, triggeredById = 1, ProjectileVolley = 3 })
+      end
+    """)
+    _, info = snapshot(lua)
+    death = info.probe163.deaths[1]
+    assert death.killedVictim is True and death.lastProjectileDeath is True
+    assert death.victim == "hero" and death.triggeredById == 1
+    assert info.probe163.reflects[1].attackerId == 7
 
