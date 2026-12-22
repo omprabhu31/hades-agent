@@ -5,6 +5,7 @@ import pytest
 
 from agent.env.actions import ATTACK
 from agent.env.camera_view import CueView, cue_in_view
+from agent.env.lightning import cue_box
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
 from agent.policy.heuristic import _HYDRA_AIMED
@@ -37,7 +38,7 @@ def only(obs):
 @pytest.mark.parametrize("point,seen", [((910, 450), True), ((-910, -450), True), ((911, 0), False),
                                         ((0, 451), False), ((0, -451), False)])
 def test_the_box_is_the_inset(point, seen):
-    assert cue_in_view((0, 0), point) is seen
+    assert cue_in_view(cue_box({"x": 0, "y": 0}, None), point) is seen
 
 
 @pytest.mark.parametrize("place", [SIDE, ABOVE])

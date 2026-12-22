@@ -2,6 +2,8 @@
 from dataclasses import dataclass
 import math
 
+from agent.env.lightning import cue_box, in_box
+
 UNITS = {"SplitShotUnit", "SplitShotUnitElite"}
 _CHARGE = "EnemyWretchCasterAttackCharge_SplitShot"
 _SPEED = 570.0
@@ -104,6 +106,7 @@ class SplitterThreat:
         # The last part of the visible charge buys one step against point-blank
         # launches. Rebuild each frame so an interrupted charge cannot linger.
         charging = []
+        box = cue_box({"x": hero[0], "y": hero[1]}, obs.get("view"), half=(800.0, 400.0))
         for enemy in obs.get("enemies") or ():
             pose = enemy.get("windup") or {}
             if not isinstance(pose, dict):
@@ -113,7 +116,7 @@ class SplitterThreat:
                     or not _number(age) or age < 0.32 or not _number(bearing)):
                 continue
             origin = _point(enemy)
-            if origin is None or abs(origin[0] - hero[0]) > 800 or abs(origin[1] - hero[1]) > 400:
+            if not in_box(box, origin):
                 continue
             charging.extend(_orbs(origin, bearing, now + max(0.0, 0.5 - age),
                                   enemy["name"] == "SplitShotUnitElite", wall_stop))

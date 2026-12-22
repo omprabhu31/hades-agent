@@ -11,6 +11,7 @@ contact radius was fitted on the same visits.
 import math
 
 from agent.env.camera_view import HALF_HEIGHT, HALF_WIDTH
+from agent.env.lightning import picture
 from agent.env.observations import unit_position
 
 ROOM = "B_MiniBoss01"
@@ -75,10 +76,10 @@ def _fly(shots, start, end, seconds, *, begins=0.0, immune_until=-1.0, contacts=
     return landed
 
 
-def _in_camera(hero, point) -> bool:
+def _in_camera(centre, point) -> bool:
     """Whether the player surely saw something drawn at `point`."""
-    return (abs(point[0] - hero[0]) <= HALF_WIDTH / _ZOOM - _VIEW_INSET
-            and abs(point[1] - hero[1]) <= HALF_HEIGHT / _ZOOM - _VIEW_INSET)
+    return (abs(point[0] - centre[0]) <= HALF_WIDTH / _ZOOM - _VIEW_INSET
+            and abs(point[1] - centre[1]) <= HALF_HEIGHT / _ZOOM - _VIEW_INSET)
 
 
 class PetrifyShots:
@@ -96,7 +97,7 @@ class PetrifyShots:
         self._current: dict = {}  # head id: the volley its later spray ticks belong to
         self._hero = self._seen = None
 
-    def observe(self, visit, now, hero, enemies) -> None:
+    def observe(self, visit, now, hero, enemies, view=None) -> None:
         if visit != self._visit or visit[0] != ROOM:
             self._visit = visit
             self._clear()
@@ -117,7 +118,7 @@ class PetrifyShots:
             if since is None:
                 self._fired[key] = ago, now, on_camera
                 continue
-            in_camera = _in_camera(hero, origin)
+            in_camera = _in_camera((picture(view) or hero)[:2], origin)
             elapsed = now - self._fired[key][1] if key in self._fired else 0.0
             self._fired[key] = ago, now, in_camera
             if in_camera and ago <= _FRESH:

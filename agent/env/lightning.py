@@ -11,21 +11,18 @@ A row reaches the policy only when two gates say its ring is on screen
    aligned to the log on HUD health changes), plus the alignment
    uncertainty, rounded up to 0.05 s. See docs/knowledge/lightning_warnings.md
    "Session 071 gate measurements" for the frames.
-2. Camera view. The bridge exports no camera rectangle. The Fury arenas use
-   ZoomFraction 0.9 (Scripts/RoomDataTartarus.lua, A_Boss01, inherited by
-   A_Boss02 and A_Boss03), so the 1920 by 1080 view spans about 2133 by 1200
-   world units (half extents about 1066 by 600). Grok's reading of the
-   enraged-chase frame agrees: drawn content 1010 and 1121 units to the sides
-   and 567 and 629 up and down from the hero (0.45 px a unit). The camera
-   follows the hero with an offset: on frames through two Megaera dashes
-   (room_0127, one across, one up) the hero sat up to about 50 px, about 110
-   units, off the frame centre. The gate is the half view less a 150-unit
-   lag margin, which covers that offset with about 40 units to spare:
-   910 by 450 half-extents round the hero's visible position.
+2. Camera view. The Fury arenas use ZoomFraction 0.9
+   (Scripts/RoomDataTartarus.lua, A_Boss01, inherited by A_Boss02 and
+   A_Boss03), so the 1920 by 1080 view spans about 2133 by 1200 world units
+   (half extents about 1066 by 600). Grok's reading of the enraged-chase frame
+   agrees. On frames through two Megaera dashes (room_0127) the hero sat up to
+   about 110 units off the frame centre. The gate is the half view less a
+   150-unit margin: 910 by 450 half extents round the centre of the picture
+   (`obs.view`, handoff 166), which stops short of the hero at room edges.
 
    A circle centred beyond that box can still reach into it, so the
    heuristic does not land a dash where such an unseen circle could strike
-   (LANDING_HALF_WIDTH and LANDING_HALF_HEIGHT below).
+   (`landing_box` below).
 
 Only kind, centre and age pass. Rows failing either gate, other kinds (Bother
 grenades) and rows past the fuse never reach the policy.
@@ -53,13 +50,18 @@ VISIBLE_AGE = {
     "HarpyLightningTisiphone": 0.35,  # Tisiphone, line and cardinal
 }
 FUSE = 0.75  # HarpyLightning Fuse, Game/Projectiles/EnemyProjectiles.sjson
-# Half view about 1066 by 600 units, less a 150-unit camera lag margin.
+# Half view about 1066 by 600 units, less a 150-unit camera margin.
 CAMERA_HALF_WIDTH = 910.0
 CAMERA_HALF_HEIGHT = 450.0
+# The box keeps at least this far inside the picture. It only matters above
+# zoom 0.95 (Fury arenas reach 1.1, where the half view is 872 by 490). See
+# collab/handoffs/166-view-centre.md for the measured centre error.
+EDGE_WIDTH = 100.0
+EDGE_HEIGHT = 115.0
 # The 300 by 150 strike ellipse of a circle centred just outside the gated box
-# reaches this far inside it. While circles are drawn, a dash landing beyond
-# these half-extents from the hero could be struck by one the player cannot
-# see, so the heuristic rejects it.
+# reaches this far inside it. While circles are drawn, a dash landing closer
+# than this to the box's edge could be struck by one the player cannot see, so
+# the heuristic rejects it.
 STRIKE_RADII = (300.0, 150.0)
 LANDING_HALF_WIDTH = CAMERA_HALF_WIDTH - STRIKE_RADII[0]
 LANDING_HALF_HEIGHT = CAMERA_HALF_HEIGHT - STRIKE_RADII[1]
@@ -72,12 +74,60 @@ def _number(value) -> float | None:
     return value if math.isfinite(value) else None
 
 
-def visible_lightning(rows, hero: dict | None) -> list[dict]:
-    """The rows of `info.groundWarnings` whose ring is drawn and on screen,
-    reduced to kind, x, y and age. Needs the hero's visible position."""
+def picture(view) -> tuple[float, float, float, float] | None:
+    """(x, y, half width, half height) of a well-formed `obs.view`."""
+    if not isinstance(view, dict):
+        return None
+    values = tuple(_number(view.get(key)) for key in ("x", "y", "halfWidth", "halfHeight"))
+    return None if None in values or min(values[2:]) <= 0 else values
+
+
+def _box(x, y, wide, high):
+    return x - wide, x + wide, y - high, y + high
+
+
+def cue_box(hero, view, last=None, *, half=(CAMERA_HALF_WIDTH, CAMERA_HALF_HEIGHT)):
+    """Where something drawn counts as seen: (left, right, top, bottom), or None.
+
+    With the bridge's picture it is the inset round the picture's centre.
+    Without it (a camera move, another lock target, an older bridge) it is the
+    stricter of two: the inset round the hero, cut to the inset of `last`, the
+    last picture sent in this room visit. It may then be empty."""
+    def inset(shown):
+        x, y, wide, high = shown
+        return _box(x, y, min(half[0], wide - EDGE_WIDTH), min(half[1], high - EDGE_HEIGHT))
+
+    shown = picture(view)
+    if shown is not None:
+        return inset(shown)
     hero = hero or {}
-    hx, hy = _number(hero.get("x")), _number(hero.get("y"))
-    if hx is None or hy is None or not isinstance(rows, list):
+    x, y = _number(hero.get("x")), _number(hero.get("y"))
+    if x is None or y is None:
+        return None
+    box, before = _box(x, y, *half), picture(last)
+    if before is None:
+        return box
+    old = inset(before)
+    return max(box[0], old[0]), min(box[1], old[1]), max(box[2], old[2]), min(box[3], old[3])
+
+
+def landing_box(box):
+    """Where no circle centred outside `box` can strike."""
+    across, up = (radius - 1e-6 for radius in STRIKE_RADII)  # an end exactly on the edge is clear
+    return None if box is None else (box[0] + across, box[1] - across, box[2] + up, box[3] - up)
+
+
+def in_box(box, point) -> bool:
+    return (box is not None and point is not None
+            and box[0] <= point[0] <= box[1] and box[2] <= point[1] <= box[3])
+
+
+def visible_lightning(rows, hero: dict | None, view: dict | None = None, last: dict | None = None) -> list[dict]:
+    """The rows of `info.groundWarnings` whose ring is drawn and on screen,
+    reduced to kind, x, y and age. `view` is `obs.view`, `last` the one before
+    it in this room visit (see `cue_box`)."""
+    box = cue_box(hero, view, last)
+    if box is None or not isinstance(rows, list):
         return []
     visible = []
     for row in rows:
@@ -90,7 +140,7 @@ def visible_lightning(rows, hero: dict | None) -> list[dict]:
             continue
         if not drawn <= age < FUSE:
             continue
-        if abs(x - hx) > CAMERA_HALF_WIDTH or abs(y - hy) > CAMERA_HALF_HEIGHT:
+        if not in_box(box, (x, y)):
             continue
         visible.append({"kind": kind, "x": x, "y": y, "age": age})
     return visible

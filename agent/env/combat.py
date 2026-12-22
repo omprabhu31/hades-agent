@@ -218,7 +218,8 @@ def _policy_view(snapshot: _Snapshot, before: _Snapshot | None = None, *,
     rows = ledger.get("groundWarnings") if isinstance(ledger, dict) else None
     # Only gated rows: anything else under this key is dropped.
     view.pop("groundWarnings", None)
-    lightning = visible_lightning(rows, view.get("hero"))
+    last = before.visible.get("view") if before is not None and not _room_changed(before, snapshot) else None
+    lightning = visible_lightning(rows, view.get("hero"), view.get("view"), last)
     if lightning:
         view["groundWarnings"] = lightning
     if before is not None:

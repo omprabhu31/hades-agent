@@ -1,4 +1,9 @@
-"""What the camera shows, estimated from the hero's position.
+"""What the camera shows.
+
+The bridge sends the place of the picture as `obs.view` (centre and half size
+only, handoff 166). `rendered_view` is the same calculation from the
+logging-only `info.camera`, for replays of older logs and for tests. The
+policy never calls it.
 
 Two filters share this module and err in opposite directions:
 
@@ -11,7 +16,7 @@ Two filters share this module and err in opposite directions:
 
 import math
 
-from .lightning import CAMERA_HALF_HEIGHT, CAMERA_HALF_WIDTH
+from .lightning import cue_box, in_box, picture
 
 # RoomDataTartarus.lua specifies the ordinary chamber zooms. RunData.lua
 # substitutes ZoomFractionSwitch only with console menus enabled. Asphodel
@@ -46,10 +51,17 @@ def _point(unit: dict) -> tuple[float, float] | None:
     return None
 
 
-def on_screen(hero: dict, room: str, unit: dict, *, margin: float = EDGE_MARGIN) -> bool:
-    """Keep a point inside the padded view or when the view is unknown."""
+def on_screen(hero: dict, room: str, unit: dict, *, margin: float = EDGE_MARGIN, view: dict | None = None) -> bool:
+    """Keep a point inside the padded view or when the view is unknown.
+
+    `view` is the bridge's picture. Without it the hero is taken as centre."""
     bounds = half_extents(room)
     centre, point = _point(hero), _point(unit)
+    shown = picture(view)
+    if bounds is not None and shown is not None:
+        centre = shown[:2]
+        # Zoom changes during a room. Never cull more than the room's own view.
+        bounds = tuple(max(pair) for pair in zip(bounds, shown[2:]))
     if bounds is None or centre is None or point is None:
         return True
     return all(abs(value - origin) <= half + margin
@@ -64,7 +76,8 @@ def enemy_view(obs: dict) -> dict:
             or obs.get("screen") not in (None, "InGameUI") or not obs.get("enemies")):
         return obs
     hero = obs.get("hero") or {}
-    return {**obs, "enemies": [unit for unit in obs["enemies"] if on_screen(hero, name, unit)]}
+    return {**obs, "enemies": [unit for unit in obs["enemies"]
+                                 if on_screen(hero, name, unit, view=obs.get("view"))]}
 
 
 # Drawn or exported only as part of an attack. Everything else in an enemy row
@@ -74,15 +87,14 @@ _LAUNCHES = ("firedAgo", "beamFiredAgo")
 _AGE_SLACK = 0.02  # ages are rounded to 0.01 s
 
 
-def cue_in_view(hero: tuple[float, float] | None, point: tuple[float, float] | None) -> bool:
-    """Whether a pose drawn at `point` can be read: the Fury lightning inset.
+def cue_in_view(box, point: tuple[float, float] | None) -> bool:
+    """Whether a pose drawn at `point` can be read: inside the box from
+    `cue_box`, the Fury lightning inset placed where the camera is.
 
     The sides and the bottom of the picture reach further, but a body stands
     above its ground point, so near the top edge the pose is cut off
     (docs/knowledge/camera_view.md, "Attack cues")."""
-    return (hero is not None and point is not None
-            and abs(point[0] - hero[0]) <= CAMERA_HALF_WIDTH
-            and abs(point[1] - hero[1]) <= CAMERA_HALF_HEIGHT)
+    return in_box(box, point)
 
 
 def _age(value) -> float | None:
@@ -114,6 +126,8 @@ class CueView:
         self._reset()
 
     def _reset(self) -> None:
+        self.box = None  # where a cue counts as seen, (left, right, top, bottom)
+        self._view = None          # the last picture the bridge sent in this visit
         self._inside: dict = {}    # id: in view at the previous decision
         self._poses: dict = {}     # id: (name, exported age, unseen part of it or None if never seen)
         self._launches: dict = {}  # (id, field): (exported age, in view when it happened)
@@ -130,11 +144,13 @@ class CueView:
         if visit != self._visit:
             self._visit = visit
             self._reset()
-        hero = _point(obs.get("hero") or {})
+        self.box = box = cue_box(obs.get("hero"), obs.get("view"), self._view)
+        if picture(obs.get("view")) is not None:
+            self._view = obs["view"]
         inside, poses, launches, rows = {}, {}, {}, []
         for enemy in obs.get("enemies") or ():
             ident = enemy.get("id")
-            seen = cue_in_view(hero, _point(enemy))
+            seen = cue_in_view(box, _point(enemy))
             stayed = seen and self._inside.get(ident, True)
             if ident is not None:
                 inside[ident] = seen
@@ -156,7 +172,7 @@ class CueView:
                     enemy["windup"] = pose
             rows.append(enemy)
         self._inside, self._poses, self._launches = inside, poses, launches
-        beams = self._drawn_beams(hero, obs.get("beams") or (), elapsed)
+        beams = self._drawn_beams(box, obs.get("beams") or (), elapsed)
         # Same objects when nothing is withheld, so an ordinary frame is untouched.
         changed = {}
         if any(new is not old for new, old in zip(rows, obs.get("enemies") or ())):
@@ -187,7 +203,7 @@ class CueView:
             return {**windup, "ago": round(max(0.0, age - unseen), 3), "late": True}
         return windup
 
-    def _drawn_beams(self, hero, beams, elapsed) -> list[dict]:
+    def _drawn_beams(self, box, beams, elapsed) -> list[dict]:
         """Estimated rows whose launch or beam was in view; drawn rows as they are."""
         kept, live = [], {}
         for row in beams:
@@ -195,9 +211,76 @@ class CueView:
                 ident, age = row.get("id"), _age(row.get("firedAt"))
                 last = self._beams.get(ident)
                 known = last is not None and age is not None and not self._renewed(age, last, elapsed)
-                if not (known or cue_in_view(hero, _point(row))):
+                if not (known or cue_in_view(box, _point(row))):
                     continue
                 live[ident] = age if age is not None else 0.0
             kept.append(row)
         self._beams = live
         return kept
+
+
+_DEFAULT_SETTLE = 0.3  # the bridge's assumption for a request without Duration
+
+
+def _nearest_on_edges(aim, points):
+    """The nearest point of a closed polygon's edges, and whether `aim` is inside (even-odd)."""
+    x, y = aim
+    inside, best, distance = False, aim, math.inf
+    for (ax, ay), (bx, by) in zip(points, points[1:] + points[:1]):
+        if (ay >= y) != (by >= y) and x < (bx - ax) * (y - ay) / (by - ay) + ax:
+            inside = not inside
+        dx, dy = bx - ax, by - ay
+        length = dx * dx + dy * dy
+        along = min(1.0, max(0.0, ((x - ax) * dx + (y - ay) * dy) / length)) if length else 0.0
+        near = ax + along * dx, ay + along * dy
+        gap = math.dist(aim, near)
+        if gap < distance:
+            best, distance = near, gap
+    return best, inside
+
+
+def clamp_centre(aim, points, soft: float, half) -> tuple[float, float]:
+    """The engine's camera centre for the point it follows (Camera::ApplyClamp)."""
+    if len(points) <= 2:
+        low, high = ([pick(axis) for axis in zip(*points)] for pick in (min, max))
+        if low[0] == high[0] or low[1] == high[1]:
+            return aim
+        # In this order: a region smaller than the picture gives its far side.
+        nearest = tuple(min(max(value, a + size), b - size) for value, a, b, size in zip(aim, low, high, half))
+    else:
+        nearest, inside = _nearest_on_edges(aim, points)
+        if inside:
+            return aim
+    if soft <= 0:
+        return nearest
+    return tuple(value + soft * (to - value) for value, to in zip(aim, nearest))
+
+
+def rendered_view(camera: dict | None, hero: dict | None) -> dict | None:
+    """`obs.view` rebuilt from `info.camera`, or None where the bridge sends none.
+
+    For scoring and tests of logs older than handoff 166 only: `info` never
+    reaches the policy. Keep it equal to `cameraView` in mod/AgentBridge.lua."""
+    camera = camera or {}
+    kind = camera.get("position")
+    request, clamp = camera.get(kind) if kind in ("lock", "pan") else None, camera.get("clamp") or {}
+    zoom, width, height, now = (_age(camera.get(key)) for key in ("zoom", "width", "height", "time"))
+    if not request or not zoom or zoom <= 0 or None in (width, height, now):
+        return None
+    ids = request.get("Ids") or [request.get("Id")]
+    if len(ids) != 1 or request.get("OffsetX", 0) != 0 or request.get("OffsetY", 0) != 0:
+        return None
+    if now < request.get("time", math.inf) + request.get("Duration", _DEFAULT_SETTLE):
+        return None
+    if ids[0] == camera.get("heroId"):
+        aim = _point(hero or {})
+    else:  # a pan can leave the camera where the target was
+        aim = _point((camera.get("targets") or [{}])[0]) if kind == "lock" else None
+    points = [_point(row) for row in clamp.get("points") or ()]
+    if (aim is None or clamp.get("command") != "SetCameraClamp" or len(points) < 2
+            or len(points) != len(clamp.get("Ids") or ())):
+        return None
+    soft = (camera.get("softClamp") or clamp).get("SoftClamp", 0)
+    half = tuple(math.floor(size / zoom) * 0.5 for size in (width, height))
+    x, y = clamp_centre(aim, points, soft, half)
+    return {"x": round(x, 1), "y": round(y, 1), "halfWidth": half[0], "halfHeight": half[1]}
