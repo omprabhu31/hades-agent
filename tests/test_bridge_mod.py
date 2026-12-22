@@ -2888,3 +2888,92 @@ def test_splitshot_events_require_visible_launch_and_pop(lua):
     lua.execute('topScreen = "InGameUI"; _worldTime = 10.5')
     obs, _ = lua.eval("AgentBridge.Snapshot()")
     assert obs.splitShotEvents is None
+
+
+# -- obs.view: the place of the picture (handoff 166) --------------------------
+
+CLAMPS = {"rectangle": [(-2000, -1500), (2000, 1500)],
+          "polygon": [(0, -1000), (1000, 0), (300, 900), (-400, 1000), (-1000, 0)]}
+
+
+def follow_hero(lua, points, soft, zoom=0.88, hero=(0, 0)):
+    lua.execute("ScreenWidth, ScreenHeight, _worldTime = 1920, 1080, 5; topScreen = 'InGameUI'")
+    lua.globals().cameraZoom = zoom
+    for index, (x, y) in enumerate(points):
+        lua.execute(f"locs[{200 + index}] = {{ X = {x}, Y = {y} }}")
+    ids = ", ".join(str(200 + index) for index in range(len(points)))
+    lua.execute(f"locs[1] = {{ X = {hero[0]}, Y = {hero[1]} }}; PanCamera({{ Id = 1, Duration = 2 }}); "
+                f"SetCameraClamp({{ Ids = {{ {ids} }}, SoftClamp = {soft} }}); _worldTime = 8")
+
+
+def emitted(lua):
+    lua.execute("local o, i = AgentBridge.Snapshot(); AgentBridge.Emit('obs', { obs = o, info = i })")
+    data = messages(lua)[-1].data
+    return data["obs"], data["info"]
+
+
+@pytest.mark.parametrize("shape", sorted(CLAMPS))
+@pytest.mark.parametrize("soft", [0, 0.001, 0.75])
+@pytest.mark.parametrize("mirror", [1, -1])
+def test_view_is_the_clamped_centre_and_matches_the_python_copy(lua, shape, soft, mirror):
+    from agent.env.camera_view import rendered_view
+    follow_hero(lua, [(mirror * x, y) for x, y in CLAMPS[shape]], soft)
+    moved = 0
+    for hero in [(0, 0), (1900, 20), (-1700, 1450), (650, -1200), (333, 777), (-990, -40), (120, 960)]:
+        lua.execute(f"locs[1] = {{ X = {mirror * hero[0]}, Y = {hero[1]} }}")
+        obs, info = emitted(lua)
+        view = obs["view"]
+        assert sorted(view) == ["halfHeight", "halfWidth", "x", "y"]
+        assert view == pytest.approx(rendered_view(info["camera"], obs["hero"]), abs=0.11)
+        assert (view["halfWidth"], view["halfHeight"]) == (1090.5, 613.5)
+        moved += abs(view["x"] - obs["hero"]["x"]) + abs(view["y"] - obs["hero"]["y"]) > 1
+    assert moved >= (1 if soft == 0.001 else 3)
+
+
+@pytest.mark.parametrize("change", [
+    "PanCamera({ Id = 1, Duration = 5 })", "PanCamera({ Id = 7, Duration = 0 })", "LockCamera({ Ids = { 1, 7 }, Duration = 0 })",
+    "LockCamera({ Id = 1, Duration = 0, OffsetX = 40 })", "HaltCamera({})", "UnlockCamera({})", "ClearCameraClamp({})",
+    "SetCameraClamp({ Ids = { 200 } })", "SetCameraClamp({ Ids = { 200, 9999 } })", "AgentBridge.CameraTrace.clamp = nil",
+    "GetCameraZoom = nil", "GetCameraZoom = function() error('no') end", "GetCameraZoom = function() return 0 end",
+    "CurrentRun.CurrentRoom = { Name = 'B_Combat02' }", "ScreenWidth = nil", "AgentBridge.CameraTrace.clamp.points = 3",
+])
+def test_no_view_when_the_centre_is_unknown_and_the_snapshot_survives(lua, change):
+    follow_hero(lua, CLAMPS["rectangle"], 0)
+    assert "view" in emitted(lua)[0]
+    lua.execute(change)
+    obs, info = emitted(lua)
+    assert "view" not in obs and "errors" not in obs
+    assert obs["hero"]["x"] == 0 and "camera" in info
+
+
+def test_a_settled_lock_on_another_unit_moves_the_view_there(lua):
+    follow_hero(lua, CLAMPS["rectangle"], 0)
+    lua.execute("locs[7] = { X = 600, Y = 100 }; LockCamera({ Id = 7, Duration = 1.25 }); _worldTime = 9")
+    assert "view" not in emitted(lua)[0]
+    lua.execute("_worldTime = 9.25")
+    view = emitted(lua)[0]["view"]
+    assert (view["x"], view["y"]) == (600, 100)
+
+
+def test_bridge_cue_gate_follows_the_picture(lua):
+    # The hero is 1000 units right of the centre: 909.5.
+    follow_hero(lua, CLAMPS["rectangle"], 0, hero=(1910, 0))
+    lua.execute("""
+      locs[20], locs[21] = { X = 1800, Y = 0 }, { X = 200, Y = 0 }
+      ActiveEnemies[20] = { ObjectId = 20, Name = "ArcherTrap", ToggleTrap = true }
+      ActiveEnemies[21] = { ObjectId = 21, Name = "ArcherTrap", ToggleTrap = true }
+    """)
+
+    def facing():
+        rows = {row["id"]: row for row in emitted(lua)[0]["traps"]}
+        return "angle" in rows[20], "angle" in rows[21]
+
+    assert facing() == (False, True)
+    # Mid-pan: near the hero and inside the last known picture. Neither is.
+    lua.execute("PanCamera({ Id = 1, Duration = 5 })")
+    assert facing() == (False, False)
+    lua.execute("locs[20] = { X = 1600, Y = 0 }")
+    assert facing() == (True, False)
+    # Nothing known in this room yet: the hero alone.
+    lua.execute("AgentBridge.CameraTrace = nil; locs[20] = { X = 1800, Y = 0 }")
+    assert facing() == (True, False)

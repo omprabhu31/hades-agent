@@ -11,4 +11,4 @@ def open_view(monkeypatch):
     For tests of a reflex's geometry that place, or were recorded with, the
     attacker beyond the cue box. In play such a cue is withheld: what the
     policy then does is covered by test_cue_view.py."""
-    monkeypatch.setattr(camera_view, "cue_in_view", lambda hero, point: True)
+    monkeypatch.setattr(camera_view, "cue_in_view", lambda box, point: True)

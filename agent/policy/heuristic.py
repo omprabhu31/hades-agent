@@ -9,7 +9,7 @@ import numpy as np
 from agent.env import navigation
 from agent.env.actions import AIM_SECTORS, ATTACK, CAST, DASH, IDLE, SPECIAL, SECTOR_ANGLE, aim_sector
 from agent.env.camera_view import CueView, EDGE_MARGIN as _VIEW_EDGE_MARGIN, on_screen as _in_view
-from agent.env.lightning import LANDING_HALF_HEIGHT, LANDING_HALF_WIDTH
+from agent.env.lightning import in_box, landing_box
 from agent.macro import planner, walkgraph
 from agent.macro.planner import blast_shape as _blast_shape
 from agent.env.navigation import COMBAT_GUARD_STEP, CombatApproach, LavaView, combat_direction, lava_escape_zones
@@ -2417,7 +2417,8 @@ class HeuristicPolicy:
         # Before the petrify return: a shadow drawn while the hero is stone
         # must still be remembered for the first mobile decisions (review).
         self._observe_touchdowns(raw_obs)
-        self._petrify_shots.observe(_room_visit(raw_obs), self._game_now, position, raw_obs.get("enemies"))
+        self._petrify_shots.observe(_room_visit(raw_obs), self._game_now, position, raw_obs.get("enemies"),
+                                    raw_obs.get("view"))
         if hero.get("petrified"):
             return self._break_petrify(raw_obs, hero, position)
         self._observe_spawner_pursuit(raw_obs, position)
@@ -3293,16 +3294,15 @@ class HeuristicPolicy:
         dx, dy = combat_direction(move - 1)
         ends = [(position[0] + dx * self.config.dash_distance * fraction,
                  position[1] + dy * self.config.dash_distance * fraction) for fraction in _LANDING_FRACTIONS]
-        if all(self._lightning_landing_clear(position, end) for end in ends):
+        if all(self._lightning_landing_clear(end) for end in ends):
             return True, 0.0
         return False, min((zone.clearance(ends[-1], ends[-1]) for zone in self._lightning_zones), default=0.0)
 
-    def _lightning_landing_clear(self, position, end) -> bool:
+    def _lightning_landing_clear(self, end) -> bool:
         """While circles are drawn, a dash must not land where a circle
         centred beyond the camera gate (agent/env/lightning.py), which the
         player cannot see, could strike (review of 375cfac)."""
-        return not self._lightning_drawn or (abs(end[0] - position[0]) <= LANDING_HALF_WIDTH + 1e-6
-                                             and abs(end[1] - position[1]) <= LANDING_HALF_HEIGHT + 1e-6)
+        return not self._lightning_drawn or in_box(landing_box(self._cue_view.box), end)
 
     def _tisiphone_threats(self, obs, targets, position):
         """Tisiphone's whip disc and orb ring, timed from her drawn charge.
@@ -4482,9 +4482,9 @@ class HeuristicPolicy:
                         dt_gap = min(max(now - track[0], 0.0), 0.75)
                         predicted = (origin[0] + track[3] * dt_gap, origin[1] + track[4] * dt_gap)
                     if (not _in_view(hero, room_name, {"x": origin[0], "y": origin[1]},
-                                     margin=_VIEW_EDGE_MARGIN - 100.0)
+                                     margin=_VIEW_EDGE_MARGIN - 100.0, view=obs.get("view"))
                             or not _in_view(hero, room_name, {"x": predicted[0], "y": predicted[1]},
-                                            margin=_VIEW_EDGE_MARGIN)):
+                                            margin=_VIEW_EDGE_MARGIN, view=obs.get("view"))):
                         continue
                     # The bridge drops the defeated unit before exporting a
                     # projectile. Its near-empty bar and disappearance are
@@ -5786,7 +5786,7 @@ class HeuristicPolicy:
                 return None
             # Off-screen circles can reach the nominal landings (0.75 and 1.0
             # of the dash) only beyond the camera gate's inset.
-            if not all(self._lightning_landing_clear(position, end)
+            if not all(self._lightning_landing_clear(end)
                        for end, fraction in zip(ends, _LANDING_FRACTIONS) if fraction <= 1):
                 return None
             for end in ends:

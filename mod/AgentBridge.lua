@@ -166,6 +166,67 @@ local function cameraSnapshot(run)
   return camera
 end
 
+-- The engine's rule for a camera that follows a point past its clamps
+-- (Camera::ApplyClamp in the macOS build; handoff 166). Two points span a
+-- rectangle, drawn in by half a view. More form a polygon in listed order.
+local function clampCentre(x, y, points, soft, halfWidth, halfHeight)
+  local px, py
+  if #points == 2 then
+    local a, b = points[1], points[2]
+    local left, right = math.min(a.x, b.x), math.max(a.x, b.x)
+    local top, bottom = math.min(a.y, b.y), math.max(a.y, b.y)
+    if left == right or top == bottom then return x, y end
+    -- In this order: a region smaller than the picture gives its far side.
+    px = math.min(math.max(x, left + halfWidth), right - halfWidth)
+    py = math.min(math.max(y, top + halfHeight), bottom - halfHeight)
+  else
+    local inside, best = false, math.huge
+    for i, a in ipairs(points) do
+      local b = points[i % #points + 1]
+      if (a.y >= y) ~= (b.y >= y) and x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x then
+        inside = not inside
+      end
+      local dx, dy = b.x - a.x, b.y - a.y
+      local length, along = dx * dx + dy * dy, 0
+      if length > 0 then
+        along = math.min(1, math.max(0, ((x - a.x) * dx + (y - a.y) * dy) / length))
+      end
+      local nx, ny = a.x + along * dx, a.y + along * dy
+      local gap = (nx - x) ^ 2 + (ny - y) ^ 2
+      if gap < best then px, py, best = nx, ny, gap end
+    end
+    if inside then return x, y end
+  end
+  if soft <= 0 then return px, py end
+  return x + soft * (px - x), y + soft * (py - y)
+end
+
+-- Where the picture is, in world units: its centre and half size, nothing
+-- else. The engine has no call that reports the centre, so it is worked out
+-- from the game's own camera requests. nil while the camera is moving to a
+-- target, or when any part is unknown: never a guess.
+local function cameraView(run)
+  local trace, room = AB.CameraTrace, cameraRoom(run)
+  if not trace or trace.room ~= room or trace.run ~= run then return nil end
+  local position = trace.position
+  if position ~= "lock" and position ~= "pan" then return nil end
+  local request, clamp = trace[position], trace.clamp
+  local ids = request.Ids or { request.Id }
+  if #ids ~= 1 or (request.OffsetX or 0) ~= 0 or (request.OffsetY or 0) ~= 0
+    or not (now() >= request.time + (request.Duration or 0.3)) then return nil end
+  -- A pan to anything but the hero can leave the camera where that was.
+  if ids[1] ~= run.Hero.ObjectId and (position == "pan" or not liveId(ids[1])) then return nil end
+  if not clamp or clamp.command ~= "SetCameraClamp" or not clamp.points or #clamp.points < 2
+    or #clamp.points ~= #(clamp.Ids or {}) then return nil end
+  local zoom, x, y = cameraQuery(GetCameraZoom, "number"), loc(ids[1])
+  if not (zoom and zoom > 0 and x and y and ScreenWidth and ScreenHeight) then return nil end
+  local halfWidth, halfHeight = math.floor(ScreenWidth / zoom) * 0.5, math.floor(ScreenHeight / zoom) * 0.5
+  local cx, cy = clampCentre(x, y, clamp.points, (trace.softClamp or clamp).SoftClamp or 0, halfWidth, halfHeight)
+  local view = { x = round1(cx), y = round1(cy), halfWidth = halfWidth, halfHeight = halfHeight }
+  trace.view = view
+  return view
+end
+
 -- SpawnUnit starts the configured activation presentation before the enemy
 -- finishes activating (RoomEvents.lua HandleNextSpawn, RoomManager.lua
 -- OnActivationFinished). Only these ActivateFx assets draw a ground rune
@@ -317,13 +378,25 @@ local function angle(id)
 end
 
 -- Same inset as the magma landing: 960 by 540 at unit zoom, pulled in so
--- camera lag cannot mark an off-screen trap as something the player saw.
-local function heroNear(x, y)
-  local hero = CurrentRun and CurrentRun.Hero
+-- camera lag cannot mark an off-screen trap as something the player saw. It
+-- lies round the centre of the picture. While that is unknown a point must be
+-- near the hero and inside the last picture known in this room.
+local function inPicture(x, y, view)
+  return math.abs(x - view.x) <= math.min(800, view.halfWidth - 100)
+    and math.abs(y - view.y) <= math.min(400, view.halfHeight - 115)
+end
+
+local function cueOnScreen(x, y)
+  local run = CurrentRun
+  local hero = run and run.Hero
   if hero == nil or type(x) ~= "number" or type(y) ~= "number" then return false end
+  local known, view = pcall(cameraView, run)
+  if known and view then return inPicture(x, y, view) end
   local hx, hy = loc(hero.ObjectId)
-  if hx == nil or hy == nil then return false end
-  return math.abs(x - hx) <= 800 and math.abs(y - hy) <= 400
+  if hx == nil or hy == nil or math.abs(x - hx) > 800 or math.abs(y - hy) > 400 then return false end
+  local trace = AB.CameraTrace
+  if not (trace and trace.run == run and trace.room == cameraRoom(run) and trace.view) then return true end
+  return inPicture(x, y, trace.view)
 end
 
 local function aimedTrap(name)
@@ -510,14 +583,13 @@ function Sections.units(obs, info, run)
           -- Characters go out only as obs.npcs (position and prompt): the
           -- unit name can reveal one the game still shows as "? ? ?" (review).
         elseif e.ToggleTrap or name == "DartTrapEmitter" then
-          local seen = heroNear(ex, ey)
           local row = { id = id, name = name, x = round1(ex), y = round1(ey),
                         disabled = (e.AIDisabled or e.DisableAIWhenReady) == true }
           -- Facing and the pre-attack are drawn only while the statue is on
           -- screen. An off-screen launch is not a fire the player saw, so it
           -- is not stored for firedAgo either.
           if aimedTrap(name) then
-            if seen then
+            if cueOnScreen(ex, ey) then
               row.firedAgo = AB.FiredAgo(id)
               local facing = angle(id)
               if facing ~= nil then row.angle = facing end
@@ -1240,7 +1312,7 @@ AB.SplitShotEvents = {}
 local function noteSplitShot(row)
   local room = CurrentRun and CurrentRun.CurrentRoom
   if not (room and room.Encounter and room.Encounter.InProgress
-      and GetTopScreenName({}) == "InGameUI" and heroNear(row.x, row.y)) then return end
+      and GetTopScreenName({}) == "InGameUI" and cueOnScreen(row.x, row.y)) then return end
   row.time, row.room = now(), room
   local events = AB.SplitShotEvents
   events[#events + 1] = row
@@ -1302,7 +1374,7 @@ function AB.Snapshot()
   for _, cue in ipairs(AB.SplitShotEvents) do
     if cue.room == run.CurrentRoom and now() - cue.time <= 0.30 then
       recent[#recent + 1] = cue
-      if obs.screen == "InGameUI" and (obs.room or {}).combat and heroNear(cue.x, cue.y) then
+      if obs.screen == "InGameUI" and (obs.room or {}).combat and cueOnScreen(cue.x, cue.y) then
         obs.splitShotEvents = obs.splitShotEvents or {}
         local rows = obs.splitShotEvents
         rows[#rows + 1] = { kind = cue.kind, x = cue.x, y = cue.y,
@@ -1312,6 +1384,10 @@ function AB.Snapshot()
   end
   AB.SplitShotEvents = recent
   info.depth = run.RunDepthCache
+  -- The player sees where the picture ends, so its place may go to the policy.
+  -- Nothing else about the camera may (handoff 166).
+  local okView, view = pcall(cameraView, run)
+  if okView then obs.view = view end
   -- Camera diagnostics must stay out of obs, including on probe failure.
   local okCamera, camera = pcall(cameraSnapshot, run)
   if okCamera then info.camera = camera end
@@ -2346,7 +2422,7 @@ OnWeaponFired{ function(triggerArgs)
       -- Drawn, like the units the snapshot exports, and inside the inset
       -- at this instant. An invisible statue in range is not a seen launch.
       local x, y = loc(owner.ObjectId)
-      seenLaunch = activeEnemy(owner.ObjectId) ~= nil and heroNear(x, y)
+      seenLaunch = activeEnemy(owner.ObjectId) ~= nil and cueOnScreen(x, y)
     end
     if seenLaunch then
       AB.Fired[owner.ObjectId] = now()
@@ -2357,7 +2433,7 @@ OnWeaponFired{ function(triggerArgs)
     local brim = enemy and (enemy.Name == "HeavyRanged" or enemy.Name == "HeavyRangedElite")
     if brim and triggerArgs.ProjectileName == "HeavyRangedWeapon" then
       local x, y = loc(owner.ObjectId)
-      if activeEnemy(owner.ObjectId) ~= nil and heroNear(x, y) then
+      if activeEnemy(owner.ObjectId) ~= nil and cueOnScreen(x, y) then
         local t = now()
         AB.BeamFired[enemy] = t
         local hx, hy = loc(hero.ObjectId)
@@ -2416,7 +2492,7 @@ if OnProjectileDeath ~= nil and not AB.GroundWarningDeathHook then
           and type(x) == "number" and type(y) == "number" then
           -- Inset from the 960 by 540 half-extents at unit zoom to
           -- allow for roughly 110 units of camera lag at impact.
-          if heroNear(x, y) then
+          if cueOnScreen(x, y) then
             local landings = AB.MagmaLandings
             if not landings or landings.room ~= room then
               landings = { room = room, rows = {} }
