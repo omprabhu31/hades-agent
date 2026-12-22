@@ -187,16 +187,24 @@ it was compared with the movement of a modelled centre, in 62 clips of
 live086, live089 and live090 (a 63rd, an A_Combat03 clip, failed time
 alignment). The model has no fitted parameter:
 
-    centre = P + (1 - SoftClamp) * (hero - P)
+    if the hero is outside the region and SoftClamp > 0:
+        centre = hero + SoftClamp * (P - hero)
+    if SoftClamp <= 0:
+        centre = P
 
-`P` is the hero's position projected onto the clamp region:
+This is a static reading of `Camera::ApplyClamp` at `0x10035bbb0` (hull
+branch `0x10035c6d5`, rectangle branch `0x10035c660`), not a live
+measurement. `P` is the hero's position projected onto the clamp region:
 
-- Three or more clamp points (most of Tartarus, Elysium): their convex hull.
-- Two points (Asphodel, A_Boss01, a few Tartarus rooms): the rectangle they
-  span, shrunk by half a view on each side.
+- Three or more clamp points (most of Tartarus, Elysium): the polygon in
+  the order of the points as given. The engine uses an even-odd test and
+  the nearest point on the edges. It builds no convex hull.
+- Two or fewer points (Asphodel, A_Boss01, a few Tartarus rooms): the
+  rectangle they span, shrunk by half a view on each side. Half a view is
+  `floor(size / zoom) * 0.5`.
 
 So with `SoftClamp` 0.75 the camera follows a quarter of his movement beyond
-the region. With 0 (Asphodel) it stops. In windows where the model moves the
+the region. With 0 (Asphodel) it stops at `P`. In windows where the model moves the
 centre off the hero by more than 40 units, the error in the camera's
 displacement was:
 

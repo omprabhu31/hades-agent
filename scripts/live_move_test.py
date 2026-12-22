@@ -11,7 +11,7 @@ from agent.bridge import send_command
 from agent.input import Action, Controller
 from agent.input.quartz import QuartzBackend, focus_game
 
-LOG = Path("runtime/logs") / (Path("runtime/logs/CURRENT").read_text().strip() + ".jsonl")
+LOG = None  # set in main(): importing this file must not touch the game
 
 
 def last(kind="obs", pred=None):
@@ -41,22 +41,28 @@ def wait_ack(seq, timeout=5):
     return None
 
 
+def main():
+    global LOG
+    LOG = Path("runtime/logs") / (Path("runtime/logs/CURRENT").read_text().strip() + ".jsonl")
+    wid, _ = focus_game()
+    time.sleep(0.3)
+    results = []
+    with Controller(QuartzBackend(wid)) as c:
+        for speed in (1.0, 2.0):
+            seq = send_command("speed", value=speed)
+            print("speed ack", wait_ack(seq), flush=True)
+            for d in ("right", "left"):
+                x0, y0 = hero()
+                c.apply(Action(movement=d))
+                time.sleep(1.0)
+                c.apply(Action())
+                time.sleep(0.3)
+                x1, y1 = hero()
+                results.append((speed, d, round(x1 - x0, 1), round(y1 - y0, 1)))
+                print(results[-1], flush=True)
+        seq = send_command("speed", value=1.0)
+        print("reset ack", wait_ack(seq), flush=True)
 
-wid, _ = focus_game()
-time.sleep(0.3)
-results = []
-with Controller(QuartzBackend(wid)) as c:
-    for speed in (1.0, 2.0):
-        seq = send_command("speed", value=speed)
-        print("speed ack", wait_ack(seq), flush=True)
-        for d in ("right", "left"):
-            x0, y0 = hero()
-            c.apply(Action(movement=d))
-            time.sleep(1.0)
-            c.apply(Action())
-            time.sleep(0.3)
-            x1, y1 = hero()
-            results.append((speed, d, round(x1 - x0, 1), round(y1 - y0, 1)))
-            print(results[-1], flush=True)
-    seq = send_command("speed", value=1.0)
-    print("reset ack", wait_ack(seq), flush=True)
+
+if __name__ == "__main__":
+    main()
