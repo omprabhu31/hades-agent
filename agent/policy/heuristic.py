@@ -8,7 +8,7 @@ import numpy as np
 
 from agent.env import navigation
 from agent.env.actions import AIM_SECTORS, ATTACK, CAST, DASH, IDLE, SPECIAL, SECTOR_ANGLE, aim_sector
-from agent.env.camera_view import EDGE_MARGIN as _VIEW_EDGE_MARGIN, on_screen as _in_view
+from agent.env.camera_view import CueView, EDGE_MARGIN as _VIEW_EDGE_MARGIN, on_screen as _in_view
 from agent.env.lightning import LANDING_HALF_HEIGHT, LANDING_HALF_WIDTH
 from agent.macro import planner, walkgraph
 from agent.macro.planner import blast_shape as _blast_shape
@@ -1695,6 +1695,7 @@ class HeuristicPolicy:
         self._whirl_cue: tuple[tuple, float] | None = None
         # Skull-Crusher touchdowns seen drawn: id -> (origin, reach, game time it lands, room).
         self._touchdowns: dict = {}
+        self._cue_view = CueView()  # what the player saw of each attack (handoff 162)
         self._petrify_shots = petrify_shots.PetrifyShots()
         self._petrify_hold = -math.inf, 0  # game time the hold ends, decisions left
         self._dash_wait = 0
@@ -1733,7 +1734,8 @@ class HeuristicPolicy:
         # Enraged lunge beam fans, one per lunge, each kept until its own end:
         # (pose start, lanes, earliest release, end), game time.
         self._alecto_fans: list[tuple[float, tuple[_RangedZone, ...], float, float]] = []
-        self._alecto_saw_start: float | None = None  # game time the saw pose was first drawn
+        self._alecto_saw_start: float | None = None  # game time the saw pose first entered view
+        self._alecto_saw_pose_visible = False
         self._alecto_saw_side = 0  # orbit direction round her while a saw may be alive
         self._alecto_saw_engaged = False  # took over inside the ring; holds until RELEASE
         self._alecto_saw_blocked_at: int | None = None  # decision index, even when game time stands still
@@ -2392,10 +2394,15 @@ class HeuristicPolicy:
                 and self._spawn_walks is not None and self._previous_move):
             self._spawn_heading = self._previous_move
             self._spawn_heading_until = self._game_now + _SPAWN_REVERSE_SECONDS
+        position = unit_position(hero)
+        # Before the pose clock and every reflex: nothing below may read an
+        # attack cue of an enemy the player cannot see (AGENTS.md rule 5).
+        elapsed = raw_obs.get("elapsed_frames")
+        raw_obs = self._cue_view.apply(
+            raw_obs, elapsed * self.frame_seconds if type(elapsed) is int and elapsed > 0 else 0.0)
         self._observe_frame(raw_obs)
         if room == "B_Boss01" and self._protective_dash_ready:
             self._dash_wait = 0
-        position = unit_position(hero)
         if self._magma_room != self._frame_room:
             self._magma_room = self._frame_room
             self._magma_pools.clear()
@@ -3115,11 +3122,14 @@ class HeuristicPolicy:
         windup = (boss or {}).get("windup") or {}
         pose = windup.get("name")
         age = windup.get("ago") or 0.0
-        if pose == _ALECTO_SAW_POSE:
+        saw_visible = pose == _ALECTO_SAW_POSE
+        if saw_visible and not self._alecto_saw_pose_visible:
             if self._alecto_saw_start is None or now - self._alecto_saw_start > _ALECTO_SAW_WINDOW:
                 # A fresh throw after the last window ended starts afresh.
                 self._reset_alecto_saw()
-            self._alecto_saw_start = now - age
+            # A frame showing the pose does not establish when it began.
+            self._alecto_saw_start = now
+        self._alecto_saw_pose_visible = saw_visible
         if pose == "AlectoRageBuild_Start":
             self._alecto_rage_until = now + _ALECTO_RAGE_HOLD - age
         raging = now < self._alecto_rage_until
@@ -7220,6 +7230,7 @@ class HeuristicPolicy:
     def _reset_alecto_saw(self):
         """Forget the saw window, its orbit side and its stall cue together."""
         self._alecto_saw_start = None
+        self._alecto_saw_pose_visible = False
         self._alecto_saw_side = 0
         self._alecto_saw_engaged = False
         self._alecto_saw_blocked_at = None
@@ -7230,7 +7241,7 @@ class HeuristicPolicy:
         """Keep walking round Alecto while a thrown saw may be alive.
 
         The saw is invisible once thrown, so for _ALECTO_SAW_WINDOW after
-        her drawn AlectoWhipShotCharge pose a hold (no movement, no dash)
+        first seeing AlectoWhipShotCharge a hold (no movement, no dash)
         or a swing within attack range becomes a walk round her: tangential
         to the line from her, bending outwards inside ORBIT and inwards
         outside it, so the hero keeps a ring of about ORBIT. With
@@ -7251,7 +7262,7 @@ class HeuristicPolicy:
         Headings must pass the walls, pits, traps, lava, this decision's
         ranged guard and the stall memory the ranged walks use.
         The rage hold (handoff 097), close-range escape and moving reflexes
-        keep priority. Uses her drawn pose, its age, her position and the
+        keep priority. Uses the first sighting of her pose, her position and the
         hero's own movement history."""
         start = self._alecto_saw_start
         if start is None or self._game_now - start > _ALECTO_SAW_WINDOW:

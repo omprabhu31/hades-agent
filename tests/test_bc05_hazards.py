@@ -251,6 +251,7 @@ def frames():
                           (43340, 43340, "dive"), (43340, 43356, "release"),
                           (43712, 43712, "dive"), (1660, 1663, "dive"),
                           (45284, 45287, "dive"), (45415, 45418, "dive")])
+@pytest.mark.usefixtures("open_view")
 def test_recorded_dry_escape(frames, monkeypatch, start, check, kind):
     grid, observations = frames
     monkeypatch.setattr(planner, "load", lambda room: grid)

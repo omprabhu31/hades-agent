@@ -1,0 +1,212 @@
+"""No attack cue of an enemy the player cannot see reaches the policy (handoff 162)."""
+import copy
+
+import pytest
+
+from agent.env.actions import ATTACK
+from agent.env.camera_view import CueView, cue_in_view
+from agent.macro import planner
+from agent.policy import HeuristicPolicy
+
+INSIDE, SIDE, ABOVE = (800, 0), (1000, 0), (0, -500)
+
+
+@pytest.fixture(autouse=True)
+def no_terrain(monkeypatch):
+    monkeypatch.setattr(planner, "load", lambda _: None)
+
+
+def unit(x, y, ident=1, name="LightRanged", **fields):
+    return {"id": ident, "name": name, "x": x, "y": y, "angle": 180, "hpFrac": 1, "los": True, **fields}
+
+
+def pose(ago, name="Charge"):
+    return {"kind": "pose", "name": name, "ago": ago}
+
+
+def scene(*enemies, room="A_Combat01", frames=2, **fields):
+    return {"room": {"name": room, "depth": 3, "combat": True}, "hero": {"x": 0, "y": 0, "angle": 0},
+            "enemies": list(enemies), "elapsed_frames": frames, **fields}
+
+
+def only(obs):
+    return obs["enemies"][0]
+
+
+@pytest.mark.parametrize("point,seen", [((910, 450), True), ((-910, -450), True), ((911, 0), False),
+                                        ((0, 451), False), ((0, -451), False)])
+def test_the_box_is_the_inset(point, seen):
+    assert cue_in_view((0, 0), point) is seen
+
+
+@pytest.mark.parametrize("place", [SIDE, ABOVE])
+def test_out_of_view_only_attack_cues_go(place):
+    row = unit(*place, windup=pose(0.3), firedAgo=0.1, beamFiredAgo=0.1, leaping=True, storedAmmo=1, elite=True)
+    obs = scene(row)
+    before = copy.deepcopy(obs)
+    seen = CueView().apply(obs, 0.1)
+    assert only(seen) == {key: value for key, value in row.items()
+                          if key not in ("windup", "firedAgo", "beamFiredAgo", "leaping")}
+    assert obs == before  # the caller's observation is not edited
+
+
+def test_a_frame_with_everything_in_view_is_passed_untouched():
+    obs = scene(unit(*INSIDE, windup=pose(0.3), firedAgo=0.1), beams=[{"id": 1, "est": True, "x": 800, "y": 0,
+                                                                      "estBearing": 180, "firedAt": 0.2}])
+    assert CueView().apply(obs, 0.1) is obs
+
+
+def test_without_a_hero_position_nothing_is_known_to_be_in_view():
+    obs = scene(unit(*INSIDE, windup=pose(0.3))) | {"hero": {}}
+    assert "windup" not in only(CueView().apply(obs, 0.1))
+
+
+def test_a_pose_already_running_on_entry_counts_from_first_sight():
+    view = CueView()
+    view.apply(scene(unit(*SIDE, windup=pose(0.3))), 0.1)
+    ages = [only(view.apply(scene(unit(*INSIDE, windup=pose(age))), 0.1))["windup"]["ago"] for age in (0.4, 0.5, 0.6)]
+    assert ages == [0, 0.1, 0.2]
+    # The next attack starts in view and keeps its own age.
+    assert only(view.apply(scene(unit(*INSIDE, windup=pose(0.05))), 0.1))["windup"]["ago"] == 0.05
+
+
+def test_a_pose_seen_before_keeps_its_age_after_a_gap():
+    view = CueView()
+    view.apply(scene(unit(*INSIDE, windup=pose(0.1))), 0.1)
+    assert "windup" not in only(view.apply(scene(unit(*SIDE, windup=pose(0.2))), 0.1))
+    assert only(view.apply(scene(unit(*INSIDE, windup=pose(0.3))), 0.1))["windup"]["ago"] == 0.3
+
+
+def test_a_new_cast_of_the_same_pose_out_of_view_is_not_the_one_seen():
+    view = CueView()
+    view.apply(scene(unit(*INSIDE, windup=pose(0.5))), 0.1)
+    view.apply(scene(unit(*SIDE, windup=pose(0.1))), 0.1)
+    assert only(view.apply(scene(unit(*INSIDE, windup=pose(0.2))), 0.1))["windup"]["ago"] == 0
+    # Also when one long gap hides that its age fell.
+    view = CueView()
+    view.apply(scene(unit(*INSIDE, windup=pose(0.1))), 0.1)
+    view.apply(scene(unit(*SIDE, windup=pose(0.3))), 1.0)
+    assert only(view.apply(scene(unit(*INSIDE, windup=pose(0.4))), 0.1))["windup"]["ago"] == 0
+
+
+def test_an_enemy_that_appears_in_view_keeps_its_exported_age():
+    view = CueView()
+    view.apply(scene(), 0.1)
+    assert only(view.apply(scene(unit(*INSIDE, windup=pose(0.2), firedAgo=0.1)), 0.1))["windup"]["ago"] == 0.2
+
+
+def test_a_launch_counts_only_if_he_was_in_view_for_it():
+    view = CueView()
+    view.apply(scene(unit(*SIDE, firedAgo=0.05)), 0.1)
+    for age in (0.15, 0.25):  # fired off screen, then walked in
+        assert "firedAgo" not in only(view.apply(scene(unit(*INSIDE, firedAgo=age)), 0.1))
+    assert only(view.apply(scene(unit(*INSIDE, firedAgo=0.02)), 0.1))["firedAgo"] == 0.02
+    assert only(view.apply(scene(unit(*INSIDE, firedAgo=0.12)), 0.1))["firedAgo"] == 0.12
+    assert "firedAgo" not in only(view.apply(scene(unit(*SIDE, firedAgo=0.22)), 0.1))
+
+
+def test_a_launch_seen_before_keeps_its_age_after_a_gap():
+    # Grok's review: stepping over the edge and back hid a shot he had seen.
+    view = CueView()
+    assert only(view.apply(scene(unit(*INSIDE, firedAgo=0.02)), 0.1))["firedAgo"] == 0.02
+    assert "firedAgo" not in only(view.apply(scene(unit(*SIDE, firedAgo=0.12)), 0.1))
+    assert only(view.apply(scene(unit(*INSIDE, firedAgo=0.22)), 0.1))["firedAgo"] == 0.22
+    # A shot fired while he was out of view stays hidden, and so on return.
+    assert "firedAgo" not in only(view.apply(scene(unit(*SIDE, firedAgo=0.05)), 0.1))
+    assert "firedAgo" not in only(view.apply(scene(unit(*INSIDE, firedAgo=0.15)), 0.1))
+
+
+def test_a_new_room_forgets_who_was_where():
+    view = CueView()
+    view.apply(scene(unit(*SIDE, windup=pose(0.3))), 0.1)
+    obs = scene(unit(*INSIDE, windup=pose(0.4)), room="A_Combat02")
+    assert view.apply(obs, 0.1) is obs
+
+
+def test_an_estimated_beam_needs_a_sighting_and_then_lasts():
+    def beam(x, age):
+        return scene(unit(x, 0, name="HeavyRanged"),
+                     beams=[{"id": 1, "est": True, "x": x, "y": 0, "estBearing": 180, "firedAt": age}])
+    view = CueView()
+    assert view.apply(beam(1000, 0.1), 0.1)["beams"] == []
+    assert view.apply(beam(900, 0.2), 0.1)["beams"]
+    assert view.apply(beam(1000, 0.3), 0.1)["beams"]  # he watched it fire
+    assert view.apply(beam(1000, 0.05), 0.1)["beams"] == []  # the next one he did not
+    drawn = scene(beams=[{"x": 2000, "y": 0, "angle": 0, "length": 100, "age": 0, "phase": "active"}])
+    assert view.apply(drawn, 0.1) is drawn
+
+
+def run(policy, *scenes):
+    for obs in scenes:
+        action = policy.act(obs)
+    return action
+
+
+def test_the_pose_clock_ignores_poses_out_of_view_and_survives_entry():
+    policy = HeuristicPolicy(infer_stalls=False)
+    before = policy.frame_seconds
+    for index in range(8):  # ages that would calibrate 0.06 s a frame
+        policy.act(scene(unit(*SIDE, windup=pose(0.12 * index))))
+    assert not policy._pose_spans and not policy._frame_spans and policy.frame_seconds == before
+    for index in range(8, 16):
+        policy.act(scene(unit(*INSIDE, windup=pose(0.12 * index))))
+    assert policy.frame_seconds == pytest.approx(0.06, abs=0.001)
+
+
+def both(name, place_in, place_out, room, cue, attribute, warm=None, **fields):
+    """The state a site keeps for the same attack in and out of view."""
+    states = []
+    for x, y in (place_in, place_out):
+        policy = HeuristicPolicy(infer_stalls=False)
+        policy.act(scene(unit(x, y, name=name, **fields, **(warm or {})), room=room))
+        policy.act(scene(unit(x, y, name=name, **fields, **cue), room=room))
+        states.append(getattr(policy, attribute))
+    return states
+
+
+def test_general_windup_reflex_needs_the_pose_in_view():
+    bolt = "EnemyWretchCasterAttackCharge"
+    reflexes = []
+    for y in (-440, -460):
+        policy = HeuristicPolicy(infer_stalls=False)
+        policy.act(scene(unit(200, 0, 2, "Harpy", boss=True), unit(0, y, windup=pose(0.1, bolt)), room="A_Boss01"))
+        reflexes.append((policy.reflex_movement, bool(policy._bolt_origins)))
+    assert reflexes == [(True, True), (False, False)]
+
+
+def test_megaeras_beam_needs_the_pose_in_view():
+    seen, unseen = both("Harpy", (0, -440), (0, -460), "A_Boss01", {"windup": pose(0.1, "FuryBeamCharge")},
+                        "_meg_volley", boss=True)
+    assert seen is not None and unseen is None
+
+
+def test_hydra_darts_need_the_launch_in_view():
+    seen, unseen = both("HydraHeadImmortal", (0, -440), (0, -460), "B_Boss01", {"firedAgo": 0.05}, "_hydra_darts",
+                        warm={"windup": pose(1.5, "EnemyHydraRangedPreAttack")}, boss=True)
+    assert seen and not unseen
+
+
+@pytest.mark.parametrize("name,attribute", [("SpreadShotUnit", "_spread_shots"), ("BloodlessWaveFist", "_wave_shots")])
+def test_spreader_and_wave_shots_need_the_launch_in_view(name, attribute):
+    seen, unseen = both(name, (900, 0), (920, 0), "B_Combat02", {"firedAgo": 0.02}, attribute)
+    assert len(seen) == 1 and not unseen
+
+
+def test_witch_bolts_need_the_launch_in_view():
+    seen, unseen = both("LightRangedElite", (0, -440), (0, -460), "A_Combat10", {"firedAgo": 0.05}, "_witch_bolts")
+    assert len(seen) == 1 and not unseen
+
+
+@pytest.mark.parametrize("name,attribute", [("SpreadShotUnit", "_spread_shots"), ("BloodlessWaveFist", "_wave_shots")])
+def test_a_shot_seen_leaving_stays_after_the_shooter_goes_out_of_view(name, attribute):
+    policy = HeuristicPolicy(infer_stalls=False)
+    run(policy, scene(unit(900, 0, name=name), room="B_Combat02"),
+        scene(unit(900, 0, name=name, firedAgo=0.02), room="B_Combat02"),
+        scene(unit(950, 0, name=name, firedAgo=0.12), room="B_Combat02"))
+    assert len(getattr(policy, attribute)) == 1
+
+
+def test_an_enemy_out_of_view_is_still_a_target():
+    policy = HeuristicPolicy(infer_stalls=False)
+    move, button, _ = policy.act(scene(unit(1000, 0, windup=pose(0.2))))
+    assert move and button != ATTACK  # its position is untouched: he walks to it

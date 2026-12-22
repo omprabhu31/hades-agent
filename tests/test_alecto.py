@@ -360,7 +360,7 @@ def test_saw_window_keeps_one_orbit_direction():
 def test_saw_window_expires_and_the_swing_returns():
     # The same live074 positions after the pose's six-second window.
     first, later = saw_sequence((4719.5, 4686.5, 270), (5349.4, 4358.8, 203.9), 0.58,
-                                (4632.9, 4954.9, 174.2), (4419, 4933.1, 212.9), 120)
+                                (4632.9, 4954.9, 174.2), (4419, 4933.1, 212.9), 122)
     policy = HeuristicPolicy(infer_stalls=False)
     policy.act(first)
     assert policy.act(later)[1] == ATTACK
@@ -476,15 +476,54 @@ def test_saw_window_takes_over_an_approach_inside_the_orbit():
     assert end_distance(hero, boss, move) >= 280
 
 
+@pytest.mark.parametrize("offset", [(911, 0), (0, 451)])
+def test_off_view_saw_pose_neither_starts_nor_arms_a_departure_lane(offset):
+    hero = (5000, 4000, 0)
+    boss = (hero[0] + offset[0], hero[1] + offset[1], 0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    pose = frame(hero, boss, ("AlectoWhipShotCharge", 0.7))
+    assert tuple(policy.act(pose)) == tuple(HeuristicPolicy(infer_stalls=False).act(frame(hero, boss)))
+    assert policy._alecto_saw_start is None
+    assert policy._alecto_release is None
+    assert "windup" in pose["enemies"][0]
+
+
+def test_saw_window_starts_when_the_pose_enters_view():
+    hero, boss = (5000, 4000, 0), (5910, 4450, 0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(frame(hero, (5911, 4450, 0), ("AlectoWhipShotCharge", 0.2)))
+    policy.act(frame(hero, boss, ("AlectoWhipShotCharge", 0.7)))
+    start = policy._game_now
+    assert policy._alecto_saw_start == start
+    policy.act(frame(hero, boss, ("AlectoWhipShotCharge", 0.8)))
+    assert policy._alecto_saw_start == start
+
+
+def test_leaving_view_preserves_the_saw_window_without_refreshing_it():
+    hero, boss = (5000, 4000, 0), (5215, 4000, 0)
+    policy, _, _ = saw_policy(hero, boss)
+    start = policy._alecto_saw_start
+    off_view = frame(hero, (5000, 4451, 0), ("AlectoWhipShotCharge", 0.01))
+    off_view["elapsed_frames"] = 45
+    policy.act(off_view)
+    assert policy._alecto_saw_start == start
+    move, button, _ = policy.act(frame(hero, boss))
+    assert move and button == IDLE
+    policy.act({**off_view, "elapsed_frames": 120})
+    assert not policy._pattern_active()
+    assert policy.act(frame(hero, boss))[1] == ATTACK
+
+
 def test_saw_side_resets_with_a_fresh_throw_after_expiry():
     hero, boss = (5215, 4000, 0), (5000, 4000, 0)
     policy, obs, targets = saw_policy(hero, boss)
     policy._alecto_saw_side = -1
+    policy._alecto_threats(obs, targets, hero[:2])  # the previous pose ended
     policy._game_now = policy._alecto_saw_start + 7.0
     pose = frame(hero, boss, ("AlectoWhipShotCharge", 0.1))
     policy._alecto_threats(pose, [(215.0, 0.0, 0.0, pose["enemies"][0])], hero[:2])
     assert policy._alecto_saw_side == 0
-    assert policy._alecto_saw_start == pytest.approx(policy._game_now - 0.1)
+    assert policy._alecto_saw_start == policy._game_now
 
 
 def test_saw_side_resets_with_the_boss():

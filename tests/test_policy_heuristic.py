@@ -587,7 +587,7 @@ def test_circles_a_bomber_between_swings_and_switches_side():
 
 
 def test_witch_bolts_are_walked_across_only_in_boss_rooms():
-    obs = scene((200, 0), (0, -600))
+    obs = scene((200, 0), (0, -440))
     obs["enemies"][1].update(id=2, name="LightRanged", windup={"name": "EnemyWretchCasterAttackCharge", "ago": 0.1})
     policy = HeuristicPolicy()
     policy.act(obs)
@@ -1706,6 +1706,7 @@ def _meg_ring(distance, heading):
 
 
 @pytest.mark.parametrize("distance", [250, 600, 900, 1500])
+@pytest.mark.usefixtures("open_view")
 def test_meg_beam_is_dodged_while_she_keeps_turning(distance):
     # Reviews of 56ba1c7 and f5ff6e3: the fan follows the hero and her facing
     # after a tick is not the shot. Over these eight headings a blind walk
@@ -1849,6 +1850,7 @@ MEG_LIMITS = {
 
 
 @pytest.mark.parametrize("name", list(MEG_CASES))
+@pytest.mark.usefixtures("open_view")
 def test_meg_beam_is_dodged_in_every_reviewed_case(name):
     # Reviews of b8a0d24, c8116bc and 172a2b0: every estimate of the decision
     # length from her pose ages failed some case (one long decision, a missed
@@ -1935,6 +1937,7 @@ def test_meg_decision_length_does_not_carry_into_the_next_room():
     assert policy._decision_seconds == pytest.approx(0.1)
 
 
+@pytest.mark.usefixtures("open_view")
 def test_meg_beam_without_frames_assumes_the_full_speed_step():
     # Fallback for a raw_obs without elapsed_frames (old logs, the first
     # decision of an episode): 0.1 s per decision, as before round 3.
@@ -1955,6 +1958,7 @@ def test_swings_at_rooted_meg_between_her_beam_ticks():
     assert hits <= 2 * 8
 
 
+@pytest.mark.usefixtures("open_view")
 def test_meg_beam_and_witch_leave_both_lanes_after_a_blocked_step():
     obs = scene((1500, 0), (0, 500))
     meg, witch = obs["enemies"]
