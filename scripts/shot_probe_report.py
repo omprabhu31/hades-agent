@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Score probe 163 logs: dead-reckoned shots against recorded deaths.
 
-Reads live jsonl rows {t, k, f, d} and uses only d.info.probe163 plus the
-hero path and camera fields needed to place a predicted point. Existing
-session logs have no probe163 rows; until the next live session this script
-can be checked only on synthetic data.
+Reads live jsonl rows {t, k, f, d} and uses d.info.probe163 plus the hero
+path and camera fields needed to place a predicted point. Sessions split on
+each file and each hello row, because seq and world time restart. Existing
+session logs have no probe163 rows.
 
     python scripts/shot_probe_report.py LOG [LOG...]
 """
@@ -23,8 +23,8 @@ if not __package__:
 
 from agent.env.lightning import CAMERA_HALF_HEIGHT, CAMERA_HALF_WIDTH
 
-# Weapon and projectile constants from the installed Game/ files. Spread
-# that is random per shot is marked; those weapons cannot pass.
+# Constants from the installed Game/Weapons/EnemyWeapons.sjson and
+# Game/Projectiles/EnemyProjectiles.sjson. Citations are in the 164 handoff.
 # Angles: 0 = +X, counter-clockwise, world Y grows downwards.
 WEAPONS = {
     "LightRangedWeapon": {
@@ -36,11 +36,18 @@ WEAPONS = {
         "kind": "straight", "barrel": 55, "pellets": 1, "fan": 0.0,
         "speed": 570.0, "accel": 0.0, "max_speed": 570.0,
         "range": 1200.0, "fuse": 5.0, "homing": False, "spread": 20.0,
+        "auto_fail": True,
     },
     "SpreadShotWeapon": {
         "kind": "straight", "barrel": 70, "pellets": 5, "fan": 25.0,
         "speed": 450.0, "accel": 0.0, "max_speed": 450.0,
         "range": 1600.0, "fuse": 5.0, "homing": False, "spread": 0.0,
+    },
+    "SpreadShotMinibossCross": {
+        "kind": "straight", "barrel": 0, "pellets": 4, "fan": 90.0,
+        "speed": 450.0, "accel": 0.0, "max_speed": 450.0,
+        "range": 1600.0, "fuse": 5.0, "homing": False, "spread": 40.0,
+        "auto_fail": True,
     },
     "RangedBurrowerWeapon": {
         "kind": "homing", "barrel": 85, "pellets": 1, "fan": 0.0,
@@ -60,6 +67,12 @@ WEAPONS = {
         "range": 3000.0, "fuse": 2.2, "homing": True, "spread": 0.0,
         "adjust": 130.0,
     },
+    "FreezeShotSpread": {
+        "kind": "homing", "barrel": 70, "pellets": 6, "fan": 20.0,
+        "speed": 450.0, "accel": 0.0, "max_speed": 450.0,
+        "range": 3000.0, "fuse": 2.0, "homing": True, "spread": 0.0,
+        "adjust": 75.0,
+    },
     "HydraDart": {
         "kind": "homing", "barrel": 150, "pellets": 1, "fan": 0.0,
         "speed": 550.0, "accel": 1000.0, "max_speed": 550.0,
@@ -77,8 +90,15 @@ MIN_DEATHS = 50
 MIN_NOT_ON_HERO = 20
 MAX_MEDIAN = 40.0
 MAX_P90 = 80.0
-MAX_ALIVE = 0.05
+MAX_GHOST = 0.05
 DT = 1.0 / 60.0
+KEEP_S = 6.0
+ID_GROUPS = ("byType", "Standing", "FX_Standing_Add", "FX_Standing_Top", "FX_Add_Top")
+COUNTERS = (
+    "overflowLaunch", "overflowDeath", "lostLaunch", "lostDeath",
+    "skipLaunchNoOwner", "skipLaunchNoProjectile", "skipDeathHero",
+    "skipDeathNoLocation", "missingAttacker",
+)
 
 
 def _num(value):
@@ -102,12 +122,21 @@ def _rows(value):
     return []
 
 
-def load_logs(paths):
-    """Stream jsonl logs. Later files continue the same session only if named."""
-    snapshots = []
-    missing_probe = 0
-    obs_rows = 0
+def _new_session(path, index):
+    return {
+        "path": str(path),
+        "index": index,
+        "snapshots": [],
+        "obs_rows": 0,
+        "missing_probe": 0,
+    }
+
+
+def iter_sessions(paths):
+    """Yield one session per file and per hello row. Streams each log."""
     for path in paths:
+        session = _new_session(path, 1)
+        hello_seen = False
         with Path(path).open(encoding="utf-8") as handle:
             for line in handle:
                 line = line.strip()
@@ -117,44 +146,58 @@ def load_logs(paths):
                     row = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if row.get("k") != "obs":
+                kind = row.get("k")
+                if kind == "hello":
+                    # A restart writes a second hello before any new obs.
+                    if hello_seen:
+                        yield session
+                        session = _new_session(path, session["index"] + 1)
+                    hello_seen = True
                     continue
-                obs_rows += 1
+                if kind != "obs":
+                    continue
+                session["obs_rows"] += 1
                 data = row.get("d") if isinstance(row.get("d"), dict) else {}
                 info = data.get("info") if isinstance(data.get("info"), dict) else {}
                 probe = info.get("probe163")
                 obs = data.get("obs") if isinstance(data.get("obs"), dict) else {}
+                if not isinstance(probe, dict):
+                    session["missing_probe"] += 1
+                    continue
                 hero = obs.get("hero") if isinstance(obs.get("hero"), dict) else {}
                 camera = info.get("camera") if isinstance(info.get("camera"), dict) else {}
-                snapshots.append({
+                room = None
+                if isinstance(obs.get("room"), dict):
+                    room = obs["room"].get("name")
+                session["snapshots"].append({
                     "log_t": _num(row.get("t")),
                     "frame": row.get("f"),
                     "hero": hero,
                     "camera": camera,
-                    "room": (obs.get("room") or {}).get("name") if isinstance(obs.get("room"), dict) else None,
-                    "probe": probe if isinstance(probe, dict) else None,
+                    "room": room or probe.get("room"),
+                    "probe": probe,
                 })
-                if not isinstance(probe, dict):
-                    missing_probe += 1
-    return snapshots, obs_rows, missing_probe
+        if session["obs_rows"] or session["snapshots"]:
+            yield session
 
 
 def dedupe(snapshots):
     launches, deaths = {}, {}
     ids, follows, keys, dashes = [], [], {}, []
-    overflow_launch = overflow_death = lost_launch = lost_death = 0
+    counters = {name: 0 for name in COUNTERS}
+    missing_by_name = defaultdict(int)
     duplicate_launch = duplicate_death = 0
     probe_errors = 0
     for snap in snapshots:
         probe = snap["probe"]
-        if probe is None:
-            continue
         if probe.get("error"):
             probe_errors += 1
-        overflow_launch = max(overflow_launch, int(probe.get("overflowLaunch") or 0))
-        overflow_death = max(overflow_death, int(probe.get("overflowDeath") or 0))
-        lost_launch = max(lost_launch, int(probe.get("lostLaunch") or 0))
-        lost_death = max(lost_death, int(probe.get("lostDeath") or 0))
+        for name in COUNTERS:
+            counters[name] = max(counters[name], int(probe.get(name) or 0))
+        raw_missing = probe.get("missingAttackerByName")
+        if isinstance(raw_missing, dict):
+            for key, value in raw_missing.items():
+                missing_by_name[str(key)] = max(missing_by_name[str(key)], int(value or 0))
         world_t = _num(probe.get("worldT"))
         for row in _rows(probe.get("launches")):
             seq = row.get("seq")
@@ -165,6 +208,8 @@ def dedupe(snapshots):
             item["worldT"] = _num(row.get("t"))
             item["log_t"] = snap["log_t"]
             item["snap_worldT"] = world_t
+            if item.get("room") is None:
+                item["room"] = snap["room"]
             launches[seq] = item
         for row in _rows(probe.get("deaths")):
             seq = row.get("seq")
@@ -174,6 +219,8 @@ def dedupe(snapshots):
             item = dict(row)
             item["worldT"] = _num(row.get("t"))
             item["log_t"] = snap["log_t"]
+            if item.get("room") is None:
+                item["room"] = snap["room"]
             deaths[seq] = item
         raw_ids = probe.get("ids")
         if isinstance(raw_ids, dict) and "t" in raw_ids:
@@ -189,9 +236,7 @@ def dedupe(snapshots):
             keys = probe["keys"]
         for dash in _rows(probe.get("dashes")):
             dashes.append(dash)
-    # Dashes are resent; keep the longest prefix of unique times.
-    unique_dashes = []
-    seen = set()
+    unique_dashes, seen = [], set()
     for dash in dashes:
         key = (dash.get("t"), dash.get("weapon"), dash.get("nearbyDangerId"))
         if key in seen:
@@ -205,7 +250,6 @@ def dedupe(snapshots):
             continue
         seen_ids.add(key)
         unique_ids.append(row)
-    ids = unique_ids
     unique_follows, seen_follows = [], set()
     for row in follows:
         key = row.get("t")
@@ -213,22 +257,20 @@ def dedupe(snapshots):
             continue
         seen_follows.add(key)
         unique_follows.append(row)
-    follows = unique_follows
-    return {
+    data = {
         "launches": list(launches.values()),
         "deaths": list(deaths.values()),
-        "ids": ids,
-        "follows": follows,
+        "ids": unique_ids,
+        "follows": unique_follows,
         "keys": keys,
         "dashes": unique_dashes,
-        "overflowLaunch": overflow_launch,
-        "overflowDeath": overflow_death,
-        "lostLaunch": lost_launch,
-        "lostDeath": lost_death,
         "duplicateLaunch": duplicate_launch,
         "duplicateDeath": duplicate_death,
         "probeErrors": probe_errors,
+        "missingAttackerByName": dict(missing_by_name),
     }
+    data.update(counters)
+    return data
 
 
 def hero_path(snapshots):
@@ -270,8 +312,7 @@ def hero_at(path, t):
 def snap_at(path, t):
     if not path or t is None:
         return None
-    best = min(path, key=lambda item: abs(item[0] - t))
-    return best
+    return min(path, key=lambda item: abs(item[0] - t))
 
 
 def heading(angle_deg):
@@ -315,8 +356,6 @@ def fly(spec, launch, fire_index, until_t, path):
     x += spec["barrel"] * dx
     y += spec["barrel"] * dy
     chosen = pellet_angles(spec, facing, fire_index)
-    # One pellet: fly that heading. Several without FireIndex: fly the first
-    # and let the caller pick the closest later if needed.
     angle = chosen[0][1]
     speed = spec["speed"]
     travelled = 0.0
@@ -370,39 +409,65 @@ def fly_all_pellets(spec, launch, until_t, path):
     return out
 
 
-def match_pairs(launches, deaths):
-    """Join on owner and volley. One launch may own several deaths (pellets).
+def weapon_of_death(death):
+    return death.get("weapon") or death.get("name")
 
-    OnWeaponFired carries Volley but not FireIndex; FireIndex arrives on death
-    and selects the pellet. A launch is unmatched only when no death joins it.
+
+def weapon_of(launch, death):
+    return (death.get("weapon") if death else None) or (launch.get("weapon") if launch else None) \
+        or (death.get("name") if death else None) or (launch.get("projectile") if launch else None)
+
+
+def launch_matches_death(launch, death):
+    death_t = _num(death.get("t"))
+    launch_t = _num(launch.get("t"))
+    if death_t is None or launch_t is None or not (0 <= death_t - launch_t <= KEEP_S):
+        return False
+    death_owner, launch_owner = death.get("owner"), launch.get("owner")
+    if death_owner is not None and launch_owner is not None and death_owner != launch_owner:
+        return False
+    if death.get("volley") != launch.get("volley"):
+        return False
+    death_weapon = weapon_of_death(death)
+    if death_weapon and launch.get("weapon") and death_weapon != launch.get("weapon"):
+        if death.get("name") != launch.get("projectile"):
+            return False
+    return True
+
+
+def match_pairs(launches, deaths):
+    """Join on owner and volley. Owner may be nil when the shooter is gone.
+
+    One launch may own several deaths (pellets). Unmatched pellets are counted
+    per launch, not only launches with no death at all.
     """
     pairs = []
     unmatched_deaths = []
-    matched_launch_ids = set()
-    launches_by_key = defaultdict(list)
+    joined = defaultdict(list)
+    launches_by_volley = defaultdict(list)
     for row in launches:
-        launches_by_key[(row.get("owner"), row.get("volley"))].append(row)
+        launches_by_volley[row.get("volley")].append(row)
     for death in sorted(deaths, key=lambda row: _num(row.get("t")) or 0.0):
-        key = (death.get("owner"), death.get("volley"))
-        candidates = []
-        death_t = _num(death.get("t"))
-        for launch in launches_by_key.get(key, []):
-            launch_t = _num(launch.get("t"))
-            if launch_t is None or death_t is None:
-                continue
-            if 0 <= death_t - launch_t <= 6.0:
-                candidates.append(launch)
+        candidates = [launch for launch in launches_by_volley.get(death.get("volley"), [])
+                      if launch_matches_death(launch, death)]
         if not candidates:
             unmatched_deaths.append(death)
             continue
-        weapon = death.get("weapon")
-        named = [row for row in candidates if weapon and row.get("weapon") == weapon]
-        pool = named or candidates
-        launch = max(pool, key=lambda row: _num(row.get("t")) or 0.0)
-        matched_launch_ids.add(id(launch))
+        launch = max(candidates, key=lambda row: _num(row.get("t")) or 0.0)
+        joined[id(launch)].append(death)
         pairs.append((launch, death))
-    unmatched_launches = [row for row in launches if id(row) not in matched_launch_ids]
-    return pairs, unmatched_launches, unmatched_deaths
+    unmatched_pellets = []
+    for launch in launches:
+        spec = WEAPONS.get(launch.get("weapon"))
+        expected = spec["pellets"] if spec else 1
+        got = joined.get(id(launch), [])
+        indexes = {death.get("fireIndex") for death in got if death.get("fireIndex") is not None}
+        have = len(indexes) if indexes else len(got)
+        missing = max(0, expected - have)
+        for _ in range(missing):
+            unmatched_pellets.append(launch)
+    unmatched_launches = [row for row in launches if not joined.get(id(row))]
+    return pairs, unmatched_launches, unmatched_deaths, unmatched_pellets, joined
 
 
 def percentile(values, p):
@@ -419,89 +484,50 @@ def percentile(values, p):
     return ordered[lo] * (hi - rank) + ordered[hi] * (rank - lo)
 
 
-def weapon_of(launch, death):
-    return death.get("weapon") or launch.get("weapon") or death.get("name") or launch.get("projectile")
+def room_timeline(path):
+    events = []
+    last = None
+    for item in path:
+        room = item[5]
+        if room != last:
+            events.append((item[0], room))
+            last = room
+    return events
 
 
-def score_weapon(name, pairs, path):
-    spec = WEAPONS.get(name)
-    errors = []
-    not_on_hero = 0
-    alive_after = 0
-    scored = 0
-    for launch, death in pairs:
-        if death.get("onHero") is not True:
-            not_on_hero += 1
-        death_t = _num(death.get("t"))
-        dx, dy = _num(death.get("x")), _num(death.get("y"))
-        if spec is None or death_t is None or dx is None or dy is None:
+def room_end(path, launch_t, launch_room):
+    """World time when the launch room ends, or None if it stays loaded."""
+    if not path:
+        return None
+    seen = False
+    for t, _x, _y, _log, _cam, room in path:
+        if t + 1e-9 < launch_t:
             continue
-        fire_index = death.get("fireIndex")
-        if fire_index is None:
-            fire_index = launch.get("fireIndex")
-        flown = None
-        if spec["pellets"] > 1 and fire_index is None:
-            best = None
-            for _index, pellet in fly_all_pellets(spec, launch, death_t, path):
-                err = math.hypot(pellet[0] - dx, pellet[1] - dy)
-                if best is None or err < best[0]:
-                    best = (err, pellet)
-            if best is not None:
-                flown = best[1]
-                errors.append(best[0])
-        else:
-            flown = fly(spec, launch, fire_index if spec["pellets"] > 1 else 0, death_t, path)
-            if flown is not None:
-                errors.append(math.hypot(flown[0] - dx, flown[1] - dy))
-        later = fly(spec, launch, fire_index if spec["pellets"] > 1 else 0, death_t + 0.1, path)
-        if later is not None and later[2]:
-            alive_after += 1
-        scored += 1
-    deaths_n = len(pairs)
-    median = statistics.median(errors) if errors else None
-    p90 = percentile(errors, 0.9) if errors else None
-    alive_share = (alive_after / scored) if scored else None
-    reasons = []
-    if deaths_n < MIN_DEATHS or not_on_hero < MIN_NOT_ON_HERO:
-        verdict = "not enough evidence"
-        reasons.append(f"need {MIN_DEATHS} deaths and {MIN_NOT_ON_HERO} not on the hero")
-    elif spec is None:
-        verdict = "not enough evidence"
-        reasons.append("no dead-reckoning model for this weapon")
-    elif spec.get("spread"):
-        verdict = "fail"
-        reasons.append("random spread is not modelled")
-    elif median is None or p90 is None or alive_share is None:
-        verdict = "not enough evidence"
-        reasons.append("could not score matched deaths")
-    else:
-        fail = False
-        if median > MAX_MEDIAN:
-            fail = True
-            reasons.append(f"median {median:.1f} > {MAX_MEDIAN:.0f}")
-        if p90 > MAX_P90:
-            fail = True
-            reasons.append(f"p90 {p90:.1f} > {MAX_P90:.0f}")
-        if alive_share > MAX_ALIVE:
-            fail = True
-            reasons.append(f"still alive {alive_share:.1%} > {MAX_ALIVE:.0%}")
-        # Part C is checked by eye, so the script never prints a bare pass.
-        if fail:
-            verdict = "fail"
-        else:
-            verdict = "log limits met, part C unchecked"
-            reasons.append("part C is a clip check by eye")
-    return {
-        "weapon": name,
-        "deaths": deaths_n,
-        "notOnHero": not_on_hero,
-        "median": median,
-        "p90": p90,
-        "aliveShare": alive_share,
-        "verdict": verdict,
-        "reasons": reasons,
-        "scored": scored,
-    }
+        if launch_room is None or room == launch_room:
+            seen = True
+            continue
+        if seen or t >= launch_t:
+            return t
+    return None
+
+
+def shot_should_have_ended(spec, launch, path, session_end):
+    t0 = _num(launch.get("t"))
+    if t0 is None:
+        return False, "no launch time"
+    fuse = spec["fuse"] if spec else KEEP_S
+    speed = spec["speed"] if spec else None
+    range_t = (spec["range"] / speed) if spec and speed else fuse
+    end_t = t0 + max(fuse, range_t)
+    loaded_until = room_end(path, t0, launch.get("room"))
+    horizon = session_end if loaded_until is None else min(session_end, loaded_until)
+    if horizon is None:
+        return False, "no session clock"
+    if horizon + 1e-9 >= t0 + KEEP_S or horizon + 1e-9 >= end_t:
+        return True, None
+    if loaded_until is not None and loaded_until < end_t and loaded_until < t0 + KEEP_S:
+        return False, "room load"
+    return False, "session end"
 
 
 def in_inset(hero, point):
@@ -558,22 +584,31 @@ def predicted_entry(spec, launch, path):
     return None
 
 
-def part_c(launches, path):
+def part_c(launches, path, joined):
     chosen = {label: [] for label, _weapon in PART_C}
     weapons = {weapon: label for label, weapon in PART_C}
-    for launch in sorted(launches, key=lambda row: _num(row.get("t")) or 0.0):
+    preferred, fallback = [], []
+    for launch in launches:
         label = weapons.get(launch.get("weapon"))
-        if label is None or len(chosen[label]) >= 10:
+        if label is None:
             continue
         spec = WEAPONS.get(launch.get("weapon"))
         hero = (_num(launch.get("heroX")), _num(launch.get("heroY")))
         origin = (_num(launch.get("x")), _num(launch.get("y")))
-        if None in hero or None in origin:
+        if None in hero or None in origin or spec is None:
             continue
         if in_inset(hero, origin):
             continue
         entry = predicted_entry(spec, launch, path)
         if entry is None:
+            continue
+        deaths = joined.get(id(launch), [])
+        late = [death for death in deaths
+                if (_num(death.get("t")) or 0) > entry + 0.3]
+        row = (label, launch, spec, entry, bool(late))
+        (preferred if late else fallback).append(row)
+    for label, launch, spec, entry, late in preferred + fallback:
+        if len(chosen[label]) >= 10:
             continue
         frames = []
         for delay in (0.1, 0.3):
@@ -599,6 +634,7 @@ def part_c(launches, path):
             "owner": launch.get("owner"),
             "volley": launch.get("volley"),
             "entry_t": entry,
+            "late_death": late,
             "frames": frames,
         })
     return chosen
@@ -608,17 +644,31 @@ def part_a_summary(data):
     ids = data["ids"]
     exists_true = sum(1 for row in ids if row.get("exists") is True)
     nonempty = []
+    incomplete = []
+    failed = []
     for row in ids:
-        for key in ("byType", "Standing", "FX_Standing_Add", "FX_Standing_Top", "FX_Add_Top"):
+        for key in ID_GROUPS:
             values = row.get(key) or []
             if values:
                 nonempty.append((row.get("t"), key, values))
+            if row.get(key + "Incomplete"):
+                incomplete.append((row.get("t"), key, row.get(key + "Held"), row.get(key + "Examined")))
+            if row.get(key + "Ok") is False:
+                failed.append((row.get("t"), key, "GetIds"))
+            if row.get(key + "NameFail"):
+                failed.append((row.get("t"), key, f"GetName {row.get(key + 'NameFail')}"))
+        if row.get("byTypeOk") is False:
+            failed.append((row.get("t"), "byType", "GetIdsByType"))
+        if row.get("existsOk") is False:
+            failed.append((row.get("t"), "exists", "ProjectileExists"))
     volley_ids = sum(1 for row in ids if row.get("volleyIsId") is True)
     dash_ids = sum(1 for row in data["dashes"] if row.get("idExists") is True)
     return {
         "samples": len(ids),
         "existsTrue": exists_true,
         "nonemptyLists": nonempty,
+        "incomplete": incomplete,
+        "failed": failed,
         "volleyIsId": volley_ids,
         "follows": data["follows"],
         "keys": data["keys"],
@@ -627,27 +677,277 @@ def part_a_summary(data):
     }
 
 
-def format_report(paths, obs_rows, missing_probe, data, scores, candidates, part_a):
+def empty_pool():
+    pool = {
+        "launches": [],
+        "deaths": [],
+        "ids": [],
+        "follows": [],
+        "keys": {},
+        "dashes": [],
+        "duplicateLaunch": 0,
+        "duplicateDeath": 0,
+        "probeErrors": 0,
+        "unmatchedLaunches": [],
+        "unmatchedDeaths": [],
+        "unmatchedPellets": [],
+        "pairs": [],
+        "sessions": 0,
+        "cutoffLaunches": 0,
+        "cutoffDeaths": 0,
+        "missingAttackerByName": defaultdict(int),
+        "by_weapon_pairs": defaultdict(list),
+        "by_weapon_deaths": defaultdict(list),
+        "by_weapon_launches": defaultdict(list),
+        "by_weapon_unmatched_deaths": defaultdict(list),
+        "by_weapon_unmatched_pellets": defaultdict(list),
+        "paths": [],
+        "session_ends": [],
+        "joined": {},
+    }
+    for name in COUNTERS:
+        pool[name] = 0
+    return pool
+
+
+def analyse_session(session, pool):
+    snapshots = session["snapshots"]
+    data = dedupe(snapshots)
+    path = hero_path(snapshots)
+    session_end = path[-1][0] if path else None
+    session_start = path[0][0] if path else None
+    pairs, unmatched_launches, unmatched_deaths, unmatched_pellets, joined = match_pairs(
+        data["launches"], data["deaths"])
+    cutoff = {"launches": set(), "deaths": set()}
+    rooms = room_timeline(path)
+    for launch in data["launches"]:
+        spec = WEAPONS.get(launch.get("weapon"))
+        should, why = shot_should_have_ended(spec, launch, path, session_end)
+        if not should and why in ("room load", "session end"):
+            cutoff["launches"].add(id(launch))
+    for death in unmatched_deaths:
+        death_t = _num(death.get("t"))
+        if session_start is not None and death_t is not None and death_t - session_start < KEEP_S:
+            cutoff["deaths"].add(id(death))
+            continue
+        room = death.get("room")
+        for t, name in rooms:
+            if name == room and death_t is not None and 0 <= death_t - t < 0.2:
+                cutoff["deaths"].add(id(death))
+                break
+    pool["sessions"] += 1
+    pool["launches"].extend(data["launches"])
+    pool["deaths"].extend(data["deaths"])
+    pool["ids"].extend(data["ids"])
+    pool["follows"].extend(data["follows"])
+    if data["keys"] and not pool["keys"]:
+        pool["keys"] = data["keys"]
+    pool["dashes"].extend(data["dashes"])
+    pool["duplicateLaunch"] += data["duplicateLaunch"]
+    pool["duplicateDeath"] += data["duplicateDeath"]
+    pool["probeErrors"] += data["probeErrors"]
+    pool["unmatchedLaunches"].extend(unmatched_launches)
+    pool["unmatchedDeaths"].extend(unmatched_deaths)
+    pool["unmatchedPellets"].extend(unmatched_pellets)
+    pool["pairs"].extend(pairs)
+    pool["cutoffLaunches"] += len(cutoff["launches"])
+    pool["cutoffDeaths"] += len(cutoff["deaths"])
+    pool["paths"].append(path)
+    pool["session_ends"].append(session_end)
+    for name in COUNTERS:
+        pool[name] += data[name]
+    for key, value in data["missingAttackerByName"].items():
+        pool["missingAttackerByName"][key] += value
+    for launch, death in pairs:
+        pool["by_weapon_pairs"][weapon_of(launch, death)].append((launch, death, path, session_end))
+    for death in data["deaths"]:
+        pool["by_weapon_deaths"][weapon_of_death(death) or "?"].append(death)
+    for launch in data["launches"]:
+        pool["by_weapon_launches"][launch.get("weapon") or launch.get("projectile") or "?"].append(
+            (launch, path, session_end, cutoff))
+    for death in unmatched_deaths:
+        pool["by_weapon_unmatched_deaths"][weapon_of_death(death) or "?"].append(death)
+    for launch in unmatched_pellets:
+        pool["by_weapon_unmatched_pellets"][launch.get("weapon") or "?"].append(launch)
+    pool.setdefault("cutoffs", []).append(cutoff)
+    pool["joined"].update(joined)
+    return data, path, joined
+
+
+def score_pooled(pool):
+    scores = []
+    names = sorted(set(pool["by_weapon_deaths"]) | set(pool["by_weapon_launches"]))
+    # Pair rows already carry the session path.
+    pairs_by = defaultdict(list)
+    path_for_launch = {}
+    end_for_launch = {}
+    cutoff = {"launches": set(), "deaths": set()}
+    for cutoff_row in pool.get("cutoffs", []):
+        cutoff["launches"].update(cutoff_row["launches"])
+        cutoff["deaths"].update(cutoff_row["deaths"])
+    for name, rows in pool["by_weapon_pairs"].items():
+        for launch, death, path, session_end in rows:
+            pairs_by[name].append((launch, death))
+            path_for_launch[id(launch)] = path
+            end_for_launch[id(launch)] = session_end
+    for name in names:
+        pairs = pairs_by.get(name, [])
+        deaths = pool["by_weapon_deaths"].get(name, [])
+        launch_rows = pool["by_weapon_launches"].get(name, [])
+        launches = [item[0] for item in launch_rows]
+        # Use each launch's own session path when flying.
+        path = launch_rows[0][1] if launch_rows else (pool["paths"][0] if pool["paths"] else [])
+        session_end = launch_rows[0][2] if launch_rows else None
+        # score_weapon flies with one path; for pooled sessions fly per pair.
+        score = score_weapon_sessions(
+            name, pairs, deaths, launches, pool["by_weapon_unmatched_deaths"].get(name, []),
+            pool["by_weapon_unmatched_pellets"].get(name, []),
+            path_for_launch, end_for_launch, launch_rows, cutoff)
+        scores.append(score)
+    return scores
+
+
+def score_weapon_sessions(name, pairs, deaths, launches, unmatched_deaths, unmatched_pellets,
+                          path_for_launch, end_for_launch, launch_rows, cutoff):
+    spec = WEAPONS.get(name)
+    errors = []
+    not_on_hero = sum(1 for death in deaths if death.get("onHero") is not True)
+    alive_after = 0
+    scored = 0
+    for launch, death in pairs:
+        path = path_for_launch.get(id(launch), [])
+        death_t = _num(death.get("t"))
+        dx, dy = _num(death.get("x")), _num(death.get("y"))
+        if spec is None or death_t is None or dx is None or dy is None:
+            continue
+        fire_index = death.get("fireIndex")
+        if fire_index is None:
+            fire_index = launch.get("fireIndex")
+        if spec["pellets"] > 1 and fire_index is None:
+            best = None
+            for _index, pellet in fly_all_pellets(spec, launch, death_t, path):
+                err = math.hypot(pellet[0] - dx, pellet[1] - dy)
+                if best is None or err < best[0]:
+                    best = (err, pellet)
+            if best is not None:
+                errors.append(best[0])
+        else:
+            flown = fly(spec, launch, fire_index if spec["pellets"] > 1 else 0, death_t, path)
+            if flown is not None:
+                errors.append(math.hypot(flown[0] - dx, flown[1] - dy))
+        later = fly(spec, launch, fire_index if spec["pellets"] > 1 else 0, death_t + 0.1, path)
+        if later is not None and later[2]:
+            alive_after += 1
+        scored += 1
+    deaths_n = len(deaths)
+    median = statistics.median(errors) if errors else None
+    p90 = percentile(errors, 0.9) if errors else None
+    alive_share = (alive_after / scored) if scored else None
+    judged_deaths = [death for death in deaths if id(death) not in cutoff["deaths"]]
+    unmatched_judged = [death for death in unmatched_deaths if id(death) not in cutoff["deaths"]]
+    death_ghost = (len(unmatched_judged) / len(judged_deaths)) if judged_deaths else None
+    expected_ended = 0
+    missing_ended = 0
+    path_by_launch = {id(item[0]): (item[1], item[2]) for item in launch_rows}
+    for launch in launches:
+        path, session_end = path_by_launch.get(id(launch), ([], None))
+        should, _why = shot_should_have_ended(spec, launch, path, session_end)
+        if not should:
+            continue
+        pellets = spec["pellets"] if spec else 1
+        expected_ended += pellets
+        missing_ended += sum(1 for item in unmatched_pellets if item is launch)
+    launch_ghost = (missing_ended / expected_ended) if expected_ended else None
+    reasons = []
+    if spec is None:
+        verdict = "no model"
+        reasons.append("no dead-reckoning model for this weapon")
+    elif deaths_n < MIN_DEATHS or not_on_hero < MIN_NOT_ON_HERO:
+        verdict = "not enough evidence"
+        reasons.append(f"need {MIN_DEATHS} deaths and {MIN_NOT_ON_HERO} not on the hero")
+    elif median is None or p90 is None:
+        verdict = "not enough evidence"
+        reasons.append("could not score matched deaths")
+    else:
+        fail = False
+        if spec.get("auto_fail"):
+            fail = True
+            reasons.append("163 rules this weapon out (unmodelled spread)")
+        if median > MAX_MEDIAN:
+            fail = True
+            reasons.append(f"median {median:.1f} > {MAX_MEDIAN:.0f}")
+        if p90 > MAX_P90:
+            fail = True
+            reasons.append(f"p90 {p90:.1f} > {MAX_P90:.0f}")
+        if death_ghost is not None and death_ghost > MAX_GHOST:
+            fail = True
+            reasons.append(f"unjoined deaths {death_ghost:.1%} > {MAX_GHOST:.0%}")
+        if launch_ghost is not None and launch_ghost > MAX_GHOST:
+            fail = True
+            reasons.append(f"ended pellets with no death {launch_ghost:.1%} > {MAX_GHOST:.0%}")
+        if fail:
+            verdict = "fail"
+        else:
+            verdict = "log limits met, part C unchecked"
+            reasons.append("part C is a clip check by eye")
+        if spec.get("spread") and not spec.get("auto_fail"):
+            reasons.append(f"authored Spread {spec['spread']:g}; measured errors decide")
+    return {
+        "weapon": name,
+        "deaths": deaths_n,
+        "notOnHero": not_on_hero,
+        "median": median,
+        "p90": p90,
+        "aliveShare": alive_share,
+        "deathGhost": death_ghost,
+        "launchGhost": launch_ghost,
+        "unmatchedDeaths": len(unmatched_deaths),
+        "unmatchedPellets": len(unmatched_pellets),
+        "cutoffDeaths": sum(1 for death in deaths if id(death) in cutoff["deaths"]),
+        "cutoffLaunches": sum(1 for launch in launches if id(launch) in cutoff["launches"]),
+        "verdict": verdict,
+        "reasons": reasons,
+        "scored": scored,
+        "launches": len(launches),
+    }
+
+
+def format_report(paths, obs_rows, missing_probe, pool, scores, candidates, part_a):
     lines = []
     lines.append("shot probe 163 report")
-    lines.append("logs: " + ", ".join(str(path) for path in paths))
-    lines.append(f"obs rows: {obs_rows}; obs rows without probe163: {missing_probe}")
-    if data["launches"] or data["deaths"] or data["ids"]:
+    lines.append("logs: " + ", ".join(Path(path).name for path in paths))
+    lines.append(f"sessions: {pool['sessions']}; obs rows: {obs_rows}; "
+                 f"obs rows without probe163: {missing_probe}")
+    if pool["launches"] or pool["deaths"] or pool["ids"]:
         lines.append("probe163 rows were present.")
     else:
         lines.append("no probe163 rows: existing session logs cannot score this probe. "
                      "The script is tested on synthetic data only until the live session.")
     lines.append(
         "buffer: overflow launches {overflowLaunch}, overflow deaths {overflowDeath}, "
-        "lost unsent launches {lostLaunch}, lost unsent deaths {lostDeath}".format(**data)
+        "lost unsent launches {lostLaunch}, lost unsent deaths {lostDeath}".format(**pool)
     )
     lines.append(
-        f"deduped repeats: launches {data['duplicateLaunch']}, deaths {data['duplicateDeath']}; "
-        f"probe errors {data['probeErrors']}"
+        "skipped: launches missing owner {skipLaunchNoOwner}, missing projectile "
+        "{skipLaunchNoProjectile}; deaths hero {skipDeathHero}, no location "
+        "{skipDeathNoLocation}; missing attacker {missingAttacker}".format(**pool)
     )
-    unmatched_l = data["unmatchedLaunches"]
-    unmatched_d = data["unmatchedDeaths"]
-    lines.append(f"unmatched launches: {len(unmatched_l)}; unmatched deaths: {len(unmatched_d)}")
+    if pool["missingAttackerByName"]:
+        bits = ", ".join(f"{name} {count}" for name, count in sorted(pool["missingAttackerByName"].items()))
+        lines.append("  missing attacker by name: " + bits)
+    lines.append(
+        f"deduped repeats: launches {pool['duplicateLaunch']}, deaths {pool['duplicateDeath']}; "
+        f"probe errors {pool['probeErrors']}"
+    )
+    lines.append(
+        f"unmatched launches: {len(pool['unmatchedLaunches'])}; "
+        f"unmatched deaths: {len(pool['unmatchedDeaths'])}; "
+        f"unmatched pellets: {len(pool['unmatchedPellets'])}"
+    )
+    lines.append(
+        f"cut off by session end or room load: launches {pool['cutoffLaunches']}, "
+        f"deaths {pool['cutoffDeaths']}"
+    )
     lines.append("")
     lines.append("part A: ids")
     lines.append(
@@ -655,14 +955,24 @@ def format_report(paths, obs_rows, missing_probe, data, scores, candidates, part
         f"volley IdExists {part_a['volleyIsId']}; dash samples {part_a['dashes']}; "
         f"NearbyDangerId IdExists {part_a['dashIdExists']}"
     )
+    if part_a["incomplete"]:
+        lines.append("  incomplete group scans:")
+        for item in part_a["incomplete"]:
+            lines.append(f"    t={item[0]} {item[1]} held={item[2]} examined={item[3]}")
+    if part_a["failed"]:
+        lines.append("  failed lookups:")
+        for item in part_a["failed"]:
+            lines.append(f"    t={item[0]} {item[1]} {item[2]}")
     if part_a["nonemptyLists"]:
         lines.append("  a lookup returned ids; follow locations:")
         for item in part_a["nonemptyLists"]:
             lines.append(f"    t={item[0]} {item[1]} {item[2]}")
         for follow in part_a["follows"]:
             lines.append(f"    follow t={follow.get('t')} {follow.get('locs')}")
-    else:
+    elif part_a["samples"]:
         lines.append("  every id list was empty, as 163 expected.")
+    else:
+        lines.append("  no part A samples.")
     if part_a["keys"]:
         for event, keys in sorted(part_a["keys"].items()):
             names = ", ".join(f"{item.get('k')}:{item.get('t')}" for item in _rows(keys))
@@ -672,28 +982,43 @@ def format_report(paths, obs_rows, missing_probe, data, scores, candidates, part
     lines.append("")
     lines.append("part B: dead reckoning at death")
     if not scores:
-        lines.append("  no matched deaths.")
+        lines.append("  no weapon rows.")
     for score in scores:
         median = "n/a" if score["median"] is None else f"{score['median']:.1f}"
         p90 = "n/a" if score["p90"] is None else f"{score['p90']:.1f}"
         alive = "n/a" if score["aliveShare"] is None else f"{score['aliveShare']:.1%}"
+        death_ghost = "n/a" if score["deathGhost"] is None else f"{score['deathGhost']:.1%}"
+        launch_ghost = "n/a" if score["launchGhost"] is None else f"{score['launchGhost']:.1%}"
         lines.append(
-            f"  {score['weapon']}: deaths {score['deaths']}, not on hero {score['notOnHero']}, "
-            f"median {median}, p90 {p90}, still alive 0.1 s after death {alive}, "
+            f"  {score['weapon']}: launches {score['launches']}, deaths {score['deaths']}, "
+            f"not on hero {score['notOnHero']}, median {median}, p90 {p90}, "
+            f"unjoined deaths {death_ghost}, ended pellets with no death {launch_ghost}, "
             f"{score['verdict']}"
+        )
+        lines.append(
+            f"    kinematic still alive 0.1 s after death {alive} "
+            "(information only; gate 4 drops a shot on its death event)"
+        )
+        lines.append(
+            f"    unmatched deaths {score['unmatchedDeaths']}, unmatched pellets "
+            f"{score['unmatchedPellets']}, cutoff launches {score['cutoffLaunches']}, "
+            f"cutoff deaths {score['cutoffDeaths']}"
         )
         for reason in score["reasons"]:
             lines.append(f"    {reason}")
     lines.append("")
     lines.append("part C: candidate launches from outside the inset "
                  "(a person checks the clips; this script does not score the drawing)")
+    lines.append("  geometry is not modelled: a wall may have stopped the shot. "
+                 "Candidates whose joined death is later than entry + 0.3 s are listed first.")
     for label, _weapon in PART_C:
         rows = candidates[label]
         lines.append(f"  {label}: {len(rows)} candidate(s)")
         for row in rows:
             lines.append(
                 f"    launch worldT={row['launch_t']} log_t={row['log_t']} "
-                f"owner={row['owner']} volley={row['volley']} entry worldT={row['entry_t']:.3f}"
+                f"owner={row['owner']} volley={row['volley']} entry worldT={row['entry_t']:.3f} "
+                f"late death={row['late_death']}"
             )
             for frame in row["frames"]:
                 if frame is None:
@@ -707,19 +1032,37 @@ def format_report(paths, obs_rows, missing_probe, data, scores, candidates, part
 
 
 def analyse(paths):
-    snapshots, obs_rows, missing_probe = load_logs(paths)
-    data = dedupe(snapshots)
-    path = hero_path(snapshots)
-    pairs, unmatched_launches, unmatched_deaths = match_pairs(data["launches"], data["deaths"])
-    data["unmatchedLaunches"] = unmatched_launches
-    data["unmatchedDeaths"] = unmatched_deaths
-    by_weapon = defaultdict(list)
-    for launch, death in pairs:
-        by_weapon[weapon_of(launch, death)].append((launch, death))
-    scores = [score_weapon(name, by_weapon[name], path) for name in sorted(by_weapon)]
-    candidates = part_c(data["launches"], path)
-    part_a = part_a_summary(data)
-    text = format_report(paths, obs_rows, missing_probe, data, scores, candidates, part_a)
+    pool = empty_pool()
+    obs_rows = missing_probe = 0
+    candidates = {label: [] for label, _weapon in PART_C}
+    for session in iter_sessions(paths):
+        obs_rows += session["obs_rows"]
+        missing_probe += session["missing_probe"]
+        if not session["snapshots"]:
+            pool["sessions"] += 1
+            continue
+        _data, path, joined = analyse_session(session, pool)
+        session_c = part_c(_data["launches"], path, joined)
+        for label, _weapon in PART_C:
+            for row in session_c[label]:
+                if len(candidates[label]) < 10:
+                    candidates[label].append(row)
+    scores = score_pooled(pool)
+    part_a = part_a_summary(pool)
+    pool["missingAttackerByName"] = dict(pool["missingAttackerByName"])
+    text = format_report(paths, obs_rows, missing_probe, pool, scores, candidates, part_a)
+    data = {
+        "launches": pool["launches"],
+        "deaths": pool["deaths"],
+        "duplicateLaunch": pool["duplicateLaunch"],
+        "duplicateDeath": pool["duplicateDeath"],
+        "overflowLaunch": pool["overflowLaunch"],
+        "lostLaunch": pool["lostLaunch"],
+        "unmatchedLaunches": pool["unmatchedLaunches"],
+        "unmatchedDeaths": pool["unmatchedDeaths"],
+        "unmatchedPellets": pool["unmatchedPellets"],
+        "sessions": pool["sessions"],
+    }
     return {
         "text": text,
         "data": data,
@@ -728,6 +1071,7 @@ def analyse(paths):
         "partA": part_a,
         "obsRows": obs_rows,
         "missingProbe": missing_probe,
+        "pool": pool,
     }
 
 

@@ -8,7 +8,7 @@ import pytest
 lupa52 = pytest.importorskip("lupa.lua52")
 from agent.bridge import parse_line
 from agent.policy import HeuristicPolicy
-from scripts.shot_probe_report import analyse
+from scripts.shot_probe_report import WEAPONS, analyse, fly
 from tests.test_bridge_mod import STUBS, run_one_tick
 
 MOD = Path(__file__).resolve().parents[1] / "mod" / "AgentBridge.lua"
@@ -290,3 +290,250 @@ def test_report_lists_part_c_candidates_from_outside_the_inset(tmp_path):
     assert 1 <= len(witch) <= 10
     assert witch[0]["frames"][0]["screen"] is not None
     assert "part C" in result["text"]
+    assert "wall may have stopped the shot" in result["text"]
+
+
+def test_part_a_finds_a_shot_that_is_last_in_a_group_of_300(lua):
+    lua.execute("""
+      ActiveEnemies[7].ObjectId = 7
+      ActiveEnemies[7].Name = "LightRanged"
+      locs[7] = { X = 30, Y = 0 }
+      names = {}
+      local standing = {}
+      for i = 1, 299 do
+        standing[i] = 1000 + i
+        names[1000 + i] = "OtherThing"
+      end
+      standing[300] = 9999
+      names[9999] = "LightRangedWeapon"
+      idsByGroup = { Standing = standing }
+      _worldTime = 10
+    """)
+    run_one_tick(lua)
+    fire_enemy(lua)
+    lua.execute("_worldTime = 10.2")
+    _, info = snapshot(lua)
+    ids = info.probe163.ids
+    found = list(ids.Standing.values())
+    assert 9999 in found
+    assert ids.StandingHeld == 300
+    assert ids.StandingExamined == 300
+    assert ids.StandingIncomplete is False
+
+
+def test_part_a_sample_time_with_a_large_group(lua):
+    lua.execute("""
+      ActiveEnemies[7].ObjectId = 7
+      locs[7] = { X = 30, Y = 0 }
+      names = {}
+      local standing = {}
+      for i = 1, 300 do
+        standing[i] = 2000 + i
+        names[2000 + i] = "OtherThing"
+      end
+      idsByGroup = { Standing = standing }
+      _worldTime = 20
+    """)
+    run_one_tick(lua)
+    fire_enemy(lua)
+    lua.execute("_worldTime = 20.2")
+    import time
+    t0 = time.perf_counter()
+    snapshot(lua)
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 1.0
+    test_part_a_sample_time_with_a_large_group.elapsed = elapsed
+
+
+def test_death_with_missing_attacker_is_kept_and_counted(lua):
+    lua.execute("""
+      ActiveEnemies[7].ObjectId = 7
+      locs[7] = { X = 4, Y = 5 }
+      _worldTime = 4
+    """)
+    run_one_tick(lua)
+    fire_enemy(lua)
+    lua.execute("""
+      for _, h in ipairs(projectileDeathHooks) do
+        h({ name = "LightRangedWeapon", WeaponName = "LightRangedWeapon",
+            ProjectileVolley = 3, FireIndex = 0, LocationX = 40, LocationY = 50,
+            Angle = 0, triggeredById = 1 })
+      end
+    """)
+    _, info = snapshot(lua)
+    death = info.probe163.deaths[1]
+    assert death.owner is None
+    assert info.probe163.missingAttacker == 1
+    assert info.probe163.missingAttackerByName.LightRangedWeapon == 1
+
+
+def test_skipped_launches_and_load_loss_are_counted(lua):
+    lua.execute("ActiveEnemies[7].ObjectId = 7; locs[7] = { X = 4, Y = 5 }; _worldTime = 5")
+    run_one_tick(lua)
+    lua.execute("""
+      for _, h in ipairs(firedHooks) do
+        h({ name = "LightRangedWeapon", ProjectileName = "LightRangedWeapon", Volley = 1 })
+        h({ OwnerTable = ActiveEnemies[7], name = "EnemyStrike", Volley = 2 })
+      end
+    """)
+    fire_enemy(lua)
+    _, info = snapshot(lua)
+    assert info.probe163.skipLaunchNoOwner == 1
+    assert info.probe163.skipLaunchNoProjectile == 1
+    lua.execute("""
+      AgentBridge.Probe163OnFire({ OwnerTable = ActiveEnemies[7], name = "LightRangedWeapon",
+                                   ProjectileName = "LightRangedWeapon", Volley = 9 })
+      for _, h in ipairs(loadHooks) do h({}) end
+    """)
+    _, info = snapshot(lua)
+    assert info.probe163.lostLaunch >= 1
+
+
+def _session_probe(world, launches, deaths, **extra):
+    probe = {
+        "on": True, "worldT": world, "launches": launches, "deaths": deaths,
+        "overflowLaunch": extra.get("overflowLaunch", 0),
+        "overflowDeath": 0, "lostLaunch": extra.get("lostLaunch", 0), "lostDeath": 0,
+        "room": extra.get("room", "A_Combat01"),
+    }
+    return probe
+
+
+def _witch_shot(seq, t, death_t, on_hero, owner=7, volley=None):
+    volley = seq if volley is None else volley
+    launch = {"seq": seq, "t": t, "weapon": "LightRangedWeapon",
+              "projectile": "LightRangedWeapon", "volley": volley, "owner": owner,
+              "x": 0.0, "y": 0.0, "angle": 0.0, "heroX": 400.0, "heroY": 0.0,
+              "room": "A_Combat01"}
+    flight = death_t - t
+    death = {"seq": seq, "t": death_t, "weapon": "LightRangedWeapon",
+             "name": "LightRangedWeapon", "volley": volley, "fireIndex": 0,
+             "owner": owner, "x": 55.0 + 570.0 * flight, "y": 0.0,
+             "onHero": on_hero, "room": "A_Combat01"}
+    return launch, death
+
+
+def _clean_witch_log(path, shots=50, missing=0):
+    rows = [{"t": 0.0, "k": "hello", "f": 0, "d": {"version": 2}}]
+    launches, deaths = [], []
+    on_hero_n = shots - 20
+    for i in range(shots):
+        launch, death = _witch_shot(i + 1, 1.0 + i * 0.05, 1.4 + i * 0.05, on_hero=(i < on_hero_n))
+        launches.append(launch)
+        if i >= missing:
+            deaths.append(death)
+    # Repeat rows, then hold the room past 6 s so ended shots are judged.
+    for step in range(8):
+        world = 1.0 + step * 0.05
+        rows.append(_obs_row(10.0 + step * 0.05, world, (400.0, 0.0),
+                             _session_probe(world, launches if step < 3 else [],
+                                            deaths if step < 3 else []),
+                             frame=step + 1))
+    rows.append(_obs_row(20.0, 12.0, (400.0, 0.0), _session_probe(12.0, [], []), frame=20))
+    _write_log(path, rows)
+
+
+def test_two_sessions_with_the_same_seq_are_not_collapsed(tmp_path):
+    launch_a, death_a = _witch_shot(1, 1.0, 1.4, False)
+    launch_b, death_b = _witch_shot(1, 1.0, 1.4, False)
+    rows = [
+        {"t": 0.0, "k": "hello", "f": 0, "d": {}},
+        {"t": 0.1, "k": "hello", "f": 0, "d": {}},
+        _obs_row(1.0, 1.0, (0.0, 0.0), _session_probe(1.0, [launch_a], []), frame=1),
+        _obs_row(1.4, 1.4, (0.0, 0.0), _session_probe(1.4, [], [death_a]), frame=2),
+        {"t": 2.0, "k": "hello", "f": 0, "d": {}},
+        _obs_row(1.0, 1.0, (50.0, 0.0), _session_probe(1.0, [launch_b], []), frame=1),
+        _obs_row(1.4, 1.4, (50.0, 0.0), _session_probe(1.4, [], [death_b]), frame=2),
+    ]
+    log = tmp_path / "two.jsonl"
+    _write_log(log, rows)
+    result = analyse([log])
+    assert result["data"]["sessions"] == 3
+    assert len(result["data"]["launches"]) == 2
+    assert len(result["data"]["deaths"]) == 2
+    assert result["scores"][0]["deaths"] == 2
+
+
+def test_clean_joined_hits_meet_log_limits(tmp_path):
+    log = tmp_path / "clean.jsonl"
+    _clean_witch_log(log)
+    result = analyse([log])
+    score = result["scores"][0]
+    assert score["weapon"] == "LightRangedWeapon"
+    assert score["deaths"] == 50
+    assert score["notOnHero"] == 20
+    assert score["median"] < 1.0
+    assert score["verdict"] == "log limits met, part C unchecked"
+    assert "kinematic still alive" in result["text"]
+
+
+def test_ten_percent_missing_deaths_fail_the_ghost_limit(tmp_path):
+    log = tmp_path / "missing.jsonl"
+    # 60 shots so that 10% missing still leaves the 50-death sample.
+    _clean_witch_log(log, shots=60, missing=6)
+    result = analyse([log])
+    score = result["scores"][0]
+    assert score["deaths"] >= 50
+    assert score["verdict"] == "fail"
+    assert score["launchGhost"] > 0.05
+
+
+def test_spreader_counts_unmatched_pellets(tmp_path):
+    launch = {"seq": 1, "t": 1.0, "weapon": "SpreadShotWeapon", "projectile": "SpreadShotWeapon",
+              "volley": 1, "owner": 7, "x": 0.0, "y": 0.0, "angle": 0.0,
+              "heroX": 0.0, "heroY": 0.0, "room": "A_Combat01"}
+    deaths = [
+        {"seq": 1, "t": 1.4, "weapon": "SpreadShotWeapon", "name": "SpreadShotWeapon",
+         "volley": 1, "fireIndex": 0, "owner": 7, "x": 10.0, "y": 0.0, "onHero": False,
+         "room": "A_Combat01"},
+        {"seq": 2, "t": 1.4, "weapon": "SpreadShotWeapon", "name": "SpreadShotWeapon",
+         "volley": 1, "fireIndex": 1, "owner": 7, "x": 10.0, "y": 0.0, "onHero": False,
+         "room": "A_Combat01"},
+    ]
+    rows = [
+        _obs_row(1.0, 1.0, (0.0, 0.0), _session_probe(1.0, [launch], []), frame=1),
+        _obs_row(1.4, 1.4, (0.0, 0.0), _session_probe(1.4, [], deaths), frame=2),
+        _obs_row(8.0, 8.0, (0.0, 0.0), _session_probe(8.0, [], []), frame=3),
+    ]
+    log = tmp_path / "fan.jsonl"
+    _write_log(log, rows)
+    result = analyse([log])
+    assert len(result["data"]["unmatchedPellets"]) == 3
+    assert "unmatched pellets: 3" in result["text"]
+
+
+def test_hydra_is_not_failed_for_spread_alone_and_unknown_weapons_have_no_model(tmp_path):
+    launches, deaths = [], []
+    for i in range(50):
+        t = 1.0 + i * 0.05
+        launches.append({"seq": i + 1, "t": t, "weapon": "HydraDart", "projectile": "HydraDart",
+                         "volley": i + 1, "owner": 7, "x": 0.0, "y": 0.0, "angle": 0.0,
+                         "heroX": 200.0, "heroY": 0.0, "room": "A_Combat01"})
+        flown = fly(WEAPONS["HydraDart"], launches[-1], 0, t + 0.3,
+                    [(t, 200.0, 0.0, t, {}, "A_Combat01"),
+                     (t + 0.3, 200.0, 0.0, t + 0.3, {}, "A_Combat01")])
+        deaths.append({"seq": i + 1, "t": t + 0.3, "weapon": "HydraDart", "name": "HydraDart",
+                       "volley": i + 1, "fireIndex": 0, "owner": 7,
+                       "x": flown[0], "y": flown[1], "onHero": i < 30, "room": "A_Combat01"})
+    launches.append({"seq": 99, "t": 2.0, "weapon": "MysteryWeapon", "projectile": "MysteryShot",
+                     "volley": 99, "owner": 8, "x": 0.0, "y": 0.0, "angle": 0.0,
+                     "heroX": 0.0, "heroY": 0.0, "room": "A_Combat01"})
+    deaths.append({"seq": 99, "t": 2.2, "weapon": "MysteryWeapon", "name": "MysteryShot",
+                   "volley": 99, "fireIndex": 0, "owner": 8, "x": 1.0, "y": 0.0,
+                   "onHero": False, "room": "A_Combat01"})
+    rows = [
+        _obs_row(1.0, 1.0, (200.0, 0.0), _session_probe(1.0, launches, []), frame=1),
+        _obs_row(2.5, 2.5, (200.0, 0.0), _session_probe(2.5, [], deaths), frame=2),
+        _obs_row(10.0, 10.0, (200.0, 0.0), _session_probe(10.0, [], []), frame=3),
+    ]
+    log = tmp_path / "hydra.jsonl"
+    _write_log(log, rows)
+    result = analyse([log])
+    by_name = {score["weapon"]: score for score in result["scores"]}
+    assert by_name["HydraDart"]["verdict"] != "fail" or "Spread" not in " ".join(by_name["HydraDart"]["reasons"])
+    assert "measured errors decide" in " ".join(by_name["HydraDart"]["reasons"]) or by_name["HydraDart"]["verdict"] == "log limits met, part C unchecked"
+    assert by_name["MysteryWeapon"]["verdict"] == "no model"
+    assert by_name["MysteryWeapon"]["deaths"] == 1
+    assert "FreezeShotSpread" in WEAPONS
+    assert WEAPONS["FreezeShotSpread"]["pellets"] == 6
+

@@ -2495,6 +2495,7 @@ AB.Probe163Enabled = true
 do
   local KEEP_S, KEEP_N, SEND_N, SNAP_CAP = 6.0, 256, 3, 32
   local ID_SAMPLES, ID_GAP_S, DASH_N, FOLLOW_N = 20, 1.0, 50, 5
+  local ID_EXAMINE, ID_MATCH_CAP = 2000, 8
   local ID_WEAPONS = {
     LightRangedWeapon = true, SpreadShotWeapon = true, RangedBurrowerWeapon = true,
   }
@@ -2504,6 +2505,9 @@ do
   local state = {
     launches = {}, deaths = {}, launchSeq = 0, deathSeq = 0,
     overflowLaunch = 0, overflowDeath = 0, lostLaunch = 0, lostDeath = 0,
+    skipLaunchNoOwner = 0, skipLaunchNoProjectile = 0,
+    skipDeathHero = 0, skipDeathNoLocation = 0, missingAttacker = 0,
+    missingAttackerByName = {},
     idRows = {}, idCount = 0, lastIdT = nil, follow = {}, followRows = {},
     keys = {}, keysSent = 0, keyCount = 0, dashes = {}, dashSent = 0, dashLen = 0,
   }
@@ -2511,6 +2515,20 @@ do
   local function reset()
     state.launches, state.deaths = {}, {}
     state.follow, state.followRows = {}, {}
+  end
+
+  local function countUnsent(buf)
+    local n = 0
+    for _, row in ipairs(buf) do
+      if (row.sent or 0) == 0 then n = n + 1 end
+    end
+    return n
+  end
+
+  local function roomName()
+    local run = CurrentRun
+    local room = run and run.CurrentRoom
+    return room and room.Name or nil
   end
 
   local function heroId()
@@ -2549,21 +2567,46 @@ do
     return keys
   end
 
-  local function idList(raw)
-    local out = {}
-    if type(raw) ~= "table" then return out end
-    for _, id in pairs(raw) do
-      if type(id) == "number" then
-        out[#out + 1] = id
-        if #out >= 8 then break end
+  local function scanIds(raw, projectile, filterName)
+    local found, held, examined, nameFail = {}, 0, 0, 0
+    if type(raw) ~= "table" then
+      return found, held, examined, nameFail, false
+    end
+    for _ in pairs(raw) do held = held + 1 end
+    local function consider(id)
+      if type(id) ~= "number" then return true end
+      if examined >= ID_EXAMINE then return false end
+      examined = examined + 1
+      if filterName then
+        local ok, name = pcall(GetName, { Id = id })
+        if not ok then
+          nameFail = nameFail + 1
+          return true
+        end
+        if name ~= projectile then return true end
+      end
+      if #found < ID_MATCH_CAP then found[#found + 1] = id end
+      return true
+    end
+    local n = #raw
+    if n > 0 then
+      for i = 1, n do
+        if not consider(raw[i]) then break end
+      end
+    else
+      for _, id in pairs(raw) do
+        if not consider(id) then break end
       end
     end
-    table.sort(out)
-    return out
+    table.sort(found)
+    return found, held, examined, nameFail, examined < held
   end
 
   function AB.Probe163OnLoad()
     if not AB.Probe163Enabled then return end
+    -- Room loads drop the buffers. Count rows that never reached a snapshot.
+    state.lostLaunch = state.lostLaunch + countUnsent(state.launches)
+    state.lostDeath = state.lostDeath + countUnsent(state.deaths)
     reset()
   end
 
@@ -2576,7 +2619,10 @@ do
     end
     local owner = args.OwnerTable
     local hid = heroId()
-    if owner == nil or owner.ObjectId == nil then return end
+    if owner == nil or owner.ObjectId == nil then
+      state.skipLaunchNoOwner = state.skipLaunchNoOwner + 1
+      return
+    end
     if hid ~= nil and owner.ObjectId == hid then
       if DASH_WEAPONS[args.name] and #state.dashes < DASH_N then
         local danger = args.NearbyDangerId
@@ -2591,7 +2637,10 @@ do
       end
       return
     end
-    if args.ProjectileName == nil then return end
+    if args.ProjectileName == nil then
+      state.skipLaunchNoProjectile = state.skipLaunchNoProjectile + 1
+      return
+    end
     local x, y = loc(owner.ObjectId)
     local hx, hy = nil, nil
     if hid ~= nil then hx, hy = loc(hid) end
@@ -2602,7 +2651,7 @@ do
       volley = args.Volley, fireIndex = args.FireIndex,
       owner = owner.ObjectId, ownerName = owner.Name,
       x = x, y = y, angle = angle(owner.ObjectId),
-      heroX = hx, heroY = hy,
+      heroX = hx, heroY = hy, room = roomName(),
     }, "overflowLaunch")
   end
 
@@ -2616,8 +2665,24 @@ do
     local attacker = args.AttackerTable
     local hid = heroId()
     local owner = attacker and attacker.ObjectId
-    if owner == nil or (hid ~= nil and owner == hid) then return end
-    if type(args.LocationX) ~= "number" or type(args.LocationY) ~= "number" then return end
+    -- Keep a death whose shooter is already gone: owner stays nil so the
+    -- report can still join on volley and weapon. Hero shots are skipped
+    -- only when AttackerTable is the hero; a missing attacker is not treated
+    -- as the hero, because a killed shooter is the case 163 needs.
+    if hid ~= nil and owner == hid then
+      state.skipDeathHero = state.skipDeathHero + 1
+      return
+    end
+    if owner == nil then
+      state.missingAttacker = state.missingAttacker + 1
+      local key = tostring(args.WeaponName or args.name or "?")
+      local counts = state.missingAttackerByName
+      counts[key] = (counts[key] or 0) + 1
+    end
+    if type(args.LocationX) ~= "number" or type(args.LocationY) ~= "number" then
+      state.skipDeathNoLocation = state.skipDeathNoLocation + 1
+      return
+    end
     state.deathSeq = state.deathSeq + 1
     push(state.deaths, {
       seq = state.deathSeq, t = now(), sent = 0,
@@ -2626,6 +2691,7 @@ do
       x = args.LocationX, y = args.LocationY, angle = args.Angle,
       deflected = args.IsDeflected == true,
       owner = owner, onHero = hid ~= nil and args.triggeredById == hid,
+      room = roomName(),
     }, "overflowDeath")
   end
 
@@ -2676,18 +2742,33 @@ do
     sample.exists = okExists and exists or nil
     sample.existsOk = okExists
     local okType, byType = pcall(GetIdsByType, { Name = shot.projectile })
-    sample.byType = okType and idList(byType) or {}
     sample.byTypeOk = okType
+    if okType then
+      local found, held, examined, nameFail, incomplete = scanIds(byType, shot.projectile, false)
+      sample.byType, sample.byTypeHeld = found, held
+      sample.byTypeExamined, sample.byTypeIncomplete = examined, incomplete
+      sample.byTypeNameFail = nameFail
+    else
+      sample.byType, sample.byTypeHeld, sample.byTypeExamined = {}, 0, 0
+      sample.byTypeIncomplete, sample.byTypeNameFail = false, 0
+    end
     for _, group in ipairs(ID_GROUPS) do
-      local found = {}
       local okGroup, ids = pcall(GetIds, { Name = group })
+      sample[group .. "Ok"] = okGroup
       if okGroup then
-        for _, id in ipairs(idList(ids)) do
-          local okName, name = pcall(GetName, { Id = id })
-          if okName and name == shot.projectile then found[#found + 1] = id end
-        end
+        local found, held, examined, nameFail, incomplete = scanIds(ids, shot.projectile, true)
+        sample[group] = found
+        sample[group .. "Held"] = held
+        sample[group .. "Examined"] = examined
+        sample[group .. "NameFail"] = nameFail
+        sample[group .. "Incomplete"] = incomplete
+      else
+        sample[group] = {}
+        sample[group .. "Held"] = 0
+        sample[group .. "Examined"] = 0
+        sample[group .. "NameFail"] = 0
+        sample[group .. "Incomplete"] = false
       end
-      sample[group] = found
     end
     if shot.volley ~= nil then
       local okId, existsId = pcall(IdExists, { Id = shot.volley })
@@ -2748,6 +2829,13 @@ do
       deaths = takeUnsent(state.deaths),
       overflowLaunch = state.overflowLaunch, overflowDeath = state.overflowDeath,
       lostLaunch = state.lostLaunch, lostDeath = state.lostDeath,
+      skipLaunchNoOwner = state.skipLaunchNoOwner,
+      skipLaunchNoProjectile = state.skipLaunchNoProjectile,
+      skipDeathHero = state.skipDeathHero,
+      skipDeathNoLocation = state.skipDeathNoLocation,
+      missingAttacker = state.missingAttacker,
+      missingAttackerByName = state.missingAttackerByName,
+      room = roomName(),
     }
     sampleIds()
     followLocations()
