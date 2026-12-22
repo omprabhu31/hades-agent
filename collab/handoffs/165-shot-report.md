@@ -7,93 +7,120 @@ Branch: `fix/165-shot-report`
 `scripts/shot_probe_report.py` gives a verdict per weapon that can be trusted, on the rows the merged mod logs in one live session.
 
 ## Context
-- Read `AGENTS.md` hard rules 5 and 9 and the last two user instructions, `collab/handoffs/163-visible-shots.md`, `collab/handoffs/164-shot-probe.md` ("Known faults of the report"), `scripts/shot_probe_report.py`, `tests/test_shot_probe.py`, and the probe 163 block in `mod/AgentBridge.lua`.
-- No game has been run with the probe yet, so real rows do not exist.
-- Base: `origin/main` at `7045081`.
+- Read `AGENTS.md` hard rules 5 and 9, `collab/handoffs/163-visible-shots.md`, `collab/handoffs/164-shot-probe.md`, and the two reviews of `0e88b83`.
+- No game has been run with the probe yet.
+- The mod was not changed.
 
 ## Scope
 May edit: `scripts/shot_probe_report.py`, `tests/test_shot_probe.py`, this file.
 Must not: edit the mod, launch or touch the game, install the mod, touch saves, edit `AGENTS.md`, `collab/STATUS.md` or `collab/LOG.md`.
 
 ## Acceptance criteria
-- The nine fix points in the 165 brief.
-- Tests that fail when each listed rule is broken, including the 27 named mutants.
-- One end-to-end test: Lua rows through the bridge encoder and `parse_line` into the report.
+- The 15 review points accepted by the lead.
 - `pytest -q tests` and `pyflakes scripts agent tests/test_shot_probe.py` clean.
+- A 120,000-snapshot synthetic log finishes in under 60 s.
+
+## Rules as they now stand
+
+Verdict order, per weapon:
+1. Too few scored deaths (50 / 20 not on the hero / 20 long flights): `not enough evidence`.
+2. Any position limit broken: `fail`, whatever was lost, ambiguous or sparse.
+3. Ghost rates counted in launches. `n` is ended launches. `k` is missing pellets divided by pellets per launch, after each ambiguous ownerless death accounts for one missing pellet (minimum 0). Unjoined deaths are divided the same way. A one-sided 95% Wilson lower bound (`z = 1.645`) above 5% is `fail`, or `inconclusive` if `lost*` counters or a sparse log could explain the excess. Overflow counters are printed and are not treated as loss.
+4. Observed rate above 5% but the bound is not: `positions fit, ghost rate undecided`.
+5. Homing turn check at 0.5 and 1.5 times the turn rate. If either wrong model still meets the position limits: `limits met, but the data can't tell the turn rate`.
+6. Otherwise `log limits met, part C unchecked`.
+
+Other rules:
+- Ambiguous deaths are never scored for position. The old "more than 5% held means inconclusive" rule is gone.
+- `FreezeShotSpread` chooses the fan by death Angle against the heading after homing. Both position scores are printed. `undecided fan` only when the two Angle medians differ by less than 2 degrees.
+- Slow motion and a changed game speed are counted and scored in the main set, because `t` is game time (`Main.lua:614`). Only Frenzy is scored apart, and only when there are at least 20 Frenzy launches. Unmatched deaths cannot be assigned to either set. If every launch is Frenzy, the main score has 0 launches.
+- `cutoff_death` uses the visit that contains the death.
+- An elite launch whose death reports the base weapon name is scored under the launch weapon.
+- `FreezeTimeDashTrait` is read from `obs.hero.traits` when the tray is logged. If it is present, the report prints a note. If the tray was hidden, the trait may still have been held.
+- Part C applies the clamp model `P + (1 - SoftClamp) * (hero - P)` from `camera_view.md`. `ClearCameraClamp` is not a clamp. Missing points or SoftClamp skip the launch and the skip reason is counted.
+- Gap warning uses frame number `f`. A step other than 1 shows `--obs-every N`. Loads and room None are ignored. A sparse session affects only its own rows' ghost counts.
+- `"<table>"` and other placeholders never join. Non-dict lines, truncated lines and non-numeric counters are counted and do not crash.
 
 ## Report
 
-### Changes
-- `scripts/shot_probe_report.py`: ambiguous ownerless launches are held out of the ended-pellet count; `FreezeShotSpread` scores both fan orders; homing weapons get a turn-rate sensitivity check and a death-Angle comparison; minima use scored deaths; part C prints inferred `OffsetZ` clip points and adds HydraDart and both Gorgon weapons; slow motion, game speed and Frenzy are counted and scored apart; snapshot gaps over 0.15 s make the verdict inconclusive; `heroOwned` deaths are counted separately.
-- `tests/test_shot_probe.py`: a test for each verdict, join, flight and part C rule, the 27 mutants, Lua logging checks, and the encoder path.
-- The mod was not changed. The logged rows already carry the fields the report needs.
-
 ### Lead points
-1. Done. An ownerless death that fits more than one launch is ambiguous. The launches it could belong to are left out of the ended-pellet count and printed. If they are more than 5% of that weapon's launches and treating them as ghosts would change the verdict, the verdict is `inconclusive`.
-2. Done. `FreezeShotSpread` is scored with the symmetric fan and the engine fan. Both verdicts are printed. If they differ, the verdict is `undecided fan`. The order is never chosen by position error.
-3. Done. Homing weapons that meet the limits are rescored at 0.5 and 1.5 times the turn rate. If a wrong model also meets the limits, the verdict is `limits met, but the data can't tell the turn rate`, with the largest mid-flight distance between those paths. Death Angle versus predicted heading is printed as a second measure. Part C candidates now include `HydraDart`, `FreezeShotWeapon` and `FreezeShotSpread`.
-4. Done. The minima of 50, 20 not on the hero, and 20 long flights count scored deaths only.
-5. Done. Part C prints `OffsetZ` and the clip point with and without it, labelled inferred. Values from `EnemyProjectiles.sjson`: Witch and Spreader 50 (`:2691`, Spreader inherits `LightRangedWeapon`); Dracon 70 (`:1917`); HydraDart 80 (`:1561`); Gorgon 70 (`:2909`); Megagorgon shot `FreezeShotNonHoming` 70 (`:2954`). The mapping subtracts `OffsetZ` from world Y because world Y grows downwards. That mapping is inferred, not a live measurement.
-6. Done. The report prints launches under slow motion, changed game speed and Frenzy, and scores the altered set separately when there are at least 20. If consecutive snapshots are more than 0.15 s apart in game time in more than 5% of cases outside loads, the report warns that the session may have run without `--obs-every 1` and the verdict is `inconclusive`.
-7. Done. `heroOwned` deaths are counted in the header and per weapon, and they are not scored.
-8. Done. Each listed mutant was applied to a scratch copy. All 27 were caught. Table below.
-9. Done. `test_end_to_end_lua_encoder_parse_line_and_report` fires and kills a Witch shot in the Lua harness, encodes with `AgentBridge.Emit`, parses with `parse_line`, and scores the jsonl. The expected death x is the hand value 55 + 570 * 0.7 = 454.
+1. Done. Verdict order as above. Loss uses `lost*`, not `overflow*`.
+2. Done. Ambiguous deaths reduce the missing-pellet count and are not scored.
+3. Done. Homing fan chosen by Angle after homing. Threshold 2 degrees. Both position scores printed. Turn check uses the chosen order.
+4. Done. Frenzy scored apart with its own missing pellets. Slow motion and game speed stay in the main set.
+5. Done. Room revisits use visit segments.
+6. Done. Elite/base names join and score under the launch weapon.
+7. Done. Traits are in `obs.hero.traits` while the HUD is up (`AgentBridge.lua` around the trait export). The report notes `FreezeTimeDashTrait` when it is present.
+8. Done. Clamp model applied. Tested on a square hull: hero at x=140, P at x=100, SoftClamp 0.75, centre x=110. `camera_view.md` states Tartarus hull movement error median/90% about 16-22 / 74-80 units.
+9. Done. Missing target y skips rather than crashing. Each frame prints `f`, matched worldT and dt, zoom, centre, room, visit, and the clip-time rule.
+10. Done. Visit segments, volley index, bisect, and slim path rows. The 120,000-snapshot log finished in 1.31 s.
+11. Done.
+12. Done.
+13. Done. Every mod counter is printed, with per-weapon accounting and a warning when deaths do not add up.
+14. Done. Homing tests move the hero. The listed mutants were caught.
+15. Done. Rate table below. Walls are still not modelled; the generator moves the hero.
 
-### False pass and false fail
-Synthetic Witch sessions, seed 165, 20 trials each, 120 launches, 40 not on the hero, 2% independent loss of launch rows and of death rows, 8% deflects. Known-good deaths sit on the hand-computed straight path. Known-bad deaths are 100 units further along +X. False fail means a known-good session whose verdict is `fail`. False pass means a known-bad session whose verdict is `log limits met, part C unchecked`. Measuring script finished in 1.8 s.
+### Rate table
+Own generator, moving hero, 8% deflects, 100 sessions per correct-model cell, four processes, `nice -n 19`, 25.2 s. Single-pellet weapons: 120 launches, 40 not on the hero. Fans: 40 launches. Speed 0.9 used a 1.0 s flight, because a 0.7 s Witch flight puts that error at 39.9 units, just inside the 40-unit median.
 
-| Truth | Volleys | Ownerless | Limits met | Fail | Inconclusive | False fail | False pass |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| good | unique | 5% | 16 | 4 | 0 | 20% |  |
-| good | unique | 10% | 17 | 3 | 0 | 15% |  |
-| good | per-shooter | 5% | 4 | 1 | 15 | 5% |  |
-| good | per-shooter | 10% | 0 | 2 | 18 | 10% |  |
-| bad | unique | 5% | 0 | 20 | 0 |  | 0% |
-| bad | unique | 10% | 0 | 20 | 0 |  | 0% |
-| bad | per-shooter | 5% | 0 | 20 | 0 |  | 0% |
-| bad | per-shooter | 10% | 0 | 20 | 0 |  | 0% |
+| Cell | Limits met | Turn unknown | Ghost undecided | Fail | False fail |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Witch, 0 loss, 0 ownerless, unique | 100 | 0 | 0 | 0 | 0% |
+| Witch, 2% loss, 5% ownerless, unique | 95 | 0 | 5 | 0 | 0% |
+| Witch, 2% loss, 10% ownerless, per-shooter | 95 | 0 | 5 | 0 | 0% |
+| Spreader engine, 0 / 0, unique | 100 | 0 | 0 | 0 | 0% |
+| Spreader engine, 2% / 5%, unique | 85 | 0 | 14 | 1 | 1% |
+| Spreader engine, 2% / 10%, per-shooter | 85 | 0 | 14 | 1 | 1% |
+| Dracon, 0 / 0, unique | 0 | 100 | 0 | 0 | 0% |
+| Dracon, 2% / 5%, unique | 0 | 95 | 5 | 0 | 0% |
+| Dracon, 2% / 10%, per-shooter | 0 | 95 | 5 | 0 | 0% |
+| HydraDart, 0 / 0, unique | 0 | 100 | 0 | 0 | 0% |
+| HydraDart, 2% / 5%, unique | 0 | 95 | 5 | 0 | 0% |
+| HydraDart, 2% / 10%, per-shooter | 0 | 95 | 5 | 0 | 0% |
+| Megagorgon engine, 0 / 0 | 0 | 100 | 0 | 0 | 0% |
+| Megagorgon engine, 2% / 5% | 0 | 89 | 11 | 0 | 0% |
+| Megagorgon engine, 2% / 10%, per-shooter | 0 | 89 | 11 | 0 | 0% |
+| Megagorgon symmetric, 0 / 0 | 0 | 100 | 0 | 0 | 0% |
+| Megagorgon symmetric, 2% / 5% | 0 | 89 | 11 | 0 | 0% |
+| Megagorgon symmetric, 2% / 10%, per-shooter | 0 | 89 | 11 | 0 | 0% |
 
-The unique-volley false fails were ghost rates of 5.1% to 6.1%, from the 2% row loss, not from a wrong path. Per-shooter ownerless deaths often made the verdict `inconclusive` rather than a false fail, which is the intended 165 rule. No known-bad session passed.
+Wrong models, 40 sessions each: Witch speed 0.9, 40 fail, 0 limits met. Dracon turn 0.5, 40 turn unknown, 0 limits met. Witch 10% missing, 32 fail and 8 ghost undecided, 0 limits met. Witch 20% missing, 40 fail, 0 limits met.
+
+Correct-model false fail stayed under 2%. Homing weapons with a slowly moving hero usually cannot tell the turn rate; that is not a pass.
 
 ### Mutants
 | Mutant | Result |
 | --- | --- |
-| deflected scored | caught |
-| KilledVictim scored | caught |
-| long-flight threshold 0.1 | caught |
-| long minimum 0 | caught |
-| not-on-hero minimum 0 | caught |
-| long median ignored | caught |
-| long p90 ignored | caught |
-| unjoined-death limit off | caught |
-| inconclusive off | caught |
-| missing FireIndex passes | caught |
-| ownerless ambiguity off | caught |
-| slot reuse | caught |
-| earliest launch chosen | caught |
-| room cutoff off | caught |
-| range ignored | caught |
-| clip offset | caught |
-| clamp | caught |
-| snapshot slack | caught |
-| three per room | caught |
-| late ranking | caught |
-| deflected always false | caught |
-| death x and y swapped | caught |
-| death angle nil | caught |
-| launch angle nil | caught |
-| SEND_N 1 | caught |
-| uncounted prune loss | caught |
-| Frenzy off | caught |
+| hero frozen at the first position | caught |
+| any lossy failure made inconclusive | caught |
+| fuse end ignored | caught |
+| 1.5 turn scale removed | caught |
+| turn verdict needing both wrong scales | caught |
+| room revisit cutoff | caught |
+| session-end launch cutoff off | caught |
+| weapon mismatch | caught |
+| Gorgon turn rate halved | caught |
+| Megagorgon fuse halved | caught |
+| Wilson bound off | caught |
+| altered set ghosts always 0 | caught |
+| placeholder join allowed | caught |
+| clamp still rejected | caught |
+| ClearCameraClamp treated as clamp | caught |
+| gap uses game time | caught |
+| slow motion scored apart | caught |
+| ambiguous deaths still ghosts | caught |
+
+The earlier 27 mutants from the first 165 pass remain covered by the same test file.
 
 ### Verification
-- Split suite, three `nice -n 19` processes: 802+649+847 passed, 31+46+65 skipped.
-- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests`: 2298 passed, 142 skipped.
+- Split suite, three `nice -n 19` processes: 819+649+847 passed, 31+46+65 skipped.
+- `/opt/miniconda3/bin/conda run -n hades python -m pytest -q tests`: 2315 passed, 142 skipped.
 - `/opt/miniconda3/bin/conda run -n hades python -m pyflakes scripts agent tests/test_shot_probe.py`: clean.
-- One existing live log, read-only, `nice -n 19`: 1.55 s real, peak RSS 45,301,760 bytes. Two sessions, 44,758 obs rows, no `probe163` rows. Output not committed.
+- Existing live log, read-only, `nice -n 19`: 1.64 s real, peak RSS 46,792,704 bytes. Two sessions, 44,758 obs rows, no probe rows.
+- 120,000 snapshots, 3,000 launches, 6,000 deaths: 1.31 s real, peak RSS 148,717,568 bytes.
 
 ### Still unverified
-Live join rates, fan order, barrel scale, OffsetZ clip pixels, whether wall and range ends raise `OnProjectileDeath`, and whether a real session reaches 50 scored deaths for the rarer weapons.
+Live join rates, fan order, barrel scale, OffsetZ clip pixels, clamp centre against a real clip, whether wall and range ends raise `OnProjectileDeath`, FreezeTimeDashTrait when the tray is hidden, and whether one session reaches 50 scored deaths for the rarer weapons.
 
 ### Open
 Lead installs the mod and runs the live session with `--obs-every 1`, then scores that session's jsonl.
