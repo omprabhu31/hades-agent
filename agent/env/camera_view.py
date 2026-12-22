@@ -119,6 +119,10 @@ class CueView:
         self._launches: dict = {}  # (id, field): (exported age, in view when it happened)
         self._beams: dict = {}     # id: exported age of the last seen beam
 
+    def lost_sight(self, ident) -> bool:
+        """Whether that enemy is still there but out of view."""
+        return self._inside.get(ident) is False
+
     def apply(self, obs: dict, elapsed: float = 0.0) -> dict:
         """`obs` without unseen cues; `elapsed` is game time since the last call."""
         room = obs.get("room") or {}
@@ -178,7 +182,10 @@ class CueView:
             unseen = 0.0 if stayed else age
         if ident is not None:
             poses[ident] = name, age, unseen
-        return {**windup, "ago": round(max(0.0, age - unseen), 3)} if seen and unseen else windup
+        if seen and unseen:
+            # `late` tells a site that measures the whole pose that it can't.
+            return {**windup, "ago": round(max(0.0, age - unseen), 3), "late": True}
+        return windup
 
     def _drawn_beams(self, hero, beams, elapsed) -> list[dict]:
         """Estimated rows whose launch or beam was in view; drawn rows as they are."""

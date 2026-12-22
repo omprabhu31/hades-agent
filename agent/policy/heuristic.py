@@ -781,6 +781,7 @@ class _HydraHead:
     onset: float = -math.inf  # when it last fired
     posed: float = -math.inf  # when the dart pose was last drawn
     pose_age: float = 0.0
+    pose_late: bool = False  # it was already running when the head came into view
     lunged: float = -math.inf  # when the lunge pose was last drawn
     kind: _DartKind = _HYDRA_AIMED
     release: float = -math.inf  # first dart of this attack
@@ -3952,8 +3953,11 @@ class HeuristicPolicy:
         try:
             return self._windup_reflex_rows(targets, dangers, landing, boss_room, live_bolts, facing, position)
         finally:
-            # A bolt cue that is no longer drawn forgets its dodge state.
-            for key in [k for k in self._bolt_origins if k not in live_bolts]:
+            # A bolt cue that is no longer drawn forgets its dodge state. One
+            # whose caster only left the view keeps it: coming back would
+            # start a finished dodge again (162 review).
+            for key in [k for k in self._bolt_origins
+                        if k not in live_bolts and not self._cue_view.lost_sight(k[0])]:
                 del self._bolt_origins[key]
 
     def _windup_reflex_rows(self, targets, dangers, landing, boss_room, live_bolts, facing, position):
@@ -4676,6 +4680,7 @@ class HeuristicPolicy:
                     head.kind = (_HYDRA_FAN if (enemy.get("hpFrac") or 1) <= _HYDRA_FAN_HEALTH
                                  and any(goal[3] is enemy for goal in _hydra_goals(targets)) else _HYDRA_AIMED)
                 head.posed, head.pose_age = now, pose.get("ago") or 0.0
+                head.pose_late = bool(pose.get("late"))
             elif pose.get("name") == _HYDRA_LUNGE_POSE:
                 head.lunged = now
             launch = now - fired
@@ -4730,8 +4735,9 @@ class HeuristicPolicy:
         """Sort one fire cue of the main head into dart, slam or slam landing."""
         if launch - head.posed <= 0.3 and head.release < head.posed:
             head.release, firing = max(launch, head.posed), True
-            length = head.pose_age + launch - head.posed
-            head.kind = _HYDRA_FAN if length < (_HYDRA_FAN.charge + _HYDRA_AIMED.charge) / 2 else _HYDRA_AIMED
+            if not head.pose_late:  # else its length is unknown: keep the kind its health suggests
+                length = head.pose_age + launch - head.posed
+                head.kind = _HYDRA_FAN if length < (_HYDRA_FAN.charge + _HYDRA_AIMED.charge) / 2 else _HYDRA_AIMED
         if firing:
             if distance > _HYDRA_DART_BARREL + _HYDRA_DART_CONTACT:
                 x, y = unit_position(enemy)

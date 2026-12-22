@@ -7,6 +7,7 @@ from agent.env.actions import ATTACK
 from agent.env.camera_view import CueView, cue_in_view
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
+from agent.policy.heuristic import _HYDRA_AIMED
 
 INSIDE, SIDE, ABOVE = (800, 0), (1000, 0), (0, -500)
 
@@ -172,6 +173,38 @@ def test_general_windup_reflex_needs_the_pose_in_view():
         policy.act(scene(unit(200, 0, 2, "Harpy", boss=True), unit(0, y, windup=pose(0.1, bolt)), room="A_Boss01"))
         reflexes.append((policy.reflex_movement, bool(policy._bolt_origins)))
     assert reflexes == [(True, True), (False, False)]
+
+
+def test_a_finished_bolt_dodge_is_not_repeated_when_the_caster_was_out_of_view():
+    # Claude's review: one decision out of view started the same dodge again.
+    bolt = "EnemyWretchCasterAttackCharge"
+    policy = HeuristicPolicy(infer_stalls=False)
+
+    def at(x, y, age):
+        obs = scene(unit(700, 0, 2, "Harpy", boss=True), unit(0, y, windup=pose(age, bolt)), room="A_Boss01")
+        policy.act(obs | {"hero": {"x": x, "y": 0, "angle": 0}})
+        return policy._bolt_origins.get((1, bolt))
+
+    assert not at(0, -440, 0.1)[2]
+    assert at(200, -440, 0.2)[2]  # 200 units off the line: done
+    assert at(200, -460, 0.3)[2]
+    assert at(200, -440, 0.4)[2]
+    # The cast ends in view: its state goes, as before.
+    policy.act(scene(unit(700, 0, 2, "Harpy", boss=True), unit(0, -440), room="A_Boss01"))
+    assert not policy._bolt_origins
+
+
+def test_a_hydra_pose_seen_late_is_not_taken_for_the_fan():
+    # Its length from first sight is too short to tell the two dart attacks apart.
+    policy = HeuristicPolicy(infer_stalls=False)
+
+    def head(y, **cue):
+        policy.act(scene(unit(0, y, name="HydraHeadImmortal", boss=True, **cue) | {"hpFrac": 0.9}, room="B_Boss01"))
+
+    for tenth in range(20):
+        head(-460 if tenth < 12 else -440, windup=pose(tenth / 10, "EnemyHydraRangedPreAttack"))
+    head(-440, firedAgo=0.02)
+    assert [dart.kind for dart in policy._hydra_darts] == [_HYDRA_AIMED]
 
 
 def test_megaeras_beam_needs_the_pose_in_view():

@@ -122,18 +122,32 @@ that needs an export of projectiles in view, which is outside this task.
   fields unfiltered. The heuristic does not use it.
 - Off-view enemies keep their position, facing and line-of-sight flag.
 - `firedAgo` of traps that are not aimed has no view gate in the bridge.
-- An enemy that stops being exported (invisible) and returns in view mid-pose
-  keeps its exported age.
-- Twenty-odd geometry tests place or record the attacker beyond the box. They
-  use the `open_view` fixture, which lets their cues through. Two are recorded
-  Spreader dodges that play would no longer make.
+- An enemy that stops being exported (invisible) and returns in view keeps its
+  exported ages, of launches too. None did so in live084, live089 and live093.
+- A second launch read at the same age as the one before (two decisions at
+  0.01 s) is taken for the first and stays hidden if that one was. 74 cases in
+  the same three logs, nearly all in one lunge of Alecto's. It errs safe.
+- 50 geometry test cases in 7 files place or record the attacker beyond the
+  box. They use the `open_view` fixture, which lets their cues through. Five
+  are recorded cases that play would no longer reproduce: two Spreader fans
+  (`test_bc05_hazards.py`), one Chariot pursuit, one live073 Tisiphone case and
+  the Hydra fan.
 
 ### Verification
 
-- `HADES_TEST_RUNTIME=$HOME/projects/hades-agent/runtime nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pytest -q tests`: 2,283 passed, 23 skipped.
+- `HADES_TEST_RUNTIME=$HOME/projects/hades-agent/runtime nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pytest -q tests`: 2,363 passed, 23 skipped after merging main.
 - `/opt/miniconda3/envs/hades/bin/python -m pyflakes scripts agent`: clean.
 - With `CueView.apply` disabled, 15 of the 26 tests in `tests/test_cue_view.py` fail.
 - Measurement scripts and outputs: `runtime/analysis/162-offview/` (ignored) in the implementation worktree.
+
+### Reviews and lead changes
+
+Grok (completeness; no off-view cue left on three logs) and Claude (state,
+reference model, figures) approve with changes. Taken on the merge: a launch
+already seen stays known when the enemy leaves view and comes back (Grok); a
+finished bolt dodge survives its caster leaving view, and a Hydra pose first
+seen late no longer decides fan or aimed darts by its length (Claude). The
+inset stays (lead decision, 2026-12-19).
 
 ### Off-inset cue audit
 

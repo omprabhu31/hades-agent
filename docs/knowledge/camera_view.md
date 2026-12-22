@@ -272,16 +272,21 @@ An attack counts from when the player first saw it:
   advances normally. The bridge exports an age, but not whether the drawing
   shows it, and some poses are loops. If the player saw that same pose
   earlier, it keeps its age.
-- A launch passes only while the enemy has stayed in view since before it.
+- A launch passes only if the enemy was in view when it happened, also after
+  it leaves view and comes back.
 - An enemy that was not exported at the previous decision (a spawn, the first
   decision in a room) keeps its exported ages.
 - What a policy site learned from a visible cue runs on after the enemy
-  leaves view. An estimated beam that was seen also lasts until it ends.
+  leaves view. An estimated beam that was seen also lasts until it ends. A
+  beam that enters view while it fires keeps its full age, an exception that
+  none of the recorded beams used.
 
 Effect on timings: a release predicted from a pose that was entered late
 comes out late by the unseen part (for example Megaera's first beam tick, by
 up to her 0.5 s charge). A launch in view then corrects it. Reflexes that only
-need the pose to be present (lunges, whirls, bolts) start at once.
+need the pose to be present (lunges, whirls, bolts) start at once. The length
+of such a pose is unknown (`late`), so the Hydra's two dart attacks are then
+told apart by its health alone (3 of 49 recorded poses).
 
 ### Why the inset and not the whole picture
 
