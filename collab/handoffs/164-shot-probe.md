@@ -85,7 +85,7 @@ Mod (`d0b1855`):
 6. Hero and enemy fire key sketches are separate. `scanIds` walks every pair, so a hole does not stop the scan. `IdExists` runs only for a numeric volley. `missingAttackerByName` keeps 64 keys. Follow rows lost at load are counted.
 
 Script:
-7. Symmetric and engine fan orders are both scored. The choice uses the maximum death-Angle error, never position error.
+7. Symmetric and engine fan orders are both scored. The choice uses the median death-Angle error of shots that were not deflected (lead's change; it was the maximum, which one odd shot decides), never position error.
 8. Default barrel is `Barrel * (1 - 0.35*|sin(angle)|)`, a reviewer engine reading. Full barrel is printed beside it.
 9. Flight-time bins and signed along/cross medians are printed. Limits must hold on all scored deaths and on flights of at least 0.6 s, with at least 20 of those.
 10. Volley None never matches. One death per launch and FireIndex. An ownerless death that fits more than one launch is ambiguous. FireIndex None counts toward pellets received.

@@ -542,10 +542,12 @@ def choose_fan(spec, pairs):
     """Pick a fan hypothesis from death Angle, never from position error."""
     if spec is None or spec["pellets"] <= 1 or spec.get("homing"):
         return "symmetric", {order: None for order in FAN_ORDERS}
-    scores = {}
+    scores, means = {}, {}
     for order in FAN_ORDERS:
         errors = []
         for launch, death in pairs:
+            if death.get("deflected") is True:
+                continue
             angle = _num(death.get("angle"))
             facing = _num(launch.get("angle"))
             index = death.get("fireIndex")
@@ -553,11 +555,13 @@ def choose_fan(spec, pairs):
                 continue
             predicted = pellet_angles(spec, facing, index, order)[0][1]
             errors.append(abs(wrap_delta(angle, predicted)))
-        scores[order] = max(errors) if errors else None
+        # Median, so one odd shot can't decide; the mean only breaks a tie.
+        scores[order] = statistics.median(errors) if errors else None
+        means[order] = statistics.fmean(errors) if errors else None
     usable = {order: value for order, value in scores.items() if value is not None}
     if not usable:
         return "symmetric", scores
-    chosen = min(usable, key=usable.get)
+    chosen = min(usable, key=lambda order: (usable[order], means[order]))
     return chosen, scores
 
 

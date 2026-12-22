@@ -9,7 +9,7 @@ import pytest
 lupa52 = pytest.importorskip("lupa.lua52")
 from agent.bridge import parse_line
 from agent.policy import HeuristicPolicy
-from scripts.shot_probe_report import WEAPONS, analyse
+from scripts.shot_probe_report import WEAPONS, analyse, choose_fan
 from tests.test_bridge_mod import STUBS, run_one_tick
 
 MOD = Path(__file__).resolve().parents[1] / "mod" / "AgentBridge.lua"
@@ -795,7 +795,7 @@ def test_scan_does_not_stop_at_a_hole_and_death_endings_are_logged(lua):
       for _, h in ipairs(projectileDeathHooks) do
         h({ name = "LightRangedWeapon", WeaponName = "LightRangedWeapon",
             ProjectileVolley = 3, FireIndex = 0, LocationX = 40, LocationY = 50,
-            Angle = 0, triggeredById = 1, KilledVictim = true,
+            Angle = 0, triggeredById = 1, KilledVictim = 1,
             InvulnerableImpact = false, LastProjectileDeath = true,
             AttackerTable = ActiveEnemies[7] })
       end
@@ -809,3 +809,14 @@ def test_scan_does_not_stop_at_a_hole_and_death_endings_are_logged(lua):
     assert death.victim == "hero" and death.triggeredById == 1
     assert info.probe163.reflects[1].attackerId == 7
 
+
+def test_one_odd_or_deflected_shot_does_not_choose_the_fan():
+    engine = [0.0, -25.0, 25.0, -50.0, 50.0]
+    pairs = [({"angle": 10.0}, {"angle": 10.0 + offset, "fireIndex": index})
+             for index, offset in enumerate(engine) for _ in range(4)]
+    # One wild shot, then many deflected ones.
+    pairs.append(({"angle": 0.0}, {"angle": 180.0, "fireIndex": 0}))
+    pairs += [({"angle": 0.0}, {"angle": 170.0, "fireIndex": 0, "deflected": True})] * 30
+    order, scores = choose_fan(WEAPONS["SpreadShotWeapon"], pairs)
+    assert order == "engine"
+    assert scores["engine"] == 0.0 and scores["symmetric"] == 25.0

@@ -2704,16 +2704,17 @@ do
       state.skipDeathNoLocation = state.skipDeathNoLocation + 1
       return
     end
+    -- The game's scripts test these flags for truth, not for `true`.
     state.deathSeq = state.deathSeq + 1
     push(state.deaths, {
       seq = state.deathSeq, t = now(), sent = 0,
       name = args.name, weapon = args.WeaponName,
       volley = args.ProjectileVolley, fireIndex = args.FireIndex,
       x = args.LocationX, y = args.LocationY, angle = args.Angle,
-      deflected = args.IsDeflected == true,
-      killedVictim = args.KilledVictim == true,
-      invulnerableImpact = args.InvulnerableImpact == true,
-      lastProjectileDeath = args.LastProjectileDeath == true,
+      deflected = args.IsDeflected and true or false,
+      killedVictim = args.KilledVictim and true or false,
+      invulnerableImpact = args.InvulnerableImpact and true or false,
+      lastProjectileDeath = args.LastProjectileDeath and true or false,
       triggeredById = args.triggeredById,
       victim = victimKind(args.triggeredById, hid),
       owner = owner, onHero = hid ~= nil and args.triggeredById == hid,
