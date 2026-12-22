@@ -146,8 +146,14 @@ Grok (completeness; no off-view cue left on three logs) and Claude (state,
 reference model, figures) approve with changes. Taken on the merge: a launch
 already seen stays known when the enemy leaves view and comes back (Grok); a
 finished bolt dodge survives its caster leaving view, and a Hydra pose first
-seen late no longer decides fan or aimed darts by its length (Claude). The
-inset stays (lead decision, 2026-12-19).
+seen late no longer decides fan or aimed darts by its length (Claude).
+Antigravity approves with changes: its documentation points are in. Not taken:
+a tighter test for two attacks of one enemy between decisions (`_renewed`).
+Its random sequences find errors both ways, but on the recorded decisions of
+live084, live089 and live093 the only ones are the 74 hidden launches above,
+and a tighter test could mistake clock jitter for a new attack and show an
+unseen one. The inset stays (lead decision, 2026-12-19).
+Suite on the merge with these changes: 2,402 passed, 10 skipped, 1 xfailed.
 
 ### Off-inset cue audit
 
