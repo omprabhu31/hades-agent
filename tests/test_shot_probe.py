@@ -893,3 +893,21 @@ def test_a_table_in_an_event_field_never_reaches_the_encoder(lua):
     for row in (probe.launches[1], probe.deaths[1], probe.reflects[1], probe.dashes[1]):
         assert row is not None
         assert not any(hasattr(value, "items") for _, value in row.items())
+
+
+def test_a_deflected_shot_credited_to_the_hero_is_kept_without_an_owner(lua):
+    _start_part_a(lua)
+    lua.execute("""
+      for _, h in ipairs(projectileDeathHooks) do
+        for _, deflected in ipairs({ true, false }) do
+          h({ name = "LightRangedWeapon", WeaponName = "LightRangedWeapon", ProjectileVolley = 3,
+              FireIndex = 0, LocationX = 1, LocationY = 2, Angle = 0, IsDeflected = deflected,
+              AttackerTable = CurrentRun.Hero })
+        end
+      end
+    """)
+    _, info = snapshot(lua)
+    probe = info.probe163
+    row, = probe.deaths.values()
+    assert row.deflected is True and row.heroOwned is True and row.owner is None
+    assert probe.skipDeathHero == 1 and probe.missingAttacker == 0

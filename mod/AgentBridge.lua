@@ -2692,11 +2692,15 @@ do
     local attacker = args.AttackerTable
     local hid = heroId()
     local owner = attacker and attacker.ObjectId
-    if hid ~= nil and owner == hid then
+    local heroOwned = hid ~= nil and owner == hid
+    if heroOwned and not args.IsDeflected then
       state.skipDeathHero = state.skipDeathHero + 1
       return
     end
-    if owner == nil then
+    -- An enemy shot the hero deflected may be credited to the hero. Keep it,
+    -- without an owner, so the report joins it on volley and weapon.
+    if heroOwned then owner = nil end
+    if owner == nil and not heroOwned then
       state.missingAttacker = state.missingAttacker + 1
       local key = tostring(args.WeaponName or args.name or "?")
       local counts = state.missingAttackerByName
@@ -2727,6 +2731,7 @@ do
       lastProjectileDeath = args.LastProjectileDeath and true or false,
       triggeredById = scalar(args.triggeredById),
       victim = victimKind(args.triggeredById, hid),
+      heroOwned = heroOwned,
       owner = scalar(owner), onHero = hid ~= nil and args.triggeredById == hid,
       room = roomName(),
     }, "overflowDeath", "lostDeath")

@@ -134,3 +134,21 @@ Lead installs the mod and runs the live session, then scores that session's json
 - Event fields are logged only as numbers, strings or booleans (a table shows as `<table>`): the encoder has no cycle check, and a cyclic table would lose the whole snapshot, `obs` included.
 - The effect groups are scanned before `Standing`, because a group of 2,000 ids takes about 1 s and can outlast the shot. Ids to follow are listed once.
 - Left as they are: one spare snapshot at exact multiples of 100 ids, and the missing-attacker names sent on every snapshot (up to about 1.2 KB). To remove the probe, also delete its four guarded call sites outside the block.
+- A deflected shot credited to the hero is kept as a death without an owner (`heroOwned`); the hero's own shots are still only counted.
+
+## Launch condition
+
+Run the live session with `scripts/run_game.py --obs-every 1`. A row is sent in three consecutive snapshots, and the default logs every fourth, so rows would be lost without being counted: at every fourth, a correct model failed in all of the reviewer's simulations.
+
+## Known faults of the report (final review, Claude: approve with changes)
+
+The raw rows are enough to rescore, so these wait for 165. Until then, no verdict of the script counts.
+
+1. A launch whose only death is ownerless and ambiguous still counts as a ghost: false fails from 5% ownerless deaths if shooters number their volleys separately.
+2. `FreezeShotSpread` always uses the symmetric fan, and the output does not say so.
+3. For homing weapons "limits met" is weak: Dracon with half its turn rate passes, because homing hides errors on the way. Part C has no `HydraDart` or Gorgon candidates.
+4. The minimum of 50 counts deaths that were not scored.
+5. 27 of the reviewer's 31 mutants survive the tests.
+6. Part C ignores the drawn height of a shot (`OffsetZ` 50 for the Witch).
+
+Rarer weapons may not reach the minimum in one session: three earlier sessions had 22 to 90 Dracon launches and at most 20 for either Gorgon weapon.
