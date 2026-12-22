@@ -124,3 +124,15 @@ Live join rates, fan order, barrel scale, OffsetZ clip pixels, clamp centre agai
 
 ### Open
 Lead installs the mod and runs the live session with `--obs-every 1`, then scores that session's jsonl.
+
+## Lead check of the homing cells
+
+The table's correct homing models all end as "can't tell the turn rate" because its hero hardly turns. The lead's own simulation (240 Hz, 120 launches, 12 sessions per cell, no row loss, half the shots stopped by a wall):
+
+| Weapon, turn rate of the simulated shot | Hero weaves and dashes | Hero drifts |
+| --- | --- | --- |
+| Dracon and `HydraDart`, correct | limits met 24/24 | not enough evidence 24/24 |
+| Dracon and `HydraDart`, 0.5 times | fail 24/24 | not enough evidence 24/24 |
+| Dracon and `HydraDart`, 1.5 times | fail 24/24 | not enough evidence 24/24 |
+
+With a drifting hero nearly every shot hits, so fewer than 20 scored deaths are off the hero.
