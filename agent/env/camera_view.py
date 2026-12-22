@@ -267,7 +267,7 @@ def rendered_view(camera: dict | None, hero: dict | None) -> dict | None:
     zoom, width, height, now = (_age(camera.get(key)) for key in ("zoom", "width", "height", "time"))
     if not request or not zoom or zoom <= 0 or None in (width, height, now):
         return None
-    ids = request.get("Ids") or [request.get("Id")]
+    ids = request["Ids"] if request.get("Ids") is not None else [request.get("Id")]
     if len(ids) != 1 or request.get("OffsetX", 0) != 0 or request.get("OffsetY", 0) != 0:
         return None
     if now < request.get("time", math.inf) + request.get("Duration", _DEFAULT_SETTLE):
@@ -276,11 +276,11 @@ def rendered_view(camera: dict | None, hero: dict | None) -> dict | None:
         aim = _point(hero or {})
     else:  # a pan can leave the camera where the target was
         aim = _point((camera.get("targets") or [{}])[0]) if kind == "lock" else None
-    points = [_point(row) for row in clamp.get("points") or ()]
-    if (aim is None or clamp.get("command") != "SetCameraClamp" or len(points) < 2
+    points = [_point(row or {}) for row in clamp.get("points") or ()]
+    if (aim is None or None in points or clamp.get("command") != "SetCameraClamp" or len(points) < 2
             or len(points) != len(clamp.get("Ids") or ())):
         return None
-    soft = (camera.get("softClamp") or clamp).get("SoftClamp", 0)
+    soft = _age((camera.get("softClamp") or clamp).get("SoftClamp")) or 0
     half = tuple(math.floor(size / zoom) * 0.5 for size in (width, height))
     x, y = clamp_centre(aim, points, soft, half)
     return {"x": round(x, 1), "y": round(y, 1), "halfWidth": half[0], "halfHeight": half[1]}

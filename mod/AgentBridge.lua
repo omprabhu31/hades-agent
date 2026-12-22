@@ -583,14 +583,13 @@ function Sections.units(obs, info, run)
           -- Characters go out only as obs.npcs (position and prompt): the
           -- unit name can reveal one the game still shows as "? ? ?" (review).
         elseif e.ToggleTrap or name == "DartTrapEmitter" then
-          local seen = cueOnScreen(ex, ey)
           local row = { id = id, name = name, x = round1(ex), y = round1(ey),
                         disabled = (e.AIDisabled or e.DisableAIWhenReady) == true }
           -- Facing and the pre-attack are drawn only while the statue is on
           -- screen. An off-screen launch is not a fire the player saw, so it
           -- is not stored for firedAgo either.
           if aimedTrap(name) then
-            if seen then
+            if cueOnScreen(ex, ey) then
               row.firedAgo = AB.FiredAgo(id)
               local facing = angle(id)
               if facing ~= nil then row.angle = facing end

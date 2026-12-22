@@ -413,3 +413,19 @@ def test_pitcher_dodge_respects_lava_and_is_scoped_to_asphodel(monkeypatch):
     t_move, _, _ = t_policy.act(tartarus_obs)
     assert t_move == 1
     assert not t_policy._pitcher_shots
+
+
+def test_death_bomb_edge_is_the_edge_of_the_picture_not_of_the_hero():
+    """Handoff 166: near a room edge the camera is not centred on the hero."""
+    def blasts(centre):
+        foe = {"id": 10, "name": "BloodlessPitcher", "x": 50.0, "y": 0.0, "hpFrac": 0.3}
+        obs = _asphodel_scene(foe, room_name="B_Combat05", hero_pos=(0.0, 0.0))
+        obs["view"] = {"x": centre, "y": 0.0, "halfWidth": 1090.5, "halfHeight": 613.5}
+        policy = HeuristicPolicy(infer_stalls=False)
+        policy.act(obs)
+        obs["enemies"] = []
+        policy.act(obs)
+        return len(policy._asphodel_blasts)
+
+    assert blasts(0.0) == 1
+    assert blasts(1500.0) == 0

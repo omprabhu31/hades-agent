@@ -145,3 +145,17 @@ units off, but few cues exist then.
   the game and send input. Always pass `tests`. It should be renamed or given a
   main guard. In this task a mistyped command imported it once. It stopped at
   the missing log file, before any input, and the game was not running.
+
+## Lead changes after the reviews (Grok and Antigravity, both approve with changes)
+
+- Fury lightning kept the last view for one decision only, so a longer camera
+  move fell back to the hero's box. The environment now carries it through the
+  room visit, as `CueView` and the bridge do.
+- The Splitter and petrify gates take no last view, and don't need one: the
+  poses and launches they read have already passed `CueView`. The death-lob
+  check is no cue gate; it tells a unit that left the picture from a dead one.
+- The bridge works the view out only for traps whose aim is exported.
+- `rendered_view` returns None for a malformed record instead of raising.
+- `scripts/live_move_test.py` now acts only when run as a script (main, 158f482).
+- Still so: before the first view of a visit (the entry pan) the hero's box
+  applies alone.

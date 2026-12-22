@@ -10,7 +10,7 @@ from agent.input.timing import wait
 from collections import Counter
 from collections.abc import Callable, Iterator
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 import gymnasium as gym
@@ -23,7 +23,7 @@ from agent.macro.driver import MIN_PRESS_S, SETTLE_LATENCY, timed_pulse_reach
 
 from .actions import AIM_SECTORS, BUTTONS, IDLE, MOVEMENTS, decode_action
 from .camera_view import enemy_view
-from .lightning import visible_lightning
+from .lightning import picture, visible_lightning
 from .navigation import COMBAT_GUARD_STEP, Navigator
 from .observations import ATTACK_MEMORY_S, OBSERVATION_SIZE, HistoryEncoder
 
@@ -147,6 +147,7 @@ class _Snapshot:
     frame: int
     visible: dict
     message: BridgeMessage
+    shown: dict | None = None  # the last well-formed `obs.view` of this room visit
 
     @property
     def ledger(self) -> dict:
@@ -218,7 +219,9 @@ def _policy_view(snapshot: _Snapshot, before: _Snapshot | None = None, *,
     rows = ledger.get("groundWarnings") if isinstance(ledger, dict) else None
     # Only gated rows: anything else under this key is dropped.
     view.pop("groundWarnings", None)
-    last = before.visible.get("view") if before is not None and not _room_changed(before, snapshot) else None
+    last = snapshot.shown
+    if last is None and before is not None and not _room_changed(before, snapshot):
+        last = before.shown or before.visible.get("view")
     lightning = visible_lightning(rows, view.get("hero"), view.get("view"), last)
     if lightning:
         view["groundWarnings"] = lightning
@@ -607,7 +610,13 @@ class HadesCombatEnv(gym.Env):
         # the vector and reward always describe the same frame.
         if visible is None or self.bridge.latest_obs is not message:
             return None
+        # A pan or a boss introduction sends no view for many frames, so the
+        # last one is carried through all of them, within the room visit.
+        shown, previous = visible.get("view"), self._last_seen
         snapshot = _Snapshot(message.frame, visible, message)
+        if picture(shown) is None:
+            shown = previous.shown if previous is not None and not _room_changed(previous, snapshot) else None
+        snapshot = replace(snapshot, shown=shown)
         self._last_seen = snapshot
         return snapshot
 

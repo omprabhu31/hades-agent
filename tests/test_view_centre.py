@@ -161,6 +161,27 @@ def test_a_lost_view_keeps_the_last_one_of_the_visit():
     assert cued(cues.apply(scene(1900, 1950, 60, 1700, room="B_Combat06"), 0.1)) == [1950, 1700]
 
 
+def test_the_same_room_at_another_depth_is_a_new_visit():
+    cues = CueView()
+    cues.apply(scene(1900, 1700, view=view_at(900)), 0.1)
+    again = scene(1900, 1950, 60, 1700)
+    again["room"]["depth"] = (again["room"].get("depth") or 0) + 5
+    assert cued(cues.apply(again, 0.1)) == [1950, 1700]
+
+
+def test_a_malformed_camera_record_gives_no_view():
+    hero = {"x": 0, "y": 0}
+    broken = camera()
+    broken["clamp"]["points"][0] = {"id": 100}
+    assert rendered_view(broken, hero) is None
+    empty = camera()
+    empty["pan"]["Ids"] = []
+    assert rendered_view(empty, hero) is None
+    silent = camera()
+    silent["clamp"]["SoftClamp"] = None  # the bridge reads nil as 0
+    assert rendered_view(silent, hero) == rendered_view(camera(soft=0), hero)
+
+
 def test_beams_use_the_view():
     beams = [{"id": 1, "est": True, "x": 1950, "y": 0, "estBearing": 180, "firedAt": 0.1},
              {"id": 2, "est": True, "x": 60, "y": 0, "estBearing": 0, "firedAt": 0.1}]
@@ -186,6 +207,26 @@ def test_lightning_uses_the_view_and_the_one_before():
     assert seen(snap(2, view=view_at(900)), before) == [60, 1700]
     assert seen(snap(2), before) == [1700]
     assert seen(snap(2, room="A_Boss02"), before) == [1950, 1700]
+
+
+def test_a_long_camera_move_keeps_the_last_picture_for_lightning():
+    hero = {"x": 1900, "y": 0}
+    rows = [{"kind": "HarpyLightning", "x": x, "y": 0, "age": 0.4} for x in (1950, 60, 1700)]
+    env = combat.HadesCombatEnv.__new__(combat.HadesCombatEnv)
+    env._check_observations, env._last_seen = None, None
+
+    def seen(frame, room="A_Boss01", depth=3, **fields):
+        obs = {"room": {"name": room, "depth": depth}, "hero": hero, **fields}
+        message = SimpleNamespace(frame=frame, t=frame, data={"obs": obs, "info": {"groundWarnings": rows}})
+        env.bridge = SimpleNamespace(latest_obs=message, policy_obs=lambda: obs)
+        before = env._last_seen
+        view = combat._policy_view(env._latest_snapshot(), before)
+        return [row["x"] for row in view.get("groundWarnings", ())]
+
+    assert seen(1, view=view_at(900)) == [60, 1700]
+    assert [seen(frame) for frame in range(2, 6)] == [[1700]] * 4
+    assert seen(6, view={"x": "bad"}) == [1700]
+    assert seen(7, depth=4) == [1950, 1700]  # the same room later in the run
 
 
 def test_splitter_and_petrify_gates_use_the_view():
