@@ -50,8 +50,8 @@ Game files, cited as `EnemyWeapons.sjson` and `EnemyProjectiles.sjson`.
 | SpreadShotMinibossCross | 0 (`EnemyWeapons.sjson:1442`, radial parent) | 4 / 90 (`:1462-1464`) | 450 | 1600 / 5 | no | 40 (`:1466`) |
 | RangedBurrowerWeapon | 85 (`:1051`) | 1 | 550 / 1000 / 550 (`EnemyProjectiles.sjson:1900-1902`) | 1600 / 2.9 (`:1899`, `:1904`) | 90 (`:1903`) | 0 (`:1053`) |
 | RangedBurrowerWeaponElite | inherits (`EnemyWeapons.sjson:1056-1058`) | 1 | inherits | inherits | inherits | 0 |
-| FreezeShotWeapon | 70 (`:1547`) | 1 (`:1552`) | 410 / 0 (`EnemyProjectiles.sjson:2883-2885`) | 3000 / 2.2 (`:2886`, `:2870`) | 130 (`:2884`) | 0 |
-| FreezeShotSpread | 70 (inherits Gorgon) | 6 / 20 (`EnemyWeapons.sjson:1568-1569`) | 450 / 0 (`EnemyProjectiles.sjson:2945-2946`) | 3000 / 2.0 (`:2947`, `:2935`) | 75 (`:2945`) | 0 |
+| FreezeShotWeapon | 70 (`:1547`) | 1 (`:1552`) | 410 / 0 (`EnemyProjectiles.sjson:2885`, `:2883`) | 3000 / 2.2 (`:2886`, `:2870`) | 130 (`:2884`) | 0 |
+| FreezeShotSpread | 70 (inherits Gorgon) | 6 / 20 (`EnemyWeapons.sjson:1568-1569`) | 450 / 0 (`EnemyProjectiles.sjson:2946`, inherits accel 0) | 3000 / 2.0 (`:2947`, `:2935`) | 75 (`:2945`) | 0 |
 | HydraDart | 150 (`EnemyWeapons.sjson:852`) | 1 (`:854`) | 550 / 1000 / 550 (`EnemyProjectiles.sjson:1544-1546`) | 1600 / 2.9 (`:1543`, `:1548`) | 90 (`:1547`) | 45 (`EnemyWeapons.sjson:855`) |
 
 `FreezeShotSpread` fires `FreezeShotNonHoming` (`EnemyWeapons.sjson:1567`), which is still `Type = "HOMING"` (`EnemyProjectiles.sjson:2936`).
