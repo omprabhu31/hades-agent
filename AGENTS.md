@@ -62,7 +62,7 @@ The lead asks the user through the host's interactive question tool, not in plai
   - Codex: GPT-6.2 Sol, medium effort.
   - Grok: Grok 4.7, medium effort.
   - Cursor: Composer 2.5.
-  - Antigravity: Gemini 4 Hydrogen, high effort.
+  - Antigravity: Gemini Helium, high effort (user instruction, 2026-12-22; was Gemini 4 Hydrogen).
   - Claude: Opus 5.6, medium effort (user instruction, 2026-12-22; was Opus 5.5).
 - Never run subagents in fast mode; it costs more. The host defaults to fast for Codex and Grok, so every delegation must switch it off explicitly: Codex `serviceTier: "default"`, Grok and Cursor `fastMode: false`, Claude `fastMode: false` where the model offers it (Opus 5.6 has no such option) (user instruction, 2026-12-16).
 - Fixes are validated by at least two of Codex, Grok and Antigravity. While Grok and Antigravity are out of usage, the two reviewers are a fresh Codex session (not the author) and a Claude session (user instruction, 2026-11-29).
