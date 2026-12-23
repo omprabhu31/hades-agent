@@ -18,11 +18,23 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Permanent upgrades: Mirror of Night, Nectar gifts, keepsakes | Done |
 | Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
-| Clear Tartarus, beat Megaera | Done (latest session: 2 of 2) |
-| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (Alecto 2 of 2 in the latest session and 2 of 2 and 1 of 3 in two earlier ones; Tisiphone 2 of 2 the session before) |
-| Clear Asphodel, Elysium and the Styx | Asphodel cleared twice (18 December 2026); deepest: Elysium's boss, Theseus and Asterius, depth 36 |
+| Clear Tartarus, beat Megaera | Done (latest session: 1 of 1) |
+| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (latest session: Alecto 1 of 1, Tisiphone 2 of 2) |
+| Clear Asphodel, Elysium and the Styx | Asphodel cleared seven times, twice in the latest session; deepest: Elysium's boss, Theseus and Asterius, depth 36 |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet |
 | Beat Hades at Heat 0 | Not yet |
+
+### Latest session: 22 December 2026 (live096)
+
+One batch with the hand-written policy (normal speed, Heat 0, no God Mode), and the first in which attack cues from enemies outside the picture no longer reach the agent. Earlier results, the first five Hydra wins included, were played with some cues a person could not have seen.
+
+| Rooms | Cleared | Deaths | Fury fights won | Hydra fights won | Deepest |
+|---:|---:|---:|---|---|---:|
+| 68 | 64 | 4 | 4 of 4 (Megaera 1, Alecto 1, Tisiphone 2) | 2 of 2 | 30 (Elysium) |
+
+Two of the four deaths were in ordinary Asphodel rooms (B_Combat06, B_Combat22) and two in Elysium (C_Combat09, C_Combat10). It is one session, so it does not show that the agent has become better. The fixes that were waiting for a live test all need more visits before a verdict. The batch ended about 7 minutes early because the agent waited in the House for a HUD that never came back; a fix is in review (167).
+
+The session also logged enemy shots. The positions calculated for the shots of Tartarus's Witches (90 shots) and Asphodel's Spreaders (65 pellets) were typically about 8 world units from where the shots really ended, and in all 13 clip checks the shot was drawn close to the calculated place. The agent does not use them yet.
 
 ### Morning of 18 December 2026 (live088 to live095)
 
@@ -168,7 +180,7 @@ Recent fixes, each checked offline against recorded fights and reviewed by two o
 5. **Stuck in A_Combat11**: the 14 December session's final two rooms both ran out of time there, with the hero wedged on a pit-ledge tip while enemy spawners across the pit kept sending enemies. The combat route search only looked in a fixed area round the hero, and the only way to the spawners left it. The fix searches the whole room once that search has genuinely failed; in replays from the stuck spot the hero reaches the spawner 12 times in 12, against 1 before. The room came up once in the 15 December session and cleared normally; whether the hero met the same ledge has not been checked.
 6. **The Bone Hydra and its mini-boss**: arrive with more health (the shop fix above), then see whether the new dodges for the Hydra's attacks hold up live. A further cause of weak arrivals turned up on 19 December: the agent scored every shop door low, however hurt it was and however much money it had, so it walked past shops it could afford. It now prefers a shop when badly hurt and able to pay, unless a free heal or a first hammer is on offer (not yet tried live). Once inside, a hurt agent could also spend the price of a meal on a smaller health upgrade standing nearer; it now looks for food first (not yet tried live). In the Hydra fight itself, the agent counted its dash as still recharging for too long beside lava and so missed chances to dodge; that is fixed, there and in the other rooms (not yet tried live). The Megagorgon mini-boss on the way costs up to 200 health with its freeze shots; two versions of a dodge for them did not help enough in replays and were dropped. A third, merged on 19 December, estimates the shots from the launch a player sees and dashes through them just before they land. In simulation it cuts the hits from 52 to 16 a fight, but the simulator is poor on absolute cost, so live fights decide whether it stays. The game marks mini-boss rooms on the door, so the agent is being taught to pick another door when it is low on health.
 7. **Retrain the learned policies** on games from the improved hand-written policy with the fixed reward, then compare them live.
-8. **Enemy shots in flight**: the game does not give their position, so the agent cannot see them yet. The mod now logs where shots are fired and where they end, to check offline whether a position calculated from the launch matches the real shot. Not yet run in the game; the agent gets nothing from it. If a weapon passes, the agent may get its shots only while they should be on screen (`collab/handoffs/163-visible-shots.md`).
+8. **Enemy shots in flight**: the game does not give their position, so the agent cannot see them yet. In live096 the mod logged where shots are fired and where they end, and a position calculated from the launch matched for ordinary Witches and Spreaders. Next: give the agent those two, only while the shot should be on screen (`collab/handoffs/163-visible-shots.md`). Elite Witches and the Megagorgon's freeze shots failed the test; Dracons and the Hydra's darts need more data.
 
 ## Scope
 
