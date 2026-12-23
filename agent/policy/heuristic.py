@@ -311,6 +311,7 @@ _SHOT_LOOKAHEAD = 0.5
 # Bolt vertices at 24, a 4-unit margin and the 12.5 of rounding. The hero's own
 # half width across the shot comes on top (_hero_half_width).
 _SHOT_MARGIN = 24.0 + 4.0 + 12.5
+_SHOT_ROUNDING = 12.5
 _SHOT_TURN = math.tan(math.radians(5.0))  # direction to the nearest 10 degrees
 # A bolt whose centre is this far past the hero's has gone by: the rounding on
 # both axes (18) and the median error along the path in live096 (up to 10).
@@ -338,9 +339,40 @@ _WAVE_RECOIL = 120.0  # observed motion along the launch line before the next sa
 _WAVE_RECENT_FIRE = 0.4
 _WAVE_WALK_GUARD = 150.0  # held walk of about 95, plus a late frame or a faster hero
 _WAVE_OUTWARD = 20.0  # least sideways gain of a substituted 105-unit walk inside a lane
+# A wave drawn on screen (obs.shots, handoff 174). In live096 and live097 no wave
+# hit him from further than 107 to its side, so _WAVE_CLEARANCE covers the
+# rounded position too. The rounded direction (_SHOT_TURN) comes on top.
+_WAVE_ROW = "wave"
+# Speeds, all errors measured on live096 against the model (handoff 174).
+# Until a second row, the median of 100 first rows whose release was not seen.
+_WAVE_UNSEEN_SPEED = 985.0
+_WAVE_POSE_ERROR = 30.0    # of the speed from a release that was seen (the largest)
+# From rows 0.2 s apart the speed is at most 80 too high in 95 of 100. Each of
+# the two places is rounded by up to _SHOT_ROUNDING, which covers that.
+_WAVE_BASELINE = 0.2
+_WAVE_AGE_STEP = 1.0, 1.3  # of the row's age to the policy's clock
+_WAVE_AGE_SLACK = 0.03
+# From the order of a walk to its first movement: 90th percentile of 390 walks
+# in live096 (walk_latency.jsonl).
+_WAVE_WALK_LATENCY = 0.054
+_WAVE_ROW_TRACK = 60.0  # furthest a row may be from the line of the one before
+_WAVE_ROW_TURN = 0.26   # radians between a row and the pose lane of the same wave
+_WAVE_ROW_GAP = 250.0   # and the distance along it: the pose's launch time and place are samples
+# A wave whose tail leaves him within this time is past any dodge, and must not
+# stand in the way of a dodge of the next one.
+_WAVE_ROW_LAG = 0.05
+# A dash through a wave (handoff 174). Over both logs nothing hit him in the
+# first 0.22 s of 1,511 dashes unless he swung or cast. The wave's tail must
+# have passed him by then, with the dash starting at the soonest after 0.03 s.
+_WAVE_DASH_COVER = 0.2
+_WAVE_DASH_LATENCY = 0.03
+_WAVE_DASH_SECONDS = 0.21  # RushWeapon BlinkDuration
+_WAVE_BODY = 48.0          # half of the hero's length (_HERO_CORNERS)
+_WAVE_ROW_ERROR = 50.0     # rounding and the model's error along the path (90th percentile 39)
 _WAVE_FLIGHT = _WAVE_DELAY + (
     math.sqrt(_WAVE_SPEED ** 2 + 2 * _WAVE_ACCELERATION * _WAVE_RANGE) - _WAVE_SPEED
 ) / _WAVE_ACCELERATION
+_WAVE_TOP_SPEED = math.sqrt(_WAVE_SPEED ** 2 + 2 * _WAVE_ACCELERATION * _WAVE_RANGE)
 
 
 # Meg's beam (WeaponData.lua HarpyBeam): FuryBeamCharge for 0.5 s, then five
@@ -1217,6 +1249,58 @@ class _WaveLane(_RangedZone):
         return _WAVE_DELAY + travel / _WAVE_ACCELERATION - self.age
 
 
+@dataclass(frozen=True)
+class _DrawnWaveLane(_WaveLane):
+    """The same corridor from the wave's own drawn position. `age` is not used."""
+
+    speed: float = 0.0
+    measured: bool = False  # the speed is known well enough to dash through
+    error: float = 0.0      # and how far it can be off
+
+    def along(self, point):
+        nx, ny = self.normals[0]
+        return (point[0] - self.origin[0]) * ny - (point[1] - self.origin[1]) * nx
+
+    def time_to_front(self, point):
+        distance = max(0.0, self.along(point) - _WAVE_HALF_LENGTH - _SHOT_ROUNDING - _WAVE_BODY)
+        return (math.sqrt(self.speed ** 2 + 2 * _WAVE_ACCELERATION * distance) - self.speed) / _WAVE_ACCELERATION
+
+    def latest_front(self, point):
+        """The same without the reserve for his body and the rounding: a last
+        resort that comes a little late can still succeed."""
+        early = self.time_to_front(point)
+        return early + (_WAVE_BODY + _SHOT_ROUNDING) / (self.speed + _WAVE_ACCELERATION * early)
+
+    def dash_passes(self, point, direction, dash_distance):
+        """Whether a dash from `point` meets the wave and is through it while
+        the hero can't be hurt."""
+        nx, ny = self.normals[0]
+        towards = -(direction[0] * ny - direction[1] * nx)
+        along = self.along(point)
+        if not self.measured or along <= 0 or towards < 0.7:
+            return False
+        closed = ((self.speed - self.error) * (_WAVE_DASH_LATENCY + _WAVE_DASH_COVER)
+                  + towards * dash_distance * min(1.0, _WAVE_DASH_COVER / _WAVE_DASH_SECONDS))
+        return along + _WAVE_HALF_LENGTH + _WAVE_BODY + _WAVE_ROW_ERROR <= closed
+
+
+@dataclass
+class _WaveTrack:
+    """One drawn wave from row to row."""
+    owner: int
+    launch: float
+    time: float
+    age: float
+    point: tuple[float, float]
+    direction: float
+    speed: float
+    measured: bool
+    error: float
+    posed: float | None = None  # its speed at the first row, if its release was seen
+    first_age: float = 0.0
+    flown: float = 0.0
+
+
 _UNION_TIE_WEIGHT = 0.2
 _UNION_TIE_REACH = 1100.0
 _UNION_FLOOR_GAIN = 1e-6  # least gain in distance that counts, far above rounding at these sizes
@@ -1814,6 +1898,8 @@ class HeuristicPolicy:
         self._wave_shots: list[tuple[tuple[float, float], float, float, int]] = []
         self._wave_lanes: list[_WaveLane] = []
         self._wave_commitment: tuple[int, float, int] | None = None
+        self._wave_tracks: list[_WaveTrack] = []
+        self._wave_row_count = 0
         self._asphodel_zones: list[_RangedZone] = []
         self._shot_zones: list[_RangedZone] = []
         self._in_shot_lane = False
@@ -1915,6 +2001,7 @@ class HeuristicPolicy:
             self._circle_volleys.clear()
             self._wave_samples.clear()
             self._wave_shots.clear()
+            self._wave_tracks.clear()
             self._hydra_heads.clear()
             self._hydra_darts.clear()
             self._hydra_roars.clear()
@@ -4999,6 +5086,125 @@ class HeuristicPolicy:
                 age=age, launch=launch, owner=owner,
             ))
 
+    def _observe_drawn_waves(self, obs, position):
+        """Lanes of the waves drawn on screen, from the gated rows of `obs.shots`.
+
+        A wave whose release was also seen has a lane already. The drawn one
+        takes its place, and its key, so that a sidestep under way goes on."""
+        shots = obs.get("shots")
+        now, before, self._wave_tracks = self._game_now, self._wave_tracks, []
+        if position is None or not isinstance(shots, list):
+            return
+        reach = max(self.config.dash_distance * _LANDING_FRACTIONS[-1],
+                    _HERO_SPEED * self._held_decision_seconds + COMBAT_GUARD_STEP)
+        for row in shots:
+            if not isinstance(row, dict) or row.get("kind") != _WAVE_ROW:
+                continue
+            values = [row.get(key) for key in ("x", "y", "direction", "age")]
+            if not all(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+                       for value in values):
+                continue
+            point, direction, age = (values[0], values[1]), math.radians(values[2]), values[3]
+            lane = self._drawn_wave_lane(point, direction, position)
+            track = self._follow_wave(before, point, direction, age, now)
+            posed = min((other for other in self._wave_lanes if self._same_wave(other, lane)),
+                        key=lambda other: abs(self._pose_gap(other, point)), default=None)
+            if track is None:
+                self._wave_row_count += 1
+                # Ids of enemies are positive, so these never meet them.
+                key = (posed.owner, posed.launch) if posed is not None else (-self._wave_row_count, now)
+                if posed is not None:
+                    speed, error = self._wave_speed_after(posed.age), _WAVE_POSE_ERROR
+                else:
+                    speed, error = _WAVE_UNSEEN_SPEED, 0.0  # no dash through on a guess
+                track = _WaveTrack(*key, now, age, point, direction, speed, posed is not None, error,
+                                   speed if posed is not None else None, age)
+            else:
+                before.remove(track)
+            self._wave_tracks.append(track)
+            if posed is not None:
+                self._wave_lanes.remove(posed)
+            lane = replace(lane, owner=track.owner, launch=track.launch, speed=track.speed,
+                           measured=track.measured, error=track.error, near=lane.near + track.speed * _WAVE_ROW_LAG,
+                           forward_reach=lane.forward_reach - track.flown)
+            if lane.forward_reach > lane.near and self._asphodel_zone_near(lane, position, reach):
+                self._wave_lanes.append(lane)
+
+    @staticmethod
+    def _wave_speed_after(flight):
+        return min(_WAVE_TOP_SPEED, _WAVE_SPEED + _WAVE_ACCELERATION * max(0.0, flight - _WAVE_DELAY))
+
+    @staticmethod
+    def _drawn_wave_lane(point, direction, position):
+        normal = math.sin(direction), math.cos(direction)
+        lane = _DrawnWaveLane(point, _WAVE_CLEARANCE, (normal,))
+        margin = _WAVE_CLEARANCE + max(0.0, lane.along(position)) * _SHOT_TURN
+        end = _WAVE_HALF_LENGTH + _SHOT_ROUNDING
+        # How much of its range is left can't be seen, only what it has flown since.
+        return replace(lane, margin=margin, near=margin - end, forward_reach=_WAVE_RANGE + end - margin)
+
+    @staticmethod
+    def _plain_width(lane):
+        extra = lane.margin - _WAVE_CLEARANCE
+        if not isinstance(lane, _DrawnWaveLane) or extra <= 0:
+            return lane
+        return replace(lane, margin=_WAVE_CLEARANCE, near=lane.near - extra, forward_reach=lane.forward_reach + extra)
+
+    @staticmethod
+    def _pose_gap(posed, point):
+        """How far a drawn wave is ahead of where the lane of a pose has its centre."""
+        nx, ny = posed.normals[0]
+        along = (point[0] - posed.origin[0]) * ny - (point[1] - posed.origin[1]) * nx
+        age = max(0.0, posed.age - _WAVE_DELAY)
+        return along - _WAVE_BARREL - age * (_WAVE_SPEED + 0.5 * _WAVE_ACCELERATION * age)
+
+    def _same_wave(self, posed, drawn):
+        if isinstance(posed, _DrawnWaveLane):
+            return False
+        (ax, ay), (bx, by) = posed.normals[0], drawn.normals[0]
+        return (ax * bx + ay * by >= math.cos(_WAVE_ROW_TURN)
+                # The drawn line must come from the shooter. The pose's own line
+                # is off by degrees, so far out it can miss its own wave.
+                and abs(drawn.side_distance(posed.origin)) <= _WAVE_CLEARANCE
+                and abs(self._pose_gap(posed, drawn.origin)) <= _WAVE_ROW_GAP)
+
+    @staticmethod
+    def _follow_wave(tracks, point, direction, age, now):
+        """The track this row carries on, brought up to date, or None."""
+        found = []
+        for track in tracks:
+            dt, step = now - track.time, age - track.age
+            dx, dy = point[0] - track.point[0], point[1] - track.point[1]
+            along = dx * math.cos(track.direction) - dy * math.sin(track.direction)
+            across = abs(dx * math.sin(track.direction) + dy * math.cos(track.direction))
+            expected = track.speed * step + 0.5 * _WAVE_ACCELERATION * step * step
+            if (track.direction == direction and step > 0 and across <= _WAVE_ROW_TRACK
+                    and _WAVE_AGE_STEP[0] * dt - _WAVE_AGE_SLACK <= step <= _WAVE_AGE_STEP[1] * dt + _WAVE_AGE_SLACK
+                    and _WAVE_SPEED * step - 3 * _SHOT_ROUNDING <= along
+                    <= _WAVE_TOP_SPEED * step + 3 * _SHOT_ROUNDING):
+                found.append((abs(along - expected), len(found), track, along))
+        if not found:
+            return None
+        _, _, track, along = min(found)
+        track.flown += along
+        track.time, track.age, track.point = now, age, point
+        base = age - track.first_age
+        if track.posed is not None:
+            speed = track.posed + _WAVE_ACCELERATION * base
+        else:
+            # The mean speed since its first row, brought on to now.
+            speed = track.flown / base + _WAVE_ACCELERATION * base / 2
+            track.measured = base >= _WAVE_BASELINE - 0.005  # ages are rounded to 0.01
+            track.error = 2 * _SHOT_ROUNDING / base
+        track.speed = min(_WAVE_TOP_SPEED, max(_WAVE_SPEED, speed))
+        return track
+
+    def _wave_dash_through(self, position, heading, exposed, dash_distance):
+        """Whether the dash carries him through every wave he stands in the way of."""
+        direction = combat_direction(heading - 1)
+        return all(isinstance(lane, _DrawnWaveLane) and lane.dash_passes(position, direction, dash_distance)
+                   for lane in exposed)
+
     def _wave_walk_clear(self, position, move):
         """Whether a substituted walk enters no lane, and gets clearly nearer the edge of any it is in."""
         end = LavaView.end(position, move, COMBAT_GUARD_STEP)
@@ -5053,6 +5259,8 @@ class HeuristicPolicy:
                     and _beam_step_clear(position, end, [], fuses)
                     and all(zone.clearance(position, end) >= 1 for zone in (*ranged, *clear_lanes)))
 
+        # A drawn wave's time is exact enough to count only the real delay.
+        start = _WAVE_WALK_LATENCY if all(isinstance(lane, _DrawnWaveLane) for lane in exposed) else cadence
         walks, dashes = [], []
         dash_ready = self._protective_dash_ready and self._previous_button != DASH
         dash_distance = self.config.dash_distance
@@ -5069,7 +5277,7 @@ class HeuristicPolicy:
             if distance > dash_distance or not math.isfinite(distance):
                 continue
             turn = abs((heading - (self._previous_move or move or heading) + 4) % AIM_SECTORS - 4)
-            if cadence + distance / _HERO_SPEED <= available:
+            if start + distance / _HERO_SPEED <= available:
                 end = LavaView.end(position, heading, max(distance + 25.0, walk_guard))
                 # _guard_lava would replace a walk that fails its own margin.
                 nominal = LavaView.end(position, heading, navigation.COMBAT_WALK_STEP)
@@ -5082,6 +5290,41 @@ class HeuristicPolicy:
                 near, far = view.landing_span(position, heading, dash_distance)
                 if safe(far) and view.landing_clear(near, far):
                     dashes.append((turn == _HALF_TURN, distance + 8 * turn, heading))
+        if not walks and not dashes:
+            # A lane widened for the rounded direction can leave no way out.
+            # Half a dodge is better than none, so try the plain width.
+            wide, narrow = self._wave_lanes, [self._plain_width(lane) for lane in self._wave_lanes]
+            if narrow != wide:
+                self._wave_lanes = narrow
+                try:
+                    return self._wave_sidestep(obs, position, preferred, ranged, fuses)
+                finally:
+                    self._wave_lanes = wide
+        if not walks and not dashes and dash_ready:
+            for heading in range(1, AIM_SECTORS + 1):
+                if (heading in self._failed_moves or heading in self._stall_headings
+                        or not self._wave_dash_through(position, heading, exposed, dash_distance)):
+                    continue
+                near, far = view.landing_span(position, heading, dash_distance)
+                if safe(far) and view.landing_clear(near, far):
+                    turn = abs((heading - (self._previous_move or move or heading) + 4) % AIM_SECTORS - 4)
+                    dashes.append((turn == _HALF_TURN, turn, heading))
+            if dashes:  # a swing or cast would end the protection
+                self._petrify_hold = self._game_now + _PETRIFY_DASH_HOLD, _PETRIFY_HOLD_DECISIONS
+        if (not walks and not dashes
+                and any(isinstance(lane, _DrawnWaveLane) for lane in exposed)):
+            latest = min(lane.latest_front(position) if isinstance(lane, _DrawnWaveLane)
+                         else lane.time_to_front(position) for lane in exposed)
+            for heading in range(1, AIM_SECTORS + 1):
+                if heading in self._failed_moves or heading in self._stall_headings:
+                    continue
+                distance = max(lane.exit_distance(position, combat_direction(heading - 1)) for lane in exposed)
+                if distance > dash_distance or start + distance / _HERO_SPEED > latest:
+                    continue
+                end = LavaView.end(position, heading, max(distance + 25.0, walk_guard))
+                nominal = LavaView.end(position, heading, navigation.COMBAT_WALK_STEP)
+                if safe(end) and view.walk_clear(position, nominal, end):
+                    walks.append((0, distance, heading))
         if not walks and not dashes:
             self._wave_commitment = None
             return None
@@ -6982,6 +7225,7 @@ class HeuristicPolicy:
         release_dash |= stadium_dash
         self._shot_zones, self._in_shot_lane, shot_dash = self._shot_threats(obs, position)
         self._observe_waves(obs, targets)
+        self._observe_drawn_waves(obs, position)
         # For checks of single steps. `ranged` stays without the shots: that it
         # holds anything at all changes decisions, also ones no shot can touch.
         self._lava_ranged = drawn = [*ranged, *self._shot_zones]

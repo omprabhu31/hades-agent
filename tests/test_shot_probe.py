@@ -9,6 +9,7 @@ import pytest
 lupa52 = pytest.importorskip("lupa.lua52")
 from agent.bridge import parse_line
 from agent.policy import HeuristicPolicy
+from scripts import shot_probe_report as report
 from scripts.shot_probe_report import WEAPONS, analyse, choose_fan, clamp_centre, wilson_lower
 from tests.test_bridge_mod import STUBS, run_one_tick
 
@@ -2129,3 +2130,91 @@ def test_slow_motion_is_scored_in_the_main_set(tmp_path):
     assert score["alteredLaunches"] == 0
     assert "slow motion 50" in _score_log(tmp_path, launches, deaths, name="slow2.jsonl")["text"]
 
+
+
+WAVES = ("BloodlessWaveFistWeapon", "BloodlessWaveFistWeaponElite", "BloodlessWaveFistWeaponElite2")
+
+
+def _walking_hero(start=1.0, end=20.0):
+    """He walks down the line x = 800 at 100 a second."""
+    return [(start + i / 60, 800.0, 100.0 * (start + i / 60)) for i in range(int((end - start) * 60))]
+
+
+def _wave(weapon, t, x=0.0, y=1000.0, **fields):
+    return {"seq": 1, "t": t, "weapon": weapon, "projectile": WAVES[0], "volley": 1, "owner": 7,
+            "x": x, "y": y, "angle": 77.0, **fields}
+
+
+def _bearing(x, y, hero_y):
+    return math.degrees(math.atan2(-(hero_y - y), 800.0 - x))
+
+
+@pytest.mark.parametrize("weapon", WAVES[:2])
+def test_a_wave_goes_to_where_he_was_half_a_second_before_the_launch(weapon):
+    angle = report.aim_angle(WEAPONS[weapon], _wave(weapon, 10.0), _walking_hero())
+    assert angle == pytest.approx(_bearing(0, 1000, 950.0), abs=0.01)  # not the facing, 77
+
+
+def test_the_second_wave_of_a_pair_is_aimed_0_3_s_after_the_first():
+    first, second = _wave(WAVES[1], 10.0), _wave(WAVES[2], 11.42, x=-138.0)
+    report.link_chained([second, first])
+    angle = report.aim_angle(WEAPONS[WAVES[2]], second, _walking_hero())
+    assert angle == pytest.approx(_bearing(-138, 1000, 1030.0), abs=0.01)
+
+
+def test_after_a_leap_the_second_wave_is_aimed_before_his_turn():
+    # He leaps left and turns by about 180 degrees: 0.45 s at 400 a second.
+    first, second = _wave(WAVES[1], 10.0), _wave(WAVES[2], 12.5, x=-1000.0)
+    report.link_chained([first, second])
+    angle = report.aim_angle(WEAPONS[WAVES[2]], second, _walking_hero())
+    turn = abs((angle - 180.0 + 180.0) % 360.0 - 180.0)
+    assert angle == pytest.approx(_bearing(-1000, 1000, 100 * (12.5 - 0.4 - turn / 400)), abs=0.05)
+
+
+def test_a_second_wave_without_its_first_or_without_a_path_is_not_scored():
+    spec, wave, path = WEAPONS[WAVES[2]], _wave(WAVES[2], 11.4), _walking_hero()
+    assert report.fly(spec, wave, 0, 12.0, path) is None
+    assert report.fly(WEAPONS[WAVES[0]], _wave(WAVES[0], 1.2), 0, 2.0, path) is None  # aimed before the log
+    other = _wave(WAVES[1], 10.0, owner=8)
+    report.link_chained([other, wave])
+    assert "_first" not in wave
+
+
+def test_a_first_wave_in_another_room_is_not_the_first_of_the_pair():
+    first, second = _wave(WAVES[1], 10.0, room="B_Combat01"), _wave(WAVES[2], 11.4, room="B_Combat02")
+    report.link_chained([first, second])
+    assert "_first" not in second
+    first, second = _wave(WAVES[1], 10.0), _wave(WAVES[2], 11.4)  # the same map again
+    visits = [{"start": 0.0, "end": 10.7, "index": 1}, {"start": 10.7, "end": 20.0, "index": 2}]
+    report.link_chained([first, second], visits)
+    assert "_first" not in second
+    report.link_chained([first, second], [{"start": 0.0, "end": 20.0, "index": 1}])
+    assert second["_first"] is first
+
+
+def test_a_wave_speeds_up_after_its_delay_and_ends_at_its_range():
+    spec, path = WEAPONS[WAVES[0]], [(0.0, 800.0, 0.0), (20.0, 800.0, 0.0)]
+    wave = _wave(WAVES[0], 10.0, y=0.0)
+    assert report.fly(spec, wave, 0, 10.05, path)[0] == pytest.approx(85.0)
+    x = report.fly(spec, wave, 0, 11.0, path)[0]
+    assert x == pytest.approx(85 + 150 * 0.92 + 525 * 0.92 ** 2, abs=10)
+    end = report.range_time(spec)
+    assert 150 * (end - 0.08) + 525 * (end - 0.08) ** 2 == pytest.approx(1300.0)
+    assert report.fly(spec, wave, 0, 13.0, path)[0] == pytest.approx(1385.0)
+
+
+def test_wave_hits_are_scored_at_the_front_edge(tmp_path):
+    # He stands at x = 800: the front meets his body 48 before that, the centre 108.
+    spec, wave = WEAPONS[WAVES[0]], _wave(WAVES[0], 10.0, y=0.0)
+    path = [(0.0, 800.0, 0.0), (20.0, 800.0, 0.0)]
+    t = next(10 + k / 1000 for k in range(1500) if report.fly(spec, wave, 0, 10 + k / 1000, path)[0] >= 692)
+    rows = _dense_rows([wave], [], (800.0, 0.0), 9.0, 13.0)
+    rows[-1]["d"]["info"]["heroDamage"] = [{"t": t, "weapon": WAVES[0], "hpLost": 7},
+                                           {"t": 12.9, "weapon": WAVES[0], "hpLost": 7},
+                                           {"t": t, "weapon": "LavaSplash", "hpLost": 7}]
+    _write_log(tmp_path / "hit.jsonl", rows)
+    result = analyse([tmp_path / "hit.jsonl"])
+    (_, flight, contact), late = result["pool"]["wave_hits"]
+    assert flight == pytest.approx(t - 10) and contact == pytest.approx((0.0, 0.0), abs=2.0)
+    assert late[2] is None  # no wave was in flight
+    assert "hits 2, with a wave in flight 1" in result["text"]
