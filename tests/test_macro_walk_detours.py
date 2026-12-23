@@ -337,7 +337,7 @@ def _run_loop_on(monkeypatch, tmp_path, frames, rec=None, env=None, macro=None, 
     monkeypatch.setattr(ra, "Macro", FakeMacro)
     monkeypatch.setattr(ra.time, "sleep", lambda s: None)
     monkeypatch.setattr("builtins.print", lambda *a, **k: printed.append(" ".join(map(str, a))))
-    args = types.SimpleNamespace(max_minutes=1, rooms=99, runs=0, speed=1.0, max_episodes=0, seed=0)
+    args = types.SimpleNamespace(max_minutes=1, rooms=99, runs=0, speed=1.0, max_episodes=0, seed=0, use_special=False)
     rec = rec or types.SimpleNamespace(dir=tmp_path, start_visit=lambda room: None, end_visit=lambda: None,
                                        cut_clip=lambda: None, start_capture=lambda: None, poll=lambda: None)
     bridge = Bridge()

@@ -6,7 +6,9 @@ import pytest
 from agent.macro import choose_boon_option, choose_door, ui_to_window, world_dir_to_movement
 from agent.macro import driver
 from agent.macro.driver import Macro, blocking_pot
-from agent.macro.rules import DOOR_PRIORITY, boon_decision, door_score, forced_choice
+from agent.macro.rules import _BOON_BANDS, DOOR_PRIORITY, boon_decision, door_score, forced_choice
+
+_GODS = ("Aphrodite", "Ares", "Artemis", "Athena", "Demeter", "Dionysus", "Poseidon", "Zeus")
 
 
 @pytest.mark.parametrize("dx,dy,want", [
@@ -76,12 +78,12 @@ def test_boons_score_exchanges_and_missing_exchange_field_conservatively():
 def test_boons_evaluate_ares_after_the_exchange_and_preserve_a_working_duo():
     ares = {"name": "AresWeaponTrait"}
     artemis = {"name": "ArtemisWeaponTrait"}
-    assert choose_boon_option({"options": [ares, artemis]}, []) is artemis
+    assert choose_boon_option({"options": [ares, artemis]}, []) is ares
     assert choose_boon_option({"options": [ares, artemis]}, [{"name": "AthenaSecondaryTrait"}]) is ares
 
     ares["replaces"] = {"name": "AthenaWeaponTrait"}
     tray = [{"name": "AthenaWeaponTrait"}]
-    assert boon_decision({"options": [ares]}, tray)[1] == 40 - 75 - 12
+    assert boon_decision({"options": [ares]}, tray)[1] == 78 - 75 - 12
     assert choose_boon_option({"options": [ares]},
                               tray + [{"name": "TriggerCurseTrait"}, {"name": "AresSecondaryTrait"}]) is None
     assert choose_boon_option({"options": [{"name": "ZeusRushTrait", "replaces": {"name": "AthenaRushTrait"}}]}) is None
@@ -424,3 +426,89 @@ def test_tartarus_story_beats_a_boosted_boon_near_half_health(hp, story):
     assert door_score(boon, obs) == 88
     assert door_score(story_door, obs) == story
     assert choose_door(obs)["reward"] == ("Story" if story > 88 else "Boon")
+
+
+def _card(name, rarity="Common", **more):
+    return {"name": name, "rarity": rarity, **more}
+
+
+@pytest.mark.parametrize("god", _GODS)
+@pytest.mark.parametrize("dash_god", [god for god in _GODS if god != "Athena"])
+def test_any_first_attack_boon_beats_every_dash_but_divine_dash(god, dash_god):
+    # Handoff 177 3.5: the first attack boon is where most of the damage comes from.
+    attack, dash = _card(god + "WeaponTrait"), _card(dash_god + "RushTrait", "Heroic")
+    divine = _card("AthenaRushTrait")
+    assert choose_boon_option({"options": [dash, attack]}, []) is attack
+    assert choose_boon_option({"options": [dash, attack, divine]}, []) is divine
+
+
+def test_the_attack_floor_needs_an_attack_slot_seen_to_be_empty():
+    attack, dash = _card("PoseidonWeaponTrait"), _card("PoseidonRushTrait")
+    menu = {"options": [attack, dash]}
+    assert boon_decision(menu, [])[:2] == (attack, 57)
+    assert choose_boon_option(menu, None) is dash  # the tray is hidden
+    assert choose_boon_option(menu, [_card("ZeusWeaponTrait")]) is dash
+    assert choose_boon_option(menu, [_card("Renamed", slot="Melee")]) is dash
+    # An exchange on the menu shows an attack boon the tray lacks.
+    swap = {"options": [{**attack, "replaces": _card("ZeusWeaponTrait")}, dash]}
+    assert choose_boon_option(swap, []) is dash
+    assert boon_decision({"options": swap["options"][:1]}, [])[1] == 48 - 80 - 12
+
+
+def test_ares_attack_is_worth_keeping_but_not_a_swap():
+    ares, zeus = _card("AresWeaponTrait"), _card("ZeusWeaponTrait")
+    assert boon_decision({"options": [ares]}, [])[1] == 78
+    swap = {**zeus, "replaces": ares}
+    dash = _card("DionysusRushTrait")
+    assert choose_boon_option({"options": [swap, dash]}, [ares]) is dash
+
+
+@pytest.mark.parametrize("god", _GODS)
+def test_special_boons_rank_below_casts_only_while_the_special_is_unused(god):
+    special, cast = _card(god + "SecondaryTrait", "Heroic"), _card(god + "RangedTrait")
+    menu = {"options": [special, cast]}
+    assert choose_boon_option(menu, []) is cast
+    before = _BOON_BANDS.get(special["name"], 25)
+    assert boon_decision({"options": [special]}, [], use_special=True)[1] == before
+    if before == _BOON_BANDS.get(cast["name"], 25):
+        assert choose_boon_option(menu, [], use_special=True) is special  # rarity, as before
+
+
+@pytest.mark.parametrize("use_special", [False, True])
+@pytest.mark.parametrize("god", _GODS)
+def test_call_boons_rank_below_casts_because_no_action_calls(god, use_special):
+    call, cast = _card(god + "ShoutTrait", "Heroic"), _card(god + "RangedTrait")
+    assert choose_boon_option({"options": [call, cast]}, [], use_special=use_special) is cast
+
+
+def test_poms_follow_the_same_setting():
+    special, call = _card("ZeusSecondaryTrait"), _card("ZeusShoutTrait")
+    cast, other = _card("ZeusRangedTrait"), _card("CritBonusTrait")
+    menu = {"subject": "StackUpgrade", "options": [special, call, cast]}
+    assert choose_boon_option(menu, []) is cast
+    assert choose_boon_option(menu, [], use_special=True) is special
+    menu["options"] = [special, call, other]
+    assert choose_boon_option(menu, []) is other
+
+
+@pytest.mark.parametrize("god", _GODS)
+def test_every_olympian_door_can_fill_an_empty_attack_slot(god):
+    obs = {"hero": {"traits": []}, "room": {"biome": "Tartarus"}}
+    door = {"reward": "Boon", "god": god + "Upgrade"}
+    assert door_score(door, obs) == 88
+    obs["hero"]["traits"] = [_card("ZeusWeaponTrait"), _card("AthenaRushTrait")]
+    assert door_score(door, obs) == 68
+
+
+@pytest.mark.parametrize("use_special, picked", [(False, "AphroditeRushTrait"), (True, "ArtemisSecondaryTrait")])
+def test_driver_ranks_boons_by_the_policys_special_setting(use_special, picked):
+    macro = Macro(Mock(), Mock(), None)
+    assert macro.use_special is False  # as HeuristicConfig and --use-special
+    macro.use_special = use_special
+    options = [
+        {"index": 1, "name": "ArtemisSecondaryTrait", "rarity": "Epic", "x": 940, "y": 250},
+        {"index": 2, "name": "AphroditeRushTrait", "rarity": "Common", "x": 940, "y": 450},
+    ]
+    macro.bridge.policy_obs.return_value = {"hero": {"traits": []}, "boonMenu": {"options": options}}
+    macro.click_ui = Mock()
+    assert macro.pick_boon()["name"] == picked

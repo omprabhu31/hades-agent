@@ -360,6 +360,7 @@ def door_in_range(here, target):
 
 class Macro:
     _check_observations = None
+    use_special = False  # the policy's setting; run_agent sets it, boon ranking reads it
 
     def __init__(self, bridge, controller, window_bounds, check_observations=None) -> None:
         self.bridge = bridge
@@ -1407,7 +1408,8 @@ class Macro:
                 self._refused_picks = refused
                 return None
         choice, band, baseline = boon_decision(
-            menu, hero.get("traits"), hero=hero, biome=(obs.get("room") or {}).get("biome"))
+            menu, hero.get("traits"), hero=hero, biome=(obs.get("room") or {}).get("biome"),
+            use_special=self.use_special)
         forced = choice is None and baseline is not None
         if forced:
             # Every card is one the rules refuse (a Pom offering only Divine

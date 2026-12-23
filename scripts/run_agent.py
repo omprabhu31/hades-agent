@@ -607,6 +607,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
             walking = {}
         pause = InterruptionPause(a, c, bridge, refocus, watchdog, log_input, walking)
         macro = Macro(bridge, c, bounds, pause.check_observations)
+        macro.use_special = a.use_special
         env = HadesCombatEnv(bridge, c, window_size=(bounds.width, bounds.height),
                              config=combat_cfg, input_watchdog=watchdog, check_observations=pause.check_observations,
                              advance_boss_dialogue=lambda: macro.click_ui(1150, 850))

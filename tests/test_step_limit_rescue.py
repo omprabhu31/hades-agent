@@ -112,8 +112,9 @@ def test_step_limit_rescue(rig, monkeypatch, tmp_path, case, expected_outcome, e
     monkeypatch.setattr(run_agent, "QuartzBackend", lambda wid: backend)
     monkeypatch.setattr(run_agent, "focus_game", lambda **kwargs: (1, backend.bounds))
     monkeypatch.setattr(run_agent, "HadesCombatEnv", lambda *args, **kwargs: Env())
-    monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
-        new_visit=lambda: None, pause_shop_budget=lambda _: None, use_interactable=lambda *a, **kw: False, take_door=take_door))
+    macros = []
+    monkeypatch.setattr(run_agent, "Macro", lambda *args: macros.append(SimpleNamespace(
+        new_visit=lambda: None, pause_shop_budget=lambda _: None, use_interactable=lambda *a, **kw: False, take_door=take_door)) or macros[-1])
     monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
     monkeypatch.setattr(runs, "RUNS", tmp_path)
     monkeypatch.setattr(runs, "GAME_RES", tmp_path / "game")
@@ -123,7 +124,7 @@ def test_step_limit_rescue(rig, monkeypatch, tmp_path, case, expected_outcome, e
     continues = expected_outcome == "cleared"
     retries = case in ("cap", "pause_cap", "heuristic", "heuristic_retry_clear")
     rescued = expected_outcome is not None
-    vars(rig.args).update(max_minutes=1, max_episodes=1 if case == "death" else 3 if retries else 2,
+    vars(rig.args).update(use_special=True, max_minutes=1, max_episodes=1 if case == "death" else 3 if retries else 2,
                           rooms=1 if case == "heuristic_retry_clear" else 10, seed=0)
     if case == "heuristic_two_rooms":
         vars(rig.args).update(rooms=2, max_episodes=4)
@@ -137,6 +138,7 @@ def test_step_limit_rescue(rig, monkeypatch, tmp_path, case, expected_outcome, e
     status = run_agent._loop(rig.args, bridge, recorder, CombatConfig(max_steps=2),
                               learned_episode, on_end, rescue_fn=rescue_fn)
     assert status == (run_agent.INPUT_LOST if case == "input_lost" else 0)
+    assert macros[-1].use_special is True  # boons are ranked for the run's own setting
     if case == "heuristic_retry_timeout":
         assert seeds == [1, 2] and callbacks == [(1, "step_limit", 4.0)]
         assert bridge.depth == 1 and bridge.combat
