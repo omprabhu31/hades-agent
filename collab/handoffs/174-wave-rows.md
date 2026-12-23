@@ -276,3 +276,8 @@ Same replay and outcome model, 707c22b and after:
 
 With the waves off all 4,745 decisions are the same as before. Suite: 2,844 passed,
 10 skipped, 1 xfailed; pyflakes clean. Still open loop, so not evidence about play.
+
+Antigravity's last recheck (e12e5a8): approved for a live trial once the held-out
+check passes. Two more planted faults had survived (the age bound of 1.0, the delay
+of 0.054 s); both are caught now. Known and left: a wave whose track is lost has two
+lanes for one decision (never seen in live096 or live097).

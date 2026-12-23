@@ -391,7 +391,7 @@ def test_a_wave_far_from_where_the_release_puts_it_is_another(floor):
     assert {type(lane) for lane in policy._wave_lanes} == {_WaveLane, _DrawnWaveLane}
 
 
-@pytest.mark.parametrize("step,same", [(0.19, True), (0.12, False), (0.35, False)])
+@pytest.mark.parametrize("step,same", [(0.16, True), (0.12, False), (0.35, False)])
 def test_the_row_must_age_as_the_clock_does(floor, step, same):
     """0.2 s on the policy's clock."""
     _, policy = play(scene(), scene(row(-700, 0, 0)))
@@ -598,6 +598,12 @@ def test_a_wave_known_only_from_its_release_keeps_the_whole_delay(floor, monkeyp
     assert pose.time_to_front((0, 0)) > 0.4
     assert forced(late, dash=True, monkeypatch=monkeypatch)[1] == IDLE
     assert forced(late, pose, dash=True, monkeypatch=monkeypatch)[1] == DASH
+
+
+def test_he_dashes_when_a_walk_would_start_too_late(floor, monkeypatch):
+    """0.285 s to walk out from the key press, but 0.305 from the picture."""
+    wave = drawn(front_in(0.295), 1000)
+    assert forced(wave, dash=True, monkeypatch=monkeypatch)[1] == DASH
 
 
 def test_a_walk_is_not_charged_a_whole_decision(floor):
