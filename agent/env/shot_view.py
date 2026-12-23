@@ -59,6 +59,7 @@ class Weapon:
     projectile: str | None = None  # its name if it is not the weapon's
     aim: float | None = None       # aimed at where the hero was this long before the launch
     first: str | None = None       # the second of a pair: the weapon of the first
+    interval: float = 0.0          # the pellets leave one at a time, this far apart
 
     @property
     def lifetime(self) -> float:
@@ -84,9 +85,18 @@ WAVES = {
     f"{_WAVE_NAME}Elite2": Weapon(85, 150, 1300, 8, (0,), WAVE, 0.08, 1050, _WAVE_NAME, 0.4,
                                   f"{_WAVE_NAME}Elite"),
 }
+# The Witches' Circle fires the Spreader's own projectile, so it looks the same.
+# Its Cross turns each volley by a random angle, fails the check and is left out.
+CIRCLE = {
+    "SpreadShotMinibossCone": Weapon(0, 450, 1600, 5, (40, 20, 0, -20, -40),
+                                     projectile="SpreadShotWeapon", interval=0.075),
+    "SpreadShotMinibossRadial": Weapon(0, 450, 1600, 5, tuple(range(180, -180, -20)),
+                                       projectile="SpreadShotWeapon", interval=0.075),
+}
 # The allow-list: only these give rows. All passed the live check: the bolts in
-# live096, the waves on 82 held-out launches of live097 and live098 (handoff 173).
-WEAPONS = {**BOLTS, **WAVES}
+# live096, the waves on 82 held-out launches of live097 and live098 (handoff 173),
+# the Circle on 350 launches of live099 to live104 (handoff 191).
+WEAPONS = {**BOLTS, **WAVES, **CIRCLE}
 # Boons that change a shot's speed, or its shooter's clock, as Frenzy does, by an
 # amount that was not checked live. The first two slow the shots themselves
 # (Powers.lua:753, TraitData.lua). The others set ElapsedTimeMultiplier on
@@ -101,6 +111,10 @@ SLOWING_TRAITS = {
 SLOWING_GOD = "Demeter"
 # The bridge sends each launch, death and deflection in three snapshots.
 MAX_FRAME_STEP = 3
+# At most this many deaths fit in a snapshot (SNAP_CAP in AgentBridge.lua).
+# When a Circle caster dies up to 70 pellets end at once, and the last of their
+# deaths arrive half a second late.
+DEATH_ROWS = 32
 _LOSS_COUNTERS = ("lostDeath", "overflowDeath", "lostReflect", "overflowReflect")
 _EVENT_MEMORY = 10.0  # longer than the bridge keeps a row (6 s) or a shot flies
 _SLACK = 1e-6
@@ -163,8 +177,13 @@ class Shot:
     shown: float | None = None    # when it had its first row
     visible: bool = False         # whether it has a row now
 
+    @property
+    def leaves(self) -> float:
+        """When this pellet of the volley is fired. Until then nothing is drawn."""
+        return self.launched + self.index * self.model.interval
+
     def at(self, now: float) -> tuple[float, float]:
-        travelled = self.model.travelled(now - self.launched)
+        travelled = self.model.travelled(now - self.leaves)
         angle = math.radians(self.angle)
         return (self.muzzle[0] + travelled * math.cos(angle),
                 self.muzzle[1] - travelled * math.sin(angle))
@@ -273,7 +292,8 @@ class ShotView:
                          if now - ending.arrived <= _EVENT_MEMORY}
         if self._slowed is not False:
             self._drop_all("slowed")
-        self._advance(obs, hero, name, now)
+        # With a full list more deaths may be waiting, and any shot could be one.
+        self._advance(obs, hero, name, now, hidden=len(_event_rows(probe, "deaths")) >= DEATH_ROWS)
 
     def _note_others(self, launches, hero_fires) -> None:
         for row in (*launches, *hero_fires):
@@ -416,7 +436,7 @@ class ShotView:
         return lambda start, end: any(grid._intersecting_polygons(
             planner.transform(start, mirror), planner.transform(end, mirror), kind="wall"))
 
-    def _advance(self, obs, hero, room, now) -> None:
+    def _advance(self, obs, hero, room, now, hidden=False) -> None:
         box = cue_box(hero, obs.get("view"), self._view, half=BOX)
         if picture(obs.get("view")) is not None:
             self._view = obs["view"]
@@ -424,7 +444,9 @@ class ShotView:
         hits_wall = self._wall_check(obs, room)
         for shot in list(self.shots):
             shot.visible = False
-            if now - shot.launched >= shot.model.lifetime:
+            if now < shot.leaves:  # and if the caster is stopped first, it never is
+                continue
+            if now - shot.leaves >= shot.model.lifetime:
                 self._drop([shot], "range")
                 continue
             point = shot.at(now)
@@ -439,7 +461,7 @@ class ShotView:
                 continue
             if shot.entered is None:
                 shot.entered = now
-            if now - shot.entered >= DELAY - _SLACK:
+            if now - shot.entered >= DELAY - _SLACK and not hidden:
                 shot.visible = True
                 if shot.shown is None:
                     shot.shown = now

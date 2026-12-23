@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Run the shot filter (agent/env/shot_view.py) over recorded logs.
 
-    python -m scripts.shot_rows_replay [--geometry DIR] [--waves] LOG [LOG...]
+    python -m scripts.shot_rows_replay [--geometry DIR] [--waves] [--circle] LOG [LOG...]
 
 Prints the rows it would have given the policy, why shots were dropped, and
 how many recorded hits by those weapons had a row at least 0.3 s before.
 That is how much warning there was, not how many hits would be dodged: only a
 live session can show that.
 
---waves adds the Wave-Makers' waves, which are off in play (handoff 174).
+--waves adds the Wave-Makers' waves (handoff 174), --circle the Cone and Radial
+of the Witches' Circle (handoff 191). Both are for logs with `info.probe163`.
 
 Logs with `info.probe163` (live096 on) are replayed as they are. Older logs
 have no volleys, deaths or Frenzy flags, so launches are rebuilt from
@@ -28,7 +29,7 @@ from pathlib import Path
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agent.env.shot_view import BOLTS, WAVE, WAVES, Shot, ShotView
+from agent.env.shot_view import BOLTS, CIRCLE, WAVE, WAVES, Shot, ShotView
 from agent.macro import planner
 
 WARNING = 0.3
@@ -60,9 +61,9 @@ def _old_probe(info: dict, room: str | None, known: dict) -> dict | None:
 
 
 class Replay:
-    def __init__(self, path: str, waves: bool = False) -> None:
+    def __init__(self, path: str, waves: bool = False, circle: bool = False) -> None:
         self.path = path
-        self.weapons = {**BOLTS, **WAVES} if waves else BOLTS
+        self.weapons = {**BOLTS, **(WAVES if waves else {}), **(CIRCLE if circle else {})}
         self.count = Counter()
         self.drops = Counter()
         self.shots: list[Shot] = []  # every pellet seen lately, live or ended
@@ -183,7 +184,7 @@ class Replay:
             distance, _, shot = min(near, key=lambda row: row[:2], default=(math.inf, 0, None))
             return shot if distance <= WAVE_DISTANCE else None
         for key, death in self.deaths.items():
-            if death["name"] == hit["weapon"] and abs(death["t"] - hit["t"]) <= HIT_SLACK:
+            if (death.get("weapon") or death["name"]) == hit["weapon"] and abs(death["t"] - hit["t"]) <= HIT_SLACK:
                 match = next((shot for shot in self.shots
                               if (shot.weapon, shot.volley, shot.index)
                               == (death.get("weapon"), death.get("volley"), death.get("fireIndex"))
@@ -208,11 +209,11 @@ class Replay:
         return shot
 
 
-def _replay(job: tuple[str, str | None, bool]):
-    path, geometry, waves = job
+def _replay(job: tuple[str, str | None, bool, bool]):
+    path, geometry, waves, circle = job
     if geometry:
         planner.load.__defaults__ = (Path(geometry),)
-    replay = Replay(path, waves).run()
+    replay = Replay(path, waves, circle).run()
     return Path(path).name, replay.probed, replay.count, replay.drops
 
 
@@ -233,10 +234,11 @@ def main() -> None:
     parser.add_argument("logs", nargs="+")
     parser.add_argument("--geometry", help="room maps, if not in runtime/geometry")
     parser.add_argument("--waves", action="store_true", help="add the Wave-Makers' waves")
+    parser.add_argument("--circle", action="store_true", help="add the Witches' Circle's Cone and Radial")
     parser.add_argument("--jobs", type=int, default=4)
     args = parser.parse_args()
     with ProcessPoolExecutor(args.jobs) as pool:
-        results = list(pool.map(_replay, [(path, args.geometry, args.waves) for path in args.logs]))
+        results = list(pool.map(_replay, [(path, args.geometry, args.waves, args.circle) for path in args.logs]))
     _print("Probe logs, measured", [row for row in results if row[1]])
     _print("Older logs, estimated", [row for row in results if not row[1]])
 

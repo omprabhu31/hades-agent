@@ -1,6 +1,7 @@
 """Rows of enemy shots drawn on screen, and the six gates (handoffs 163, 168)."""
 import json
 import math
+from pathlib import Path
 import random
 from types import SimpleNamespace
 
@@ -11,7 +12,7 @@ from agent.bridge.game import PREFIX, GameBridge
 from agent.bridge.tail import LogTailBridge
 from agent.env import CombatConfig, HadesCombatEnv, combat, shot_view
 from agent.env.actions import DASH, IDLE
-from agent.env.shot_view import BOLTS, WEAPONS, ShotView
+from agent.env.shot_view import BOLTS, CIRCLE, DEATH_ROWS, WEAPONS, ShotView
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
 from agent.policy.heuristic import _RangedZone
@@ -304,7 +305,7 @@ def test_gate_4_a_room_change_ends_it_for_good(grid, change):
 
 @pytest.mark.parametrize("weapon,fields", [
     ("LightRangedWeaponElite", {}), ("FreezeShotSpread", {}), ("HydraDart", {}), ("RangedBurrowerWeapon", {}),
-    ("SpreadShotMinibossRadial", {"projectile": SPREADER}), (WITCH, {"frenzy": True}), (WITCH, {"frenzy": None}),
+    ("SpreadShotMinibossCross", {"projectile": SPREADER}), (WITCH, {"frenzy": True}), (WITCH, {"frenzy": None}),
     (SPREADER, {"frenzy": True}), (WITCH, {"projectile": "Other"}), (WITCH, {"volley": None}),
     (WITCH, {"volley": "<table>"}), (WITCH, {"room": "A_Combat02"}), (WITCH, {"weapon": ["LightRangedWeapon"]}),
     (SPREADER, {"eliteAttrs": ["Blink"]}), (WITCH, {"eliteSpeed": 0.3}),
@@ -765,3 +766,78 @@ def test_the_replay_scores_warnings(grid, tmp_path):
     replay = Replay(str(log)).run()
     assert replay.count["hits"] == replay.count["hits with a row 0.3 s before"] == 1
     assert replay.count["rows"] == 13 and replay.drops["death"] == 1 and not replay.count["rows after the shot's death"]
+
+
+# The Witches' Circle (handoff 191): the pellets of a volley leave one at a time.
+CONE, RADIAL = "SpreadShotMinibossCone", "SpreadShotMinibossRadial"
+
+
+def circle(weapon, **fields):
+    return {**launch(weapon=weapon), "projectile": SPREADER, **fields}
+
+
+def pellet_death(shot, index, t):
+    return {"seq": 100 + index, "t": t, "name": SPREADER, "weapon": shot["weapon"], "volley": shot["volley"],
+            "owner": shot["owner"], "fireIndex": index}
+
+
+def test_the_circle_models_are_the_ones_the_probe_report_scored():
+    assert set(CIRCLE) == {CONE, RADIAL} and CIRCLE.items() <= WEAPONS.items()
+    for name, weapon in CIRCLE.items():
+        spec = report.WEAPONS[name]
+        assert (weapon.barrel, weapon.speed, weapon.range, weapon.fuse, weapon.interval) == (
+            spec["barrel"], spec["speed"], spec["range"], spec["fuse"], spec["interval"])
+        assert list(weapon.fan) == report.fan_offsets(spec["pellets"], spec["fan"], spec["order"])
+        fired = circle(name, angle=130.0)
+        view = ShotView()
+        view._take_launches([fired], ROOM, 10.0)
+        for shot in view.shots:
+            t = shot.leaves + 0.7
+            x, y, alive, angle = report.fly(spec, fired, shot.index, t, [], order=spec["order"])
+            assert alive and shot.at(t) == pytest.approx((x, y), abs=0.01) and shot.angle == angle
+
+
+@pytest.mark.parametrize("weapon", [CONE, RADIAL])
+def test_a_pellet_gives_no_sign_before_it_leaves_and_the_delay(grid, weapon):
+    rows = Game(circle(weapon, x=0, y=0)).until(11.5)
+    for t, seen in rows.items():
+        left = sum(10 + index * 0.075 + 0.1 <= t + 1e-6 for index in range(len(WEAPONS[weapon].fan)))
+        assert len(seen) <= left
+    seen = {row["direction"] for now in rows.values() for row in now}
+    assert seen == {offset % 360 for offset in WEAPONS[weapon].fan}
+
+
+def test_a_pellet_stopped_before_it_left_never_has_a_row(grid):
+    shot = circle(CONE, x=0, y=0)
+    game = Game(shot)
+    game.deaths = [pellet_death(shot, index, 10.1) for index in (2, 3, 4)]
+    assert max(len(seen) for seen in game.until(11.5).values()) == 2
+
+
+def test_a_later_pellet_flies_its_whole_range(grid):
+    view = ShotView()
+    view._take_launches([circle(RADIAL)], ROOM, 10.0)
+    last = view.shots[-1]
+    assert last.leaves == pytest.approx(10 + 17 * 0.075)
+    assert last.at(last.leaves) == last.muzzle == last.at(10.0)
+    # Towards 0 degrees, from the left edge of the box: 3.2 s after it left it has 160 to go.
+    rows = Game(circle(RADIAL, x=-790, y=0, angle=160)).until(14.5)[14.5]
+    assert [row["x"] for row in rows if row["direction"] == 0] == [650]
+
+
+def test_nothing_is_shown_while_more_deaths_may_be_waiting(grid):
+    shot = circle(CONE, x=0, y=0)
+    game = Game(shot)
+    assert game.until(10.8)[10.8]
+    others = [pellet_death({**shot, "volley": 99}, index, game.t + 0.05) for index in range(DEATH_ROWS)]
+    game.deaths = others[1:]
+    assert game.step()
+    game.deaths = others
+    assert game.step() == []
+    game.deaths = []
+    assert game.step()
+
+
+def test_the_limit_on_deaths_is_the_bridges():
+    source = (Path(__file__).parents[1] / "mod/AgentBridge.lua").read_text(encoding="utf-8")
+    assert f"SNAP_CAP = 6.0, 256, 3, {DEATH_ROWS}\n" in source
