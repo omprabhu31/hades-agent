@@ -8,7 +8,7 @@ Fewer HP lost to the Witches' Circle, with a dodge judged on whole fights (191: 
 
 ## Answer
 1. **The dodge works a little, not reliably.** On fresh seeds it saves 29 HP of 247 (standard error 11) if what he sees is 0.05 s old, and 12 of 246 (15) if it is 0.1 s old. The fights get 7 to 10 s longer.
-2. **The larger fault is the walk.** Out of sword reach he closes in at 134 units a second (live, ten visits of live084 to live098; walking speed is 540). He is out of reach 77% of the time and stands still for 66% of that. The model has the same speed (142), which it was not fitted to.
+2. **The larger fault is the walk.** Out of sword reach he closes in at 134 units a second (live, ten visits of live084 to live098; walking speed is 540). He is out of reach 77% of the time and stands still for 66% of that. The model's speed is close (142), but that validates nothing: the live figure includes dashes (walking 105, dashes 30), the model's is walking only (corrected in 194's review).
 3. **Why:** on an Asphodel route each step is a timed 0.1 s press, then two frames of waiting with no key down. A held key saves more than the dodge, needs no shot rows, and shortens the fight. On top of a held key the dodge adds 8 to 12 HP at best, which is within the noise.
 
 ## Results

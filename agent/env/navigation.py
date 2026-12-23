@@ -31,7 +31,7 @@ import numpy as np
 from agent.macro import planner, walkgraph
 
 from .actions import AIM_SECTORS, DASH, IDLE, SECTOR_ANGLE, aim_sector
-from .observations import hazard_class, nearest_units, visible_hud
+from .observations import hazard_class, nearest_units, unit_position, visible_hud
 
 STALL_UNITS = 8.0          # walking covers ~50 units per 0.1 s decision
 GOAL_DISTANCES = (400.0, 300.0, 200.0)
@@ -59,6 +59,10 @@ DEFAULT_FRAME_STEP = 2     # assumed frames per decision when no frame number is
 # charge for this many decisions instead of re-planning the same blocked move.
 SUPPRESS_DECISIONS = 10
 HURT_LOCK_FRAMES = 6       # hitstun (a Witch bolt roots for 0.2 s) outlasts one decision
+# Where a timed island step keeps its key down while he waits for the next
+# frames (the held walk of agent/env/combat.py, handoff 194).
+HELD_WALK_ROOMS = frozenset({"B_MiniBoss02"})
+STALLS_AFTER_HELD_WALKS = 3  # he decides at once after one, so the pose may not show it yet
 STALLS_TO_PLAN = 2         # consecutive clean stalls before a detour (a rooted frame is not a wall)
 PASS_DISTANCE = 60.0       # a waypoint counts as passed only with the hero near its segment
 
@@ -198,6 +202,21 @@ class LavaView:
         step, end = self.end(start, move, COMBAT_WALK_STEP), self.end(start, move, COMBAT_GUARD_STEP)
         return (self.terrain_clear(start, end) and self.walk_clear(start, step, end)
                 and planner.RoomGrid.zones_clear(start, end, zones, escape=True, tight=True))
+
+    def clear_ahead(self, start, move, zones=(), *, least, most, step=20.0):
+        """How far ahead the floor is mapped, dry and free of `zones`: from
+        `least` to `most` units, or 0 if not even `least` is."""
+        if self.grid is None or not self.grid.lava_ids or self.intervals(start, start):
+            return 0.0
+        clear, reach = 0.0, least
+        while clear < most:
+            end = self.end(start, move, reach)
+            if (self.intervals(start, end) or not self.terrain_clear(start, end)
+                    or not self.walk_clear(start, self.end(start, move, COMBAT_WALK_STEP), end)
+                    or not planner.RoomGrid.zones_clear(start, end, zones, tight=True)):
+                break
+            clear, reach = reach, min(most, reach + step)
+        return clear
 
     def dash_clear(self, start, move, distance):
         near, far = self.landing_span(start, move, distance)
@@ -857,7 +876,9 @@ class CombatApproach:
         if inside_zone and (self._escape_exhausted or len(self._escape_failed) >= STALLS_TO_PLAN):
             self._escape_exhausted = True
             return self._fallback()
-        if self._stalls >= STALLS_TO_PLAN and not inside_zone and not self._island_pending:
+        stalls = (STALLS_AFTER_HELD_WALKS if (obs.get("room") or {}).get("name") in HELD_WALK_ROOMS
+                  else STALLS_TO_PLAN)
+        if self._stalls >= stalls and not inside_zone and not self._island_pending:
             return self._fallback(stalled_at=position if self._legs else None)
 
         launch_radius = 2 * COMBAT_GUARD_STEP if island else planner.DASH_RADIUS
@@ -1649,6 +1670,18 @@ class Navigator:
         out = action.copy()
         out[0], out[1] = applied, button
         return out
+
+    def clear_ahead(self, obs: dict, move: int, *, magma=(), least: float, most: float) -> float:
+        """`LavaView.clear_ahead` from the hero, clear of drawn traps and fuses
+        and of the `magma` pools that have landed."""
+        position = unit_position(obs.get("hero") or {})
+        if position is None:
+            return 0.0
+        _, grid, (aligned, mirror) = self._lava_alignment.terrain_view(obs)
+        if not aligned:
+            return 0.0
+        return LavaView(obs, grid, mirror, magma=magma).clear_ahead(
+            position, move, planner.combat_zones(obs)[0], least=least, most=most)
 
     def _gap_dash(self, edges: dict, position: tuple[float, float], sector: int, blocked, frame: int) -> int | None:
         """A sector within one of `sector` whose dash lands on known floor
