@@ -34,7 +34,7 @@ One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 94 o
 
 Witch shots hit 0 times from 124, and the Spreaders' volleys 2 times from 176 (23 from 101 before the agent dodged them), so the dodge for those two kinds of shot (168) works. The dodge for the Wave-Makers' shockwaves does much less: 46 hits from 118 launches (0.39), with the session before 51 from 158 (0.32), against 0.42 without it. In one fight the agent stood on the wrong side of the lava for about 170 seconds and took 32 of those hits, because in rooms with lava it never searched the whole room for a way across. That is fixed since (180), as is the ledge of the session before (179).
 
-The batch ended early in Eurydice's room: the agent stuck on a wall corner below the ledge it has to dash over to reach her. Tests and reviews ran on the same computer during this session and may have slowed the agent's decisions.
+The batch ended early in Eurydice's room: the agent stuck on a wall corner below the ledge it has to dash over to reach her. That is fixed too (182), first played in live102. Tests and reviews ran on the same computer during this session and may have slowed the agent's decisions.
 
 ### 23 December 2026 (live099)
 
