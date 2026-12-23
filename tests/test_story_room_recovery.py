@@ -245,4 +245,5 @@ def test_the_corner_points_are_open_floor_and_get_a_real_walk(ledge_macro):
     state["walk"] = noted
     assert macro.cross_story_ledge(*EURYDICE)
     for point in corners:
-        assert legs[point]["radius"] <= 20 and legs[point]["timeout"] >= 0.9
+        assert 5 <= legs[point]["radius"] <= 10 and 0.9 <= legs[point]["timeout"] <= 1.5
+    assert list(legs)[1:3] == [(8916.0, 9663.0), (8959.0, 9639.0)]  # up first, then right

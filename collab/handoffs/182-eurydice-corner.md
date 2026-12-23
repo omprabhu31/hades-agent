@@ -1,5 +1,5 @@
 # 182: Walk round the corner below Eurydice's wall
-Status: IN REVIEW
+Status: DONE, merged (Antigravity and a fresh Claude session: may go live; their small findings taken)
 Owner: Claude (lead)
 
 ## Cause

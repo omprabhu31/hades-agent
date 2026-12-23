@@ -126,8 +126,9 @@ STORY_LEDGES = {"B_Story01": ((8969.0, 9584.0), (8685.0, 9442.0), (8912.5, 9687.
 # The way round the wall corner between the third point and the first. All 10
 # recorded walks that reached the takeoff from below passed here, found by
 # sidesteps after many stuck ones; live100's last visit never found it (182).
-STORY_LEDGE_CORNERS = {"B_Story01": ((8916.0, 9665.0), (8959.0, 9639.0))}
-STORY_LEDGE_CORNER_RADIUS = 14.0
+STORY_LEDGE_CORNERS = {"B_Story01": ((8916.0, 9663.0), (8959.0, 9639.0))}
+# Those walks turned right from y 9668 or less: stop no lower than 9671.
+STORY_LEDGE_CORNER_RADIUS = 8.0
 STORY_LEDGE_CORNER_S = 1.0
 STORY_LEDGE_TRIES = 3
 STORY_LEDGE_HOP_S = 0.75  # press, dash and settle
