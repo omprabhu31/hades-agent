@@ -24,7 +24,17 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
 | Beat Hades at Heat 0 | Not yet |
 
-### Latest session: 23 December 2026 (live098)
+### Latest session: 23 December 2026 (live099)
+
+One batch with the hand-written policy (normal speed, Heat 0, no God Mode), the first in which the agent also dodges the Wave-Makers' shockwaves (174). It ended after 55 of its 100 minutes: the hero got stuck on a narrow ledge beside the lava in B_Combat01 and stood still for six minutes. A fix is in progress (179).
+
+| Rooms played | Cleared | Deaths | Fury fights won | Hydra fights | Deepest |
+|---:|---:|---:|---|---|---:|
+| 44 | 41 | 2 | 3 of 3 (Megaera, Alecto, Tisiphone) | none reached | 21 (Asphodel) |
+
+Shockwaves hit 5 times from 40 launches (0.13), against 49 from 104 (0.47) for the same kind of Wave-Maker in the three sessions before. Witch shots hit 2 times from 80 (0.03), so 6 from 139 since the agent dodges them, against 30 from 209 before. These are three short runs, and the elite Wave-Maker did not appear, so more sessions have to confirm it.
+
+### 23 December 2026 (live098)
 
 One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 100 minutes, the first in which the agent dodges Witch and Spreader shots it can see (168).
 
