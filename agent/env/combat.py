@@ -25,7 +25,7 @@ from agent.macro.driver import MIN_PRESS_S, SETTLE_LATENCY, WALK_FASTEST, timed_
 from .actions import AIM_SECTORS, BUTTONS, DASH, IDLE, MOVEMENTS, decode_action
 from .camera_view import enemy_view
 from .lightning import picture, visible_lightning
-from .navigation import COMBAT_GUARD_STEP, Navigator
+from .navigation import COMBAT_GUARD_STEP, HELD_WALK_ROOMS, Navigator
 from .observations import ATTACK_MEMORY_S, OBSERVATION_SIZE, HistoryEncoder
 from .shot_view import ShotView
 
@@ -53,15 +53,15 @@ def island_walk_seconds(speed: float | None) -> float:
     return max(MIN_PRESS_S, _ISLAND_WALK_GAME_SECONDS / max(1.0, speed or 1.0))  # None: left as it is
 
 
-# The held walk (handoff 194). In these rooms a timed island step may keep its
-# key down while he waits for the next frames, instead of standing still.
-HELD_WALK_ROOMS = frozenset({"B_MiniBoss02"})
+# The held walk (handoff 194). In HELD_WALK_ROOMS a timed island step may keep
+# its key down while he waits for the next frames, instead of standing still.
 HELD_WALK_LONGEST = 0.3
-# From the pose the decision saw he went at most 88 units beyond the fastest
-# walk times the hold, until he rested: 1,300 recorded walks (live098 to
+# From the pose the decision saw he went at most 80 units beyond the fastest
+# walk times the hold, until he rested: 1,303 recorded walks (live098 to
 # live104) on an observation at most HELD_WALK_AGE old, with no dash before.
 HELD_WALK_MARGIN = 100.0
 HELD_WALK_AGE = 0.1
+MAGMA_SECONDS = 8.0 + 0.5   # a pool lasts 8 s from its landing; frames may run late
 HELD_WALK_AFTER_DASH = 0.6  # a dash still carried him up to 212 units further
 
 
@@ -573,17 +573,32 @@ class HadesCombatEnv(gym.Env):
     def _held_walk_seconds(self, after: _Snapshot, move: int) -> float:
         """How long this island step may keep its key down, or 0 for the timed press."""
         if ((after.visible.get("room") or {}).get("name") not in HELD_WALK_ROOMS or self._navigator is None
-                or self.config.game_speed not in (None, 1.0)
+                or self.config.game_speed != 1.0
                 or self._held_heading not in (0, move)  # the old heading would carry him sideways
                 or time.monotonic() - self._last_dash < HELD_WALK_AFTER_DASH
                 or not 0 <= time.time() - after.message.t <= HELD_WALK_AGE):
             return 0.0
         shortest = island_walk_seconds(self.config.game_speed)
-        clear = self._navigator.clear_ahead(after.visible, move, least=held_walk_reach(shortest),
-                                            most=held_walk_reach(HELD_WALK_LONGEST))
+        clear = self._navigator.clear_ahead(after.visible, move, magma=self._magma_pools(after),
+                                            least=held_walk_reach(shortest), most=held_walk_reach(HELD_WALK_LONGEST))
         return (clear - HELD_WALK_MARGIN) / WALK_FASTEST if clear else 0.0
 
-    def _apply_held_walk(self, seconds: float, action: Action) -> None:
+    def _magma_pools(self, after: _Snapshot) -> list[tuple[float, float]]:
+        """Where magma landed in this room and may still burn. The bridge shows a
+        landing in one frame only, and the pool stays drawn for 8 s."""
+        recent = getattr(self.bridge, "recent_magma_observations", None)
+        pools = []
+        for message in (*(recent() if recent is not None else ()), after.message):
+            shown = _Snapshot(message.frame, message.data.get("obs") or {}, message)
+            if message.frame is None or _room_changed(shown, after):
+                continue
+            since = (after.frame - message.frame) * _FRAME_SECONDS
+            pools += [(row["x"], row["y"]) for row in shown.visible.get("magmaLandings") or ()
+                      if None not in (row.get("x"), row.get("y"))
+                      and abs(since) + (row.get("age") or 0) < MAGMA_SECONDS]
+        return pools
+
+    def _apply_held_walk(self, seconds: float, after: _Snapshot, action: Action) -> None:
         """Walk until the frames of this step have come, at most `seconds`.
 
         The keys are always up before the policy decides: a slow decision, or
@@ -592,23 +607,30 @@ class HadesCombatEnv(gym.Env):
         started = time.monotonic()
         try:
             self.controller.apply(action)
-            pressed = time.monotonic()
             first = self.bridge.latest_obs
             self._held_walk_frame = None if first is None else first.frame
-            while (left := pressed + seconds - time.monotonic()) > 0 and self._held_walk_frame is not None:
+            while (left := started + seconds - time.monotonic()) > 0 and self._held_walk_frame is not None:
                 message = self.bridge.latest_obs
                 if self._check_observations is not None:
                     self._check_observations(message)
                 if (message is None or message.frame is None or message.frame < self._held_walk_frame
                         or message.frame >= self._held_walk_frame + self.config.frames_per_step):
                     break
+                now = _Snapshot(message.frame, message.data.get("obs") or {}, message)
+                if (_outcome(after, now) is not None or not _decision_frame(now) or _combat(now) is not True
+                        or now.visible.get("magmaLandings")):
+                    break  # the room, a menu or the floor changed under the walk
                 wait(min(self.config.poll_interval, left), sleep=time.sleep)
         finally:
             self.controller.release_all()
             self._mark_bank_release()
+        self._log_island_step(self._held_walk_frame, action, seconds, time.monotonic() - started)
+
+    def _log_island_step(self, frame, action: Action, allowed: float, held: float) -> None:
+        """For the live check: every timed step in these rooms, `allowed` 0 for the short press."""
         if self.input_watchdog is not None:
-            self.input_watchdog.log("held_walk", movement=action.movement, frame=self._held_walk_frame,
-                                    allowed=round(seconds, 3), held=round(time.monotonic() - started, 3))
+            self.input_watchdog.log("held_walk", movement=action.movement, frame=frame,
+                                    allowed=round(allowed, 3), held=round(held, 3))
 
     def _await_bank_pose(self, before: _Snapshot) -> _Snapshot | None:
         released, previous = self._bank_release
@@ -866,7 +888,7 @@ class HadesCombatEnv(gym.Env):
                       and ((visible.get("room") or {}).get("name") or "").startswith("B_")):
                     pulse = self._apply_island_walk
                     if (seconds := self._held_walk_seconds(after, int(applied[0]))) > 0:
-                        pulse = partial(self._apply_held_walk, seconds)
+                        pulse = partial(self._apply_held_walk, seconds, after)
             if self.input_watchdog is not None:
                 self.input_watchdog.send(decoded, after.message, pulse=pulse,
                                          reason=getattr(self, "escape_reason", None))
@@ -875,6 +897,8 @@ class HadesCombatEnv(gym.Env):
                 pulse(decoded)
             else:
                 self.controller.apply(decoded)
+            if pulse == self._apply_island_walk and after.visible["room"]["name"] in HELD_WALK_ROOMS:
+                self._log_island_step(after.frame, decoded, 0.0, island_walk_seconds(self.config.game_speed))
             self._held_heading = int(applied[0]) if pulse is None else 0
             if applied[1] == DASH:
                 self._last_dash = time.monotonic()
