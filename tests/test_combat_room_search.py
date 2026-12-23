@@ -209,10 +209,12 @@ def test_reverse_search_widens_and_follows_the_hero(monkeypatch):
     assert grid.terrain_step_clear(hero, legs[0].point)  # joined from the latest pose
 
 
-def test_lava_rooms_and_bosses_do_not_widen(monkeypatch):
+def test_unstalled_lava_rooms_and_bosses_do_not_widen(monkeypatch):
+    # Handoff 180 lets a stalled hero widen in a lava room; see
+    # tests/test_lava_room_search.py for that side.
     grid, obs = synthetic(monkeypatch)
     grid.lava_ids = {"lava"}
-    legs, _, widened = widening(grid, (0.0, 0.0), ENEMY)
+    legs, _, widened = widening(grid, (0.0, 0.0), ENEMY, widen=False)
     assert legs is None and not widened
     grid.lava_ids = set()
     _, _, widened = widening(grid, (0.0, 0.0), ENEMY, widen=False)
@@ -231,6 +233,9 @@ def test_lava_rooms_and_bosses_do_not_widen(monkeypatch):
         approach = navigation.CombatApproach()
         approach.move(obs, (0.0, 0.0), dict(enemy, boss=boss), 240, False, infer_stalls=False)
     assert seen == [False, True]
+    grid.lava_ids = {"lava"}
+    navigation.CombatApproach().move(obs, (0.0, 0.0), obs["enemies"][0], 240, False, infer_stalls=False)
+    assert seen == [False, True, False]
 
 
 def test_widened_search_neither_holds_nor_turns_reverse(monkeypatch):

@@ -861,9 +861,9 @@ class RoomGrid:
 
         A reverse search accepts the latest hero position via send().
         Split the crossing phase when the caller needs a strict per-slice
-        expansion bound across both searches. With widen, a dry search outside
-        lava rooms that fails moves on to the whole mapped room, calling
-        on_widen() first.
+        expansion bound across both searches. With widen, a failed search
+        moves on to the whole mapped room, calling on_widen() first: the dry
+        search outside lava rooms, the certified dash search in them.
         """
         options = dict(allow_dash=False, approach=True, door=False, tight=True,
                        expansion_budget=expansion_budget, goal_ok=goal_ok)
@@ -898,7 +898,16 @@ class RoomGrid:
                 # Keep the final dry expansions and the first crossing slice
                 # on separate decisions.
                 yield SEARCH_PENDING
-            yield from self._plan(start, target, radius, zones, crossing="dash", **options)
+            if not (widen and self._room_box_wider(cell_at(*start), cell_at(*target))):
+                yield from self._plan(start, target, radius, zones, crossing="dash", **options)
+                return
+            # Live100 B_Combat03 (handoff 180): the only certified way off the
+            # hero's bank left the padded box, so every search failed and he
+            # paced for 280 s. The wider search takes certified dashes only.
+            yield from self._widen_on_failure(
+                self._plan(start, target, radius, zones, crossing="dash", report_exhausted=True, **options),
+                lambda _hero: self._plan(start, target, radius, zones, crossing="dash", room_box=True, **options),
+                on_widen)
 
         return search()
 
