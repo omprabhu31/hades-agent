@@ -4,7 +4,9 @@
 
 184 (the Hydra's side heads and drawn roar pose) is merged after two clear rechecks of f818c8b; not played yet. It needs the mod reinstalled (`live_start.sh` does that) and a live session, which needs the user's approval. Live check and revert limits per part: `collab/handoffs/184-hydra-heads.md`; look first whether the coloured heads' poses appear in `obs`. 
 
-**Next, offline, by HP at stake:** 186 (freeze when every open heading has failed: 166 HP and a death in live102), 187 (Alecto's saws, 154 reopened: 404 of her 569 HP in live102), 185 (Tisiphone's unseen rings: 346 HP over seven sessions). All three OPEN, unassigned. Data and scripts: `runtime/analysis/live102` (git-ignored).
+186 (freeze when every open heading has failed: 166 HP and a death in live102) is merged after two reviews; not played yet.
+
+**In review:** 185 (Tisiphone's unseen rings: 346 HP over seven sessions), branch `fix/185-unseen-ring`, commit e888a06, with Antigravity and a Claude session. **Next, offline:** 187 (Alecto's saws, 154 reopened: 404 of her 569 HP in live102), OPEN, unassigned. Data and scripts: `runtime/analysis/live102` and `runtime/analysis/185` (git-ignored).
 
 **2026-12-23 (09:10 UTC): live102 started; live101 before it was the best session so far (3 of 3 Hydras, depth 36).** 183, analysis of the Hydra's damage: done, see LOG.
 
