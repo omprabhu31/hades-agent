@@ -259,7 +259,8 @@ def test_blocking_pot_requires_named_obstacle_inside_route_and_reach():
 
 
 @pytest.mark.parametrize("name, hit", [
-    ("AsphodelTerrainRock01", True), ("AsphodelTerrainRock02", True), ("AsphodelSkull", True),
+    ("AsphodelTerrainRock01", True), ("AsphodelTerrainRock02", True), ("AsphodelTerrainRock03", True),
+    ("AsphodelSkull", True), ("AsphodelTerrainRock04", False), ("AsphodelTerrainRock06", False), ("TartarusRubble05", False),
     ("TartarusRubble01", False), ("TartarusGhost01", False), ("AsphodelLavaJelly", False), ("LavaSplash", False),
 ])
 def test_rocks_that_block_are_swung_at_and_scenery_he_walks_through_is_not(name, hit):

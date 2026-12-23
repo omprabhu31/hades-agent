@@ -324,7 +324,9 @@ def collectable_pickups(obs: dict) -> list[dict]:
 # Destructible scenery that stops the hero and breaks when hit. Only the names
 # with contacts in the logs: he rarely gets within 20 units of an Asphodel
 # rock's centre (53 of 20,500 frames), while he walks through Tartarus rubble.
-BLOCKING_SCENERY = ("Breakable", "AsphodelTerrainRock", "AsphodelSkull")
+# AsphodelTerrainRock04 to 06 can't be broken (Asphodel.sjson:420-458).
+BLOCKING_SCENERY = ("Breakable", "AsphodelTerrainRock01", "AsphodelTerrainRock02", "AsphodelTerrainRock03",
+                    "AsphodelSkull")
 
 
 def blocking_pot(obs: dict, hx: float, hy: float, tx: float, ty: float) -> dict | None:

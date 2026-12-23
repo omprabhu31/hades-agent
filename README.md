@@ -32,7 +32,7 @@ One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 85 m
 |---:|---:|---:|---|---|---:|
 | 62 | 59 | 2 | 4 of 4 (Megaera 1, Alecto 1, Tisiphone 2) | none reached | 23 (the shop before the Hydra) |
 
-No attempt reached the Hydra. Two died in the same Asphodel elite room (B_MiniBoss02), one stood pinned against a magma pool at a room's exit for four minutes and was given up, and time ran out on the last, one room short of it. None of the five fixes can be judged yet. The Spreaders hit 12 times from 166 volleys (0.07, against 0.09 before), and Alecto's saws cost 16 HP a throw in one fight (24 before). Tisiphone's rings cost 5.2 HP each, no better than before, but the case that fix is for did not come up. Asphodel rooms took longer (median 83 game seconds against 61).
+No attempt reached the Hydra. Two died in the same Asphodel elite room (B_MiniBoss02), one stood boxed in by rocks beside a magma pool at a room's exit for four minutes and was given up (fixed since, not yet played live: he now swings at such rocks when a walk stalls, 190), and time ran out on the last, one room short of it. None of the five fixes can be judged yet. The Spreaders hit 12 times from 166 volleys (0.07, against 0.09 before), and Alecto's saws cost 16 HP a throw in one fight (24 before). Tisiphone's rings cost 5.2 HP each, no better than before, but the case that fix is for did not come up. Asphodel rooms took longer (median 83 game seconds against 61).
 
 A first try (live103) ended after five minutes without a room: the agent pressed "interact" beside the bed in the House, which starts a story flashback with no way out for it. That is fixed (189).
 
