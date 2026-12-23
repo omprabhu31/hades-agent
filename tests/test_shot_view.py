@@ -597,6 +597,37 @@ def test_a_replacement_that_enters_a_lane_is_planned_again(unmapped, monkeypatch
     assert received[:2] == [1, 2] and action[0] == 7
 
 
+def test_an_emergency_keeps_its_own_escape_over_one_into_a_lane(unmapped, monkeypatch):
+    """The first plan enters the lane and the second finds nothing better."""
+    monkeypatch.setattr(HeuristicPolicy, "_evade_ranged",
+                        lambda self, threats, *_, **__: (3, IDLE, 0) if len(threats) == 1 else None)
+    monkeypatch.setattr(HeuristicPolicy, "_stadium_threats", lambda *_: (
+        [_RangedZone((0, 5000), 10)], False, None))
+    monkeypatch.setattr(HeuristicPolicy, "_elysium_close_escape", lambda self, *args: (
+        args[-1]((7, IDLE, 0), emergency=True) or (7, IDLE, 0)))
+    action, policy = act(fight([bolt(-100, -130, 0)]))
+    assert policy._enters_shot((0, 0), 3) and not policy._enters_shot((0, 0), 7)
+    assert action[0] == 7
+
+
+def test_the_second_plan_knows_the_rage_spokes(unmapped, monkeypatch):
+    received, spokes = [], _RangedZone((0, 5000), 10)
+
+    def evade(self, threats, *args, rage_spokes=None, **kwargs):
+        received.append(rage_spokes)
+        return (3, IDLE, 0) if len(received) == 1 else (7, IDLE, 0)
+
+    monkeypatch.setattr(HeuristicPolicy, "_evade_ranged", evade)
+
+    def rage(self, *_):
+        self._alecto_rage_until, self._alecto_rage_spokes = math.inf, spokes
+        return [spokes], False
+
+    monkeypatch.setattr(HeuristicPolicy, "_alecto_threats", rage)
+    act(fight([bolt(-100, -130, 0)]))
+    assert received[:2] == [spokes, spokes]
+
+
 def test_only_lanes_in_reach_are_kept_and_a_passed_bolt_is_none(unmapped):
     policy = act(fight())[1]
 
@@ -625,6 +656,16 @@ def test_the_way_out_of_a_pool_does_not_cross_a_lane(unmapped):
     (move, button, _), policy = leave(shots)
     assert policy._shot_zones and not policy._in_shot_lane
     assert (move, button) == (0, IDLE)
+
+
+def test_he_leaves_a_pool_although_he_stands_in_two_lanes(unmapped):
+    policy = HeuristicPolicy(infer_stalls=False)
+    scene = {**fight(), "room": {"name": "B_Combat07", "depth": 3, "combat": True},
+             "magmaLandings": [{"x": 0, "y": 60, "age": 0}]}
+    policy.act(scene)
+    policy._magma_crossing = 7
+    move = int(policy.act({**scene, "shots": [bolt(-150, -75, 0), bolt(-150, 75, 0)]})[0])
+    assert policy._in_shot_lane and policy._leaving_lava and move
 
 
 def half_width(angle):

@@ -167,3 +167,20 @@ decisions, recorded states, so his own dodges do not feed back):
 - A shot hidden by effects is still reported (163's open point).
 - In the next session, compare hits per launch of the two weapons with live096
   and earlier, and watch for lost swings: the dodge can interrupt an approach.
+
+## Recheck and merge (2026-12-23)
+
+Antigravity rechecked the second round on the merge with main (399547f): safe to
+run live. All 27,443 decisions of live096 are identical to main without shot
+rows. The lead fixed three of its findings, each with a test that fails without
+the fix:
+
+- In an emergency, a second plan that finds nothing keeps the caller's own
+  escape, not the first plan's move into a lane.
+- The second plan also knows Alecto's rage spokes.
+- Standing in a lava pool and in a shot's lane with no exit clear of the drawn
+  shots, he leaves by an exit clear of everything else instead of waiting.
+
+Left open: in a tight fan of three lanes during a guarded spawn wait he can
+stand still, and `hero.traits` sent as an empty table hides every shot (strict
+side). Suite on the merge: 2,742 passed, 10 skipped, 1 xfailed; pyflakes clean.

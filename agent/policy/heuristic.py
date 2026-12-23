@@ -6998,7 +6998,11 @@ class HeuristicPolicy:
                 found = run(threats, release_dash, rage_spokes=rage_spokes)
                 if found is None or not self._enters_shot(position, *found[:2]):
                     return found
-            return run([*threats, *self._shot_zones], release_dash or shot_dash, replan=found is not None) or found
+            planned = run([*threats, *self._shot_zones], release_dash or shot_dash, rage_spokes=rage_spokes,
+                          replan=found is not None)
+            if planned is None and not options.get("emergency"):
+                return found
+            return planned  # in an emergency, None keeps the caller's own escape
 
         def check_reflex(action, *, emergency=False, source=None, escape_zone=None, inset_preference=True,
                          threats=None):
@@ -7082,13 +7086,23 @@ class HeuristicPolicy:
                 # or an approaching bank can make a different exit safer.
                 guard = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds
                             + COMBAT_GUARD_STEP - _RANGED_WALK_STRIDE)
+                avoided = drawn
+
                 def shot_clear(end):
                     return all(zone.clearance(position, end) >= min(1.0, zone.clearance(position, position))
-                               for zone in drawn)
+                               for zone in avoided)
 
-                unshot = [(distance, move) for distance, move in choices
-                          if shot_clear(view.end(position, move, min(distance + 5, COMBAT_GUARD_STEP)))
-                          and self._wave_walk_clear(position, move)]
+                def clear_exits():
+                    return [(distance, move) for distance, move in choices
+                            if shot_clear(view.end(position, move, min(distance + 5, COMBAT_GUARD_STEP)))
+                            and self._wave_walk_clear(position, move)]
+
+                unshot = clear_exits()
+                if not unshot and self._in_shot_lane:
+                    # In two lanes at once every step leaves one and nears the
+                    # other. Waiting there would cost the shot and the lava.
+                    avoided = ranged
+                    unshot = clear_exits()
                 if choices and not unshot:
                     # Every way out crosses a shot. It passes sooner than the pool ends.
                     self._leaving_lava = self.reflex_movement = True
