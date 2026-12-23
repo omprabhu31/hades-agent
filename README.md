@@ -34,7 +34,9 @@ One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 100 
 
 All three attempts that had time to finish got through Asphodel and beat the Hydra; they ended in Elysium at depths 30, 30 and 36. In Asphodel's rooms before the boss the agent lost 38 HP a room on average, against 57 to 83 in the four other sessions since live096 that played more than ten such rooms, and it no longer stood still for minutes. This is one session with several changes at once, so it does not show which of them helped, and a second one has to confirm it.
 
-Shockwaves hit 9 times from 56 launches. The Spreaders' volleys hit 25 times from 155, 19 of them from one elite Spreader, so the good result of the session before was partly luck. The Hydra is now the most expensive fight, at 224 to 301 HP.
+Shockwaves hit 9 times from 56 launches. The Spreaders' volleys hit 25 times from 155, 19 of them from one elite Spreader, so the good result of the session before was partly luck. The Hydra is now the most expensive fight, at 224 to 301 HP. Merged since and not played yet: the agent also dodges the slams and darts of its side heads, and the mod reports the wind-up the coloured heads draw before a roar (184). In a reviewer's simulation of these three fights that loses 577 HP instead of 837; the simulation is only good for comparing versions.
+
+A later session the same day (live102) was stopped early and is not analysed yet; none of its three finished runs got past the Hydra.
 
 ### 23 December 2026 (live100)
 

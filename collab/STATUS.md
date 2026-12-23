@@ -2,7 +2,7 @@
 
 **2026-12-23 (10:24 UTC): stopped at the user's request; no game running, mod uninstalled, no agents working. Nothing starts until the user says so.** live102 (seed 108, 9b4ba61) was stopped at about 10:20 of its 95 min from 09:10; the user closed the game, so the fourth run was not given up: the next session may resume in the middle of it (slot 2 not checked; backup from before live102 in `backups/`). Profile1 unchanged. live102 is not analysed: three finished runs, deaths in B_Combat07 (depth 18), B_Boss01 (24) and B_MiniBoss02 (20); 182 worked on its one visit to Eurydice (3 approaches).
 
-Open: 184 (the Hydra's side heads and drawn roar pose), local branch `feat/184-hydra-heads` at f818c8b, not pushed or merged. Two reviews of 641161e cleared A, B and D; C was blocked by one reviewer and has been changed since. The rechecks of f818c8b were cancelled and have to be run again before a merge. After that: analyse live102, above all the HP lost to the Furies (251, 211 and 358).
+184 (the Hydra's side heads and drawn roar pose) is merged after two clear rechecks of f818c8b; not played yet. It needs the mod reinstalled (`live_start.sh` does that) and a live session, which needs the user's approval. Live check and revert limits per part: `collab/handoffs/184-hydra-heads.md`; look first whether the coloured heads' poses appear in `obs`. Open: analyse live102, above all the HP lost to the Furies (251, 211 and 358).
 
 **2026-12-23 (09:10 UTC): live102 started; live101 before it was the best session so far (3 of 3 Hydras, depth 36).** 183, analysis of the Hydra's damage: done, see LOG.
 
