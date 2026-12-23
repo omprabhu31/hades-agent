@@ -64,7 +64,7 @@ The agent keeps out of Tisiphone's ring core (`HarpySlowBeam360`) also when her 
 - **Not measured:** whip contacts. An open-loop replay cannot show them, so that criterion rests on the live check.
 
 ### Tests
-`tests/test_tisiphone_unseen_ring.py`: 25 pass (13 in the first version, 8 of which fail on main's policy). Full suite on the merge: SUITE passed, 10 skipped, 1 xfailed; pyflakes clean.
+`tests/test_tisiphone_unseen_ring.py`: 25 pass (13 in the first version, 8 of which fail on main's policy). Full suite on the merge: 3,276 passed, 10 skipped, 1 xfailed; pyflakes clean.
 
 ### Review
 Claude (fresh session, on e888a06): approve with changes; its replay reproduced the table.
