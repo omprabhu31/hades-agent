@@ -350,11 +350,12 @@ _WAVE_POSE_ERROR = 30.0    # of the speed from a release that was seen (the larg
 # From rows 0.2 s apart the speed is at most 80 too high in 95 of 100. Each of
 # the two places is rounded by up to _SHOT_ROUNDING, which covers that.
 _WAVE_BASELINE = 0.2
-_WAVE_AGE_STEP = 1.0, 1.3  # of the row's age to the policy's clock
+_WAVE_AGE_STEP = 0.9, 1.3  # of the row's age to the policy's clock (5th percentile 0.93)
 _WAVE_AGE_SLACK = 0.03
-# From the order of a walk to its first movement: 90th percentile of 390 walks
-# in live096 (walk_latency.jsonl).
-_WAVE_WALK_LATENCY = 0.054
+# From the picture to the first movement of a walk, 90th percentiles in live096:
+# 0.02 to the key press (27,421 decisions) and 0.054 from there (390 walks in
+# walk_latency.jsonl).
+_WAVE_WALK_LATENCY = 0.074
 _WAVE_ROW_TRACK = 60.0  # furthest a row may be from the line of the one before
 _WAVE_ROW_TURN = 0.26   # radians between a row and the pose lane of the same wave
 _WAVE_ROW_GAP = 250.0   # and the distance along it: the pose's launch time and place are samples
@@ -1261,15 +1262,15 @@ class _DrawnWaveLane(_WaveLane):
         nx, ny = self.normals[0]
         return (point[0] - self.origin[0]) * ny - (point[1] - self.origin[1]) * nx
 
-    def time_to_front(self, point):
-        distance = max(0.0, self.along(point) - _WAVE_HALF_LENGTH - _SHOT_ROUNDING - _WAVE_BODY)
+    def time_to_front(self, point, reserve=_SHOT_ROUNDING + _WAVE_BODY):
+        distance = max(0.0, self.along(point) - _WAVE_HALF_LENGTH - reserve)
         return (math.sqrt(self.speed ** 2 + 2 * _WAVE_ACCELERATION * distance) - self.speed) / _WAVE_ACCELERATION
 
     def latest_front(self, point):
         """The same without the reserve for his body and the rounding: a last
-        resort that comes a little late can still succeed."""
-        early = self.time_to_front(point)
-        return early + (_WAVE_BODY + _SHOT_ROUNDING) / (self.speed + _WAVE_ACCELERATION * early)
+        resort that comes a little late can still succeed. Zero once the front
+        is on him, when a walk is no way out."""
+        return self.time_to_front(point, reserve=0.0)
 
     def dash_passes(self, point, direction, dash_distance):
         """Whether a dash from `point` meets the wave and is through it while
@@ -5107,7 +5108,11 @@ class HeuristicPolicy:
             point, direction, age = (values[0], values[1]), math.radians(values[2]), values[3]
             lane = self._drawn_wave_lane(point, direction, position)
             track = self._follow_wave(before, point, direction, age, now)
-            posed = min((other for other in self._wave_lanes if self._same_wave(other, lane)),
+            # The lane of a pose is rebuilt at every decision, so it must not go
+            # to the second wave of a pair when the first has it already.
+            taken = {(other.owner, other.launch) for other in (*before, *self._wave_tracks) if other is not track}
+            posed = min((other for other in self._wave_lanes
+                         if (other.owner, other.launch) not in taken and self._same_wave(other, lane)),
                         key=lambda other: abs(self._pose_gap(other, point)), default=None)
             if track is None:
                 self._wave_row_count += 1

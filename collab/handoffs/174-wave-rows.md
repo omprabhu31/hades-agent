@@ -245,3 +245,34 @@ The findings, each checked first:
 9. **Tests**: all are caught but the one without effect (Checks).
 
 With the waves off, all 4,745 decisions are still the same as on main.
+
+## Recheck and the lead's fixes (2026-12-23)
+
+Antigravity rechecked 707c22b: don't switch the waves on yet. The lead fixed:
+- **One release claimed by two waves** (live096, B_Combat21, nine decisions): the
+  lane of a pose is rebuilt at every decision, so the second wave of a pair took
+  the key and speed of the first. A release that a followed wave has is now taken.
+- **`latest_front` never reached zero**: a late walk was still ordered when the
+  front was on him (5 of 33). It is now the front's time without the reserve, 0 at
+  the front.
+- **Delay of a walk**: 0.074 s, with 0.02 s from the picture to the key press
+  (90th percentile of 27,421 decisions of live096) added to the 0.054 s.
+- **Age against the clock**: 0.9 to 1.3, not 1.0 to 1.3 (5th percentile 0.93).
+- The five planted faults that survived are caught, and 11 of the lead's 12. The
+  last (checking only the tracks not yet followed for a taken release) is a second
+  guard that no test tells apart.
+
+Not changed: the first-row guess of 985, and tracks lost over steps of 0.8 s or more
+(such a wave counts as new, so it only loses its measured speed).
+
+Same replay and outcome model, 707c22b and after:
+
+| | 707c22b | After |
+| --- | ---: | ---: |
+| Wave hits with a dodge in time, live096 / live097 | 42 / 10 | 42 / 10 |
+| Dashes, live096 / live097 | 96 / 59 | 96 / 60 |
+| Better, live096 / live097 | 76 / 21 | 77 / 20 |
+| Worse, live096 / live097 | 14 / 0 | 11 / 0 |
+
+With the waves off all 4,745 decisions are the same as before. Suite: 2,844 passed,
+10 skipped, 1 xfailed; pyflakes clean. Still open loop, so not evidence about play.

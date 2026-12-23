@@ -1,4 +1,5 @@
 """The Wave-Makers' waves as rows for the policy and in the dodge (handoff 174)."""
+import copy
 import json
 import math
 
@@ -8,8 +9,8 @@ from agent.env import shot_view
 from agent.env.actions import ATTACK, DASH, IDLE
 from agent.env.shot_view import BOLTS, WAVES, WEAPONS, ShotView
 from agent.macro import planner
-from agent.policy.heuristic import (_DrawnWaveLane, _hero_half_width, _PETRIFY_DASH_HOLD, HeuristicPolicy,
-                                    combat_direction)
+from agent.policy.heuristic import (_DrawnWaveLane, _hero_half_width, _PETRIFY_DASH_HOLD, _WaveLane,
+                                    HeuristicPolicy, LavaView, combat_direction)
 from scripts import shot_probe_report as report
 from scripts.shot_rows_replay import Replay
 from tests.test_asphodel_telegraphs import band, enemy, grid as room_grid, release
@@ -366,6 +367,39 @@ def test_a_wave_of_another_shooter_or_way_is_not_taken_for_it(floor, y, angle):
     assert any(type(lane) is not _DrawnWaveLane and lane.owner == 1 for lane in policy._wave_lanes)
 
 
+def test_the_second_wave_of_a_pair_does_not_take_the_release_of_the_first(floor):
+    """live096, B_Combat21: both waves had the key and the speed of the first."""
+    unit = enemy(x=-900)
+    release(unit, age=0.3)
+    _, policy = play(scene(row(-750, 0, 0), enemies=[unit]))
+    first, = policy._wave_lanes
+    assert first.owner == 1
+    unit["firedAgo"] = 0.4  # only one release was seen
+    for rows in ([row(-675, 0, 0, 0.1), row(-775, 0, 0)], [row(-775, 0, 0), row(-675, 0, 0, 0.1)]):
+        again = copy.deepcopy(policy)
+        play(scene(*rows, enemies=[unit]), policy=again)
+        one, two = sorted(again._wave_lanes, key=lambda lane: -lane.origin[0])
+        assert all(isinstance(lane, _DrawnWaveLane) for lane in (one, two))
+        assert (one.owner, one.launch) == (first.owner, first.launch) and one.measured
+        assert two.owner < 0 and two.speed == 985 and not two.measured
+
+
+def test_a_wave_far_from_where_the_release_puts_it_is_another(floor):
+    unit = enemy(x=-900)
+    release(unit, age=0.3)
+    _, policy = play(scene(row(-300, 0, 0), enemies=[unit]))
+    assert {type(lane) for lane in policy._wave_lanes} == {_WaveLane, _DrawnWaveLane}
+
+
+@pytest.mark.parametrize("step,same", [(0.19, True), (0.12, False), (0.35, False)])
+def test_the_row_must_age_as_the_clock_does(floor, step, same):
+    """0.2 s on the policy's clock."""
+    _, policy = play(scene(), scene(row(-700, 0, 0)))
+    first, = policy._wave_lanes
+    play(scene(row(-550, 0, 0, step), elapsed_frames=4), policy=policy)
+    assert (policy._wave_lanes[0].owner == first.owner) == same
+
+
 def test_the_speed_from_a_seen_release_is_kept(floor):
     unit = enemy(x=-700)
     release(unit, age=0.3)
@@ -501,7 +535,13 @@ def test_the_front_is_timed_to_his_body():
     distance = 700 - 65 - 12.5 - 48
     t = lane.time_to_front((0, 0))
     assert 800 * t + 525 * t * t == pytest.approx(distance)
-    assert lane.latest_front((0, 0)) == pytest.approx(t + 60.5 / (800 + 1050 * t))
+    late = lane.latest_front((0, 0))
+    assert 800 * late + 525 * late * late == pytest.approx(700 - 65)
+
+
+@pytest.mark.parametrize("x", [-64, 0, 35])
+def test_no_time_is_left_once_the_front_is_on_him(x):
+    assert drawn(x, 220).latest_front((0, 0)) == 0
 
 
 def test_a_walk_that_is_a_little_late_is_better_than_none(floor):
@@ -514,9 +554,9 @@ def test_a_walk_that_is_a_little_late_is_better_than_none(floor):
 
     ready = HeuristicPolicy._protective_dash_ready
     try:
-        # Out after 0.054 + 125 / 540 = 0.285 s.
+        # Out after 0.074 + 125 / 540 = 0.305 s.
         in_time, late, too_late = (next(x for x in range(-900, 0) if drawn(x, 1000).time_to_front((0, 0)) < t)
-                                   for t in (0.29, 0.27, 0.22))
+                                   for t in (0.31, 0.29, 0.22))
         assert run(in_time)[1] == IDLE and sideways(run(in_time)[0], 0) > 0.7
         assert run(late)[1] == IDLE and sideways(run(late)[0], 0) > 0.7
         assert run(too_late) is None
@@ -524,10 +564,46 @@ def test_a_walk_that_is_a_little_late_is_better_than_none(floor):
         HeuristicPolicy._protective_dash_ready = ready
 
 
-def test_a_walk_is_not_charged_a_whole_decision(floor):
-    """0.285 s to walk out, 0.33 with a whole decision: no dash for a front in 0.3."""
+def forced(*lanes, dash=False, monkeypatch=None):
+    """What he does about just these lanes."""
     policy = play(scene())[1]
-    x = next(x for x in range(-900, 0) if drawn(x, 1000).time_to_front((0, 0)) < 0.3)
+    monkeypatch.setattr(HeuristicPolicy, "_protective_dash_ready", property(lambda self: dash))
+    policy._wave_lanes = list(lanes)
+    return policy._wave_sidestep(scene(), (0, 0), (0, IDLE, 0), [], [])
+
+
+def front_in(t):
+    return next(x for x in range(-900, 0) if drawn(x, 1000).time_to_front((0, 0)) < t)
+
+
+def test_the_late_walk_keeps_the_terrain_guards(floor, monkeypatch):
+    late = drawn(front_in(0.29), 1000)
+    assert forced(late, monkeypatch=monkeypatch)
+    floor(pits=[band(-1000, -100, 20), band(100, 1000, 21)])
+    assert forced(late, monkeypatch=monkeypatch) is None
+    floor()
+    monkeypatch.setattr(LavaView, "walk_clear", lambda *_: False)  # the lava guard would replace it
+    assert forced(late, monkeypatch=monkeypatch) is None
+
+
+def test_the_late_walk_is_timed_to_the_first_of_two_waves(floor, monkeypatch):
+    late, near = drawn(front_in(0.29), 1000), drawn(front_in(0.1), 1000)
+    assert forced(late, near, monkeypatch=monkeypatch) is None
+
+
+def test_a_wave_known_only_from_its_release_keeps_the_whole_delay(floor, monkeypatch):
+    """Its time is a sample, so one such lane is enough for the longer delay."""
+    late = drawn(front_in(0.32), 1000)
+    pose = _WaveLane((-900.0, 0.0), 120.0, ((0.0, 1.0),), forward_reach=1300.0, age=0.0, launch=1.0, owner=1)
+    assert pose.time_to_front((0, 0)) > 0.4
+    assert forced(late, dash=True, monkeypatch=monkeypatch)[1] == IDLE
+    assert forced(late, pose, dash=True, monkeypatch=monkeypatch)[1] == DASH
+
+
+def test_a_walk_is_not_charged_a_whole_decision(floor):
+    """0.305 s to walk out, 0.33 with a whole decision: no dash for a front in 0.32."""
+    policy = play(scene())[1]
+    x = next(x for x in range(-900, 0) if drawn(x, 1000).time_to_front((0, 0)) < 0.32)
     policy._wave_lanes = [drawn(x, 1000)]
     assert policy._wave_sidestep(scene(), (0, 0), (0, IDLE, 0), [], [])[1] == IDLE
 
