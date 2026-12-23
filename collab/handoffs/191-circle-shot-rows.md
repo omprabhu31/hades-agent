@@ -1,7 +1,19 @@
-# 191: The Witches' Circle's Cone and Radial shots reach the policy
-Status: IN REVIEW
+# 191: Rows for the Witches' Circle's Cone and Radial shots: they work, and make him worse
+Status: MERGED, rows OFF in play (negative result)
 Owner: Claude (lead)
 Branch: `feat/191-circle-shot-rows`
+
+## Outcome
+The rows are right (live check, clips, 160 of 184 hits warned of), but he should not have them with today's dodge. The author's closed loop has no cost for a slower fight. In a model of whole fights (176's, with the real `ShotView`; caster health, bursts broken off by hits, the fight's length) he keeps away from the casters and loses more:
+
+| Whole fights | Fights | HP lost, off to on | Paired change (SE) | Time | In sword reach | Cleared in 150 s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Claude reviewer | 36 | 222 to 272 | +51 (17) | 60 to 118 s | 42% to 18% | 36, 30 |
+| Lead, other seeds | 18 | 241 to 285 | +44 (26) | 59 to 127 s | 42% to 15% | 18, 11 |
+
+So `CIRCLE` stays out of `WEAPONS`. What goes into play is only the rule on full death lists (gate 4), for all rooms. Everything below "The change" was written for the version with the rows on.
+
+**Next idea:** a dodge that keeps him in sword reach, judged on whole fights. Five simple variants of the reviewer's all lost more HP than no rows (+48 to +83, 24 fights each).
 
 ## Goal
 Fewer HP lost in `B_MiniBoss02`, the room where he dies most: 17 visits in live084 to live104, 178 HP lost on average, 10 deaths.
@@ -51,10 +63,10 @@ The models are those of 175, fitted on live098 and unchanged. Limits: median 40,
 - Cone and Radial 398 to 111, Cross 192 to 198 (seed 0).
 - **The cost:** swings 321 to 234 (-27%), and in sword reach 42% of decisions instead of 58%. The simulator does not make the fight longer for it. If the fight grew in proportion, about 28% fewer hits would be left of the 48%.
 - **How far to trust it:** on his recorded path it finds 427 hits for 260 recorded (1.6 times too many). Only the comparison counts. No live saving is claimed.
-- Tried and dropped, no effect: letting a swing go before a dodge that saves less than 0.45, 0.8 or 1.5 hits; keeping an approach step that is as safe as standing.
+- Tried, no effect: letting a swing go before a dodge that saves less than 0.45, 0.8 or 1.5 hits. Keeping an approach step that is as safe as standing was **not tested**: the code could never run, since the timed dodge decides before the approach is chosen (`heuristic.py:8187`).
 - A decision with ten or more rows takes 1.1 ms (median), 99% under 41 ms (live100; main 50).
 
-## Live check
+## Live check (not used; the reviewer shows it could pass a worse policy)
 Cone and Radial hits a launch. Base, live098 to live104: 184 of 511 (0.36); the Cross 86 of 562 (0.15).
 - **Judge at 150 launches or more over at least 5 visits:** pass at half the base or less.
 - Revert if at 100 launches or more the hits a launch are above the base, or if the median fight is over 40% longer than the base (combat seconds over nine visits, median 56).
@@ -69,4 +81,10 @@ Antigravity: approve with changes. Reproduced the live check, 160 of 184, 275 to
 - Noted: the full death list also hides shots elsewhere (22 of 91 such snapshots, in four other rooms); no warning was lost.
 - Not a fault: `_circle_cone_threats` was said to add its guessed lanes to the timed dodge. Its only caller is `_circle_step`, which nudges idle steps.
 
-Scripts and data: `runtime/analysis/191` (git-ignored).
+Claude (fresh session): **reject for live play**. The code and the gates are sound, and the saving in hits a second is real (40% to 53% in nine variations), but the longer fight cancels it (above). With 15 s windows and hits broken off only by his own swings, the author's own simulator gives a net 0.97 instead of 0.72. All taken:
+- Rows off in play.
+- Hits a launch is the wrong measure: it falls when the fight drags on. A later trial should count fights won, damage dealt per HP lost and time to the first kill.
+- The lead's second remedy could not run (above).
+- Cross hits rise from 12 to 37 a fight, because the fight is longer, not because he dodges into them.
+
+Scripts and data: `runtime/analysis/191` (git-ignored; whole fights in `fight/`).

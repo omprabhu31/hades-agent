@@ -305,7 +305,8 @@ def test_gate_4_a_room_change_ends_it_for_good(grid, change):
 
 @pytest.mark.parametrize("weapon,fields", [
     ("LightRangedWeaponElite", {}), ("FreezeShotSpread", {}), ("HydraDart", {}), ("RangedBurrowerWeapon", {}),
-    ("SpreadShotMinibossCross", {"projectile": SPREADER}), (WITCH, {"frenzy": True}), (WITCH, {"frenzy": None}),
+    ("SpreadShotMinibossCross", {"projectile": SPREADER}), ("SpreadShotMinibossRadial", {"projectile": SPREADER}),
+    ("SpreadShotMinibossCone", {"projectile": SPREADER}), (WITCH, {"frenzy": True}), (WITCH, {"frenzy": None}),
     (SPREADER, {"frenzy": True}), (WITCH, {"projectile": "Other"}), (WITCH, {"volley": None}),
     (WITCH, {"volley": "<table>"}), (WITCH, {"room": "A_Combat02"}), (WITCH, {"weapon": ["LightRangedWeapon"]}),
     (SPREADER, {"eliteAttrs": ["Blink"]}), (WITCH, {"eliteSpeed": 0.3}),
@@ -772,6 +773,12 @@ def test_the_replay_scores_warnings(grid, tmp_path):
 CONE, RADIAL = "SpreadShotMinibossCone", "SpreadShotMinibossRadial"
 
 
+class CircleGame(Game):
+    def __init__(self, *launches, **fields):
+        super().__init__(*launches, **fields)
+        self.view = ShotView(weapons=CIRCLE)
+
+
 def circle(weapon, **fields):
     return {**launch(weapon=weapon), "projectile": SPREADER, **fields}
 
@@ -782,14 +789,14 @@ def pellet_death(shot, index, t):
 
 
 def test_the_circle_models_are_the_ones_the_probe_report_scored():
-    assert set(CIRCLE) == {CONE, RADIAL} and CIRCLE.items() <= WEAPONS.items()
+    assert set(CIRCLE) == {CONE, RADIAL} and not CIRCLE.keys() & WEAPONS.keys()  # off in play
     for name, weapon in CIRCLE.items():
         spec = report.WEAPONS[name]
         assert (weapon.barrel, weapon.speed, weapon.range, weapon.fuse, weapon.interval) == (
             spec["barrel"], spec["speed"], spec["range"], spec["fuse"], spec["interval"])
         assert list(weapon.fan) == report.fan_offsets(spec["pellets"], spec["fan"], spec["order"])
         fired = circle(name, angle=130.0)
-        view = ShotView()
+        view = ShotView(weapons=CIRCLE)
         view._take_launches([fired], ROOM, 10.0)
         for shot in view.shots:
             t = shot.leaves + 0.7
@@ -799,35 +806,35 @@ def test_the_circle_models_are_the_ones_the_probe_report_scored():
 
 @pytest.mark.parametrize("weapon", [CONE, RADIAL])
 def test_a_pellet_gives_no_sign_before_it_leaves_and_the_delay(grid, weapon):
-    rows = Game(circle(weapon, x=0, y=0)).until(11.5)
+    rows = CircleGame(circle(weapon, x=0, y=0)).until(11.5)
     for t, seen in rows.items():
-        left = sum(10 + index * 0.075 + 0.1 <= t + 1e-6 for index in range(len(WEAPONS[weapon].fan)))
+        left = sum(10 + index * 0.075 + 0.1 <= t + 1e-6 for index in range(len(CIRCLE[weapon].fan)))
         assert len(seen) <= left
     seen = {row["direction"] for now in rows.values() for row in now}
-    assert seen == {offset % 360 for offset in WEAPONS[weapon].fan}
+    assert seen == {offset % 360 for offset in CIRCLE[weapon].fan}
 
 
 def test_a_pellet_stopped_before_it_left_never_has_a_row(grid):
     shot = circle(CONE, x=0, y=0)
-    game = Game(shot)
+    game = CircleGame(shot)
     game.deaths = [pellet_death(shot, index, 10.1) for index in (2, 3, 4)]
     assert max(len(seen) for seen in game.until(11.5).values()) == 2
 
 
 def test_a_later_pellet_flies_its_whole_range(grid):
-    view = ShotView()
+    view = ShotView(weapons=CIRCLE)
     view._take_launches([circle(RADIAL)], ROOM, 10.0)
     last = view.shots[-1]
     assert last.leaves == pytest.approx(10 + 17 * 0.075)
     assert last.at(last.leaves) == last.muzzle == last.at(10.0)
     # Towards 0 degrees, from the left edge of the box: 3.2 s after it left it has 160 to go.
-    rows = Game(circle(RADIAL, x=-790, y=0, angle=160)).until(14.5)[14.5]
+    rows = CircleGame(circle(RADIAL, x=-790, y=0, angle=160)).until(14.5)[14.5]
     assert [row["x"] for row in rows if row["direction"] == 0] == [650]
 
 
 def test_nothing_is_shown_while_more_deaths_may_be_waiting(grid):
     shot = circle(CONE, x=0, y=0)
-    game = Game(shot)
+    game = CircleGame(shot)
     assert game.until(10.8)[10.8]
     others = [pellet_death({**shot, "volley": 99}, index, game.t + 0.05) for index in range(DEATH_ROWS)]
     game.deaths = others[1:]

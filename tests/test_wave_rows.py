@@ -7,7 +7,7 @@ import pytest
 
 from agent.env import shot_view
 from agent.env.actions import ATTACK, DASH, IDLE
-from agent.env.shot_view import BOLTS, CIRCLE, WAVES, WEAPONS, ShotView
+from agent.env.shot_view import BOLTS, WAVES, WEAPONS, ShotView
 from agent.macro import planner
 from agent.policy.heuristic import (_DrawnWaveLane, _hero_half_width, _PETRIFY_DASH_HOLD, _WaveLane,
                                     HeuristicPolicy, LavaView, combat_direction)
@@ -53,7 +53,7 @@ def test_the_allow_list_turns_them_off(grid, monkeypatch):
 
 
 def test_the_waves_are_on_in_play(grid):
-    assert set(WEAPONS) == {*ALL, *CIRCLE}
+    assert set(WEAPONS) == set(ALL)
     game = Game(wave(), start=9.0)
     rows = game.until(12)
     assert shown(rows) and {row["kind"] for seen in rows.values() for row in seen} == {"wave"}

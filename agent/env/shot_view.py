@@ -87,6 +87,8 @@ WAVES = {
 }
 # The Witches' Circle fires the Spreader's own projectile, so it looks the same.
 # Its Cross turns each volley by a random angle, fails the check and is left out.
+# These two pass it, but are OFF in play: with their rows he dodges so much that
+# the modelled fight takes twice as long and costs more HP (handoff 191).
 CIRCLE = {
     "SpreadShotMinibossCone": Weapon(0, 450, 1600, 5, (40, 20, 0, -20, -40),
                                      projectile="SpreadShotWeapon", interval=0.075),
@@ -94,9 +96,8 @@ CIRCLE = {
                                        projectile="SpreadShotWeapon", interval=0.075),
 }
 # The allow-list: only these give rows. All passed the live check: the bolts in
-# live096, the waves on 82 held-out launches of live097 and live098 (handoff 173),
-# the Circle on 350 launches of live099 to live104 (handoff 191).
-WEAPONS = {**BOLTS, **WAVES, **CIRCLE}
+# live096, the waves on 82 held-out launches of live097 and live098 (handoff 173).
+WEAPONS = {**BOLTS, **WAVES}
 # Boons that change a shot's speed, or its shooter's clock, as Frenzy does, by an
 # amount that was not checked live. The first two slow the shots themselves
 # (Powers.lua:753, TraitData.lua). The others set ElapsedTimeMultiplier on
