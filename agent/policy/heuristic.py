@@ -815,6 +815,11 @@ _HYDRA_LUNGE_POSE = "EnemyHydraLungePreAttack"
 _HYDRA_DART_BARREL = 150.0
 _HYDRA_DART_CONTACT = 45.0  # replays 33 of the 40 recorded hits, most to the frame
 _HYDRA_DART_DASH = 0.3  # dash across a dart this long before it arrives
+# A Dartmaker's shot at a hero closer than this hits as it leaves the barrel, so
+# the dash goes by the rhythm he has seen: 1.6 s of pose, then five 0.6 s apart.
+_HYDRA_DART_CLOSE = 300.0
+_HYDRA_DART_BEAT = 0.6
+_HYDRA_DART_LEAD = 0.2
 # The decision cooldown can outlast the 0.74 s clip refill during slow
 # walks. Allow for input latency and error in the visible frame clock
 # (handoffs 157 and 158). Measure from the most recent press, including a
@@ -5098,6 +5103,8 @@ class HeuristicPolicy:
                     self._hydra_side_fire(head, origin, position, launch)
                 elif name.startswith("HydraHeadWavemaker"):
                     self._hydra_wave_fire(head, enemy, origin, axis, position, launch)
+                elif name == "HydraHeadDartmaker":
+                    self._hydra_dart_fire(head, enemy, row[0], axis, launch, firing)
                 head.onset = launch
             elif fired < head.fired and not name.startswith("HydraHeadImmortal"):
                 # Too late to dodge, but what follows it must not open a new attack.
@@ -5144,6 +5151,8 @@ class HeuristicPolicy:
         if pose.get("name") == _HYDRA_ROAR_POSE:
             return _HYDRA_ROARS
         fan = goal and health <= _HYDRA_FAN_HEALTH
+        if enemy.get("name") == "HydraHeadDartmaker":
+            return _HYDRA_AIMED
         return _HYDRA_FAN if fan else _HYDRA_AIMED
 
     def _hydra_main_fire(self, head, enemy, distance, axis, launch, firing):
@@ -5196,6 +5205,32 @@ class HeuristicPolicy:
             flown = _HYDRA_DART_BARREL + head.kind.speed * (self._game_now - launch)
             self._hydra_darts.append(_HydraDart(x + flown * math.cos(axis), y - flown * math.sin(axis),
                                                 axis, launch, head.kind))
+
+    def _hydra_dart_fire(self, head, enemy, distance, axis, launch, firing):
+        """One fire cue of a Dartmaker: a dart after its drawn pose, else a bite."""
+        if launch - head.posed <= 0.3 and head.release < head.posed:
+            head.release, firing = max(launch, head.posed), True
+        if firing:
+            self._hydra_launch(head, enemy, distance, axis, launch)
+
+    def _hydra_next_dart(self, goals, facing):
+        """Heading of a Dartmaker's shot about to leave its barrel right beside the hero."""
+        now = self._game_now
+        for row in goals:
+            distance, enemy = row[0], row[3]
+            head = self._hydra_heads.get(enemy.get("id"))
+            if enemy.get("name") != "HydraHeadDartmaker" or distance > _HYDRA_DART_CLOSE or head is None:
+                continue
+            if head.posed == now and head.release < head.posed:
+                due = now + head.kind.charge - head.pose_age
+            elif head.release >= head.posed and head.onset - head.release <= 3.5 * _HYDRA_DART_BEAT:
+                due = head.onset + _HYDRA_DART_BEAT
+            else:
+                continue
+            due += max(0.0, distance - _HYDRA_DART_BARREL - _HYDRA_DART_CONTACT) / head.kind.speed
+            if 0.0 < due - now <= _HYDRA_DART_LEAD:
+                return _bearing(row, facing) + math.pi
+        return None
 
     def _hydra_wave_fire(self, head, enemy, origin, axis, position, launch):
         """One fire cue of a side Wavemaker: a Roar after its drawn pose, else a Roar or a bite."""
@@ -5293,12 +5328,17 @@ class HeuristicPolicy:
 
     def _hydra_dart_dash(self, obs, position, facing, goals, hazards, check_reflex):
         """Dash across the nearest dart just before it arrives: it turns too slowly to follow."""
-        if not self._hydra_darts or not self._protective_dash_ready or self._previous_button == DASH:
+        if not self._protective_dash_ready or self._previous_button == DASH:
             return None
-        dart = min(self._hydra_darts, key=lambda row: math.dist((row.x, row.y), position) / row.kind.speed)
-        if math.dist((dart.x, dart.y), position) > _HYDRA_DART_DASH * dart.kind.speed:
-            return None
-        across = aim_sector(dart.heading + math.pi / 2)
+        dart = min(self._hydra_darts, default=None,
+                   key=lambda row: math.dist((row.x, row.y), position) / row.kind.speed)
+        if dart is not None and math.dist((dart.x, dart.y), position) <= _HYDRA_DART_DASH * dart.kind.speed:
+            heading = dart.heading
+        else:
+            heading = self._hydra_next_dart(goals, facing)
+            if heading is None:
+                return None
+        across = aim_sector(heading + math.pi / 2)
         aim = aim_sector(_bearing(goals[0], facing)) if goals else aim_sector(facing)
         # Keep to the side the target is on, to lose less time on it.
         # A dash slanting back past the dart is the fallback beside magma.
