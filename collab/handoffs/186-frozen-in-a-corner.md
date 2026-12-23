@@ -1,6 +1,6 @@
 # 186: the hero freezes when every open heading has "failed"
-Status: OPEN
-Owner: unassigned
+Status: IN REVIEW (branch fix/186-freeze)
+Owner: Claude (lead)
 
 ## Goal
 The agent never stands still for seconds under fire because headings that once failed stay ruled out.
@@ -26,3 +26,23 @@ The agent never stands still for seconds under fire because headings that once f
 - Live: no idle run over 4 s with HP lost, in the next 80 rooms.
 
 ## Report
+
+### Cause, corrected
+The three headings did not fail where he froze. They failed at (8445, 7880), while a cast held him, and he was then carried about 270 units to (8685, 7760). `act` already drops a ranged failure 105 units from where it happened, but `_note_stall` recorded the place only in Tisiphone's room or on unknown terrain (094). Elsewhere a failure lasted as long as the dodge cue, and two Spreaders firing in turn never let that end. The 12 s recovery (`_observe_stuck`) could not help: a drawn threat pauses its clock and a hit restarts it.
+
+### Change (`agent/policy/heuristic.py`, `_note_stall` and `act`)
+1. Every ranged failure records its place, so the 105-unit rule holds in all rooms.
+2. A ranged failure on mapped floor also expires after 3 s (`_RANGED_STALL_SECONDS`, a judgement, not a fit), for a hero who really is held in one place. Failures on unknown terrain keep to distance only.
+
+A reopened heading passes the same wall, lava and shot checks as any other. Proposal 2 above (a hit withdraws the hold) was not needed. Proposal 3 (the Spreader's lanes miss at about 560 units) is still open.
+
+### Replay, main against the branch (every combat decision of live100 to live102, open loop)
+- That stretch: main moves on 0 of 438 decisions, the branch on 42. He walks on the first decision at the new spot; the longest stand is 3.1 s, and only because the recorded hero does not obey and each try counts as failed again.
+- 427 of 85,948 decisions change (0.5%): 219 from idle to a walk, 185 to another action, 10 involving a dash, 9 from a walk to idle, 4 in aim only. Most in B_Combat22 (71 of 987, live100), B_Combat09 (68 of 821, live102) and B_Combat21 (42 of 934, live102).
+- Of the 402 changed decisions that walk, none starts dry and enters lava within 54 units on the room map (map mirroring not handled in this check).
+- Walks held over 1 s without progress: 9 on both.
+
+### Tests
+`tests/test_ranged_stall_memory.py`: 9 pass; on main's policy 7 fail.
+
+Not played live. Live check: no idle run over 4 s with HP lost in the next 80 rooms.

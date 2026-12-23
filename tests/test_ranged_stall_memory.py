@@ -1,0 +1,77 @@
+"""A heading that failed during a ranged dodge gets another try (handoff 186).
+
+In live102 (B_Combat09) the hero stood 47 s between two Spreaders: the only
+open headings had failed 270 units away, while a cast held him."""
+import pytest
+
+from agent.env.actions import IDLE
+from agent.policy import heuristic
+from agent.policy.heuristic import HeuristicPolicy
+
+SECONDS = 0.1  # one decision: two bridge frames
+
+
+def _scene(room):
+    return {
+        "room": {"name": room, "combat": True, "depth": 17},
+        "hero": {"x": 100.0, "y": 200.0, "angle": 0, "hp": 40, "castAmmo": 0},
+        "enemies": [{"id": 1, "name": "LightRangedElite", "x": 500.0, "y": 200.0, "angle": 180}],
+    }
+
+
+def _step(policy, obs, tick):
+    """A Witch who keeps firing, so the dodge cue never changes."""
+    obs["enemies"][0]["firedAgo"] = (tick % 8) / 10
+    return policy.act({**obs, "elapsed_frames": 2, "hero": dict(obs["hero"]),
+                       "enemies": [dict(enemy) for enemy in obs["enemies"]]})
+
+
+def _locked(room):
+    """Hold the hero in place until he gives up on every heading."""
+    obs, policy = _scene(room), HeuristicPolicy()
+    for tick in range(20):
+        action = _step(policy, obs, tick)
+        if len(policy._failed_moves) >= 7 and tuple(action[:2]) == (0, IDLE):
+            return obs, policy, tick + 1
+    raise AssertionError("he never gave up: the scene no longer tests anything")
+
+
+@pytest.mark.parametrize("room", ["A_Boss03", "A_Combat01", "B_Combat09", "C_Combat01"])
+def test_failed_headings_are_open_again_once_the_hero_has_left_the_spot(room):
+    obs, policy, tick = _locked(room)
+    obs["hero"]["y"] += 110  # over one terrain guard step (105)
+    obs["enemies"][0]["y"] += 110
+    _step(policy, obs, tick)
+    assert not policy._failed_moves
+
+
+def test_failed_headings_stay_closed_near_the_spot_at_first():
+    obs, policy, tick = _locked("B_Combat09")
+    before = set(policy._failed_moves)
+    obs["hero"]["y"] += 60
+    _step(policy, obs, tick)
+    assert before <= policy._failed_moves
+
+
+@pytest.mark.parametrize("room", ["A_Boss03", "B_Combat09", "C_Combat01"])
+def test_a_hero_pinned_under_steady_fire_tries_again(room):
+    obs, policy, tick = _locked(room)
+    still = longest = walks = 0
+    for later in range(tick, tick + 200):
+        moved = _step(policy, obs, later)[0] > 0
+        still = 0 if moved else still + 1
+        longest, walks = max(longest, still), walks + moved
+    assert longest * SECONDS <= heuristic._RANGED_STALL_SECONDS
+    # He tries each heading about once a wait. He does not lean on the wall.
+    assert walks < 100
+
+
+def test_a_failure_on_unknown_terrain_does_not_open_with_time():
+    """Those have a retry of their own (handoff 094)."""
+    obs, policy, tick = _locked("B_Combat09")
+    move = next(iter(policy._ranged_stall_origins))
+    policy._unknown_terrain_failures.add(move)
+    policy._ranged_stall_times[move] = policy._game_now - 60
+    obs["hero"]["y"] += 10  # moved, so this decision adds no failure
+    _step(policy, obs, tick)
+    assert move in policy._ranged_stall_origins
