@@ -860,6 +860,7 @@ class _HydraHead:
     walks: int = 0  # decisions spent walking in during this attack
     stalls: int = 0
     gap: float = math.inf  # distance at the last of them
+    seen: tuple[float, tuple[float, float]] | None = None  # when and where at the last decision
 
 
 @dataclass
@@ -4997,8 +4998,7 @@ class HeuristicPolicy:
                 if now - head.posed > 0.3 or head.release >= head.posed:  # a new attack
                     head.walks = head.stalls = 0
                     head.gap = math.inf
-                    head.kind = (_HYDRA_FAN if (enemy.get("hpFrac") or 1) <= _HYDRA_FAN_HEALTH
-                                 and any(goal[3] is enemy for goal in _hydra_goals(targets)) else _HYDRA_AIMED)
+                    head.kind = self._hydra_pose_kind(enemy, pose, targets)
                 head.posed, head.pose_age = now, pose.get("ago") or 0.0
                 head.pose_late = bool(pose.get("late"))
             elif pose.get("name") == _HYDRA_LUNGE_POSE:
@@ -5015,23 +5015,16 @@ class HeuristicPolicy:
                 if name.startswith("HydraHeadImmortal"):
                     self._hydra_main_fire(head, enemy, row[0], axis, launch, firing)
                 elif name.startswith("HydraHeadWavemaker"):
-                    if launch - head.onset > _HYDRA_CHAIN:
-                        # It alternates the Roar with a bite whose snap follows
-                        # 0.8 s later (18 Roars and 16 bites in the log).
-                        head.roared = not head.roared
-                        if head.roared:
-                            self._hydra_roars.append((origin, axis, launch, enemy.get("id")))
-                    else:
-                        head.roared = False  # a snap: the Roar is next
-                        self._hydra_roars = [shot for shot in self._hydra_roars
-                                             if shot[3] != enemy.get("id") or now - shot[2] > 1.5]
+                    self._hydra_wave_fire(head, enemy, origin, axis, position, launch)
                 head.onset = launch
-            elif fired < head.fired and name.startswith("HydraHeadWavemaker"):
-                # Too late to dodge, but it still counts: a missed bite would
-                # turn the next Roar into a bite.
-                head.roared = launch - head.onset > _HYDRA_CHAIN and not head.roared
+            elif fired < head.fired and not name.startswith("HydraHeadImmortal"):
+                # Too late to dodge, but what follows it must not open a new attack.
+                if name.startswith("HydraHeadWavemaker"):
+                    # A missed bite would turn the next Roar into a bite.
+                    head.roared = launch - head.onset > _HYDRA_CHAIN and not head.roared
                 head.onset = launch
             head.fired = fired
+            head.seen = now, origin
             if now - head.slam <= _HYDRA_SLAM_WINDOW:
                 blast = _RangedZone(head.landed or origin, _HYDRA_SLAM_CLEARANCE, y_scale=_HYDRA_SLAM_Y_SCALE)
                 threats.append(blast)
@@ -5051,19 +5044,23 @@ class HeuristicPolicy:
         return [zone for zone in threats if math.dist(position, zone.origin) <= reach + zone.margin
                 or zone.normals], dash
 
+    def _hydra_pose_kind(self, enemy, pose, targets):
+        """The attack that a head's drawn pose announces."""
+        health = enemy.get("hpFrac") or 1
+        goal = any(row[3] is enemy for row in _hydra_goals(targets))
+        fan = goal and health <= _HYDRA_FAN_HEALTH
+        return _HYDRA_FAN if fan else _HYDRA_AIMED
+
     def _hydra_main_fire(self, head, enemy, distance, axis, launch, firing):
         """Sort one fire cue of the main head into dart, slam or slam landing."""
         if launch - head.posed <= 0.3 and head.release < head.posed:
             head.release, firing = max(launch, head.posed), True
-            if not head.pose_late:  # else its length is unknown: keep the kind its health suggests
+            # A pose seen late has no known length: keep the kind its health suggests.
+            if head.kind in (_HYDRA_FAN, _HYDRA_AIMED) and not head.pose_late:
                 length = head.pose_age + launch - head.posed
                 head.kind = _HYDRA_FAN if length < (_HYDRA_FAN.charge + _HYDRA_AIMED.charge) / 2 else _HYDRA_AIMED
-        if firing:
-            if distance > _HYDRA_DART_BARREL + _HYDRA_DART_CONTACT:
-                x, y = unit_position(enemy)
-                flown = _HYDRA_DART_BARREL + head.kind.speed * (self._game_now - launch)
-                self._hydra_darts.append(_HydraDart(x + flown * math.cos(axis), y - flown * math.sin(axis),
-                                                    axis, launch, head.kind))
+        if firing and head.kind in (_HYDRA_FAN, _HYDRA_AIMED):
+            self._hydra_launch(head, enemy, distance, axis, launch)
             return
         if launch - head.lunged <= 0.3:
             return  # the lunge itself
@@ -5074,6 +5071,27 @@ class HeuristicPolicy:
             head.landed = unit_position(enemy)  # it pulls back at once; the blast stays
         else:
             head.slam, head.landed = launch, None
+
+    def _hydra_launch(self, head, enemy, distance, axis, launch):
+        """Follow a dart from its fire cue, unless the hero stands inside its start."""
+        if distance > _HYDRA_DART_BARREL + _HYDRA_DART_CONTACT:
+            x, y = unit_position(enemy)
+            flown = _HYDRA_DART_BARREL + head.kind.speed * (self._game_now - launch)
+            self._hydra_darts.append(_HydraDart(x + flown * math.cos(axis), y - flown * math.sin(axis),
+                                                axis, launch, head.kind))
+
+    def _hydra_wave_fire(self, head, enemy, origin, axis, position, launch):
+        """Sort one fire cue of a side Wavemaker into Roar, bite or snap."""
+        if launch - head.onset > _HYDRA_CHAIN:
+            # It alternates the Roar with a bite whose snap follows
+            # 0.8 s later (18 Roars and 16 bites in the log).
+            head.roared = not head.roared
+            if head.roared:
+                self._hydra_roars.append((origin, axis, launch, enemy.get("id")))
+        else:
+            head.roared = False  # a snap: the Roar is next
+            self._hydra_roars = [shot for shot in self._hydra_roars
+                                 if shot[3] != enemy.get("id") or self._game_now - shot[2] > 1.5]
 
     def _fly_hydra_darts(self, position):
         step, flying = 0.025, []
@@ -5107,7 +5125,7 @@ class HeuristicPolicy:
         he gets no closer, so that he swings and dashes as usual."""
         row = next((row for row in goals if (row[3].get("name") or "").startswith("HydraHeadImmortal")), None)
         head = self._hydra_heads.get(row[3].get("id")) if row is not None else None
-        if head is None or row[0] > _HYDRA_HUG_RANGE:
+        if head is None or row[0] > _HYDRA_HUG_RANGE or head.kind not in (_HYDRA_FAN, _HYDRA_AIMED):
             return None
         if self._burn_origin is not None and _point_segment_distance(
                 self._burn_origin, position, unit_position(row[3])) < _UNMAPPED_LAVA_ESCAPE:

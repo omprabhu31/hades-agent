@@ -55,15 +55,16 @@ def test_a_hit_beside_the_shielded_main_head_still_dashes_away():
     assert button == DASH and move in (6, 7, 8)  # away from the head to the north
 
 
-def step(policy, hero, head, *others, hp=100):
-    """One decision two frames after the last; `head` and `others` are enemy rows."""
-    obs = fight() | {"hero": {"x": hero[0], "y": hero[1], "angle": 90, "hp": hp}, "elapsed_frames": 2}
+def step(policy, hero, head, *others, hp=100, frames=2):
+    """One decision, two frames after the last by default; `head` and `others` are enemy rows."""
+    obs = fight() | {"hero": {"x": hero[0], "y": hero[1], "angle": 90, "hp": hp}, "elapsed_frames": frames}
     obs["enemies"] = [{"los": True, "boss": True, "hpFrac": 0.9, "angle": 270} | head, *others]
     return tuple(map(int, policy.act(obs)))
 
 
 MAIN = {"id": 1, "name": "HydraHeadImmortal", "x": 0, "y": -140}
 POSE = "EnemyHydraRangedPreAttack"
+FAR = MAIN | {"y": -2000}
 
 
 def test_leaves_the_slam_blast_on_its_fire_cue():
