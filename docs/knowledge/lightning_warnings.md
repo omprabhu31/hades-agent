@@ -196,6 +196,8 @@ A circle centred just beyond the gate can still reach 300 units across or 150 do
 
 The 1.3 overshoot (390 units) fits the inset only across and on the diagonals. Since round 3 (Codex review of fc52acb, lead decision) every dash choice ranks headings, while circles are drawn: first those whose landings all clear every drawn zone, then among them those whose whole landing range (0.75, 1.0 and 1.3) stays inside the inset, then the one whose overshoot lands farthest from the drawn circles, since a withheld circle belongs to a volley whose other circles may be drawn. A vertical dash is kept only when no heading inside the inset clears the drawn circles. That happens when the hero stands near a circle's centre: every horizontal or diagonal landing at 0.75 of the dash is then still in the strike ellipse, so the dash stays vertical and its overshoot can still reach an unseen circle centred 450 to 540 units away. A certain strike from the drawn circle is judged worse than a possible one from an unseen circle.
 
+Since handoffs 166 and 171 the gate and the landing limits follow the picture the bridge sends (`cue_box`, `landing_box`); 910 by 450 and 610 by 300 hold where it is missing.
+
 A circle partly cut by the screen edge still passes if its centre is inside the gate.
 
 **What passes.** Only `kind`, `x`, `y` and `age`, for the three Fury kinds. No radius is exported. The heuristic uses the published 300 by 150 strike ellipse plus 30 units of clearance, as it already does for beam data.
