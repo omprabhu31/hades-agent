@@ -472,7 +472,15 @@ function Sections.hero(obs, info, run)
   h.targeted = not hero.IsDead and AB.HeroTargeted(hero)
   if GetEquippedWeapon ~= nil then h.weapon = GetEquippedWeapon() end
   local traits = {}
-  for _, t in ipairs(hero.Traits or {}) do
+  -- RemoveTraitData leaves a hole in this table (RemoveValue sets it to nil),
+  -- and ipairs would stop there: one boon left on the tray after a swap.
+  local keys = {}
+  for key in pairs(hero.Traits or {}) do
+    if type(key) == "number" then keys[#keys + 1] = key end
+  end
+  table.sort(keys)
+  for _, key in ipairs(keys) do
+    local t = hero.Traits[key]
     if not t.Hidden then  -- hidden traits never appear on the tray
       traits[#traits + 1] = { name = t.Name, rarity = t.Rarity, slot = t.Slot, god = t.God }
     end

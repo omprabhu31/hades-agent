@@ -857,6 +857,22 @@ def test_hud_hidden_drops_hud_fields_and_hidden_traits(lua):
     assert [t["name"] for t in h["traits"]] == ["SwordBaseUpgrade"]
 
 
+def test_a_removed_boon_does_not_cut_the_tray_short(lua):
+    """The game's RemoveValue leaves a hole; the new boon goes to the end."""
+    lua.execute("""ShowingCombatUI = true
+      local traits = CurrentRun.Hero.Traits
+      for i, name in pairs({ [2] = "AresWeaponTrait", [3] = "AthenaRushTrait", [4] = "ZeusRangedTrait" }) do
+        traits[i] = { Name = name, Slot = "S" .. i }
+      end
+      traits[2] = nil
+      traits[7] = { Name = "DionysusWeaponTrait", Slot = "S2" }
+      traits.Count = 5""")
+    run_one_tick(lua)
+    h = [m for m in messages(lua) if m.kind == "obs"][-1].data["obs"]["hero"]
+    assert [t["name"] for t in h["traits"]] == ["SwordBaseUpgrade", "AthenaRushTrait", "ZeusRangedTrait",
+                                                "DionysusWeaponTrait"]
+
+
 def test_hidden_room_reward_masks_door(lua):
     lua.execute("""locs[70] = { X = 1, Y = 1 }
       function HasHeroTraitValue(k) return k == "HiddenRoomReward" end
