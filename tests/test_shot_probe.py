@@ -2180,6 +2180,18 @@ def test_a_second_wave_without_its_first_or_without_a_path_is_not_scored():
     assert "_first" not in wave
 
 
+def test_a_first_wave_in_another_room_is_not_the_first_of_the_pair():
+    first, second = _wave(WAVES[1], 10.0, room="B_Combat01"), _wave(WAVES[2], 11.4, room="B_Combat02")
+    report.link_chained([first, second])
+    assert "_first" not in second
+    first, second = _wave(WAVES[1], 10.0), _wave(WAVES[2], 11.4)  # the same map again
+    visits = [{"start": 0.0, "end": 10.7, "index": 1}, {"start": 10.7, "end": 20.0, "index": 2}]
+    report.link_chained([first, second], visits)
+    assert "_first" not in second
+    report.link_chained([first, second], [{"start": 0.0, "end": 20.0, "index": 1}])
+    assert second["_first"] is first
+
+
 def test_a_wave_speeds_up_after_its_delay_and_ends_at_its_range():
     spec, path = WEAPONS[WAVES[0]], [(0.0, 800.0, 0.0), (20.0, 800.0, 0.0)]
     wave = _wave(WAVES[0], 10.0, y=0.0)

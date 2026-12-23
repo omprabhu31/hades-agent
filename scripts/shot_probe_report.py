@@ -513,11 +513,16 @@ def aim_angle(spec, launch, path, times=None):
     return angle
 
 
-def link_chained(launches):
-    """Give each second wave the first wave of its owner."""
+def link_chained(launches, visits=()):
+    """Give each second wave the first wave of its owner in the same room visit.
+    The game uses the ids of the owners again in later rooms."""
     firsts = {spec["chained"]: name for name, spec in WEAPONS.items() if spec.get("chained")}
-    last = {}
+    room, last = None, {}
     for launch in sorted(launches, key=lambda row: _num(row.get("t")) or 0.0):
+        visit = visit_at(visits, _num(launch.get("t")))
+        here = launch.get("room"), visit["index"] if visit else None
+        if here != room:
+            room, last = here, {}
         owner = join_key(launch.get("owner"))
         if launch.get("weapon") in firsts and None not in (
                 _num(launch.get("t")), _num(launch.get("x")), _num(launch.get("y"))):
@@ -1333,7 +1338,7 @@ def analyse_session(session, pool):
     (pairs, unmatched_launches, unmatched_deaths, unmatched_pellets, joined,
      ambiguous, ambiguous_launches, missing_by_launch) = match_pairs(
         data["launches"], data["deaths"])
-    link_chained(data["launches"])
+    link_chained(data["launches"], visits)
     pool["wave_hits"].extend(score_wave_hits(
         session["hits"].values(), data["launches"], path, times))
     cutoff = {"launches": set(), "deaths": set()}

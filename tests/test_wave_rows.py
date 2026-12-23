@@ -120,6 +120,13 @@ def test_no_row_when_he_was_not_seen_at_the_time_of_the_aim(grid):
     assert not game.view.shots
 
 
+def test_one_first_wave_serves_one_second_wave(grid):
+    game = waves(wave(weapon=FIRST), wave(10.6, weapon=SECOND, seq=2, volley=8),
+                 wave(11.2, weapon=SECOND, seq=3, volley=9))
+    game.until(11.3)
+    assert [shot.volley for shot in game.view.shots if shot.weapon == SECOND] == [8]
+
+
 # The six gates
 
 def test_gate_1_only_inside_the_smaller_box(grid):
@@ -200,7 +207,7 @@ def deflection(**fields):
 
 
 @pytest.mark.parametrize("fields,left", [
-    ({}, [102]), ({"attackerId": 999}, [102, 100]), ({"attackerId": None}, []), ({"triggeredById": 507739}, []),
+    ({"volley": 7}, []), ({"volley": 70}, []), ({}, [102]), ({"attackerId": 999}, [102, 100]), ({"attackerId": None}, []), ({"triggeredById": 507739}, []),
     ({"triggeredById": None}, []),
 ])
 def test_a_deflection_takes_the_shots_near_him_and_the_shooters(grid, fields, left):
@@ -220,6 +227,34 @@ def test_a_deflection_takes_every_shot_if_he_was_not_seen(grid):
     game.until(10.1)
     game.hero["x"] = None
     game.until(10.5)
+    assert not game.view.shots
+
+
+def test_a_deflection_without_a_time_takes_every_shot(grid):
+    game = Game(launch(x=-1000), launch(x=1000, angle=180.0, seq=2, volley=9, owner=102))
+    game.until(10.3)
+    game.extra = {"reflects": [deflection(t=None)]}
+    game.step()
+    assert not game.view.shots
+
+
+def test_a_deflection_is_measured_at_its_own_time(grid):
+    """The row comes 0.1 s late. The shot was 390 from him then, and he has dashed away."""
+    game = Game(launch(x=-600, owner=101))  # at 10.3 it is 374 from (0, 0)
+    game.until(10.3)
+    game.hero["x"] = 300
+    game.step()
+    game.step()
+    game.extra = {"reflects": [deflection(t=10.3, attackerId=999)]}
+    game.step()
+    assert not game.view.shots
+
+
+def test_a_shot_that_was_near_him_at_its_time_goes_although_it_has_flown_on(grid):
+    game = Game(launch(x=160, owner=101))  # 386 from him at 10.3, 471 at 10.45
+    game.until(10.4)
+    game.extra = {"reflects": [deflection(t=10.3, attackerId=999)]}
+    game.step()
     assert not game.view.shots
 
 
@@ -306,6 +341,49 @@ def test_one_wave_seen_twice_is_one_lane(floor):
     assert len(policy._wave_lanes) == 1 and policy._wave_commitment[2] == heading
 
 
+def test_one_wave_stays_one_lane_far_from_its_release(floor):
+    """The facing at the release was 9 degrees off, which is 140 after 900."""
+    unit = enemy(x=-900, angle=0)
+    release(unit, age=0.3)
+    policy, flown = HeuristicPolicy(infer_stalls=False), []
+    for k in range(10):
+        t = 0.3 + 0.1 * k
+        way = 85 + WAVES[WAVE].travelled(t)
+        at = [25 * round(v / 25) for v in (-900 + way * math.cos(math.radians(9)), -way * math.sin(math.radians(9)))]
+        unit["firedAgo"] = t
+        play(scene(row(*at, 10, round(0.1 * k, 2)), enemies=[unit]), policy=policy)
+        assert policy._wave_shots and not any(type(lane) is not _DrawnWaveLane for lane in policy._wave_lanes)
+        flown.append(way)
+    assert flown[-1] > 900
+
+
+@pytest.mark.parametrize("y,angle", [(200, 0), (0, 40)])
+def test_a_wave_of_another_shooter_or_way_is_not_taken_for_it(floor, y, angle):
+    """At the same time and as far on: only the shooter or the direction differs."""
+    unit = enemy(x=-700, angle=0)
+    release(unit, age=0.3)
+    _, policy = play(scene(row(-550, y, angle), enemies=[unit]))
+    assert any(type(lane) is not _DrawnWaveLane and lane.owner == 1 for lane in policy._wave_lanes)
+
+
+def test_the_speed_from_a_seen_release_is_kept(floor):
+    unit = enemy(x=-700)
+    release(unit, age=0.3)
+    _, policy = play(scene(row(-550, 0, 0), enemies=[unit]))
+    lane, = policy._wave_lanes
+    assert lane.measured and lane.error == 30 and lane.speed == pytest.approx(150 + 1050 * 0.22)
+    unit["firedAgo"] = 0.4
+    play(scene(row(-525, 0, 0, 0.1), enemies=[unit]), policy=policy)
+    assert policy._wave_lanes[0].speed == pytest.approx(150 + 1050 * 0.32)
+
+
+def test_a_row_of_another_age_is_another_wave(floor):
+    _, policy = play(scene(), scene(row(-700, 0, 0, 0.0)))
+    first, = policy._wave_lanes
+    play(scene(row(-600, 0, 0, 0.3)), policy=policy)
+    assert policy._wave_lanes[0].owner != first.owner
+
+
 def test_two_waves_are_two_lanes(floor):
     unit = enemy(x=-700)
     release(unit, age=0.3)
@@ -317,11 +395,16 @@ def test_two_waves_are_two_lanes(floor):
 def test_a_wave_is_followed_from_row_to_row(floor):
     _, policy = play(scene(), scene(row(-700, 0, 0)))
     first, = policy._wave_lanes
-    assert first.speed == 1200
+    assert first.speed == 985 and not first.measured
     play(scene(row(-625, 0, 0, 0.1)), policy=policy)
     lane, = policy._wave_lanes
     assert (lane.owner, lane.launch) == (first.owner, first.launch)
-    assert lane.speed == pytest.approx(75 / 0.1 + 1050 * 0.05, rel=0.01)
+    assert lane.speed == pytest.approx(75 / 0.1 + 1050 * 0.05) and not lane.measured
+    assert lane.forward_reach + lane.margin == pytest.approx(1300 - 75 + 77.5)  # what is left of its range
+    play(scene(row(-525, 0, 0, 0.2)), policy=policy)
+    lane, = policy._wave_lanes  # over all three rows, not the last two
+    assert lane.speed == pytest.approx(175 / 0.2 + 1050 * 0.1)
+    assert lane.measured and lane.error == pytest.approx(25 / 0.2)
     play(scene(row(-700, 0, 0)), policy=policy)  # another one, from further back
     lane, = policy._wave_lanes
     assert lane.owner != first.owner
@@ -353,8 +436,9 @@ def test_a_lane_too_wide_to_leave_is_tried_at_its_plain_width(floor):
 SIDES = [band(-1000, -100, 20), band(100, 1000, 21)]
 
 
-def corridor(x, before=-75):
-    return scene(), scene(row(x + before, 0, 0)), scene(row(x, 0, 0, 0.1))
+def corridor(x, step=75):
+    """A wave comes to x in three rows, 0.1 s apart: enough to know its speed."""
+    return [scene(), *(scene(row(x - step * (2 - k), 0, 0, 0.1 * k)) for k in range(3))]
 
 
 def test_he_dashes_through_when_both_sides_are_shut(floor):
@@ -379,6 +463,73 @@ def test_no_dash_through_onto_lava_or_a_pit(floor, kind):
     ahead = {"id": 22, "vertices": [(-1500, -1000), (-150, -1000), (-150, 1000), (-1500, 1000)]}
     floor(**{kind: [*SIDES, ahead]})
     assert play(*corridor(-250))[0][1] != DASH
+
+
+def test_no_dash_through_beside_lava_he_would_land_at(floor):
+    """The way is dry, but not as wide as he is where he lands."""
+    beside = {"id": 22, "vertices": [(-450, 10), (-200, 10), (-200, 90), (-450, 90)]}
+    floor(pits=SIDES, lava=[beside])
+    *before, last = corridor(-250)
+    _, policy = play(*before)
+    chosen, sidestep = [], policy._wave_sidestep
+    policy._wave_sidestep = lambda *args: chosen.append(sidestep(*args)) or chosen[-1]
+    assert play(last, policy=policy)[0][1] != DASH
+    assert chosen and not any(chosen)  # refused here already, not by a later guard
+
+
+def drawn(x, speed, error=0.0, direction=0):
+    angle = math.radians(direction)
+    return _DrawnWaveLane((x, 0), 120.0, ((math.sin(angle), math.cos(angle)),), speed=speed, measured=True, error=error)
+
+
+def test_only_a_dash_towards_the_wave_goes_through_it():
+    lane = drawn(-60, 1600)
+    assert lane.dash_passes((0, 0), (-1, 0), 300)
+    assert not any(lane.dash_passes((0, 0), way, 300) for way in ((1, 0), (0, 1), (0, -1)))
+
+
+def test_a_dash_through_ends_within_the_cover_whatever_the_error():
+    """v * 0.23 + 300 * 0.2 / 0.21 less 65 + 48 + 50 is how far the wave may be."""
+    reach = 800 * 0.23 + 300 * 0.2 / 0.21 - 163
+    assert drawn(-reach + 1, 800).dash_passes((0, 0), (-1, 0), 300)
+    assert not drawn(-reach - 1, 800).dash_passes((0, 0), (-1, 0), 300)
+    assert not drawn(-reach + 1, 800, error=10).dash_passes((0, 0), (-1, 0), 300)
+
+
+def test_the_front_is_timed_to_his_body():
+    lane = drawn(-700, 800)
+    distance = 700 - 65 - 12.5 - 48
+    t = lane.time_to_front((0, 0))
+    assert 800 * t + 525 * t * t == pytest.approx(distance)
+    assert lane.latest_front((0, 0)) == pytest.approx(t + 60.5 / (800 + 1050 * t))
+
+
+def test_a_walk_that_is_a_little_late_is_better_than_none(floor):
+    """The dash is spent, and the wave comes just before he is clear of the lane."""
+    def run(x):
+        policy = play(scene())[1]
+        policy._wave_lanes = [drawn(x, 1000)]
+        type(policy)._protective_dash_ready = property(lambda self: False)
+        return policy._wave_sidestep(scene(), (0, 0), (0, IDLE, 0), [], [])
+
+    ready = HeuristicPolicy._protective_dash_ready
+    try:
+        # Out after 0.054 + 125 / 540 = 0.285 s.
+        in_time, late, too_late = (next(x for x in range(-900, 0) if drawn(x, 1000).time_to_front((0, 0)) < t)
+                                   for t in (0.29, 0.27, 0.22))
+        assert run(in_time)[1] == IDLE and sideways(run(in_time)[0], 0) > 0.7
+        assert run(late)[1] == IDLE and sideways(run(late)[0], 0) > 0.7
+        assert run(too_late) is None
+    finally:
+        HeuristicPolicy._protective_dash_ready = ready
+
+
+def test_a_walk_is_not_charged_a_whole_decision(floor):
+    """0.285 s to walk out, 0.33 with a whole decision: no dash for a front in 0.3."""
+    policy = play(scene())[1]
+    x = next(x for x in range(-900, 0) if drawn(x, 1000).time_to_front((0, 0)) < 0.3)
+    policy._wave_lanes = [drawn(x, 1000)]
+    assert policy._wave_sidestep(scene(), (0, 0), (0, IDLE, 0), [], [])[1] == IDLE
 
 
 def test_no_dash_through_a_wave_only_known_from_its_release(floor):
@@ -411,7 +562,7 @@ def test_he_is_not_hit_closed_loop(floor):
                 centre = [start[k] + (85 + model.travelled(tick / 60)) * (dx, dy)[k] for k in (0, 1)]
                 if tick % 6 == 0:
                     rows = [row(25 * round(centre[0] / 25), 25 * round(centre[1] / 25),
-                                10 * round((degrees + 3) / 10) % 360)] if tick >= 12 else []
+                                10 * round((degrees + 3) / 10) % 360, round(tick / 60 - 0.2, 2))] if tick >= 12 else []
                     move, button = play(scene(*rows, hero=tuple(hero)), policy=policy)[0][:2]
                     if safe <= 0:
                         step = combat_direction(move - 1) if move else (0, 0)

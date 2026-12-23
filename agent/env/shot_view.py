@@ -145,7 +145,7 @@ class Ending:
     arrived: float
     unknown: bool = False  # a deflection of nobody knows what
     matched: bool = False  # it named a volley that was flying
-    hero: tuple[float, float] | None = None  # where he was at that time
+    hero: tuple[float, float] | None = None  # where he was at that time, if both are known
 
 
 @dataclass(eq=False)
@@ -258,11 +258,12 @@ class ShotView:
             for row in _event_rows(probe, kind):
                 if self._concerns_us(kind, row):
                     time = _number(row.get("t"))
+                    place = None if time is None else self._hero_at(time)
                     time = now if time is None else time
                     key = _event_key(kind, row)
                     if key not in self._endings:
                         self._endings[key] = Ending(row, time, now, kind == "reflects" and not self._ours(row.get("name")),
-                                                    hero=self._hero_at(time))
+                                                    hero=place)
         for (kind, _), ending in self._endings.items():
             if kind == "reflects":
                 self._drop(self._deflected(ending), "deflect")
@@ -386,12 +387,13 @@ class ShotView:
         """A deflection names no pellet, so its whole volley goes. If its name
         is unknown and no such volley is flying, every shot could be the one.
 
-        A row of the hero names the shooter at most: see DEFLECT_REACH."""
+        A row of the hero names the shooter at most: see DEFLECT_REACH. One
+        with a volley was never seen, so nothing is known of what it means."""
         row, volley = ending.row, _number(ending.row.get("volley"))
         flying = [shot for shot in self.shots if ending.time >= shot.launched - _SLACK]
-        if row.get("name") == HERO_NAME and volley is None:
+        if row.get("name") == HERO_NAME:
             shooter = _number(row.get("attackerId"))
-            if ending.hero is None or shooter is None or row.get("triggeredById") != HERO_ID:
+            if volley is not None or ending.hero is None or shooter is None or row.get("triggeredById") != HERO_ID:
                 return flying
             return [shot for shot in flying
                     if shot.owner == shooter or math.dist(shot.at(ending.time), ending.hero) <= DEFLECT_REACH]

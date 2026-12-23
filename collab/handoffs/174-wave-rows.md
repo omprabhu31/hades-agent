@@ -1,5 +1,5 @@
 # 174: The Wave-Makers' waves as rows and in the dodge, switched off
-Status: DONE, awaiting review. The waves stay off until the held-out check passes.
+Status: DONE, both reviews' findings answered (last section). The waves stay off until the held-out check passes.
 Owner: Claude (sub-agent)
 Branch: `feat/174-wave-rows`
 
@@ -36,8 +36,8 @@ live096 and live097 are the same as with the code of `origin/main` (28fe528).
 
 **Deflections** (bolts too, so this part is live at once). A `_PlayerUnit` row now
 drops the shots within 400 of the hero at that time and all of the shooter it
-names. It drops every shot if his position or the shooter is unknown, or if
-something other than him triggered it.
+names. It drops every shot if his position, the time or the shooter is unknown, if
+the row carries a volley, or if something other than him triggered it.
 - live097: 14 deflected deaths of Witch and Spreader shots. All 14 had been dropped
   by their death (11 by the deflection, 3 at a wall), and no row came after one.
   They were up to 279 from him by the model. 9 more were elite Witch bolts, which
@@ -46,19 +46,23 @@ something other than him triggered it.
   death, and the same 42 of 53 hits warned.
 
 **Dodge.** A drawn wave becomes a lane for the existing `_wave_sidestep`.
-- Its speed comes from two rows. The first row alone counts as 1,200 a second.
+- Its speed comes from the release if that was seen, else from its first row to now.
+  A first row alone counts as 985 a second, the median in live096.
+- A walk out is charged its real delay of 0.054 s, not a whole decision.
+- If nothing else works, a walk that comes up to 60.5 units of flight late is tried.
 - If the wave's release was also seen, the drawn lane replaces that lane and takes
   over its key, so one wave is one lane and a sidestep under way goes on.
 - The lane is 120 to each side plus the rounding of the direction. No logged hit
   was further than 107 to the side.
 - That rounding can make a far lane too wide to leave. If so, the dodge is tried
   again at the plain 120. Without this, 33 of the 91 wave hits had a dodge ordered
-  before them, with it 45.
+  before them, with it 45 (at 71e35a5).
 - A wave whose tail leaves him within 0.05 s no longer counts. In the first replay
   such a wave blocked the dodge of the next one.
 
-**Dash through.** Only if no walk and no sideways dash works, the speed is measured
-and the tail passes him within 0.2 s of the dash. The terrain, lava, hazard and
+**Dash through.** Only if no walk in time and no sideways dash works, the speed is
+known from a seen release or from rows 0.2 s apart, and the tail passes him within
+0.2 s of the dash even if the speed is off by its error. The terrain, lava, hazard and
 landing checks are the ones of the sideways dash. He then holds swings and casts
 for 0.24 s, with the hold of 152.
 
@@ -115,7 +119,8 @@ Units are world units, from a colour mask. The hit box reaches from -60 to +60.
 ## Replay of the wave rooms, on against off
 
 Open loop: the recorded game does not react, and each policy keeps its own memory.
-This shows what changes, not how many hits it saves.
+This shows what changes, not how many hits it saves. This table and the 20 sampled
+decisions are of 71e35a5. The last section has the numbers after the reviews.
 
 | Visit | Decisions | With a wave row | Changed | Dashes off, on | Swings off, on |
 | --- | ---: | ---: | ---: | --- | --- |
@@ -149,22 +154,22 @@ This shows what changes, not how many hits it saves.
 
 ## Checks
 
-- `tests/test_wave_rows.py`: 66 tests. Both states of the switch, the model against
+- `tests/test_wave_rows.py`: 83 tests. Both states of the switch, the model against
   the report script, the aim, each gate, deflections, the dodge, and a closed loop
   with waves from 24 directions.
-- 25 planted faults on copies, all caught. The leap's turn rate was missed at first
-  and got a test.
-- Full suite in 4 parts: 2,779 passed, 23 skipped. Pyflakes clean on `scripts agent`.
+- 48 planted faults on copies, 47 caught, with the clean copy passing. The one left,
+  wave tracks kept across a room change, has no effect: a wave in a new room starts
+  at age 0 and can't carry on an old track.
+- Full suite in 4 parts: 2,797 passed, 23 skipped. Pyflakes clean on `scripts agent`.
 - `python -m scripts.shot_rows_replay --waves LOG` scores the rows with waves on.
 
 ## Open
 
 1. The held-out check: 17 more scored launches, and the live check itself.
-2. 49% more dashes in these rooms. Part of it is the guess of 1,200 a second for the
-   first row, which can turn a walk into a dash.
-3. With two waves on their way he looks for a step out of both. If there is none he
-   does not dodge the nearer one. That is how the old code works, and I left it. He can also cross the front of a wave
-   to get out on the far side (f85996).
+2. 41% more dashes in these rooms (155 against 110). In the model, 24 of the 68
+   wave dashes were not needed.
+3. With two waves on their way he looks for a step out of both, and he can cross the
+   front of a wave to get out on the far side. Both reviews found little to gain.
 4. The five early deaths.
 5. The dash-through has only three passes of its own behind it. It should be
    watched in the first live session with waves on.
@@ -173,3 +178,70 @@ This shows what changes, not how many hits it saves.
 
 None with the brief. One point for the lead: the deflection change is not behind
 the switch, since it also corrects the rows of the two weapons that are on.
+
+## After the reviews
+
+Tuned on live096, checked on live097. "Before" is 71e35a5.
+
+| | Off | Before | After |
+| --- | ---: | ---: | ---: |
+| live096: wave hits with a dodge 0.1 to 0.6 s before, of 73 | 15 | 36 | 42 |
+| live097: the same, of 18 | 1 | 9 | 10 |
+| live096: dashes / swings | 62 / 169 | 103 / 169 | 96 / 167 |
+| live097: dashes / swings | 48 / 135 | 61 / 134 | 59 / 133 |
+
+**Modelled outcome** of every changed decision: the ordered action is held for 1 s
+and the calculated waves move against it. A walk starts after 0.05 s, a dash
+protects from 0.03 to 0.25 s. Terrain is left out.
+
+| | Changed | Better | Worse | Clear both ways | Hit both ways |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| live096 before | 399 | 66 | 23 | 250 | 60 |
+| live096 after | 397 | 76 | 14 | 244 | 63 |
+| live097 before | 59 | 16 | 1 | 25 | 17 |
+| live097 after | 61 | 21 | 0 | 25 | 15 |
+
+If a walk starts at once, it is 80 better and 26 worse before (the reviewer had 76
+and 20), and 101 and 17 after.
+
+**Speed error** (units a second, ours less the model's):
+
+| | n | Median | p10 | p90 | Largest |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First row, live096, before | 100 | +215 | -108 | +746 | +957 |
+| First row, live096, after | 99 | +2 | -346 | +531 | +742 |
+| First row, live097, before | 23 | +683 | -26 | +989 | +1,017 |
+| First row, live097, after | 23 | +468 | -241 | +774 | +802 |
+| Measured, live096, before | 766 | +10 | -98 | +133 | +372 |
+| Measured, live096, after | 734 | +1 | -10 | +27 | +135 |
+| Measured, live097, before | 106 | +19 | -87 | +147 | +209 |
+| Measured, live097, after | 92 | +6 | -18 | +40 | +103 |
+
+The findings, each checked first:
+1. **First-row speed**: right that 1,200 is too fast. But it is not what causes the
+   dashes, as review 2 said. I also built an estimate from the way back to the edge
+   of the box (p90 error +343) and a walk until the second row. Together
+   they saved 2 of 155 dashes and changed no dodge count, so both are out again. The constant
+   is still a poor guess for a single wave, and no dash through relies on it.
+2. **Measured speed**: confirmed. Now over all rows since the first, timed by the
+   row's own age. The policy's clock runs 1.0 to 1.3 times slow against it. A seen
+   release gives the speed within 30. The dash through takes off 25 / time, which is
+   the rounding of both places, or 30. 4 dash-throughs instead of 5.
+3. **Tests**: both faults are caught now. A dash that lands beside lava was refused
+   later on anyway, by the lava guard.
+4. **Links across rooms**: a real fault, but no score changes. All 49 and 16 pairs
+   and both full reports are the same.
+5. **Deflection without a time or with a volley**: fixed. live097 has neither.
+6. **Giving up too early**: confirmed. Drawn lane, no dodge, hit if he stands: 104
+   decisions before, 61 after. The lateness allowed is the reserve in the front
+   estimate (48 + 12.5) over the wave's speed there. A flat 0.1 s did the same.
+7. **Needless dashes**: confirmed, 38 of 77 before and 24 of 68 after. The cause was
+   the whole decision of delay charged to every walk. In live096 a walk starts
+   after 0.046 s (median) and 0.054 s (90th percentile of 390). Letting a late walk
+   replace the dash as well saves 12 more dashes, but makes 3 more decisions worse.
+8. **One wave as two lanes**: by my count 8 decisions before and 2 after. The
+   drawn line must now pass the shooter, instead of the wave lying on the pose's
+   line. No lane had the key of another wave, before or after.
+9. **Tests**: all are caught but the one without effect (Checks).
+
+With the waves off, all 4,745 decisions are still the same as on main.
