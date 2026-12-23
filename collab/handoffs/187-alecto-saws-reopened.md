@@ -1,6 +1,6 @@
 # 187: Alecto's thrown saws, reopened with real saw ends
-Status: OPEN
-Owner: unassigned
+Status: IN REVIEW
+Owner: Claude (lead)
 
 ## Goal
 Fewer hits from Alecto's thrown saws (`HarpyWhipShot`, `HarpyWhipShotRage`), her costliest attack: 133 of 211 HP and 271 of 358 HP in live102's two fights.
@@ -35,3 +35,60 @@ Put the new flight into 154's `SawCloud` (branch `fix/154-alecto-saws`), which s
 - Full suite and pyflakes clean; two reviews.
 
 ## Report
+
+### Change
+154's branch is merged into current main, with:
+1. **Flight** (`alecto_saws.py`): only the four outer walls turn a saw, when its body (90 by 45, times 1.25) reaches them. It leaves 85% of the way from straight back to the wall's normal and homes again after 0.25 s. 154's own noise settings are kept.
+2. **On screen or not** (154's first open fault): her pose, release and facing count only inside `CueView`'s box, which knows where the camera stops at an arena edge. 154 used a fixed box round the hero.
+3. **Missed releases** (second open fault): a throw whose pose has ended without a release read is covered by the old orbit at once, not after 0.35 s.
+
+The steering is 154's, unchanged. Scripts: `runtime/analysis/187` (git-ignored).
+
+### How good the flight is
+- **Before the first wall it is close to exact.** Live096 to live102, 46 launches: well inside the hit area (inner half) 40 of 48 modelled contacts are real hits, just outside it (1.0 to 1.15) 17 of 86. The hit area is right.
+- **After a wall it is not.** Between the first and second wall contact, on 154's older fights from live075 on, recall is about 0.3 to 0.4 and precision about 0.35. Of 12 rules for leaving a wall (straight back, mirror, normal, towards the hero, mixtures) tested there, blends towards the normal did best on both sets of fights, none well.
+- **Real saws are steadier than the cloud assumes:** the 37 logged ends are 229 units (median) from the model for lives of 9 to 12 s, against 458 for the cloud's own noise.
+
+### Forecast (visible throws only, hero's future extrapolated)
+A saw hit within 0.1 s of the lead time, on 154's 26 older fights from live075 on, which neither the flight nor the noise was fitted to. Interval: 95% over fights, against 154.
+
+| | 154 | 187 | Difference |
+| --- | ---: | ---: | ---: |
+| 0.3 s, AP | .212 | .244 | +.009 to +.058 |
+| 0.3 s, AUC | .883 | .898 | +.007 to +.026 |
+| 0.6 s, AP | .167 | .184 | -.009 to +.043 |
+| 0.6 s, AUC | .867 | .878 | +.001 to +.023 |
+
+So the criterion is met at 0.3 s, and at 0.6 s for AUC only. On the 9 oldest fights, which 154 was fitted to, 187 is no better (AUC slightly worse). Lower noise, tuned on other fights, did worse here and was dropped.
+
+### Closed loop
+154's simulator (real policy, recorded boss, simulated hero and saws), with saws that bounce as above. "Realistic" noise lies near the 37 logged ends; "noisier" and "noisiest" are wider. 26 fights, 2 seeds each, main (`79462fb`) against the branch, 95% over fights.
+
+| Simulated saws | Saw HP a fight | Change | Landed swings |
+| --- | ---: | ---: | ---: |
+| realistic | 111 to 90 | -21 [-37, -5] | +3.9 [2.8, 5.1] |
+| noisier | 120 to 85 | -35 [-55, -17] | +3.7 [2.5, 5.0] |
+| noisiest | 121 to 111 | -11 [-30, +8] | +3.6 [2.6, 4.5] |
+| mirror at walls | 118 to 98 | -21 [-35, -7] | +3.4 [2.5, 4.4] |
+| straight back at walls | 108 to 95 | -13 [-31, +3] | +3.2 [2.3, 4.2] |
+| every release missed | 111 to 121 | +10 [-5, +25] | +1.3 [0.4, 2.2] |
+
+- All HP lost moves with saw HP (realistic: -21 [-38, -4]). Lunge, bolt and lightning hits do not change clearly.
+- The gain is uneven: with realistic saws -49 [-82, -14] on the 8 fights from live084 on, but -8 [-22, +7] on the 18 before, where 154's steering was tuned.
+- On the first set, 154's own cloud gave -21 [-51, +18] (2 seeds, realistic).
+- **Shared by simulator and policy:** the flight, the walls and the hit area. She does not react to the simulated hero. No live saving is claimed.
+
+### Replay of live096 to live102
+- A_Boss02: 750 of 8,612 decisions change, swings 513 to 520. Megaera (6,562) and Tisiphone (17,492): none.
+- 41 of 47 real throws start a cloud; the others keep the orbit.
+- Time a decision in her room: median 0.4 to 0.6 ms (main 0.3 to 0.5), longest 30 ms.
+
+### Tests
+`tests/test_alecto_saws.py`: 40 pass, 6 of them new or changed for this. Full suite: 3,316 passed, 10 skipped, 1 xfailed; pyflakes clean.
+
+### Live check
+154's rules, from 18.4 saw HP a throw and 21.7 landed swings a minute:
+- after 5 Alecto fights: 16 HP a throw or less and 21 swings a minute or more; confirmed after 10;
+- revert at 22 HP a throw or more (at least 20 throws), below 18 swings a minute over 5 fights, or after two fights lost mainly to saws.
+
+Not played live.
