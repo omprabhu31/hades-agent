@@ -1,5 +1,5 @@
 # 186: the hero freezes when every open heading has "failed"
-Status: IN REVIEW (branch fix/186-freeze)
+Status: MERGED, live check open (branch fix/186-freeze)
 Owner: Claude (lead)
 
 ## Goal
@@ -38,7 +38,7 @@ A reopened heading passes the same wall, lava and shot checks as any other. Prop
 
 ### Replay, main against the branch (every combat decision of live100 to live102, open loop)
 - That stretch: main moves on 0 of 438 decisions, the branch on 42. He walks on the first decision at the new spot; the longest stand is 3.1 s, and only because the recorded hero does not obey and each try counts as failed again.
-- 427 of 85,948 decisions change (0.5%): 219 from idle to a walk, 185 to another action, 10 involving a dash, 9 from a walk to idle, 4 in aim only. Most in B_Combat22 (71 of 987, live100), B_Combat09 (68 of 821, live102) and B_Combat21 (42 of 934, live102).
+- 427 of 85,948 decisions change (0.5%): 215 from idle to a walk and 4 to a dash; 14 involve a dash in all. The 9 first listed here as "walk to idle" were none: 6 change aim only, 3 stop a cast or an attack while standing (corrected after review). The 105-unit rule alone gives 365 of the 427, the 3 s rule the rest. Most in B_Combat22 (71 of 987, live100), B_Combat09 (68 of 821, live102) and B_Combat21 (42 of 934, live102).
 - Lava, corrected after review: the first check could never report an entry (it tested a generator for truth), so its "none" meant nothing. Redone with mirrored maps and dash landings on the 322 changed decisions in Asphodel (165 on mirrored maps): of 301 walks, none enters lava within 54 units and one within 105; of 8 dashes, none lands in lava. As a control, 207 of the 2,472 possible 105-unit steps from the same places do enter lava, so the check can see it.
 - Walks held over 1 s without progress: 9 on both.
 
@@ -48,4 +48,6 @@ A reopened heading passes the same wall, lava and shot checks as any other. Prop
 ### Review
 Antigravity: approve with changes. Done: the lava check above, the failure's time is now cleared together with its place in all four sites, a concrete 3 s bound in the test, a test for the joint clearing.
 
-Not played live. Live check: no idle run over 4 s with HP lost in the next 80 rooms.
+Claude (fresh session): approve. Its own checks: none of the 427 changes enters lava, a wall within 54 units or a pit. In closed loop from the freeze (enemies follow the log) main idles on 151 of 151 decisions, the branch never stands longer than 1.1 s. 3 s is a sensible wait: 6 s breaks the live limit of 4 s, 1.5 s nearly doubles the pushing when boxed in. Accepted trade-off: in a dead end the map does not know, he pushes more (3% to 19% of decisions in a synthetic pocket); every sampled room of live100 to live102 was mapped.
+
+Not played live. Live check: no idle run over 4 s with HP lost in the next 80 rooms. Also report the time spent pushing without progress.
