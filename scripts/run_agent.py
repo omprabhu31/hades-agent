@@ -860,13 +860,15 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             macro.walk_with_detours(wx, wy, radius=150, timeout=10)
                             if left_map():
                                 break
-                        if not left_map():
-                            macro.walk_with_detours(ex["x"], ex["y"], radius=110, timeout=20)
+                        arrived = not left_map() and macro.walk_with_detours(ex["x"], ex["y"], radius=110, timeout=20)
                         # Doors between House rooms open by themselves 140 units away
                         # (AutoActivate), so the next room can load before the walk ends.
                         # The old door's place is beside the bed in the bedroom: the press
                         # there started a flashback, which shuts both exits (live096, live103).
-                        if left_map():
+                        # A walk that stalled may also have ended beside the bed, so a room
+                        # door is only pressed on arrival; the watchdog bounds the retries.
+                        if left_map() or (want == "room" and not arrived):
+                            time.sleep(0.2)
                             continue
                         if want == "run":
                             rec.cut_clip()  # the first chamber's clip starts at the House exit (review)
