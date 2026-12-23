@@ -32,7 +32,7 @@ One batch with the hand-written policy (normal speed, Heat 0, no God Mode), and 
 |---:|---:|---:|---|---|---:|
 | 68 | 64 | 4 | 4 of 4 (Megaera 1, Alecto 1, Tisiphone 2) | 2 of 2 | 30 (Elysium) |
 
-Two of the four deaths were in ordinary Asphodel rooms (B_Combat06, B_Combat22) and two in Elysium (C_Combat09, C_Combat10). It is one session, so it does not show that the agent has become better. The fixes that were waiting for a live test all need more visits before a verdict. The batch ended about 7 minutes early because the agent waited in the House for a HUD that never came back; a fix is in review (167).
+Two of the four deaths were in ordinary Asphodel rooms (B_Combat06, B_Combat22) and two in Elysium (C_Combat09, C_Combat10). It is one session, so it does not show that the agent has become better. The fixes that were waiting for a live test all need more visits before a verdict. The batch ended about 7 minutes early because the agent waited in the House for a HUD that never came back; that is fixed since (167), but not yet tried in the game.
 
 The session also logged enemy shots. The positions calculated for the shots of Tartarus's Witches (90 shots) and Asphodel's Spreaders (65 pellets) were typically about 8 world units from where the shots really ended, and in all 13 clip checks the shot was drawn close to the calculated place. The agent does not use them yet.
 
