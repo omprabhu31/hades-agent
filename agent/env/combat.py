@@ -11,6 +11,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Protocol
 
 import gymnasium as gym
@@ -19,9 +20,9 @@ import numpy as np
 from agent.bridge.game import BridgeMessage
 from agent.input import Action
 from agent.input.watchdog import CombatInputWatchdog, RUSH_FIRES
-from agent.macro.driver import MIN_PRESS_S, SETTLE_LATENCY, timed_pulse_reach
+from agent.macro.driver import MIN_PRESS_S, SETTLE_LATENCY, WALK_FASTEST, timed_pulse_reach
 
-from .actions import AIM_SECTORS, BUTTONS, IDLE, MOVEMENTS, decode_action
+from .actions import AIM_SECTORS, BUTTONS, DASH, IDLE, MOVEMENTS, decode_action
 from .camera_view import enemy_view
 from .lightning import picture, visible_lightning
 from .navigation import COMBAT_GUARD_STEP, Navigator
@@ -50,6 +51,23 @@ _ISLAND_WALK_GAME_SECONDS = 0.1
 
 def island_walk_seconds(speed: float | None) -> float:
     return max(MIN_PRESS_S, _ISLAND_WALK_GAME_SECONDS / max(1.0, speed or 1.0))  # None: left as it is
+
+
+# The held walk (handoff 194). In these rooms a timed island step may keep its
+# key down while he waits for the next frames, instead of standing still.
+HELD_WALK_ROOMS = frozenset({"B_MiniBoss02"})
+HELD_WALK_LONGEST = 0.3
+# From the pose the decision saw he went at most 88 units beyond the fastest
+# walk times the hold, until he rested: 1,300 recorded walks (live098 to
+# live104) on an observation at most HELD_WALK_AGE old, with no dash before.
+HELD_WALK_MARGIN = 100.0
+HELD_WALK_AGE = 0.1
+HELD_WALK_AFTER_DASH = 0.6  # a dash still carried him up to 212 units further
+
+
+def held_walk_reach(seconds: float) -> float:
+    """The floor that must be clear for a key held this long at normal speed."""
+    return WALK_FASTEST * seconds + HELD_WALK_MARGIN
 
 
 _FRAME_SECONDS = 0.05  # game time, mod/AgentBridge.lua's observation interval
@@ -499,6 +517,9 @@ class HadesCombatEnv(gym.Env):
         self._speed_set = False
         self._bank_release: tuple[float, BridgeMessage | None] | None = None
         self._bank_rest: _Snapshot | None = None
+        self._held_heading = 0  # the movement whose keys are still down after the last step
+        self._last_dash = -math.inf
+        self._held_walk_frame: int | None = None  # the frame a held walk began on, for its step
         # Per-episode visible history (previous actions, motion), task 009.
         self._encoder = HistoryEncoder()
         self._navigator = Navigator() if self.config.navigate else None
@@ -548,6 +569,46 @@ class HadesCombatEnv(gym.Env):
             # A bank pulse may follow. The hero has been coming to rest since
             # this release, so its settling wait need not start again.
             self._mark_bank_release()
+
+    def _held_walk_seconds(self, after: _Snapshot, move: int) -> float:
+        """How long this island step may keep its key down, or 0 for the timed press."""
+        if ((after.visible.get("room") or {}).get("name") not in HELD_WALK_ROOMS or self._navigator is None
+                or self.config.game_speed not in (None, 1.0)
+                or self._held_heading not in (0, move)  # the old heading would carry him sideways
+                or time.monotonic() - self._last_dash < HELD_WALK_AFTER_DASH
+                or not 0 <= time.time() - after.message.t <= HELD_WALK_AGE):
+            return 0.0
+        shortest = island_walk_seconds(self.config.game_speed)
+        clear = self._navigator.clear_ahead(after.visible, move, least=held_walk_reach(shortest),
+                                            most=held_walk_reach(HELD_WALK_LONGEST))
+        return (clear - HELD_WALK_MARGIN) / WALK_FASTEST if clear else 0.0
+
+    def _apply_held_walk(self, seconds: float, action: Action) -> None:
+        """Walk until the frames of this step have come, at most `seconds`.
+
+        The keys are always up before the policy decides: a slow decision, or
+        a timer that wakes late with a key down (agent.input.timing), would
+        carry him past the checked floor."""
+        started = time.monotonic()
+        try:
+            self.controller.apply(action)
+            pressed = time.monotonic()
+            first = self.bridge.latest_obs
+            self._held_walk_frame = None if first is None else first.frame
+            while (left := pressed + seconds - time.monotonic()) > 0 and self._held_walk_frame is not None:
+                message = self.bridge.latest_obs
+                if self._check_observations is not None:
+                    self._check_observations(message)
+                if (message is None or message.frame is None or message.frame < self._held_walk_frame
+                        or message.frame >= self._held_walk_frame + self.config.frames_per_step):
+                    break
+                wait(min(self.config.poll_interval, left), sleep=time.sleep)
+        finally:
+            self.controller.release_all()
+            self._mark_bank_release()
+        if self.input_watchdog is not None:
+            self.input_watchdog.log("held_walk", movement=action.movement, frame=self._held_walk_frame,
+                                    allowed=round(seconds, 3), held=round(time.monotonic() - started, 3))
 
     def _await_bank_pose(self, before: _Snapshot) -> _Snapshot | None:
         released, previous = self._bank_release
@@ -797,12 +858,15 @@ class HadesCombatEnv(gym.Env):
             decoded = (Action(movement=MOVEMENTS[int(applied[0])]) if bank_guard is not None
                        else decode_action(applied, self.window_size))
             pulse = None
+            self._held_walk_frame = None
             if applied[0]:
                 if bank_guard is not None:
                     pulse = self._apply_bank_pulse
                 elif (self.approach_pulse and self.navigation_paused and applied[1] == IDLE
                       and ((visible.get("room") or {}).get("name") or "").startswith("B_")):
                     pulse = self._apply_island_walk
+                    if (seconds := self._held_walk_seconds(after, int(applied[0]))) > 0:
+                        pulse = partial(self._apply_held_walk, seconds)
             if self.input_watchdog is not None:
                 self.input_watchdog.send(decoded, after.message, pulse=pulse,
                                          reason=getattr(self, "escape_reason", None))
@@ -811,6 +875,9 @@ class HadesCombatEnv(gym.Env):
                 pulse(decoded)
             else:
                 self.controller.apply(decoded)
+            self._held_heading = int(applied[0]) if pulse is None else 0
+            if applied[1] == DASH:
+                self._last_dash = time.monotonic()
             applied_action = [int(value) for value in applied]
             self._encoder.record_action(applied)
 
@@ -821,6 +888,8 @@ class HadesCombatEnv(gym.Env):
                 # shorten the interval while the game runs faster than us.
                 message = self.bridge.latest_obs
                 start_frame = after.frame if message is None or message.frame is None else message.frame
+                if self._held_walk_frame is not None:
+                    start_frame = self._held_walk_frame  # these frames came while he walked
                 target_frame = start_frame + self.config.frames_per_step
                 after = self._await_snapshot(
                     lambda snapshot: _outcome(before, snapshot) is not None or (
@@ -940,5 +1009,6 @@ class HadesCombatEnv(gym.Env):
 
     def close(self) -> None:
         self._snapshot = None
+        self._held_heading = 0
         self.controller.release_all()
         self._bank_release = self._bank_rest = None

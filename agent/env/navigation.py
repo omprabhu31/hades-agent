@@ -31,7 +31,7 @@ import numpy as np
 from agent.macro import planner, walkgraph
 
 from .actions import AIM_SECTORS, DASH, IDLE, SECTOR_ANGLE, aim_sector
-from .observations import hazard_class, nearest_units, visible_hud
+from .observations import hazard_class, nearest_units, unit_position, visible_hud
 
 STALL_UNITS = 8.0          # walking covers ~50 units per 0.1 s decision
 GOAL_DISTANCES = (400.0, 300.0, 200.0)
@@ -198,6 +198,21 @@ class LavaView:
         step, end = self.end(start, move, COMBAT_WALK_STEP), self.end(start, move, COMBAT_GUARD_STEP)
         return (self.terrain_clear(start, end) and self.walk_clear(start, step, end)
                 and planner.RoomGrid.zones_clear(start, end, zones, escape=True, tight=True))
+
+    def clear_ahead(self, start, move, zones=(), *, least, most, step=20.0):
+        """How far ahead the floor is mapped, dry and free of `zones`: from
+        `least` to `most` units, or 0 if not even `least` is."""
+        if self.grid is None or not self.grid.lava_ids or self.intervals(start, start):
+            return 0.0
+        clear, reach = 0.0, least
+        while reach <= most:
+            end = self.end(start, move, reach)
+            if (self.intervals(start, end) or not self.terrain_clear(start, end)
+                    or not self.walk_clear(start, self.end(start, move, COMBAT_WALK_STEP), end)
+                    or not planner.RoomGrid.zones_clear(start, end, zones, tight=True)):
+                break
+            clear, reach = reach, reach + step
+        return clear
 
     def dash_clear(self, start, move, distance):
         near, far = self.landing_span(start, move, distance)
@@ -1649,6 +1664,18 @@ class Navigator:
         out = action.copy()
         out[0], out[1] = applied, button
         return out
+
+    def clear_ahead(self, obs: dict, move: int, *, least: float, most: float) -> float:
+        """`LavaView.clear_ahead` from the hero, clear of drawn traps and fuses
+        too. 0 while magma falls: where it lands is not on the map."""
+        position = unit_position(obs.get("hero") or {})
+        if position is None or obs.get("magmaLandings"):
+            return 0.0
+        _, grid, (aligned, mirror) = self._lava_alignment.terrain_view(obs)
+        if not aligned:
+            return 0.0
+        zones = [*planner.combat_zones(obs)[0], *planner.fuse_zones(obs), *walkgraph.trap_zones(obs)]
+        return LavaView(obs, grid, mirror).clear_ahead(position, move, zones, least=least, most=most)
 
     def _gap_dash(self, edges: dict, position: tuple[float, float], sector: int, blocked, frame: int) -> int | None:
         """A sector within one of `sector` whose dash lands on known floor
