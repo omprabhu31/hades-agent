@@ -1,18 +1,18 @@
 # Status
 
-**2026-12-23 (10:24 UTC): stopped at the user's request; no game running, mod uninstalled, no agents working. Nothing starts until the user says so.** live102 (seed 108, 9b4ba61) was stopped at about 10:20 of its 95 min from 09:10; the user closed the game, so the fourth run was not given up; the log shows the idle hero dying in A_Combat13 and returning to the House, so the next session should start there (slot 2 itself not checked). Profile1 unchanged. live102 is analysed (see LOG): three finished runs, deaths in B_Combat07 (depth 18), B_Boss01 (24) and B_MiniBoss02 (20); 182 worked on its one visit to Eurydice (3 approaches).
+**2026-12-23 (18:40 UTC): live104 done; no game running, mod uninstalled, Profile1 unchanged, no agents working.** 59 of 62 rooms cleared, Furies 4 of 4, no Hydra fight, two deaths in B_MiniBoss02. live103 ended after 5 minutes in the bedroom; cause found and fixed (189, merged). Details: LOG.
 
-184 (the Hydra's side heads and drawn roar pose) is merged after two clear rechecks of f818c8b; not played yet. It needs the mod reinstalled (`live_start.sh` does that) and a live session, which needs the user's approval. Live check and revert limits per part: `collab/handoffs/184-hydra-heads.md`; look first whether the coloured heads' poses appear in `obs`. 
+Live checks still open, with the count so far. A new live session needs the user's approval.
 
-186 (freeze when every open heading has failed: 166 HP and a death in live102) is merged after two reviews; not played yet.
+| Handoff | So far (live104) | Decide at |
+| --- | --- | --- |
+| 184 Hydra's side heads | no fight | 3 fights; look first whether the coloured heads' poses appear in `obs` |
+| 185 Tisiphone's unseen rings | 11 rings, 5.2 HP a ring, none unseen | 30 rings: pass at 3 HP or less, revert above 5 |
+| 186 freeze | none in 62 rooms; one unexplained 4.1 s spell (12 HP, A_Boss03) | 80 rooms, no idle run over 4 s with HP lost |
+| 187 Alecto's saws | 1 fight, 6 throws, 15.8 HP a throw | 10 fights: pass at 20 or less and 26 swings a minute; revert at 26 HP |
+| 188 the Spreader | 12 hits from 166 volleys (0.072), 5 rooms; Asphodel rooms 83 s against 61 | 600 volleys, 10 rooms: pass at 0.06; revert above 0.12, or if rooms stay over 15% longer |
 
-185 (Tisiphone's unseen rings: 346 HP over seven sessions) is merged after two reviews; not played yet. Live check: at most 3 HP a ring over the next 30 rings, revert above 5.
-
-187 (Alecto's thrown saws followed as a cloud) is merged after two reviews; not played yet. Live check, judged at 10 Alecto fights: at most 20 saw HP a throw and at least 26 landed swings a minute; revert at 26 HP a throw or below 23 swings (baseline 24.0 and about 28.5).
-
-188 (the Spreader's pellets dodged by when they arrive, instead of standing still between their lanes) is merged after two reviews; not played yet. Live check over 600 volleys and 10 room visits: pass at 0.06 hits a volley or less (base 0.09 without the freeze); revert above 0.12 at 300 volleys, or if Asphodel rooms take over 15% longer (base median 60 game seconds).
-
-**Next:** a live session (live103, seed 109) to check 184 to 188 together; it needs the user's approval.
+**Next, offline:** the exit stall in B_Combat08 (pinned against a magma pool with both boats lit, which cost a run); then B_MiniBoss02, the room with the most deaths. **Next live session:** live105, seed 110.
 
 **2026-12-23 (09:10 UTC): live102 started; live101 before it was the best session so far (3 of 3 Hydras, depth 36).** 183, analysis of the Hydra's damage: done, see LOG.
 
