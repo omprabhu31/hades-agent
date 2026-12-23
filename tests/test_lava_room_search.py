@@ -75,13 +75,13 @@ def test_the_only_certified_way_leaves_the_padded_box(bank, enemy):
 
 def widen_options(monkeypatch, grid, obs, enemy, *, replan, island=True):
     seen = []
-    original = planner.RoomGrid.combat_search
+    original = grid.combat_search
 
-    def recorded(self, *args, **options):
+    def recorded(*args, **options):
         seen.append(options.get("widen"))
-        return original(self, *args, **options)
+        return original(*args, **options)
 
-    monkeypatch.setattr(planner.RoomGrid, "combat_search", recorded)
+    monkeypatch.setattr(grid, "combat_search", recorded)
     CombatApproach().move(obs, PACING, enemy, MELEE, False, infer_stalls=False, island=island, replan=replan)
     assert len(seen) == 1
     return seen[0]
@@ -106,7 +106,7 @@ def test_a_boss_is_never_followed_round_the_room(bank, monkeypatch):
 def test_an_escalation_without_a_way_ends_within_its_allowance(bank, monkeypatch, limit):
     """The wider search spends the escalation's own slices and then stops for good."""
     obs, grid = bank
-    monkeypatch.setattr(planner.RoomGrid, "_bank_dash_links", lambda self, cell: ())
+    monkeypatch.setattr(grid, "_bank_dash_links", lambda cell: ())
     monkeypatch.setattr(navigation, "MAX_ISLAND_ESCALATION_SLICES", limit)
     approach = CombatApproach()
     pending = 0

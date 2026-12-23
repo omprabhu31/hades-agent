@@ -35,7 +35,7 @@ Closed loop on the room map from recorded poses (a model: enemies stand still an
 - Replay of 57 Asphodel visits of live096 to live099: 8 of 32,338 decisions change, all in two live097 B_Combat05 visits (frames 90,182 to 90,192 and 104,932 to 104,966). In each he had stalled and the search goes on where the old one gave up. No button changes. Decision time p99 is 13.0 ms (old 13.8).
 - Cost when no way exists (dash links removed): 3 to 5 more slices and mostly 12 to 65 ms more in total, at most about 150 ms.
 - Tests: `tests/test_lava_room_search.py` (12). Ten planted faults, all caught; the clean copy passes. `test_lava_rooms_and_bosses_do_not_widen` in `tests/test_combat_room_search.py` stated the old rule, so it now checks the new one.
-- Full suite in four parts: 3,134 passed, 23 skipped, 1 failed: that old test. After its update the part holding it passes in full. Only test files changed after the full run. `pyflakes scripts agent` and `git diff --check` are clean.
+- Full suite in four parts: 3,137 passed, 23 skipped. Parts 1 and 3 ran before the last test-only edits, which touch no file in them; parts 0 and 2 ran after. `pyflakes scripts agent` and `git diff --check` are clean.
 
 ## Live check
 - In a `B_` room, no stretch over 60 s with a target alive, no damage either way and `no_route` on most decisions.
