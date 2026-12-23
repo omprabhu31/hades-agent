@@ -2218,3 +2218,113 @@ def test_wave_hits_are_scored_at_the_front_edge(tmp_path):
     assert flight == pytest.approx(t - 10) and contact == pytest.approx((0.0, 0.0), abs=2.0)
     assert late[2] is None  # no wave was in flight
     assert "hits 2, with a wave in flight 1" in result["text"]
+
+
+CONE, RADIAL, CROSS = (f"SpreadShotMiniboss{name}" for name in ("Cone", "Radial", "Cross"))
+STILL = [(0.0, 3000.0, 0.0), (30.0, 3000.0, 0.0)]
+
+
+def _circle(weapon, t, seq=1):
+    return {"seq": seq, "t": t, "weapon": weapon, "projectile": "SpreadShotWeapon", "volley": seq,
+            "owner": 7, "x": 100.0, "y": 200.0, "angle": 30.0, "heroX": 3000.0, "heroY": 0.0,
+            "room": "A_Combat01", "frenzy": False}
+
+
+def _circle_volley(weapon, angles, t, seq=1, flight=1.0, turn=0.0, stopped=None):
+    """A launch and its deaths by hand: each pellet leaves 0.075 s after the last.
+    From `stopped` seconds on, those still waiting die where the caster stands."""
+    deaths = []
+    for index, offset in enumerate(angles):
+        leaves = 0.075 * index
+        fired = stopped is None or leaves <= stopped
+        angle = math.radians(30.0 + offset + turn)
+        far = 450.0 * flight if fired else 0.0
+        deaths.append({
+            "seq": 100 * seq + index, "t": t + (leaves + flight if fired else stopped),
+            "weapon": weapon, "name": "SpreadShotWeapon", "volley": seq, "fireIndex": index, "owner": 7,
+            "x": 100.0 + far * math.cos(angle), "y": 200.0 - far * math.sin(angle),
+            "angle": 30.0 + offset + turn, "onHero": False, "room": "A_Combat01"})
+    return _circle(weapon, t, seq), deaths
+
+
+CIRCLE_ANGLES = {CONE: (40, 20, 0, -20, -40), RADIAL: tuple(range(180, -180, -20)), CROSS: (0, -90, 90, 180)}
+
+
+@pytest.mark.parametrize("weapon", CIRCLE_ANGLES)
+def test_circle_pellets_leave_one_at_a_time_in_their_own_directions(weapon):
+    spec, launch = WEAPONS[weapon], _circle(weapon, 10.0)
+    assert spec["pellets"] == len(CIRCLE_ANGLES[weapon])
+    for index, offset in enumerate(CIRCLE_ANGLES[weapon]):
+        # The scorer's guess at the fan order must not matter.
+        for order in report.FAN_ORDERS:
+            x, y, alive, _ = report.fly(spec, launch, index, 10.0 + 0.075 * index + 2.0, STILL, order=order)
+            angle = math.radians(30 + offset)
+            assert alive and (x, y) == pytest.approx((100 + 900 * math.cos(angle), 200 - 900 * math.sin(angle)))
+
+
+def test_a_circle_pellet_is_nowhere_before_it_leaves():
+    launch = _circle(RADIAL, 10.0)
+    assert [i for i, _ in report.fly_all_pellets(WEAPONS[RADIAL], launch, 10.16, STILL)] == [0, 1, 2]
+    assert len(report.fly_all_pellets(WEAPONS[RADIAL], launch, 11.3, STILL)) == 18
+
+
+def test_the_last_circle_pellet_ends_later_than_the_first():
+    spec, launch = WEAPONS[RADIAL], _circle(RADIAL, 10.0)
+    assert report.last_end(spec) == pytest.approx(1600 / 450 + 17 * 0.075)
+    assert report.last_end(WEAPONS["SpreadShotWeapon"]) == pytest.approx(1600 / 450)
+    visits = report.build_visits([(0.0, 0, 0, 0, None, "A"), (14.5, 0, 0, 0, None, "A")])
+    assert not report.shot_should_have_ended(spec, launch, visits, 14.5)[0]
+    assert report.shot_should_have_ended(spec, launch, visits, 14.9)[0]
+    assert report.fly(spec, launch, 0, 13.7, STILL)[2] is False
+    assert report.fly(spec, launch, 17, 13.7, STILL)[2] is True
+
+
+def test_a_later_pellet_can_be_the_first_on_screen():
+    """The search goes on while pellets still wait, even if every one that left is gone."""
+    spec = dict(WEAPONS[CONE], interval=4.0)  # longer than the 3.6 s a pellet flies
+    launch = dict(_circle(CONE, 10.0), x=0.0, y=0.0, angle=0.0)
+    hero = [(0.0, 0.0, 1100.0), (30.0, 0.0, 1100.0)]  # below: only the last pellet, at -40 degrees, comes near
+    entry, index = report.predicted_entry(spec, launch, hero, "symmetric")
+    first_seen = (1100.0 - report.CAMERA_HALF_HEIGHT) / (450.0 * math.sin(math.radians(40.0)))
+    assert index == 4
+    assert entry == pytest.approx(26.0 + first_seen, abs=0.06)
+
+
+def _circle_score(tmp_path, volleys):
+    launches = [launch for launch, _ in volleys]
+    deaths = [death for _, rows in volleys for death in rows]
+    (score,) = _score_log(tmp_path, launches, deaths, hero=(3000.0, 0.0), end=20.0)["scores"]
+    return score
+
+
+@pytest.mark.parametrize("weapon", (CONE, RADIAL))
+def test_a_circle_volley_that_is_cut_short_does_not_count_for_the_model(tmp_path, weapon):
+    angles = CIRCLE_ANGLES[weapon]
+    score = _circle_score(tmp_path, [
+        _circle_volley(weapon, angles, 8.0 + 0.1 * k, k + 1, stopped=0.17 if k < 5 else None) for k in range(20)])
+    waiting = 5 * (len(angles) - 3)
+    assert score["notFired"] == waiting
+    assert score["scored"] == 20 * len(angles) - waiting == score["longN"]
+    assert score["p90"] < 1.0 and score["launchGhost"] == 0.0 and score["verdict"] == report.LIMITS_MET
+
+
+def test_a_circle_pellet_that_left_early_is_an_error_not_a_cut_volley(tmp_path):
+    volleys = [_circle_volley(CONE, CIRCLE_ANGLES[CONE], 8.0 + 0.1 * k, k + 1) for k in range(20)]
+    for launch, deaths in volleys:  # all five together, so the last dies before the model lets it go
+        for death in deaths:
+            death["t"] = launch["t"] + 0.2
+            death["x"], death["y"] = _straight_xy(0.0, death["angle"], 0.2, 450.0)
+            death["x"] += 100.0
+            death["y"] += 200.0
+    score = _circle_score(tmp_path, volleys)
+    assert score["notFired"] == 0 and score["scored"] == 100
+    assert score["p90"] == pytest.approx(90.0, abs=1.0)
+
+
+def test_the_random_turn_of_the_cross_fails(tmp_path):
+    turns = [-18.0, -9.0, 9.0, 18.0]
+    score = _circle_score(tmp_path, [
+        _circle_volley(CROSS, CIRCLE_ANGLES[CROSS], 8.0 + 0.1 * k, k + 1, turn=turns[k % 4]) for k in range(20)])
+    assert score["verdict"] == "fail"
+    assert score["angleMedian"] == pytest.approx(13.5) and score["median"] > report.MAX_MEDIAN
+    assert "163 rules this weapon out (unmodelled spread)" in score["reasons"]

@@ -46,12 +46,6 @@ WEAPONS = {
         "range": 1600.0, "fuse": 5.0, "homing": False, "spread": 0.0,
         "offset_z": 50.0,
     },
-    "SpreadShotMinibossCross": {
-        "kind": "straight", "barrel": 0, "pellets": 4, "fan": 90.0,
-        "speed": 450.0, "accel": 0.0, "max_speed": 450.0,
-        "range": 1600.0, "fuse": 5.0, "homing": False, "spread": 40.0,
-        "auto_fail": True, "offset_z": 50.0,
-    },
     "RangedBurrowerWeapon": {
         "kind": "homing", "barrel": 85, "pellets": 1, "fan": 0.0,
         "speed": 550.0, "accel": 1000.0, "max_speed": 550.0,
@@ -97,9 +91,25 @@ WEAPONS["BloodlessWaveFistWeaponElite"] = _WAVE
 WEAPONS["BloodlessWaveFistWeaponElite2"] = {**_WAVE, "aim": 0.4, "chained": "BloodlessWaveFistWeaponElite"}
 CHAIN_AIM = 0.3      # DisableOwnerForDuration of the first wave: he aims again when it ends
 CHAIN_GAP = 1.5      # WaveFistRotateLock 1.0 s + PreAttackDuration 0.4 s, and slack
+NOT_FIRED_REACH = 5.0  # a pellet that never left its caster dies this near the launch
 TURN_RATE = 400.0    # CosmeticRotationSpeed of BaseSkeleton, Enemies.sjson:83
 WAVE_HALF_LENGTH, WAVE_HALF_WIDTH = 60.0, 80.0  # Thing.Points, turned with the wave
 HERO_POINTS = ((16.0, 24.0), (48.0, 8.0))       # _PlayerUnit, mirrored, as in handoff 168
+
+# The Witches' Circle (EnemyWeapons.sjson:1430-1467), handoff 175. The pellets of
+# a volley leave one at a time, "interval" apart, from where the caster stands.
+_CIRCLE = {
+    "kind": "straight", "barrel": 0, "speed": 450.0, "accel": 0.0, "max_speed": 450.0,
+    "range": 1600.0, "fuse": 5.0, "homing": False, "spread": 0.0, "offset_z": 50.0,
+    "interval": 0.075,
+}
+WEAPONS["SpreadShotMinibossCone"] = {**_CIRCLE, "pellets": 5, "fan": 20.0, "order": "left"}
+WEAPONS["SpreadShotMinibossRadial"] = {**_CIRCLE, "pellets": 18, "fan": 20.0, "order": "left"}
+WEAPONS["SpreadShotMinibossCross"] = {
+    **_CIRCLE, "pellets": 4, "fan": 90.0, "order": "engine",
+    # Spread 40 turns the whole cross by one random angle of up to 20 degrees either way.
+    "spread": 40.0, "auto_fail": True,
+}
 
 PART_C = (
     ("Witch", "LightRangedWeapon"),
@@ -111,6 +121,8 @@ PART_C = (
     ("Wave", "BloodlessWaveFistWeapon"),
     ("Elite wave 1", "BloodlessWaveFistWeaponElite"),
     ("Elite wave 2", "BloodlessWaveFistWeaponElite2"),
+    ("Circle cone", "SpreadShotMinibossCone"),
+    ("Circle radial", "SpreadShotMinibossRadial"),
 )
 MIN_DEATHS = 50
 MIN_NOT_ON_HERO = 20
@@ -456,12 +468,15 @@ def fan_offsets(pellets, fan, order):
                 offsets.append(step * fan)
             step += 1
         return offsets
+    if order == "left":  # ProjectileOffsetStart = "LEFT"
+        return [(pellets // 2 - i) * fan for i in range(pellets)]
     mid = (pellets - 1) / 2.0
     return [(i - mid) * fan for i in range(pellets)]
 
 
 def pellet_angles(spec, facing, fire_index, order="symmetric"):
-    offsets = fan_offsets(spec["pellets"], spec["fan"], order)
+    """`order` is for weapons whose own order is not known from the game files."""
+    offsets = fan_offsets(spec["pellets"], spec["fan"], spec.get("order", order))
     angles = [facing + offset for offset in offsets]
     index = _num(fire_index)
     if index is None:
@@ -575,6 +590,16 @@ def range_time(spec):
     return spec.get("delay", 0.0) + (math.sqrt(v * v + 2 * a * reach) - v) / a
 
 
+def pellet_delay(spec, fire_index):
+    """Seconds from the launch until this pellet leaves."""
+    return spec.get("interval", 0.0) * (_num(fire_index) or 0.0)
+
+
+def last_end(spec):
+    """Seconds from the launch to the natural end of its last pellet."""
+    return min(spec["fuse"], range_time(spec)) + pellet_delay(spec, spec["pellets"] - 1)
+
+
 def fly(spec, launch, fire_index, until_t, path, order="symmetric", full_barrel=False,
         adjust_scale=1.0, times=None, cap=True):
     """Dead-reckon one pellet. Returns (x, y, alive, angle).
@@ -601,6 +626,7 @@ def fly(spec, launch, fire_index, until_t, path, order="symmetric", full_barrel=
     angle = chosen[0][1]
     speed = spec["speed"]
     travelled = 0.0
+    t0 += pellet_delay(spec, chosen[0][0])
     t = t0 + spec.get("delay", 0.0)
     alive = True
     while t < until_t - 1e-9:
@@ -644,7 +670,10 @@ def fly_all_pellets(spec, launch, until_t, path, order="symmetric", times=None):
     if facing is None:
         return []
     out = []
+    launch_t = _num(launch.get("t"))
     for index, _angle in pellet_angles(spec, facing, None, order):
+        if launch_t is not None and until_t < launch_t + pellet_delay(spec, index):
+            continue  # not fired yet
         flown = fly(spec, launch, index, until_t, path, order=order, times=times)
         if flown is not None:
             out.append((index, flown))
@@ -913,8 +942,7 @@ def shot_should_have_ended(spec, launch, visits, session_end):
     if t0 is None:
         return False, "no launch time"
     fuse = spec["fuse"] if spec else KEEP_S
-    range_t = range_time(spec) if spec else fuse
-    end_t = min(fuse, range_t)
+    end_t = last_end(spec) if spec else fuse
     loaded_until = room_end(visits, t0)
     horizon = session_end if loaded_until is None else min(session_end, loaded_until)
     if horizon is None:
@@ -1120,7 +1148,8 @@ def predicted_entry(spec, launch, path, order, times=None):
         return None, None
     times = times if times is not None else path_times(path)
     t = t0
-    end = t0 + spec["fuse"]
+    end = t0 + spec["fuse"] + pellet_delay(spec, spec["pellets"] - 1)
+    all_fired = t0 + pellet_delay(spec, spec["pellets"] - 1)
     while t <= end:
         hero = hero_at(path, t, times)
         pellets = fly_all_pellets(spec, launch, t, path, order, times=times)
@@ -1129,7 +1158,7 @@ def predicted_entry(spec, launch, path, order, times=None):
         for index, flown in pellets:
             if in_inset(hero, (flown[0], flown[1])):
                 return t, index
-        if all(not item[1][2] for item in pellets) and t > t0:
+        if all(not item[1][2] for item in pellets) and t > all_fired:
             return None, None
         t += 0.05
     return None, None
@@ -1469,6 +1498,7 @@ def _score_errors(spec, pair_rows, order, adjust_scale=1.0):
     long_errors = []
     angle_errors = []
     skipped_endings = 0
+    not_fired = 0
     no_index = 0
     scored_deaths = []
     mid_paths = []
@@ -1495,6 +1525,15 @@ def _score_errors(spec, pair_rows, order, adjust_scale=1.0):
             path_times_cache[id(path)] = times
         fire_index = death.get("fireIndex")
         index = fire_index if spec["pellets"] > 1 else 0
+        flight = death_t - launch_t - pellet_delay(spec, index)
+        if flight < 0 and spec.get("interval"):
+            # The caster was stopped first (handoff 175). It dies where it
+            # waited, so it says nothing about the model. One that died
+            # elsewhere had left, so the model is wrong and it is scored.
+            home = math.hypot(dx - (_num(launch.get("x")) or 0.0), dy - (_num(launch.get("y")) or 0.0))
+            if home <= NOT_FIRED_REACH:
+                not_fired += 1
+                continue
         flown = fly(spec, launch, index, death_t, path, order=order,
                     adjust_scale=adjust_scale, times=times, cap=False)
         full = fly(spec, launch, index, death_t, path, order=order, full_barrel=True,
@@ -1508,7 +1547,6 @@ def _score_errors(spec, pair_rows, order, adjust_scale=1.0):
         along, cross = along_cross((flown[0], flown[1]), (dx, dy), flown[3])
         alongs.append(along)
         crosses.append(cross)
-        flight = death_t - launch_t
         if flight > 1e-9:
             along_rates.append(along / flight)
             cross_rates.append(cross / flight)
@@ -1529,7 +1567,7 @@ def _score_errors(spec, pair_rows, order, adjust_scale=1.0):
     return {
         "errors": errors, "full_errors": full_errors, "alongs": alongs, "crosses": crosses,
         "bins": bins, "long_errors": long_errors, "angle_errors": angle_errors,
-        "skipped_endings": skipped_endings, "no_index": no_index,
+        "skipped_endings": skipped_endings, "not_fired": not_fired, "no_index": no_index,
         "scored_deaths": scored_deaths, "mid_paths": mid_paths,
         "along_rates": along_rates, "cross_rates": cross_rates,
     }
@@ -1689,7 +1727,7 @@ def score_weapon_sessions(name, pair_rows, deaths, launch_rows, unmatched_deaths
     scored_pack = _score_errors(spec, pair_rows, order) if spec else {
         "errors": [], "full_errors": [], "alongs": [], "crosses": [],
         "bins": {label: [] for label, _lo, _hi in FLIGHT_BINS},
-        "long_errors": [], "angle_errors": [], "skipped_endings": 0, "no_index": 0,
+        "long_errors": [], "angle_errors": [], "skipped_endings": 0, "not_fired": 0, "no_index": 0,
         "scored_deaths": [], "mid_paths": [], "along_rates": [], "cross_rates": [],
     }
     errors = scored_pack["errors"]
@@ -1781,6 +1819,7 @@ def score_weapon_sessions(name, pair_rows, deaths, launch_rows, unmatched_deaths
         "unmatchedDeaths": len(unmatched_deaths),
         "unmatchedPellets": len(unmatched_pellets),
         "skippedEndings": scored_pack["skipped_endings"], "noIndex": scored_pack["no_index"],
+        "notFired": scored_pack["not_fired"],
         "fanOrder": order, "fanScores": fan_scores, "fanVerdicts": fan_verdicts,
         "fanPositions": fan_positions,
         "cutoffDeaths": sum(1 for death in deaths if id(death) in cutoff["deaths"]),
@@ -2014,7 +2053,7 @@ def format_report(paths, obs_rows, missing_probe, pool, scores, candidates, part
             bits = ", ".join(f"{kind} {count}" for kind, count in sorted(score["ghostKinds"].items()))
             lines.append(f"    missing pellets by expected end: {bits}")
         lines.append(
-            f"    skipped endings {score['skippedEndings']}, no FireIndex {score['noIndex']}, "
+            f"    skipped endings {score['skippedEndings']}, no FireIndex {score['noIndex']}, never fired {score['notFired']}, "
             f"held launches {score['heldLaunches']}, Frenzy launches {score['alteredLaunches']}")
         if score.get("alteredScore"):
             alt = score["alteredScore"]
