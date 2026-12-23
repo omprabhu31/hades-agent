@@ -957,11 +957,14 @@ class CombatApproach:
                     budget = ISLAND_ESCALATION_EXPANSIONS
                     options["split_crossing"] = True
                 widened = []
-                if not island:
+                # Bosses roam the arena and come to the hero: a room-wide
+                # detour after one is not worth it (handoff 106). In a lava
+                # room only an escalation takes one: he has stalled, and it
+                # has its own allowance. Sooner, it spent the ordinary slices
+                # of enemies that were about to come within reach (180).
+                options["widen"] = not enemy.get("boss") and (escalating or not grid.lava_ids)
+                if options["widen"]:
                     options["on_widen"] = lambda: widened.append(True)
-                    # Bosses roam the arena and come to the hero: a room-wide
-                    # detour after one is not worth it (handoff 106).
-                    options["widen"] = not enemy.get("boss")
                 search = grid.combat_search(start, goal, reach, zones, budget, **options)
                 pending = self._pending_plans[plan_key] = _PendingCombatSearch(
                     search_context, failure_key, search, reverse, widened=widened, zones=zones)
