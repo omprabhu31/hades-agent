@@ -18,9 +18,18 @@ GIFT_RETRYABLE = {"house_unavailable", "target_unreachable", "prompt_unavailable
 RACK_RETRYABLE = {"rack_unavailable", "rack_unreachable", "rack_prompt_unavailable", "menu_unavailable"}
 
 
-def ready_for_action(obs: dict) -> bool:
-    """A stable, playable House frame: HUD drawn, no overlay, no engine menu."""
-    return bool(obs.get("hud")) and not obs.get("screens") and obs.get("screen") in (None, "InGameUI")
+# Steps that may fail to bring the HUD back before the agent goes on without it.
+MAX_HUD_WAKES = 4
+
+
+def ready_for_action(obs: dict, hud_wakes: int = 0) -> bool:
+    """A stable, playable House frame: HUD drawn, no overlay, no engine menu.
+
+    `hud_wakes` counts the steps taken since the HUD was last drawn. A dialogue
+    can leave it hidden for good (live096: 240 s in the bedroom, which ended the
+    batch), so after `MAX_HUD_WAKES` the hidden HUD no longer holds the agent."""
+    hud = bool(obs.get("hud")) or hud_wakes >= MAX_HUD_WAKES
+    return hud and not obs.get("screens") and obs.get("screen") in (None, "InGameUI")
 
 
 class HouseVisits:

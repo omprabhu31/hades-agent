@@ -546,6 +546,43 @@ def test_house_dialogue_is_clicked_although_the_hero_counts_as_dead(rig, monkeyp
     assert clicks == [(1150, 850)]
 
 
+def test_a_hud_hidden_for_good_does_not_hold_the_hero_in_the_bedroom(rig, monkeypatch, tmp_path):
+    # live096: the HUD never came back after a bedroom dialogue; 240 s later the batch ended.
+    class Bridge(SpeedBridge):
+        @property
+        def latest_obs(self):
+            return SimpleNamespace(frame=int(run_agent.time.time() * 20), data={}, t=run_agent.time.time())
+
+        def policy_obs(self):
+            return {"room": {"name": "DeathAreaBedroom", "house": True, "combat": False}, "hero": {"dead": True},
+                    "house": {"map": "DeathAreaBedroom", "exits": [
+                        {"kind": "room", "to": "RoomPreRun", "x": 5977.6, "y": 4123.9}]},
+                    "screens": [], "screen": "InGameUI", "hud": False}
+
+    wakes, walks, presses = [], [], []
+    backend = rig.backend
+    backend.retarget = lambda wid: None
+    monkeypatch.setattr(run_agent, "Controller", lambda backend: rig.controller)
+    monkeypatch.setattr(run_agent, "QuartzBackend", lambda wid: backend)
+    monkeypatch.setattr(run_agent, "focus_game", lambda **kwargs: (1, backend.bounds))
+    monkeypatch.setattr(run_agent, "running_game_pids", lambda: [] if presses else [1])
+    monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_agent, "HadesCombatEnv", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_agent, "spend_darkness", lambda *args: [])
+    monkeypatch.setattr(run_agent, "_house_log", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
+        new_visit=lambda: None, pause_shop_budget=lambda _: None, wake_hud=wakes.append,
+        hero_xy=lambda: (6033.0, 5010.0), interact=lambda: presses.append(1),
+        walk_with_detours=lambda x, y, **kwargs: walks.append((x, y))))
+    rec = SimpleNamespace(dir=tmp_path, start_capture=lambda: None, poll=lambda: None, start_visit=lambda _: None,
+                          end_visit=lambda: None)
+    vars(rig.args).update(max_minutes=2, max_episodes=0, rooms=1, runs=1, seed=0)
+
+    assert run_agent._loop(rig.args, Bridge(), rec, None, None, None) == 0
+    assert wakes == ["down", "up", "down", "up"]
+    assert walks[-1] == (5977.6, 4123.9) and presses
+
+
 @pytest.mark.parametrize("interruption", ["brief", "resume", "stop", "exit", "revive-freeze"])
 def test_combat_observation_stall_in_frontmost_game(rig, monkeypatch, tmp_path, interruption):
     import numpy as np

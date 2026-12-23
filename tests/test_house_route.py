@@ -1,4 +1,4 @@
-from agent.macro.house_route import HouseVisits, gift_done, mirror_done, rack_done, ready_for_action
+from agent.macro.house_route import MAX_HUD_WAKES, HouseVisits, gift_done, mirror_done, rack_done, ready_for_action
 
 
 def test_ordinary_cycle_and_reentry_are_new_visits():
@@ -49,3 +49,11 @@ def test_ready_for_action():
     assert not ready_for_action({"hud": False, "screens": []})
     assert not ready_for_action({"hud": True, "screens": ["Dialog"]})
     assert not ready_for_action({"hud": True, "screens": [], "screen": "LoadScreen"})
+
+
+def test_a_hud_that_never_comes_back_stops_holding_the_agent():
+    hidden = {"hud": False, "screens": [], "screen": "InGameUI"}
+    assert not ready_for_action(hidden, MAX_HUD_WAKES - 1)
+    assert ready_for_action(hidden, MAX_HUD_WAKES)
+    assert not ready_for_action({**hidden, "screens": ["Dialog"]}, MAX_HUD_WAKES)
+    assert not ready_for_action({**hidden, "screen": "LoadScreen"}, MAX_HUD_WAKES)
