@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Run the shot filter (agent/env/shot_view.py) over recorded logs.
 
-    python -m scripts.shot_rows_replay [--geometry DIR] LOG [LOG...]
+    python -m scripts.shot_rows_replay [--geometry DIR] [--waves] LOG [LOG...]
 
 Prints the rows it would have given the policy, why shots were dropped, and
-how many recorded hits by the two weapons had a row at least 0.3 s before.
+how many recorded hits by those weapons had a row at least 0.3 s before.
 That is how much warning there was, not how many hits would be dodged: only a
 live session can show that.
+
+--waves adds the Wave-Makers' waves, which are off in play (handoff 174).
 
 Logs with `info.probe163` (live096 on) are replayed as they are. Older logs
 have no volleys, deaths or Frenzy flags, so launches are rebuilt from
@@ -26,12 +28,13 @@ from pathlib import Path
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agent.env.shot_view import WEAPONS, Shot, ShotView
+from agent.env.shot_view import BOLTS, WAVE, WAVES, Shot, ShotView
 from agent.macro import planner
 
 WARNING = 0.3
 HIT_SLACK = 0.12     # a hit and the shot's death, or two bridge snapshots
 HIT_DISTANCE = 80.0  # handoff 163's limit for a predicted shot explaining a hit
+WAVE_DISTANCE = 160.0  # the furthest contact in handoff 173 was 146 from the centre
 
 
 def _old_probe(info: dict, room: str | None, known: dict) -> dict | None:
@@ -41,7 +44,7 @@ def _old_probe(info: dict, room: str | None, known: dict) -> dict | None:
         return None
     launches = []
     for shot in info.get("shots") or ():
-        if shot.get("name") not in WEAPONS:
+        if shot.get("name") not in BOLTS:
             continue
         t, key = now - shot["age"], (shot["owner"], shot["name"], shot["x"], shot["y"], shot["angle"])
         # Ages are rounded, so the same launch has slightly different times.
@@ -57,13 +60,14 @@ def _old_probe(info: dict, room: str | None, known: dict) -> dict | None:
 
 
 class Replay:
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str, waves: bool = False) -> None:
         self.path = path
+        self.weapons = {**BOLTS, **WAVES} if waves else BOLTS
         self.count = Counter()
         self.drops = Counter()
         self.shots: list[Shot] = []  # every pellet seen lately, live or ended
         self.ended: dict[Shot, tuple[str, float | None]] = {}
-        self.view = ShotView(self._end)
+        self.view = ShotView(self._end, self.weapons)
         self.pending: list[dict] = []
         self.seen_hits: set = set()
         self.deaths: dict = {}
@@ -121,15 +125,15 @@ class Replay:
         for launch in probe.get("launches") or ():  # gate 5
             if launch["seq"] not in self.launches:
                 self.launches.add(launch["seq"])
-                self.count["launches: " + ("allowed weapon" if launch.get("weapon") in WEAPONS else "refused, other weapon")
-                           + (", refused for Frenzy" if launch.get("weapon") in WEAPONS and launch.get("frenzy") else "")
+                self.count["launches: " + ("allowed weapon" if launch.get("weapon") in self.weapons else "refused, other weapon")
+                           + (", refused for Frenzy" if launch.get("weapon") in self.weapons and launch.get("frenzy") else "")
                            ] += 1
         for death in probe.get("deaths") or ():
-            if death.get("onHero") and death.get("name") in WEAPONS:
+            if death.get("onHero") and death.get("name") in self.weapons:
                 self.deaths[death["seq"], death["t"]] = death
         for hit in info.get("heroDamage") or ():
             key = hit.get("id"), hit.get("t"), hit.get("weapon")
-            if hit.get("weapon") not in WEAPONS or key in self.seen_hits:
+            if hit.get("weapon") not in self.weapons or key in self.seen_hits:
                 continue
             self.seen_hits.add(key)
             hero = obs.get("hero") or {}
@@ -144,7 +148,7 @@ class Replay:
         self.recent.append((now, {(shot.weapon, shot.owner, shot.volley, shot.index)
                                   for shot in self.view.shots if shot.visible}))
         for death in probe.get("deaths") or ():
-            if death.get("weapon") in WEAPONS and death["seq"] not in self.ghosted:
+            if death.get("weapon") in self.weapons and death["seq"] not in self.ghosted:
                 self.ghosted.add(death["seq"])
                 key = death["weapon"], death.get("owner"), death.get("volley"), death.get("fireIndex")
                 self.count["rows after the shot's death"] += sum(
@@ -172,6 +176,12 @@ class Replay:
         self.pending = waiting
 
     def _by_death(self, hit: dict) -> Shot | None:
+        if self.weapons[hit["weapon"]].kind == WAVE:  # it goes through him and flies on
+            near = [(math.dist(shot.at(hit["t"]), (hit["x"], hit["y"])), -shot.launched, shot) for shot in self.shots
+                    if shot.weapon == hit["weapon"] and 0 < hit["t"] - shot.launched < shot.model.lifetime
+                    and hit["x"] is not None]
+            distance, _, shot = min(near, key=lambda row: row[:2], default=(math.inf, 0, None))
+            return shot if distance <= WAVE_DISTANCE else None
         for key, death in self.deaths.items():
             if death["name"] == hit["weapon"] and abs(death["t"] - hit["t"]) <= HIT_SLACK:
                 match = next((shot for shot in self.shots
@@ -187,7 +197,7 @@ class Replay:
         if hit["x"] is None:
             return None
         flying = [shot for shot in self.shots if shot.weapon == hit["weapon"] and shot.launched < hit["t"]
-                  and hit["t"] - shot.launched < WEAPONS[shot.weapon].lifetime
+                  and hit["t"] - shot.launched < shot.model.lifetime
                   and self.ended.get(shot, ("", None))[0] != "death"]
         gaps = [(math.dist(shot.at(hit["t"]), (hit["x"], hit["y"])), index) for index, shot in enumerate(flying)]
         if not gaps or min(gaps)[0] > HIT_DISTANCE:
@@ -198,11 +208,11 @@ class Replay:
         return shot
 
 
-def _replay(job: tuple[str, str | None]):
-    path, geometry = job
+def _replay(job: tuple[str, str | None, bool]):
+    path, geometry, waves = job
     if geometry:
         planner.load.__defaults__ = (Path(geometry),)
-    replay = Replay(path).run()
+    replay = Replay(path, waves).run()
     return Path(path).name, replay.probed, replay.count, replay.drops
 
 
@@ -222,10 +232,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("logs", nargs="+")
     parser.add_argument("--geometry", help="room maps, if not in runtime/geometry")
+    parser.add_argument("--waves", action="store_true", help="add the Wave-Makers' waves")
     parser.add_argument("--jobs", type=int, default=4)
     args = parser.parse_args()
     with ProcessPoolExecutor(args.jobs) as pool:
-        results = list(pool.map(_replay, [(path, args.geometry) for path in args.logs]))
+        results = list(pool.map(_replay, [(path, args.geometry, args.waves) for path in args.logs]))
     _print("Probe logs, measured", [row for row in results if row[1]])
     _print("Older logs, estimated", [row for row in results if not row[1]])
 

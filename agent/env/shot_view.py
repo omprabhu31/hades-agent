@@ -1,4 +1,4 @@
-"""Enemy shots drawn on screen, as rows for the policy (handoffs 163 and 168).
+"""Enemy shots drawn on screen, as rows for the policy (handoffs 163, 168 and 174).
 
 No script call returns a live shot's position, so it is calculated from the
 launch in the logging-only `info.probe163`. The launch itself is hidden
@@ -11,8 +11,8 @@ hard rule 5 (2026-12-22), behind the six gates of handoff 163 section 3:
    it was first shown. Nothing about the shooter, launch, volley or time left.
 4. A shot goes for good at the first wall, at its recorded death, at a
    deflection, at the end of its range or fuse and on a room change.
-5. Only the weapons in `WEAPONS`, which passed the live check in live096, and
-   not in the states in which their speed was not checked.
+5. Only the weapons in `WEAPONS`, which passed the live check, and not in the
+   states in which their speed was not checked.
 6. The launch stays in `info`. Only `rows()` goes to the policy.
 
 Whatever leaves one of these undecided (an unmapped room, missed frames, a row
@@ -22,6 +22,7 @@ the bridge lost, an event that fits two shots) hides or drops the shot.
 from __future__ import annotations
 
 import math
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -33,9 +34,16 @@ BOX = (810.0, 350.0)  # half width and height round the centre of the picture
 DELAY = 0.1           # game seconds in the box before the first row
 POSITION_STEP = 25
 DIRECTION_STEP = 10
-# Both weapons draw the same sprite (EnemyProjectileIn with EnemyProjectileLight,
-# EnemyProjectiles.sjson), so a player can't tell them apart by it.
-KIND = "bolt"
+# The Witch and the Spreader draw the same sprite (EnemyProjectileIn with
+# EnemyProjectileLight, EnemyProjectiles.sjson), so a player can't tell them apart.
+BOLT, WAVE = "bolt", "wave"
+# A Wave-Maker's wave is aimed at where the hero was (handoff 173).
+CHAIN_AIM = 0.3    # his second wave: this long after the first ...
+CHAIN_GAP = 1.5    # ... if it follows within this time, so with no leap between
+TURN_RATE = 400.0  # degrees a second: after a leap he turns to the hero first
+HERO_PATH = 3.0    # seconds of the hero's own path kept for that
+HERO_GAP = 0.1     # longest gap in it that is filled in
+_STEP = 1 / 60     # the game moves a shot in steps, and speeds it up before each
 
 
 @dataclass(frozen=True)
@@ -45,17 +53,40 @@ class Weapon:
     range: float
     fuse: float
     fan: tuple[int, ...]  # degrees from the shooter's facing, by FireIndex
+    kind: str = BOLT
+    delay: float = 0.0
+    acceleration: float = 0.0
+    projectile: str | None = None  # its name if it is not the weapon's
+    aim: float | None = None       # aimed at where the hero was this long before the launch
+    first: str | None = None       # the second of a pair: the weapon of the first
 
     @property
     def lifetime(self) -> float:
-        return min(self.fuse, self.range / self.speed)
+        if not self.acceleration:
+            return min(self.fuse, self.delay + self.range / self.speed)
+        end = math.sqrt(self.speed ** 2 + 2 * self.acceleration * self.range)
+        return min(self.fuse, self.delay + (end - self.speed) / self.acceleration)
+
+    def travelled(self, age: float) -> float:
+        age = max(0.0, age - self.delay)
+        return self.speed * age + self.acceleration * age * (age + _STEP) / 2
 
 
-# The model scored by scripts/shot_probe_report.py; a test keeps them equal.
-WEAPONS = {
+# The models scored by scripts/shot_probe_report.py; a test keeps them equal.
+BOLTS = {
     "LightRangedWeapon": Weapon(55, 570, 1200, 5, (0,)),
     "SpreadShotWeapon": Weapon(70, 450, 1600, 5, (0, -25, 25, -50, 50)),
 }
+_WAVE_NAME = "BloodlessWaveFistWeapon"
+WAVES = {
+    _WAVE_NAME: Weapon(85, 150, 1300, 8, (0,), WAVE, 0.08, 1050, _WAVE_NAME, 0.5),
+    f"{_WAVE_NAME}Elite": Weapon(85, 150, 1300, 8, (0,), WAVE, 0.08, 1050, _WAVE_NAME, 0.5),
+    f"{_WAVE_NAME}Elite2": Weapon(85, 150, 1300, 8, (0,), WAVE, 0.08, 1050, _WAVE_NAME, 0.4,
+                                  f"{_WAVE_NAME}Elite"),
+}
+# The allow-list: only these give rows. The waves have not passed the live check
+# yet (handoff 173). To turn them on: WEAPONS = {**BOLTS, **WAVES}
+WEAPONS = {**BOLTS}
 # Boons that change a shot's speed, or its shooter's clock, as Frenzy does, by an
 # amount that was not checked live. The first two slow the shots themselves
 # (Powers.lua:753, TraitData.lua). The others set ElapsedTimeMultiplier on
@@ -73,6 +104,12 @@ MAX_FRAME_STEP = 3
 _LOSS_COUNTERS = ("lostDeath", "overflowDeath", "lostReflect", "overflowReflect")
 _EVENT_MEMORY = 10.0  # longer than the bridge keeps a row (6 s) or a shot flies
 _SLACK = 1e-6
+# A deflection row of the hero (`_PlayerUnit`) names no shot. It takes the shots
+# this near him, and all of the shooter it names. In live097 a deflected shot was
+# up to 279 from him, wherever the boon reaches; the rest covers the model's error.
+HERO_NAME = "_PlayerUnit"
+HERO_ID = 40000
+DEFLECT_REACH = 400.0
 
 
 def _number(value) -> float | None:
@@ -108,12 +145,14 @@ class Ending:
     arrived: float
     unknown: bool = False  # a deflection of nobody knows what
     matched: bool = False  # it named a volley that was flying
+    hero: tuple[float, float] | None = None  # where he was at that time
 
 
 @dataclass(eq=False)
 class Shot:
     """One pellet. Hidden data: never part of an observation."""
     weapon: str
+    model: Weapon
     owner: float
     volley: float
     index: int
@@ -125,7 +164,7 @@ class Shot:
     visible: bool = False         # whether it has a row now
 
     def at(self, now: float) -> tuple[float, float]:
-        travelled = WEAPONS[self.weapon].speed * (now - self.launched)
+        travelled = self.model.travelled(now - self.launched)
         angle = math.radians(self.angle)
         return (self.muzzle[0] + travelled * math.cos(angle),
                 self.muzzle[1] - travelled * math.sin(angle))
@@ -135,10 +174,14 @@ class ShotView:
     """Follows the shots through every bridge snapshot and makes the rows.
 
     `on_end(shot, reason)` is for scoring in scripts/shot_rows_replay.py.
+    `weapons` replaces the allow-list, for replays and tests only.
     """
 
-    def __init__(self, on_end: Callable[[Shot, str], None] | None = None) -> None:
+    def __init__(self, on_end: Callable[[Shot, str], None] | None = None,
+                 weapons: dict[str, Weapon] | None = None) -> None:
         self._on_end = on_end
+        self._weapons = WEAPONS if weapons is None else weapons
+        self._names = {*self._weapons, *(weapon.projectile for weapon in self._weapons.values())} - {None}
         self.shots: list[Shot] = []
         self.frame: int | None = None
         self._visit = None
@@ -155,6 +198,8 @@ class ShotView:
         self._losses: dict = {}
         self._launches: dict = {}  # (seq, time): time, launches already taken
         self._endings: dict[tuple, Ending] = {}
+        self._hero_path: deque[tuple[float, float, float]] = deque()
+        self._first_waves: dict[tuple, tuple[float, float, float]] = {}  # by owner and second weapon
 
     def _drop(self, shots: list[Shot], reason: str) -> None:
         for shot in shots:
@@ -174,7 +219,7 @@ class ShotView:
             if not shot.visible:
                 continue
             x, y = (POSITION_STEP * round(value / POSITION_STEP) for value in shot.at(self._now))
-            rows.append({"kind": KIND, "x": x, "y": y,
+            rows.append({"kind": shot.model.kind, "x": x, "y": y,
                          "direction": DIRECTION_STEP * round(shot.angle / DIRECTION_STEP) % 360,
                          "age": round(self._now - shot.shown, 2)})
         return sorted(rows, key=lambda row: (row["x"], row["y"], row["direction"], row["age"]))
@@ -203,6 +248,7 @@ class ShotView:
         if isinstance(hero.get("traits"), list):
             self._slowed = any(map(_slows, hero["traits"]))
 
+        self._follow_hero(hero, now)
         self._take_launches(_event_rows(probe, "launches"), name, now)
         self._note_others(_event_rows(probe, "launches"), _event_rows(info, "heroFires"))
         # Launches and deaths queue separately in the bridge, so a death can
@@ -212,8 +258,11 @@ class ShotView:
             for row in _event_rows(probe, kind):
                 if self._concerns_us(kind, row):
                     time = _number(row.get("t"))
-                    self._endings.setdefault(_event_key(kind, row), Ending(
-                        row, now if time is None else time, now, kind == "reflects" and not self._ours(row.get("name"))))
+                    time = now if time is None else time
+                    key = _event_key(kind, row)
+                    if key not in self._endings:
+                        self._endings[key] = Ending(row, time, now, kind == "reflects" and not self._ours(row.get("name")),
+                                                    hero=self._hero_at(time))
         for (kind, _), ending in self._endings.items():
             if kind == "reflects":
                 self._drop(self._deflected(ending), "deflect")
@@ -228,11 +277,55 @@ class ShotView:
     def _note_others(self, launches, hero_fires) -> None:
         for row in (*launches, *hero_fires):
             self._others.update(value for value in (row.get("weapon"), row.get("projectile"))
-                                if isinstance(value, str) and value not in WEAPONS)
+                                if isinstance(value, str) and value not in self._names)
 
-    @staticmethod
-    def _ours(name) -> bool:
-        return isinstance(name, str) and name in WEAPONS
+    def _ours(self, name) -> bool:
+        return isinstance(name, str) and name in self._names
+
+    def _follow_hero(self, hero, now) -> None:
+        x, y = _number(hero.get("x")), _number(hero.get("y"))
+        if None not in (x, y) and (not self._hero_path or now > self._hero_path[-1][0]):
+            self._hero_path.append((now, x, y))
+        while self._hero_path and now - self._hero_path[0][0] > HERO_PATH:
+            self._hero_path.popleft()
+
+    def _hero_at(self, time) -> tuple[float, float] | None:
+        """Where the hero was, or None if he was not seen around that time."""
+        after = None
+        for row in reversed(self._hero_path):
+            if row[0] <= time:
+                if after is None:
+                    return row[1:] if time - row[0] <= _SLACK else None
+                if after[0] - row[0] > HERO_GAP:
+                    return None
+                part = (time - row[0]) / (after[0] - row[0])
+                return row[1] + part * (after[1] - row[1]), row[2] + part * (after[2] - row[2])
+            after = row
+        return None
+
+    def _aim(self, name, owner, t, x, y) -> float | None:
+        """The direction of a wave, or None if it can't be told. Not the facing
+        in the row: he starts to turn to the hero again before he fires."""
+        weapon = self._weapons[name]
+
+        def towards(time):
+            hero = self._hero_at(time)
+            return None if hero is None else math.degrees(math.atan2(y - hero[1], hero[0] - x))
+
+        if weapon.first is None:
+            return towards(t - weapon.aim)
+        first = self._first_waves.pop((owner, name), None)
+        if first is None:
+            return None
+        if t - first[0] <= CHAIN_GAP:
+            return towards(first[0] + CHAIN_AIM)
+        leap = math.degrees(math.atan2(first[2] - y, x - first[1]))
+        angle = towards(t - weapon.aim)
+        for _ in range(4):  # the turn's length depends on where it ends
+            if angle is not None:
+                turn = abs((angle - leap + 180) % 360 - 180)
+                angle = towards(t - weapon.aim - turn / TURN_RATE)
+        return angle
 
     def _concerns_us(self, kind, row) -> bool:
         """Whether an event can be about a followed shot. A deflection is, unless
@@ -244,24 +337,32 @@ class ShotView:
 
     def _take_launches(self, rows, room, now) -> None:
         self._launches = {key: t for key, t in self._launches.items() if now - t <= _EVENT_MEMORY}
-        for row in rows:
+        for row in sorted(rows, key=lambda row: _number(row.get("t")) or 0.0):  # first waves first
             t = _number(row.get("t"))
             values = [_number(row.get(key)) for key in ("x", "y", "angle", "owner", "volley", "seq")]
             # Frenzy speeds up its shots; other elite attributes were not checked.
-            if (not self._ours(row.get("weapon")) or row.get("projectile") != row["weapon"]
+            if (not isinstance(row.get("weapon"), str) or row["weapon"] not in self._weapons
+                    or row.get("projectile") != (self._weapons[row["weapon"]].projectile or row["weapon"])
                     or row.get("frenzy") is not False or row.get("eliteAttrs") or row.get("eliteSpeed") is not None
                     or row.get("room") != room or t is None or t > now + _SLACK or None in values):
                 continue
-            weapon = WEAPONS[row["weapon"]]
+            weapon = self._weapons[row["weapon"]]
             x, y, facing, owner, volley, seq = values
             if (seq, t) in self._launches:
                 continue
             self._launches[seq, t] = t
+            if weapon.aim is not None:
+                facing = self._aim(row["weapon"], owner, t, x, y)
+                for name, other in self._weapons.items():
+                    if other.first == row["weapon"]:
+                        self._first_waves[owner, name] = t, x, y
+                if facing is None:
+                    continue
             # The picture is tilted, so the barrel is shorter up and down it.
             angle = math.radians(facing)
             barrel = weapon.barrel * (1 - 0.35 * abs(math.sin(angle)))
             muzzle = x + barrel * math.cos(angle), y - barrel * math.sin(angle)
-            self.shots.extend(Shot(row["weapon"], owner, volley, index, t, muzzle, facing + offset)
+            self.shots.extend(Shot(row["weapon"], weapon, owner, volley, index, t, muzzle, facing + offset)
                               for index, offset in enumerate(weapon.fan))
 
     def _ended_by_death(self, ending: Ending) -> list[Shot]:
@@ -269,7 +370,7 @@ class ShotView:
         row = ending.row
         volley, owner, index = (_number(row.get(key)) for key in ("volley", "owner", "fireIndex"))
         shots = [shot for shot in self.shots
-                 if row.get("name") in (shot.weapon, None) and row.get("weapon") in (shot.weapon, None)
+                 if row.get("name") in (shot.model.projectile or shot.weapon, None) and row.get("weapon") in (shot.weapon, None)
                  and ending.time >= shot.launched - _SLACK
                  and (volley is None or volley == shot.volley)
                  and (owner is None or owner == shot.owner)]
@@ -279,15 +380,23 @@ class ShotView:
     @staticmethod
     def _has_index(shots, index) -> bool:
         """Whether `index` names a pellet, which has then ended already."""
-        return index is not None and all(index in range(len(WEAPONS[shot.weapon].fan)) for shot in shots)
+        return index is not None and all(index in range(len(shot.model.fan)) for shot in shots)
 
     def _deflected(self, ending: Ending) -> list[Shot]:
         """A deflection names no pellet, so its whole volley goes. If its name
-        is unknown and no such volley is flying, every shot could be the one."""
+        is unknown and no such volley is flying, every shot could be the one.
+
+        A row of the hero names the shooter at most: see DEFLECT_REACH."""
         row, volley = ending.row, _number(ending.row.get("volley"))
         flying = [shot for shot in self.shots if ending.time >= shot.launched - _SLACK]
+        if row.get("name") == HERO_NAME and volley is None:
+            shooter = _number(row.get("attackerId"))
+            if ending.hero is None or shooter is None or row.get("triggeredById") != HERO_ID:
+                return flying
+            return [shot for shot in flying
+                    if shot.owner == shooter or math.dist(shot.at(ending.time), ending.hero) <= DEFLECT_REACH]
         same = [shot for shot in flying if volley in (shot.volley, None)
-                and (ending.unknown or row["name"] == shot.weapon)]
+                and (ending.unknown or row["name"] in (shot.weapon, shot.model.projectile))]
         if same:
             ending.matched = True  # the bridge repeats it, and the next volley is not it
         return same if same or ending.matched or not ending.unknown else flying
@@ -313,7 +422,7 @@ class ShotView:
         hits_wall = self._wall_check(obs, room)
         for shot in list(self.shots):
             shot.visible = False
-            if now - shot.launched >= WEAPONS[shot.weapon].lifetime:
+            if now - shot.launched >= shot.model.lifetime:
                 self._drop([shot], "range")
                 continue
             point = shot.at(now)
