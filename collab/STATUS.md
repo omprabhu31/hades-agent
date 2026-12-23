@@ -1,6 +1,10 @@
 # Status
 
-**2026-12-23 (09:11 UTC): live102 RUNNING (seed 108, 95 min from 09:10, commit 9b4ba61: live101's code plus 182).** To stop it: `runtime/live_stop.sh live102`. live101 was the best session so far (3 of 3 Hydras, depth 36), clean quit, Profile1 unchanged; see LOG. 183, analysis of the Hydra's damage, done; 184 (its side heads and drawn roar pose) in progress, not for live102. No session after live102; game closed by 11:00 UTC.
+**2026-12-23 (10:24 UTC): stopped at the user's request; no game running, mod uninstalled, no agents working. Nothing starts until the user says so.** live102 (seed 108, 9b4ba61) was stopped at about 10:20 of its 95 min from 09:10; the user closed the game, so the fourth run was not given up: the next session may resume in the middle of it (slot 2 not checked; backup from before live102 in `backups/`). Profile1 unchanged. live102 is not analysed: three finished runs, deaths in B_Combat07 (depth 18), B_Boss01 (24) and B_MiniBoss02 (20); 182 worked on its one visit to Eurydice (3 approaches).
+
+Open: 184 (the Hydra's side heads and drawn roar pose), local branch `feat/184-hydra-heads` at f818c8b, not pushed or merged. Two reviews of 641161e cleared A, B and D; C was blocked by one reviewer and has been changed since. The rechecks of f818c8b were cancelled and have to be run again before a merge. After that: analyse live102, above all the HP lost to the Furies (251, 211 and 358).
+
+**2026-12-23 (09:10 UTC): live102 started; live101 before it was the best session so far (3 of 3 Hydras, depth 36).** 183, analysis of the Hydra's damage: done, see LOG.
 
 **2026-12-23 (07:30 UTC): live101, now ended (seed 107, 100 min from 07:26, commit 2bf84ce: the first with 178, 179 and 180).** To stop it: `runtime/live_stop.sh live101`. live100 ended at 07:24 in B_Story01 (Eurydice), clean quit, Profile1 unchanged; see LOG. 182 (walk round the corner below her wall) is merged, first live in live102 (seed 108) at about 09:15. Game closed by 11:00 UTC.
 
