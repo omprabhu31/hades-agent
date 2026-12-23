@@ -57,10 +57,13 @@ _NOVA_HOLD = 4  # 0.4 s on the default decision grid, including a charge margin
 # (enemies_bosses.md, live029/030 attacker ledger).
 _CLOSE_THREATS = {"witch", "bomber", "numbskull", "brimstone"}
 _HOLD_CLOSE = _CLOSE_THREATS - {"bomber"}
-# Bombers and Brimstones get one stone at a time on the way in (handoff 178):
-# a lodged stone raises the sword's damage. Witches' bolts are too frequent.
+# Bombers and Brimstones get one stone each on the way in (handoff 178): a
+# lodged stone raises the sword's damage, and more of them add nothing.
+# Witches' bolts are too frequent.
 _OPENING_CAST_THREATS = {"bomber", "brimstone"}
 _CAST_ROOT_SECONDS = 0.62  # 13 frames of charge and 24 of lock at 60 a second
+_CAST_LODGED_SECONDS = 16.0  # a stone falls out of a living enemy after this
+_CAST_COAST = 30.0  # a walking frame before the root takes hold, 27 units at 540 a second
 _ADJACENT_FIRE_WINDOW = 0.6  # include the existing post-swing punish window
 _STALL_DISPLACEMENT = 5.0  # same world-unit tolerance as the combat strafe
 _STALL_WINDOW = 10  # 1 s on the default 0.1 s combat decision grid
@@ -1829,6 +1832,7 @@ class HeuristicPolicy:
         self._previous_move = 0
         self._opening_cast: tuple | None = None  # this decision's plain approach walk and its cast aim
         self._opening_cast_until = -math.inf  # game time the root of the last one ends
+        self._opening_casts: dict = {}  # (room visit, enemy id) -> game time of its last one
         self._cast_at = -math.inf  # game time of the last cast press, whichever rule sent it
         self._walk_cue: tuple | None = None
         self._bolt_origins: dict = {}
@@ -2712,7 +2716,9 @@ class HeuristicPolicy:
         movement, button = self._dodge_petrify(raw_obs, position, movement, button, check_walk)
         button = self._hold_for_petrify_dash(button)
         movement, button = self._guard_touchdowns(raw_obs, position, movement, button)
+        walk = button
         movement, button, aim = self._cast_on_approach(movement, button, aim)
+        opening_cast = walk == IDLE and button == CAST
         # Keep the check for Unstick's cached escape when the base policy holds.
         self._ranged_walk_check = check_walk if not movement and not self.reflex_movement else None
         # Unstick and the live navigator must retain the checked action.
@@ -2778,6 +2784,11 @@ class HeuristicPolicy:
         self._previous_button = button
         if button == CAST:
             self._cast_at = self._game_now
+            if opening_cast:
+                self._opening_cast_until = self._game_now + _CAST_ROOT_SECONDS
+                self._opening_casts[self._opening_cast[3]] = self._game_now
+        elif button == DASH:
+            self._opening_cast_until = -math.inf
         if button == ATTACK:
             self._attack_cooldown = self.config.attack_cooldown_steps
         self._attack_cooldown = max(0, self._attack_cooldown - 1)
@@ -3091,6 +3102,8 @@ class HeuristicPolicy:
             self._sword_chain = None
         if self._previous_button == SPECIAL and button != SPECIAL:
             self._special_hold = 0
+        if button == DASH or self._previous_button == CAST and button != CAST:
+            self._opening_cast_until = -math.inf  # a dash took over, or the stone was never thrown
         if button == DASH and self._previous_button != DASH:
             self._dash_wait = self.config.dash_cooldown_steps - 1
             self._dash_at = self._game_now
@@ -7618,16 +7631,18 @@ class HeuristicPolicy:
         action = self._witch_volley_step(action, obs, position, targets, fuses)
         action = self._off_brimstone(obs, position, action, fuses)
         if action == preferred and action[0] and action[1] == IDLE and not ranged and not self._strafed:
-            self._opening_cast = action, self._opening_cast_aim(
-                obs, hero, hud, position, facing, targets, fuses)
+            shown = [row for row in targets
+                     if _in_view(hero, _room_visit(obs)[0] or "", row[3], margin=0, view=obs.get("view"))]
+            exposed = self._rooting_exposed(obs, hero, position, shown, fuses)
+            aim = None if exposed else self._opening_cast_aim(
+                obs, hud, position, facing, shown, targets, fuses, action[0])
+            self._opening_cast = action, aim, exposed, (_room_visit(obs), shown[0][3].get("id")) if shown else None
         return action
 
-    def _opening_cast_aim(self, obs, hero, hud, position, facing, targets, fuses):
+    def _opening_cast_aim(self, obs, hud, position, facing, shown, targets, fuses, move):
         """The aim of a cast at the nearest enemy on screen, if that is a
-        Bomber or a Brimstone in range and nothing drawn can hit the hero
-        while the cast roots him."""
-        room = _room_visit(obs)[0] or ""
-        shown = [row for row in targets if _in_view(hero, room, row[3], margin=0, view=obs.get("view"))]
+        Bomber or a Brimstone in range with a clear line to it, the walk
+        `move` leads to it, and it has had no stone lately."""
         if (not shown or position is None or not (hud.get("castAmmo") or 0) > 0
                 or self._stall_origin is not None or self._spawner_pursuit is not None
                 or self._island_repositioning or self.short_bank_pulse):
@@ -7639,37 +7654,54 @@ class HeuristicPolicy:
                 or enemy.get("los") is False or not self._adjacent_attack_clear(obs, position, row)
                 or not _safe_to_fire(fuses, targets, aim, line_range=self._cast_reach)):
             return None
-        if hero.get("lava") or room.startswith("B_") and (
-                self._lava_view is None or self._lava_view.grid is None
-                or self._lava_view.intervals(position, unit_position(enemy))):
+        off = math.remainder(_bearing(row, facing) - (move - 1) * SECTOR_ANGLE, math.tau)
+        last = self._opening_casts.get((_room_visit(obs), enemy.get("id")), -math.inf)
+        if abs(off) > math.pi / 4 + 1e-6 or self._game_now < last + _CAST_LODGED_SECONDS:
             return None
-        if any(other.get("windup") or recent_beam_fire(other) for _, _, _, other in shown):
+        view, target, contact = self._lava_view, unit_position(enemy), self._recent_lava_contact
+        if ((_room_visit(obs)[0] or "").startswith("B_") and (view is None or view.grid is None)
+                or view is not None and view.intervals(position, target)
+                or contact is not None and self._game_now < contact[1]
+                and _point_segment_distance(contact[0], position, target) < COMBAT_GUARD_STEP):
             return None
-        if (_brimstone_records(obs) or self._under_lightning or self._attack_blocked_by_hazard(position)
+        return aim
+
+    def _rooting_exposed(self, obs, hero, position, shown, fuses):
+        """Whether something drawn can hit the hero if he stands still for a cast's root."""
+        if (position is None or hero.get("lava") or _brimstone_records(obs)
+                or self._attack_blocked_by_hazard(position)
+                or any(enemy.get("windup") or recent_beam_fire(enemy) for _, _, _, enemy in shown)
                 or any(zone.clearance(position, position) < 1 for zone in self._wave_lanes)):
-            return None
+            return True
+        # A bomb not yet lit counts too: his swings, a stray hit or an enemy can light it.
+        if any(_in_blast(unit.get("name") or "", dx, dy) for _, dx, dy, unit in fuses if not unit.get("disabled")):
+            return True
+        # Plates, axes and the lanes of saws, darts and spears. Pots only block the way.
+        zones = [*walkgraph.trap_zones(obs), *planner._walk_obstacles({**obs, "breakables": ()})]
+        if any(planner.zone_gap(zone, position, position) <= zone[2] + _CAST_COAST for zone in zones):
+            return True
         lookahead = _CAST_ROOT_SECONDS + self._decision_seconds
         shots = obs.get("shots")
-        for shot in shots if isinstance(shots, list) else ():
-            zone = _shot_zone(shot, lookahead)
-            if zone is not None and zone.clearance(position, position) < 1:
-                return None
-        return aim
+        lanes = [_shot_zone(shot, lookahead) for shot in (shots if isinstance(shots, list) else ())]
+        return any(lane is not None and lane.clearance(position, position) < 1 for lane in lanes)
 
     def _cast_on_approach(self, movement, button, aim):
         """Turn this decision's plain approach walk into a cast.
 
         Only a walk that every later check left as it was, so no dodge, swing
         or detour gives way. While he is rooted the same walk is held back:
-        sent, it would look like a stall to the route and to Unstick."""
-        if self._opening_cast is None or self._opening_cast[0] != (movement, button, aim):
+        sent, it would look like a stall to the route and to Unstick. A new
+        threat ends the hold, and `act` starts it only if the cast is sent."""
+        plan = self._opening_cast
+        if plan is None or plan[0] != (movement, button, aim):
             return movement, button, aim
         if self._game_now >= self._opening_cast_until - 1e-6:
-            cast_aim = self._opening_cast[1]
-            if cast_aim is None or self._game_now < self._cast_at + _CAST_ROOT_SECONDS - 1e-6:
+            if (plan[1] is None or self._previous_button == CAST
+                    or self._game_now < self._cast_at + _CAST_ROOT_SECONDS - 1e-6):
                 return movement, button, aim
-            self._opening_cast_until = self._game_now + _CAST_ROOT_SECONDS
-            button, aim = CAST, cast_aim
+            button, aim = CAST, plan[1]
+        elif plan[2]:
+            return movement, button, aim
         self.approach_pulse = False
         self.reflex_movement = True  # keep the cast and the hold through Unstick
         return 0, button, aim
