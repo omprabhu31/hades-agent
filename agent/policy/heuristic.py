@@ -820,6 +820,7 @@ _HYDRA_DART_DASH = 0.3  # dash across a dart this long before it arrives
 _HYDRA_DART_CLOSE = 300.0
 _HYDRA_DART_BEAT = 0.6
 _HYDRA_DART_LEAD = 0.2
+_HYDRA_DART_STALE = 1.9  # its pose can stay drawn for 9 s after the darts; a bite after that is no dart
 # The decision cooldown can outlast the 0.74 s clip refill during slow
 # walks. Allow for input latency and error in the visible frame clock
 # (handoffs 157 and 158). Measure from the most recent press, including a
@@ -5096,6 +5097,10 @@ class HeuristicPolicy:
             if not name.startswith("HydraHead"):
                 continue
             head = self._hydra_heads.setdefault(enemy.get("id"), _HydraHead())
+            if name == "HydraHeadDartmaker" and enemy.get("windup"):
+                held = enemy["windup"].get("ago") or 0.0
+                if held > _HYDRA_DART_STALE or head.release >= now - held:  # long over, or its darts have begun
+                    enemy = enemy | {"windup": None}
             origin = unit_position(enemy)
             fired = enemy["firedAgo"] if enemy.get("firedAgo") is not None else math.inf
             pose = enemy.get("windup") or {}
