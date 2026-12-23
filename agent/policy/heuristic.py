@@ -3287,7 +3287,8 @@ class HeuristicPolicy:
         overshoot included, stays inside it, and, when the overshoot leaves
         it, the overshoot's clearance from the nearest drawn circle. Only
         horizontal and diagonal dashes of the default length keep the whole
-        range inside; a vertical overshoot reaches 390 of the 300 allowed.
+        range inside; a vertical overshoot reaches 390 of the 300
+        (up) or about 335 (down, where the picture is known) allowed.
         Larger is better: a heading inside the inset first, then the one whose
         overshoot lands farthest from the drawn volley, since a withheld
         circle belongs to a volley whose other circles may be drawn."""

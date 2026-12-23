@@ -19,6 +19,8 @@ A row reaches the policy only when two gates say its ring is on screen
    about 110 units off the frame centre. The gate is the half view less a
    150-unit margin: 910 by 450 half extents round the centre of the picture
    (`obs.view`, handoff 166), which stops short of the hero at room edges.
+   Where that picture is known, the sides and the bottom follow its own edges
+   instead (handoff 171, `cue_box` below).
 
    A circle centred beyond that box can still reach into it, so the
    heuristic does not land a dash where such an unseen circle could strike
@@ -60,8 +62,9 @@ EDGE_WIDTH = 100.0
 EDGE_HEIGHT = 115.0
 # Rooms that show more than the Fury arenas do: where the picture is known, the
 # box follows its sides and bottom instead of stopping at the inset (handoff
-# 171). The left keeps more, for the column of boon icons drawn over it.
-EDGE_LEFT = 150.0
+# 171). On the left the boon icons and their "+N" badge cover the first 154 of
+# 1,920 pixels whatever the zoom, so that margin is a share of the picture.
+EDGE_LEFT_SHARE = 160 / 1920
 # The 300 by 150 strike ellipse of a circle centred just outside the gated box
 # reaches this far inside it. While circles are drawn, a dash landing closer
 # than this to the box's edge could be struck by one the player cannot see, so
@@ -105,9 +108,10 @@ def cue_box(hero, view, last=None, *, half=None):
     def inset(shown, widen):
         x, y, wide, high = shown
         across, up = min(limit[0], wide - EDGE_WIDTH), min(limit[1], high - EDGE_HEIGHT)
+        clear = wide - 2 * wide * EDGE_LEFT_SHARE
         if not widen:
-            return _box(x, y, across, up)
-        return x - max(across, wide - EDGE_LEFT), x + wide - EDGE_WIDTH, y - up, y + high - EDGE_HEIGHT
+            return x - min(across, clear), x + across, y - up, y + up
+        return x - clear, x + wide - EDGE_WIDTH, y - up, y + high - EDGE_HEIGHT
 
     shown = picture(view)
     if shown is not None:

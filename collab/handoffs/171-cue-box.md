@@ -23,24 +23,37 @@ the box: 12 above it, 6 to the left and 1 below.
 
 - right: the picture's edge less 100 units, as in 166;
 - bottom: the picture's edge less 115, as in 166;
-- left: the picture's edge less 150, because the boon icons are drawn there;
+- left: 160 of the picture's 1,920 pixels, because the boon icons (to 100 px)
+  and their "+N" badge (to 154 px) are drawn there at a fixed size;
 - top: unchanged, because a body stands above its ground point and is cropped
   (162 looked at stills of this).
 
-It is never smaller than before. Without a picture nothing changes, and a
-caller's own limit (the splitter's 800 by 400) still holds on every side.
+The left is narrower than before in rooms with a half width under about 1,092,
+where the old box reached under the icons. A caller's own limit (the
+splitter's 800 by 400) still holds on every side.
 
 ## Results
 
 - Open-loop replay of live096, old box against new on the same 27,421
-  decisions: 268 more enemy rows with an attack cue in the box, none fewer; 235
-  decisions change. Dashes 664 to 666, swings 2,143 to 2,142. Most changes are
-  in B_Boss01 (65), B_Combat06 (48) and B_Combat21 (22).
+  decisions: 240 more enemy rows with an attack cue in the box and 14 fewer (on
+  the left); 194 decisions change. Dashes 664 and 664, swings 2,143 and 2,142.
+  Most changes are in B_Boss01 (65), B_Combat21 (22), A_Combat14 and B_Combat07
+  (19 each). B_Combat06, the room that led here, hardly changes, because its
+  withheld launches were at the top or beside the boon icons.
 - A replay shows what would be pressed, not whether a dodge works. The top edge
   is where most of the withheld launches were, so the gain is small by design.
 - Full suite in four parts and pyflakes: see the log entry for the merge.
 
+## Review
+
+A fresh Claude session: approve with changes, taken. The first version (da50eec)
+kept 150 units on the left. The reviewer measured the HUD in seven clips and
+viewed 30 events there: in about 8 the icons covered much of the body. The
+margin is now in pixels, also where the old box was wider. The right and bottom
+margins were judged readable in nearly all of 40 stills. Dash landings: no
+counterexample in 200,000 random cases. Documents brought up to date.
+
 ## Open
 
-The margins cover the error of the modelled picture measured in 166. The 150
-on the left is a judgement from one still in 162, not a measurement.
+A launch while the bridge sends no picture stays unknown if its enemy is outside
+the narrower box, which errs on the strict side.
