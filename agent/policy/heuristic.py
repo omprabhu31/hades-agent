@@ -604,6 +604,29 @@ _TISIPHONE_RING_REACH = 400.0  # only orbs that can meet a walk or dash this dec
 # (2 * 40 / sin 10 degrees), so there is no gap to stand in: keep out of it
 # until the last tick's orbs have passed it.
 _TISIPHONE_RING_DENSE = 2 * _TISIPHONE_RING_MARGIN / math.sin(math.radians(10))
+# Handoff 185: a ring whose charge was read in part or not at all (she was out
+# of view for the rest, often through the hero's own dodge). A charge last
+# sampled at up to 0.60 s can still be the ring: the pose lingers a frame or
+# two, and at 0.1 s a decision the whip's 0.65 s looks the same (live096).
+# Whichever attack an ambiguous charge was, her next move tells: the ring
+# roots her until the last tick, the whip carries her 410 units or more, or
+# at least 80 (of 104 recorded) when something blocks the lunge.
+_TISIPHONE_WHIP_CHARGE = 0.65
+_TISIPHONE_RING_LATEST = 0.60
+_TISIPHONE_ROOTED = 40.0  # still standing where she charged
+_TISIPHONE_CARRIED = 150.0  # certainly not rooted there
+_TISIPHONE_RULED_BY = 0.25  # after the whip's release she has visibly lunged
+# A launch seen with no charge is taken for a ring tick if she stands still
+# and nothing else explains it: her lightning launches every 0.03 to 0.07 s,
+# combo3 comes about 0.5 s after combo2 and 1.6 s at most after combo1's
+# charge, while ring ticks are 0.9 s apart. Contact with her body counts as a
+# launch too, but she has just moved or turned then; none of 104 rings turned
+# more than 5 degrees between the first tick and the last.
+_TISIPHONE_LAUNCH_AGES = (0.08, 0.85)
+_TISIPHONE_TICK_GAP = 0.8  # a launch sooner than this after another is no ring tick
+_TISIPHONE_OTHER_POSE = 2.0
+_TISIPHONE_STEADY = (0.8, 5.0, math.radians(5))  # for this long before a launch: units, turn
+_TISIPHONE_TICK_SLACK = 0.2
 # TisiphoneWhipLassoCharge tracks the hero for 1.0 s (AITrackTargetDuringCharge),
 # so a dash early in the charge is re-aimed. Walk across her line and dash
 # once the release is near.
@@ -2006,6 +2029,15 @@ class HeuristicPolicy:
         self._tisiphone_origin: tuple[float, float] | None = None
         self._tisiphone_pose: tuple | None = None  # (last age, game time, origin, facing)
         self._tisiphone_ring: tuple | None = None  # (origin, facing in radians, first orb time)
+        self._tisiphone_ring_guessed = False  # known from a seen launch, so its tick number is not
+        self._tisiphone_unsure = False  # the last charge may have been the ring or the whip
+        self._tisiphone_late = False  # that charge was already running when she came into view
+        self._tisiphone_stands: list = []  # (time, position, facing in radians) while she stays in view
+        self._tisiphone_launch: float | None = None  # when her last seen launch happened
+        self._tisiphone_launch_gap: float | None = None  # and how long after the one before
+        self._tisiphone_launch_read: tuple | None = None  # (time, launch time) as last read
+        self._tisiphone_other_pose = -math.inf  # when she last showed another attack's pose
+        self._tisiphone_whip_seen = -math.inf  # when a charge that may be the whip's last ended
         self._tisiphone_whip_until = 0.0
         # (combo2?, origin, forward unit, corridor until) of the latest whip charge
         self._tisiphone_whip: tuple | None = None
@@ -3717,6 +3749,10 @@ class HeuristicPolicy:
             self._tisiphone_lunge = self._tisiphone_lunge_low = None
             self._tisiphone_whip_until = 0.0
             self._tisiphone_whip = self._tisiphone_combo1_end = None
+            self._tisiphone_ring_guessed = self._tisiphone_unsure = self._tisiphone_late = False
+            self._tisiphone_stands = []
+            self._tisiphone_launch = self._tisiphone_launch_gap = self._tisiphone_launch_read = None
+            self._tisiphone_other_pose = self._tisiphone_whip_seen = -math.inf
         if position is None or self._tisiphone_source is None:
             return [], False
         if boss is not None:
@@ -3729,9 +3765,25 @@ class HeuristicPolicy:
         pose = windup.get("name")
         threats, urgent = [], []
         low, high = _TISIPHONE_RING_AGES
+        in_view = boss is not None and not self._cue_view.lost_sight(boss.get("id"))
+        charge_age = (windup.get("ago") or 0.0) if pose == _TISIPHONE_CHARGE else None
+        if charge_age is None and self._tisiphone_pose is not None and boss is not None:
+            last, seen, _, _ = self._tisiphone_pose
+            whip = self._tisiphone_whip
+            if not in_view and not (whip is not None and whip[0]) and now - seen + last < _TISIPHONE_RING_CHARGE:
+                # She left the view in the middle of the charge: it is still
+                # running, timed from when it was first seen.
+                charge_age = now - seen + last
+        if (pose and self._tisiphone_unsure and self._tisiphone_ring is not None
+                and now < self._tisiphone_ring[2] + (_TISIPHONE_RING_TICKS - 1) * _TISIPHONE_RING_TICK):
+            # A new pose (combo2's, or another attack's) before the last tick
+            # was due: the charge was the whip.
+            self._tisiphone_ring = None
         if pose == _TISIPHONE_CHARGE:
             # Either attack may follow: get off her while it is drawn.
             age = windup.get("ago") or 0.0
+            self._tisiphone_late = bool(windup.get("late"))
+            self._tisiphone_unsure = False
             self._tisiphone_pose = age, now, origin, boss.get("angle")
             self._tisiphone_whip_until = 0.0
             combo2 = (self._tisiphone_combo1_end is not None and age <= _TISIPHONE_COMBO2_MAX_AGE
@@ -3743,14 +3795,31 @@ class HeuristicPolicy:
                 self._tisiphone_whip = combo2, origin, (math.cos(axis), -math.sin(axis)), math.inf
             elif self._tisiphone_whip is not None and self._tisiphone_whip[0] != combo2:
                 self._tisiphone_whip = None
-        elif self._tisiphone_pose is not None and boss is not None:
+        elif self._tisiphone_pose is not None and boss is not None and charge_age is None:
             last, seen, at, facing = self._tisiphone_pose
             self._tisiphone_pose = None
-            if low <= last <= high and facing is not None:
-                start = seen + max(0.0, _TISIPHONE_RING_CHARGE - last)
-                self._tisiphone_ring = at, math.radians(facing), start
             whip = self._tisiphone_whip
-            if last >= _TISIPHONE_WHIP_FROM:
+            combo2 = whip is not None and whip[0]
+            since = now - seen + last  # age of the charge had it gone on
+            # Its end was not seen, or its start: ring and whip both stay open.
+            # A long gap between decisions hides the end as well as leaving does.
+            unseen_end = not combo2 and last <= _TISIPHONE_RING_LATEST and (
+                not in_view or last < low and since >= _TISIPHONE_RING_CHARGE)
+            unseen_start = not combo2 and in_view and self._tisiphone_late and last <= _TISIPHONE_RING_LATEST
+            ring = low <= last <= _TISIPHONE_RING_LATEST or unseen_end or unseen_start
+            if ring and facing is not None:
+                start = (seen + now) / 2 if unseen_start else seen + max(0.0, _TISIPHONE_RING_CHARGE - last)
+                self._tisiphone_ring = at, math.radians(facing), start
+                self._tisiphone_ring_guessed = False
+            if unseen_end or unseen_start:
+                self._tisiphone_unsure = facing is not None
+                released = now if unseen_start else max(now, seen + _TISIPHONE_WHIP_CHARGE - last)
+                self._tisiphone_whip_until = released + _TISIPHONE_WHIP_HOLD
+                self._tisiphone_combo1_end = released
+                if whip is not None:
+                    self._tisiphone_whip = (*whip[:3], released + _TISIPHONE_WHIP_LUNGE)
+            elif last >= _TISIPHONE_WHIP_FROM:
+                self._tisiphone_unsure = ring and facing is not None
                 self._tisiphone_whip_until = now + _TISIPHONE_WHIP_HOLD
                 self._tisiphone_combo1_end = now
                 if whip is not None and not whip[0]:
@@ -3766,15 +3835,28 @@ class HeuristicPolicy:
         if pose and pose != _TISIPHONE_CHARGE:
             self._tisiphone_whip_until = 0.0  # another attack: the chain is over
             self._tisiphone_whip = self._tisiphone_combo1_end = None
+            self._tisiphone_unsure = False
+            self._tisiphone_other_pose = now
+        if self._tisiphone_combo1_end is not None:
+            self._tisiphone_whip_seen = max(self._tisiphone_whip_seen, self._tisiphone_combo1_end)
+        self._tisiphone_rule_out(in_view, origin, now)
+        self._tisiphone_seen_launch(boss, in_view, pose, origin, now)
         if self._tisiphone_combo1_end is not None and now - self._tisiphone_combo1_end > _TISIPHONE_WHIP_HOLD:
             self._tisiphone_combo1_end = None
-        if pose == _TISIPHONE_CHARGE or now < self._tisiphone_whip_until:
+        if not in_view and boss is not None:
+            # Out of view with the attack undecided: guard where she was last
+            # seen charging, not where she may have gone since.
+            if self._tisiphone_pose is not None:
+                origin = self._tisiphone_pose[2]
+            elif self._tisiphone_unsure and self._tisiphone_ring is not None:
+                origin = self._tisiphone_ring[0]
+        if charge_age is not None or now < self._tisiphone_whip_until:
             whip = self._tisiphone_whip
             if whip is not None and now >= whip[3]:
                 whip = self._tisiphone_whip = None
             floor = None
-            if (pose == _TISIPHONE_CHARGE and not (whip is not None and whip[0])
-                    and (windup.get("ago") or 0.0) <= high):
+            if (charge_age is not None and not (whip is not None and whip[0])
+                    and charge_age <= high):
                 # Still possibly the ring: no step may end nearer her than
                 # the hero is now, nor inside the ring's core from outside it.
                 inside = math.dist(position, origin) < _TISIPHONE_RING_DENSE
@@ -3789,10 +3871,10 @@ class HeuristicPolicy:
             # if any heading's landings do. Later, and in the hold after a
             # long charge, the hero walks. A short charge that did not follow
             # a long one keeps the dash, as before.
-            if pose == _TISIPHONE_CHARGE:
+            if charge_age is not None:
                 combo2 = whip is not None and whip[0]
                 recharge = self.config.dash_cooldown_steps * self._decision_seconds
-                early = (windup.get("ago") or 0.0) + recharge <= _TISIPHONE_COMBO2_DASH_BY
+                early = charge_age + recharge <= _TISIPHONE_COMBO2_DASH_BY
                 dash = combo2 or early
                 if early and not combo2 and whip is not None:
                     corridor = _UnionZone(_TISIPHONE_WHIP_SIDE, rects=[
@@ -3820,6 +3902,74 @@ class HeuristicPolicy:
         urgent.extend(lunge_urgent)
         self._tisiphone_exposed = any(zone.clearance(position, position) < 1 for zone in threats)
         return threats, any(zone.clearance(position, position) < 1 for zone in urgent)
+
+    def _tisiphone_rule_out(self, in_view, origin, now):
+        """Drop the ring or the whip once where she stands excludes it."""
+        if not in_view or self._tisiphone_ring is None or not self._tisiphone_unsure:
+            return
+        at, _, start = self._tisiphone_ring
+        moved = math.dist(origin, at)
+        if moved > _TISIPHONE_CARRIED and now < start + (_TISIPHONE_RING_TICKS - 1) * _TISIPHONE_RING_TICK:
+            self._tisiphone_ring, self._tisiphone_unsure = None, False
+        elif (moved <= _TISIPHONE_ROOTED and self._tisiphone_combo1_end is not None
+                and now >= self._tisiphone_combo1_end + _TISIPHONE_RULED_BY):
+            self._tisiphone_unsure = False
+            self._tisiphone_whip_seen = -math.inf
+            self._tisiphone_whip_until = 0.0
+            self._tisiphone_whip = self._tisiphone_combo1_end = None
+
+    def _tisiphone_seen_launch(self, boss, in_view, pose, origin, now):
+        """The ring from a tick seen fired when its charge was not.
+
+        `firedAgo` reaches here only for a launch that happened in view
+        (CueView), as a player sees the orbs leave her."""
+        span, shift, turn = _TISIPHONE_STEADY
+        facing = math.radians(boss["angle"]) if in_view and boss.get("angle") is not None else None
+        stands = [row for row in self._tisiphone_stands if now - row[0] <= span + _TISIPHONE_LAUNCH_AGES[1]]
+        self._tisiphone_stands = [*stands, (now, origin, facing)] if in_view else []
+
+        def turned(other):
+            return (facing is not None and other is not None
+                    and abs(math.remainder(facing - other, math.tau)) > turn)
+        ago = boss.get("firedAgo") if in_view else None
+        if ago is not None:
+            fired = now - ago
+            # The hero's clock runs up to a tenth faster than the pose ages, so
+            # the same launch creeps forward a little from decision to decision.
+            read, self._tisiphone_launch_read = self._tisiphone_launch_read, (now, fired)
+            if read is None or fired - read[1] > 0.02 + 0.1 * (now - read[0]):
+                last, self._tisiphone_launch = self._tisiphone_launch, fired
+                self._tisiphone_launch_gap = None if last is None else fired - last
+        fired, tick, ring = self._tisiphone_launch, _TISIPHONE_RING_TICK, self._tisiphone_ring
+        end = None if ring is None else ring[2] + (_TISIPHONE_RING_TICKS - 1) * tick + _TISIPHONE_TICK_SLACK
+        if (ring is not None and self._tisiphone_ring_guessed and in_view and now > end
+                and stands and stands[0][0] <= end - 2 * _TISIPHONE_TICK_SLACK
+                and fired < end - 2 * _TISIPHONE_TICK_SLACK):
+            # In view all the while and no tick followed: the one seen was the last.
+            self._tisiphone_ring = *ring[:2], ring[2] - tick
+            self._tisiphone_ring_guessed = False
+            return
+        if (ring is not None and (self._tisiphone_ring_guessed or self._tisiphone_unsure)
+                and now <= end and turned(ring[1])):
+            # She turns while she should be rooted: it was no ring.
+            self._tisiphone_ring, self._tisiphone_ring_guessed, self._tisiphone_unsure = None, False, False
+            return
+        early, late = _TISIPHONE_LAUNCH_AGES
+        gap = self._tisiphone_launch_gap
+        if (ago is None or not early <= ago <= late or pose or facing is None or not stands
+                or any(math.dist(at, origin) > shift or turned(axis)
+                       for when, at, axis in stands if when >= fired - span)
+                or fired - self._tisiphone_whip_seen < _TISIPHONE_WHIP_HOLD
+                or fired - self._tisiphone_other_pose < _TISIPHONE_OTHER_POSE
+                or gap is not None and gap < _TISIPHONE_TICK_GAP
+                or end is not None and fired <= end):
+            return
+        # Which tick it was is unknown: take the second, so one more is due.
+        # If yet another comes after that, the first one seen was tick one.
+        third = (self._tisiphone_ring_guessed and ring is not None
+                 and abs(fired - ring[2] - _TISIPHONE_RING_TICKS * tick) <= _TISIPHONE_TICK_SLACK)
+        self._tisiphone_ring = origin, facing, fired - (2 if third else 1) * tick
+        self._tisiphone_ring_guessed = not third
 
     @staticmethod
     def _tisiphone_whip_zone(origin, whip, floor=None):
