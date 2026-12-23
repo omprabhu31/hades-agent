@@ -840,6 +840,10 @@ class _DartKind:
 _HYDRA_AIMED = _DartKind(1.6, 3.0, 550.0, math.radians(90), 2.9)
 _HYDRA_FAN = _DartKind(1.3, 2.0, 1200.0, math.radians(110), 1.7)
 _HYDRA_FAN_HEALTH = 0.66
+# A Lavamaker spits from the same pose: up to 2.7 s of lobs at most 0.3 s apart
+# (HydraLavaSpit*). They are no darts, and no slam.
+_HYDRA_SPIT = _DartKind(1.0, 3.0, 0.0, 0.0, 0.0)
+_HYDRA_SPIT_GAP = 0.5
 
 
 @dataclass
@@ -5047,6 +5051,8 @@ class HeuristicPolicy:
     def _hydra_pose_kind(self, enemy, pose, targets):
         """The attack that a head's drawn pose announces."""
         health = enemy.get("hpFrac") or 1
+        if (enemy.get("name") or "").endswith("Lavamaker"):
+            return _HYDRA_SPIT
         goal = any(row[3] is enemy for row in _hydra_goals(targets))
         fan = goal and health <= _HYDRA_FAN_HEALTH
         return _HYDRA_FAN if fan else _HYDRA_AIMED
@@ -5062,6 +5068,8 @@ class HeuristicPolicy:
         if firing and head.kind in (_HYDRA_FAN, _HYDRA_AIMED):
             self._hydra_launch(head, enemy, distance, axis, launch)
             return
+        if firing and head.kind is _HYDRA_SPIT and (launch == head.release or launch - head.onset <= _HYDRA_SPIT_GAP):
+            return  # a new stage can cut the lobs short and slam (live098, 1.75 s after the first)
         if launch - head.lunged <= 0.3:
             return  # the lunge itself
         since = launch - head.slam
