@@ -37,3 +37,11 @@ def test_a_slam_that_cuts_a_spit_short_is_still_dodged():
     for age in (0.15, 0.25, 0.35, 0.45, 0.55, 0.65):
         step(policy, (0, 0), LAVAMAKER | {"firedAgo": age})
     assert step(policy, (0, 0), LAVAMAKER | {"firedAgo": 0.05})[1] == DASH
+
+
+def test_a_first_lob_timed_just_before_the_last_pose_row_is_no_slam():
+    policy = HeuristicPolicy()
+    for age in (0.7, 0.8, 0.9):
+        step(policy, (0, 0), LAVAMAKER | {"windup": {"name": POSE, "ago": age}})
+    step(policy, (0, 0), LAVAMAKER | {"firedAgo": 0.11})  # the rows are 0.1 s apart
+    assert policy._hydra_heads[1].slam == -math.inf

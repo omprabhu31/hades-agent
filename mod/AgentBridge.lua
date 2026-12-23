@@ -1793,7 +1793,7 @@ function AB.Windup(enemy)
         if not ok or type(graphic) ~= "string" or graphic == "" or graphic == "null" then
           countWindup("graphicReadFailed")
         else
-          visible = graphic == cue.name or graphic == cue.loop
+          visible = graphic == cue.drawn or graphic == cue.loop
           if graphic == cue.loop then countWindup("loopObserved") end
           if not visible then
             countWindup("graphicChanged")
@@ -1856,13 +1856,13 @@ local function drawAnimation(id, args, isPose)
   local enemy = activeEnemy(id)
   if not enemy then return end
   local cues = AB.UnitCues[enemy]
-  local drawn = name  -- the loop lookup below needs the graphic itself
+  local drawn = name  -- loops are compared by the graphic itself
   if isPose then name = basePose(enemy, name) end
   local names = WindupNames[name]
   local kind
   if isPose then
     local previous = cues and cues.pose
-    if previous and previous.loop == name then
+    if previous and previous.loop == drawn then
       -- Preserve the original cue and its timestamp on an explicit chain step.
       return
     elseif names and names.pose then
@@ -1885,7 +1885,7 @@ local function drawAnimation(id, args, isPose)
     local duration = args.Duration or FxLifetime[name]
     local first = oldCue and oldCue.name == name and (not oldCue.expires or t < oldCue.expires)
       and oldCue.t or t
-    cues[kind] = { name = name, t = first, expires = duration and t + duration,
+    cues[kind] = { name = name, drawn = drawn, t = first, expires = duration and t + duration,
                    loop = isPose and windupLoop(drawn) }
   end
 end

@@ -5166,7 +5166,7 @@ class HeuristicPolicy:
         if firing and head.kind in (_HYDRA_FAN, _HYDRA_AIMED):
             self._hydra_launch(head, enemy, distance, axis, launch)
             return
-        if firing and head.kind is _HYDRA_SPIT and (launch == head.release or launch - head.onset <= _HYDRA_SPIT_GAP):
+        if firing and head.kind is _HYDRA_SPIT and (launch <= head.release or launch - head.onset <= _HYDRA_SPIT_GAP):
             return  # a new stage can cut the lobs short and slam (live098, 1.75 s after the first)
         if launch - head.lunged <= 0.3:
             return  # the lunge itself
