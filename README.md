@@ -26,7 +26,7 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 
 ### Latest session: 23 December 2026 (live099)
 
-One batch with the hand-written policy (normal speed, Heat 0, no God Mode), the first in which the agent also dodges the Wave-Makers' shockwaves (174). It ended after 55 of its 100 minutes: the hero got stuck on a narrow ledge beside the lava in B_Combat01 and stood still for six minutes. That is fixed since (179): after a few seconds the agent now dashes back off such a ledge. Also merged, first played in live101: a better ranking of boons, and one cast at each Bomber or Brimstone on the way in (178). Both rest on simulations and replays so far.
+One batch with the hand-written policy (normal speed, Heat 0, no God Mode), the first in which the agent also dodges the Wave-Makers' shockwaves (174). It ended after 55 of its 100 minutes: the hero got stuck on a narrow ledge beside the lava in B_Combat01 and stood still for six minutes. That is fixed since (179): after a few seconds the agent now dashes back off such a ledge. Also merged, first played in live101: a better ranking of boons, and one cast at each Bomber or Brimstone on the way in (178). And once he has stalled in a lava room, he may now look for a way across the whole room; before, he paced for minutes when the only crossing was far off (180). All three rest on simulations and replays so far.
 
 | Rooms played | Cleared | Deaths | Fury fights won | Hydra fights | Deepest |
 |---:|---:|---:|---|---|---:|

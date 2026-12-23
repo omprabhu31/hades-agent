@@ -1,5 +1,5 @@
 # 180: the hero dithers instead of crossing in Asphodel
-Status: DONE offline (needs two reviews and a live check)
+Status: DONE, merged (reviewed by Antigravity and a fresh Claude session, both: may go live)
 Owner: Claude subagent
 
 ## Goal
@@ -48,3 +48,16 @@ Revert if, in the first 10 Asphodel visits where a wider route is adopted, he ta
 - The remaining B_Combat01 failure, and most of its delay, is a second, older fault: a found route is dropped as failed when the next waypoint, about 550 units off, is out of clear line after a few 50-unit steps. Reflexes drop it too (172). Not touched here; a fix needs a hard cap.
 - The first 48 decisions of a stall (about 15 s) are still spent pacing.
 - The model has no moving enemies or shots, so B_Combat01's Wave-Maker is only partly covered.
+
+## Review follow-ups (2026-12-23), none blocking
+
+- A new danger zone anywhere restarts a widened search, and he holds still meanwhile. With
+  mines planted at random every 0.4 to 3 s a reviewer's worst run stood for 47 of 75 s.
+  Restart only for zones that touch the search, or cap the restarts. In a live session, watch
+  for him standing over 5 s in a `B_` fight while bombs or mines land.
+- A target with no lava on the straight line is not an island target, so its search never
+  widens: 4 of 8 pairs in B_Combat04 still stall as before.
+- The "3 to 5 more slices" without a route is too low for B_Combat03 (20 more, about 70 ms),
+  and a found route took up to 103 of the 128 slices allowed. Without a cast he can hold for
+  up to about 39 decisions.
+- The Hydra's side heads are not marked as bosses, so the search may widen for them.
