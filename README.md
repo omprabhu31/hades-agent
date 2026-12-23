@@ -36,7 +36,7 @@ Two of the four deaths were in ordinary Asphodel rooms (B_Combat06, B_Combat22) 
 
 The session also logged enemy shots. The positions calculated for the shots of Tartarus's Witches (90 shots) and Asphodel's Spreaders (65 pellets) were typically about 8 world units from where the shots really ended, and in all 13 clip checks the shot was drawn close to the calculated place. The agent did not use them in that session.
 
-Merged since, not yet seen live: the agent dodges those two kinds of shot (168). It gets a rounded position and direction only once the shot should have been on screen for 0.1 seconds, and nothing about who fired it or when. Attack cues are judged against the picture the camera really shows, less the parts covered by the HUD (171), and the learned policy, trap launches and lit fuses now follow the same rule (170). The most expensive visit (B_Combat06, 343 HP) was mostly two Wave-Makers hitting a hero who stayed on the wrong side of the lava for 165 seconds (169); a fix is in progress.
+Merged since, not yet seen live: the agent dodges those two kinds of shot (168). It gets a rounded position and direction only once the shot should have been on screen for 0.1 seconds, and nothing about who fired it or when. Attack cues are judged against the picture the camera really shows, less the parts covered by the HUD (171), and the learned policy, trap launches and lit fuses now follow the same rule (170). The most expensive visit (B_Combat06, 343 HP) was mostly two Wave-Makers hitting a hero who stayed on the wrong side of the lava for 165 seconds (169). A first fix (172) was not merged: it could retry a crossing for ever and showed no gain.
 
 ### Morning of 18 December 2026 (live088 to live095)
 
