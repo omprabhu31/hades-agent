@@ -10,7 +10,9 @@
 
 187 (Alecto's thrown saws followed as a cloud) is merged after two reviews; not played yet. Live check, judged at 10 Alecto fights: at most 20 saw HP a throw and at least 26 landed swings a minute; revert at 26 HP a throw or below 23 swings (baseline 24.0 and about 28.5).
 
-**In progress, offline:** 188 (the Spreader's fans: he stands still when every walk touches some lane), on `fix/188-spreader-lanes`.
+188 (the Spreader's pellets dodged by when they arrive, instead of standing still between their lanes) is merged after two reviews; not played yet. Live check over 600 volleys and 10 room visits: pass at 0.06 hits a volley or less (base 0.09 without the freeze); revert above 0.12 at 300 volleys, or if Asphodel rooms take over 15% longer (base median 60 game seconds).
+
+**Next:** a live session (live103, seed 109) to check 184 to 188 together; it needs the user's approval.
 
 **2026-12-23 (09:10 UTC): live102 started; live101 before it was the best session so far (3 of 3 Hydras, depth 36).** 183, analysis of the Hydra's damage: done, see LOG.
 
