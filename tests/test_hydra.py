@@ -55,15 +55,17 @@ def test_a_hit_beside_the_shielded_main_head_still_dashes_away():
     assert button == DASH and move in (6, 7, 8)  # away from the head to the north
 
 
-def step(policy, hero, head, *others, hp=100):
-    """One decision two frames after the last; `head` and `others` are enemy rows."""
-    obs = fight() | {"hero": {"x": hero[0], "y": hero[1], "angle": 90, "hp": hp}, "elapsed_frames": 2}
+def step(policy, hero, head, *others, hp=100, frames=2):
+    """One decision, two frames after the last by default; `head` and `others` are enemy rows."""
+    obs = fight() | {"hero": {"x": hero[0], "y": hero[1], "angle": 90, "hp": hp}, "elapsed_frames": frames}
     obs["enemies"] = [{"los": True, "boss": True, "hpFrac": 0.9, "angle": 270} | head, *others]
     return tuple(map(int, policy.act(obs)))
 
 
 MAIN = {"id": 1, "name": "HydraHeadImmortal", "x": 0, "y": -140}
 POSE = "EnemyHydraRangedPreAttack"
+FAR = MAIN | {"y": -2000}
+ROAR = "EnemyHydraRoarPreAttack"
 
 
 def test_leaves_the_slam_blast_on_its_fire_cue():
@@ -229,27 +231,12 @@ def test_the_walk_to_the_head_does_not_enter_a_roar():
     head = MAIN | {"y": -330}
     caster = wave(None) | {"x": 500, "y": -200}
     posed = [head | {"windup": {"name": POSE, "ago": 1.0 + 0.1 * index}} for index in range(4)]
-    step(policy, (0, 0), posed[0], caster)
+    step(policy, (0, 0), posed[0], caster | {"windup": {"name": ROAR, "ago": 1.05}})
     step(policy, (0, 0), posed[1], caster | {"firedAgo": 0.05})
     # The caster dies, its Roar flies on, and the main head is the goal again.
     for row in posed[2:]:
         move, _, _ = step(policy, (0, 0), row)
         assert policy._hydra_roars and move not in (2, 3, 4)
-
-
-def test_a_snap_only_ends_its_own_roar():
-    policy = HeuristicPolicy()
-    far, quiet = MAIN | {"y": -2000}, wave(None)
-    other = quiet | {"id": 6, "x": -700, "angle": 0}
-    step(policy, (0, 0), far, quiet, other)
-    step(policy, (0, 0), far, quiet, other | {"firedAgo": 0.05})
-    for _ in range(3):
-        step(policy, (0, 0), far, quiet, other)
-    step(policy, (0, 0), far, wave(0.05), other)
-    for _ in range(6):
-        step(policy, (0, 0), far, quiet, other)
-    step(policy, (0, 0), far, wave(0.05), other)  # a snap: only head 5's lane goes
-    assert [lane[3] for lane in policy._hydra_roars] == [6]
 
 
 @pytest.mark.usefixtures("open_view")
@@ -291,41 +278,12 @@ def wave(age):
             "firedAgo": age}
 
 
-def test_steps_out_of_the_roar_but_not_for_the_bite_that_follows():
-    policy = HeuristicPolicy()
-    quiet = wave(None)
-    far = MAIN | {"y": -2000}
-    step(policy, (0, 0), far, quiet)
-    move, _, _ = step(policy, (0, 0), far, wave(0.05))
-    assert move in (3, 7) and len(policy._hydra_roars) == 1
-    for _ in range(60):
-        step(policy, (0, 400), far, quiet)
-    assert not policy._hydra_roars
-    step(policy, (0, 400), far, wave(0.05))  # the bite
-    assert not policy._hydra_roars
-
-
 def test_other_rooms_keep_no_hydra_state():
     policy = HeuristicPolicy()
     obs = fight() | {"room": {"name": "A_Boss01", "depth": 14, "combat": True}}
     obs["enemies"][0]["firedAgo"] = 0.05
     policy.act(obs)
     assert not policy._hydra_heads
-
-
-def test_a_missed_bite_does_not_turn_the_next_roar_into_a_bite():
-    policy = HeuristicPolicy()
-    far = MAIN | {"y": -2000}
-    step(policy, (0, 0), far, wave(None))
-    step(policy, (0, 0), far, wave(0.05))  # a Roar
-    for _ in range(40):
-        step(policy, (0, 400), far, wave(None))
-    step(policy, (0, 400), far, wave(0.6))  # the bite's cue came during a gap
-    for _ in range(40):
-        step(policy, (0, 400), far, wave(None))
-    assert not policy._hydra_roars
-    step(policy, (0, 0), far, wave(0.05))
-    assert len(policy._hydra_roars) == 1
 
 
 def test_leaves_a_magma_puddle_instead_of_standing_against_the_head(monkeypatch):

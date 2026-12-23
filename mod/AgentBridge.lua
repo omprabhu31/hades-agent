@@ -1693,6 +1693,31 @@ local function windupNames()
   return names, idle, attackGraphics, poseOwners
 end
 local WindupNames, IdleAnimations, AttackGraphics, PoseOwners = windupNames()
+-- A unit's SwapAnimations recolour its poses: the Hydra's orange, green, blue
+-- and purple heads (EnemyData.lua; EnemyAI.lua GetWeaponAIData swaps the names).
+-- The picture is the same wind-up, so give it the base name. WindupNames then
+-- decides as for the plain head: a base name that is no cue adds none.
+local function swappedPoses()
+  local units = {}
+  for unit, enemy in pairs(EnemyData or {}) do
+    if type(enemy.SwapAnimations) == "table" then
+      local bases = {}
+      for base, drawn in pairs(enemy.SwapAnimations) do
+        if type(drawn) == "string" and not IdleAnimations[drawn]
+          and not drawn:lower():find("idle", 1, true) then
+          bases[drawn] = base
+        end
+      end
+      if next(bases) then units[unit] = bases end
+    end
+  end
+  return units
+end
+local SwappedPoses = swappedPoses()
+local function basePose(enemy, name)
+  local bases = SwappedPoses[enemy.Name]
+  return bases and bases[name] or name
+end
 local WindupPriority = { "warning", "fx", "pose" }
 -- CharacterAnim_EnemiesBosses_Furies.sjson declares this chain and Loop = true.
 -- These pairs bypass the native animation data reads.
@@ -1768,7 +1793,7 @@ function AB.Windup(enemy)
         if not ok or type(graphic) ~= "string" or graphic == "" or graphic == "null" then
           countWindup("graphicReadFailed")
         else
-          visible = graphic == cue.name or graphic == cue.loop
+          visible = graphic == cue.drawn or graphic == cue.loop
           if graphic == cue.loop then countWindup("loopObserved") end
           if not visible then
             countWindup("graphicChanged")
@@ -1831,11 +1856,13 @@ local function drawAnimation(id, args, isPose)
   local enemy = activeEnemy(id)
   if not enemy then return end
   local cues = AB.UnitCues[enemy]
+  local drawn = name  -- loops are compared by the graphic itself
+  if isPose then name = basePose(enemy, name) end
   local names = WindupNames[name]
   local kind
   if isPose then
     local previous = cues and cues.pose
-    if previous and previous.loop == name then
+    if previous and previous.loop == drawn then
       -- Preserve the original cue and its timestamp on an explicit chain step.
       return
     elseif names and names.pose then
@@ -1858,8 +1885,8 @@ local function drawAnimation(id, args, isPose)
     local duration = args.Duration or FxLifetime[name]
     local first = oldCue and oldCue.name == name and (not oldCue.expires or t < oldCue.expires)
       and oldCue.t or t
-    cues[kind] = { name = name, t = first, expires = duration and t + duration,
-                   loop = isPose and windupLoop(name) }
+    cues[kind] = { name = name, drawn = drawn, t = first, expires = duration and t + duration,
+                   loop = isPose and windupLoop(drawn) }
   end
 end
 
@@ -1871,7 +1898,10 @@ local function stopAnimation(id, _, name)
   if cues then
     for _, kind in ipairs(WindupPriority) do
       local cue = cues[kind]
-      if cue and (cue.name == name or cue.loop == name) then cues[kind] = nil end
+      if cue and (cue.name == name or cue.loop == name
+          or kind == "pose" and cue.name == basePose(enemy, name)) then
+        cues[kind] = nil
+      end
     end
     if cues.fuseWarning == name then cues.fuseWarning = nil end
   end

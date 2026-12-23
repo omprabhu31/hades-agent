@@ -68,8 +68,16 @@ WeaponData = { EnemyStrike = { AIData = { PreAttackAnimation = "ChargePose",
     SkipFireWeapon = true, DumbFireWeapons = { "HarpyBuildRageBlast" } } },
   ScriptedStrike = { AIData = { PreAttackAnimation = "ScriptedCharge",
     SkipFireWeapon = true, DumbFireWeapons = { "ScriptedBlast" } } },
+  HydraRoar = { AIData = { PreAttackAnimation = "EnemyHydraRoarPreAttack",
+    FireAnimation = "EnemyHydraRoarFire", PostAttackAnimation = "EnemyHydraRoarReturnToIdle" } },
   OtherStrike = { AIData = { PreAttackAnimation = "Passive" } } }
-EnemyData = { Chariot = { DefaultAIData = { PreAttackAnimation = "ChariotAttackCharge" } },
+EnemyData = { HydraHeadWavemaker = { SwapAnimations = {
+                EnemyHydraIdle = "EnemyHydraPurpleIdle", EnemyHydraRoarPreAttack = "EnemyHydraPurpleRoarPreAttack",
+                EnemyHydraRangedPreAttack = "Passive", ChargePose = "PurpleIdle2",
+                EnemyHydraRoarFire = "EnemyHydraPurpleRoarFire", EnemyHydraTaunt = "EnemyHydraPurpleTaunt",
+                EnemyHydraBite_Charge = "EnemyHydraPurpleBite_Charge", ScriptedCharge = "PurpleScripted",
+                EnemyHydraSlamCharge = "EnemyHydraPurpleSlamCharge" } },
+              Chariot = { DefaultAIData = { PreAttackAnimation = "ChariotAttackCharge" } },
               SpikeTrap = { DamageType = "Neutral" },
               ArcherTrap = { DefaultAIData = { PreAttackAnimation = "ArcherTrapPreAttack",
                 IdleAnimation = "ArcherTrapIdle", FireAnimation = "ArcherTrapIdle" } },
@@ -1555,6 +1563,55 @@ def test_windup_tracks_draw_and_clears_on_stop_cancel_fire_death_and_load(lua):
     lua.execute('SetAnimation({ DestinationId = 7, Name = "ChargePose" })')
     run_one_tick(lua)
     assert lua.eval("AgentBridge.Snapshot().enemies[1].windup") is None
+
+
+def purple_head(lua):
+    lua.execute("""
+      _worldTime = 10
+      ActiveEnemies[7].Name = "HydraHeadWavemaker"
+      ActiveEnemies[7].ObjectId = 7
+      function draw(name) SetAnimation({ DestinationId = 7, Name = name }) end
+      function cue() return AgentBridge.Snapshot().enemies[1].windup end
+    """)
+
+
+@pytest.mark.parametrize("ending", [
+    'draw("EnemyHydraPurpleRoarFire")', 'draw("EnemyHydraPurpleIdle")', 'draw("EnemyHydraPurpleOnHit_1")',
+    'StopAnimation({ DestinationId = 7, Name = "EnemyHydraPurpleRoarPreAttack" })',
+    'FireEvent(ActiveEnemies[7], "HydraRoar", 1)', "KillEnemy(ActiveEnemies[7])",
+])
+def test_a_recoloured_wind_up_is_reported_under_its_base_name(lua, ending):
+    purple_head(lua)
+    lua.execute('draw("EnemyHydraPurpleRoarPreAttack"); _worldTime = 10.5')
+    assert dict(lua.eval("cue()")) == {"kind": "pose", "name": "EnemyHydraRoarPreAttack", "ago": 0.5}
+    lua.execute(ending)
+    assert lua.eval("cue()") is None
+
+
+@pytest.mark.parametrize("graphic", [
+    "EnemyHydraPurpleBite_Charge", "EnemyHydraPurpleSlamCharge", "EnemyHydraPurpleTaunt",
+    "EnemyHydraPurpleRoarFire", "EnemyHydraPurpleIdle",
+    "Passive", "PurpleIdle2",  # an idle graphic is no cue, whatever it stands in for
+])
+def test_other_recoloured_graphics_stay_unreported(lua, graphic):
+    purple_head(lua)
+    lua.eval("draw")(graphic)
+    assert lua.eval("cue()") is None
+
+
+def test_a_recoloured_pose_counts_only_on_the_unit_that_swaps_it(lua):
+    purple_head(lua)
+    lua.execute('ActiveEnemies[7].Name = "Chariot"; draw("EnemyHydraPurpleRoarPreAttack")')
+    assert lua.eval("cue()") is None
+
+
+def test_the_swap_changes_no_game_data_and_no_drawn_name(lua):
+    purple_head(lua)
+    lua.execute('draw("EnemyHydraPurpleRoarPreAttack")')
+    assert lua.eval("animationNames[7]") == "EnemyHydraPurpleRoarPreAttack"
+    assert lua.eval("EnemyData.HydraHeadWavemaker.SwapAnimations.EnemyHydraRoarPreAttack") == (
+        "EnemyHydraPurpleRoarPreAttack")
+    assert lua.eval("WeaponData.HydraRoar.AIData.PreAttackAnimation") == "EnemyHydraRoarPreAttack"
 
 
 def test_draw_hook_forwards_nil_arguments_returns_and_error_object(lua):
