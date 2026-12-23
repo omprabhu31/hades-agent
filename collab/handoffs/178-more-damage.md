@@ -1,5 +1,5 @@
 # 178: more damage: boon ranking, and casts at Bombers and Brimstones
-Status: DONE, review round 1 (Antigravity, Claude) answered, awaiting re-check
+Status: DONE, merged (review round 1 by Antigravity and Claude; fixes rechecked by Antigravity, no blocking finding)
 Owner: Claude (Opus 5.6), sub-agent
 
 Two of the changes ranked in handoff 177, as two commits on `feat/178-more-damage`:
