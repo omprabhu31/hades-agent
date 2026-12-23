@@ -35,7 +35,7 @@ from agent.macro import planner
 from agent.macro.driver import Macro, collectable_pickups, is_ware
 from agent.macro.contractor import buy_work_orders
 from agent.macro.house import equip_keepsake, gift_nectar
-from agent.macro.house_route import HouseVisits, gift_done, mirror_done, rack_done, ready_for_action
+from agent.macro.house_route import HouseVisits, HudWait, gift_done, mirror_done, rack_done, ready_for_action
 from agent.macro.mirror import spend_darkness
 from agent.policy import HeuristicConfig, HeuristicPolicy, UnstickConfig, UnstickPolicy
 from agent.runs import ClipError, RunRecorder
@@ -585,7 +585,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
     stall_give_ups = 0
     visits = HouseVisits()  # once-per-visit gift, Mirror and rack actions (review 016)
     known_keepsakes = None  # from the last rack survey; gifting waits for one (task 013)
-    hud_hidden_since = None  # when the House HUD was first seen hidden
+    hud_wait = HudWait()  # steps to bring a hidden House HUD back
     deadline = time.monotonic() + a.max_minutes * 60
     episode = 0
 
@@ -754,6 +754,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     continue
                 house = o.get("house") or {}
                 visits.observe(house.get("map") if room.get("house") else None)
+                hud_wait.observe(o, house.get("map") if room.get("house") else None)
                 if room.get("house"):
                     screens = o.get("screens") or []
 
@@ -806,15 +807,18 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     elif runs_started >= a.runs:
                         print("in the House and run budget used; stopping", flush=True)
                         break
-                    elif not ready_for_action(o):
+                    elif not ready_for_action(o, hud_wait.given_up):
                         # Wait for a stable frame before reserving an action. A
                         # hidden HUD in a plain House frame only means the hero is
                         # idle, so after a second a short step brings it back.
                         if not o.get("hud") and o.get("screen") in (None, "InGameUI"):
-                            hud_hidden_since = hud_hidden_since or time.monotonic()
-                            if time.monotonic() - hud_hidden_since > 1.0:
-                                macro.wake_hud()
-                                hud_hidden_since = None
+                            movement = hud_wait.step(time.monotonic())
+                            if movement is not None:
+                                macro.wake_hud(movement)
+                                if hud_wait.given_up:
+                                    # In the run log, so attempts played without a HUD can be found.
+                                    _house_log(rec, runs_started, visit=visits.visit, hud="stays hidden")
+                                    print("House HUD stays hidden; going on without it", flush=True)
                         time.sleep(0.2)
                         continue
                     else:
