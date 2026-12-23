@@ -861,7 +861,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             if left_map():
                                 break
                         arrived = not left_map() and macro.walk_with_detours(ex["x"], ex["y"], radius=110, timeout=20)
-                        # Doors between House rooms open by themselves 140 units away
+                        # Doors between House rooms open by themselves 100 to 150 units away
                         # (AutoActivate), so the next room can load before the walk ends.
                         # The old door's place is beside the bed in the bedroom: the press
                         # there started a flashback, which shuts both exits (live096, live103).
