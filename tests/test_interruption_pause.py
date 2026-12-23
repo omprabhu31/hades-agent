@@ -578,7 +578,7 @@ def test_a_hud_hidden_for_good_does_not_hold_the_hero_in_the_bedroom(rig, monkey
     monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
         new_visit=lambda: None, pause_shop_budget=lambda _: None, wake_hud=wakes.append,
         hero_xy=lambda: (6033.0, 5010.0), interact=lambda: presses.append(1),
-        walk_with_detours=lambda x, y, **kwargs: walks.append((x, y))))
+        walk_with_detours=lambda x, y, **kwargs: walks.append((x, y)) or True))
     rec = SimpleNamespace(dir=tmp_path, start_capture=lambda: None, poll=lambda: None, start_visit=lambda _: None,
                           end_visit=lambda: None)
     vars(rig.args).update(max_minutes=2, max_episodes=0, rooms=1, runs=1, seed=0)
@@ -587,6 +587,67 @@ def test_a_hud_hidden_for_good_does_not_hold_the_hero_in_the_bedroom(rig, monkey
     assert wakes == ["down", "up", "down"] + ["down", "up", "down", "up", "down", "up", "down"]
     assert logged == ["stays hidden"]
     assert walks[-1] == (5977.6, 4123.9) and presses
+
+
+@pytest.mark.parametrize("opens_on, loading, stalls", [
+    (1, 0, False), (4, 0, False), (4, 1, False), (None, 0, False), (None, 0, True)])
+def test_no_press_when_the_door_opened_during_the_walk(rig, monkeypatch, tmp_path, opens_on, loading, stalls):
+    # live096 and live103: the bedroom loaded while he still walked to its door
+    # in the hall; the press then landed on the bed and started a flashback.
+    # Walks 1 to 3 are corridor points, walk 4 is the door itself.
+    class Bridge(SpeedBridge):
+        @property
+        def latest_obs(self):
+            return SimpleNamespace(frame=int(run_agent.time.time() * 20), data={}, t=run_agent.time.time())
+
+        def policy_obs(self):
+            if place[0] == "DeathAreaBedroom" and len(frames) < loading:
+                frames.append(1)  # the mod sends no House while the next room loads
+                return {"screen": "LoadScreen", "screens": [], "inRun": False}
+            return {"room": {"name": place[0], "house": True, "combat": False}, "hero": {"dead": True},
+                    "house": {"map": place[0], "exits": [
+                        {"kind": "room", "to": "DeathAreaBedroom", "x": 6203.9, "y": 4741.2},
+                        {"kind": "room", "to": "RoomPreRun", "x": 5977.6, "y": 4123.9}]},
+                    "screens": [], "screen": "InGameUI", "hud": True}
+
+    place, walks, presses, frames = ["DeathArea"], [], [], []
+
+    def walk(x, y, **kwargs):
+        walks.append((x, y))
+        if len(walks) == opens_on:
+            place[0] = "DeathAreaBedroom"
+        return not (stalls and len(walks) == 4)  # the first walk to the door gets stuck
+
+    def press():
+        presses.append((place[0], walks[-1]))
+        place[0] = "DeathAreaBedroom"
+
+    backend = rig.backend
+    backend.retarget = lambda wid: None
+    monkeypatch.setattr(run_agent, "Controller", lambda backend: rig.controller)
+    monkeypatch.setattr(run_agent, "QuartzBackend", lambda wid: backend)
+    monkeypatch.setattr(run_agent, "focus_game", lambda **kwargs: (1, backend.bounds))
+    monkeypatch.setattr(run_agent, "running_game_pids",
+                        lambda: [] if walks and walks[-1] == (5977.6, 4123.9) else [1])
+    monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_agent, "HadesCombatEnv", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_agent, "spend_darkness", lambda *args: [])
+    monkeypatch.setattr(run_agent, "gift_nectar", lambda *args, **kwargs: {"status": "no_eligible_target"})
+    monkeypatch.setattr(run_agent, "buy_work_orders", lambda *args: {"status": "no_affordable_order"})
+    monkeypatch.setattr(run_agent, "_house_log", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
+        new_visit=lambda: None, pause_shop_budget=lambda _: None, hero_xy=lambda: (1915.0, 5293.0),
+        interact=press, walk_with_detours=walk))
+    rec = SimpleNamespace(dir=tmp_path, start_capture=lambda: None, poll=lambda: None, start_visit=lambda _: None,
+                          end_visit=lambda: None)
+    vars(rig.args).update(max_minutes=2, max_episodes=0, rooms=1, runs=1, seed=0)
+
+    assert run_agent._loop(rig.args, Bridge(), rec, None, None, None) == 0
+    bedroom_door = (6203.9, 4741.2)
+    assert [at for at in presses if at[1] != (5977.6, 4123.9)] == (
+        [("DeathArea", bedroom_door)] if opens_on is None else [])
+    assert walks.count(bedroom_door) == (0 if opens_on == 1 else 2 if stalls else 1)
+    assert walks[-1] == (5977.6, 4123.9)  # and on to the courtyard
 
 
 @pytest.mark.parametrize("interruption", ["brief", "resume", "stop", "exit", "revive-freeze"])

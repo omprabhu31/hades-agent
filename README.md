@@ -18,13 +18,25 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Permanent upgrades: Mirror of Night, Nectar gifts, keepsakes | Done |
 | Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
-| Clear Tartarus, beat Megaera | Done (latest session: 2 of 2) |
-| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9) |
-| Clear Asphodel, Elysium and the Styx | Asphodel cleared twelve times, on all three full attempts of the latest session; deepest: Elysium's boss, Theseus and Asterius, depth 36 |
+| Clear Tartarus, beat Megaera | Done (latest session: 1 of 1) |
+| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; latest session: 1 of 1 and 2 of 2) |
+| Clear Asphodel, Elysium and the Styx | Asphodel cleared twelve times, three of them in live101; deepest: Elysium's boss, Theseus and Asterius, depth 36 |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
 | Beat Hades at Heat 0 | Not yet |
 
-### Latest session: 23 December 2026 (live101)
+### Latest session: 23 December 2026 (live104)
+
+One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 85 minutes, the first with five fixes made offline (184 to 188).
+
+| Rooms played | Cleared | Deaths | Fury fights won | Hydra fights | Deepest |
+|---:|---:|---:|---|---|---:|
+| 62 | 59 | 2 | 4 of 4 (Megaera 1, Alecto 1, Tisiphone 2) | none reached | 23 (the shop before the Hydra) |
+
+No attempt reached the Hydra. Two died in the same Asphodel elite room (B_MiniBoss02), one stood pinned against a magma pool at a room's exit for four minutes and was given up, and time ran out on the last, one room short of it. None of the five fixes can be judged yet. The Spreaders hit 12 times from 166 volleys (0.07, against 0.09 before), and Alecto's saws cost 16 HP a throw in one fight (24 before). Tisiphone's rings cost 5.2 HP each, no better than before, but the case that fix is for did not come up. Asphodel rooms took longer (median 83 game seconds against 61).
+
+A first try (live103) ended after five minutes without a room: the agent pressed "interact" beside the bed in the House, which starts a story flashback with no way out for it. That is fixed (189).
+
+### 23 December 2026 (live101)
 
 One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 100 minutes, and the best so far. It is the first with the fixes for getting stuck in Asphodel (179, 180) and with better boon choices and casts (178).
 
@@ -34,9 +46,9 @@ One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 100 
 
 All three attempts that had time to finish got through Asphodel and beat the Hydra; they ended in Elysium at depths 30, 30 and 36. In Asphodel's rooms before the boss the agent lost 38 HP a room on average, against 57 to 83 in the four other sessions since live096 that played more than ten such rooms, and it no longer stood still for minutes. This is one session with several changes at once, so it does not show which of them helped, and a second one has to confirm it.
 
-Shockwaves hit 9 times from 56 launches. The Spreaders' volleys hit 25 times from 155, 19 of them from one elite Spreader, so the good result of the session before was partly luck. The Hydra is now the most expensive fight, at 224 to 301 HP. Merged since and not played yet: the agent also dodges the slams and darts of its side heads, and the mod reports the wind-up the coloured heads draw before a roar (184). In a reviewer's simulation of these three fights that loses 577 HP instead of 837; the simulation is only good for comparing versions.
+Shockwaves hit 9 times from 56 launches. The Spreaders' volleys hit 25 times from 155, 19 of them from one elite Spreader, so the good result of the session before was partly luck. The Hydra is now the most expensive fight, at 224 to 301 HP. Merged since, but no Hydra fight has tested it yet: the agent also dodges the slams and darts of its side heads, and the mod reports the wind-up the coloured heads draw before a roar (184). In a reviewer's simulation of these three fights that loses 577 HP instead of 837; the simulation is only good for comparing versions.
 
-A later session the same day (live102) was stopped early: 49 of 52 rooms cleared, 2,395 HP lost, and none of its three finished runs got past the Hydra. Its three Fury fights were won but cost 820 HP. The analysis found three causes; all three have a fix since, not played yet. Alecto's thrown saws did 404 of the 569 HP she dealt; the agent now follows them as a cloud of likely positions, with a better model of how they leave the walls, and steers clear of it; in a simulation of 26 recorded fights that cuts their damage by about a fifth to a third (187). Tisiphone's rings cost about 2 HP each when the agent sees them being wound up and 22 HP when she winds up off screen, because it then walks into the next ring (185, fixed: it keeps timing a wind-up it has lost sight of and recognises a ring from a wave it sees; in a replay of seven sessions that catches 15 of the 16 rings it missed). And in one Asphodel room the agent stood still for 47 seconds under fire, because it had ruled out every way it could still walk (186, fixed: it now tries a failed direction again once it has moved on, or after 3 seconds). The Asphodel Spreaders' fans of pellets were a further cause: caught between several of them the agent stood still, because every step touched the path of some pellet. It now works out when each visible pellet arrives and takes the walk that meets the fewest (188); in simulation that saves a fifth to a half of those hits, and it is not played yet either.
+A later session the same day (live102) was stopped early: 49 of 52 rooms cleared, 2,395 HP lost, and none of its three finished runs got past the Hydra. Its three Fury fights were won but cost 820 HP. The analysis found three causes; all three have a fix since, first played in live104. Alecto's thrown saws did 404 of the 569 HP she dealt; the agent now follows them as a cloud of likely positions, with a better model of how they leave the walls, and steers clear of it; in a simulation of 26 recorded fights that cuts their damage by about a fifth to a third (187). Tisiphone's rings cost about 2 HP each when the agent sees them being wound up and 22 HP when she winds up off screen, because it then walks into the next ring (185, fixed: it keeps timing a wind-up it has lost sight of and recognises a ring from a wave it sees; in a replay of seven sessions that catches 15 of the 16 rings it missed). And in one Asphodel room the agent stood still for 47 seconds under fire, because it had ruled out every way it could still walk (186, fixed: it now tries a failed direction again once it has moved on, or after 3 seconds). The Asphodel Spreaders' fans of pellets were a further cause: caught between several of them the agent stood still, because every step touched the path of some pellet. It now works out when each visible pellet arrives and takes the walk that meets the fewest (188); in simulation that saves a fifth to a half of those hits, and it is not played yet either.
 
 ### 23 December 2026 (live100)
 
@@ -76,7 +88,7 @@ One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 95 m
 
 | Rooms played | Cleared | Deaths | Fury fights won | Hydra fights | Deepest |
 |---:|---:|---:|---|---|---:|
-| 85 | 80 | 5 | 4 of 6 (Megaera 2 of 2, Alecto 0 of 2, Tisiphone 2 of 2) | none reached | 22 (Asphodel) |
+| 85 | 80 | 5 | 4 of 6 (Megaera 2 of 2, Alecto 0 of 2, Tisiphone 2 of 2) | none reached | 23 (the shop before the Hydra) |
 
 Weaker than live096. The agent went into its first Alecto fight with about 44 of 150 health and into the second with about 139, and lost both. One earlier fix now has enough data: the Megagorgon's petrifying shots hit 0.28 times per shot over three visits, inside the limit set beforehand, so it stays (152). The calculated positions of Witch and Spreader shots held up on 542 more shots and pellets.
 
