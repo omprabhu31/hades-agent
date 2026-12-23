@@ -8249,8 +8249,8 @@ class HeuristicPolicy:
         straying from her. Walks use IDLE, since a cast roots him.
 
         Every walk, his own included, is scored along the part of it that
-        the terrain lets him walk, then standing. Its stall memory lasts as
-        long as the cloud, not the orbit's window."""
+        the terrain lets him walk, then standing. A heading that failed opens
+        again as for the ranged walks (handoff 186)."""
         saws = self._alecto_saws
         if not saws.alive:
             return action

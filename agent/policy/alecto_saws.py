@@ -129,7 +129,7 @@ class SawCloud:
     def alive(self) -> bool:
         return len(self._rows) > 0
 
-    def observe(self, visit, now, obs, boss, grid, aligned, mirror, in_view=True) -> None:
+    def observe(self, visit, now, obs, boss, grid, aligned, mirror, in_view) -> None:
         """Advance to `now` with the hero's visible path and note a new throw.
 
         `in_view`: she is on screen (CueView's box, which knows the camera's
@@ -163,7 +163,10 @@ class SawCloud:
         if seconds > 0 or self._hp is None:
             self._hp = hp
         origin = unit_position(boss) if boss is not None else None
-        seen = (in_view and origin is not None and boss.get("angle") is not None
+        # A pose already running when she came into view (`late`) has an unknown
+        # length, which is what tells the two saws apart: the orbit covers it.
+        late = ((boss or {}).get("windup") or {}).get("late")
+        seen = (in_view and not late and origin is not None and boss.get("angle") is not None
                 and math.isfinite(boss["angle"]))
         self._note_pose(now, boss, seen)
         self._throw(now, boss, origin)

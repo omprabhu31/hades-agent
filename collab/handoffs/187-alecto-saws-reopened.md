@@ -86,6 +86,12 @@ So the criterion is met at 0.3 s, and at 0.6 s for AUC only. On the 9 oldest fig
 ### Tests
 `tests/test_alecto_saws.py`: 40 pass, 6 of them new or changed for this. Full suite: 3,316 passed, 10 skipped, 1 xfailed; pyflakes clean.
 
+### Review
+Antigravity (on fab5dc5): approve with changes; both of 154's open faults closed, visible information only.
+- Fixed: a throw whose pose was already running when she came into view had its length misread, so a normal saw could pass for an enraged one. It now keeps the orbit. No decision changes in the replay of live096 to live102.
+- Tests: 24 of its 52 mutations survived. Eight tests added or tightened (sloping walls, body size, unseen spread, new boss, dash, charge length, long silence, late pose).
+- Not changed: a pose that leaves the view for a moment gives both a cloud and the orbit until 6 s after the pose (the safe side).
+
 ### Live check
 154's rules, from 18.4 saw HP a throw and 21.7 landed swings a minute:
 - after 5 Alecto fights: 16 HP a throw or less and 21 swings a minute or more; confirmed after 10;
