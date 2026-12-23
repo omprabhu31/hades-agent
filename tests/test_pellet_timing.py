@@ -218,11 +218,16 @@ def test_a_drawn_pellet_and_its_fan_count_once(unmapped, facing):
 
 def test_an_old_pellet_without_a_row_has_ended_only_inside_the_picture(unmapped):
     view = {"x": 0, "y": 0, "halfWidth": 1090.5, "halfHeight": 613.5}
-    for shots, y, left in (([(700, 300, 0)], 0.0, 1), ([], 0.0, 5), ([(700, 300, 0)], -700.0, 6)):
+    # The fan had a row (its middle pellet), or never did; it lies in the picture, or below it.
+    for middle, y, left in ((True, 0.0, 1), (False, 0.0, 6), (True, -700.0, 6)):
         policy = HeuristicPolicy(infer_stalls=False)
         policy.act(scene(view=view))
-        policy._spread_shots = [((-400.0, y), 0.0, policy._game_now - 0.4)]
-        policy.act(scene(shots, view=view))
+        fan = (-400.0, y), 0.0, policy._game_now
+        policy._spread_shots = [fan]
+        policy.act(scene([(-275, y, 0)] if middle else [], view=view))
+        assert (fan in policy._drawn_fans) == middle
+        for _ in range(4):
+            policy.act(scene([(700, 300, 0)], view=view))
         assert len(policy._pellets) == left
 
 

@@ -2097,6 +2097,7 @@ class HeuristicPolicy:
         self._spread_charges: dict[tuple, tuple[float, float, tuple[float, float], float]] = {}
         self._spread_ages: dict = {}
         self._spread_shots: list[tuple[tuple[float, float], float, float]] = []
+        self._drawn_fans: set[tuple] = set()  # those of them that have had a row
         self._circle_launches: dict[int, float] = {}
         self._circle_volleys: list[tuple[tuple[float, float], float, float]] = []
         self._wave_samples: dict[int, _WaveSample] = {}
@@ -6030,23 +6031,27 @@ class HeuristicPolicy:
             self._pellets = []
             return
         now, rows = self._game_now, obs.get("shots")
-        # Without rows (no map, a slowing boon) the fans he saw fired are all
-        # there is. With them, an older pellet that should be in the picture
-        # and has no row has ended. One beyond the picture's edge flies on.
-        box = cue_box(obs.get("hero") or {}, obs.get("view"), None,
-                      half=tuple(side - _PELLET_ROW_EDGE for side in BOX)) if rows else None
-        for origin, axis, launch in self._spread_shots:
+        drawn = [(row["x"], row["y"], math.radians(row["direction"]), 0.0)
+                 for row in (rows if isinstance(rows, list) else ()) if _shot_zone(row, _SHOT_LOOKAHEAD) is not None]
+
+        def has_row(pellet):
+            return any(math.dist(pellet[:2], other[:2]) < 60 and math.cos(pellet[2] - other[2]) > 0.96
+                       for other in drawn)
+
+        # Some fans never get rows (no map, a slowing boon, Frenzy): he follows
+        # those to the end of their range. If a fan had one, an older pellet of
+        # it that should be in the picture and has no row has ended.
+        box = cue_box(obs.get("hero") or {}, obs.get("view"), None, half=tuple(side - _PELLET_ROW_EDGE for side in BOX))
+        self._drawn_fans &= set(self._spread_shots)
+        for fan in self._spread_shots:
+            origin, axis, launch = fan
             first = len(self._pellets)
             self._add_fan(origin, axis, now - launch)
-            if box is not None and now - launch > _PELLET_ROW_WAIT:
+            if any(map(has_row, self._pellets[first:])):
+                self._drawn_fans.add(fan)
+            if fan in self._drawn_fans and now - launch > _PELLET_ROW_WAIT:
                 self._pellets[first:] = [pellet for pellet in self._pellets[first:] if not in_box(box, pellet[:2])]
-        fans, self._pellets = self._pellets, []
-        for row in rows if isinstance(rows, list) else ():
-            if _shot_zone(row, _SHOT_LOOKAHEAD) is not None:
-                self._pellets.append((row["x"], row["y"], math.radians(row["direction"]), 0.0))
-        drawn = list(self._pellets)
-        self._pellets += [pellet for pellet in fans if pellet[3] > 0 or not any(
-            math.dist(pellet[:2], other[:2]) < 60 and math.cos(pellet[2] - other[2]) > 0.96 for other in drawn)]
+        self._pellets = drawn + [pellet for pellet in self._pellets if pellet[3] > 0 or not has_row(pellet)]
 
     @staticmethod
     def _spread_lanes(origin, axis, age):
