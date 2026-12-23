@@ -823,11 +823,26 @@ _DASH_RECHARGE = 0.85  # game seconds
 _HYDRA_HUG = 55.0
 _HYDRA_HUG_RANGE = 350.0
 _HYDRA_HUG_WALKS = 8  # decisions; 350 units take seven
-# HydraRoar: three waves 10 degrees apart, 120 by 160, speed 300 + 450/s.
+# HydraRoar*: waves 120 by 160, 10 degrees apart, speed 300 + 450/s: 3 from a
+# side Wavemaker; from the main one 5 (Roar2), 12 (Roar3) or a volley of 11
+# single aimed waves 0.15 s apart (EnemyWeapons.sjson, WeaponData.lua).
+_HYDRA_ROAR_POSE = "EnemyHydraRoarPreAttack"
 _HYDRA_ROAR_CLEARANCE = 110.0
-_HYDRA_ROAR_SPREAD = math.tan(math.radians(10))
 _HYDRA_ROAR_RANGE = 1600.0
 _HYDRA_ROAR_DELAY = 0.08
+_HYDRA_ROAR_HALF = math.radians(10)
+_HYDRA_ROAR2_HALF = math.radians(20)
+_HYDRA_ROAR3_HALF = math.radians(55)
+_HYDRA_ROAR_VOLLEY = 0.4  # shots closer than this are a volley, not a fan
+# In 37 recorded hits a wave touches the hero up to 85 units ahead of its
+# centre, and still hits him again about 130 behind it.
+_HYDRA_ROAR_FRONT = 85.0
+_HYDRA_ROAR_TAIL = 130.0
+_HYDRA_ROAR_DASH = 0.3  # dash this long before the front arrives
+# Without the drawn pose the pull-back tells: from just before the cue a Roar
+# nets 60 to 80 units, a bite 130 or more (34 Roars, 26 bites).
+_HYDRA_ROAR_AGE = 0.1
+_HYDRA_ROAR_PULL = 95.0
 
 
 @dataclass(frozen=True)
@@ -867,7 +882,7 @@ class _HydraHead:
     opening: tuple[tuple[float, float], tuple[float, float]] | None = None  # place and hero bearing, slam or bite
     slam: float = -math.inf
     landed: tuple[float, float] | None = None  # where the slam came down
-    roared: bool = False
+    wave: tuple[tuple[float, float], float] | None = None  # place and axis of a fire cue: Roar or bite
     walks: int = 0  # decisions spent walking in during this attack
     stalls: int = 0
     gap: float = math.inf  # distance at the last of them
@@ -881,6 +896,25 @@ class _HydraDart:
     heading: float
     launch: float
     kind: _DartKind
+
+
+# The main Wavemaker's Roars: a volley's shots, or a frenzy's up to five fans 0.65 s apart.
+_HYDRA_ROARS = _DartKind(1.1, 3.5, 0.0, 0.0, 0.0)
+_HYDRA_ROAR_GAP = 0.9
+
+
+@dataclass
+class _HydraRoar:
+    origin: tuple[float, float]
+    axis: float
+    launch: float
+    half: float  # half the fan's angle; 0 for one wave of a volley
+    owner: int | None
+
+    def centre(self, now) -> float:
+        """How far the waves have come."""
+        age = max(0.0, now - self.launch - _HYDRA_ROAR_DELAY)
+        return 300 * age + 225 * age * age
 
 
 def _hydra_goals(targets: list[UnitRow]) -> list[UnitRow]:
@@ -1241,6 +1275,38 @@ class _FlyingBolt(_RangedZone):
             if abs(side + part * (bx * nx + by * ny - side)) < self.margin:
                 return 0.0
         return self.clearance(end, end)
+
+
+@dataclass(frozen=True)
+class _RoarZone(_RangedZone):
+    """A fan of waves moving out: clear beside it, and inside `near`, where it has passed.
+
+    A dash along the axis stays in it. One across it, or in through the front, does not."""
+
+    axis: float = 0.0
+    half: float = 0.0
+    behind: float = _HYDRA_ROAR_TAIL  # clear this far behind the head; the waves start on it
+
+    def _point_clearance(self, point):
+        dx, dy = point[0] - self.origin[0], self.origin[1] - point[1]
+        distance = math.hypot(dx, dy)
+        if distance <= self.near:
+            return 1.0 + (self.near - distance) / self.margin
+        if distance > self.forward_reach + self.margin:
+            return distance / (self.forward_reach + self.margin)
+        off = abs(math.remainder(math.atan2(dy, dx) - self.axis, math.tau))
+        if off > math.pi / 2:
+            return distance / self.behind
+        lateral = distance * math.sin(off - self.half)
+        if self.half > _HYDRA_ROAR2_HALF:
+            lateral = max(0.0, lateral)  # too wide to walk out of: no side is better than another
+        return lateral / self.margin
+
+    def clearance(self, start, end):
+        steps = max(1, math.ceil(math.dist(start, end) / 30.0))
+        return min(self._point_clearance((start[0] + (end[0] - start[0]) * i / steps,
+                                          start[1] + (end[1] - start[1]) * i / steps))
+                   for i in range(steps + 1))
 
 
 def _shot_zone(shot, seconds) -> _FlyingBolt | None:
@@ -1811,7 +1877,8 @@ class HeuristicPolicy:
         self._damage_steps = 0
         self._hydra_heads: dict = {}
         self._hydra_darts: list = []  # _HydraDart rows, dead reckoned
-        self._hydra_roars: list = []  # (origin, axis, launch, head id)
+        self._hydra_shielded = False  # side heads live, so the main head takes no damage
+        self._hydra_roars: list = []  # _HydraRoar rows
         self._stadium_spear: _StadiumSpear | None = None
         self._stadium_bull: tuple[int, str, float] | None = None
         self._previous_button = IDLE
@@ -4996,6 +5063,7 @@ class HeuristicPolicy:
             return [], False
         now, threats, dash = self._game_now, [], False
         self._fly_hydra_darts(position)
+        self._hydra_shielded = len(_hydra_goals(targets)) < len(targets)
         for row in targets:
             enemy = row[3]
             name = enemy.get("name") or ""
@@ -5005,7 +5073,7 @@ class HeuristicPolicy:
             origin = unit_position(enemy)
             fired = enemy["firedAgo"] if enemy.get("firedAgo") is not None else math.inf
             pose = enemy.get("windup") or {}
-            if pose.get("name") == _HYDRA_DART_POSE:
+            if pose.get("name") in (_HYDRA_DART_POSE, _HYDRA_ROAR_POSE):
                 if now - head.posed > 0.3 or head.release >= head.posed:  # a new attack
                     head.walks = head.stalls = 0
                     head.gap = math.inf
@@ -5018,7 +5086,7 @@ class HeuristicPolicy:
             firing = head.release >= head.posed and launch - head.release <= head.kind.window
             # The fan's shots, and a last-stage slam after the blast of the one
             # before, are closer together than the decisions: compare launches.
-            rapid = (head.kind is _HYDRA_FAN if firing else now - head.slam <= _HYDRA_SLAM_WINDOW
+            rapid = (head.kind in (_HYDRA_FAN, _HYDRA_ROARS) if firing else now - head.slam <= _HYDRA_SLAM_WINDOW
                      and (enemy.get("hpFrac") or 1) <= _HYDRA_LAST_STAGE)
             rapid = rapid or head.opening is not None  # a long decision can span the next cue
             fresh = fired < head.fired or rapid and launch - head.onset > 0.04
@@ -5033,11 +5101,13 @@ class HeuristicPolicy:
                 head.onset = launch
             elif fired < head.fired and not name.startswith("HydraHeadImmortal"):
                 # Too late to dodge, but what follows it must not open a new attack.
-                if name.startswith("HydraHeadWavemaker"):
-                    # A missed bite would turn the next Roar into a bite.
-                    head.roared = launch - head.onset > _HYDRA_CHAIN and not head.roared
                 head.onset = launch
             head.fired = fired
+            if head.wave is not None and now - head.onset >= _HYDRA_ROAR_AGE:
+                (x, y), axis = head.wave
+                if (origin[0] - x) * math.cos(axis) - (origin[1] - y) * math.sin(axis) >= -_HYDRA_ROAR_PULL:
+                    self._hydra_roars.append(_HydraRoar((x, y), axis, head.onset, _HYDRA_ROAR_HALF, enemy.get("id")))
+                head.wave = None
             head.seen = now, origin
             if head.opening is not None and now - head.onset >= _HYDRA_PULL_AGE:
                 (x, y), (ux, uy) = head.opening
@@ -5048,16 +5118,18 @@ class HeuristicPolicy:
                 blast = _RangedZone(head.landed or origin, _HYDRA_SLAM_CLEARANCE, y_scale=_HYDRA_SLAM_Y_SCALE)
                 threats.append(blast)
                 dash |= blast.clearance(position, position) < 1
-        roars = []
-        for origin, axis, launch, owner in self._hydra_roars:
-            age = max(0.0, now - launch - _HYDRA_ROAR_DELAY)
-            tail = 300 * age + 225 * age * age - 60
-            if tail > _HYDRA_ROAR_RANGE:
-                continue
-            roars.append((origin, axis, launch, owner))
-            threats.append(_RangedZone(origin, _HYDRA_ROAR_CLEARANCE, ((math.sin(axis), math.cos(axis)),),
-                                       _HYDRA_ROAR_SPREAD, forward_reach=_HYDRA_ROAR_RANGE, near=max(0.0, tail)))
-        self._hydra_roars = roars
+        self._hydra_roars = [roar for roar in self._hydra_roars
+                             if roar.centre(now) - _HYDRA_ROAR_TAIL <= _HYDRA_ROAR_RANGE]
+        for roar in self._hydra_roars:
+            # A dash ends about 0.2 s from now, when the waves are that much further out.
+            zone = _RoarZone(roar.origin, _HYDRA_ROAR_CLEARANCE, ((math.sin(roar.axis), math.cos(roar.axis)),),
+                             forward_reach=_HYDRA_ROAR_RANGE,
+                             near=max(0.0, roar.centre(now + 0.2) - _HYDRA_ROAR_TAIL), axis=roar.axis, half=roar.half,
+                             behind=max(1.0, _HYDRA_ROAR_TAIL - roar.centre(now + 0.2)))
+            threats.append(zone)
+            inside = zone.clearance(position, position)
+            arrives = roar.centre(now + _HYDRA_ROAR_DASH) + _HYDRA_ROAR_FRONT >= math.dist(position, roar.origin)
+            dash |= inside < 1 and arrives
         reach = max(self.config.dash_distance * _LANDING_FRACTIONS[-1],
                     _HERO_SPEED * self._decision_seconds + COMBAT_GUARD_STEP)
         return [zone for zone in threats if math.dist(position, zone.origin) <= reach + zone.margin
@@ -5069,6 +5141,8 @@ class HeuristicPolicy:
         if (enemy.get("name") or "").endswith("Lavamaker"):
             return _HYDRA_SPIT
         goal = any(row[3] is enemy for row in _hydra_goals(targets))
+        if pose.get("name") == _HYDRA_ROAR_POSE:
+            return _HYDRA_ROARS
         fan = goal and health <= _HYDRA_FAN_HEALTH
         return _HYDRA_FAN if fan else _HYDRA_AIMED
 
@@ -5087,6 +5161,9 @@ class HeuristicPolicy:
             return  # a new stage can cut the lobs short and slam (live098, 1.75 s after the first)
         if launch - head.lunged <= 0.3:
             return  # the lunge itself
+        if firing and head.kind is _HYDRA_ROARS and (launch == head.release or launch - head.onset <= _HYDRA_ROAR_GAP):
+            self._hydra_main_roar(head, enemy, axis, launch)
+            return
         since = launch - head.slam
         health = enemy.get("hpFrac")
         missed = since > _HYDRA_SLAM_LAND and health is not None and health <= _HYDRA_LAST_STAGE
@@ -5121,17 +5198,29 @@ class HeuristicPolicy:
                                                 axis, launch, head.kind))
 
     def _hydra_wave_fire(self, head, enemy, origin, axis, position, launch):
-        """Sort one fire cue of a side Wavemaker into Roar, bite or snap."""
-        if launch - head.onset > _HYDRA_CHAIN:
-            # It alternates the Roar with a bite whose snap follows
-            # 0.8 s later (18 Roars and 16 bites in the log).
-            head.roared = not head.roared
-            if head.roared:
-                self._hydra_roars.append((origin, axis, launch, enemy.get("id")))
+        """One fire cue of a side Wavemaker: a Roar after its drawn pose, else a Roar or a bite."""
+        if launch - head.posed <= 0.3 and head.release < head.posed:
+            head.release = launch
+            head.wave = None
+            self._hydra_roars.append(_HydraRoar(origin, axis, launch, _HYDRA_ROAR_HALF, enemy.get("id")))
+        elif launch - head.onset > _HYDRA_CHAIN:
+            start = head.seen[1] if head.seen and self._game_now - head.seen[0] <= 0.5 else origin
+            head.wave = start, math.atan2(start[1] - position[1], position[0] - start[0])
         else:
-            head.roared = False  # a snap: the Roar is next
-            self._hydra_roars = [shot for shot in self._hydra_roars
-                                 if shot[3] != enemy.get("id") or self._game_now - shot[2] > 1.5]
+            head.wave = None
+
+    def _hydra_main_roar(self, head, enemy, axis, launch):
+        """One fire cue of the main Wavemaker's Roar. Its fan widens with the
+        stages the health bar shows; quick shots are a volley of single waves."""
+        volley = launch != head.release and launch - head.onset <= _HYDRA_ROAR_VOLLEY
+        if volley:
+            for roar in self._hydra_roars:
+                if roar.owner == enemy.get("id") and roar.launch >= head.release - 0.05:
+                    roar.half = 0.0
+        health = enemy.get("hpFrac") or 1
+        half = (0.0 if volley else _HYDRA_ROAR3_HALF if health <= _HYDRA_FAN_HEALTH and not self._hydra_shielded
+                else _HYDRA_ROAR2_HALF)
+        self._hydra_roars.append(_HydraRoar(unit_position(enemy), axis, launch, half, enemy.get("id")))
 
     def _fly_hydra_darts(self, position):
         step, flying = 0.025, []
