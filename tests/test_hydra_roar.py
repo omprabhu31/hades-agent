@@ -61,7 +61,7 @@ def first_dash(policy, hero, rows, *others):
     return None
 
 
-@pytest.mark.parametrize("x, headings", [(150, (3, 7)), (180, (3, 7)), (320, (None,))])
+@pytest.mark.parametrize("x, headings", [(150, (3, 7)), (180, (2, 3, 4, 6, 7, 8)), (320, (None,))])
 def test_a_close_roar_is_dashed_across_and_a_far_one_walked_out_of(x, headings):
     policy, head = HeuristicPolicy(), wave(None) | {"x": x, "boss": False}
     step(policy, (0, 0), FAR, head | {"windup": {"name": ROAR, "ago": 1.05}})
@@ -117,6 +117,53 @@ def test_quick_shots_are_a_volley_of_single_waves():
     assert len(policy._hydra_roars) >= 3 and all(roar.half == 0 for roar in policy._hydra_roars)
 
 
+def test_the_summoners_crusher_is_no_roar():
+    """It is drawn with the Roar's pose; the policy leaves as it does without one."""
+    actions = []
+    for posed in (True, False):
+        policy, head = HeuristicPolicy(), WAVES | {"name": "HydraHeadImmortalSummoner", "y": -200, "hpFrac": 0.6}
+        for age in (0.7, 0.8, 0.9, 1.0):
+            step(policy, (0, 0), head | ({"windup": {"name": ROAR, "ago": age}} if posed else {}))
+        actions.append([step(policy, (0, 0), head | {"firedAgo": age}) for age in (0.05, 0.16, 0.27)])
+        assert not policy._hydra_roars
+    assert actions[0] == actions[1] and actions[0][0][1] == DASH
+
+
+@pytest.mark.parametrize("axis, half", [(0, 42.9), (90, 65.5), (180, 42.9), (270, 65.5)])
+def test_the_fan_is_drawn_wider_up_and_down_than_sideways(axis, half):
+    zone = _RoarZone((0, 0), 110.0, (), forward_reach=1600.0, axis=math.radians(axis), half=math.radians(55))
+    for side in (-1, 1):
+        inside, outside = (math.radians(axis + side * (half + turn)) for turn in (-1, 25))
+        assert zone.clearance(*[(500 * math.cos(inside), -500 * math.sin(inside))] * 2) == 0  # clamped: no slope
+        assert zone.clearance(*[(500 * math.cos(outside), -500 * math.sin(outside))] * 2) > 1
+
+
+def test_beside_the_outer_wave_is_not_clear_though_it_is_behind_the_head():
+    zone = _RoarZone((0, 0), 110.0, (), forward_reach=1600.0, axis=math.pi / 2, half=math.radians(55), behind=20.0)
+    assert zone.clearance((-90, 15), (-90, 15)) < 1 <= zone.clearance((0, 90), (0, 90))
+
+
+def test_inside_the_wide_fan_no_side_is_better_than_another():
+    """Walking to an edge 500 units off is hopeless, so the zone gives no slope to follow."""
+    zone = _RoarZone((0, 0), 110.0, (), forward_reach=1600.0, axis=0.0, half=math.radians(55))
+    assert zone.clearance((500, 0), (500, 0)) == zone.clearance((450, 200), (450, 200)) == 0
+
+
+@pytest.mark.parametrize("x", [60, -60])
+def test_the_wide_fan_is_left_by_the_best_landing_even_if_it_is_a_tight_one(x):
+    """Past the head he lands about half clear at worst: a wait for 1 would last until the front is on him."""
+    policy, head = HeuristicPolicy(), WAVES | {"y": -200, "hpFrac": 0.6}
+    step(policy, (x, 14), head | {"windup": {"name": ROAR, "ago": 1.05}})
+    rows = [head | {"firedAgo": age} for age in (0.05, 0.16, 0.27)]
+    assert first_dash(policy, (x, -40), rows) in (2, 3, 4)
+
+
+def test_a_first_wave_timed_just_before_the_last_pose_row_is_still_a_roar():
+    policy = HeuristicPolicy()
+    main_roar(policy, (0, 0), (0.11,))  # the rows are 0.1 s apart
+    assert len(policy._hydra_roars) == 1 and policy._hydra_heads[1].slam == -math.inf
+
+
 def test_a_slam_after_a_roar_is_still_a_slam():
     policy = HeuristicPolicy()
     main_roar(policy, (0, 0), (0.05, 0.16))
@@ -129,6 +176,6 @@ def test_a_slam_after_a_roar_is_still_a_slam():
 def test_a_roar_zone_is_clear_beside_and_behind_the_waves_only():
     zone = _RoarZone((0, 0), 110.0, ((0.0, 1.0),), forward_reach=1600.0, near=200.0, axis=0.0, half=math.radians(10))
     clear = lambda x, y: zone.clearance((x, y), (x, y)) >= 1
-    assert not clear(500, 0) and not clear(1200, 200) and not clear(1500, -300)
+    assert not clear(500, 0) and not clear(1200, 200) and not clear(1500, -200)
     assert clear(150, 0) and clear(-120, 0) and clear(500, 250) and clear(1800, 0)
     assert zone.clearance((500, 250), (500, -250)) < 1  # a step across it
