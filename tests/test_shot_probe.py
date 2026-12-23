@@ -2279,6 +2279,17 @@ def test_the_last_circle_pellet_ends_later_than_the_first():
     assert report.fly(spec, launch, 17, 13.7, STILL)[2] is True
 
 
+def test_a_later_pellet_can_be_the_first_on_screen():
+    """The search goes on while pellets still wait, even if every one that left is gone."""
+    spec = dict(WEAPONS[CONE], interval=4.0)  # longer than the 3.6 s a pellet flies
+    launch = dict(_circle(CONE, 10.0), x=0.0, y=0.0, angle=0.0)
+    hero = [(0.0, 0.0, 1100.0), (30.0, 0.0, 1100.0)]  # below: only the last pellet, at -40 degrees, comes near
+    entry, index = report.predicted_entry(spec, launch, hero, "symmetric")
+    first_seen = (1100.0 - report.CAMERA_HALF_HEIGHT) / (450.0 * math.sin(math.radians(40.0)))
+    assert index == 4
+    assert entry == pytest.approx(26.0 + first_seen, abs=0.06)
+
+
 def _circle_score(tmp_path, volleys):
     launches = [launch for launch, _ in volleys]
     deaths = [death for _, rows in volleys for death in rows]

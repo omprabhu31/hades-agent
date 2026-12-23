@@ -1,5 +1,5 @@
 # 175: Can the Witches' Circle's shots be calculated from the launch?
-Status: DONE (research), awaiting review and the lead's decision
+Status: DONE (research), corrected after Antigravity's review
 Owner: Claude (research sub-agent)
 Branch: `feat/175-circle-shots`
 
@@ -20,7 +20,7 @@ of what rows would be worth and whether something cheaper would help.
 | --- | --- | ---: | ---: | --- |
 | Cone | **Fits**, on one visit | 9.2 / 13.5 | 0 | Fixed directions, 0.075 s apart |
 | Radial | **Fits**, on one visit | 10.3 / 15.0 | 0 | The same |
-| Cross | **Cannot be modelled** | 165.1 / 320.0 | 0 | Each volley is turned by one random angle of up to 20 degrees |
+| Cross | **Not from what the mod logs** | 165.1 / 320.0 | 0 | Each volley is turned by one random angle of up to 20 degrees |
 
 Limits: median 40, p90 80, ghosts 5%.
 
@@ -77,9 +77,9 @@ Limits: median 40, p90 80, ghosts 5%.
 | fit | Cone | 57 | 285 | 255 | 7.2 | 11.4 | 0 |
 | fit | Radial | 42 | 640 | 625 | 7.5 | 11.5 | 116 |
 | fit | Cross | 79 | 305 | 290 | 124.6 | 298.7 | 11 |
-| held out | Cone | 41 | 167 | 150 | 9.2 | 13.5 | |
-| held out | Radial | 21 | 327 | 317 | 10.3 | 15.0 | |
-| held out | Cross | 54 | 202 | 191 | 165.1 | 320.0 | |
+| held out | Cone | 41 | 167 | 150 | 9.2 | 13.5 | 1 |
+| held out | Radial | 21 | 327 | 317 | 10.3 | 15.0 | 12 |
+| held out | Cross | 54 | 202 | 191 | 165.1 | 320.0 | 0 |
 
 At the recorded hits (distance from the calculated to the recorded pellet):
 
@@ -95,7 +95,8 @@ At the recorded hits (distance from the calculated to the recorded pellet):
   boon.
 - **The Cross's turn** ran from -19.7 to 19.5 degrees (fit) and -19.7 to 18.3 (held
   out). It is the same for all four pellets, and unrelated to the volley before
-  (correlation 0.04 and -0.02). It is only logged when a pellet dies.
+  (correlation 0.04 and -0.02). A player can read it once the first pellet flies,
+  but the mod only logs it when a pellet dies.
 
 ## Worth
 
@@ -116,7 +117,9 @@ them lived more than 0.15 s longer (median 1.7 s and 1.5 s in the two visits).
 12 of the 70 Cone and Radial hits came from pellets dropped this way. The polygons
 crossed most are low tombs (`AsphodelTerrainTomb04`), a gable, and
 `_Impassable_Tile64IsoUnitsOnly`, whose name says it stops units only. It errs on
-the safe side of hard rule 5, but it hides real shots.
+the safe side of hard rule 5, but it hides real shots. The gate also ignores the
+maps' `stops_projectiles` mark, which is false for most of the polygons these
+pellets crossed (Antigravity's review).
 
 **Is there a gap?** He was hit at up to 71 units from a pellet's centre (p90 63 and
 65), so a spot counts as clear if every pellet stays more than 70 away. Moves:
@@ -170,9 +173,10 @@ obstacles. A dash was tried for its distance only, not its invulnerability.
 None is tested. The rates above are from two fights and are associations: he
 swings when few shots are near him as well as the other way round.
 
-1. **Close in and swing, above all at a Radial.** All 9 Radials started within 300
-   units of him were cut short, losing 90 of their 162 pellets, as were 6 of 12
-   Crosses. None of the 8 Cones was. 250 to 400 units is the worst place to stop.
+1. **Close in and swing.** Weaker than first written, see "Corrections". Of the
+   volleys started within 300 units of him, 7 of 9 Radials were cut short, losing
+   73 of their 162 pellets, as were 4 of 12 Crosses and none of the 8 Cones. All
+   were in the lost visit.
 2. **Finish one caster before the next.** In the lost visit he had dealt 2.5
    casters' worth of damage when the first one died, in the won visit 1.5. Some of
    that is the sword hitting two at once. 151 tried a focus and discarded it for
@@ -183,8 +187,26 @@ swings when few shots are near him as well as the other way round.
    from the second volley on, with information already on screen. It needs no
    shot rows and does not help against the Cross.
 
-I would try 1 and 3 before shot rows. Rows could never warn of the Cross, which is
+I would try 3, then 1, before shot rows. Rows could never warn of the Cross, which is
 27% of the hits, and the wall gate needs settling first.
+
+## Corrections after the review
+
+- "All 9 Radials cut short, 90 pellets" was wrong: it counted deflected pellets as
+  never fired. In the won visit the two Radials and two Crosses counted that way
+  had been deflected. In the lost visit, one of the 7 (volley 9) has no sword swing
+  just before it: the nearest started 0.15 s earlier.
+- 1.36 against 4.02 HP a second depends on the window after a swing (0.55 s). With
+  0.30 s it is 1.41 against 3.67, and within 250 units 1.33 against 2.42 (the review
+  got 2.00 against 2.42 with its own cut).
+- Over ten Circle visits (live084 to live098, 556 s), matched on casters alive and
+  distance band, the hit rate near a swing is 0.35 of the rest (95% 0.21 to 0.60)
+  with 0.55 s, and 0.44 (0.26 to 0.76) with 0.30 s. It is still an association: he
+  also picks calm moments to swing.
+- Before the first swing he lost 6.8 HP a second, but 10.0 in the lost visit and 2.5
+  in the won one. Over the ten visits it was 5.5 against 3.2 afterwards, and
+  matched the same way there is no difference (1.02, 0.80 to 1.30). The start is
+  costly because all four casters are alive and he is at mid range.
 
 ## If rows are built
 
@@ -195,9 +217,10 @@ I would try 1 and 3 before shot rows. Rows could never warn of the Cross, which 
 
 ## Verification
 
-- Full suite in 4 parallel parts with the real room maps: 2,818 passed, 23 skipped.
+- Full suite in 4 parallel parts with the real room maps: 2,818 passed, 23 skipped
+  (before the one test added after the review).
   `pyflakes scripts agent`: clean.
-- 12 planted faults in copies of the report script: all caught. The unchanged copy
+- 13 planted faults in copies of the report script: all caught. The unchanged copy
   passes.
 - The scores of every weapon in live096 (92) and live097 (64) are identical to
   main's.
