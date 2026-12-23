@@ -19,12 +19,24 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
 | Clear Tartarus, beat Megaera | Done (latest session: 2 of 2) |
-| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (latest session: Alecto 0 of 2, Tisiphone 2 of 2) |
-| Clear Asphodel, Elysium and the Styx | Asphodel cleared seven times, not in the latest session; deepest: Elysium's boss, Theseus and Asterius, depth 36 |
+| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live100: Alecto 3 of 5, Tisiphone 8 of 8) |
+| Clear Asphodel, Elysium and the Styx | Asphodel cleared nine times, once in the latest session; deepest: Elysium's boss, Theseus and Asterius, depth 36 |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
 | Beat Hades at Heat 0 | Not yet |
 
-### Latest session: 23 December 2026 (live099)
+### Latest session: 23 December 2026 (live100)
+
+One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 94 of its 100 minutes.
+
+| Rooms played | Cleared | Deaths | Fury fights won | Hydra fights won | Deepest |
+|---:|---:|---:|---|---|---:|
+| 68 | 64 | 3 | 4 of 4 (Megaera 2, Tisiphone 2) | 1 of 2 | 34 (Elysium) |
+
+Witch shots hit 0 times from 124, and the Spreaders' volleys 2 times from 176 (23 from 101 before the agent dodged them), so the dodge for those two kinds of shot (168) works. The dodge for the Wave-Makers' shockwaves does much less: 46 hits from 118 launches (0.39), with the session before 51 from 158 (0.32), against 0.42 without it. In one fight the agent stood on the wrong side of the lava for about 170 seconds and took 32 of those hits, because in rooms with lava it never searched the whole room for a way across. That is fixed since (180), as is the ledge of the session before (179).
+
+The batch ended early in Eurydice's room: the agent stuck on a wall corner below the ledge it has to dash over to reach her. Tests and reviews ran on the same computer during this session and may have slowed the agent's decisions.
+
+### 23 December 2026 (live099)
 
 One batch with the hand-written policy (normal speed, Heat 0, no God Mode), the first in which the agent also dodges the Wave-Makers' shockwaves (174). It ended after 55 of its 100 minutes: the hero got stuck on a narrow ledge beside the lava in B_Combat01 and stood still for six minutes. That is fixed since (179): after a few seconds the agent now dashes back off such a ledge. Also merged, first played in live101: a better ranking of boons, and one cast at each Bomber or Brimstone on the way in (178). And once he has stalled in a lava room, he may now look for a way across the whole room; before, he paced for minutes when the only crossing was far off (180). All three rest on simulations and replays so far.
 
