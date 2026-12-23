@@ -1,8 +1,10 @@
 # Status
 
-**2026-12-23 (10:24 UTC): stopped at the user's request; no game running, mod uninstalled, no agents working. Nothing starts until the user says so.** live102 (seed 108, 9b4ba61) was stopped at about 10:20 of its 95 min from 09:10; the user closed the game, so the fourth run was not given up: the next session may resume in the middle of it (slot 2 not checked; backup from before live102 in `backups/`). Profile1 unchanged. live102 is not analysed: three finished runs, deaths in B_Combat07 (depth 18), B_Boss01 (24) and B_MiniBoss02 (20); 182 worked on its one visit to Eurydice (3 approaches).
+**2026-12-23 (10:24 UTC): stopped at the user's request; no game running, mod uninstalled, no agents working. Nothing starts until the user says so.** live102 (seed 108, 9b4ba61) was stopped at about 10:20 of its 95 min from 09:10; the user closed the game, so the fourth run was not given up; the log shows the idle hero dying in A_Combat13 and returning to the House, so the next session should start there (slot 2 itself not checked). Profile1 unchanged. live102 is analysed (see LOG): three finished runs, deaths in B_Combat07 (depth 18), B_Boss01 (24) and B_MiniBoss02 (20); 182 worked on its one visit to Eurydice (3 approaches).
 
-184 (the Hydra's side heads and drawn roar pose) is merged after two clear rechecks of f818c8b; not played yet. It needs the mod reinstalled (`live_start.sh` does that) and a live session, which needs the user's approval. Live check and revert limits per part: `collab/handoffs/184-hydra-heads.md`; look first whether the coloured heads' poses appear in `obs`. Open: analyse live102, above all the HP lost to the Furies (251, 211 and 358).
+184 (the Hydra's side heads and drawn roar pose) is merged after two clear rechecks of f818c8b; not played yet. It needs the mod reinstalled (`live_start.sh` does that) and a live session, which needs the user's approval. Live check and revert limits per part: `collab/handoffs/184-hydra-heads.md`; look first whether the coloured heads' poses appear in `obs`. 
+
+**Next, offline, by HP at stake:** 186 (freeze when every open heading has failed: 166 HP and a death in live102), 187 (Alecto's saws, 154 reopened: 404 of her 569 HP in live102), 185 (Tisiphone's unseen rings: 346 HP over seven sessions). All three OPEN, unassigned. Data and scripts: `runtime/analysis/live102` (git-ignored).
 
 **2026-12-23 (09:10 UTC): live102 started; live101 before it was the best session so far (3 of 3 Hydras, depth 36).** 183, analysis of the Hydra's damage: done, see LOG.
 

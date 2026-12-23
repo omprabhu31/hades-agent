@@ -36,7 +36,7 @@ All three attempts that had time to finish got through Asphodel and beat the Hyd
 
 Shockwaves hit 9 times from 56 launches. The Spreaders' volleys hit 25 times from 155, 19 of them from one elite Spreader, so the good result of the session before was partly luck. The Hydra is now the most expensive fight, at 224 to 301 HP. Merged since and not played yet: the agent also dodges the slams and darts of its side heads, and the mod reports the wind-up the coloured heads draw before a roar (184). In a reviewer's simulation of these three fights that loses 577 HP instead of 837; the simulation is only good for comparing versions.
 
-A later session the same day (live102) was stopped early and is not analysed yet; none of its three finished runs got past the Hydra.
+A later session the same day (live102) was stopped early: 49 of 52 rooms cleared, 2,395 HP lost, and none of its three finished runs got past the Hydra. Its three Fury fights were won but cost 820 HP. The analysis found three causes, none fixed yet. Alecto's thrown saws did 404 of the 569 HP she dealt; a better model of how they bounce now explains 72% of the recorded hits in older fights, up from 55% (187). Tisiphone's rings cost about 2 HP each when the agent sees them being wound up and 22 HP when she winds up off screen, because it then walks into the next ring (185). And in one Asphodel room the agent stood still for 47 seconds under fire, because it had ruled out every way it could still walk (186).
 
 ### 23 December 2026 (live100)
 
