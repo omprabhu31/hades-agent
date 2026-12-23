@@ -1,5 +1,5 @@
 # 187: Alecto's thrown saws, reopened with real saw ends
-Status: IN REVIEW
+Status: MERGED, live check open
 Owner: Claude (lead)
 
 ## Goal
@@ -92,9 +92,22 @@ Antigravity (on fab5dc5): approve with changes; both of 154's open faults closed
 - Tests: 24 of its 52 mutations survived. Eight tests added or tightened (sloping walls, body size, unseen spread, new boss, dash, charge length, long silence, late pose).
 - Not changed: a pose that leaves the view for a moment gives both a cloud and the orbit until 6 s after the pose (the safe side).
 
+Claude (second reviewer, on fab5dc5): approve with changes; the evidence is enough for a live trial.
+- **Fixed: the live limits.** They rested on an old baseline (below).
+- Its own runs with 8 new seeds a fight (realistic saws, against main): saw HP 123 to 86, -37 [-54, -22]; -23 [-37, -9] on the 18 older fights and -70 [-99, -38] on the 8 later ones. So two seeds understated the gain, and the uneven gain is not a warning.
+- 13 changes to the simulated saws and boss: none made saws worse. Lunges twice as wide gave +0.3 [0.0, +0.6] lunge hits a fight.
+- The simulator is now close to the logs: flown along the recorded path, 0.56 of the recorded hits are matched within 0.15 s, against 0.60 between two simulated runs. It is a little pessimistic (130 saw HP a fight against 103), so quote savings as percentages.
+- "Every release missed" is mostly noise: +3 [-7, +13] with 6 new seeds. The rest is a real gap: he does not orbit while her pose is still running. **Not changed, open:** keeping the orbit there gave +0.5 [-3.6, +4.4], but only with every release missed was it tested.
+- The forecast gain over 154 is small: the 0.6 s AUC is borderline on a second bootstrap ([-0.001, +0.022]). The noise setting was picked from the same table that reports it.
+- The gain over 154's own cloud depends on the wall rule: -17 [-27, -8] with realistic saws, -7 [-21, +6] with noisier ones, none with mirror bounces.
+
+Lead's reading of hard rule 5: the forecast uses her drawn release and what a player sees of the arena, which the user's instruction of 2026-12-22 on computations allows. Its noise is wider than the logged saws', so it claims less than it could.
+
 ### Live check
-154's rules, from 18.4 saw HP a throw and 21.7 landed swings a minute:
-- after 5 Alecto fights: 16 HP a throw or less and 21 swings a minute or more; confirmed after 10;
-- revert at 22 HP a throw or more (at least 20 throws), below 18 swings a minute over 5 fights, or after two fights lost mainly to saws.
+Baseline, the 9 Alecto fights of live096 to live102: 24.0 saw HP a throw (1,130 HP, 47 throws; recounted by the lead) and about 28.5 landed swings a minute (the reviewer's count). 154's older 18.4 and 21.7 no longer hold.
+- Judge at 10 fights: pass at 20 HP a throw or less and 26 swings a minute or more.
+- Revert at 26 HP a throw or more (at least 20 throws), below 23 swings a minute over 5 fights, or after two fights lost mainly to saws.
+- Resampling the 9 fights for HP a throw alone: a true cut of 30% passes in all runs at 10 fights and is never reverted; no change passes in 4%. The swing limits are a judgement, not resampled.
+- Log lunge hits as well.
 
 Not played live.
