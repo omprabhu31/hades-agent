@@ -8,7 +8,9 @@
 
 185 (Tisiphone's unseen rings: 346 HP over seven sessions) is merged after two reviews; not played yet. Live check: at most 3 HP a ring over the next 30 rings, revert above 5.
 
-**Next, offline:** 187 (Alecto's saws, 154 reopened: 404 of her 569 HP in live102), OPEN, unassigned. Data and scripts: `runtime/analysis/live102` and `runtime/analysis/185` (git-ignored).
+187 (Alecto's thrown saws followed as a cloud) is merged after two reviews; not played yet. Live check, judged at 10 Alecto fights: at most 20 saw HP a throw and at least 26 landed swings a minute; revert at 26 HP a throw or below 23 swings (baseline 24.0 and about 28.5).
+
+**In progress, offline:** 188 (the Spreader's fans: he stands still when every walk touches some lane), on `fix/188-spreader-lanes`.
 
 **2026-12-23 (09:10 UTC): live102 started; live101 before it was the best session so far (3 of 3 Hydras, depth 36).** 183, analysis of the Hydra's damage: done, see LOG.
 
