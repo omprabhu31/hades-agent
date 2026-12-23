@@ -244,3 +244,30 @@ def test_an_enemy_out_of_view_is_still_a_target():
     policy = HeuristicPolicy(infer_stalls=False)
     move, button, _ = policy.act(scene(unit(1000, 0, windup=pose(0.2))))
     assert move and button != ATTACK  # its position is untouched: he walks to it
+
+
+def test_a_trap_launch_counts_only_if_it_was_seen():
+    view = CueView()
+
+    def ago(x, age):
+        return view.apply(scene(traps=[{"id": 9, "name": "GasTrapPassive", "x": x, "y": 0, "firedAgo": age}]),
+                          0.1)["traps"][0].get("firedAgo")
+
+    assert ago(1000, 0.1) is None
+    assert ago(800, 0.2) is None   # came into view after it fired
+    assert ago(800, 0.05) == 0.05  # a new launch in view
+    assert ago(1000, 0.15) is None and ago(800, 0.25) == 0.25
+
+
+def test_a_lit_fuse_is_known_from_when_it_was_seen():
+    view = CueView()
+
+    def lit(x):
+        obs = scene(breakables=[{"id": 9, "name": "BlastCube", "x": x, "y": 0, "fusing": True}])
+        before = copy.deepcopy(obs)
+        row = view.apply(obs, 0.1)["breakables"][0]
+        assert obs == before and row["name"] == "BlastCube"
+        return row.get("fusing", False)
+
+    assert not lit(1000)
+    assert lit(800) and lit(1000)  # seen lit, then out of view: a player remembers it

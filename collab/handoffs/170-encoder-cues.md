@@ -121,3 +121,22 @@ Needed before a learned policy is used again (nothing was retrained):
 `CHECKPOINT_VERSION` is now 5. The ten runs trained on unfiltered cues are
 refused instead of loading without warning, because playing them would break
 hard rule 5. An old comparison can still be made from the commit it ran on.
+
+## Review changes (2026-12-23)
+
+Antigravity and a fresh Claude session approve with changes. Taken by the lead:
+
+- **Trap launches and lit fuses** of units out of view also passed (Claude's
+  finding; in part of live096, 108 of 17,102 decisions had a trap launch
+  outside the picture and 10 a lit fuse). `CueView` now withholds both unless
+  they were seen, so the heuristic no longer gets them either. In an open-loop replay of
+  live096 (27,421 decisions) 65 had an off-view trap launch and 377 an off-view
+  lit fuse; none of the heuristic's actions changed. This supersedes
+  the note above on `firedAgo` of traps.
+- Tests for the time passed to the filter over skipped, repeated and backwards
+  frames, and for refusing version 4.
+- The refusal names the version found and the reason. The lines above that say
+  the ten runs still load and the version is still 4 describe 7726671.
+
+Not taken: `filter_offscreen_enemies` removes rows before `CueView`, so an
+enemy coming back counts as a spawn. The option is experimental and off.

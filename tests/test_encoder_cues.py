@@ -222,3 +222,36 @@ def test_the_heuristic_still_gets_the_env_observation_as_sent(harness):  # noqa:
     assert vector[POSE] == 0 and info["raw_obs"] == out
     vector, _, _, _, info = env.step(IDLE)
     assert pose_age(vector) == 0 and info["raw_obs"] == {**back, "elapsed_frames": 2}
+
+
+def test_a_launch_during_skipped_frames_out_of_view_stays_unknown():
+    seen, back = frames([INSIDE, INSIDE])
+    seen["enemies"][0].update(firedAgo=0.1)
+    out = {**seen, "enemies": [{**seen["enemies"][0], "x": SIDE, "firedAgo": 0.2}]}
+    back["enemies"][0].update(firedAgo=0.5)  # 40 frames later: a second launch, unseen
+    encoder = HistoryEncoder()
+    assert encoder.encode(seen, 10)[LAUNCH] > 0
+    encoder.encode(out, 12)
+    assert encoder.encode(back, 52)[LAUNCH] == 0
+
+
+@pytest.mark.parametrize("numbers,passed", [((10, 12), 0.1), ((10, 50), 2.0), ((10, 10), 0), ((10, 4), 0)])
+def test_the_filter_gets_the_game_time_since_the_last_frame(monkeypatch, numbers, passed):
+    encoder, given = HistoryEncoder(), []
+    apply = encoder._cue_view.apply
+    monkeypatch.setattr(encoder._cue_view, "apply", lambda obs, elapsed: given.append(elapsed) or apply(obs, elapsed))
+    for number, obs in zip(numbers, frames([INSIDE, INSIDE])):
+        encoder.encode(obs, number)
+        encoder.record_action(IDLE)
+    assert given == pytest.approx([0, passed])
+
+
+@pytest.mark.parametrize("group,row", [("traps", {"name": "GasTrapPassive", "firedAgo": 0.1}),
+                                       ("breakables", {"name": "BlastCube", "fusing": True})])
+def test_trap_launches_and_lit_fuses_need_to_be_in_view(encoded, group, row):
+    def at(x, **fields):
+        return [{**scene(), group: [{"id": 5, "x": x, "y": 200, **fields}]} for _ in range(5)]
+
+    quiet = {"name": row["name"]}
+    np.testing.assert_array_equal(encoded(at(SIDE, **row)), encoded(at(SIDE, **quiet)))
+    assert (encoded(at(INSIDE, **row)) != encoded(at(INSIDE, **quiet))).any(axis=1)[0]

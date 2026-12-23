@@ -137,8 +137,10 @@ def save_checkpoint(path: Path, policy: ActorCritic, metadata: dict) -> None:
 
 def load_checkpoint(path: Path, device: torch.device | str = "cpu") -> tuple[ActorCritic, dict]:
     payload = torch.load(path, map_location="cpu", weights_only=True)
-    if not isinstance(payload, dict) or payload.get("version") != CHECKPOINT_VERSION:
-        raise ValueError(f"Unsupported combat checkpoint format: {path}")
+    version = payload.get("version") if isinstance(payload, dict) else None
+    if version != CHECKPOINT_VERSION:
+        raise ValueError(f"Unsupported combat checkpoint format: {path} has version {version}, not "
+                         f"{CHECKPOINT_VERSION} (before 5, policies were trained on off-screen attack cues)")
     config = PolicyConfig(**payload["policy_config"])
     policy = ActorCritic(config)
     policy.load_state_dict(payload["state_dict"])
