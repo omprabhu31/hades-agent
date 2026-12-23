@@ -10,9 +10,9 @@ Live checks still open, with the count so far. A new live session needs the user
 | 185 Tisiphone's unseen rings | 11 rings, 5.2 HP a ring, none unseen | 30 rings: pass at 3 HP or less, revert above 5 |
 | 186 freeze | none in 62 rooms; one unexplained 4.1 s spell (12 HP, A_Boss03) | 80 rooms, no idle run over 4 s with HP lost |
 | 187 Alecto's saws | 1 fight, 6 throws, 15.8 HP a throw | 10 fights: pass at 20 or less and 26 swings a minute; revert at 26 HP |
-| 188 the Spreader | 12 hits from 166 volleys (0.072), 5 rooms; Asphodel rooms 83 s against 61 | 600 volleys, 10 rooms: pass at 0.06; revert above 0.12, or if rooms stay over 15% longer |
+| 188 the Spreader | 12 hits from 166 volleys (0.072), 5 rooms; Asphodel rooms 83 s against 61 | 600 volleys, 10 rooms: pass at 0.06; revert above 0.12, or if rooms with Spreaders take over 1.30 times as long as those without (192; live104: 83 s and 82 s) |
 
-**190 merged** (the exit stall in B_Combat08: he swings at the rocks that box him in; live check: no stall beside a rock). **191 merged, off in play:** rows for the Cone and Radial shots in B_MiniBoss02 are right, but with them he keeps away from the casters, and in a model of whole fights he loses more HP (222 to 272) in twice the time. **Next, offline:** check 188 in whole fights, since it was judged by the same windows of 4 s and live104's Asphodel rooms were slower (83 s against 61); then a dodge that keeps him in sword reach. **Next live session:** live105, seed 110.
+**190 merged** (the exit stall in B_Combat08: he swings at the rocks that box him in; live check: no stall beside a rock). **191 merged, off in play:** rows for the Cone and Radial shots in B_MiniBoss02 are right, but with them he keeps away from the casters, and in a model of whole fights he loses more HP (222 to 272) in twice the time. **192 done:** in whole modelled rooms 188 saves hits (7.0 to 1.9 a room) for about 5 s more, so it stays. **Next, offline:** a dodge for B_MiniBoss02 that keeps him in sword reach, judged on whole fights. **Next live session:** live105, seed 110.
 
 **2026-12-23 (09:10 UTC): live102 started; live101 before it was the best session so far (3 of 3 Hydras, depth 36).** 183, analysis of the Hydra's damage: done, see LOG.
 

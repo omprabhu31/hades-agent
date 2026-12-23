@@ -82,7 +82,7 @@ The fixes cost some of the gain on the design sessions (72 hits at 29a5d94, 88 n
 ### Live check
 Spreader hits a volley. Base, live097 to live102: 90 of 623 (0.14), or 55 of 585 (0.09) without the freeze (35 hits, 38 volleys).
 - **Judge at 600 volleys or more over at least 10 room visits,** with an interval over visits: pass at 0.06 or less, "not settled" up to 0.12.
-- Safety stop: revert above 0.12 at 300 volleys or more, or if the median Asphodel room takes over 15% longer than the base of 60 game seconds (45 `B_Combat` visits of live097 to live102).
+- Safety stop: revert above 0.12 at 300 volleys or more, or if rooms with Spreaders take over 1.30 times as long as those without (corrected in 192; it was a median room over 15% longer than 60 s, which live104 broke in rooms without Spreaders too).
 - Also report hits taken while he holds still in a lane, which is what this targets: base 37 of 585 (0.063).
 - Hits come in clusters (19 from one elite in live101). By the reviewer's resampling even a halved rate passes only about three times in four at 600.
 
