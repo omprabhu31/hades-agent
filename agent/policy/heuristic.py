@@ -66,6 +66,13 @@ _ESCAPE_STALL_WINDOW = 3  # advance to the next heading if the committed step al
 # Live076-080: the longest clean stand in a fight that then moved again was
 # 11.2 s (A_Combat21). The two step-limit stands were 154 s and 338 s.
 _STUCK_RECOVERY_SECONDS = 12.0
+# A closed ledge in Asphodel (handoff 179): how long he stands before leaving
+# it, how long one try may take, and how many tries a room gets.
+_LEDGE_WAIT_SECONDS = 3.0
+_LEDGE_PACE_SECONDS = 6.0  # the same when he paces inside it
+_LEDGE_WIDTH = 150.0
+_LEDGE_TRY_SECONDS = 5.0
+_LEDGE_TRIES = 3
 _CRUSHER_APPROACH_PULSES = 16
 _CRUSHER_RETRY_COOLDOWN = 64  # combat decisions before revisiting a failed approach
 
@@ -1761,6 +1768,7 @@ class HeuristicPolicy:
         self._stuck_hp: float | None = None
         self._stuck_toughness: dict = {}
         self._stuck_clear_until = 0.0
+        self._clear_ledge()
         self.stuck_recovery = False
         self._previous_hp: float | None = None
         self._damage_steps = 0
@@ -2321,6 +2329,85 @@ class HeuristicPolicy:
                 return True
         return False
 
+    def _clear_ledge(self) -> None:
+        self._ledge_room = None
+        self._ledge_still = None  # (position, since when) without a step
+        self._ledge_near = None  # the same, within a ledge's width and without a press
+        self._ledge_try = None  # when the try under way ends
+        self._ledge_narrowed = False  # this try narrowed the tap guard
+        self._ledge_health: dict = {}
+        self._ledge_failed: list = []  # (point, dash move) already pressed
+        self._ledge_tries = 0
+
+    def _end_ledge_try(self) -> None:
+        if self._ledge_narrowed:
+            self.bank_pulse_guard = self._full_bank_guard
+        self._ledge_narrowed = False
+        self._ledge_try = self._ledge_still = self._ledge_near = None
+
+    def _leave_ledge(self, obs, position, movement, button):
+        """Get off ground that the guards let no walk leave (handoff 179).
+
+        A dodge can carry him over an obstacle on to a closed ledge, where he
+        stands, or paces if one full step fits. After a real stall there, tap
+        to the nearest pose with a certified way off and take it. The tries
+        are bounded: once they are spent he behaves as before.
+        """
+        visit, now = _room_visit(obs), self._game_now
+        if self._ledge_room != visit:
+            self._end_ledge_try()
+            self._clear_ledge()
+            self._ledge_room = visit
+        view = self._lava_view
+        if (not (visit[0] or "").startswith("B_") or not (obs.get("room") or {}).get("combat") or obs.get("screens")
+                or view is None or view.grid is None or not view.grid.lava_ids or self._full_bank_guard is None
+                or button != IDLE or not any(self._hittable_enemy(enemy) for enemy in obs.get("enemies") or ())):
+            self._end_ledge_try()
+            self._ledge_still = self._ledge_near = None
+            return movement, button
+        health = {enemy.get("id"): self._toughness(enemy) for enemy in obs.get("enemies") or ()}
+        hurt = any(None not in (new, old) and new < old for ident, before in self._ledge_health.items()
+                   if ident in health for new, old in zip(health[ident], before))
+        self._ledge_health = health
+        if self._ledge_try is not None and (hurt or now > self._ledge_try):
+            self._end_ledge_try()  # a hurt enemy means the fight goes on
+        if movement or self._ledge_still is None or math.dist(position, self._ledge_still[0]) > _STALL_DISPLACEMENT:
+            self._ledge_still = position, now
+        if self._ledge_near is None or math.dist(position, self._ledge_near[0]) > _LEDGE_WIDTH:
+            self._ledge_near = position, now
+        stuck = (now - self._ledge_still[1] >= _LEDGE_WAIT_SECONDS
+                 or now - self._ledge_near[1] >= _LEDGE_PACE_SECONDS)
+        if self._ledge_try is None and (self._ledge_tries >= _LEDGE_TRIES or not stuck):
+            return movement, button
+        approach = self._combat_approach
+        if (self._drawn_stuck_threat(obs, position) or approach.escalation_holding or approach._island_pending
+                or self._dash_wait or self._previous_button == DASH):
+            return movement, button
+        zones, _ = planner.combat_zones(obs)
+        way = view.ledge_exit(position, self.config.dash_distance, zones=zones,
+                              hop_zones=lava_escape_zones(obs), avoid=self._ledge_failed)
+        if way is None:
+            # No way off, or open ground, where another rule holds him.
+            # Look again after another wait.
+            self._end_ledge_try()
+            return movement, button
+        if self._ledge_try is None:
+            self._ledge_tries += 1
+            self._ledge_try = now + _LEDGE_TRY_SECONDS
+        taps, dash = way
+        if taps:
+            # A 35 ms tap: the navigator checks it again at the input pose.
+            if self.bank_pulse_guard > navigation.NARROW_BANK_GUARD:
+                self.bank_pulse_guard, self._ledge_narrowed = navigation.NARROW_BANK_GUARD, True
+            self._following_approach = self.approach_pulse = approach.short_bank_pulse = True
+            self.reflex_movement = False
+            return taps[0], IDLE
+        self._end_ledge_try()
+        self._ledge_failed.append((position, dash))
+        self.reflex_movement = True
+        self.approach_pulse = approach.short_bank_pulse = False
+        return dash, DASH
+
     def _clear_stuck_route(self) -> None:
         """Drop remembered failures that keep the hero from trying again.
 
@@ -2685,6 +2772,8 @@ class HeuristicPolicy:
             movement = self._circle_step(raw_obs, position, movement, button, check_walk)
         if self.elysium_splitter_steps and room.startswith("C_") and position is not None:
             movement, button = self._splitshot_step(raw_obs, position, movement, button, check_walk)
+        if position is not None:
+            movement, button = self._leave_ledge(raw_obs, position, movement, button)
         movement, button = self._dodge_petrify(raw_obs, position, movement, button, check_walk)
         button = self._hold_for_petrify_dash(button)
         movement, button = self._guard_touchdowns(raw_obs, position, movement, button)
