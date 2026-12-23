@@ -39,10 +39,13 @@ A reopened heading passes the same wall, lava and shot checks as any other. Prop
 ### Replay, main against the branch (every combat decision of live100 to live102, open loop)
 - That stretch: main moves on 0 of 438 decisions, the branch on 42. He walks on the first decision at the new spot; the longest stand is 3.1 s, and only because the recorded hero does not obey and each try counts as failed again.
 - 427 of 85,948 decisions change (0.5%): 219 from idle to a walk, 185 to another action, 10 involving a dash, 9 from a walk to idle, 4 in aim only. Most in B_Combat22 (71 of 987, live100), B_Combat09 (68 of 821, live102) and B_Combat21 (42 of 934, live102).
-- Of the 402 changed decisions that walk, none starts dry and enters lava within 54 units on the room map (map mirroring not handled in this check).
+- Lava, corrected after review: the first check could never report an entry (it tested a generator for truth), so its "none" meant nothing. Redone with mirrored maps and dash landings on the 322 changed decisions in Asphodel (165 on mirrored maps): of 301 walks, none enters lava within 54 units and one within 105; of 8 dashes, none lands in lava. As a control, 207 of the 2,472 possible 105-unit steps from the same places do enter lava, so the check can see it.
 - Walks held over 1 s without progress: 9 on both.
 
 ### Tests
-`tests/test_ranged_stall_memory.py`: 9 pass; on main's policy 7 fail.
+`tests/test_ranged_stall_memory.py`: 10 pass (9 at first, 7 of which fail on main's policy).
+
+### Review
+Antigravity: approve with changes. Done: the lava check above, the failure's time is now cleared together with its place in all four sites, a concrete 3 s bound in the test, a test for the joint clearing.
 
 Not played live. Live check: no idle run over 4 s with HP lost in the next 80 rooms.

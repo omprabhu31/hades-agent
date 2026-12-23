@@ -5,7 +5,6 @@ open headings had failed 270 units away, while a cast held him."""
 import pytest
 
 from agent.env.actions import IDLE
-from agent.policy import heuristic
 from agent.policy.heuristic import HeuristicPolicy
 
 SECONDS = 0.1  # one decision: two bridge frames
@@ -43,6 +42,7 @@ def test_failed_headings_are_open_again_once_the_hero_has_left_the_spot(room):
     obs["enemies"][0]["y"] += 110
     _step(policy, obs, tick)
     assert not policy._failed_moves
+    assert not policy._ranged_stall_origins and not policy._ranged_stall_times
 
 
 def test_failed_headings_stay_closed_near_the_spot_at_first():
@@ -61,7 +61,7 @@ def test_a_hero_pinned_under_steady_fire_tries_again(room):
         moved = _step(policy, obs, later)[0] > 0
         still = 0 if moved else still + 1
         longest, walks = max(longest, still), walks + moved
-    assert longest * SECONDS <= heuristic._RANGED_STALL_SECONDS
+    assert 2.0 <= longest * SECONDS <= 3.0  # waits a while, but no longer than this
     # He tries each heading about once a wait. He does not lean on the wall.
     assert walks < 100
 
@@ -75,3 +75,10 @@ def test_a_failure_on_unknown_terrain_does_not_open_with_time():
     obs["hero"]["y"] += 10  # moved, so this decision adds no failure
     _step(policy, obs, tick)
     assert move in policy._ranged_stall_origins
+
+
+def test_place_and_time_of_a_failure_are_forgotten_together():
+    obs, policy, tick = _locked("B_Combat09")
+    assert set(policy._ranged_stall_times) == set(policy._ranged_stall_origins) != set()
+    policy._clear_stuck_route()
+    assert not policy._ranged_stall_origins and not policy._ranged_stall_times

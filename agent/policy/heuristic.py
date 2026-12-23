@@ -2586,6 +2586,7 @@ class HeuristicPolicy:
         self._escape_heading = 0
         self._failed_moves.clear()
         self._ranged_stall_origins.clear()
+        self._ranged_stall_times.clear()
         self._unknown_terrain_failures.clear()
         self._walk_cue = None
         self._lava_unreachable.clear()
@@ -2795,7 +2796,7 @@ class HeuristicPolicy:
                            and self._game_now - self._ranged_stall_times[move] >= _RANGED_STALL_SECONDS)]
             for move in expired:
                 self._failed_moves.discard(move)
-                del self._ranged_stall_origins[move]
+                del self._ranged_stall_origins[move], self._ranged_stall_times[move]
         self._observe_sidestep(position)
         recovering = self._dash_wait > self.config.dash_cooldown_steps - 3
         if (self._adjacent_room != _room_visit(raw_obs) or position is None
@@ -3355,6 +3356,7 @@ class HeuristicPolicy:
         if changed_cue:
             self._walk_cue, self._failed_moves = cue, set()
             self._ranged_stall_origins.clear()
+            self._ranged_stall_times.clear()
             self._unknown_terrain_failures.clear()
         recovering = self._dash_wait > self.config.dash_cooldown_steps - 3
         if (self.infer_stalls and not gap_walk_changed and not recovering and self._previous_move
@@ -6396,6 +6398,7 @@ class HeuristicPolicy:
             for move in cleared:
                 self._failed_moves.discard(move)
                 self._ranged_stall_origins.pop(move, None)
+                self._ranged_stall_times.pop(move, None)
                 self._unknown_terrain_failures.discard(move)
 
         def no_gap(move, stride):
