@@ -1,5 +1,5 @@
 # 185: Tisiphone's rings that the policy never registers
-Status: IN REVIEW
+Status: MERGED, live check open
 Owner: Claude (lead)
 
 ## Goal
@@ -56,7 +56,7 @@ The agent keeps out of Tisiphone's ring core (`HarpySlowBeam360`) also when her 
 | swings in the rest of the fight | 477 | 479 |
 | decisions in the core during a missed ring: moving away / nearer | 22 / 66 | 101 / 30 |
 
-- 750 of 17,492 decisions change, 386 of them in the missed rings. Megaera (6,562) and Alecto (8,612): none.
+- 756 of 17,492 decisions change, 386 of them in the missed rings. Megaera (6,562) and Alecto (8,612): none.
 - The one still missed is live099 2677.8 (16 HP). The five found only at the second tick (104 HP) are still open during the first.
 - False rings from a seen launch: 3, all after contact with her body (12 in the first version, see Review). Such a ring can last some seconds. 58 whips carry a ring as well, mostly for about two decisions, until her lunge shows; a blocked or unseen lunge takes longer (up to 6.9 s in the first version, not measured again).
 - The 88 are unchanged in registration, not in every decision: 25 decisions during registered rings differ.
@@ -64,12 +64,17 @@ The agent keeps out of Tisiphone's ring core (`HarpySlowBeam360`) also when her 
 - **Not measured:** whip contacts. An open-loop replay cannot show them, so that criterion rests on the live check.
 
 ### Tests
-`tests/test_tisiphone_unseen_ring.py`: 18 pass (13 in the first version, 8 of which fail on main's policy). Full suite: 3,259 passed, 10 skipped, 1 xfailed; pyflakes clean.
+`tests/test_tisiphone_unseen_ring.py`: 25 pass (13 in the first version, 8 of which fail on main's policy). Full suite on the merge: SUITE passed, 10 skipped, 1 xfailed; pyflakes clean.
 
 ### Review
 Claude (fresh session, on e888a06): approve with changes; its replay reproduced the table.
 - Done: the steadiness test before a guessed ring; an unsure ring is dropped by her next pose or a turn; a charge last read above 0.60 s opens no ring when she leaves the view.
 - Not changed, watch live: the ring core can spend the dash kept for combo2 (one case in 103, one the other way). A cancelled charge still keeps its ring for about 7 s (live097 2129.98); a missing launch at the due tick, while she is in view, could cancel it.
+
+Antigravity (on e888a06): approve with changes; recomputed every number and found the same stale ring as above (live098 3757.55), 25 of its 51 mutations survived the first tests.
+- Done: the same launch no longer counts as a new one when the hero's clock runs ahead of her pose ages (up to a tenth); "no tick followed" needs her in view when the tick was due; while the attack is undecided and she is out of view, the guard stays where she was seen charging instead of following her; seven more tests.
+- Not changed: after a decision gap of over 2 s in the middle of a whip, a wrong ring can stay until its orbs would have passed (not in seven sessions).
+
 - live099 2677.8 stays missed: charge and all three launches were out of view.
 
 Not played live.

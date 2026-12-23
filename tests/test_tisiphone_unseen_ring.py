@@ -220,3 +220,50 @@ def test_a_charge_only_the_whip_has_opens_no_ring_when_she_leaves_the_view():
     fight.step(FAR)
     assert fight.ring is None
     assert fight.policy._tisiphone_whip_until > fight.now
+
+
+def test_a_clock_that_runs_fast_does_not_make_new_launches():
+    """The hero's clock gains up to a tenth on the pose ages (live096 to 102)."""
+    fight = Fight()
+    fight.step(NEAR)
+    for index in range(8):
+        fight.step(NEAR, fired=round(0.01 + 0.092 * index, 3))
+    assert fight.policy._tisiphone_launch_gap is None
+    assert fight.ring is not None
+
+
+def test_a_tick_due_out_of_view_is_not_taken_for_missing():
+    fight = Fight()
+    fight.step(NEAR)
+    _ticks(fight, 0.03, 5)
+    start = fight.ring[2]
+    for _ in range(7):
+        fight.step(FAR)
+    fight.step(NEAR, fired=0.3)  # hidden: it was launched out of view
+    assert fight.ring[2] == start
+
+
+def test_the_guard_stays_where_she_charged_while_she_is_out_of_view():
+    fight, _ = _lost_in_the_charge()
+    seen = []
+    zone = fight.policy._tisiphone_whip_zone
+    fight.policy._tisiphone_whip_zone = lambda origin, *rest: seen.append(origin) or zone(origin, *rest)
+    fight.step(FAR, boss=(BOSS[0] + 300, BOSS[1], 0.0))
+    assert seen == [BOSS[:2]]
+
+
+@pytest.mark.parametrize("moved, ring, whip", [(30, True, False), (80, True, True), (200, False, True)])
+def test_how_far_she_moved_decides_between_ring_and_whip(moved, ring, whip):
+    fight, _ = _lost_in_the_charge()
+    for _ in range(4):
+        fight.step(NEAR, boss=(BOSS[0] + moved, BOSS[1], 90.0))
+    assert (fight.ring is not None, fight.policy._tisiphone_whip_until > fight.now) == (ring, whip)
+
+
+def test_a_launch_soon_after_another_attack_is_no_ring():
+    fight = Fight()
+    fight.step(NEAR, 0.3, pose="Fury3LungeCharge")
+    for _ in range(9):
+        fight.step(NEAR)
+    _ticks(fight, 0.03, 5)
+    assert fight.ring is None

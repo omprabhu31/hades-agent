@@ -2028,6 +2028,7 @@ class HeuristicPolicy:
         self._tisiphone_stands: list = []  # (time, position, facing in radians) while she stays in view
         self._tisiphone_launch: float | None = None  # when her last seen launch happened
         self._tisiphone_launch_gap: float | None = None  # and how long after the one before
+        self._tisiphone_launch_read: tuple | None = None  # (time, launch time) as last read
         self._tisiphone_other_pose = -math.inf  # when she last showed another attack's pose
         self._tisiphone_whip_seen = -math.inf  # when a charge that may be the whip's last ended
         self._tisiphone_whip_until = 0.0
@@ -3733,7 +3734,7 @@ class HeuristicPolicy:
             self._tisiphone_whip = self._tisiphone_combo1_end = None
             self._tisiphone_ring_guessed = self._tisiphone_unsure = self._tisiphone_late = False
             self._tisiphone_stands = []
-            self._tisiphone_launch = self._tisiphone_launch_gap = None
+            self._tisiphone_launch = self._tisiphone_launch_gap = self._tisiphone_launch_read = None
             self._tisiphone_other_pose = self._tisiphone_whip_seen = -math.inf
         if position is None or self._tisiphone_source is None:
             return [], False
@@ -3794,14 +3795,14 @@ class HeuristicPolicy:
                 self._tisiphone_ring = at, math.radians(facing), start
                 self._tisiphone_ring_guessed = False
             if unseen_end or unseen_start:
-                self._tisiphone_unsure = True
+                self._tisiphone_unsure = facing is not None
                 released = now if unseen_start else max(now, seen + _TISIPHONE_WHIP_CHARGE - last)
                 self._tisiphone_whip_until = released + _TISIPHONE_WHIP_HOLD
                 self._tisiphone_combo1_end = released
                 if whip is not None:
                     self._tisiphone_whip = (*whip[:3], released + _TISIPHONE_WHIP_LUNGE)
             elif last >= _TISIPHONE_WHIP_FROM:
-                self._tisiphone_unsure = ring
+                self._tisiphone_unsure = ring and facing is not None
                 self._tisiphone_whip_until = now + _TISIPHONE_WHIP_HOLD
                 self._tisiphone_combo1_end = now
                 if whip is not None and not whip[0]:
@@ -3825,6 +3826,13 @@ class HeuristicPolicy:
         self._tisiphone_seen_launch(boss, in_view, pose, origin, now)
         if self._tisiphone_combo1_end is not None and now - self._tisiphone_combo1_end > _TISIPHONE_WHIP_HOLD:
             self._tisiphone_combo1_end = None
+        if not in_view and boss is not None:
+            # Out of view with the attack undecided: guard where she was last
+            # seen charging, not where she may have gone since.
+            if self._tisiphone_pose is not None:
+                origin = self._tisiphone_pose[2]
+            elif self._tisiphone_unsure and self._tisiphone_ring is not None:
+                origin = self._tisiphone_ring[0]
         if charge_age is not None or now < self._tisiphone_whip_until:
             whip = self._tisiphone_whip
             if whip is not None and now >= whip[3]:
@@ -3909,14 +3917,18 @@ class HeuristicPolicy:
         ago = boss.get("firedAgo") if in_view else None
         if ago is not None:
             fired = now - ago
-            if self._tisiphone_launch is None or fired > self._tisiphone_launch + 0.02:
+            # The hero's clock runs up to a tenth faster than the pose ages, so
+            # the same launch creeps forward a little from decision to decision.
+            read, self._tisiphone_launch_read = self._tisiphone_launch_read, (now, fired)
+            if read is None or fired - read[1] > 0.02 + 0.1 * (now - read[0]):
                 last, self._tisiphone_launch = self._tisiphone_launch, fired
                 self._tisiphone_launch_gap = None if last is None else fired - last
         fired, tick, ring = self._tisiphone_launch, _TISIPHONE_RING_TICK, self._tisiphone_ring
         end = None if ring is None else ring[2] + (_TISIPHONE_RING_TICKS - 1) * tick + _TISIPHONE_TICK_SLACK
         if (ring is not None and self._tisiphone_ring_guessed and in_view and now > end
+                and stands and stands[0][0] <= end - 2 * _TISIPHONE_TICK_SLACK
                 and fired < end - 2 * _TISIPHONE_TICK_SLACK):
-            # No tick followed: the one seen was the last.
+            # In view all the while and no tick followed: the one seen was the last.
             self._tisiphone_ring = *ring[:2], ring[2] - tick
             self._tisiphone_ring_guessed = False
             return
