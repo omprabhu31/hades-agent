@@ -868,7 +868,8 @@ class HadesCombatEnv(gym.Env):
     def _visible(self, snapshot: _Snapshot) -> dict:
         """The bridge obs the encoder and navigator act on: off-screen enemy
         rows removed when the experimental camera filter is on (handoff 107).
-        Unlike _policy_view it adds no lightning rows or frame counts."""
+        Unlike _policy_view it adds no lightning rows or frame counts.
+        Attack cues out of view are still in it: the encoder drops them."""
         if self.config.filter_offscreen_enemies:
             return enemy_view(snapshot.visible)
         return snapshot.visible

@@ -17,7 +17,7 @@ from agent.env.actions import AIM_SECTORS, BUTTONS, MOVEMENTS
 from agent.env.observations import OBSERVATION_SIZE
 
 ACTION_SIZES = (len(MOVEMENTS), len(BUTTONS), AIM_SECTORS)
-CHECKPOINT_VERSION = 4  # drawn beam slots, beam fire, Numbskull and special recency
+CHECKPOINT_VERSION = 5  # no attack cues from out of view (170); same shapes as 4, different meaning
 
 
 @dataclass(frozen=True)
@@ -137,8 +137,10 @@ def save_checkpoint(path: Path, policy: ActorCritic, metadata: dict) -> None:
 
 def load_checkpoint(path: Path, device: torch.device | str = "cpu") -> tuple[ActorCritic, dict]:
     payload = torch.load(path, map_location="cpu", weights_only=True)
-    if not isinstance(payload, dict) or payload.get("version") != CHECKPOINT_VERSION:
-        raise ValueError(f"Unsupported combat checkpoint format: {path}")
+    version = payload.get("version") if isinstance(payload, dict) else None
+    if version != CHECKPOINT_VERSION:
+        raise ValueError(f"Unsupported combat checkpoint format: {path} has version {version}, not "
+                         f"{CHECKPOINT_VERSION} (before 5, policies were trained on off-screen attack cues)")
     config = PolicyConfig(**payload["policy_config"])
     policy = ActorCritic(config)
     policy.load_state_dict(payload["state_dict"])
