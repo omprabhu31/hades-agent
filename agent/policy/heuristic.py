@@ -801,6 +801,12 @@ _HYDRA_SLAM_Y_SCALE = 0.55
 _HYDRA_SLAM_LAND = 0.62
 _HYDRA_LAST_STAGE = 0.33  # health bar
 _HYDRA_CHAIN = 1.0  # a side head's fires closer together than this are one attack
+# The side Slammer opens a slam and a bite with the same cue. For the bite it
+# pulls back about 100 units within two frames; for a slam it stays or leaps at
+# the hero (handoff 184: 26 slams at 0 or more, 104 of 106 bites under -30).
+_HYDRA_PULL_AGE = 0.08
+_HYDRA_PULL_BACK = 15.0
+_HYDRA_LANDS_BY = 0.7  # the blast cues 0.55 s after the slam, the snap 0.8 s after the bite
 # HydraDart leaves the mouth 150 units out (BarrelLength), so it starts beyond
 # a hero who stands against the head: 0 of 15 darts hit at 33 to 55 units,
 # while 4 or 5 of each volley of 5 hit a hero standing at 97 to 215.
@@ -858,6 +864,7 @@ class _HydraHead:
     lunged: float = -math.inf  # when the lunge pose was last drawn
     kind: _DartKind = _HYDRA_AIMED
     release: float = -math.inf  # first dart of this attack
+    opening: tuple[tuple[float, float], tuple[float, float]] | None = None  # place and hero bearing, slam or bite
     slam: float = -math.inf
     landed: tuple[float, float] | None = None  # where the slam came down
     roared: bool = False
@@ -5013,11 +5020,14 @@ class HeuristicPolicy:
             # before, are closer together than the decisions: compare launches.
             rapid = (head.kind is _HYDRA_FAN if firing else now - head.slam <= _HYDRA_SLAM_WINDOW
                      and (enemy.get("hpFrac") or 1) <= _HYDRA_LAST_STAGE)
+            rapid = rapid or head.opening is not None  # a long decision can span the next cue
             fresh = fired < head.fired or rapid and launch - head.onset > 0.04
             if fresh and fired <= self._frame_delta_seconds + 0.1:
                 axis = math.radians(enemy["angle"]) if enemy.get("angle") is not None else _bearing(row, 0) + math.pi
                 if name.startswith("HydraHeadImmortal"):
                     self._hydra_main_fire(head, enemy, row[0], axis, launch, firing)
+                elif name == "HydraHeadSlammer":
+                    self._hydra_side_fire(head, origin, position, launch)
                 elif name.startswith("HydraHeadWavemaker"):
                     self._hydra_wave_fire(head, enemy, origin, axis, position, launch)
                 head.onset = launch
@@ -5029,6 +5039,11 @@ class HeuristicPolicy:
                 head.onset = launch
             head.fired = fired
             head.seen = now, origin
+            if head.opening is not None and now - head.onset >= _HYDRA_PULL_AGE:
+                (x, y), (ux, uy) = head.opening
+                if (origin[0] - x) * ux + (origin[1] - y) * uy >= -_HYDRA_PULL_BACK:
+                    head.slam, head.landed = head.onset, None
+                head.opening = None
             if now - head.slam <= _HYDRA_SLAM_WINDOW:
                 blast = _RangedZone(head.landed or origin, _HYDRA_SLAM_CLEARANCE, y_scale=_HYDRA_SLAM_Y_SCALE)
                 threats.append(blast)
@@ -5079,6 +5094,23 @@ class HeuristicPolicy:
             head.landed = unit_position(enemy)  # it pulls back at once; the blast stays
         else:
             head.slam, head.landed = launch, None
+
+    def _hydra_side_fire(self, head, origin, position, launch):
+        """Sort one fire cue of the side Slammer: an opening, a landing or a snap."""
+        since = launch - head.onset
+        if since > _HYDRA_CHAIN:
+            # Measure from the last decision, before it could pull back.
+            start = head.seen[1] if head.seen and self._game_now - head.seen[0] <= 0.5 else origin
+            dx, dy = position[0] - start[0], position[1] - start[1]
+            length = math.hypot(dx, dy) or 1.0
+            head.opening = start, (dx / length, dy / length)
+        elif since <= _HYDRA_LANDS_BY:
+            if head.opening is not None:  # one long decision hid the whole leap
+                head.slam, head.opening = head.onset, None
+            if launch - head.slam <= _HYDRA_SLAM_WINDOW and head.landed is None:
+                head.landed = origin
+        else:
+            head.opening = None  # the snap of a bite
 
     def _hydra_launch(self, head, enemy, distance, axis, launch):
         """Follow a dart from its fire cue, unless the hero stands inside its start."""
