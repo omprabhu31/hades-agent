@@ -1,5 +1,11 @@
 # 169: Why live096 B_Combat06 (depth 17) lost 343 HP and ended in death
 
+> **Lead's correction (2026-12-23).** This report says live096 had no
+> `obs.view`. It did: 498 of the 536 sampled rows of B_Combat06 carry it, with
+> half sizes 1,090.5 by 613.5. The hits it counts as "clipped" were outside the
+> 910 by 450 box, which was then centred on the picture, not on the hero, so
+> those counts are approximate. Piece A's box is handoff 171, piece B 172.
+
 Status: DONE (analysis only)
 Owner: Antigravity (research)
 Branch: `docs/169-b-combat06`

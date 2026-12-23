@@ -21,7 +21,7 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Clear Tartarus, beat Megaera | Done (latest session: 1 of 1) |
 | Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (latest session: Alecto 1 of 1, Tisiphone 2 of 2) |
 | Clear Asphodel, Elysium and the Styx | Asphodel cleared seven times, twice in the latest session; deepest: Elysium's boss, Theseus and Asterius, depth 36 |
-| Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet |
+| Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
 | Beat Hades at Heat 0 | Not yet |
 
 ### Latest session: 22 December 2026 (live096)
@@ -35,6 +35,8 @@ One batch with the hand-written policy (normal speed, Heat 0, no God Mode), and 
 Two of the four deaths were in ordinary Asphodel rooms (B_Combat06, B_Combat22) and two in Elysium (C_Combat09, C_Combat10). It is one session, so it does not show that the agent has become better. The fixes that were waiting for a live test all need more visits before a verdict. The batch ended about 7 minutes early because the agent waited in the House for a HUD that never came back; that is fixed since (167), but not yet tried in the game.
 
 The session also logged enemy shots. The positions calculated for the shots of Tartarus's Witches (90 shots) and Asphodel's Spreaders (65 pellets) were typically about 8 world units from where the shots really ended, and in all 13 clip checks the shot was drawn close to the calculated place. The agent does not use them yet.
+
+Merged since, not yet seen live: attack cues are judged against the picture the camera really shows, less the parts covered by the HUD (171), and the learned policy, trap launches and lit fuses now follow the same rule (170). The most expensive visit (B_Combat06, 343 HP) was mostly two Wave-Makers hitting a hero who stayed on the wrong side of the lava for 165 seconds (169); a fix is in progress.
 
 ### Morning of 18 December 2026 (live088 to live095)
 
