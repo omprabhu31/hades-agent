@@ -11,7 +11,10 @@ Two filters share this module and err in opposite directions:
   drawn target is never lost. Experimental, off by default (handoff 107).
 - `CueView` removes only the attack cues of enemies outside a box pulled
   inwards, so an undrawn wind-up is never used. Always on in the heuristic
-  policy (handoff 162). Positions stay.
+  policy (handoff 162) and in `HistoryEncoder` (handoff 170). Positions stay.
+
+`ShotView` in shot_view.py is the third filter. It makes the rows of enemy
+shots that should be on screen (handoff 168).
 """
 
 import math
@@ -115,6 +118,9 @@ class CueView:
     - An estimated Brimstone beam passes once its crystal has been in view
       while it fires, and then until it ends.
 
+    - A trap's launch follows the same rule as an enemy's. A lit fuse passes
+      once it has been in view while lit, and then until it is gone.
+
     An enemy not exported at the previous decision (a spawn, or the first
     decision in a room) did not walk into view, so its exported ages stand.
     Ages of unseen attacks are tracked here only to tell a new attack from
@@ -132,6 +138,7 @@ class CueView:
         self._poses: dict = {}     # id: (name, exported age, unseen part of it or None if never seen)
         self._launches: dict = {}  # (id, field): (exported age, in view when it happened)
         self._beams: dict = {}     # id: exported age of the last seen beam
+        self._lit: set = set()     # ids of breakables seen with a lit fuse
 
     def lost_sight(self, ident) -> bool:
         """Whether that enemy is still there but out of view."""
@@ -148,6 +155,22 @@ class CueView:
         if picture(obs.get("view")) is not None:
             self._view = obs["view"]
         inside, poses, launches, rows = {}, {}, {}, []
+
+        def unseen_launches(unit, ident, seen, stayed):
+            hidden = set()
+            for key in _LAUNCHES:
+                age = _age(unit.get(key))
+                if age is None:
+                    continue
+                last = self._launches.get((ident, key)) if ident is not None else None
+                fresh = last is None or self._renewed(age, last[0], elapsed)
+                known = stayed if fresh else last[1]
+                if ident is not None:
+                    launches[ident, key] = age, known
+                if not (seen and known):
+                    hidden.add(key)
+            return hidden
+
         for enemy in obs.get("enemies") or ():
             ident = enemy.get("id")
             seen = cue_in_view(box, _point(enemy))
@@ -156,27 +179,37 @@ class CueView:
                 inside[ident] = seen
             hidden = set() if seen else {key for key in ATTACK_CUES if key in enemy}
             pose = self._pose(ident, enemy.get("windup"), seen, stayed, elapsed, poses)
-            for key in _LAUNCHES:
-                age = _age(enemy.get(key))
-                if age is None:
-                    continue
-                last = self._launches.get((ident, key))
-                fresh = last is None or self._renewed(age, last[0], elapsed)
-                known = stayed if fresh else last[1]
-                launches[ident, key] = age, known
-                if not (seen and known):
-                    hidden.add(key)
+            hidden |= unseen_launches(enemy, ident, seen, stayed)
             if hidden or pose is not enemy.get("windup"):
                 enemy = {key: value for key, value in enemy.items() if key not in hidden}
                 if "windup" in enemy:
                     enemy["windup"] = pose
             rows.append(enemy)
-        self._inside, self._poses, self._launches = inside, poses, launches
+        traps = []
+        for trap in obs.get("traps") or ():
+            ident = ("trap", trap["id"]) if trap.get("id") is not None else None  # apart from enemy ids
+            seen = cue_in_view(box, _point(trap))
+            stayed = seen and self._inside.get(ident, True)
+            if ident is not None:
+                inside[ident] = seen
+            hidden = unseen_launches(trap, ident, seen, stayed)
+            traps.append({key: value for key, value in trap.items() if key not in hidden} if hidden else trap)
+        lit, breakables = set(), []
+        for unit in obs.get("breakables") or ():
+            if unit.get("fusing"):
+                ident = unit.get("id")
+                if ident in self._lit or cue_in_view(box, _point(unit)):
+                    lit.add(ident)
+                else:
+                    unit = {key: value for key, value in unit.items() if key != "fusing"}
+            breakables.append(unit)
+        self._inside, self._poses, self._launches, self._lit = inside, poses, launches, lit - {None}
         beams = self._drawn_beams(box, obs.get("beams") or (), elapsed)
         # Same objects when nothing is withheld, so an ordinary frame is untouched.
         changed = {}
-        if any(new is not old for new, old in zip(rows, obs.get("enemies") or ())):
-            changed["enemies"] = rows
+        for name, kept in (("enemies", rows), ("traps", traps), ("breakables", breakables)):
+            if any(new is not old for new, old in zip(kept, obs.get(name) or ())):
+                changed[name] = kept
         if len(beams) != len(obs.get("beams") or ()):
             changed["beams"] = beams
         return {**obs, **changed} if changed else obs

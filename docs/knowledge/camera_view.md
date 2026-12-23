@@ -296,6 +296,17 @@ need the pose to be present (lunges, whirls, bolts) start at once. The length
 of such a pose is unknown (`late`), so the Hydra's two dart attacks are then
 told apart by its health alone (3 of 49 recorded poses).
 
+**Since handoff 171** the box follows the picture where `obs.view` is known:
+100 units inside its right edge, 110 of 1,080 pixels inside the bottom, where
+the health bar and coins are, and 160 of 1,920 pixels inside the left, where the boon icons (to 100 px) and their "+N" badge (to
+154 px) are drawn at a fixed size. The top stays at 450 units, or 115 inside
+the picture. The 910 by 450 below is what holds without a picture.
+
+HUD edges measured in seven live096 clips, on a 1920 by 1080 picture: boon
+icons x 0 to 100 and y 246 to 806; health and call bars x 46 to 372, the top 86
+px above the bottom edge; Death Defiance pips 110 px above it; coins 110 px wide
+at the bottom right.
+
 ### Why the inset and not the whole picture
 
 In the recorded decisions of live084 to live095, 74,047 enemy rows inside the
@@ -312,8 +323,8 @@ left edge (21 units) was behind the boon column.
 
 A wider box is therefore defensible at the sides (960 / zoom - 100) and the
 bottom (540 / zoom - 50), but not at the top. In replay it returned 50 of the
-327 dashes the inset loses, so the inset is the default. Changing
-`cue_in_view` is enough to switch, with the room's zoom.
+327 dashes the inset loses, so the inset is the default. Handoff
+171 widened those sides once the bridge sent the picture itself.
 
 ## Alecto's saw pose
 

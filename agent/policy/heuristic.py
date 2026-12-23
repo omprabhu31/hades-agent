@@ -2,7 +2,7 @@
 
 import math
 from collections import Counter, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -302,6 +302,21 @@ _SPREAD_SPEED = 450.0
 _SPREAD_RANGE = 1600.0
 _SPREAD_MARGIN = 52.0  # projectile half-width, hero footprint and pose sampling
 _SPREAD_LOOKAHEAD = 0.5
+# Enemy shots drawn on screen (obs.shots, handoff 168). A row gives a rounded
+# position and direction only, so one zone covers the Witch's bolt (570 units/s)
+# and the Spreader's pellet (450), which look the same.
+_SHOT_KIND = "bolt"
+_SHOT_SPEED = 570.0
+_SHOT_LOOKAHEAD = 0.5
+# Bolt vertices at 24, a 4-unit margin and the 12.5 of rounding. The hero's own
+# half width across the shot comes on top (_hero_half_width).
+_SHOT_MARGIN = 24.0 + 4.0 + 12.5
+_SHOT_TURN = math.tan(math.radians(5.0))  # direction to the nearest 10 degrees
+# A bolt whose centre is this far past the hero's has gone by: the rounding on
+# both axes (18) and the median error along the path in live096 (up to 10).
+_SHOT_PASSED = 30.0
+# PlayerUnits.sjson, _PlayerUnit Thing.Points, mirrored in both axes.
+_HERO_CORNERS = ((16.0, 24.0), (48.0, 8.0))
 _WITCHES_CIRCLE = "B_MiniBoss02"
 _CIRCLE_CASTER = "SpreadShotUnitMiniboss"
 # WeaponData.lua and EnemyWeapons.sjson: the three patterns share the
@@ -686,6 +701,11 @@ class HeuristicConfig:
 def _bearing(row: UnitRow, facing: float) -> float:
     distance, dx, dy, _ = row
     return math.atan2(-dy, dx) if distance else facing
+
+
+def _hero_half_width(normal: tuple[float, float]) -> float:
+    """How far the hero's collision shape reaches along a unit vector."""
+    return max(x * abs(normal[0]) + y * abs(normal[1]) for x, y in _HERO_CORNERS)
 
 
 def _away(aim: int) -> int:
@@ -1795,6 +1815,8 @@ class HeuristicPolicy:
         self._wave_lanes: list[_WaveLane] = []
         self._wave_commitment: tuple[int, float, int] | None = None
         self._asphodel_zones: list[_RangedZone] = []
+        self._shot_zones: list[_RangedZone] = []
+        self._in_shot_lane = False
         self._lob_zones: list[tuple[tuple, _RangedZone, float]] = []
         self._ranged_walk_check = None
         self._ranged_terrain_unknown = False
@@ -1966,6 +1988,7 @@ class HeuristicPolicy:
         """Check the current hazard vetoes before a wrapper substitutes a walk."""
         return ((self._gap_veto is None or self._gap_veto(move))
                 and (self._ranged_walk_check is None or self._ranged_walk_check(move))
+                and not self._enters_shot(self._previous_position, move)
                 and (self._spawn_walks is None or move in self._spawn_walks))
 
     def _observe_spawner_pursuit(self, obs, position):
@@ -2187,7 +2210,7 @@ class HeuristicPolicy:
             return True
         if (self._witch_bolts or self._wave_lanes or self._wave_shots or self._asphodel_blasts
                 or self._lob_zones or self._splitter_cues or self._splitter_only_guard
-                or self._lightning_zones or self._asphodel_zones):
+                or self._lightning_zones or self._asphodel_zones or self._shot_zones):
             return True
         hero = obs.get("hero") or {}
         if hero.get("lava") or hero.get("petrified"):
@@ -2498,7 +2521,8 @@ class HeuristicPolicy:
         if self._beam_left > 0 and not self._leaving_lava:
             orbit_state = self._orbit_move, self._strafe_side, self.reflex_movement
             movement = self._circle_beam_source(movement, button, raw_obs, position)
-            if movement != checked_move and check_walk is not None and not check_walk(movement):
+            if movement != checked_move and (check_walk is not None and not check_walk(movement)
+                                             or self._enters_shot(position, movement)):
                 movement = checked_move
                 self._orbit_move, self._strafe_side, self.reflex_movement = orbit_state
                 self._orbited = False
@@ -2595,6 +2619,10 @@ class HeuristicPolicy:
                 (ranged_clear is None or ranged_clear(origin, move))
                 and self._lava_contact_clear(raw_obs, origin, move)
             )
+        if self.guarded_spawn_wait and self._shot_zones and self.spawn_wait_ranged_clear is not None:
+            others_clear = self.spawn_wait_ranged_clear
+            self.spawn_wait_ranged_clear = lambda origin, move: (
+                others_clear(origin, move) and not self._enters_shot(origin, move))
         if not self.guarded_spawn_wait:
             self.spawn_wait_ranged_clear = None
         self.reflex_movement |= self.ranged_guard_only or self.guarded_spawn_wait
@@ -2675,6 +2703,7 @@ class HeuristicPolicy:
         self._strafed = self._orbited = False
         self._adjacent_turn_move = self._adjacent_fuse_move = 0
         self._ranged_walk_check = self.spawn_wait_ranged_clear = None
+        self._shot_zones = []
         self.ranged_guard_only = self.guarded_spawn_wait = False
         self.reflex_movement = True  # neither wrapper nor navigator may steer
         self._special_hold = 0
@@ -3288,7 +3317,8 @@ class HeuristicPolicy:
         overshoot included, stays inside it, and, when the overshoot leaves
         it, the overshoot's clearance from the nearest drawn circle. Only
         horizontal and diagonal dashes of the default length keep the whole
-        range inside; a vertical overshoot reaches 390 of the 300 allowed.
+        range inside; a vertical overshoot reaches 390 of the 300
+        (up) or about 335 (down, where the picture is known) allowed.
         Larger is better: a heading inside the inset first, then the one whose
         overshoot lands farthest from the drawn volley, since a withheld
         circle belongs to a volley whose other circles may be drawn."""
@@ -4524,6 +4554,65 @@ class HeuristicPolicy:
         threats = [zone for zone in threats if self._asphodel_zone_near(zone, position, reach)]
         return threats, late_dive
 
+    def _shot_threats(self, obs, position):
+        """Shots drawn near the hero, from the gated rows of `obs.shots` only.
+
+        Returns the lanes they cover over the next half second, if he is in
+        one or some heading would enter it, whether he is in one, and whether
+        one arrives before a walk out of it, so that a dash is allowed."""
+        shots = obs.get("shots")
+        if position is None or not isinstance(shots, list):
+            return [], False, False
+        zones, inside, late = [], False, False
+        walk = _HERO_SPEED * self._decision_seconds
+        reach = max(self.config.dash_distance * _LANDING_FRACTIONS[-1], walk + COMBAT_GUARD_STEP)
+        for shot in shots:
+            if not isinstance(shot, dict) or shot.get("kind") != _SHOT_KIND:
+                continue
+            values = [shot.get(key) for key in ("x", "y", "direction")]
+            if not all(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+                       for value in values):
+                continue
+            x, y, direction = values
+            angle = math.radians(direction)
+            normal = math.sin(angle), math.cos(angle)
+            margin = _SHOT_MARGIN + _hero_half_width(normal)
+            zone = _FlyingBolt((x, y), margin, (normal,), spread=_SHOT_TURN,
+                               forward_reach=_SHOT_SPEED * _SHOT_LOOKAHEAD, near=margin - _SHOT_PASSED)
+            if zone.clearance(position, position) < 1:
+                inside = True
+                dx, dy = position[0] - x, position[1] - y
+                along, across = dx * normal[1] - dy * normal[0], abs(dx * normal[0] + dy * normal[1])
+                out = margin + max(0.0, along) * _SHOT_TURN - across
+                late |= (along - margin) / _SHOT_SPEED <= (out + walk) / _HERO_SPEED
+                # A dash straight away from the bolt stays in front of it.
+                zone = replace(zone, forward_reach=zone.forward_reach + reach)
+            elif all(zone.clearance(position, LavaView.end(position, move, reach)) >= 1
+                     for move in range(1, AIM_SECTORS + 1)):
+                continue
+            zones.append(zone)
+        return zones, inside, late
+
+    def _enters_shot(self, position, move, button=IDLE) -> bool:
+        """Whether a walk crosses the lane of a drawn shot, or a dash lands in one.
+
+        A walk that starts in a lane counts unless it gets him further out."""
+        if not move or position is None or not self._shot_zones:
+            return False
+        dash = button == DASH
+        if dash:
+            start, end = (LavaView.end(position, move, self.config.dash_distance * fraction)
+                          for fraction in (_LANDING_FRACTIONS[0], _LANDING_FRACTIONS[-1]))
+        else:
+            stride = max(_RANGED_WALK_STRIDE, _HERO_SPEED * self._decision_seconds)
+            start, end = position, LavaView.end(position, move, stride + COMBAT_GUARD_STEP - _RANGED_WALK_STRIDE)
+
+        def entered(zone):
+            gap = zone.clearance(position, position)
+            return zone.clearance(end, end) <= gap if gap < 1 and not dash else zone.clearance(start, end) < 1
+
+        return any(map(entered, self._shot_zones))
+
     def _stadium_threats(self, obs, position, targets):
         if position is None or self._frame_room[0] != _STADIUM:
             return [], False, None
@@ -5634,7 +5723,7 @@ class HeuristicPolicy:
 
     def _evade_ranged(self, threats, obs, position, facing, targets, hazards, fuses, release_dash,
                       preferred=None, *, reflex=False, emergency=False, source=None, escape_zone=None,
-                      inset_preference=True, retry_failed=False, rage_spokes=None, reserve_dash=False):
+                      inset_preference=True, retry_failed=False, rage_spokes=None, reserve_dash=False, replan=False):
         if not threats or position is None:
             if self._walk_cue and self._walk_cue[0] == "ranged":
                 self._walk_cue = None
@@ -5643,7 +5732,7 @@ class HeuristicPolicy:
         guarded_escape = bool(self._asphodel_zones) or ((room.get("name") or "").startswith("B_") and bool(threats))
         # The preferred-action pass uses the same stall evidence as the
         # first pass. Recording it again can blacklist the previous cue's walk.
-        if preferred is None and not reflex and not retry_failed:
+        if preferred is None and not reflex and not retry_failed and not replan:
             cue = ("ranged", room.get("name"), room.get("depth"))
             # A failed gap walk is local to the build. A later attack can
             # need the same heading for a dodge from a different position.
@@ -5760,7 +5849,7 @@ class HeuristicPolicy:
                 threats, obs, position, facing, targets, hazards, fuses, release_dash, preferred,
                 reflex=reflex, emergency=emergency, source=source, escape_zone=escape_zone,
                 inset_preference=inset_preference, retry_failed=True, rage_spokes=rage_spokes,
-                reserve_dash=reserve_dash,
+                reserve_dash=reserve_dash, replan=replan,
             )
 
         def dash_score(move):
@@ -6892,15 +6981,34 @@ class HeuristicPolicy:
         stadium_threats, stadium_dash, walk_spear = self._stadium_threats(obs, position, targets)
         ranged.extend(stadium_threats)
         release_dash |= stadium_dash
+        self._shot_zones, self._in_shot_lane, shot_dash = self._shot_threats(obs, position)
         self._observe_waves(obs, targets)
-        self._lava_ranged = ranged
+        # For checks of single steps. `ranged` stays without the shots: that it
+        # holds anything at all changes decisions, also ones no shot can touch.
+        self._lava_ranged = drawn = [*ranged, *self._shot_zones]
+
+        def evade(threats, release_dash, action=None, *, rage_spokes=None, **options):
+            """`_evade_ranged`, with the drawn shots only if they matter: the
+            hero is in a lane, or the action or what replaces it enters one."""
+            def run(threats, release_dash, **more):
+                return self._evade_ranged(threats, obs, position, facing, targets, hazards, fuses, release_dash,
+                                          action, **options, **more)
+
+            found = None
+            if not self._in_shot_lane and (action is None or not self._enters_shot(position, *action[:2])):
+                found = run(threats, release_dash, rage_spokes=rage_spokes)
+                if found is None or not self._enters_shot(position, *found[:2]):
+                    return found
+            planned = run([*threats, *self._shot_zones], release_dash or shot_dash, rage_spokes=rage_spokes,
+                          replan=found is not None)
+            if planned is None and not options.get("emergency"):
+                return found
+            return planned  # in an emergency, None keeps the caller's own escape
 
         def check_reflex(action, *, emergency=False, source=None, escape_zone=None, inset_preference=True,
                          threats=None):
-            return self._evade_ranged(ranged if threats is None else threats, obs, position, facing,
-                                      targets, hazards, fuses, False, action, reflex=True, emergency=emergency,
-                                      source=source, escape_zone=escape_zone,
-                                      inset_preference=inset_preference)
+            return evade(ranged if threats is None else threats, False, action, reflex=True, emergency=emergency,
+                         source=source, escape_zone=escape_zone, inset_preference=inset_preference)
 
         def lightning_reflex_dash(action, source):
             """A reflex that walks (or holds) inside a drawn circle that will
@@ -6979,13 +7087,23 @@ class HeuristicPolicy:
                 # or an approaching bank can make a different exit safer.
                 guard = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds
                             + COMBAT_GUARD_STEP - _RANGED_WALK_STRIDE)
+                avoided = drawn
+
                 def shot_clear(end):
                     return all(zone.clearance(position, end) >= min(1.0, zone.clearance(position, position))
-                               for zone in ranged)
+                               for zone in avoided)
 
-                unshot = [(distance, move) for distance, move in choices
-                          if shot_clear(view.end(position, move, min(distance + 5, COMBAT_GUARD_STEP)))
-                          and self._wave_walk_clear(position, move)]
+                def clear_exits():
+                    return [(distance, move) for distance, move in choices
+                            if shot_clear(view.end(position, move, min(distance + 5, COMBAT_GUARD_STEP)))
+                            and self._wave_walk_clear(position, move)]
+
+                unshot = clear_exits()
+                if not unshot and self._in_shot_lane:
+                    # In two lanes at once every step leaves one and nears the
+                    # other. Waiting there would cost the shot and the lava.
+                    avoided = ranged
+                    unshot = clear_exits()
                 if choices and not unshot:
                     # Every way out crosses a shot. It passes sooner than the pool ends.
                     self._leaving_lava = self.reflex_movement = True
@@ -7008,7 +7126,7 @@ class HeuristicPolicy:
                     sweep = zone.clearance(position, end)
                     return min(1.0, zone.clearance(end, end) if initial < 1 and sweep >= initial else sweep)
 
-                safety = tuple(sorted(clearance(zone) for zone in ranged))
+                safety = tuple(sorted(clearance(zone) for zone in drawn))
                 if on_pool:
                     across = move == self._magma_crossing and not view.intervals(
                         position, view.end(position, move, distance + 5), include_magma=False)
@@ -7029,7 +7147,7 @@ class HeuristicPolicy:
                         and view.dash_clear(position, move, self.config.dash_distance)
                         and planner.RoomGrid.zones_clear(position, end, lava_escape_zones(obs),
                                                         escape=True, tight=True)
-                        and all(zone.clearance(position, end) >= 1 for zone in ranged)):
+                        and all(zone.clearance(position, end) >= 1 for zone in drawn)):
                     button = DASH
                 return move, button, aim_sector(facing)
         else:
@@ -7149,7 +7267,8 @@ class HeuristicPolicy:
         windup = self._windup_reflex(targets, hazards, facing, position)
         if windup is not None:
             dodge, source = windup
-            if self._stall_origin is not None or ranged:
+            if (self._stall_origin is not None or ranged or self._in_shot_lane
+                    or self._enters_shot(position, *dodge[:2])):
                 self._stall_windup = self._windup_escape_zone(source, facing)
             checked = check_reflex(dodge, source=unit_position(source[3]), escape_zone=self._stall_windup)
             if checked is None:
@@ -7174,8 +7293,7 @@ class HeuristicPolicy:
         reserve_dash = (walk_spear is not None and not release_dash
                         and walk_spear.clearance(position, position) < 1
                         and all(zone is walk_spear or zone.clearance(position, position) >= 1 for zone in ranged))
-        dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, release_dash,
-                                   rage_spokes=rage_spokes, reserve_dash=reserve_dash)
+        dodge = evade(ranged, release_dash, rage_spokes=rage_spokes, reserve_dash=reserve_dash)
         if dodge is not None:
             return self._alecto_saw_walk(dodge, obs, position, targets, fuses)
         if self._hydra_heads and position is not None and not unmapped_lava:  # a puddle comes first
@@ -7195,10 +7313,9 @@ class HeuristicPolicy:
             obs, position, facing, targets, goals, fuses, ranged)
         if preferred is None:
             preferred = self._choose_combat(obs, hero, hud, position, facing, goals, hazards, fuses, lava,
-                                            combined=bool(ranged), adjacent=adjacent, threats=targets)
-        if ranged:
-            dodge = self._evade_ranged(ranged, obs, position, facing, targets, hazards, fuses, False, preferred,
-                                       rage_spokes=rage_spokes)
+                                            combined=bool(ranged) or self._in_shot_lane, adjacent=adjacent, threats=targets)
+        if ranged or self._shot_zones:
+            dodge = evade(ranged, False, preferred, rage_spokes=rage_spokes)
             if dodge is not None:
                 self._spawn_walks = None
                 self._island_repositioning = False
@@ -7206,7 +7323,7 @@ class HeuristicPolicy:
                 self._strafe_side, self._strafe_steps, self._strafe_move = strafe
                 return self._alecto_saw_walk(dodge, obs, position, targets, fuses)
         if self._wave_lanes or self._wave_commitment is not None:
-            wave_dodge = self._wave_sidestep(obs, position, preferred, ranged, fuses)
+            wave_dodge = self._wave_sidestep(obs, position, preferred, drawn, fuses)
             if position is not None and any(
                     lane.clearance(position, LavaView.end(position, heading, COMBAT_GUARD_STEP)) < 1
                     for lane in self._wave_lanes for heading in range(1, AIM_SECTORS + 1)):

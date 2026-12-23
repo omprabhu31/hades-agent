@@ -52,8 +52,9 @@ def test_checkpoint_round_trip_and_obs_size_check(tmp_path):
         load_checkpoint(path)
 
 
-def test_checkpoint_version_three_is_rejected(tmp_path):
+@pytest.mark.parametrize("version", [3, 4])  # 4 was trained on off-screen cues (handoff 170)
+def test_an_older_checkpoint_version_is_rejected(tmp_path, version):
     path = tmp_path / "old.pt"
-    torch.save({"version": 3}, path)
-    with pytest.raises(ValueError, match="Unsupported combat checkpoint format"):
+    torch.save({"version": version}, path)
+    with pytest.raises(ValueError, match=f"Unsupported combat checkpoint format.*version {version}"):
         load_checkpoint(path)

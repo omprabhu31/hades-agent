@@ -7,6 +7,7 @@ from collections import deque
 import numpy as np
 
 from .actions import ATTACK, DASH, SPECIAL
+from .camera_view import CueView
 
 POSITION_SCALE = 1000.0  # world units per normalised unit, clipped to the Box bounds
 MAX_ENEMIES = 8
@@ -43,6 +44,7 @@ SPECIAL_HISTORY_STEPS = 9
 VELOCITY_PER_FRAME = 50.0         # world units per frame per normalised unit
 TRAIL_FRAMES = 12                 # 0.6 s window for the "am I stuck?" travel feature
 DEFAULT_FRAME_STEP = 2            # assumed spacing when callers pass no frame number
+FRAME_SECONDS = 0.05              # nominal game time per bridge frame, for the cue filter
 HISTORY_SIZE = (
     2                              # facing sin, cos
     + 2                            # hero velocity dx, dy
@@ -331,6 +333,12 @@ def encode_cues(obs: dict) -> np.ndarray:
 class HistoryEncoder:
     """Stateful encoder: the base frame plus recent visible context.
 
+    Attack cues pass through the heuristic's `CueView` first, so an enemy out
+    of view contributes its position but no pose or launch (AGENTS.md rule 5,
+    handoffs 162 and 170). The filter sits here because the live env, PPO,
+    evaluation and the cloning dataset all encode through this class. The
+    module's stateless encode_* functions do not filter.
+
     Call reset() at the start of a combat episode, encode(obs) on every
     decision frame, and record_action(action) with the action taken after it.
     """
@@ -349,6 +357,7 @@ class HistoryEncoder:
         self._dash_age = DASH_HISTORY_STEPS + 1
         self._special_age = SPECIAL_HISTORY_STEPS + 1
         self._cached: np.ndarray | None = None
+        self._cue_view = CueView()  # what the player saw of each attack
 
     def record_action(self, action) -> None:
         indices = tuple(int(a) for a in action)
@@ -374,6 +383,9 @@ class HistoryEncoder:
             frame = 0 if self._last_frame is None else self._last_frame + DEFAULT_FRAME_STEP
         if frame == self._last_frame and self._cached is not None:
             return self._cached  # same frame again (e.g. a step timeout): nothing new to add
+        # Real time for the filter: a frame encoded twice must not age a cue.
+        passed = 0 if self._last_frame is None else max(0, frame - self._last_frame)
+        obs = self._cue_view.apply(obs, passed * FRAME_SECONDS)
         elapsed = None if self._last_frame is None else max(1, frame - self._last_frame)
         base = encode_observation(obs)
         history = np.zeros(HISTORY_SIZE, dtype=np.float32)

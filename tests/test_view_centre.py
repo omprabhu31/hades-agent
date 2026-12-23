@@ -119,10 +119,24 @@ def view_at(x, y=0, wide=HALF[0], high=HALF[1]):
 
 def test_the_box_follows_the_picture_and_shrinks_with_zoom():
     hero = {"x": 1900, "y": 0}
-    assert cue_box(hero, view_at(900)) == (-10, 1810, -450, 450)
-    assert cue_box(hero, view_at(900, wide=872.5, high=490.5)) == (127.5, 1672.5, -375.5, 375.5)
+    assert cue_box(hero, view_at(900)) == pytest.approx((-8.75, 1890.5, -450, 613.5 * 860 / 1080))
+    assert cue_box(hero, view_at(900, wide=872.5, high=490.5)) == pytest.approx((900 - 872.5 * 5 / 6, 1672.5, -375.5, 490.5 * 860 / 1080))
     left, right, top, bottom = landing_box(cue_box(hero, view_at(900)))
-    assert (left, right, top, bottom) == pytest.approx((290, 1510, -300, 300), abs=1e-5)
+    assert (left, right, top, bottom) == pytest.approx((291.25, 1590.5, -300, 613.5 * 860 / 1080 - 150), abs=1e-5)
+
+
+@pytest.mark.parametrize("wide,high", [(872.5, 490.5), (960, 540), (1010.5, 568), (1066.5, 600), (1280, 720)])
+def test_the_box_keeps_its_margin_to_each_side_of_the_picture(wide, high):
+    left, right, top, bottom = cue_box({"x": 0, "y": 0}, view_at(0, wide=wide, high=high))
+    across, up = min(910, wide - 100), min(450, high - 115)
+    assert across <= right <= wide - 100
+    assert (left + wide) * 1920 / (2 * wide) == pytest.approx(160)  # clear of the boon icons at any zoom
+    assert top == -up  # the top never widens
+    assert (high - bottom) * 1080 / (2 * high) == pytest.approx(110)  # above the health bar at any zoom
+
+
+def test_a_callers_own_limit_holds_on_every_side():
+    assert cue_box({"x": 0, "y": 0}, view_at(0, wide=1280, high=720), half=(810, 350)) == (-810, 810, -350, 350)
 
 
 @pytest.mark.parametrize("bad", [None, {}, [], view_at(None), view_at(float("nan")), view_at(True), view_at(0, wide=0)])
@@ -261,5 +275,5 @@ def test_the_policy_reads_the_view_and_never_the_camera():
     seen.act(obs)
     camera_only.act(scene(1900, 1950) | {"camera": camera(), "info": {"camera": camera()}})
     assert obs == before
-    assert seen._cue_view.box == (-10, 1810, -450, 450)
+    assert seen._cue_view.box == pytest.approx((-8.75, 1890.5, -450, 613.5 * 860 / 1080))
     assert camera_only._cue_view.box == (990, 2810, -450, 450)
