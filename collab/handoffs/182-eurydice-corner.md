@@ -17,11 +17,11 @@ All 10 went up to about (8916, 9666), up-right to about (8959, 9639), then up.
 ## Change
 
 `STORY_LEDGE_CORNERS` in `agent/macro/driver.py`: on the way in the hero walks to those two
-points first, without sidesteps, at most 1 s each, unless a missed hop left him at the
-takeoff. The old straight walk, the walk with sidesteps and the 40-unit check before the
+points first, without sidesteps, at most 1 s each. The old straight walk, the walk with sidesteps and the 40-unit check before the
 dash follow unchanged. The way out is unchanged.
 
 ## Live check
 
-In B_Story01 expect one or two "approaching character" lines. If there are still more than
+In B_Story01 expect two or three "approaching character" lines (the first 12 s end on
+the way to her). If there are still more than
 four in a visit, look at the walk again.

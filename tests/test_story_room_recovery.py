@@ -230,11 +230,19 @@ def test_the_corner_below_the_takeoff_is_passed_by_its_two_points(ledge_macro):
     assert first not in calls and second not in calls  # the way out has no corner
 
 
-def test_a_missed_hop_is_repeated_from_the_takeoff(ledge_macro):
+
+def test_the_corner_points_are_open_floor_and_get_a_real_walk(ledge_macro):
     macro, state = ledge_macro
-    walk, calls = state["walk"], []
-    state["walk"] = lambda x, y, *args, **kwargs: calls.append((x, y)) or (
-        (x, y) == driver.STORY_LEDGES["B_Story01"][2] and state["dashes"] or walk(x, y))
-    state["miss"] = 1
+    grid, walk, legs = planner.load("B_Story01"), state["walk"], {}
+    corners = driver.STORY_LEDGE_CORNERS["B_Story01"]
+    assert all(grid.terrain_step_clear(point, point) for point in corners)
+    assert grid.terrain_step_clear(driver.STORY_LEDGES["B_Story01"][2], corners[0])
+
+    def noted(x, y, *args, **kwargs):
+        legs[x, y] = kwargs
+        return walk(x, y)
+
+    state["walk"] = noted
     assert macro.cross_story_ledge(*EURYDICE)
-    assert calls.count(driver.STORY_LEDGE_CORNERS["B_Story01"][0]) == 1
+    for point in corners:
+        assert legs[point]["radius"] <= 20 and legs[point]["timeout"] >= 0.9

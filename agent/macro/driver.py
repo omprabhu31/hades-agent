@@ -125,7 +125,7 @@ TALK_STALL_DISTANCE = 10.0
 STORY_LEDGES = {"B_Story01": ((8969.0, 9584.0), (8685.0, 9442.0), (8912.5, 9687.5))}
 # The way round the wall corner between the third point and the first. All 10
 # recorded walks that reached the takeoff from below passed here, found by
-# sidesteps after many stuck ones; live100 never found it and stopped (182).
+# sidesteps after many stuck ones; live100's last visit never found it (182).
 STORY_LEDGE_CORNERS = {"B_Story01": ((8916.0, 9665.0), (8959.0, 9639.0))}
 STORY_LEDGE_CORNER_RADIUS = 14.0
 STORY_LEDGE_CORNER_S = 1.0
@@ -1216,8 +1216,7 @@ class Macro:
             self._walk_geometry(*start, 40, time.monotonic() + left, until=blocked, retry=True)
             x, y = self.hero_xy()  # missing on a load screen; `blocked` below ends the hop then
             if x is not None and y is not None and math.dist((x, y), start) <= STORY_LEDGE_APPROACH:
-                # Not when a missed hop left him at the takeoff already.
-                for corner in corners if math.dist((x, y), takeoff) > STORY_LEDGE_REACH else ():
+                for corner in corners:
                     self.walk_to(*corner, radius=STORY_LEDGE_CORNER_RADIUS, until=blocked, sidestep=False,
                                  timeout=min(STORY_LEDGE_CORNER_S, max(0.0, deadline - time.monotonic())))
                 # No sidestep: at the wall it would slide him off the takeoff.
