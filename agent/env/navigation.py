@@ -207,6 +207,83 @@ class LavaView:
                 and self.grid.lava_dash_clear(*(planner.transform(point, self.mirror)
                                                 for point in (start, near, far))))
 
+    def hop_obstacle(self, start, move, distance, *, zones=()):
+        """Units of wall under a safe dash over a small obstacle, else None.
+
+        For leaving a closed ledge only. Dashes carry the hero over a pillar,
+        tomb or brazier if he lands past it (handoff 179). A blocked one stops
+        in front, so the whole path must be dry, not only the landing.
+        """
+        if not self.grid or not self.grid.lava_ids:
+            return None
+        near, far = self.landing_span(start, move, distance)
+        a, b, c = (planner.transform(point, self.mirror) for point in (start, near, far))
+        if (self._walk_clearance(start, far) < LAVA_WALK_CLEARANCE or not self.landing_clear(near, far)
+                or not self.grid.terrain_step_clear(b, c, include_lava=False)
+                or any(self.grid._intersecting_polygons(a, c, kind="gap"))
+                or not planner.RoomGrid.zones_clear(start, far, zones, escape=True, tight=True)):
+            return None
+        count = int(math.dist(a, b) / HOP_SAMPLE)
+        blocked = 0
+        for index in range(1, count + 1):
+            point = self.end(start, move, index * HOP_SAMPLE)
+            point = planner.transform(point, self.mirror)
+            blocked += any(self.grid._intersecting_polygons(point, point, kind="wall"))
+        return blocked * HOP_SAMPLE if blocked * HOP_SAMPLE <= MAX_HOP_OBSTACLE else None
+
+    def ledge_exit(self, start, distance, *, zones=(), hop_zones=(), avoid=()):
+        """The way off a closed ledge: (taps, dash move), else None.
+
+        A ledge is closed if no chain of short taps, each with its own guard,
+        leads off it. A full step may still fit inside, so the whole of it is
+        searched. Ground that taps can leave is not a ledge: handoff 112's
+        narrow check covers that. The nearest certified dash wins, then the
+        one with the least obstacle under it. `avoid` holds (point, dash move)
+        pairs that already failed.
+        """
+        if not self.grid or self.intervals(start, start):
+            return None
+
+        def key(point):
+            return (round((point[0] - start[0]) / LEDGE_CELL), round((point[1] - start[1]) / LEDGE_CELL))
+
+        moves = range(1, AIM_SECTORS + 1)
+        queue = deque([(start, ())])
+        seen = {key(start)}
+        poses = []
+        while queue and len(poses) < MAX_LEDGE_POSES:
+            point, path = queue.popleft()
+            poses.append((point, path))
+            for move in moves:
+                after = self.end(point, move, BANK_TAP)
+                if key(after) in seen:
+                    continue
+                guard = self.end(point, move, NARROW_BANK_GUARD)
+                if (self.walk_clear(point, guard, guard) and self.terrain_clear(point, guard)
+                        and planner.RoomGrid.zones_clear(point, guard, zones, escape=True, tight=True)):
+                    seen.add(key(after))
+                    queue.append((after, (*path, move)))
+        if queue:
+            return None
+        dashes, hops = [], []
+        for point, path in poses:
+            for move in moves:
+                near, far = self.landing_span(point, move, distance)
+                landing = self.end(point, move, distance)
+                if (any(move == failed and math.dist(point, origin) < NARROW_BANK_GUARD for origin, failed in avoid)
+                        or not planner.RoomGrid.zones_clear(near, far, hop_zones, tight=True)
+                        or not any(self.open_walk(landing, step, zones) for step in moves)):
+                    continue
+                taps = 2 * len(path) * BANK_TAP  # slower and less certain than the dash
+                if self.dash_clear(point, move, distance):
+                    dashes.append((taps, path, move))
+                elif (obstacle := self.hop_obstacle(point, move, distance, zones=hop_zones)) is not None:
+                    hops.append((taps + obstacle, path, move))
+        if not (dashes or hops):
+            return None
+        _, path, move = min(dashes or hops)
+        return path, move
+
     def walk_move(self, start, move, reach, *, zones=()):
         if self.intervals(start, start):
             escape = self.escape(start, reach, zones=zones)
@@ -413,6 +490,13 @@ ISLAND_STALL_DECISIONS = 48
 # The wait leaves the budgeted searches and bank recovery above their turn.
 NARROW_BANK_GUARD = 30.0
 NARROW_BANK_IDLE_DECISIONS = 240
+# Leaving a closed ledge (handoff 179). Recorded taps travel about 18 units.
+BANK_TAP = 18.0
+LEDGE_CELL = 9.0
+MAX_LEDGE_POSES = 250  # about 280 units square: past this the ground is not a ledge
+HOP_SAMPLE = 5.0
+# The thickest obstacle a recorded dash cleared was 125 units along its line.
+MAX_HOP_OBSTACLE = 125.0
 MAX_BANK_APPROACH_DECISIONS = 24
 # Lining up a dash can need a pose closer to the lava than the full tap guard
 # allows. After repeated misses, three observed short taps allow the narrow check.
