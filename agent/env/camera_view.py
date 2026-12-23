@@ -11,7 +11,7 @@ Two filters share this module and err in opposite directions:
   drawn target is never lost. Experimental, off by default (handoff 107).
 - `CueView` removes only the attack cues of enemies outside a box pulled
   inwards, so an undrawn wind-up is never used. Always on in the heuristic
-  policy (handoff 162). Positions stay.
+  policy (handoff 162) and in `HistoryEncoder` (handoff 170). Positions stay.
 """
 
 import math
