@@ -115,3 +115,9 @@ Needed before a learned policy is used again (nothing was retrained):
   decisions) are identical at 07486d2 and on this branch.
 - Scripts and output: `runtime/analysis/170-encoder-cues/` (ignored) in the
   implementation worktree.
+
+## Lead's decision (2026-12-23)
+
+`CHECKPOINT_VERSION` is now 5. The ten runs trained on unfiltered cues are
+refused instead of loading without warning, because playing them would break
+hard rule 5. An old comparison can still be made from the commit it ran on.

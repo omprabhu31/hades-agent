@@ -17,7 +17,7 @@ from agent.env.actions import AIM_SECTORS, BUTTONS, MOVEMENTS
 from agent.env.observations import OBSERVATION_SIZE
 
 ACTION_SIZES = (len(MOVEMENTS), len(BUTTONS), AIM_SECTORS)
-CHECKPOINT_VERSION = 4  # drawn beam slots, beam fire, Numbskull and special recency
+CHECKPOINT_VERSION = 5  # no attack cues from out of view (170); same shapes as 4, different meaning
 
 
 @dataclass(frozen=True)
