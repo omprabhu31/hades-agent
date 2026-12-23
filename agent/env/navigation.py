@@ -483,11 +483,13 @@ class CombatApproach:
         self._failed_escalations = {}
         self._escalation_spent = {}
         self._bank_attempts = {}
+        self._counted_attempt = None  # enemy whose takeoff attempt this decision counted
         self._escape_key = None
         self._escape_failed = set()
         self._escape_exhausted = False
         self._route_key = None
         self._legs = ()
+        self._paused_route = None  # (route key, legs) while a reflex has the decision
         self._retry = 0
         self._last_move = None
         self._last_short = False
@@ -566,10 +568,47 @@ class CombatApproach:
         self._island_attempt = None
         self._route_key = None
         self._legs = ()
+        self._paused_route = None
         self._retry = self._stalls = 0
         self._last_move = None
         self._paused_stride = None
         self._trail.clear()
+
+    def new_decision(self) -> None:
+        """An attempt counted before now was sent: pause() must not take it back."""
+        self._counted_attempt = None
+
+    def pause(self) -> None:
+        """Give this decision to a reflex without giving up an adopted crossing.
+
+        A dodge says nothing about the route. Searching for the same crossing
+        again after each one spent the target's whole search allowance in
+        live096's B_Combat06 (handoff 172). move() takes the route up again
+        only if it still passes the checks for a route under way. A takeoff
+        step the reflex replaced was never tried, so it is not an attempt.
+        Steps that were sent, failures and idle decisions all still count.
+        """
+        if self._counted_attempt in self._bank_attempts:
+            self._bank_attempts[self._counted_attempt] -= 1
+        self._counted_attempt = None
+        paused = self._paused_route
+        if self._route_key is not None and any(leg.takeoff is not None for leg in self._legs):
+            paused = self._route_key, self._legs
+        self.interrupt()
+        self._paused_route = paused
+
+    @staticmethod
+    def _rejoin(grid, start, legs, zones, launch_radius):
+        """The rest of a paused route from its furthest waypoint in clear reach, up to the first crossing."""
+        crossing = next(index for index, leg in enumerate(legs) if leg.takeoff is not None)
+        for index in range(crossing, -1, -1):
+            leg = legs[index]
+            waypoint = leg.takeoff or leg.point
+            if ((index == crossing and not leg.lava_walk and math.dist(start, waypoint) <= launch_radius)
+                    or (grid.terrain_step_clear(start, waypoint)
+                        and grid.zones_clear(start, waypoint, zones, escape=True, tight=True))):
+                return legs[index:]
+        return ()
 
     def abandon_stalled_route(self) -> None:
         """Discard the stalled leg and ordinary searches rooted at the failed pose."""
@@ -608,6 +647,7 @@ class CombatApproach:
         self.route_adopted = False
         self.escalation_started = False
         self.escalation_holding = False
+        self._counted_attempt = None
         self._island_attempt = None
         room = obs.get("room") or {}
         target = (enemy["x"], enemy["y"])
@@ -677,6 +717,14 @@ class CombatApproach:
                     or cast_ok(planner.transform(point, mirror)))
 
         route_key = route_context, enemy_key, goal, zones, strike_range
+        if self._paused_route is not None and not inside_zone:
+            (old_context, old_enemy, *_), legs = paused = self._paused_route
+            self._paused_route = None
+            # A long stretch without progress asks for a new search instead.
+            if island and not replan and (old_context, old_enemy) == (route_context, enemy_key):
+                legs = self._rejoin(grid, start, legs, zones, 2 * COMBAT_GUARD_STEP)
+                if legs:
+                    self._route_key, self._legs = paused[0], legs
         if self._legs and (route_key != self._route_key or cast_ok is not None):
             endpoint = self._legs[-1].point
             points = [start, *(leg.point for leg in self._legs)]
@@ -761,7 +809,12 @@ class CombatApproach:
             return None
         paused_stride, self._paused_stride = self._paused_stride, None
         stride = paused_stride or COMBAT_WALK_STEP
-        if infer_stalls and self._last_move and paused_stride is None:
+        # A wall stops or turns a walk. Only a hit carries the hero back, or
+        # further than any guarded step, and that shows nothing about the route.
+        thrown = self._last_move is not None and (
+            _progress(self._last_move[0], position, self._last_move[1]) <= -STALL_UNITS
+            or math.dist(self._last_move[0], position) > COMBAT_GUARD_STEP)
+        if infer_stalls and self._last_move and paused_stride is None and not thrown:
             previous, sector = self._last_move
             stalled = _progress(previous, position, sector) < STALL_UNITS
             self._stalls = self._stalls + 1 if stalled else 0
@@ -811,9 +864,13 @@ class CombatApproach:
                 if not near_bank and (
                         (not corner and not grid.terrain_step_clear(start, waypoint))
                         or not grid.zones_clear(start, waypoint, zones, escape=True, tight=True)):
-                    if island:
+                    # The next waypoint is out of reach, but a later one before
+                    # the crossing may not be. Legs only ever drop out here.
+                    self._legs = (self._rejoin(grid, start, self._legs, zones, launch_radius)
+                                  if island and queued_crossing is not None else ())
+                    # After a hit, search from here within the same allowance.
+                    if island and not self._legs and not thrown:
                         return self._fallback()
-                    self._legs = ()
         if not self._legs and not inside_zone:
             # Follow a moving island enemy's search across cell boundaries.
             # The returned route still has to reach the latest visible pose.
@@ -1073,6 +1130,7 @@ class CombatApproach:
                 if attempts >= MAX_BANK_APPROACH_DECISIONS:
                     return self._fallback()
                 self._bank_attempts[enemy_key] = attempts + 1
+                self._counted_attempt = enemy_key
                 guard = bank_guard or COMBAT_GUARD_STEP
                 # Away from the edge the timed island walk covers about three
                 # taps' ground in half the time of one. The search weighs both
@@ -1251,8 +1309,10 @@ class CombatApproach:
     def following(self, enemy):
         # Keep an island search selected while it is pending so nearby
         # enemies swapping priority cannot restart the search every decision.
-        return bool(self._route_key and (self._legs or self._island_pending)
-                    and self._route_key[1] == (enemy.get("id"), enemy.get("name")))
+        key = enemy.get("id"), enemy.get("name")
+        if self._paused_route is not None:
+            return self._paused_route[0][1] == key
+        return bool(self._route_key and (self._legs or self._island_pending) and self._route_key[1] == key)
 
     def _fallback(self, *, failed=True, stalled_at=None):
         if self._island_attempt is not None:
@@ -1267,6 +1327,7 @@ class CombatApproach:
             self._bank_attempts.pop(enemy_key, None)
             self.no_route = True
         self._legs = ()
+        self._paused_route = None
         self._last_move = None
         self._stalls = 0
         self._trail.clear()

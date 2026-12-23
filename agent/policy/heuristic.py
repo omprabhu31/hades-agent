@@ -2447,6 +2447,7 @@ class HeuristicPolicy:
         self._strafed = False
         self._beam_fire_escape = self._brimstone_escape = self._ranged_walk = False
         self._following_approach = False
+        self._combat_approach.new_decision()
         self._island_repositioning = False
         self._lava_failed_target = None
         self._previous_approach_pulse = self.approach_pulse and bool(self._previous_move)
@@ -2488,7 +2489,7 @@ class HeuristicPolicy:
         if not self._adjacent_turn_move:
             self._adjacent_fuse_move = 0
         if not self._following_approach:
-            self._combat_approach.interrupt()
+            self._combat_approach.pause()
         self._orbited = False
         if self._walk_cue is not None and not self.reflex_movement and self._walk_cue[0] == "beam fire":
             self._walk_cue = None
