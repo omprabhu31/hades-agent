@@ -202,3 +202,39 @@ def test_a_corner_on_the_straight_line_is_walked_round(ledge_macro):
     assert macro.cross_story_ledge(*EURYDICE)
     assert driver.in_kitchen(*state["xy"]) and len(state["dashes"]) == 1
     assert sidesteps == [False, True]  # the straight walk first, then round the corner
+
+
+def test_the_corner_below_the_takeoff_is_passed_by_its_two_points(ledge_macro):
+    """live100: every straight walk to the takeoff stuck at (8921, 9686)."""
+    macro, state = ledge_macro
+    walk = state["walk"]
+    first, second = driver.STORY_LEDGE_CORNERS["B_Story01"]
+    takeoff, _, below = driver.STORY_LEDGES["B_Story01"]
+    before = {first: below, second: first, takeoff: second}  # each point is open only from the last
+    calls = []
+
+    def cornered(x, y, *args, sidestep=None, **kwargs):
+        calls.append(((x, y), sidestep))
+        if (x, y) in before and state["xy"] != before[x, y]:
+            state["xy"] = (8921.0, 9686.0)
+            return False
+        return walk(x, y)
+
+    state["walk"] = cornered
+    assert macro.cross_story_ledge(*EURYDICE)
+    assert len(state["dashes"]) == 1 and driver.in_kitchen(*state["xy"])
+    assert calls == [(below, None), (first, False), (second, False), (takeoff, False)]
+    calls.clear()
+    state["walk"] = lambda x, y, *args, **kwargs: calls.append((x, y)) or walk(x, y)
+    assert macro.cross_story_ledge(*KITCHEN_EXIT)
+    assert first not in calls and second not in calls  # the way out has no corner
+
+
+def test_a_missed_hop_is_repeated_from_the_takeoff(ledge_macro):
+    macro, state = ledge_macro
+    walk, calls = state["walk"], []
+    state["walk"] = lambda x, y, *args, **kwargs: calls.append((x, y)) or (
+        (x, y) == driver.STORY_LEDGES["B_Story01"][2] and state["dashes"] or walk(x, y))
+    state["miss"] = 1
+    assert macro.cross_story_ledge(*EURYDICE)
+    assert calls.count(driver.STORY_LEDGE_CORNERS["B_Story01"][0]) == 1

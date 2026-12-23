@@ -123,6 +123,12 @@ TALK_STALL_DISTANCE = 10.0
 # clearance, so a route ends at the third and a straight walk does the rest.
 # Map coordinates.
 STORY_LEDGES = {"B_Story01": ((8969.0, 9584.0), (8685.0, 9442.0), (8912.5, 9687.5))}
+# The way round the wall corner between the third point and the first. All 10
+# recorded walks that reached the takeoff from below passed here, found by
+# sidesteps after many stuck ones; live100 never found it and stopped (182).
+STORY_LEDGE_CORNERS = {"B_Story01": ((8916.0, 9665.0), (8959.0, 9639.0))}
+STORY_LEDGE_CORNER_RADIUS = 14.0
+STORY_LEDGE_CORNER_S = 1.0
 STORY_LEDGE_TRIES = 3
 STORY_LEDGE_HOP_S = 0.75  # press, dash and settle
 STORY_LEDGE_APPROACH = 80.0  # the straight walk to the takeoff starts this near the route's end
@@ -1196,6 +1202,8 @@ class Macro:
 
         takeoff, landing = (planner.transform(point, mirror) for point in (ledge[:2] if inside else ledge[1::-1]))
         start = planner.transform(ledge[2], mirror) if inside else takeoff
+        corners = [planner.transform(point, mirror)
+                   for point in (STORY_LEDGE_CORNERS.get(visit[0], ()) if inside else ())]
         movement = world_dir_to_movement(landing[0] - takeoff[0], landing[1] - takeoff[1])
         deadline = time.monotonic() + timeout
         for _ in range(STORY_LEDGE_TRIES):
@@ -1208,6 +1216,10 @@ class Macro:
             self._walk_geometry(*start, 40, time.monotonic() + left, until=blocked, retry=True)
             x, y = self.hero_xy()  # missing on a load screen; `blocked` below ends the hop then
             if x is not None and y is not None and math.dist((x, y), start) <= STORY_LEDGE_APPROACH:
+                # Not when a missed hop left him at the takeoff already.
+                for corner in corners if math.dist((x, y), takeoff) > STORY_LEDGE_REACH else ():
+                    self.walk_to(*corner, radius=STORY_LEDGE_CORNER_RADIUS, until=blocked, sidestep=False,
+                                 timeout=min(STORY_LEDGE_CORNER_S, max(0.0, deadline - time.monotonic())))
                 # No sidestep: at the wall it would slide him off the takeoff.
                 self.walk_to(*takeoff, radius=25, timeout=min(2.0, max(0.0, deadline - time.monotonic())),
                              until=blocked, sidestep=False)
