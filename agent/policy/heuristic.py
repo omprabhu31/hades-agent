@@ -9,7 +9,8 @@ import numpy as np
 from agent.env import navigation
 from agent.env.actions import AIM_SECTORS, ATTACK, CAST, DASH, IDLE, SPECIAL, SECTOR_ANGLE, aim_sector
 from agent.env.camera_view import CueView, cue_in_view, EDGE_MARGIN as _VIEW_EDGE_MARGIN, on_screen as _in_view
-from agent.env.lightning import in_box, landing_box
+from agent.env.lightning import cue_box, in_box, landing_box
+from agent.env.shot_view import BOX
 from agent.macro import planner, walkgraph
 from agent.macro.planner import blast_shape as _blast_shape
 from agent.env.navigation import COMBAT_GUARD_STEP, CombatApproach, LavaView, combat_direction, lava_escape_zones
@@ -330,6 +331,7 @@ _SPREAD_LOOKAHEAD = 0.5
 _SPREAD_FAN = (-50, -25, 0, 25, 50)
 # The timed dodge (pellet_timing, handoff 188).
 _PELLET_ROW_WAIT = 0.35  # a drawn pellet has a row by then
+_PELLET_ROW_EDGE = 60.0  # and this far inside the picture's box
 _PELLET_GAIN = 0.15      # expected hits a walk must save over a stop
 _PELLET_CERTAIN = 0.5    # a stop expects this many hits: if no walk helps, the lanes decide
 # Enemy shots drawn on screen (obs.shots, handoff 168). A row gives a rounded
@@ -6014,11 +6016,13 @@ class HeuristicPolicy:
 
     def _add_fan(self, origin, axis, age):
         """The pellets of a fan, `age` seconds after its launch, for the timed dodge."""
-        out = _SPREAD_BARREL + max(0.0, age) * _SPREAD_SPEED
+        # One muzzle for all five, shorter up and down the tilted picture, as in ShotView.
+        barrel = _SPREAD_BARREL * (1 - 0.35 * abs(math.sin(axis)))
+        x, y = origin[0] + barrel * math.cos(axis), origin[1] - barrel * math.sin(axis)
+        flown = max(0.0, age) * _SPREAD_SPEED
         for offset in _SPREAD_FAN:
             angle = axis + math.radians(offset)
-            self._pellets.append((origin[0] + out * math.cos(angle), origin[1] - out * math.sin(angle),
-                                  angle, max(0.0, -age)))
+            self._pellets.append((x + flown * math.cos(angle), y - flown * math.sin(angle), angle, max(0.0, -age)))
 
     def _collect_pellets(self, obs, position):
         """The drawn pellets, and those of a fan too young to have a row."""
@@ -6026,11 +6030,16 @@ class HeuristicPolicy:
             self._pellets = []
             return
         now, rows = self._game_now, obs.get("shots")
-        # Without rows (no map, a slowing boon) the fans he saw fired are all there is.
-        young = _PELLET_ROW_WAIT if isinstance(rows, list) and rows else _SPREAD_RANGE / _SPREAD_SPEED
+        # Without rows (no map, a slowing boon) the fans he saw fired are all
+        # there is. With them, an older pellet that should be in the picture
+        # and has no row has ended. One beyond the picture's edge flies on.
+        box = cue_box(obs.get("hero") or {}, obs.get("view"), None,
+                      half=tuple(side - _PELLET_ROW_EDGE for side in BOX)) if rows else None
         for origin, axis, launch in self._spread_shots:
-            if now - launch <= young:
-                self._add_fan(origin, axis, now - launch)
+            first = len(self._pellets)
+            self._add_fan(origin, axis, now - launch)
+            if box is not None and now - launch > _PELLET_ROW_WAIT:
+                self._pellets[first:] = [pellet for pellet in self._pellets[first:] if not in_box(box, pellet[:2])]
         fans, self._pellets = self._pellets, []
         for row in rows if isinstance(rows, list) else ():
             if _shot_zone(row, _SHOT_LOOKAHEAD) is not None:
@@ -6786,11 +6795,10 @@ class HeuristicPolicy:
                     paths.append(walk_path(position, combat_direction(move - 1), seconds))
                     options.append((move, seconds))
             hits = expected_hits(paths, self._pellets)
-            best = min(range(len(options)), key=lambda i: (
-                round(float(hits[i]), 1), options[i][0] != self._previous_move, options[i][1]))
-            move = options[best][0]
-            if move and hits[0] - hits[best] >= _PELLET_GAIN:
-                return move
+            better = [i for i in range(1, len(options)) if hits[0] - hits[i] >= _PELLET_GAIN]
+            if better:
+                return options[min(better, key=lambda i: (
+                    round(float(hits[i]), 1), options[i][0] != self._previous_move, options[i][1]))][0]
             return 0 if hits[0] < _PELLET_CERTAIN else None
 
         def walk_clear(move):
@@ -6980,7 +6988,7 @@ class HeuristicPolicy:
         if exposed:
             clear = {move: rank for move in moves if (rank := walk_score(move)) is not None and rank > start}
             # In another hazard as well, the lanes decide: he must not wait there.
-            if self._pellets and all(gap >= 1 or any(zone is lane for lane in (*self._shot_zones, *self._pellet_lanes))
+            if self._pellets and _beam_step_clear(position, position, zones, fuses) and all(gap >= 1 or any(zone is lane for lane in (*self._shot_zones, *self._pellet_lanes))
                                      for zone, gap in zip(threats, initial)):
                 timed = timed_dodge()
                 if timed:
@@ -6989,7 +6997,11 @@ class HeuristicPolicy:
                     self._ranged_walk_check = lambda move: move == timed or walk_clear(move)
                     return timed, IDLE, aim
                 if timed == 0:
-                    clear = {}  # the lanes would walk him out of a safe place
+                    # The lanes would walk or dash him out of a safe place.
+                    self.reflex_movement = self._ranged_walk = True
+                    if attack is not None and self._attack_cooldown == 0:
+                        return 0, ATTACK, attack
+                    return 0, IDLE, aim
             if not clear and self._splitter_cues and len(start) > 1:
                 # A marginally worse worst spoke can be worth crossing if the
                 # next overlapping hazard opens up substantially.
