@@ -357,9 +357,9 @@ _BOON_BANDS = {
     "AthenaWeaponTrait": 75,
     "ArtemisWeaponTrait": 75,
     "DemeterWeaponTrait": 75,
-    # Doom neither stacks nor refreshes for 1.1 s, but two taps take 1.06 s:
-    # it still added about 40 damage a swing in 4 runs (handoff 177).
-    "AresWeaponTrait": 78,
+    # Level with the three above: without Poms he measured 54 and 57 damage a
+    # swing, against 55 for Artemis and 51 for Athena (review of 178).
+    "AresWeaponTrait": 75,
     "UnstoredAmmoDamageTrait": 72,
     **dict.fromkeys(_HERMES_MOBILITY, 65),
     "TrapDamageTrait": 60,
@@ -413,7 +413,13 @@ _HAMMER_BANDS = {
 _POM_SLOT_BANDS = {"Melee": 80, "Secondary": 42, "Ranged": 34, "Rush": 30}
 # Below every cast boon and Pom, and below cards the tables do not name (25).
 _UNUSED_SLOT_BAND = 20
-# Any attack boon is worth more than these while the attack has none.
+# Passives that only charge or follow the Call, which no action presses.
+_CALL_PASSIVES = {
+    "DefensiveSuperGenerationTrait", "SuperGenerationTrait", "PreloadSuperGenerationTrait",
+    "CriticalSuperGenerationTrait", "OnWrathDamageBuffTrait",
+}
+# Any attack boon is ranked above these while the attack has none. For
+# Poseidon that is a bet: his attack boon has not been measured.
 _BEST_DASH_BAND = max(band for name, band in _BOON_BANDS.items()
                       if _CORE_SLOTS.get(name) == "Rush" and name != _DIVINE_DASH)
 
@@ -445,13 +451,14 @@ def _trait_band(name: str, traits: dict, hero: dict, biome: str | None) -> int:
     return _BOON_BANDS.get(name, 25)
 
 
-def _unused_slot(slot: str | None, use_special: bool) -> bool:
-    """Whether no button the policy presses fires this slot's boon.
+def _unused(name: str, traits: dict, use_special: bool) -> bool:
+    """Whether this boon needs a button that the policy never presses.
 
     The special follows the run's `use_special` setting. The Call has no
     action at all (agent/env/actions.py), whatever that setting says.
     """
-    return slot == "Shout" or slot == "Secondary" and not use_special
+    slot = _slot(name, traits)
+    return slot == "Shout" or name in _CALL_PASSIVES or slot == "Secondary" and not use_special
 
 
 def _boon_band(card: dict, subject: str | None, traits: dict, hero: dict, biome: str | None,
@@ -463,8 +470,8 @@ def _boon_band(card: dict, subject: str | None, traits: dict, hero: dict, biome:
     if subject == "StackUpgrade":
         if name == _DIVINE_DASH:
             return None
-        slot = _slot(name, traits)
-        return _UNUSED_SLOT_BAND if _unused_slot(slot, use_special) else _POM_SLOT_BANDS.get(slot, 25)
+        return (_UNUSED_SLOT_BAND if _unused(name, traits, use_special)
+                else _POM_SLOT_BANDS.get(_slot(name, traits), 25))
     if subject == "TrialUpgrade":
         if name in _CHAOS_CURSES:
             return None
@@ -479,7 +486,7 @@ def _boon_band(card: dict, subject: str | None, traits: dict, hero: dict, biome:
     after = {trait: row for trait, row in traits.items() if trait != old}
     band = _trait_band(name, after, hero, biome)
     slot = _slot(name, traits)
-    if _unused_slot(slot, use_special):
+    if _unused(name, traits, use_special):
         band = min(band, _UNUSED_SLOT_BAND)
     elif slot == "Melee" and attack_empty:
         band = max(band, _BEST_DASH_BAND + 1)
@@ -489,6 +496,8 @@ def _boon_band(card: dict, subject: str | None, traits: dict, hero: dict, biome:
                for duo in _DUO_REQUIREMENTS):
             return None
         old_band = _trait_band(old, traits, hero, biome)
+        if _unused(old, traits, use_special):
+            old_band = min(old_band, _UNUSED_SLOT_BAND)
         return band - old_band - 2 * RARITY_RANK.get(exchange.get("rarity"), 0) - 12
     if slot and any(_slot(owned, traits) == slot for owned in traits):
         # Old observations omit replacements. Score an occupied-slot card

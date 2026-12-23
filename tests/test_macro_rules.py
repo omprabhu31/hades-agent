@@ -78,12 +78,12 @@ def test_boons_score_exchanges_and_missing_exchange_field_conservatively():
 def test_boons_evaluate_ares_after_the_exchange_and_preserve_a_working_duo():
     ares = {"name": "AresWeaponTrait"}
     artemis = {"name": "ArtemisWeaponTrait"}
-    assert choose_boon_option({"options": [ares, artemis]}, []) is ares
-    assert choose_boon_option({"options": [ares, artemis]}, [{"name": "AthenaSecondaryTrait"}]) is ares
+    assert boon_decision({"options": [ares]}, [])[1] == boon_decision({"options": [artemis]}, [])[1] == 75
+    assert choose_boon_option({"options": [ares, artemis]}, [{"name": "AthenaSecondaryTrait"}]) is ares  # Merciful End
 
     ares["replaces"] = {"name": "AthenaWeaponTrait"}
     tray = [{"name": "AthenaWeaponTrait"}]
-    assert boon_decision({"options": [ares]}, tray)[1] == 78 - 75 - 12
+    assert boon_decision({"options": [ares]}, tray)[1] == 75 - 75 - 12
     assert choose_boon_option({"options": [ares]},
                               tray + [{"name": "TriggerCurseTrait"}, {"name": "AresSecondaryTrait"}]) is None
     assert choose_boon_option({"options": [{"name": "ZeusRushTrait", "replaces": {"name": "AthenaRushTrait"}}]}) is None
@@ -457,7 +457,7 @@ def test_the_attack_floor_needs_an_attack_slot_seen_to_be_empty():
 
 def test_ares_attack_is_worth_keeping_but_not_a_swap():
     ares, zeus = _card("AresWeaponTrait"), _card("ZeusWeaponTrait")
-    assert boon_decision({"options": [ares]}, [])[1] == 78
+    assert boon_decision({"options": [ares]}, [])[1] == 75
     swap = {**zeus, "replaces": ares}
     dash = _card("DionysusRushTrait")
     assert choose_boon_option({"options": [swap, dash]}, [ares]) is dash
@@ -474,11 +474,28 @@ def test_special_boons_rank_below_casts_only_while_the_special_is_unused(god):
         assert choose_boon_option(menu, [], use_special=True) is special  # rarity, as before
 
 
+def test_an_exchange_of_unused_boons_scores_both_as_unused():
+    swap = _card("AthenaSecondaryTrait", replaces=_card("ArtemisSecondaryTrait"))
+    menu, tray = {"options": [swap]}, [_card("ArtemisSecondaryTrait")]
+    assert boon_decision(menu, tray)[1] == 20 - 20 - 12
+    assert boon_decision(menu, tray, use_special=True)[1] == 42 - 42 - 12
+
+
 @pytest.mark.parametrize("use_special", [False, True])
 @pytest.mark.parametrize("god", _GODS)
 def test_call_boons_rank_below_casts_because_no_action_calls(god, use_special):
     call, cast = _card(god + "ShoutTrait", "Heroic"), _card(god + "RangedTrait")
     assert choose_boon_option({"options": [call, cast]}, [], use_special=use_special) is cast
+
+
+@pytest.mark.parametrize("name", ["DefensiveSuperGenerationTrait", "SuperGenerationTrait",
+                                  "PreloadSuperGenerationTrait", "CriticalSuperGenerationTrait",
+                                  "OnWrathDamageBuffTrait"])
+def test_passives_for_the_call_rank_with_it(name):
+    passive, other = _card(name, "Epic"), _card("CritBonusTrait")
+    assert choose_boon_option({"options": [passive, other]}, [], use_special=True) is other
+    assert boon_decision({"options": [passive]}, [])[1] == 20
+    assert choose_boon_option({"subject": "StackUpgrade", "options": [passive, other]}, []) is other
 
 
 def test_poms_follow_the_same_setting():

@@ -55,7 +55,7 @@ The digests also found two mod bugs, both fixed and still needing a live check:
   5. Shadow Slash, once backstabs are deliberate.
 
   Never take Cursed Slash. Defer World Splitter, Cruel Thrust and the special hammers until holds exist.
-- **Ares attack boon (Doom): band about 40, unless the duo is in reach.** Raised to 78 on 2026-12-23: Doom added about 40 damage a swing in four runs (handoffs 177 and 178), because the policy's swings are 0.53 s apart. The reasoning below is the earlier one.
+- **Ares attack boon (Doom): band about 40, unless the duo is in reach.** Raised to 75, level with Artemis and Athena, on 2026-12-23: without Poms he measured 54 and 57 damage a swing, against 55 and 51 (handoffs 177 and 178). The reasoning below is the earlier one.
   - Base Doom does not stack or refresh during its 1.1 s, and the sword swings faster. Dire Misfortune makes it stack, so re-score when that boon is on the tray (`Scripts/TraitData.lua:10774`).
   - Merciful End is offered once an Ares attack or special and an Athena attack or special are on the tray (`Scripts/LootData.lua:1930-1936`). Score it on the tray after the pick: an Ares attack that replaces an Athena attack removes the half it was meant to pair with.
   - Once Merciful End is owned, Athena's deflects (Divine Dash, her cast, Holy Shield) also trigger it (`Scripts/TraitData.lua:34774-34807`).
