@@ -63,8 +63,11 @@ EDGE_HEIGHT = 115.0
 # Rooms that show more than the Fury arenas do: where the picture is known, the
 # box follows its sides and bottom instead of stopping at the inset (handoff
 # 171). On the left the boon icons and their "+N" badge cover the first 154 of
-# 1,920 pixels whatever the zoom, so that margin is a share of the picture.
+# 1,920 pixels whatever the zoom, so that margin is a share of the picture. So
+# is the bottom's: the health bar, the Death Defiance pips and the coins reach
+# up to 110 of 1,080 pixels.
 EDGE_LEFT_SHARE = 160 / 1920
+EDGE_BOTTOM_SHARE = 110 / 1080
 # The 300 by 150 strike ellipse of a circle centred just outside the gated box
 # reaches this far inside it. While circles are drawn, a dash landing closer
 # than this to the box's edge could be struck by one the player cannot see, so
@@ -111,7 +114,7 @@ def cue_box(hero, view, last=None, *, half=None):
         clear = wide - 2 * wide * EDGE_LEFT_SHARE
         if not widen:
             return x - min(across, clear), x + across, y - up, y + up
-        return x - clear, x + wide - EDGE_WIDTH, y - up, y + high - EDGE_HEIGHT
+        return x - clear, x + wide - EDGE_WIDTH, y - up, y + high - 2 * high * EDGE_BOTTOM_SHARE
 
     shown = picture(view)
     if shown is not None:

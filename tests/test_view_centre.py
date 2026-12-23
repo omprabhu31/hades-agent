@@ -119,10 +119,10 @@ def view_at(x, y=0, wide=HALF[0], high=HALF[1]):
 
 def test_the_box_follows_the_picture_and_shrinks_with_zoom():
     hero = {"x": 1900, "y": 0}
-    assert cue_box(hero, view_at(900)) == pytest.approx((-8.75, 1890.5, -450, 498.5))
-    assert cue_box(hero, view_at(900, wide=872.5, high=490.5)) == pytest.approx((900 - 872.5 * 5 / 6, 1672.5, -375.5, 375.5))
+    assert cue_box(hero, view_at(900)) == pytest.approx((-8.75, 1890.5, -450, 613.5 * 860 / 1080))
+    assert cue_box(hero, view_at(900, wide=872.5, high=490.5)) == pytest.approx((900 - 872.5 * 5 / 6, 1672.5, -375.5, 490.5 * 860 / 1080))
     left, right, top, bottom = landing_box(cue_box(hero, view_at(900)))
-    assert (left, right, top, bottom) == pytest.approx((291.25, 1590.5, -300, 348.5), abs=1e-5)
+    assert (left, right, top, bottom) == pytest.approx((291.25, 1590.5, -300, 613.5 * 860 / 1080 - 150), abs=1e-5)
 
 
 @pytest.mark.parametrize("wide,high", [(872.5, 490.5), (960, 540), (1010.5, 568), (1066.5, 600), (1280, 720)])
@@ -131,7 +131,8 @@ def test_the_box_keeps_its_margin_to_each_side_of_the_picture(wide, high):
     across, up = min(910, wide - 100), min(450, high - 115)
     assert across <= right <= wide - 100
     assert (left + wide) * 1920 / (2 * wide) == pytest.approx(160)  # clear of the boon icons at any zoom
-    assert top == -up and up <= bottom <= high - 115  # the top never widens
+    assert top == -up  # the top never widens
+    assert (high - bottom) * 1080 / (2 * high) == pytest.approx(110)  # above the health bar at any zoom
 
 
 def test_a_callers_own_limit_holds_on_every_side():
@@ -274,5 +275,5 @@ def test_the_policy_reads_the_view_and_never_the_camera():
     seen.act(obs)
     camera_only.act(scene(1900, 1950) | {"camera": camera(), "info": {"camera": camera()}})
     assert obs == before
-    assert seen._cue_view.box == pytest.approx((-8.75, 1890.5, -450, 498.5))
+    assert seen._cue_view.box == pytest.approx((-8.75, 1890.5, -450, 613.5 * 860 / 1080))
     assert camera_only._cue_view.box == (990, 2810, -450, 450)

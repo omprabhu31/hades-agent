@@ -297,8 +297,8 @@ of such a pose is unknown (`late`), so the Hydra's two dart attacks are then
 told apart by its health alone (3 of 49 recorded poses).
 
 **Since handoff 171** the box follows the picture where `obs.view` is known:
-100 units inside its right edge, 115 inside the bottom, and 160 of 1,920 pixels
-inside the left, where the boon icons (to 100 px) and their "+N" badge (to
+100 units inside its right edge, 110 of 1,080 pixels inside the bottom, where
+the health bar and coins are, and 160 of 1,920 pixels inside the left, where the boon icons (to 100 px) and their "+N" badge (to
 154 px) are drawn at a fixed size. The top stays at 450 units, or 115 inside
 the picture. The 910 by 450 below is what holds without a picture.
 
