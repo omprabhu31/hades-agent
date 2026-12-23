@@ -10,7 +10,7 @@ Rocks in Asphodel no longer hold him at a room's exit.
 - live104, B_Combat08, depth 21, 17:28 UTC: room cleared, both boats lit, 87 HP. He stood at about (4849, 6899) until the 240 s watchdog gave up the run.
 - Four rocks (`AsphodelTerrainRock01` and `02`) stand within 50 units of that spot, beside the tip of a magma pool. They are part of the room: they were there when he entered. The planned route to either boat passes through them (4838, 6988) to (4862, 6712).
 - `walk_to` swings at whatever blocks a stalled walk (`blocking_pot`), but only at names starting with `Breakable`. So he sidestepped, got in among the rocks, and had rock or magma on every side.
-- The rocks have 1 health (`ObstacleData.lua:2047`).
+- The rocks have 1 health (`ObstacleData.lua:2047`), skulls 100 (`:2077`), so a skull takes several swings.
 
 | Scenery, live097 to live104 | How near his centre gets | Reading |
 | --- | --- | --- |
@@ -22,13 +22,17 @@ Rocks in Asphodel no longer hold him at a room's exit.
 The row for the rocks counts ten sessions, live084 to live104.
 
 ## Change
-`agent/macro/driver.py`: `BLOCKING_SCENERY` adds `AsphodelTerrainRock` and `AsphodelSkull` to the names a stalled walk swings at. The veto near bombs and mines is unchanged. The planner still does not know the rocks.
+`agent/macro/driver.py`: `BLOCKING_SCENERY` adds `AsphodelTerrainRock` and `AsphodelSkull` to the names a stalled walk swings at. The veto near bombs and mines is unchanged.
 
 ## Verification
 - Simulated walk with the real magma map and guard, solid rocks (ellipses fitted to where he stood) that break when hit. From the stuck spot: main never gets out in 24 s, the change needs 4.3 to 4.7 s and two swings. 60 random starts around the rocks: 42 against 60 arrive within two tries, median 5.9 against 2.2 s.
 - The rocks' solid size and the arc that breaks them are assumptions of the simulation.
 
+## Reviews (of 7f33a25)
+Claude (fresh session): approve with changes, wording only; all taken. Its own checks: the real `take_door` in the simulated world gets out of the stuck spot in 3.9 s (main: not in 60 s), and in 3.9 to 4.9 s if a swing breaks only the nearest rock. On all 5,167 logged frames at the stuck spot the rule finds a rock. A single swing does not move him (median 0.0 units over 118 standing swings), so magma beside him is no risk from it. The simulated rocks are probably too small: main gets past them from the south, which the real run did not.
+
 ## Open
-- A swing carries him a step forward; beside magma that step is not checked. The same holds for the pots he already swings at.
+- The planner ignores these rocks, so each one in the way still costs a stall before the swing.
+- No committed test covers the whole escape (solid rocks beside magma, through `take_door`); only the scratch simulations do.
 - Fights: near these rocks the policy itself does not know them either.
 - Not played live. Check: no stall beside a rock in the next session.

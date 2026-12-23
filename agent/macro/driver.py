@@ -322,8 +322,8 @@ def collectable_pickups(obs: dict) -> list[dict]:
 
 
 # Destructible scenery that stops the hero and breaks when hit. Only the names
-# with contacts in the logs: he never stood within about 20 units of an
-# Asphodel rock's centre, while he walks through Tartarus rubble.
+# with contacts in the logs: he rarely gets within 20 units of an Asphodel
+# rock's centre (53 of 20,500 frames), while he walks through Tartarus rubble.
 BLOCKING_SCENERY = ("Breakable", "AsphodelTerrainRock", "AsphodelSkull")
 
 
