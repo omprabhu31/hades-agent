@@ -27,6 +27,7 @@ GAME_BIN = Path.home() / (
 CMD_PATH = ROOT / "runtime" / "cmd.lua"
 LOCK_PATH = ROOT / "runtime" / "launch.lock"
 PREFIX = "AGB1 "
+RECENT_OBSERVATIONS = 64  # 3.2 s at the bridge's 20 Hz, well over one decision
 
 
 @dataclass
@@ -114,6 +115,7 @@ class GameBridge:
         self._cv = threading.Condition()
         self.latest_obs: BridgeMessage | None = None
         self.magma_observations: collections.deque[BridgeMessage] = collections.deque(maxlen=64)
+        self.observations: collections.deque[BridgeMessage] = collections.deque(maxlen=RECENT_OBSERVATIONS)
         self.reader_error: BaseException | None = None
         self._reader: threading.Thread | None = None
         self._lock_fd: int | None = None
@@ -182,6 +184,7 @@ class GameBridge:
                 if msg.kind == "obs":
                     if (msg.data.get("obs") or {}).get("magmaLandings"):
                         self.magma_observations.append(msg)
+                    self.observations.append(msg)
                     self.latest_obs = msg
                 else:
                     self.messages.append(msg)
@@ -193,6 +196,11 @@ class GameBridge:
     def recent_magma_observations(self) -> tuple[BridgeMessage, ...]:
         with self._cv:
             return tuple(self.magma_observations)
+
+    def recent_observations(self) -> tuple[BridgeMessage, ...]:
+        """The last few observations, for a filter that must not skip any."""
+        with self._cv:
+            return tuple(self.observations)
 
     def policy_obs(self) -> dict | None:
         """Only the on-screen part of the latest observation (hard rule 5)."""

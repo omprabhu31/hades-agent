@@ -1397,7 +1397,7 @@ function AB.Snapshot()
   info.groundWarnings, info.groundWarningDiagnostics = groundWarnings()
   info.windupDiagnostics = AB.WindupDiagnostics
   AB.HeroLedger(info)
-  -- Probe 163: logging only. A failure here must not drop the snapshot.
+  -- Probe 163, to info only (ShotView reads it). A failure here must not drop the snapshot.
   if AB.Probe163Enabled and AB.Probe163Snapshot then
     local okProbe, probe = pcall(AB.Probe163Snapshot, obs, info, run)
     if okProbe then info.probe163 = probe
@@ -2564,8 +2564,11 @@ OnAnyLoad{ function(triggerArgs)
 end }
 
 -- BEGIN probe 163 ----------------------------------------------------------------
--- Read-only logging for handoff 163. Output is info.probe163 only. One switch:
--- set AB.Probe163Enabled = false to silence it; delete this block to remove it.
+-- Read-only, from handoff 163. Output is info.probe163 only, never obs. Keep it:
+-- ShotView (agent/env/shot_view.py, handoff 168) makes the policy's gated rows of
+-- enemy shots from its launches, deaths and reflects. With this block deleted or
+-- AB.Probe163Enabled = false there are no such rows, and no error says so. The
+-- rest (ids, follow, keys, dashes) is logging for the probe report.
 -- No engine write, no ExpireProjectiles, no SetThingProperty, no wait.
 AB.Probe163Enabled = true
 do

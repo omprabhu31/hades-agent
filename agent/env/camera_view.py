@@ -12,6 +12,9 @@ Two filters share this module and err in opposite directions:
 - `CueView` removes only the attack cues of enemies outside a box pulled
   inwards, so an undrawn wind-up is never used. Always on in the heuristic
   policy (handoff 162) and in `HistoryEncoder` (handoff 170). Positions stay.
+
+`ShotView` in shot_view.py is the third filter. It makes the rows of enemy
+shots that should be on screen (handoff 168).
 """
 
 import math
