@@ -20,7 +20,16 @@ The models are those of 175, fitted on live098 and unchanged. Limits: median 40,
 | Radial, the same | 110 | 7.7 to 10.2 | 12.0 to 13.1, live102 60.4 (6 launches) | pass |
 | Cross, the same | 429 | 62 to 124 | 196 to 344 | **fail: no rows** |
 
-Not done: the report's part C, a look at clip frames.
+**Part C, the clip check** (after the first review; five clips of live099, 100 and 104, their clocks set by the health number in the HUD, not by the shots):
+
+| | Cone | Radial |
+| --- | ---: | ---: |
+| Positions shown in play | 16,987 | 13,065 |
+| A drawn shot within about 35 units, by clip | 82% to 92% | 90% to 93% |
+| The same 130 units to a random side | 26% to 34% | 18% to 27% |
+
+- The match peaks at the expected video frame or the one after it (then 88% to 98%), and is at the control's level three frames away.
+- By eye, 30 launches (the report's candidates, ring of 100 units): a shot in the ring for 15 of 15 Radials and 14 of 15 Cones. With so many shots about, that says less than the table. The 15th is live099's launch at 1911.6, where nothing is drawn; `ShotView` gave no row there either. Why is not known.
 
 ## The change (`agent/env/shot_view.py`)
 - `CIRCLE` joins the allow-list. The projectile is the Spreader's own (`SpreadShotWeapon`), so the row kind is `bolt`, and 188's timed dodge uses it in every `B_` room. No policy code changes.
@@ -48,10 +57,16 @@ Not done: the report's part C, a look at clip frames.
 ## Live check
 Cone and Radial hits a launch. Base, live098 to live104: 184 of 511 (0.36); the Cross 86 of 562 (0.15).
 - **Judge at 150 launches or more over at least 5 visits:** pass at half the base or less.
-- Revert if at 100 launches or more the hits a launch are above the base, or if the median fight is over 40% longer than the base (combat seconds over nine visits, median 60).
+- Revert if at 100 launches or more the hits a launch are above the base, or if the median fight is over 40% longer than the base (combat seconds over nine visits, median 56).
 - Report as well: HP lost a visit (base 178), deaths, Cross hits a launch, swings a second.
 
 ## Tests
 `tests/test_shot_view.py`: models equal to the scored ones, no sign before a pellet leaves, a stopped pellet never shown, the full range of the last one, nothing shown while deaths may be waiting, the limit equal to the bridge's. `tests/test_wave_rows.py`: the allow-list. Five mutants, all caught. Full suite: 3,374 passed, 10 skipped, 1 xfailed; pyflakes clean.
+
+## Reviews (of c4645fb)
+Antigravity: approve with changes. Reproduced the live check, 160 of 184, 275 to 0 rows after a death, and live102 of the closed loop; 14 of its 14 mutants are caught. It confirms from the bridge's code that hiding on a full death list is enough.
+- Taken: part C was missing (above); the median fight is 56 s, not 60.
+- Noted: the full death list also hides shots elsewhere (22 of 91 such snapshots, in four other rooms); no warning was lost.
+- Not a fault: `_circle_cone_threats` was said to add its guessed lanes to the timed dodge. Its only caller is `_circle_step`, which nudges idle steps.
 
 Scripts and data: `runtime/analysis/191` (git-ignored).
