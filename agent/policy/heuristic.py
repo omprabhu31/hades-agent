@@ -21,6 +21,7 @@ from agent.env.observations import (
 
 from agent.policy import petrify_shots
 from agent.policy.elysium_splitter import SplitterThreat
+from agent.policy.pellet_timing import WALKS, expected_hits, walk_path
 
 # Within each region, equal ranks fall back to distance. A Wringer outside
 # grab range falls back to the ordinary nearest-enemy rule.
@@ -325,6 +326,11 @@ _SPREAD_SPEED = 450.0
 _SPREAD_RANGE = 1600.0
 _SPREAD_MARGIN = 52.0  # projectile half-width, hero footprint and pose sampling
 _SPREAD_LOOKAHEAD = 0.5
+_SPREAD_FAN = (-50, -25, 0, 25, 50)
+# The timed dodge (pellet_timing, handoff 188).
+_PELLET_ROW_WAIT = 0.35  # a drawn pellet has a row by then
+_PELLET_GAIN = 0.15      # expected hits a walk must save over a stop
+_PELLET_CERTAIN = 0.5    # a stop expects this many hits: if no walk helps, the lanes decide
 # Enemy shots drawn on screen (obs.shots, handoff 168). A row gives a rounded
 # position and direction only, so one zone covers the Witch's bolt (570 units/s)
 # and the Spreader's pellet (450), which look the same.
@@ -2086,6 +2092,8 @@ class HeuristicPolicy:
         self._asphodel_zones: list[_RangedZone] = []
         self._shot_zones: list[_RangedZone] = []
         self._in_shot_lane = False
+        self._pellets: list[tuple[float, float, float, float]] = []  # for pellet_timing
+        self._pellet_lanes: list[_RangedZone] = []
         self._lob_zones: list[tuple[tuple, _RangedZone, float]] = []
         self._ranged_walk_check = None
         self._ranged_terrain_unknown = False
@@ -4994,7 +5002,8 @@ class HeuristicPolicy:
                     spread_charges[key] = charge
                     seen, age, charge_origin, charge_axis = charge
                     windup_left = max(0.0, _SPREAD_CHARGE_TIMES[name] - age - (now - seen))
-                    threats.extend(self._spread_lanes(charge_origin, charge_axis, -windup_left))
+                    self._pellet_lanes.extend(self._spread_lanes(charge_origin, charge_axis, -windup_left))
+                    self._add_fan(charge_origin, charge_axis, -windup_left)
                 elif fired is not None:
                     if axis is not None and fired <= 0.25 and fired < self._spread_ages.get(key, math.inf):
                         self._spread_shots.append((origin, axis, now - fired))
@@ -5058,7 +5067,8 @@ class HeuristicPolicy:
         self._spread_shots = [(origin, axis, launch) for origin, axis, launch in self._spread_shots
                               if now - launch <= _SPREAD_RANGE / _SPREAD_SPEED]
         for origin, axis, launch in self._spread_shots:
-            threats.extend(self._spread_lanes(origin, axis, now - launch))
+            self._pellet_lanes.extend(self._spread_lanes(origin, axis, now - launch))
+        threats.extend(self._pellet_lanes)
         # Ignore remote footprints that cannot intersect a guarded decision.
         reach = max(self.config.dash_distance * _LANDING_FRACTIONS[-1],
                     _HERO_SPEED * self._decision_seconds + COMBAT_GUARD_STEP)
@@ -5983,13 +5993,40 @@ class HeuristicPolicy:
                 yield _RangedZone(origin, _SPREAD_MARGIN, ((math.sin(angle), math.cos(angle)),),
                                   forward_reach=far, near=near)
 
+    def _add_fan(self, origin, axis, age):
+        """The pellets of a fan, `age` seconds after its launch, for the timed dodge."""
+        out = _SPREAD_BARREL + max(0.0, age) * _SPREAD_SPEED
+        for offset in _SPREAD_FAN:
+            angle = axis + math.radians(offset)
+            self._pellets.append((origin[0] + out * math.cos(angle), origin[1] - out * math.sin(angle),
+                                  angle, max(0.0, -age)))
+
+    def _collect_pellets(self, obs, position):
+        """The drawn pellets, and those of a fan too young to have a row."""
+        if not (self._frame_room[0] or "").startswith("B_") or position is None:
+            self._pellets = []
+            return
+        now, rows = self._game_now, obs.get("shots")
+        # Without rows (no map, a slowing boon) the fans he saw fired are all there is.
+        young = _PELLET_ROW_WAIT if isinstance(rows, list) and rows else _SPREAD_RANGE / _SPREAD_SPEED
+        for origin, axis, launch in self._spread_shots:
+            if now - launch <= young:
+                self._add_fan(origin, axis, now - launch)
+        fans, self._pellets = self._pellets, []
+        for row in rows if isinstance(rows, list) else ():
+            if _shot_zone(row, _SHOT_LOOKAHEAD) is not None:
+                self._pellets.append((row["x"], row["y"], math.radians(row["direction"]), 0.0))
+        drawn = list(self._pellets)
+        self._pellets += [pellet for pellet in fans if pellet[3] > 0 or not any(
+            math.dist(pellet[:2], other[:2]) < 60 and math.cos(pellet[2] - other[2]) > 0.96 for other in drawn)]
+
     @staticmethod
     def _spread_lanes(origin, axis, age):
         # Restrict each spoke to the pellet's current and imminent travel.
         # A little trailing slack covers the sampled recoil and frame clock.
         near = _SPREAD_BARREL + max(0.0, age - 0.12) * _SPREAD_SPEED
         far = _SPREAD_BARREL + min(_SPREAD_RANGE, (age + _SPREAD_LOOKAHEAD) * _SPREAD_SPEED)
-        for offset in (-50, -25, 0, 25, 50):
+        for offset in _SPREAD_FAN:
             angle = axis + math.radians(offset)
             yield _RangedZone(origin, _SPREAD_MARGIN, ((math.sin(angle), math.cos(angle)),),
                               forward_reach=far, near=near)
@@ -6566,11 +6603,12 @@ class HeuristicPolicy:
         start = tuple(sorted(min(1.0, gap) for gap in initial))
         exposed = start[0] < 1
 
-        def score(end, *, guard_end=None):
+        def score(end, *, guard_end=None, pairs=None):
             # Rank worst clearance first. From safety guard the whole walk;
             # when escaping, require progress at the nominal endpoint.
             gaps = (zone.clearance(position, guard_end) if gap >= 1 and guard_end is not None
-                    else _exit_clearance(zone, position, end) for zone, gap in zip(threats, initial))
+                    else _exit_clearance(zone, position, end)
+                    for zone, gap in (zip(threats, initial) if pairs is None else pairs))
             return tuple(sorted(min(1.0, gap) for gap in gaps))
 
         if self._spawn_walks is not None:
@@ -6687,7 +6725,8 @@ class HeuristicPolicy:
         view = self._lava_view
         static = LavaView(obs, view.grid, view.mirror) if view and view.magma else view
 
-        def walk_score(move, *, guard=walk_guard, allow_magma=False):
+        def walk_score(move, *, guard=walk_guard, allow_magma=False, pairs=None):
+            pairs = list(zip(threats, initial)) if pairs is None else pairs
             if move not in moves:
                 return None
             stride = min(walk_stride, guard)
@@ -6696,14 +6735,44 @@ class HeuristicPolicy:
             if guarded_escape and (
                 (lava is not None and not lava.walk_clear(position, endpoint(move, stride), end))
                 or not planner.RoomGrid.zones_clear(position, end, escape_zones, escape=True, tight=True)
-                or any(gap >= 1 and zone.clearance(position, end) < 1
-                       for zone, gap in zip(threats, initial))
+                or any(gap >= 1 and zone.clearance(position, end) < 1 for zone, gap in pairs)
             ):
                 return None
             if (terrain_clear(move, guard) and _beam_step_clear(position, end, zones, fuses)
                     and (lava is None or not lava.intervals(position, end))):
-                return score(endpoint(move, stride), guard_end=end)
+                return score(endpoint(move, stride), guard_end=end, pairs=pairs)
             return None
+
+        def timed_dodge():
+            """The walk that meets the fewest pellets, 0 if a stop is as good, or
+            None if a hit is likely whatever he does (handoff 188).
+
+            Lanes say where pellets will be, not when. Everything that is not
+            a pellet keeps its ordinary checks."""
+            others = [(zone, gap) for zone, gap in zip(threats, initial)
+                      if not any(zone is lane for lane in (*self._shot_zones, *self._pellet_lanes))]
+
+            def not_clear(move, guard):
+                rank = walk_score(move, guard=guard, pairs=others)
+                return rank is None or any(gap < 1 for gap in rank)
+
+            paths, options = [walk_path(position, (0.0, 0.0), 0.0)], [(0, 0.0)]
+            for move in moves:
+                if not_clear(move, walk_guard):
+                    continue
+                for seconds in WALKS:
+                    distance = seconds * _HERO_SPEED
+                    if distance > walk_guard and not_clear(move, distance + 25):
+                        break
+                    paths.append(walk_path(position, combat_direction(move - 1), seconds))
+                    options.append((move, seconds))
+            hits = expected_hits(paths, self._pellets)
+            best = min(range(len(options)), key=lambda i: (
+                round(float(hits[i]), 1), options[i][0] != self._previous_move, options[i][1]))
+            move = options[best][0]
+            if move and hits[0] - hits[best] >= _PELLET_GAIN:
+                return move
+            return 0 if hits[0] < _PELLET_CERTAIN else None
 
         def walk_clear(move):
             if not move:
@@ -6891,6 +6960,17 @@ class HeuristicPolicy:
                   else self._ranged_attack(targets, facing, fuses))
         if exposed:
             clear = {move: rank for move in moves if (rank := walk_score(move)) is not None and rank > start}
+            # In another hazard as well, the lanes decide: he must not wait there.
+            if self._pellets and all(gap >= 1 or any(zone is lane for lane in (*self._shot_zones, *self._pellet_lanes))
+                                     for zone, gap in zip(threats, initial)):
+                timed = timed_dodge()
+                if timed:
+                    self.reflex_movement = self._ranged_walk = True
+                    # The lanes would refuse this walk where it is checked again.
+                    self._ranged_walk_check = lambda move: move == timed or walk_clear(move)
+                    return timed, IDLE, aim
+                if timed == 0:
+                    clear = {}  # the lanes would walk him out of a safe place
             if not clear and self._splitter_cues and len(start) > 1:
                 # A marginally worse worst spoke can be worth crossing if the
                 # next overlapping hazard opens up substantially.
@@ -7744,6 +7824,7 @@ class HeuristicPolicy:
         lightning_threats, lightning_dash = self._lightning_threats(obs, position)
         ranged.extend(lightning_threats)
         release_dash |= lightning_dash
+        self._pellets, self._pellet_lanes = [], []
         self._asphodel_zones, asphodel_dash = self._asphodel_threats(position, obs, targets)
         ranged.extend(self._asphodel_zones)
         release_dash |= asphodel_dash
@@ -7754,6 +7835,7 @@ class HeuristicPolicy:
         ranged.extend(stadium_threats)
         release_dash |= stadium_dash
         self._shot_zones, self._in_shot_lane, shot_dash = self._shot_threats(obs, position)
+        self._collect_pellets(obs, position)
         self._observe_waves(obs, targets)
         self._observe_drawn_waves(obs, position)
         # For checks of single steps. `ranged` stays without the shots: that it
