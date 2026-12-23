@@ -271,3 +271,44 @@ def test_a_lit_fuse_is_known_from_when_it_was_seen():
 
     assert not lit(1000)
     assert lit(800) and lit(1000)  # seen lit, then out of view: a player remembers it
+
+
+def test_a_trap_that_fires_on_its_first_frame_in_view_started_unseen():
+    view = CueView()
+    view.apply(scene(traps=[{"id": 9, "name": "GasTrapPassive", "x": 1000, "y": 0}]), 0.1)
+    row = {"id": 9, "name": "GasTrapPassive", "x": 800, "y": 0, "firedAgo": 0.05}
+    assert "firedAgo" not in view.apply(scene(traps=[row]), 0.1)["traps"][0]
+
+
+def test_rows_without_an_id_do_not_share_what_was_seen():
+    def trap(x, age, **fields):
+        return {"name": "GasTrapPassive", "x": x, "y": 0, "firedAgo": age, **fields}
+
+    seen = CueView().apply(scene(traps=[trap(1000, 0.1), trap(800, 0.2)]), 0.1)["traps"]
+    assert "firedAgo" not in seen[0] and seen[1]["firedAgo"] == 0.2
+    fuse = {"name": "BlastCube", "y": 0, "fusing": True}
+    view = CueView()
+    view.apply(scene(breakables=[{**fuse, "x": 800}]), 0.1)
+    assert "fusing" not in view.apply(scene(breakables=[{**fuse, "x": 1000}]), 0.1)["breakables"][0]
+    # A trap and an enemy with the same id are two units.
+    view = CueView()
+    view.apply(scene(unit(1000, 0, ident=5), traps=[trap(800, 0.1, id=5)]), 0.1)
+    assert view.lost_sight(5)
+
+
+def test_a_fuse_lit_again_out_of_view_is_unknown():
+    view = CueView()
+
+    def lit(x, fusing):
+        row = {"id": 9, "name": "BlastCube", "x": x, "y": 0, "fusing": fusing}
+        return view.apply(scene(breakables=[row]), 0.1)["breakables"][0].get("fusing")
+
+    assert lit(800, True)
+    assert not lit(1000, False)
+    assert lit(1000, True) is None
+
+
+def test_a_mine_without_a_position_keeps_its_row():
+    row = {"id": 9, "name": "BloodMine", "x": None, "y": None, "fusing": True}
+    kept = {key: value for key, value in row.items() if key != "fusing"}
+    assert CueView().apply(scene(breakables=[row]), 0.1)["breakables"] == [kept]

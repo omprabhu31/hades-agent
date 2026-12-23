@@ -159,10 +159,11 @@ class CueView:
                 age = _age(unit.get(key))
                 if age is None:
                     continue
-                last = self._launches.get((ident, key))
+                last = self._launches.get((ident, key)) if ident is not None else None
                 fresh = last is None or self._renewed(age, last[0], elapsed)
                 known = stayed if fresh else last[1]
-                launches[ident, key] = age, known
+                if ident is not None:
+                    launches[ident, key] = age, known
                 if not (seen and known):
                     hidden.add(key)
             return hidden
@@ -183,7 +184,7 @@ class CueView:
             rows.append(enemy)
         traps = []
         for trap in obs.get("traps") or ():
-            ident = trap.get("id")
+            ident = ("trap", trap["id"]) if trap.get("id") is not None else None  # apart from enemy ids
             seen = cue_in_view(box, _point(trap))
             stayed = seen and self._inside.get(ident, True)
             if ident is not None:
