@@ -1,6 +1,8 @@
 # Status
 
-**2026-12-23 (07:30 UTC): live101 RUNNING (seed 107, 100 min from 07:26, commit 2bf84ce: the first with 178, 179 and 180).** To stop it: `runtime/live_stop.sh live101`. live100 ended at 07:24 in B_Story01 (Eurydice), clean quit, Profile1 unchanged; see LOG. 182 (walk round the corner below her wall) is merged, first live in live102 (seed 108) at about 09:15. Game closed by 11:00 UTC.
+**2026-12-23 (09:11 UTC): live102 RUNNING (seed 108, 95 min from 09:10, commit 9b4ba61: live101's code plus 182).** To stop it: `runtime/live_stop.sh live102`. live101 was the best session so far (3 of 3 Hydras, depth 36), clean quit, Profile1 unchanged; see LOG. 183, analysis of the Hydra's damage (805 HP in three fights), in progress. No session after live102; game closed by 11:00 UTC.
+
+**2026-12-23 (07:30 UTC): live101, now ended (seed 107, 100 min from 07:26, commit 2bf84ce: the first with 178, 179 and 180).** To stop it: `runtime/live_stop.sh live101`. live100 ended at 07:24 in B_Story01 (Eurydice), clean quit, Profile1 unchanged; see LOG. 182 (walk round the corner below her wall) is merged, first live in live102 (seed 108) at about 09:15. Game closed by 11:00 UTC.
 
 **2026-12-23 (05:50 UTC): live100, now ended (seed 106, 100 min from 05:48, commit 0ff8434: waves on, boon tray fix).** To stop it: `runtime/live_stop.sh live100`. live099 ended itself at 05:46 (stall in B_Combat01, two tries truncated), clean quit, Profile1 unchanged; see LOG. 178 (boon ranking; casts at Bombers and Brimstones) 179 (leaving a closed ledge) and 180 (room-wide search in lava rooms) are merged and go live with live101 (seed 107); their live checks and revert limits are in the handoffs. Game closed by 11:00 UTC.
 

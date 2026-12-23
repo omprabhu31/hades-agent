@@ -19,12 +19,24 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
 | Clear Tartarus, beat Megaera | Done (latest session: 2 of 2) |
-| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live100: Alecto 3 of 5, Tisiphone 8 of 8) |
-| Clear Asphodel, Elysium and the Styx | Asphodel cleared nine times, once in the latest session; deepest: Elysium's boss, Theseus and Asterius, depth 36 |
+| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9) |
+| Clear Asphodel, Elysium and the Styx | Asphodel cleared twelve times, on all three full attempts of the latest session; deepest: Elysium's boss, Theseus and Asterius, depth 36 |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
 | Beat Hades at Heat 0 | Not yet |
 
-### Latest session: 23 December 2026 (live100)
+### Latest session: 23 December 2026 (live101)
+
+One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 100 minutes, and the best so far. It is the first with the fixes for getting stuck in Asphodel (179, 180) and with better boon choices and casts (178).
+
+| Rooms played | Cleared | Deaths | Fury fights won | Hydra fights won | Deepest |
+|---:|---:|---:|---|---|---:|
+| 81 | 78 | 3 | 4 of 4 (Megaera 2, Alecto 1, Tisiphone 1) | 3 of 3 | 36 (Theseus and Asterius) |
+
+All three attempts that had time to finish got through Asphodel and beat the Hydra; they ended in Elysium at depths 30, 30 and 36. In Asphodel's rooms before the boss the agent lost 38 HP a room on average, against 57 to 83 in the four other sessions since live096 that played more than ten such rooms, and it no longer stood still for minutes. This is one session with several changes at once, so it does not show which of them helped, and a second one has to confirm it.
+
+Shockwaves hit 9 times from 56 launches. The Spreaders' volleys hit 25 times from 155, 19 of them from one elite Spreader, so the good result of the session before was partly luck. The Hydra is now the most expensive fight, at 224 to 301 HP.
+
+### 23 December 2026 (live100)
 
 One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 94 of its 100 minutes.
 
