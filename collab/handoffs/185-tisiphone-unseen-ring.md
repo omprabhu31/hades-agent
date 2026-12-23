@@ -1,6 +1,6 @@
 # 185: Tisiphone's rings that the policy never registers
-Status: OPEN
-Owner: unassigned
+Status: IN REVIEW
+Owner: Claude (lead)
 
 ## Goal
 The agent keeps out of Tisiphone's ring core (`HarpySlowBeam360`) also when her charge was read only in part, or not at all, because she was outside the on-screen gate.
@@ -34,3 +34,34 @@ The agent keeps out of Tisiphone's ring core (`HarpySlowBeam360`) also when her 
 - Live: HP a ring over the next 30 rings at most 3; revert above 5.
 
 ## Report
+
+### Change (`agent/policy/heuristic.py`, Tisiphone's part only)
+1. **She left the view during the charge.** The charge counts as still running, timed from its drawn start. At 0.5 s the ring is registered and the whip hold (from 0.65 s) starts with it. The same holds for a long gap between decisions.
+2. **She came into view during the charge** (`late`). Its start is unknown, its end is seen: ring and whip both start at the end.
+3. **Last age 0.52 to 0.60 s.** Ring as well as whip. The proposed test "gone before 0.62 s" does not work: at 0.1 s a decision the pose is first missed at about 0.65 s in both cases.
+4. **Telling them apart.** Once she is in view: more than 150 units from where she charged drops the ring; still there 0.25 s after the whip's release drops the whip. Her position out of view is not used for this.
+5. **Charge never read.** A launch seen in view, with no pose, from a boss who stands still, at least 0.8 s after any other launch, 2 s after another pose and 1.6 s after a whip charge, is taken for ring tick two. If no tick follows it was the last; if two follow it was the first.
+
+`CueView` is untouched. Everything read comes from its output or from the hero's own clock.
+
+### Replay of live096 to live102 (open loop, 14 fights, 104 rings)
+| | main | branch |
+| --- | ---: | ---: |
+| missed rings registered, of 16 | 0 | 15 |
+| of those, by the first tick / only at the second | - | 10 / 5 |
+| the 88 others still registered by the first tick | 88 | 88 |
+| swings from 0.7 s before to 3.5 s after a whip's combo1 | 108 | 105 (-2.8%) |
+| swings in registered rings | 51 | 51 |
+| swings in the missed rings | 76 | 31 |
+| swings in the rest of the fight | 477 | 469 |
+| decisions in the core during a missed ring: moving away / nearer | 22 / 66 | 101 / 29 |
+
+- 841 of 17,492 decisions change, 396 of them in the missed rings. Megaera (6,562) and Alecto (8,612): none.
+- The one still missed is live099 2677.8 (16 HP). The five found only at the second tick (104 HP) are still open during the first.
+- False rings: 10 after `HarpyCollisionWeapon` and 2 after a single lightning launch; each costs a few seconds of caution. 58 whips now carry a ring for about two decisions, until her lunge shows.
+- **Not measured:** whip contacts. An open-loop replay cannot show them, so that criterion rests on the live check.
+
+### Tests
+`tests/test_tisiphone_unseen_ring.py`: 13 pass; 8 of them fail on main's policy. Full suite: 3,216 passed and 25 skipped without the local room maps; the files with skips rerun with the maps: 2,112 passed, 13 skipped (all need older session data), 1 xfailed. pyflakes clean.
+
+Not played live.
