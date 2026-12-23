@@ -26,6 +26,7 @@ from .camera_view import enemy_view
 from .lightning import picture, visible_lightning
 from .navigation import COMBAT_GUARD_STEP, Navigator
 from .observations import ATTACK_MEMORY_S, OBSERVATION_SIZE, HistoryEncoder
+from .shot_view import ShotView
 
 # The live032 pulse log measured a 5.10 ms maximum release call. At a
 # 35 ms press, both 5.00 and 5.10 ms round up to five 120 Hz updates
@@ -203,7 +204,7 @@ def _room_changed(before: _Snapshot, after: _Snapshot) -> bool:
 
 
 def _policy_view(snapshot: _Snapshot, before: _Snapshot | None = None, *,
-                 filter_offscreen_enemies: bool = False, magma_observations=()) -> dict:
+                 filter_offscreen_enemies: bool = False, magma_observations=(), shots=()) -> dict:
     """The visible observation, plus after a step the bridge frames (0.05 s
     of game time each) since the previous decision. That is elapsed game
     time, which the history encoder already takes as input; the heuristic
@@ -212,7 +213,8 @@ def _policy_view(snapshot: _Snapshot, before: _Snapshot | None = None, *,
 
     Fury lightning rows move from the logging-only ledger into the view only
     once their ring is drawn and on screen (agent/env/lightning.py, handoff
-    091). The encoded vector never sees them."""
+    091). Likewise `shots` holds only the gated rows of ShotView (handoff
+    168). The encoded vector never sees either."""
     visible = enemy_view(snapshot.visible) if filter_offscreen_enemies else snapshot.visible
     view = deepcopy(visible)
     ledger = snapshot.ledger
@@ -225,6 +227,9 @@ def _policy_view(snapshot: _Snapshot, before: _Snapshot | None = None, *,
     lightning = visible_lightning(rows, view.get("hero"), view.get("view"), last)
     if lightning:
         view["groundWarnings"] = lightning
+    view.pop("shots", None)
+    if shots:
+        view["shots"] = list(shots)
     if before is not None:
         view["elapsed_frames"] = max(0, snapshot.frame - before.frame)
         if snapshot.frame <= before.frame or snapshot.message.t < before.message.t:
@@ -497,6 +502,7 @@ class HadesCombatEnv(gym.Env):
         # Per-episode visible history (previous actions, motion), task 009.
         self._encoder = HistoryEncoder()
         self._navigator = Navigator() if self.config.navigate else None
+        self._shot_view = ShotView()
         self.approach_pulse = False
         self.short_bank_pulse = False
         self.bank_guard_limit = None  # the policy's own, possibly narrower, pulse check
@@ -734,7 +740,8 @@ class HadesCombatEnv(gym.Env):
         self._encoder.reset()
         if self._navigator is not None:
             self._navigator.reset()
-        view = _policy_view(snapshot, filter_offscreen_enemies=self.config.filter_offscreen_enemies)
+        view = _policy_view(snapshot, filter_offscreen_enemies=self.config.filter_offscreen_enemies,
+                            shots=self._shot_rows(snapshot))
         return self._encoder.encode(self._visible(snapshot), snapshot.frame), {"raw_obs": view}
 
     def step(self, action: np.ndarray) -> tuple[np.ndarray, float, bool, bool, dict]:
@@ -855,7 +862,8 @@ class HadesCombatEnv(gym.Env):
             self.close()
         magma = getattr(self.bridge, "recent_magma_observations", None)
         view = _policy_view(after, before, filter_offscreen_enemies=self.config.filter_offscreen_enemies,
-                            magma_observations=magma() if magma is not None else ())
+                            magma_observations=magma() if magma is not None else (),
+                            shots=self._shot_rows(after))
         info = {"raw_obs": view, "outcome": outcome, "applied_action": applied_action}
         if self.input_watchdog is not None and (watchdog_recovery or self.input_watchdog.recovering):
             info["watchdog_recovery"] = True
@@ -864,6 +872,19 @@ class HadesCombatEnv(gym.Env):
         if self._navigator is not None and applied_action is not None:
             info["rerouted"] = self._navigator.rerouted
         return self._encoder.encode(self._visible(after), after.frame), float(reward), terminated, truncated, info
+
+    def _shot_rows(self, snapshot: _Snapshot) -> list[dict]:
+        """The gated enemy shots at `snapshot`, after every observation since
+        the last call: a death can fall between two decisions."""
+        recent = getattr(self.bridge, "recent_observations", None)
+        last = self._shot_view.frame
+        if recent is not None and last is not None:
+            for message in recent():
+                if message.frame is not None and last < message.frame < snapshot.frame:
+                    self._shot_view.observe(message.frame, message.data.get("obs") or {},
+                                            message.data.get("info") or {})
+        self._shot_view.observe(snapshot.frame, snapshot.visible, snapshot.ledger)
+        return self._shot_view.rows()
 
     def _visible(self, snapshot: _Snapshot) -> dict:
         """The bridge obs the encoder and navigator act on: off-screen enemy

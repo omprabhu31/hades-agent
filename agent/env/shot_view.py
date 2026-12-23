@@ -1,0 +1,273 @@
+"""Enemy shots drawn on screen, as rows for the policy (handoffs 163 and 168).
+
+No script call returns a live shot's position, so it is calculated from the
+launch in the logging-only `info.probe163`. The launch itself is hidden
+information. The user allowed the calculated position as a narrow exception to
+hard rule 5 (2026-12-22), behind the six gates of handoff 163 section 3:
+
+1. Rows only inside `BOX`, well within the picture.
+2. No row, count or other sign of a shot before it has been there for `DELAY`.
+3. A row is kind, position to 25 units, direction to 10 degrees and time since
+   it was first shown. Nothing about the shooter, launch, volley or time left.
+4. A shot goes for good at the first wall, at its recorded death, at a
+   deflection, at the end of its range or fuse and on a room change.
+5. Only the weapons in `WEAPONS`, which passed the live check in live096, and
+   not in the states in which their speed was not checked.
+6. The launch stays in `info`. Only `rows()` goes to the policy.
+
+Whatever leaves one of these undecided (an unmapped room, missed frames, a row
+the bridge lost, an event that fits two shots) hides or drops the shot.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from agent.macro import planner
+
+from .lightning import cue_box, in_box, picture
+
+BOX = (810.0, 350.0)  # half width and height round the centre of the picture
+DELAY = 0.1           # game seconds in the box before the first row
+POSITION_STEP = 25
+DIRECTION_STEP = 10
+# Both weapons draw the same sprite (EnemyProjectileIn with EnemyProjectileLight,
+# EnemyProjectiles.sjson), so a player can't tell them apart by it.
+KIND = "bolt"
+
+
+@dataclass(frozen=True)
+class Weapon:
+    barrel: float
+    speed: float
+    range: float
+    fuse: float
+    fan: tuple[int, ...]  # degrees from the shooter's facing, by FireIndex
+
+    @property
+    def lifetime(self) -> float:
+        return min(self.fuse, self.range / self.speed)
+
+
+# The model scored by scripts/shot_probe_report.py; a test keeps them equal.
+WEAPONS = {
+    "LightRangedWeapon": Weapon(55, 570, 1200, 5, (0,)),
+    "SpreadShotWeapon": Weapon(70, 450, 1600, 5, (0, -25, 25, -50, 50)),
+}
+# These boons slow enemy shots (Powers.lua:753, TraitData.lua SlowProjectileTrait).
+SLOWING_TRAITS = {"FreezeTimeDashTrait", "SlowProjectileTrait"}
+# The bridge sends each launch, death and deflection in three snapshots.
+MAX_FRAME_STEP = 3
+_LOSS_COUNTERS = ("lostDeath", "overflowDeath", "lostReflect", "overflowReflect")
+_EVENT_MEMORY = 10.0  # longer than the bridge keeps a row (6 s) or a shot flies
+_SLACK = 1e-6
+
+
+def _number(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return value
+
+
+def _table(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _event_rows(probe: dict, name: str) -> list[dict]:
+    value = probe.get(name)  # an empty Lua table can arrive as {}
+    return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
+
+
+@dataclass(eq=False)
+class Shot:
+    """One pellet. Hidden data: never part of an observation."""
+    weapon: str
+    owner: float
+    volley: float
+    index: int
+    launched: float
+    muzzle: tuple[float, float]
+    angle: float
+    entered: float | None = None  # when it came into the box, if it is there now
+    shown: float | None = None    # when it had its first row
+    visible: bool = False         # whether it has a row now
+
+    def at(self, now: float) -> tuple[float, float]:
+        travelled = WEAPONS[self.weapon].speed * (now - self.launched)
+        angle = math.radians(self.angle)
+        return (self.muzzle[0] + travelled * math.cos(angle),
+                self.muzzle[1] - travelled * math.sin(angle))
+
+
+class ShotView:
+    """Follows the shots through every bridge snapshot and makes the rows.
+
+    `on_end(shot, reason)` is for scoring in scripts/shot_rows_replay.py.
+    """
+
+    def __init__(self, on_end: Callable[[Shot, str], None] | None = None) -> None:
+        self._on_end = on_end
+        self.shots: list[Shot] = []
+        self.frame: int | None = None
+        self._visit = None
+        self._now: float | None = None
+        self._forget()
+
+    def _forget(self) -> None:
+        """A new room visit, or a new game."""
+        self._drop_all("room")
+        self._view = None
+        self._alignment = None
+        self._slowed = None  # unknown until the boon tray has been seen
+        self._losses: dict = {}
+        self._launches: dict = {}  # (seq, time): time, launches already taken
+        self._endings: dict = {}   # (kind, seq, time): row, deaths and deflections
+
+    def _drop(self, shots: list[Shot], reason: str) -> None:
+        for shot in shots:
+            self.shots.remove(shot)
+            if self._on_end is not None:
+                self._on_end(shot, reason)
+
+    def _drop_all(self, reason: str) -> None:
+        self._drop(list(self.shots), reason)
+
+    def rows(self) -> list[dict]:
+        """What the policy may know of the shots in the last snapshot.
+
+        Sorted by position, since the launch order would tell volleys apart."""
+        rows = []
+        for shot in self.shots:
+            if not shot.visible:
+                continue
+            x, y = (POSITION_STEP * round(value / POSITION_STEP) for value in shot.at(self._now))
+            rows.append({"kind": KIND, "x": x, "y": y,
+                         "direction": DIRECTION_STEP * round(shot.angle / DIRECTION_STEP) % 360,
+                         "age": round(self._now - shot.shown, 2)})
+        return sorted(rows, key=lambda row: (row["x"], row["y"], row["direction"], row["age"]))
+
+    def observe(self, frame: int, obs: dict, info: dict) -> None:
+        """Take the next snapshot. Skipping more than two in a row loses the shots."""
+        room, hero = _table(obs.get("room")), _table(obs.get("hero"))
+        probe = _table(_table(info).get("probe163"))
+        visit, now = (room.get("name"), room.get("depth")), _number(probe.get("worldT"))
+        restarted = (self.frame is not None and frame < self.frame
+                     or None not in (now, self._now) and now < self._now)
+        if visit != self._visit or restarted:
+            self._visit = visit
+            self._forget()
+        skipped = self.frame is not None and frame - self.frame > MAX_FRAME_STEP
+        self.frame = frame
+        if now is None or probe.get("error"):
+            self._drop_all("no data")
+            return
+        self._now = now
+        losses = {name: probe.get(name) for name in _LOSS_COUNTERS}
+        if skipped or self._losses and losses != self._losses:
+            self._drop_all("missed events")
+        self._losses = losses
+        if isinstance(hero.get("traits"), list):
+            names = {_table(trait).get("name") for trait in hero["traits"]}
+            self._slowed = bool(names & SLOWING_TRAITS)
+
+        self._take_launches(_event_rows(probe, "launches"), room.get("name"), now)
+        # Launches and deaths queue separately in the bridge, so a death can
+        # arrive before its launch: match every remembered one each time.
+        for kind in ("deaths", "reflects"):
+            for row in _event_rows(probe, kind):
+                self._endings.setdefault((kind, row.get("seq"), row.get("t")), row)
+        self._endings = {key: row for key, row in self._endings.items()
+                         if now - (_number(row.get("t")) or 0) <= _EVENT_MEMORY}
+        for (kind, _, _), row in self._endings.items():
+            ended = self._ended_by_death(row) if kind == "deaths" else self._deflected(row)
+            self._drop(ended, "death" if kind == "deaths" else "deflect")
+        if self._slowed is not False:
+            self._drop_all("slowed")
+        self._advance(obs, hero, room.get("name"), now)
+
+    def _take_launches(self, rows, room, now) -> None:
+        self._launches = {key: t for key, t in self._launches.items() if now - t <= _EVENT_MEMORY}
+        for row in rows:
+            weapon, t = WEAPONS.get(row.get("weapon")), _number(row.get("t"))
+            values = [_number(row.get(key)) for key in ("x", "y", "angle", "owner", "volley", "seq")]
+            if (weapon is None or row.get("projectile") != row["weapon"] or row.get("frenzy") is not False
+                    or row.get("room") != room or t is None or t > now + _SLACK or None in values):
+                continue
+            x, y, facing, owner, volley, seq = values
+            if (seq, t) in self._launches:
+                continue
+            self._launches[seq, t] = t
+            # The picture is tilted, so the barrel is shorter up and down it.
+            angle = math.radians(facing)
+            barrel = weapon.barrel * (1 - 0.35 * abs(math.sin(angle)))
+            muzzle = x + barrel * math.cos(angle), y - barrel * math.sin(angle)
+            self.shots.extend(Shot(row["weapon"], owner, volley, index, t, muzzle, facing + offset)
+                              for index, offset in enumerate(weapon.fan))
+
+    def _ended_by_death(self, row) -> list[Shot]:
+        """The pellet of this death, or everything it could be."""
+        t, volley = _number(row.get("t")), _number(row.get("volley"))
+        owner, index = _number(row.get("owner")), _number(row.get("fireIndex"))
+        shots = [shot for shot in self.shots
+                 if row.get("name") in (shot.weapon, None) and row.get("weapon") in (shot.weapon, None)
+                 and (t is None or t >= shot.launched - _SLACK)
+                 and (volley is None or volley == shot.volley)
+                 and (owner is None or owner == shot.owner)]
+        exact = [shot for shot in shots if shot.index == index]
+        return exact or ([] if self._has_index(shots, index) else shots)
+
+    @staticmethod
+    def _has_index(shots, index) -> bool:
+        """Whether `index` names a pellet, which has then ended already."""
+        return index is not None and all(index in range(len(WEAPONS[shot.weapon].fan)) for shot in shots)
+
+    def _deflected(self, row) -> list[Shot]:
+        """A deflection names no pellet, so its whole volley goes."""
+        t, volley = _number(row.get("t")), _number(row.get("volley"))
+        return [shot for shot in self.shots
+                if row.get("name") in (shot.weapon, None)
+                and (t is None or t >= shot.launched - _SLACK)
+                and (volley is None or volley == shot.volley)]
+
+    def _wall_check(self, obs, room):
+        """Whether a segment meets a wall of this room, or None if it isn't mapped."""
+        grid = planner.load(room)
+        if grid is None or not grid.cells:
+            return None
+        self._alignment = grid.alignment(obs.get("doors") or (), self._alignment,
+                                         breakables=obs.get("breakables") or ())
+        aligned, mirror = self._alignment
+        if not aligned:
+            return None
+        return lambda start, end: any(grid._intersecting_polygons(
+            planner.transform(start, mirror), planner.transform(end, mirror), kind="wall"))
+
+    def _advance(self, obs, hero, room, now) -> None:
+        box = cue_box(hero, obs.get("view"), self._view, half=BOX)
+        if picture(obs.get("view")) is not None:
+            self._view = obs["view"]
+        # Also without shots: the doors that align the map may be gone later.
+        hits_wall = self._wall_check(obs, room)
+        for shot in list(self.shots):
+            shot.visible = False
+            if now - shot.launched >= WEAPONS[shot.weapon].lifetime:
+                self._drop([shot], "range")
+                continue
+            point = shot.at(now)
+            if hits_wall is None:
+                shot.entered = None
+                continue
+            if hits_wall(shot.muzzle, point):
+                self._drop([shot], "wall")
+                continue
+            if not in_box(box, point):
+                shot.entered = None
+                continue
+            if shot.entered is None:
+                shot.entered = now
+            if now - shot.entered >= DELAY - _SLACK:
+                shot.visible = True
+                if shot.shown is None:
+                    shot.shown = now

@@ -302,6 +302,15 @@ _SPREAD_SPEED = 450.0
 _SPREAD_RANGE = 1600.0
 _SPREAD_MARGIN = 52.0  # projectile half-width, hero footprint and pose sampling
 _SPREAD_LOOKAHEAD = 0.5
+# Enemy shots drawn on screen (obs.shots, handoff 168). A row gives a rounded
+# position and direction only, so one zone covers the Witch's bolt (570 units/s)
+# and the Spreader's pellet (450), which look the same.
+_SHOT_KIND = "bolt"
+_SHOT_SPEED = 570.0
+_SHOT_LOOKAHEAD = 0.5
+# Bolt vertices at 24, the hero's 20, a 4-unit margin and the 12.5 of rounding.
+_SHOT_MARGIN = 24.0 + 20.0 + 4.0 + 12.5
+_SHOT_TURN = math.tan(math.radians(5.0))  # direction to the nearest 10 degrees
 _WITCHES_CIRCLE = "B_MiniBoss02"
 _CIRCLE_CASTER = "SpreadShotUnitMiniboss"
 # WeaponData.lua and EnemyWeapons.sjson: the three patterns share the
@@ -1795,6 +1804,7 @@ class HeuristicPolicy:
         self._wave_lanes: list[_WaveLane] = []
         self._wave_commitment: tuple[int, float, int] | None = None
         self._asphodel_zones: list[_RangedZone] = []
+        self._shot_zones: list[_RangedZone] = []
         self._lob_zones: list[tuple[tuple, _RangedZone, float]] = []
         self._ranged_walk_check = None
         self._ranged_terrain_unknown = False
@@ -2187,7 +2197,7 @@ class HeuristicPolicy:
             return True
         if (self._witch_bolts or self._wave_lanes or self._wave_shots or self._asphodel_blasts
                 or self._lob_zones or self._splitter_cues or self._splitter_only_guard
-                or self._lightning_zones or self._asphodel_zones):
+                or self._lightning_zones or self._asphodel_zones or self._shot_zones):
             return True
         hero = obs.get("hero") or {}
         if hero.get("lava") or hero.get("petrified"):
@@ -4522,6 +4532,34 @@ class HeuristicPolicy:
                     _HERO_SPEED * self._decision_seconds + COMBAT_GUARD_STEP)
         threats = [zone for zone in threats if self._asphodel_zone_near(zone, position, reach)]
         return threats, late_dive
+
+    def _shot_threats(self, obs, position):
+        """Shots drawn near the hero, from the gated rows of `obs.shots` only.
+
+        Returns the lanes they cover over the next half second, and whether
+        one arrives before a walk out of its lane, so that a dash is allowed."""
+        if position is None:
+            return [], False
+        zones, late = [], False
+        walk = _HERO_SPEED * self._decision_seconds
+        reach = max(self.config.dash_distance * _LANDING_FRACTIONS[-1], walk + COMBAT_GUARD_STEP)
+        for shot in obs.get("shots") or ():
+            origin = unit_position(shot)
+            if shot.get("kind") != _SHOT_KIND or origin is None:
+                continue
+            angle = math.radians(shot["direction"])
+            normal = math.sin(angle), math.cos(angle)
+            zone = _FlyingBolt(origin, _SHOT_MARGIN, (normal,), spread=_SHOT_TURN,
+                               forward_reach=_SHOT_SPEED * _SHOT_LOOKAHEAD)
+            if not self._asphodel_zone_near(zone, position, reach):
+                continue
+            zones.append(zone)
+            if zone.clearance(position, position) < 1:
+                dx, dy = position[0] - origin[0], position[1] - origin[1]
+                along, across = dx * normal[1] - dy * normal[0], abs(dx * normal[0] + dy * normal[1])
+                out = _SHOT_MARGIN + max(0.0, along) * _SHOT_TURN - across
+                late |= (along - _SHOT_MARGIN) / _SHOT_SPEED <= (out + walk) / _HERO_SPEED
+        return zones, late
 
     def _stadium_threats(self, obs, position, targets):
         if position is None or self._frame_room[0] != _STADIUM:
@@ -6891,6 +6929,9 @@ class HeuristicPolicy:
         stadium_threats, stadium_dash, walk_spear = self._stadium_threats(obs, position, targets)
         ranged.extend(stadium_threats)
         release_dash |= stadium_dash
+        self._shot_zones, shot_dash = self._shot_threats(obs, position)
+        ranged.extend(self._shot_zones)
+        release_dash |= shot_dash
         self._observe_waves(obs, targets)
         self._lava_ranged = ranged
 

@@ -12,7 +12,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-from .game import ROOT, BridgeMessage, send_command
+from .game import RECENT_OBSERVATIONS, ROOT, BridgeMessage, send_command
 
 LOGS = ROOT / "runtime" / "logs"
 
@@ -30,6 +30,7 @@ class LogTailBridge:
         self._buf = b""
         self._latest: BridgeMessage | None = None
         self.magma_observations: deque[BridgeMessage] = deque(maxlen=64)
+        self.observations: deque[BridgeMessage] = deque(maxlen=RECENT_OBSERVATIONS)
         self.messages: list[BridgeMessage] = []
         self.poll()
 
@@ -51,6 +52,7 @@ class LogTailBridge:
             if msg.kind == "obs":
                 if (msg.data.get("obs") or {}).get("magmaLandings"):
                     self.magma_observations.append(msg)
+                self.observations.append(msg)
                 self._latest = msg
             else:
                 self.messages.append(msg)
@@ -67,6 +69,9 @@ class LogTailBridge:
 
     def recent_magma_observations(self) -> tuple[BridgeMessage, ...]:
         return tuple(self.magma_observations)
+
+    def recent_observations(self) -> tuple[BridgeMessage, ...]:
+        return tuple(self.observations)
 
     def wait_new_obs(self, after_frame: int | None, timeout: float = 2.0) -> BridgeMessage:
         deadline = time.monotonic() + timeout
