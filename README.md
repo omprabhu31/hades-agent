@@ -4,7 +4,7 @@ An agent that learns to play [Hades](https://www.supergiantgames.com/games/hades
 
 This is a hobby project. It is not affiliated with or endorsed by Supergiant Games, and it needs your own copy of the game.
 
-## Status (18 December 2026)
+## Status (23 December 2026)
 
 **The agent clears Tartarus regularly, has beaten all three Furies (Megaera, Alecto and Tisiphone), and on 18 December 2026 beat the Bone Hydra, Asphodel's boss, for the first time, then cleared its first room in Elysium.** It plays full escape attempts on its own: it fights, picks boons and hammers, clicks through dialogue, collects rewards, buys from Charon's shop, chooses doors, and between attempts walks through the House of Hades to buy Mirror of Night upgrades, give gifts and equip keepsakes.
 
@@ -18,13 +18,23 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Permanent upgrades: Mirror of Night, Nectar gifts, keepsakes | Done |
 | Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
-| Clear Tartarus, beat Megaera | Done (latest session: 1 of 1) |
-| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (latest session: Alecto 1 of 1, Tisiphone 2 of 2) |
-| Clear Asphodel, Elysium and the Styx | Asphodel cleared seven times, twice in the latest session; deepest: Elysium's boss, Theseus and Asterius, depth 36 |
+| Clear Tartarus, beat Megaera | Done (latest session: 2 of 2) |
+| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (latest session: Alecto 0 of 2, Tisiphone 2 of 2) |
+| Clear Asphodel, Elysium and the Styx | Asphodel cleared seven times, not in the latest session; deepest: Elysium's boss, Theseus and Asterius, depth 36 |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
 | Beat Hades at Heat 0 | Not yet |
 
-### Latest session: 22 December 2026 (live096)
+### Latest session: 23 December 2026 (live097)
+
+One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 95 minutes, before the fixes merged the same night.
+
+| Rooms played | Cleared | Deaths | Fury fights won | Hydra fights | Deepest |
+|---:|---:|---:|---|---|---:|
+| 85 | 80 | 5 | 4 of 6 (Megaera 2 of 2, Alecto 0 of 2, Tisiphone 2 of 2) | none reached | 22 (Asphodel) |
+
+Weaker than live096. The agent went into its first Alecto fight with about 44 of 150 health and into the second with about 139, and lost both. One earlier fix now has enough data: the Megagorgon's petrifying shots hit 0.28 times per shot over three visits, inside the limit set beforehand, so it stays (152). The calculated positions of Witch and Spreader shots held up on 542 more shots and pellets.
+
+### 22 December 2026 (live096)
 
 One batch with the hand-written policy (normal speed, Heat 0, no God Mode), and the first in which attack cues from enemies outside the picture no longer reach the agent. Earlier results, the first five Hydra wins included, were played with some cues a person could not have seen.
 
