@@ -258,6 +258,28 @@ def test_blocking_pot_requires_named_obstacle_inside_route_and_reach():
     assert blocking_pot({}, 0, 0, 500, 0) is None
 
 
+@pytest.mark.parametrize("name, hit", [
+    ("AsphodelTerrainRock01", True), ("AsphodelTerrainRock02", True), ("AsphodelTerrainRock03", True),
+    ("AsphodelSkull", True), ("AsphodelTerrainRock04", False), ("AsphodelTerrainRock06", False), ("TartarusRubble05", False),
+    ("TartarusRubble01", False), ("TartarusGhost01", False), ("AsphodelLavaJelly", False), ("LavaSplash", False),
+])
+def test_rocks_that_block_are_swung_at_and_scenery_he_walks_through_is_not(name, hit):
+    # live104, B_Combat08: boxed in by four rocks at a magma pool for 240 s without a swing.
+    rock = dict(POT, name=name)
+    assert blocking_pot({"breakables": [rock]}, 0, 0, 500, 0) is (rock if hit else None)
+
+
+def test_the_live104_rocks_are_swung_at_from_where_he_stood():
+    rocks = [{"id": k, "name": name, "x": x, "y": y} for k, (name, x, y) in enumerate([
+        ("AsphodelTerrainRock02", 4811.9, 6888.7), ("AsphodelTerrainRock02", 4851.8, 6917.7),
+        ("AsphodelTerrainRock01", 4862.9, 6882.5), ("AsphodelTerrainRock01", 4836.6, 6852.0)])]
+    target = 4862.0, 6712.0  # the next bend of the planned way out
+    assert blocking_pot({"breakables": rocks}, 4849.6, 6899.0, *target) is rocks[0]
+    assert blocking_pot({"breakables": rocks}, 4843.0, 6942.0, *target) is rocks[1]
+    mine = {"id": 9, "name": "BlastCubeFusedRegenerating", "x": 4890.0, "y": 6850.0}
+    assert blocking_pot({"breakables": [*rocks, mine]}, 4849.6, 6899.0, *target) is None
+
+
 def test_walker_vetoes_fuses_in_arc_or_piercing_wave_path():
     pot = dict(POT, y=0)
     mine = {"id": 2, "name": "BloodMine", "x": 140, "y": -100, "fusing": True}
@@ -271,7 +293,7 @@ def test_walker_vetoes_fuses_in_arc_or_piercing_wave_path():
     assert blocking_pot(obs, 0, 0, 500, 0) is pot
 
 
-@pytest.mark.parametrize("rows,swings", [([POT], True), ([{"x": 100, "y": 35}], False)])
+@pytest.mark.parametrize("rows,swings", [([POT], True), ([dict(POT, name="AsphodelTerrainRock01")], True), ([{"x": 100, "y": 35}], False)])
 def test_stalled_walker_aims_at_pot_or_sidesteps_on_an_old_frame(monkeypatch, rows, swings):
     wall_time = [0.0]
     monkeypatch.setattr(driver, "time", SimpleNamespace(monotonic=lambda: wall_time[0],

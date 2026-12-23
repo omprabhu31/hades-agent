@@ -321,8 +321,16 @@ def collectable_pickups(obs: dict) -> list[dict]:
     ]
 
 
+# Destructible scenery that stops the hero and breaks when hit. Only the names
+# with contacts in the logs: he rarely gets within 20 units of an Asphodel
+# rock's centre (53 of 20,500 frames), while he walks through Tartarus rubble.
+# AsphodelTerrainRock04 to 06 can't be broken (Asphodel.sjson:420-458).
+BLOCKING_SCENERY = ("Breakable", "AsphodelTerrainRock01", "AsphodelTerrainRock02", "AsphodelTerrainRock03",
+                    "AsphodelSkull")
+
+
 def blocking_pot(obs: dict, hx: float, hy: float, tx: float, ty: float) -> dict | None:
-    """Find an obstructing pot that can be swung at without hitting a fuse hazard."""
+    """Find an obstructing pot or rock that can be swung at without hitting a fuse hazard."""
     rows = obs.get("breakables") or ()
     if not rows or any(not row.get("name") or "x" not in row or "y" not in row for row in rows):
         return None
@@ -337,7 +345,7 @@ def blocking_pot(obs: dict, hx: float, hy: float, tx: float, ty: float) -> dict 
 
     pots = []
     for row in rows:
-        if row["name"].startswith("Breakable") and not row.get("fusing"):
+        if row["name"].startswith(BLOCKING_SCENERY) and not row.get("fusing"):
             along, across = project(row, dx / distance, dy / distance)
             if 0 < along <= distance and across <= 55 and math.hypot(along, across) <= 140:
                 pots.append((along, row))
