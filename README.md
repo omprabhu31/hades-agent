@@ -24,7 +24,17 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
 | Beat Hades at Heat 0 | Not yet |
 
-### Latest session: 23 December 2026 (live097)
+### Latest session: 23 December 2026 (live098)
+
+One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 100 minutes, the first in which the agent dodges Witch and Spreader shots it can see (168).
+
+| Rooms played | Cleared | Deaths | Fury fights won | Hydra fights won | Deepest |
+|---:|---:|---:|---|---|---:|
+| 79 | 75 | 4 | 5 of 5 (Alecto 2, Tisiphone 3) | 1 of 2 | 24 (Hydra) |
+
+All four deaths were in Asphodel: an ordinary room, both mini-bosses and the Hydra. Witch shots hit 4 times in 59 (0.07), against 30 in 209 (0.14) in the two sessions before; that is too few shots to be sure of the gain, and no Spreader appeared. The calculated positions of the Wave-Makers' shockwaves passed their check (82 shots the model had not seen, 50 needed), so the agent will also dodge those from the next session on (174).
+
+### 23 December 2026 (live097)
 
 One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 95 minutes, before the fixes merged the same night.
 
@@ -46,7 +56,7 @@ Two of the four deaths were in ordinary Asphodel rooms (B_Combat06, B_Combat22) 
 
 The session also logged enemy shots. The positions calculated for the shots of Tartarus's Witches (90 shots) and Asphodel's Spreaders (65 pellets) were typically about 8 world units from where the shots really ended, and in all 13 clip checks the shot was drawn close to the calculated place. The agent did not use them in that session.
 
-Merged since, not yet seen live: the agent dodges those two kinds of shot (168). It gets a rounded position and direction only once the shot should have been on screen for 0.1 seconds, and nothing about who fired it or when. Attack cues are judged against the picture the camera really shows, less the parts covered by the HUD (171), and the learned policy, trap launches and lit fuses now follow the same rule (170). The most expensive visit (B_Combat06, 343 HP) was mostly two Wave-Makers hitting a hero who stayed on the wrong side of the lava for 165 seconds (169). A first fix (172) was not merged: it could retry a crossing for ever and showed no gain. A dodge for the Wave-Makers' shockwaves is merged but switched off (174): the calculated wave positions still need more live shots to check them against.
+Merged since, first played in live098: the agent dodges those two kinds of shot (168). It gets a rounded position and direction only once the shot should have been on screen for 0.1 seconds, and nothing about who fired it or when. Attack cues are judged against the picture the camera really shows, less the parts covered by the HUD (171), and the learned policy, trap launches and lit fuses now follow the same rule (170). The most expensive visit (B_Combat06, 343 HP) was mostly two Wave-Makers hitting a hero who stayed on the wrong side of the lava for 165 seconds (169). A first fix (172) was not merged: it could retry a crossing for ever and showed no gain.
 
 ### Morning of 18 December 2026 (live088 to live095)
 

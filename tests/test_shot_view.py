@@ -11,7 +11,7 @@ from agent.bridge.game import PREFIX, GameBridge
 from agent.bridge.tail import LogTailBridge
 from agent.env import CombatConfig, HadesCombatEnv, combat, shot_view
 from agent.env.actions import DASH, IDLE
-from agent.env.shot_view import WEAPONS, ShotView
+from agent.env.shot_view import BOLTS, WEAPONS, ShotView
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
 from agent.policy.heuristic import _RangedZone
@@ -89,8 +89,8 @@ class Game:
 
 
 def test_the_model_is_the_one_the_probe_report_scored():
-    assert set(WEAPONS) == {WITCH, SPREADER}
-    for name, weapon in WEAPONS.items():
+    assert set(BOLTS) == {WITCH, SPREADER}
+    for name, weapon in BOLTS.items():
         spec = report.WEAPONS[name]
         assert (weapon.barrel, weapon.speed, weapon.range, weapon.fuse) == (
             spec["barrel"], spec["speed"], spec["range"], spec["fuse"])

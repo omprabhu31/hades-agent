@@ -216,3 +216,19 @@ Hits whose shot had a row at least 0.3 s before, behind all six gates (box 810 b
   (`CalcEnemyWait` divides by the enemy's speed). None came up, so refuse them.
 - The gate figures come from an analysis script that copies `ShotView`'s gates, not
   from `ShotView` itself.
+
+## Held-out check passed (lead, 2026-12-23)
+
+live097 and live098 together, neither used for the model. The three names are one
+projectile with one sprite, so they are counted as one shot, as planned above. No
+single name has 50 on its own.
+
+| Name | Launches | Scored | Median | p90 | Ghosts |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| BloodlessWaveFistWeapon | 10 | 9 | 18.2 | 30.0 | 0 |
+| BloodlessWaveFistWeaponElite | 37 | 37 | 26.5 | 33.9 | 0 |
+| BloodlessWaveFistWeaponElite2 | 36 | 36 | 27.9 | 44.6 | 0 |
+
+82 scored (50 needed), all inside median 40 and p90 80. Deaths only test the end of the
+range; at the 45 recorded hits the front was at a median of 2.5 to 19.6 from his body.
+The check by eye (part C) was done on 18 launches in 174. Waves are on from live099.

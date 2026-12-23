@@ -45,16 +45,16 @@ def shown(rows):
 
 # The switch
 
-def test_the_waves_are_off_in_play(grid):
-    assert not set(WAVES) & set(WEAPONS)
+def test_the_allow_list_turns_them_off(grid, monkeypatch):
+    monkeypatch.setattr(shot_view, "WEAPONS", BOLTS)
     game = Game(wave(), start=9.0)
+    game.view = ShotView()
     assert not any(game.until(12).values()) and not game.view.shots
 
 
-def test_the_allow_list_turns_them_on(grid, monkeypatch):
-    monkeypatch.setattr(shot_view, "WEAPONS", ALL)
+def test_the_waves_are_on_in_play(grid):
+    assert set(WEAPONS) == set(ALL)
     game = Game(wave(), start=9.0)
-    game.view = ShotView()
     rows = game.until(12)
     assert shown(rows) and {row["kind"] for seen in rows.values() for row in seen} == {"wave"}
 

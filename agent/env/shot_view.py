@@ -84,9 +84,9 @@ WAVES = {
     f"{_WAVE_NAME}Elite2": Weapon(85, 150, 1300, 8, (0,), WAVE, 0.08, 1050, _WAVE_NAME, 0.4,
                                   f"{_WAVE_NAME}Elite"),
 }
-# The allow-list: only these give rows. The waves have not passed the live check
-# yet (handoff 173). To turn them on: WEAPONS = {**BOLTS, **WAVES}
-WEAPONS = {**BOLTS}
+# The allow-list: only these give rows. All passed the live check: the bolts in
+# live096, the waves on 82 held-out launches of live097 and live098 (handoff 173).
+WEAPONS = {**BOLTS, **WAVES}
 # Boons that change a shot's speed, or its shooter's clock, as Frenzy does, by an
 # amount that was not checked live. The first two slow the shots themselves
 # (Powers.lua:753, TraitData.lua). The others set ElapsedTimeMultiplier on
