@@ -56,8 +56,18 @@ WEAPONS = {
     "LightRangedWeapon": Weapon(55, 570, 1200, 5, (0,)),
     "SpreadShotWeapon": Weapon(70, 450, 1600, 5, (0, -25, 25, -50, 50)),
 }
-# These boons slow enemy shots (Powers.lua:753, TraitData.lua SlowProjectileTrait).
-SLOWING_TRAITS = {"FreezeTimeDashTrait", "SlowProjectileTrait"}
+# Boons that change a shot's speed, or its shooter's clock, as Frenzy does, by an
+# amount that was not checked live. The first two slow the shots themselves
+# (Powers.lua:753, TraitData.lua). The others set ElapsedTimeMultiplier on
+# enemies in TraitData.lua. Most Demeter boons are known by their god; these
+# have none in the data.
+SLOWING_TRAITS = {
+    "FreezeTimeDashTrait", "SlowProjectileTrait",
+    "DemeterRetaliateTrait", "InstantChillKill", "ShieldLoadAmmo_DemeterRangedTrait", "StationaryRiftTrait",
+    "IceStrikeArrayTrait",
+    "CollisionTouchTrait", "HermesRushAreaSlow", "HermesPlannedRushTrait", "HermesPlannedRushTrait2",
+}
+SLOWING_GOD = "Demeter"
 # The bridge sends each launch, death and deflection in three snapshots.
 MAX_FRAME_STEP = 3
 _LOSS_COUNTERS = ("lostDeath", "overflowDeath", "lostReflect", "overflowReflect")
@@ -75,9 +85,29 @@ def _table(value) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def _slows(trait) -> bool:
+    name, god = _table(trait).get("name"), _table(trait).get("god")
+    return god == SLOWING_GOD or isinstance(name, str) and (name in SLOWING_TRAITS or SLOWING_GOD in name)
+
+
+def _event_key(kind: str, row: dict) -> tuple[str, str]:
+    """The same event in each snapshot that repeats it, whatever its fields hold."""
+    return kind, repr(sorted(row.items(), key=lambda item: str(item[0])))
+
+
 def _event_rows(probe: dict, name: str) -> list[dict]:
     value = probe.get(name)  # an empty Lua table can arrive as {}
     return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
+
+
+@dataclass
+class Ending:
+    """A death or deflection, remembered for launches that arrive after it."""
+    row: dict
+    time: float            # when it happened, or when it arrived if it does not say
+    arrived: float
+    unknown: bool = False  # a deflection of nobody knows what
+    matched: bool = False  # it named a volley that was flying
 
 
 @dataclass(eq=False)
@@ -113,6 +143,7 @@ class ShotView:
         self.frame: int | None = None
         self._visit = None
         self._now: float | None = None
+        self._others: set[str] = set()  # names seen on other weapons' shots
         self._forget()
 
     def _forget(self) -> None:
@@ -123,7 +154,7 @@ class ShotView:
         self._slowed = None  # unknown until the boon tray has been seen
         self._losses: dict = {}
         self._launches: dict = {}  # (seq, time): time, launches already taken
-        self._endings: dict = {}   # (kind, seq, time): row, deaths and deflections
+        self._endings: dict[tuple, Ending] = {}
 
     def _drop(self, shots: list[Shot], reason: str) -> None:
         for shot in shots:
@@ -150,9 +181,10 @@ class ShotView:
 
     def observe(self, frame: int, obs: dict, info: dict) -> None:
         """Take the next snapshot. Skipping more than two in a row loses the shots."""
-        room, hero = _table(obs.get("room")), _table(obs.get("hero"))
-        probe = _table(_table(info).get("probe163"))
-        visit, now = (room.get("name"), room.get("depth")), _number(probe.get("worldT"))
+        obs, info = _table(obs), _table(info)
+        room, hero, probe = _table(obs.get("room")), _table(obs.get("hero")), _table(info.get("probe163"))
+        name = room.get("name") if isinstance(room.get("name"), str) else None
+        visit, now = (name, room.get("depth")), _number(probe.get("worldT"))
         restarted = (self.frame is not None and frame < self.frame
                      or None not in (now, self._now) and now < self._now)
         if visit != self._visit or restarted:
@@ -164,37 +196,63 @@ class ShotView:
             self._drop_all("no data")
             return
         self._now = now
-        losses = {name: probe.get(name) for name in _LOSS_COUNTERS}
+        losses = {counter: probe.get(counter) for counter in _LOSS_COUNTERS}
         if skipped or self._losses and losses != self._losses:
             self._drop_all("missed events")
         self._losses = losses
         if isinstance(hero.get("traits"), list):
-            names = {_table(trait).get("name") for trait in hero["traits"]}
-            self._slowed = bool(names & SLOWING_TRAITS)
+            self._slowed = any(map(_slows, hero["traits"]))
 
-        self._take_launches(_event_rows(probe, "launches"), room.get("name"), now)
+        self._take_launches(_event_rows(probe, "launches"), name, now)
+        self._note_others(_event_rows(probe, "launches"), _event_rows(info, "heroFires"))
         # Launches and deaths queue separately in the bridge, so a death can
         # arrive before its launch: match every remembered one each time.
-        for kind in ("deaths", "reflects"):
+        # Deflections first, or a death in the same snapshot hides the volley.
+        for kind in ("reflects", "deaths"):
             for row in _event_rows(probe, kind):
-                self._endings.setdefault((kind, row.get("seq"), row.get("t")), row)
-        self._endings = {key: row for key, row in self._endings.items()
-                         if now - (_number(row.get("t")) or 0) <= _EVENT_MEMORY}
-        for (kind, _, _), row in self._endings.items():
-            ended = self._ended_by_death(row) if kind == "deaths" else self._deflected(row)
-            self._drop(ended, "death" if kind == "deaths" else "deflect")
+                if self._concerns_us(kind, row):
+                    time = _number(row.get("t"))
+                    self._endings.setdefault(_event_key(kind, row), Ending(
+                        row, now if time is None else time, now, kind == "reflects" and not self._ours(row.get("name"))))
+        for (kind, _), ending in self._endings.items():
+            if kind == "reflects":
+                self._drop(self._deflected(ending), "deflect")
+            else:
+                self._drop(self._ended_by_death(ending), "death")
+        self._endings = {key: ending for key, ending in self._endings.items()
+                         if now - ending.arrived <= _EVENT_MEMORY}
         if self._slowed is not False:
             self._drop_all("slowed")
-        self._advance(obs, hero, room.get("name"), now)
+        self._advance(obs, hero, name, now)
+
+    def _note_others(self, launches, hero_fires) -> None:
+        for row in (*launches, *hero_fires):
+            self._others.update(value for value in (row.get("weapon"), row.get("projectile"))
+                                if isinstance(value, str) and value not in WEAPONS)
+
+    @staticmethod
+    def _ours(name) -> bool:
+        return isinstance(name, str) and name in WEAPONS
+
+    def _concerns_us(self, kind, row) -> bool:
+        """Whether an event can be about a followed shot. A deflection is, unless
+        it names another known weapon: none has been seen live, so what its
+        fields hold is not confirmed."""
+        if kind == "deaths":
+            return all(value is None or self._ours(value) for value in (row.get("name"), row.get("weapon")))
+        return not (isinstance(row.get("name"), str) and row["name"] in self._others)
 
     def _take_launches(self, rows, room, now) -> None:
         self._launches = {key: t for key, t in self._launches.items() if now - t <= _EVENT_MEMORY}
         for row in rows:
-            weapon, t = WEAPONS.get(row.get("weapon")), _number(row.get("t"))
+            t = _number(row.get("t"))
             values = [_number(row.get(key)) for key in ("x", "y", "angle", "owner", "volley", "seq")]
-            if (weapon is None or row.get("projectile") != row["weapon"] or row.get("frenzy") is not False
+            # Frenzy speeds up its shots; other elite attributes were not checked.
+            if (not self._ours(row.get("weapon")) or row.get("projectile") != row["weapon"]
+                    or row.get("frenzy") is not False or row.get("eliteAttrs") or row.get("eliteSpeed") is not None
                     or row.get("room") != room or t is None or t > now + _SLACK or None in values):
                 continue
+            weapon = WEAPONS[row["weapon"]]
             x, y, facing, owner, volley, seq = values
             if (seq, t) in self._launches:
                 continue
@@ -206,13 +264,13 @@ class ShotView:
             self.shots.extend(Shot(row["weapon"], owner, volley, index, t, muzzle, facing + offset)
                               for index, offset in enumerate(weapon.fan))
 
-    def _ended_by_death(self, row) -> list[Shot]:
+    def _ended_by_death(self, ending: Ending) -> list[Shot]:
         """The pellet of this death, or everything it could be."""
-        t, volley = _number(row.get("t")), _number(row.get("volley"))
-        owner, index = _number(row.get("owner")), _number(row.get("fireIndex"))
+        row = ending.row
+        volley, owner, index = (_number(row.get(key)) for key in ("volley", "owner", "fireIndex"))
         shots = [shot for shot in self.shots
                  if row.get("name") in (shot.weapon, None) and row.get("weapon") in (shot.weapon, None)
-                 and (t is None or t >= shot.launched - _SLACK)
+                 and ending.time >= shot.launched - _SLACK
                  and (volley is None or volley == shot.volley)
                  and (owner is None or owner == shot.owner)]
         exact = [shot for shot in shots if shot.index == index]
@@ -223,13 +281,16 @@ class ShotView:
         """Whether `index` names a pellet, which has then ended already."""
         return index is not None and all(index in range(len(WEAPONS[shot.weapon].fan)) for shot in shots)
 
-    def _deflected(self, row) -> list[Shot]:
-        """A deflection names no pellet, so its whole volley goes."""
-        t, volley = _number(row.get("t")), _number(row.get("volley"))
-        return [shot for shot in self.shots
-                if row.get("name") in (shot.weapon, None)
-                and (t is None or t >= shot.launched - _SLACK)
-                and (volley is None or volley == shot.volley)]
+    def _deflected(self, ending: Ending) -> list[Shot]:
+        """A deflection names no pellet, so its whole volley goes. If its name
+        is unknown and no such volley is flying, every shot could be the one."""
+        row, volley = ending.row, _number(ending.row.get("volley"))
+        flying = [shot for shot in self.shots if ending.time >= shot.launched - _SLACK]
+        same = [shot for shot in flying if volley in (shot.volley, None)
+                and (ending.unknown or row["name"] == shot.weapon)]
+        if same:
+            ending.matched = True  # the bridge repeats it, and the next volley is not it
+        return same if same or ending.matched or not ending.unknown else flying
 
     def _wall_check(self, obs, room):
         """Whether a segment meets a wall of this room, or None if it isn't mapped."""

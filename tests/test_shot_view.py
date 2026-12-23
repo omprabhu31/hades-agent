@@ -1,15 +1,20 @@
 """Rows of enemy shots drawn on screen, and the six gates (handoffs 163, 168)."""
 import json
 import math
+import random
+from types import SimpleNamespace
 
 import pytest
 
 from agent.bridge import BridgeMessage
+from agent.bridge.game import PREFIX, GameBridge
+from agent.bridge.tail import LogTailBridge
 from agent.env import CombatConfig, HadesCombatEnv, combat, shot_view
-from agent.env.actions import DASH
+from agent.env.actions import DASH, IDLE
 from agent.env.shot_view import WEAPONS, ShotView
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
+from agent.policy.heuristic import _RangedZone
 from scripts import shot_probe_report as report
 from scripts.shot_rows_replay import Replay
 from tests.test_env_combat import FakeController
@@ -216,12 +221,58 @@ def test_gate_4_a_death_can_arrive_before_its_launch(grid):
     assert not any(game.until(11).values())
 
 
+@pytest.mark.parametrize("t", [10.05, None])
+def test_gate_4_a_death_is_remembered_for_a_much_later_launch(grid, t):
+    game = Game(start=10.3)
+    game.extra = {"deaths": [{**death(10.05), "t": t}]}
+    game.snapshot()
+    game.extra = {}
+    game.step(3)
+    game.extra = {"launches": [launch(t=10.0)]}
+    game.step()
+    # Without a time, only what flew before the death arrived can be meant.
+    assert game.view.shots == []
+
+
 @pytest.mark.parametrize("volley", [7, None])
 def test_gate_4_a_deflection_ends_it(grid, volley):
     game = Game(launch())
     game.reflects = [{"seq": 1, "t": 10.32, "name": WITCH, "volley": volley}]
     rows = game.until(12)
     assert rows[10.3] and not any(seen for t, seen in rows.items() if t > 10.32)
+
+
+@pytest.mark.parametrize("fields,left", [({}, 1), ({"volley": 70}, 0), ({"volley": None}, 0), ({"name": None}, 1),
+                                         ({"name": WITCH, "volley": 70}, 2), ({"name": "HarpyBeam"}, 2),
+                                         ({"name": "SwordWeapon", "volley": 70}, 2)])
+def test_gate_4_an_unknown_deflection_fails_closed(grid, fields, left):
+    """Its volley if one matches, or every shot. Another known weapon's is no concern."""
+    game = Game(launch(), launch(seq=2, volley=8, owner=101), launch(seq=3, volley=7, owner=102, weapon="HarpyBeam"))
+    game.reflects = [{"seq": 1, "t": 10.32, "name": "NeverSeen", "volley": 7, **fields}]
+    real = game.view.observe
+    game.view.observe = lambda frame, obs, info: real(frame, obs, {**info, "heroFires": [{"weapon": "SwordWeapon"}]})
+    game.until(10.3)
+    assert len(game.view.shots) == 2
+    game.until(10.6)
+    assert len(game.view.shots) == left
+
+
+def test_gate_4_an_unknown_deflection_spares_later_launches(grid):
+    game = Game(launch(), launch(t=10.4, seq=2, volley=8))
+    game.reflects = [{"seq": 1, "t": 10.32, "name": "NeverSeen", "volley": 70}]
+    game.until(10.7)
+    assert [shot.volley for shot in game.view.shots] == [8]
+
+
+@pytest.mark.parametrize("t", [None, "<table>"])
+def test_gate_4_an_ending_without_a_time_still_counts(grid, t):
+    game = Game(launch(), launch(t=10.5, seq=2, owner=101))
+    game.until(10.3)
+    game.extra = {"deaths": [{**death(0), "t": t, "owner": None}]}
+    assert game.step() == []
+    game.extra = {}
+    game.until(10.8)
+    assert [shot.owner for shot in game.view.shots] == [101]  # fired after it arrived
 
 
 @pytest.mark.parametrize("weapon", [WITCH, SPREADER])
@@ -255,13 +306,21 @@ def test_gate_4_a_room_change_ends_it_for_good(grid, change):
     ("LightRangedWeaponElite", {}), ("FreezeShotSpread", {}), ("HydraDart", {}), ("RangedBurrowerWeapon", {}),
     ("SpreadShotMinibossRadial", {"projectile": SPREADER}), (WITCH, {"frenzy": True}), (WITCH, {"frenzy": None}),
     (SPREADER, {"frenzy": True}), (WITCH, {"projectile": "Other"}), (WITCH, {"volley": None}),
-    (WITCH, {"volley": "<table>"}), (WITCH, {"room": "A_Combat02"}),
+    (WITCH, {"volley": "<table>"}), (WITCH, {"room": "A_Combat02"}), (WITCH, {"weapon": ["LightRangedWeapon"]}),
+    (SPREADER, {"eliteAttrs": ["Blink"]}), (WITCH, {"eliteSpeed": 0.3}),
 ])
 def test_gate_5_only_the_checked_weapons(grid, weapon, fields):
-    assert not any(Game(launch(weapon=weapon, **fields)).until(12).values())
+    assert not any(Game({**launch(weapon=weapon), **fields}).until(12).values())
 
 
-@pytest.mark.parametrize("traits", [[{"name": "FreezeTimeDashTrait"}], [{"name": "SlowProjectileTrait"}], None])
+@pytest.mark.parametrize("attrs", [None, [], {}])
+def test_gate_5_an_elite_without_attributes_passes(grid, attrs):
+    assert Game(launch(weapon=SPREADER, elite=True, eliteAttrs=attrs)).until(10.5)[10.5]
+
+
+@pytest.mark.parametrize("traits", [[{"name": "FreezeTimeDashTrait"}], [{"name": "SlowProjectileTrait"}], None,
+                                    [{"name": "ZeusWeaponTrait", "god": "Zeus"}, {"name": "Any", "god": "Demeter"}],
+                                    [{"name": "DemeterRetaliateTrait"}], [{"name": "IceStrikeArrayTrait"}]])
 def test_gate_5_no_rows_while_a_boon_may_slow_the_shot(grid, traits):
     assert not any(Game(launch(), traits=traits).until(12).values())
 
@@ -283,6 +342,52 @@ def test_missed_events_drop_every_shot(grid, gap):
         game.t, game.frame = game.t + 0.05, game.frame + 1
         game.view.observe(game.frame, {"room": game.room, "hero": game.hero}, {})
     assert not any(game.until(12).values())
+
+
+def test_equal_places_are_sorted_by_age_not_launch(grid):
+    game = Game(launch(), launch(t=10.2, x=-500 + 114, seq=2, owner=101))  # one on top of the other
+    ages = [row["age"] for row in game.until(10.6)[10.6]]
+    assert ages == sorted(ages) and ages[0] < ages[1]
+
+
+def test_malformed_data_is_no_error(grid):
+    view = ShotView()
+    view.observe(1, None, None)
+    view.observe(2, {"room": None, "hero": None}, {"probe163": None})
+    odd = [[], {}, "<table>", None, float("nan"), True]
+    for frame, value in enumerate(odd, 3):
+        row = {"seq": value, "t": value, "name": value, "weapon": value, "projectile": value, "volley": value,
+               "owner": value, "fireIndex": value, "x": value, "y": value, "angle": value, "eliteAttrs": value}
+        info = {"heroFires": [{"weapon": value}, value], "probe163": {
+            "worldT": 10 + frame / 20, "lostDeath": value,
+            **{name: [row, value, launch(seq=value), launch(t=value)] for name in ("launches", "deaths", "reflects")}}}
+        view.observe(frame, {"room": {"name": value, "depth": 1}, "doors": None,
+                             "hero": {"x": 0, "y": 0, "traits": [{"name": value, "god": value}, value]}}, info)
+        assert view.rows() == []
+
+
+# The bridges must hand over every observation between two decisions
+
+def lines(frames):
+    return [{"k": "obs", "f": frame, "t": frame / 20, "d": {"obs": {}, "info": {}}} for frame in frames]
+
+
+def test_the_log_tail_keeps_every_observation(tmp_path):
+    path = tmp_path / "log.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in lines(range(3))))
+    bridge = LogTailBridge(path)
+    with path.open("a") as log:
+        log.writelines(json.dumps(row) + "\n" for row in lines(range(3, 30)))
+    assert bridge.latest_obs.frame == 29
+    # It starts by skipping what may be half a line.
+    assert [message.frame for message in bridge.recent_observations()] == list(range(1, 30))
+
+
+def test_the_game_bridge_keeps_every_observation():
+    bridge = GameBridge()
+    bridge.proc = SimpleNamespace(stdout=[PREFIX + json.dumps(row) + "\n" for row in lines(range(30))])
+    bridge._read()
+    assert [message.frame for message in bridge.recent_observations()] == list(range(30))
 
 
 # Through the env (gate 6)
@@ -421,6 +526,178 @@ def combat_step(move, length):
 def test_he_dashes_only_when_a_walk_is_too_late(unmapped):
     assert act(fight(), fight([bolt(-250, 0, 0)]))[0][1] != DASH
     assert act(fight(), fight([bolt(-100, 0, 0)]))[0][1] == DASH
+    # In time by itself, but not with the decision it takes to see the result.
+    assert act(fight(), fight([bolt(-175, 0, 0)]))[0][1] == DASH
+
+
+def test_a_dash_along_the_lane_is_no_escape(unmapped):
+    (move, button, _), _ = act(fight(), fight([bolt(175, 0, 180)]))
+    assert button == DASH and move != 5  # 5 is straight away from it
+
+
+THUG = {"id": 9, "name": "HeavyMeleeElite", "x": -169, "y": 32, "angle": 0, "hpFrac": 1, "los": True}
+CHARGE = {"windup": {"kind": "pose", "name": "EnemyWretchThugAttackCharge", "ago": 0.04}}
+
+
+@pytest.mark.parametrize("room", ["A_Combat08B", "B_Combat07"])
+@pytest.mark.parametrize("shot", [bolt(-150, 25, 180), bolt(150, 0, 0), bolt(-50, 0, 180), bolt(-250, 500, 0),
+                                  bolt(200, 400, 0), bolt(9000, 0, 0)])
+def test_a_shot_that_cannot_touch_him_leaves_a_melee_dodge_alone(unmapped, shot, room):
+    scene = {**fight(enemies=[{**THUG, **CHARGE}]), "room": {"name": room, "depth": 3, "combat": True}}
+    before = {**scene, "enemies": [THUG]}
+    plain, _ = act(before, scene)
+    action, policy = act(before, {**scene, "shots": [shot]})
+    assert plain[1] == DASH and action == plain
+    assert not policy._in_shot_lane
+
+
+def test_a_melee_dodge_does_not_land_in_a_lane(unmapped):
+    scene = fight(enemies=[{**THUG, **CHARGE}])
+    before = {**scene, "enemies": [THUG]}
+    (move, _, _), _ = act(before, scene)
+    x, y = combat_step(move, 300)
+    shot = bolt(25 * round((x - 200) / 25), 25 * round(y / 25), 0)  # flies through where he would land
+    action, policy = act(before, {**scene, "shots": [shot]})
+    assert not policy._in_shot_lane and policy._shot_zones
+    assert action[:2] != [move, DASH]
+    assert not policy._enters_shot((0, 0), *action[:2])
+
+
+def test_only_shots_that_matter_reach_the_dodge(unmapped, monkeypatch):
+    """A lane beside him that neither the action nor its replacement enters."""
+    received = []
+    real = HeuristicPolicy._evade_ranged
+
+    def evade(self, threats, *args, **kwargs):
+        received.append(len(threats))
+        return real(self, threats, *args, **kwargs)
+
+    monkeypatch.setattr(HeuristicPolicy, "_evade_ranged", evade)
+    beside = bolt(-100, 200, 0)
+    policy = act(fight(), fight([beside]))[1]
+    assert policy._shot_zones and not policy._in_shot_lane
+    assert received and not any(received)
+    act(fight(), fight([bolt(-200, 0, 0)]))
+    assert received[-1] == 1
+
+
+def test_a_replacement_that_enters_a_lane_is_planned_again(unmapped, monkeypatch):
+    """The first plan does not know the shot: its result is checked as well."""
+    received = []
+
+    def evade(self, threats, *args, **kwargs):
+        received.append(len(threats))
+        return (3, IDLE, 0) if len(threats) == 1 else (7, IDLE, 0)  # up, into the lane, or down
+
+    monkeypatch.setattr(HeuristicPolicy, "_evade_ranged", evade)
+    monkeypatch.setattr(HeuristicPolicy, "_stadium_threats", lambda *_: (
+        [_RangedZone((0, 5000), 10)], False, None))
+    action, policy = act(fight([bolt(-100, -130, 0)]))
+    assert not policy._in_shot_lane and policy._enters_shot((0, 0), 3)
+    assert received[:2] == [1, 2] and action[0] == 7
+
+
+def test_only_lanes_in_reach_are_kept_and_a_passed_bolt_is_none(unmapped):
+    policy = act(fight())[1]
+
+    def zones(shot):
+        return policy._shot_threats({"shots": [shot]}, (0, 0))[:2]
+
+    assert zones(bolt(-100, 200, 0))[0] and not zones(bolt(-100, 200, 0))[1]
+    assert zones(bolt(-100, 700, 0)) == ([], False)
+    assert zones(bolt(-25, 0, 180))[1]  # the rounding may hide that it still touches him
+    assert not zones(bolt(-50, 0, 180))[1]
+
+
+def test_the_way_out_of_a_pool_does_not_cross_a_lane(unmapped):
+    def leave(shots):
+        policy = HeuristicPolicy(infer_stalls=False)
+        scene = {**fight(), "room": {"name": "B_Combat07", "depth": 3, "combat": True},
+                 "magmaLandings": [{"x": 0, "y": 60, "age": 0}]}
+        policy.act(scene)
+        policy._magma_crossing = 7
+        return [int(value) for value in policy.act({**scene, "shots": shots})], policy
+
+    (move, button, _), policy = leave([])
+    assert move and policy._leaving_lava
+    # Lanes on every side of him, none over him: he waits for them to pass.
+    shots = [bolt(-150, -100, 0), bolt(-150, 100, 0), bolt(-125, 150, 90), bolt(125, 150, 90)]
+    (move, button, _), policy = leave(shots)
+    assert policy._shot_zones and not policy._in_shot_lane
+    assert (move, button) == (0, IDLE)
+
+
+def half_width(angle):
+    """The hero's 48 by 24 octagon across a shot, from PlayerUnits.sjson."""
+    nx, ny = abs(math.sin(angle)), abs(math.cos(angle))
+    return max(16 * nx + 24 * ny, 48 * nx + 8 * ny)
+
+
+def rounded(x, y, degrees):
+    return bolt(25 * round(x / 25), 25 * round(y / 25), 10 * round(degrees / 10) % 360)
+
+
+def test_the_lane_covers_every_shot_about_to_hit(unmapped):
+    """Whatever the rounding hides, for hits within the look-ahead."""
+    rng = random.Random(168)
+    policy = act(fight())[1]
+    for _ in range(3000):
+        degrees, along = rng.uniform(0, 360), rng.uniform(75, 285)
+        angle = math.radians(degrees)
+        across = rng.uniform(-1, 1) * (24 + half_width(angle))
+        x = -along * math.cos(angle) + across * math.sin(angle)
+        y = along * math.sin(angle) + across * math.cos(angle)
+        _, inside, _ = policy._shot_threats({"shots": [rounded(x, y, degrees)]}, (0, 0))
+        assert inside, (degrees, along, across)
+
+
+def test_the_lane_reaches_half_a_second_ahead(unmapped):
+    policy = act(fight())[1]
+    assert policy._shot_threats({"shots": [bolt(-325, 0, 0)]}, (0, 0))[1]
+    assert not policy._shot_threats({"shots": [bolt(-375, 0, 0)]}, (0, 0))[1]
+
+
+@pytest.mark.parametrize("speed", [450, 570])
+def test_he_is_not_hit_closed_loop(unmapped, speed):
+    """A bolt aimed at him from every side, steep ones included, against a hero
+    who moves as he decides. A plain model of play, not evidence about it."""
+    for degrees in range(0, 360, 15):
+        for miss in (-30, 0, 30):
+            angle = math.radians(degrees + 3)
+            dx, dy = math.cos(angle), -math.sin(angle)
+            shot = [-500 * dx - miss * dy, -500 * dy + miss * dx]
+            hero, policy = [0.0, 0.0], HeuristicPolicy(infer_stalls=False)
+            safe, velocity = 0, (0, 0)
+            for tick in range(100):  # 60 a second, a decision every 6
+                if tick % 6 == 0:
+                    scene = fight([rounded(*shot, degrees + 3)] if tick >= 6 else None)
+                    scene["hero"].update(x=hero[0], y=hero[1])
+                    scene["enemies"][0].update(x=hero[0] + 1500, y=hero[1])
+                    move, button, _ = (int(value) for value in policy.act(scene))
+                    if safe <= 0:
+                        velocity = combat_step(move, 9) if move else (0, 0)
+                        if button == DASH and move:
+                            safe, velocity = 15, combat_step(move, 20)
+                hero = [hero[0] + velocity[0], hero[1] + velocity[1]]
+                safe -= 1
+                shot = [shot[0] + dx * speed / 60, shot[1] + dy * speed / 60]
+                gap = hero[0] - shot[0], hero[1] - shot[1]
+                along, across = gap[0] * dx + gap[1] * dy, abs(gap[0] * dy - gap[1] * dx)
+                hit = abs(along) < 24 and across < 24 + half_width(angle)
+                assert not hit or safe > 0, (degrees, miss, tick, hero)
+
+
+def test_a_shot_on_its_way_pauses_the_stuck_clock(unmapped):
+    policy = act(fight(), fight([bolt(-200, 0, 0)]))[1]
+    assert policy._drawn_stuck_threat(fight(), (0, 0))
+    assert not act(fight(), fight())[1]._drawn_stuck_threat(fight(), (0, 0))
+
+
+@pytest.mark.parametrize("shots", [["x"], [None, 3], [{"kind": "bolt", "x": -200, "y": 0}], {"a": 1}, 5,
+                                   [bolt(-200, 0, None)], [bolt(-200, 0, "0")], [bolt(-200, 0, float("nan"))],
+                                   [bolt("a", 0, 0)], [{**bolt(-200, 0, 0), "kind": []}]])
+def test_malformed_rows_are_ignored(unmapped, shots):
+    assert act(fight(), fight(shots))[0] == act(fight(), fight())[0]
 
 
 @pytest.mark.parametrize("shots", [None, [], [bolt(-600, 0, 0)], [bolt(-200, 0, 180)], [bolt(0, 700, 0)],
