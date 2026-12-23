@@ -182,3 +182,41 @@ def test_a_launch_out_of_view_is_not_used():
     for index in range(6):
         fight.step(NEAR, fired=round(0.13 + 0.1 * index, 2))
     assert fight.ring is None
+
+
+def test_a_launch_just_after_she_moved_or_turned_is_no_ring():
+    """Contact with her body counts as a launch (live097)."""
+    for earlier in ((BOSS[0] + 50, BOSS[1], 90.0), (BOSS[0], BOSS[1], 120.0)):
+        fight = Fight()
+        fight.step(NEAR, boss=earlier)
+        for _ in range(3):
+            fight.step(NEAR)
+        _ticks(fight, 0.03, 5)
+        assert fight.ring is None
+
+
+def test_a_guessed_ring_is_dropped_when_she_turns():
+    fight = Fight()
+    fight.step(NEAR)
+    _ticks(fight, 0.03, 3)
+    assert fight.ring is not None
+    fight.step(NEAR, fired=0.33, boss=(BOSS[0], BOSS[1], 110.0))
+    assert fight.ring is None
+
+
+@pytest.mark.parametrize("pose", [CHARGE, "TisiphoneWhipLassoCharge"])
+def test_the_next_pose_drops_the_ring_even_after_a_blocked_lunge(pose):
+    fight, _ = _lost_in_the_charge()
+    assert fight.ring is not None
+    blocked = (BOSS[0] + 90, BOSS[1], 90.0)
+    fight.step(NEAR, 0.05, boss=blocked, pose=pose)
+    assert fight.ring is None
+
+
+def test_a_charge_only_the_whip_has_opens_no_ring_when_she_leaves_the_view():
+    fight = Fight()
+    for age in (0.15, 0.25, 0.35, 0.45, 0.55, 0.63):
+        fight.step(NEAR, age)
+    fight.step(FAR)
+    assert fight.ring is None
+    assert fight.policy._tisiphone_whip_until > fight.now
