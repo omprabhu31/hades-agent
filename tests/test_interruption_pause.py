@@ -554,12 +554,16 @@ def test_a_hud_hidden_for_good_does_not_hold_the_hero_in_the_bedroom(rig, monkey
             return SimpleNamespace(frame=int(run_agent.time.time() * 20), data={}, t=run_agent.time.time())
 
         def policy_obs(self):
+            # A pause menu after the third step: the count has to start again.
+            paused = len(wakes) == 3 and len(pauses) < 5
+            if paused:
+                pauses.append(1)
             return {"room": {"name": "DeathAreaBedroom", "house": True, "combat": False}, "hero": {"dead": True},
                     "house": {"map": "DeathAreaBedroom", "exits": [
                         {"kind": "room", "to": "RoomPreRun", "x": 5977.6, "y": 4123.9}]},
-                    "screens": [], "screen": "InGameUI", "hud": False}
+                    "screens": [], "screen": "PauseScreen" if paused else "InGameUI", "hud": False}
 
-    wakes, walks, presses = [], [], []
+    wakes, walks, presses, logged, pauses = [], [], [], [], []
     backend = rig.backend
     backend.retarget = lambda wid: None
     monkeypatch.setattr(run_agent, "Controller", lambda backend: rig.controller)
@@ -569,7 +573,8 @@ def test_a_hud_hidden_for_good_does_not_hold_the_hero_in_the_bedroom(rig, monkey
     monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_agent, "HadesCombatEnv", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_agent, "spend_darkness", lambda *args: [])
-    monkeypatch.setattr(run_agent, "_house_log", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_agent, "_house_log",
+                        lambda *args, **kwargs: logged.append(kwargs["hud"]) if "hud" in kwargs else None)
     monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
         new_visit=lambda: None, pause_shop_budget=lambda _: None, wake_hud=wakes.append,
         hero_xy=lambda: (6033.0, 5010.0), interact=lambda: presses.append(1),
@@ -579,7 +584,8 @@ def test_a_hud_hidden_for_good_does_not_hold_the_hero_in_the_bedroom(rig, monkey
     vars(rig.args).update(max_minutes=2, max_episodes=0, rooms=1, runs=1, seed=0)
 
     assert run_agent._loop(rig.args, Bridge(), rec, None, None, None) == 0
-    assert wakes == ["down", "up", "down", "up"]
+    assert wakes == ["down", "up", "down"] + ["down", "up", "down", "up", "down", "up", "down"]
+    assert logged == ["stays hidden"]
     assert walks[-1] == (5977.6, 4123.9) and presses
 
 
