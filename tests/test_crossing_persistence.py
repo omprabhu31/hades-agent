@@ -29,12 +29,14 @@ def bank(monkeypatch):
     return grid
 
 
-def step(approach, position, *, enemy=None, infer_stalls=False):
+def step(approach, position, *, enemy=None, infer_stalls=False, replan=False, room="B_Test"):
     """One decision whose movement the game then applied."""
     enemy = enemy or spread_shot(1, 425)
     obs = island_observation(position[0], [enemy], cast_ammo=0)
     obs["hero"]["y"] = position[1]
-    action = approach.move(obs, position, enemy, 240, False, infer_stalls=infer_stalls, island=True)
+    obs["room"]["name"] = room
+    action = approach.move(obs, position, enemy, 240, False, infer_stalls=infer_stalls, island=True,
+                           replan=replan)
     if isinstance(action, int):
         approach.record_move(position, action)
     return action
@@ -146,6 +148,211 @@ def test_a_paused_crossing_yields_to_a_blast_on_its_landing(bank, monkeypatch):
     action = step(approach, (-100, 12.5))
     assert not (isinstance(action, tuple) and action[1] == DASH)
     assert CROSSING not in approach._legs
+
+
+def adopted(bank, position=(-300, 12.5), legs=(CROSSING,)):
+    approach = navigation.CombatApproach()
+    bank.route = list(legs)
+    step(approach, position)
+    assert approach._legs == tuple(legs) or approach._legs == list(legs)
+    return approach
+
+
+WALLED = planner.Leg((-600, 300))  # inside the wall below the island
+
+
+def test_a_waypoint_out_of_reach_gives_way_to_a_later_one(bank):
+    approach = adopted(bank)
+    approach._legs = (WALLED, CROSSING)
+    assert step(approach, (-300, 12.5))
+    assert approach._legs == (CROSSING,)
+    assert len(bank.searches) == 1 and not approach._island_failures
+
+
+@pytest.mark.parametrize("before, failed", [((-300, 12.5), True),  # one ordinary step
+                                            ((-450, 12.5), False),  # carried on, over 105 units
+                                            ((-280, 12.5), False)])  # carried back
+def test_only_a_throw_excuses_a_route_that_is_out_of_reach(bank, before, failed):
+    approach = adopted(bank)
+    approach._legs = (WALLED,)
+    approach.record_move(before, 1)
+    step(approach, (-300, 12.5))
+    assert (KEY in approach._island_failures) == failed
+    assert len(bank.searches) == (1 if failed else 2)
+
+
+def test_a_sideways_throw_is_no_stall_and_a_forward_one_ends_the_count(bank):
+    approach = adopted(bank, (-300, -40))
+    approach._stalls = 1
+    approach.record_move((-300, -150), 1)
+    step(approach, (-300, -40), infer_stalls=True)
+    assert approach._stalls == 1 and not approach._island_failures
+    approach.record_move((-450, -40), 1)
+    step(approach, (-300, -40), infer_stalls=True)
+    assert approach._stalls == 0
+
+
+def test_a_backward_step_is_still_a_stall_without_lava(bank):
+    approach = adopted(bank)
+    bank.lava_ids = set()
+    approach.record_move((-270, 12.5), 1)
+    step(approach, (-300, 12.5), infer_stalls=True)
+    assert approach._stalls == 1
+
+
+def test_a_replan_takes_a_new_route(bank, monkeypatch):
+    for blast in (False, True):
+        approach = adopted(bank)
+        approach.pause()
+        with monkeypatch.context() as patch:
+            if blast:
+                patch.setattr(planner, "combat_zones", lambda obs: (((-300, 12.5, 40),), ((-300, 12.5, 40),)))
+            searched = len(bank.searches)
+            step(approach, (-300, 12.5), replan=True)
+        assert approach._paused_route is None
+        assert len(bank.searches) == searched + (not blast)
+        assert not approach._island_failures
+
+
+def test_a_paused_crossing_waits_until_the_hero_has_left_a_blast(bank, monkeypatch):
+    approach = adopted(bank)
+    approach.pause()
+    with monkeypatch.context() as patch:
+        patch.setattr(planner, "combat_zones", lambda obs: (((-300, 12.5, 40),), ((-300, 12.5, 40),)))
+        step(approach, (-300, 12.5))
+        assert not approach._legs and approach._paused_route is not None
+    step(approach, (-300, 12.5))
+    assert CROSSING in approach._legs and len(bank.searches) == 1
+
+
+@pytest.mark.parametrize("change", [{"enemy": spread_shot(2, 425)}, {"room": "B_Other"}])
+def test_a_paused_crossing_is_not_resumed_elsewhere(bank, monkeypatch, change):
+    approach = adopted(bank)
+    approach.pause()
+    step(approach, (-300, 12.5), **change)
+    assert len(bank.searches) == 2 and approach._paused_route is None
+    # In a blast too, where no route could be resumed or searched for.
+    approach.pause()
+    monkeypatch.setattr(planner, "combat_zones", lambda obs: (((-300, 12.5, 40),), ((-300, 12.5, 40),)))
+    step(approach, (-300, 12.5), enemy=spread_shot(3, 425))
+    assert approach._paused_route is None
+
+
+def test_a_resumed_crossing_out_of_reach_is_searched_for_again_not_failed(bank):
+    approach = adopted(bank)
+    approach.pause()
+    approach._paused_route = approach._paused_route[0], (planner.Leg((400, 12.5), (320, 12.5)),)
+    step(approach, (-300, 12.5))
+    assert len(bank.searches) == 2 and not approach._island_failures
+
+
+def test_the_enemy_of_a_paused_crossing_stays_the_target(bank):
+    approach = adopted(bank)
+    approach.pause()
+    assert approach.following(spread_shot(1, 425))
+    assert not approach.following(spread_shot(2, 425))
+
+
+def test_a_pause_does_not_last_for_ever(bank):
+    approach = adopted(bank)
+    for paused in range(navigation.MAX_ROUTE_PAUSE_DECISIONS + 1):
+        approach.pause()
+        assert approach._paused_route is not None
+        approach.new_decision()
+    assert approach._paused_route is None
+
+
+def test_resuming_on_the_way_costs_a_slice_and_ends_with_the_allowance(bank):
+    approach = adopted(bank)
+    for _ in range(navigation.MAX_ISLAND_SEARCH_SLICES):
+        approach.pause()
+        step(approach, (-300, 12.5))
+        assert CROSSING in approach._legs
+    assert approach._island_search_slices == navigation.MAX_ISLAND_SEARCH_SLICES + 1
+    approach.pause()
+    step(approach, (-300, 12.5))
+    assert approach.no_route and not approach._legs
+    assert len(bank.searches) == 1
+
+
+def test_a_crossing_broken_up_by_dodges_on_the_way_is_given_up(bank, monkeypatch):
+    """The hero gains 210 units, is dodged back, and never gets near the takeoff."""
+    policy = HeuristicPolicy(infer_stalls=False)
+    approach = policy._combat_approach
+    xs = [-600, -530, -460, -390]
+    turn = iter(range(10**6))
+    given_up = []
+
+    def choose(raw_obs, hero, hud, position):
+        i = next(turn) % len(xs)
+        policy._following_approach = i < len(xs) - 1
+        policy.reflex_movement = not policy._following_approach
+        if policy.reflex_movement:
+            return 5, 0, 0
+        replan = policy._island_idle_decisions >= navigation.ISLAND_STALL_DECISIONS
+        move = approach.move(raw_obs, position, raw_obs["enemies"][0], 240, False, infer_stalls=False,
+                             island=True, replan=replan)
+        given_up.append(approach.no_route)
+        if move:
+            approach.record_move(position, move)
+        return move or 0, 0, 0
+
+    monkeypatch.setattr(policy, "_choose", choose)
+    for i in range(400):
+        policy.act({**island_observation(xs[i % len(xs)], [spread_shot(1, 425)], cast_ammo=0),
+                    "elapsed_frames": 5})
+    assert any(given_up)
+
+
+def test_at_the_bank_the_attempts_bound_a_resumed_crossing(bank, monkeypatch):
+    no_launch(monkeypatch)
+    approach = adopted(bank, (-100, 12.5))
+    slices = approach._island_search_slices
+    for _ in range(navigation.MAX_BANK_APPROACH_DECISIONS - 1):
+        approach.new_decision()
+        approach.pause()
+        step(approach, (-100, 12.5))
+    assert approach._bank_attempts == {KEY: navigation.MAX_BANK_APPROACH_DECISIONS}
+    assert approach._island_search_slices == slices
+    approach.new_decision()
+    approach.pause()
+    step(approach, (-100, 12.5))
+    assert approach.no_route and KEY in approach._island_failures
+
+
+def test_a_resumed_crossing_that_fails_its_checks_keeps_its_attempts(bank, monkeypatch):
+    no_launch(monkeypatch)
+    blast = (CROSSING.point[0], CROSSING.point[1], 60)
+    for resumed in (True, False):
+        approach = adopted(bank, (-100, 12.5))
+        approach._bank_attempts[KEY] = 20
+        if resumed:
+            approach.new_decision()
+            approach.pause()
+        with monkeypatch.context() as patch:
+            patch.setattr(planner, "combat_zones", lambda obs: ((blast,), ()))
+            patch.setattr(bank, "combat_search", lambda *args, **kwargs: iter([planner.SEARCH_PENDING]))
+            step(approach, (-100, 12.5))
+        assert approach._bank_attempts.get(KEY, 0) == (20 if resumed else 0)
+
+
+def test_an_interrupt_leaves_nothing_for_a_pause_to_take_back(bank, monkeypatch):
+    no_launch(monkeypatch)
+    approach = adopted(bank, (-100, 12.5))
+    assert approach._bank_attempts == {KEY: 1}
+    approach.interrupt()
+    approach.pause()
+    assert approach._bank_attempts == {KEY: 1}
+
+
+def test_rejoin_needs_a_clear_way_to_a_lava_walk():
+    grid = island_grid()
+    legs = (planner.Leg((312.5, 12.5), (12.5, 12.5), lava_walk=True),)
+    blast = ((-60, 12.5, 40),)
+    rejoin = navigation.CombatApproach._rejoin
+    assert rejoin(grid, (-150, 12.5), legs, (), 210) == legs
+    assert rejoin(grid, (-150, 12.5), legs, blast, 210) == ()
+    assert rejoin(grid, (-150, 12.5), (CROSSING,), blast, 210) == (CROSSING,)
 
 
 def test_rejoin_takes_the_furthest_waypoint_in_reach_and_never_passes_the_crossing():

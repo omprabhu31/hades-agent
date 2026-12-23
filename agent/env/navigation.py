@@ -414,6 +414,9 @@ ISLAND_STALL_DECISIONS = 48
 NARROW_BANK_GUARD = 30.0
 NARROW_BANK_IDLE_DECISIONS = 240
 MAX_BANK_APPROACH_DECISIONS = 24
+# A dodge pauses an adopted crossing for this many decisions at most. The
+# longest pause that led back to its route in the recordings was 19 (172).
+MAX_ROUTE_PAUSE_DECISIONS = 24
 # Lining up a dash can need a pose closer to the lava than the full tap guard
 # allows. After repeated misses, three observed short taps allow the narrow check.
 NARROW_BANK_ATTEMPTS = 6
@@ -490,6 +493,7 @@ class CombatApproach:
         self._route_key = None
         self._legs = ()
         self._paused_route = None  # (route key, legs) while a reflex has the decision
+        self._paused_decisions = 0
         self._retry = 0
         self._last_move = None
         self._last_short = False
@@ -569,6 +573,8 @@ class CombatApproach:
         self._route_key = None
         self._legs = ()
         self._paused_route = None
+        self._paused_decisions = 0
+        self._counted_attempt = None
         self._retry = self._stalls = 0
         self._last_move = None
         self._paused_stride = None
@@ -577,6 +583,10 @@ class CombatApproach:
     def new_decision(self) -> None:
         """An attempt counted before now was sent: pause() must not take it back."""
         self._counted_attempt = None
+        if self._paused_route is not None:
+            self._paused_decisions += 1
+            if self._paused_decisions > MAX_ROUTE_PAUSE_DECISIONS:
+                self._paused_route = None
 
     def pause(self) -> None:
         """Give this decision to a reflex without giving up an adopted crossing.
@@ -584,18 +594,19 @@ class CombatApproach:
         A dodge says nothing about the route. Searching for the same crossing
         again after each one spent the target's whole search allowance in
         live096's B_Combat06 (handoff 172). move() takes the route up again
-        only if it still passes the checks for a route under way. A takeoff
-        step the reflex replaced was never tried, so it is not an attempt.
-        Steps that were sent, failures and idle decisions all still count.
+        only if it still passes the checks for a route under way, and away
+        from the bank charges one search slice for it, so dodges cannot keep a
+        crossing that is never reached alive. A takeoff step the reflex replaced was never tried, so
+        it is not an attempt. Steps that were sent, failures and idle decisions
+        all still count.
         """
         if self._counted_attempt in self._bank_attempts:
             self._bank_attempts[self._counted_attempt] -= 1
-        self._counted_attempt = None
-        paused = self._paused_route
+        paused, decisions = self._paused_route, self._paused_decisions
         if self._route_key is not None and any(leg.takeoff is not None for leg in self._legs):
-            paused = self._route_key, self._legs
+            paused, decisions = (self._route_key, self._legs), 0
         self.interrupt()
-        self._paused_route = paused
+        self._paused_route, self._paused_decisions = paused, decisions
 
     @staticmethod
     def _rejoin(grid, start, legs, zones, launch_radius):
@@ -717,14 +728,26 @@ class CombatApproach:
                     or cast_ok(planner.transform(point, mirror)))
 
         route_key = route_context, enemy_key, goal, zones, strike_range
-        if self._paused_route is not None and not inside_zone:
+        resumed = False
+        if self._paused_route is not None:
             (old_context, old_enemy, *_), legs = paused = self._paused_route
-            self._paused_route = None
             # A long stretch without progress asks for a new search instead.
-            if island and not replan and (old_context, old_enemy) == (route_context, enemy_key):
+            if not island or replan or (old_context, old_enemy) != (route_context, enemy_key):
+                self._paused_route = None
+            elif not inside_zone:
+                self._paused_route = None
                 legs = self._rejoin(grid, start, legs, zones, 2 * COMBAT_GUARD_STEP)
-                if legs:
+                # At the bank every step sent counts as a takeoff attempt, which
+                # bounds the route. On the way there nothing else would, so
+                # taking it up again costs a search slice, as it did before.
+                at_bank = (legs and legs[0].takeoff is not None and not legs[0].lava_walk
+                           and math.dist(start, legs[0].takeoff) <= 2 * COMBAT_GUARD_STEP)
+                if legs and (at_bank or not self.island_search_capped(enemy_key)):
+                    if not at_bank:
+                        self._island_hold_counts[enemy_key] = self._island_hold_counts.get(enemy_key, 0) + 1
+                        self._island_search_slices += 1
                     self._route_key, self._legs = paused[0], legs
+                    resumed = True
         if self._legs and (route_key != self._route_key or cast_ok is not None):
             endpoint = self._legs[-1].point
             points = [start, *(leg.point for leg in self._legs)]
@@ -758,7 +781,8 @@ class CombatApproach:
                         for i, (a, b) in enumerate(zip(points, points[1:]))))):
                 # Changed conditions invalidate the plan without showing a stall.
                 self.interrupt()
-                self._bank_attempts.pop(enemy_key, None)
+                if not resumed:  # a dodge must not wipe the attempts already sent
+                    self._bank_attempts.pop(enemy_key, None)
         self._route_key = route_key
         if (not self._legs and not inside_zone and grid.walk_clear(start, goal)
                 and grid.zones_clear(start, goal, zones, escape=True, tight=True)):
@@ -809,14 +833,16 @@ class CombatApproach:
             return None
         paused_stride, self._paused_stride = self._paused_stride, None
         stride = paused_stride or COMBAT_WALK_STEP
-        # A wall stops or turns a walk. Only a hit carries the hero back, or
-        # further than any guarded step, and that shows nothing about the route.
-        thrown = self._last_move is not None and (
+        # In lava rooms dodges, slides and hits often carry the hero back against
+        # the step, or further than any guarded step. A wall does neither, so
+        # such a step does not show that the route is blocked (172).
+        thrown = self._last_move is not None and bool(grid.lava_ids) and (
             _progress(self._last_move[0], position, self._last_move[1]) <= -STALL_UNITS
             or math.dist(self._last_move[0], position) > COMBAT_GUARD_STEP)
-        if infer_stalls and self._last_move and paused_stride is None and not thrown:
+        stalled = self._last_move is not None and _progress(
+            self._last_move[0], position, self._last_move[1]) < STALL_UNITS
+        if infer_stalls and self._last_move and paused_stride is None and not (thrown and stalled):
             previous, sector = self._last_move
-            stalled = _progress(previous, position, sector) < STALL_UNITS
             self._stalls = self._stalls + 1 if stalled else 0
             if not stalled:
                 stride = min(COMBAT_GUARD_STEP, math.dist(previous, position))
@@ -868,7 +894,7 @@ class CombatApproach:
                     # the crossing may not be. Legs only ever drop out here.
                     self._legs = (self._rejoin(grid, start, self._legs, zones, launch_radius)
                                   if island and queued_crossing is not None else ())
-                    # After a hit, search from here within the same allowance.
+                    # After a throw, search from here within the same allowance.
                     if island and not self._legs and not thrown:
                         return self._fallback()
         if not self._legs and not inside_zone:
