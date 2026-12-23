@@ -1,6 +1,6 @@
 # Status
 
-**2026-12-23 (09:11 UTC): live102 RUNNING (seed 108, 95 min from 09:10, commit 9b4ba61: live101's code plus 182).** To stop it: `runtime/live_stop.sh live102`. live101 was the best session so far (3 of 3 Hydras, depth 36), clean quit, Profile1 unchanged; see LOG. 183, analysis of the Hydra's damage (805 HP in three fights), in progress. No session after live102; game closed by 11:00 UTC.
+**2026-12-23 (09:11 UTC): live102 RUNNING (seed 108, 95 min from 09:10, commit 9b4ba61: live101's code plus 182).** To stop it: `runtime/live_stop.sh live102`. live101 was the best session so far (3 of 3 Hydras, depth 36), clean quit, Profile1 unchanged; see LOG. 183, analysis of the Hydra's damage, done; 184 (its side heads and drawn roar pose) in progress, not for live102. No session after live102; game closed by 11:00 UTC.
 
 **2026-12-23 (07:30 UTC): live101, now ended (seed 107, 100 min from 07:26, commit 2bf84ce: the first with 178, 179 and 180).** To stop it: `runtime/live_stop.sh live101`. live100 ended at 07:24 in B_Story01 (Eurydice), clean quit, Profile1 unchanged; see LOG. 182 (walk round the corner below her wall) is merged, first live in live102 (seed 108) at about 09:15. Game closed by 11:00 UTC.
 
