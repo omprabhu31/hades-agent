@@ -321,7 +321,7 @@ _CORE_SLOTS = {
     for suffix, slot in (("Weapon", "Melee"), ("Rush", "Rush"), ("Secondary", "Secondary"),
                          ("Ranged", "Ranged"), ("Shout", "Shout"))
 }
-_ATTACK_GODS = {god + "Upgrade" for god in ("Aphrodite", "Artemis", "Athena", "Demeter", "Dionysus", "Zeus")}
+_ATTACK_GODS = {god + "Upgrade" for god in _OLYMPIANS}
 _HERMES_MOBILITY = {"BonusDashTrait", "DodgeChanceTrait", "HermesWeaponTrait"}
 
 _DIVINE_DASH = "AthenaRushTrait"
@@ -357,6 +357,9 @@ _BOON_BANDS = {
     "AthenaWeaponTrait": 75,
     "ArtemisWeaponTrait": 75,
     "DemeterWeaponTrait": 75,
+    # Level with the three above: without Poms he measured 54 and 57 damage a
+    # swing, against 55 for Artemis and 51 for Athena (review of 178).
+    "AresWeaponTrait": 75,
     "UnstoredAmmoDamageTrait": 72,
     **dict.fromkeys(_HERMES_MOBILITY, 65),
     "TrapDamageTrait": 60,
@@ -408,6 +411,17 @@ _HAMMER_BANDS = {
     "SwordGoldDamageTrait": 40,           # Hoarding Slash, a passive fallback
 }
 _POM_SLOT_BANDS = {"Melee": 80, "Secondary": 42, "Ranged": 34, "Rush": 30}
+# Below every cast boon and Pom, and below cards the tables do not name (25).
+_UNUSED_SLOT_BAND = 20
+# Passives that only charge or follow the Call, which no action presses.
+_CALL_PASSIVES = {
+    "DefensiveSuperGenerationTrait", "SuperGenerationTrait", "PreloadSuperGenerationTrait",
+    "CriticalSuperGenerationTrait", "OnWrathDamageBuffTrait",
+}
+# Any attack boon is ranked above these while the attack has none. For
+# Poseidon that is a bet: his attack boon has not been measured.
+_BEST_DASH_BAND = max(band for name, band in _BOON_BANDS.items()
+                      if _CORE_SLOTS.get(name) == "Rush" and name != _DIVINE_DASH)
 
 
 def _tray_by_name(tray) -> dict:
@@ -423,10 +437,6 @@ def _duo_enabled(name: str, traits: dict) -> bool:
 
 
 def _trait_band(name: str, traits: dict, hero: dict, biome: str | None) -> int:
-    if name == "AresWeaponTrait":
-        if not _ATHENA_CORE.isdisjoint(traits):
-            return 78
-        return 60 if "AresLoadCurseTrait" in traits else 40  # Dire Misfortune
     if name in _DUO_BANDS:
         return _DUO_BANDS[name] if _duo_enabled(name, traits) else 25
     if name in _REVIVE_BOONS:
@@ -441,7 +451,18 @@ def _trait_band(name: str, traits: dict, hero: dict, biome: str | None) -> int:
     return _BOON_BANDS.get(name, 25)
 
 
-def _boon_band(card: dict, subject: str | None, traits: dict, hero: dict, biome: str | None) -> int | None:
+def _unused(name: str, traits: dict, use_special: bool) -> bool:
+    """Whether this boon needs a button that the policy never presses.
+
+    The special follows the run's `use_special` setting. The Call has no
+    action at all (agent/env/actions.py), whatever that setting says.
+    """
+    slot = _slot(name, traits)
+    return slot == "Shout" or name in _CALL_PASSIVES or slot == "Secondary" and not use_special
+
+
+def _boon_band(card: dict, subject: str | None, traits: dict, hero: dict, biome: str | None,
+               use_special: bool = False, attack_empty: bool = False) -> int | None:
     name = card.get("name")
     if subject == "WeaponUpgrade":
         # Leave Cursed Slash and hold-dependent hammers on the menu.
@@ -449,7 +470,8 @@ def _boon_band(card: dict, subject: str | None, traits: dict, hero: dict, biome:
     if subject == "StackUpgrade":
         if name == _DIVINE_DASH:
             return None
-        return _POM_SLOT_BANDS.get(_slot(name, traits), 25)
+        return (_UNUSED_SLOT_BAND if _unused(name, traits, use_special)
+                else _POM_SLOT_BANDS.get(_slot(name, traits), 25))
     if subject == "TrialUpgrade":
         if name in _CHAOS_CURSES:
             return None
@@ -463,14 +485,20 @@ def _boon_band(card: dict, subject: str | None, traits: dict, hero: dict, biome:
         return None
     after = {trait: row for trait, row in traits.items() if trait != old}
     band = _trait_band(name, after, hero, biome)
+    slot = _slot(name, traits)
+    if _unused(name, traits, use_special):
+        band = min(band, _UNUSED_SLOT_BAND)
+    elif slot == "Melee" and attack_empty:
+        band = max(band, _BEST_DASH_BAND + 1)
     if exchange:
         after[name] = card
         if any(duo in traits and _duo_enabled(duo, traits) and not _duo_enabled(duo, after)
                for duo in _DUO_REQUIREMENTS):
             return None
         old_band = _trait_band(old, traits, hero, biome)
+        if _unused(old, traits, use_special):
+            old_band = min(old_band, _UNUSED_SLOT_BAND)
         return band - old_band - 2 * RARITY_RANK.get(exchange.get("rarity"), 0) - 12
-    slot = _slot(name, traits)
     if slot and any(_slot(owned, traits) == slot for owned in traits):
         # Old observations omit replacements. Score an occupied-slot card
         # conservatively without guessing which boon the card would remove.
@@ -481,12 +509,17 @@ def _boon_band(card: dict, subject: str | None, traits: dict, hero: dict, biome:
 
 
 def boon_decision(menu: dict | None, tray=None, *, hero: dict | None = None,
-                  biome: str | None = None) -> tuple[dict | None, int | None, dict | None]:
+                  biome: str | None = None,
+                  use_special: bool = False) -> tuple[dict | None, int | None, dict | None]:
     """Return the chosen card, its band and the same menu's rarity-first pick."""
     menu = menu or {}
     subject = menu.get("subject")
     options = [card for card in menu.get("options") or () if not card.get("locked")]
     traits = _tray_by_name(tray)
+    # A hidden tray (None) does not show that the slot is empty, and an
+    # exchange on the menu shows an owned boon that the tray may lack.
+    owned = [*traits, *((card.get("replaces") or {}).get("name") for card in options)]
+    attack_empty = tray is not None and all(_slot(name, traits) != "Melee" for name in owned)
 
     def rarity_key(card):
         return RARITY_RANK.get(card.get("rarity"), 0), -card.get("index", 0)
@@ -497,7 +530,8 @@ def boon_decision(menu: dict | None, tray=None, *, hero: dict | None = None,
         return band, 0 if subject == "StackUpgrade" else rarity, order
 
     baseline = max(options, key=rarity_key, default=None)
-    ranked = [(_boon_band(card, subject, traits, hero or {}, biome), card) for card in options]
+    ranked = [(_boon_band(card, subject, traits, hero or {}, biome, use_special, attack_empty), card)
+              for card in options]
     best = max((candidate for candidate in ranked if candidate[0] is not None),
                key=rank_key, default=None)
     if best is None:
@@ -553,6 +587,6 @@ def forced_choice(menu: dict | None, tray=None) -> dict | None:
 
 
 def choose_boon_option(menu: dict | None, tray=None, *, hero: dict | None = None,
-                       biome: str | None = None) -> dict | None:
+                       biome: str | None = None, use_special: bool = False) -> dict | None:
     """Pick a drawn card by its exact trait band, then rarity and card order."""
-    return boon_decision(menu, tray, hero=hero, biome=biome)[0]
+    return boon_decision(menu, tray, hero=hero, biome=biome, use_special=use_special)[0]

@@ -517,6 +517,9 @@ def test_approach_keeps_closing_on_brimstone_in_cast_range(monkeypatch):
     policy = HeuristicPolicy()
     assert policy.act(obs)[1] == IDLE and policy.reflex_movement
     obs["hero"].update(x=80, y=192, angle=22)
+    assert tuple(policy.act(obs)[:2]) == (0, CAST)  # the line is clear past the corner (handoff 178)
+    obs["hero"]["castAmmo"] = 0
+    policy._opening_cast_until = 0
     movement, button, _ = policy.act(obs)
     assert movement and button == IDLE and policy.reflex_movement
 

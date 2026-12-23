@@ -46,7 +46,7 @@ def rig(monkeypatch, tmp_path):
     backend = FakeBackend(Bounds(0, 0, 200, 200))
     stop = tmp_path / "STOP"
     controller = Controller(backend, stop_file=stop)
-    args = SimpleNamespace(speed=1.0, resume_idle_s=0.3, max_pause_minutes=0.02)
+    args = SimpleNamespace(speed=1.0, resume_idle_s=0.3, max_pause_minutes=0.02, use_special=False)
     clock = Clock()
     events = []
     cleanup = {}
