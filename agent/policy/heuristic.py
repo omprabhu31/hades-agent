@@ -73,6 +73,13 @@ _ESCAPE_STALL_WINDOW = 3  # advance to the next heading if the committed step al
 # Live076-080: the longest clean stand in a fight that then moved again was
 # 11.2 s (A_Combat21). The two step-limit stands were 154 s and 338 s.
 _STUCK_RECOVERY_SECONDS = 12.0
+# A heading that failed during a ranged dodge gets another try after this long
+# on mapped floor, even if the hero has not moved. The recovery above never
+# runs under steady fire: a drawn threat pauses its clock and a hit restarts
+# it. In live102 the hero stood 47 s between two Spreaders with every open
+# heading remembered as failed (handoff 186). The retry passes the same wall,
+# lava and shot checks as any step, and one that fails again waits again.
+_RANGED_STALL_SECONDS = 3.0
 # A closed ledge in Asphodel (handoff 179): how long he stands before leaving
 # it, how long one try may take, and how many tries a room gets.
 _LEDGE_WAIT_SECONDS = 3.0
@@ -2076,6 +2083,7 @@ class HeuristicPolicy:
         self._strafe_move = 0
         self._failed_moves: set[int] = set()
         self._ranged_stall_origins: dict[int, tuple[float, float]] = {}
+        self._ranged_stall_times: dict[int, float] = {}
         self._unknown_terrain_failures: set[int] = set()
         self._recovery_target: tuple | None = None
         self._adjacent_focus: tuple | None = None
@@ -2578,6 +2586,7 @@ class HeuristicPolicy:
         self._escape_heading = 0
         self._failed_moves.clear()
         self._ranged_stall_origins.clear()
+        self._ranged_stall_times.clear()
         self._unknown_terrain_failures.clear()
         self._walk_cue = None
         self._lava_unreachable.clear()
@@ -2777,13 +2786,17 @@ class HeuristicPolicy:
         self._observe_island_progress(raw_obs, position)
         self._observe_motion(raw_obs, position)
         if position is not None:
-            # Like the motion stall headings, Tisiphone's ranged stall
-            # memory expires one terrain guard step from the failed input.
+            # Like the motion stall headings, the ranged stall memory expires
+            # one terrain guard step from the failed input, or with time.
+            # Failures on unknown terrain only expire by distance: they have
+            # a retry of their own (`retry_unknown_terrain`, handoff 094).
             expired = [move for move, origin in self._ranged_stall_origins.items()
-                       if math.dist(position, origin) >= COMBAT_GUARD_STEP]
+                       if math.dist(position, origin) >= COMBAT_GUARD_STEP
+                       or (move not in self._unknown_terrain_failures
+                           and self._game_now - self._ranged_stall_times[move] >= _RANGED_STALL_SECONDS)]
             for move in expired:
                 self._failed_moves.discard(move)
-                del self._ranged_stall_origins[move]
+                del self._ranged_stall_origins[move], self._ranged_stall_times[move]
         self._observe_sidestep(position)
         recovering = self._dash_wait > self.config.dash_cooldown_steps - 3
         if (self._adjacent_room != _room_visit(raw_obs) or position is None
@@ -3343,16 +3356,20 @@ class HeuristicPolicy:
         if changed_cue:
             self._walk_cue, self._failed_moves = cue, set()
             self._ranged_stall_origins.clear()
+            self._ranged_stall_times.clear()
             self._unknown_terrain_failures.clear()
         recovering = self._dash_wait > self.config.dash_cooldown_steps - 3
         if (self.infer_stalls and not gap_walk_changed and not recovering and self._previous_move
                 and position is not None and self._previous_position is not None
                 and math.dist(position, self._previous_position) < 5):
             self._failed_moves.add(self._previous_move)
-            # Expire by distance Tisiphone's failures and, in any room, those
-            # pressed while terrain was unknown (which stay excluded there).
-            if cue[0] == "ranged" and (cue[1] == "A_Boss03" or self._previous_terrain_unknown):
+            # `act` drops a ranged failure once the hero has left the spot,
+            # and one on mapped floor after a while. A hit or a cast can hold
+            # him for a moment as well as a wall, and the cue lasts as long as
+            # the shots do.
+            if cue[0] == "ranged":
                 self._ranged_stall_origins[self._previous_move] = self._previous_position
+                self._ranged_stall_times[self._previous_move] = self._game_now
             # The saw walk can follow a ranged walk on unknown terrain whose
             # threat just expired; that stall keeps its marker (Codex, 100 r2).
             if cue[0] in ("ranged", "alecto saw") and self._previous_terrain_unknown:
@@ -6381,6 +6398,7 @@ class HeuristicPolicy:
             for move in cleared:
                 self._failed_moves.discard(move)
                 self._ranged_stall_origins.pop(move, None)
+                self._ranged_stall_times.pop(move, None)
                 self._unknown_terrain_failures.discard(move)
 
         def no_gap(move, stride):
