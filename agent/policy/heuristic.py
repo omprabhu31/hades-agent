@@ -57,6 +57,10 @@ _NOVA_HOLD = 4  # 0.4 s on the default decision grid, including a charge margin
 # (enemies_bosses.md, live029/030 attacker ledger).
 _CLOSE_THREATS = {"witch", "bomber", "numbskull", "brimstone"}
 _HOLD_CLOSE = _CLOSE_THREATS - {"bomber"}
+# Bombers and Brimstones get one stone at a time on the way in (handoff 178):
+# a lodged stone raises the sword's damage. Witches' bolts are too frequent.
+_OPENING_CAST_THREATS = {"bomber", "brimstone"}
+_CAST_ROOT_SECONDS = 0.62  # 13 frames of charge and 24 of lock at 60 a second
 _ADJACENT_FIRE_WINDOW = 0.6  # include the existing post-swing punish window
 _STALL_DISPLACEMENT = 5.0  # same world-unit tolerance as the combat strafe
 _STALL_WINDOW = 10  # 1 s on the default 0.1 s combat decision grid
@@ -1215,6 +1219,22 @@ class _FlyingBolt(_RangedZone):
         return self.clearance(end, end)
 
 
+def _shot_zone(shot, seconds) -> _FlyingBolt | None:
+    """The lane a row of `obs.shots` covers over the next `seconds`."""
+    if not isinstance(shot, dict) or shot.get("kind") != _SHOT_KIND:
+        return None
+    values = [shot.get(key) for key in ("x", "y", "direction")]
+    if not all(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+               for value in values):
+        return None
+    x, y, direction = values
+    angle = math.radians(direction)
+    normal = math.sin(angle), math.cos(angle)
+    margin = _SHOT_MARGIN + _hero_half_width(normal)
+    return _FlyingBolt((x, y), margin, (normal,), spread=_SHOT_TURN,
+                       forward_reach=_SHOT_SPEED * seconds, near=margin - _SHOT_PASSED)
+
+
 def _exit_clearance(zone, start, end):
     """Clearance of a step that starts inside `zone`: its nominal endpoint."""
     if isinstance(zone, _FlyingBolt):
@@ -1807,6 +1827,9 @@ class HeuristicPolicy:
         self._dash_wait = 0
         self._dash_at: float | None = None  # game time of the decision that set _dash_wait
         self._previous_move = 0
+        self._opening_cast: tuple | None = None  # this decision's plain approach walk and its cast aim
+        self._opening_cast_until = -math.inf  # game time the root of the last one ends
+        self._cast_at = -math.inf  # game time of the last cast press, whichever rule sent it
         self._walk_cue: tuple | None = None
         self._bolt_origins: dict = {}
         self._beam_left = 0
@@ -2561,6 +2584,7 @@ class HeuristicPolicy:
         self._island_repositioning = False
         self._lava_failed_target = None
         self._previous_approach_pulse = self.approach_pulse and bool(self._previous_move)
+        self._opening_cast = None
         self.approach_pulse = False
         self._ranged_walk_check = None
         self._ranged_magma_check = None
@@ -2688,6 +2712,7 @@ class HeuristicPolicy:
         movement, button = self._dodge_petrify(raw_obs, position, movement, button, check_walk)
         button = self._hold_for_petrify_dash(button)
         movement, button = self._guard_touchdowns(raw_obs, position, movement, button)
+        movement, button, aim = self._cast_on_approach(movement, button, aim)
         # Keep the check for Unstick's cached escape when the base policy holds.
         self._ranged_walk_check = check_walk if not movement and not self.reflex_movement else None
         # Unstick and the live navigator must retain the checked action.
@@ -2751,6 +2776,8 @@ class HeuristicPolicy:
             self._special_hold = 0
         self._special_wait = max(0, self._special_wait - 1)
         self._previous_button = button
+        if button == CAST:
+            self._cast_at = self._game_now
         if button == ATTACK:
             self._attack_cooldown = self.config.attack_cooldown_steps
         self._attack_cooldown = max(0, self._attack_cooldown - 1)
@@ -4654,20 +4681,12 @@ class HeuristicPolicy:
         walk = _HERO_SPEED * self._decision_seconds
         reach = max(self.config.dash_distance * _LANDING_FRACTIONS[-1], walk + COMBAT_GUARD_STEP)
         for shot in shots:
-            if not isinstance(shot, dict) or shot.get("kind") != _SHOT_KIND:
+            zone = _shot_zone(shot, _SHOT_LOOKAHEAD)
+            if zone is None:
                 continue
-            values = [shot.get(key) for key in ("x", "y", "direction")]
-            if not all(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
-                       for value in values):
-                continue
-            x, y, direction = values
-            angle = math.radians(direction)
-            normal = math.sin(angle), math.cos(angle)
-            margin = _SHOT_MARGIN + _hero_half_width(normal)
-            zone = _FlyingBolt((x, y), margin, (normal,), spread=_SHOT_TURN,
-                               forward_reach=_SHOT_SPEED * _SHOT_LOOKAHEAD, near=margin - _SHOT_PASSED)
             if zone.clearance(position, position) < 1:
                 inside = True
+                (x, y), margin, (normal,) = zone.origin, zone.margin, zone.normals
                 dx, dy = position[0] - x, position[1] - y
                 along, across = dx * normal[1] - dy * normal[0], abs(dx * normal[0] + dy * normal[1])
                 out = margin + max(0.0, along) * _SHOT_TURN - across
@@ -7597,7 +7616,63 @@ class HeuristicPolicy:
         action = self._alecto_saw_walk(preferred, obs, position, targets, fuses, takeover=True)
         # The volley step (145) first, then the beam pass (146), which is final.
         action = self._witch_volley_step(action, obs, position, targets, fuses)
-        return self._off_brimstone(obs, position, action, fuses)
+        action = self._off_brimstone(obs, position, action, fuses)
+        if action == preferred and action[0] and action[1] == IDLE and not ranged and not self._strafed:
+            self._opening_cast = action, self._opening_cast_aim(
+                obs, hero, hud, position, facing, targets, fuses)
+        return action
+
+    def _opening_cast_aim(self, obs, hero, hud, position, facing, targets, fuses):
+        """The aim of a cast at the nearest enemy on screen, if that is a
+        Bomber or a Brimstone in range and nothing drawn can hit the hero
+        while the cast roots him."""
+        room = _room_visit(obs)[0] or ""
+        shown = [row for row in targets if _in_view(hero, room, row[3], margin=0, view=obs.get("view"))]
+        if (not shown or position is None or not (hud.get("castAmmo") or 0) > 0
+                or self._stall_origin is not None or self._spawner_pursuit is not None
+                or self._island_repositioning or self.short_bank_pulse):
+            return None
+        row = shown[0]
+        enemy, aim = row[3], aim_sector(_bearing(row, facing))
+        if (enemy_threat_class(enemy) not in _OPENING_CAST_THREATS or enemy.get("invulnerable")
+                or not self.config.cast_min < row[0] <= self._cast_reach
+                or enemy.get("los") is False or not self._adjacent_attack_clear(obs, position, row)
+                or not _safe_to_fire(fuses, targets, aim, line_range=self._cast_reach)):
+            return None
+        if hero.get("lava") or room.startswith("B_") and (
+                self._lava_view is None or self._lava_view.grid is None
+                or self._lava_view.intervals(position, unit_position(enemy))):
+            return None
+        if any(other.get("windup") or recent_beam_fire(other) for _, _, _, other in shown):
+            return None
+        if (_brimstone_records(obs) or self._under_lightning or self._attack_blocked_by_hazard(position)
+                or any(zone.clearance(position, position) < 1 for zone in self._wave_lanes)):
+            return None
+        lookahead = _CAST_ROOT_SECONDS + self._decision_seconds
+        shots = obs.get("shots")
+        for shot in shots if isinstance(shots, list) else ():
+            zone = _shot_zone(shot, lookahead)
+            if zone is not None and zone.clearance(position, position) < 1:
+                return None
+        return aim
+
+    def _cast_on_approach(self, movement, button, aim):
+        """Turn this decision's plain approach walk into a cast.
+
+        Only a walk that every later check left as it was, so no dodge, swing
+        or detour gives way. While he is rooted the same walk is held back:
+        sent, it would look like a stall to the route and to Unstick."""
+        if self._opening_cast is None or self._opening_cast[0] != (movement, button, aim):
+            return movement, button, aim
+        if self._game_now >= self._opening_cast_until - 1e-6:
+            cast_aim = self._opening_cast[1]
+            if cast_aim is None or self._game_now < self._cast_at + _CAST_ROOT_SECONDS - 1e-6:
+                return movement, button, aim
+            self._opening_cast_until = self._game_now + _CAST_ROOT_SECONDS
+            button, aim = CAST, cast_aim
+        self.approach_pulse = False
+        self.reflex_movement = True  # keep the cast and the hold through Unstick
+        return 0, button, aim
 
     def _reset_alecto_saw(self):
         """Forget the saw window, its orbit side and its stall cue together."""

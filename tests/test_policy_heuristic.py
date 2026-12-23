@@ -1104,10 +1104,10 @@ def test_brimstone_visible_firing_cue_prompts_a_side_step_without_a_ray():
     move, button, _ = policy.act(obs)
     assert move in (3, 7) and button == IDLE
     obs["enemies"][0].pop("beamFiredAgo")
-    assert tuple(policy.act(obs)[:2]) == (1, IDLE)
+    assert tuple(policy.act(obs)[:2]) == (0, CAST)  # handoff 178
 
 
-@pytest.mark.parametrize("enemy", ["LightRangedElite", "BloodlessGrenadierElite", "Swarmer"])
+@pytest.mark.parametrize("enemy", ["LightRangedElite", "Swarmer"])  # Bombers: test_opening_cast.py
 def test_walks_into_sword_range_instead_of_casting_at_ranged_threats(enemy):
     obs = scene((430, 0), ammo=1)
     obs["enemies"][0]["name"] = enemy
