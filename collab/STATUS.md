@@ -12,7 +12,7 @@ Live checks still open, with the count so far. A new live session needs the user
 | 187 Alecto's saws | 1 fight, 6 throws, 15.8 HP a throw | 10 fights: pass at 20 or less and 26 swings a minute; revert at 26 HP |
 | 188 the Spreader | 12 hits from 166 volleys (0.072), 5 rooms; Asphodel rooms 83 s against 61 | 600 volleys, 10 rooms: pass at 0.06; revert above 0.12, or if rooms stay over 15% longer |
 
-**190 merged** (the exit stall in B_Combat08: he swings at the rocks that box him in; live check: no stall beside a rock). **In review:** 191 (`feat/191-circle-shot-rows`), rows for the Cone and Radial shots in B_MiniBoss02, the room with the most deaths. **Next live session:** live105, seed 110.
+**190 merged** (the exit stall in B_Combat08: he swings at the rocks that box him in; live check: no stall beside a rock). **191 merged, off in play:** rows for the Cone and Radial shots in B_MiniBoss02 are right, but with them he keeps away from the casters, and in a model of whole fights he loses more HP (222 to 272) in twice the time. **Next, offline:** check 188 in whole fights, since it was judged by the same windows of 4 s and live104's Asphodel rooms were slower (83 s against 61); then a dodge that keeps him in sword reach. **Next live session:** live105, seed 110.
 
 **2026-12-23 (09:10 UTC): live102 started; live101 before it was the best session so far (3 of 3 Hydras, depth 36).** 183, analysis of the Hydra's damage: done, see LOG.
 
