@@ -119,10 +119,24 @@ def view_at(x, y=0, wide=HALF[0], high=HALF[1]):
 
 def test_the_box_follows_the_picture_and_shrinks_with_zoom():
     hero = {"x": 1900, "y": 0}
-    assert cue_box(hero, view_at(900)) == (-10, 1810, -450, 450)
+    assert cue_box(hero, view_at(900)) == (-40.5, 1890.5, -450, 498.5)
     assert cue_box(hero, view_at(900, wide=872.5, high=490.5)) == (127.5, 1672.5, -375.5, 375.5)
     left, right, top, bottom = landing_box(cue_box(hero, view_at(900)))
-    assert (left, right, top, bottom) == pytest.approx((290, 1510, -300, 300), abs=1e-5)
+    assert (left, right, top, bottom) == pytest.approx((259.5, 1590.5, -300, 348.5), abs=1e-5)
+
+
+@pytest.mark.parametrize("wide,high", [(872.5, 490.5), (960, 540), (1010.5, 568), (1066.5, 600), (1280, 720)])
+def test_the_box_never_leaves_the_picture_or_loses_the_old_inset(wide, high):
+    left, right, top, bottom = cue_box({"x": 0, "y": 0}, view_at(0, wide=wide, high=high))
+    across, up = min(910, wide - 100), min(450, high - 115)
+    assert -wide + 100 <= left <= -across and across <= right <= wide - 100
+    assert top == -up and up <= bottom <= high - 115  # the top never widens
+    if wide > 1060:
+        assert left == -wide + 150  # room for the boon icons
+
+
+def test_a_callers_own_limit_holds_on_every_side():
+    assert cue_box({"x": 0, "y": 0}, view_at(0, wide=1280, high=720), half=(810, 350)) == (-810, 810, -350, 350)
 
 
 @pytest.mark.parametrize("bad", [None, {}, [], view_at(None), view_at(float("nan")), view_at(True), view_at(0, wide=0)])
@@ -261,5 +275,5 @@ def test_the_policy_reads_the_view_and_never_the_camera():
     seen.act(obs)
     camera_only.act(scene(1900, 1950) | {"camera": camera(), "info": {"camera": camera()}})
     assert obs == before
-    assert seen._cue_view.box == (-10, 1810, -450, 450)
+    assert seen._cue_view.box == (-40.5, 1890.5, -450, 498.5)
     assert camera_only._cue_view.box == (990, 2810, -450, 450)

@@ -58,6 +58,10 @@ CAMERA_HALF_HEIGHT = 450.0
 # collab/handoffs/166-view-centre.md for the measured centre error.
 EDGE_WIDTH = 100.0
 EDGE_HEIGHT = 115.0
+# Rooms that show more than the Fury arenas do: where the picture is known, the
+# box follows its sides and bottom instead of stopping at the inset (handoff
+# 171). The left keeps more, for the column of boon icons drawn over it.
+EDGE_LEFT = 150.0
 # The 300 by 150 strike ellipse of a circle centred just outside the gated box
 # reaches this far inside it. While circles are drawn, a dash landing closer
 # than this to the box's edge could be struck by one the player cannot see, so
@@ -86,28 +90,36 @@ def _box(x, y, wide, high):
     return x - wide, x + wide, y - high, y + high
 
 
-def cue_box(hero, view, last=None, *, half=(CAMERA_HALF_WIDTH, CAMERA_HALF_HEIGHT)):
+def cue_box(hero, view, last=None, *, half=None):
     """Where something drawn counts as seen: (left, right, top, bottom), or None.
 
-    With the bridge's picture it is the inset round the picture's centre.
+    With the bridge's picture it is the inset round the picture's centre,
+    widened to the picture's own sides and bottom less a margin. The top is
+    not widened: a body stands above its ground point and is cropped there.
+    A caller's own `half` is a limit on every side.
     Without it (a camera move, another lock target, an older bridge) it is the
     stricter of two: the inset round the hero, cut to the inset of `last`, the
     last picture sent in this room visit. It may then be empty."""
-    def inset(shown):
+    limit = half or (CAMERA_HALF_WIDTH, CAMERA_HALF_HEIGHT)
+
+    def inset(shown, widen):
         x, y, wide, high = shown
-        return _box(x, y, min(half[0], wide - EDGE_WIDTH), min(half[1], high - EDGE_HEIGHT))
+        across, up = min(limit[0], wide - EDGE_WIDTH), min(limit[1], high - EDGE_HEIGHT)
+        if not widen:
+            return _box(x, y, across, up)
+        return x - max(across, wide - EDGE_LEFT), x + wide - EDGE_WIDTH, y - up, y + high - EDGE_HEIGHT
 
     shown = picture(view)
     if shown is not None:
-        return inset(shown)
+        return inset(shown, widen=half is None)
     hero = hero or {}
     x, y = _number(hero.get("x")), _number(hero.get("y"))
     if x is None or y is None:
         return None
-    box, before = _box(x, y, *half), picture(last)
+    box, before = _box(x, y, *limit), picture(last)
     if before is None:
         return box
-    old = inset(before)
+    old = inset(before, widen=False)
     return max(box[0], old[0]), min(box[1], old[1]), max(box[2], old[2]), min(box[3], old[3])
 
 
