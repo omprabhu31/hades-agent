@@ -36,6 +36,7 @@ WEAPONS = {
     "LightRangedWeaponElite": {
         "kind": "straight", "barrel": 55, "pellets": 1, "fan": 0.0,
         "speed": 570.0, "accel": 0.0, "max_speed": 570.0,
+        # Spread 20 is a random angle of up to 10 degrees either way (handoff 173).
         "range": 1200.0, "fuse": 5.0, "homing": False, "spread": 20.0,
         "auto_fail": True, "offset_z": 50.0, "base": "LightRangedWeapon",
     },
@@ -82,6 +83,23 @@ WEAPONS = {
         "adjust": 90.0, "offset_z": 80.0,
     },
 }
+# The Wave-Makers' waves (EnemyWeapons.sjson:2011, EnemyProjectiles.sjson:3848),
+# handoff 173. They pass through units, so nearly all die at the end of their
+# range. "aim": how long before the launch the direction was set, see aim_angle.
+_WAVE = {
+    "kind": "wave", "barrel": 85, "pellets": 1, "fan": 0.0,
+    "speed": 150.0, "accel": 1050.0, "max_speed": math.inf, "delay": 0.08,
+    "range": 1300.0, "fuse": 8.0, "homing": False, "spread": 0.0,
+    "offset_z": 60.0, "aim": 0.5,
+}
+WEAPONS["BloodlessWaveFistWeapon"] = _WAVE
+WEAPONS["BloodlessWaveFistWeaponElite"] = _WAVE
+WEAPONS["BloodlessWaveFistWeaponElite2"] = {**_WAVE, "aim": 0.4, "chained": "BloodlessWaveFistWeaponElite"}
+CHAIN_AIM = 0.3      # DisableOwnerForDuration of the first wave: he aims again when it ends
+CHAIN_GAP = 1.5      # WaveFistRotateLock 1.0 s + PreAttackDuration 0.4 s, and slack
+TURN_RATE = 400.0    # CosmeticRotationSpeed of BaseSkeleton, Enemies.sjson:83
+WAVE_HALF_LENGTH, WAVE_HALF_WIDTH = 60.0, 80.0  # Thing.Points, turned with the wave
+HERO_POINTS = ((16.0, 24.0), (48.0, 8.0))       # _PlayerUnit, mirrored, as in handoff 168
 
 PART_C = (
     ("Witch", "LightRangedWeapon"),
@@ -90,6 +108,9 @@ PART_C = (
     ("HydraDart", "HydraDart"),
     ("Gorgon", "FreezeShotWeapon"),
     ("Megagorgon", "FreezeShotSpread"),
+    ("Wave", "BloodlessWaveFistWeapon"),
+    ("Elite wave 1", "BloodlessWaveFistWeaponElite"),
+    ("Elite wave 2", "BloodlessWaveFistWeaponElite2"),
 )
 MIN_DEATHS = 50
 MIN_NOT_ON_HERO = 20
@@ -180,6 +201,7 @@ def _new_session(path, index):
         "counters": {name: 0 for name in COUNTERS}, "bad_counters": 0,
         "missing_by_name": {}, "duplicate_launch": 0, "duplicate_death": 0,
         "probe_errors": 0, "frames": [], "traits": set(), "hello": False,
+        "hits": {},
     }
 
 
@@ -266,6 +288,8 @@ def iter_sessions(paths):
                 hx, hy = _num(hero.get("x")), _num(hero.get("y"))
                 log_t = _num(row.get("t"))
                 session["frames"][-1] = (frame, room, world_t)
+                for hit in _rows(info.get("heroDamage")):
+                    session["hits"].setdefault((str(hit.get("t")), str(hit.get("weapon"))), hit)
                 traits = hero.get("traits")
                 if isinstance(traits, list):
                     for trait in traits:
@@ -454,6 +478,98 @@ def barrel_length(spec, angle, full=False):
     return spec["barrel"] * (1.0 - 0.35 * abs(math.sin(math.radians(angle))))
 
 
+def aim_angle(spec, launch, path, times=None):
+    """The direction a Wave-Maker's wave leaves in. The facing in the launch row
+    is no use: he starts to turn to the hero again just before he fires.
+
+    He stops tracking the hero PreAttackEndDuration before the launch
+    (EnemyAI.lua:1457, :1469, :1517), so the wave goes to where the hero was
+    then. The second wave of an elite does not track. It goes to where the hero
+    was when he began his turn: 0.3 s after the first wave or, after a leap,
+    the time of the turn earlier. None if that cannot be told."""
+    t0, x, y = (_num(launch.get(key)) for key in ("t", "x", "y"))
+    if None in (t0, x, y) or not path:
+        return None
+    times = times if times is not None else path_times(path)
+
+    def towards(t):
+        if t < times[0]:
+            return None
+        hero = hero_at(path, t, times)
+        return angle_of(hero[0] - x, hero[1] - y)
+
+    if not spec.get("chained"):
+        return towards(t0 - spec["aim"])
+    first = launch.get("_first")
+    if first is None:
+        return None
+    if t0 - first["t"] <= CHAIN_GAP:
+        return towards(first["t"] + CHAIN_AIM)
+    leap = angle_of(x - first["x"], y - first["y"])
+    angle = towards(t0 - spec["aim"])
+    for _ in range(4):  # the turn's length depends on where it ends
+        if angle is not None:
+            angle = towards(t0 - spec["aim"] - abs(wrap_delta(angle, leap)) / TURN_RATE)
+    return angle
+
+
+def link_chained(launches):
+    """Give each second wave the first wave of its owner."""
+    firsts = {spec["chained"]: name for name, spec in WEAPONS.items() if spec.get("chained")}
+    last = {}
+    for launch in sorted(launches, key=lambda row: _num(row.get("t")) or 0.0):
+        owner = join_key(launch.get("owner"))
+        if launch.get("weapon") in firsts and None not in (
+                _num(launch.get("t")), _num(launch.get("x")), _num(launch.get("y"))):
+            last[owner, firsts[launch["weapon"]]] = launch
+        elif owner is not None and (owner, launch.get("weapon")) in last:
+            launch["_first"] = last.pop((owner, launch["weapon"]))
+
+
+def wave_contact(spec, launch, t, path, times=None):
+    """At a hit: (gap between the wave's front edge and the hero's body, how far
+    he is to its side), or None. The gap is 0 when the front has just met him."""
+    flown = fly(spec, launch, 0, t, path, times=times, cap=False)
+    hero = hero_at(path, t, times)
+    if flown is None or hero is None:
+        return None
+    along, cross = along_cross(flown, hero, flown[3])
+    hx, hy = heading(flown[3])
+    body = max(abs(x * hx) + abs(y * hy) for x, y in HERO_POINTS)
+    return along - WAVE_HALF_LENGTH - body, abs(cross)
+
+
+def score_wave_hits(hits, launches, path, times):
+    """Score each recorded wave hit on the nearest wave of that weapon in flight.
+    A wave goes through him, so its death says nothing about these moments."""
+    rows = []
+    for hit in hits:
+        spec, t = WEAPONS.get(hit.get("weapon")), _num(hit.get("t"))
+        if spec is None or spec["kind"] != "wave" or t is None:
+            continue
+        near = []
+        for launch in launches:
+            t0 = _num(launch.get("t"))
+            if (launch.get("weapon") != hit["weapon"] or t0 is None
+                    or not 0 < t - t0 < range_time(spec) + SNAP_SLACK):
+                continue
+            contact = wave_contact(spec, launch, t, path, times)
+            if contact is not None:
+                near.append((abs(contact[0]) + contact[1], t - t0, contact))
+        rows.append((hit["weapon"], *min(near)[1:]) if near else (hit["weapon"], None, None))
+    return rows
+
+
+def range_time(spec):
+    """Seconds from the launch to the end of the range."""
+    if not spec["speed"]:
+        return spec["fuse"]
+    if spec["max_speed"] <= spec["speed"]:
+        return spec["range"] / spec["speed"]
+    v, a, reach = spec["speed"], spec["accel"], spec["range"]
+    return spec.get("delay", 0.0) + (math.sqrt(v * v + 2 * a * reach) - v) / a
+
+
 def fly(spec, launch, fire_index, until_t, path, order="symmetric", full_barrel=False,
         adjust_scale=1.0, times=None, cap=True):
     """Dead-reckon one pellet. Returns (x, y, alive, angle).
@@ -468,6 +584,10 @@ def fly(spec, launch, fire_index, until_t, path, order="symmetric", full_barrel=
     if None in (t0, x, y, facing, until_t):
         return None
     times = times if times is not None else path_times(path)
+    if "aim" in spec:
+        facing = aim_angle(spec, launch, path, times)
+        if facing is None:
+            return None
     dx, dy = heading(facing)
     barrel = barrel_length(spec, facing, full=full_barrel)
     x += barrel * dx
@@ -476,7 +596,7 @@ def fly(spec, launch, fire_index, until_t, path, order="symmetric", full_barrel=
     angle = chosen[0][1]
     speed = spec["speed"]
     travelled = 0.0
-    t = t0
+    t = t0 + spec.get("delay", 0.0)
     alive = True
     while t < until_t - 1e-9:
         step = min(DT, until_t - t)
@@ -732,7 +852,7 @@ def expected_end_kind(spec, launch, death_t):
     t0 = _num(launch.get("t"))
     if spec is None or t0 is None or death_t is None:
         return "unknown"
-    range_t = spec["range"] / spec["speed"] if spec["speed"] else spec["fuse"]
+    range_t = range_time(spec)
     end_t = min(spec["fuse"], range_t)
     flight = death_t - t0
     if flight + 0.05 >= spec["fuse"] and spec["fuse"] <= range_t:
@@ -788,8 +908,7 @@ def shot_should_have_ended(spec, launch, visits, session_end):
     if t0 is None:
         return False, "no launch time"
     fuse = spec["fuse"] if spec else KEEP_S
-    speed = spec["speed"] if spec else None
-    range_t = (spec["range"] / speed) if spec and speed else fuse
+    range_t = range_time(spec) if spec else fuse
     end_t = min(fuse, range_t)
     loaded_until = room_end(visits, t0)
     horizon = session_end if loaded_until is None else min(session_end, loaded_until)
@@ -1184,7 +1303,7 @@ def empty_pool():
         "gapPairs": 0, "gapWide": 0, "obsEvery": [],
         "badLines": 0, "badRows": 0, "badCounters": 0,
         "partCSkips": Counter(), "traits": set(), "freezeDash": False,
-        "accountWarnings": [],
+        "accountWarnings": [], "wave_hits": [],
     }
     for name in COUNTERS:
         pool[name] = 0
@@ -1214,6 +1333,9 @@ def analyse_session(session, pool):
     (pairs, unmatched_launches, unmatched_deaths, unmatched_pellets, joined,
      ambiguous, ambiguous_launches, missing_by_launch) = match_pairs(
         data["launches"], data["deaths"])
+    link_chained(data["launches"])
+    pool["wave_hits"].extend(score_wave_hits(
+        session["hits"].values(), data["launches"], path, times))
     cutoff = {"launches": set(), "deaths": set()}
     for launch in data["launches"]:
         spec = WEAPONS.get(launch.get("weapon"))
@@ -1579,7 +1701,7 @@ def score_weapon_sessions(name, pair_rows, deaths, launch_rows, unmatched_deaths
         group_ids={id(item[0]) for item in launch_rows})
     longest = None
     if spec:
-        range_t = spec["range"] / spec["speed"] if spec["speed"] else spec["fuse"]
+        range_t = range_time(spec)
         longest = min(spec["fuse"], range_t)
     along_rate = statistics.median(scored_pack["along_rates"]) if scored_pack.get("along_rates") else None
     cross_rate = statistics.median(scored_pack["cross_rates"]) if scored_pack.get("cross_rates") else None
@@ -1898,6 +2020,20 @@ def format_report(paths, obs_rows, missing_probe, pool, scores, candidates, part
                 f"{alt['verdict']}")
         for reason in score["reasons"]:
             lines.append(f"    {reason}")
+    if pool["wave_hits"]:
+        lines.append("  waves at recorded hits (their deaths only test the end of the range):")
+    for name in sorted({row[0] for row in pool["wave_hits"]}):
+        rows = [row for row in pool["wave_hits"] if row[0] == name]
+        found = [row for row in rows if row[2] is not None]
+        lines.append(f"    {name}: hits {len(rows)}, with a wave in flight {len(found)}")
+        for label, lo, hi in (("all", 0.0, 1e9),) + FLIGHT_BINS:
+            gaps = [abs(row[2][0]) for row in found if lo <= row[1] < hi]
+            if gaps:
+                side = max(row[2][1] for row in found if lo <= row[1] < hi)
+                lines.append(
+                    f"      flight {label}: n={len(gaps)}, front edge to his body median "
+                    f"{statistics.median(gaps):.1f}, p90 {percentile(gaps, 0.9):.1f}, "
+                    f"furthest to the side {side:.1f}")
     lines.append("")
     lines.append("part C: candidate launches from outside the inset")
     lines.append("  geometry is not modelled: a wall may have stopped the shot.")
