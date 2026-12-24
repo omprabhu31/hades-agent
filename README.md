@@ -20,9 +20,19 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Record every run (parameters, metrics, clips) | Done |
 | Clear Tartarus, beat Megaera | Done (latest session: 1 of 1) |
 | Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; latest session: 1 of 1 and 2 of 2) |
-| Clear Asphodel, Elysium and the Styx | Asphodel cleared twelve times, three of them in live101; deepest: Elysium's boss, Theseus and Asterius, depth 36 |
+| Clear Asphodel, Elysium and the Styx | Asphodel cleared thirteen times, three of them in live101; deepest: Elysium's boss, Theseus and Asterius, depth 36 |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
 | Beat Hades at Heat 0 | Not yet |
+
+### 24 December 2026 (live105)
+
+A short batch with the hand-written policy (normal speed, Heat 0, no God Mode), stopped by hand after 27 minutes.
+
+| Rooms played | Cleared | Deaths | Fury fights won | Hydra fights won | Deepest |
+|---:|---:|---:|---|---|---:|
+| 21 | 20 | 1 | 1 of 1 (Megaera) | 1 of 1 | 29 (Elysium) |
+
+The agent beat the Hydra, but lost 273 HP and two Death Defiances to it. The new dodge for the side heads' slams (184) worked in this one fight: none of 7 hit, against 23 of 26 before. The dodge for their darts did not: 16 of 35 hit. Most of those darts came from heads outside the picture, so the agent had no warning, although each dart was on screen for at least 0.6 s before it hit. Next, the agent will be given the darts that are on screen, once their calculated positions have passed a check on a second fight. The room for which the longer steps were made (194) did not come up.
 
 ### Latest session: 23 December 2026 (live104)
 
