@@ -21,7 +21,8 @@ Live checks still open, with the count so far.
 | 200 the Dracons' darts | 18 darts, 4 hits (22%) | 40 darts: pass at 50% or less hit (72% before); revert at 70% or more, at more lava entries a minute, or if fights with them get longer by a quarter |
 | 201 a Lout's lunge | **passed** in live108: 5 of 138 lunges hit (4%); rooms with Louts 30 s, 32 to 46 s in three sessions before | 100 wind-ups (`runtime/analysis/201/lane.py`, `lane2.py`): pass at 10% or less hit (16% before); revert at 16% or more, or if fights with Louts get longer by a quarter |
 | 203 keep the crossing | not yet live | 10 Wave-Maker visits (`B_`): pass with no stretch over 60 s where only he is hurt; revert at 2 dashes into lava on a crossing, 3 visits with a hit while a wider search holds him, or 0.30 hits a launch (live107: 0.20) |
-| 204 rows for the rocks | not yet live | first fight with a Slammer main head: share of rocks with a row, rows within 10 units of the landing; then 205 |
+| 204 rows for the rocks | **passed** in live109: 192 of 192 rocks with a row, all within 0.1 units of the landing | - |
+| 205 out of the rocks' rings | not yet live (base: live107 20 hits in 893 rocks, 2.2 a 100; live109 3 in 192) | 400 rocks: pass at 1.0 a 100 or less; revert at 2.2 or more, if swings a minute at such heads fall by a quarter, or at more lava entries |
 | 206 takeoffs between the cells | not yet live | B_Combat05 with an enemy on the south-west island: he gets there; revert at two dashes into lava from such takeoffs |
 | 207 the enemy walks about | not yet live | with 203's 10 visits; revert at 2 dashes into lava or a splash on a crossing |
 | 198 off the floor | not yet live | no 240 s stall from a pose off the mapped floor |
