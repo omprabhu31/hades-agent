@@ -823,7 +823,8 @@ class CombatApproach:
         route_context = visit, grid, mirror
         enemy_key = enemy.get("id"), enemy.get("name")
         failure_context = route_context, enemy_key, island
-        if self._paused is not None and self._paused[0][:2] != failure_context[:2]:
+        # After a long stretch without progress a new search is due instead.
+        if self._paused is not None and (replan or self._paused[0][:2] != failure_context[:2]):
             self._paused = None
         if self._failure_context != failure_context:
             self._end_escalation()
@@ -881,15 +882,14 @@ class CombatApproach:
                     or cast_ok(planner.transform(point, mirror)))
 
         route_key = route_context, enemy_key, goal, zones, strike_range
-        lost_crossing = False
+        lost_crossing = resumed = False
         if self._paused is not None and not inside_zone:
             old_key, legs = self._paused
             self._paused = None
-            # After a long stretch without progress a new search is due instead.
-            if island and not replan:
+            if island:
                 legs = self._rejoin(grid, start, legs, zones, 2 * COMBAT_GUARD_STEP)
                 if legs and self._charge_resume(enemy_key):
-                    self._route_key, self._legs = old_key, legs
+                    self._route_key, self._legs, resumed = old_key, legs, True
                 else:
                     lost_crossing = not legs
         if self._legs and (route_key != self._route_key or cast_ok is not None):
@@ -925,7 +925,8 @@ class CombatApproach:
                         for i, (a, b) in enumerate(zip(points, points[1:]))))):
                 # Changed conditions invalidate the plan without showing a stall.
                 self.interrupt()
-                self._bank_attempts.pop(enemy_key, None)
+                if not resumed:  # else a dodge would refund his takeoff attempts
+                    self._bank_attempts.pop(enemy_key, None)
         self._route_key = route_key
         if (not self._legs and not inside_zone and grid.walk_clear(start, goal)
                 and grid.zones_clear(start, goal, zones, escape=True, tight=True)):
@@ -1483,6 +1484,11 @@ class CombatApproach:
             return True
         return bool(self._route_key and (self._legs or self._island_pending)
                     and self._route_key[1] == key)
+
+    @property
+    def interrupted(self) -> bool:
+        """Whether a dodge has interrupted a crossing or a wider search, and neither goes on yet."""
+        return self._paused is not None or (self._route_key is None and self._escalation is not None)
 
     def _fallback(self, *, failed=True, stalled_at=None):
         if self._island_attempt is not None:

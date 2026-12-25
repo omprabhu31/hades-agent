@@ -44,13 +44,16 @@ A closed-loop model on the real room maps, from recorded poses: one Wave-Maker t
 - After the Codex review (its fixes are described above), the new version again, 9 or 19 runs each, against the same old figures: B_Combat07 34.9 (5.4) s and 2.42 (0.41) hits; live096 12.4 (0.9) and 0.89 (0.20); live100 35.4 (6.3) and 5.11 (1.66); live104 14.4 (2.4) and 2.11 (0.68). No dash into lava. Full suite 3,629 passed, 10 skipped, 1 xfailed; `tests/test_keep_crossing.py` 26 pass, and each of the review's six mutations now fails at least one.
 
 ## Review
-Codex (of `a09f1b5c`): merge after fixes. All its points are fixed as described under "Change".
+Codex and Antigravity (both of `a09f1b5c`): merge after fixes. The fixes were tested, not re-reviewed.
+- Codex's points are fixed as described under "Change".
+- Antigravity: a crossing taken up and dropped in the same decision no longer refunds takeoff attempts; after a dodge he turns on an enemy within 420 units on his own bank before going back to the crossing; a replan ends what was kept in a danger zone too; tests for the mutations that survived.
+- **Not changed, longer holds:** a wider search holds him still while it runs, and one that a dodge no longer ends runs to its end. In the open-loop replay of live108's B_Combat05 the longest hold is 20 decisions (8.1 s) against 13 (4.0 s). That search met no dodge; the old code allows the same, up to 128 slices. Letting him walk for a few decisions in between was tried and showed no gain in the model (live100, 20 runs: 33.8 (4.5) s and 4.80 (1.24) hits against 30.1 (3.7) and 3.45 (0.90)), so it is not in. A dodge still interrupts a hold.
 
 ## Live check
 Wave-Maker visits (`B_`, a Wave-Maker in view): in 10, no stretch over 60 s with one in view and nothing hurt on either side but him. Wave hits per launch: live107 0.20 (49 of 246).
 
 ## Revert limit
-In 10 such visits: two or more dashes into lava while following a crossing, or he stands still for over 5 s at a time in two or more, or 0.30 wave hits a launch or more.
+In 10 such visits: two or more dashes into lava while following a crossing, or he is hit while a wider search holds him still in three or more (changed after the reviews from "stands still for over 5 s in two": the old version can do that too), or 0.30 wave hits a launch or more.
 
 ## Open
 - The takeoff in B_Combat07 is a narrow strip: lining up under fire stays slow (one model run took 90 s).

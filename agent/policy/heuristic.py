@@ -488,6 +488,7 @@ _ALECTO_SPOKE_REACH = 2000.0  # HarpyBeam range
 _LIGHTNING_KINDS = frozenset({"HarpyLightning", "HarpyLightningAlecto", "HarpyLightningTisiphone"})
 _LIGHTNING_RADIUS = 330.0  # 300 x 150 blast plus hero clearance
 _LIGHTNING_FUSE = 0.75
+_NEAR_ON_BANK = 420.0  # an enemy this near on his bank comes before a crossing a dodge has interrupted
 _ALECTO_FAST_CHARGE_FACTOR = 0.65  # Harpy2 EnragedWaitMultiplier in EnemyData.lua
 _ALECTO_POSES = {
     "Fury2BeamCharge": (0.5, 0.2),  # short whip arc
@@ -9710,7 +9711,11 @@ class HeuristicPolicy:
                 return row
         following = next((row for row in targets if self._combat_approach.following(row[3])), None)
         if following is not None:
-            return following
+            # After a dodge he may turn on an enemy that has come close on his own bank.
+            near = [row for row in candidates if row[0] <= _NEAR_ON_BANK
+                    and not self._lava_view.intervals(position, unit_position(row[3]))
+                    ] if self._combat_approach.interrupted else ()
+            return min(near, key=_target_priority) if near else following
         zones, _ = planner.combat_zones(obs)
         route_zones = frozenset(planner.transform_zones(zones, self._lava_view.mirror))
         alternatives = [row for row in targets

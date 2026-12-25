@@ -267,6 +267,42 @@ def test_it_is_rejoined_only_from_a_clear_waypoint(bank):
     assert navigation.CombatApproach._rejoin(bank, (-20, 12.5), legs, (), 100) == legs[2:]
 
 
+def test_it_is_not_rejoined_through_a_danger_zone(bank):
+    legs = planner.Leg((-150, 12.5)), CROSSING
+    rejoin = navigation.CombatApproach._rejoin
+    assert rejoin(bank, START, legs, (), 100) == (CROSSING,)
+    assert rejoin(bank, START, legs, ((-220, 12.5, 40),), 100) == ()
+
+
+def test_a_resume_dropped_at_once_refunds_no_takeoff_attempt(bank):
+    near = (-20, 12.5)
+    enemy = spread_shot(1, 425)
+    approach = navigation.CombatApproach()
+    step(approach, near)
+    approach._legs = [CROSSING]
+    approach._route_key = (*approach._route_key[:4], 440)  # planned for another strike range
+    approach._bank_attempts[KEY] = 20
+    approach.pause()
+    step(approach, near, enemy=enemy)
+    assert approach._bank_attempts.get(KEY, 0) >= 20
+
+
+@pytest.mark.parametrize("x, kept, chosen", [(-40, True, 2), (100, True, 1), (-40, False, 1)])
+def test_after_a_dodge_he_turns_on_a_near_enemy_on_his_bank(bank, x, kept, chosen):
+    """300 units off on his bank; 400 off across the lava; or no dodge, and the crossing goes on."""
+    far, near = spread_shot(1, 425), spread_shot(2, x if x < 0 else 100)
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = {**island_observation(START[0], [far], cast_ammo=0), "elapsed_frames": 6}
+    policy.act(obs)
+    approach = policy._combat_approach
+    approach._legs = [CROSSING]
+    if kept:
+        approach.pause()
+    row = [(abs(e["x"] - START[0]), e["x"] - START[0], 0, e) for e in (far, near)]
+    target = policy._reachable_lava_target({**obs, "enemies": [far, near]}, START, row, [], [], 0, 0)
+    assert target[3]["id"] == chosen
+
+
 def test_the_short_wait_counts_decisions_on_one_target():
     policy = HeuristicPolicy()
     first, second = spread_shot(1, 425), spread_shot(2, 425)
