@@ -3092,3 +3092,56 @@ def test_weapon_kits_export_drawn_prices_and_live_prompts_only():
         ActiveScreens.Dialog = true
         assert(AgentBridge.Snapshot().house.weaponKits == nil)
     """)
+
+
+def test_aspect_exports_only_drawn_sword_rank_balance_and_upgrade_control():
+    rt = lupa52.LuaRuntime(unpack_returned_tuples=True)
+    rt.execute(STUBS + """
+        function GetMapName() return "RoomPreRun" end
+        for id = 70, 84 do locs[id] = { X = id, Y = 40 } end
+        ActiveScreens = {}
+        MapState = { WeaponKits = { [70] = { Name = "SwordWeapon" } } }
+        ScreenAnchors = {}
+        menu = { KeepOpen = true, CanClose = true, Components = {
+          CloseButton = { Id = 71 },
+          CurrentKeys = { Id = 72 },
+          PurchaseButton1 = { Id = 73, WeaponName = "SwordWeapon", Index = 1 },
+          PurchaseButton1Title = { Id = 74 },
+          PurchaseButton1Level = { Id = 75 },
+          PurchaseButton1KeyCost = { Id = 76 },
+          PurchaseButton1Upgrade = { Id = 77, WeaponName = "SwordWeapon", Index = 1,
+                                     OnPressedFunctionName = "HandleUpgradeWeaponUpgradeSelection" },
+          PurchaseButton1Subtitle = { Id = 78 },
+          PurchaseButton2Subtitle = { Id = 79 },
+          PurchaseButton2Upgrade = { Id = 80 },
+        }}
+    """)
+    rt.execute(MOD.read_text())
+    rt.execute("""
+        assert(not AgentBridge.Snapshot().house.weaponKits[1].aspectIcon)
+        CreateAnimation({Name = "WeaponTitanBlood", DestinationId = 70})
+        assert(AgentBridge.Snapshot().house.weaponKits[1].aspectIcon)
+        StopAnimation({Name = "WeaponTitanBlood", DestinationId = 70})
+        assert(not AgentBridge.Snapshot().house.weaponKits[1].aspectIcon)
+
+        ScreenAnchors.WeaponUpgradeScreen = menu
+        ActiveScreens.WeaponUpgradeScreen = true
+        assert(AgentBridge.Snapshot().swordAspect == nil)
+        CreateTextBox({Id = 72, Text = "MetaUpgrade_Available_SuperKeys", LuaValue = {Amount = "2"}})
+        CreateTextBox({Id = 74, Text = "SwordWeapon_Unequipped"})
+        CreateTextBox({Id = 76, Text = "MetaUpgrade_Locked_SuperKeys", LuaValue = {Amount = 1}})
+        SetAnimation({DestinationId = 79, Name = "EquippedIcon"})
+        local aspect = AgentBridge.Snapshot().swordAspect
+        assert(aspect.rank == 0 and aspect.blood == 2 and aspect.equipped == 2)
+        assert(aspect.upgrade.id == 77 and aspect.upgrade.cost == 1)
+        ModifyTextBox({Id = 75, Text = "UI_TraitLevel_Upgrade", LuaValue = {OldLevel = 1, NewLevel = 2}})
+        ModifyTextBox({Id = 72, Text = "MetaUpgrade_Available_SuperKeys", LuaValue = {Amount = "1"}})
+        aspect = AgentBridge.Snapshot().swordAspect
+        assert(aspect.rank == 1 and aspect.blood == 1)
+        ModifyTextBox({Id = 75, Text = "UI_TraitLevel_Max"})
+        ModifyTextBox({Id = 76, Text = "Blank"})
+        aspect = AgentBridge.Snapshot().swordAspect
+        assert(aspect.rank == 5 and aspect.upgrade == nil)
+        menu.Components.PurchaseButton1.WeaponName = "BowWeapon"
+        assert(AgentBridge.Snapshot().swordAspect == nil)
+    """)

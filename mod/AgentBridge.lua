@@ -1115,6 +1115,8 @@ local function houseObject(id)
 end
 
 local weaponKeyLabels = setmetatable({}, { __mode = "k" })
+AB.AspectKitIcons = setmetatable({}, { __mode = "k" })
+AB.AspectMenuLabels = setmetatable({}, { __mode = "k" })
 local updateLockedKeyPresentation = UpdateLockedKeyPresentation
 if type(updateLockedKeyPresentation) == "function" then
   UpdateLockedKeyPresentation = function(obstacle, ...)
@@ -1140,6 +1142,7 @@ function Sections.houseWeapons(obs)
   local house = obs.house
   if not house or obs.screen == "PauseScreen" then return end
   house.keys = drawnHouseResource(obs, "LockKeys")
+  house.titanBlood = drawnHouseResource(obs, "SuperLockKeys")
   if house.map ~= "RoomPreRun" or #obs.screens ~= 0 then return end
   local prompts = (ScreenAnchors or {}).UsePrompts or {}
   local kits = {}
@@ -1160,11 +1163,54 @@ function Sections.houseWeapons(obs)
         row.locked = false
       end
       row.promptTarget = liveId(prompts[id]) and next(prompts) == id and next(prompts, id) == nil
+      if (obs.hero or {}).weapon == data.Name and AB.AspectKitIcons[MapState.WeaponKits] == id then
+        row.aspectIcon = true
+      end
       kits[#kits + 1] = row
     end
   end
   table.sort(kits, function(a, b) return a.id < b.id end)
   house.weaponKits = kits
+end
+
+function Sections.swordAspect(obs)
+  if not obs.house or obs.house.map ~= "RoomPreRun" or obs.screen == "PauseScreen"
+    or #obs.screens ~= 1 or obs.screens[1] ~= "WeaponUpgradeScreen" then return end
+  local screen = (ScreenAnchors or {}).WeaponUpgradeScreen
+  if not (screen and screen.KeepOpen and screen.CanClose) then return end
+  local components = screen.Components
+  local labels = AB.AspectMenuLabels[screen]
+  local row = components.PurchaseButton1
+  local title = components.PurchaseButton1Title
+  local level = components.PurchaseButton1Level
+  local balance = components.CurrentKeys
+  local close = components.CloseButton
+  -- RequiredInvestmentTraitName is drawn under an alternate title at rank 0
+  -- (WeaponUpgradeScripts.lua:121-158, 211-237). No other aspect is exported.
+  if not (labels and row and row.WeaponName == "SwordWeapon" and row.Index == 1
+    and liveId(row.Id) and title and liveId(title.Id) and level and liveId(level.Id)
+    and balance and liveId(balance.Id) and close and liveId(close.Id)) then return end
+  local rank = labels[level.Id]
+  if rank == nil and labels[title.Id] == "SwordWeapon_Unequipped" then rank = 0 end
+  if rank == nil or labels[balance.Id] == nil then return end
+  local equipped
+  for index = 1, 4 do
+    local icon = components["PurchaseButton" .. index .. "Subtitle"]
+    if equipped == nil and icon and liveId(icon.Id) and labels[icon.Id] == "EquippedIcon" then
+      equipped = index
+    end
+  end
+  local menu = { weapon = "SwordWeapon", name = "SwordBaseUpgradeTrait", rank = rank,
+                 blood = labels[balance.Id], equipped = equipped, id = close.Id }
+  local button = components.PurchaseButton1Upgrade
+  local cost = components.PurchaseButton1KeyCost
+  if button and button.OnPressedFunctionName == "HandleUpgradeWeaponUpgradeSelection"
+    and button.Index == 1 and button.WeaponName == "SwordWeapon" and liveId(button.Id)
+    and cost and liveId(cost.Id) and type(labels[cost.Id]) == "number" then
+    menu.upgrade = houseObject(button.Id)
+    if menu.upgrade then menu.upgrade.cost = labels[cost.Id] end
+  end
+  obs.swordAspect = menu
 end
 
 -- GhostAdmin keeps its screen local (GhostAdminScreen.lua:308-426).
@@ -1369,7 +1415,7 @@ function Sections.runCharacters(obs, info, run)
 end
 
 local SectionOrder = { "hero", "room", "units", "interactables", "doors", "pickups", "screens", "house", "mirror", "houseGifts",
-                       "houseWeapons", "contractor", "runCharacters" }
+                       "houseWeapons", "swordAspect", "contractor", "runCharacters" }
 
 AB.MagmaLandings = nil
 AB.SplitShotEvents = {}
@@ -1977,11 +2023,29 @@ local function isWindupAuxiliaryFire(pose, weapon)
   return false
 end
 
-observe("SetAnimation", nil, function(_, args) eachDestination(args, drawAnimation, true) end)
-observe("CreateAnimation", nil, function(_, args) eachDestination(args, drawAnimation, false) end)
+observe("SetAnimation", nil, function(_, args)
+  eachDestination(args, drawAnimation, true)
+  local screen = (ScreenAnchors or {}).WeaponUpgradeScreen
+  if screen and args.DestinationId and (args.Name == "EquippedIcon" or args.Name == "Blank") then
+    local labels = AB.AspectMenuLabels[screen] or {}
+    labels[args.DestinationId] = args.Name
+    AB.AspectMenuLabels[screen] = labels
+  end
+end)
+observe("CreateAnimation", nil, function(_, args)
+  eachDestination(args, drawAnimation, false)
+  local kits = MapState and MapState.WeaponKits
+  if kits and args.Name == "WeaponTitanBlood" and kits[args.DestinationId] then
+    AB.AspectKitIcons[kits] = args.DestinationId
+  end
+end)
 observe("StopAnimation", nil, function(_, args)
   if args.Name then eachDestination(args, stopAnimation, args.Name) end
   for _, name in pairs(args.Names or {}) do eachDestination(args, stopAnimation, name) end
+  local kits = MapState and MapState.WeaponKits
+  if kits and args.Name == "WeaponTitanBlood" and AB.AspectKitIcons[kits] == args.DestinationId then
+    AB.AspectKitIcons[kits] = nil
+  end
 end)
 
 observe("Flash", nil, function(_, args)
@@ -2009,7 +2073,28 @@ observe("FinishTargetMarker", nil, function(_, enemy) AB.TargetMarkers[enemy] = 
 
 local function readMenuText(_, args)
   local id, label, value = args.Id, args.Text, args.LuaValue
-  if not id or type(value) ~= "table" then return end
+  if not id then return end
+  local aspectScreen = (ScreenAnchors or {}).WeaponUpgradeScreen
+  if aspectScreen then
+    local labels = AB.AspectMenuLabels[aspectScreen] or {}
+    if label == "SwordWeapon_Unequipped" then
+      labels[id] = label
+    elseif label == "UI_TraitLevel_Max" then
+      labels[id] = 5  -- the base sword row in WeaponUpgradeData.lua:10-17
+    elseif label == "Blank" then
+      labels[id] = nil
+    elseif type(value) == "table" then
+      if label == "MetaUpgrade_Available_SuperKeys" or label == "MetaUpgrade_Locked_SuperKeys"
+        or label == "UI_TraitLevel" then
+        labels[id] = tonumber(value.Amount)
+      elseif label == "UI_TraitLevel_Upgrade" then
+        -- The hover preview draws old -> next; only the old rank is owned.
+        labels[id] = tonumber(value.OldLevel)
+      end
+    end
+    AB.AspectMenuLabels[aspectScreen] = labels
+  end
+  if type(value) ~= "table" then return end
   if label == "MetaUpgradeMenu_Subtitle_Key" and ActiveScreens and ActiveScreens.MetaUpgrade then
     AB.KeySubtitles[id] = value.CurrentKeys
   elseif label == "MetaUpgrade_Locked_Keys" or label == "RerollPanelMetaUpgrade_ShortTotal" then

@@ -37,6 +37,7 @@ from agent.macro.contractor import buy_work_orders
 from agent.macro.house import equip_keepsake, gift_nectar
 from agent.macro.house_route import HouseVisits, HudWait, gift_done, mirror_done, rack_done, ready_for_action
 from agent.macro.mirror import spend_darkness
+from agent.macro.sword_aspect import aspect_pedestal, buy_sword_ranks
 from agent.macro.weapons import ASPECT_SCREEN, COURTYARD, next_unlock, restore_sword, sword_ready, unlock_weapon
 from agent.policy import HeuristicConfig, HeuristicPolicy, UnstickConfig, UnstickPolicy
 from agent.runs import ClipError, RunRecorder
@@ -586,6 +587,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
     stall_give_ups = 0
     visits = HouseVisits()  # once-per-visit gift, Mirror and rack actions (review 016)
     known_keepsakes = None  # from the last rack survey; gifting waits for one (task 013)
+    sword_rank = None  # Learned only from the drawn aspect screen.
     hud_wait = HudWait()  # steps to bring a hidden House HUD back
     deadline = time.monotonic() + a.max_minutes * 60
     episode = 0
@@ -786,9 +788,21 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         print("contractor", result, flush=True)
                         _house_log(rec, runs_started, visit=visits.visit, contractor=result)
 
+                    def do_aspect():
+                        nonlocal sword_rank
+                        visits.record("sword_aspect", True)
+                        sword_rank = None  # An interrupted purchase may have taken effect.
+                        result = buy_sword_ranks(macro, bridge)
+                        sword_rank = result.get("rank")
+                        print("sword aspect", result, flush=True)
+                        _house_log(rec, runs_started, visit=visits.visit, sword_aspect=result)
+
                     if house.get("map") == COURTYARD and screens == [ASPECT_SCREEN]:
-                        macro.close_screen()
-                        time.sleep(0.8)
+                        if visits.pending("sword_aspect"):
+                            do_aspect()
+                        else:
+                            macro.close_screen()
+                            time.sleep(0.8)
                         continue
 
                     if screens == ["GhostAdmin"]:
@@ -856,6 +870,9 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                 result = restore_sword(macro, bridge)
                                 print("sword recovery", result, flush=True)
                                 _house_log(rec, runs_started, visit=visits.visit, weapons=result)
+                                continue
+                            if visits.pending("sword_aspect") and aspect_pedestal(o, sword_rank):
+                                do_aspect()
                                 continue
                             if visits.pending("unlock_weapon") and next_unlock(o):
                                 # One unlock press per visit, even if interrupted before confirmation.
