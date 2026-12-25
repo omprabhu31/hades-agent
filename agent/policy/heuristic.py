@@ -151,6 +151,15 @@ _PHALANX_END = _PHALANX_BARREL + _PHALANX_RANGE
 _PHALANX_TRIGGER = 100.0
 _PHALANX_SCALE_Y = 0.7
 _PHALANX_HALF = 54.0  # PhalanxTrapSpear graphic half-width
+# The spear's centre stops at _PHALANX_END. Its body is 32 longer and he is
+# hit by his own edge: 26 hits in six sessions lay up to 254 along and 72 to
+# the side, and no strike touched him from 260 on (handoff 217).
+_PHALANX_REACH = 260.0
+_PHALANX_REACH_SIDE = 80.0
+_PHALANX_CHARGE = 0.5  # the drawn pose, then the strike
+_PHALANX_STRIKE = 0.15  # the spear is out this long
+_PHALANX_FLIGHT = 0.06  # 150 units at 2500 a second
+_PHALANX_SPENT = 0.2  # time to leave the trigger of a spear that has struck
 # Flame wheel death blast (ChariotRamDeathWeapon): radius 220, scales 0.9 and 0.5.
 _FLAME_WHEEL_POSE = "SuicideChariotAttackCharge"
 _FLAME_WHEEL_RADIUS = 220.0
@@ -734,6 +743,8 @@ _WHIRL_RADIUS = {
     "ShadeShield_PreSlam": 310, "TheseusSpearSpin_PreAttack": 400, "TheseusSpinPreview": 400,
     "HadesBattleAttackSpin_Start": 600, "HadesSpinPreview": 600,
 }
+# How far off each melee wind-up is dodged (_windup_reflex_rows).
+_MELEE_CUE_REACH = {**_LUNGE_REACH, **{name: radius + 40 for name, radius in _WHIRL_RADIUS.items()}}
 # Beyond these distances the cue is far enough off that walking across its
 # line is enough, so the dodge steps instead of spending a dash. Live
 # 2026-11-27 (heuristic-v3b) 161 of 297 dashes answered Numbskull
@@ -2130,6 +2141,7 @@ class HeuristicPolicy:
         self._chariot_samples: dict[int, tuple[tuple[float, float], float, float]] = {}
         # Archer lines kept after the 2 s fire memory, until the bolt's flight ends.
         self._archer_armed: dict = {}  # id -> (angle, x, y, end) while the pre-attack is drawn
+        self._phalanx_posed: dict = {}  # id -> when its pose was last drawn
         self._archer_flights: dict = {}  # id -> (angle, x, y, fire_at, end) after a seen launch
         self._archer_commit: dict = {}  # id -> +1 or -1, the side being left
         self._elysium_splitter = SplitterThreat()
@@ -2299,6 +2311,7 @@ class HeuristicPolicy:
             self._chariot_move = 0
             self._archer_armed.clear()
             self._archer_flights.clear()
+            self._phalanx_posed.clear()
             self._archer_commit.clear()
             self._brim_side.clear()
             self._elysium_splitter = SplitterThreat()
@@ -3047,6 +3060,10 @@ class HeuristicPolicy:
         # Before the petrify return: a shadow drawn while the hero is stone
         # must still be remembered for the first mobile decisions (review).
         self._observe_touchdowns(raw_obs)
+        for trap in raw_obs.get("traps") or ():
+            if (isinstance(trap, dict) and trap.get("id") is not None
+                    and (trap.get("windup") or {}).get("name") == _PHALANX_POSE):
+                self._phalanx_posed[trap["id"]] = self._game_now
         self._petrify_shots.observe(_room_visit(raw_obs), self._game_now, position, raw_obs.get("enemies"),
                                     raw_obs.get("view"))
         if hero.get("petrified"):
@@ -3207,6 +3224,12 @@ class HeuristicPolicy:
             button = IDLE
         if room == _WITCHES_CIRCLE and position is not None and not contact_blocked:
             movement = self._circle_step(raw_obs, position, movement, button, check_walk)
+        # Before the guards below, so that each of them has the last word.
+        off_spears = False
+        if room.startswith("C_") and position is not None:
+            planned = movement, button
+            movement, button = self._keep_off_spears(raw_obs, position, movement, button, check_walk)
+            off_spears = (movement, button) != planned
         if self.elysium_splitter_steps and room.startswith("C_") and position is not None:
             movement, button = self._splitshot_step(raw_obs, position, movement, button, check_walk)
         if position is not None:
@@ -3214,6 +3237,8 @@ class HeuristicPolicy:
         movement, button = self._dodge_petrify(raw_obs, position, movement, button, check_walk)
         button = self._hold_for_petrify_dash(button)
         movement, button = self._guard_touchdowns(raw_obs, position, movement, button)
+        # Unstick and the navigator must not turn a step off the spears back.
+        self.reflex_movement |= off_spears
         walk = button
         movement, button, aim = self._cast_on_approach(movement, button, aim)
         opening_cast = walk == IDLE and button == CAST
@@ -7680,28 +7705,52 @@ class HeuristicPolicy:
             return None
         return side
 
+    def _on_bolt_line(self, point) -> bool:
+        """Whether a point is on the line of an armed ballista or ahead of a seen bolt."""
+        return any(self._archer_side(record, point, flight=flight) is not None
+                   for records, flight in ((self._archer_armed, False), (self._archer_flights, True))
+                   for record in records.values())
+
     def _phalanx_hot(self, trap: dict) -> bool:
         if trap.get("disabled") or (trap.get("name") or "") not in _PHALANX_NAMES:
             return False
         if (trap.get("windup") or {}).get("name") == _PHALANX_POSE:
             return True
         fired = trap.get("firedAgo")
-        return isinstance(fired, (int, float)) and 0 <= fired <= _PHALANX_FIRE
+        return isinstance(fired, (int, float)) and 0 <= fired <= _PHALANX_FIRE or self._phalanx_due(trap)
+
+    def _phalanx_due(self, trap: dict) -> bool:
+        """The pose has just ended and the spear is not out yet (one decision in the logs).
+
+        Off screen a statue loses its facing with its pose: that is no strike."""
+        posed = self._phalanx_posed.get(trap.get("id"))
+        return (trap.get("firedAgo") is None and trap.get("angle") is not None and (trap.get("windup") or {}).get("name") != _PHALANX_POSE
+                and posed is not None and 0 <= self._game_now - posed <= _PHALANX_STRIKE)
+
+    def _phalanx_strikes(self, trap: dict) -> bool:
+        """Whether a strike is on: the pose, the moment after it, or the spear just out."""
+        fired = trap.get("firedAgo")
+        return ((trap.get("windup") or {}).get("name") == _PHALANX_POSE or self._phalanx_due(trap)
+                or isinstance(fired, (int, float)) and 0 <= fired <= _PHALANX_STRIKE)
 
     def _phalanx_contains(self, trap: dict, point: tuple[float, float]) -> bool:
+        """Whether a point is on the trigger, or where a drawn strike reaches."""
         origin = unit_position(trap)
         if origin is None:
             return False
         dx, dy = point[0] - origin[0], point[1] - origin[1]
+        strike = self._phalanx_strikes(trap)
+        end = _PHALANX_REACH if strike else _PHALANX_END
         angle = trap.get("angle")
         if angle is None:
-            # No facing: both the offset trigger and the spear reach about 200.
-            return math.hypot(dx, dy) <= _PHALANX_END
+            # No facing: the spear may point anywhere.
+            return math.hypot(dx, dy) <= end
         along_v, side_v = _facing_axes(self._round_facing(angle))
         along, side = _axis_offset(origin, along_v, side_v, point)
         trigger = math.hypot(along - _PHALANX_OFFSET, side / _PHALANX_SCALE_Y) <= _PHALANX_TRIGGER
-        spear = _PHALANX_BARREL <= along <= _PHALANX_END and abs(side) <= _PHALANX_HALF
-        return trigger or spear
+        if strike:
+            return trigger or 0.0 <= along <= end and abs(side) <= _PHALANX_REACH_SIDE
+        return trigger or _PHALANX_BARREL <= along <= end and abs(side) <= _PHALANX_HALF
 
     def _away_from(self, dx: float, dy: float, facing: float, hazards, *, dash: bool):
         """Move out from a hazard at hero-relative (dx, dy). Dash when asked and the landing is clear."""
@@ -7723,7 +7772,7 @@ class HeuristicPolicy:
         self.escape_reason = (branch, ident, round(float(hold or 0.0), 2))
         self.reflex_movement = self._emergency_move = True
 
-    def _elysium_close_escape(self, obs, position, facing, hazards, targets, check_reflex):
+    def _elysium_close_escape(self, obs, position, facing, hazards, fuses, targets, chariots, ranged, check_reflex):
         """Flame-wheel blast and hoplite spear. The ballista waits until after the ram."""
         if position is None:
             return None
@@ -7739,21 +7788,133 @@ class HeuristicPolicy:
             if action is not None:
                 return action
 
-        hot = [trap for trap in traps if self._phalanx_hot(trap) and self._phalanx_contains(trap, position)]
-        if hot:
-            trap = min(hot, key=lambda item: math.dist(position, unit_position(item)))
+        hot = [trap for trap in traps if self._phalanx_hot(trap)]
+        inside = [trap for trap in hot if self._phalanx_contains(trap, position)]
+        if inside:
+            trap = min(inside, key=lambda item: math.dist(position, unit_position(item)))
             origin = unit_position(trap)
             dx, dy = origin[0] - position[0], origin[1] - position[1]
-            toward = aim_sector(math.atan2(-dy, dx)) if dx or dy else aim_sector(facing)
-            walk_end = _walk_endpoint(position, (toward + _HALF_TURN) % AIM_SECTORS + 1, COMBAT_GUARD_STEP)
-            action = self._away_from(dx, dy, facing, hazards,
-                                     dash=self._phalanx_contains(trap, walk_end))
+            action = self._spear_exit(obs, position, facing, hazards, fuses, chariots, ranged, hot, inside, (dx, dy))
+            if action is None:
+                return None  # walled in: another dodge may still have a way
             windup = trap.get("windup") or {}
             hold = windup.get("ago") if windup.get("name") == _PHALANX_POSE else trap.get("firedAgo")
             checked = check_reflex(action, emergency=True, source=origin) or action
             self._note_escape("spear", trap.get("id"), hold)
             return checked
         return None
+
+    def _spear_exit(self, obs, position, facing, hazards, fuses, chariots, ranged, hot, inside, offset):
+        """The heading that is soonest clear of every live spear, or None.
+
+        A dash only if no walk is clear before the first strike that reaches him."""
+        def due(trap):
+            windup = trap.get("windup") or {}
+            if windup.get("name") == _PHALANX_POSE:
+                return _PHALANX_CHARGE - (windup.get("ago") or 0.0)
+            return _PHALANX_SPENT if (trap.get("firedAgo") or 0.0) > _PHALANX_FLIGHT else 0.0
+
+        left = min(due(trap) for trap in inside)
+        toward = aim_sector(math.atan2(-offset[1], offset[0])) if any(offset) else aim_sector(facing)
+        order = [(toward + _HALF_TURN + turn) % AIM_SECTORS + 1 for turn in (0, 1, -1, 2, -2, 3, -3, 4)]
+
+        def free(point):
+            return not any(self._phalanx_contains(trap, point) for trap in hot)
+
+        stride = _HERO_SPEED * self._decision_seconds
+
+        def walk(rams, shots, strict):
+            """The shortest clear walk out, as (distance, turn, move)."""
+            walks = []
+            for turn, move in enumerate(order):
+                for distance in range(30, 331, 30):
+                    end = LavaView.end(position, move, distance)
+                    # One decision's step may carry him on, into the next spear.
+                    past = max(distance, stride)
+                    if free(end) and free(LavaView.end(position, move, past)):
+                        if (not (strict and self._on_bolt_line(end))
+                                and self._dash_clears_pits(obs, position, move, reach=past)
+                                and self._heading_clear(obs, position, move, past, fuses, rams, shots)):
+                            walks.append((distance, turn, move))
+                        break
+            return min(walks, default=None)
+
+        def dash(rams, shots, strict):
+            if not self._protective_dash_ready or self._previous_button == DASH:
+                return None
+            for move in order:
+                landings = [LavaView.end(position, move, self.config.dash_distance * fraction)
+                            for fraction in _LANDING_FRACTIONS]
+                if (all(free(point) and not (strict and self._on_bolt_line(point)) for point in landings)
+                        and self._dash_clear(move - 1, _landing_rows(hazards))
+                        and self._dash_clears_pits(obs, position, move)
+                        and self._heading_clear(obs, position, move, math.dist(position, landings[-1]),
+                                                fuses, rams, shots)):
+                    return move
+            return None
+
+        clear = walk(chariots, ranged, True)
+        if clear is not None and clear[0] <= _HERO_SPEED * left:
+            return clear[-1], IDLE, toward
+        # Rather through another attack than to stay under the spear.
+        move = dash(chariots, ranged, True) or dash((), (), False)
+        if move:
+            return move, DASH, toward
+        loose = walk((), (), False)
+        if clear is None or loose is not None and loose[0] <= _HERO_SPEED * left:
+            clear = loose
+        if clear is not None:
+            return clear[-1], IDLE, toward
+        # No whole way out: a part of it, but never into a wall or a pit.
+        for move in order[:5]:
+            if (self._dash_clears_pits(obs, position, move, reach=stride)
+                    and self._heading_clear(obs, position, move, stride, fuses, (), ())):
+                return move, IDLE, toward
+        return None
+
+    def _keep_off_spears(self, obs, position, movement, button, check_walk):
+        """No ordinary step from safe ground back under a drawn strike (handoff 217).
+
+        He used to step out, turn round to the fight and be hit. An emergency
+        goes first. A dodge from a shot or a melee wind-up is only turned, never held."""
+        if not movement or self._emergency_move:
+            return movement, button
+        strikes = [trap for trap in obs.get("traps") or () if isinstance(trap, dict)
+                   and self._phalanx_hot(trap) and self._phalanx_strikes(trap)]
+        if not strikes or any(self._phalanx_contains(trap, position) for trap in strikes):
+            return movement, button
+        dash = button == DASH
+        stride = max(_RANGED_WALK_STRIDE, _HERO_SPEED * self._decision_seconds) + 25.0
+        reaches = ([self.config.dash_distance * part for part in _LANDING_FRACTIONS] if dash
+                   else [stride * part / 8 for part in range(1, 9)])  # a corner crossed counts
+
+        def enters(move):
+            return any(self._phalanx_contains(trap, LavaView.end(position, move, reach))
+                       for trap in strikes for reach in reaches)
+
+        if not enters(movement):
+            return movement, button
+        dodging = self.reflex_movement and (self._ranged_walk or any(
+            math.dist(position, unit_position(enemy)) <= _MELEE_CUE_REACH.get((enemy.get("windup") or {}).get("name"), -1)
+            for enemy in obs.get("enemies") or () if isinstance(enemy, dict) and unit_position(enemy) is not None))
+        hazards = nearest_units(obs.get("hero") or {}, [*(obs.get("traps") or ()), *(obs.get("breakables") or ())])
+        fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
+        for turn in (1, -1, 2, -2):
+            move = (movement - 1 + turn) % AIM_SECTORS + 1
+            if (not enters(move) and (dash or check_walk is None or check_walk(move))
+                    and not self._enters_shot(position, move, button)
+                    and not any(self._on_bolt_line(LavaView.end(position, move, reach)) for reach in reaches)
+                    and (not dash or self._dash_clear(move - 1, _landing_rows(hazards)))
+                    and self._touchdown_step_safe(position, move, button)
+                    and self._dash_clears_pits(obs, position, move, reach=max(reaches))
+                    and self._heading_clear(obs, position, move, max(reaches), fuses, (), ())):
+                break
+        else:
+            if dodging:
+                return movement, button
+            move, button = 0, IDLE if dash else button
+        self.approach_pulse = False
+        return move, button
 
     def _heading_clear(self, obs, position, move, reach, fuses, rams, ranged) -> bool:
         """Whether a step stays off walls, drawn ram bodies and the other live hazards."""
@@ -8561,7 +8722,8 @@ class HeuristicPolicy:
                 blast = _RangedZone(source, radius, y_scale=y_scale)
                 return check_reflex(dodge, emergency=True, source=source, escape_zone=blast) or dodge
 
-        elysium = self._elysium_close_escape(obs, position, facing, hazards, targets, check_reflex)
+        elysium = self._elysium_close_escape(
+            obs, position, facing, hazards, fuses, targets, chariots, ranged, check_reflex)
         if elysium is not None:
             return elysium
 

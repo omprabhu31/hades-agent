@@ -169,7 +169,8 @@ def test_spear_covers_the_band_past_150(policy):
     trap = {"id": 1, "name": "PhalanxTrap", "x": 0, "y": 0, "angle": 0, "disabled": False,
             "windup": {"kind": "pose", "name": "PhalanxTrapPreAttack", "ago": 0.2}}
     assert policy._phalanx_contains(trap, (180, 0))
-    assert not policy._phalanx_contains(trap, (250, 0))
+    assert policy._phalanx_contains(trap, (254, 27))  # the farthest of 26 recorded hits (handoff 217)
+    assert not policy._phalanx_contains(trap, (267, 0))  # recorded strikes from here on missed
     hero = (180, 0, 0)
     move, _button, _aim = policy.act(_scene(hero, traps=[trap]))
     assert _away(move, hero, (0, 0)) > 0.5
@@ -274,3 +275,333 @@ def test_flame_wheel_does_not_walk_south_into_the_wall(monkeypatch):
     assert grid.terrain_step_clear(planner.transform(hero[:2], mirror), planner.transform(end, mirror))
     start = math.hypot(wheel["x"] - hero[0], wheel["y"] - hero[1])
     assert math.hypot(wheel["x"] - end[0], wheel["y"] - end[1]) > start + COMBAT_GUARD_STEP - 1
+
+
+def _spear(ago=None, fired=None, angle=0):
+    trap = {"id": 1, "name": "PhalanxTrap", "x": 6000.0, "y": 8000.0, "angle": angle, "disabled": False}
+    if ago is not None:
+        trap["windup"] = {"kind": "pose", "name": "PhalanxTrapPreAttack", "ago": ago}
+    if fired is not None:
+        trap["firedAgo"] = fired
+    return trap
+
+
+def test_spear_reach_is_wide_only_while_the_strike_is_due(policy):
+    ahead, beside = (6240.0, 8000.0), (6150.0, 8070.0)
+    for point in (ahead, beside):
+        assert policy._phalanx_contains(_spear(ago=0.1), point)
+        assert policy._phalanx_contains(_spear(fired=0.05), point)
+        assert not policy._phalanx_contains(_spear(fired=0.5), point)  # spent: the fight may go on
+    assert not policy._phalanx_contains(_spear(ago=0.1), (5950.0, 8000.0))  # behind the statue
+    assert not policy._phalanx_contains(_spear(ago=0.1), (6200.0, 8090.0))  # hits lie within 72
+    assert policy._phalanx_contains(_spear(ago=0.1, angle=None), (6000.0, 8240.0))  # no facing: any side
+
+
+@pytest.mark.parametrize("start", [(6120.0, 8000.0), (6180.0, 8020.0), (6230.0, 7990.0)])
+def test_he_stays_out_until_the_spear_has_struck(policy, start):
+    """An enemy behind the statue draws him back; he used to turn round at 200 (live100 to live110)."""
+    hero = start
+    for tick in range(6):
+        obs = {"room": {"name": "C_Combat05", "depth": 28, "combat": True}, "traps": [_spear(ago=0.05 + 0.1 * tick)
+               if tick < 5 else _spear(fired=0.03)], "elapsed_frames": 2,
+               "hero": {"x": hero[0], "y": hero[1], "angle": 180, "weapon": "SwordWeapon"},
+               "enemies": [{"id": 2, "name": "ShadeSwordUnit", "x": 5700.0, "y": 8000.0, "hpFrac": 1.0, "los": True}]}
+        if tick == 5:
+            break
+        move, button, _ = map(int, policy.act(obs))
+        if move:
+            dx, dy = combat_direction(move - 1)
+            stride = 300 if button == DASH else 54
+            hero = hero[0] + dx * stride, hero[1] + dy * stride
+    assert not policy._phalanx_contains(obs["traps"][0], hero), hero
+
+
+def _end(hero, move, button=IDLE, distance=None):
+    dx, dy = combat_direction(move - 1) if move else (0.0, 0.0)
+    distance = distance or (300 if button == DASH else 54)
+    return hero[0] + dx * distance, hero[1] + dy * distance
+
+
+def _spear_at(ident, x, y, angle, ago):
+    return {**_spear(ago=ago, angle=angle), "id": ident, "x": x, "y": y}
+
+
+def test_two_opposing_spears_do_not_trade_him(policy):
+    """He used to weigh the nearest one only and step to and fro between them (Codex's review)."""
+    hero = (6245.0, 8000.0)
+    enemy = {"id": 3, "name": "ShadeSwordUnit", "x": 6245, "y": 7900, "hpFrac": 1.0, "los": True}
+    for tick in range(5):
+        traps = [_spear_at(1, 6000, 8000, 0, .01 + tick * .1), _spear_at(2, 6530, 8000, 180, .01 + tick * .1)]
+        move, button, _ = map(int, policy.act(_scene((*hero, 180), traps=traps, enemies=[enemy])))
+        hero = _end(hero, move, button)
+    assert not any(policy._phalanx_contains(trap, hero) for trap in traps), hero
+
+
+@pytest.mark.parametrize("angle", [0, 45, 90, 150, 210, 345.2])
+def test_a_late_tell_is_dashed_and_an_early_one_walked(policy, angle):
+    along = combat_along(angle)
+    hero = 6000 + 120 * along[0], 8000 + 120 * along[1]
+    for ago, wanted in ((0.05, IDLE), (0.47, DASH)):
+        one = HeuristicPolicy(infer_stalls=False)
+        trap = _spear_at(1, 6000, 8000, angle, ago)
+        move, button, _ = map(int, one.act(_scene((*hero, 180), traps=[trap])))
+        assert button == wanted
+        # Clear of the strike by the time it is due, or where the dash lands.
+        reach = 300 if button == DASH else 540 * (0.5 - ago)
+        assert not one._phalanx_contains(trap, _end(hero, move, distance=reach))
+
+
+def combat_along(angle):
+    return math.cos(math.radians(angle)), -math.sin(math.radians(angle))
+
+
+def test_spear_exit_takes_another_way_past_a_pit(monkeypatch):
+    pit = planner.RoomGrid({"anchors": {"21": (6000, 7500)}, "blocking_polygons": [], "gap_polygons": [
+        {"vertices": [(6250, 7800), (6440, 7800), (6440, 8200), (6250, 8200)]}]})
+    monkeypatch.setattr(planner, "load", lambda _name: pit)
+    doors = [{"id": 21, "x": 6000, "y": 7500}]
+    for ago in (0.1, 0.48):
+        policy = HeuristicPolicy(infer_stalls=False)
+        hero = (6225.0, 8000.0)
+        move, button, _ = map(int, policy.act(_scene((*hero, 180), traps=[_spear(ago=ago)], doors=doors)))
+        assert policy.escape_reason[0] == "spear" and move
+        assert policy._dash_clears_pits(_scene((*hero, 180), doors=doors), hero, move,
+                                        reach=300 if button == DASH else 54)
+
+
+def test_outside_the_reach_other_dodges_go_first(policy):
+    # 280 along: past the spear, on an armed ballista's line.
+    hero = (6280.0, 8000.0, 180)
+    archer = {"id": 9, "name": "ArcherTrap", "x": 6340, "y": 7600, "angle": 270,
+              "windup": {"kind": "pose", "name": "ArcherTrapPreAttack", "ago": 1.9}}
+    policy.act(_scene(hero, traps=[_spear(ago=0.2), archer]))
+    assert policy.escape_reason[0] == "ballista"
+
+
+def test_ordinary_step_does_not_reenter_the_reach(policy):
+    hero = (6290.0, 8000.0)
+    policy._decision_seconds = 0.1
+    obs = _scene((*hero, 180), traps=[_spear(ago=0.2)])
+    west = next(m for m in range(1, 9) if combat_direction(m - 1)[0] < -.99)
+
+    def step(button=IDLE, **flags):
+        policy.reflex_movement = policy._emergency_move = False
+        for name, value in flags.items():
+            setattr(policy, name, value)
+        return policy._keep_off_spears(flags_obs, hero, west, button, None)
+
+    flags_obs = obs
+    for button in (IDLE, DASH):
+        move, _ = step(button)
+        assert move != west
+        assert not move or not policy._phalanx_contains(_spear(ago=0.2), _end(hero, move, button))
+    assert step(reflex_movement=True)[0] != west  # a route step carries this flag too
+    assert step(_emergency_move=True) == (west, IDLE)
+    flags_obs = _scene((*hero, 180), traps=[_spear(fired=0.5)])
+    assert step() == (west, IDLE)  # spent
+
+
+def test_the_strike_still_counts_between_the_pose_and_the_spear(policy):
+    """One decision often shows neither (live101, C_Combat06)."""
+    hero = (6240.0, 8000.0, 180)
+    bare = {key: value for key, value in _spear(ago=0.5).items() if key != "windup"}
+    policy.act(_scene(hero, traps=[bare]))
+    assert policy.escape_reason is None  # never seen posed
+    policy.act(_scene(hero, traps=[_spear(ago=0.45)]))
+    policy._game_now += 0.03
+    assert policy._phalanx_strikes(bare)
+    policy.act(_scene(hero, traps=[bare]))
+    assert policy.escape_reason[0] == "spear"
+    policy._game_now += 0.2
+    assert not policy._phalanx_strikes(bare)
+
+
+class _Beyond:
+    """Another attack on everything 150 or more from where he stands."""
+    def __init__(self, hero):
+        self.hero = hero
+
+    def clearance(self, start, end):
+        return 0.0 if math.dist(end, self.hero) >= 150 else 1.0
+
+
+def _exit(policy, hero, traps, ranged=()):
+    offset = 6000.0 - hero[0], 8000.0 - hero[1]
+    inside = [trap for trap in traps if policy._phalanx_contains(trap, hero)]
+    return policy._spear_exit(_scene((*hero, 180), traps=traps), hero, 0.0, [], [], [], list(ranged),
+                              traps, inside, offset)
+
+
+def test_dashes_through_another_attack_when_the_walk_is_too_slow(policy):
+    hero = (6200.0, 8000.0)  # 60 to walk
+    for ago, wanted in ((0.1, IDLE), (0.42, DASH)):
+        assert _exit(policy, hero, [_spear(ago=ago)], [_Beyond(hero)])[1] == wanted
+
+
+def test_spear_just_fired_is_still_dashed(policy):
+    hero = (6180.0, 8000.0)
+    assert _exit(policy, hero, [_spear(fired=0.02)])[1] == DASH
+    assert _exit(policy, hero, [_spear(fired=0.1)])[1] == IDLE
+
+
+def test_exit_does_not_run_on_into_the_next_spear(policy):
+    hero = (6245.0, 8000.0)
+    traps = [_spear_at(1, 6000, 8000, 0, 0.1), _spear_at(2, 6550, 8000, 180, 0.1)]
+    move, button, _ = _exit(policy, hero, traps)
+    assert not policy._phalanx_contains(traps[1], _end(hero, move, button))
+
+
+@pytest.mark.parametrize("button", [IDLE, DASH])
+def test_turn_off_the_spears_minds_bombs_and_blasts(policy, button):
+    hero = (6290.0, 8000.0)
+    trap = _spear(ago=0.2)
+    policy.act(_scene((*hero, 180)))
+    west = next(m for m in range(1, 9) if combat_direction(m - 1)[0] < -.99)
+    policy.reflex_movement = policy._emergency_move = False
+    bare = policy._keep_off_spears(_scene((*hero, 180), traps=[trap]), hero, west, button, None)[0]
+    assert bare not in (0, west)
+    spot = _end(hero, bare, button, 300 if button == DASH else 79)
+    policy._touchdowns = {1: (spot, 60.0, 10.0, 10.0)}
+    move, held = policy._keep_off_spears(_scene((*hero, 180), traps=[trap]), hero, west, button, None)
+    assert move != bare and policy._touchdown_step_safe(hero, move, held)
+    policy._touchdowns = {}
+    policy._dash_clear = lambda sector, landing: sector + 1 != bare
+    if button == DASH:
+        assert policy._keep_off_spears(_scene((*hero, 180), traps=[trap]), hero, west, button, None)[0] != bare
+
+
+def test_only_a_shot_or_melee_dodge_may_go_back_in(policy):
+    hero = (6290.0, 8000.0)
+    policy.act(_scene((*hero, 180)))
+    west = next(m for m in range(1, 9) if combat_direction(m - 1)[0] < -.99)
+
+    def step(cue, ranged=False):
+        policy.reflex_movement, policy._emergency_move, policy._ranged_walk = True, False, ranged
+        enemy = {"id": 9, "name": "Shade", "x": 6300, "y": 8150, "windup": {"kind": "pose", "name": cue, "ago": .2}}
+        return policy._keep_off_spears(_scene((*hero, 180), traps=[_spear(ago=0.2)], enemies=[enemy]),
+                                       hero, west, IDLE, lambda move: False)[0]
+
+    assert step("EnemyBowAttackCharge") == 0
+    assert step("ShadeSword_PreAttack") == west
+    assert step("EnemyBowAttackCharge", ranged=True) == west
+
+
+def test_spears_without_an_id_do_not_share_a_tell(policy):
+    first, second = _spear(ago=0.45), _spear(ago=0.45)
+    for trap in (first, second):
+        trap.pop("id", None)
+    second.pop("windup")
+    policy.act(_scene((6500.0, 8000.0, 180), traps=[first, second]))
+    assert not policy._phalanx_due(second)
+
+
+def test_act_keeps_him_off_the_spear(policy):
+    """Through the whole decision, with the enemy on the far side of the statue."""
+    hero = (6300.0, 8000.0, 180)
+    enemy = {"id": 2, "name": "ShadeSwordUnit", "x": 5700.0, "y": 8000.0, "hpFrac": 1.0, "los": True}
+    free = policy.act(_scene(hero, enemies=[enemy]))
+    assert policy._phalanx_contains(_spear(ago=0.2), _end(hero[:2], int(free[0])))
+    other = HeuristicPolicy(infer_stalls=False)
+    move, button, _ = map(int, other.act(_scene(hero, traps=[_spear(ago=0.2)], enemies=[enemy])))
+    assert not other._phalanx_contains(_spear(ago=0.2), _end(hero[:2], move, button))
+    assert other.reflex_movement
+
+
+def _west():
+    return next(m for m in range(1, 9) if combat_direction(m - 1)[0] < -.99)
+
+
+def _room(monkeypatch, *walls, gaps=()):
+    def boxes(items):
+        return [{"vertices": [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]} for x0, y0, x1, y1 in items]
+    grid = planner.RoomGrid({"anchors": {"21": (6000, 7500)}, "blocking_polygons": boxes(walls),
+                             "gap_polygons": boxes(gaps)})
+    monkeypatch.setattr(planner, "load", lambda _name: grid)
+    return grid, [{"id": 21, "x": 6000, "y": 7500}]
+
+
+def test_turn_off_the_spears_keeps_off_an_armed_ballista_line(policy):
+    hero = (6280.0, 8000.0)
+    policy.act(_scene((*hero, 180)))
+    policy._decision_seconds = 0.1
+    policy.reflex_movement = policy._emergency_move = False
+    obs = _scene((*hero, 180), traps=[_spear(ago=0.2)])
+    bare = policy._keep_off_spears(obs, hero, _west(), IDLE, None)[0]
+    end = _end(hero, bare, distance=79)
+    policy._archer_armed = {9: (0.0, 5000.0, end[1] + 40, 3000.0)}  # a level line just past that step
+    assert policy._on_bolt_line(end) and not policy._on_bolt_line(hero)
+    move = policy._keep_off_spears(obs, hero, _west(), IDLE, None)[0]
+    assert move != bare and not policy._on_bolt_line(_end(hero, move, distance=79))
+
+
+@pytest.mark.parametrize("distance, wanted", [(400, True), (440, False)])
+def test_a_melee_dodge_is_kept_as_far_as_it_is_made(policy, distance, wanted):
+    hero = (6290.0, 8000.0)
+    policy.act(_scene((*hero, 180)))
+    policy.reflex_movement, policy._emergency_move, policy._ranged_walk = True, False, False
+    enemy = {"id": 9, "name": "ShadeSwordUnit", "x": 6290, "y": 8000 + distance,
+             "windup": {"kind": "pose", "name": "ShadeSword_PreAttack", "ago": .2}}
+    obs = _scene((*hero, 180), traps=[_spear(ago=0.2)], enemies=[enemy])
+    move = policy._keep_off_spears(obs, hero, _west(), IDLE, lambda _move: False)[0]
+    assert (move == _west()) == wanted
+
+
+def test_a_step_across_the_corner_counts(policy):
+    hero = (6265.0, 8066.0)  # south-west passes under the corner at (6260, 8080)
+    policy.act(_scene((*hero, 180)))
+    policy._decision_seconds = 0.1
+    policy.reflex_movement = policy._emergency_move = False
+    southwest = max(range(1, 9), key=lambda m: combat_direction(m - 1)[1] - combat_direction(m - 1)[0])
+    trap = _spear(ago=0.48)
+    assert not policy._phalanx_contains(trap, _end(hero, southwest, distance=79))
+    assert policy._keep_off_spears(_scene((*hero, 180), traps=[trap]), hero, southwest, IDLE, None)[0] != southwest
+
+
+@pytest.mark.parametrize("kind", ["wall", "pit"])
+def test_no_way_out_never_ends_in_a_wall_or_pit(monkeypatch, kind):
+    hero = (6200.0, 8000.0)
+    # Closed on every side; only the way back towards the statue has room for a step.
+    boxes = [(5900, 7700, 6080, 8300), (6235, 7700, 6300, 8300), (5800, 7700, 6235, 7960), (5800, 8040, 6235, 8300)]
+    _, doors = _room(monkeypatch, *(boxes if kind == "wall" else ()), gaps=boxes if kind == "pit" else ())
+    policy = HeuristicPolicy(infer_stalls=False)
+    trap = _spear(ago=0.1)
+    obs = _scene((*hero, 180), traps=[trap], doors=doors)
+    policy.act(obs)
+    policy._previous_button = DASH  # no second dash at once
+    action = policy._spear_exit(obs, hero, 0.0, [], [], [], [], [trap], [trap], (-200.0, 0.0))
+    assert action is None  # another dodge may still have a way
+
+
+@pytest.mark.parametrize("kind", ["wall", "pit"])
+def test_the_exit_goes_round_a_wall_or_pit(monkeypatch, kind):
+    hero = (6200.0, 8000.0)
+    box = [(6240, 7900, 6300, 8100)]  # across the nearest way out
+    _, doors = _room(monkeypatch, *(box if kind == "wall" else ()), gaps=box if kind == "pit" else ())
+    policy = HeuristicPolicy(infer_stalls=False)
+    trap = _spear(ago=0.05)
+    obs = _scene((*hero, 180), traps=[trap], doors=doors)
+    policy.act(obs)
+    move, button, _ = policy._spear_exit(obs, hero, 0.0, [], [], [], [], [trap], [trap], (-200.0, 0.0))
+    assert button == IDLE and combat_direction(move - 1)[0] < .99
+
+
+def test_the_exit_goes_round_a_ram_and_a_bolt_line(policy):
+    hero = (6200.0, 8000.0)
+    trap = _spear(ago=0.05)
+    policy.act(_scene((*hero, 180)))
+    east = _exit(policy, hero, [trap])[0]
+    assert combat_direction(east - 1)[0] > .99
+    ram = (100.0, 100.0, 0.0, {"id": 4, "name": "Chariot", "x": 6290.0, "y": 8000.0})
+    offset = (-200.0, 0.0)
+    obs = _scene((*hero, 180), traps=[trap])
+    assert policy._spear_exit(obs, hero, 0.0, [], [], [ram], [], [trap], [trap], offset)[0] != east
+    policy._archer_armed = {9: (270.0, 6310.0, 7000.0, 3000.0)}  # a line across the way out
+    assert policy._on_bolt_line((6260.0, 8000.0))
+    assert _exit(policy, hero, [trap])[0] != east
+
+
+def test_a_statue_gone_off_screen_is_no_strike(policy):
+    policy.act(_scene((6500.0, 8000.0, 180), traps=[_spear(ago=0.45)]))
+    policy._game_now += 0.03
+    gone = {key: value for key, value in _spear(ago=0.45).items() if key not in ("windup", "angle")}
+    assert not policy._phalanx_due(gone)
