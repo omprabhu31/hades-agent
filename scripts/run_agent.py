@@ -37,6 +37,7 @@ from agent.macro.contractor import buy_work_orders
 from agent.macro.house import equip_keepsake, gift_nectar
 from agent.macro.house_route import HouseVisits, HudWait, gift_done, mirror_done, rack_done, ready_for_action
 from agent.macro.mirror import spend_darkness
+from agent.macro.weapons import ASPECT_SCREEN, COURTYARD, next_unlock, restore_sword, sword_ready, unlock_weapon
 from agent.policy import HeuristicConfig, HeuristicPolicy, UnstickConfig, UnstickPolicy
 from agent.runs import ClipError, RunRecorder
 from scripts.stall_recovery import return_to_house
@@ -785,6 +786,11 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         print("contractor", result, flush=True)
                         _house_log(rec, runs_started, visit=visits.visit, contractor=result)
 
+                    if house.get("map") == COURTYARD and screens == [ASPECT_SCREEN]:
+                        macro.close_screen()
+                        time.sleep(0.8)
+                        continue
+
                     if screens == ["GhostAdmin"]:
                         if house.get("map") == "DeathArea" and visits.pending("contractor"):
                             do_contractor()
@@ -840,6 +846,24 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         if house.get("map") == "DeathAreaBedroom" and visits.pending("mirror"):
                             do_mirror()  # permanent upgrades before each run (docs/plan.md Stage A)
                             continue
+                        if house.get("map") == COURTYARD:
+                            if not sword_ready(o):
+                                if not visits.pending("restore_sword"):
+                                    print("House: sword not confirmed after recovery attempts; stopping before escape", flush=True)
+                                    _house_log(rec, runs_started, visit=visits.visit, weapons={"status": "escape_blocked"})
+                                    break
+                                visits.record("restore_sword", False)
+                                result = restore_sword(macro, bridge)
+                                print("sword recovery", result, flush=True)
+                                _house_log(rec, runs_started, visit=visits.visit, weapons=result)
+                                continue
+                            if visits.pending("unlock_weapon") and next_unlock(o):
+                                # One unlock press per visit, even if interrupted before confirmation.
+                                visits.record("unlock_weapon", True)
+                                result = unlock_weapon(macro, bridge)
+                                print("weapon unlock", result, flush=True)
+                                _house_log(rec, runs_started, visit=visits.visit, weapons=result)
+                                continue
                         # Route out of the House (DeathLoopData.lua): Great Hall ->
                         # Zagreus's bedroom -> courtyard (RoomPreRun) -> new-run door.
                         nxt = HOUSE_ROUTE.get(house.get("map"), "DeathArea")
@@ -871,6 +895,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             time.sleep(0.2)
                             continue
                         if want == "run":
+                            if not sword_ready(bridge.policy_obs() or {}):
+                                continue  # Recover from a fresh courtyard frame before pressing.
                             rec.cut_clip()  # the first chamber's clip starts at the House exit (review)
                         macro.interact()
                         if want == "run":

@@ -1114,6 +1114,59 @@ local function houseObject(id)
   if x ~= nil and y ~= nil then return { id = id, x = round1(x), y = round1(y) } end
 end
 
+local weaponKeyLabels = setmetatable({}, { __mode = "k" })
+local updateLockedKeyPresentation = UpdateLockedKeyPresentation
+if type(updateLockedKeyPresentation) == "function" then
+  UpdateLockedKeyPresentation = function(obstacle, ...)
+    updateLockedKeyPresentation(obstacle, ...)
+    -- UIPresentation.lua:399-440 draws this price next to the padlock.
+    pcall(function()
+      if obstacle.ResourceName == "LockKeys" and obstacle.UnlockCost and obstacle.TextAnchorId then
+        weaponKeyLabels[obstacle] = { id = obstacle.TextAnchorId, cost = obstacle.UnlockCost }
+      end
+    end)
+  end
+end
+
+local function drawnHouseResource(obs, resource)
+  local anchors = ScreenAnchors or {}
+  if obs.hud and (anchors.ResourceShowing or {})[resource]
+    and liveId((anchors.ResourceAnchorIds or {})[resource]) then
+    return (GameState and GameState.Resources or {})[resource]
+  end
+end
+
+function Sections.houseWeapons(obs)
+  local house = obs.house
+  if not house or obs.screen == "PauseScreen" then return end
+  house.keys = drawnHouseResource(obs, "LockKeys")
+  if house.map ~= "RoomPreRun" or #obs.screens ~= 0 then return end
+  local prompts = (ScreenAnchors or {}).UsePrompts or {}
+  local kits = {}
+  -- RoomEvents.lua:2024-2123 attaches weapon identities to the pedestals it
+  -- draws and destroys the remaining ones. Never query locked kit eligibility.
+  for id, data in pairs(MapState and MapState.WeaponKits or {}) do
+    local row = liveId(id) and houseObject(id)
+    if row then
+      row.weapon = data.Name
+      if data.UseText == "UseWeaponKit_LockedHasKey" or data.UseText == "UseWeaponKit_LockedNoKey" then
+        local label = weaponKeyLabels[data]
+        if label and label.id == data.TextAnchorId and liveId(label.id) then
+          row.locked = true
+          row.cost = label.cost
+        end
+      elseif data.UseText == "UseWeaponKit" or data.UseText == "UseWeaponKit_MetaPointBonus"
+        or data.UseText == "UseWeaponKit_MetaPointBonus2" or (obs.hero or {}).weapon == data.Name then
+        row.locked = false
+      end
+      row.promptTarget = liveId(prompts[id]) and next(prompts) == id and next(prompts, id) == nil
+      kits[#kits + 1] = row
+    end
+  end
+  table.sort(kits, function(a, b) return a.id < b.id end)
+  house.weaponKits = kits
+end
+
 -- GhostAdmin keeps its screen local (GhostAdminScreen.lua:308-426).
 -- Remember the screen passed to the native page renderer; never alter it.
 local contractorScreen
@@ -1316,7 +1369,7 @@ function Sections.runCharacters(obs, info, run)
 end
 
 local SectionOrder = { "hero", "room", "units", "interactables", "doors", "pickups", "screens", "house", "mirror", "houseGifts",
-                       "contractor", "runCharacters" }
+                       "houseWeapons", "contractor", "runCharacters" }
 
 AB.MagmaLandings = nil
 AB.SplitShotEvents = {}

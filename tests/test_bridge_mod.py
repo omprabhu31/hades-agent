@@ -3050,3 +3050,45 @@ def test_bridge_cue_gate_follows_the_picture(lua):
     # Nothing known in this room yet: the hero alone.
     lua.execute("AgentBridge.CameraTrace = nil; locs[20] = { X = 1800, Y = 0 }")
     assert facing() == (True, False)
+
+
+def test_weapon_kits_export_drawn_prices_and_live_prompts_only():
+    rt = lupa52.LuaRuntime(unpack_returned_tuples=True)
+    rt.execute(STUBS + """
+        function GetMapName() return "RoomPreRun" end
+        function GetEquippedWeapon() return "SwordWeapon" end
+        function UpdateLockedKeyPresentation(kit) kit.Rendered = true end
+        function IsWeaponUnlocked() error("do not inspect weapon ownership") end
+        for id = 70, 74 do locs[id] = { X = id, Y = 40 } end
+        ActiveScreens = {}
+        ScreenAnchors = { UsePrompts = { [70] = 73 }, ResourceShowing = { LockKeys = true },
+                          ResourceAnchorIds = { LockKeys = 74 } }
+        GameState = { Resources = { LockKeys = 24, SuperLockKeys = 9 } }
+        bow = { Name = "BowWeapon", UseText = "UseWeaponKit_LockedHasKey",
+                TextAnchorId = 72, UnlockCost = 1, ResourceName = "LockKeys" }
+        MapState = { WeaponKits = {
+            [70] = bow, [71] = { Name = "SwordWeapon", UseText = "Blank" },
+            [75] = { Name = "FistWeapon", UnlockCost = 8 },
+        }}
+    """)
+    rt.execute(MOD.read_text())
+    rt.execute("""
+        local o = AgentBridge.Snapshot()
+        assert(o.errors == nil and #o.house.weaponKits == 2)
+        assert(o.house.weaponKits[1].cost == nil and o.house.weaponKits[1].locked == nil)
+        assert(o.house.weaponKits[2].locked == false and o.house.titanBlood == nil)
+        UpdateLockedKeyPresentation(bow)
+        assert(bow.Rendered)
+        o = AgentBridge.Snapshot()
+        assert(o.house.weaponKits[1].cost == 1 and o.house.weaponKits[1].locked)
+        assert(o.house.weaponKits[1].promptTarget and o.house.keys == 24)
+        locs[73] = nil
+        locs[74] = nil
+        o = AgentBridge.Snapshot()
+        assert(not o.house.weaponKits[1].promptTarget and o.house.keys == nil)
+        bow.UseText = "UseWeaponKit"
+        o = AgentBridge.Snapshot()
+        assert(o.house.weaponKits[1].locked == false and o.house.weaponKits[1].cost == nil)
+        ActiveScreens.Dialog = true
+        assert(AgentBridge.Snapshot().house.weaponKits == nil)
+    """)
