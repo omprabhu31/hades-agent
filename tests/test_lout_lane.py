@@ -6,6 +6,7 @@ import pytest
 from agent.env.actions import DASH
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
+from agent.policy.heuristic import _hero_half_width
 
 CUE = "EnemyWretchGluttonAttackCharge"
 
@@ -36,13 +37,22 @@ def test_the_lane_lasts_from_the_pose_to_the_end_of_the_lunge(name):
     assert seen == [True] * 11 + [False] * 2
 
 
-def test_the_lane_is_the_box_that_hits():
-    policy = HeuristicPolicy()
-    act(policy, lout(0.1))
-    zone = next(iter(policy._lout_lunges.values())).zone
-    inside = lambda x, y: zone.clearance((x, y), (x, y)) < 1  # noqa: E731
-    assert inside(0, 0) and inside(0, 80) and inside(0, -80) and inside(-200, 0) and inside(560, 0)
-    assert not inside(0, 110) and not inside(0, -110) and not inside(-400, 0) and not inside(800, 0)
+@pytest.mark.parametrize("angle", range(0, 360, 45))
+def test_the_lane_is_the_box_that_hits(angle):
+    # The box rides on him: 120 behind his start to 730 in front of it.
+    policy, turn = HeuristicPolicy(), math.radians(angle)
+    ahead, across = (math.cos(turn), -math.sin(turn)), (math.sin(turn), math.cos(turn))
+    act(policy, lout(0.1, x=40, y=-30, angle=angle), at=(0, 0))
+    zone = policy._lout_lunges[1, "PunchingBagUnit"].zone
+    half = 65 + _hero_half_width(across)
+
+    def inside(along, side):
+        point = 40 + along * ahead[0] + side * across[0], -30 + along * ahead[1] + side * across[1]
+        return zone.clearance(point, point) < 1
+    for along in (-118, 0, 300, 728):
+        assert inside(along, 0) and inside(along, half - 2) and inside(along, 2 - half)
+        assert not inside(along, half + 2) and not inside(along, -half - 2)
+    assert not inside(-122, 0) and not inside(732, 0)
 
 
 def test_he_leaves_the_line():
@@ -75,7 +85,7 @@ def test_he_dashes_only_when_a_walk_is_too_late(age, y, late):
 
 def test_a_pose_that_ends_early_or_a_dead_lout_leaves_no_lane():
     policy = HeuristicPolicy()
-    act(policy, lout(0.2))
+    act(policy, lout(0.1))
     act(policy, lout())
     assert not policy._lout_lunges
     act(policy, lout(0.2))
@@ -140,8 +150,8 @@ def test_the_late_dash_is_wired_in():
 
 def test_a_new_room_forgets_them():
     policy = HeuristicPolicy()
-    act(policy, lout(0.2))
-    act(policy, room="A_Combat12")
+    act(policy, lout(0.4))
+    act(policy, lout(), room="A_Combat12")  # the same number, so that only the room tells
     assert not policy._lout_lunges
 
 
@@ -164,3 +174,22 @@ def test_two_lanes_at_once():
             at = at[0] + way[0] * reach, at[1] + way[1] * reach
     assert all(zone.clearance(at, at) >= 1 for zone in [lane.zone for lane in policy._lout_lunges.values()])
     assert math.dist(at, (0, 0)) > 100
+
+
+def test_a_faster_pose_keeps_its_lane_through_the_lunge():
+    # Under Frenzy he fires after 0.44 s.
+    policy, kept = HeuristicPolicy(), []
+    for tick in range(11):
+        age = tick / 10
+        act(policy, lout(age if age < 0.44 else None), at=(0, 200))
+        kept.append(bool(policy._lout_lunges))
+    assert kept == [True] * 9 + [False] * 2
+
+
+def test_a_row_without_a_facing_does_not_end_a_lane():
+    policy = HeuristicPolicy()
+    act(policy, lout(0.2), at=(0, 200))
+    row = lout(0.3)
+    del row["angle"]
+    act(policy, row, at=(0, 200))
+    assert policy._lout_lunges

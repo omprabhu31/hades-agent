@@ -463,6 +463,7 @@ _MEG_LUNGE_ACROSS = (-75.0, 200.0)
 _LOUT_CUE = "EnemyWretchGluttonAttackCharge"
 _LOUTS = {"PunchingBagUnit", "PunchingBagUnitElite"}
 _LOUT_CHARGE = 0.66
+_LOUT_SOONEST = 0.3  # a pose that ends after this may have fired; under Frenzy it lasts 0.44 s
 _LOUT_RELEASE = 0.36
 _LOUT_AGAIN = 1.5  # two of his poses start at least 2.3 s apart (583 of them)
 _LOUT_HALF_WIDTH = 60.0 + 5.0
@@ -3628,12 +3629,12 @@ class HeuristicPolicy:
         now, louts = self._game_now, {}
         for row in targets:
             enemy = row[3]
-            if enemy.get("name") not in _LOUTS or enemy.get("angle") is None:
+            if enemy.get("name") not in _LOUTS:
                 continue
             key, windup = (enemy.get("id"), enemy["name"]), enemy.get("windup") or {}
             louts[key] = windup.get("name") == _LOUT_CUE
             began, lane = now - (windup.get("ago") or 0.0), self._lout_lunges.get(key)
-            if not louts[key] or lane is not None and began - lane.began < _LOUT_AGAIN:
+            if not louts[key] or enemy.get("angle") is None or lane is not None and began - lane.began < _LOUT_AGAIN:
                 continue  # he is rooted and does not turn: the first sight of a pose holds for all of it
             axis, origin = math.radians(enemy["angle"]), unit_position(enemy)
             forward, normal = (math.cos(axis), -math.sin(axis)), (math.sin(axis), math.cos(axis))
@@ -3647,10 +3648,11 @@ class HeuristicPolicy:
         for key, lane in list(self._lout_lunges.items()):
             away = self._cue_view.lost_sight(key[0])
             if louts.get(key) is False and not away and now < lane.fires:
-                if lane.late:
-                    # Nobody saw how long the pose had lasted: this can be the lunge.
+                if lane.late or now - lane.began >= _LOUT_SOONEST:
+                    # Nobody saw how long the pose had lasted, or it was a
+                    # faster one, as under Frenzy: this can be the lunge.
                     lane.fires, lane.late = now, False
-                elif now < lane.fires - max(_DECISION_GAME_SECONDS, self._decision_seconds):
+                else:
                     del self._lout_lunges[key]  # stopped before it fired
                     continue
             if key not in louts and not away or now >= lane.fires + _LOUT_RELEASE:
