@@ -111,6 +111,14 @@ WEAPONS["SpreadShotMinibossCross"] = {
     "spread": 40.0, "auto_fail": True,
 }
 
+# Elysium's ballista (EnemyWeapons.sjson:4158, EnemyProjectiles.sjson:7962), handoff 199.
+# Its range is 9999 and it has no fuse; it flies until it meets something.
+WEAPONS["ArcherTrapWeapon"] = {
+    "kind": "straight", "barrel": 180, "pellets": 1, "fan": 0.0,
+    "speed": 500.0, "accel": 0.0, "max_speed": 500.0,
+    "range": 9999.0, "fuse": 8.0, "homing": False, "spread": 0.0, "offset_z": 70.0,
+}
+
 PART_C = (
     ("Witch", "LightRangedWeapon"),
     ("Spreader", "SpreadShotWeapon"),
@@ -123,6 +131,7 @@ PART_C = (
     ("Elite wave 2", "BloodlessWaveFistWeaponElite2"),
     ("Circle cone", "SpreadShotMinibossCone"),
     ("Circle radial", "SpreadShotMinibossRadial"),
+    ("Ballista", "ArcherTrapWeapon"),
 )
 MIN_DEATHS = 50
 MIN_NOT_ON_HERO = 20
@@ -694,6 +703,12 @@ def weapons_compatible(launch_weapon, death_weapon, death_name, launch_projectil
     return False
 
 
+def join_window(launch):
+    """How long after a launch its death can come: some shots fly for longer than 6 s."""
+    spec = WEAPONS.get(launch.get("weapon"))
+    return max(KEEP_S, last_end(spec) if spec else 0.0)
+
+
 def launch_matches_death(launch, death):
     launch_volley = join_key(launch.get("volley"))
     death_volley = join_key(death.get("volley"))
@@ -701,7 +716,7 @@ def launch_matches_death(launch, death):
         return False
     death_t = _num(death.get("t"))
     launch_t = _num(launch.get("t"))
-    if death_t is None or launch_t is None or not (0 <= death_t - launch_t <= KEEP_S):
+    if death_t is None or launch_t is None or not (0 <= death_t - launch_t <= join_window(launch)):
         return False
     death_owner, launch_owner = join_key(death.get("owner")), join_key(launch.get("owner"))
     if _is_placeholder(death.get("owner")) or _is_placeholder(launch.get("owner")):
@@ -947,7 +962,7 @@ def shot_should_have_ended(spec, launch, visits, session_end):
     horizon = session_end if loaded_until is None else min(session_end, loaded_until)
     if horizon is None:
         return False, "no session clock"
-    if horizon + 1e-9 >= t0 + end_t or horizon + 1e-9 >= t0 + KEEP_S:
+    if horizon + 1e-9 >= t0 + end_t or horizon + 1e-9 >= t0 + join_window(launch):
         return True, None
     if loaded_until is not None and loaded_until < t0 + end_t:
         return False, "room load"
