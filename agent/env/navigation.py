@@ -502,6 +502,13 @@ MAX_BANK_RECOVERY_SLICES = 64  # per attempt, including frontier restarts
 # escalation_failed_at still bars repeating a failed search from the same pose.
 BANK_RECOVERY_WAIT_DECISIONS = 48
 ISLAND_STALL_DECISIONS = 48
+# The same for a target whose ordinary searches are spent and that has no
+# route: pacing on cannot find one, only the wider search can (handoff 203).
+ISLAND_SPENT_STALL_DECISIONS = 12
+# Only while the target and the visit have used less than these many wider
+# slices, so one unreachable enemy cannot take the share of the next.
+SHORT_STALL_TARGET_SLICES = 64
+SHORT_STALL_VISIT_SLICES = 160
 # A dry strip can be narrower than the worst-case pulse reach (48 units at
 # normal speed), so that every heading is refused and the hero stands there
 # for good (live078 B_Combat02). Recorded pulses travel 18 units, 95% under 23.
@@ -517,6 +524,13 @@ HOP_SAMPLE = 5.0
 # The thickest obstacle a recorded dash cleared was 125 units along its line.
 MAX_HOP_OBSTACLE = 125.0
 MAX_BANK_APPROACH_DECISIONS = 24
+# Dodges in a row after which what they interrupted is given up
+# (handoff 203; the longest useful pause in 172's recordings was 19 decisions).
+MAX_ROUTE_PAUSE_DECISIONS = 24
+# Interrupted crossings taken up again. The narrow-bank check refunds the
+# search budgets; these last for the whole room visit.
+MAX_TARGET_RESUMES = 192
+MAX_VISIT_RESUMES = 320
 # Lining up a dash can need a pose closer to the lava than the full tap guard
 # allows. After repeated misses, three observed short taps allow the narrow check.
 NARROW_BANK_ATTEMPTS = 6
@@ -529,6 +543,12 @@ MAX_FAILED_SEARCHES = 32
 # Changes large enough to invalidate an ordinary search or failure record.
 # These do not replenish the per-visit slice budget.
 ISLAND_RETRY_DISTANCE = 150.0
+# Lava splashes further off than this are left out of the way to an island
+# (handoff 207). Each lasts 6 s; the ways there take longer.
+SPLASH_RANGE = 300.0
+# Decisions he waits at a takeoff for a splash over the landing to end. He
+# stands still, so they come about every 0.1 s.
+MAX_SPLASH_WAITS = 80
 
 
 def _zone_present(zone, zones) -> bool:
@@ -557,6 +577,18 @@ class _PendingCombatSearch:
     # that matches none of these (moving lanes within the match distance
     # do not restart it, and zones_clear still checks every step).
     zones: tuple = ()
+
+
+def _without_far_splashes(obs, position):
+    """The observation less the lava splashes too far off to matter to a way across.
+
+    A splash is there for 6 s. In live108's B_Combat05 one on the second island,
+    900 units off, closed the only way over for that long, again and again.
+    """
+    rows = obs.get("breakables") or ()
+    near = [row for row in rows if row.get("name") != "LavaSplash" or None in (row.get("x"), row.get("y"))
+            or math.dist(position, (row["x"], row["y"])) <= SPLASH_RANGE]
+    return obs if len(near) == len(rows) else {**obs, "breakables": near}
 
 
 class CombatApproach:
@@ -591,6 +623,9 @@ class CombatApproach:
         self._escape_exhausted = False
         self._route_key = None
         self._legs = ()
+        self._paused = None  # (route key, legs) of a crossing a dodge interrupted
+        self._pauses = 0  # decisions in a row without an ordinary step
+        self._resumes = {}  # crossings taken up again this visit, by enemy
         self._retry = 0
         self._last_move = None
         self._last_short = False
@@ -598,6 +633,8 @@ class CombatApproach:
         # Travel of the latest bank taps. One hit or blocked tap must not
         # change the step length that the next plan counts on.
         self._taps = deque(maxlen=3)
+        self._splash_waits = 0
+        self._room_taps = deque(maxlen=3)  # the same, not cleared by a walk
         self._paused_stride = None
         self._trail = deque(maxlen=8)
         self._stalls = 0
@@ -612,6 +649,14 @@ class CombatApproach:
         approach._bank_recovery_wait = self._bank_recovery_wait
         approach._failed_escalations = {key: poses.copy() for key, poses in self._failed_escalations.items()}
         approach._escalation_spent.update(self._escalation_spent)
+        approach._resumes.update(self._resumes)
+        return approach
+
+    def refunded_attempt(self):
+        """Start anew with full search budgets, but without refunding resumes."""
+        approach = CombatApproach()
+        approach._island_visit = self._island_visit
+        approach._resumes.update(self._resumes)
         return approach
 
     def escalation_failed_at(self, position, enemy, zones):
@@ -639,6 +684,15 @@ class CombatApproach:
     def island_searches_spent(self, enemy_key) -> bool:
         """Whether no ordinary or escalated search can start for this target."""
         return self.island_search_capped(enemy_key) and not self._escalation_allowed(enemy_key)
+
+    def stall_decisions(self, enemy) -> int:
+        """Decisions without progress towards an island target before a wider search."""
+        key = enemy.get("id"), enemy.get("name")
+        searching = self._legs or self._paused is not None or self._pending_plans.get(key) is not None
+        fair = (self._escalation_spent.get(key, 0) < SHORT_STALL_TARGET_SLICES
+                and sum(self._escalation_spent.values()) < SHORT_STALL_VISIT_SLICES)
+        return (ISLAND_SPENT_STALL_DECISIONS if fair and self.island_search_capped(key) and not searching
+                else ISLAND_STALL_DECISIONS)
 
     def _escalation_allowed(self, enemy_key) -> bool:
         return (self._escalation_spent.get(enemy_key, 0) < MAX_TARGET_ESCALATION_SLICES
@@ -669,13 +723,70 @@ class CombatApproach:
         self._island_attempt = None
         self._route_key = None
         self._legs = ()
+        self._paused = None
         self._retry = self._stalls = 0
         self._last_move = None
         self._paused_stride = None
         self._trail.clear()
 
+    def pause(self) -> None:
+        """Interrupt for a dodge, but keep a crossing or the search for one.
+
+        A dodge says nothing about either. Dropping them cost live107 a life:
+        with the target's searches spent, each one lost meant 48 more
+        decisions under fire before the next search (handoff 203). A search
+        kept goes on from the new pose and pays for each slice as before.
+        """
+        self._pauses += 1
+        escalation, slices = self._escalation, self._escalation_slices
+        keep = self._pauses <= MAX_ROUTE_PAUSE_DECISIONS
+        searching = keep and escalation is not None and self._island_pending and not self._legs
+        if searching:
+            self._escalation = None  # or interrupt() discards its frontier
+        paused = self._paused
+        if self._route_key is not None and any(leg.takeoff is not None for leg in self._legs):
+            paused = self._route_key, self._legs
+        self.interrupt()
+        if searching:
+            self._escalation, self._escalation_slices, self._island_pending = escalation, slices, True
+        if keep:
+            self._paused = paused
+
+    def _charge_resume(self, enemy_key) -> bool:
+        """Pay one search slice for taking a crossing up again, if any is left.
+
+        Resumes also have a limit of their own that nothing pays back within
+        the visit, so dodges cannot hold a crossing for ever.
+        """
+        resumes = self._resumes.get(enemy_key, 0)
+        if resumes >= MAX_TARGET_RESUMES or sum(self._resumes.values()) >= MAX_VISIT_RESUMES:
+            return False
+        if not self.island_search_capped(enemy_key):
+            self._island_hold_counts[enemy_key] = self._island_hold_counts.get(enemy_key, 0) + 1
+            self._island_search_slices += 1
+        elif self._escalation_allowed(enemy_key):
+            self._escalation_spent[enemy_key] = self._escalation_spent.get(enemy_key, 0) + 1
+        else:
+            return False
+        self._resumes[enemy_key] = resumes + 1
+        return True
+
+    @staticmethod
+    def _rejoin(grid, start, legs, zones, launch_radius):
+        """The rest of a route from its furthest waypoint in clear reach, up to the first crossing."""
+        crossing = next(index for index, leg in enumerate(legs) if leg.takeoff is not None)
+        for index in range(crossing, -1, -1):
+            leg = legs[index]
+            waypoint = leg.takeoff or leg.point
+            if ((index == crossing and not leg.lava_walk and math.dist(start, waypoint) <= launch_radius)
+                    or (grid.terrain_step_clear(start, waypoint)
+                        and grid.zones_clear(start, waypoint, zones, escape=True, tight=True))):
+                return legs[index:]
+        return ()
+
     def abandon_stalled_route(self) -> None:
         """Discard the stalled leg and ordinary searches rooted at the failed pose."""
+        self._paused = None
         if self._island_pending and not self._legs:
             # Only a dry pulse sent while the search runs has stalled. That
             # says nothing about the route still being searched (review of 1247ef8).
@@ -695,6 +806,11 @@ class CombatApproach:
             self._bank_recovery_wait = 0
             self._failed_escalations.clear()
             self._escalation_spent.clear()
+            self._resumes.clear()
+            self._paused = None
+            if self._escalation is not None:
+                self._end_escalation()
+                self._island_pending = False
         grid = planner.load(visit[0])
         if grid is None or not grid.cells:
             self._view = None
@@ -727,6 +843,9 @@ class CombatApproach:
         route_context = visit, grid, mirror
         enemy_key = enemy.get("id"), enemy.get("name")
         failure_context = route_context, enemy_key, island
+        # After a long stretch without progress a new search is due instead.
+        if self._paused is not None and (replan or self._paused[0][:2] != failure_context[:2]):
+            self._paused = None
         if self._failure_context != failure_context:
             self._end_escalation()
             if self._failure_context is None or self._failure_context[0] != route_context:
@@ -741,6 +860,7 @@ class CombatApproach:
                 # Tap lengths from another room, or before a speed change
                 # there, say nothing about the next tap (Grok, 136).
                 self._taps.clear()
+                self._room_taps.clear()
             self._island_pending = False
             self._failure_context = failure_context
             self._failed_plans.clear()
@@ -754,11 +874,18 @@ class CombatApproach:
         if self._route_key is not None and self._route_key[0] != route_context:
             self.interrupt()
 
-        routes, hazards = planner.combat_zones(obs)
+        near_obs = _without_far_splashes(obs, position) if island else obs
+        routes, hazards = planner.combat_zones(near_obs)
         zones = tuple(sorted(planner.transform_zones((*routes, *magma), mirror)))
+        # A dash lands further off than the way is checked for splashes.
+        dash_zones = zones if near_obs is obs else tuple(sorted(planner.transform_zones(
+            (*planner.combat_zones(obs)[0], *magma), mirror)))
         inside = tuple(sorted(zone for zone in planner.transform_zones(hazards, mirror)
                               if planner.zone_gap(zone, start, start) <= zone[2]))
         inside_zone = bool(inside)
+        self._pauses = self._pauses + 1 if inside_zone else 0
+        if self._pauses > MAX_ROUTE_PAUSE_DECISIONS:
+            self._paused = None
         if inside_zone and self._escalation is not None and self._island_pending:
             self._end_escalation()
             self._island_pending = False
@@ -780,40 +907,46 @@ class CombatApproach:
                     or cast_ok(planner.transform(point, mirror)))
 
         route_key = route_context, enemy_key, goal, zones, strike_range
+        lost_crossing = resumed = False
+        if self._paused is not None and not inside_zone:
+            old_key, legs = self._paused
+            self._paused = None
+            if island:
+                legs = self._rejoin(grid, start, legs, zones, 2 * COMBAT_GUARD_STEP)
+                if legs and self._charge_resume(enemy_key):
+                    self._route_key, self._legs, resumed = old_key, legs, True
+                else:
+                    lost_crossing = not legs
         if self._legs and (route_key != self._route_key or cast_ok is not None):
             endpoint = self._legs[-1].point
-            points = [start, *(leg.point for leg in self._legs)]
             old_enemy, _, old_zones, old_range = self._route_key[1:]
             endpoint_lost = (math.dist(endpoint, goal) > strike_range
                              or (cast_ok is not None and not goal_ok(endpoint))
                              or not grid.attack_clear(endpoint, goal))
             if (endpoint_lost and island and enemy_key == old_enemy
-                    and old_range == strike_range and zones == old_zones):
+                    and old_range == strike_range):
                 # Enemy drift can invalidate the final shot before the hero
                 # reaches the bank. Finish the still-useful crossing, then
                 # plan to the new target position from the observed landing.
                 # The crossing must still be needed: the enemy may have come
                 # back, or a hit may have carried the hero to the far bank. A
                 # hero still inside the channel is not across yet.
-                needed = any(grid.lava_intervals(start, goal))
-                for index, leg in enumerate(self._legs if needed else ()):
-                    if leg.takeoff is None:
-                        continue
-                    across = (any(grid.lava_intervals(leg.takeoff, start))
-                              and not any(grid.lava_intervals(start, leg.point)))
-                    if (not across and not leg.static_gap and not leg.lava_walk
-                            and not any(grid.lava_intervals(leg.point, goal))):
-                        self._end_escalation()
-                        self._legs = self._legs[:index + 1]
-                        endpoint_lost = False
-                    break
+                crossings = self._crossings_to(grid, start, goal, self._legs)
+                if crossings:
+                    if next(leg for leg in self._legs if leg.takeoff is not None) not in crossings:
+                        self._bank_attempts.pop(enemy_key, None)
+                    self._end_escalation()
+                    self._legs = crossings
+                    endpoint_lost = False
+            points = [start, *(leg.point for leg in self._legs)]
             if (enemy_key != old_enemy or old_range != strike_range or endpoint_lost
                     or (zones != old_zones and any(
                         not grid.zones_clear(a, b, zones, escape=i == 0, tight=True)
                         for i, (a, b) in enumerate(zip(points, points[1:]))))):
                 # Changed conditions invalidate the plan without showing a stall.
                 self.interrupt()
-                self._bank_attempts.pop(enemy_key, None)
+                if not resumed:  # else a dodge would refund his takeoff attempts
+                    self._bank_attempts.pop(enemy_key, None)
         self._route_key = route_key
         if (not self._legs and not inside_zone and grid.walk_clear(start, goal)
                 and grid.zones_clear(start, goal, zones, escape=True, tight=True)):
@@ -827,6 +960,10 @@ class CombatApproach:
                 # window without progress still retires the adopted route.
                 return self._fallback(stalled_at=position)
             escalation_allowed = self._escalation_allowed(enemy_key)
+            # A dodge carried him out of reach of the crossing he had. With the
+            # ordinary searches spent, look for it again now, not after 48
+            # decisions without progress.
+            replan = replan or (lost_crossing and self.island_search_capped(enemy_key))
             capped = self.island_search_capped(enemy_key) and not escalation_allowed
             pending = self._pending_plans.get(enemy_key)
             recovery = False
@@ -1070,7 +1207,12 @@ class CombatApproach:
                 if ((cast_ok is not None and not goal_ok(legs[-1].point))
                         or (goal != destination and (math.dist(legs[-1].point, goal) > strike_range
                                                     or not grid.attack_clear(legs[-1].point, goal)))):
-                    return self._fallback(failed=False) if island else None
+                    # He moved while the search ran, which takes a second or
+                    # more. The crossings to his island are still the way.
+                    legs = self._crossings_to(grid, start, goal, legs) if island else None
+                    if not legs:
+                        return self._fallback(failed=False) if island else None
+                    self._end_escalation()  # landing at its end is no failure
                 if (reverse or start != origin) and not can_join(legs[0].takeoff or legs[0].point):
                     if reverse or not can_join(origin):
                         return self._fallback() if island else None
@@ -1152,7 +1294,7 @@ class CombatApproach:
             if mapped_crossing:
                 headings += tuple(choice for choice in range(1, AIM_SECTORS + 1) if choice != move)
 
-            def launch_from(point):
+            def launch_from(point, hazards=dash_zones):
                 world = planner.transform(point, mirror)
                 for choice in headings:
                     near, far = crossing_view.landing_span(world, choice, planner.LAVA_DASH_DISTANCE)
@@ -1162,9 +1304,9 @@ class CombatApproach:
                         continue
                     if (grid.terrain_step_clear(actual, leg.point)
                             and crossing_view.dash_clear(world, choice, planner.LAVA_DASH_DISTANCE)
-                            and grid.zones_clear(point, planner.transform(far, mirror), zones,
+                            and grid.zones_clear(point, planner.transform(far, mirror), hazards,
                                                  escape=True, tight=True)
-                            and grid.zones_clear(actual, leg.point, zones, escape=True, tight=True)):
+                            and grid.zones_clear(actual, leg.point, hazards, escape=True, tight=True)):
                         return choice
                 return None
 
@@ -1173,7 +1315,16 @@ class CombatApproach:
             launch = launch_from(start) if reachable_takeoff else None
             if launch is not None:
                 self._legs = self._legs[index:]
+                self._splash_waits = 0
                 return launch, DASH
+            if (island and dash_zones != zones and self._splash_waits < MAX_SPLASH_WAITS
+                    and launch_from(start, zones) is not None):
+                # Only a splash where he would land is in the way. It is soon
+                # gone, so this is no failure of the takeoff and no stall.
+                self._splash_waits += 1
+                self._paused_stride = stride
+                self.escalation_holding = True
+                return 0
             if island and not leg.lava_walk:
                 # Count observed bank decisions without a launch, even when
                 # a detour from the pulse search looked viable at the time.
@@ -1347,20 +1498,68 @@ class CombatApproach:
         (Grok, 136), as a speed boon in between would not show."""
         if self._last_short:
             self._taps.append(travel)
+            self._room_taps.append(travel)
         else:
             self._taps.clear()
 
     def lining_up_short(self, enemy):
         """Several tries at this takeoff have failed, with taps short enough for the narrow check."""
-        return (self._bank_attempts.get((enemy.get("id"), enemy.get("name")), 0) >= NARROW_BANK_ATTEMPTS
+        attempts = self._bank_attempts.get((enemy.get("id"), enemy.get("name")), 0)
+        if self._fine_takeoff():
+            # The strip is out of reach of the wide check, so no run of misses
+            # is needed first. The proof of short taps may have walks in
+            # between: on this bank he alternates (Codex review of 7bf3214c).
+            return (attempts > 0 and len(self._room_taps) == self._room_taps.maxlen
+                    and max(self._room_taps) <= NARROW_BANK_TAP)
+        return (attempts >= NARROW_BANK_ATTEMPTS
                 and self._last_short  # the latest move was a tap too: the policy asks before move() records it
                 and len(self._taps) == self._taps.maxlen and max(self._taps) <= NARROW_BANK_TAP)
+
+    def _fine_takeoff(self):
+        """Whether the next takeoff lies between the planner's cell centres (handoff 206)."""
+        takeoff = next((leg.takeoff for leg in self._legs if leg.takeoff is not None), None)
+        return takeoff is not None and planner.centre(planner.cell_at(*takeoff)) != tuple(takeoff)
 
     def following(self, enemy):
         # Keep an island search selected while it is pending so nearby
         # enemies swapping priority cannot restart the search every decision.
+        # The same holds for what a dodge has interrupted.
+        key = enemy.get("id"), enemy.get("name")
+        if self._paused is not None and self._paused[0][1] == key:
+            return True
+        if self._route_key is None and self._escalation is not None and self._escalation[0] == key:
+            return True
         return bool(self._route_key and (self._legs or self._island_pending)
-                    and self._route_key[1] == (enemy.get("id"), enemy.get("name")))
+                    and self._route_key[1] == key)
+
+    @property
+    def interrupted(self) -> bool:
+        """Whether a dodge has interrupted a crossing or a wider search, and neither goes on yet."""
+        return self._paused is not None or (self._route_key is None and self._escalation is not None)
+
+    @staticmethod
+    def _crossings_to(grid, start, goal, legs):
+        """The part of a route that still leads to an enemy who has moved to `goal`, or None.
+
+        It ends with the first crossing that lands on his ground. The place to
+        attack from is planned after it.
+        """
+        if not any(grid.lava_intervals(start, goal)):
+            return None
+        ground, kept = grid.dry_ground(goal), []
+        for leg in legs:
+            if leg.takeoff is None:
+                kept.append(leg)
+            elif any(grid.lava_intervals(leg.takeoff, start)) and not any(grid.lava_intervals(start, leg.point)):
+                kept = [planner.Leg(leg.point)]  # over this one already: go on from where it lands
+            elif leg.static_gap or leg.lava_walk:
+                return None
+            else:
+                kept.append(leg)
+                if (not any(grid.lava_intervals(leg.point, goal))
+                        or ground and grid.dry_ground(leg.point) == ground):
+                    return kept
+        return None
 
     def _fallback(self, *, failed=True, stalled_at=None):
         if self._island_attempt is not None:

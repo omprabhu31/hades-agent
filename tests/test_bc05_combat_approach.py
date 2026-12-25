@@ -1,6 +1,7 @@
 """Offline regression for the session 058 Asphodel combat stall."""
 import json
 import math
+import random
 import os
 from pathlib import Path
 
@@ -51,6 +52,8 @@ def live070(monkeypatch):
 
 def test_live070_leaves_failed_island_search_pose(monkeypatch, live070):
     grid, frames = live070
+    # Since handoff 206 there is a way from here; this is about having none.
+    monkeypatch.setattr(grid, "_fine_dash_links", lambda cell: ())
     policy = UnstickPolicy(HeuristicPolicy())
     policy.configure_bank_pulses(bank_pulse_reach(1.0))
     for frame in sorted(frames)[::2][:-1]:
@@ -100,6 +103,38 @@ def test_live070_leaves_failed_island_search_pose(monkeypatch, live070):
             assert nearest_units(hero, obs["enemies"])[0][0] < initial_range
             return
     pytest.fail("the hero did not leave the failed approach pose and restart search within 40 decisions")
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_live070_takes_the_dash_to_the_south_west_island(live070, seed):
+    """Handoff 206: the only takeoffs lie within 16 units of the bank's edge."""
+    grid, frames = live070
+    policy = UnstickPolicy(HeuristicPolicy())
+    policy.configure_bank_pulses(bank_pulse_reach(1.0))
+    for frame in sorted(frames)[::2][:-1]:
+        policy.act(frames[frame])
+    obs = frames[14828]
+    hero = obs["hero"]
+    view = navigation.LavaView(obs, grid)
+    navigator = navigation.Navigator({}, {})
+    travel = random.Random(seed)
+    for step in range(200):
+        action = policy.act(obs)
+        guard = policy.bank_pulse_guard if policy.short_bank_pulse else None
+        move, button, _ = navigator.adjust(
+            action, obs, frame=14828 + 2 * step, paused=policy.reflex_movement,
+            approach_pulse=policy.approach_pulse, bank_guard=guard)
+        policy.note_applied_movement(move)
+        position = hero["x"], hero["y"]
+        if button == DASH:
+            for share in planner.LAVA_DASH_FRACTIONS:
+                end = view.end(position, move, 300 * share)
+                assert end[0] < 4450 and not view.intervals(end, end)
+            return
+        if move:
+            hero["x"], hero["y"] = view.end(position, move, min(27, travel.gauss(18, 2.5)))
+            assert not any(grid.lava_intervals((hero["x"], hero["y"]), (hero["x"], hero["y"])))
+    pytest.fail("no dash within 200 decisions")
 
 
 def test_live070_bank_corner_does_not_reverse_an_18_unit_pulse(live070):

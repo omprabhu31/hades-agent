@@ -1,0 +1,53 @@
+"""Guard clicks on House purchase controls against a changing screen."""
+from __future__ import annotations
+
+import time
+
+from agent.input import Action
+
+from .mirror import _safety, _wait_for
+from .rules import ui_to_window
+from .weapons import house_map, in_world
+
+
+def in_menu(obs: dict, map_name: str, screen: str) -> bool:
+    return (house_map(obs) == map_name and obs.get("screen") in (None, "InGameUI")
+            and obs.get("screens") == [screen])
+
+
+def wait_menu(macro, bridge, map_name: str, screen: str, condition, timeout: float) -> dict:
+    obs = _wait_for(
+        bridge, lambda frame: condition(frame) or
+        not (in_world(frame, map_name) or in_menu(frame, map_name, screen)),
+        timeout, safe=_safety(macro),
+    ) or {}
+    return obs if in_menu(obs, map_name, screen) and condition(obs) else {}
+
+
+def click_purchase(macro, bridge, button: dict, still_drawn) -> bool:
+    """Recheck the exact offer after moving the cursor and before pressing."""
+    safe = _safety(macro)
+    safe()
+    if not still_drawn(bridge.policy_obs() or {}):
+        return False
+    aim = ui_to_window(button["x"], button["y"], macro.bounds.width, macro.bounds.height)
+    macro.c.apply(Action(aim=aim))
+    deadline = time.monotonic() + 0.15  # allow hover to settle, as in Macro.click_ui
+    while time.monotonic() < deadline:
+        safe()
+        time.sleep(0.025)
+    safe()
+    if not still_drawn(bridge.policy_obs() or {}):
+        return False
+    macro.c.tap("attack", hold_s=0.06)
+    return True
+
+
+def close_menu(macro, bridge, map_name: str, screen: str) -> bool:
+    safe = _safety(macro)
+    safe()
+    obs = bridge.policy_obs() or {}
+    if in_menu(obs, map_name, screen):
+        macro.close_screen()
+        obs = _wait_for(bridge, lambda frame: not in_menu(frame, map_name, screen), 3.0, safe=safe) or {}
+    return screen not in (obs.get("screens") or ()) and bool(obs)

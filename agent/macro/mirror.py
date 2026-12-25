@@ -15,8 +15,9 @@ _SURVIVAL_RANKS = (
 _DEFIANCE = "ExtraChanceMetaUpgrade"
 # Bought in this order once the ranks above and the second Death Defiance are
 # in (MetaUpgradeData.lua:11-30, 362-511). live079 showed 7,413 Darkness idle
-# because the plan ended there. Not listed, because the agent cannot use them:
-# the rerolls (no reroll action) and Privileged Status (no status-curse plan).
+# because the plan ended there. Privileged Status comes last: he has no plan for
+# status curses, but two on one enemy add damage by themselves, and live108
+# still had 7,838 Darkness idle. The rerolls are not listed (no reroll action).
 _LATER_RANKS = (
     (_DEFIANCE, 3),
     ("HealthMetaUpgrade", 10),
@@ -24,6 +25,7 @@ _LATER_RANKS = (
     ("MoneyMetaUpgrade", 10),  # Deep Pockets: spent at Charon's shop
     ("RareBoonDropMetaUpgrade", 40),  # Olympian Favor, behind the 20-key panel
     ("EpicBoonDropMetaUpgrade", 20),  # Gods' Pride, behind the 30-key panel
+    ("VulnerabilityEffectBonusMetaUpgrade", 2),  # Privileged Status, 50 then 500
 )
 _PANEL_COSTS = (5, 10, 20, 30)  # MetaUpgradeLockOrder.LockedSetCosts
 # The Mirror stands against the bedroom wall: live on 2026-11-26 the hero

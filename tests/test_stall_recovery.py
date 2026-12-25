@@ -13,7 +13,7 @@ from test_macro_stall_guards import ScriptedBridge, batch, rig  # Shared pytest 
 
 HOUSE = {"screen": "InGameUI", "house": {"map": "RoomPreRun", "exits": [
     {"kind": "run", "x": 20, "y": 20},
-]}, "room": {"name": "RoomPreRun", "house": True}, "hud": True, "hero": {"x": 1, "y": 1}}
+]}, "room": {"name": "RoomPreRun", "house": True}, "hud": True, "hero": {"x": 1, "y": 1, "weapon": "SwordWeapon"}}
 ESCAPE = {"screen": "InGameUI", "inRun": True, "hero": {"x": 1, "y": 1},
           "room": {"name": "C_Combat05", "depth": 29}}
 

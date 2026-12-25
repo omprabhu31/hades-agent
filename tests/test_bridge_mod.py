@@ -3050,3 +3050,141 @@ def test_bridge_cue_gate_follows_the_picture(lua):
     # Nothing known in this room yet: the hero alone.
     lua.execute("AgentBridge.CameraTrace = nil; locs[20] = { X = 1800, Y = 0 }")
     assert facing() == (True, False)
+
+
+def test_weapon_kits_export_drawn_prices_and_live_prompts_only():
+    rt = lupa52.LuaRuntime(unpack_returned_tuples=True)
+    rt.execute(STUBS + """
+        function GetMapName() return "RoomPreRun" end
+        function GetEquippedWeapon() return "SwordWeapon" end
+        function UpdateLockedKeyPresentation(kit) kit.Rendered = true end
+        function IsWeaponUnlocked() error("do not inspect weapon ownership") end
+        for id = 70, 74 do locs[id] = { X = id, Y = 40 } end
+        ActiveScreens = {}
+        ScreenAnchors = { UsePrompts = { [70] = 73 }, ResourceShowing = { LockKeys = true },
+                          ResourceAnchorIds = { LockKeys = 74 } }
+        GameState = { Resources = { LockKeys = 24, SuperLockKeys = 9 } }
+        bow = { Name = "BowWeapon", UseText = "UseWeaponKit_LockedHasKey",
+                TextAnchorId = 72, UnlockCost = 1, ResourceName = "LockKeys" }
+        MapState = { WeaponKits = {
+            [70] = bow, [71] = { Name = "SwordWeapon", UseText = "Blank" },
+            [75] = { Name = "FistWeapon", UnlockCost = 8 },
+        }}
+    """)
+    rt.execute(MOD.read_text())
+    rt.execute("""
+        local o = AgentBridge.Snapshot()
+        assert(o.errors == nil and #o.house.weaponKits == 2)
+        assert(o.house.weaponKits[1].cost == nil and o.house.weaponKits[1].locked == nil)
+        assert(o.house.weaponKits[2].locked == false and o.house.titanBlood == nil)
+        UpdateLockedKeyPresentation(bow)
+        assert(bow.Rendered)
+        o = AgentBridge.Snapshot()
+        assert(o.house.weaponKits[1].cost == 1 and o.house.weaponKits[1].locked)
+        assert(o.house.weaponKits[1].promptTarget and o.house.keys == 24)
+        locs[73] = nil
+        locs[74] = nil
+        o = AgentBridge.Snapshot()
+        assert(not o.house.weaponKits[1].promptTarget and o.house.keys == nil)
+        bow.UseText = "UseWeaponKit"
+        o = AgentBridge.Snapshot()
+        assert(o.house.weaponKits[1].locked == false and o.house.weaponKits[1].cost == nil)
+        ActiveScreens.Dialog = true
+        assert(AgentBridge.Snapshot().house.weaponKits == nil)
+    """)
+
+
+def test_aspect_exports_only_drawn_sword_rank_balance_and_upgrade_control():
+    rt = lupa52.LuaRuntime(unpack_returned_tuples=True)
+    rt.execute(STUBS + """
+        function GetMapName() return "RoomPreRun" end
+        for id = 70, 84 do locs[id] = { X = id, Y = 40 } end
+        ActiveScreens = {}
+        MapState = { WeaponKits = { [70] = { Name = "SwordWeapon" } } }
+        ScreenAnchors = {}
+        menu = { KeepOpen = true, CanClose = true, Components = {
+          CloseButton = { Id = 71 },
+          CurrentKeys = { Id = 72 },
+          PurchaseButton1 = { Id = 73, WeaponName = "SwordWeapon", Index = 1 },
+          PurchaseButton1Title = { Id = 74 },
+          PurchaseButton1Level = { Id = 75 },
+          PurchaseButton1KeyCost = { Id = 76 },
+          PurchaseButton1Upgrade = { Id = 77, WeaponName = "SwordWeapon", Index = 1,
+                                     OnPressedFunctionName = "HandleUpgradeWeaponUpgradeSelection" },
+          PurchaseButton1Subtitle = { Id = 78 },
+          PurchaseButton2Subtitle = { Id = 79 },
+          PurchaseButton2Upgrade = { Id = 80 },
+        }}
+    """)
+    rt.execute(MOD.read_text())
+    rt.execute("""
+        assert(not AgentBridge.Snapshot().house.weaponKits[1].aspectIcon)
+        CreateAnimation({Name = "WeaponTitanBlood", DestinationId = 70})
+        assert(AgentBridge.Snapshot().house.weaponKits[1].aspectIcon)
+        StopAnimation({Name = "WeaponTitanBlood", DestinationId = 70})
+        assert(not AgentBridge.Snapshot().house.weaponKits[1].aspectIcon)
+
+        ScreenAnchors.WeaponUpgradeScreen = menu
+        ActiveScreens.WeaponUpgradeScreen = true
+        assert(AgentBridge.Snapshot().swordAspect == nil)
+        CreateTextBox({Id = 72, Text = "MetaUpgrade_Available_SuperKeys", LuaValue = {Amount = "2"}})
+        CreateTextBox({Id = 74, Text = "SwordWeapon_Unequipped"})
+        CreateTextBox({Id = 76, Text = "MetaUpgrade_Locked_SuperKeys", LuaValue = {Amount = 1}})
+        SetAnimation({DestinationId = 79, Name = "EquippedIcon"})
+        local aspect = AgentBridge.Snapshot().swordAspect
+        assert(aspect.rank == 0 and aspect.blood == 2 and aspect.equipped == 2)
+        assert(aspect.upgrade.id == 77 and aspect.upgrade.cost == 1)
+        ModifyTextBox({Id = 75, Text = "UI_TraitLevel_Upgrade", LuaValue = {OldLevel = 1, NewLevel = 2}})
+        ModifyTextBox({Id = 72, Text = "MetaUpgrade_Available_SuperKeys", LuaValue = {Amount = "1"}})
+        aspect = AgentBridge.Snapshot().swordAspect
+        assert(aspect.rank == 1 and aspect.blood == 1)
+        ModifyTextBox({Id = 75, Text = "UI_TraitLevel_Max"})
+        ModifyTextBox({Id = 76, Text = "Blank"})
+        aspect = AgentBridge.Snapshot().swordAspect
+        assert(aspect.rank == 5 and aspect.upgrade == nil)
+        menu.Components.PurchaseButton1.WeaponName = "BowWeapon"
+        assert(AgentBridge.Snapshot().swordAspect == nil)
+    """)
+
+
+def test_broker_exports_only_rows_drawn_in_the_market_input_loop():
+    rt = lupa52.LuaRuntime(unpack_returned_tuples=True)
+    rt.execute(STUBS + """
+        function GetMapName() return "DeathArea" end
+        function HandleScreenInput(screen) screen.KeepOpen = true; return "native return" end
+        for id = 70, 84 do locs[id] = { X = id, Y = 40 } end
+        GameState = { Resources = { LockKeys = 39, SuperLockKeys = 1 } }
+        ScreenAnchors = { UsePrompts = { [70] = 71 }, ResourceShowing = { LockKeys = true },
+                          ResourceAnchorIds = { LockKeys = 72, SuperLockKeys = 73 } }
+        MapState = { ActiveObstacles = { [70] = { OnUsedFunctionName = "UseMarketObject" } } }
+        ActiveScreens = {}
+        CurrentRun.MarketItems = { { BuyName = "HiddenOffer" } }
+        market = { Name = "Market", Components = {
+          CloseButton = { Id = 74 },
+          PurchaseButton3 = { Id = 75, OnPressedFunctionName = "HandleMarketPurchase",
+                              Data = { BuyName = "SuperLockKeys", BuyAmount = 1,
+                                       CostName = "LockKeys", CostAmount = 15 } },
+          PurchaseButtonTitle3 = { Id = 76 }, PurchaseButtonTitle3SellText = { Id = 77 },
+          PurchaseButton4 = { Id = 78, OnPressedFunctionName = "HandleMarketPurchase",
+                              Data = { BuyName = "HiddenOffer", BuyAmount = 1,
+                                       CostName = "Gems", CostAmount = 10 } },
+        }}
+    """)
+    rt.execute(MOD.read_text())
+    rt.execute("""
+        local o = AgentBridge.Snapshot()
+        assert(o.house.broker.x == 70 and o.house.broker.promptTarget)
+        assert(o.house.keys == 39 and o.house.titanBlood == nil and o.broker == nil)
+        locs[71] = nil
+        assert(not AgentBridge.Snapshot().house.broker.promptTarget)
+        ActiveScreens.Market = true
+        assert(AgentBridge.Snapshot().broker == nil)
+        assert(HandleScreenInput(market) == "native return")
+        local menu = AgentBridge.Snapshot().broker
+        assert(#menu.rows == 1 and menu.rows[1].buy == "SuperLockKeys" and menu.rows[1].amount == 1)
+        assert(menu.rows[1].currency == "LockKeys" and menu.rows[1].cost == 15 and menu.rows[1].limited)
+        market.Components.PurchaseButtonTitle3 = nil
+        assert(#AgentBridge.Snapshot().broker.rows == 0)
+        ActiveScreens.Dialog = true
+        assert(AgentBridge.Snapshot().broker == nil)
+    """)
