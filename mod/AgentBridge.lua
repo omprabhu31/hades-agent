@@ -285,9 +285,15 @@ local GroundWarningWeapons = {
   -- This single lob has an engine reticle and an auto-adjusted destination.
   -- The spread volley has no one-to-one mapping from request to decal.
   GrenadierWeapon = "GrenadierWeapon",
+  -- The Hydra's falling rocks: a stationary BlastWarningDecal from spawn, at
+  -- a target made for each rock (EnemyProjectiles.sjson:1469, EnemyAI.lua:2628).
+  -- Logging only: the policy view drops this kind (handoff 204).
+  HydraSlamRockFallScattered = "HydraSlamRockFall",
+  HydraSlamRockFallScattered2 = "HydraSlamRockFall",
+  HydraSlamRockFallScatteredFrenzy = "HydraSlamRockFall",
 }
--- These three projectile types have a visible floor graphic from spawn,
--- with the same stationary footprint and fuse (EnemyProjectiles.sjson:6983-7093).
+-- The three lightning types and the Hydra's rocks have a visible floor graphic
+-- from spawn, stationary and with the same fuse (EnemyProjectiles.sjson:6983-7093, 1469).
 local GroundWarningFuse = 0.75
 -- Bound a missing death event for the Bother's moving projectile. This is
 -- a logging timeout, not the fuse or a measured reticle lifetime.
