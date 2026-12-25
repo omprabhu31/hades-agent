@@ -359,63 +359,114 @@ def test_the_search_is_given_the_drawn_zones(ledge, monkeypatch):
     assert seen["zones"] == [(0.0, 0.0, 1.0)] and seen["hop_zones"] == ["hop"]
 
 
-def shoot(base, obs, *, shots=(), circle=False):
-    """Shots drawn on every decision, as with Spreaders across the lava."""
-    base._shot_zones = base._lava_ranged = list(shots)
-    base._lightning_zones = [object()] if circle else []
-    obs["enemies"][1]["windup"] = {"kind": "pose", "name": "X", "ago": 0.1}
-
-
-class Shot:
-    def __init__(self, gap):
-        self.gap = gap
-
-    def clearance(self, start, end):
-        return self.gap
-
-
-def stand_under_fire(ledge, seconds, each):
-    """Press nothing at STALL under fire; the time of the dash, else None."""
+def under_fire(ledge, seconds, each=lambda base, now: None, *, start=STALL, windup=heuristic._SPREAD_CHARGE):
+    """Stand on the ledge with a shooter's windup and a shot drawn on every
+    decision, as with Spreaders across the lava (live109, B_Combat05)."""
     obs, _, view = ledge
-    base = HeuristicPolicy()
-    base.configure_bank_pulses(48.0)
-    base._lava_view = view
+    base = policy_on(ledge)
+    base.bank_pulse_guard = 48.0
+    here, guards = start, []
+    obs["enemies"][1]["windup"] = {"kind": "pose", "name": windup, "ago": 0.1}
     for step in range(round(seconds / 0.1)):
-        base._game_now = step * 0.1
-        each(base, obs, base._game_now)
-        move, button = base._leave_ledge(obs, STALL, 0, IDLE)
+        base._game_now = now = step * 0.1
+        base._shot_zones = base._lava_ranged = [FAR]
+        each(base, now)
+        move, button = base._leave_ledge(obs, here, 0, IDLE)
+        guards.append(base.bank_pulse_guard)
         if button == DASH:
-            assert move == TOWARDS_BRAZIER
-            return base._game_now
-    return None
+            return now, move, base, guards
+        if move:
+            here = view.end(here, move, navigation.BANK_TAP)
+    return None, 0, base, guards
+
+
+FAR = heuristic._RangedZone((0.0, 0.0), 50.0)
+TAPPING = (6406.0, 7756.0)  # one or more taps, then the dash
+
+
+def landing(view, move, radius=60.0):
+    """A shot where that dash from STALL comes down, clear of STALL itself."""
+    return heuristic._RangedZone(view.end(STALL, move, 300), radius)
 
 
 def test_steady_fire_does_not_keep_him_on_the_ledge(ledge):
-    # live109, B_Combat05: 30 s under three Spreaders' shots, until he died.
-    when = stand_under_fire(ledge, 20, lambda base, obs, now: shoot(base, obs, shots=[Shot(5.0)]))
-    assert when == pytest.approx(heuristic._LEDGE_FIRE_SECONDS, abs=0.2)
+    when, move, base, _ = under_fire(ledge, 20)
+    assert when == pytest.approx(heuristic._LEDGE_FIRE_SECONDS, abs=0.2) and move == TOWARDS_BRAZIER
+    assert not base._ledge_fire and base._ledge_tries == 1
+
+
+def test_a_covered_landing_gives_way_to_another_exit(ledge):
+    zone = landing(ledge[2], TOWARDS_BRAZIER)
+    assert zone.clearance(STALL, STALL) >= 1
+    when, move, _, _ = under_fire(ledge, 20, lambda base, now: setattr(base, "_lava_ranged", [zone]))
+    assert when == pytest.approx(heuristic._LEDGE_FIRE_SECONDS, abs=0.2) and move not in (0, TOWARDS_BRAZIER)
+
+
+def every_landing(view):
+    return [landing(view, move) for move in range(1, 9)]
 
 
 def test_the_dash_waits_for_a_landing_clear_of_shots(ledge):
-    when = stand_under_fire(ledge, 20, lambda base, obs, now: shoot(base, obs, shots=[Shot(0.5 if now < 9 else 5.0)]))
-    assert when == pytest.approx(9.0, abs=0.2)
+    zones = every_landing(ledge[2])
+    when, _, base, _ = under_fire(
+        ledge, 20, lambda base, now: now < 9 and setattr(base, "_lava_ranged", zones))
+    assert when == pytest.approx(9.0, abs=0.2) and base._ledge_tries == 1
 
 
-def test_other_drawn_threats_still_hold_him(ledge):
-    assert stand_under_fire(ledge, 20, lambda base, obs, now: shoot(base, obs, circle=True)) is None
+def test_that_wait_is_bounded(ledge):
+    zones = every_landing(ledge[2])
+    when, _, _, _ = under_fire(ledge, 20, lambda base, now: setattr(base, "_lava_ranged", zones))
+    assert when == pytest.approx(heuristic._LEDGE_FIRE_LIMIT, abs=0.2)
+
+
+def test_he_never_dashes_into_a_lunge(ledge):
+    zone = landing(ledge[2], TOWARDS_BRAZIER)
+    _, move, _, _ = under_fire(ledge, 20, lambda base, now: setattr(base, "_stall_windup", zone))
+    assert move not in (0, TOWARDS_BRAZIER)
+
+
+def test_a_crusher_shadow_on_the_landing_costs_no_exit(ledge):
+    spot = ledge[2].end(STALL, TOWARDS_BRAZIER, 300)
+    _, move, base, _ = under_fire(ledge, 20, lambda base, now: base._touchdowns.update({1: (spot, 100.0, 0.0, 0.0)}))
+    assert move not in (0, TOWARDS_BRAZIER)
+    assert [dash for _, dash in base._ledge_failed] == [move]
+
+
+@pytest.mark.parametrize("each, windup", [
+    (lambda base, now: setattr(base, "_lightning_zones", [FAR]), heuristic._SPREAD_CHARGE),
+    (lambda base, now: None, "Enemy_BloodlessNakedBerserkAttacks_Start"),
+])
+def test_other_drawn_threats_still_hold_him(ledge, each, windup):
+    assert under_fire(ledge, 20, each, windup=windup)[0] is None
 
 
 def test_a_try_goes_on_under_fire(ledge):
-    obs, _, view = ledge
-    base = HeuristicPolicy()
-    base.configure_bank_pulses(48.0)
-    base._lava_view = view
-    here, now, button = (6406.0, 7756.0), 0.0, IDLE  # taps first, then the dash
-    while button != DASH and now < 12:
-        base._game_now = now = now + 0.1
-        shoot(base, obs, shots=[Shot(5.0)])
-        move, button = base._leave_ledge(obs, here, 0, IDLE)
-        if move and button != DASH:
-            here = view.end(here, move, navigation.BANK_TAP)
-    assert button == DASH and now < heuristic._LEDGE_FIRE_SECONDS + 2 and base._ledge_tries == 1
-    assert not base._ledge_fire
+    when, _, base, _ = under_fire(ledge, 20, start=TAPPING)
+    assert when < heuristic._LEDGE_FIRE_SECONDS + 2 and base._ledge_tries == 1 and not base._ledge_fire
+
+
+def test_a_wait_in_a_try_costs_no_try_and_no_tap_guard(ledge):
+    zones = [heuristic._RangedZone((TAPPING[0] + x, TAPPING[1] + y), 90.0)
+             for x in range(-350, 351, 100) for y in range(-350, 351, 100) if math.hypot(x, y) > 150]
+    begun = []
+
+    def each(base, now):
+        if base._ledge_try is not None:
+            begun.append(now)
+        if begun and now < begun[0] + 7:  # longer than a try lasts
+            base._lava_ranged = zones
+            waits.append(base)
+
+    waits = []
+    when, _, base, guards = under_fire(ledge, 30, each, start=TAPPING)
+    assert waits and when >= begun[0] + 7 and base._ledge_tries == 1
+    assert guards[round(begun[0] / 0.1) + 5] == 48.0
+
+
+def test_no_tap_goes_into_a_shot(ledge):
+    first = ledge[2].ledge_exit(TAPPING, 300)[0][0]
+    after = ledge[2].end(TAPPING, first, navigation.BANK_TAP)
+    shot = heuristic._RangedZone(ledge[2].end(TAPPING, first, 60.0), 50.0)
+    assert shot.clearance(TAPPING, TAPPING) >= 1 > shot.clearance(TAPPING, after)
+    _, _, base, _ = under_fire(ledge, 11, lambda base, now: setattr(base, "_lava_ranged", [shot]), start=TAPPING)
+    assert base._ledge_tries == 0

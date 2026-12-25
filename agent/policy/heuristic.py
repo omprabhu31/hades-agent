@@ -3,6 +3,7 @@
 import math
 from collections import Counter, deque
 from dataclasses import dataclass, field, replace
+from functools import partial
 
 import numpy as np
 
@@ -88,6 +89,7 @@ _RANGED_STALL_SECONDS = 3.0
 _LEDGE_WAIT_SECONDS = 3.0
 _LEDGE_PACE_SECONDS = 6.0  # the same when he paces inside it
 _LEDGE_FIRE_SECONDS = 6.0  # a stand this long under fire is no wait for a shot to pass
+_LEDGE_FIRE_LIMIT = 12.0  # nor is this one for a landing clear of shots, or pacing under fire
 _LEDGE_WIDTH = 150.0
 _LEDGE_TRY_SECONDS = 5.0
 _LEDGE_TRIES = 3
@@ -323,6 +325,7 @@ _PITCHER_FLIGHT = 0.90
 _PITCHER_FIRST_RELEASE = 0.12
 _PITCHER_RECENT_FIRE = 0.35
 _SPREAD_CHARGE = "EnemyWretchCasterAttackCharge_SpreadShot"
+_SHOOTER_CHARGES = frozenset({_SPREAD_CHARGE, _ELITE_WITCH_CHARGE})
 _SPREAD_CHARGE_TIMES = {"SpreadShotUnit": 0.25, "SpreadShotUnitElite": 0.5}
 _SPREAD_BARREL = 70.0
 _SPREAD_SPEED = 450.0
@@ -2192,6 +2195,8 @@ class HeuristicPolicy:
         self._wave_tracks: list[_WaveTrack] = []
         self._wave_row_count = 0
         self._asphodel_zones: list[_RangedZone] = []
+        self._stall_windup = None  # the footprint of a drawn lunge or slam near him
+        self._lava_ranged = ()
         self._shot_zones: list[_RangedZone] = []
         self._in_shot_lane = False
         self._pellets: list[tuple[float, float, float, float]] = []  # for pellet_timing
@@ -2602,7 +2607,7 @@ class HeuristicPolicy:
     def _drawn_stuck_threat(self, obs, position, fire=True) -> bool:
         """Something drawn this decision that makes standing a real wait.
 
-        Without `fire`, shots and windups do not count.
+        Without `fire`, shots and the windups of shooters do not count.
         """
         if obs.get("spawns") or self.guarded_spawn_wait or self._spawn_walks is not None:
             return True
@@ -2617,7 +2622,8 @@ class HeuristicPolicy:
             return True
         for enemy in obs.get("enemies") or ():
             # A foe that cannot be hurt right now can still land this hit.
-            if fire and enemy.get("windup"):
+            windup = enemy.get("windup")
+            if windup and (fire or not isinstance(windup, dict) or windup.get("name") not in _SHOOTER_CHARGES):
                 return True
         if position is None:
             return False
@@ -2705,27 +2711,46 @@ class HeuristicPolicy:
         approach = self._combat_approach
         # Shooters across the lava always have a shot or a windup drawn, and
         # he would stand there until he died (live109, B_Combat05).
-        fire = self._ledge_fire or now - self._ledge_still[1] >= _LEDGE_FIRE_SECONDS
-        if (self._drawn_stuck_threat(obs, position, fire=not fire) or approach.escalation_holding or approach._island_pending
-                or self._dash_wait or self._previous_button == DASH):
+        still = now - self._ledge_still[1]
+        fire = (self._ledge_fire or still >= _LEDGE_FIRE_SECONDS
+                or now - self._ledge_near[1] >= _LEDGE_FIRE_LIMIT)
+        if (self._drawn_stuck_threat(obs, position, fire=not fire)
+                or approach.escalation_holding or approach._island_pending or self._dash_wait
+                or self._previous_button == DASH):
             self._restore_ledge_guard()  # the narrow check is for this try's own taps only
             return movement, button
         zones, _ = planner.combat_zones(obs)
-        way = view.ledge_exit(position, self.config.dash_distance, zones=zones,
-                              hop_zones=lava_escape_zones(obs), avoid=self._ledge_failed)
-        if way is None:
+        search = partial(view.ledge_exit, position, self.config.dash_distance, zones=zones,
+                         hop_zones=lava_escape_zones(obs), avoid=self._ledge_failed)
+
+        def clear(point, move, near, far):
+            """Not into a lunge or a Crusher's blast, nor, for a while, into a shot."""
+            return ((self._stall_windup is None or self._stall_windup.clearance(near, far) >= 1)
+                    and self._touchdown_step_safe(point, move, DASH)
+                    and (still >= _LEDGE_FIRE_LIMIT
+                         or all(zone.clearance(near, far) >= 1 for zone in self._lava_ranged)))
+
+        way = search(clear=clear)
+        if way is None and search() is None:
             # No way off, or open ground, where another rule holds him.
             # Look again after another wait.
             self._end_ledge_try()
             return movement, button
-        taps, dash = way
-        if fire and not taps:
-            near, far = view.landing_span(position, dash, self.config.dash_distance)
-            if any(zone.clearance(near, far) < 1 for zone in self._lava_ranged):
-                return movement, button  # a shot is where he would land: it is soon gone
+        taps, dash = way or ((), 0)
+        after = view.end(position, taps[0], navigation.BANK_TAP) if taps else position
+        if way is None or still < _LEDGE_FIRE_LIMIT and any(
+                zone.clearance(position, after) < min(1.0, zone.clearance(position, position))
+                for zone in self._lava_ranged):
+            # Something is where he would land or tap to. It is soon gone, so
+            # this wait costs no try.
+            self._restore_ledge_guard()
+            if self._ledge_try is not None:
+                self._ledge_try = now + _LEDGE_TRY_SECONDS
+            return movement, button
         if self._ledge_try is None:
             self._ledge_tries += 1
-            self._ledge_try, self._ledge_fire = now + _LEDGE_TRY_SECONDS, fire
+            self._ledge_try = now + _LEDGE_TRY_SECONDS
+        self._ledge_fire |= fire
         if taps:
             # A 35 ms tap: the navigator checks it again at the input pose.
             if self.bank_pulse_guard > navigation.NARROW_BANK_GUARD:
