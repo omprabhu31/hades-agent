@@ -1,5 +1,5 @@
 # 206: take-offs between the planner's cells
-Status: IN REVIEW
+Status: DONE (merged 2026-12-25, not yet live)
 Owner: Claude (lead)
 
 ## Goal
