@@ -19,12 +19,22 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
 | Clear Tartarus, beat Megaera | Done (latest session: 2 of 2) |
-| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107: 1 of 1 each) |
-| Clear Asphodel, Elysium and the Styx | Asphodel cleared fourteen times, three of them in live101; deepest: Elysium's boss, Theseus and Asterius, depth 36 (live086, live101, live107) |
+| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 and live108: 1 of 1 each) |
+| Clear Asphodel, Elysium and the Styx | Asphodel cleared fifteen times, three of them in live101; deepest: Elysium's boss, Theseus and Asterius, depth 36 (live086, live101, live107) |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
 | Beat Hades at Heat 0 | Not yet |
 
-### Latest session: 25 December 2026 (live107)
+### Latest session: 25 December 2026 (live108)
+
+One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 100 minutes, the first with the changes 200 and 201.
+
+| Rooms played | Cleared | Deaths | Fury fights won | Hydra fights won | Deepest |
+|---:|---:|---:|---|---|---:|
+| 75 | 70 | 4 | 4 of 4 | 1 of 2 | 27 (Elysium) |
+
+A weaker session than the one before. A quarter of the health lost went to Wave-Makers: in two Asphodel rooms the agent stood opposite one across the lava for four to five minutes and never got to it. This version did not yet have the fixes for that (203, 206). A closer look showed that 206 does much less than its first simulation said, because that simulation's enemy stood still; a further fix keeps the way across when the enemy walks about (207, in review). The Louts' lunges, which the agent now steps out of (201), hit 5 times in 138, against 16% before.
+
+### 25 December 2026 (live107)
 
 One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 100 minutes, the first with the changes 196 to 199.
 
