@@ -87,6 +87,7 @@ _RANGED_STALL_SECONDS = 3.0
 # it, how long one try may take, and how many tries a room gets.
 _LEDGE_WAIT_SECONDS = 3.0
 _LEDGE_PACE_SECONDS = 6.0  # the same when he paces inside it
+_LEDGE_FIRE_SECONDS = 6.0  # a stand this long under fire is no wait for a shot to pass
 _LEDGE_WIDTH = 150.0
 _LEDGE_TRY_SECONDS = 5.0
 _LEDGE_TRIES = 3
@@ -2598,22 +2599,25 @@ class HeuristicPolicy:
             return True
         return False
 
-    def _drawn_stuck_threat(self, obs, position) -> bool:
-        """Something drawn this decision that makes standing a real wait."""
+    def _drawn_stuck_threat(self, obs, position, fire=True) -> bool:
+        """Something drawn this decision that makes standing a real wait.
+
+        Without `fire`, shots and windups do not count.
+        """
         if obs.get("spawns") or self.guarded_spawn_wait or self._spawn_walks is not None:
             return True
         if self._pattern_active() or self._beam_left or self._beam_fire_cues or self._joint_beams:
             return True
         if (self._witch_bolts or self._wave_lanes or self._wave_shots or self._asphodel_blasts
                 or self._lout_near or self._lob_zones or self._splitter_cues or self._splitter_only_guard
-                or self._lightning_zones or self._asphodel_zones or self._shot_zones):
+                or self._lightning_zones or fire and (self._asphodel_zones or self._shot_zones)):
             return True
         hero = obs.get("hero") or {}
         if hero.get("lava") or hero.get("petrified"):
             return True
         for enemy in obs.get("enemies") or ():
             # A foe that cannot be hurt right now can still land this hit.
-            if enemy.get("windup"):
+            if fire and enemy.get("windup"):
                 return True
         if position is None:
             return False
@@ -2634,6 +2638,7 @@ class HeuristicPolicy:
         self._ledge_still = None  # (position, since when) without a step
         self._ledge_near = None  # the same, within a ledge's width and without a press
         self._ledge_try = None  # when the try under way ends
+        self._ledge_fire = False  # that try goes on under fire
         self._ledge_narrowed = False  # this try narrowed the tap guard
         self._ledge_health: dict = {}
         self._ledge_failed: list = []  # (point, dash move) already pressed
@@ -2649,6 +2654,7 @@ class HeuristicPolicy:
     def _end_ledge_try(self) -> None:
         self._restore_ledge_guard()
         self._ledge_try = self._ledge_still = self._ledge_near = None
+        self._ledge_fire = False
 
     def _leave_ledge(self, obs, position, movement, button):
         """Get off ground that the guards let no walk leave (handoff 179).
@@ -2697,7 +2703,10 @@ class HeuristicPolicy:
         if self._ledge_try is None and (self._ledge_tries >= _LEDGE_TRIES or not stuck):
             return movement, button
         approach = self._combat_approach
-        if (self._drawn_stuck_threat(obs, position) or approach.escalation_holding or approach._island_pending
+        # Shooters across the lava always have a shot or a windup drawn, and
+        # he would stand there until he died (live109, B_Combat05).
+        fire = self._ledge_fire or now - self._ledge_still[1] >= _LEDGE_FIRE_SECONDS
+        if (self._drawn_stuck_threat(obs, position, fire=not fire) or approach.escalation_holding or approach._island_pending
                 or self._dash_wait or self._previous_button == DASH):
             self._restore_ledge_guard()  # the narrow check is for this try's own taps only
             return movement, button
@@ -2709,10 +2718,14 @@ class HeuristicPolicy:
             # Look again after another wait.
             self._end_ledge_try()
             return movement, button
+        taps, dash = way
+        if fire and not taps:
+            near, far = view.landing_span(position, dash, self.config.dash_distance)
+            if any(zone.clearance(near, far) < 1 for zone in self._lava_ranged):
+                return movement, button  # a shot is where he would land: it is soon gone
         if self._ledge_try is None:
             self._ledge_tries += 1
-            self._ledge_try = now + _LEDGE_TRY_SECONDS
-        taps, dash = way
+            self._ledge_try, self._ledge_fire = now + _LEDGE_TRY_SECONDS, fire
         if taps:
             # A 35 ms tap: the navigator checks it again at the input pose.
             if self.bank_pulse_guard > navigation.NARROW_BANK_GUARD:

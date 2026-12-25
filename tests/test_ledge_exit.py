@@ -200,14 +200,15 @@ def test_after_one_blocked_dash_another_way_works(ledge):
     assert left is not None and len(dashes) == 2
 
 
-@pytest.mark.parametrize("change", [
-    lambda obs: obs["enemies"][1].update(windup={"kind": "pose", "name": "X", "ago": 0.1}),
-    lambda obs: obs["room"].update(combat=False),
-    lambda obs: [enemy.update(invulnerable=True) for enemy in obs["enemies"]],
+@pytest.mark.parametrize("change, seconds", [
+    (lambda obs: obs["enemies"][1].update(windup={"kind": "pose", "name": "X", "ago": 0.1}),
+     heuristic._LEDGE_FIRE_SECONDS - 0.5),  # a stand under fire is bounded
+    (lambda obs: obs["room"].update(combat=False), 10),
+    (lambda obs: [enemy.update(invulnerable=True) for enemy in obs["enemies"]], 10),
 ])
-def test_a_threat_or_a_finished_fight_starts_no_try(ledge, change):
+def test_a_threat_or_a_finished_fight_starts_no_try(ledge, change, seconds):
     change(ledge[0])
-    _, dashes, base = play(ledge, seconds=10)
+    _, dashes, base = play(ledge, seconds=seconds)
     assert not dashes and base._ledge_tries == 0
 
 
@@ -356,3 +357,65 @@ def test_the_search_is_given_the_drawn_zones(ledge, monkeypatch):
     monkeypatch.setattr(ledge[2], "ledge_exit", lambda *args, **kwargs: seen.update(kwargs))
     stand(base, ledge[0], STALL, 4)
     assert seen["zones"] == [(0.0, 0.0, 1.0)] and seen["hop_zones"] == ["hop"]
+
+
+def shoot(base, obs, *, shots=(), circle=False):
+    """Shots drawn on every decision, as with Spreaders across the lava."""
+    base._shot_zones = base._lava_ranged = list(shots)
+    base._lightning_zones = [object()] if circle else []
+    obs["enemies"][1]["windup"] = {"kind": "pose", "name": "X", "ago": 0.1}
+
+
+class Shot:
+    def __init__(self, gap):
+        self.gap = gap
+
+    def clearance(self, start, end):
+        return self.gap
+
+
+def stand_under_fire(ledge, seconds, each):
+    """Press nothing at STALL under fire; the time of the dash, else None."""
+    obs, _, view = ledge
+    base = HeuristicPolicy()
+    base.configure_bank_pulses(48.0)
+    base._lava_view = view
+    for step in range(round(seconds / 0.1)):
+        base._game_now = step * 0.1
+        each(base, obs, base._game_now)
+        move, button = base._leave_ledge(obs, STALL, 0, IDLE)
+        if button == DASH:
+            assert move == TOWARDS_BRAZIER
+            return base._game_now
+    return None
+
+
+def test_steady_fire_does_not_keep_him_on_the_ledge(ledge):
+    # live109, B_Combat05: 30 s under three Spreaders' shots, until he died.
+    when = stand_under_fire(ledge, 20, lambda base, obs, now: shoot(base, obs, shots=[Shot(5.0)]))
+    assert when == pytest.approx(heuristic._LEDGE_FIRE_SECONDS, abs=0.2)
+
+
+def test_the_dash_waits_for_a_landing_clear_of_shots(ledge):
+    when = stand_under_fire(ledge, 20, lambda base, obs, now: shoot(base, obs, shots=[Shot(0.5 if now < 9 else 5.0)]))
+    assert when == pytest.approx(9.0, abs=0.2)
+
+
+def test_other_drawn_threats_still_hold_him(ledge):
+    assert stand_under_fire(ledge, 20, lambda base, obs, now: shoot(base, obs, circle=True)) is None
+
+
+def test_a_try_goes_on_under_fire(ledge):
+    obs, _, view = ledge
+    base = HeuristicPolicy()
+    base.configure_bank_pulses(48.0)
+    base._lava_view = view
+    here, now, button = (6406.0, 7756.0), 0.0, IDLE  # taps first, then the dash
+    while button != DASH and now < 12:
+        base._game_now = now = now + 0.1
+        shoot(base, obs, shots=[Shot(5.0)])
+        move, button = base._leave_ledge(obs, here, 0, IDLE)
+        if move and button != DASH:
+            here = view.end(here, move, navigation.BANK_TAP)
+    assert button == DASH and now < heuristic._LEDGE_FIRE_SECONDS + 2 and base._ledge_tries == 1
+    assert not base._ledge_fire
