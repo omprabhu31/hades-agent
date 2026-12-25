@@ -45,10 +45,13 @@ def test_the_lane_is_the_box_that_hits():
     assert not inside(0, 110) and not inside(0, -110) and not inside(-400, 0) and not inside(800, 0)
 
 
-def test_he_leaves_the_line_and_does_not_walk_back_on_to_it():
+def test_he_leaves_the_line():
+    assert side((0, 0), act(HeuristicPolicy(), lout(0.0))) > 0
+
+
+def test_he_does_not_walk_back_on_to_it():
     policy = HeuristicPolicy()
-    assert side((0, 0), act(policy, lout(0.0))) > 0
-    for tick in range(1, 10):
+    for tick in range(11):
         age = tick / 10
         # Beside the line, with the Lout, his target, straight across it.
         action = act(policy, lout(age if age < 0.66 else None, x=0, y=-150, angle=0), at=(150, 0))
