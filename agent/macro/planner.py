@@ -347,6 +347,7 @@ class RoomGrid:
         self._lava_links = {}
         self._lava_bank_links = {}
         self._fine_links = {}
+        self._dry_regions = {}
         self._gap_floor = unpack_cells(geometry.get("gap_floor", ()))
         self._gap_links = {}
         self._door_meshes = [item for item in geometry["blocking_polygons"]
@@ -755,6 +756,32 @@ class RoomGrid:
                     links.extend(self._lava_crossings(launch_cell, False))
             self._lava_bank_links[cell] = tuple(links)
         return self._lava_bank_links[cell]
+
+    def dry_ground(self, point):
+        """The free cells that can be walked to from here without touching lava.
+
+        A point just off the free cells, as at a wall, counts as in the
+        nearest one within two cells. Empty if there is none.
+        """
+        x, y = cell_at(*point)
+        near = [cell for cell in ((x + dx, y + dy) for dx in range(-2, 3) for dy in range(-2, 3))
+                if cell not in self.cells and not any(self.lava_intervals(point, centre(cell)))]
+        if not near or not self.cells:
+            return frozenset()
+        root = min(near, key=lambda cell: math.dist(point, centre(cell)))
+        if root not in self._dry_regions:
+            x0, x1, y0, y1 = self.room_extent
+            region, queue = {root}, [root]
+            while queue:
+                cx, cy = queue.pop()
+                for cell in ((cx + 1, cy), (cx - 1, cy), (cx, cy + 1), (cx, cy - 1)):
+                    if (cell not in region and cell not in self.cells
+                            and x0 <= cell[0] <= x1 and y0 <= cell[1] <= y1):
+                        region.add(cell)
+                        queue.append(cell)
+            region = frozenset(region)
+            self._dry_regions.update(dict.fromkeys(region, region))
+        return self._dry_regions[root]
 
     def _fine_dash_links(self, cell):
         """Certified dashes from between the cell centres, for a last search.
