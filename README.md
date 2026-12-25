@@ -4,7 +4,7 @@ An agent that learns to play [Hades](https://www.supergiantgames.com/games/hades
 
 This is a hobby project. It is not affiliated with or endorsed by Supergiant Games, and it needs your own copy of the game.
 
-## Status (23 December 2026)
+## Status (25 December 2026)
 
 **The agent clears Tartarus regularly, has beaten all three Furies (Megaera, Alecto and Tisiphone), and on 18 December 2026 beat the Bone Hydra, Asphodel's boss, for the first time, then cleared its first room in Elysium.** It plays full escape attempts on its own: it fights, picks boons and hammers, clicks through dialogue, collects rewards, buys from Charon's shop, chooses doors, and between attempts walks through the House of Hades to buy Mirror of Night upgrades, give gifts and equip keepsakes.
 
@@ -16,16 +16,26 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Drive the game with synthetic keyboard and mouse | Done |
 | Play rooms, boons, doors, dialogue, the House, unattended | Done |
 | Permanent upgrades: Mirror of Night, Nectar gifts, keepsakes | Done |
-| Permanent upgrades: other weapons unlocked, first aspect of the sword | Built, not yet tried in the game |
+| Permanent upgrades: other weapons unlocked, first aspect of the sword | First weapon (the bow) unlocked on 25 December 2026; the aspect not yet reached |
 | Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
 | Clear Tartarus, beat Megaera | Done (latest session: 2 of 2) |
-| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 and live108: 1 of 1 each) |
+| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each) |
 | Clear Asphodel, Elysium and the Styx | Asphodel cleared fifteen times, three of them in live101; deepest: Elysium's boss, Theseus and Asterius, depth 36 (live086, live101, live107) |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
 | Beat Hades at Heat 0 | Not yet |
 
-### Latest session: 25 December 2026 (live108)
+### Latest session: 25 December 2026 (live109)
+
+One batch with the hand-written policy (normal speed, Heat 0, no God Mode), stopped after 53 minutes to try newer code.
+
+| Rooms played | Cleared | Deaths | Fury fights won | Hydra fights won | Deepest |
+|---:|---:|---:|---|---|---:|
+| 43 | 41 | 2 | 2 of 2 (Alecto, Tisiphone) | 0 of 1 | 24 (the Hydra) |
+
+In Asphodel the agent once stood still for 30 seconds on a narrow ledge between lava, under fire from three Spreaders, until it died. It knew a way off, but waited for a pause in the shooting that never came. It now leaves after six seconds, by a way no shot is crossing (212, not yet tried in the game). The other attempt reached the Hydra on 75 health or less, after an Asphodel mini-boss room had cost 255. No Wave-Maker came up, so the fixes 203, 206 and 207 are still untested.
+
+### 25 December 2026 (live108)
 
 One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 100 minutes, the first with the changes 200 and 201.
 
