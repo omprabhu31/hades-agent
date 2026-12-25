@@ -73,6 +73,7 @@ _STALL_DISPLACEMENT = 5.0  # same world-unit tolerance as the combat strafe
 _STALL_WINDOW = 10  # 1 s on the default 0.1 s combat decision grid
 _STALL_MIN_MOVES = 8  # allow for release decisions and brief search holds
 _STALL_HEADING_RETRY = 15  # retry after 1.5 s at the default decision cadence
+_FLOOR_TRAIL = 16  # poses remembered for the way out of a slot in the walls (handoff 214)
 _ESCAPE_STALL_WINDOW = 3  # advance to the next heading if the committed step also fails
 # Live076-080: the longest clean stand in a fight that then moved again was
 # 11.2 s (A_Combat21). The two step-limit stands were 154 s and 338 s.
@@ -2055,6 +2056,7 @@ class HeuristicPolicy:
         self._motion_trail = deque(maxlen=_STALL_WINDOW)
         self._stall_origin = None
         self._stall_headings: dict[int, int] = {}  # heading to next eligible decision
+        self._floor_trail: deque = deque(maxlen=_FLOOR_TRAIL)  # (visit, pose), a hero's width apart
         self._motion_decision = 0
         self._escape_heading = 0
         self._stuck_anchor: tuple[float, float] | None = None
@@ -2553,6 +2555,10 @@ class HeuristicPolicy:
         self._motion_trail.clear()
 
     def _observe_motion(self, obs, position):
+        visit = _room_visit(obs)
+        if position is not None and (not self._floor_trail or self._floor_trail[-1][0] != visit
+                                     or math.dist(position, self._floor_trail[-1][1]) >= planner.HERO_RADIUS):
+            self._floor_trail.append((visit, position))
         if (not self.infer_stalls or position is None or self._previous_position is None
                 or self._adjacent_room != _room_visit(obs) or not (obs.get("room") or {}).get("combat")
                 or obs.get("screens")):
@@ -2910,6 +2916,9 @@ class HeuristicPolicy:
         bank = (view is not None and view.grid is not None and view.grid.lava_ids
                 and not view.intervals(position, position))
         retry_walk = 0
+        wedged = aligned and not any(
+            grid.terrain_step_clear(start, planner.transform(LavaView.end(position, move, COMBAT_GUARD_STEP), mirror))
+            for move in range(1, AIM_SECTORS + 1))
         for move in choices:
             if not move or (check_walk is not None and not check_walk(move)):
                 continue
@@ -2947,11 +2956,40 @@ class HeuristicPolicy:
         # Keep the ranged reflex available even if every alternative fails.
         if self._ranged_walk:
             return movement, button
+        if wedged and button in (IDLE, DASH) and (
+                move := self._leave_wedge(obs, position, grid, mirror, zones, check_walk, choices[1:])):
+            self._escape_heading = move
+            self.approach_pulse = False
+            return move, IDLE
         # A shorter step is not used here. A 35 ms pulse travels a median of
         # 18 units and about 1% go past 54, so the only north step out of the
         # live080 notch (clear at 50, into the plate at 105) cannot be
         # certified. Holding the key for a whole decision walks even further.
         return 0, IDLE if button == DASH else button
+
+    def _leave_wedge(self, obs, position, grid, mirror, zones, check_walk, choices):
+        """A heading out of a slot narrower than the map lets anyone stand in.
+
+        He slid into it, so the way he came is open, but the map refuses every
+        step there (live110, A_Combat08B: 105 s under fire). Walls only stop
+        or turn a walk, so the map's walls are left out here. Pits, lava,
+        traps and shots are not.
+        """
+        visit, view = _room_visit(obs), self._lava_view
+        floor = next((pose for room, pose in reversed(self._floor_trail) if room == visit and grid.terrain_step_clear(
+            planner.transform(pose, mirror), planner.transform(pose, mirror))), None)
+        if floor is not None:
+            back = floor[0] - position[0], floor[1] - position[1]
+            choices = sorted(range(1, AIM_SECTORS + 1), key=lambda move: -(
+                back[0] * combat_direction(move - 1)[0] + back[1] * combat_direction(move - 1)[1]))
+        for move in choices:
+            end = LavaView.end(position, move, COMBAT_GUARD_STEP)
+            if (move not in self._stall_headings and (check_walk is None or check_walk(move))
+                    and (view is None or not view.intervals(position, end))
+                    and self._dash_clears_pits(obs, position, move, reach=COMBAT_GUARD_STEP)
+                    and planner.RoomGrid.zones_clear(position, end, zones, escape=True, tight=True)):
+                return move
+        return 0
 
     @property
     def _protective_dash_ready(self) -> bool:
