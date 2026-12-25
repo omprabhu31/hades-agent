@@ -29,6 +29,7 @@ Live checks still open, with the count so far.
 | 212 off a ledge under fire | live110: no stand of 6 s or more in Asphodel | no stand of over 12 s on a closed ledge with HP lost; revert at two such dashes into lava |
 | 213 keep the cast | not yet live | Curse of Drowning and Cold Embrace never taken beside another card |
 | 214 out of a slot in the walls | not yet live (base: 105 s and 272 HP in one room of live110) | no stand of over 10 s with HP lost in Tartarus or Elysium |
+| 217 hoplite spears | in review, not merged: branch `fix/217-spear-reach`, reworked after two reviews (replayed strikes that hit: 19 of 54 before, 2 now; 4 in a stricter loop) | 10 visits: pass at 0.15 hits a strike or less, revert at 0.40 (base 24 of 54) |
 | 206 takeoffs between the cells | live110: B_Combat05 cleared twice (173 s and 79 s); the south-west island not checked | B_Combat05 with an enemy on the south-west island: he gets there; revert at two dashes into lava from such takeoffs |
 | 207 the enemy walks about | 3 visits (live110), no fault seen | with 203's 10 visits; revert at 2 dashes into lava or a splash on a crossing |
 | 198 off the floor | not yet live | no 240 s stall from a pose off the mapped floor |
