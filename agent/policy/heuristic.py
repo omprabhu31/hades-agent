@@ -464,6 +464,7 @@ _LOUT_CUE = "EnemyWretchGluttonAttackCharge"
 _LOUTS = {"PunchingBagUnit", "PunchingBagUnitElite"}
 _LOUT_CHARGE = 0.66
 _LOUT_RELEASE = 0.36
+_LOUT_AGAIN = 1.5  # two of his poses start at least 2.3 s apart (583 of them)
 _LOUT_HALF_WIDTH = 60.0 + 5.0
 _LOUT_ALONG = (-120.0, 730.0)
 # The ten rage bolts can overlap near their source before the one-frame
@@ -1869,6 +1870,14 @@ def _meg_lunge_zone(origin, axis, along=_MEG_LUNGE_ALONG):
 
 
 @dataclass
+class _LoutLane:
+    zone: _RangedZone
+    began: float  # the pose, as far as he saw
+    fires: float
+    late: bool    # the pose was running already when the Lout came into view
+
+
+@dataclass
 class _MegVolley:
     """Meg's beam fans reconstructed from her pose timing and facing."""
     origin: tuple[float, float]
@@ -2082,7 +2091,8 @@ class HeuristicPolicy:
         self._held_decision_seconds = _DECISION_GAME_SECONDS
         self._meg_before: tuple[float, ...] = ()
         self._meg_volley: _MegVolley | None = None
-        self._lout_lunges: dict[tuple, tuple[_RangedZone, float]] = {}  # lane, and when the pose started
+        self._lout_lunges: dict[tuple, _LoutLane] = {}
+        self._lout_near = False  # one of them matters for this decision
         self._meg_lunge: tuple[_RangedZone, float] | None = None  # lane and the game time it ends
         self._meg_source: tuple | None = None
         self._alecto_source: tuple | None = None
@@ -2565,7 +2575,7 @@ class HeuristicPolicy:
         if self._pattern_active() or self._beam_left or self._beam_fire_cues or self._joint_beams:
             return True
         if (self._witch_bolts or self._wave_lanes or self._wave_shots or self._asphodel_blasts
-                or self._lout_lunges or self._lob_zones or self._splitter_cues or self._splitter_only_guard
+                or self._lout_near or self._lob_zones or self._splitter_cues or self._splitter_only_guard
                 or self._lightning_zones or self._asphodel_zones or self._shot_zones):
             return True
         hero = obs.get("hero") or {}
@@ -3612,8 +3622,9 @@ class HeuristicPolicy:
         """The lines of the Louts' lunges, from the drawn pose until they are over.
 
         In 40 of 94 hits he had stepped off the line and walked back on to it
-        before the lunge (handoff 201). Returns the lanes, and whether he
-        stands in one that he can no longer walk out of."""
+        before the lunge (handoff 201). Returns the lanes near enough to matter
+        for this decision, and whether he stands in one that he can no longer
+        walk out of."""
         now, louts = self._game_now, {}
         for row in targets:
             enemy = row[3]
@@ -3621,30 +3632,45 @@ class HeuristicPolicy:
                 continue
             key, windup = (enemy.get("id"), enemy["name"]), enemy.get("windup") or {}
             louts[key] = windup.get("name") == _LOUT_CUE
-            if louts[key]:
-                axis, origin = math.radians(enemy["angle"]), unit_position(enemy)
-                forward, normal = (math.cos(axis), -math.sin(axis)), (math.sin(axis), math.cos(axis))
-                margin = _LOUT_HALF_WIDTH + _hero_half_width(normal)
-                back, front = _LOUT_ALONG  # _RangedZone pads both ends by the margin
-                start = back + margin
-                self._lout_lunges[key] = (
-                    _RangedZone((origin[0] + forward[0] * start, origin[1] + forward[1] * start), margin,
-                                (normal,), forward_reach=front - margin - start), now - (windup.get("ago") or 0.0))
-        for key, (_, began) in list(self._lout_lunges.items()):
-            age = now - began
-            stopped = key in louts and not louts[key] and age < _LOUT_CHARGE - _DECISION_GAME_SECONDS
-            dead = key not in louts and not self._cue_view.lost_sight(key[0])
-            if stopped or dead or age >= _LOUT_CHARGE + _LOUT_RELEASE:
+            began, lane = now - (windup.get("ago") or 0.0), self._lout_lunges.get(key)
+            if not louts[key] or lane is not None and began - lane.began < _LOUT_AGAIN:
+                continue  # he is rooted and does not turn: the first sight of a pose holds for all of it
+            axis, origin = math.radians(enemy["angle"]), unit_position(enemy)
+            forward, normal = (math.cos(axis), -math.sin(axis)), (math.sin(axis), math.cos(axis))
+            margin = _LOUT_HALF_WIDTH + _hero_half_width(normal)
+            back, front = _LOUT_ALONG  # _RangedZone pads both ends by the margin
+            start = back + margin
+            self._lout_lunges[key] = _LoutLane(
+                _RangedZone((origin[0] + forward[0] * start, origin[1] + forward[1] * start), margin,
+                            (normal,), forward_reach=front - margin - start),
+                began, began + _LOUT_CHARGE, bool(windup.get("late")))
+        for key, lane in list(self._lout_lunges.items()):
+            away = self._cue_view.lost_sight(key[0])
+            if louts.get(key) is False and not away and now < lane.fires:
+                if lane.late:
+                    # Nobody saw how long the pose had lasted: this can be the lunge.
+                    lane.fires, lane.late = now, False
+                elif now < lane.fires - max(_DECISION_GAME_SECONDS, self._decision_seconds):
+                    del self._lout_lunges[key]  # stopped before it fired
+                    continue
+            if key not in louts and not away or now >= lane.fires + _LOUT_RELEASE:
                 del self._lout_lunges[key]
         if position is None:
             return [], False
-        late = False
-        for zone, began in self._lout_lunges.values():
+        near, urgent = [], False
+        reach = max(self.config.dash_distance * _LANDING_FRACTIONS[-1],
+                    _HERO_SPEED * self._decision_seconds + COMBAT_GUARD_STEP)
+        for lane in self._lout_lunges.values():
+            zone = lane.zone
             gap = zone.clearance(position, position)
             if gap < 1:
                 walk = (1 - gap) * zone.margin / _HERO_SPEED + self._decision_seconds
-                late |= walk >= _LOUT_CHARGE - (now - began)
-        return [zone for zone, _ in self._lout_lunges.values()], late
+                urgent |= lane.late or walk >= lane.fires - now
+            elif all(zone.clearance(position, LavaView.end(position, move, reach)) >= 1
+                     for move in range(1, AIM_SECTORS + 1)):
+                continue  # no step of his can enter it: it must not change what he does
+            near.append(zone)
+        return near, urgent
 
     def _alecto_threats(self, obs, targets, position):
         """Score Alecto's visible poses and ground decals with other hazards."""
@@ -8096,6 +8122,7 @@ class HeuristicPolicy:
         ranged.extend(meg_lanes)
         release_dash |= meg_dash
         lout_lanes, lout_dash = self._lout_lanes(targets, position)
+        self._lout_near = bool(lout_lanes)
         ranged.extend(lout_lanes)
         release_dash |= lout_dash
         alecto_threats, alecto_dash = self._alecto_threats(obs, targets, position)
