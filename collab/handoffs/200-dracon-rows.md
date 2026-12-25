@@ -11,8 +11,8 @@ Fewer hits by Asphodel's Dracons (`RangedBurrower` and its elite): 516 HP in liv
 - **Clips** (`runtime/analysis/200/clip.py`; live098, live104): the crops centred on the calculated point show the magenta tip there, plain and elite. By eye on three sheets (of eight fights), not counted.
 - **Contact** (`contact.py`): 121 hits at 23 to 61 units from him; the dodge reckons with 45 + 18.
 ## Changes
-- `agent/env/shot_view.py`: `BURROWERS`, kind `bone_dart`, in the allow-list. All gates unchanged.
-- `agent/policy/heuristic.py`: `_see_hydra_darts` takes the kind too. From there the dash across and the sidestep of 196 apply, with all their guards (walls, gaps, lava).
+- `agent/env/shot_view.py`: `BURROWERS`, kind `bone_dart`, in the allow-list. All gates unchanged. The row ends 2 s into the flight (`trusted`): the longer ones were up to 537 units off.
+- `agent/policy/heuristic.py`: `_see_hydra_darts` takes the kind too. From there the dash across and the sidestep of 196 apply, with all their guards (walls, gaps, lava), and now none that enters a Wave-Maker's lane.
 - `scripts/shot_rows_replay.py --burrowers`.
 - `tests/test_bone_dart_rows.py`; `tests/test_shot_view.py` had this weapon in its list of unchecked ones.
 ## Replay
@@ -22,9 +22,14 @@ Two Dracons that move after each attack, open floor, no other attacks, 40 seeds.
 
 | | Hits before | Hits after | Of launches | Seconds |
 | --- | ---: | ---: | ---: | ---: |
-| plain, 0.1 s decisions | 8.4 | 5.7 | 97 to 60% | 18.2 to 19.8 |
-| plain, 0.25 s | 20.8 | 13.6 | 94 to 58% | 42.9 to 45.6 |
-| elite, 0.1 s | 20.8 | 14.8 | 97 to 58% | 18.0 to 20.3 |
-| elite, 0.25 s | 50.1 | 34.5 | 95 to 52% | 40.6 to 50.3 |
+| plain, 0.1 s decisions | 8.4 | 6.4 | 97 to 68% | 18.2 to 19.4 |
+| plain, 0.25 s | 20.8 | 14.8 | 94 to 63% | 42.9 to 45.6 |
+| elite, 0.1 s | 20.8 | 16.8 | 97 to 69% | 18.0 to 19.9 |
+| elite, 0.25 s | 50.1 | 37.7 | 95 to 59% | 40.6 to 48.0 |
+
+With the 2 s limit. Without it the last column but one ended at 60, 58, 58 and 52%.
 ## Live check
-After 40 darts: pass at 50% or less hit (72% before), revert at 70% or more, or at more lava entries a minute in rooms with Dracons.
+After 40 darts: pass at 50% or less hit (72% before), revert at 70% or more, at more lava entries a minute in rooms with Dracons, or if fights with them get longer by a quarter.
+
+## Reviews
+**Codex (`e8b10b7`): merge after fixes.** Taken: no row after 2 s of flight (in live096 one was 536 units off at the end; the 90 warnings stay); no dart dodge into a Wave-Maker's lane, and in such a lane the escape from the wave decides; tests for the wall, inset, rounding, a sibling's death and a deflection. Its variant with a melee enemy beside him, aimed swings and no protection after an attack (12 seeds, 0.25 s): the dodge still lowers total damage, but melee hits rise from 0 to 1.1 (plain) and 0.1 to 2.0 (elite), and the elite fight takes 60 s instead of 48; so fight length joined the live check. Not taken: comparing the sidestep with the planned attack rather than with standing; the live check decides. Its colour count: 893 of 1,690 crops on the point against 145 beside it; two of the eight sheets (5 of 176 and 6 of 354) fail, and those are ones whose clip clock was unsure (best offset 0.80 and 0.76 against 0.62 and 0.73 for the next).

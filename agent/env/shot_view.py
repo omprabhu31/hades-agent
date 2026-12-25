@@ -62,6 +62,7 @@ class Weapon:
     first: str | None = None       # the second of a pair: the weapon of the first
     interval: float = 0.0          # the pellets leave one at a time, this far apart
     turn: float = 0.0              # it follows the hero, turning this many degrees a second
+    trusted: float = math.inf      # its place was right in the live check up to this age only
 
     @property
     def lifetime(self) -> float:
@@ -102,9 +103,11 @@ CIRCLE = {
 # HydraDartVolley is another weapon, was never logged, and is left out.
 DARTS = {"HydraDart": Weapon(150, 550, 1600, 2.9, (0,), DART, turn=90)}
 # The Dracons' dart (handoff 200): its own magenta sprite, BoneDraconDartWeapon,
-# and the same flight as the Hydra's. An elite fires three of them.
+# and the same flight as the Hydra's. An elite fires three of them. The few that
+# flew for over 2 s were up to 537 units off, so those lose their row at 2 s.
 BONE_DART = "bone_dart"
-BURROWERS = {name: Weapon(85, 550, 1600, 2.9, (0,), BONE_DART, projectile="RangedBurrowerWeapon", turn=90)
+BURROWERS = {name: Weapon(85, 550, 1600, 2.9, (0,), BONE_DART, projectile="RangedBurrowerWeapon", turn=90,
+                          trusted=2.0)
              for name in ("RangedBurrowerWeapon", "RangedBurrowerWeaponElite")}
 # Elysium's ballista bolt (handoff 199). It has no range or fuse to speak of and
 # ends at the first thing it meets; the longest logged flight took 7.75 s.
@@ -491,6 +494,9 @@ class ShotView:
                 continue
             if now - shot.leaves >= shot.model.lifetime:
                 self._drop([shot], "range")
+                continue
+            if now - shot.leaves >= shot.model.trusted:
+                self._drop([shot], "unchecked age")
                 continue
             point = shot.at(now)
             if hits_wall is None:

@@ -60,10 +60,47 @@ def test_a_row_tells_only_what_is_drawn(grid, weapon):
         assert set(row) == {"kind", "x", "y", "direction", "age"} and row["kind"] == "bone_dart"
 
 
+def volley():
+    return Game(*(dart(ELITE, t=round(10.0 + 0.3 * index, 1), seq=index + 1, volley=index + 1) for index in range(3)))
+
+
 def test_an_elites_three_darts_are_three_shots(grid):
-    game = Game(*(dart(ELITE, t=10.0 + 0.3 * index, seq=index + 1, volley=index + 1) for index in range(3)))
-    rows = game.until(10.9)
-    assert len(rows[10.9]) == 3
+    assert len(volley().until(10.9)[10.9]) == 3
+
+
+def test_a_death_and_a_deflection_take_only_their_own_dart(grid):
+    game = volley()
+    game.until(10.9)
+    game.deaths = [death(10.94, weapon=ELITE, name=PLAIN, volley=1)]
+    assert len(game.step()) == 2 and {shot.volley for shot in game.view.shots} == {2, 3}
+    game.reflects = [{"seq": 5, "t": 10.99, "name": PLAIN, "volley": 2}]
+    assert len(game.step()) == 1 and {shot.volley for shot in game.view.shots} == {3}
+
+
+@WEAPON
+def test_no_row_after_two_seconds_of_flight(grid, weapon):
+    # Those that flew longer were up to 537 units off in the logs.
+    game = Game(dart(weapon))  # he runs ahead of it, so it stays in the picture
+    rows = {}
+    while game.t < 13:
+        game.hero["x"] = 540 * (game.t + 0.05 - 10)
+        seen = game.step()
+        rows[game.t] = seen
+    assert rows[11.95] and not any(seen for t, seen in rows.items() if t >= 12)
+    assert not game.view.shots and BURROWERS[weapon].trusted == 2.0
+
+
+@WEAPON
+def test_the_shared_gates_hold_for_it(grid, weapon):
+    rows = Game(dart(weapon, x=-1300)).until(12)
+    first = [row for seen in rows.values() for row in seen]
+    assert first and min(row["x"] for row in first) >= -825  # gate 1: the inset box
+    rows = Game(dart(weapon, x=-707.0, y=33.0, angle=17.0)).until(11)
+    assert all(row["x"] % 25 == 0 and row["y"] % 25 == 0 and row["direction"] % 10 == 0
+               for seen in rows.values() for row in seen)  # gate 3
+    grid.wall = -200
+    rows = Game(dart(weapon)).until(12)
+    assert any(rows.values()) and max(row["x"] for seen in rows.values() for row in seen) <= -200  # gate 4
 
 
 def row(x, y, direction, kind="bone_dart"):
@@ -102,3 +139,28 @@ def test_one_that_flies_away_or_is_far_changes_nothing():
 def test_it_flies_like_the_hydras():
     assert all((weapon.speed, weapon.turn, weapon.fuse) == (hydra.speed, hydra.turn, hydra.fuse)
                for weapon in BURROWERS.values() for hydra in DARTS.values())
+
+
+@pytest.mark.parametrize("x,turned", [(-250, 30), (-325, 30), (-250, 330), (-325, 60)])
+def test_a_wave_about_to_arrive_comes_before_a_dart(monkeypatch, x, turned):
+    from tests import test_wave_rows as waves
+    monkeypatch.setattr(planner, "load", lambda _, room=waves.room_grid(): room)
+    start, wave, angle = waves.scene(), waves.row(x, 0, 0), math.radians(turned)
+    bone = row(round(-6 * math.cos(angle)) * 25, round(6 * math.sin(angle)) * 25, turned)
+    alone, _ = waves.play(start, waves.scene(wave))
+    both, policy = waves.play(start, waves.scene(wave, bone))
+    assert policy._wave_lanes and policy._hydra_drawn and both == alone
+
+
+def test_a_dart_dodge_does_not_enter_a_waves_lane(monkeypatch):
+    class Lane:  # everything north of him
+        margin = 100.0
+
+        @staticmethod
+        def clearance(start, end):
+            return 0.5 if min(start[1], end[1]) < -20 else 2.0
+    policy = warm()
+    monkeypatch.setattr(HeuristicPolicy, "_observe_drawn_waves", lambda self, *_: self._wave_lanes.append(Lane))
+    monkeypatch.setattr(HeuristicPolicy, "_wave_sidestep", lambda *_: None)
+    move, button, _ = act(policy, row(-150, 0, 0))
+    assert button == DASH and move in (6, 7, 8)

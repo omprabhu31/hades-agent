@@ -8384,9 +8384,18 @@ class HeuristicPolicy:
         if dodge is not None:
             return self._alecto_saw_walk(dodge, obs, position, targets, fuses)
         if (self._hydra_heads or self._hydra_drawn) and position is not None and not unmapped_lava:  # a puddle comes first
-            hold = (self._hydra_hug(position, facing, targets, goals, fuses, check_reflex)
-                    or self._hydra_dart_dash(obs, position, facing, goals, hazards, check_reflex)
-                    or self._hydra_dart_sidestep(obs, position, facing, goals, check_reflex))
+            def check_dodge(action):
+                # Not into a Wave-Maker's lane either. In one, no step passes, so
+                # that the escape from the wave decides (200, Codex review).
+                reach = self.config.dash_distance * _LANDING_FRACTIONS[-1] if action[1] == DASH else COMBAT_GUARD_STEP
+                if action[0] and any(lane.clearance(position, LavaView.end(position, action[0], reach)) < 1
+                                     for lane in self._wave_lanes):
+                    return action
+                return check_reflex(action)
+
+            hold = (self._hydra_hug(position, facing, targets, goals, fuses, check_dodge)
+                    or self._hydra_dart_dash(obs, position, facing, goals, hazards, check_dodge)
+                    or self._hydra_dart_sidestep(obs, position, facing, goals, check_dodge))
             if hold is not None:
                 return hold
         if unmapped_lava:
