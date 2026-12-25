@@ -26,6 +26,8 @@ A row reaches the policy only when two gates say its ring is on screen
    heuristic does not land a dash where such an unseen circle could strike
    (`landing_box` below).
 
+The rings of the Hydra's falling rocks pass the same two gates (handoff 205).
+
 Only kind, centre and age pass. Rows failing either gate, other kinds (Bother
 grenades) and rows past the fuse never reach the policy.
 """
@@ -50,6 +52,10 @@ VISIBLE_AGE = {
     "HarpyLightning": 0.30,           # Megaera
     "HarpyLightningAlecto": 0.30,     # Alecto, chase and enraged chase
     "HarpyLightningTisiphone": 0.35,  # Tisiphone, line and cardinal
+    # The Hydra's falling rocks (handoff 205): in live107's room_0024 and
+    # room_0089 the ring is clear at the logged point by 0.07 to 0.13 s, in a
+    # few crops by 0.27 s, plus 0.07 s of alignment uncertainty.
+    "HydraSlamRockFall": 0.35,
 }
 FUSE = 0.75  # HarpyLightning Fuse, Game/Projectiles/EnemyProjectiles.sjson
 # Half view about 1066 by 600 units, less a 150-unit camera margin.

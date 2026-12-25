@@ -9,8 +9,8 @@ The bridge still keeps the rows out of `obs`. Since handoff 091 the env
 moves Fury lightning rows into the policy view, in Python, only when their
 ring is drawn by their age and their centre is in a conservative camera
 view (`agent/env/lightning.py`, see "Session 071 gate measurements" below).
-Other rows, such as `HydraSlamRockFall` (logged since handoff 204), never reach
-the policy. The encoded vector does not change.
+The rings of the Hydra's falling rocks (`HydraSlamRockFall`) pass the same gates
+since handoff 205. Other rows never reach the policy. The encoded vector does not change.
 
 The rows carry no radii. The strike's *damage* footprint is 300 × 150 (from
 the projectile definition below), but the decal art

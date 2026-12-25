@@ -1,5 +1,5 @@
 # 204: log the drawn rings of the Hydra's falling rocks
-Status: stage 1 DONE, merged 2026-12-25 (logging only, not yet live); stage 2 is 205, on hold for the live row check
+Status: DONE. Rows checked in live109: 192 of 192 rocks, within 0.1 units of the landing; the dodge is 205
 Owner: Claude (lead)
 
 ## Goal
