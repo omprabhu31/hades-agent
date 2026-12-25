@@ -29,7 +29,7 @@ def act(rings, *, head=(0.0, -200.0), decisions=1):
     return policy, action
 
 
-@pytest.mark.parametrize("age, shown", [(0.0, False), (0.29, False), (0.30, True), (0.74, True), (0.75, False)])
+@pytest.mark.parametrize("age, shown", [(0.0, False), (0.34, False), (0.35, True), (0.74, True), (0.75, False)])
 def test_a_ring_is_shown_only_while_it_is_surely_drawn(age, shown):
     assert bool(visible_lightning([ring(50, 0, age)], HERO)) == shown
 

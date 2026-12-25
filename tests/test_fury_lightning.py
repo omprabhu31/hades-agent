@@ -22,6 +22,7 @@ from agent.macro import planner
 from agent.policy import HeuristicPolicy
 from agent.policy.heuristic import _LIGHTNING_RADIUS, _RangedZone
 
+FURY_KINDS = sorted(kind for kind in VISIBLE_AGE if kind.startswith("HarpyLightning"))  # rocks: test_rockfall_dodge
 FURIES = {
     "HarpyLightning": ("A_Boss01", "Harpy"),
     "HarpyLightningAlecto": ("A_Boss02", "Harpy2"),
@@ -66,7 +67,7 @@ def strike(x, y):
 
 # -- env gates ---------------------------------------------------------------
 
-@pytest.mark.parametrize("kind", sorted(VISIBLE_AGE))
+@pytest.mark.parametrize("kind", FURY_KINDS)
 def test_young_rows_never_reach_the_policy_view(kind):
     obs = frame(kind)
     gate = VISIBLE_AGE[kind]
@@ -116,7 +117,7 @@ def test_obs_cannot_smuggle_rows_and_the_vector_ignores_them():
 
 # -- heuristic -----------------------------------------------------------------
 
-@pytest.mark.parametrize("kind", sorted(VISIBLE_AGE))
+@pytest.mark.parametrize("kind", FURY_KINDS)
 def test_drawn_circle_is_walked_out_of_along_the_short_axis(kind):
     obs = frame(kind)
     # Inside, off centre along the short axis, so the walk fits the fuse.
@@ -131,7 +132,7 @@ def test_drawn_circle_is_walked_out_of_along_the_short_axis(kind):
     assert zone.clearance(end, end) > zone.clearance(HERO, HERO)
 
 
-@pytest.mark.parametrize("kind", sorted(VISIBLE_AGE))
+@pytest.mark.parametrize("kind", FURY_KINDS)
 def test_late_circle_is_dashed_out_of(kind):
     obs = frame(kind)
     obs["groundWarnings"] = [warning(kind, *HERO, 0.6)]
@@ -203,7 +204,7 @@ def test_overlapping_circles_are_both_left():
     assert all(strike(*c).clearance(end, end) >= 1 for c in centres)
 
 
-@pytest.mark.parametrize("kind", sorted(VISIBLE_AGE))
+@pytest.mark.parametrize("kind", FURY_KINDS)
 def test_hero_still_attacks_when_no_circle_threatens(kind):
     obs = frame(kind, boss=(HERO[0] + 120, HERO[1]))
     baseline = HeuristicPolicy(infer_stalls=False).act(deepcopy(obs))
@@ -221,8 +222,9 @@ def test_gate_ages_follow_the_clip_measurements():
     # Megaera: first clear ring 0.22 s at offset 3.58 s, up to about 0.29 s at
     # the lowest offset that reading allows. Alecto: 0.20 s plus 0.07 s.
     # Tisiphone: 0.23 s plus 0.08 s.
-    assert VISIBLE_AGE == {"HarpyLightning": 0.30, "HarpyLightningAlecto": 0.30,
-                           "HarpyLightningTisiphone": 0.35}
+    assert {kind: VISIBLE_AGE[kind] for kind in FURY_KINDS} == {
+        "HarpyLightning": 0.30, "HarpyLightningAlecto": 0.30,
+        "HarpyLightningTisiphone": 0.35}
 
 
 def cross_volley(age=0.65):

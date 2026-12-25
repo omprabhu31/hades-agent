@@ -54,8 +54,8 @@ VISIBLE_AGE = {
     "HarpyLightningTisiphone": 0.35,  # Tisiphone, line and cardinal
     # The Hydra's falling rocks (handoff 205): in live107's room_0024 and
     # room_0089 the ring is clear at the logged point by 0.07 to 0.13 s, in a
-    # few crops by 0.27 s, with 0.07 s of alignment uncertainty at most.
-    "HydraSlamRockFall": 0.30,
+    # few crops by 0.27 s, plus 0.07 s of alignment uncertainty.
+    "HydraSlamRockFall": 0.35,
 }
 FUSE = 0.75  # HarpyLightning Fuse, Game/Projectiles/EnemyProjectiles.sjson
 # Half view about 1066 by 600 units, less a 150-unit camera margin.
