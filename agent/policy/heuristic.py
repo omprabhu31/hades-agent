@@ -5627,8 +5627,15 @@ class HeuristicPolicy:
     def _hydra_step_clear(self, action, check_reflex) -> bool:
         """Whether the shared guards take this action as it is; leaves no trace if not."""
         flags = self.reflex_movement, self._ranged_walk
+        # The guards keep what they found about the walk they were asked for.
+        found = ("_walk_cue", "_ranged_walk_check", "_ranged_magma_check", "_ranged_terrain_unknown",
+                 "_gap_veto", "spawn_wait_ranged_clear")
+        before = {name: getattr(self, name) for name in found}
         clear = check_reflex(action) is None
         self.reflex_movement, self._ranged_walk = flags
+        if not clear:
+            for name, value in before.items():
+                setattr(self, name, value)
         return clear
 
     def _hydra_hug(self, position, facing, targets, goals, fuses, check_reflex):

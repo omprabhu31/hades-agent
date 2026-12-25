@@ -9,6 +9,7 @@ from agent.env.navigation import LavaView
 from agent.env.shot_view import DARTS, WEAPONS
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
+from agent.policy.heuristic import _HYDRA_AIMED
 from scripts import shot_probe_report as report
 from tests.test_hydra import fight
 from tests.test_shot_view import Game, Grid, death, launch
@@ -301,3 +302,42 @@ def test_a_drawn_dart_counts_before_any_head_was_seen():
                          "shots": list(shots)}
         button = int(policy.act(obs)[1])
     assert not policy._hydra_heads and button == DASH
+
+
+def test_a_drawn_dart_ends_the_stand_behind_a_pool():
+    # Short of the head with a pool ahead he swings from where he is, unless a
+    # dart can still reach him there.
+    policy = warm()
+    policy.act(fight() | {"elapsed_frames": 2, "hero": {"x": 0, "y": 0, "angle": 90, "hp": 100}})
+    head = next(iter(policy._hydra_heads.values()))
+    head.kind, head.release, head.posed = _HYDRA_AIMED, policy._game_now, policy._game_now
+
+    class Pool:
+        magma = True
+        end = staticmethod(LavaView.end)
+        intervals = staticmethod(lambda *_, **__: [(0, 1)])
+    policy._lava_view = Pool()
+    main = fight()["enemies"][0]
+    goals = [(policy.config.attack_range - 1, 0, 0, main)]
+    policy._hydra_darts, policy._hydra_drawn = [], []
+    asked = policy, (0, 0), math.pi / 2, [main], goals, [], lambda _: None
+    assert HeuristicPolicy._hydra_hug(*asked) is not None
+    policy._see_hydra_darts({"shots": [row(-300, 0, 0)]})
+    assert policy._hydra_drawn and HeuristicPolicy._hydra_hug(*asked) is None
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_a_refused_step_leaves_no_trace_of_its_check(refused):
+    policy = warm()
+    found = ("_walk_cue", "_ranged_walk_check", "_ranged_magma_check", "_ranged_terrain_unknown", "_gap_veto",
+             "spawn_wait_ranged_clear", "reflex_movement", "_ranged_walk")
+    before = {name: getattr(policy, name) for name in found}
+
+    def check(_):
+        for name in found:
+            setattr(policy, name, "changed")
+        return (0, IDLE, 0) if refused else None
+    assert policy._hydra_step_clear((1, IDLE, 0), check) is not refused
+    after = {name: getattr(policy, name) for name in found}
+    kept = {"reflex_movement", "_ranged_walk"}
+    assert all(after[name] == (before[name] if refused or name in kept else "changed") for name in found)
