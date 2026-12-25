@@ -27,5 +27,7 @@ The channel to that island is 187 units wide. A certified dash (landing range 0.
 ## Reviews
 Codex (of `7bf3214c`): merge after fixes. That version checked taps over 24 units without proof; at a corner a tap lengthened by a speed boon could reach lava, and the recovery after a long stall could shut the new check out. Both are gone with the present rule. Tests added for the mutations that survived.
 
+Antigravity (of `7bf3214c`): merge after fixes. The same two faults of the tap check, and one more, taken: the takeoff keeps the 10 units a tap keeps from lava where the strip allows it. In its 16 variations of the model (tap length and spread, moving and several enemies, knocks) no dash or walk of his ended in lava; only knocks did. In 11,639 replayed decisions only live108's visit (92) and live097's (5) change, none for the worse. **Known:** the way can be nearly three times the straight line, and nothing weighs his health or a nearer enemy on his own bank before he sets out, as for all crossings. The fixes were tested, not re-reviewed.
+
 ## Live check
 B_Combat05 with an enemy on the south-west island: he gets there. Revert at two dashes into lava from such takeoffs (takeoff not at a cell centre).

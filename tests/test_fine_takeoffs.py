@@ -69,6 +69,13 @@ def test_a_danger_zone_on_the_landing_closes_it():
     assert search(grid, HERO, FAR, ((300.0, 12.5, 90.0),)) is None
 
 
+def test_a_takeoff_a_tap_can_reach_is_preferred():
+    """The strip runs from 43 to 61. Taps keep 10 units from the lava, so not past 51."""
+    grid = channel(61, 248)
+    (x, _), = takeoffs(search(grid, HERO, FAR))
+    assert 43 <= x <= 61 - navigation.LAVA_WALK_CLEARANCE
+
+
 def test_the_links_of_a_cell_are_found_once(monkeypatch):
     grid = channel(61, 248)
     bank = planner.cell_at(12.5, 12.5)

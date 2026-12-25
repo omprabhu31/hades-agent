@@ -766,7 +766,7 @@ class RoomGrid:
         """
         if cell in self._fine_links:
             return self._fine_links[cell]
-        from agent.env.navigation import combat_direction
+        from agent.env.navigation import LAVA_WALK_CLEARANCE, combat_direction
 
         bank = centre(cell)
         links = []
@@ -791,7 +791,11 @@ class RoomGrid:
                     break
             if not window:
                 continue
-            # The middle of the strip leaves the most room on either side.
+            # The middle of the strip leaves the most room on either side. A
+            # tap keeps LAVA_WALK_CLEARANCE from lava, so nearer is a last choice.
+            window = [step for step in window
+                      if self.lava_clearance(ahead(step), ahead(step), LAVA_WALK_CLEARANCE) >= LAVA_WALK_CLEARANCE
+                      ] or window
             step = window[len(window) // 2]
             takeoff, end, far = (ahead(step + reach) for reach in (
                 0, LAVA_DASH_DISTANCE, LAVA_DASH_DISTANCE * LAVA_DASH_FRACTIONS[-1]))
