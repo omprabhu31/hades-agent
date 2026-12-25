@@ -57,6 +57,16 @@ def test_selects_run_relevant_affordable_gem_work_in_priority_order():
     ]}) is None
 
 
+def test_spare_gems_buy_the_obol_urns_only_once_nothing_better_is_offered():
+    """The live108 page: both affordable orders were left out of the list."""
+    urns, troves = order("BreakableValue1", 30), order("ChallengeSwitches1", 10)
+    done = order("HealthFountainHeal1", None, purchased=True)
+    assert contractor.choose_work_order({"rows": [troves, urns, done]}) == urns
+    dear = order("HealthFountainHeal2", 100, affordable=False)
+    assert contractor.choose_work_order({"rows": [troves, urns, dear]}) is None  # saves for it
+    assert contractor.choose_work_order({"rows": [troves, done]}) is None
+
+
 def test_confirms_from_purchased_row_on_refreshed_page_before_buying_again():
     free = order("TartarusReprieve", 0)
     rack = order("PostBossGiftRack", 10, row_id=2)
