@@ -1,5 +1,5 @@
 # 203: a dodge costs him neither his way across the lava nor the search for one
-Status: IN REVIEW
+Status: DONE, merged 2026-12-25 (not yet live)
 Owner: Claude (lead)
 
 ## Goal

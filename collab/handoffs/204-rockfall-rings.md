@@ -1,5 +1,5 @@
 # 204: log the drawn rings of the Hydra's falling rocks
-Status: IN REVIEW (stage 1, logging only)
+Status: stage 1 DONE, merged 2026-12-25 (logging only, not yet live); stage 2 is 205, on hold for the live row check
 Owner: Claude (lead)
 
 ## Goal
