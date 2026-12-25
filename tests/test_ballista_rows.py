@@ -8,7 +8,7 @@ from agent.env.navigation import LavaView
 from agent.env.shot_view import TRAPS, WEAPONS
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
-from agent.policy.heuristic import _SHOT_LOOKAHEAD, _shot_zone
+from agent.policy.heuristic import _BALLISTA_SPEED, _SHOT_LOOKAHEAD, _shot_zone
 from scripts import shot_probe_report as report
 from tests.test_shot_view import Game, Grid, death, launch
 
@@ -35,7 +35,7 @@ def test_the_model_is_the_one_the_probe_report_scored():
     assert WEAPONS[BOLT] is weapon
     assert (weapon.barrel, weapon.speed, weapon.range, weapon.fuse) == (
         spec["barrel"], spec["speed"], spec["range"], spec["fuse"])
-    assert weapon.lifetime == 8
+    assert weapon.lifetime == 8 and _BALLISTA_SPEED == weapon.speed
 
 
 def test_a_row_tells_only_what_is_drawn(grid):
@@ -57,6 +57,13 @@ def test_it_goes_with_its_death(grid):
     assert rows[10.7] and not any(seen for t, seen in rows.items() if t >= 10.8)
 
 
+def test_a_log_that_ends_during_a_long_flight_misses_no_death():
+    fired, visits = {"t": 10.0}, []
+    spec = report.WEAPONS[BOLT]
+    assert not report.shot_should_have_ended(spec, {**fired, "weapon": BOLT}, visits, 17.0)[0]
+    assert report.shot_should_have_ended(spec, {**fired, "weapon": BOLT}, visits, 18.5)[0]
+
+
 def test_the_report_joins_a_flight_of_more_than_six_seconds():
     fired = {"t": 10.0, "volley": 3, "owner": 5, "weapon": BOLT, "projectile": BOLT}
     ended = {"t": 17.7, "volley": 3, "owner": 5, "weapon": BOLT, "name": BOLT}
@@ -71,6 +78,7 @@ def test_the_report_joins_a_flight_of_more_than_six_seconds():
     # Logged hits, from the tip of the bolt, and the nearest passes that missed.
     (-216, -55, True), (-105, -58, True), (-12, 62, True), (49, 46, True), (18, 3, True),
     (0, 110, False), (0, -110, False), (-300, 0, False),
+    (300, 0, True), (350, 0, False),  # half a second ahead
 ])
 @pytest.mark.parametrize("direction", [0, 30, 210, 330])
 def test_the_lane_covers_the_logged_hits(along, side, hit, direction):

@@ -106,7 +106,8 @@ DARTS = {"HydraDart": Weapon(150, 550, 1600, 2.9, (0,), DART, turn=90)}
 BALLISTA = "ballista"
 TRAPS = {"ArcherTrapWeapon": Weapon(180, 500, 9999, 8, (0,), BALLISTA)}
 # The allow-list: only these give rows. All passed the live check: the bolts in
-# live096, the waves on 82 held-out launches of live097 and live098 (handoff 173).
+# live096, the waves on 82 held-out launches of live097 and live098 (handoff 173),
+# the darts and the ballista as in their handoffs (196, 199).
 WEAPONS = {**BOLTS, **WAVES, **DARTS, **TRAPS}
 # Boons that change a shot's speed, or its shooter's clock, as Frenzy does, by an
 # amount that was not checked live. The first two slow the shots themselves
