@@ -96,6 +96,17 @@ def test_athena_refill_prioritised_when_no_filled_pips_are_visible():
     assert choose_boon_option(menu, hero={}) is menu["options"][0]
 
 
+def test_no_duo_takes_the_ranged_cast_away():
+    # The menu of live109 at A_PreBoss01, with Flood Shot in the tray.
+    slam = {"god": "AresUpgrade", "name": "AresSecondaryTrait", "rarity": "Rare", "duo": False, "index": 1}
+    call = {"god": "AresUpgrade", "name": "AresShoutTrait", "rarity": "Epic", "duo": False, "index": 2}
+    tray = [{"name": "PoseidonWeaponTrait"}, {"name": "PoseidonRangedTrait"}, {"name": "AresRushTrait"}]
+    for name in ("PoseidonAresProjectileTrait", "SelfLaserTrait"):
+        duo = {"god": "AresUpgrade", "name": name, "rarity": "Legendary", "duo": True, "index": 3}
+        assert choose_boon_option({"options": [slam, call, duo], "subject": "AresUpgrade"}, tray) is call
+        assert choose_boon_option({"options": [duo], "subject": "AresUpgrade"}, tray) is duo  # a menu needs a pick
+
+
 def test_legendary_band_requires_a_drawn_non_duo_frame():
     legendary = {"name": "unmapped", "rarity": "Legendary", "duo": False}
     attack = {"name": "AthenaWeaponTrait", "rarity": "Common"}

@@ -379,6 +379,11 @@ _BOON_BANDS = {
     "DemeterRushTrait": 36,
     "ZeusRushTrait": 32,
     "ArtemisRushTrait": 25,
+    # These two turn the cast into something close round himself, a pulse of
+    # 325 by 195 and a beam at his own feet. Over lava the cast is all he has:
+    # with the first, 5 of 60 casts hit in live109 (handoff 213).
+    "PoseidonAresProjectileTrait": 3,  # Curse of Drowning
+    "SelfLaserTrait": 3,  # Cold Embrace
 }
 # Each of these four menus has one ordinary Legendary. The drawn Duo frame
 # distinguishes the regular Legendary from a Duo with the same rarity label.
