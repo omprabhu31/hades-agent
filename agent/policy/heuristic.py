@@ -456,6 +456,16 @@ _MEG_LUNGE_RELEASE = 0.35
 # _RangedZone, so +Y is that side. Pad by the hero's 24-48 unit footprint.
 _MEG_LUNGE_ALONG = (-78.0, 875.0)
 _MEG_LUNGE_ACROSS = (-75.0, 200.0)
+# A Lout's lunge (PunchingBagUnitWeapon, handoff 201) keeps to the line it faces
+# when its pose starts: 1 degree off in the median of 422. It fires after 0.66 s,
+# and 102 hits came 0.60 to 1.02 s after the start. The box is 60 to each side
+# (EnemyProjectiles.sjson) and rides on the Lout, which gets up to 650 units.
+_LOUT_CUE = "EnemyWretchGluttonAttackCharge"
+_LOUTS = {"PunchingBagUnit", "PunchingBagUnitElite"}
+_LOUT_CHARGE = 0.66
+_LOUT_RELEASE = 0.36
+_LOUT_HALF_WIDTH = 60.0 + 5.0
+_LOUT_ALONG = (-120.0, 730.0)
 # The ten rage bolts can overlap near their source before the one-frame
 # AlectoRageBuild_Start pose is sampled (live052c 128010-128011).
 _ALECTO_RAGE_SPACING = 120.0
@@ -2072,6 +2082,7 @@ class HeuristicPolicy:
         self._held_decision_seconds = _DECISION_GAME_SECONDS
         self._meg_before: tuple[float, ...] = ()
         self._meg_volley: _MegVolley | None = None
+        self._lout_lunges: dict[tuple, tuple[_RangedZone, float]] = {}  # lane, and when the pose started
         self._meg_lunge: tuple[_RangedZone, float] | None = None  # lane and the game time it ends
         self._meg_source: tuple | None = None
         self._alecto_source: tuple | None = None
@@ -2236,6 +2247,7 @@ class HeuristicPolicy:
             self._spawn_heading_until = 0.0
             self._decision_steps.clear()
             self._held_steps.clear()
+            self._lout_lunges.clear()
             self._witch_charges.clear()
             self._witch_ages.clear()
             self._witch_bolts.clear()
@@ -2553,7 +2565,7 @@ class HeuristicPolicy:
         if self._pattern_active() or self._beam_left or self._beam_fire_cues or self._joint_beams:
             return True
         if (self._witch_bolts or self._wave_lanes or self._wave_shots or self._asphodel_blasts
-                or self._lob_zones or self._splitter_cues or self._splitter_only_guard
+                or self._lout_lunges or self._lob_zones or self._splitter_cues or self._splitter_only_guard
                 or self._lightning_zones or self._asphodel_zones or self._shot_zones):
             return True
         hero = obs.get("hero") or {}
@@ -3596,6 +3608,44 @@ class HeuristicPolicy:
         self._meg_before = (axis,)
         return lanes, dash and exposed
 
+    def _lout_lanes(self, targets, position):
+        """The lines of the Louts' lunges, from the drawn pose until they are over.
+
+        In 40 of 94 hits he had stepped off the line and walked back on to it
+        before the lunge (handoff 201). Returns the lanes, and whether he
+        stands in one that he can no longer walk out of."""
+        now, louts = self._game_now, {}
+        for row in targets:
+            enemy = row[3]
+            if enemy.get("name") not in _LOUTS or enemy.get("angle") is None:
+                continue
+            key, windup = (enemy.get("id"), enemy["name"]), enemy.get("windup") or {}
+            louts[key] = windup.get("name") == _LOUT_CUE
+            if louts[key]:
+                axis, origin = math.radians(enemy["angle"]), unit_position(enemy)
+                forward, normal = (math.cos(axis), -math.sin(axis)), (math.sin(axis), math.cos(axis))
+                margin = _LOUT_HALF_WIDTH + _hero_half_width(normal)
+                back, front = _LOUT_ALONG  # _RangedZone pads both ends by the margin
+                start = back + margin
+                self._lout_lunges[key] = (
+                    _RangedZone((origin[0] + forward[0] * start, origin[1] + forward[1] * start), margin,
+                                (normal,), forward_reach=front - margin - start), now - (windup.get("ago") or 0.0))
+        for key, (_, began) in list(self._lout_lunges.items()):
+            age = now - began
+            stopped = key in louts and not louts[key] and age < _LOUT_CHARGE - _DECISION_GAME_SECONDS
+            dead = key not in louts and not self._cue_view.lost_sight(key[0])
+            if stopped or dead or age >= _LOUT_CHARGE + _LOUT_RELEASE:
+                del self._lout_lunges[key]
+        if position is None:
+            return [], False
+        late = False
+        for zone, began in self._lout_lunges.values():
+            gap = zone.clearance(position, position)
+            if gap < 1:
+                walk = (1 - gap) * zone.margin / _HERO_SPEED + self._decision_seconds
+                late |= walk >= _LOUT_CHARGE - (now - began)
+        return [zone for zone, _ in self._lout_lunges.values()], late
+
     def _alecto_threats(self, obs, targets, position):
         """Score Alecto's visible poses and ground decals with other hazards."""
         room = _room_visit(obs)
@@ -4616,6 +4666,9 @@ class HeuristicPolicy:
             if (self._alecto_source is not None and enemy.get("name") == "Harpy2"
                     and name == "Fury2LungeCharge" and enemy.get("angle") is not None):
                 continue  # Alecto's lunge lane is scored with the other ranged threats.
+            if (name == _LOUT_CUE and enemy.get("name") in _LOUTS and enemy.get("angle") is not None
+                    and position is not None):
+                continue  # a Lout's lane is kept with the other ranged threats until the lunge is over
             if name == _DIVE_CHARGE and enemy.get("name") in _DIVE_UNITS and position is not None:
                 continue  # score the offset blast with the ranged threats
             if name in _BEAM_CUES and distance <= _BEAM_REACH:
@@ -8042,6 +8095,9 @@ class HeuristicPolicy:
         meg_lanes, meg_dash = self._meg_lanes(obs, targets, position)
         ranged.extend(meg_lanes)
         release_dash |= meg_dash
+        lout_lanes, lout_dash = self._lout_lanes(targets, position)
+        ranged.extend(lout_lanes)
+        release_dash |= lout_dash
         alecto_threats, alecto_dash = self._alecto_threats(obs, targets, position)
         ranged.extend(alecto_threats)
         release_dash |= alecto_dash
