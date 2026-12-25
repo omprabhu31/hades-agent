@@ -169,7 +169,8 @@ def test_spear_covers_the_band_past_150(policy):
     trap = {"id": 1, "name": "PhalanxTrap", "x": 0, "y": 0, "angle": 0, "disabled": False,
             "windup": {"kind": "pose", "name": "PhalanxTrapPreAttack", "ago": 0.2}}
     assert policy._phalanx_contains(trap, (180, 0))
-    assert not policy._phalanx_contains(trap, (250, 0))
+    assert policy._phalanx_contains(trap, (254, 27))  # the farthest of 26 recorded hits (handoff 217)
+    assert not policy._phalanx_contains(trap, (267, 0))  # recorded strikes from here on missed
     hero = (180, 0, 0)
     move, _button, _aim = policy.act(_scene(hero, traps=[trap]))
     assert _away(move, hero, (0, 0)) > 0.5
@@ -274,3 +275,41 @@ def test_flame_wheel_does_not_walk_south_into_the_wall(monkeypatch):
     assert grid.terrain_step_clear(planner.transform(hero[:2], mirror), planner.transform(end, mirror))
     start = math.hypot(wheel["x"] - hero[0], wheel["y"] - hero[1])
     assert math.hypot(wheel["x"] - end[0], wheel["y"] - end[1]) > start + COMBAT_GUARD_STEP - 1
+
+
+def _spear(ago=None, fired=None, angle=0):
+    trap = {"id": 1, "name": "PhalanxTrap", "x": 6000.0, "y": 8000.0, "angle": angle, "disabled": False}
+    if ago is not None:
+        trap["windup"] = {"kind": "pose", "name": "PhalanxTrapPreAttack", "ago": ago}
+    if fired is not None:
+        trap["firedAgo"] = fired
+    return trap
+
+
+def test_spear_reach_is_wide_only_while_the_strike_is_due(policy):
+    ahead, beside = (6240.0, 8000.0), (6150.0, 8070.0)
+    for point in (ahead, beside):
+        assert policy._phalanx_contains(_spear(ago=0.1), point)
+        assert policy._phalanx_contains(_spear(fired=0.05), point)
+        assert not policy._phalanx_contains(_spear(fired=0.5), point)  # spent: the fight may go on
+    assert not policy._phalanx_contains(_spear(ago=0.1), (5950.0, 8000.0))  # behind the statue
+    assert policy._phalanx_contains(_spear(ago=0.1, angle=None), (6000.0, 8240.0))  # no facing: any side
+
+
+@pytest.mark.parametrize("start", [(6120.0, 8000.0), (6180.0, 8020.0), (6230.0, 7990.0)])
+def test_he_stays_out_until_the_spear_has_struck(policy, start):
+    """An enemy behind the statue draws him back; he used to turn round at 200 (live100 to live110)."""
+    hero = start
+    for tick in range(6):
+        obs = {"room": {"name": "C_Combat05", "depth": 28, "combat": True}, "traps": [_spear(ago=0.05 + 0.1 * tick)
+               if tick < 5 else _spear(fired=0.03)], "elapsed_frames": 2,
+               "hero": {"x": hero[0], "y": hero[1], "angle": 180, "weapon": "SwordWeapon"},
+               "enemies": [{"id": 2, "name": "ShadeSwordUnit", "x": 5700.0, "y": 8000.0, "hpFrac": 1.0, "los": True}]}
+        if tick == 5:
+            break
+        move, button, _ = map(int, policy.act(obs))
+        if move:
+            dx, dy = combat_direction(move - 1)
+            stride = 300 if button == DASH else 54
+            hero = hero[0] + dx * stride, hero[1] + dy * stride
+    assert not policy._phalanx_contains(obs["traps"][0], hero), hero

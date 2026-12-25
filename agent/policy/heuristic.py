@@ -151,6 +151,14 @@ _PHALANX_END = _PHALANX_BARREL + _PHALANX_RANGE
 _PHALANX_TRIGGER = 100.0
 _PHALANX_SCALE_Y = 0.7
 _PHALANX_HALF = 54.0  # PhalanxTrapSpear graphic half-width
+# The spear's centre stops at _PHALANX_END. Its body is 32 longer and he is
+# hit by his own edge: 26 hits in six sessions lay up to 254 along and 72 to
+# the side, and no strike touched him from 260 on (handoff 217).
+_PHALANX_REACH = 260.0
+_PHALANX_REACH_SIDE = 80.0
+_PHALANX_CHARGE = 0.5  # the drawn pose, then the strike
+_PHALANX_STRIKE = 0.15  # the spear is out this long
+_PHALANX_CLEAR = 55.0  # one step more, or his next step towards the fight ends inside again
 # Flame wheel death blast (ChariotRamDeathWeapon): radius 220, scales 0.9 and 0.5.
 _FLAME_WHEEL_POSE = "SuicideChariotAttackCharge"
 _FLAME_WHEEL_RADIUS = 220.0
@@ -7688,20 +7696,26 @@ class HeuristicPolicy:
         fired = trap.get("firedAgo")
         return isinstance(fired, (int, float)) and 0 <= fired <= _PHALANX_FIRE
 
-    def _phalanx_contains(self, trap: dict, point: tuple[float, float]) -> bool:
+    def _phalanx_contains(self, trap: dict, point: tuple[float, float], margin: float = 0.0) -> bool:
+        """Whether a point is on the trigger, or where a drawn strike reaches (`margin` wider)."""
         origin = unit_position(trap)
         if origin is None:
             return False
         dx, dy = point[0] - origin[0], point[1] - origin[1]
+        fired = trap.get("firedAgo")
+        strike = ((trap.get("windup") or {}).get("name") == _PHALANX_POSE
+                  or isinstance(fired, (int, float)) and 0 <= fired <= _PHALANX_STRIKE)
+        end = _PHALANX_REACH + margin if strike else _PHALANX_END
         angle = trap.get("angle")
         if angle is None:
-            # No facing: both the offset trigger and the spear reach about 200.
-            return math.hypot(dx, dy) <= _PHALANX_END
+            # No facing: the spear may point anywhere.
+            return math.hypot(dx, dy) <= end
         along_v, side_v = _facing_axes(self._round_facing(angle))
         along, side = _axis_offset(origin, along_v, side_v, point)
         trigger = math.hypot(along - _PHALANX_OFFSET, side / _PHALANX_SCALE_Y) <= _PHALANX_TRIGGER
-        spear = _PHALANX_BARREL <= along <= _PHALANX_END and abs(side) <= _PHALANX_HALF
-        return trigger or spear
+        if strike:
+            return trigger or 0.0 <= along <= end and abs(side) <= _PHALANX_REACH_SIDE + margin
+        return trigger or _PHALANX_BARREL <= along <= end and abs(side) <= _PHALANX_HALF
 
     def _away_from(self, dx: float, dy: float, facing: float, hazards, *, dash: bool):
         """Move out from a hazard at hero-relative (dx, dy). Dash when asked and the landing is clear."""
@@ -7739,16 +7753,20 @@ class HeuristicPolicy:
             if action is not None:
                 return action
 
-        hot = [trap for trap in traps if self._phalanx_hot(trap) and self._phalanx_contains(trap, position)]
+        hot = [trap for trap in traps
+               if self._phalanx_hot(trap) and self._phalanx_contains(trap, position, _PHALANX_CLEAR)]
         if hot:
             trap = min(hot, key=lambda item: math.dist(position, unit_position(item)))
             origin = unit_position(trap)
             dx, dy = origin[0] - position[0], origin[1] - position[1]
             toward = aim_sector(math.atan2(-dy, dx)) if dx or dy else aim_sector(facing)
-            walk_end = _walk_endpoint(position, (toward + _HALF_TURN) % AIM_SECTORS + 1, COMBAT_GUARD_STEP)
+            windup = trap.get("windup") or {}
+            left = _PHALANX_CHARGE - (windup.get("ago") or 0.0) if windup.get("name") == _PHALANX_POSE else 0.0
+            # Dash only if he cannot walk out before the strike.
+            walk_end = _walk_endpoint(position, (toward + _HALF_TURN) % AIM_SECTORS + 1,
+                                      max(COMBAT_GUARD_STEP, _HERO_SPEED * left))
             action = self._away_from(dx, dy, facing, hazards,
                                      dash=self._phalanx_contains(trap, walk_end))
-            windup = trap.get("windup") or {}
             hold = windup.get("ago") if windup.get("name") == _PHALANX_POSE else trap.get("firedAgo")
             checked = check_reflex(action, emergency=True, source=origin) or action
             self._note_escape("spear", trap.get("id"), hold)
