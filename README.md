@@ -24,7 +24,11 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
 | Beat Hades at Heat 0 | Not yet |
 
-### Latest session: 24 December 2026 (live105)
+### Latest session: 25 December 2026 (live106)
+
+A short batch that ended itself after 20 minutes: 14 rooms played, 14 cleared, no deaths, Megaera beaten (1 of 1), deepest 19 (Asphodel). Thanatos keeps a room's exits shut until he is spoken to, and the agent stood just off the mapped floor, from where it found no way to him. It then failed to read the pause menu when it tried to give up. Both are fixed (198), not yet played live.
+
+### 24 December 2026 (live105)
 
 A short batch with the hand-written policy (normal speed, Heat 0, no God Mode), stopped by hand after 27 minutes.
 
@@ -32,7 +36,7 @@ A short batch with the hand-written policy (normal speed, Heat 0, no God Mode), 
 |---:|---:|---:|---|---|---:|
 | 21 | 20 | 1 | 1 of 1 (Megaera) | 1 of 1 | 29 (Elysium) |
 
-The agent beat the Hydra, but lost 273 HP and two Death Defiances to it. The new dodge for the side heads' slams (184) worked in this one fight: none of 7 hit, against 23 of 26 before. The dodge for their darts did not: 16 of 35 hit. Most of those darts came from heads outside the picture, so the agent had no warning, although each dart was on screen for at least 0.6 s before it hit. Next, the agent will be given the darts that are on screen, once their calculated positions have passed a check on a second fight. The room for which the longer steps were made (194) did not come up.
+The agent beat the Hydra, but lost 273 HP and two Death Defiances to it. The new dodge for the side heads' slams (184) worked in this one fight: none of 7 hit, against 23 of 26 before. The dodge for their darts did not: 16 of 35 hit. Most of those darts came from heads outside the picture, so the agent had no warning, although each dart was on screen for at least 0.6 s before it hit. Since then the darts' calculated positions have passed the check on recorded clips of three fights, and the agent is now given those on screen and walks or dashes aside (196; in a plain model darts hit 33% of the time instead of 66%, not yet played live). It also reads the direction of the main head's roar waves correctly now (197). The room for which the longer steps were made (194) did not come up.
 
 ### 23 December 2026 (live104)
 
@@ -260,7 +264,7 @@ Recent fixes, each checked offline against recorded fights and reviewed by two o
 5. **Stuck in A_Combat11**: the 14 December session's final two rooms both ran out of time there, with the hero wedged on a pit-ledge tip while enemy spawners across the pit kept sending enemies. The combat route search only looked in a fixed area round the hero, and the only way to the spawners left it. The fix searches the whole room once that search has genuinely failed; in replays from the stuck spot the hero reaches the spawner 12 times in 12, against 1 before. The room came up once in the 15 December session and cleared normally; whether the hero met the same ledge has not been checked.
 6. **The Bone Hydra and its mini-boss**: arrive with more health (the shop fix above), then see whether the new dodges for the Hydra's attacks hold up live. A further cause of weak arrivals turned up on 19 December: the agent scored every shop door low, however hurt it was and however much money it had, so it walked past shops it could afford. It now prefers a shop when badly hurt and able to pay, unless a free heal or a first hammer is on offer (not yet tried live). Once inside, a hurt agent could also spend the price of a meal on a smaller health upgrade standing nearer; it now looks for food first (not yet tried live). In the Hydra fight itself, the agent counted its dash as still recharging for too long beside lava and so missed chances to dodge; that is fixed, there and in the other rooms (not yet tried live). The Megagorgon mini-boss on the way costs up to 200 health with its freeze shots; two versions of a dodge for them did not help enough in replays and were dropped. A third, merged on 19 December, estimates the shots from the launch a player sees and dashes through them just before they land. In simulation it cuts the hits from 52 to 16 a fight, but the simulator is poor on absolute cost, so live fights decide whether it stays. The game marks mini-boss rooms on the door, so the agent is being taught to pick another door when it is low on health.
 7. **Retrain the learned policies** on games from the improved hand-written policy with the fixed reward, then compare them live.
-8. **Enemy shots in flight**: the game does not give their position, so the agent cannot see them yet. In live096 the mod logged where shots are fired and where they end, and a position calculated from the launch matched for ordinary Witches and Spreaders. Next: give the agent those two, only while the shot should be on screen (`collab/handoffs/163-visible-shots.md`). Elite Witches and the Megagorgon's freeze shots failed the test; Dracons and the Hydra's darts need more data.
+8. **Enemy shots in flight**: the game does not give their position, so the agent cannot see them yet. In live096 the mod logged where shots are fired and where they end, and a position calculated from the launch matched for ordinary Witches and Spreaders. Next: give the agent those two, only while the shot should be on screen (`collab/handoffs/163-visible-shots.md`). Since then the Spreaders' and Wave-Makers' shots and the Hydra's darts passed too and are in use. Elite Witches and the Megagorgon's freeze shots failed the test; Dracons need more data.
 
 ## Scope
 

@@ -1,8 +1,10 @@
 # Status
 
+**2026-12-25 (03:50 UTC): the user allows live sessions without asking until 10:00 UTC on 25 December; no game running.** live106 (seed 111) ended after 20 minutes at a stall in B_Combat06, 14 of 14 rooms cleared; attempt given up, mod uninstalled, Profile1 unchanged. **196, 197 and 198 merged:** rows for the Hydra's drawn darts with a sidestep; the main Wavemaker's Roars; a step back onto the floor when a talk or door walk finds no route, and a pause menu whose title is read in two pieces. **In review:** 199, rows for Elysium's ballista bolts (`feat/199-ballista-rows`). **Next live session:** live107, seed 112. After 10:00 UTC a live session needs approval again.
+
 **2026-12-24 (11:30 UTC): live105 stopped by the user after 27 minutes; no game running, mod uninstalled, Profile1 unchanged, the attempt given up.** 20 of 21 rooms cleared, Hydra beaten with two Death Defiances spent, death at depth 29. Analysis: `collab/handoffs/195-live105.md`. **Next, offline:** let the policy see the Hydra's darts that are on screen (195, "Next"). **Next live session:** live106, seed 111.
 
-Live checks still open, with the count so far. A new live session needs the user's approval.
+Live checks still open, with the count so far.
 
 | Handoff | So far (live105) | Decide at |
 | --- | --- | --- |
@@ -11,7 +13,10 @@ Live checks still open, with the count so far. A new live session needs the user
 | 186 freeze | none in 83 rooms; one unexplained 4.1 s spell (12 HP, A_Boss03) | 80 rooms, no idle run over 4 s with HP lost |
 | 187 Alecto's saws | 1 fight, 6 throws, 15.8 HP a throw | 10 fights: pass at 20 or less and 26 swings a minute; revert at 26 HP |
 | 188 the Spreader | 14 hits from 178 volleys (0.079), 6 rooms; Asphodel rooms 83 s against 61 | 600 volleys, 10 rooms: pass at 0.06; revert above 0.12, or if rooms with Spreaders take over 1.30 times as long as those without (192; live104: 83 s and 82 s) |
-| 194 the held walk | not met in live105 | 5 visits of B_MiniBoss02: pass at 185 units a second or more (base 157), revert below 170 or at 10 lava entries |
+| 196 the Hydra's drawn darts | not yet live | 40 launches: pass at 30% or less hit; revert the sidestep at 45% or more |
+| 197 the main head's Roars | not yet live | revert the due Roars if he leaves the head without a fan following in more than 1 of 5 |
+| 198 off the floor | not yet live | no 240 s stall from a pose off the mapped floor |
+| 194 the held walk | not met in live105 or live106 | 5 visits of B_MiniBoss02: pass at 185 units a second or more (base 157), revert below 170 or at 10 lava entries |
 
 **190 merged** (the exit stall in B_Combat08: he swings at the rocks that box him in; live check: no stall beside a rock). **191 merged, off in play:** rows for the Cone and Radial shots in B_MiniBoss02 are right, but with them he keeps away from the casters, and in a model of whole fights he loses more HP (222 to 272) in twice the time. **192 done:** in whole modelled rooms 188 saves hits (7.0 to 1.9 a room) for about 5 s more, so it stays. **193 done, nothing merged:** a dodge for B_MiniBoss02 that weighs hits against lost time saves 12 to 29 HP of 247 in modelled whole fights, not reliably. The larger fault is the walk: he stands still between short steps. **194 merged:** in B_MiniBoss02 he now keeps walking until just before the next decision, on clear floor only; in the model 30 HP and 6 s less a fight.
 
