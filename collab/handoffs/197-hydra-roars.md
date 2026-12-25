@@ -17,7 +17,7 @@ Lose less HP to the main head's Roars: 105 of the 273 HP of live105's fight, 10 
 - `_hydra_due_roars`: from 0.22 s before the drawn pose ends, the fan counts as about to leave. Not for a pose first seen late, whose age is unknown.
 
 ## Check
-Open-loop replay of live105: a dash in the last 0.4 s before 5 of the 10 hits, before 1; all three fans at the head are among them. Of the other five, four came from a head out of view (not helped by this) and one was the first shot he saw. Open loop: it shows what he would press, not what he would lose.
+Open-loop replay of live105: a dash in the last 0.4 s before 5 of the 10 hits, before 1; all three fans at the head are among them. Of the other five, three came from a head out of view (not helped by this) and two belong to a volley he walked into: one was in the air before he could know it, and the other he followed without a dash. Open loop: it shows what he would press, not what he would lose.
 
 11 deliberate faults, all caught (one only after a test was added).
 
