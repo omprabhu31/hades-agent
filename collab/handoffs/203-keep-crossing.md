@@ -19,9 +19,10 @@ The same stall (25 s or more without hurting anything, a Wave-Maker in view) is 
 `agent/env/navigation.py`, `CombatApproach`:
 - `pause()`, used by `act` for a reflex: keeps an adopted crossing (at most 24 decisions of dodging in a row) and a running wider search. All other callers still use `interrupt()`.
 - `move()` takes a kept crossing up again for the same room, map alignment and enemy only, from the furthest waypoint in clear reach. The checks for a route under way run as before.
-- **The hard limit:** each resume costs one slice, at the bank too: an ordinary one, or once those are spent an escalation slice. Nothing refunds a slice within the visit, so there are at most 64 + 192 resumes a target. Takeoff attempts are not refunded either.
+- **The hard limit:** each resume costs one slice, at the bank too: an ordinary one, or once those are spent an escalation slice. Resumes also have a limit of their own, 192 a target and 320 a room visit, which lasts until the room changes. The existing narrow-bank check (240 decisions stuck) does refund the search slices, as before, but not the resumes. Takeoff attempts are not refunded either.
+- **What is kept ends** when the route is abandoned as stalled, the room or the target changes (inside a danger zone too), or after 24 decisions in a row without an ordinary step. A wider search whose target is gone ends the same way.
 - Out of reach of the kept crossing with the ordinary searches spent: the wider search starts at once.
-- `stall_decisions()`: 12 instead of 48 decisions before a wider search, only for a target with its ordinary searches spent, no route, none kept and none being searched.
+- `stall_decisions()`: 12 instead of 48 decisions before a wider search, only for a target with its ordinary searches spent, no route, none kept and none being searched. It counts only decisions spent on that target, and applies only until the target has used 64 wider slices or the visit 160; then the wait is 48 again.
 
 No new input; every search budget is unchanged.
 
@@ -38,7 +39,12 @@ A closed-loop model on the real room maps, from recorded poses: one Wave-Maker t
 - With nothing spent (B_Combat07, 20 runs): 39.9 (7.6) / 30.8 (5.2) s, hits 3.15 (0.73) / 2.00 (0.35).
 - No dash ended in lava in any run, old or new.
 - By part, B_Combat07: keeping the crossing alone 55.5 s against 61.0 (12 runs: no clear gain, as 172 found); keeping the search too 45.7 s; the shorter wait too 32.9 s.
-- Full suite with all of the change, before the new test file: 3,603 passed, 10 skipped, 1 xfailed. `tests/test_keep_crossing.py`: 13 pass.
+- Full suite with all of the change, before the new test file: 3,603 passed, 10 skipped, 1 xfailed. `tests/test_keep_crossing.py`: 13 pass (first version).
+
+- After the Codex review (its fixes are described above), the new version again, 9 or 19 runs each, against the same old figures: B_Combat07 34.9 (5.4) s and 2.42 (0.41) hits; live096 12.4 (0.9) and 0.89 (0.20); live100 35.4 (6.3) and 5.11 (1.66); live104 14.4 (2.4) and 2.11 (0.68). No dash into lava. Full suite 3,629 passed, 10 skipped, 1 xfailed; `tests/test_keep_crossing.py` 26 pass, and each of the review's six mutations now fails at least one.
+
+## Review
+Codex (of `a09f1b5c`): merge after fixes. All its points are fixed as described under "Change".
 
 ## Live check
 Wave-Maker visits (`B_`, a Wave-Maker in view): in 10, no stretch over 60 s with one in view and nothing hurt on either side but him. Wave hits per launch: live107 0.20 (49 of 246).
