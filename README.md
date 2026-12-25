@@ -33,7 +33,7 @@ One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 70 m
 |---:|---:|---:|---|---|---:|
 | 57 | 55 | 2 | 3 of 3 (Megaera twice, Alecto) | 2 of 2 | 30 (Elysium) |
 
-Two of three attempts beat the Hydra and reached Elysium; the last was still alive when the session ended. The first was spoilt in Tartarus, where the agent stood for 105 seconds in a gap its map says nobody fits into (fixed since: 214, not yet tried in the game). It met Wave-Makers in three rooms with the new way of crossing lava (203, 206, 207) and cleared all three. The Dracons' darts now hit 15% of the time (72% before). It also unlocked the bow, the shield and the spear. Elysium's ordinary rooms cost the most health now, about 95 a room.
+Two of three attempts beat the Hydra and reached Elysium; the last was still alive when the session ended. The first was spoilt in Tartarus, where the agent stood for 105 seconds in a gap its map says nobody fits into (fixed since: 214, not yet tried in the game). It met Wave-Makers in three rooms with the new way of crossing lava (203, 206, 207) and cleared all three. The Dracons' darts now hit 15% of the time (72% before). It also unlocked the bow, the shield and the spear. Elysium's ordinary rooms cost the most health now, about 95 a room. The costliest attack there was the hoplite statues' spear, which reaches farther than the agent assumed. It now leaves the whole reach and stays out until the spear has struck: in a replay of 54 recorded strikes, 3 hit instead of 19 (217, not yet tried in the game).
 
 ### 25 December 2026 (live109)
 
