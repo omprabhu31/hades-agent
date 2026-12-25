@@ -128,3 +128,62 @@ def test_a_bolt_gone_by_or_far_changes_nothing():
     assert act(warm(), row(500, 0, 0)) == base
     assert act(warm(), row(-700, 0, 0)) == base
     assert act(warm(), row(-150, 300, 0)) == base
+
+
+def test_the_rounded_direction_counts_behind_the_tip_too():
+    # Codex's review of 2780292: 190 behind the true tip and 59 beside the line.
+    for true, rounded in ((333.5, 330), (206.5, 210)):
+        angle = math.radians(true)
+        for side in (-59, 59):
+            point = (-190 * math.cos(angle) + side * math.sin(angle), 190 * math.sin(angle) + side * math.cos(angle))
+            zone = _shot_zone(row(0, 0, rounded), _SHOT_LOOKAHEAD)
+            assert zone.clearance(point, point) < 1
+
+
+def test_the_arrival_uses_the_speed_of_the_bolt():
+    policy, position = warm(), (141, -65)
+    late = policy._shot_threats({"shots": [row(0, 0, 0)]}, position)[2]
+    faster = policy._shot_threats({"shots": [{**row(0, 0, 0), "kind": "bolt"}]}, (141, -45))[2]
+    assert not late and faster
+
+
+def test_he_does_not_walk_back_through_a_bolt():
+    policy = warm()
+    policy._decision_seconds = 0.6
+    policy._shot_zones = [_shot_zone(row(0, 0, 0), _SHOT_LOOKAHEAD)]
+    assert policy._enters_shot((25, 0), 5)
+    assert not policy._enters_shot((25, 60), 7)  # out to the side
+
+
+def test_a_row_takes_the_place_of_the_bolt_followed_from_its_statue():
+    policy = warm()
+    trap = {"id": 100, "name": "ArcherTrap", "x": -400, "y": 0, "angle": 0}
+    policy._archer_flights = {}
+    policy._remember_archers({}, [trap | {"windup": {"name": "ArcherTrapPreAttack", "ago": 1.9}}])
+    policy._game_now += 0.1
+    fired = [trap | {"firedAgo": 0.0}]
+    policy._remember_archers({}, fired)
+    assert policy._archer_flights
+    policy._remember_archers({"shots": [row(-225, 200, 0), row(-225, 0, 180)]}, fired)  # other bolts
+    assert policy._archer_flights
+    policy._remember_archers({"shots": [row(-225, 0, 0)]}, fired)
+    assert not policy._archer_flights
+    policy._remember_archers({}, fired)
+    assert not policy._archer_flights
+
+
+def test_a_spawn_walk_keeps_the_guard_while_a_bolt_is_near():
+    # From here the walk is clear of the lane; 25 units on it is not.
+    policy = HeuristicPolicy()
+    obs = {"room": {"name": "C_Combat13", "depth": 29, "combat": True}, "hud": {}, "enemies": [], "traps": [],
+           "hero": {"x": 0, "y": 0, "angle": 90, "hp": 100}, "breakables": [], "doors": [], "elapsed_frames": 2,
+           "spawns": [{"id": 1, "x": 0, "y": -700}], "shots": [row(-125, -200, 0)]}
+    policy.act(obs)
+    assert policy.act(obs)[0] == 3
+    assert policy.guarded_spawn_wait and policy.spawn_wait_ranged_clear((0, 0), 3)
+    assert not policy.spawn_wait_ranged_clear((0, -25), 3)
+
+
+def test_only_long_flights_get_a_longer_join_window():
+    long = [name for name in report.WEAPONS if report.join_window({"weapon": name}) > report.KEEP_S]
+    assert long == [BOLT]

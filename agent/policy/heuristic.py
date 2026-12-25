@@ -351,6 +351,7 @@ _BALLISTA_ROW = "ballista"
 _BALLISTA_SPEED = 500.0
 _BALLISTA_MARGIN = 32.0 + 4.0 + _SHOT_ROUNDING
 _BALLISTA_PASSED = 192.0 + 48.0
+_BALLISTA_SAME = 80.0  # a row this near a followed bolt is that bolt; other lines are 260 and more apart
 _SHOT_TURN = math.tan(math.radians(5.0))  # direction to the nearest 10 degrees
 # A bolt whose centre is this far past the hero's has gone by: the rounding on
 # both axes (18) and the median error along the path in live096 (up to 10).
@@ -1370,6 +1371,17 @@ class _FlyingBolt(_RangedZone):
 
 
 @dataclass(frozen=True)
+class _BallistaBolt(_FlyingBolt):
+    """Its body is so long that the rounded direction matters behind the tip as well."""
+
+    def clearance(self, start, end):
+        nx, ny = self.normals[0]
+        behind = max((self.origin[0] - x) * ny - (self.origin[1] - y) * nx for x, y in (start, end))
+        tail = min(max(0.0, behind), _BALLISTA_PASSED)
+        return super().clearance(start, end) - tail * self.spread / self.margin
+
+
+@dataclass(frozen=True)
 class _RoarZone(_RangedZone):
     """A fan of waves moving out: clear beside it, and inside `near`, where it has passed.
 
@@ -1422,11 +1434,11 @@ def _shot_zone(shot, seconds) -> _FlyingBolt | None:
     x, y, direction = values
     angle = math.radians(direction)
     normal = math.sin(angle), math.cos(angle)
-    half, speed, passed = _SHOT_MARGIN, _SHOT_SPEED, _SHOT_PASSED
+    kind, half, speed, passed = _FlyingBolt, _SHOT_MARGIN, _SHOT_SPEED, _SHOT_PASSED
     if shot["kind"] == _BALLISTA_ROW:
-        half, speed, passed = _BALLISTA_MARGIN, _BALLISTA_SPEED, _BALLISTA_PASSED
+        kind, half, speed, passed = _BallistaBolt, _BALLISTA_MARGIN, _BALLISTA_SPEED, _BALLISTA_PASSED
     margin = half + _hero_half_width(normal)
-    return _FlyingBolt((x, y), margin, (normal,), spread=_SHOT_TURN,
+    return kind((x, y), margin, (normal,), spread=_SHOT_TURN,
                        forward_reach=speed * seconds, near=margin - passed)
 
 
@@ -3050,7 +3062,7 @@ class HeuristicPolicy:
         )
         # Navigation can recheck ranged and lava contact clearance at the latest pose.
         self.guarded_spawn_wait = (
-            self._spawn_walks is not None and (check_walk is not None or contact_active)
+            self._spawn_walks is not None and (check_walk is not None or contact_active or bool(self._shot_zones))
             and not self._hold_spawn_position
         )
         if self.guarded_spawn_wait and contact_active:
@@ -3059,10 +3071,10 @@ class HeuristicPolicy:
                 (ranged_clear is None or ranged_clear(origin, move))
                 and self._lava_contact_clear(raw_obs, origin, move)
             )
-        if self.guarded_spawn_wait and self._shot_zones and self.spawn_wait_ranged_clear is not None:
+        if self.guarded_spawn_wait and self._shot_zones:
             others_clear = self.spawn_wait_ranged_clear
             self.spawn_wait_ranged_clear = lambda origin, move: (
-                others_clear(origin, move) and not self._enters_shot(origin, move))
+                (others_clear is None or others_clear(origin, move)) and not self._enters_shot(origin, move))
         if not self.guarded_spawn_wait:
             self.spawn_wait_ranged_clear = None
         self.reflex_movement |= self.ranged_guard_only or self.guarded_spawn_wait
@@ -5154,7 +5166,8 @@ class HeuristicPolicy:
                 dx, dy = position[0] - x, position[1] - y
                 along, across = dx * normal[1] - dy * normal[0], abs(dx * normal[0] + dy * normal[1])
                 out = margin + max(0.0, along) * _SHOT_TURN - across
-                late |= (along - margin) / _SHOT_SPEED <= (out + walk) / _HERO_SPEED
+                speed = zone.forward_reach / _SHOT_LOOKAHEAD
+                late |= (along - margin) / speed <= (out + walk) / _HERO_SPEED
                 # A dash straight away from the bolt stays in front of it.
                 zone = replace(zone, forward_reach=zone.forward_reach + reach)
             elif all(zone.clearance(position, LavaView.end(position, move, reach)) >= 1
@@ -5179,7 +5192,10 @@ class HeuristicPolicy:
 
         def entered(zone):
             gap = zone.clearance(position, position)
-            return zone.clearance(end, end) <= gap if gap < 1 and not dash else zone.clearance(start, end) < 1
+            if gap >= 1 or dash:
+                return zone.clearance(start, end) < 1
+            out = zone.clearance(end, end)
+            return out <= gap or zone.exit_clearance(start, end) < out  # or back through the shot
 
         return any(map(entered, self._shot_zones))
 
@@ -7377,6 +7393,9 @@ class HeuristicPolicy:
         an off-screen statue. A wind-up that ends without a fire is dropped.
         """
         now = self._game_now
+        rows = obs.get("shots")
+        drawn = [(row["x"], row["y"], math.radians(row["direction"])) for row in (rows if isinstance(rows, list) else ())
+                 if isinstance(_shot_zone(row, _SHOT_LOOKAHEAD), _BallistaBolt)]
         armed = {}
         grace = max(self._frame_delta_seconds, 0.05) + 0.05
         for trap in traps:
@@ -7402,8 +7421,12 @@ class HeuristicPolicy:
         self._archer_armed = armed
         live = {}
         for ident, record in self._archer_flights.items():
-            _angle, _x, _y, fire_at, end = record
-            if _ARCHER_BARREL + _ARCHER_SPEED * (now - fire_at) < end:
+            angle, x, y, fire_at, end = record
+            flown = _ARCHER_BARREL + _ARCHER_SPEED * (now - fire_at)
+            tip = x + flown * math.cos(angle), y - flown * math.sin(angle)
+            # Once the bolt has a row, that is the better one, and it ends when the bolt does.
+            if flown < end and not any(math.dist(tip, row[:2]) <= _BALLISTA_SAME
+                                       and math.cos(row[2] - angle) > 0.96 for row in drawn):
                 live[ident] = record
         self._archer_flights = live
 

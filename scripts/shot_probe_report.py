@@ -706,7 +706,7 @@ def weapons_compatible(launch_weapon, death_weapon, death_name, launch_projectil
 def join_window(launch):
     """How long after a launch its death can come: some shots fly for longer than 6 s."""
     spec = WEAPONS.get(launch.get("weapon"))
-    return max(KEEP_S, spec["fuse"] if spec else 0.0)
+    return max(KEEP_S, last_end(spec) if spec else 0.0)
 
 
 def launch_matches_death(launch, death):

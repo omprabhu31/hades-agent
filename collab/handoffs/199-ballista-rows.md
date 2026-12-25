@@ -1,5 +1,5 @@
 # 199: Rows for Elysium's ballista bolts
-Status: IN REVIEW (branch on top of 196, 197 and 198)
+Status: DONE (merged 2026-12-25; not yet live)
 Owner: Claude (lead)
 ## Goal
 Fewer hits by the ballistas (`ArcherTrap`): 20 HP a hit, 13 hits in live096, live100 and live101, mostly from statues out of the picture.
@@ -23,3 +23,6 @@ He could keep off a line he has seen a bolt fly along, as a player would.
 
 ## Reviews
 **Claude (fresh session, `2780292`): merge.** Six minor findings, taken: tests for the speed and for a log that ends during a long flight; the clip counts, the last hit and the base rate above corrected; a comment. Left: the dash is allowed up to 14% early, since the arrival uses the Witch's 570 units/s (the safe side). Its simple closed loop (one harmless enemy, no walls, 24 set-ups of 20 s): 46 and 54 hits without rows with one and two lanes, 0 with them, about as much time near the enemy.
+
+**Codex (`2780292`): merge after fixes. All six taken:** the rounded direction now widens the lane behind the tip too; arrival at the bolt's own speed; a bolt followed from its statue gives way to its row, so that the two cannot disagree; a walk to a spawn keeps the shot guard whenever a lane is near; no walk back through a shot on slow decisions; the longer join window only for flights that need it. The two guards apply to every drawn shot.
+Its closed loop (real policy, one or two melee enemies, two statues, no walls), before the fixes: bolt hits 58 to 0 and 36 to 0 in 192 fights each, HP lost 46.0 to 40.2 and 43.4 to 40.3, fights 0.2 s longer. After them, 64 fights: 46.5 to 39.4 HP, no fight with more bolt hits, 4 with more HP lost.
