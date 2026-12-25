@@ -23,6 +23,10 @@ LAVA_DASH_DISTANCE = 300.0
 # Live032's Asphodel dash samples displaced 259–387 units over 0.25 s.
 # Allow extra room for timing, shortened travel and post-dash drift.
 LAVA_DASH_FRACTIONS = (0.75, 1.0, 1.4)
+# Steps from a dry bank cell towards the lava in the search for a takeoff that
+# no cell centre offers (handoff 206).
+FINE_TAKEOFF_STEP = 5.0
+FINE_TAKEOFF_REACH = 45.0
 GAP_DASH_SPAN = (225.0, 322.5, 420.0)
 # At 540 units/s this allows about half a second of exposure before pulse delays.
 # Lava checks every 0.19 s and ramps consecutive damage within 0.8 s.
@@ -342,6 +346,7 @@ class RoomGrid:
         self._terrain_edges = {}
         self._lava_links = {}
         self._lava_bank_links = {}
+        self._fine_links = {}
         self._gap_floor = unpack_cells(geometry.get("gap_floor", ()))
         self._gap_links = {}
         self._door_meshes = [item for item in geometry["blocking_polygons"]
@@ -751,6 +756,52 @@ class RoomGrid:
             self._lava_bank_links[cell] = tuple(links)
         return self._lava_bank_links[cell]
 
+    def _fine_dash_links(self, cell):
+        """Certified dashes from between the cell centres, for a last search.
+
+        On a wide channel only the last units of the bank reach the far side.
+        In B_Combat05 that strip is 16 units deep and falls between two rows
+        of centres, so the island behind it had a way out but none in
+        (live108: 230 s under a Wave-Maker's fire, dead; handoff 206).
+        """
+        if cell in self._fine_links:
+            return self._fine_links[cell]
+        from agent.env.navigation import combat_direction
+
+        bank = centre(cell)
+        links = []
+        steps = [FINE_TAKEOFF_STEP * i for i in range(1, round(FINE_TAKEOFF_REACH / FINE_TAKEOFF_STEP) + 1)]
+        for sector in range(8):
+            dx, dy = combat_direction(sector)
+
+            def ahead(distance):
+                return bank[0] + dx * distance, bank[1] + dy * distance
+
+            shore = min((a for a, _ in self.lava_intervals(bank, ahead(2 * FINE_TAKEOFF_REACH))), default=None)
+            if shore is None:
+                continue
+            window = []
+            for step in steps:
+                if step >= shore * 2 * FINE_TAKEOFF_REACH:
+                    break
+                near, far = (ahead(step + LAVA_DASH_DISTANCE * LAVA_DASH_FRACTIONS[i]) for i in (0, -1))
+                if self.lava_dash_clear(ahead(step), near, far):
+                    window.append(step)
+                elif window:
+                    break
+            if not window:
+                continue
+            # The middle of the strip leaves the most room on either side.
+            step = window[len(window) // 2]
+            takeoff, end, far = (ahead(step + reach) for reach in (
+                0, LAVA_DASH_DISTANCE, LAVA_DASH_DISTANCE * LAVA_DASH_FRACTIONS[-1]))
+            landing = cell_at(*end)
+            if self.terrain_step_clear(bank, takeoff, include_lava=False) and self.walk_clear(end, centre(landing)):
+                width = sum(b - a for a, b in self.lava_intervals(takeoff, far)) * math.dist(takeoff, far)
+                links.append((landing, Leg(end, takeoff), width, far))
+        self._fine_links[cell] = tuple(links)
+        return self._fine_links[cell]
+
     def plan(self, start, target, radius, zones=(), *, allow_dash=True, approach=False, door=False,
              tight=False, lava_crossing=False, goal_ok=None, narrow=False, walk_ok=None, report_unsnapped=False):
         """Plan to a free point in range with sight of the interaction target.
@@ -898,15 +949,17 @@ class RoomGrid:
                 # Keep the final dry expansions and the first crossing slice
                 # on separate decisions.
                 yield SEARCH_PENDING
-            if not (widen and self._room_box_wider(cell_at(*start), cell_at(*target))):
+            if not widen:
                 yield from self._plan(start, target, radius, zones, crossing="dash", **options)
                 return
             # Live100 B_Combat03 (handoff 180): the only certified way off the
             # hero's bank left the padded box, so every search failed and he
-            # paced for 280 s. The wider search takes certified dashes only.
+            # paced for 280 s. The wider search takes certified dashes only,
+            # and as a last resort those that take off between the cells (206).
+            wider = self._room_box_wider(cell_at(*start), cell_at(*target))
             yield from self._widen_on_failure(
                 self._plan(start, target, radius, zones, crossing="dash", report_exhausted=True, **options),
-                lambda _hero: self._plan(start, target, radius, zones, crossing="dash", room_box=True, **options),
+                lambda _hero: self._plan(start, target, radius, zones, crossing="fine", room_box=wider, **options),
                 on_widen)
 
         return search()
@@ -1181,12 +1234,16 @@ class RoomGrid:
                     links = self._bank_dash_links(cell)
                     if crossing == "mixed":
                         links = [*links, *self._lava_crossings(cell, True)]
+                    fine = self._fine_dash_links(cell) if crossing == "fine" else ()
+                    links = [*links, *fine]
                     for nxt, leg, width, far in links:
                         if (x0 <= nxt[0] <= x1 and y0 <= nxt[1] <= y1 and free(nxt)
                                 and self.zones_clear(bank, leg.takeoff, zones, tight=True)
                                 and self.zones_clear(leg.takeoff, far, zones, tight=True)):
                             # Minimise walks first, then crossing count and channel width.
-                            penalty = (1000000 if leg.lava_walk else 0) + 10000 + width
+                            # A takeoff between the cells is for want of any other.
+                            penalty = (1000000 if leg.lava_walk or any(leg is link[1] for link in fine) else 0
+                                       ) + 10000 + width
                             if cell_at(*leg.takeoff) in self.cells:
                                 penalty += HERO_RADIUS
                             options.append((nxt, math.dist(bank, leg.point), leg, penalty))
