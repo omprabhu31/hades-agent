@@ -9,12 +9,14 @@ Fewer hits from Elysium's hoplite spears (`PhalanxTrap`), the costliest attack i
 - The game files agree: `BarrelLength` 50 and `Range` 150 give the spear's centre 200; its box is 32 longer and 54 to each side (`EnemyProjectiles.sjson:7941`), and he is hit by his own edge.
 ## Change (`agent/policy/heuristic.py`)
 - While the pose is drawn and for 0.15 s after the shot, the spear covers 0 to 260 along and 80 to the side. After that the old, smaller zone holds, so the fight goes on.
-- He leaves it by one step more (55), or his next step towards the fight would end inside again.
-- He dashes only if a walk cannot get him out before the strike (0.5 s after the pose starts). Before, one decision's walk had to be enough.
+- `_spear_exit` weighs all eight headings against every live spear, walls, pits, traps, rams, drawn shots and armed ballistas, and walks the one that is soonest clear. He dashes only if no walk is clear before the strike (0.5 s after the pose starts). Only if nothing is clear does he accept a ram or a shot.
+- `_keep_off_spears`, late in `act`: an ordinary step or a route step from safe ground may not end back under a drawn strike; it is turned, else held. A dodge from a melee wind-up is turned if it can be and never held. Emergencies go first.
+- On the one decision between the end of the pose and the first `firedAgo`, the strike still counts (0.15 s at most).
 - Inputs are the same drawn pose, facing and position as before.
 ## Verification
-- `loop.py`, closed loop from 0.7 s before each strike near him (54 strikes; the policy moves him, everything else keeps its recorded path): 19 strikes hit him with the old code, 2 with the new. Dashes 18 and 17, swings 37 and 34. On his recorded path the model agrees with the log on 51 of 54. The rows of other enemies' shots are left out after the first step, and nothing reacts to him.
+- `loop.py`, closed loop from 0.7 s before each strike near him (54 strikes; the policy moves him, everything else keeps its recorded path): 19 strikes hit him with the old code, 2 with the new. Dashes 18 and 19, swings 37 and 38. In both remaining hits (live105, C_Combat03) another dodge goes first: a flame wheel's blast, and a melee wind-up with no clear turn. On his recorded path the model agrees with the log on 51 of 54. The rows of other enemies' shots are left out after the first step, and nothing reacts to him.
 - `tests/test_elysium_traps.py`; `test_spear_covers_the_band_past_150` had fixed the old reach (250 is safe) and now has the measured one.
 ## Live check
 10 visits with strikes near him: pass at 0.15 hits a strike or less (base 24 of 54 events), revert at 0.40.
 ## Reviews
+- Codex (on e7a3122a): merge after fixes. High: only the nearest spear was weighed; the 55 extra units pre-empted the ram, ballista and melee dodges and ignored walls and pits; the time left was not used on the heading really taken. Medium: the tests missed dashes, late tells, facings, several spears and blocked exits. All four led to the rework above.
