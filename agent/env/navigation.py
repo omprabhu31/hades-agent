@@ -250,7 +250,7 @@ class LavaView:
             blocked += any(self.grid._intersecting_polygons(point, point, kind="wall"))
         return blocked * HOP_SAMPLE if blocked * HOP_SAMPLE <= MAX_HOP_OBSTACLE else None
 
-    def ledge_exit(self, start, distance, *, zones=(), hop_zones=(), avoid=()):
+    def ledge_exit(self, start, distance, *, zones=(), hop_zones=(), avoid=(), clear=None):
         """The way off a closed ledge: (taps, dash move), else None.
 
         A ledge is closed if no chain of short taps, each with its own guard,
@@ -258,7 +258,8 @@ class LavaView:
         searched. Ground that taps can leave is not a ledge: handoff 112's
         narrow check covers that. The nearest certified dash wins, then the
         one with the least obstacle under it. `avoid` holds (point, dash move)
-        pairs that already failed.
+        pairs that already failed. `clear(point, move, near, far)` can refuse
+        a dash by its landing span.
         """
         if not self.grid or self.intervals(start, start):
             return None
@@ -291,6 +292,7 @@ class LavaView:
                 landing = self.end(point, move, distance)
                 if (any(move == failed and math.dist(point, origin) < NARROW_BANK_GUARD for origin, failed in avoid)
                         or not planner.RoomGrid.zones_clear(near, far, hop_zones, tight=True)
+                        or clear is not None and not clear(point, move, near, far)
                         or not any(self.open_walk(landing, step, zones) for step in moves)):
                     continue
                 taps = 2 * len(path) * BANK_TAP  # slower and less certain than the dash
