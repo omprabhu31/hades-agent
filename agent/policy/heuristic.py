@@ -13,7 +13,7 @@ from agent.env.lightning import cue_box, in_box, landing_box
 from agent.env.shot_view import BOX
 from agent.macro import planner, walkgraph
 from agent.macro.planner import blast_shape as _blast_shape
-from agent.env.navigation import COMBAT_GUARD_STEP, CombatApproach, LavaView, combat_direction, lava_escape_zones
+from agent.env.navigation import COMBAT_GUARD_STEP, COMBAT_WALK_STEP, CombatApproach, LavaView, combat_direction, lava_escape_zones
 
 from agent.env.observations import (
     SPECIAL_HISTORY_STEPS, UnitRow, enemy_threat_class,
@@ -877,6 +877,7 @@ _HYDRA_DART_STALE = 1.9  # its pose can stay drawn for 9 s after the darts; a bi
 _HYDRA_DART_ROW = "dart"
 _HYDRA_DART_ROUNDING = 18.0
 _HYDRA_DART_SAME = 120.0
+_HYDRA_DART_SAME_TURN = math.radians(45)
 _HYDRA_DART_SIGHT = 0.6  # seconds a drawn dart is followed ahead
 # Dash across, or else step aside from, one that arrives sooner than this after
 # the next decision. Earlier steps cost more swings than they save (handoff 196).
@@ -5521,53 +5522,67 @@ class HeuristicPolicy:
             if not isinstance(row, dict) or row.get("kind") != _HYDRA_DART_ROW:
                 continue
             values = [row.get(key) for key in ("x", "y", "direction")]
-            if all(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
-                   for value in values):
+            if all(isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) < 1e6
+                   for value in values):  # also false for nan
                 x, y, direction = values
                 self._hydra_drawn.append(_HydraDart(x, y, math.radians(direction), self._game_now, _HYDRA_AIMED))
-        self._hydra_darts = [dart for dart in self._hydra_darts
-                             if all(math.dist((dart.x, dart.y), (row.x, row.y)) > _HYDRA_DART_SAME
-                                    for row in self._hydra_drawn)]
+        for row in self._hydra_drawn:
+            # Each row is one of the followed darts at most, and never a fan's.
+            same = min((dart for dart in self._hydra_darts if dart.kind is _HYDRA_AIMED
+                        and abs(math.remainder(dart.heading - row.heading, math.tau)) <= _HYDRA_DART_SAME_TURN),
+                       default=None, key=lambda dart: math.dist((dart.x, dart.y), (row.x, row.y)))
+            if same is not None and math.dist((same.x, same.y), (row.x, row.y)) <= _HYDRA_DART_SAME:
+                self._hydra_darts = [dart for dart in self._hydra_darts if dart is not same]
 
     @staticmethod
-    def _hydra_dart_arrives(dart, position, walk=None) -> float:
+    def _hydra_dart_arrives(dart, position, move=0) -> float:
         """Seconds until a drawn dart touches a hero who stands still, or walks
-        along the angle `walk`, or infinity."""
+        that way, or infinity. One that has turned its back on him has passed."""
         x, y, heading, step = dart.x, dart.y, dart.heading, 0.025
         for index in range(round(_HYDRA_DART_SIGHT / step)):
-            if math.dist((x, y), position) <= _HYDRA_DART_CONTACT + _HYDRA_DART_ROUNDING:
+            dx, dy = position[0] - x, position[1] - y
+            if (math.hypot(dx, dy) <= _HYDRA_DART_CONTACT + _HYDRA_DART_ROUNDING
+                    and dx * math.cos(heading) - dy * math.sin(heading) >= 0):
                 return index * step
-            turn = math.remainder(math.atan2(y - position[1], position[0] - x) - heading, math.tau)
+            turn = math.remainder(math.atan2(-dy, dx) - heading, math.tau)
             heading += max(-dart.kind.turn * step, min(dart.kind.turn * step, turn))
             x += dart.kind.speed * step * math.cos(heading)
             y -= dart.kind.speed * step * math.sin(heading)
-            if walk is not None:
-                position = (position[0] + _HERO_SPEED * step * math.cos(walk),
-                            position[1] - _HERO_SPEED * step * math.sin(walk))
+            if move:
+                position = LavaView.end(position, move, _HERO_SPEED * step)
         return math.inf
 
     def _hydra_dart_sidestep(self, obs, position, facing, goals, check_reflex):
         """Walk aside from the drawn darts, for when the dash is not ready.
 
-        Nearer than about 340 units a walking hero moves round a dart faster
-        than its 90 degrees a second can follow. Two heads have a dart arrive
-        every 0.45 s, and the dash takes 0.85 s to come back."""
-        if min((self._hydra_dart_arrives(dart, position) for dart in self._hydra_drawn),
-               default=math.inf) > self._decision_seconds + _HYDRA_DART_SIDESTEP:
+        Nearer than about 340 units a hero who walks across a dart's way moves
+        round it faster than its 90 degrees a second can follow. Two heads have
+        a dart arrive every 0.45 s, and the dash takes 0.85 s to come back."""
+        def outcome(move):
+            touched = [self._hydra_dart_arrives(dart, position, move) for dart in self._hydra_drawn]
+            return sum(map(math.isfinite, touched)), -min(touched, default=math.inf)
+
+        standing = outcome(0)
+        if -standing[1] > self._decision_seconds + _HYDRA_DART_SIDESTEP:
             return None
         aim = aim_sector(_bearing(goals[0], facing)) if goals else aim_sector(facing)
-
-        def outcome(sector):
-            touched = sorted(self._hydra_dart_arrives(dart, position, sector * SECTOR_ANGLE)
-                             for dart in self._hydra_drawn)
-            return sum(map(math.isfinite, touched)), -touched[0], -math.cos((sector - aim) * SECTOR_ANGLE)
-
-        for sector in sorted(range(AIM_SECTORS), key=outcome):
-            step = sector + 1, IDLE, aim
-            if (self._walk_clears_walls(obs, position, sector + 1, COMBAT_GUARD_STEP)
-                    and self._hydra_step_clear(step, check_reflex)):
+        # The key stays down until the next decision, which on a routed walk is 0.25 s off.
+        reach = (_HERO_SPEED * max(self._decision_seconds, self._held_decision_seconds)
+                 + COMBAT_GUARD_STEP - _HERO_SPEED * _DECISION_GAME_SECONDS)
+        ways = sorted((outcome(sector + 1), -math.cos((sector - aim) * SECTOR_ANGLE), sector)
+                      for sector in range(AIM_SECTORS))
+        for found, _, sector in ways:
+            if found >= standing:
+                return None  # no way left is better than to go on as he is
+            move = sector + 1
+            if (self._walk_clears_walls(obs, position, move, reach)
+                    and self._dash_clears_pits(obs, position, move, reach=reach)
+                    and (self._lava_view is None
+                         or self._lava_view.walk_clear(position, LavaView.end(position, move, COMBAT_WALK_STEP),
+                                                       LavaView.end(position, move, reach)))
+                    and self._hydra_step_clear((move, IDLE, aim), check_reflex)):
                 self.reflex_movement = True
-                return step
+                return move, IDLE, aim
         return None
 
     def _hydra_step_clear(self, action, check_reflex) -> bool:
@@ -8265,7 +8280,7 @@ class HeuristicPolicy:
         dodge = evade(ranged, release_dash, rage_spokes=rage_spokes, reserve_dash=reserve_dash)
         if dodge is not None:
             return self._alecto_saw_walk(dodge, obs, position, targets, fuses)
-        if self._hydra_heads and position is not None and not unmapped_lava:  # a puddle comes first
+        if (self._hydra_heads or self._hydra_drawn) and position is not None and not unmapped_lava:  # a puddle comes first
             hold = (self._hydra_hug(position, facing, targets, goals, fuses, check_reflex)
                     or self._hydra_dart_dash(obs, position, facing, goals, hazards, check_reflex)
                     or self._hydra_dart_sidestep(obs, position, facing, goals, check_reflex))

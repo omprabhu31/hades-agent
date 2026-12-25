@@ -184,6 +184,7 @@ class Shot:
     shown: float | None = None    # when it had its first row
     visible: bool = False         # whether it has a row now
     path: list[tuple[float, float, float]] = field(default_factory=list)  # flown so far, if it follows him
+    checked: int = 0  # steps of the path already checked for walls
 
     @property
     def leaves(self) -> float:
@@ -299,6 +300,9 @@ class ShotView:
         self._follow_hero(hero, now)
         self._take_launches(_event_rows(probe, "launches"), name, now)
         self._note_others(_event_rows(probe, "launches"), _event_rows(info, "heroFires"))
+        # Before the events: a deflection is matched by where the dart was then.
+        self._drop([shot for shot in self.shots if shot.model.turn and not shot.follow(now, self._hero_at)],
+                   "path unknown")
         # Launches and deaths queue separately in the bridge, so a death can
         # arrive before its launch: match every remembered one each time.
         # Deflections first, or a death in the same snapshot hides the volley.
@@ -478,20 +482,17 @@ class ShotView:
             if now - shot.leaves >= shot.model.lifetime:
                 self._drop([shot], "range")
                 continue
-            start = shot.muzzle
-            if shot.model.turn:
-                # Its path bends, so check the piece flown since the last snapshot.
-                start = shot.path[-1][1:] if shot.path else start
-                if not shot.follow(now, self._hero_at):
-                    self._drop([shot], "path unknown")
-                    continue
             point = shot.at(now)
             if hits_wall is None:
                 if shot.model.turn:  # an unchecked piece may have met a wall
                     self._drop([shot], "unmapped")
                 shot.entered = None
                 continue
-            if hits_wall(start, point):
+            pieces = [(shot.muzzle, point)]
+            if shot.model.turn:  # its path bends, so check every step flown since the last snapshot
+                points = [row[1:] for row in shot.path[shot.checked:]]
+                pieces, shot.checked = list(zip(points, points[1:])), len(shot.path) - 1
+            if any(hits_wall(start, end) for start, end in pieces):
                 self._drop([shot], "wall")
                 continue
             if not in_box(box, point):

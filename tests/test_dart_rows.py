@@ -3,7 +3,9 @@ import math
 
 import pytest
 
+from agent.env import shot_view
 from agent.env.actions import ATTACK, DASH, IDLE
+from agent.env.navigation import LavaView
 from agent.env.shot_view import DARTS, WEAPONS
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
@@ -132,13 +134,13 @@ def test_a_dart_that_flies_away_or_is_far_changes_nothing():
 def test_with_the_dash_spent_he_steps_aside():
     policy = warm()
     assert act(policy, row(-150, 0, 0))[1] == DASH
-    act(policy)
-    move, button, _ = act(policy, row(-175, 0, 0))
-    assert button == IDLE and move in (2, 3, 4, 6, 7, 8)
+    assert act(policy)[:2] == (3, IDLE)  # north, to the head, and this dart comes from there
+    move, button, _ = act(policy, row(0, -175, 270))
+    assert button == IDLE and move in (1, 2, 4, 5, 6, 8)
     # Along that way none of the darts touches him, and standing it does.
     dart, = policy._hydra_drawn
     assert policy._hydra_dart_arrives(dart, (0, 0)) < 0.3
-    assert policy._hydra_dart_arrives(dart, (0, 0), (move - 1) * math.tau / 8) == math.inf
+    assert policy._hydra_dart_arrives(dart, (0, 0), move) == math.inf
 
 
 def test_on_slow_decisions_he_goes_before_the_next_would_be_late():
@@ -148,17 +150,21 @@ def test_on_slow_decisions_he_goes_before_the_next_would_be_late():
 
 
 def test_a_row_replaces_the_dart_he_followed_from_its_cue():
-    from agent.policy.heuristic import _HYDRA_AIMED, _HydraDart
+    from agent.policy.heuristic import _HYDRA_AIMED, _HYDRA_FAN, _HydraDart
     policy = warm()
-    policy._hydra_darts[:] = [_HydraDart(-400, 0, 0.0, policy._game_now, _HYDRA_AIMED),
-                              _HydraDart(400, 500, 0.0, policy._game_now, _HYDRA_AIMED)]
-    act(policy, row(-300, 0, 0))
-    assert len(policy._hydra_darts) == 1 and len(policy._hydra_drawn) == 1
+    def dart(x, y, heading=0.0, kind=_HYDRA_AIMED):
+        return _HydraDart(x, y, heading, policy._game_now, kind)
+    same, others = dart(-310, 0), [
+        dart(-250, 60),  # further from the row than the first
+        dart(-300, 0, math.pi / 2), dart(-300, 0, kind=_HYDRA_FAN), dart(400, 500)]
+    policy._hydra_darts[:] = [others[0], same, *others[1:]]
+    policy._see_hydra_darts({"shots": [row(-300, 0, 0)]})
+    assert policy._hydra_darts == others and len(policy._hydra_drawn) == 1
     act(policy)
     assert not policy._hydra_drawn
 
 
-@pytest.mark.parametrize("shots", [None, {}, [None], [{"kind": "dart"}], [row(math.nan, 0, 0)], [row(True, 0, 0)],
+@pytest.mark.parametrize("shots", [None, {}, [None], [{"kind": "dart"}], [row(math.nan, 0, 0)], [row(True, 0, 0)], [row(0, 0, 10 ** 400)], [row(math.inf, 0, 0)],
                                    [{"kind": "bolt", "x": -150, "y": 0, "direction": 0, "age": 0.2}]])
 def test_other_rows_are_no_darts(shots):
     policy = warm()
@@ -173,3 +179,125 @@ def test_a_dart_next_to_a_wall_or_pool_is_left_to_the_shared_guards(monkeypatch)
     monkeypatch.setattr(policy, "_walk_clears_walls", lambda *_: False)
     move, button, _ = act(policy, row(-175, 0, 0))
     assert policy._hydra_drawn and (button == ATTACK or move in (0, 3))
+
+
+def test_every_step_of_a_late_launch_is_checked_for_walls(grid):
+    game = Game()
+    for _ in range(4):
+        game.step()  # his path is known before the launch arrives
+    fired = dart(t=round(game.t + 0.05 - 0.133, 3), angle=60.0)
+    game.launches.append(fired)
+    seen = []
+    grid._intersecting_polygons = lambda a, b, *, kind=None: seen.append((a, b)) or []
+    game.step()
+    steps = [math.dist(a, b) for a, b in seen]
+    assert len(seen) >= 8 and max(steps) < 10  # not one chord
+    assert all(end == start for (_, end), (start, _) in zip(seen, seen[1:]))
+    x = -700 + 150 * (1 - 0.35 * math.sin(math.radians(60))) * math.cos(math.radians(60))
+    assert seen[0][0][0] == pytest.approx(x)  # from the muzzle on
+    count = len(seen)
+    game.step()
+    assert seen[count][0] == seen[count - 1][1]  # and on from there
+
+
+def test_a_wall_across_one_step_only_is_enough(grid):
+    game = Game()
+    for _ in range(4):
+        game.step()
+    game.launches.append(dart(t=round(game.t - 0.1, 3)))
+    calls = []
+    grid._intersecting_polygons = lambda a, b, *, kind=None: calls.append(1) or ([1] if len(calls) == 3 else [])
+    assert game.step() == [] and not game.view.shots
+    assert not any(game.until(12).values())
+
+
+def test_a_deflection_is_matched_by_where_the_dart_was_then(grid):
+    # The hero's own deflection names no shot: it takes those within 400 units.
+    game = Game(dart())
+    game.until(10.25)
+    shot, = game.view.shots
+    at, reach = 10.28, shot_view.DEFLECT_REACH
+    before = math.dist(shot.at(game.t), (0, 0))
+    assert before - 550 * (at - game.t) <= reach < before
+    game.reflects = [{"seq": 5, "t": at, "name": shot_view.HERO_NAME, "attackerId": 999,
+                      "triggeredById": shot_view.HERO_ID}]
+    assert game.step() == [] and not game.view.shots
+
+
+def test_a_named_deflection_and_the_end_of_its_time_take_it(grid):
+    game = Game(dart())
+    assert game.until(10.3)[10.3]
+    game.reflects = [{"seq": 5, "t": 10.34, "name": DART, "volley": 7}]
+    assert game.step() == [] and not game.view.shots
+    game = Game(dart())
+    game.until(10.3)
+    game.hero.update(x=0, y=5000)
+    game.until(12.95)
+    assert not game.view.shots and DARTS[DART].lifetime == 2.9
+
+
+def test_a_dart_that_has_passed_is_no_reason_to_walk():
+    policy = warm()
+    assert act(policy, row(-150, 0, 0))[1] == DASH
+    act(policy)
+    policy._see_hydra_darts({"shots": [row(50, 0, 0)]})
+    assert policy._hydra_dart_arrives(policy._hydra_drawn[0], (0, 0)) == math.inf
+    assert policy._hydra_dart_sidestep({}, (0, 0), 0.0, [], lambda _: None) is None
+    policy._see_hydra_darts({"shots": [row(-50, 0, 0)]})  # on him already: no way is better
+    assert policy._hydra_dart_sidestep({}, (0, 0), 0.0, [], lambda _: None) is None
+
+
+def test_he_reckons_with_the_diagonals_he_really_walks():
+    # Two keys take him two units along for one up. As a 45 degree walk
+    # north-east would clear both; as he moves, only north-west does.
+    policy = warm()
+    policy._see_hydra_darts({"shots": [row(175, 50, 140), row(-275, -150, 40)]})
+    cleared = [move for move in range(1, 9)
+               if all(policy._hydra_dart_arrives(dart, (0, 0), move) == math.inf for dart in policy._hydra_drawn)]
+    assert 2 not in cleared
+    move, _, _ = policy._hydra_dart_sidestep({}, (0, 0), 0.0, [], lambda _: None)
+    assert move in cleared
+
+
+def spent(frames=2):
+    policy = warm(frames)
+    assert act(policy, row(-150, 0, 0), frames=frames)[1] == DASH
+    act(policy, frames=frames)
+    return policy
+
+
+@pytest.mark.parametrize("guard", ["_walk_clears_walls", "_dash_clears_pits", "lava", "reflex"])
+def test_the_whole_held_walk_must_be_clear(monkeypatch, guard):
+    """A decision each 0.25 s holds the key for 135 units."""
+    policy, asked = spent(5), []
+    policy._see_hydra_darts({"shots": [row(-200, 0, 0)]})
+    policy._decision_seconds = policy._held_decision_seconds = 0.25
+    first = policy._hydra_dart_sidestep({}, (0, 0), 0.0, [], lambda _: None)[0]
+
+    def refuse(move, reach):
+        asked.append(reach)
+        return move != first
+    if guard == "lava":
+        class View:
+            @staticmethod
+            def walk_clear(start, pulse, end):
+                move = min(range(1, 9), key=lambda m: math.dist(LavaView.end(start, m, math.dist(start, end)), end))
+                return refuse(move, math.dist(start, end))
+        policy._lava_view = View()
+    elif guard == "reflex":
+        monkeypatch.setattr(policy, "_hydra_step_clear", lambda action, _: refuse(action[0], 186))
+    elif guard == "_walk_clears_walls":
+        monkeypatch.setattr(policy, guard, lambda obs, position, move, reach: refuse(move, reach))
+    else:
+        monkeypatch.setattr(policy, guard, lambda obs, position, move, *, reach: refuse(move, reach))
+    found = policy._hydra_dart_sidestep({}, (0, 0), 0.0, [], lambda _: None)
+    assert asked and min(asked) >= 135 + 50 and (found is None or found[0] != first)
+
+
+def test_a_drawn_dart_counts_before_any_head_was_seen():
+    policy = HeuristicPolicy()
+    for shots in ((), (), (row(-150, 0, 0),)):
+        obs = fight() | {"hero": {"x": 0, "y": 0, "angle": 90, "hp": 100}, "elapsed_frames": 2, "enemies": [],
+                         "shots": list(shots)}
+        button = int(policy.act(obs)[1])
+    assert not policy._hydra_heads and button == DASH
