@@ -96,15 +96,28 @@ def test_athena_refill_prioritised_when_no_filled_pips_are_visible():
     assert choose_boon_option(menu, hero={}) is menu["options"][0]
 
 
-def test_no_duo_takes_the_ranged_cast_away():
-    # The menu of live109 at A_PreBoss01, with Flood Shot in the tray.
-    slam = {"god": "AresUpgrade", "name": "AresSecondaryTrait", "rarity": "Rare", "duo": False, "index": 1}
-    call = {"god": "AresUpgrade", "name": "AresShoutTrait", "rarity": "Epic", "duo": False, "index": 2}
-    tray = [{"name": "PoseidonWeaponTrait"}, {"name": "PoseidonRangedTrait"}, {"name": "AresRushTrait"}]
-    for name in ("PoseidonAresProjectileTrait", "SelfLaserTrait"):
-        duo = {"god": "AresUpgrade", "name": name, "rarity": "Legendary", "duo": True, "index": 3}
-        assert choose_boon_option({"options": [slam, call, duo], "subject": "AresUpgrade"}, tray) is call
-        assert choose_boon_option({"options": [duo], "subject": "AresUpgrade"}, tray) is duo  # a menu needs a pick
+@pytest.mark.parametrize("subject, duo, tray", [
+    ("AresUpgrade", "PoseidonAresProjectileTrait", ["PoseidonRangedTrait", "AresRushTrait"]),
+    ("DemeterUpgrade", "SelfLaserTrait", ["DemeterRangedTrait", "AresRushTrait"]),
+])
+def test_no_duo_takes_the_ranged_cast_away(subject, duo, tray):
+    god = subject.removesuffix("Upgrade")
+    tray = [{"name": name} for name in (*tray, "ZeusWeaponTrait")]
+    duo = {"name": duo, "rarity": "Legendary", "duo": True, "index": 3}
+
+    def pick(*cards):
+        return boon_decision({"options": [duo, *cards], "subject": subject}, tray)[:2]
+
+    # The menu of live109 at A_PreBoss01 had a Call, which he never presses.
+    call = {"name": f"{god}ShoutTrait", "rarity": "Epic", "duo": False, "index": 2}
+    assert pick(call)[0] is call
+    exchange = {"name": f"{god}WeaponTrait", "rarity": "Epic", "duo": False, "index": 1,
+                "replaces": {"name": "ZeusWeaponTrait", "rarity": "Rare"}}
+    card, band = pick(exchange)
+    assert card is exchange and band < 0
+    # A menu needs a pick: alone, or beside a card he must refuse.
+    refused = {"name": f"{god}RushTrait", "rarity": "Epic", "index": 1, "replaces": {"name": "AthenaRushTrait"}}
+    assert pick()[0] is duo and pick(refused)[0] is duo
 
 
 def test_legendary_band_requires_a_drawn_non_duo_frame():

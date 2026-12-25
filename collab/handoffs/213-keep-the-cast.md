@@ -9,8 +9,11 @@ He keeps a cast that reaches enemies across the lava.
 - It is in no log of live096 to live108.
 - Cold Embrace (`SelfLaserTrait`, "your crystal fires its beam directly at you") has the same fault by its text. Never seen in play.
 ## Change
-`agent/macro/rules.py`: band 3 for both, under every other card. They are still taken if nothing else can be.
+`agent/macro/rules.py`: both rank after every other card he may take, whatever its score (`_LAST_BOONS`). They are still taken if nothing else can be.
 ## Not done
 If he holds one of them, the policy still casts as usual.
 ## Verification
 `tests/test_macro_rules.py`.
+
+## Reviews
+- Codex, of `9d003bf1`: merge after fixes, taken. A low band was not enough, because an exchange can score below zero; now a sort key of its own, with a test for each path. Its other notes, not acted on: Ice Wine places an instant cast at the cursor (how far that is was not measured); Freezing Vortex and Blizzard Shot are slower but keep their reach.
