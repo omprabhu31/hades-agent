@@ -16,7 +16,10 @@ Fewer hits from Elysium's hoplite spears (`PhalanxTrap`), the costliest attack i
 ## Verification
 - `loop.py`, closed loop from 0.7 s before each strike near him (54 strikes; the policy moves him, everything else keeps its recorded path): 19 strikes hit him with the old code, 2 with the new. Dashes 18 and 19, swings 37 and 38. In both remaining hits (live105, C_Combat03) another dodge goes first: a flame wheel's blast, and a melee wind-up with no clear turn. On his recorded path the model agrees with the log on 51 of 54. The rows of other enemies' shots are left out after the first step, and nothing reacts to him.
 - `tests/test_elysium_traps.py`; `test_spear_covers_the_band_past_150` had fixed the old reach (250 is safe) and now has the measured one.
+- Antigravity's stricter loop (`review-antigravity/fair_loop_cal.py`: a delayed start, dash invulnerability, other shots kept): 19 hits with the old code, 4 now, 1 with the first version; swings 37, 31, 28. Counted with the widest possible body: 24, 7, 4.
+- Antigravity's audit over the 20,223 logged Elysium decisions, old code, first version, now: steps into a wall 0, 13, 0; into another statue's reach 17, 24, 12; swings 2,705, 2,690, 2,696.
 ## Live check
 10 visits with strikes near him: pass at 0.15 hits a strike or less (base 24 of 54 events), revert at 0.40.
 ## Reviews
 - Codex (on e7a3122a): merge after fixes. High: only the nearest spear was weighed; the 55 extra units pre-empted the ram, ballista and melee dodges and ignored walls and pits; the time left was not used on the heading really taken. Medium: the tests missed dashes, late tells, facings, several spears and blocked exits. All four led to the rework above.
+- Antigravity (on e7a3122a): merge after fixes. High: walks into walls. Medium: only one statue of a cluster weighed; tests let 10 of 13 broken variants pass; the reach may be 6 units short by the game's shapes (left at 260: the farthest hit was at 256, and 267 and 269 missed). Fixed in the same rework, which goes to two fresh reviews.
