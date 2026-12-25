@@ -1,4 +1,4 @@
-"""Enemy shots drawn on screen, as rows for the policy (handoffs 163, 168 and 174).
+"""Enemy shots drawn on screen, as rows for the policy (handoffs 163, 168, 174 and 196).
 
 No script call returns a live shot's position, so it is calculated from the
 launch in the logging-only `info.probe163`. The launch itself is hidden
@@ -24,7 +24,7 @@ from __future__ import annotations
 import math
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from agent.macro import planner
 
@@ -37,6 +37,7 @@ DIRECTION_STEP = 10
 # The Witch and the Spreader draw the same sprite (EnemyProjectileIn with
 # EnemyProjectileLight, EnemyProjectiles.sjson), so a player can't tell them apart.
 BOLT, WAVE = "bolt", "wave"
+DART = "dart"  # the Hydra's (EnemyProjectiles.sjson, HydraDart): a sprite of its own
 # A Wave-Maker's wave is aimed at where the hero was (handoff 173).
 CHAIN_AIM = 0.3    # his second wave: this long after the first ...
 CHAIN_GAP = 1.5    # ... if it follows within this time, so with no leap between
@@ -60,6 +61,7 @@ class Weapon:
     aim: float | None = None       # aimed at where the hero was this long before the launch
     first: str | None = None       # the second of a pair: the weapon of the first
     interval: float = 0.0          # the pellets leave one at a time, this far apart
+    turn: float = 0.0              # it follows the hero, turning this many degrees a second
 
     @property
     def lifetime(self) -> float:
@@ -95,9 +97,13 @@ CIRCLE = {
     "SpreadShotMinibossRadial": Weapon(0, 450, 1600, 5, tuple(range(180, -180, -20)),
                                        projectile="SpreadShotWeapon", interval=0.075),
 }
+# The Hydra's aimed dart follows the hero. It passed the live check on 111 darts
+# of six sessions and the clip check on three fights (handoff 196). Her fanned
+# HydraDartVolley is another weapon, was never logged, and is left out.
+DARTS = {"HydraDart": Weapon(150, 550, 1600, 2.9, (0,), DART, turn=90)}
 # The allow-list: only these give rows. All passed the live check: the bolts in
 # live096, the waves on 82 held-out launches of live097 and live098 (handoff 173).
-WEAPONS = {**BOLTS, **WAVES}
+WEAPONS = {**BOLTS, **WAVES, **DARTS}
 # Boons that change a shot's speed, or its shooter's clock, as Frenzy does, by an
 # amount that was not checked live. The first two slow the shots themselves
 # (Powers.lua:753, TraitData.lua). The others set ElapsedTimeMultiplier on
@@ -177,13 +183,36 @@ class Shot:
     entered: float | None = None  # when it came into the box, if it is there now
     shown: float | None = None    # when it had its first row
     visible: bool = False         # whether it has a row now
+    path: list[tuple[float, float, float]] = field(default_factory=list)  # flown so far, if it follows him
+    checked: int = 0  # steps of the path already checked for walls
 
     @property
     def leaves(self) -> float:
         """When this pellet of the volley is fired. Until then nothing is drawn."""
         return self.launched + self.index * self.model.interval
 
+    def follow(self, now: float, hero_at: Callable[[float], tuple[float, float] | None]) -> bool:
+        """Fly on to `now`, turning to where the hero was at each step.
+
+        False if he was not seen for a part of it: then nobody knows the path."""
+        if not self.path:
+            self.path.append((self.leaves, *self.muzzle))
+        time, x, y = self.path[-1]
+        while now - time > _SLACK:
+            step, hero = min(_STEP, now - time), hero_at(time)
+            if hero is None:
+                return False
+            turn = (math.degrees(math.atan2(y - hero[1], hero[0] - x)) - self.angle + 180) % 360 - 180
+            self.angle += max(-self.model.turn * step, min(self.model.turn * step, turn))
+            angle = math.radians(self.angle)
+            time, x, y = (time + step, x + self.model.speed * step * math.cos(angle),
+                          y - self.model.speed * step * math.sin(angle))
+            self.path.append((time, x, y))
+        return True
+
     def at(self, now: float) -> tuple[float, float]:
+        if self.path:  # the nearest step, at most 5 units off
+            return min(self.path, key=lambda point: abs(point[0] - now))[1:]
         travelled = self.model.travelled(now - self.leaves)
         angle = math.radians(self.angle)
         return (self.muzzle[0] + travelled * math.cos(angle),
@@ -271,6 +300,9 @@ class ShotView:
         self._follow_hero(hero, now)
         self._take_launches(_event_rows(probe, "launches"), name, now)
         self._note_others(_event_rows(probe, "launches"), _event_rows(info, "heroFires"))
+        # Before the events: a deflection is matched by where the dart was then.
+        self._drop([shot for shot in self.shots if shot.model.turn and not shot.follow(now, self._hero_at)],
+                   "path unknown")
         # Launches and deaths queue separately in the bridge, so a death can
         # arrive before its launch: match every remembered one each time.
         # Deflections first, or a death in the same snapshot hides the volley.
@@ -452,9 +484,15 @@ class ShotView:
                 continue
             point = shot.at(now)
             if hits_wall is None:
+                if shot.model.turn:  # an unchecked piece may have met a wall
+                    self._drop([shot], "unmapped")
                 shot.entered = None
                 continue
-            if hits_wall(shot.muzzle, point):
+            pieces = [(shot.muzzle, point)]
+            if shot.model.turn:  # its path bends, so check every step flown since the last snapshot
+                points = [row[1:] for row in shot.path[shot.checked:]]
+                pieces, shot.checked = list(zip(points, points[1:])), len(shot.path) - 1
+            if any(hits_wall(start, end) for start, end in pieces):
                 self._drop([shot], "wall")
                 continue
             if not in_box(box, point):

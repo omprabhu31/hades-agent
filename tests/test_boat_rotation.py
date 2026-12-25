@@ -30,7 +30,12 @@ def _boats(plan, failures=None):
     macro.dash_towards = lambda *args, **kwargs: None
     macro.walk_to = lambda *args, **kwargs: False
     macro.walk_planned = lambda *args, **kwargs: False
-    macro._walk_geometry = lambda *args, **kwargs: False
+
+    def walk_geometry(*args, boat=False, recover_off_floor=False, **kwargs):
+        assert not (boat and recover_off_floor)
+        return False
+
+    macro._walk_geometry = walk_geometry
     grid = types.SimpleNamespace(
         boat_interactions=dict(PADS),
         lava_ids=(), lava_intervals=lambda start, end: (), plan=plan)

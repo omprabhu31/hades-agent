@@ -193,3 +193,106 @@ def test_a_roar_zone_is_clear_beside_and_behind_the_waves_only():
     assert not clear(500, 0) and not clear(1200, 200) and not clear(1500, -200)
     assert clear(150, 0) and clear(-120, 0) and clear(500, 250) and clear(1800, 0)
     assert zone.clearance((500, 250), (500, -250)) < 1  # a step across it
+
+
+@pytest.mark.parametrize("facing, drawn", [(0, 0), (90, 90), (45, 33.0), (135, 147.0), (300, 311.6), (229.8, 217.5)])
+def test_a_wave_flies_along_the_flattened_facing(facing, drawn):
+    # As the 176 volley shots of live101 and live105 died (handoff 197).
+    policy = HeuristicPolicy()
+    main_roar(policy, (0, 150), (0.05, 0.1), angles=(facing,) * 2)
+    roar = policy._hydra_roars[-1]
+    assert math.degrees(roar.drawn) % 360 == pytest.approx(drawn, abs=0.2)
+    zone, = [zone for zone in policy._hydra_threats((0, 150), [])[0] if zone.axis == roar.drawn][:1]
+    x, y = zone.origin
+    along = lambda angle: (x + 700 * math.cos(angle), y - 700 * math.sin(angle))
+    assert zone.clearance(along(math.radians(drawn)), along(math.radians(drawn))) < 0.05
+
+
+def late_volley(ages, name=WAVES["name"], health=0.9, y=-350):
+    """The head comes into view between two cues, and no pose was seen."""
+    policy, head = HeuristicPolicy(), WAVES | {"name": name, "y": y, "hpFrac": health}
+    step(policy, (0, 0), head)
+    for age, frames in ages:
+        step(policy, (0, 0), head | {"firedAgo": age}, frames=frames)
+    return policy
+
+
+@pytest.mark.parametrize("ages", [((0.05, 2), (0.0, 2), (0.09, 2)), ((0.1, 5), (0.03, 5), (0.12, 5))])
+def test_a_volley_already_under_way_is_known_by_its_rhythm(ages):
+    policy = late_volley(ages)
+    assert policy._hydra_roars and all(roar.half == 0 for roar in policy._hydra_roars)
+    assert policy._hydra_heads[1].slam == -math.inf
+
+
+@pytest.mark.parametrize("ages, name, health", [
+    (((0.05, 2), (0.0, 2), (0.09, 2)), "HydraHeadImmortal", 0.9),  # another head
+    (((0.05, 2), (0.15, 2), (0.25, 2)), WAVES["name"], 0.9),  # one cue
+    (((0.05, 2), (0.45, 8), (0.05, 2)), WAVES["name"], 0.9),  # 0.5 s apart
+    (((0.05, 2), (0.38, 7), (0.05, 2)), WAVES["name"], 0.5),  # 0.45 s: past the longest gap of a volley
+    # The last stage's slams: 0, 0.58, 0.65, 1.23, 1.30 s.
+    (((0.02, 2), (0.42, 8), (0.52, 2), (0.04, 2), (0.07, 2), (0.47, 8), (0.57, 2), (0.09, 2), (0.12, 2)),
+     WAVES["name"], 0.2)])
+def test_other_cues_are_no_volley(ages, name, health):
+    assert not late_volley(ages, name, health)._hydra_roars
+
+
+def poses(policy, hero, ages, *, y=-104, **pose):
+    head = WAVES | {"y": y, "hpFrac": 0.9}
+    return [step(policy, hero, head | {"windup": {"name": ROAR, "ago": age, **pose}}) for age in ages]
+
+
+CHARGE = (0.65, 0.75, 0.85, 0.95, 1.05)
+
+
+def test_beside_the_head_he_leaves_as_the_pose_ends_and_not_before():
+    actions = poses(HeuristicPolicy(), (0, 0), CHARGE)
+    assert not any(button == DASH for _, button, _ in actions[:3])
+    dashes = [move for move, button, _ in actions if button == DASH]
+    assert dashes and dashes[0] != 7  # not straight on in front of the waves
+
+
+def test_far_from_the_head_or_for_another_head_he_waits_for_the_launch():
+    assert not any(button == DASH for _, button, _ in poses(HeuristicPolicy(), (0, 0), CHARGE, y=-400))
+    policy, head = HeuristicPolicy(), WAVES | {"name": "HydraHeadImmortalSummoner", "y": -104, "hpFrac": 0.9}
+    for age in CHARGE:
+        assert step(policy, (0, 0), head | {"windup": {"name": ROAR, "ago": age}})[1] != DASH
+
+
+def test_a_pose_seen_late_has_no_known_end():
+    policy = HeuristicPolicy()
+    poses(policy, (0, 0), CHARGE, late=True)
+    assert policy._hydra_heads[1].pose_late
+    assert not policy._hydra_due_roars([(104, 0, -104, WAVES | {"y": -104, "angle": 270})])
+
+
+def test_the_roar_is_due_only_once_a_dash_would_meet_its_waves():
+    policy, due = HeuristicPolicy(), {}
+    for age in CHARGE:
+        poses(policy, (0, 0), (age,))
+        due[age] = len(policy._hydra_due_roars([(104, 0, -104, WAVES | {"y": -104, "angle": 270})]))
+    assert due == {0.65: 0, 0.75: 0, 0.85: 0, 0.95: 1, 1.05: 1}
+
+
+@pytest.mark.parametrize("change", ["none", "released", "no pose now", "side head", "far"])
+def test_a_due_roar_ends_with_its_pose_and_only_counts_near_the_main_head(change):
+    policy = HeuristicPolicy()
+    poses(policy, (0, 0), CHARGE)
+    head, row = policy._hydra_heads[1], WAVES | {"y": -104, "angle": 270}
+    if change == "released":
+        head.release = head.posed
+    elif change == "no pose now":
+        head.posed -= 0.1
+    elif change == "side head":
+        row["name"] = "HydraHeadWavemaker"
+    distance = 400 if change == "far" else 104
+    assert len(policy._hydra_due_roars([(distance, 0, -distance, row)])) == (change == "none")
+
+
+def test_a_pose_held_past_its_end_is_no_longer_due():
+    policy = HeuristicPolicy()
+    row = (104, 0, -104, WAVES | {"y": -104, "angle": 270})
+    due = {}
+    for age in (*CHARGE, 1.15, 1.25, 1.35, 1.75):
+        poses(policy, (0, 0), (age,))
+        due[age] = bool(policy._hydra_due_roars([row]))
+    assert due[1.15] and due[1.25] and not due[1.35] and not due[1.75]

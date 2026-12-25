@@ -53,7 +53,7 @@ def test_the_allow_list_turns_them_off(grid, monkeypatch):
 
 
 def test_the_waves_are_on_in_play(grid):
-    assert set(WEAPONS) == set(ALL)
+    assert set(WEAPONS) >= set(ALL)
     game = Game(wave(), start=9.0)
     rows = game.until(12)
     assert shown(rows) and {row["kind"] for seen in rows.values() for row in seen} == {"wave"}

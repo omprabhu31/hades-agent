@@ -156,6 +156,7 @@ def test_failed_door_walk_is_retried_another_way(monkeypatch):
     calls = []
 
     def walk_geometry(x, y, radius, deadline, *, door=False, retry=False, **kwargs):
+        assert kwargs["recover_off_floor"]  # handoff 198, for each of the three walks
         calls.append((x, y, door, retry, (12, x, y) in {key[1:] for key in macro._geometry_failures}))
         clock[0] += 1.0
         if not door:

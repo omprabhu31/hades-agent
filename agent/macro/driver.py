@@ -151,6 +151,8 @@ MAX_FAR_PRESSES = 2  # far presses per region exit and visit
 REGION_EXIT_APPROACH = 395  # live032 reached the stairs' prompt at 394 units
 DOOR_LAST_RESORT = 450  # final region-exit press reach after the close approaches
 GEOMETRY_LEG_MIN_S = 2.0  # _walk_geometry: a leg with less budget than this cannot mark the target failed (as walk_planned)
+OFF_FLOOR_S = 3.0  # Longest step back onto the floor before a talk or door walk replans.
+OFF_FLOOR_DOOR_DISTANCE = 300.0  # Nearer a door the older approaches try from where he is.
 PICKUP_CLEARANCE_ATTEMPTS = 24  # Local exit and bend candidates per ring side.
 PICKUP_CLEARANCE_SHORT_LEG = 1.5 * planner.CELL
 PICKUP_CLEARANCE_CENTRE_RADIUS = 9.0  # Minimum bend tolerance for discrete updates.
@@ -1089,7 +1091,7 @@ class Macro:
             # The planner's walk avoids lava, pits and traps where a map
             # exists (review: ring legs used only walk_to's trap guard).
             leg_end = time.monotonic() + left
-            reached = self._walk_geometry(px, py, radius, leg_end, until=stop)
+            reached = self._walk_geometry(px, py, radius, leg_end, until=stop, recover_off_floor=True)
             if reached is not None:
                 return reached
             left = leg_end - time.monotonic()  # what the planner left of the cap (Claude review)
@@ -2012,12 +2014,19 @@ class Macro:
         return True
 
     def _walk_geometry(self, x, y, radius, deadline, *, until=None, door=False, boat=False, goal_ok=None,
-                       retry=False, walk_ok=None, world_goal=False, recover_unsnapped_start=False):
+                       retry=False, walk_ok=None, world_goal=False, recover_unsnapped_start=False,
+                       recover_off_floor=False):
         """Try local geometry, caching failed goals unless retries are enabled.
 
         `walk_ok` is always in world coordinates. `goal_ok` is in map coordinates
         (the boat callers build it with the mirror) unless `world_goal` is set or
-        `walk_ok` is given, in which case it is converted like `walk_ok`."""
+        `walk_ok` is given, in which case it is converted like `walk_ok`.
+
+        Both recoveries step back onto the mapped floor and plan once more.
+        `recover_unsnapped_start` does so only when no search could start.
+        `recover_off_floor` does so whenever no route is found from a pose
+        off that floor: live106 stood beside an island's edge where the narrow
+        search could start but led nowhere, and the other searches could not."""
         if deadline <= time.monotonic():
             return None
         obs = self.obs()
@@ -2083,8 +2092,20 @@ class Macro:
                              allow_dash=not narrow and allows_geometry_gap_dash(room.get("biome")),
                              approach=True, door=door, tight=bool(grid.lava_ids), lava_crossing=not narrow,
                              goal_ok=goal_ok, narrow=narrow, walk_ok=walk_ok, **plan_options)
-            if legs is planner.UNSNAPPED_START:
-                if first_plan and self._leave_pickup_clearance(grid, mirror, start, zones, deadline, valid):
+            off_floor = (recover_off_floor and legs is None and planner.cell_at(*start) in grid.cells
+                         and not (door and math.dist(start, target) <= OFF_FLOOR_DOOR_DISTANCE))
+            if legs is planner.UNSNAPPED_START or off_floor:
+                if not first_plan:
+                    break
+                if off_floor:
+                    back = self._leave_pickup_clearance(
+                        grid, mirror, start, zones, min(deadline, time.monotonic() + OFF_FLOOR_S),
+                        lambda current: valid(current) and not (until is not None and until(current)))
+                    if not back and until is not None and until(self.obs()):
+                        return True
+                else:
+                    back = self._leave_pickup_clearance(grid, mirror, start, zones, deadline, valid)
+                if back:
                     corrections = 2  # The onward route gets its own corner correction.
                     continue
                 break
@@ -2818,7 +2839,7 @@ class Macro:
                 before = self.hero_xy()
                 reached = self._walk_at_crossing_speed(
                     lambda until, x=x, y=y, reach=reach, door_walk=door_walk: self._walk_geometry(
-                        x, y, reach, until, door=door_walk, retry=True),
+                        x, y, reach, until, door=door_walk, retry=True, recover_off_floor=True),
                     time.monotonic() + limit, slow=slow)
                 if door_walk and reached:
                     return True
@@ -3000,7 +3021,7 @@ class Macro:
         limit = left(10.0)
         reached = reached or (limit > 0 and self._walk_at_crossing_speed(
                 lambda until: self._walk_geometry(door["x"], door["y"], approach_radius, until,
-                                                  door=True, boat=known_boat, **approach),
+                                                  door=True, boat=known_boat, recover_off_floor=not known_boat, **approach),
                 time.monotonic() + limit, slow=self._lava_room()))
         if early_exit and press_region_exit(at_exit):
             return door

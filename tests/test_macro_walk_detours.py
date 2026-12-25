@@ -2771,7 +2771,7 @@ def test_talk_to_lets_a_refused_ring_point_replan(monkeypatch):
     macro, pos, screens, walks = _talk_fixture(monkeypatch, lambda p: False)
     seen = []
 
-    def geometry(x, y, radius, deadline, until=None, door=False):
+    def geometry(x, y, radius, deadline, until=None, door=False, recover_off_floor=False):
         failures = macro.__dict__.setdefault("_geometry_failures", set())
         key = (macro._geometry_visit(macro.obs()), x, y)
         seen.append(key in failures)

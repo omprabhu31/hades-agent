@@ -304,7 +304,7 @@ def test_gate_4_a_room_change_ends_it_for_good(grid, change):
 
 
 @pytest.mark.parametrize("weapon,fields", [
-    ("LightRangedWeaponElite", {}), ("FreezeShotSpread", {}), ("HydraDart", {}), ("RangedBurrowerWeapon", {}),
+    ("LightRangedWeaponElite", {}), ("FreezeShotSpread", {}), ("HydraDartVolley", {}), ("RangedBurrowerWeapon", {}),
     ("SpreadShotMinibossCross", {"projectile": SPREADER}), ("SpreadShotMinibossRadial", {"projectile": SPREADER}),
     ("SpreadShotMinibossCone", {"projectile": SPREADER}), (WITCH, {"frenzy": True}), (WITCH, {"frenzy": None}),
     (SPREADER, {"frenzy": True}), (WITCH, {"projectile": "Other"}), (WITCH, {"volley": None}),
