@@ -12,7 +12,8 @@ _PRIORITY = (
     "ElysiumReprieve", "HealthFountainHeal1", "HealthFountainHeal2",
 )
 # Only once the page offers none of the jobs above, so they never delay one:
-# one urn in 20 pays 5, 10 or 15 Obols (EnemyData.lua, BreakableValue1-3), and
+# about one urn in 20 (more in Styx) pays 5, 10 or 15 Obols by tier
+# (EnemyData.lua, ValueOptions), and
 # his swings break urns anyway. The Infernal Troves (ChallengeSwitches1) are
 # left out, because he has no plan for the timed fight that opens one.
 _SPARE_GEMS = ("BreakableValue1", "BreakableValue2", "BreakableValue3")
