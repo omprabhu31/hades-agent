@@ -81,7 +81,7 @@ def test_a_death_and_a_deflection_take_only_their_own_dart(grid):
 def test_no_row_after_two_seconds_of_flight(grid, weapon):
     # Those that flew longer were up to 537 units off in the logs.
     game = Game(dart(weapon))  # he runs ahead of it, so it stays in the picture
-    rows = {}
+    rows = {game.t: game.snapshot()}
     while game.t < 13:
         game.hero["x"] = 540 * (game.t + 0.05 - 10)
         seen = game.step()
