@@ -872,6 +872,16 @@ _HYDRA_DART_CLOSE = 300.0
 _HYDRA_DART_BEAT = 0.6
 _HYDRA_DART_LEAD = 0.2
 _HYDRA_DART_STALE = 1.9  # its pose can stay drawn for 9 s after the darts; a bite after that is no dart
+# A dart drawn on screen (obs.shots, handoff 196). Its place is rounded to 25
+# units each way, so up to 18 off. Within that of a followed one it is the same.
+_HYDRA_DART_ROW = "dart"
+_HYDRA_DART_ROUNDING = 18.0
+_HYDRA_DART_SAME = 120.0
+_HYDRA_DART_SIGHT = 0.6  # seconds a drawn dart is followed ahead
+# Dash across, or else step aside from, one that arrives sooner than this after
+# the next decision. Earlier steps cost more swings than they save (handoff 196).
+_HYDRA_DART_NOTICE = 0.1
+_HYDRA_DART_SIDESTEP = 0.2
 # The decision cooldown can outlast the 0.74 s clip refill during slow
 # walks. Allow for input latency and error in the visible frame clock
 # (handoffs 157 and 158). Measure from the most recent press, including a
@@ -1955,6 +1965,7 @@ class HeuristicPolicy:
         self._damage_steps = 0
         self._hydra_heads: dict = {}
         self._hydra_darts: list = []  # _HydraDart rows, dead reckoned
+        self._hydra_drawn: list = []  # _HydraDart rows, from the picture
         self._hydra_shielded = False  # side heads live, so the main head takes no damage
         self._hydra_roars: list = []  # _HydraRoar rows
         self._stadium_spear: _StadiumSpear | None = None
@@ -5500,6 +5511,65 @@ class HeuristicPolicy:
                 flying.append(dart)
         self._hydra_darts = flying
 
+    def _see_hydra_darts(self, obs):
+        """The darts drawn on screen, from the gated rows of `obs.shots`.
+
+        Most of those that hit came from a head out of view, so there was no cue
+        to follow them from (handoff 195). A row replaces the followed dart."""
+        rows, self._hydra_drawn = obs.get("shots"), []
+        for row in rows if isinstance(rows, list) else ():
+            if not isinstance(row, dict) or row.get("kind") != _HYDRA_DART_ROW:
+                continue
+            values = [row.get(key) for key in ("x", "y", "direction")]
+            if all(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+                   for value in values):
+                x, y, direction = values
+                self._hydra_drawn.append(_HydraDart(x, y, math.radians(direction), self._game_now, _HYDRA_AIMED))
+        self._hydra_darts = [dart for dart in self._hydra_darts
+                             if all(math.dist((dart.x, dart.y), (row.x, row.y)) > _HYDRA_DART_SAME
+                                    for row in self._hydra_drawn)]
+
+    @staticmethod
+    def _hydra_dart_arrives(dart, position, walk=None) -> float:
+        """Seconds until a drawn dart touches a hero who stands still, or walks
+        along the angle `walk`, or infinity."""
+        x, y, heading, step = dart.x, dart.y, dart.heading, 0.025
+        for index in range(round(_HYDRA_DART_SIGHT / step)):
+            if math.dist((x, y), position) <= _HYDRA_DART_CONTACT + _HYDRA_DART_ROUNDING:
+                return index * step
+            turn = math.remainder(math.atan2(y - position[1], position[0] - x) - heading, math.tau)
+            heading += max(-dart.kind.turn * step, min(dart.kind.turn * step, turn))
+            x += dart.kind.speed * step * math.cos(heading)
+            y -= dart.kind.speed * step * math.sin(heading)
+            if walk is not None:
+                position = (position[0] + _HERO_SPEED * step * math.cos(walk),
+                            position[1] - _HERO_SPEED * step * math.sin(walk))
+        return math.inf
+
+    def _hydra_dart_sidestep(self, obs, position, facing, goals, check_reflex):
+        """Walk aside from the drawn darts, for when the dash is not ready.
+
+        Nearer than about 340 units a walking hero moves round a dart faster
+        than its 90 degrees a second can follow. Two heads have a dart arrive
+        every 0.45 s, and the dash takes 0.85 s to come back."""
+        if min((self._hydra_dart_arrives(dart, position) for dart in self._hydra_drawn),
+               default=math.inf) > self._decision_seconds + _HYDRA_DART_SIDESTEP:
+            return None
+        aim = aim_sector(_bearing(goals[0], facing)) if goals else aim_sector(facing)
+
+        def outcome(sector):
+            touched = sorted(self._hydra_dart_arrives(dart, position, sector * SECTOR_ANGLE)
+                             for dart in self._hydra_drawn)
+            return sum(map(math.isfinite, touched)), -touched[0], -math.cos((sector - aim) * SECTOR_ANGLE)
+
+        for sector in sorted(range(AIM_SECTORS), key=outcome):
+            step = sector + 1, IDLE, aim
+            if (self._walk_clears_walls(obs, position, sector + 1, COMBAT_GUARD_STEP)
+                    and self._hydra_step_clear(step, check_reflex)):
+                self.reflex_movement = True
+                return step
+        return None
+
     def _hydra_step_clear(self, action, check_reflex) -> bool:
         """Whether the shared guards take this action as it is; leaves no trace if not."""
         flags = self.reflex_movement, self._ranged_walk
@@ -5531,7 +5601,7 @@ class HeuristicPolicy:
             pool_ahead = view and view.magma and view.intervals(
                 position, view.end(position, aim + 1, COMBAT_GUARD_STEP), magma_only=True)
             if pool_ahead:
-                if row[0] > self.config.attack_range or self._hydra_darts:
+                if row[0] > self.config.attack_range or self._hydra_darts or self._hydra_drawn:
                     # The ordinary approach routes round the pool, and this
                     # far out the darts still reach him: let him dash them.
                     return None
@@ -5553,12 +5623,19 @@ class HeuristicPolicy:
         return 0, IDLE, aim
 
     def _hydra_dart_dash(self, obs, position, facing, goals, hazards, check_reflex):
-        """Dash across the nearest dart just before it arrives: it turns too slowly to follow."""
+        """Dash across the nearest dart just before it arrives: it turns too slowly to follow.
+
+        On a routed walk he decides only every 0.25 s, in which a dart flies 140
+        units, so a drawn one counts as soon as the next decision would be late."""
         if not self._protective_dash_ready or self._previous_button == DASH:
             return None
+        arrivals = [(self._hydra_dart_arrives(dart, position), index) for index, dart in enumerate(self._hydra_drawn)]
+        arrival, index = min(arrivals, default=(math.inf, 0))
         dart = min(self._hydra_darts, default=None,
                    key=lambda row: math.dist((row.x, row.y), position) / row.kind.speed)
-        if dart is not None and math.dist((dart.x, dart.y), position) <= _HYDRA_DART_DASH * dart.kind.speed:
+        if arrival <= self._decision_seconds + _HYDRA_DART_NOTICE:
+            heading = self._hydra_drawn[index].heading
+        elif dart is not None and math.dist((dart.x, dart.y), position) <= _HYDRA_DART_DASH * dart.kind.speed:
             heading = dart.heading
         else:
             heading = self._hydra_next_dart(goals, facing)
@@ -7865,6 +7942,7 @@ class HeuristicPolicy:
         ranged.extend(self._asphodel_zones)
         release_dash |= asphodel_dash
         hydra_threats, hydra_dash = self._hydra_threats(position, targets)
+        self._see_hydra_darts(obs)
         ranged.extend(hydra_threats)
         release_dash |= hydra_dash
         stadium_threats, stadium_dash, walk_spear = self._stadium_threats(obs, position, targets)
@@ -8189,7 +8267,8 @@ class HeuristicPolicy:
             return self._alecto_saw_walk(dodge, obs, position, targets, fuses)
         if self._hydra_heads and position is not None and not unmapped_lava:  # a puddle comes first
             hold = (self._hydra_hug(position, facing, targets, goals, fuses, check_reflex)
-                    or self._hydra_dart_dash(obs, position, facing, goals, hazards, check_reflex))
+                    or self._hydra_dart_dash(obs, position, facing, goals, hazards, check_reflex)
+                    or self._hydra_dart_sidestep(obs, position, facing, goals, check_reflex))
             if hold is not None:
                 return hold
         if unmapped_lava:
