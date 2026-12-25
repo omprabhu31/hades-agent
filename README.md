@@ -33,7 +33,7 @@ One batch with the hand-written policy (normal speed, Heat 0, no God Mode), stop
 |---:|---:|---:|---|---|---:|
 | 43 | 41 | 2 | 2 of 2 (Alecto, Tisiphone) | 0 of 1 | 24 (the Hydra) |
 
-In Asphodel the agent once stood still for 30 seconds on a narrow ledge between lava, under fire from three Spreaders, until it died. It knew a way off, but waited for a pause in the shooting that never came. It now leaves after six seconds, by a way no shot is crossing (212, not yet tried in the game). The other attempt reached the Hydra on 75 health or less, after an Asphodel mini-boss room had cost 255. No Wave-Maker came up, so the fixes 203, 206 and 207 are still untested.
+In Asphodel the agent once stood still for 30 seconds on a narrow ledge between lava, under fire from three Spreaders, until it died. It knew a way off, but waited for a pause in the shooting that never came. It now leaves after six seconds, by a way no shot is crossing (212, not yet tried in the game). It had also taken a boon that turns its ranged attack into a pulse around itself, useless against enemies hovering over lava (5 of 60 hit, against 112 of 126 with other boons); it now leaves that boon alone (213). The other attempt reached the Hydra on 75 health or less, after an Asphodel mini-boss room had cost 255. No Wave-Maker came up, so the fixes 203, 206 and 207 are still untested.
 
 ### 25 December 2026 (live108)
 
