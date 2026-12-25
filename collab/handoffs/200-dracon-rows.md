@@ -1,5 +1,5 @@
 # 200: Rows for the Dracons' darts, and the Hydra dart's dodge for them
-Status: IN PROGRESS (in review)
+Status: DONE (merged 2026-12-25; not yet live)
 Owner: Claude (lead)
 ## Goal
 Fewer hits by Asphodel's Dracons (`RangedBurrower` and its elite): 516 HP in live101 to live106, about an eighth of all HP lost in Asphodel. 155 of 216 darts whose end was logged hit him (72%). The policy had no sign of them.
