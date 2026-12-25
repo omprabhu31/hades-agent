@@ -906,6 +906,10 @@ _HYDRA_ROAR3_HALF = math.radians(55)
 # it looks wider when it points up or down (Roar3: 65 degrees) than sideways (43).
 _HYDRA_ROAR_Y_SCALE = 0.65
 _HYDRA_ROAR_VOLLEY = 0.4  # shots closer than this are a volley, not a fan
+# A volley's shots leave 0.16 s apart. Two cues this far apart are one even if
+# its pose was never in view: a slam's cues are 0.07 or 0.55 s and more apart.
+_HYDRA_VOLLEY_GAPS = 0.12, 0.45
+_HYDRA_ROAR_CHARGE = 1.1  # length of the drawn pose
 # In 37 recorded hits a wave touches the hero up to 85 units ahead of its
 # centre, and still hits him again about 130 behind it.
 _HYDRA_ROAR_FRONT = 85.0
@@ -982,6 +986,13 @@ class _HydraRoar:
     launch: float
     half: float  # half the fan's angle; 0 for one wave of a volley
     owner: int | None
+
+    @property
+    def drawn(self) -> float:
+        """The way the middle wave really flies: the head's facing, flattened
+        like the fan. 0.0 degrees off in the median of 176 volley shots, where
+        the facing itself is up to 12 off (handoff 197)."""
+        return math.atan2(_HYDRA_ROAR_Y_SCALE * math.sin(self.axis), math.cos(self.axis))
 
     def centre(self, now) -> float:
         """How far the waves have come."""
@@ -5365,11 +5376,11 @@ class HeuristicPolicy:
                 dash |= blast.clearance(position, position) < 1
         self._hydra_roars = [roar for roar in self._hydra_roars
                              if roar.centre(now) - _HYDRA_ROAR_TAIL <= _HYDRA_ROAR_RANGE]
-        for roar in self._hydra_roars:
+        for roar in self._hydra_roars + self._hydra_due_roars(targets):
             # A dash ends about 0.2 s from now, when the waves are that much further out.
-            zone = _RoarZone(roar.origin, _HYDRA_ROAR_CLEARANCE, ((math.sin(roar.axis), math.cos(roar.axis)),),
+            zone = _RoarZone(roar.origin, _HYDRA_ROAR_CLEARANCE, ((math.sin(roar.drawn), math.cos(roar.drawn)),),
                              forward_reach=_HYDRA_ROAR_RANGE,
-                             near=max(0.0, roar.centre(now + 0.2) - _HYDRA_ROAR_TAIL), axis=roar.axis, half=roar.half,
+                             near=max(0.0, roar.centre(now + 0.2) - _HYDRA_ROAR_TAIL), axis=roar.drawn, half=roar.half,
                              behind=max(1.0, _HYDRA_ROAR_TAIL - roar.centre(now + 0.2)))
             threats.append(zone)
             inside = zone.clearance(position, position)
@@ -5409,6 +5420,13 @@ class HeuristicPolicy:
         if launch - head.lunged <= 0.3:
             return  # the lunge itself
         if firing and head.kind is _HYDRA_ROARS and (launch <= head.release or launch - head.onset <= _HYDRA_ROAR_GAP):
+            self._hydra_main_roar(head, enemy, axis, launch)
+            return
+        low, high = _HYDRA_VOLLEY_GAPS
+        if "Wavemaker" in enemy["name"] and low <= launch - head.onset <= high:
+            # He walked into view of a volley, and its first cue passed for a slam.
+            head.kind, head.posed, head.release = _HYDRA_ROARS, head.onset, head.onset
+            head.slam, head.landed = -math.inf, None
             self._hydra_main_roar(head, enemy, axis, launch)
             return
         since = launch - head.slam
@@ -5490,10 +5508,31 @@ class HeuristicPolicy:
             for roar in self._hydra_roars:
                 if roar.owner == enemy.get("id") and roar.launch >= head.release - 0.05:
                     roar.half = 0.0
-        health = enemy.get("hpFrac") or 1
-        half = (0.0 if volley else _HYDRA_ROAR3_HALF if health <= _HYDRA_FAN_HEALTH and not self._hydra_shielded
-                else _HYDRA_ROAR2_HALF)
+        half = 0.0 if volley else self._hydra_fan_half(enemy)
         self._hydra_roars.append(_HydraRoar(unit_position(enemy), axis, launch, half, enemy.get("id")))
+
+    def _hydra_fan_half(self, enemy) -> float:
+        wide = (enemy.get("hpFrac") or 1) <= _HYDRA_FAN_HEALTH and not self._hydra_shielded
+        return _HYDRA_ROAR3_HALF if wide else _HYDRA_ROAR2_HALF
+
+    def _hydra_due_roars(self, targets):
+        """The main head's Roar that its drawn pose is about to end in.
+
+        Beside the head the waves hit 0.08 s after they leave, too soon to
+        answer the fire cue: all three fans of live105 that hit did so."""
+        due = []
+        for row in targets:
+            enemy = row[3]
+            head = self._hydra_heads.get(enemy.get("id"))
+            if (head is not None and (enemy.get("name") or "").startswith("HydraHeadImmortal")
+                    and head.kind is _HYDRA_ROARS and head.posed == self._game_now and not head.pose_late
+                    and head.release < head.posed and enemy.get("angle") is not None):
+                launch = max(self._game_now, self._game_now + _HYDRA_ROAR_CHARGE - head.pose_age)
+                roar = _HydraRoar(unit_position(enemy), math.radians(enemy["angle"]), launch,
+                                  self._hydra_fan_half(enemy), enemy.get("id"))
+                if roar.centre(self._game_now + _HYDRA_ROAR_DASH) > 0:  # out before a dash would be over
+                    due.append(roar)
+        return due
 
     def _fly_hydra_darts(self, position):
         step, flying = 0.025, []
