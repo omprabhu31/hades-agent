@@ -14,7 +14,7 @@ Live checks still open, with the count so far.
 | --- | --- | --- |
 | 184 Hydra's side heads | **passed** in live107: 4 fights with live105; side slams 0 of 85 landings hit, darts 2 of 92 | 3 fights, 10 slams, 40 darts |
 | 185 Tisiphone's unseen rings | 22 rings, about 4.9 HP a ring, none unseen | 30 rings: pass at 3 HP or less, revert above 5 |
-| 186 freeze | not passed: the stands that 212 and 214 fix, and in live110 two idle spells in Elysium (4.3 s, 10 HP, C_Combat05; 5.4 s, 15 HP, C_Combat09), not looked into yet; one unexplained 4.1 s spell (12 HP, A_Boss03) | 80 rooms, no idle run over 4 s with HP lost |
+| 186 freeze | not passed: the stands that 212 and 214 fix, otherwise none. Two spells of 4.3 and 5.4 s with HP lost in live110 (C_Combat05, C_Combat09) were no freeze: he was swinging at an enemy in reach; one unexplained 4.1 s spell (12 HP, A_Boss03) | 80 rooms, no idle run over 4 s with HP lost |
 | 187 Alecto's saws | 3 fights (one cut short), 22 throws, 15.6 HP a throw (to live109); live110: Alecto beaten for 41 HP, no raged saws hit | 10 fights: pass at 20 or less and 26 swings a minute; revert at 26 HP |
 | 188 the Spreader | 79 hits from about 977 volleys (0.081), 17 rooms (to live110), 38 of the hits in live109's stand (212). Between the limits: judge again on sessions with 212 | 600 volleys, 10 rooms: pass at 0.06; revert above 0.12, or if rooms with Spreaders take over 1.30 times as long as those without (192; live104: 83 s and 82 s) |
 | 196 the Hydra's drawn darts | **passed** in live107: 2 of 92 hit (2%), two fights | 40 launches: pass at 30% or less hit; revert the sidestep at 45% or more |
