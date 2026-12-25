@@ -883,6 +883,9 @@ _HYDRA_DART_STALE = 1.9  # its pose can stay drawn for 9 s after the darts; a bi
 # A dart drawn on screen (obs.shots, handoff 196). Its place is rounded to 25
 # units each way, so up to 18 off. Within that of a followed one it is the same.
 _HYDRA_DART_ROW = "dart"
+# A Dracon's dart flies the same way: 550 units/s, turning 90 degrees/s (handoff 200).
+# It touched him at 23 to 61 units in 121 logged hits.
+_BONE_DART_ROW = "bone_dart"
 _HYDRA_DART_ROUNDING = 18.0
 _HYDRA_DART_SAME = 120.0
 _HYDRA_DART_SAME_TURN = math.radians(45)
@@ -1055,6 +1058,16 @@ def _landing_rows(hazards: list[UnitRow]) -> list[UnitRow]:
         elif kind == "fuse" and (unit.get("fusing") or name.startswith(("BloodMine", "ImpulseMine"))):
             rows.append(row)
     return rows
+
+
+def _lands_clear(position, end, landing: list[UnitRow]) -> bool:
+    """Whether a step ends clear of the hazards of `_landing_rows`."""
+    for _, dx, dy, unit in landing:
+        rx, ry = position[0] + dx - end[0], position[1] + dy - end[1]
+        if (_in_blast(unit.get("name") or "", rx, ry) if hazard_class(unit) == "fuse"
+                else math.hypot(rx, ry) <= _LANDING_CLEARANCE):
+            return False
+    return True
 
 
 def _target_priority(row: UnitRow) -> int:
@@ -5585,10 +5598,11 @@ class HeuristicPolicy:
         """The darts drawn on screen, from the gated rows of `obs.shots`.
 
         Most of those that hit came from a head out of view, so there was no cue
-        to follow them from (handoff 195). A row replaces the followed dart."""
+        to follow them from (handoff 195). A row replaces the followed dart.
+        The Dracons' darts come here too: they are dodged in the same way."""
         rows, before, self._hydra_drawn = obs.get("shots"), self._hydra_drawn, []
         for row in rows if isinstance(rows, list) else ():
-            if not isinstance(row, dict) or row.get("kind") != _HYDRA_DART_ROW:
+            if not isinstance(row, dict) or row.get("kind") not in (_HYDRA_DART_ROW, _BONE_DART_ROW):
                 continue
             values = [row.get(key) for key in ("x", "y", "direction")]
             if all(isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) < 1e6
@@ -8380,9 +8394,28 @@ class HeuristicPolicy:
         if dodge is not None:
             return self._alecto_saw_walk(dodge, obs, position, targets, fuses)
         if (self._hydra_heads or self._hydra_drawn) and position is not None and not unmapped_lava:  # a puddle comes first
-            hold = (self._hydra_hug(position, facing, targets, goals, fuses, check_reflex)
-                    or self._hydra_dart_dash(obs, position, facing, goals, hazards, check_reflex)
-                    or self._hydra_dart_sidestep(obs, position, facing, goals, check_reflex))
+            def check_dodge(action):
+                """Also not into what only a later step looks at, or none does (reviews of 200).
+
+                In a Wave-Maker's lane no step passes, so the escape from it decides."""
+                move, button, _ = action
+                if not move:
+                    return check_reflex(action)
+                dash = button == DASH
+                stride = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._held_decision_seconds)
+                ends = [LavaView.end(position, move, self.config.dash_distance * fraction)
+                        for fraction in _LANDING_FRACTIONS] if dash else [
+                            LavaView.end(position, move, stride * part) for part in (0.5, 1.0)]
+                beams = self.estimate_brimstone(obs, position)
+                blocked = (any(lane.clearance(position, ends[-1]) < 1 for lane in self._wave_lanes)
+                           or any(_brimstone_hits(beam, end) for beam in beams for end in ends)
+                           or not dash and (not _beam_step_clear(position, ends[-1], walkgraph.trap_zones(obs), fuses)
+                                            or not _lands_clear(position, ends[-1], _landing_rows(hazards))))
+                return action if blocked else check_reflex(action)
+
+            hold = (self._hydra_hug(position, facing, targets, goals, fuses, check_dodge)
+                    or self._hydra_dart_dash(obs, position, facing, goals, hazards, check_dodge)
+                    or self._hydra_dart_sidestep(obs, position, facing, goals, check_dodge))
             if hold is not None:
                 return hold
         if unmapped_lava:

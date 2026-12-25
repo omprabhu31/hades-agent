@@ -1,4 +1,4 @@
-"""Enemy shots drawn on screen, as rows for the policy (handoffs 163, 168, 174 and 196).
+"""Enemy shots drawn on screen, as rows for the policy (handoffs 163, 168, 174, 196, 199 and 200).
 
 No script call returns a live shot's position, so it is calculated from the
 launch in the logging-only `info.probe163`. The launch itself is hidden
@@ -62,6 +62,7 @@ class Weapon:
     first: str | None = None       # the second of a pair: the weapon of the first
     interval: float = 0.0          # the pellets leave one at a time, this far apart
     turn: float = 0.0              # it follows the hero, turning this many degrees a second
+    trusted: float = math.inf      # its place was right in the live check up to this age only
 
     @property
     def lifetime(self) -> float:
@@ -101,14 +102,21 @@ CIRCLE = {
 # of six sessions and the clip check on three fights (handoff 196). Her fanned
 # HydraDartVolley is another weapon, was never logged, and is left out.
 DARTS = {"HydraDart": Weapon(150, 550, 1600, 2.9, (0,), DART, turn=90)}
+# The Dracons' dart (handoff 200): its own magenta sprite, BoneDraconDartWeapon,
+# and the same flight as the Hydra's. An elite fires three of them. The few that
+# flew for over 2 s were up to 537 units off, so those lose their row at 2 s.
+BONE_DART = "bone_dart"
+BURROWERS = {name: Weapon(85, 550, 1600, 2.9, (0,), BONE_DART, projectile="RangedBurrowerWeapon", turn=90,
+                          trusted=2.0)
+             for name in ("RangedBurrowerWeapon", "RangedBurrowerWeaponElite")}
 # Elysium's ballista bolt (handoff 199). It has no range or fuse to speak of and
 # ends at the first thing it meets; the longest logged flight took 7.75 s.
 BALLISTA = "ballista"
 TRAPS = {"ArcherTrapWeapon": Weapon(180, 500, 9999, 8, (0,), BALLISTA)}
 # The allow-list: only these give rows. All passed the live check: the bolts in
 # live096, the waves on 82 held-out launches of live097 and live098 (handoff 173),
-# the darts and the ballista as in their handoffs (196, 199).
-WEAPONS = {**BOLTS, **WAVES, **DARTS, **TRAPS}
+# the darts and the ballista as in their handoffs (196, 199, 200).
+WEAPONS = {**BOLTS, **WAVES, **DARTS, **BURROWERS, **TRAPS}
 # Boons that change a shot's speed, or its shooter's clock, as Frenzy does, by an
 # amount that was not checked live. The first two slow the shots themselves
 # (Powers.lua:753, TraitData.lua). The others set ElapsedTimeMultiplier on
@@ -486,6 +494,9 @@ class ShotView:
                 continue
             if now - shot.leaves >= shot.model.lifetime:
                 self._drop([shot], "range")
+                continue
+            if now - shot.leaves >= shot.model.trusted:
+                self._drop([shot], "unchecked age")
                 continue
             point = shot.at(now)
             if hits_wall is None:
