@@ -505,6 +505,10 @@ ISLAND_STALL_DECISIONS = 48
 # The same for a target whose ordinary searches are spent and that has no
 # route: pacing on cannot find one, only the wider search can (handoff 203).
 ISLAND_SPENT_STALL_DECISIONS = 12
+# Only while the target and the visit have used less than these many wider
+# slices, so one unreachable enemy cannot take the share of the next.
+SHORT_STALL_TARGET_SLICES = 64
+SHORT_STALL_VISIT_SLICES = 160
 # A dry strip can be narrower than the worst-case pulse reach (48 units at
 # normal speed), so that every heading is refused and the hero stands there
 # for good (live078 B_Combat02). Recorded pulses travel 18 units, 95% under 23.
@@ -520,9 +524,13 @@ HOP_SAMPLE = 5.0
 # The thickest obstacle a recorded dash cleared was 125 units along its line.
 MAX_HOP_OBSTACLE = 125.0
 MAX_BANK_APPROACH_DECISIONS = 24
-# Dodges in a row after which a crossing they interrupted is searched for anew
+# Dodges in a row after which what they interrupted is given up
 # (handoff 203; the longest useful pause in 172's recordings was 19 decisions).
 MAX_ROUTE_PAUSE_DECISIONS = 24
+# Interrupted crossings taken up again. The narrow-bank check refunds the
+# search budgets; these last for the whole room visit.
+MAX_TARGET_RESUMES = 192
+MAX_VISIT_RESUMES = 320
 # Lining up a dash can need a pose closer to the lava than the full tap guard
 # allows. After repeated misses, three observed short taps allow the narrow check.
 NARROW_BANK_ATTEMPTS = 6
@@ -598,7 +606,8 @@ class CombatApproach:
         self._route_key = None
         self._legs = ()
         self._paused = None  # (route key, legs) of a crossing a dodge interrupted
-        self._paused_decisions = 0
+        self._pauses = 0  # decisions in a row without an ordinary step
+        self._resumes = {}  # crossings taken up again this visit, by enemy
         self._retry = 0
         self._last_move = None
         self._last_short = False
@@ -620,6 +629,14 @@ class CombatApproach:
         approach._bank_recovery_wait = self._bank_recovery_wait
         approach._failed_escalations = {key: poses.copy() for key, poses in self._failed_escalations.items()}
         approach._escalation_spent.update(self._escalation_spent)
+        approach._resumes.update(self._resumes)
+        return approach
+
+    def refunded_attempt(self):
+        """Start anew with full search budgets, but without refunding resumes."""
+        approach = CombatApproach()
+        approach._island_visit = self._island_visit
+        approach._resumes.update(self._resumes)
         return approach
 
     def escalation_failed_at(self, position, enemy, zones):
@@ -652,7 +669,9 @@ class CombatApproach:
         """Decisions without progress towards an island target before a wider search."""
         key = enemy.get("id"), enemy.get("name")
         searching = self._legs or self._paused is not None or self._pending_plans.get(key) is not None
-        return (ISLAND_SPENT_STALL_DECISIONS if self.island_search_capped(key) and not searching
+        fair = (self._escalation_spent.get(key, 0) < SHORT_STALL_TARGET_SLICES
+                and sum(self._escalation_spent.values()) < SHORT_STALL_VISIT_SLICES)
+        return (ISLAND_SPENT_STALL_DECISIONS if fair and self.island_search_capped(key) and not searching
                 else ISLAND_STALL_DECISIONS)
 
     def _escalation_allowed(self, enemy_key) -> bool:
@@ -698,25 +717,30 @@ class CombatApproach:
         decisions under fire before the next search (handoff 203). A search
         kept goes on from the new pose and pays for each slice as before.
         """
+        self._pauses += 1
         escalation, slices = self._escalation, self._escalation_slices
-        searching = escalation is not None and self._island_pending and not self._legs
+        keep = self._pauses <= MAX_ROUTE_PAUSE_DECISIONS
+        searching = keep and escalation is not None and self._island_pending and not self._legs
         if searching:
             self._escalation = None  # or interrupt() discards its frontier
-        paused, decisions = self._paused, self._paused_decisions + 1
+        paused = self._paused
         if self._route_key is not None and any(leg.takeoff is not None for leg in self._legs):
-            paused, decisions = (self._route_key, self._legs), 0
+            paused = self._route_key, self._legs
         self.interrupt()
         if searching:
             self._escalation, self._escalation_slices, self._island_pending = escalation, slices, True
-        if decisions <= MAX_ROUTE_PAUSE_DECISIONS:
-            self._paused, self._paused_decisions = paused, decisions
+        if keep:
+            self._paused = paused
 
     def _charge_resume(self, enemy_key) -> bool:
         """Pay one search slice for taking a crossing up again, if any is left.
 
-        Nothing ever pays these back within the visit, so dodges cannot hold
-        a crossing for ever, wherever they happen.
+        Resumes also have a limit of their own that nothing pays back within
+        the visit, so dodges cannot hold a crossing for ever.
         """
+        resumes = self._resumes.get(enemy_key, 0)
+        if resumes >= MAX_TARGET_RESUMES or sum(self._resumes.values()) >= MAX_VISIT_RESUMES:
+            return False
         if not self.island_search_capped(enemy_key):
             self._island_hold_counts[enemy_key] = self._island_hold_counts.get(enemy_key, 0) + 1
             self._island_search_slices += 1
@@ -724,6 +748,7 @@ class CombatApproach:
             self._escalation_spent[enemy_key] = self._escalation_spent.get(enemy_key, 0) + 1
         else:
             return False
+        self._resumes[enemy_key] = resumes + 1
         return True
 
     @staticmethod
@@ -741,6 +766,7 @@ class CombatApproach:
 
     def abandon_stalled_route(self) -> None:
         """Discard the stalled leg and ordinary searches rooted at the failed pose."""
+        self._paused = None
         if self._island_pending and not self._legs:
             # Only a dry pulse sent while the search runs has stalled. That
             # says nothing about the route still being searched (review of 1247ef8).
@@ -760,6 +786,11 @@ class CombatApproach:
             self._bank_recovery_wait = 0
             self._failed_escalations.clear()
             self._escalation_spent.clear()
+            self._resumes.clear()
+            self._paused = None
+            if self._escalation is not None:
+                self._end_escalation()
+                self._island_pending = False
         grid = planner.load(visit[0])
         if grid is None or not grid.cells:
             self._view = None
@@ -792,6 +823,8 @@ class CombatApproach:
         route_context = visit, grid, mirror
         enemy_key = enemy.get("id"), enemy.get("name")
         failure_context = route_context, enemy_key, island
+        if self._paused is not None and self._paused[0][:2] != failure_context[:2]:
+            self._paused = None
         if self._failure_context != failure_context:
             self._end_escalation()
             if self._failure_context is None or self._failure_context[0] != route_context:
@@ -824,6 +857,9 @@ class CombatApproach:
         inside = tuple(sorted(zone for zone in planner.transform_zones(hazards, mirror)
                               if planner.zone_gap(zone, start, start) <= zone[2]))
         inside_zone = bool(inside)
+        self._pauses = self._pauses + 1 if inside_zone else 0
+        if self._pauses > MAX_ROUTE_PAUSE_DECISIONS:
+            self._paused = None
         if inside_zone and self._escalation is not None and self._island_pending:
             self._end_escalation()
             self._island_pending = False
@@ -850,7 +886,7 @@ class CombatApproach:
             old_key, legs = self._paused
             self._paused = None
             # After a long stretch without progress a new search is due instead.
-            if island and not replan and old_key[:2] == route_key[:2]:
+            if island and not replan:
                 legs = self._rejoin(grid, start, legs, zones, 2 * COMBAT_GUARD_STEP)
                 if legs and self._charge_resume(enemy_key):
                     self._route_key, self._legs = old_key, legs

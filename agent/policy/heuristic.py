@@ -2004,6 +2004,7 @@ class HeuristicPolicy:
         self._island_progress_visit = None
         self._island_recovery_visit = None
         self._island_idle_decisions = 0
+        self._island_idle_target, self._island_idle_from = None, 0
         self._island_stuck_decisions = 0  # like idle, but a new route alone does not clear it
         self._island_route_gain = 0.0
         self._island_hp = {}
@@ -2467,6 +2468,20 @@ class HeuristicPolicy:
         elif not self._combat_approach.escalation_holding:
             self._island_stuck_decisions += 1
 
+    def _island_stalled(self, enemy) -> bool:
+        """Whether progress has been missing for long enough to search wider for this enemy.
+
+        The ordinary wait spans changes of target. The short one of a target
+        with its searches spent counts only the decisions spent on it.
+        """
+        key = enemy.get("id"), enemy.get("name")
+        idle = self._island_idle_decisions
+        if key != self._island_idle_target:
+            self._island_idle_target, self._island_idle_from = key, idle
+        self._island_idle_from = min(self._island_idle_from, idle)
+        return (idle >= navigation.ISLAND_STALL_DECISIONS
+                or idle - self._island_idle_from >= self._combat_approach.stall_decisions(enemy))
+
     def _narrow_takeoff_check(self, enemy):
         """Use the narrow tap check for the rest of a takeoff the full one keeps missing."""
         if self._full_bank_guard is None:
@@ -2493,7 +2508,7 @@ class HeuristicPolicy:
         self._island_stuck_decisions = 0
         self._takeoff_narrowed = self._ledge_narrowed = False  # this one lasts until an enemy is hurt
         self.bank_pulse_guard = min(self._full_bank_guard, navigation.NARROW_BANK_GUARD)
-        self._combat_approach = CombatApproach()
+        self._combat_approach = self._combat_approach.refunded_attempt()
         self._island_recovery_visit = None
         self._island_idle_decisions = 0
         self._lava_unreachable.clear()
@@ -9325,7 +9340,7 @@ class HeuristicPolicy:
                 movement = self._step_around_adjacent_fuse(obs, position, target, targets, fuses, aim, wave_reach)
                 if movement:
                     return movement, IDLE, aim
-        replan = island and self._island_idle_decisions >= self._combat_approach.stall_decisions(target[3])
+        replan = island and self._island_stalled(target[3])
         if (self._stall_origin is None or replan) and position is not None and not lava and not self._beam_left:
             # Check the shot at the planned bank position, where the fuse
             # bearings can differ from those at the current hero position.

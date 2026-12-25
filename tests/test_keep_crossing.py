@@ -88,11 +88,10 @@ def test_dodges_cannot_hold_a_crossing_for_ever(bank):
         for decision in range(1000):
             approach.pause()
             step(approach, position)
-            if not approach._legs and approach.island_searches_spent(KEY):
+            if not approach._legs:
                 break
-        limit = navigation.MAX_ISLAND_SEARCH_SLICES + navigation.MAX_TARGET_ESCALATION_SLICES
-        assert decision <= limit
-        assert approach._escalation_spent[KEY] <= navigation.MAX_TARGET_ESCALATION_SLICES
+        assert decision == navigation.MAX_TARGET_RESUMES
+        assert approach._resumes == {KEY: navigation.MAX_TARGET_RESUMES}
 
 
 def test_a_dodge_does_not_end_a_wider_search(bank):
@@ -141,7 +140,7 @@ def test_it_is_not_taken_up_for_another_target_room_or_replan(bank, change):
 
 def test_it_is_forgotten_after_a_run_of_dodges(bank):
     approach = adopted(bank)
-    for _ in range(navigation.MAX_ROUTE_PAUSE_DECISIONS + 1):
+    for _ in range(navigation.MAX_ROUTE_PAUSE_DECISIONS):
         approach.pause()
         assert approach._paused is not None
     approach.pause()
@@ -159,6 +158,161 @@ def test_the_wait_is_short_only_with_searches_spent_and_no_route(bank):
     approach.interrupt()
     assert approach.stall_decisions(enemy) == navigation.ISLAND_SPENT_STALL_DECISIONS
     assert approach.stall_decisions(spread_shot(2, 425)) == navigation.ISLAND_STALL_DECISIONS
+
+
+def test_the_short_wait_ends_with_a_fair_share_spent(bank):
+    enemy, other = spread_shot(1, 425), (2, "SpreadShotUnit")
+    approach = navigation.CombatApproach()
+    spent(approach)
+    for used in ({KEY: navigation.SHORT_STALL_TARGET_SLICES}, {other: navigation.SHORT_STALL_VISIT_SLICES}):
+        approach._escalation_spent = {key: slices - 1 for key, slices in used.items()}
+        assert approach.stall_decisions(enemy) == navigation.ISLAND_SPENT_STALL_DECISIONS
+        approach._escalation_spent = used
+        assert approach.stall_decisions(enemy) == navigation.ISLAND_STALL_DECISIONS
+
+
+@pytest.mark.parametrize("renew", ["fresh_attempt", "refunded_attempt"])
+def test_a_new_attempt_refunds_no_resume(bank, renew):
+    approach = adopted(bank)
+    approach._resumes[KEY] = navigation.MAX_TARGET_RESUMES
+    approach = getattr(approach, renew)()
+    step(approach)
+    assert CROSSING in approach._legs
+    approach.pause()
+    step(approach)
+    assert not approach._legs or len(bank.searches) == 3  # dropped, at most searched for anew
+    assert approach._resumes[KEY] == navigation.MAX_TARGET_RESUMES
+
+
+def test_the_visit_has_a_resume_limit_too(bank):
+    approach = adopted(bank)
+    approach._resumes = {(2, "X"): navigation.MAX_VISIT_RESUMES}
+    assert not approach._charge_resume(KEY)
+    approach.terrain_view({"room": {"name": "B_Other", "depth": 3}})
+    assert approach._charge_resume(KEY)
+
+
+def test_an_abandoned_route_is_not_taken_up_again(bank):
+    approach = adopted(bank)
+    approach.pause()
+    approach.abandon_stalled_route()
+    assert not approach.following(spread_shot(1, 425))
+    step(approach)
+    assert not approach._legs and not approach._resumes  # its ordinary search failed here
+
+
+def test_a_new_room_ends_what_a_dodge_kept(bank):
+    other = {"room": {"name": "B_Other", "depth": 3}}
+    approach = adopted(bank)
+    approach.pause()
+    approach.terrain_view(other)
+    assert not approach.following(spread_shot(1, 425))
+    bank.slices = 10
+    approach = navigation.CombatApproach()
+    step(approach)
+    spent(approach)
+    step(approach, replan=True)
+    approach.pause()
+    assert approach.following(spread_shot(1, 425))
+    approach.terrain_view(other)
+    assert not approach.following(spread_shot(1, 425)) and not approach._island_pending
+
+
+@pytest.fixture
+def danger(monkeypatch):
+    monkeypatch.setattr(planner, "combat_zones", lambda obs: ([(*START, 60)], [(*START, 50)]))
+
+
+def test_inside_a_danger_zone_it_waits_but_not_for_ever(bank, danger):
+    approach = navigation.CombatApproach()
+    approach._paused = ((approach.terrain_view(island_observation(-300, [], cast_ammo=0))[0], bank, None), KEY), [CROSSING]
+    step(approach)
+    assert approach._paused is not None and not approach._legs and not approach._resumes
+    for _ in range(navigation.MAX_ROUTE_PAUSE_DECISIONS):
+        step(approach)
+    assert approach._paused is None
+
+
+def test_another_target_ends_it_inside_a_danger_zone_too(bank, danger):
+    approach = navigation.CombatApproach()
+    approach._paused = ((approach.terrain_view(island_observation(-300, [], cast_ammo=0))[0], bank, None), KEY), [CROSSING]
+    step(approach, enemy=spread_shot(2, 425))
+    assert approach._paused is None
+
+
+def test_a_wider_search_ends_when_its_target_is_gone(bank):
+    bank.slices = 100
+    approach = navigation.CombatApproach()
+    spent(approach)
+    step(approach, replan=True)
+    for _ in range(navigation.MAX_ROUTE_PAUSE_DECISIONS):
+        approach.pause()
+    assert approach.following(spread_shot(1, 425))
+    approach.pause()
+    assert not approach.following(spread_shot(1, 425))
+    assert not approach._island_pending and approach._escalation is None
+
+
+def test_it_is_rejoined_only_from_a_clear_waypoint(bank):
+    near, far = planner.Leg((-250, 12.5)), planner.Leg((-150, 12.5))
+    legs = near, far, CROSSING
+    clear = {(-150, 12.5), (-250, 12.5)}
+    bank.terrain_step_clear = lambda a, b, **_: b in clear
+    assert navigation.CombatApproach._rejoin(bank, START, legs, (), 100) == legs[1:]
+    clear.discard((-150, 12.5))
+    assert navigation.CombatApproach._rejoin(bank, START, legs, (), 100) == legs
+    clear.clear()
+    assert navigation.CombatApproach._rejoin(bank, START, legs, (), 100) == ()
+    # At the takeoff itself no walk is needed.
+    assert navigation.CombatApproach._rejoin(bank, (-20, 12.5), legs, (), 100) == legs[2:]
+
+
+def test_the_short_wait_counts_decisions_on_one_target():
+    policy = HeuristicPolicy()
+    first, second = spread_shot(1, 425), spread_shot(2, 425)
+    for enemy in (first, second):
+        policy._combat_approach._island_hold_counts[enemy["id"], enemy["name"]] = navigation.MAX_ISLAND_SEARCH_SLICES
+    wait = navigation.ISLAND_SPENT_STALL_DECISIONS
+    policy._island_idle_decisions = 5
+    assert not policy._island_stalled(first)
+    policy._island_idle_decisions = 5 + wait
+    assert policy._island_stalled(first)
+    assert not policy._island_stalled(second)
+    policy._island_idle_decisions += wait - 1
+    assert not policy._island_stalled(second)
+    policy._island_idle_decisions += 1
+    assert policy._island_stalled(second)
+    policy._island_idle_decisions = wait - 1  # progress in between started the count again
+    assert not policy._island_stalled(second)
+    policy._island_idle_decisions = navigation.ISLAND_STALL_DECISIONS
+    assert policy._island_stalled(first)  # the ordinary wait spans targets
+
+
+def test_the_policy_searches_wider_after_the_short_wait(bank):
+    """Through act: the first wider search of a target with its searches spent."""
+    bank.route = None
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.configure_bank_pulses(48)
+    obs = {**island_observation(-300, [dict(spread_shot(1, 425), hpFrac=1.0)], cast_ammo=0), "elapsed_frames": 6}
+    policy.act(obs)
+    spent(policy._combat_approach)
+    policy._combat_approach._island_failures.clear()
+    for decision in range(100):
+        policy.act(obs)
+        if policy._combat_approach.escalation_started:
+            break
+    assert decision <= navigation.ISLAND_SPENT_STALL_DECISIONS
+
+
+def test_the_narrow_bank_check_refunds_no_resume(bank):
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.configure_bank_pulses(48)
+    policy._lava_view = None
+    policy._combat_approach._resumes = {KEY: 7}
+    policy._island_stuck_decisions = navigation.NARROW_BANK_IDLE_DECISIONS
+    before = policy._combat_approach
+    policy._narrow_stuck_bank(island_observation(-300, [spread_shot(1, 425)], cast_ammo=0), START)
+    assert policy._combat_approach is not before and policy._combat_approach._resumes == {KEY: 7}
 
 
 def test_the_policy_pauses_for_a_reflex(monkeypatch):
