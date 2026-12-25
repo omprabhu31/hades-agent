@@ -35,7 +35,8 @@ def menu_target(rows, screen, slot):
     def find(label, left, right):
         return next(((x, y) for text, x, y in labels if text == label and left < x < right), None)
 
-    pause = find("PAUSED", 0.35, 0.65)
+    # Vision can split the title: live106 read "P" and "AUSED".
+    pause = find("PAUSED", 0.35, 0.65) or find("AUSED", 0.35, 0.65)
     paused = pause and find("CONTINUE", 0.35, 0.65)
     dialog = any(text.startswith("GIVEUP") and text.endswith("RETURNTOMAINMENU")
                  and 0.35 < x < 0.65 for text, x, _ in labels)

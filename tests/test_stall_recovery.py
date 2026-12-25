@@ -130,10 +130,13 @@ class MenuGame:
 
 
 @pytest.mark.parametrize("case", ["success", "no_pause", "no_confirm", "no_ok", "no_title", "no_house", "stop",
-                                  "profile1_written", "profile1_active", "bad_scan", "stuck_confirm", "slot_click_lost"])
+                                  "profile1_written", "profile1_active", "bad_scan", "stuck_confirm", "slot_click_lost",
+                                  "split_title"])
 def test_menu_recovery(rig, monkeypatch, saves, case):
     rows = {"stuck_confirm": {"confirm": MENUS[1][:1]},
             "no_ok": {"confirm": MENUS[1][:1]},
+            # Vision's reading of live106's pause menu: the title in two pieces.
+            "split_title": {"pause": [("P", .427, .314), ("AUSED", .514, .317), *MENUS[0][1:]]},
             "no_house": {"slot": [row for row in SLOTS if "HOUSE" not in row[0]]}}.get(case)
     game = MenuGame(unreadable={"no_pause": "pause", "no_confirm": "confirm", "no_title": "title"}.get(case),
                     rows=rows)
@@ -176,6 +179,7 @@ def test_menu_recovery(rig, monkeypatch, saves, case):
     expected, clicks, escapes, screen = {
         "success": (None, 4, ["run"], "house"),
         "bad_scan": (None, 4, ["run"], "house"),
+        "split_title": (None, 4, ["run"], "house"),
         "no_pause": ("Give Up was not visible in the pause menu; could not reach a quit-ready screen",
                      0, ["run"], "pause"),
         # An unreadable screen gets no Escape: it could be a loading save.
