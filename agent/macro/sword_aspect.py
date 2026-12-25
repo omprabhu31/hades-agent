@@ -28,6 +28,10 @@ def _menu(obs: dict) -> dict:
 
 
 def _upgrade(menu: dict) -> dict:
+    # The first rank also equips this aspect (WeaponUpgradeScripts.lua:514-526),
+    # so it is bought only while no other one is in use.
+    if menu.get("rank") == 0 and menu.get("equipped") != 1:
+        return {}
     button = menu.get("upgrade") or {}
     if (menu.get("rank", MAX_RANK) < MAX_RANK and menu.get("blood", 0) >= 1
             and button.get("cost") == 1 and all(button.get(key) is not None for key in ("id", "x", "y"))):
@@ -54,7 +58,8 @@ def buy_sword_ranks(macro, bridge) -> dict:
         safe()
         macro.interact()
 
-    obs = wait_menu(macro, bridge, COURTYARD, ASPECT_SCREEN, _menu, 5.0)
+    # The very first opening plays a scene of about 3.6 s before the rows are drawn.
+    obs = wait_menu(macro, bridge, COURTYARD, ASPECT_SCREEN, _menu, 8.0)
     menu = _menu(obs)
     status = "menu_unavailable"
     if menu:

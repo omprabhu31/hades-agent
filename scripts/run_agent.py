@@ -125,6 +125,7 @@ DIALOG_TOP_CHOICE = (960, 813)  # 1920x1080 UI: the first option of a three-choi
 # handler) take Cancel the same way. Close an accidentally opened regional
 # keepsake rack the same way (AwardMenuScripts.lua).
 CLOSE_SCREENS = frozenset({"Store", "SellTraitMenu", "Market", "AwardMenu"})
+SWORD_RECOVERY_S = 90.0  # how long to try for the sword in the courtyard before the run stops
 CLOSE_SETTLE_FRAMES = 10  # 0.5 s: a frame this soon after an Esc may predate it (review: a second Esc pauses)
 MAX_CLOSE_RETRIES = 10    # Esc sent to a shop that never closed, before the run stops
 MAX_SHOP_REOPENINGS = 5   # reopenings allowed in one room visit; the next one ends the run
@@ -592,6 +593,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
     known_keepsakes = None  # from the last rack survey; gifting waits for one (task 013)
     sword_rank = None  # Learned only from the drawn aspect screen.
     weapon_key_reserve = remaining_weapon_keys({})  # Assume no unlocks until the courtyard is seen.
+    sword_missing_since = None  # when the courtyard was first seen without the sword in hand
     hud_wait = HudWait()  # steps to bring a hidden House HUD back
     deadline = time.monotonic() + a.max_minutes * 60
     episode = 0
@@ -657,11 +659,13 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     (first_door_refusal is None or time.monotonic() - first_door_refusal >= DOOR_REFUSAL_STOP_S))
 
         def pause_for_override(error, **context):
-            nonlocal deadline, stall_since, first_door_refusal
+            nonlocal deadline, stall_since, first_door_refusal, sword_missing_since
             seconds = pause.wait(error, **context)
             deadline += seconds
             stall_since += seconds
             macro.pause_shop_budget(seconds)
+            if sword_missing_since is not None:
+                sword_missing_since += seconds
             if first_door_refusal is not None:
                 # A pause is not time spent on the door (Antigravity review of 74a7bae).
                 first_door_refusal += seconds
@@ -887,16 +891,21 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             continue
                         if house.get("map") == COURTYARD:
                             if not sword_ready(o):
-                                if not visits.pending("restore_sword"):
-                                    print("House: sword not confirmed after recovery attempts; stopping before escape", flush=True)
+                                # Bounded by time, not tries: a talk or a blocked walk
+                                # uses up a try without any press (review of 211).
+                                if sword_missing_since is None:
+                                    sword_missing_since = time.monotonic()
+                                if time.monotonic() - sword_missing_since > SWORD_RECOVERY_S:
+                                    print("House: sword not confirmed; stopping before the escape", flush=True)
                                     _house_log(rec, runs_started, visit=visits.visit,
                                                weapons={"status": "escape_blocked", "weapon_seen": hero.get("weapon")})
                                     break
-                                visits.record("restore_sword", False)
                                 result = restore_sword(macro, bridge)
                                 print("sword recovery", result, flush=True)
                                 _house_log(rec, runs_started, visit=visits.visit, weapons=result)
+                                time.sleep(1.0)
                                 continue
+                            sword_missing_since = None
                             if visits.pending("sword_aspect") and aspect_pedestal(o, sword_rank):
                                 do_aspect()
                                 continue

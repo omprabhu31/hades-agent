@@ -83,3 +83,10 @@ def test_screen_change_on_hover_prevents_click():
     game.swap_screen = True
     assert sword_aspect.buy_sword_ranks(game, game)["status"] == "purchase_target_changed"
     assert game.actions == ["aim"]
+
+
+def test_the_first_rank_is_not_bought_while_another_aspect_is_equipped():
+    game = AspectScreen(rank=0, blood=3, equipped=2)
+    result = sword_aspect.buy_sword_ranks(game, game)
+    assert result["status"] == "surveyed" and result["purchases"] == []
+    assert "buy" not in game.actions

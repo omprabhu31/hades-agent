@@ -1,6 +1,8 @@
 """Unlock one visible courtyard pedestal and confirm the sword before leaving."""
 from __future__ import annotations
 
+import time
+
 from .driver import MacroError
 from .house import _only_screen, _wait
 from .mirror import _safety, _wait_for
@@ -68,6 +70,12 @@ def approach_prompt(macro, bridge, map_name: str, target: dict, prompt, *, timeo
         try:
             macro.walk_to(target["x"], target["y"], radius=90, timeout=timeout,
                           until=prompt, abort=lambda frame: not in_world(frame, map_name))
+            obs = bridge.policy_obs() or {}
+            if in_world(obs, map_name) and not prompt(obs):
+                # Something stands in the straight line. Failing to get back to
+                # the sword ends the session, so go round it.
+                macro.walk_with_detours(target["x"], target["y"], radius=90,
+                                        deadline=time.monotonic() + timeout)
         except MacroError:
             return None
         obs = _wait_for(bridge, lambda frame: not in_world(frame, map_name) or prompt(frame),

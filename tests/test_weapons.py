@@ -147,3 +147,24 @@ def test_polling_propagates_stop_and_frozen_stream(check):
     with pytest.raises(error):
         weapons.unlock_weapon(game, game)
     assert game.events == [("walk", 2), ("use", "BowWeapon")]
+
+
+def test_a_blocked_straight_line_to_the_sword_is_walked_round():
+    game = Courtyard(courtyard(weapon="BowWeapon"))
+    straight = game.walk_to
+    game.walk_to = lambda *args, **kwargs: False
+
+    def round_it(x, y, *, radius, deadline):
+        straight(x, y, until=lambda frame: True)
+        game.events.append("detour")
+    game.walk_with_detours = round_it
+    assert weapons.restore_sword(game, game)["status"] == "sword_restored"
+    assert "detour" in game.events
+
+
+def test_an_unreachable_sword_is_reported_and_never_pressed():
+    game = Courtyard(courtyard(weapon="BowWeapon"))
+    game.walk_to = lambda *args, **kwargs: False
+    game.walk_with_detours = lambda *args, **kwargs: False
+    assert weapons.restore_sword(game, game)["status"] == "sword_prompt_unavailable"
+    assert not [event for event in game.events if event[0] == "use"]

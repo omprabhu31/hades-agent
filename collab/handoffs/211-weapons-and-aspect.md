@@ -1,5 +1,5 @@
 # 211: unlock the weapons, buy the Zagreus aspect of the sword
-Status: IN PROGRESS
+Status: DONE (merged; not yet live)
 Owner: Codex (implementation); Claude (lead)
 
 ## Goal
@@ -33,8 +33,8 @@ If one step proves unsafe without a live look, leave it out and say what has to 
 
 ### Changes
 
-- The courtyard buys at most one weapon per visit, in bow, shield, spear, fists and rail order. Each press requires the sole drawn pedestal prompt, the expected price and a visible Key balance. An unlock is confirmed by the exact Key decrement, the unlocked pedestal and that weapon in hand. The macro then restores the sword. If the automatic restore fails, the runner reserves up to two separate recovery attempts and stops in the courtyard if a fresh frame still cannot confirm the sword. A non-sword escape would consume a run with a weapon the policy does not play.
-- The courtyard opens the sword aspect menu from its drawn Titan Blood icon. Only the Zagreus upgrade arrow can be clicked. The macro confirms each rank with the displayed rank, Blood balance and unchanged equipped icon. A hover preview contributes only its displayed owned rank. The base aspect starts unlocked, so the native upgrade handler does not select it when a different aspect is equipped (WeaponUpgradeScripts.lua:514-524 and WeaponUpgradeData.lua:10-17).
+- The courtyard buys at most one weapon per visit, in bow, shield, spear, fists and rail order. Each press requires the sole drawn pedestal prompt, the expected price and a visible Key balance. An unlock is confirmed by the exact Key decrement, the unlocked pedestal and that weapon in hand. The macro then restores the sword. If the automatic restore fails, the runner keeps trying for 90 s, round obstacles as well, and stops in the courtyard if a fresh frame still cannot confirm the sword. A non-sword escape would consume a run with a weapon the policy does not play.
+- The courtyard opens the sword aspect menu from its drawn Titan Blood icon. Only the Zagreus upgrade arrow can be clicked. The macro confirms each rank with the displayed rank, Blood balance and unchanged equipped icon. A hover preview contributes only its displayed owned rank. Buying the first rank also equips the Zagreus aspect (WeaponUpgradeScripts.lua:514-526), so it is left alone while another aspect is equipped.
 - The Broker checks the rendered limited offer once per Hall visit once the sword rank has been surveyed. It buys only one Titan Blood for 15 Keys, preserving the full price of any still-locked or unobserved weapon pedestal. It also skips the trade when shown Blood already covers the remaining ranks. Confirmation requires the offer to leave the page, 15 fewer Keys and one more Blood. The reverse trade is documented as spending Blood to receive Gems.
 - All new HUD counts are gated on the live resource anchors. The bridge observes rendered prices, menu controls and graphics, and leaves hidden eligibility flags, unopened Market inventory and hidden aspect levels out of observations. Observer state lives in the existing SaveIgnores-listed AgentBridge table or in local Lua state.
 
@@ -51,3 +51,12 @@ If one step proves unsafe without a live look, leave it out and say what has to 
 - When the eligible Hall page shows the limited offer, check `broker.status=purchased`, the offer of one Titan Blood for 15 Keys, the reserve and the two counter changes. A page without that offer should record `offer_absent` and close. A refused or interrupted press should never cause a second purchase attempt that visit.
 
 The live checks remain open. In particular, confirm the sole-use prompt at each pedestal and on the Broker's customer side, the post-unlock timing around Skelly, and the HUD counter refresh after buying the first Blood from a zero balance. When the pre-trade Blood counter is absent, confirmation requires the post-trade counter to show exactly one Blood.
+
+### Reviews and the lead's fixes
+Antigravity and a Claude session reviewed `7a2320f2`; both asked for changes. Neither found a way out without the sword or a wrong purchase. Taken, tested, not re-reviewed:
+- Getting back to the sword: a blocked straight line is walked round, and the limit is 90 s instead of two tries, since a talk or a blocked walk used up a try without a press.
+- The first rank equips the Zagreus aspect (the report had said it doesn't). It isn't bought while another aspect is in use.
+- 8 s instead of 5 for the aspect screen, whose first opening has a scene of about 3.6 s.
+- `tests/test_courtyard_loop.py` runs the real loop: nothing to buy leaves the route as it was, one unlock a visit, no escape without the sword (also after the clip is cut), and the stop after 90 s.
+
+Also to be seen live: the way from the Broker to the bedroom door (the Hall's waypoints were taken from the other side), and the line from the new pedestals back to the sword. Left: closing the aspect screen has no limit of its own (the 240 s watchdog has), and the mod tests lack some label shapes.
