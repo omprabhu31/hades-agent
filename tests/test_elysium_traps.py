@@ -293,6 +293,7 @@ def test_spear_reach_is_wide_only_while_the_strike_is_due(policy):
         assert policy._phalanx_contains(_spear(fired=0.05), point)
         assert not policy._phalanx_contains(_spear(fired=0.5), point)  # spent: the fight may go on
     assert not policy._phalanx_contains(_spear(ago=0.1), (5950.0, 8000.0))  # behind the statue
+    assert not policy._phalanx_contains(_spear(ago=0.1), (6200.0, 8090.0))  # hits lie within 72
     assert policy._phalanx_contains(_spear(ago=0.1, angle=None), (6000.0, 8240.0))  # no facing: any side
 
 
