@@ -18,13 +18,23 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Permanent upgrades: Mirror of Night, Nectar gifts, keepsakes | Done |
 | Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
-| Clear Tartarus, beat Megaera | Done (latest session: 1 of 1) |
-| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2) |
-| Clear Asphodel, Elysium and the Styx | Asphodel cleared thirteen times, three of them in live101; deepest: Elysium's boss, Theseus and Asterius, depth 36 |
+| Clear Tartarus, beat Megaera | Done (latest session: 2 of 2) |
+| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107: 1 of 1 each) |
+| Clear Asphodel, Elysium and the Styx | Asphodel cleared fourteen times, three of them in live101; deepest: Elysium's boss, Theseus and Asterius, depth 36 (live086, live101, live107) |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
 | Beat Hades at Heat 0 | Not yet |
 
-### Latest session: 25 December 2026 (live106)
+### Latest session: 25 December 2026 (live107)
+
+One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 100 minutes, the first with the changes 196 to 199.
+
+| Rooms played | Cleared | Deaths | Fury fights won | Hydra fights won | Deepest |
+|---:|---:|---:|---|---|---:|
+| 78 | 74 | 4 | 4 of 4 | 1 of 3 | 36 (Elysium's boss) |
+
+It equals the deepest attempt so far: the agent beat the Hydra, crossed Elysium and died to Theseus and Asterius. The Hydra's darts, given to the agent since 196, hit 2 times in 92 (16 of 35 in live105); the two lost Hydra fights were lost to falling rocks, bites and roars. The fourth death was in Asphodel: the agent paced for more than two minutes on its own island while one Wave-Maker across the lava kept hitting it, because every dodge made it forget its way across. A fix is in review (203).
+
+### 25 December 2026 (live106)
 
 A short batch that ended itself after 20 minutes: 14 rooms played, 14 cleared, no deaths, Megaera beaten (1 of 1), deepest 19 (Asphodel). Thanatos keeps a room's exits shut until he is spoken to, and the agent stood just off the mapped floor, from where it found no way to him. It then failed to read the pause menu when it tried to give up. Both are fixed (198), not yet played live.
 
