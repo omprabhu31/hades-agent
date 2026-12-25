@@ -344,6 +344,13 @@ _SHOT_LOOKAHEAD = 0.5
 # half width across the shot comes on top (_hero_half_width).
 _SHOT_MARGIN = 24.0 + 4.0 + 12.5
 _SHOT_ROUNDING = 12.5
+# The ballista's bolt (handoff 199): slower, 32 to each side, and 192 long behind
+# its tip, all of which hits. In 13 logged hits he was up to 62 beside it and 216
+# behind the tip; passes 78 and more beside it missed him.
+_BALLISTA_ROW = "ballista"
+_BALLISTA_SPEED = 500.0
+_BALLISTA_MARGIN = 32.0 + 4.0 + _SHOT_ROUNDING
+_BALLISTA_PASSED = 192.0 + 48.0
 _SHOT_TURN = math.tan(math.radians(5.0))  # direction to the nearest 10 degrees
 # A bolt whose centre is this far past the hero's has gone by: the rounding on
 # both axes (18) and the median error along the path in live096 (up to 10).
@@ -1406,7 +1413,7 @@ class _RoarZone(_RangedZone):
 
 def _shot_zone(shot, seconds) -> _FlyingBolt | None:
     """The lane a row of `obs.shots` covers over the next `seconds`."""
-    if not isinstance(shot, dict) or shot.get("kind") != _SHOT_KIND:
+    if not isinstance(shot, dict) or shot.get("kind") not in (_SHOT_KIND, _BALLISTA_ROW):
         return None
     values = [shot.get(key) for key in ("x", "y", "direction")]
     if not all(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
@@ -1415,9 +1422,12 @@ def _shot_zone(shot, seconds) -> _FlyingBolt | None:
     x, y, direction = values
     angle = math.radians(direction)
     normal = math.sin(angle), math.cos(angle)
-    margin = _SHOT_MARGIN + _hero_half_width(normal)
+    half, speed, passed = _SHOT_MARGIN, _SHOT_SPEED, _SHOT_PASSED
+    if shot["kind"] == _BALLISTA_ROW:
+        half, speed, passed = _BALLISTA_MARGIN, _BALLISTA_SPEED, _BALLISTA_PASSED
+    margin = half + _hero_half_width(normal)
     return _FlyingBolt((x, y), margin, (normal,), spread=_SHOT_TURN,
-                       forward_reach=_SHOT_SPEED * seconds, near=margin - _SHOT_PASSED)
+                       forward_reach=speed * seconds, near=margin - passed)
 
 
 def _exit_clearance(zone, start, end):
