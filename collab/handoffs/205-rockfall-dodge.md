@@ -37,3 +37,5 @@ Codex and Antigravity, of `57f37f5e`: both merge after fixes. Done since, by the
 After these: suite 3,632 passed, 10 skipped, 1 xfailed; pyflakes clean. The replay's figures are unchanged. Model: 4.7 to 0 hits a minute at 0.12 s (swings 84.0 to 84.1), 2.8 to 0 at 0.25 s (48.0 to 46.8).
 
 **Not solved:** in a frenzy (a rock every 0.033 s, so up to 13 rings shown at once) he often finds no clear step in a narrow place and stands still inside a ring: 53 of 97 crowded snapshots in Codex's probe.
+
+**Open, to settle before merging:** in Codex's model with a lava strip beside the head, he goes into lava more often with the rings (272 entries against 128 in 19 runs at 0.12 s; with the live runner's lava set-up added 1,093 against 466, and swings 60 to 25; at 0.25 s 662 against 663). The model walks him further in one decision than the policy allows for, so the counts themselves mean little, and few entries are dashes out of a ring (8 of 272). But a dash out of a ring can put him on the far side of lava from the head, where he attacks less. Next: a rule that prefers a way out on the head's side, or a model with measured steps to show it is not needed.
