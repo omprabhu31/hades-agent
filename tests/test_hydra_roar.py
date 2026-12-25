@@ -227,6 +227,8 @@ def test_a_volley_already_under_way_is_known_by_its_rhythm(ages):
 @pytest.mark.parametrize("ages, name, health", [
     (((0.05, 2), (0.0, 2), (0.09, 2)), "HydraHeadImmortal", 0.9),  # another head
     (((0.05, 2), (0.15, 2), (0.25, 2)), WAVES["name"], 0.9),  # one cue
+    (((0.05, 2), (0.45, 8), (0.05, 2)), WAVES["name"], 0.9),  # 0.5 s apart
+    (((0.05, 2), (0.38, 7), (0.05, 2)), WAVES["name"], 0.5),  # 0.45 s: past the longest gap of a volley
     # The last stage's slams: 0, 0.58, 0.65, 1.23, 1.30 s.
     (((0.02, 2), (0.42, 8), (0.52, 2), (0.04, 2), (0.07, 2), (0.47, 8), (0.57, 2), (0.09, 2), (0.12, 2)),
      WAVES["name"], 0.2)])
@@ -269,3 +271,28 @@ def test_the_roar_is_due_only_once_a_dash_would_meet_its_waves():
         poses(policy, (0, 0), (age,))
         due[age] = len(policy._hydra_due_roars([(104, 0, -104, WAVES | {"y": -104, "angle": 270})]))
     assert due == {0.65: 0, 0.75: 0, 0.85: 0, 0.95: 1, 1.05: 1}
+
+
+@pytest.mark.parametrize("change", ["none", "released", "no pose now", "side head", "far"])
+def test_a_due_roar_ends_with_its_pose_and_only_counts_near_the_main_head(change):
+    policy = HeuristicPolicy()
+    poses(policy, (0, 0), CHARGE)
+    head, row = policy._hydra_heads[1], WAVES | {"y": -104, "angle": 270}
+    if change == "released":
+        head.release = head.posed
+    elif change == "no pose now":
+        head.posed -= 0.1
+    elif change == "side head":
+        row["name"] = "HydraHeadWavemaker"
+    distance = 400 if change == "far" else 104
+    assert len(policy._hydra_due_roars([(distance, 0, -distance, row)])) == (change == "none")
+
+
+def test_a_pose_held_past_its_end_is_no_longer_due():
+    policy = HeuristicPolicy()
+    row = (104, 0, -104, WAVES | {"y": -104, "angle": 270})
+    due = {}
+    for age in (*CHARGE, 1.15, 1.25, 1.35, 1.75):
+        poses(policy, (0, 0), (age,))
+        due[age] = bool(policy._hydra_due_roars([row]))
+    assert due[1.15] and due[1.25] and not due[1.35] and not due[1.75]

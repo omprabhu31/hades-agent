@@ -151,6 +151,8 @@ MAX_FAR_PRESSES = 2  # far presses per region exit and visit
 REGION_EXIT_APPROACH = 395  # live032 reached the stairs' prompt at 394 units
 DOOR_LAST_RESORT = 450  # final region-exit press reach after the close approaches
 GEOMETRY_LEG_MIN_S = 2.0  # _walk_geometry: a leg with less budget than this cannot mark the target failed (as walk_planned)
+OFF_FLOOR_S = 3.0  # Longest step back onto the floor before a talk or door walk replans.
+OFF_FLOOR_DOOR_DISTANCE = 300.0  # Nearer a door the older approaches try from where he is.
 PICKUP_CLEARANCE_ATTEMPTS = 24  # Local exit and bend candidates per ring side.
 PICKUP_CLEARANCE_SHORT_LEG = 1.5 * planner.CELL
 PICKUP_CLEARANCE_CENTRE_RADIUS = 9.0  # Minimum bend tolerance for discrete updates.
@@ -2090,9 +2092,20 @@ class Macro:
                              allow_dash=not narrow and allows_geometry_gap_dash(room.get("biome")),
                              approach=True, door=door, tight=bool(grid.lava_ids), lava_crossing=not narrow,
                              goal_ok=goal_ok, narrow=narrow, walk_ok=walk_ok, **plan_options)
-            off_floor = recover_off_floor and legs is None and planner.cell_at(*start) in grid.cells
+            off_floor = (recover_off_floor and legs is None and planner.cell_at(*start) in grid.cells
+                         and not (door and math.dist(start, target) <= OFF_FLOOR_DOOR_DISTANCE))
             if legs is planner.UNSNAPPED_START or off_floor:
-                if first_plan and self._leave_pickup_clearance(grid, mirror, start, zones, deadline, valid):
+                if not first_plan:
+                    break
+                if off_floor:
+                    back = self._leave_pickup_clearance(
+                        grid, mirror, start, zones, min(deadline, time.monotonic() + OFF_FLOOR_S),
+                        lambda current: valid(current) and not (until is not None and until(current)))
+                    if not back and until is not None and until(self.obs()):
+                        return True
+                else:
+                    back = self._leave_pickup_clearance(grid, mirror, start, zones, deadline, valid)
+                if back:
                     corrections = 2  # The onward route gets its own corner correction.
                     continue
                 break

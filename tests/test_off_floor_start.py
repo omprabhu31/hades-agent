@@ -59,6 +59,32 @@ def test_the_step_back_happens_once_and_only_off_the_floor(monkeypatch):
     assert tuple(movement["pos"]) == on_floor and len(starts) == 3
 
 
+def test_the_step_back_ends_when_the_caller_has_what_it_wants(monkeypatch):
+    macro, movement, grid, starts = _off_floor_world(monkeypatch, blocked=False)
+    x = movement["pos"][0]
+    assert macro._walk_geometry(100, 60, 20, driver.time.monotonic() + 8, recover_off_floor=True,
+                                until=lambda obs: obs["hero"]["x"] > x + 5)
+    assert movement["pos"][0] < x + 60 and len(starts) == 1
+
+
+def test_a_route_that_exists_is_walked_without_a_step_back(monkeypatch):
+    macro, _, grid, _ = _off_floor_world(monkeypatch)
+    monkeypatch.setattr(grid, "plan", lambda *_, **__: [planner.Leg((-112.5, 62.5))])
+    monkeypatch.setattr(macro, "_leave_pickup_clearance", lambda *_: pytest.fail("stepped back"))
+    macro._walk_geometry(100, 60, 20, driver.time.monotonic() + 3, recover_off_floor=True)
+
+
+@pytest.mark.parametrize(("x", "expected"), [(80, False), (400, True)])
+def test_near_a_door_he_stays_and_leaves_it_to_the_older_approaches(monkeypatch, x, expected):
+    macro, movement, _, _ = _off_floor_world(monkeypatch)
+    asked = []
+    monkeypatch.setattr(macro, "_leave_pickup_clearance", lambda *args: asked.append(args[4]) or False)
+    now = driver.time.monotonic()
+    assert not macro._walk_geometry(x, 60, 20, now + 60, door=True, recover_off_floor=True)
+    assert bool(asked) is expected
+    assert all(deadline <= now + driver.OFF_FLOOR_S + 1 for deadline in asked)
+
+
 def test_talks_ask_for_the_step_back(monkeypatch):
     macro = driver.Macro.__new__(driver.Macro)
     npc = {"id": 1000001, "x": 500.0, "y": 0.0, "usePrompt": False}

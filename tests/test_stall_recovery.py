@@ -272,3 +272,15 @@ def test_live_training_passes_its_slot_to_stall_recovery(monkeypatch, tmp_path):
                            revive_penalty=0.0, last_revive_penalty=0.0)
     assert live.run_live(args, extra_meta={}) == 0
     assert argv[argv.index("--save-slot") + 1] == "3"
+
+
+@pytest.mark.parametrize(("rows", "screen"), [
+    ([("P", .43, .31), ("AUSED", .5, .31), ("GIVE UP", .5, .595)], "pause"),  # no Continue
+    ([("P", .13, .31), ("AUSED", .2, .31), ("CONTINUE", .5, .38), ("GIVE UP", .5, .595)], "pause"),  # not where the title is
+    ([("CAUSED", .5, .31), ("CONTINUE", .5, .38), ("GIVE UP", .5, .595)], "pause"),
+    ([("P", .43, .31), ("AUSED", .5, .31), ("CONTINUE", .5, .38), ("GIVE UP", .5, .595), *MENUS[1]], "pause"),  # the dialog is open
+    ([("AUSED", .5, .31), ("CONTINUE", .5, .38), ("GIVE UP", .5, .595)], "pause"),  # no P
+    ([("P", .43, .5), ("AUSED", .5, .31), ("CONTINUE", .5, .38), ("GIVE UP", .5, .595)], "pause"),  # another line
+])
+def test_a_split_title_alone_is_no_pause_menu(rows, screen):
+    assert stall_recovery.menu_target(rows, screen, 2) is None

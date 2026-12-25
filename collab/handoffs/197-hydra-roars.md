@@ -1,5 +1,5 @@
 # 197: the main Wavemaker's Roars: where the waves fly, volleys joined late, fans at the head
-Status: IN REVIEW (branch on top of 196)
+Status: DONE (merged 2026-12-25; not yet live)
 Owner: Claude (lead)
 
 ## Goal
@@ -13,11 +13,11 @@ Lose less HP to the main head's Roars: 105 of the 273 HP of live105's fight, 10 
 
 ## What changed (`agent/policy/heuristic.py`)
 - `_HydraRoar.drawn`: the direction of the middle wave, used for the lane.
-- Two cues of the main Wavemaker 0.12 to 0.45 s apart are a volley. A slam's cues are 0.07 or 0.55 s and more apart.
-- `_hydra_due_roars`: from 0.22 s before the drawn pose ends, the fan counts as about to leave. Not for a pose first seen late, whose age is unknown.
+- Two cues of the main Wavemaker 0.12 to 0.4 s apart are a volley. A slam's cues are 0.07 or 0.55 s and more apart.
+- `_hydra_due_roars`: from 0.22 s before the drawn pose ends, the fan counts as about to leave. Not for a pose first seen late, whose age is unknown, and only where the waves would meet him within 0.3 s.
 
 ## Check
-Open-loop replay of live105: a dash in the last 0.4 s before 5 of the 10 hits, before 1; all three fans at the head are among them. Of the other five, three came from a head out of view (not helped by this) and two belong to a volley he walked into: one was in the air before he could know it, and the other he followed without a dash. Open loop: it shows what he would press, not what he would lose.
+Open-loop replay of live105: a dash 0.2 to 0.46 s before 5 of the 10 hits; before the change 0.14 and 0.39 s before 2 of them. All three fans at the head are among the 5. Of the other five, three came from a head out of view (not helped by this) and two belong to a volley he walked into: one was in the air before he could know it, and the other he followed without a dash. Open loop: it shows what he would press, not what he would lose.
 
 11 deliberate faults, all caught (one only after a test was added).
 
@@ -26,3 +26,9 @@ In fights with a main Wavemaker (one of its four kinds): fans that hit within 25
 
 ## Later
 Gated rows for the waves (`HydraRoarVolleyLeft`, `Right`): distance error 5 to 8 units, angle 0.1 degrees, so they should pass the log limits. That is what the heads out of view need. A clip check is due first.
+
+## Reviews
+**Antigravity (`92dbeb5`): merge after fixes. All taken:** cues 0.41 to 0.45 s apart were called a volley and then followed as a fan (now one limit, 0.4 s; the 130 logged gaps are 0.15 to 0.18 s); a due Roar pushed him aside 400 units from the head, too (now only near it); the replay counts above were wrong; tests for four faults that survived.
+
+**Codex (`92dbeb5`): merge after fixes.** Taken: a pose held past its end no longer keeps a Roar due (from 1.25 s on; volleys came up to 1.23 s after the pose began). Its 0.41 s case is the one above. Open: beside the head the dash can go before a volley as well as before a fan, since both have the same pose.
+Not taken: that a side head's waves should keep the plain direction. Its count kept one death a volley without the fire index, so any of the three waves could be the "middle" one. By the middle wave (34 shots) the flattened facing is 1.4 degrees off and the plain one 8.1; the bearing to the hero, which the fallback uses, is 1.4 off flattened and 8.6 plain (32 shots).

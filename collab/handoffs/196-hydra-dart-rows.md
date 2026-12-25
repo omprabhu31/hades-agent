@@ -1,5 +1,5 @@
 # 196: the Hydra's darts drawn on screen, and a dodge for them
-Status: IN REVIEW
+Status: DONE (merged 2026-12-25; not yet live)
 Owner: Claude (lead)
 
 ## Goal
@@ -61,3 +61,5 @@ The 1.9 s cutoff of 184 stays: harmless, and the rows cover what it hid. Roar vo
 Codex repeated the clip check with the rows as given to the policy, at least 200 units from the hero: 80 to 90% against 16 to 33%.
 
 **Antigravity (`3165ed0`): merge after fixes.** Its wall-chord, late-deflection, 135-unit and pit findings are the ones above, already fixed. Also taken: a refused speculative step now leaves none of the guards' findings behind (replays of live098 and live105 unchanged), and a test for the stand behind a pool with a dart drawn, the only one of its four surviving faults that still survived. Not taken: with the head straight ahead he may run from a dart instead of across it; the model includes that. Its caution on the model (no Roars, bites, lava or walls) is why the live check decides.
+
+**Codex, second review (`92dbeb5`): merge after fixes.** The earlier blockers are fixed. Taken: a drawn dart could replace a second followed dart at a later decision; now one in all its flight.

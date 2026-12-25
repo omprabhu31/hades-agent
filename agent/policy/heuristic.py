@@ -908,8 +908,9 @@ _HYDRA_ROAR_Y_SCALE = 0.65
 _HYDRA_ROAR_VOLLEY = 0.4  # shots closer than this are a volley, not a fan
 # A volley's shots leave 0.16 s apart. Two cues this far apart are one even if
 # its pose was never in view: a slam's cues are 0.07 or 0.55 s and more apart.
-_HYDRA_VOLLEY_GAPS = 0.12, 0.45
+_HYDRA_VOLLEY_GAPS = 0.12, _HYDRA_ROAR_VOLLEY
 _HYDRA_ROAR_CHARGE = 1.1  # length of the drawn pose
+_HYDRA_ROAR_LATE = 0.15   # a volley's first wave came up to 1.23 s after it began; later none is due
 # In 37 recorded hits a wave touches the hero up to 85 units ahead of its
 # centre, and still hits him again about 130 behind it.
 _HYDRA_ROAR_FRONT = 85.0
@@ -972,6 +973,7 @@ class _HydraDart:
     heading: float
     launch: float
     kind: _DartKind
+    known: bool = False  # a drawn one that has replaced a followed one
 
 
 # The main Wavemaker's Roars: a volley's shots, or a frenzy's up to five fans 0.65 s apart.
@@ -5526,11 +5528,13 @@ class HeuristicPolicy:
             head = self._hydra_heads.get(enemy.get("id"))
             if (head is not None and (enemy.get("name") or "").startswith("HydraHeadImmortal")
                     and head.kind is _HYDRA_ROARS and head.posed == self._game_now and not head.pose_late
-                    and head.release < head.posed and enemy.get("angle") is not None):
+                    and head.release < head.posed and enemy.get("angle") is not None
+                    and head.pose_age <= _HYDRA_ROAR_CHARGE + _HYDRA_ROAR_LATE):
                 launch = max(self._game_now, self._game_now + _HYDRA_ROAR_CHARGE - head.pose_age)
                 roar = _HydraRoar(unit_position(enemy), math.radians(enemy["angle"]), launch,
                                   self._hydra_fan_half(enemy), enemy.get("id"))
-                if roar.centre(self._game_now + _HYDRA_ROAR_DASH) > 0:  # out before a dash would be over
+                front = roar.centre(self._game_now + _HYDRA_ROAR_DASH)
+                if front > 0 and front + _HYDRA_ROAR_FRONT >= row[0]:  # on him before a dash would be over
                     due.append(roar)
         return due
 
@@ -5556,7 +5560,7 @@ class HeuristicPolicy:
 
         Most of those that hit came from a head out of view, so there was no cue
         to follow them from (handoff 195). A row replaces the followed dart."""
-        rows, self._hydra_drawn = obs.get("shots"), []
+        rows, before, self._hydra_drawn = obs.get("shots"), self._hydra_drawn, []
         for row in rows if isinstance(rows, list) else ():
             if not isinstance(row, dict) or row.get("kind") != _HYDRA_DART_ROW:
                 continue
@@ -5566,12 +5570,28 @@ class HeuristicPolicy:
                 x, y, direction = values
                 self._hydra_drawn.append(_HydraDart(x, y, math.radians(direction), self._game_now, _HYDRA_AIMED))
         for row in self._hydra_drawn:
-            # Each row is one of the followed darts at most, and never a fan's.
+            # Each row is one of the followed darts at most, and never a fan's. A
+            # dart that has replaced one already does not take another.
+            old = min((dart for dart in before if dart.known), default=None,
+                      key=lambda dart: self._hydra_row_gap(dart, row))
+            if old is not None and self._hydra_row_gap(old, row) <= _HYDRA_DART_SAME:
+                before.remove(old)
+                row.known = True
+                continue
             same = min((dart for dart in self._hydra_darts if dart.kind is _HYDRA_AIMED
                         and abs(math.remainder(dart.heading - row.heading, math.tau)) <= _HYDRA_DART_SAME_TURN),
                        default=None, key=lambda dart: math.dist((dart.x, dart.y), (row.x, row.y)))
             if same is not None and math.dist((same.x, same.y), (row.x, row.y)) <= _HYDRA_DART_SAME:
                 self._hydra_darts = [dart for dart in self._hydra_darts if dart is not same]
+                row.known = True
+
+    @staticmethod
+    def _hydra_row_gap(old, row) -> float:
+        """How far a row is from where an earlier row's dart has flown since."""
+        if abs(math.remainder(old.heading - row.heading, math.tau)) > _HYDRA_DART_SAME_TURN:
+            return math.inf
+        flown = old.kind.speed * (row.launch - old.launch)
+        return math.dist((old.x + flown * math.cos(old.heading), old.y - flown * math.sin(old.heading)), (row.x, row.y))
 
     @staticmethod
     def _hydra_dart_arrives(dart, position, move=0) -> float:

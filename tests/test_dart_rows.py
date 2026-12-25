@@ -341,3 +341,20 @@ def test_a_refused_step_leaves_no_trace_of_its_check(refused):
     after = {name: getattr(policy, name) for name in found}
     kept = {"reflex_movement", "_ranged_walk"}
     assert all(after[name] == (before[name] if refused or name in kept else "changed") for name in found)
+
+
+def test_one_drawn_dart_replaces_one_followed_dart_in_all_its_flight():
+    # Codex's review of 92dbeb5: the next row took the other one as well.
+    from agent.policy.heuristic import _HydraDart
+    policy = warm()
+    now = policy._game_now
+    other = _HydraDart(-250, 60, 0.0, now, _HYDRA_AIMED)
+    policy._hydra_darts[:] = [_HydraDart(-300, 0, 0.0, now, _HYDRA_AIMED), other]
+    for index in range(4):
+        policy._game_now = now + 0.1 * index
+        other.x = -250 + 55 * index
+        policy._see_hydra_darts({"shots": [row(-300 + 25 * round(55 * index / 25), 0, 0)]})
+        assert policy._hydra_darts == [other]
+    # Its own row then replaces it.
+    policy._see_hydra_darts({"shots": [row(-125, 0, 0), row(-75, 50, 0)]})
+    assert policy._hydra_darts == []

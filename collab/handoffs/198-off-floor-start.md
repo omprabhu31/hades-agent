@@ -1,5 +1,5 @@
 # 198: Walk away from a pose off the mapped floor (live106's stall)
-Status: IN PROGRESS
+Status: DONE (merged 2026-12-25; not yet live)
 Owner: Claude (lead)
 ## Goal
 A character or door walk that starts beside an island's edge no longer ends a session.
@@ -16,3 +16,8 @@ A character or door walk that starts beside an island's edge no longer ends a se
 - Not played live.
 ## Live check
 No 240 s stall whose start pose is off the mapped floor. A stall recovery that reaches the pause menu gets to the House.
+
+## Reviews
+**Antigravity (`92dbeb5`): merge after fixes. All taken:** the step back now ends when the caller has what it wanted (a prompt, a dialogue, open exits); it takes at most 3 s; within 300 units of a door there is none, because it could lead him away from a door he can use; tests for the ten faults that survived.
+
+**Codex (`92dbeb5`): merge after fixes.** Its door case (145 units from the door, the step back used up the time) is covered by the 300 units and 3 s above. Taken: "AUSED" counts only with a "P" before it on the same line.
