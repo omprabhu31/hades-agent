@@ -770,7 +770,7 @@ class RoomGrid:
             return frozenset()
         root = min(near, key=lambda cell: math.dist(point, centre(cell)))
         if root not in self._dry_regions:
-            (x0, y0), (x1, y1) = ([pick(axis) + pad for axis in zip(*self.cells)] for pick, pad in ((min, -1), (max, 1)))
+            x0, x1, y0, y1 = self.room_extent
             region, queue = {root}, [root]
             while queue:
                 cx, cy = queue.pop()
