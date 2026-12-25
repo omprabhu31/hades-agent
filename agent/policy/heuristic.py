@@ -883,6 +883,9 @@ _HYDRA_DART_STALE = 1.9  # its pose can stay drawn for 9 s after the darts; a bi
 # A dart drawn on screen (obs.shots, handoff 196). Its place is rounded to 25
 # units each way, so up to 18 off. Within that of a followed one it is the same.
 _HYDRA_DART_ROW = "dart"
+# A Dracon's dart flies the same way: 550 units/s, turning 90 degrees/s (handoff 200).
+# It touched him at 23 to 61 units in 121 logged hits.
+_BONE_DART_ROW = "bone_dart"
 _HYDRA_DART_ROUNDING = 18.0
 _HYDRA_DART_SAME = 120.0
 _HYDRA_DART_SAME_TURN = math.radians(45)
@@ -5585,10 +5588,11 @@ class HeuristicPolicy:
         """The darts drawn on screen, from the gated rows of `obs.shots`.
 
         Most of those that hit came from a head out of view, so there was no cue
-        to follow them from (handoff 195). A row replaces the followed dart."""
+        to follow them from (handoff 195). A row replaces the followed dart.
+        The Dracons' darts come here too: they are dodged in the same way."""
         rows, before, self._hydra_drawn = obs.get("shots"), self._hydra_drawn, []
         for row in rows if isinstance(rows, list) else ():
-            if not isinstance(row, dict) or row.get("kind") != _HYDRA_DART_ROW:
+            if not isinstance(row, dict) or row.get("kind") not in (_HYDRA_DART_ROW, _BONE_DART_ROW):
                 continue
             values = [row.get(key) for key in ("x", "y", "direction")]
             if all(isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) < 1e6
