@@ -95,6 +95,19 @@ def test_the_way_back_comes_first_and_checks_still_hold(grid):
     assert out() == first  # the oldest again, rather than a stand
 
 
+def test_a_failed_heading_stays_last_while_he_is_in_the_slot(grid):
+    policy = HeuristicPolicy()
+    policy.act(scene(CAME_FROM[0]))
+    out = wedge(policy, grid)
+    first = out()
+    policy._stall_headings = {first: 99}
+    second = out()
+    policy._stall_headings = {}  # the cooldown is over, he has not moved
+    assert out() == second != first
+    policy._wedge_failed = ((("A_Combat08B", 9), CAME_FROM[0]), {first: 99})  # another slot's failures
+    assert out() == first
+
+
 def test_no_step_into_a_drawn_shot(grid):
     policy = HeuristicPolicy()
     policy.act(scene(CAME_FROM[0]))
@@ -150,3 +163,27 @@ def test_the_navigator_lets_him_off_an_armed_trap(grid):
     obs["traps"] = [{"id": 7, "name": "AxeTrap", "x": 4690.0, "y": 7926.4, "armed": True}]
     assert walkgraph.trap_zones(obs)
     assert int(Navigator().adjust([5, IDLE, 0], obs)[0]) == 5  # away from the axe
+
+
+@pytest.mark.parametrize("traps", [[], [{"id": 7, "name": "SpikeTrap", "x": WEDGE[0] + 50, "y": WEDGE[1], "armed": True}]])
+def test_he_tries_every_open_heading_and_does_not_stand(grid, traps):
+    """Held in place, with what the navigator really sent fed back to the policy."""
+    policy, navigator = UnstickPolicy(HeuristicPolicy()), Navigator()
+    for pose in CAME_FROM:
+        policy.act(scene(pose))
+    base, sent = policy.base, []
+    for _ in range(300):
+        obs = scene(WEDGE)
+        obs["traps"] = traps
+        action = policy.act(obs)
+        done = navigator.adjust(action, obs, paused=bool(base.reflex_movement))
+        policy.note_applied_movement(int(done[0]))
+        policy.note_applied_button(int(done[1]))
+        sent.append(int(done[0]))
+    zones, _ = planner.combat_zones(obs)
+    open_ways = {move for move in range(1, 9)
+                 if base._dash_clears_pits(obs, WEDGE, move, reach=105)
+                 and planner.RoomGrid.zones_clear(WEDGE, LavaView.end(WEDGE, move, 105), zones, escape=True, tight=True)}
+    assert len(open_ways) >= 3
+    assert open_ways <= set(sent[20:]), (open_ways, sent)
+    assert sent[20:].count(0) < 30, sent

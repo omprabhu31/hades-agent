@@ -2057,6 +2057,7 @@ class HeuristicPolicy:
         self._stall_origin = None
         self._stall_headings: dict[int, int] = {}  # heading to next eligible decision
         self._floor_trail: deque = deque(maxlen=_FLOOR_TRAIL)  # (visit, pose), a hero's width apart
+        self._wedge_failed: tuple = (None, {})  # the slot, and heading to when it last failed there
         self._motion_decision = 0
         self._escape_heading = 0
         self._stuck_anchor: tuple[float, float] | None = None
@@ -2973,16 +2974,23 @@ class HeuristicPolicy:
         He slid into it, so the way he came is open, but the map refuses every
         step there (live110, A_Combat08B: 105 s under fire). Walls only stop
         or turn a walk, so the map's walls are left out here. Pits, traps and
-        shots are not. Headings that did not move him come last, oldest first.
+        shots are not. Headings that did not get him out of this slot come
+        last, oldest first: the stall memory alone forgets the first ones
+        before he has tried the rest.
         """
         visit = _room_visit(obs)
+        slot, failed = self._wedge_failed
+        if slot is None or slot[0] != visit or math.dist(slot[1], position) > planner.HERO_RADIUS:
+            slot, failed = (visit, position), {}
+        failed.update(self._stall_headings)
+        self._wedge_failed = slot, failed
         floor = next((pose for room, pose in reversed(self._floor_trail) if room == visit and grid.terrain_step_clear(
             planner.transform(pose, mirror), planner.transform(pose, mirror))), None)
         if floor is not None:
             back = floor[0] - position[0], floor[1] - position[1]
             choices = sorted(range(1, AIM_SECTORS + 1), key=lambda move: -(
                 back[0] * combat_direction(move - 1)[0] + back[1] * combat_direction(move - 1)[1]))
-        for move in sorted(choices, key=lambda move: self._stall_headings.get(move, 0)):
+        for move in sorted(choices, key=lambda move: failed.get(move, 0)):
             end = LavaView.end(position, move, COMBAT_GUARD_STEP)
             if ((check_walk is None or check_walk(move)) and not self._enters_shot(position, move)
                     and self._dash_clears_pits(obs, position, move, reach=COMBAT_GUARD_STEP)
