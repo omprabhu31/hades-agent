@@ -107,6 +107,7 @@ def test_an_escalation_without_a_way_ends_within_its_allowance(bank, monkeypatch
     """The wider search spends the escalation's own slices and then stops for good."""
     obs, grid = bank
     monkeypatch.setattr(grid, "_bank_dash_links", lambda cell: ())
+    monkeypatch.setattr(grid, "_fine_dash_links", lambda cell: ())
     monkeypatch.setattr(navigation, "MAX_ISLAND_ESCALATION_SLICES", limit)
     approach = CombatApproach()
     pending = 0
