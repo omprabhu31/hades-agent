@@ -546,6 +546,9 @@ ISLAND_RETRY_DISTANCE = 150.0
 # Lava splashes further off than this are left out of the way to an island
 # (handoff 207). Each lasts 6 s; the ways there take longer.
 SPLASH_RANGE = 300.0
+# Decisions he waits at a takeoff for a splash over the landing to end. He
+# stands still, so they come about every 0.1 s.
+MAX_SPLASH_WAITS = 80
 
 
 def _zone_present(zone, zones) -> bool:
@@ -583,7 +586,7 @@ def _without_far_splashes(obs, position):
     900 units off, closed the only way over for that long, again and again.
     """
     rows = obs.get("breakables") or ()
-    near = [row for row in rows if row.get("name") != "LavaSplash" or row.get("x") is None
+    near = [row for row in rows if row.get("name") != "LavaSplash" or None in (row.get("x"), row.get("y"))
             or math.dist(position, (row["x"], row["y"])) <= SPLASH_RANGE]
     return obs if len(near) == len(rows) else {**obs, "breakables": near}
 
@@ -630,6 +633,7 @@ class CombatApproach:
         # Travel of the latest bank taps. One hit or blocked tap must not
         # change the step length that the next plan counts on.
         self._taps = deque(maxlen=3)
+        self._splash_waits = 0
         self._room_taps = deque(maxlen=3)  # the same, not cleared by a walk
         self._paused_stride = None
         self._trail = deque(maxlen=8)
@@ -870,10 +874,11 @@ class CombatApproach:
         if self._route_key is not None and self._route_key[0] != route_context:
             self.interrupt()
 
-        routes, hazards = planner.combat_zones(_without_far_splashes(obs, position) if island else obs)
+        near_obs = _without_far_splashes(obs, position) if island else obs
+        routes, hazards = planner.combat_zones(near_obs)
         zones = tuple(sorted(planner.transform_zones((*routes, *magma), mirror)))
         # A dash lands further off than the way is checked for splashes.
-        dash_zones = zones if not island else tuple(sorted(planner.transform_zones(
+        dash_zones = zones if near_obs is obs else tuple(sorted(planner.transform_zones(
             (*planner.combat_zones(obs)[0], *magma), mirror)))
         inside = tuple(sorted(zone for zone in planner.transform_zones(hazards, mirror)
                               if planner.zone_gap(zone, start, start) <= zone[2]))
@@ -914,24 +919,26 @@ class CombatApproach:
                     lost_crossing = not legs
         if self._legs and (route_key != self._route_key or cast_ok is not None):
             endpoint = self._legs[-1].point
-            points = [start, *(leg.point for leg in self._legs)]
-            old_enemy, old_goal, old_zones, old_range = self._route_key[1:]
+            old_enemy, _, old_zones, old_range = self._route_key[1:]
             endpoint_lost = (math.dist(endpoint, goal) > strike_range
                              or (cast_ok is not None and not goal_ok(endpoint))
                              or not grid.attack_clear(endpoint, goal))
             if (endpoint_lost and island and enemy_key == old_enemy
-                    and old_range == strike_range and zones == old_zones):
+                    and old_range == strike_range):
                 # Enemy drift can invalidate the final shot before the hero
                 # reaches the bank. Finish the still-useful crossing, then
                 # plan to the new target position from the observed landing.
                 # The crossing must still be needed: the enemy may have come
                 # back, or a hit may have carried the hero to the far bank. A
                 # hero still inside the channel is not across yet.
-                crossings = self._crossings_to(grid, start, goal, old_goal, self._legs)
+                crossings = self._crossings_to(grid, start, goal, self._legs)
                 if crossings:
+                    if next(leg for leg in self._legs if leg.takeoff is not None) not in crossings:
+                        self._bank_attempts.pop(enemy_key, None)
                     self._end_escalation()
                     self._legs = crossings
                     endpoint_lost = False
+            points = [start, *(leg.point for leg in self._legs)]
             if (enemy_key != old_enemy or old_range != strike_range or endpoint_lost
                     or (zones != old_zones and any(
                         not grid.zones_clear(a, b, zones, escape=i == 0, tight=True)
@@ -1202,7 +1209,7 @@ class CombatApproach:
                                                     or not grid.attack_clear(legs[-1].point, goal)))):
                     # He moved while the search ran, which takes a second or
                     # more. The crossings to his island are still the way.
-                    legs = self._crossings_to(grid, start, goal, destination, legs) if island else None
+                    legs = self._crossings_to(grid, start, goal, legs) if island else None
                     if not legs:
                         return self._fallback(failed=False) if island else None
                     self._end_escalation()  # landing at its end is no failure
@@ -1287,7 +1294,7 @@ class CombatApproach:
             if mapped_crossing:
                 headings += tuple(choice for choice in range(1, AIM_SECTORS + 1) if choice != move)
 
-            def launch_from(point):
+            def launch_from(point, hazards=dash_zones):
                 world = planner.transform(point, mirror)
                 for choice in headings:
                     near, far = crossing_view.landing_span(world, choice, planner.LAVA_DASH_DISTANCE)
@@ -1297,9 +1304,9 @@ class CombatApproach:
                         continue
                     if (grid.terrain_step_clear(actual, leg.point)
                             and crossing_view.dash_clear(world, choice, planner.LAVA_DASH_DISTANCE)
-                            and grid.zones_clear(point, planner.transform(far, mirror), dash_zones,
+                            and grid.zones_clear(point, planner.transform(far, mirror), hazards,
                                                  escape=True, tight=True)
-                            and grid.zones_clear(actual, leg.point, dash_zones, escape=True, tight=True)):
+                            and grid.zones_clear(actual, leg.point, hazards, escape=True, tight=True)):
                         return choice
                 return None
 
@@ -1308,7 +1315,16 @@ class CombatApproach:
             launch = launch_from(start) if reachable_takeoff else None
             if launch is not None:
                 self._legs = self._legs[index:]
+                self._splash_waits = 0
                 return launch, DASH
+            if (island and dash_zones != zones and self._splash_waits < MAX_SPLASH_WAITS
+                    and launch_from(start, zones) is not None):
+                # Only a splash where he would land is in the way. It is soon
+                # gone, so this is no failure of the takeoff and no stall.
+                self._splash_waits += 1
+                self._paused_stride = stride
+                self.escalation_holding = True
+                return 0
             if island and not leg.lava_walk:
                 # Count observed bank decisions without a launch, even when
                 # a detour from the pulse search looked viable at the time.
@@ -1522,26 +1538,28 @@ class CombatApproach:
         return self._paused is not None or (self._route_key is None and self._escalation is not None)
 
     @staticmethod
-    def _crossings_to(grid, start, goal, old_goal, legs):
-        """The part of a route to `old_goal` that still leads to an enemy now at `goal`, or None.
+    def _crossings_to(grid, start, goal, legs):
+        """The part of a route that still leads to an enemy who has moved to `goal`, or None.
 
-        It ends with a crossing. The place to attack from is planned after it.
+        It ends with the first crossing that lands on his ground. The place to
+        attack from is planned after it.
         """
-        index = next((i for i, leg in enumerate(legs) if leg.takeoff is not None), None)
-        if index is None or not any(grid.lava_intervals(start, goal)):
+        if not any(grid.lava_intervals(start, goal)):
             return None
-        leg = legs[index]
-        across = any(grid.lava_intervals(leg.takeoff, start)) and not any(grid.lava_intervals(start, leg.point))
-        if across or leg.static_gap or leg.lava_walk:
-            return None
-        if any(grid.lava_intervals(leg.point, goal)):
-            # His island lies behind another one. If he has moved over dry
-            # ground only, he is still on it, and every crossing holds.
-            last = max(i for i, later in enumerate(legs) if later.takeoff is not None)
-            if last == index or any(grid.lava_intervals(old_goal, goal)):
+        ground, kept = grid.dry_ground(goal), []
+        for leg in legs:
+            if leg.takeoff is None:
+                kept.append(leg)
+            elif any(grid.lava_intervals(leg.takeoff, start)) and not any(grid.lava_intervals(start, leg.point)):
+                kept = [planner.Leg(leg.point)]  # over this one already: go on from where it lands
+            elif leg.static_gap or leg.lava_walk:
                 return None
-            index = last
-        return legs[:index + 1]
+            else:
+                kept.append(leg)
+                if (not any(grid.lava_intervals(leg.point, goal))
+                        or ground and grid.dry_ground(leg.point) == ground):
+                    return kept
+        return None
 
     def _fallback(self, *, failed=True, stalled_at=None):
         if self._island_attempt is not None:

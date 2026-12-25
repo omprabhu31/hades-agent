@@ -86,11 +86,50 @@ def test_a_drift_after_the_search_keeps_both_crossings(islands):
     assert len(islands.searches) == 1
 
 
-def test_a_drift_across_lava_drops_them(islands):
-    approach = wider(islands, *[enemy_at(0)] * 3)
-    assert list(approach._legs) == [FIRST, SECOND, SHOT]
+def test_an_enemy_on_ground_the_route_does_not_reach_drops_it(islands):
+    islands.route = [FIRST, planner.Leg((-100.0, 12.5))]  # a place to cast from, one island short
+    approach = wider(islands, *[enemy_at(320)] * 3)
+    assert len(approach._legs) == 2
     step(approach, enemy=enemy_at(850))
     assert not approach._legs
+
+
+@pytest.mark.parametrize("moved", [0, 10, 200])
+def test_the_next_crossing_holds_when_he_lands_on_the_first(islands, moved):
+    islands.route = [FIRST, planner.Leg((0.0, 12.5)), SECOND, SHOT]
+    approach = wider(islands, enemy_at(600), enemy_at(700, 150), enemy_at(850, 350))
+    approach._bank_attempts[KEY] = 20
+    step(approach, (-215.0, 12.5), enemy_at(850 + moved, 350))
+    assert SECOND in approach._legs and FIRST not in approach._legs
+    assert len(islands.searches) == 1 and approach._bank_attempts.get(KEY, 0) <= 1
+
+
+def test_a_splash_that_blocks_nothing_does_not_drop_a_route_as_he_moves(islands):
+    approach = wider(islands, *[enemy_at(600)] * 3)
+    step(approach, enemy=enemy_at(850, 350), splashes=[(START[0] - 200, 200.0)])
+    assert list(approach._legs) == [FIRST, SECOND]
+
+
+def test_he_waits_at_the_takeoff_for_a_splash_to_end(islands):
+    takeoff, splashes = (-515.0, 12.5), [(-150.0, y) for y in (12.5, 200.0, -180.0)]
+    approach = wider(islands, *[enemy_at(600)] * 3)
+    attempts = approach._bank_attempts.get(KEY)
+    for _ in range(60):
+        assert step(approach, takeoff, splashes=splashes) == 0
+        assert approach.escalation_holding and not approach.no_route
+    assert approach._bank_attempts.get(KEY) == attempts
+    move = step(approach, takeoff)
+    assert isinstance(move, tuple) and move[1] == DASH and not approach.escalation_holding
+
+
+def test_he_does_not_wait_for_ever(islands):
+    takeoff, splashes = (-515.0, 12.5), [(-150.0, y) for y in (12.5, 200.0, -180.0)]
+    approach = wider(islands, *[enemy_at(600)] * 3)
+    for _ in range(navigation.MAX_SPLASH_WAITS):
+        assert approach.escalation_holding or not approach._splash_waits
+        step(approach, takeoff, splashes=splashes)
+    step(approach, takeoff, splashes=splashes)
+    assert not approach.escalation_holding
 
 
 def test_landing_at_the_end_of_a_shortened_route_is_no_failure(islands):
@@ -100,17 +139,34 @@ def test_landing_at_the_end_of_a_shortened_route_is_no_failure(islands):
     assert not any(approach._failed_escalations.values()) and not approach._island_failures
 
 
-@pytest.mark.parametrize("start, old, new, legs, kept", [
-    (START, (600, 0), (800, 300), [FIRST, SECOND, SHOT], 2),
-    (START, (0, 0), (800, 300), [FIRST, SECOND, SHOT], 0),     # he crossed lava: nothing is known
-    (START, (600, 0), (0, 300), [FIRST, SECOND, SHOT], 1),
-    (START, (600, 0), (-800, 300), [FIRST, SECOND, SHOT], 0),  # he is on the hero's own bank
-    ((-200, 12.5), (600, 0), (800, 300), [FIRST, SECOND, SHOT], 0),  # already over the first channel
-    (START, (600, 0), (800, 300), [FIRST, SHOT], 0),           # the one crossing does not reach him
-    (START, (600, 0), (800, 300), [SHOT], 0),
+OVER = planner.Leg(FIRST.point)
+
+
+@pytest.mark.parametrize("start, goal, legs, kept", [
+    (START, (800, 300), [FIRST, SECOND, SHOT], [FIRST, SECOND]),
+    (START, (0, 300), [FIRST, SECOND, SHOT], [FIRST]),
+    (START, (-800, 300), [FIRST, SECOND, SHOT], None),              # on the hero's own bank
+    ((-200, 12.5), (800, 300), [FIRST, SECOND, SHOT], [OVER, SECOND]),  # over the first already
+    ((-200, 12.5), (0, 300), [FIRST, SHOT], None),
+    (START, (800, 300), [FIRST, SHOT], None),                       # one island short
+    (START, (800, 300), [SHOT], None),
+    (START, (175, 300), [FIRST, SECOND, SHOT], None),               # hovering over the lava
 ])
-def test_which_crossings_still_lead_to_him(islands, start, old, new, legs, kept):
-    assert list(navigation.CombatApproach._crossings_to(islands, start, new, old, legs) or ()) == legs[:kept]
+def test_which_crossings_still_lead_to_him(islands, start, goal, legs, kept):
+    assert navigation.CombatApproach._crossings_to(islands, start, goal, legs) == kept
+
+
+def test_ground_round_a_corner_is_the_same_ground():
+    """The straight line crosses lava, the way round does not."""
+    grid = planner.RoomGrid({
+        "room": "B_Test", "gap_polygons": [], "anchors": {},
+        "blocking_polygons": [rect(-600, -600, 600, -500, 2), rect(-600, 500, 600, 600, 3),
+                              rect(-700, -600, -600, 600, 4), rect(600, -600, 700, 600, 5)],
+        "lava_polygons": [rect(-50, -500, 50, 200, 1)]})
+    left, right = (-300.0, -300.0), (300.0, -300.0)
+    assert any(grid.lava_intervals(left, right))
+    assert grid.dry_ground(left) == grid.dry_ground(right) != frozenset()
+    assert not grid.dry_ground((0.0, -300.0))
 
 
 def test_a_far_splash_is_left_out_of_the_way_and_a_near_one_is_not(islands):
