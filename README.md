@@ -32,7 +32,7 @@ One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 100 
 |---:|---:|---:|---|---|---:|
 | 75 | 70 | 4 | 4 of 4 | 1 of 2 | 27 (Elysium) |
 
-A weaker session than the one before. A quarter of the health lost went to Wave-Makers: in two Asphodel rooms the agent stood opposite one across the lava for four to five minutes and never got to it. This version did not yet have the fixes for that (203, 206). A closer look showed that 206 does much less than its first simulation said, because that simulation's enemy stood still; a further fix keeps the way across when the enemy walks about (207, in review). The Louts' lunges, which the agent now steps out of (201), hit 5 times in 138, against 16% before.
+A weaker session than the one before. A quarter of the health lost went to Wave-Makers: in two Asphodel rooms the agent stood opposite one across the lava for four to five minutes and never got to it. This version did not yet have the fixes for that (203, 206). A closer look showed that 206 does much less than its first simulation said, because that simulation's enemy stood still; a further fix keeps the way across when the enemy walks about (207; about half the time in the simulation, not yet played live). The Louts' lunges, which the agent now steps out of (201), hit 5 times in 138, against 16% before.
 
 ### 25 December 2026 (live107)
 

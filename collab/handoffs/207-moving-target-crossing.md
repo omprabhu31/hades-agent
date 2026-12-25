@@ -1,5 +1,5 @@
 # 207: the way to an island while its enemy walks about
-Status: IN REVIEW
+Status: DONE (merged 2026-12-25, not yet live)
 Owner: Claude (lead)
 
 ## Goal
