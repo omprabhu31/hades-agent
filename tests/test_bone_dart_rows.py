@@ -107,11 +107,11 @@ def row(x, y, direction, kind="bone_dart"):
     return {"kind": kind, "x": x, "y": y, "direction": direction, "age": 0.2}
 
 
-def act(policy, *shots, frames=2):
+def act(policy, *shots, frames=2, **extra):
     enemy = {"id": 1, "name": "RangedBurrower", "x": 0, "y": -900, "angle": 270, "hpFrac": 0.9, "los": True}
     return tuple(map(int, policy.act({
         "room": {"name": "B_Combat10", "depth": 20, "combat": True}, "hud": {}, "enemies": [enemy],
-        "hero": {"x": 0, "y": 0, "angle": 90, "hp": 100}, "elapsed_frames": frames, "shots": list(shots)})))
+        "hero": {"x": 0, "y": 0, "angle": 90, "hp": 100}, "elapsed_frames": frames, "shots": list(shots), **extra})))
 
 
 def warm():
@@ -164,3 +164,46 @@ def test_a_dart_dodge_does_not_enter_a_waves_lane(monkeypatch):
     monkeypatch.setattr(HeuristicPolicy, "_wave_sidestep", lambda *_: None)
     move, button, _ = act(policy, row(-150, 0, 0))
     assert button == DASH and move in (6, 7, 8)
+
+
+def spent():
+    policy = warm()
+    assert act(policy, row(-150, 0, 0))[1] == DASH
+    act(policy)
+    return policy
+
+
+@pytest.mark.parametrize("hazard", ["beam", "bomb"])
+def test_a_dodge_goes_into_no_beam_or_bomb(monkeypatch, hazard):
+    """The ways he would take in the open are shut one after the other."""
+    from agent.policy import heuristic
+    for start, button in ((warm, DASH), (spent, IDLE)):
+        shut, found = [], []
+        beam = lambda _, end: any(_way_of(end) == move for move in shut)  # noqa: E731
+        with monkeypatch.context() as patch:
+            if hazard == "beam":
+                patch.setattr(HeuristicPolicy, "estimate_brimstone", lambda *_: [None])
+                patch.setattr(heuristic, "_brimstone_hits", beam)
+                patch.setattr(HeuristicPolicy, "_off_brimstone", lambda self, obs, at, action, fuses: action)
+            else:
+                patch.setattr(heuristic, "_lands_clear", lambda at, end, rows: _way_of(end) not in shut)
+                if button == DASH:
+                    continue  # `_dash_clear` has that, as before
+            for _ in range(2):
+                move, pressed, _ = act(start(), row(-175 if button == IDLE else -150, 0, 0))
+                assert pressed == button and move and move not in shut
+                found.append(move)
+                shut.append(move)
+        assert len(set(found)) == 2
+
+
+def _way_of(end):
+    from agent.env.navigation import LavaView
+    return min(range(1, 9), key=lambda move: math.dist(LavaView.end((0, 0), move, math.hypot(*end)), end))
+
+
+def test_a_step_that_ends_on_a_plate_or_mine_is_not_clear():
+    from agent.policy.heuristic import _lands_clear
+    plate = (100.0, 100.0, 0.0, {"name": "SpikeTrap"})
+    assert not _lands_clear((50.0, 0.0), (150.0, 0.0), [plate])
+    assert _lands_clear((50.0, 0.0), (-150.0, 0.0), [plate])

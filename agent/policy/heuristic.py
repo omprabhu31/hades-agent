@@ -1060,6 +1060,16 @@ def _landing_rows(hazards: list[UnitRow]) -> list[UnitRow]:
     return rows
 
 
+def _lands_clear(position, end, landing: list[UnitRow]) -> bool:
+    """Whether a step ends clear of the hazards of `_landing_rows`."""
+    for _, dx, dy, unit in landing:
+        rx, ry = position[0] + dx - end[0], position[1] + dy - end[1]
+        if (_in_blast(unit.get("name") or "", rx, ry) if hazard_class(unit) == "fuse"
+                else math.hypot(rx, ry) <= _LANDING_CLEARANCE):
+            return False
+    return True
+
+
 def _target_priority(row: UnitRow) -> int:
     # Unarmed Exalted can rearm and regain a body. Take the visible shade
     # first while it is in sword reach, before starting another pursuit.
@@ -8385,13 +8395,23 @@ class HeuristicPolicy:
             return self._alecto_saw_walk(dodge, obs, position, targets, fuses)
         if (self._hydra_heads or self._hydra_drawn) and position is not None and not unmapped_lava:  # a puddle comes first
             def check_dodge(action):
-                # Not into a Wave-Maker's lane either. In one, no step passes, so
-                # that the escape from the wave decides (200, Codex review).
-                reach = self.config.dash_distance * _LANDING_FRACTIONS[-1] if action[1] == DASH else COMBAT_GUARD_STEP
-                if action[0] and any(lane.clearance(position, LavaView.end(position, action[0], reach)) < 1
-                                     for lane in self._wave_lanes):
-                    return action
-                return check_reflex(action)
+                """Also not into what only a later step looks at, or none does (reviews of 200).
+
+                In a Wave-Maker's lane no step passes, so the escape from it decides."""
+                move, button, _ = action
+                if not move:
+                    return check_reflex(action)
+                dash = button == DASH
+                stride = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._held_decision_seconds)
+                ends = [LavaView.end(position, move, self.config.dash_distance * fraction)
+                        for fraction in _LANDING_FRACTIONS] if dash else [
+                            LavaView.end(position, move, stride * part) for part in (0.5, 1.0)]
+                beams = self.estimate_brimstone(obs, position)
+                blocked = (any(lane.clearance(position, ends[-1]) < 1 for lane in self._wave_lanes)
+                           or any(_brimstone_hits(beam, end) for beam in beams for end in ends)
+                           or not dash and (not _beam_step_clear(position, ends[-1], walkgraph.trap_zones(obs), fuses)
+                                            or not _lands_clear(position, ends[-1], _landing_rows(hazards))))
+                return action if blocked else check_reflex(action)
 
             hold = (self._hydra_hug(position, facing, targets, goals, fuses, check_dodge)
                     or self._hydra_dart_dash(obs, position, facing, goals, hazards, check_dodge)
