@@ -1,5 +1,5 @@
 # 205: out of the rings of the Hydra's falling rocks
-Status: REVIEWED, ON HOLD until a live session has checked 204's rows (builds on 204)
+Status: DONE, merged 2026-12-25 (not yet live)
 Owner: Claude (lead)
 
 ## Goal
@@ -39,3 +39,8 @@ After these: suite 3,632 passed, 10 skipped, 1 xfailed; pyflakes clean. The repl
 **Not solved:** in a frenzy (a rock every 0.033 s, so up to 13 rings shown at once) he often finds no clear step in a narrow place and stands still inside a ring: 53 of 97 crowded snapshots in Codex's probe.
 
 **Open, to settle before merging:** in Codex's model with a lava strip beside the head, he goes into lava more often with the rings (272 entries against 128 in 19 runs at 0.12 s; with the live runner's lava set-up added 1,093 against 466, and swings 60 to 25; at 0.25 s 662 against 663). The model walks him further in one decision than the policy allows for, so the counts themselves mean little, and few entries are dashes out of a ring (8 of 272). But a dash out of a ring can put him on the far side of lava from the head, where he attacks less. Next: a rule that prefers a way out on the head's side, or a model with measured steps to show it is not needed.
+
+## Settled before merging (2026-12-25)
+- **204's rows, live109** (one fight with a Slammer main head): 192 rocks landed, 192 rows, all within 0.1 units of the logged landing and 0.75 s before it; no request dropped. The three hits lay inside a row's ellipse (0.39, 0.85 and 0.96 of it).
+- **The lava question:** replays of the Hydra fights of live101, live105, live107 and live109 with the rings: 25 dashes from inside a ring, none across lava, and no new dash across lava. On 800 recorded poses 353 of 6,400 dash headings cross mapped lava and the lava check certifies none of them. So a rule that prefers the head's side is not needed at the places he stands. Open-loop: the poses are those of the old behaviour.
+- The lead's fixes after the two reviews were tested, not reviewed again.
