@@ -11,6 +11,11 @@ _PRIORITY = (
     "TartarusReprieve", "PostBossGiftRack", "QuestLog", "AsphodelReprieve",
     "ElysiumReprieve", "HealthFountainHeal1", "HealthFountainHeal2",
 )
+# Only once the page offers none of the jobs above, so they never delay one:
+# one urn in 20 pays 5, 10 or 15 Obols (EnemyData.lua, BreakableValue1-3), and
+# his swings break urns anyway. The Infernal Troves (ChallengeSwitches1) are
+# left out, because he has no plan for the timed fight that opens one.
+_SPARE_GEMS = ("BreakableValue1", "BreakableValue2", "BreakableValue3")
 # The hero enters the hall about 3,200 units from the desk and slides along a
 # wall on the way: live081 was 300 to 500 units short after 10 s.
 _WALK_TIMEOUT = 25.0
@@ -24,7 +29,10 @@ def choose_work_order(menu: dict) -> dict | None:
     rows = {row.get("name"): row for row in menu.get("rows") or ()
             if row.get("affordable") and not row.get("purchased") and row.get("currency") == "Gems"
             and row.get("cost") is not None and row.get("x") is not None and row.get("y") is not None}
-    return next((rows[name] for name in _PRIORITY if name in rows), None)
+    wanted = next((rows[name] for name in _PRIORITY if name in rows), None)
+    if wanted or any(row.get("name") in _PRIORITY and not row.get("purchased") for row in menu.get("rows") or ()):
+        return wanted
+    return next((rows[name] for name in _SPARE_GEMS if name in rows), None)
 
 
 def _in_hall(obs: dict) -> bool:

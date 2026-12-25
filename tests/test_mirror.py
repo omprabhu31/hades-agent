@@ -36,7 +36,8 @@ def test_mirror_keeps_buying_after_the_second_defiance():
             row("MoneyMetaUpgrade", cost=30), row("HealthMetaUpgrade", rank=5, cost=65)]
     menu = {"darkness": 7413, "upgrades": rows}
     caps = {"ExtraChanceMetaUpgrade": 3, "HealthMetaUpgrade": 10, "StoredAmmoVulnerabilityMetaUpgrade": 5,
-            "MoneyMetaUpgrade": 10, "RareBoonDropMetaUpgrade": 40, "EpicBoonDropMetaUpgrade": 20}
+            "MoneyMetaUpgrade": 10, "RareBoonDropMetaUpgrade": 40, "EpicBoonDropMetaUpgrade": 20,
+            "VulnerabilityEffectBonusMetaUpgrade": 2}
 
     GAME_CAPS = dict(caps)  # MetaUpgradeData.lua cost tables and MaxInvestment
 
@@ -52,13 +53,13 @@ def test_mirror_keeps_buying_after_the_second_defiance():
     assert buy_out() == list(caps)[:4]
     assert {r["name"]: r["rank"] for r in rows if r["name"] in caps} == dict(list(caps.items())[:4])
     rows += [row("RareBoonDropMetaUpgrade", cost=50), row("EpicBoonDropMetaUpgrade", cost=100),
-             row("RerollMetaUpgrade", cost=500)]
+             row("VulnerabilityEffectBonusMetaUpgrade", cost=50), row("RerollMetaUpgrade", cost=500)]
     assert buy_out() == list(caps)[4:]
     assert {r["name"]: r["rank"] for r in rows if r["name"] in caps} == caps
     assert rows[-1]["rank"] == 0  # no reroll action, so no rerolls
     rows[1].update(rank=2, nextCost=1000, canBuy=False)
     menu["darkness"] = 999
-    rows[-3].update(rank=0, nextCost=50, canBuy=True)
+    rows[-4].update(rank=0, nextCost=50, canBuy=True)
     assert choose_mirror_upgrade(menu) is None  # saves for the third Death Defiance
 
 
