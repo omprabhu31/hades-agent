@@ -2995,7 +2995,7 @@ class HeuristicPolicy:
         if not self._adjacent_turn_move:
             self._adjacent_fuse_move = 0
         if not self._following_approach:
-            self._combat_approach.interrupt()
+            self._combat_approach.pause()
         self._orbited = False
         if self._walk_cue is not None and not self.reflex_movement and self._walk_cue[0] == "beam fire":
             self._walk_cue = None
@@ -9325,7 +9325,7 @@ class HeuristicPolicy:
                 movement = self._step_around_adjacent_fuse(obs, position, target, targets, fuses, aim, wave_reach)
                 if movement:
                     return movement, IDLE, aim
-        replan = island and self._island_idle_decisions >= navigation.ISLAND_STALL_DECISIONS
+        replan = island and self._island_idle_decisions >= self._combat_approach.stall_decisions(target[3])
         if (self._stall_origin is None or replan) and position is not None and not lava and not self._beam_left:
             # Check the shot at the planned bank position, where the fuse
             # bearings can differ from those at the current hero position.

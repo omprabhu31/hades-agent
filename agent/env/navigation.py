@@ -502,6 +502,9 @@ MAX_BANK_RECOVERY_SLICES = 64  # per attempt, including frontier restarts
 # escalation_failed_at still bars repeating a failed search from the same pose.
 BANK_RECOVERY_WAIT_DECISIONS = 48
 ISLAND_STALL_DECISIONS = 48
+# The same for a target whose ordinary searches are spent and that has no
+# route: pacing on cannot find one, only the wider search can (handoff 203).
+ISLAND_SPENT_STALL_DECISIONS = 12
 # A dry strip can be narrower than the worst-case pulse reach (48 units at
 # normal speed), so that every heading is refused and the hero stands there
 # for good (live078 B_Combat02). Recorded pulses travel 18 units, 95% under 23.
@@ -517,6 +520,9 @@ HOP_SAMPLE = 5.0
 # The thickest obstacle a recorded dash cleared was 125 units along its line.
 MAX_HOP_OBSTACLE = 125.0
 MAX_BANK_APPROACH_DECISIONS = 24
+# Dodges in a row after which a crossing they interrupted is searched for anew
+# (handoff 203; the longest useful pause in 172's recordings was 19 decisions).
+MAX_ROUTE_PAUSE_DECISIONS = 24
 # Lining up a dash can need a pose closer to the lava than the full tap guard
 # allows. After repeated misses, three observed short taps allow the narrow check.
 NARROW_BANK_ATTEMPTS = 6
@@ -591,6 +597,8 @@ class CombatApproach:
         self._escape_exhausted = False
         self._route_key = None
         self._legs = ()
+        self._paused = None  # (route key, legs) of a crossing a dodge interrupted
+        self._paused_decisions = 0
         self._retry = 0
         self._last_move = None
         self._last_short = False
@@ -640,6 +648,13 @@ class CombatApproach:
         """Whether no ordinary or escalated search can start for this target."""
         return self.island_search_capped(enemy_key) and not self._escalation_allowed(enemy_key)
 
+    def stall_decisions(self, enemy) -> int:
+        """Decisions without progress towards an island target before a wider search."""
+        key = enemy.get("id"), enemy.get("name")
+        searching = self._legs or self._paused is not None or self._pending_plans.get(key) is not None
+        return (ISLAND_SPENT_STALL_DECISIONS if self.island_search_capped(key) and not searching
+                else ISLAND_STALL_DECISIONS)
+
     def _escalation_allowed(self, enemy_key) -> bool:
         return (self._escalation_spent.get(enemy_key, 0) < MAX_TARGET_ESCALATION_SLICES
                 and sum(self._escalation_spent.values()) < MAX_VISIT_ESCALATION_SLICES)
@@ -669,10 +684,60 @@ class CombatApproach:
         self._island_attempt = None
         self._route_key = None
         self._legs = ()
+        self._paused = None
         self._retry = self._stalls = 0
         self._last_move = None
         self._paused_stride = None
         self._trail.clear()
+
+    def pause(self) -> None:
+        """Interrupt for a dodge, but keep a crossing or the search for one.
+
+        A dodge says nothing about either. Dropping them cost live107 a life:
+        with the target's searches spent, each one lost meant 48 more
+        decisions under fire before the next search (handoff 203). A search
+        kept goes on from the new pose and pays for each slice as before.
+        """
+        escalation, slices = self._escalation, self._escalation_slices
+        searching = escalation is not None and self._island_pending and not self._legs
+        if searching:
+            self._escalation = None  # or interrupt() discards its frontier
+        paused, decisions = self._paused, self._paused_decisions + 1
+        if self._route_key is not None and any(leg.takeoff is not None for leg in self._legs):
+            paused, decisions = (self._route_key, self._legs), 0
+        self.interrupt()
+        if searching:
+            self._escalation, self._escalation_slices, self._island_pending = escalation, slices, True
+        if decisions <= MAX_ROUTE_PAUSE_DECISIONS:
+            self._paused, self._paused_decisions = paused, decisions
+
+    def _charge_resume(self, enemy_key) -> bool:
+        """Pay one search slice for taking a crossing up again, if any is left.
+
+        Nothing ever pays these back within the visit, so dodges cannot hold
+        a crossing for ever, wherever they happen.
+        """
+        if not self.island_search_capped(enemy_key):
+            self._island_hold_counts[enemy_key] = self._island_hold_counts.get(enemy_key, 0) + 1
+            self._island_search_slices += 1
+        elif self._escalation_allowed(enemy_key):
+            self._escalation_spent[enemy_key] = self._escalation_spent.get(enemy_key, 0) + 1
+        else:
+            return False
+        return True
+
+    @staticmethod
+    def _rejoin(grid, start, legs, zones, launch_radius):
+        """The rest of a route from its furthest waypoint in clear reach, up to the first crossing."""
+        crossing = next(index for index, leg in enumerate(legs) if leg.takeoff is not None)
+        for index in range(crossing, -1, -1):
+            leg = legs[index]
+            waypoint = leg.takeoff or leg.point
+            if ((index == crossing and not leg.lava_walk and math.dist(start, waypoint) <= launch_radius)
+                    or (grid.terrain_step_clear(start, waypoint)
+                        and grid.zones_clear(start, waypoint, zones, escape=True, tight=True))):
+                return legs[index:]
+        return ()
 
     def abandon_stalled_route(self) -> None:
         """Discard the stalled leg and ordinary searches rooted at the failed pose."""
@@ -780,6 +845,17 @@ class CombatApproach:
                     or cast_ok(planner.transform(point, mirror)))
 
         route_key = route_context, enemy_key, goal, zones, strike_range
+        lost_crossing = False
+        if self._paused is not None and not inside_zone:
+            old_key, legs = self._paused
+            self._paused = None
+            # After a long stretch without progress a new search is due instead.
+            if island and not replan and old_key[:2] == route_key[:2]:
+                legs = self._rejoin(grid, start, legs, zones, 2 * COMBAT_GUARD_STEP)
+                if legs and self._charge_resume(enemy_key):
+                    self._route_key, self._legs = old_key, legs
+                else:
+                    lost_crossing = not legs
         if self._legs and (route_key != self._route_key or cast_ok is not None):
             endpoint = self._legs[-1].point
             points = [start, *(leg.point for leg in self._legs)]
@@ -827,6 +903,10 @@ class CombatApproach:
                 # window without progress still retires the adopted route.
                 return self._fallback(stalled_at=position)
             escalation_allowed = self._escalation_allowed(enemy_key)
+            # A dodge carried him out of reach of the crossing he had. With the
+            # ordinary searches spent, look for it again now, not after 48
+            # decisions without progress.
+            replan = replan or (lost_crossing and self.island_search_capped(enemy_key))
             capped = self.island_search_capped(enemy_key) and not escalation_allowed
             pending = self._pending_plans.get(enemy_key)
             recovery = False
@@ -1359,8 +1439,14 @@ class CombatApproach:
     def following(self, enemy):
         # Keep an island search selected while it is pending so nearby
         # enemies swapping priority cannot restart the search every decision.
+        # The same holds for what a dodge has interrupted.
+        key = enemy.get("id"), enemy.get("name")
+        if self._paused is not None and self._paused[0][1] == key:
+            return True
+        if self._route_key is None and self._escalation is not None and self._escalation[0] == key:
+            return True
         return bool(self._route_key and (self._legs or self._island_pending)
-                    and self._route_key[1] == (enemy.get("id"), enemy.get("name")))
+                    and self._route_key[1] == key)
 
     def _fallback(self, *, failed=True, stalled_at=None):
         if self._island_attempt is not None:
