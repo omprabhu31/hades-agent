@@ -9,8 +9,12 @@ He never stands still under fire because the map refuses every step from where h
 - 186's rule (`_observe_stuck`) could not help: every hit restarts its clock, and it only forgets the route.
 - live104 and live107 to live109: no other stand of over 6 s like it in Tartarus or Elysium.
 ## Change
-`agent/policy/heuristic.py`: when the map refuses all eight headings and the recovery would stand still, `_leave_wedge` walks towards the last pose with clear floor (a short trail of poses). The map's walls are left out of this check, because in the game they only stop or turn a walk. Pits, lava, traps, fuses and shots still veto a heading. A heading that does not move him is set aside for 1.5 s by the stall memory, so he tries the next.
+- `agent/policy/heuristic.py`: when the map refuses all eight headings and the recovery would stand still, `_leave_wedge` walks towards the last pose with clear floor (a short trail of poses). The map's walls are left out of this check, because in the game they only stop or turn a walk. Pits, traps, fuses, `check_walk` and drawn shots still veto a heading. Headings that did not move him come last, oldest first, so he never stands idle between rounds.
+- Rooms with lava are left to `_leave_ledge`, which keeps the lava margins.
+- `agent/env/navigation.py`: `Navigator.adjust` turned a walk into a stand when he was on an armed trap and the map refused every heading. There the policy's own heading now counts as open, unless it crosses lava.
 ## Verification
 `tests/test_wedged.py`: on the real map with walls that turn a walk he gets out; on the old code he does not. The model's hero has a radius of 8; how the game's walls turn him there is not known exactly.
 ## Live check
 No stand of over 10 s with HP lost in Tartarus or Elysium.
+## Reviews
+- Antigravity (Gemini Helium, `994cbf48`): merge after fixes. Found: a walk into a drawn shot, the navigator cancelling the way off an armed trap, the thinner lava margin in Asphodel, the reset of `_leave_ledge`'s clock, idle decisions between rounds of headings, and tests without navigator, shots or lava rooms. All fixed and tested. Kept: the trail can point across an obstacle, which only delays him.

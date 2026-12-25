@@ -2916,9 +2916,6 @@ class HeuristicPolicy:
         bank = (view is not None and view.grid is not None and view.grid.lava_ids
                 and not view.intervals(position, position))
         retry_walk = 0
-        wedged = aligned and not any(
-            grid.terrain_step_clear(start, planner.transform(LavaView.end(position, move, COMBAT_GUARD_STEP), mirror))
-            for move in range(1, AIM_SECTORS + 1))
         for move in choices:
             if not move or (check_walk is not None and not check_walk(move)):
                 continue
@@ -2956,7 +2953,10 @@ class HeuristicPolicy:
         # Keep the ranged reflex available even if every alternative fails.
         if self._ranged_walk:
             return movement, button
-        if wedged and button in (IDLE, DASH) and (
+        # Rooms with lava have their own way off closed ground (`_leave_ledge`).
+        if aligned and view is None and button in (IDLE, DASH) and not any(
+                grid.terrain_step_clear(start, planner.transform(LavaView.end(position, move, COMBAT_GUARD_STEP), mirror))
+                for move in range(1, AIM_SECTORS + 1)) and (
                 move := self._leave_wedge(obs, position, grid, mirror, zones, check_walk, choices[1:])):
             self._escape_heading = move
             self.approach_pulse = False
@@ -2972,20 +2972,19 @@ class HeuristicPolicy:
 
         He slid into it, so the way he came is open, but the map refuses every
         step there (live110, A_Combat08B: 105 s under fire). Walls only stop
-        or turn a walk, so the map's walls are left out here. Pits, lava,
-        traps and shots are not.
+        or turn a walk, so the map's walls are left out here. Pits, traps and
+        shots are not. Headings that did not move him come last, oldest first.
         """
-        visit, view = _room_visit(obs), self._lava_view
+        visit = _room_visit(obs)
         floor = next((pose for room, pose in reversed(self._floor_trail) if room == visit and grid.terrain_step_clear(
             planner.transform(pose, mirror), planner.transform(pose, mirror))), None)
         if floor is not None:
             back = floor[0] - position[0], floor[1] - position[1]
             choices = sorted(range(1, AIM_SECTORS + 1), key=lambda move: -(
                 back[0] * combat_direction(move - 1)[0] + back[1] * combat_direction(move - 1)[1]))
-        for move in choices:
+        for move in sorted(choices, key=lambda move: self._stall_headings.get(move, 0)):
             end = LavaView.end(position, move, COMBAT_GUARD_STEP)
-            if (move not in self._stall_headings and (check_walk is None or check_walk(move))
-                    and (view is None or not view.intervals(position, end))
+            if ((check_walk is None or check_walk(move)) and not self._enters_shot(position, move)
                     and self._dash_clears_pits(obs, position, move, reach=COMBAT_GUARD_STEP)
                     and planner.RoomGrid.zones_clear(position, end, zones, escape=True, tight=True)):
                 return move

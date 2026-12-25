@@ -6,8 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from agent.env.actions import DASH
-from agent.env.navigation import LavaView, combat_direction
+from agent.env.actions import DASH, IDLE
+from agent.env import navigation
+from agent.env.navigation import LavaView, Navigator, combat_direction
 from agent.macro import planner, walkgraph
 from agent.policy import HeuristicPolicy, UnstickPolicy
 
@@ -90,22 +91,62 @@ def test_the_way_back_comes_first_and_checks_still_hold(grid):
     assert out(lambda move: move != first) not in (0, first)  # a shot there
     policy._stall_headings = {first: 99}
     assert out() not in (0, first)
-    policy._stall_headings = {move: 99 for move in range(1, 9)}
-    assert out() == 0
+    policy._stall_headings = {move: 90 if move == first else 99 for move in range(1, 9)}
+    assert out() == first  # the oldest again, rather than a stand
 
 
-def test_no_step_into_lava_or_a_pit(grid, monkeypatch):
+def test_no_step_into_a_drawn_shot(grid):
     policy = HeuristicPolicy()
     policy.act(scene(CAME_FROM[0]))
     out = wedge(policy, grid)
+    first = out()
 
-    class Lava:
-        def intervals(self, start, end):
-            return [(0.5, 1.0)]
+    class Shot:
+        """Drawn just off him on the way he came."""
+        centre = LavaView.end(WEDGE, first, 60)
 
-    policy._lava_view = Lava()
-    assert out() == 0
-    policy._lava_view = None
+        def clearance(self, start, end):
+            return navigation._segment_distance(self.centre, start, end) / 40
+
+        def exit_clearance(self, start, end):
+            return self.clearance(start, end)
+
+    policy._shot_zones = [Shot()]
+    assert out() not in (0, first)
+
+
+def test_no_step_into_a_pit(grid, monkeypatch):
+    policy = HeuristicPolicy()
+    policy.act(scene(CAME_FROM[0]))
+    out = wedge(policy, grid)
     assert out()
     monkeypatch.setattr(policy, "_dash_clears_pits", lambda *args, **kwargs: False)
     assert out() == 0
+
+
+def test_rooms_with_lava_keep_their_own_way_out(grid, monkeypatch):
+    def tried(view):
+        policy, calls = HeuristicPolicy(), []
+        policy.act(scene(CAME_FROM[0]))
+        monkeypatch.setattr(policy, "_leave_wedge", lambda *args: calls.append(1) or 0)
+        policy._lava_view = view
+        policy._stall_origin, policy._previous_move = WEDGE, 5
+        for _ in range(20):
+            policy._recover_movement(scene(WEDGE), WEDGE, 5, IDLE, 0, None)
+        return bool(calls)
+
+    class Lava:
+        grid = None
+
+        def __getattr__(self, name):
+            return lambda *args, **kwargs: []
+
+    assert tried(None)
+    assert not tried(Lava())
+
+
+def test_the_navigator_lets_him_off_an_armed_trap(grid):
+    obs = scene(WEDGE)
+    obs["traps"] = [{"id": 7, "name": "AxeTrap", "x": 4690.0, "y": 7926.4, "armed": True}]
+    assert walkgraph.trap_zones(obs)
+    assert int(Navigator().adjust([5, IDLE, 0], obs)[0]) == 5  # away from the axe

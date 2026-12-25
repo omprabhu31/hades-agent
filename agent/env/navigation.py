@@ -1767,6 +1767,15 @@ class Navigator:
                 return not aligned or grid.terrain_step_clear(
                     planner.transform(position, mirror), planner.transform(end, mirror))
 
+            if applied and not any(terrain_ok(move) for move in range(1, AIM_SECTORS + 1)):
+                # In a slot where the map refuses every step (handoff 214) the
+                # policy's own way out still counts: it has checked the pits.
+                mapped_ok, own = terrain_ok, applied
+
+                def terrain_ok(move):
+                    return move == own and not (lava is not None and lava.intervals(
+                        position, LavaView.end(position, move, walk_reach))) or mapped_ok(move)
+
             guarded = _keep_off_traps(applied, position, walkgraph.trap_zones(obs), self._exit_state,
                                       last_step, step=walk_reach, preserve_safe=approach_pulse,
                                       terrain_ok=terrain_ok, direction=combat_direction)
