@@ -23,6 +23,7 @@ Live checks still open, with the count so far.
 | 203 keep the crossing | not yet live | 10 Wave-Maker visits (`B_`): pass with no stretch over 60 s where only he is hurt; revert at 2 dashes into lava on a crossing, 3 visits with a hit while a wider search holds him, or 0.30 hits a launch (live107: 0.20) |
 | 204 rows for the rocks | **passed** in live109: 192 of 192 rocks with a row, all within 0.1 units of the landing | - |
 | 205 out of the rocks' rings | not yet live (base: live107 20 hits in 893 rocks, 2.2 a 100; live109 3 in 192) | 400 rocks: pass at 1.0 a 100 or less; revert at 2.2 or more, if swings a minute at such heads fall by a quarter, or at more lava entries |
+| 212 off a ledge under fire | not yet live | no stand of over 12 s on a closed ledge with HP lost; revert at two such dashes into lava |
 | 206 takeoffs between the cells | not yet live | B_Combat05 with an enemy on the south-west island: he gets there; revert at two dashes into lava from such takeoffs |
 | 207 the enemy walks about | not yet live | with 203's 10 visits; revert at 2 dashes into lava or a splash on a crossing |
 | 198 off the floor | not yet live | no 240 s stall from a pose off the mapped floor |
