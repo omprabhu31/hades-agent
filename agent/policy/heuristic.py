@@ -158,7 +158,6 @@ _PHALANX_REACH = 260.0
 _PHALANX_REACH_SIDE = 80.0
 _PHALANX_CHARGE = 0.5  # the drawn pose, then the strike
 _PHALANX_STRIKE = 0.15  # the spear is out this long
-_SPEAR_MELEE_NEAR = 350.0  # an enemy winding up this near is what a dodge is from
 _PHALANX_FLIGHT = 0.06  # 150 units at 2500 a second
 _PHALANX_SPENT = 0.2  # time to leave the trigger of a spear that has struck
 # Flame wheel death blast (ChariotRamDeathWeapon): radius 220, scales 0.9 and 0.5.
@@ -744,7 +743,8 @@ _WHIRL_RADIUS = {
     "ShadeShield_PreSlam": 310, "TheseusSpearSpin_PreAttack": 400, "TheseusSpinPreview": 400,
     "HadesBattleAttackSpin_Start": 600, "HadesSpinPreview": 600,
 }
-_SPEAR_MELEE = _LUNGE_REACH.keys() | _WHIRL_RADIUS.keys()
+# How far off each melee wind-up is dodged (_windup_reflex_rows).
+_MELEE_CUE_REACH = {**_LUNGE_REACH, **{name: radius + 40 for name, radius in _WHIRL_RADIUS.items()}}
 # Beyond these distances the cue is far enough off that walking across its
 # line is enough, so the dodge steps instead of spending a dash. Live
 # 2026-11-27 (heuristic-v3b) 161 of 297 dashes answered Numbskull
@@ -7705,6 +7705,12 @@ class HeuristicPolicy:
             return None
         return side
 
+    def _on_bolt_line(self, point) -> bool:
+        """Whether a point is on the line of an armed ballista or ahead of a seen bolt."""
+        return any(self._archer_side(record, point, flight=flight) is not None
+                   for records, flight in ((self._archer_armed, False), (self._archer_flights, True))
+                   for record in records.values())
+
     def _phalanx_hot(self, trap: dict) -> bool:
         if trap.get("disabled") or (trap.get("name") or "") not in _PHALANX_NAMES:
             return False
@@ -7714,9 +7720,11 @@ class HeuristicPolicy:
         return isinstance(fired, (int, float)) and 0 <= fired <= _PHALANX_FIRE or self._phalanx_due(trap)
 
     def _phalanx_due(self, trap: dict) -> bool:
-        """The pose has just ended and the spear is not out yet (one decision in the logs)."""
+        """The pose has just ended and the spear is not out yet (one decision in the logs).
+
+        Off screen a statue loses its facing with its pose: that is no strike."""
         posed = self._phalanx_posed.get(trap.get("id"))
-        return (trap.get("firedAgo") is None and (trap.get("windup") or {}).get("name") != _PHALANX_POSE
+        return (trap.get("firedAgo") is None and trap.get("angle") is not None and (trap.get("windup") or {}).get("name") != _PHALANX_POSE
                 and posed is not None and 0 <= self._game_now - posed <= _PHALANX_STRIKE)
 
     def _phalanx_strikes(self, trap: dict) -> bool:
@@ -7786,8 +7794,9 @@ class HeuristicPolicy:
             trap = min(inside, key=lambda item: math.dist(position, unit_position(item)))
             origin = unit_position(trap)
             dx, dy = origin[0] - position[0], origin[1] - position[1]
-            action = (self._spear_exit(obs, position, facing, hazards, fuses, chariots, ranged, hot, inside, (dx, dy))
-                      or self._away_from(dx, dy, facing, hazards, dash=False))
+            action = self._spear_exit(obs, position, facing, hazards, fuses, chariots, ranged, hot, inside, (dx, dy))
+            if action is None:
+                return None  # walled in: another dodge may still have a way
             windup = trap.get("windup") or {}
             hold = windup.get("ago") if windup.get("name") == _PHALANX_POSE else trap.get("firedAgo")
             checked = check_reflex(action, emergency=True, source=origin) or action
@@ -7812,11 +7821,6 @@ class HeuristicPolicy:
         def free(point):
             return not any(self._phalanx_contains(trap, point) for trap in hot)
 
-        def bolts(point):
-            return any(self._archer_side(record, point, flight=flight) is not None
-                       for records, flight in ((self._archer_armed, False), (self._archer_flights, True))
-                       for record in records.values())
-
         stride = _HERO_SPEED * self._decision_seconds
 
         def walk(rams, shots, strict):
@@ -7828,7 +7832,7 @@ class HeuristicPolicy:
                     # One decision's step may carry him on, into the next spear.
                     past = max(distance, stride)
                     if free(end) and free(LavaView.end(position, move, past)):
-                        if (not (strict and bolts(end))
+                        if (not (strict and self._on_bolt_line(end))
                                 and self._dash_clears_pits(obs, position, move, reach=past)
                                 and self._heading_clear(obs, position, move, past, fuses, rams, shots)):
                             walks.append((distance, turn, move))
@@ -7841,7 +7845,7 @@ class HeuristicPolicy:
             for move in order:
                 landings = [LavaView.end(position, move, self.config.dash_distance * fraction)
                             for fraction in _LANDING_FRACTIONS]
-                if (all(free(point) and not (strict and bolts(point)) for point in landings)
+                if (all(free(point) and not (strict and self._on_bolt_line(point)) for point in landings)
                         and self._dash_clear(move - 1, _landing_rows(hazards))
                         and self._dash_clears_pits(obs, position, move)
                         and self._heading_clear(obs, position, move, math.dist(position, landings[-1]),
@@ -7859,7 +7863,14 @@ class HeuristicPolicy:
         loose = walk((), (), False)
         if clear is None or loose is not None and loose[0] <= _HERO_SPEED * left:
             clear = loose
-        return None if clear is None else (clear[-1], IDLE, toward)
+        if clear is not None:
+            return clear[-1], IDLE, toward
+        # No whole way out: a part of it, but never into a wall or a pit.
+        for move in order[:5]:
+            if (self._dash_clears_pits(obs, position, move, reach=stride)
+                    and self._heading_clear(obs, position, move, stride, fuses, (), ())):
+                return move, IDLE, toward
+        return None
 
     def _keep_off_spears(self, obs, position, movement, button, check_walk):
         """No ordinary step from safe ground back under a drawn strike (handoff 217).
@@ -7875,7 +7886,7 @@ class HeuristicPolicy:
         dash = button == DASH
         stride = max(_RANGED_WALK_STRIDE, _HERO_SPEED * self._decision_seconds) + 25.0
         reaches = ([self.config.dash_distance * part for part in _LANDING_FRACTIONS] if dash
-                   else (stride / 2, stride))
+                   else [stride * part / 8 for part in range(1, 9)])  # a corner crossed counts
 
         def enters(move):
             return any(self._phalanx_contains(trap, LavaView.end(position, move, reach))
@@ -7884,8 +7895,7 @@ class HeuristicPolicy:
         if not enters(movement):
             return movement, button
         dodging = self.reflex_movement and (self._ranged_walk or any(
-            (enemy.get("windup") or {}).get("name") in _SPEAR_MELEE
-            and math.dist(position, unit_position(enemy)) <= _SPEAR_MELEE_NEAR
+            math.dist(position, unit_position(enemy)) <= _MELEE_CUE_REACH.get((enemy.get("windup") or {}).get("name"), -1)
             for enemy in obs.get("enemies") or () if isinstance(enemy, dict) and unit_position(enemy) is not None))
         hazards = nearest_units(obs.get("hero") or {}, [*(obs.get("traps") or ()), *(obs.get("breakables") or ())])
         fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
@@ -7893,6 +7903,7 @@ class HeuristicPolicy:
             move = (movement - 1 + turn) % AIM_SECTORS + 1
             if (not enters(move) and (dash or check_walk is None or check_walk(move))
                     and not self._enters_shot(position, move, button)
+                    and not any(self._on_bolt_line(LavaView.end(position, move, reach)) for reach in reaches)
                     and (not dash or self._dash_clear(move - 1, _landing_rows(hazards)))
                     and self._touchdown_step_safe(position, move, button)
                     and self._dash_clears_pits(obs, position, move, reach=max(reaches))
