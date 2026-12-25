@@ -16,6 +16,7 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Drive the game with synthetic keyboard and mouse | Done |
 | Play rooms, boons, doors, dialogue, the House, unattended | Done |
 | Permanent upgrades: Mirror of Night, Nectar gifts, keepsakes | Done |
+| Permanent upgrades: other weapons unlocked, first aspect of the sword | Built, not yet tried in the game |
 | Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
 | Clear Tartarus, beat Megaera | Done (latest session: 2 of 2) |
