@@ -89,14 +89,44 @@ def test_the_south_west_island_of_b_combat05():
     assert math.dist(legs[-1].point, (3333.0, 7693.0)) <= 180
 
 
-@pytest.mark.parametrize("takeoff, guard, soon", [((52.5, 12.5), 24.0, True), ((37.5, 12.5), 30.0, False)])
-def test_the_tap_check_is_narrowest_only_for_such_a_takeoff(takeoff, guard, soon):
+def test_a_danger_zone_at_the_far_end_of_the_landing_closes_it():
+    grid = channel(61, 248)
+    assert search(grid, HERO, FAR, ((490.0, -70.0, 25.0, 490.0, 100.0),)) is None  # only a long dash meets it
+
+
+def test_they_come_last_when_both_kinds_are_there():
+    """The channel narrows further down, where a centre will do."""
+    grid = planner.RoomGrid({
+        "room": "B_Test", "gap_polygons": [], "anchors": {10: (425, 12.5)},
+        "blocking_polygons": [rect(-1200, -700, 1200, -500, 2), rect(-1200, 500, 1200, 700, 3),
+                              rect(-900, -700, -700, 700, 4), rect(900, -700, 1100, 700, 5)],
+        "lava_polygons": [rect(61, -500, 248, 200, 1), rect(61, 200, 185, 500, 6)]})
+    legs, = grid._plan(HERO, FAR, 180, (), crossing="fine", allow_dash=False, approach=True, door=False,
+                       tight=True, expansion_budget=10 ** 6)
+    (x, y), = takeoffs(legs)
+    assert y > 200 and planner.centre(planner.cell_at(x, y)) == (x, y)
+
+
+def test_a_room_box_no_wider_does_not_hide_them(monkeypatch):
+    grid = channel(61, 248)
+    monkeypatch.setattr(grid, "_room_box_wider", lambda *args: False)
+    assert takeoffs(search(grid, HERO, FAR))
+
+
+@pytest.mark.parametrize("takeoff, soon", [((52.5, 12.5), True), ((37.5, 12.5), False)])
+def test_the_narrow_tap_check_comes_early_only_for_such_a_takeoff(takeoff, soon):
     approach = navigation.CombatApproach()
     approach._legs = [planner.Leg((12.5, 12.5)), planner.Leg((352.5, 12.5), takeoff)]
-    assert approach.takeoff_guard() == guard
     enemy = {"id": 1, "name": "A"}
-    assert not approach.lining_up_short(enemy)
     approach._bank_attempts[1, "A"] = 1
+    approach._last_short = True
+    for travel in (18, 19):
+        approach._record_travel(travel)
+    assert not approach.lining_up_short(enemy)  # two taps prove nothing
+    approach._record_travel(17)
+    approach._last_short = False
+    approach._record_travel(50)  # a walk in between
     assert approach.lining_up_short(enemy) == soon
-    approach._taps.extend((18, 28))  # as with a speed boon
+    approach._last_short = True
+    approach._record_travel(28)  # as with a speed boon
     assert not approach.lining_up_short(enemy)

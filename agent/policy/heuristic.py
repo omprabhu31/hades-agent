@@ -2489,7 +2489,7 @@ class HeuristicPolicy:
             return
         lining_up = self._combat_approach.lining_up_short(enemy)
         if lining_up and self.bank_pulse_guard == self._full_bank_guard:
-            self.bank_pulse_guard = min(self._full_bank_guard, self._combat_approach.takeoff_guard())
+            self.bank_pulse_guard = min(self._full_bank_guard, navigation.NARROW_BANK_GUARD)
             self._takeoff_narrowed = True
         elif self._takeoff_narrowed and not lining_up:
             self.bank_pulse_guard = self._full_bank_guard

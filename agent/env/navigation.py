@@ -535,12 +535,6 @@ MAX_VISIT_RESUMES = 320
 # allows. After repeated misses, three observed short taps allow the narrow check.
 NARROW_BANK_ATTEMPTS = 6
 NARROW_BANK_TAP = 24.0  # 570 of 572 recorded taps went under 27 units (live083b, live084)
-# A takeoff between the cells can lie within the last 16 units of a bank
-# (handoff 206), out of reach of a tap checked over 30. The walk check keeps
-# another 10 units clear of lava, so a tap has to go over 34 to touch it. So
-# this check needs no run of misses first, only no recent tap over 27.
-FINE_TAKEOFF_GUARD = NARROW_BANK_TAP
-FINE_TAKEOFF_TAP = 27.0
 BANK_PLAN_SLACK = 6.0  # taps vary by about this much, walks by more
 BANK_PULSE_STEP = 18.0  # median travel of a 35 ms bank tap (live081, live084)
 # Relative real time: a tap settles for about 0.4 s, a timed walk takes 0.2 s.
@@ -621,6 +615,7 @@ class CombatApproach:
         # Travel of the latest bank taps. One hit or blocked tap must not
         # change the step length that the next plan counts on.
         self._taps = deque(maxlen=3)
+        self._room_taps = deque(maxlen=3)  # the same, not cleared by a walk
         self._paused_stride = None
         self._trail = deque(maxlen=8)
         self._stalls = 0
@@ -846,6 +841,7 @@ class CombatApproach:
                 # Tap lengths from another room, or before a speed change
                 # there, say nothing about the next tap (Grok, 136).
                 self._taps.clear()
+                self._room_taps.clear()
             self._island_pending = False
             self._failure_context = failure_context
             self._failed_plans.clear()
@@ -1470,6 +1466,7 @@ class CombatApproach:
         (Grok, 136), as a speed boon in between would not show."""
         if self._last_short:
             self._taps.append(travel)
+            self._room_taps.append(travel)
         else:
             self._taps.clear()
 
@@ -1477,7 +1474,11 @@ class CombatApproach:
         """Several tries at this takeoff have failed, with taps short enough for the narrow check."""
         attempts = self._bank_attempts.get((enemy.get("id"), enemy.get("name")), 0)
         if self._fine_takeoff():
-            return attempts > 0 and max(self._taps, default=0) <= FINE_TAKEOFF_TAP
+            # The strip is out of reach of the wide check, so no run of misses
+            # is needed first. The proof of short taps may have walks in
+            # between: on this bank he alternates (Codex review of 7bf3214c).
+            return (attempts > 0 and len(self._room_taps) == self._room_taps.maxlen
+                    and max(self._room_taps) <= NARROW_BANK_TAP)
         return (attempts >= NARROW_BANK_ATTEMPTS
                 and self._last_short  # the latest move was a tap too: the policy asks before move() records it
                 and len(self._taps) == self._taps.maxlen and max(self._taps) <= NARROW_BANK_TAP)
@@ -1486,10 +1487,6 @@ class CombatApproach:
         """Whether the next takeoff lies between the planner's cell centres (handoff 206)."""
         takeoff = next((leg.takeoff for leg in self._legs if leg.takeoff is not None), None)
         return takeoff is not None and planner.centre(planner.cell_at(*takeoff)) != tuple(takeoff)
-
-    def takeoff_guard(self):
-        """The narrow tap check for the next takeoff."""
-        return FINE_TAKEOFF_GUARD if self._fine_takeoff() else NARROW_BANK_GUARD
 
     def following(self, enemy):
         # Keep an island search selected while it is pending so nearby
