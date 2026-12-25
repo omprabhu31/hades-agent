@@ -1,5 +1,5 @@
 # 205: out of the rings of the Hydra's falling rocks
-Status: IN REVIEW (builds on 204)
+Status: REVIEWED, ON HOLD until a live session has checked 204's rows (builds on 204)
 Owner: Claude (lead)
 
 ## Goal
@@ -17,10 +17,23 @@ The mod's rows (204) have not been live yet. The landing points, however, are in
 - `agent/policy/heuristic.py`, `_lightning_threats`: a zone of 210 by 105 for rocks (30 of clearance). Everything else is the lightning dodge as it is: walk out, dash only when the walk is too late, no landing in another zone. The landing inset for circles just off the screen stays with the Furies (`_lightning_drawn`).
 
 ## Evidence
-- **Open-loop replay** of live107's Hydra fights with rebuilt rings: 307 of 3,802 decisions change; attacks 517 to 511. An order that clears the ring is given in time before 2 of 20 hits without the rings, before 20 of 20 with them. On 13 of 82 decisions inside a shown ring he stands still, as the old version does there: a slam has just fired.
+- **Open-loop replay** of live107's Hydra fights with rebuilt rings: 307 of 3,802 decisions change; attacks 517 to 511. An order that clears the ring is given in time before 2 of 20 hits without the rings, before 20 of 20 with them. On 13 of 82 decisions inside a shown ring he stands still, as the old version does there: the blast of a slam leaves few headings, and in 11 of the 13 the replay's stall memory (he never moves in it) rules out the rest; without that memory only 2 remain, boxed in on every side (Antigravity).
 - **Closed-loop model** (`runtime/analysis/204/sim.py`, open floor, only rocks hurt, 20 seeds of 60 s): 5.1 to 0 hits a minute at 0.12 s decisions, 2.7 to 0 at 0.25 s; swings 84.0 to 83.0 and 48.0 to 44.9. A model, not live play.
 
 ## Live check
 Fights with a Slammer main head. First from 204: the share of rocks with a row, and each row against the logged landing of the same rock (within 10 units). Then hits: 20 in 893 rocks before (2.2 a 100). At 400 rocks pass at 1.0 a 100 or less, revert at 2.2 or more, or if swings a minute at such heads fall by a quarter, or at more lava entries. If a row is off its landing by more than 60 units in more than 1 of 50, switch it off (take the kind out of `VISIBLE_AGE`).
 
 Full suite: 3,620 passed, 10 skipped, 1 xfailed; pyflakes clean. `tests/test_fury_lightning.py` now runs over the Fury kinds only.
+
+## Reviews
+Codex and Antigravity, of `57f37f5e`: both merge after fixes. Done since, by the lead:
+- **Held back (Codex, rule 5):** the clips prove the place of rebuilt landings, not yet that of the mod's rows, and a row at a wrong place would move him for nothing. So 204 merges first and only logs; this merges once a live session shows the rows within 10 units of the landings.
+- A ring beside his way no longer costs him the dash out of a slam: dash landings are checked against the ellipse itself (185 by 92), not the walking margin.
+- A ring that lands before a walk could reach it no longer holds him in a magma pool.
+- Only a ring on him or on his way to the enemy stops the sword combo, and none may lie on its thrust.
+- A reflex dash does not land in another ring (Antigravity).
+- Tests for each, and for the 30 units of clearance.
+
+After these: suite 3,632 passed, 10 skipped, 1 xfailed; pyflakes clean. The replay's figures are unchanged. Model: 4.7 to 0 hits a minute at 0.12 s (swings 84.0 to 84.1), 2.8 to 0 at 0.25 s (48.0 to 46.8).
+
+**Not solved:** in a frenzy (a rock every 0.033 s, so up to 13 rings shown at once) he often finds no clear step in a narrow place and stands still inside a ring: 53 of 97 crowded snapshots in Codex's probe.

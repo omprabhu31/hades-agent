@@ -491,6 +491,7 @@ _LIGHTNING_RADIUS = 330.0  # 300 x 150 blast plus hero clearance
 # hits of live107 had his centre inside that ellipse (0.99 of it at most).
 _ROCK_KIND = "HydraSlamRockFall"
 _ROCK_RADIUS = 210.0
+_ROCK_STRIKE = 185.0  # the ellipse alone, with a little for rounding
 _LIGHTNING_FUSE = 0.75
 _ALECTO_FAST_CHARGE_FACTOR = 0.65  # Harpy2 EnragedWaitMultiplier in EnemyData.lua
 _ALECTO_POSES = {
@@ -1338,6 +1339,30 @@ class _RangedZone:
                 lateral -= reach * self.spread
             result = min(result, lateral / self.margin)
         return result
+
+    def landing_clearance(self, near, far):
+        """Clearance over the range in which a dash may land."""
+        return self.clearance(near, far)
+
+    def walkable(self, position) -> bool:
+        """Whether a hazard with a known end is over before a walk can reach it."""
+        return False
+
+
+@dataclass(frozen=True)
+class _RockZone(_RangedZone):
+    """The ring of a falling rock (handoff 205). It strikes once, `left` seconds on."""
+    left: float = 0.0
+
+    def landing_clearance(self, near, far):
+        # The walking margin allows for the tracking of a slow way out. A dash
+        # needs only the ellipse itself, or a ring beside its way costs him
+        # the escape from a slam (Codex review of 57f37f5e).
+        return self.clearance(near, far) * self.margin / _ROCK_STRIKE
+
+    def walkable(self, position):
+        gap = (self.clearance(position, position) * self.margin - _ROCK_STRIKE) * self.y_scale
+        return self.left * _HERO_SPEED < gap
 
 
 # Heat 0 stadium cues (handoff 140). Spear ranges/speeds and the axe reach
@@ -3859,7 +3884,8 @@ class HeuristicPolicy:
             if (origin is None or isinstance(age, bool) or not isinstance(age, (int, float))
                     or not 0 <= age < _LIGHTNING_FUSE):
                 continue
-            zone = _RangedZone(origin, _ROCK_RADIUS if kind == _ROCK_KIND else _LIGHTNING_RADIUS, y_scale=0.5)
+            zone = (_RockZone(origin, _ROCK_RADIUS, y_scale=0.5, left=_LIGHTNING_FUSE - age)
+                    if kind == _ROCK_KIND else _RangedZone(origin, _LIGHTNING_RADIUS, y_scale=0.5))
             threats.append(zone)
             # Only for the Furies' volleys: the landing inset (091) is sized
             # for their wide circles just off the screen.
@@ -6995,7 +7021,7 @@ class HeuristicPolicy:
                 if ((view is not None and not view.landing_clear(near, far))
                         or not _beam_step_clear(near, far, zones, [])
                         or not planner.RoomGrid.zones_clear(position, far, escape_zones, escape=True, tight=True)
-                        or any(zone.clearance(near, far) < (1 if gap >= 1 else _dash_need(zone, gap))
+                        or any(zone.landing_clearance(near, far) < (1 if gap >= 1 else _dash_need(zone, gap))
                                for zone, gap in zip(threats, initial))):
                     return None
             if (not terrain_clear(move, dash_reach)
@@ -7021,6 +7047,9 @@ class HeuristicPolicy:
             if reflex and self._lightning_drawn and any(
                     gap >= 1 and zone.clearance(end, end) < 1 for zone, gap in zip(threats, initial) for end in ends):
                 return None
+            if reflex and any(isinstance(zone, _RockZone) and gap >= 1 and zone.landing_clearance(end, end) < 1
+                              for zone, gap in zip(threats, initial) for end in ends):
+                return None  # the same for the rings of falling rocks
             return min(score(end) for end in ends)
 
         def landing_key(move, rank):
@@ -8277,7 +8306,7 @@ class HeuristicPolicy:
                 # or an approaching bank can make a different exit safer.
                 guard = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds
                             + COMBAT_GUARD_STEP - _RANGED_WALK_STRIDE)
-                avoided = drawn
+                avoided = [zone for zone in drawn if not zone.walkable(position)]
 
                 def shot_clear(end):
                     return all(zone.clearance(position, end) >= min(1.0, zone.clearance(position, position))
@@ -8292,7 +8321,7 @@ class HeuristicPolicy:
                 if not unshot and self._in_shot_lane:
                     # In two lanes at once every step leaves one and nears the
                     # other. Waiting there would cost the shot and the lava.
-                    avoided = ranged
+                    avoided = [zone for zone in ranged if not zone.walkable(position)]
                     unshot = clear_exits()
                 if choices and not unshot:
                     # Every way out crosses a shot. It passes sooner than the pool ends.
@@ -8522,8 +8551,13 @@ class HeuristicPolicy:
         preferred = self._stadium_opportunistic_swing(
             obs, position, facing, targets, goals, fuses, ranged)
         if preferred is None:
+            # A rock's ring matters to a combo only on him or on his way to the enemy.
+            ahead = ((position[0] + goals[0][1], position[1] + goals[0][2]) if goals and position is not None
+                     else position)
+            crowded = self._in_shot_lane or any(
+                not isinstance(zone, _RockZone) or zone.clearance(position, ahead) < 1 for zone in ranged)
             preferred = self._choose_combat(obs, hero, hud, position, facing, goals, hazards, fuses, lava,
-                                            combined=bool(ranged) or self._in_shot_lane, adjacent=adjacent, threats=targets)
+                                            combined=crowded, adjacent=adjacent, threats=targets)
         if ranged or self._shot_zones:
             dodge = evade(ranged, False, preferred, rage_spokes=rage_spokes)
             if dodge is not None:
@@ -9530,6 +9564,7 @@ class HeuristicPolicy:
             and self._dash_clears_pits(obs, position, aim + 1, reach=_SWORD_COMBO_THRUST_PATH)
             and (self._lava_view is None or not self._lava_view.intervals(position, end))
             and planner.RoomGrid.zones_clear(position, end, zones, tight=True)
+            and not any(zone.clearance(position, end) < 1 for zone in self._lightning_zones)
             and not any(distance <= _SWORD_COMBO_THRUST_PATH + _blast_shape(unit.get("name") or "")[0]
                         for distance, _, _, unit in fuses)
         )
