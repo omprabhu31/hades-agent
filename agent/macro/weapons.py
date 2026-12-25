@@ -52,7 +52,12 @@ def next_unlock(obs: dict) -> dict | None:
     return None
 
 
-def approach_prompt(macro, bridge, map_name: str, target: dict, prompt) -> dict | None:
+def remaining_weapon_keys(obs: dict) -> int:
+    """Reserve the full known price of each pedestal still locked or absent."""
+    return sum(cost for name, cost in WEAPON_COSTS if _kit(obs, name).get("locked") is not False)
+
+
+def approach_prompt(macro, bridge, map_name: str, target: dict, prompt, *, timeout=10) -> dict | None:
     """Reach a sole drawn interaction prompt, aborting on an overlay or map change."""
     safe = _safety(macro)
     safe()
@@ -61,7 +66,7 @@ def approach_prompt(macro, bridge, map_name: str, target: dict, prompt) -> dict 
         return None
     if not prompt(obs):
         try:
-            macro.walk_to(target["x"], target["y"], radius=90, timeout=10,
+            macro.walk_to(target["x"], target["y"], radius=90, timeout=timeout,
                           until=prompt, abort=lambda frame: not in_world(frame, map_name))
         except MacroError:
             return None
@@ -138,6 +143,8 @@ def unlock_weapon(macro, bridge) -> dict:
     result.update(status="unlocked" if confirmed(obs) else "unlock_unconfirmed",
                   keys_before=before, keys_after=(obs.get("house") or {}).get("keys"),
                   weapon_after=held_weapon(obs))
+    if obs.get("screens"):
+        result["screens"] = obs["screens"]
     if in_world(obs, COURTYARD) and held_weapon(obs) not in (None, SWORD):
         result["restore"] = restore_sword(macro, bridge)
     return result

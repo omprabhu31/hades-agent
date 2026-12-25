@@ -1213,6 +1213,51 @@ function Sections.swordAspect(obs)
   obs.swordAspect = menu
 end
 
+function Sections.broker(obs)
+  local house = obs.house
+  if not house or house.map ~= "DeathArea" or obs.screen == "PauseScreen" then return end
+  if #obs.screens == 0 then
+    local prompts = (ScreenAnchors or {}).UsePrompts or {}
+    for id, obstacle in pairs(MapState and MapState.ActiveObstacles or {}) do
+      if obstacle.OnUsedFunctionName == "UseMarketObject" and not obstacle.IsInvisible and liveId(id) then
+        local row = houseObject(id)
+        if row then
+          row.promptTarget = liveId(prompts[id]) and next(prompts) == id and next(prompts, id) == nil
+          house.broker = row
+          break
+        end
+      end
+    end
+    return
+  end
+
+  local screen = AB.MarketScreen
+  if #obs.screens ~= 1 or obs.screens[1] ~= "Market" or not (screen and screen.KeepOpen) then return end
+  local components = screen.Components
+  local close = components.CloseButton
+  if not (close and liveId(close.Id)) then return end
+  local menu = { id = close.Id, rows = {} }
+  for key, button in pairs(components) do
+    local index = key:match("^PurchaseButton(%d+)$")
+    if index and button.OnPressedFunctionName == "HandleMarketPurchase" and liveId(button.Id) then
+      local title = components["PurchaseButtonTitle" .. index]
+      local price = components["PurchaseButtonTitle" .. index .. "SellText"]
+      if title and liveId(title.Id) and price and liveId(price.Id) then
+        local row = houseObject(button.Id)
+        local item = button.Data
+        if row and item then
+          row.buy, row.amount = item.BuyName, item.BuyAmount
+          row.currency, row.cost = item.CostName, item.CostAmount
+          row.limited = not item.Priority
+          menu.rows[#menu.rows + 1] = row
+        end
+      end
+    end
+  end
+  table.sort(menu.rows, function(a, b) return a.id < b.id end)
+  obs.broker = menu
+end
+
 -- GhostAdmin keeps its screen local (GhostAdminScreen.lua:308-426).
 -- Remember the screen passed to the native page renderer; never alter it.
 local contractorScreen
@@ -1415,7 +1460,7 @@ function Sections.runCharacters(obs, info, run)
 end
 
 local SectionOrder = { "hero", "room", "units", "interactables", "doors", "pickups", "screens", "house", "mirror", "houseGifts",
-                       "houseWeapons", "swordAspect", "contractor", "runCharacters" }
+                       "houseWeapons", "swordAspect", "contractor", "broker", "runCharacters" }
 
 AB.MagmaLandings = nil
 AB.SplitShotEvents = {}
@@ -2108,6 +2153,11 @@ local function readMenuText(_, args)
 end
 observe("CreateTextBox", nil, readMenuText)
 observe("ModifyTextBox", nil, readMenuText)
+-- MarketScreen.lua:57-244 keeps the screen local and passes it to the input
+-- loop only after its offers have been drawn.
+observe("HandleScreenInput", function(screen)
+  if screen.Name == "Market" then AB.MarketScreen = screen end
+end)
 
 -- StoreScripts.lua:463-493 creates the world label on the first update.
 -- Later money UI updates only recolour it (UIScripts.lua:804-806).

@@ -30,3 +30,24 @@ If one step proves unsafe without a live look, leave it out and say what has to 
 - pyflakes clean; the test files touched pass; a list of what the first live visit must show in `house.jsonl`.
 
 ## Report
+
+### Changes
+
+- The courtyard buys at most one weapon per visit, in bow, shield, spear, fists and rail order. Each press requires the sole drawn pedestal prompt, the expected price and a visible Key balance. An unlock is confirmed by the exact Key decrement, the unlocked pedestal and that weapon in hand. The macro then restores the sword. If the automatic restore fails, the runner reserves up to two separate recovery attempts and stops in the courtyard if a fresh frame still cannot confirm the sword. A non-sword escape would consume a run with a weapon the policy does not play.
+- The courtyard opens the sword aspect menu from its drawn Titan Blood icon. Only the Zagreus upgrade arrow can be clicked. The macro confirms each rank with the displayed rank, Blood balance and unchanged equipped icon. A hover preview contributes only its displayed owned rank. The base aspect starts unlocked, so the native upgrade handler does not select it when a different aspect is equipped (WeaponUpgradeScripts.lua:514-524 and WeaponUpgradeData.lua:10-17).
+- The Broker checks the rendered limited offer once per Hall visit once the sword rank has been surveyed. It buys only one Titan Blood for 15 Keys, preserving the full price of any still-locked or unobserved weapon pedestal. It also skips the trade when shown Blood already covers the remaining ranks. Confirmation requires the offer to leave the page, 15 fewer Keys and one more Blood. The reverse trade is documented as spending Blood to receive Gems.
+- All new HUD counts are gated on the live resource anchors. The bridge observes rendered prices, menu controls and graphics, and leaves hidden eligibility flags, unopened Market inventory and hidden aspect levels out of observations. Observer state lives in the existing SaveIgnores-listed AgentBridge table or in local Lua state.
+
+### Offline verification
+
+- `nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pytest -q tests/test_weapons.py tests/test_sword_aspect.py tests/test_broker.py tests/test_bridge_mod.py` passed all 227 tests. An earlier run exposed a test fixture that constructed the frozen-stream exception without its age. The corrected fixture now exercises the real exception.
+- `nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pyflakes scripts agent` and `git diff --check` passed.
+- Game script inspection confirmed the sequence in the brief. RunManager.lua:256 and GameStateFlagData.lua:3-20 set the fists, rail and aspect flags at escape start, so the corresponding pedestal or icon can first appear on the following courtyard visit.
+
+### First eligible live visits
+
+- In `house.jsonl`, find `weapons.status=unlocked` with the expected weapon, cost and exact Key delta. Its nested `restore` should confirm `SwordWeapon` (or a subsequent recovery event should confirm it). Each departure should have `escape_press.weapon=SwordWeapon`. If restoration fails, look for the bounded recovery records and `weapons.status=escape_blocked` with no subsequent escape press.
+- On the first courtyard visit with the aspect icon, check `sword_aspect` for the initial survey or a confirmed purchase with a rank increment of one, a Blood decrement of one and the same equipped index. The screen should close and the route should continue.
+- When the eligible Hall page shows the limited offer, check `broker.status=purchased`, the offer of one Titan Blood for 15 Keys, the reserve and the two counter changes. A page without that offer should record `offer_absent` and close. A refused or interrupted press should never cause a second purchase attempt that visit.
+
+The live checks remain open. In particular, confirm the sole-use prompt at each pedestal and on the Broker's customer side, the post-unlock timing around Skelly, and the HUD counter refresh after buying the first Blood from a zero balance. When the pre-trade Blood counter is absent, confirmation requires the post-trade counter to show exactly one Blood.
