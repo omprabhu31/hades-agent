@@ -1,7 +1,6 @@
-"""Handoff 204: the Hydra's falling rocks are logged with their drawn ring, not yet shown to the policy."""
+"""Handoff 204: the Hydra's falling rocks are logged with their drawn ring."""
 import pytest
 
-from agent.env.lightning import visible_lightning
 from test_bridge_mod import lua, messages  # noqa: F401  (lua is a fixture)
 
 WEAPONS = ("HydraSlamRockFallScattered", "HydraSlamRockFallScattered2", "HydraSlamRockFallScatteredFrenzy")
@@ -29,9 +28,3 @@ def test_each_rock_is_logged_where_its_ring_is_drawn(lua, weapon):  # noqa: F811
     assert "groundWarnings" not in data["obs"]
     lua.execute("_worldTime = 12.86")  # the first has landed
     assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 2
-
-
-def test_the_policy_does_not_see_the_rocks():
-    hero = {"x": 0, "y": 0}
-    rows = [{"kind": kind, "x": 50, "y": 0, "age": 0.5} for kind in ("HydraSlamRockFall", "HarpyLightning")]
-    assert [row["kind"] for row in visible_lightning(rows, hero)] == ["HarpyLightning"]

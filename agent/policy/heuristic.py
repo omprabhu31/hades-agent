@@ -487,6 +487,10 @@ _ALECTO_SPOKE_REACH = 2000.0  # HarpyBeam range
 # ring is drawn and on screen (agent/env/lightning.py, handoff 091).
 _LIGHTNING_KINDS = frozenset({"HarpyLightning", "HarpyLightningAlecto", "HarpyLightningTisiphone"})
 _LIGHTNING_RADIUS = 330.0  # 300 x 150 blast plus hero clearance
+# The Hydra's falling rocks (HydraSlamRockFall): 180 by 90, same fuse. All 20
+# hits of live107 had his centre inside that ellipse (0.99 of it at most).
+_ROCK_KIND = "HydraSlamRockFall"
+_ROCK_RADIUS = 210.0
 _LIGHTNING_FUSE = 0.75
 _ALECTO_FAST_CHARGE_FACTOR = 0.65  # Harpy2 EnragedWaitMultiplier in EnemyData.lua
 _ALECTO_POSES = {
@@ -3831,7 +3835,8 @@ class HeuristicPolicy:
             fans.append(fan)
 
     def _lightning_threats(self, obs, position):
-        """Drawn Fury lightning circles (handoff 091), for every Fury.
+        """Drawn Fury lightning circles (handoff 091), for every Fury, and
+        the rings of the Hydra's falling rocks (handoff 205).
 
         The policy view holds only rows the env has gated as drawn and on
         screen: kind, centre and age. Each circle is the published 300 x 150
@@ -3846,22 +3851,25 @@ class HeuristicPolicy:
             return [], False
         threats, late = [], False
         for warning in obs.get("groundWarnings", ()):
-            if warning.get("kind") not in _LIGHTNING_KINDS:
+            kind = warning.get("kind")
+            if kind not in _LIGHTNING_KINDS and kind != _ROCK_KIND:
                 continue
             origin = unit_position(warning)
             age = warning.get("age")
             if (origin is None or isinstance(age, bool) or not isinstance(age, (int, float))
                     or not 0 <= age < _LIGHTNING_FUSE):
                 continue
-            zone = _RangedZone(origin, _LIGHTNING_RADIUS, y_scale=0.5)
+            zone = _RangedZone(origin, _ROCK_RADIUS if kind == _ROCK_KIND else _LIGHTNING_RADIUS, y_scale=0.5)
             threats.append(zone)
+            # Only for the Furies' volleys: the landing inset (091) is sized
+            # for their wide circles just off the screen.
+            self._lightning_drawn |= kind != _ROCK_KIND
             if zone.clearance(position, position) < 1:
                 # A sword swing can root the hero while the circle is underfoot.
                 self._under_lightning = True
                 left = _LIGHTNING_FUSE - age
                 self._lightning_urgent.append((zone, left))
                 late |= left <= _lightning_walk_seconds(zone, position) + 2 * self._decision_seconds
-        self._lightning_drawn = bool(threats)
         self._lightning_zones = threats
         return threats, late
 
