@@ -163,7 +163,7 @@ Priority, always when legal:
 4. 1 ambrosia for 2 diamonds, after Theseus.
 5. 1 titan blood for 1 ambrosia, after Theseus.
 
-Rotating, one per run: nectar for 10 gems; 3 keys for 25 darkness; 50 darkness for 1 nectar; 20 gems for 2 keys; titan blood for 15 keys (after the Fury); 200 gems for 1 titan blood (after the Fury); ambrosia for 10 nectar (after Theseus); ambrosia for 2 titan blood, or a diamond for 1 titan blood (after Hades); a diamond for 100 gems (after Hydra); 500 darkness for 1 ambrosia (after Theseus); 50 gems for 300 darkness, which requires a Heat clear and so does not appear at Heat 0.
+Rotating, one per run: nectar for 10 gems; 3 keys for 25 darkness; 50 darkness for 1 nectar; 20 gems for 2 keys; titan blood for 15 keys (after the Fury); spend 1 titan blood to receive 200 gems (after the Fury); ambrosia for 10 nectar (after Theseus); ambrosia for 2 titan blood, or a diamond for 1 titan blood (after Hades); a diamond for 100 gems (after Hydra); 500 darkness for 1 ambrosia (after Theseus); 50 gems for 300 darkness, which requires a Heat clear and so does not appear at Heat 0.
 
 The Fated List's default quest pays 10 gems. `FirstClear` pays 1000 darkness, and it completes only when `RequiredMinRunsCleared` is at least 1. That darkness arrives after the first escape. It does not fund the mirror for the clear itself. Other prophecy amounts exist in `QuestData.lua` and were not mapped to names. The sword-hammer prophecy pays 200 gems and needs every sword hammer, which is late.
 

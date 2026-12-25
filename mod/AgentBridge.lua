@@ -1114,6 +1114,150 @@ local function houseObject(id)
   if x ~= nil and y ~= nil then return { id = id, x = round1(x), y = round1(y) } end
 end
 
+local weaponKeyLabels = setmetatable({}, { __mode = "k" })
+AB.AspectKitIcons = setmetatable({}, { __mode = "k" })
+AB.AspectMenuLabels = setmetatable({}, { __mode = "k" })
+local updateLockedKeyPresentation = UpdateLockedKeyPresentation
+if type(updateLockedKeyPresentation) == "function" then
+  UpdateLockedKeyPresentation = function(obstacle, ...)
+    updateLockedKeyPresentation(obstacle, ...)
+    -- UIPresentation.lua:399-440 draws this price next to the padlock.
+    pcall(function()
+      if obstacle.ResourceName == "LockKeys" and obstacle.UnlockCost and obstacle.TextAnchorId then
+        weaponKeyLabels[obstacle] = { id = obstacle.TextAnchorId, cost = obstacle.UnlockCost }
+      end
+    end)
+  end
+end
+
+local function drawnHouseResource(obs, resource)
+  local anchors = ScreenAnchors or {}
+  if obs.hud and (anchors.ResourceShowing or {})[resource]
+    and liveId((anchors.ResourceAnchorIds or {})[resource]) then
+    return (GameState and GameState.Resources or {})[resource]
+  end
+end
+
+function Sections.houseWeapons(obs)
+  local house = obs.house
+  if not house or obs.screen == "PauseScreen" then return end
+  house.keys = drawnHouseResource(obs, "LockKeys")
+  house.titanBlood = drawnHouseResource(obs, "SuperLockKeys")
+  if house.map ~= "RoomPreRun" or #obs.screens ~= 0 then return end
+  local prompts = (ScreenAnchors or {}).UsePrompts or {}
+  local kits = {}
+  -- RoomEvents.lua:2024-2123 attaches weapon identities to the pedestals it
+  -- draws and destroys the remaining ones. Never query locked kit eligibility.
+  for id, data in pairs(MapState and MapState.WeaponKits or {}) do
+    local row = liveId(id) and houseObject(id)
+    if row then
+      row.weapon = data.Name
+      if data.UseText == "UseWeaponKit_LockedHasKey" or data.UseText == "UseWeaponKit_LockedNoKey" then
+        local label = weaponKeyLabels[data]
+        if label and label.id == data.TextAnchorId and liveId(label.id) then
+          row.locked = true
+          row.cost = label.cost
+        end
+      elseif data.UseText == "UseWeaponKit" or data.UseText == "UseWeaponKit_MetaPointBonus"
+        or data.UseText == "UseWeaponKit_MetaPointBonus2" or (obs.hero or {}).weapon == data.Name then
+        row.locked = false
+      end
+      row.promptTarget = liveId(prompts[id]) and next(prompts) == id and next(prompts, id) == nil
+      if (obs.hero or {}).weapon == data.Name and AB.AspectKitIcons[MapState.WeaponKits] == id then
+        row.aspectIcon = true
+      end
+      kits[#kits + 1] = row
+    end
+  end
+  table.sort(kits, function(a, b) return a.id < b.id end)
+  house.weaponKits = kits
+end
+
+function Sections.swordAspect(obs)
+  if not obs.house or obs.house.map ~= "RoomPreRun" or obs.screen == "PauseScreen"
+    or #obs.screens ~= 1 or obs.screens[1] ~= "WeaponUpgradeScreen" then return end
+  local screen = (ScreenAnchors or {}).WeaponUpgradeScreen
+  if not (screen and screen.KeepOpen and screen.CanClose) then return end
+  local components = screen.Components
+  local labels = AB.AspectMenuLabels[screen]
+  local row = components.PurchaseButton1
+  local title = components.PurchaseButton1Title
+  local level = components.PurchaseButton1Level
+  local balance = components.CurrentKeys
+  local close = components.CloseButton
+  -- RequiredInvestmentTraitName is drawn under an alternate title at rank 0
+  -- (WeaponUpgradeScripts.lua:121-158, 211-237). No other aspect is exported.
+  if not (labels and row and row.WeaponName == "SwordWeapon" and row.Index == 1
+    and liveId(row.Id) and title and liveId(title.Id) and level and liveId(level.Id)
+    and balance and liveId(balance.Id) and close and liveId(close.Id)) then return end
+  local rank = labels[level.Id]
+  if rank == nil and labels[title.Id] == "SwordWeapon_Unequipped" then rank = 0 end
+  if rank == nil or labels[balance.Id] == nil then return end
+  local equipped
+  for index = 1, 4 do
+    local icon = components["PurchaseButton" .. index .. "Subtitle"]
+    if equipped == nil and icon and liveId(icon.Id) and labels[icon.Id] == "EquippedIcon" then
+      equipped = index
+    end
+  end
+  local menu = { weapon = "SwordWeapon", name = "SwordBaseUpgradeTrait", rank = rank,
+                 blood = labels[balance.Id], equipped = equipped, id = close.Id }
+  local button = components.PurchaseButton1Upgrade
+  local cost = components.PurchaseButton1KeyCost
+  if button and button.OnPressedFunctionName == "HandleUpgradeWeaponUpgradeSelection"
+    and button.Index == 1 and button.WeaponName == "SwordWeapon" and liveId(button.Id)
+    and cost and liveId(cost.Id) and type(labels[cost.Id]) == "number" then
+    menu.upgrade = houseObject(button.Id)
+    if menu.upgrade then menu.upgrade.cost = labels[cost.Id] end
+  end
+  obs.swordAspect = menu
+end
+
+function Sections.broker(obs)
+  local house = obs.house
+  if not house or house.map ~= "DeathArea" or obs.screen == "PauseScreen" then return end
+  if #obs.screens == 0 then
+    local prompts = (ScreenAnchors or {}).UsePrompts or {}
+    for id, obstacle in pairs(MapState and MapState.ActiveObstacles or {}) do
+      if obstacle.OnUsedFunctionName == "UseMarketObject" and not obstacle.IsInvisible and liveId(id) then
+        local row = houseObject(id)
+        if row then
+          row.promptTarget = liveId(prompts[id]) and next(prompts) == id and next(prompts, id) == nil
+          house.broker = row
+          break
+        end
+      end
+    end
+    return
+  end
+
+  local screen = AB.MarketScreen
+  if #obs.screens ~= 1 or obs.screens[1] ~= "Market" or not (screen and screen.KeepOpen) then return end
+  local components = screen.Components
+  local close = components.CloseButton
+  if not (close and liveId(close.Id)) then return end
+  local menu = { id = close.Id, rows = {} }
+  for key, button in pairs(components) do
+    local index = key:match("^PurchaseButton(%d+)$")
+    if index and button.OnPressedFunctionName == "HandleMarketPurchase" and liveId(button.Id) then
+      local title = components["PurchaseButtonTitle" .. index]
+      local price = components["PurchaseButtonTitle" .. index .. "SellText"]
+      if title and liveId(title.Id) and price and liveId(price.Id) then
+        local row = houseObject(button.Id)
+        local item = button.Data
+        if row and item then
+          row.buy, row.amount = item.BuyName, item.BuyAmount
+          row.currency, row.cost = item.CostName, item.CostAmount
+          row.limited = not item.Priority
+          menu.rows[#menu.rows + 1] = row
+        end
+      end
+    end
+  end
+  table.sort(menu.rows, function(a, b) return a.id < b.id end)
+  obs.broker = menu
+end
+
 -- GhostAdmin keeps its screen local (GhostAdminScreen.lua:308-426).
 -- Remember the screen passed to the native page renderer; never alter it.
 local contractorScreen
@@ -1316,7 +1460,7 @@ function Sections.runCharacters(obs, info, run)
 end
 
 local SectionOrder = { "hero", "room", "units", "interactables", "doors", "pickups", "screens", "house", "mirror", "houseGifts",
-                       "contractor", "runCharacters" }
+                       "houseWeapons", "swordAspect", "contractor", "broker", "runCharacters" }
 
 AB.MagmaLandings = nil
 AB.SplitShotEvents = {}
@@ -1924,11 +2068,29 @@ local function isWindupAuxiliaryFire(pose, weapon)
   return false
 end
 
-observe("SetAnimation", nil, function(_, args) eachDestination(args, drawAnimation, true) end)
-observe("CreateAnimation", nil, function(_, args) eachDestination(args, drawAnimation, false) end)
+observe("SetAnimation", nil, function(_, args)
+  eachDestination(args, drawAnimation, true)
+  local screen = (ScreenAnchors or {}).WeaponUpgradeScreen
+  if screen and args.DestinationId and (args.Name == "EquippedIcon" or args.Name == "Blank") then
+    local labels = AB.AspectMenuLabels[screen] or {}
+    labels[args.DestinationId] = args.Name
+    AB.AspectMenuLabels[screen] = labels
+  end
+end)
+observe("CreateAnimation", nil, function(_, args)
+  eachDestination(args, drawAnimation, false)
+  local kits = MapState and MapState.WeaponKits
+  if kits and args.Name == "WeaponTitanBlood" and kits[args.DestinationId] then
+    AB.AspectKitIcons[kits] = args.DestinationId
+  end
+end)
 observe("StopAnimation", nil, function(_, args)
   if args.Name then eachDestination(args, stopAnimation, args.Name) end
   for _, name in pairs(args.Names or {}) do eachDestination(args, stopAnimation, name) end
+  local kits = MapState and MapState.WeaponKits
+  if kits and args.Name == "WeaponTitanBlood" and AB.AspectKitIcons[kits] == args.DestinationId then
+    AB.AspectKitIcons[kits] = nil
+  end
 end)
 
 observe("Flash", nil, function(_, args)
@@ -1956,7 +2118,28 @@ observe("FinishTargetMarker", nil, function(_, enemy) AB.TargetMarkers[enemy] = 
 
 local function readMenuText(_, args)
   local id, label, value = args.Id, args.Text, args.LuaValue
-  if not id or type(value) ~= "table" then return end
+  if not id then return end
+  local aspectScreen = (ScreenAnchors or {}).WeaponUpgradeScreen
+  if aspectScreen then
+    local labels = AB.AspectMenuLabels[aspectScreen] or {}
+    if label == "SwordWeapon_Unequipped" then
+      labels[id] = label
+    elseif label == "UI_TraitLevel_Max" then
+      labels[id] = 5  -- the base sword row in WeaponUpgradeData.lua:10-17
+    elseif label == "Blank" then
+      labels[id] = nil
+    elseif type(value) == "table" then
+      if label == "MetaUpgrade_Available_SuperKeys" or label == "MetaUpgrade_Locked_SuperKeys"
+        or label == "UI_TraitLevel" then
+        labels[id] = tonumber(value.Amount)
+      elseif label == "UI_TraitLevel_Upgrade" then
+        -- The hover preview draws old -> next; only the old rank is owned.
+        labels[id] = tonumber(value.OldLevel)
+      end
+    end
+    AB.AspectMenuLabels[aspectScreen] = labels
+  end
+  if type(value) ~= "table" then return end
   if label == "MetaUpgradeMenu_Subtitle_Key" and ActiveScreens and ActiveScreens.MetaUpgrade then
     AB.KeySubtitles[id] = value.CurrentKeys
   elseif label == "MetaUpgrade_Locked_Keys" or label == "RerollPanelMetaUpgrade_ShortTotal" then
@@ -1970,6 +2153,11 @@ local function readMenuText(_, args)
 end
 observe("CreateTextBox", nil, readMenuText)
 observe("ModifyTextBox", nil, readMenuText)
+-- MarketScreen.lua:57-244 keeps the screen local and passes it to the input
+-- loop only after its offers have been drawn.
+observe("HandleScreenInput", function(screen)
+  if screen.Name == "Market" then AB.MarketScreen = screen end
+end)
 
 -- StoreScripts.lua:463-493 creates the world label on the first update.
 -- Later money UI updates only recolour it (UIScripts.lua:804-806).
