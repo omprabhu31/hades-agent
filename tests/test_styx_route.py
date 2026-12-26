@@ -285,6 +285,66 @@ def test_the_bridge_shows_every_frame_even_when_only_the_last_is_read(tmp_path, 
     assert fair.record(bridge.latest_obs, True)["counts_as_milestone"] is counts
 
 
+def nameless(speed=1.0, run=FAIR, **obs):
+    return BridgeMessage("obs", 1, {"obs": {"inRun": True, **obs}, "speed": speed, "info": {"run": run}}, 0)
+
+
+@pytest.mark.parametrize(("between", "spoiled"), [
+    (nameless(2.0), {"speed"}), (nameless(run={}), {"unknown"}), (nameless(), set()),
+    (nameless(2.0, room={"depth": 3}), {"speed"}),
+    (nameless(2.0, {}, inRun=False, loading=True, screen="LoadScreen"), set()),
+    (nameless(1.0, {}, inRun=False), set()), (nameless(2.0, {}, inRun=False), {"speed"})])
+def test_only_a_loading_frame_is_let_off_the_rules(between, spoiled):
+    fair = styx.Fairness()
+    for seen in in_order(AT_HOME, between, message(**FAIR)):
+        fair.note(seen)
+    assert fair.spoiled == spoiled
+    assert fair.record(message(**FAIR), True)["counts_as_milestone"] is (not spoiled)
+
+
+def test_the_first_offence_is_kept_with_its_frame_room_and_field():
+    fair = styx.Fairness()
+    for seen in in_order(AT_HOME, message(name="A_Combat01", godMode=False), message(2.0, **FAIR), message(**FAIR)):
+        fair.note(seen)
+    assert fair.record(message(**FAIR), True)["first_offence"] == {
+        "reason": "unknown", "field": "heat", "frame": 2, "room": "A_Combat01"}
+    fair.note(replace(message(**FAIR), frame=9))
+    assert fair.first["frame"] == 2 and fair.spoiled == {"unknown", "speed", "missing_frames"}
+    fair.note(replace(AT_HOME, frame=10))
+    assert fair.first is None
+
+
+@pytest.mark.parametrize(("waiting", "age", "counts"), [
+    ([AT_HOME], 0, True), ([AT_HOME, message(**FAIR)], 0, True), ([AT_HOME, message(2.0, **FAIR)], 0, False),
+    ([message(**FAIR)], 0, False), ([AT_HOME], 60, False)])
+def test_frames_read_before_the_check_is_attached_count_from_the_house(tmp_path, waiting, age, counts):
+    log = tmp_path / "bridge.jsonl"
+
+    def write(messages, start):
+        with log.open("a") as out:
+            for seen in in_order(*messages, start=start):
+                out.write(json.dumps({"k": "obs", "f": seen.frame, "d": seen.data, "t": 1000.0 - age}) + "\n")
+
+    write([message(**FAIR), *waiting], 1)
+    bridge, fair = LogTailBridge(log), styx.Fairness()
+    fair.attach(bridge, 1000.0)
+    write([message(**FAIR)], len(waiting) + 2)
+    assert fair.record(bridge.latest_obs, True)["counts_as_milestone"] is counts
+
+
+def test_the_runner_counts_the_house_frame_it_started_on(play, monkeypatch):
+    fairs = []
+    original = styx.Fairness.attach
+
+    def attach(self, bridge, *rest):
+        original(self, bridge, *rest)
+        fairs.append((self, self.from_house))
+
+    monkeypatch.setattr(styx.Fairness, "attach", attach)
+    play.run(HOUSE)
+    assert fairs[0][1]
+
+
 def test_an_interruption_pause_does_not_spoil_a_run_but_slow_play_does():
     fair = styx.Fairness()
     slow, normal = message(0.1, **FAIR), message(**FAIR)
@@ -304,7 +364,9 @@ def test_characters_count_only_in_the_picture_with_and_without_the_new_field():
     assert styx.cerberus({**near, "npcs": [charon, dog]}) is dog  # the nearest to his place
     assert styx.cerberus({**near, "npcs": [dict(charon, kind="charon")]}) is None
     assert styx.cerberus({**near, "npcs": [dict(charon, kind="charon"), dict(dog, kind="cerberus")]})["id"] == 2
-    for far in ({"view": {**VIEW, "x": 7000}, "hero": {"x": 10600, "y": 6900}}, {"hero": {"x": 8964, "y": 7809}}):
+    # Without the picture the place beside the hero may still be off the screen.
+    for far in ({"view": {**VIEW, "x": 7000}, "hero": {"x": 10600, "y": 6900}}, {"hero": {"x": 10600, "y": 6900}},
+                {"view": {**VIEW, "halfWidth": 0}, "hero": {"x": 10600, "y": 6900}}):
         assert styx.cerberus({**far, "npcs": [dict(dog, kind="cerberus")]}) is None
         assert styx.cerberus({**far, "npcs": [dog]}) is None
         assert styx.cerberus({**far, "npcs": [dict(dog, usePrompt=True)]})  # a prompt is on the screen
@@ -338,7 +400,9 @@ def test_the_sack_is_known_from_the_lit_door_or_from_the_pickup():
                         ([dict(doors=dark, pickups=[])], False),
                         ([dict(doors=dark, pickups=lying), dict(doors=dark)], False),
                         ([dict(doors=dark, pickups=lying), dict(doors=dark, pickups=[])], True),
-                        ([dict(doors=[wing(9)])], True)):
+                        ([dict(doors=dark, pickups=lying), dict(doors=dark, pickups=[], pickupsComplete=False)], False),
+                        ([dict(doors=dark, pickups=lying, pickupsComplete=False), dict(doors=dark, pickups=[])], True),
+                        ([dict(doors=[wing(9)], pickupsComplete=False)], True)):
         run = styx.StyxRun()
         for frame in frames:
             see(run, room, 49, **frame)
@@ -527,6 +591,53 @@ def test_each_blocking_screen_is_closed_its_own_way(monkeypatch, name, closes, l
     assert macro.close_blocking_screens() is not left
     assert set(clicks) == ({styx.BLOCKING_SCREENS[name]} if closes != "escape" and name != "TraitTrayScreen" else set())
     assert world.now < 15
+
+
+class Frames:
+    """A stream that shows the given (frame, observation) pairs, one a look."""
+
+    def __init__(self, *frames):
+        self.frames, self.now = list(frames), 0.0
+
+    @property
+    def latest_obs(self):
+        frame, obs = self.frames.pop(0) if len(self.frames) > 1 else self.frames[0]
+        return BridgeMessage("obs", frame, {"obs": obs, "speed": 1.0}, self.now)
+
+    def policy_obs(self):
+        return self.frames[0][1]
+
+    def macro(self, monkeypatch, sent):
+        def sleep(seconds):
+            self.now += seconds
+
+        monkeypatch.setattr(driver, "time", SimpleNamespace(monotonic=lambda: self.now, time=lambda: self.now,
+                                                            sleep=sleep))
+        controller = SimpleNamespace(apply=lambda action: None, tap=lambda button, **_: sent.append(button),
+                                     ensure_safe=lambda: None)
+        return driver.Macro(self, controller, SimpleNamespace(width=1920, height=1080))
+
+
+@pytest.mark.parametrize("after", [
+    {"room": temple("D_Hub")}, AT_HOME.data["obs"], {"room": {**temple("D_Combat01", 41), "combat": True}},
+    {"room": temple("D_Combat01", 41), "screens": ["Store"]}], ids=["room", "house", "fight", "other-visit"])
+def test_no_escape_goes_out_once_the_screen_has_closed(monkeypatch, after):
+    sent, shop = [], {"room": temple("D_Hub"), "screens": ["Store"]}
+    macro = Frames((20, shop), (21, after)).macro(monkeypatch, sent)
+    assert macro.close_blocking_screens() is not bool(after.get("screens"))
+    assert sent == []
+
+
+def test_no_escape_goes_out_on_a_stream_that_stands_still(monkeypatch):
+    sent = []
+    macro = Frames((20, {"room": temple("D_Hub"), "screens": ["Store"]})).macro(monkeypatch, sent)
+    assert not macro.close_blocking_screens() and sent == []
+
+
+def test_an_older_frame_does_not_let_a_click_out(monkeypatch):
+    sent, shop = [], {"room": temple("D_Hub"), "screens": ["Store"]}
+    macro = Frames((20, shop), (19, shop)).macro(monkeypatch, sent)
+    assert not macro.click_ui(960, 980, ready=lambda obs: True) and sent == []
 
 
 def test_the_road_to_the_surface_is_walked_at_the_slow_pace(monkeypatch):
@@ -789,6 +900,28 @@ def test_pact_clicks_that_were_not_sent_are_not_counted_but_openings_are(play, c
         return False
 
     play.run(courtyard, interact=pact, click_ui=start)
+    assert play.names().count("interact") == run_agent.PACT_START_CLICKS
+
+
+def test_the_last_permitted_pact_opening_still_gets_its_clicks(play, courtyard, batch, monkeypatch):
+    """The menu closes under the cursor each time, until the last opening."""
+    batch.args.runs = 1
+
+    def pact(*_):
+        play.scene = {**courtyard, "screens": ["ShrineUpgrade"]}
+        return True
+
+    def start(*_):
+        if play.names().count("interact") < run_agent.PACT_START_CLICKS:
+            play.scene = courtyard
+            return False
+        if play.names().count("click_ui") < run_agent.PACT_START_CLICKS + 2:
+            return True  # sent, but the game did not take it
+        play.scene = scene("RoomOpening", 1)
+        monkeypatch.setattr(run_agent, "running_game_pids", lambda: [])
+
+    play.run(courtyard, interact=pact, click_ui=start)
+    assert play.scene["room"]["name"] == "RoomOpening"
     assert play.names().count("interact") == run_agent.PACT_START_CLICKS
 
 

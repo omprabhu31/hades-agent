@@ -1372,6 +1372,17 @@ class Macro:
         self._guard_observations()
         self.c.tap("escape", hold_s=0.08)
 
+    def _frame_after(self, frame, timeout=0.6):
+        """The observation of the first frame seen after `frame`, or None."""
+        end = time.monotonic() + timeout
+        while True:
+            _wait(0.02)
+            obs, newer, *_ = self._snapshot()
+            if newer is not None and (frame is None or newer > frame):
+                return obs
+            if time.monotonic() >= end:
+                return None
+
     def click_ui(self, x: float, y: float, *, ready=None) -> bool:
         """Click a place of the UI. With `ready(obs)` the click is only sent
         when a frame newer than the settled cursor still fulfils it. False:
@@ -1382,36 +1393,39 @@ class Macro:
         _wait(0.15)
         self._guard_observations()
         if ready is not None:
-            settled, end = self._snapshot()[1], time.monotonic() + 0.6
-            while True:
-                _wait(0.02)
-                obs, frame, *_ = self._snapshot()
-                if frame is not None and frame != settled:
-                    break
-                if time.monotonic() >= end:
-                    return False
-            if not ready(obs):
+            obs = self._frame_after(self._snapshot()[1])
+            if obs is None or not ready(obs):
                 return False
         self.c.tap("attack", hold_s=0.06)
         return True
 
     def close_blocking_screens(self, rounds: int = 3) -> bool:
         """Close the screens over which the game opens no pause menu: Escape,
-        then the screen's own close button, by turns. True when none is left."""
+        then the screen's own close button, by turns, each only on a newer
+        frame that still shows it in the same visit. True when none is left."""
         def blocking(obs):
             return next((name for name in styx.BLOCKING_SCREENS if name in (obs.get("screens") or ())), None)
 
+        visit = self._geometry_visit(self.obs())
         for attempt in range(2 * rounds):
-            name = blocking(self.obs())
-            if name is None:
-                return True
+            obs, frame, *_ = self._snapshot()
+            name = blocking(obs)
+            if name is None or self._geometry_visit(obs) != visit:
+                break
+
+            def showing(seen):
+                return name in (seen.get("screens") or ()) and self._geometry_visit(seen) == visit
+
             button = styx.BLOCKING_SCREENS[name]
             if attempt % 2 and button is not None:
-                self.click_ui(*button, ready=lambda obs: name in (obs.get("screens") or ()))
+                self.click_ui(*button, ready=showing)
             else:
+                seen = self._frame_after(frame)
+                if seen is None or not showing(seen):
+                    continue
                 self.close_screen()
             end = time.monotonic() + 1.5
-            while name in (self.obs().get("screens") or ()) and time.monotonic() < end:
+            while showing(self.obs()) and time.monotonic() < end:
                 _wait(0.05)
         return blocking(self.obs()) is None
 

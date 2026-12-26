@@ -56,6 +56,7 @@ MAX_HEART_WALKS = 3
 # Half width and height round the picture's centre in which the mod sends
 # characters (PictureHalfWidth and PictureHalfHeight in mod/AgentBridge.lua).
 PICTURE_HALF = (800.0, 400.0)
+ATTACH_FRESH_S = 2.0  # frames older than this belong to a stream that has stopped
 PACT_START = (1260, 996)  # 1920x1080 UI: starts the escape; the ranks are never touched
 
 
@@ -143,11 +144,11 @@ def _nearest(rows, place, limit):
 
 def in_picture(obs, x, y):
     """Whether the mod would send a character standing there: inside its inset
-    of the picture or, while that is unknown, of the box round the hero."""
-    from agent.env.lightning import cue_box, in_box  # agent.env imports this package
+    of the picture. Never while the picture is unknown (a camera move): a box
+    round the hero can reach beyond what is drawn then."""
+    from agent.env.lightning import cue_box, in_box, picture  # agent.env imports this package
 
-    box = cue_box(obs.get("hero"), obs.get("view"), half=PICTURE_HALF)
-    return box is not None and in_box(box, (x, y))
+    return picture(obs.get("view")) is not None and in_box(cue_box(None, obs["view"], half=PICTURE_HALF), (x, y))
 
 
 def visible_characters(obs):
@@ -171,10 +172,8 @@ def persephone(obs):
     return character(obs, "persephone", PERSEPHONE, PERSEPHONE_NEAR)
 
 
-def _picture_known(obs):
-    from agent.env.lightning import picture
-
-    return picture(obs.get("view")) is not None
+def _in_house(obs):
+    return bool((obs.get("room") or {}).get("house") or obs.get("house"))
 
 
 def _number(value):
@@ -189,8 +188,25 @@ class Fairness:
 
     def __init__(self):
         self.from_house, self.spoiled, self.rules = False, set(), None
+        self.first = None  # the first offence: its reason, field, frame and room
         self.missing = self.pauses = 0
         self._frame, self._was_paused = None, False
+
+    def attach(self, bridge, now, paused=lambda: False):
+        """See every frame of `bridge` from now on. When he is in the House or
+        has only just left it, the frames already read since then count too."""
+        latest = bridge.latest_obs  # reads what is waiting, before the callback is set
+        if latest is not None and now - (latest.t or 0.0) <= ATTACH_FRESH_S:
+            recent = list(getattr(bridge, "recent_observations", lambda: (latest,))())
+            home = [i for i, message in enumerate(recent) if _in_house((message.data or {}).get("obs") or {})]
+            for message in recent[home[-1]:] if home else ():
+                self.note(message, paused())
+        bridge.on_observation = lambda message: self.note(message, paused())
+
+    def _spoil(self, reason, field, message, room):
+        self.spoiled.add(reason)
+        if self.first is None:
+            self.first = {"reason": reason, "field": field, "frame": message.frame, "room": room.get("name")}
 
     def note(self, message, paused=False):
         """`paused`: an interruption pause is on. It runs the game at 0.1 and
@@ -199,8 +215,8 @@ class Fairness:
         obs, frame = data.get("obs") or {}, message.frame
         room = obs.get("room") or {}
         last, self._frame = self._frame, frame
-        if room.get("house") or obs.get("house"):
-            self.from_house, self.spoiled = True, set()
+        if _in_house(obs):
+            self.from_house, self.spoiled, self.first = True, set(), None
             self.missing = self.pauses = 0
             self._was_paused = paused
             return
@@ -208,27 +224,32 @@ class Fairness:
         self._was_paused = paused
         if frame is None or last is not None and frame != last + 1:
             self.missing += 1
-            self.spoiled.add("missing_frames")
-        if not room.get("name"):
-            return  # loading: nothing is played
+            self._spoil("missing_frames", "frame", message, room)
+        if obs.get("loading") or obs.get("screen") == "LoadScreen":
+            return  # nothing is played
         speed, run = data.get("speed"), (data.get("info") or {}).get("run") or {}
         god_mode, level, heat = run.get("godMode"), run.get("godModeLevel"), run.get("heat")
-        self.rules = {"god_mode": god_mode, "god_mode_raw": run.get("godModeRaw"), "god_mode_level": level,
-                      "heat": heat}
-        if not _number(speed) or not isinstance(god_mode, bool) or not _number(heat):
-            self.spoiled.add("unknown")
+        # Between runs the mod says so and sends no rules; what it does send still counts.
+        live = obs.get("inRun") is not False
+        if live:
+            self.rules = {"god_mode": god_mode, "god_mode_raw": run.get("godModeRaw"), "god_mode_level": level,
+                          "heat": heat}
+        for field, known in (("speed", _number(speed)), ("godMode", not live or isinstance(god_mode, bool)),
+                             ("heat", not live or _number(heat))):
+            if not known:
+                self._spoil("unknown", field, message, room)
         if _number(speed) and speed != 1.0 and not (paused and speed == 0.1):
-            self.spoiled.add("speed")
+            self._spoil("speed", "speed", message, room)
         if god_mode is True or level is not None:
-            self.spoiled.add("god_mode")
+            self._spoil("god_mode", "godMode" if god_mode is True else "godModeLevel", message, room)
         if _number(heat) and heat != 0:
-            self.spoiled.add("heat")
+            self._spoil("heat", "heat", message, room)
 
     def record(self, message, defeated):
         speed = (getattr(message, "data", None) or {}).get("speed")
         rules = self.rules or {"god_mode": None, "god_mode_raw": None, "god_mode_level": None, "heat": None}
         return {"speed": speed, **rules, "hades_defeated": defeated, "seen_from_house": self.from_house,
-                "spoiled": sorted(self.spoiled), "gaps": self.missing, "pauses": self.pauses,
+                "spoiled": sorted(self.spoiled), "first_offence": self.first, "gaps": self.missing, "pauses": self.pauses,
                 "counts_as_milestone": bool(defeated and self.from_house and not self.spoiled and speed == 1.0
                                             and rules["god_mode"] is False and rules["heat"] == 0)}
 
@@ -249,7 +270,7 @@ class StyxRun:
     def observe(self, obs):
         room = obs.get("room") or {}
         name = room.get("name")
-        if room.get("house") or obs.get("house"):
+        if _in_house(obs):
             self.reset()
             return
         if not name or obs.get("screen") == "LoadScreen":
@@ -265,9 +286,10 @@ class StyxRun:
         if name == SACK_ROOM:
             # That room's exit stays shut until the sack is taken.
             self.sack |= any(door.get("lit") for door in obs.get("doors") or ())
+            # A partial list still shows what lies there, but not what has gone.
             if obs.get("pickups") is not None:
                 lying = _nearest([row for row in obs["pickups"] if row.get("blocking")], SACK, 100.0) is not None
-                self.sack |= self._sack_seen and not lying
+                self.sack |= self._sack_seen and not lying and obs.get("pickupsComplete") is not False
                 self._sack_seen |= lying
         # In the later story he lets his son pass: no fight, no run-clear screen.
         self.defeated |= (name == BOSS and bool(room.get("combat"))) or RUN_CLEAR in (obs.get("screens") or ())
@@ -280,7 +302,7 @@ class StyxRun:
         last = [door for door in doors if door.get("id") == LAST_DOOR]
         if self.talked and len(last) == len(doors):
             return False  # the hand-over shuts every other door
-        if last and self._cerberus_seen and _picture_known(obs) and cerberus(obs) is None and in_picture(obs, *CERBERUS):
+        if last and self._cerberus_seen and cerberus(obs) is None and in_picture(obs, *CERBERUS):
             return False  # he stood there in this visit and has gone: he has been fed
         return self.sack or any(door.get("lit") for door in last)
 

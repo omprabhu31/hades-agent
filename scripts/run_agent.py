@@ -687,7 +687,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
 
         temple = styx.StyxRun()
         # Every frame, not only those this loop happens to look at.
-        bridge.on_observation = lambda message: temple.fair.note(message, paused=pause.active)
+        temple.fair.attach(bridge, time.time(), lambda: pause.active)
         rules_logged = None
         fountain_retries = 0
         pact_clicks = {}  # House visit -> clicks sent to the Pact menu's Start
@@ -1079,6 +1079,9 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             time.sleep(0.2)
                             continue
                         if want == "run":
+                            if pact_exhausted():
+                                print("the Pact menu does not start an escape; stopping", flush=True)
+                                break
                             if not sword_ready(bridge.policy_obs() or {}):
                                 continue  # Recover from a fresh courtyard frame before pressing.
                             rec.cut_clip()  # the first chamber's clip starts at the House exit (review)
@@ -1100,7 +1103,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             while time.monotonic() - t0 < 25:
                                 o2 = bridge.policy_obs() or {}
                                 if pact_open(o2):
-                                    if pact_exhausted():
+                                    if pact_clicks.get(visits.visit, 0) >= PACT_START_CLICKS:
                                         break
                                     # After the first win the door opens the Pact of
                                     # Punishment: start as it stands, at its Heat.

@@ -90,6 +90,18 @@ All eight points hold.
 | 7 Sack | From the lit door, or from the pickup seen in its place and then gone from the list. |
 | 8 Hub speed | From the bridge. |
 
+### The re-check of 367929a4
+All six points hold.
+
+| Point | Done |
+| --- | --- |
+| 1 Frame without a room name | Only loading frames (`loading`, `LoadScreen`) are let off. When the mod itself says `inRun = false` it sends no rules, so their absence is no offence there, but a wrong speed still is. |
+| 2 Escape after the screen has closed | Escape and the click each need a newer frame with the same screen in the same visit. Newer means a higher frame number. |
+| 3 House frame before the check starts | `Fairness.attach` replays the frames already read, from the last House frame on, if the stream is fresh. `first_offence` in the milestone keeps the reason, field, frame and room of the first offence. |
+| 4 Partial pickup list | It shows what lies there, but nothing counts as gone from it. |
+| 5 No picture | Without a valid `view` only a character with a drawn prompt counts. The box round the hero is no longer used here. |
+| 6 Sixth Pact opening | It gets its clicks. The limit on openings is applied before the run door is pressed again. |
+
 ### Checks
 - Third round: full suite in two halves after merging main at `69e019f9`: 2323 passed, 128 skipped, and 1879 passed, 82 skipped; `pyflakes scripts agent` clean; the map simulation below again without a failure.
 - Each new guard was taken out in turn (18 changes); a test failed each time.
