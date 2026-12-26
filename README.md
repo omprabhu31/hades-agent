@@ -20,12 +20,22 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
 | Clear Tartarus, beat Megaera | Done (latest session: 2 of 2) |
-| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each; live110: Alecto 1 of 1) |
-| Clear Asphodel, Elysium and the Styx | Asphodel cleared seventeen times, two of them in live110; deepest: Elysium's boss, Theseus and Asterius, depth 36 (live086, live101, live107) |
+| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each; live110: Alecto 1 of 1; live111: 2 of 2 and 1 of 1) |
+| Clear Asphodel, Elysium and the Styx | Asphodel cleared eighteen times, the last in live111; deepest: Elysium's boss, Theseus and Asterius, depth 36 (live086, live101, live107) |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
 | Beat Hades at Heat 0 | Not yet |
 
-### Latest session: 25 December 2026 (live110)
+### Latest session: 26 December 2026 (live111)
+
+One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 79 minutes, the first with the changes 213, 214 and 217.
+
+| Rooms played | Cleared | Deaths | Fury fights won | Hydra fights won | Deepest |
+|---:|---:|---:|---|---|---:|
+| 55 | 53 | 2 | 3 of 3 (Alecto twice, Tisiphone) | 1 of 2 | 28 (Elysium) |
+
+It ended early beside a boon. The boon's own body kept the agent 75 units away while it tried to get within 60, so it circled until its time ran out. The same fault had cost it 20 seconds or more at nine other rewards in four sessions, and is fixed since (223). Tisiphone's rings, a costly attack earlier in the week, took no health in ten. Also new since, and first tried in the next session: dodges for three of Elysium's costly enemies, the Chariots' ram, the bow Shades' arrows and the Longspear Shades' thrust and leap (219 to 221).
+
+### 25 December 2026 (live110)
 
 One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 70 minutes, the first with the changes 205, 209, 211 and 212.
 
