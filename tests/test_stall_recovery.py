@@ -74,6 +74,9 @@ def test_batch_stall(batch, monkeypatch, case, expected_recoveries, expected_sta
 
 
 # Slot screen as Vision read runtime/live089_slots.png (Profile 1 in Tartarus).
+# The pause menu of live111 as Vision read it: the title has no P.
+CUT_TITLE = [("AUSED", .510, .317), ("CONTINUE", .501, .379), ("SETTINGS", .5, .428), ("CONTROLS", .501, .475),
+             ("DISPLAY", .501, .524), ("GIVE UP", .5, .595), ("QUIT", .502, .645)]
 SLOTS = [("CHOOSE A SAVE SLOT TO BEGIN", .501, .239), ("LOCATION:", .253, .367), ("TARTARUS", .254, .389),
          ("LOCATION:", .408, .367), ("THe HOUSE of HADES", .44, .389),
          ("(EMPTY SAVE SLOT)", .594, .368), ("(EMPTY SAVE SLOT)", .75, .368)]
@@ -131,12 +134,13 @@ class MenuGame:
 
 @pytest.mark.parametrize("case", ["success", "no_pause", "no_confirm", "no_ok", "no_title", "no_house", "stop",
                                   "profile1_written", "profile1_active", "bad_scan", "stuck_confirm", "slot_click_lost",
-                                  "split_title"])
+                                  "split_title", "cut_title"])
 def test_menu_recovery(rig, monkeypatch, saves, case):
     rows = {"stuck_confirm": {"confirm": MENUS[1][:1]},
             "no_ok": {"confirm": MENUS[1][:1]},
             # Vision's reading of live106's pause menu: the title in two pieces.
             "split_title": {"pause": [("P", .427, .314), ("AUSED", .514, .317), *MENUS[0][1:]]},
+            "cut_title": {"pause": CUT_TITLE},
             "no_house": {"slot": [row for row in SLOTS if "HOUSE" not in row[0]]}}.get(case)
     game = MenuGame(unreadable={"no_pause": "pause", "no_confirm": "confirm", "no_title": "title"}.get(case),
                     rows=rows)
@@ -180,6 +184,7 @@ def test_menu_recovery(rig, monkeypatch, saves, case):
         "success": (None, 4, ["run"], "house"),
         "bad_scan": (None, 4, ["run"], "house"),
         "split_title": (None, 4, ["run"], "house"),
+        "cut_title": (None, 4, ["run"], "house"),
         "no_pause": ("Give Up was not visible in the pause menu; could not reach a quit-ready screen",
                      0, ["run"], "pause"),
         # An unreadable screen gets no Escape: it could be a loading save.
@@ -280,6 +285,11 @@ def test_live_training_passes_its_slot_to_stall_recovery(monkeypatch, tmp_path):
     ([("CAUSED", .5, .31), ("CONTINUE", .5, .38), ("GIVE UP", .5, .595)], "pause"),
     ([("P", .43, .31), ("AUSED", .5, .31), ("CONTINUE", .5, .38), ("GIVE UP", .5, .595), *MENUS[1]], "pause"),  # the dialog is open
     ([("AUSED", .5, .31), ("CONTINUE", .5, .38), ("GIVE UP", .5, .595)], "pause"),  # no P
+    ([row for row in CUT_TITLE if row[0] != "DISPLAY"], "pause"),  # nor the whole menu
+    ([*CUT_TITLE, ("OK", .38, .52)], "pause"),  # a dialog's button
+    ([*CUT_TITLE, ("CANCEL", .62, .52)], "pause"),
+    ([("GIVE UP", .43, .48), *CUT_TITLE], "pause"),  # two to choose from
+    ([(text, x, 1 - y) for text, x, y in CUT_TITLE], "pause"),  # another order
     ([("P", .43, .5), ("AUSED", .5, .31), ("CONTINUE", .5, .38), ("GIVE UP", .5, .595)], "pause"),  # another line
 ])
 def test_a_split_title_alone_is_no_pause_menu(rows, screen):
