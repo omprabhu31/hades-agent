@@ -36,8 +36,8 @@ from agent.macro import planner, styx
 from agent.macro.broker import HALL, MARKET, broker_budget, buy_titan_blood
 from agent.macro.contractor import buy_work_orders
 from agent.macro.driver import Macro, collectable_pickups, is_ware
-from agent.macro.house import equip_keepsake, gift_nectar
-from agent.macro.house_route import HouseVisits, HudWait, gift_done, mirror_done, rack_done, ready_for_action
+from agent.macro.house import equip_keepsake, gift_nectar, talk_to
+from agent.macro.house_route import HouseVisits, HudWait, gift_done, mirror_done, rack_done, ready_for_action, talk_done
 from agent.macro.mirror import spend_darkness
 from agent.macro.sword_aspect import aspect_pedestal, buy_sword_ranks
 from agent.macro.weapons import (
@@ -658,6 +658,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
     stall_give_ups = 0
     visits = HouseVisits()  # once-per-visit gift, Mirror and rack actions (review 016)
     known_keepsakes = None  # from the last rack survey; gifting waits for one (task 013)
+    mirror_survey = {}  # "swaps": whether the Mirror offers second sides (263)
     sword_rank = None  # Learned only from the drawn aspect screen.
     weapon_key_reserve = remaining_weapon_keys({})  # Assume no unlocks until the courtyard is seen.
     sword_missing_since = None  # when the courtyard was first seen without the sword in hand
@@ -931,7 +932,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         _house_log(rec, runs_started, visit=visits.visit, keepsake=rack)
 
                     def do_mirror():
-                        purchases = spend_darkness(macro, bridge)
+                        purchases = spend_darkness(macro, bridge, survey=mirror_survey)
                         print("mirror purchases", purchases, flush=True)
                         visits.record("mirror", mirror_done(purchases))
                         # Darkness after the visit, from a fresh frame (review 012).
@@ -1035,6 +1036,14 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                 known_keepsakes = None  # re-survey before another gift
                             visits.record("gift", gift_done(gift))
                             _house_log(rec, runs_started, visit=visits.visit, gift=gift)
+                            continue
+                        if (house.get("map") == "DeathArea" and not mirror_survey.get("swaps")
+                                and visits.pending("talk")):
+                            # Nyx unlocks the Mirror's second sides once they have spoken before.
+                            talk = talk_to(macro, bridge, "NPC_Nyx_01")
+                            print("talk", talk, flush=True)
+                            visits.record("talk", talk_done(talk))
+                            _house_log(rec, runs_started, visit=visits.visit, talk=talk)
                             continue
                         if house.get("map") == "DeathArea" and visits.pending("contractor"):
                             do_contractor()

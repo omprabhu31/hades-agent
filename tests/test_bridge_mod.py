@@ -903,6 +903,7 @@ locs[82] = { X = 1155, Y = 372 }
 locs[83] = { X = 1155, Y = 417 }
 locs[84] = { X = 1155, Y = 462 }
 locs[85] = { X = 1155, Y = 507 }
+locs[88] = { X = 650, Y = 478 }
 GameState = {
   Resources = { MetaPoints = 62, LockKeys = 15 },
   MetaUpgrades = { StaminaMetaUpgrade = 1, UnseenMetaUpgrade = 4 },
@@ -928,7 +929,7 @@ ScreenAnchors = {
                            Data = { Name = "StaminaMetaUpgrade", CostTable = { 50 } } },
       RightArrowButton4 = { Id = 85, HandleType = "Add", LastEnabled = false,
                            Data = { Name = "FirstStrikeMetaUpgrade", NextCost = 70, CostTable = { 70, 90 } } },
-      Backing4Swap = { Name = "FirstStrikeMetaUpgrade" },
+      Backing4Swap = { Id = 88, Name = "FirstStrikeMetaUpgrade" },
       LockBacking5 = {},
     }
   }
@@ -970,7 +971,8 @@ def test_mirror_menu_projects_only_visible_rows_and_controls(lua):
             {"name": "StaminaMetaUpgrade", "rank": 1, "maxRank": 1, "canBuy": False,
              "locked": False, "x": 1155, "y": 462},
             {"name": "FirstStrikeMetaUpgrade", "rank": 0, "nextCost": 70, "canBuy": False,
-             "locked": False, "selected": "FirstStrikeMetaUpgrade", "x": 1155, "y": 507},
+             "locked": False, "selected": "FirstStrikeMetaUpgrade", "swap": {"x": 650, "y": 478},
+             "x": 1155, "y": 507},
         ],
     }
 

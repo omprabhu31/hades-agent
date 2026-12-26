@@ -1090,6 +1090,11 @@ function Sections.mirror(obs, info, run)
           -- The current side is visible via the swap control and row colour
           -- (MetaUpgrades.lua:841-845, 877-912; MetaUpgradeData.lua:882-896).
           row.selected = name
+          -- Only the live menu's control swaps; the read-only viewer draws none.
+          if not screen.ReadOnly then
+            local x, y = loc(comps["Backing" .. index .. "Swap"].Id)
+            if x ~= nil and y ~= nil then row.swap = { x = round1(x), y = round1(y) } end
+          end
         end
         menu.upgrades[#menu.upgrades + 1] = row
       end

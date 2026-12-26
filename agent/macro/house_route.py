@@ -14,6 +14,8 @@ MAX_ATTEMPTS = 2
 # might succeed on a second try (agent/macro/house.py).
 GIFT_RETRYABLE = {"house_unavailable", "target_unreachable", "prompt_unavailable",
                   "nectar_prompt_unavailable", "nectar_count_unavailable"}
+# talk_to statuses after which no conversation can have begun.
+TALK_RETRYABLE = {"house_unavailable", "target_unreachable", "no_dialogue"}
 # equip_keepsake statuses where the menu was never opened.
 RACK_RETRYABLE = {"rack_unavailable", "rack_unreachable", "rack_prompt_unavailable", "menu_unavailable"}
 
@@ -94,6 +96,10 @@ class HouseVisits:
 
 def gift_done(result: dict) -> bool:
     return result.get("status") not in GIFT_RETRYABLE
+
+
+def talk_done(result: dict) -> bool:
+    return result.get("status") not in TALK_RETRYABLE
 
 
 def rack_done(result: dict) -> bool:
