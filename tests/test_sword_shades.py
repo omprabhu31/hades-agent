@@ -19,20 +19,20 @@ def shade(clock, x=200.0, y=0.0, angle=180.0, ident=5, name="ShadeSwordUnit"):
     return row | {"firedAgo": round(clock - FIRST - (NEXT if clock >= FIRST + NEXT else 0.0), 2)}
 
 
-def act(policy, *enemies, at=(0.0, 0.0), view=0.0):
+def act(policy, *enemies, at=(0.0, 0.0), view=0.0, frames=2):
     return tuple(map(int, policy.act({
         "room": {"name": "C_Combat09", "depth": 31, "combat": True}, "hud": {}, "enemies": list(enemies),
-        "hero": {"x": at[0], "y": at[1], "angle": 0, "hp": 100}, "elapsed_frames": 2,
+        "hero": {"x": at[0], "y": at[1], "angle": 0, "hp": 100}, "elapsed_frames": frames,
         "view": {"x": view, "y": 0, "halfWidth": 1066, "halfHeight": 600}})))
 
 
-def pair(start, step=0.05):
+def pair(start, step=0.05, every=10, phase=0):
     """One pair of swings against the policy: which of them hit."""
     policy, (x, y), dash, action, hits = HeuristicPolicy(infer_stalls=False), start, None, (0, IDLE, 0), []
     for tick in range(100):
         clock = tick / 100
-        if tick % 10 == 0:
-            action = act(policy, shade(clock, 0.0, 0.0, angle=0.0), at=(x, y))
+        if tick % every == phase:
+            action = act(policy, shade(clock, 0.0, 0.0, angle=0.0), at=(x, y), frames=every // 5)
             if action[1] == DASH and (dash is None or clock + step > dash[0] + 0.85):
                 dash = clock + step, action[0]
         for nth, at in enumerate((FIRST, FIRST + NEXT)):
@@ -92,8 +92,8 @@ def test_a_wind_up_broken_off_leaves_nothing():
 
 
 def test_an_older_swing_is_not_taken_for_the_first():
-    policy = seen(0.2, 0.3)
-    calm = shade(0.3) | {"firedAgo": 0.9}
+    policy = seen(0.3, 0.4)
+    calm = shade(0.4) | {"firedAgo": 0.9}
     del calm["windup"]
     act(policy, calm)
     assert policy._blades[5].first is None
@@ -137,3 +137,44 @@ def test_a_dodge_does_not_turn_on_a_nearer_enemy_out_of_the_picture():
                                                 (0.0, 0.0), 0.0, targets, [], [], dash))
         return out
     assert run(True) == run(False) != []
+
+
+def test_a_new_room_starts_without_the_old_shades():
+    policy = seen(0.3, 0.4)
+    assert policy._blades
+    policy.act({"room": {"name": "C_Combat10", "depth": 32, "combat": True}, "hud": {}, "enemies": [],
+                "hero": {"x": 0.0, "y": 0.0, "angle": 0, "hp": 100}, "elapsed_frames": 2,
+                "view": {"x": 0.0, "y": 0, "halfWidth": 1066, "halfHeight": 600}})
+    assert not policy._blades
+
+
+def test_the_second_swing_is_not_taken_for_the_first():
+    policy = seen(0.3, 0.4)
+    for _ in range(4):
+        act(policy, view=-1100.0)
+    act(policy, shade(0.88))  # back in view just after the second
+    assert not policy._blades
+
+
+def test_a_wind_up_seen_from_the_middle_is_timed_by_its_swing():
+    policy = HeuristicPolicy(infer_stalls=False)
+    act(policy, shade(0.3), view=-1100.0)
+    act(policy, shade(0.41))
+    assert policy._blades[5].late
+    act(policy, shade(0.53))
+    assert policy._blades[5].first is not None
+    assert zones(policy, shade(0.53))[0]
+
+
+@pytest.mark.parametrize("start", [(200.0, 0.0), (0.0, 180.0)])
+@pytest.mark.parametrize("phase", [0, 5, 10, 15])
+def test_with_slow_decisions_most_second_swings_miss(start, phase):
+    assert 2 not in pair(start, every=20, phase=phase)
+
+
+def test_with_three_of_them_he_stays_in_the_fight():
+    policy = seen(0.4, 0.5, 0.6)
+    others = [shade(3.0, x=-400.0, ident=ident) for ident in (6, 7)]
+    assert zones(policy, shade(0.6))[0]
+    assert zones(policy, shade(0.6), *others[:1])[0]
+    assert zones(policy, shade(0.6), *others) == ([], False)

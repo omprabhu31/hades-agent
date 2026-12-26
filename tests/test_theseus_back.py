@@ -145,6 +145,8 @@ def test_a_special_on_its_way_and_a_far_theseus_are_left_alone():
     assert policy._round_the_shield({}, (0.0, 0.0), 0, row, []) is not None
     policy._weaving = True
     assert policy._round_the_shield({}, (0.0, 0.0), 0, row, []) is None
+    aims = [(150.0, 1, 0, theseus(windup={"name": "TheseusSpearThrow_Charge", "ago": 0.2}))]
+    assert policy._round_the_shield({}, (0.0, 0.0), 0, aims, []) is None
     policy._weaving = False
     assert policy._round_the_shield({}, (0.0, 0.0), 0, [(500.0, 1, 0, theseus(500.0))], []) is None
 
@@ -158,3 +160,53 @@ def test_only_in_his_room_and_only_in_view():
     assert policy._round_the_shield({}, (0.0, 0.0), 0, row, []) is None
     act(policy, theseus(), room="C_Combat01")
     assert policy._round_the_shield({}, (0.0, 0.0), 0, row, []) is None
+
+
+def test_a_pillar_that_is_not_on_the_map_does_not_hold_him():
+    # Theseus faces right; the hero stands before him, a little above the middle, a pillar on that side.
+    policy, (x, y), swing = HeuristicPolicy(infer_stalls=False), (150.0, -20.0), None
+    boss, pillar, stood = theseus(0.0, angle=0.0), (100.0, -120.0), 0
+    for tick in range(30):
+        move, button, _ = act(policy, boss, at=(x, y))
+        if button != IDLE and off((x, y), boss) > SHIELD:
+            swing = tick
+            break
+        if move and button == IDLE:
+            ux, uy = combat_direction(move - 1)
+            if math.dist((x + 55 * ux, y + 55 * uy), pillar) > 70:
+                x, y = x + 55 * ux, y + 55 * uy
+            else:
+                stood += 1
+    assert swing is not None and swing < 20 and stood < 6
+
+
+def test_he_tries_again_after_giving_up():
+    policy, (x, y), good = HeuristicPolicy(infer_stalls=False), (0.0, 0.0), 0
+    facing = 180.0
+    for tick in range(110):
+        if tick < 40:  # he turns with the hero for over four seconds, then stands
+            facing = math.degrees(math.atan2(-y, x - 150.0)) % 360
+        boss = theseus(angle=facing)
+        move, button, _ = act(policy, boss, at=(x, y))
+        good += button in (ATTACK, SPECIAL) and off((x, y), boss) > SHIELD
+        if move and button == IDLE:
+            ux, uy = combat_direction(move - 1)
+            x, y = x + 55 * ux, y + 55 * uy
+    assert good
+
+
+def test_with_his_facing_unknown_or_in_a_new_room():
+    policy = HeuristicPolicy(infer_stalls=False)
+    act(policy, theseus())
+    assert policy._shield_side
+    act(policy, room="C_Combat01")
+    assert not policy._shield_side
+    blind = theseus()
+    del blind["angle"]
+    out, _ = fight_blind(blind)
+    assert not any(button in (ATTACK, SPECIAL) for button in out)
+
+
+def fight_blind(boss):
+    policy = HeuristicPolicy(infer_stalls=False)
+    return [act(policy, boss, bull(900.0, 0.0))[1] for _ in range(2)], policy
