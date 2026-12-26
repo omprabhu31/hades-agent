@@ -112,3 +112,70 @@ def test_he_dashes_if_he_sees_it_too_late_to_walk():
     pitcher["windup"] = {"name": CHARGE, "ago": 0.48}
     move, button, _ = policy.act(_obs(pitcher))
     assert move in (2, 3, 4, 6, 7, 8) and button == DASH
+
+
+def _thrower(*looks, room="B_Combat05"):
+    """The policy after some looks: each (rows, bridge frames since the last)."""
+    policy = HeuristicPolicy(infer_stalls=False)
+    for rows, frames in looks:
+        obs = _obs(None, room=room)
+        obs.update(enemies=[dict(row) for row in rows], elapsed_frames=frames)
+        policy.act(obs)
+    return policy
+
+
+def _charging(x, y, angle, ago, ident=1, **more):
+    return {**_pitcher(x, y, angle), "id": ident, "windup": {"name": CHARGE, "ago": ago}, **more}
+
+
+@pytest.mark.parametrize(("ago", "frames", "fired"), [(0.10, 10, 0.09), (0.45, 9, 0.39), (0.30, 6, 0.05)])
+def test_a_long_gap_keeps_the_line_of_the_charge(ago, frames, fired):
+    policy = _thrower(([_charging(500, 0, 180, ago)], 2), ([{**_pitcher(500, 0, 120), "firedAgo": fired}], frames))
+    ((start, axis, _, _),) = policy._pitcher_shots
+    assert start == (500, 0) and axis == pytest.approx(math.pi)
+
+
+def test_a_new_charge_does_not_take_over_the_last_throw():
+    # live111, a volley: the shot and the next charge show in one look, 69 units on.
+    policy = _thrower(([_charging(500, 0, 180, 0.45)], 2), ([_charging(431, 0, 120, 0.03, firedAgo=0.08)], 3))
+    ((start, axis, _, _),) = policy._pitcher_shots
+    assert start == (500, 0) and axis == pytest.approx(math.pi)
+
+
+def test_another_pitcher_with_the_same_id_has_its_own_line():
+    policy = _thrower(([_charging(500, 0, 180, 0.45)], 2), ([{**_pitcher(-500, 300, 30), "firedAgo": 0.05}], 2))
+    ((start, axis, _, _),) = policy._pitcher_shots
+    assert start == (-500, 300) and axis == pytest.approx(math.radians(30))
+
+
+def test_two_pitchers_each_have_a_line():
+    policy = _thrower(([_charging(400, 0, 180, 0.45), _charging(0, 300, 90, 0.45, ident=2)], 2),
+                      ([{**_pitcher(400, 0, 120), "firedAgo": 0.05}, {**_pitcher(0, 300, 10), "id": 2, "firedAgo": 0.05}], 2))
+    assert sorted(round(math.degrees(axis)) for _, axis, _, _ in policy._pitcher_shots) == [90, 180]
+
+
+def test_the_ball_outlives_its_pitcher_but_not_the_room():
+    looks = ([_charging(500, 0, 180, 0.45)], 2), ([{**_pitcher(500, 0, 120), "firedAgo": 0.05}], 2), ([], 2)
+    policy = _thrower(*looks)
+    assert len(policy._pitcher_shots) == 1
+    policy.act({**_obs(None, room="B_Combat06"), "enemies": []})
+    assert not policy._pitcher_shots
+
+
+def test_no_line_from_a_pitcher_outside_the_picture():
+    policy = _thrower(([_charging(1300, 0, 180, 0.45)], 2), ([{**_pitcher(1300, 0, 180), "firedAgo": 0.05}], 2))
+    assert not policy._pitcher_shots and not policy._asphodel_zones
+
+
+def test_a_long_pose_costs_no_dash():
+    # 44 of 249 recorded poses lasted over 0.7 s: the charge began anew under the same picture.
+    policy = _thrower(*[([_charging(220, 0, 180, round(1.0 + tick * 0.1, 1))], 2) for tick in range(3)])
+    move, button, _ = policy.act(_obs(_charging(220, 0, 180, 1.3)))
+    assert button != DASH
+    # It turns to him: the throw comes 0.48 s later at the earliest.
+    due = []
+    real = HeuristicPolicy._add_pitch
+    policy._add_pitch = lambda threats, origin, axis, left, position: due.append(left) or real(threats, origin, axis, left, position)
+    policy.act(_obs(_charging(220, 0, 170, 1.4)))
+    policy.act(_obs(_charging(220, 0, 170, 1.5)))
+    assert due == pytest.approx([0.48, 0.38], abs=0.02)

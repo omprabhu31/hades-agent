@@ -470,7 +470,9 @@ _PITCHER_CURVE = 900.0, 100.0
 _PITCHER_BEND = 290.0  # times the cube of its flight: how far the curve ball follows him
 _PITCHER_BEND_MOST = 220.0
 _PITCHER_FLIGHT = 1.4
-_PITCHER_POSE_GONE = 0.25  # a throw this long after the pose was last seen is still its throw
+_PITCHER_LOCKED = 0.48  # its facing is still for at least this long before a throw
+_PITCHER_POSE_GONE = 0.45  # a throw this long after the pose was last seen is still its throw
+_PITCHER_STEP = 150.0  # moved farther between two looks: another Pitcher with the same id
 _PITCHER_FIRST_RELEASE = 0.12
 _PITCHER_RECENT_FIRE = 0.35
 _SPREAD_CHARGE = "EnemyWretchCasterAttackCharge_SpreadShot"
@@ -2693,7 +2695,9 @@ class HeuristicPolicy:
         self._asphodel_blasts: list[tuple[_RangedZone, float]] = []
         self._asphodel_blast_owners: dict[int, int] = {}
         self._death_bomb_dash_until = 0.0
-        self._pitcher_samples: dict[tuple, tuple[float, tuple[float, float], float | None]] = {}
+        # when and where he last saw it, its shot's age, and the line of its charge:
+        # when last drawn, from where, the facing, since when still
+        self._pitcher_samples: dict[tuple, tuple[float, tuple[float, float], float | None, tuple | None]] = {}
         self._pitcher_shots: list[tuple[tuple[float, float], float, float, tuple]] = []
         self._spread_charges: dict[tuple, tuple[float, float, tuple[float, float], float]] = {}
         self._spread_ages: dict = {}
@@ -6354,12 +6358,22 @@ class HeuristicPolicy:
                 prev = self._pitcher_samples.get(key)
                 old_age = prev[2] if prev is not None else None
                 dt = now - prev[0] if prev is not None else _DECISION_GAME_SECONDS
-                line = prev[3] if prev is not None else None
+                line = prev[3] if prev is not None and math.dist(origin, prev[1]) <= _PITCHER_STEP else None
+                thrown = line  # the line of a throw between the two looks
                 if pose.get("name") == _PITCHER_CHARGE and facing is not None:
-                    line = now, origin, facing
+                    ago = pose.get("ago") or 0.0
+                    if line is None or line[0] < now - ago:
+                        since = now - ago  # the first look at this pose
+                    else:
+                        since = line[3] if abs(math.remainder(line[2] - facing, math.tau)) <= 0.02 else now
+                    line = now, origin, facing, since
+                    if thrown is None and fired is not None and ago > fired:
+                        thrown = line  # he sees it only now, its charge still drawn
                     if row[0] <= _PITCHER_RANGE:
-                        late_dive |= self._add_pitch(threats, origin, facing, max(0.0, _PITCHER_RELEASE - (pose.get("ago") or 0.0)),
-                                        position)
+                        # The picture can show one long pose while the charge begins
+                        # anew. Then only the turn to him tells when the throw can come.
+                        due = max(_PITCHER_RELEASE - ago, _PITCHER_LOCKED - (now - since))
+                        late_dive |= self._add_pitch(threats, origin, facing, max(0.0, due), position) and due > -0.1
                 pitcher_samples[key] = (now, origin, fired, line)
                 if (fired is not None
                         # A unit first seen with an old shot is no news. One seen
@@ -6371,8 +6385,8 @@ class HeuristicPolicy:
                              or (dt > 0.35 and fired < dt - 0.10 and fired + 0.08 < old_age + dt))):
                     launch = now - fired
                     start, axis = origin, facing if facing is not None else _bearing(row, 0.0) + math.pi
-                    if line is not None and launch - line[0] <= _PITCHER_POSE_GONE:
-                        start, axis = line[1:]
+                    if thrown is not None and launch - thrown[0] <= _PITCHER_POSE_GONE:
+                        start, axis = thrown[1:3]
                     if not any(shot[3] == key and abs(shot[2] - launch) <= _ASPHODEL_CUE_GRACE
                                for shot in self._pitcher_shots):
                         self._pitcher_shots.append((start, axis, launch, key))
@@ -7930,7 +7944,8 @@ class HeuristicPolicy:
 
         He cannot see which ball it is, so the line holds for both: as wide as
         the curve ball can bend by the time it is at him, until that slower one
-        is past. Returns whether a ball meets him before he can walk off."""
+        is past, with half a width to spare: on its bend it falls a little back.
+        Returns whether a ball meets him before he can walk off."""
         normal = math.sin(axis), math.cos(axis)
         dx, dy = position[0] - origin[0], position[1] - origin[1]
         along, lateral = dx * normal[1] - dy * normal[0], abs(dx * normal[0] + dy * normal[1])
