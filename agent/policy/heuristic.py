@@ -192,6 +192,17 @@ _ELITE_BOMBER = "BloodlessGrenadierElite"
 _BOMBERS = {"BloodlessGrenadier", _ELITE_BOMBER}
 # The splitter's eight staggered rays can persist for the last 0.25 s
 # interval times seven plus the inherited 2.5 s TotalFuse.
+# A bow Shade's aim follows him until it lets go, so its line cannot be left
+# beforehand. The arrow comes off 0.1 s later at 3000 a second: whoever walks
+# across the line meanwhile is missed (0 of 26 hit, else 36 of 191; handoff 220).
+# Seconds from the last frame with the bow drawn to the first arrow, and arrows.
+_BOW_POSE = "ShadeBowStart"
+_BOW_SHADES = {"ShadeBowUnit": (0.52, 1), "ShadeBowUnitElite": (0.38, 3)}
+_BOW_NEXT = 0.46  # between the elite's arrows
+_BOW_DELAY, _BOW_SPEED, _BOW_RANGE = 0.1, 3000.0, 1255.0
+_BOW_CLOSE = 200.0  # in sword range a swing staggers it instead
+_BOW_ACROSS = 0.8  # share of his speed across the line that is enough
+_BOW_ROOT = 0.25  # a swing, special or cast holds him about this long
 _SPLITTER_WINDOW = 4.25
 # In live058b the ray source was rooted through each logged launch; generic
 # fragment fire could arrive while it was walking or from the same pose.
@@ -2162,6 +2173,8 @@ class HeuristicPolicy:
         # Archer lines kept after the 2 s fire memory, until the bolt's flight ends.
         self._archer_armed: dict = {}  # id -> (angle, x, y, end) while the pre-attack is drawn
         self._phalanx_posed: dict = {}  # id -> when its pose was last drawn
+        self._bows: dict = {}  # bow Shade's id -> when its next arrow is due, and how many are left
+        self._bow_move = 0
         self._archer_flights: dict = {}  # id -> (angle, x, y, fire_at, end) after a seen launch
         self._archer_commit: dict = {}  # id -> +1 or -1, the side being left
         self._elysium_splitter = SplitterThreat()
@@ -2332,6 +2345,8 @@ class HeuristicPolicy:
             self._archer_armed.clear()
             self._archer_flights.clear()
             self._phalanx_posed.clear()
+            self._bows.clear()
+            self._bow_move = 0
             self._archer_commit.clear()
             self._brim_side.clear()
             self._elysium_splitter = SplitterThreat()
@@ -3258,6 +3273,7 @@ class HeuristicPolicy:
         off_spears = False
         if room.startswith("C_") and position is not None:
             planned = movement, button
+            movement, button = self._cross_bow_lines(raw_obs, position, movement, button, check_walk)
             movement, button = self._keep_off_spears(raw_obs, position, movement, button, check_walk)
             off_spears = (movement, button) != planned
         if self.elysium_splitter_steps and room.startswith("C_") and position is not None:
@@ -7970,6 +7986,84 @@ class HeuristicPolicy:
             move, button = 0, IDLE if dash else button
         self.approach_pulse = False
         return move, button
+
+    def _bow_lines(self, obs, position, root) -> list:
+        """Unit vectors from him to the bow Shades whose arrow is let go or on
+        its way during this step, or while the button now chosen roots him."""
+        now, step, lines, present = self._game_now, self._decision_seconds, [], set()
+        for enemy in obs.get("enemies") or ():
+            origin = unit_position(enemy) if isinstance(enemy, dict) else None
+            ident = enemy.get("id") if origin is not None else None
+            if ident is None or enemy.get("name") not in _BOW_SHADES:
+                continue
+            present.add(ident)
+            first, arrows = _BOW_SHADES[enemy["name"]]
+            if (enemy.get("windup") or {}).get("name") == _BOW_POSE:
+                self._bows[ident] = now + first, arrows  # moves on for as long as the bow is drawn
+            if ident not in self._bows:
+                continue
+            due, left = self._bows[ident]
+            distance = math.dist(origin, position)
+            flight = _BOW_DELAY + distance / _BOW_SPEED
+            fired = enemy.get("firedAgo")
+            if fired is not None and 0 <= fired and abs(now - fired - due) <= 0.25:
+                due = now - fired  # seen: the clock follows it
+            if now > due + max(flight, 0.15):
+                due, left = due + _BOW_NEXT, left - 1
+            if not left:
+                del self._bows[ident]
+                continue
+            self._bows[ident] = due, left
+            # A key moves him about 0.05 s after the decision.
+            if (now + 0.05 + max(step, root) > due - 0.05 and now + 0.05 < due + flight
+                    and _BOW_CLOSE < distance <= _BOW_RANGE and enemy.get("los") is not False):
+                lines.append(((origin[0] - position[0]) / distance, (origin[1] - position[1]) / distance))
+        self._bows = {ident: bow for ident, bow in self._bows.items() if ident in present}
+        return lines
+
+    def _cross_bow_lines(self, obs, position, movement, button, check_walk):
+        """Walk across a bow Shade's line while its arrow is let go and flies (handoff 220).
+
+        Emergencies, dashes and other dodges stay as they are."""
+        roots = button in (ATTACK, SPECIAL, CAST)
+        lines = self._bow_lines(obs, position, _BOW_ROOT if roots else 0.0)
+        if not lines:
+            self._bow_move = 0
+            return movement, button
+        if (button == DASH or self._emergency_move or self.reflex_movement or self._leaving_lava
+                or self._brimstone_escape):
+            return movement, button
+
+        def across(move):
+            ux, uy = combat_direction(move - 1)
+            return min(abs(ux * y - uy * x) for x, y in lines)
+
+        if movement and not roots and across(movement) >= _BOW_ACROSS:
+            self._bow_move = movement
+            return movement, button
+        hazards = nearest_units(obs.get("hero") or {}, [*(obs.get("traps") or ()), *(obs.get("breakables") or ())])
+        fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
+        reach = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds)
+        wish = self._bow_move or movement or self._previous_move
+
+        def rank(move):
+            turn = min((move - wish) % AIM_SECTORS, (wish - move) % AIM_SECTORS) if wish else 0
+            return -min(across(move), _BOW_ACROSS), turn
+
+        # Two lines may leave no heading that crosses both well: the best then.
+        for move in sorted((move for move in range(1, AIM_SECTORS + 1) if across(move) >= _BOW_ACROSS / 2), key=rank):
+            if ((check_walk is None or check_walk(move)) and move not in self._failed_moves
+                    and not self._enters_shot(position, move)
+                    and not self._on_bolt_line(LavaView.end(position, move, reach))
+                    and self._touchdown_step_safe(position, move, IDLE)
+                    and self._dash_clears_pits(obs, position, move, reach=reach)
+                    and self._heading_clear(obs, position, move, reach, fuses, (), ())):
+                self._bow_move = move
+                self.approach_pulse = self._following_approach = False
+                self._skirt_trail.clear()
+                self._combat_approach.interrupt()
+                return move, IDLE
+        return movement, button
 
     def _heading_clear(self, obs, position, move, reach, fuses, rams, ranged) -> bool:
         """Whether a step stays off walls, drawn ram bodies and the other live hazards."""
