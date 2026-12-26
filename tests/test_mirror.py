@@ -284,3 +284,72 @@ def test_cancel_follows_a_close_click_that_did_nothing(clock, capsys):
     macro.click_ui.assert_called_once_with(954, 996)
     macro.c.tap.assert_called_once_with("escape")
     assert "still open" not in capsys.readouterr().out
+
+
+def full_mirror(**changes):
+    """The menu of live116: every planned rank bought, 10,214 Darkness left."""
+    ranks = dict(mirror._SURVIVAL_RANKS) | dict(mirror._LATER_RANKS)
+    rows = [row(name, rank=rank, cost=None, can_buy=False) | {"selected": name, "swap": {"x": 650, "y": 400 + 45 * n}}
+            for n, (name, rank) in enumerate(ranks.items())]
+    return {"darkness": 10214, "upgrades": rows, "close": CLOSE} | changes
+
+
+def test_the_mirror_turns_only_privileged_status_and_only_when_the_plan_is_bought():
+    menu = full_mirror()
+    assert mirror.choose_mirror_swap(menu)["name"] == "VulnerabilityEffectBonusMetaUpgrade"
+    assert mirror.choose_mirror_swap(menu | {"darkness": 199}) is None
+    assert mirror.choose_mirror_swap(None) is None
+    for change in ({"swap": None}, {"locked": True}):
+        rows = [r | change if r["name"] == "VulnerabilityEffectBonusMetaUpgrade" else r for r in menu["upgrades"]]
+        assert mirror.choose_mirror_swap(menu | {"upgrades": rows}) is None
+    # Saving for the third Death Defiance, or a panel still shut.
+    saving = [r | {"rank": 2, "nextCost": 1000} if r["name"] == "ExtraChanceMetaUpgrade" else r for r in menu["upgrades"]]
+    assert mirror.choose_mirror_swap({"darkness": 900, "upgrades": saving}) is None
+    assert mirror.choose_mirror_swap(menu | {"upgrades": menu["upgrades"][:-3] + menu["upgrades"][-1:]}) is None
+
+
+@pytest.mark.parametrize("answers", [True, False])
+def test_the_swap_is_clicked_once_and_its_ranks_are_bought(monkeypatch, answers):
+    menu, clicks, survey = full_mirror(), [], {}
+    elapsed = [0.0]
+    monkeypatch.setattr(mirror, "time", SimpleNamespace(
+        monotonic=lambda: elapsed[0], sleep=lambda s: elapsed.__setitem__(0, elapsed[0] + s)))
+    screens = ["MetaUpgrade"]
+
+    def click(x, y):
+        clicks.append((x, y))
+        rows = menu["upgrades"]
+        if (x, y) == (CLOSE["x"], CLOSE["y"]):
+            screens.clear()
+        elif x == 650 and answers:
+            rows[-1] = row("GodEnhancementMetaUpgrade", cost=50, y=777) | {"swap": {"x": 650, "y": y}, "selected": "x"}
+        elif y == 777:
+            rows[-1] = rows[-1] | {"rank": rows[-1]["rank"] + 1, "nextCost": 150 if rows[-1]["rank"] == 0 else None}
+            menu["darkness"] -= 50 if rows[-1]["rank"] == 1 else 150
+
+    bridge = Mock()
+    bridge.policy_obs.side_effect = lambda: {"screens": list(screens), "mirror": menu,
+                                             "house": {"map": "DeathAreaBedroom"}}
+    bought = spend_darkness(Mock(click_ui=click), bridge, survey=survey)
+    assert survey == {"swaps": True}
+    assert sum(x == 650 for x, _ in clicks) == 1
+    if answers:
+        assert bought == [
+            {"name": "GodEnhancementMetaUpgrade", "swapped_from": "VulnerabilityEffectBonusMetaUpgrade"},
+            {"name": "GodEnhancementMetaUpgrade", "rank": 1, "cost": 50},
+            {"name": "GodEnhancementMetaUpgrade", "rank": 2, "cost": 150}]
+        assert menu["darkness"] == 10014
+    else:
+        assert bought == []
+
+
+def test_a_mirror_without_second_sides_is_reported(monkeypatch):
+    menu, survey = full_mirror(), {}
+    for r in menu["upgrades"]:
+        del r["selected"], r["swap"]
+    monkeypatch.setattr(mirror, "_close_mirror", lambda *a: None)
+    bridge = Mock()
+    bridge.policy_obs.return_value = {"screens": ["MetaUpgrade"], "mirror": menu, "house": {"map": "DeathAreaBedroom"}}
+    macro = Mock()
+    assert spend_darkness(macro, bridge, survey=survey) == [] and survey == {"swaps": False}
+    macro.click_ui.assert_not_called()

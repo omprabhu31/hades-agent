@@ -255,3 +255,41 @@ def test_walk_stops_when_target_prompt_shows_outside_radius():
     assert not house._walk(macro, bridge, target)
     bridge.policy_obs.return_value = {"house": {"keepsakeRack": {**target, "usePrompt": True}}}
     assert house._walk(macro, bridge, target)
+
+
+NYX = {"id": 13, "name": "NPC_Nyx_01", "x": 5478, "y": 4706}
+
+
+@pytest.mark.parametrize("row, status", [
+    (ACTIVE | {"talkPrompt": True}, "talked"), (ACTIVE | {"talkPrompt": False}, "nothing_to_say"), ({}, "prompt_unavailable")])
+def test_talk_walks_to_nyx_and_clicks_through(row, status, clock):
+    state = {"npc": NYX, "screens": (), "lines": 0}
+
+    def interact():
+        state.update(screens=("Dialog",), lines=5)
+
+    def click(x, y):
+        state["lines"] -= 1
+        if state["lines"] == 0:
+            state["screens"] = ()
+
+    macro = Mock(interact=Mock(side_effect=interact), click_ui=Mock(side_effect=click))
+    macro.walk_to.side_effect = lambda *a, **k: state.update(npc=NYX | row) or True
+    bridge = Mock()
+    bridge.policy_obs.side_effect = lambda: hall(npc=state["npc"], screens=state["screens"])
+    result = house.talk_to(macro, bridge, "NPC_Nyx_01")
+    assert result["status"] == status
+    assert macro.interact.call_count == (status == "talked")
+    if status == "talked":
+        assert result["settled"] and macro.click_ui.call_count == 5
+    macro.c.tap.assert_not_called()  # no gift
+
+
+def test_talk_leaves_an_absent_character_and_a_dialogue_that_never_opens(clock):
+    bridge = Mock()
+    bridge.policy_obs.return_value = hall()
+    assert house.talk_to(Mock(), bridge, "NPC_Nyx_01")["status"] == "not_here"
+    bridge.policy_obs.return_value = hall(npc=NYX | ACTIVE | {"talkPrompt": True})
+    started = clock.monotonic()
+    assert house.talk_to(Mock(), bridge, "NPC_Nyx_01")["status"] == "no_dialogue"
+    assert clock.monotonic() - started < 6  # a missed press is not waited out like a conversation
