@@ -19,13 +19,23 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Permanent upgrades: other weapons unlocked, first aspect of the sword | Done: all six weapons unlocked and the first rank of the sword's aspect bought by 26 December 2026; 4 ranks to go |
 | Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
-| Clear Tartarus, beat Megaera | Done (latest session, live112: 2 of 2) |
-| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each; live110: Alecto 1 of 1; live111: 2 of 2 and 1 of 1; live112: 1 of 1 each) |
-| Clear Asphodel, Elysium and the Styx | Asphodel cleared twenty-one times, the last three in live112; deepest: Elysium's boss, Theseus and Asterius, depth 36 (live086, live101, live107, live112) |
+| Clear Tartarus, beat Megaera | Done (latest session, live113: 1 of 1) |
+| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each; live110: Alecto 1 of 1; live111: 2 of 2 and 1 of 1; live112: 1 of 1 each; live113: Alecto 1 of 1, Tisiphone 2 of 2) |
+| Clear Asphodel, Elysium and the Styx | Asphodel cleared twenty-four times, the last three in live113; deepest: Elysium's boss, Theseus and Asterius, depth 36 (live086, live101, live107, live112) |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
 | Beat Hades at Heat 0 | Not yet |
 
-### Latest session: 26 December 2026 (live112)
+### Latest session: 26 December 2026 (live113)
+
+One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 100 minutes, the first with the changes 224 to 229 and 231 to 233.
+
+| Rooms played | Cleared | Deaths | Fury fights won | Hydra fights won | Deepest |
+|---:|---:|---:|---|---|---:|
+| 78 | 75 | 3 | 4 of 4 (Megaera, Alecto, Tisiphone twice) | 3 of 4 | 29 (Elysium) |
+
+Two attempts died in Elysium, both in rooms with exploding Chariots, for which the agent has no rule yet; one died at the Hydra; the last was still alive when the session ended. A Bone-Raker's chain of strikes now hits it in 16% of cases (42% before, 224), and in Asphodel's fights it walks at 237 units a second instead of 184 with no more steps into lava (226). The costliest room was B_Combat05: three Spreaders hovered over lava for five minutes, mostly 500 to 800 units away, while the agent casts from 550 at most. Its cast reaches farther than that, so this is the next change (239). The sword's special between two swings (218) now does 1.21 times the damage over two sessions, with a 90% interval of 1.05 to 1.40; one more session decides. No attempt reached Elysium's boss, so the dodges made for that fight are still untried. Merged since: walking across a bow Shade's line even on the way to an enemy (235). Being written: the way through the last region, the Temple of Styx, and its fights (236, 237).
+
+### 26 December 2026 (live112)
 
 One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 100 minutes, the first with the changes 218 to 221 and 223.
 
@@ -326,7 +336,7 @@ Recent fixes, each checked offline against recorded fights and reviewed by two o
 6. **The Bone Hydra and its mini-boss**: arrive with more health (the shop fix above), then see whether the new dodges for the Hydra's attacks hold up live. A further cause of weak arrivals turned up on 19 December: the agent scored every shop door low, however hurt it was and however much money it had, so it walked past shops it could afford. It now prefers a shop when badly hurt and able to pay, unless a free heal or a first hammer is on offer (not yet tried live). Once inside, a hurt agent could also spend the price of a meal on a smaller health upgrade standing nearer; it now looks for food first (not yet tried live). In the Hydra fight itself, the agent counted its dash as still recharging for too long beside lava and so missed chances to dodge; that is fixed, there and in the other rooms (not yet tried live). The Megagorgon mini-boss on the way costs up to 200 health with its freeze shots; two versions of a dodge for them did not help enough in replays and were dropped. A third, merged on 19 December, estimates the shots from the launch a player sees and dashes through them just before they land. In simulation it cuts the hits from 52 to 16 a fight, but the simulator is poor on absolute cost, so live fights decide whether it stays. The game marks mini-boss rooms on the door, so the agent is being taught to pick another door when it is low on health.
 7. **Retrain the learned policies** on games from the improved hand-written policy with the fixed reward, then compare them live.
 8. **Enemy shots in flight**: the game does not give their position, so the agent cannot see them yet. In live096 the mod logged where shots are fired and where they end, and a position calculated from the launch matched for ordinary Witches and Spreaders. Next: give the agent those two, only while the shot should be on screen (`collab/handoffs/163-visible-shots.md`). Since then the Spreaders' and Wave-Makers' shots, the Hydra's and the Dracons' darts and the bolts of Elysium's ballistas passed too and are in use. Elite Witches and the Megagorgon's freeze shots failed the test.
-9. **More damage from the sword**: the agent only ever plays the first swing. By the game's numbers the sword's special with one swing in between does about twice the damage a second (74 against 38) and stuns for longer. The current sessions play both ways in turn, room by room, and keep the special only if it proves better (`collab/handoffs/218-nova-weave.md`); after the first, 39 rooms each way, there is no clear difference.
+9. **More damage from the sword**: the agent only ever plays the first swing. By the game's numbers the sword's special with one swing in between does about twice the damage a second (74 against 38) and stuns for longer. The current sessions play both ways in turn, room by room, and keep the special only if it proves better (`collab/handoffs/218-nova-weave.md`); after two sessions, 78 rooms each way, it does 1.21 times the damage (90% interval 1.05 to 1.40), and a third session decides.
 10. **Elysium's ordinary enemies**: the costliest attacks there, one at a time. Hoplite spears (217): the agent leaves their real reach and stays out until the strike is over. Chariot rams (219): it now dashes through the ram as it arrives; 6 of 55 hit it in live112, 21 of 55 before. Bow Shades (220): it walks across the arrow's line from the shot until the arrow is past, where it used to stand and swing. The rams' dodge has passed its check in the game; the arrows' is not good enough yet and the spears' is not judged.
 
 ## Scope
