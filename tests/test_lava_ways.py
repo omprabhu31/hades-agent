@@ -1,0 +1,397 @@
+"""Fallback between dry banks after combat routing stalls (handoff 262)."""
+import json
+import math
+
+import pytest
+
+from agent.env.actions import CAST, DASH, IDLE
+from agent.env.combat import bank_pulse_reach
+from agent.env.navigation import ISLAND_STALL_DECISIONS, LavaView
+from agent.env.observations import nearest_units
+from agent.macro import planner
+from agent.policy import heuristic, lava_ways
+from agent.policy.heuristic import HeuristicPolicy
+from test_bc05_combat_approach import island_observation, spread_shot
+
+
+def rectangle(left, top, right, bottom, object_id):
+    return {"id": object_id, "vertices": [(left, top), (right, top), (right, bottom), (left, bottom)]}
+
+
+@pytest.fixture
+def ways(monkeypatch):
+    grid = planner.RoomGrid({
+        "room": "B_Test",
+        "blocking_polygons": [
+            rectangle(-500, -250, 1050, -120, 1), rectangle(-500, 120, 1050, 250, 2),
+            rectangle(-500, -120, -380, 120, 3), rectangle(900, -120, 1050, 120, 4),
+        ],
+        "gap_polygons": [],
+        "lava_polygons": [rectangle(55, -120, 185, 120, 10),
+                          rectangle(455, -120, 585, 120, 11)],
+    })
+    result = lava_ways.LavaWays(grid, *lava_ways.build_atlas(grid))
+    monkeypatch.setattr(lava_ways, "for_grid", lambda grid: result)
+    return result
+
+
+@pytest.mark.parametrize("mirror", [None, 1500])
+def test_bank_route_rechecks_the_pose_and_spans_two_crossings(ways, mirror, monkeypatch):
+    monkeypatch.setattr(lava_ways, "_WALK_SECONDS", 0.1)
+    view = LavaView({}, ways.grid, mirror)
+    start, goal = (planner.transform(p, mirror) for p in ((-180, 0), (825, 0)))
+    assert ways.hops_to(ways.bank((825, 0)))[ways.bank((-180, 0))] == 2
+    guard = bank_pulse_reach(1.0)
+    landings = iter([278, 353])
+    dashes = 0
+    for _ in range(30):
+        # The target can move along the last bank while the hero walks.
+        goal = goal[0], -goal[1] if goal[1] else 40
+        move, dash, short = ways.step(view, start, goal, (), guard)
+        if dash:
+            near, far = view.landing_span(start, move, planner.LAVA_DASH_DISTANCE)
+            assert view.landing_clear(near, far)
+            start = view.end(start, move, next(landings))
+            dashes += 1
+        else:
+            end = view.end(start, move, 18 if short else 50)
+            assert not view.intervals(start, end)
+            start = end
+        if dashes == 2:
+            break
+    assert dashes == 2
+    assert ways.step(view, start, goal, (), guard) is None
+
+
+def test_map_link_does_not_send_a_dash_into_a_new_splash(ways):
+    view = LavaView({}, ways.grid)
+    start, goal = (12.5, 0), (400, 0)
+    assert ways.step(view, start, goal, (), None) == (1, True, False)
+    # Covers the landing zone across the whole corridor in this observation.
+    splash = ((300, 0, 180),)
+    assert ways.step(view, start, goal, splash, None) is None
+    assert ways.step(view, start, goal, (), None) == (1, True, False)
+
+
+def test_short_landing_cannot_remain_in_a_hazard_the_dash_would_escape(ways):
+    view = LavaView({}, ways.grid)
+    start, goal = (12.5, 0), (400, 0)
+    fuse = ((*start, 260),)
+    assert ways.grid.zones_clear(start, (start[0] + 420, 0), fuse, escape=True, tight=True)
+    assert ways.step(view, start, goal, fuse, None) is None
+
+
+def test_crossing_is_unused_when_walks_or_landings_fail_live_checks(ways):
+    view = LavaView({}, ways.grid)
+    assert ways.step(view, (12.5, 0), (400, 0), (), None, first_clear=lambda *args: False) is None
+    assert ways.step(view, (100, 0), (400, 0), (), None) is None
+
+
+@pytest.mark.parametrize("state, button", [
+    ("route", IDLE), ("fresh", IDLE), ("cast", CAST), ("own bank", None), ("failed", DASH),
+])
+def test_policy_uses_bank_links_only_after_stalling_with_no_ordinary_route(ways, state, button, monkeypatch):
+    policy = HeuristicPolicy()
+    start = 12.5, 0
+    enemy = spread_shot(1, 400)
+    enemy["y"] = 0
+    enemies = [enemy]
+    if state == "own bank":
+        enemies.append({**enemy, "id": 2, "x": -100, "lastSeen": True})
+    obs = island_observation(start[0], enemies, cast_ammo=int(state == "cast"))
+    obs["hero"]["y"] = start[1]
+    policy._lava_view = LavaView(obs, ways.grid)
+    policy._island_stuck_decisions = 0 if state == "fresh" else ISLAND_STALL_DECISIONS
+    policy._combat_approach.no_route = state != "route"
+    monkeypatch.setattr(policy._combat_approach, "move", lambda *args, **kwargs: 5 if state == "route" else None)
+    monkeypatch.setattr(policy, "_adjacent_attack_clear", lambda *args: state == "cast")
+    monkeypatch.setattr(policy, "_island_reposition", lambda *args: None)
+    targets = nearest_units(obs["hero"], enemies)
+    target = next(row for row in targets if row[3]["id"] == 1)
+    result = policy._choose_combat(obs, obs["hero"], {"castAmmo": int(state == "cast")}, start,
+                                   0, [target], [], [], False, combined=False, adjacent=None,
+                                   threats=targets)
+    if button is not None:
+        assert result[1] == button
+    assert policy._island_repositioning == (state == "failed")
+    if state == "failed":
+        assert policy._lava_unreachable[(enemy["id"], enemy["name"])] == (start, (400, 0))
+        assert policy._lava_failed_target is None
+
+
+def test_narrow_guard_requires_observed_taps_and_does_not_carry_to_ordinary_routes(ways, monkeypatch):
+    policy = HeuristicPolicy()
+    guard = bank_pulse_reach(1.0)
+    policy.configure_bank_pulses(guard)
+    start = -180, 0
+    enemy = spread_shot(1, 400, 0)
+    obs = island_observation(start[0], [enemy])
+    obs["room"] = {"name": "B_Test", "depth": 1, "combat": True}
+    policy._island_progress_visit = "B_Test", 1
+    policy._island_stuck_decisions = ISLAND_STALL_DECISIONS
+    policy._lava_view = LavaView(obs, ways.grid)
+    policy._following_approach = True
+    seen = []
+
+    def planned(view, position, goal, zones, bank_guard, **kwargs):
+        seen.append((bank_guard, kwargs["narrow_move"]))
+        return 1, False, True
+
+    monkeypatch.setattr(ways, "step", planned)
+    target, = nearest_units(obs["hero"], [enemy])
+    for _ in range(3):
+        policy._cross_lava_bank(obs, start, target, [target])
+        policy._previous_position, policy._previous_move, policy._previous_button = start, 1, IDLE
+        start = LavaView.end(start, 1, 18)
+        policy._observe_island_progress(obs, start)
+    assert seen == [(guard, 0)] * 3
+
+    policy._cross_lava_bank(obs, start, target, [target])
+    assert seen[-1] == (guard, 1)
+    assert policy.bank_pulse_guard < guard
+    obs["hero"]["petrified"] = True
+    policy.act(obs)
+    assert policy.bank_pulse_guard == guard
+    assert not policy._lava_bank_taps
+
+
+def test_blocked_heading_is_not_used_for_a_dash(ways):
+    view = LavaView({}, ways.grid)
+    result = ways.step(view, (12.5, 0), (400, 0), (), None, blocked={1})
+    assert result != (1, True, False)
+
+
+def test_a_crowded_landing_can_use_another_launch_or_take_the_only_way(ways):
+    view = LavaView({}, ways.grid)
+    start, goal = (12.5, 0), (400, 0)
+    action = ways.step(view, start, goal, (), None, crowded=lambda near, far: abs(near[1]) < 20)
+    assert action is not None and action != (1, True, False)
+    plan = lava_ways.BankPlan()
+    for _ in range(5):
+        assert ways.step(view, start, goal, (), None, plan=plan, crowded=lambda near, far: True) == (0, False, False)
+    assert ways.step(view, start, goal, (), None, plan=plan, crowded=lambda near, far: True) == (1, True, False)
+
+
+def test_motivating_pose_crosses_without_prior_tap_evidence(monkeypatch):
+    grid = planner.load("B_Combat05")
+    if grid is None or lava_ways.for_grid(grid) is None:
+        pytest.skip("requires the local B_Combat05 map and built lava ways")
+    lava_ways.for_grid.cache_clear()
+    ways = lava_ways.for_grid(grid)
+    monkeypatch.setattr(grid, "dry_ground", lambda *args: pytest.fail("unexpected runtime flood"))
+    # Exercise the bounded search on real geometry without depending on
+    # scheduler delays. The separate cold-run timing uses the real clock.
+    ticks = iter(range(1_000_000))
+
+
+    def clock():
+        return next(ticks) * 0.00001
+
+    monkeypatch.setattr(heuristic, "perf_counter", clock)
+    monkeypatch.setattr(lava_ways, "perf_counter", clock)
+    view = LavaView({}, grid)
+    start, goal = (4674.4, 7706.5), (3800, 7700)
+    here = ways.bank(start)
+    policy = HeuristicPolicy()
+    policy.configure_bank_pulses(bank_pulse_reach(1.0))
+    enemy = spread_shot(1, *goal)
+    obs = island_observation(start[0], [enemy], cast_ammo=0)
+    obs["room"] = {"name": "B_Combat05", "depth": 22, "combat": True}
+    policy._island_progress_visit = "B_Combat05", 22
+    policy._island_stuck_decisions = ISLAND_STALL_DECISIONS
+    policy._lava_view = view
+    policy._following_approach = True
+    for _ in range(80):
+        obs["hero"]["x"], obs["hero"]["y"] = start
+        target, = nearest_units(obs["hero"], [enemy])
+        action = policy._cross_lava_bank(obs, start, target, [target])
+        assert action is not None
+        move, button = action
+        end = view.end(start, move, 300 if button == DASH else 18 if policy.short_bank_pulse else 50)
+        if button == DASH:
+            assert view.dash_clear(start, move, 300)
+            assert ways.bank(end) != here
+            return
+        assert not view.intervals(start, end)
+        policy._previous_position, policy._previous_move, policy._previous_button = start, move, button
+        policy._observe_island_progress(obs, end)
+        if policy._lava_bank_saved_guard is not None:
+            policy.bank_pulse_guard, policy._lava_bank_saved_guard = policy._lava_bank_saved_guard, None
+        start = end
+    pytest.fail(f"no certified crossing from the motivating pose, ended at {start}")
+
+
+def test_selected_launch_survives_a_small_change_in_the_nearest_takeoff(ways):
+    view = LavaView({}, ways.grid)
+    plan = lava_ways.BankPlan()
+    goal = (400, 0)
+    assert ways.step(view, (-120, -20), goal, (), None, plan=plan)
+    chosen = plan.launch
+    assert ways.step(view, (-110, 20), goal, (), None, plan=plan)
+    assert plan.launch == chosen
+
+
+def test_hazard_can_cover_more_than_the_old_nearest_launch_limit(ways):
+    start, goal = (-180, 0), (400, 0)
+    here, there = ways.bank(start), ways.bank(goal)
+    ways.links[here] = tuple((there, (12.5, 0), 1) for _ in range(97)) + ((there, (12.5, 70), 1),)
+    plan = lava_ways.BankPlan()
+    view = LavaView({}, ways.grid)
+    ways.step(view, start, goal, ((300, 0, 30),), None, plan=plan)
+    assert plan.launch == ((12.5, 70), 1)
+
+
+@pytest.mark.parametrize("other, distance", [(3, 18), (1, 5), (0, 0)])
+def test_turn_wall_clip_and_cancel_break_tap_evidence(other, distance):
+    policy = HeuristicPolicy()
+    obs = island_observation(0, [], cast_ammo=0)
+    obs["room"] = {"name": "B_Test", "combat": True, "depth": 1}
+    policy._island_progress_visit = "B_Test", 1
+    policy._following_approach = policy.approach_pulse = policy._island_repositioning = True
+    policy._combat_approach.short_bank_pulse = True
+    policy._lava_bank_taps.extend((1, 1))
+    policy._previous_position = (0, 0)
+    policy._lava_bank_tap = other or 1
+    policy._previous_move = policy._lava_bank_tap
+    policy._previous_button = IDLE
+    if other:
+        end = LavaView.end((0, 0), other, distance)
+    else:
+        policy.note_applied_movement(0)
+        end = (0, 0)
+    policy._observe_island_progress(obs, end)
+    assert list(policy._lava_bank_taps) == ([3] if other == 3 else [])
+
+
+def test_crowded_dash_waits_when_options_scan_hits_deadline(ways, monkeypatch):
+    start, goal = (12.5, 0), (400, 0)
+    plan = lava_ways.BankPlan()
+    call = iter(range(100))
+    monkeypatch.setattr(lava_ways, "perf_counter", lambda: 0 if next(call) < 9 else 1)
+    assert ways.step(LavaView({}, ways.grid), start, goal, (), None, plan=plan,
+                     crowded=lambda near, far: abs(near[1]) < 20) == (0, False, False)
+    assert plan.crowded_wait == 1
+
+
+def test_knock_off_launch_line_ends_tap_in(ways):
+    view = LavaView({}, ways.grid)
+    start, goal = (-100, 80), (400, 0)
+    here, there = ways.bank(start), ways.bank(goal)
+    launch = next((point, heading) for bank, point, heading in ways.links[here]
+                  if bank == there and heading == 1 and abs(point[1]) < 20)
+    plan = lava_ways.BankPlan()
+    plan.key, plan.launch = (here, there), launch
+    plan.staging = plan.tapping = True
+    ways.step(view, start, goal, (), bank_pulse_reach(1.0), plan=plan)
+    assert plan.launch == launch and not plan.tapping
+
+
+@pytest.mark.parametrize("button", [IDLE, DASH])
+def test_hit_or_sent_dash_drops_tap_state(button):
+    policy = HeuristicPolicy()
+    obs = island_observation(0, [])
+    obs["hero"]["hp"] = 90
+    policy._previous_hp = 100
+    room = obs.get("room") or {}
+    policy._island_progress_visit = room.get("name"), room.get("depth")
+    plan = policy._lava_bank_plan
+    policy._lava_bank_plan.tapping = True
+    policy._lava_bank_taps.extend((1, 1, 1))
+    if button == IDLE:
+        policy.act(obs)
+    else:
+        policy.note_applied_button(button)
+    assert not policy._lava_bank_taps
+    assert policy._lava_bank_plan is plan and not plan.tapping
+
+
+def only_launch(ways):
+    """A plan at the brink of a bank with one way off it."""
+    start, goal = (-30, 0), (400, 0)  # too far off to dash from here
+    here, there = ways.bank(start), ways.bank(goal)
+    launch = ((44, 0), 1)
+    ways.links[here] = ((there, *launch),)
+    plan = lava_ways.BankPlan()
+    plan.key, plan.launch = (here, there), launch
+    return plan, launch, start, goal
+
+
+def test_failed_tap_in_is_skipped_for_a_while_even_when_it_is_the_only_launch(ways, monkeypatch):
+    view = LavaView({}, ways.grid)
+    plan, launch, start, goal = only_launch(ways)
+    monkeypatch.setattr(LavaView, "walk_clear", lambda self, point, end, limit: end[0] <= point[0])
+    for _ in range(2):
+        plan.staging = plan.tapping = True
+        ways.step(view, start, goal, (), bank_pulse_reach(1.0), plan=plan)
+    assert set(plan.skipped) == {launch}
+    for _ in range(lava_ways._SKIP - 1):
+        assert ways.step(view, start, goal, (), bank_pulse_reach(1.0), plan=plan) is None
+    ways.step(view, start, goal, (), bank_pulse_reach(1.0), plan=plan)
+    assert not plan.skipped and plan.launch == launch
+    plan.skip_launch()
+    assert plan.skipped == {launch: 2 * lava_ways._SKIP}  # it failed again: longer
+
+
+def test_a_shot_in_the_way_of_the_tap_in_does_not_count_against_the_launch(ways):
+    view = LavaView({}, ways.grid)
+    plan, launch, start, goal = only_launch(ways)
+    for _ in range(4):
+        plan.staging = plan.tapping = True
+        plan.stall = 0
+        ways.step(view, start, goal, (), bank_pulse_reach(1.0), plan=plan,
+                  first_clear=lambda move, dash: move != 1)
+        assert not plan.tapping
+    assert not plan.skipped and plan.launch == launch
+
+
+def test_missed_phase_changes_the_run_up_on_real_b_combat05(monkeypatch):
+    grid = planner.load("B_Combat05")
+    ways = lava_ways.for_grid(grid) if grid is not None else None
+    if ways is None:
+        pytest.skip("requires the local B_Combat05 atlas")
+    view = LavaView({}, grid)
+    start, goal = (4666.4, 7706.5), (3800, 7700)
+    here, there = ways.bank(start), ways.bank(goal)
+    plan = lava_ways.BankPlan()
+    plan.key = here, there
+    point, move = min(((point, move) for target, point, move in ways.links[here] if target == there),
+                      key=lambda link: math.dist(start, link[0]))
+    plan.launch = point, move
+    plan.staging = plan.tapping = True
+    ticks = iter(range(1_000_000))
+    monkeypatch.setattr(lava_ways, "perf_counter", lambda: next(ticks) * 0.00001)
+    guard = bank_pulse_reach(1.0)
+    assert ways.step(view, start, goal, (), guard, plan=plan, narrow_move=5) == (1, False, False)
+    assert plan.run_up != lava_ways._RUN_UP
+    start = view.end(start, 1, 50)
+    for _ in range(16):
+        action = ways.step(view, start, goal, (), guard, plan=plan, narrow_move=5)
+        assert action is not None
+        move, dash, short = action
+        end = view.end(start, move, 300 if dash else 18 if short else 50)
+        if dash:
+            assert view.dash_clear(start, move, 300)
+            assert ways.bank(end) == there
+            return
+        assert not view.intervals(start, end)
+        start = end
+    pytest.fail(f"shifted run-up did not reach a certified launch from {start}")
+
+
+def test_atlas_missing_stale_or_corrupt_cache(monkeypatch, tmp_path):
+    directory = tmp_path / "geometry"
+    directory.mkdir()
+    source = directory / "B_Test.json"
+    grid = planner.RoomGrid({"room": "B_Test", "blocking_polygons": [], "gap_polygons": []})
+    monkeypatch.setattr(planner, "GEOMETRY_DIR", directory)
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    cache = tmp_path / "analysis" / "262" / "lava-ways" / source.name
+    cache.parent.mkdir(parents=True)
+    source.write_text("{}")
+    assert lava_ways.for_grid.__wrapped__(grid) is None
+    cache.write_text(json.dumps({"key": lava_ways.cache_key(source), "rows": {}, "links": {}}))
+    assert lava_ways.for_grid.__wrapped__(grid) is not None
+    source.write_text('{"changed": true}')
+    assert lava_ways.for_grid.__wrapped__(grid) is None
+    cache.write_text("{broken")
+    assert lava_ways.for_grid.__wrapped__(grid) is None
