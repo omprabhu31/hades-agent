@@ -245,7 +245,8 @@ _PHALANX_FLIGHT = 0.06  # 150 units at 2500 a second
 _PHALANX_SPENT = 0.2  # time to leave the trigger of a spear that has struck
 # Flame wheel death blast (ChariotRamDeathWeapon): radius 220, scales 0.9 and 0.5.
 _FLAME_WHEEL_POSE = "SuicideChariotAttackCharge"
-_FLAME_WHEEL_SPEEDS = {"ChariotSuicide": 650.0, "ChariotSuicideElite": 700.0}
+# Median running speeds in the visible samples from live107–live113.
+_FLAME_WHEEL_SPEEDS = {"ChariotSuicide": 592.0, "ChariotSuicideElite": 639.0}
 _FLAME_WHEEL_WINDUP = 0.5
 _FLAME_WHEEL_CHASE = 6.0
 # Its self-destruct weapon reaches 160 ahead, but recorded wheels were last seen
@@ -3615,6 +3616,7 @@ class HeuristicPolicy:
             contact_blocked = button != DASH and not self._lava_contact_clear(raw_obs, position, movement)
         if self._lava_view is not None and not self._leaving_lava and not self._brimstone_escape:
             movement, button = self._guard_lava(raw_obs, position, movement, button, aim, check_walk)
+        stall_recovery = None
         splitter_hold = self._splitter_only_guard and not movement and not self.reflex_movement
         if (self._stall_origin is not None and not (
                 splitter_hold or search_hold or self._island_repositioning or self._brimstone_escape)
@@ -3627,6 +3629,8 @@ class HeuristicPolicy:
                     (check_walk is None or check_walk(move)) and self._lava_contact_clear(raw_obs, position, move)
                 )
             movement, button = self._recover_movement(raw_obs, position, movement, button, aim, recovery_walk)
+            if not self.reflex_movement and self._stall_windup is None:
+                stall_recovery = movement, button
             self.reflex_movement = True  # keep the vetted recovery heading through the wrappers
         if self._spawn_walks is not None and not self._brimstone_escape:
             if contact_active:
@@ -3681,7 +3685,9 @@ class HeuristicPolicy:
                 and not self._call_protected):
             movement, button = self._splitshot_step(raw_obs, position, movement, button, check_walk)
         if room.startswith("C_") and position is not None:
-            movement, button, aim = self._flame_wheel_guard(raw_obs, position, (movement, button, aim))
+            movement, button, aim = self._flame_wheel_guard(
+                raw_obs, position, (movement, button, aim),
+                recovering_stall=not off_spears and stall_recovery == (movement, button))
         if position is not None:
             movement, button = self._leave_ledge(raw_obs, position, movement, button)
         if not self._call_protected:
@@ -9638,11 +9644,11 @@ class HeuristicPolicy:
         return (isinstance(enemy, dict) and enemy.get("name") in _FLAME_WHEEL_SPEEDS
                 and not enemy.get("lastSeen") and not self._cue_view.lost_sight(enemy.get("id")))
 
-    def _flame_wheel_guard(self, obs, position, action):
+    def _flame_wheel_guard(self, obs, position, action, *, recovering_stall=False):
         """Wait for visible contact, then go through it during dash protection.
 
-        Real Chariot rams and the arrow, spear and orb guards have already
-        picked their moves. A wheel must give way to those dodges.
+        Real Chariot rams, ballista walks and the arrow, spear and orb guards
+        have already picked their moves. A wheel must give way to those dodges.
         """
         wheels = nearest_units(obs["hero"], [enemy for enemy in obs.get("enemies") or ()
                                             if self._visible_flame_wheel(enemy)])
@@ -9653,7 +9659,8 @@ class HeuristicPolicy:
         move, button, aim = action
         if (not wheels or self._call_protected or button == DASH or self._emergency_move
                 or self._arrow_lines or self._bow_steps[1] is not None or self._ranged_walk
-                or (self.reflex_movement and not self._plain_approach(move)) or self._spawn_walks is not None):
+                or self._stall_windup is not None or self._spawn_walks is not None
+                or (self.reflex_movement and not (recovering_stall or self._plain_approach(move)))):
             return action
 
         def timing(row):
@@ -9661,17 +9668,27 @@ class HeuristicPolicy:
             pose = enemy.get("windup") or {}
             age = pose.get("ago") or 0.0
             pace = _FLAME_WHEEL_SPEEDS[enemy["name"]]
-            if pose.get("name") == _FLAME_WHEEL_POSE and age < _FLAME_WHEEL_WINDUP + _FLAME_WHEEL_CHASE:
-                wait = max(0.0, _FLAME_WHEEL_WINDUP - age)
-            else:
-                # A visible rush can outlast the pose. Compare consecutive
-                # sights only, so reappearing across the room is not a sprint.
-                before, seen = previous.get(enemy.get("id"), (None, -math.inf))
-                elapsed = now - seen
-                if (before is None or not 0 < elapsed <= self._frame_delta_seconds + 1e-6
-                        or math.dist(before, unit_position(enemy)) < _CHARIOT_RUSH_SPEED * elapsed):
+            # Compare consecutive sights only: a wheel reappearing across the
+            # room has not sprinted there in one decision.
+            before, seen = previous.get(enemy.get("id"), (None, -math.inf))
+            elapsed = now - seen
+            travel = (math.dist(before, unit_position(enemy))
+                      if before is not None and 0 < elapsed <= self._frame_delta_seconds + 1e-6 else None)
+            sprinting = travel is not None and travel >= _CHARIOT_RUSH_SPEED * elapsed
+            posed = pose.get("name") == _FLAME_WHEEL_POSE and age < _FLAME_WHEEL_WINDUP + _FLAME_WHEEL_CHASE
+            running_pose = posed and (pose.get("late") or age >= _FLAME_WHEEL_WINDUP)
+            if sprinting:
+                wait = 0.0
+            elif running_pose:
+                # A wheel blocked at a wall still shows the pose. Leave time
+                # for a swing when consecutive sights show it barely moved.
+                if travel is not None and travel < _STALL_DISPLACEMENT:
                     return math.inf, math.inf
                 wait = 0.0
+            elif posed:
+                wait = _FLAME_WHEEL_WINDUP - age
+            else:
+                return math.inf, math.inf
             turn = 0.0
             if distance and enemy.get("angle") is not None:
                 angle = math.radians(enemy["angle"])
@@ -9705,10 +9722,10 @@ class HeuristicPolicy:
             return (not orbs and not splitter.bursts
                     or splitter.step_cost(start, end, self._game_now, seconds, orbs) == 0)
 
-        def clear(heading, reach, press):
-            end = LavaView.end(position, heading, reach)
+        def clear(heading, reach, press, ends):
             return (heading not in self._failed_moves and not self._enters_shot(position, heading, press)
-                    and not self._on_bolt_line(end) and not any(self._phalanx_contains(trap, end) for trap in spears)
+                    and not any(self._on_bolt_line(end) or any(self._phalanx_contains(trap, end) for trap in spears)
+                                for end in ends)
                     and self._touchdown_step_safe(position, heading, press)
                     and self._dash_clears_pits(obs, position, heading, reach=reach)
                     and self._heading_clear(obs, position, heading, reach, fuses, (), self._lava_ranged))
@@ -9745,35 +9762,54 @@ class HeuristicPolicy:
         if (urgent and wait <= _RAM_EARLIEST and self._protective_dash_ready and self._previous_button != DASH
                 and off_orbs(position, position, cadence)):
             reach = self.config.dash_distance * _LANDING_FRACTIONS[-1]
-            through = contact >= release
-            for heading in sorted(range(1, AIM_SECTORS + 1), key=dash_rank, reverse=through):
-                toward_wheel = dash_rank(heading)[0] > 0
-                if toward_wheel != through:
-                    continue
-                if not clear(heading, reach, DASH) or not self._dash_clear(heading - 1, _landing_rows(hazards)):
-                    continue
+            through_ready = contact >= release
+            future_spears = [spear for spear in self._spears.values() if spear.hits > now + protection]
+            landings = _landing_rows(hazards)
+            candidates = []
+            for heading in range(1, AIM_SECTORS + 1):
+                ahead, lateral = dash_rank(heading)
+                forward = ahead > 1e-6
+                through = through_ready and forward
                 ends = [LavaView.end(position, heading, self.config.dash_distance * part)
                         for part in _LANDING_FRACTIONS]
-                if any(landing_risk(end, other, delay, toward_wheel)
+                if not clear(heading, reach, DASH, ends) or not self._dash_clear(heading - 1, landings):
+                    continue
+                if any(landing_risk(end, other, delay, through)
                        for end in ends for other, delay, _ in timed):
                     continue
-                if all(off_orbs(end, end, cadence) for end in ends):
-                    self._note_escape("wheel dash", enemy.get("id"), contact)
-                    self.approach_pulse = self._following_approach = False
-                    return heading, DASH, toward
+                if not all(off_orbs(end, end, cadence) for end in ends):
+                    continue
+                spear_risk = any(self._under_spear(spear, end) for spear in future_spears for end in ends)
+                # Try forward crossings first if the dash will start in time.
+                # Sideways and outward dashes still need to clear this wheel.
+                fallback = forward != through_ready
+                candidates.append((fallback, spear_risk, -ahead if through else ahead, -lateral, heading))
+            if candidates:
+                heading = min(candidates)[-1]
+                self._note_escape("wheel dash", enemy.get("id"), contact)
+                self.approach_pulse = self._following_approach = False
+                return heading, DASH, toward
 
-        def walk_rank(heading):
-            end = LavaView.end(position, heading, stride)
-            return min(math.hypot((end[0] - x) / _FLAME_WHEEL_SCALE_X, (end[1] - y) / _FLAME_WHEEL_SCALE_Y)
+        def blast_clearance(point):
+            return min(math.hypot((point[0] - x) / _FLAME_WHEEL_SCALE_X, (point[1] - y) / _FLAME_WHEEL_SCALE_Y)
                        for _, _, _, other in wheels for x, y in [unit_position(other)])
 
+        current = blast_clearance(position)
         for reach in (max(stride, COMBAT_GUARD_STEP), stride / 2.0):
-            for heading in sorted(range(1, AIM_SECTORS + 1), key=walk_rank, reverse=True):
-                if clear(heading, reach, IDLE) and off_orbs(
-                        position, LavaView.end(position, heading, stride), cadence):
+            ends = [(heading, LavaView.end(position, heading, min(stride, reach)))
+                    for heading in range(1, AIM_SECTORS + 1)]
+            for heading, end in sorted(ends, key=lambda entry: blast_clearance(entry[1]), reverse=True):
+                clearance = blast_clearance(end)
+                if clearance <= current + 1e-6 and clearance <= _FLAME_WHEEL_RADIUS:
+                    continue
+                if (clear(heading, reach, IDLE, (LavaView.end(position, heading, reach),))
+                        and off_orbs(position, end, cadence)):
                     self._note_escape("wheel walk", enemy.get("id"), contact if math.isfinite(contact) else 0.0)
                     self.approach_pulse = self._following_approach = False
                     return heading, IDLE, toward
+        if in_blast and roots:
+            self._sword_opening = None
+            return move, IDLE, aim
         return action
 
     def _elysium_ballista(self, obs, position, facing, hazards, fuses, targets, chariots, ranged, check_reflex):

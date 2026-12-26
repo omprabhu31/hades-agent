@@ -1,11 +1,11 @@
 """Visible Flame Wheel chase, collision timing and shared dash priority."""
 import pytest
 
-from agent.env.actions import ATTACK, CAST, DASH, IDLE
+from agent.env.actions import ATTACK, CAST, DASH, IDLE, SPECIAL
 from agent.env.navigation import combat_direction
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
-from agent.policy.heuristic import _flame_wheel_contains
+from agent.policy.heuristic import _Spear, _flame_wheel_contains
 
 
 def wheel(x, y=0, *, age=0.8, ident=1, elite=False, angle=180):
@@ -113,3 +113,77 @@ def test_visible_splitter_orb_reserves_the_dash(policy):
     _, button, _ = policy.act(obs)
     assert policy._splitter_orbs[1]
     assert button != DASH
+
+
+def test_first_sight_of_late_pose_respects_a_running_wheel(policy):
+    enemy = wheel(210, age=0)
+    enemy["windup"]["late"] = True
+    assert tuple(policy.act(scene(enemy))[:2]) == (1, DASH)
+
+
+def test_visible_sprinting_overrides_young_pose_age(policy):
+    policy.act(scene(wheel(270, age=0)))
+    assert tuple(policy.act(scene(wheel(210, age=0.1)))[:2]) == (1, DASH)
+
+
+def test_stall_recovery_yields_to_the_wheel(policy, monkeypatch):
+    def stalled(_obs, position):
+        policy._stall_origin = position
+
+    monkeypatch.setattr(policy, "_observe_motion", stalled)
+    monkeypatch.setattr(policy, "_recover_movement", lambda *_: (3, IDLE))
+    assert tuple(policy.act(scene(wheel(210)))[:2]) == (1, DASH)
+
+
+def test_dash_prefers_a_landing_outside_the_next_spear_leap(policy):
+    policy.act(scene())
+    spear = _Spear(0, policy._game_now, policy._game_now + 0.4, policy._game_now,
+                   (180, -200), 0, True, (180, -200))
+    policy._spears[2] = spear
+    move, button, _ = policy._flame_wheel_guard(scene(wheel(210)), (0, 0), (0, IDLE, 0))
+    assert button == DASH and move != 1
+
+
+def test_blocked_forward_dash_can_go_back_and_clear_the_wheel(policy, monkeypatch):
+    monkeypatch.setattr(policy, "_heading_clear", lambda _o, _p, move, *_: move in (3, 5))
+    move, button, _ = policy.act(scene(wheel(210)))
+    assert (move, button) == (5, DASH)
+
+
+@pytest.mark.parametrize("hazard", ["bolt", "hoplite"])
+def test_short_dash_landings_also_clear_spear_traps(policy, monkeypatch, hazard):
+    policy.act(scene())
+    def short_landing(end):
+        return 220 < end[0] < 230 and abs(end[1]) < 5
+
+    obs = scene(wheel(210))
+    if hazard == "bolt":
+        monkeypatch.setattr(policy, "_on_bolt_line", short_landing)
+    else:
+        obs["traps"] = [{"name": "PhalanxTrap", "x": 225, "y": 0}]
+        monkeypatch.setattr(policy, "_phalanx_hot", lambda _trap: True)
+        monkeypatch.setattr(policy, "_phalanx_contains", lambda _trap, end: short_landing(end))
+    move, button, _ = policy._flame_wheel_guard(obs, (0, 0), (0, IDLE, 0))
+    assert button == DASH and move != 1
+
+
+@pytest.mark.parametrize("button", [ATTACK, CAST, SPECIAL])
+def test_no_safe_exit_suppresses_rooting_inside_the_blast(policy, monkeypatch, button):
+    policy.act(scene())
+    monkeypatch.setattr(policy, "_heading_clear", lambda *_: False)
+    assert policy._flame_wheel_guard(scene(wheel(80)), (0, 0), (0, button, 0)) == (0, IDLE, 0)
+
+
+def test_only_open_walk_does_not_go_deeper_into_the_blast(policy, monkeypatch):
+    policy.act(scene())
+    policy._dash_wait = 2
+    policy._dash_at = policy._game_now
+    monkeypatch.setattr(policy, "_heading_clear", lambda _o, _p, move, *_: move == 1)
+    assert policy._flame_wheel_guard(scene(wheel(80)), (0, 0), (0, IDLE, 0)) == (0, IDLE, 0)
+
+
+def test_running_pose_held_at_a_wall_leaves_time_to_swing(policy):
+    policy.act(scene())
+    policy._flame_wheel_samples[1] = ((213, 0), policy._game_now - policy._frame_delta_seconds)
+    action = (0, ATTACK, 0)
+    assert policy._flame_wheel_guard(scene(wheel(212, age=0.9)), (0, 0), action) == action
