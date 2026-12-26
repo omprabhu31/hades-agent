@@ -1329,7 +1329,7 @@ def test_a_drawn_brimstone_beam_is_left_until_it_cannot_catch_the_hero():
     policy = HeuristicPolicy()
     sides = set()
     for tick in range(8):
-        obs["beams"][0]["firedAt"] = tick * 0.1
+        obs["beams"][0]["firedAt"] = 0.5 + tick * 0.1  # its first moments do no harm
         move, button, _ = policy.act(obs)
         assert button == IDLE
         assert move in (3, 7)  # off the line, not along it, past the 0.15 s cue
@@ -1355,7 +1355,7 @@ def test_a_swing_stands_when_the_beam_cannot_arrive_during_it():
     obs = scene((0, -100), facing=90)
     obs["hero"].update(x=400, y=285)
     obs["enemies"][0].update(name="HeavyRanged", id=1, x=400, y=185)
-    obs["beams"] = [_brimstone_beam((0, 200), 0, 0.0)]
+    obs["beams"] = [_brimstone_beam((0, 200), 16, 1.0)]  # has turned to 0 since
     move, button, _ = HeuristicPolicy().act(obs)
     assert button == ATTACK
     assert move == 0
@@ -1380,7 +1380,7 @@ def test_beam_escape_does_not_walk_into_a_wall_or_lava(monkeypatch):
     obs["enemies"][0].update(name="HeavyRanged", id=1)
     obs.update(room={"name": "TestRoom", "depth": 2, "combat": True},
                doors=[{"id": 1, "x": 0, "y": 0}],
-               beams=[_brimstone_beam((500, 200), 180, 0.0)])
+               beams=[_brimstone_beam((500, 200), 180, 1.0)])
     policy = HeuristicPolicy(infer_stalls=False)
     action = policy.act(obs)
     _apply_ranged_move(obs, action, stride=policy._brimstone_stride())
@@ -1388,7 +1388,7 @@ def test_beam_escape_does_not_walk_into_a_wall_or_lava(monkeypatch):
     # Lava closes both sides. Keep the east walk that was already clear of it.
     lava = scene((400, 0))
     lava["enemies"][0].update(name="HeavyRanged", id=1)
-    lava["beams"] = [_brimstone_beam((500, 200), 180, 0.0)]
+    lava["beams"] = [_brimstone_beam((500, 200), 180, 1.0)]
     lava["traps"] = [{"name": "LavaTile", "x": 100, "y": 40},
                      {"name": "LavaTile", "x": 100, "y": 360}]
     held = HeuristicPolicy()
@@ -1432,7 +1432,7 @@ def test_a_safe_dodge_is_not_replaced_by_a_step_into_lava():
 def test_a_walk_across_the_beam_is_not_clear():
     obs = scene((0, 0))
     obs["enemies"][0].update(name="HeavyRanged", id=1, x=0, y=0)
-    obs["beams"] = [_brimstone_beam((0, 0), 0, 0.0)]
+    obs["beams"] = [_brimstone_beam((0, 0), 16, 1.0)]  # has turned to 0 since
     obs["hero"].update(x=400, y=80)
     policy = HeuristicPolicy()
     policy._decision_seconds = 0.3  # 162 units, (400, 80) to (400, -82)
@@ -1459,24 +1459,24 @@ def test_a_step_that_starts_on_the_beam_does_not_cross_its_centreline():
 
 
 def test_a_step_that_starts_on_the_beam_never_closes_in_on_its_tip():
-    # Re-check of d3f4aa7: the segment ends at (840, 0). A step from
-    # (845, 40) to about (990, -32) ends further away, but first comes within
+    # Re-check of d3f4aa7: the segment ends at (870, 0). A step from
+    # (875, 40) to about (1020, -32) ends further away, but first comes within
     # 38 of the tip (from 40.3).
     from agent.policy.heuristic import _brimstone_line_distance
     obs = scene((0, 0))
     obs["enemies"][0].update(name="HeavyRanged", id=1, x=0, y=0)
-    obs["beams"] = [_brimstone_beam((0, 0), 0, 0.0)]
-    obs["hero"].update(x=845, y=40)
+    obs["beams"] = [_brimstone_beam((0, 0), 16, 1.0)]  # has turned to 0 since
+    obs["hero"].update(x=875, y=40)
     policy = HeuristicPolicy()
     policy._decision_seconds = 0.3  # 162 units
     policy._brim_side[1] = -1
     frame = policy.estimate_brimstone(obs)[0]
-    assert frame[3] == 840
-    start = _brimstone_line_distance(frame, (845, 40))
-    move, button, _ = policy._off_brimstone(obs, (845, 40), (0, IDLE, 0), [])
-    end = LavaView_end((845, 40), move, policy._brimstone_stride()) if move else (845, 40)
+    assert frame[3] == 870
+    start = _brimstone_line_distance(frame, (875, 40))
+    move, button, _ = policy._off_brimstone(obs, (875, 40), (0, IDLE, 0), [])
+    end = LavaView_end((875, 40), move, policy._brimstone_stride()) if move else (875, 40)
     for portion in (i / 100 for i in range(101)):
-        point = (845 + (end[0] - 845) * portion, 40 + (end[1] - 40) * portion)
+        point = (875 + (end[0] - 875) * portion, 40 + (end[1] - 40) * portion)
         assert _brimstone_line_distance(frame, point) >= start - 1e-6
 
 
