@@ -561,6 +561,13 @@ class _Lunge:
 _LOUT_LUNGE = _Lunge(_LOUT_CUE, _LOUT_CHARGE, _LOUT_SOONEST, _LOUT_RELEASE, _LOUT_AGAIN, _LOUT_HALF_WIDTH, _LOUT_ALONG)
 _LUNGES = {**dict.fromkeys(_LOUTS, _LOUT_LUNGE),
            **dict.fromkeys(_NUMBSKULLS, _Lunge(_NUMBSKULL_CUE, 0.50, 0.3, 0.33, 0.6, 45.0, (-40.0, 580.0)))}
+# Sword Shades (handoff 232), from 45 recorded wind-ups and 61 pairs of swings.
+_BLADE_CUE = "ShadeSword_PreAttack"
+_BLADE_FIRST = 0.52  # from the wind-up to the first swing
+_BLADE_NEXT = 0.35  # from the first to the second
+_BLADE_LASTS = 0.04  # 15 of 17 hits came within 0.02 s of the second, the others 0.05 and 0.06 s after
+_BLADE_STEP = 58.0  # how far it steps along its facing with each swing
+_BLADE_REACH = 340.0
 # A Bone-Raker's chain (BloodlessMeleeBerserkerCombo1, handoff 224): six strikes
 # at these times after its first pose starts (84 chains of live107 to live111,
 # nearly all within 0.05 s), turning to him and 155 to 220 units nearer with each.
@@ -2149,6 +2156,15 @@ class _LoutLane:
 
 
 @dataclass
+class _Blade:
+    """A sword Shade's pair of swings (handoff 232): the second comes _BLADE_NEXT after the first, without a new aim."""
+    began: float  # its wind-up
+    place: tuple[float, float]
+    angle: float | None
+    first: float | None = None  # the first swing, once he saw it go
+
+
+@dataclass
 class _RakerChain:
     began: float  # its first pose, as far as he saw
     sign: float   # the last drawn pose or strike
@@ -2411,6 +2427,7 @@ class HeuristicPolicy:
         self._lout_lunges: dict[tuple, _LoutLane] = {}
         self._raker_chains: dict[tuple, _RakerChain] = {}
         self._lout_near = False  # one of them matters for this decision
+        self._blades = {}  # sword Shades between their wind-up and their second swing
         self._skull_soon = False  # too little time left on a Numbskull's line to swing first
         self._meg_lunge: tuple[_RangedZone, float] | None = None  # lane and the game time it ends
         self._meg_source: tuple | None = None
@@ -4101,6 +4118,50 @@ class HeuristicPolicy:
         if name in _NUMBSKULLS and not (self._frame_room[0] or "").startswith("A_"):
             return None
         return _LUNGES.get(name)
+
+    def _blade_zones(self, targets, position):
+        """The reach of sword Shades' second swings from the first on, and whether only a dash still helps.
+
+        In 14 of 17 such hits he had dodged the first swing and gone back in."""
+        now, seen = self._game_now, set()
+        for row in targets:
+            enemy = row[3]
+            key = enemy.get("id")
+            if key is None or not (enemy.get("name") or "").startswith("ShadeSword") or self._cue_view.lost_sight(key):
+                continue
+            seen.add(key)
+            windup, fired, blade = enemy.get("windup") or {}, enemy.get("firedAgo"), self._blades.get(key)
+            if windup.get("name") == _BLADE_CUE:
+                self._blades[key] = _Blade(now - (windup.get("ago") or 0.0), unit_position(enemy), enemy.get("angle"))
+            elif windup and blade is not None:
+                del self._blades[key]  # another attack
+            elif blade is not None:
+                if blade.first is None and fired is not None and now - fired > blade.began + 0.3:
+                    blade.first = now - fired
+                if blade.first is None and now > blade.began + _BLADE_FIRST + self._decision_seconds:
+                    del self._blades[key]  # broken off before his eyes
+                    continue
+                blade.place, blade.angle = unit_position(enemy), enemy.get("angle")
+        zones, urgent = [], False
+        for key, blade in list(self._blades.items()):
+            first = blade.began + _BLADE_FIRST if blade.first is None else blade.first
+            left = first + _BLADE_NEXT - now
+            if left < -_BLADE_LASTS or key not in seen and self._fell(blade.place):
+                del self._blades[key]
+                continue
+            if position is None or left > _BLADE_NEXT:
+                continue  # the reflex for the wind-up has the first swing
+            step = _BLADE_STEP * max(0.0, left) / _BLADE_NEXT if blade.angle is not None else 0.0
+            axis = math.radians(blade.angle or 0.0)
+            zone = _RangedZone((blade.place[0] + step * math.cos(axis), blade.place[1] - step * math.sin(axis)),
+                               _BLADE_REACH)
+            gap = zone.clearance(position, position)
+            if gap < 1.5:
+                zones.append(zone)
+            # The dash protects from 0.05 to 0.29 s after its decision.
+            urgent |= (gap < 1 and left <= max(0.15, 0.05 + self._decision_seconds)
+                       and (1 - gap) * _BLADE_REACH / _HERO_SPEED > left - 0.05)
+        return zones, urgent
 
     def _lout_lanes(self, targets, position):
         """The lines of the Louts' and Numbskulls' lunges, from the drawn pose until they are over.
@@ -9533,6 +9594,9 @@ class HeuristicPolicy:
         self._lout_near = bool(lout_lanes)
         ranged.extend(lout_lanes)
         release_dash |= lout_dash
+        blade_zones, blade_dash = self._blade_zones(targets, position)
+        ranged.extend(blade_zones)
+        release_dash |= blade_dash
         alecto_threats, alecto_dash = self._alecto_threats(obs, targets, position)
         ranged.extend(alecto_threats)
         release_dash |= alecto_dash
