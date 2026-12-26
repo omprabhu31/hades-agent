@@ -504,6 +504,21 @@ def test_a_satyr_that_holds_its_pose_is_dodged_from_its_launch(launch):
     assert sum(hits) <= 18  # of 60 volleys, seen late from 200 units away; 60 before
 
 
+@pytest.mark.parametrize("name", ["SatyrRanged", "SatyrRangedElite", "SatyrRangedMiniboss"])
+@pytest.mark.parametrize("step", [0.1, 0.5, 0.7])
+@pytest.mark.parametrize("stays", [True, False])
+def test_a_held_pose_that_ends_without_a_launch_is_forgotten(name, step, stays):
+    """Also after a slow decision, and where he goes out of sight near the edge (Antigravity, review of 253)."""
+    watch, box = StyxFights(_RangedZone), (-900.0, 900.0, -500.0, 500.0)
+    for tick in range(21):
+        watch.look(tick / 10, 0.1, (0.0, 0.0), [unit(name, (800.0, 0.0), pose="SatyrRangedAttack_Start", ago=tick / 10)],
+                   lambda _: False, lambda _: True, box)
+    assert watch.attacks
+    after = [watch.look(2.0 + step * k, step, (0.0, 0.0), [unit(name, (800.0, 0.0))] if stays else [],
+                        lambda _: False, lambda _: True, box) for k in range(1, 6)]
+    assert not watch.attacks and not any(zones or due for zones, due in after)
+
+
 def test_a_stone_whose_number_another_unit_has_is_gone():
     watch = Watch()
     for _ in range(51):

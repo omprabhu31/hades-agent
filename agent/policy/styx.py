@@ -60,7 +60,7 @@ _RING = 875.0  # speed of the growing rings
 _STONE_RING, _PHASE_RING = 1600.0, 3000.0  # how far they grow, across
 _PHASE_WAIT = 3.0  # from his bar's refill to the ring at the latest
 _SKULL_CIRCLE = 1250.0 / math.radians(70)  # the tightest turn of a skull, as a radius
-_HELD, _HELD_WAIT = 0.15, 1.0  # a dart this late has no date; keep it known, but not due
+_HELD = 0.15  # a dart this much later than its pose says has no date
 _AMMO_FUSE = 5.1  # AttackAndDie waits 0.1 before the five it counts down
 
 
@@ -74,6 +74,7 @@ class _Attack:
     axis: float  # towards the hero, or his drawn facing where he no longer turns
     fired: bool = False
     all_round: bool = False
+    held: bool = False  # the pose lasts longer than it should: only the launch tells when
 
 
 @dataclass
@@ -221,7 +222,7 @@ class StyxFights:
                     # A Satyr can stand in this pose for seconds (3.3 s in live114),
                     # still turning after him. Nothing shows when it lets go but
                     # the launch, and from there the darts still have to fly.
-                    drawn.launch = now + _HELD_WAIT
+                    drawn.launch, drawn.held = now, True
                 if drawn.kind == "combo" and known is not None and known.kind == "cast":
                     # One was thrown to each side of him, and both turn after the hero.
                     self._skulls = [replace(known, launch=drawn.began, fired=True, axis=known.axis + turned)
@@ -237,9 +238,12 @@ class StyxFights:
                 continue
             known.place = _place(unit)
             if fired is not None and now - fired > known.began + 0.05 and not known.fired:
-                known.launch, known.fired = now - fired, True
+                known.launch, known.fired, known.held = now - fired, True, False
                 if known.kind in ("spin", "arc", "cast") and unit.get("angle") is not None:
                     known.axis = math.radians(unit["angle"])
+            elif known.held:
+                del self.attacks[ident]  # the pose is over and nothing was thrown
+                continue
             elif not known.fired and now >= known.launch - 0.02:
                 known.fired = True
             elif (not known.fired and known.kind != "combo" and now < known.launch - step - 0.05
@@ -255,7 +259,7 @@ class StyxFights:
         for ident, attack in list(self.attacks.items()):
             # What has been thrown flies on without him.
             gone = (ident not in seen and not (attack.fired and attack.kind in ("cast", "dart"))
-                    and self._missed(attack.place, box))
+                    and (attack.held or self._missed(attack.place, box)))
             if gone or now > attack.launch + self._lasts(attack):
                 del self.attacks[ident]
         for unit in seen.values():
@@ -438,7 +442,7 @@ class StyxFights:
                     self.fan = attack.place, attack.axis
                 zones.extend(beams)
                 due |= urgent
-            else:
+            elif not attack.held:
                 blows.extend(self._blows(attack, position, now))
         self._skulls = [skull for skull in self._skulls if now <= skull.launch + self._lasts(skull)]
         for skull in self._skulls:
