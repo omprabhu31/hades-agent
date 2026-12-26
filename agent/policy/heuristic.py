@@ -245,6 +245,16 @@ _PHALANX_FLIGHT = 0.06  # 150 units at 2500 a second
 _PHALANX_SPENT = 0.2  # time to leave the trigger of a spear that has struck
 # Flame wheel death blast (ChariotRamDeathWeapon): radius 220, scales 0.9 and 0.5.
 _FLAME_WHEEL_POSE = "SuicideChariotAttackCharge"
+# Median running speeds in the visible samples from live107–live113.
+_FLAME_WHEEL_SPEEDS = {"ChariotSuicide": 592.0, "ChariotSuicideElite": 639.0}
+_FLAME_WHEEL_WINDUP = 0.5
+_FLAME_WHEEL_CHASE = 6.0
+# Its self-destruct weapon reaches 160 ahead, but recorded wheels were last seen
+# 32 to 140 from him (median 93), about 35 units before they went off.
+_FLAME_WHEEL_CONTACT = 100.0
+_FLAME_WHEEL_TURN = math.radians(520)
+_FLAME_WHEEL_DASH_START = 0.052
+_FLAME_WHEEL_DASH_TIME = 0.24
 _FLAME_WHEEL_RADIUS = 220.0
 _FLAME_WHEEL_SCALE_X = 0.9
 _FLAME_WHEEL_SCALE_Y = 0.5
@@ -612,6 +622,11 @@ _NUMBSKULLS = {"Swarmer", "SwarmerElite"}
 # within 90 of the line, 1 of 111 farther off.
 _BLOODLESS_CUE = "EnemySkellyAttackCharge"
 _BLOODLESS = {"BloodlessNaked", "BloodlessNakedElite"}
+# A Thug (HeavyMelee, handoff 243) strikes 0.54 s after its pose starts, goes about
+# 100 units and hits for 0.18 s, 310 ahead and up to 80 to each side: 72 of 186
+# blows hit him within 120 of the line and up to 434 ahead, 0 of 344 elsewhere.
+_THUG_CUE = "EnemyWretchThugAttackCharge"
+_THUGS = {"HeavyMelee", "HeavyMeleeElite"}
 
 
 @dataclass(frozen=True)
@@ -637,7 +652,9 @@ _SLAM_CUE = "ShadeShield_PreSlam"
 _SLAM_AHEAD, _SLAM_BOX, _SLAM_SPEED, _SLAM_GAIN = 115.0, 60.0, 300.0, 1450.0
 _SLAM_Y_SCALE = 0.5
 _SLAM_DASHED = 0.25  # a dash is over, and still protects him, so long after its decision
-_SLAM = _Lunge(_SLAM_CUE, 0.37, 0.25, 1.0, 1.5, 80.0, (0.0, 1200.0), wave=True)
+_SLAM_SPARE = 0.16  # a decision and the start of a dash
+_SLAM_NEARER = 0.1  # of the line's half width: a step towards its edge, not along it
+_SLAM = _Lunge(_SLAM_CUE, 0.37, 0.25, 1.0, 1.5, 80.0, (0.0, 1250.0), wave=True)
 
 
 def _slam_reaches(distance: float) -> float:
@@ -653,13 +670,15 @@ def _slam_tail(age: float) -> float:
 
 # Any of them may begin its wind-up anew while the pose stays drawn: it turns, and
 # fires as long after the turn as after the start of a pose (100 of 330 plain
-# Bloodless, 58 of 396 Louts, 21 of 805 Numbskulls; handoff 241). Every pose was
+# Bloodless, 58 of 396 Louts, 21 of 805 Numbskulls, 152 of 566 Thugs; handoff 241). Every pose was
 # drawn until 0.06 s before the shot or less.
 _LUNGE_TURN = 3.0  # degrees
+_LUNGE_SHIFT = 20.0  # a blow pushes an armoured Thug in its pose: 37 of 264 elites went farther than this
 _LOUT_LUNGE = _Lunge(_LOUT_CUE, _LOUT_CHARGE, _LOUT_SOONEST, _LOUT_RELEASE, _LOUT_AGAIN, _LOUT_HALF_WIDTH, _LOUT_ALONG)
 _LUNGES = {**dict.fromkeys(_LOUTS, _LOUT_LUNGE),
            **dict.fromkeys(_NUMBSKULLS, _Lunge(_NUMBSKULL_CUE, 0.50, 0.3, 0.33, 0.6, 45.0, (-40.0, 580.0))),
            **dict.fromkeys(_BLOODLESS, _Lunge(_BLOODLESS_CUE, 0.52, 0.3, 0.20, 0.7, 90.0, (-20.0, 450.0))),
+           **dict.fromkeys(_THUGS, _Lunge(_THUG_CUE, 0.54, 0.3, 0.22, 0.9, 80.0, (-30.0, 440.0))),
            "ShadeShieldUnit": _SLAM, "ShadeShieldUnitElite": replace(_SLAM, ways=(-17.0, -8.5, 0.0, 8.5, 17.0))}
 # Sword Shades (handoff 232), from 45 recorded wind-ups and 61 pairs of swings.
 _BLADE_CUE = "ShadeSword_PreAttack"
@@ -1630,8 +1649,12 @@ class _SlamZone(_RangedZone):
         return self.after_dash().clearance(near, far)
 
     def leaving(self, start, end):
-        """Whether a step towards the line's edge has time before the wave."""
-        return self.left > _SLAM_DASHED and self.clearance(end, end) > self.clearance(start, start) + 1e-6
+        """Whether a walk that begins on the line gets off it, or well nearer to
+        its edge with time to dash after all, before the wave is there."""
+        before, after = self.clearance(start, start), self.clearance(end, end)
+        far, near = math.dist(self.origin, start), math.dist(self.origin, end)
+        left = self.left + _slam_reaches(near) - _slam_reaches(far) - math.dist(start, end) / _HERO_SPEED
+        return before < 1 and after > before + _SLAM_NEARER and left > (0.0 if after >= 1 else _SLAM_SPARE)
 
 
 # Heat 0 stadium cues (handoff 140). Spear ranges/speeds and the axe reach
@@ -2287,6 +2310,8 @@ class _LoutLane:
     late: bool    # the pose was running already when the Lout came into view
     place: tuple[float, float] | None  # last seen there; None once it is out of view
     angle: float = 0.0  # degrees
+    origin: tuple[float, float] = (0.0, 0.0)  # where the zone was laid
+    released: bool = False  # he saw a slam's pose end: its wave is under way
 
 
 @dataclass
@@ -2571,6 +2596,7 @@ class HeuristicPolicy:
         self._brim_side: dict = {}  # brimstone id -> +1 or -1 while leaving its beam
         self.escape_reason = None  # (branch, trap id, hold seconds) while that escape is the action
         self._chariot_move = 0
+        self._flame_wheel_samples: dict[int, tuple[tuple[float, float], float]] = {}
         self._decision_steps: deque[float] = deque(maxlen=_DECISION_HISTORY)
         self._held_steps: deque[float] = deque(maxlen=_DECISION_HISTORY)
         self._decision_seconds = _DECISION_GAME_SECONDS
@@ -2581,7 +2607,7 @@ class HeuristicPolicy:
         self._raker_chains: dict[tuple, _RakerChain] = {}
         self._lout_near = False  # one of them matters for this decision
         self._blades = {}  # sword Shades between their wind-up and their second swing
-        self._skull_soon = False  # too little time left on a Numbskull's or a slam's line to swing first
+        self._skull_soon = False  # too little time left on a Numbskull's, Thug's or slam's line to swing first
         self._meg_lunge: tuple[_RangedZone, float] | None = None  # lane and the game time it ends
         self._meg_source: tuple | None = None
         self._alecto_source: tuple | None = None
@@ -2734,6 +2760,7 @@ class HeuristicPolicy:
             self._frame_room = room
             self._alecto_saws.reset()
             self._chariot_samples.clear()
+            self._flame_wheel_samples.clear()
             self._chariot_move = 0
             self._archer_armed.clear()
             self._archer_flights.clear()
@@ -3648,6 +3675,7 @@ class HeuristicPolicy:
             contact_blocked = button != DASH and not self._lava_contact_clear(raw_obs, position, movement)
         if self._lava_view is not None and not self._leaving_lava and not self._brimstone_escape:
             movement, button = self._guard_lava(raw_obs, position, movement, button, aim, check_walk)
+        stall_recovery = None
         splitter_hold = self._splitter_only_guard and not movement and not self.reflex_movement
         if (self._stall_origin is not None and not (
                 splitter_hold or search_hold or self._island_repositioning or self._brimstone_escape)
@@ -3660,6 +3688,8 @@ class HeuristicPolicy:
                     (check_walk is None or check_walk(move)) and self._lava_contact_clear(raw_obs, position, move)
                 )
             movement, button = self._recover_movement(raw_obs, position, movement, button, aim, recovery_walk)
+            if not self.reflex_movement and self._stall_windup is None:
+                stall_recovery = movement, button
             self.reflex_movement = True  # keep the vetted recovery heading through the wrappers
         if self._spawn_walks is not None and not self._brimstone_escape:
             if contact_active:
@@ -3713,6 +3743,10 @@ class HeuristicPolicy:
         if (self.elysium_splitter_steps and room.startswith("C_") and position is not None
                 and not self._call_protected):
             movement, button = self._splitshot_step(raw_obs, position, movement, button, check_walk)
+        if room.startswith("C_") and position is not None:
+            movement, button, aim = self._flame_wheel_guard(
+                raw_obs, position, (movement, button, aim),
+                recovering_stall=not off_spears and stall_recovery == (movement, button))
         if position is not None:
             movement, button = self._leave_ledge(raw_obs, position, movement, button)
         if not self._call_protected:
@@ -4622,13 +4656,14 @@ class HeuristicPolicy:
                 lane.place = unit_position(enemy)
             if not louts[key] or enemy.get("angle") is None:
                 continue
+            axis, origin = math.radians(enemy["angle"]), unit_position(enemy)
             late, same = bool(windup.get("late")), False
             if lane is not None and abs(math.remainder(enemy["angle"] - lane.angle, 360)) > _LUNGE_TURN:
                 began, late = now, False
-            elif same := lane is not None and began - lane.began < lunge.again:
-                if not lunge.wave:
+            elif lane is not None and began - lane.began < (lunge.charge if lane.released else lunge.again):
+                if lane.released or not lunge.wave and math.dist(lane.origin, origin) <= _LUNGE_SHIFT:
                     continue  # rooted: the first sight of a pose holds until it turns
-            axis, origin = math.radians(enemy["angle"]), unit_position(enemy)
+                same = True  # his blow has pushed it along in its pose, or a shield Shade walks in it
             forward, normal = (math.cos(axis), -math.sin(axis)), (math.sin(axis), math.cos(axis))
             margin = lunge.half_width + _hero_half_width(normal)
             back, front = lunge.along  # _RangedZone pads both ends by the margin
@@ -4639,26 +4674,25 @@ class HeuristicPolicy:
                 margin = lunge.half_width + max(_hero_half_width((math.sin(way), math.cos(way))) for way in ways)
                 zone = _SlamZone(origin, margin, tuple((math.sin(way), math.cos(way)) for way in ways),
                                  near=back + margin, forward_reach=front - margin)
-                if same:
-                    lane.zone = zone  # it may walk for a while in a pose that it then begins anew
-                else:
-                    self._lout_lunges[key] = _LoutLane(zone, began, began + lunge.charge, late, origin, enemy["angle"])
-                continue
-            self._lout_lunges[key] = _LoutLane(
-                _RangedZone((origin[0] + forward[0] * start, origin[1] + forward[1] * start), margin,
-                            (normal,), forward_reach=front - margin - start),
-                began, began + lunge.charge, late, origin, enemy["angle"])
+            else:
+                zone = _RangedZone((origin[0] + forward[0] * start, origin[1] + forward[1] * start), margin,
+                                   (normal,), forward_reach=front - margin - start)
+            if same:
+                lane.zone, lane.origin = zone, origin
+            else:
+                self._lout_lunges[key] = _LoutLane(zone, began, began + lunge.charge, late, origin,
+                                                   enemy["angle"], origin)
         for key, lane in list(self._lout_lunges.items()):
             lunge = _LUNGES[key[1]]
             if key not in louts and lane.place is not None:
                 # Rooted until it fires; then it may lunge out of the picture.
                 # A wave that he did not see leave is not his to reckon with (hard rule 5).
-                if (lunge.wave and now < lane.fires
+                if (lunge.wave and not lane.released
                         or self._fell(lane.place, _EDGE_LEAP if now < lane.fires else lunge.along[1])):
                     del self._lout_lunges[key]
                     continue
                 lane.place = None  # out of view: the lane stands until its time is over
-            if louts.get(key) and now >= lane.fires:
+            if louts.get(key) and now >= lane.fires and not lane.released:
                 lane.fires = now + self._decision_seconds
             if louts.get(key) is False and now < lane.fires:
                 if lane.late or now - lane.began >= lunge.soonest:
@@ -4668,6 +4702,8 @@ class HeuristicPolicy:
                 else:
                     del self._lout_lunges[key]  # stopped before it fired
                     continue
+            if louts.get(key) is False and lunge.wave and not lane.released:
+                lane.released, lane.late = True, False  # he saw the slam
             if now >= lane.fires + lunge.release:
                 del self._lout_lunges[key]
         if position is None:
@@ -4690,7 +4726,7 @@ class HeuristicPolicy:
             if gap < 1:
                 walk = (1 - gap) * zone.margin / _HERO_SPEED + self._decision_seconds
                 urgent |= lane.late and not isinstance(zone, _SlamZone) or walk >= comes
-                self._skull_soon |= (key[1] in _NUMBSKULLS or isinstance(zone, _SlamZone)) and (
+                self._skull_soon |= (key[1] in _NUMBSKULLS | _THUGS or isinstance(zone, _SlamZone)) and (
                     lane.late and not isinstance(zone, _SlamZone) or comes < walk + _SWING_ROOTS)
             elif all(zone.clearance(position, LavaView.end(position, move, reach)) >= 1
                      for move in range(1, AIM_SECTORS + 1)):
@@ -5453,8 +5489,9 @@ class HeuristicPolicy:
         if (contact(first) <= _RAM_DASH_LEAD + self._decision_seconds and waits(first) <= _RAM_EARLIEST
                 and self._protective_dash_ready and self._previous_button != DASH):
             spears = [trap for trap in obs.get("traps") or () if isinstance(trap, dict) and self._phalanx_hot(trap)]
-            wheels = [unit_position(unit) for unit in obs.get("enemies") or () if isinstance(unit, dict)
-                      and (unit.get("windup") or {}).get("name") == _FLAME_WHEEL_POSE and unit_position(unit)]
+            wheels = [unit_position(unit) for unit in obs.get("enemies") or ()
+                      if self._visible_flame_wheel(unit) and unit_position(unit) is not None
+                      and (unit.get("windup") or {}).get("name") == _FLAME_WHEEL_POSE]
 
             def lands_clear(move):
                 """Not under a hoplite's spear, in a Flame Wheel's blast or on a ballista's line."""
@@ -5765,6 +5802,9 @@ class HeuristicPolicy:
             name = windup.get("name")
             if name in _THESEUS_SPINS and self._spin is not None:
                 continue  # kept with the other ranged threats until its last blow (handoff 229)
+            if (name == _FLAME_WHEEL_POSE and (self._frame_room[0] or "").startswith("C_")
+                    and enemy.get("name") in _FLAME_WHEEL_SPEEDS):
+                continue  # the late collision guard leaves time for a swing during the wind-up
             if name in styx.CUES and self._in_styx() and position is not None:
                 continue  # timed with the other ranged threats (handoff 237)
             if name == _SPEAR_THRUST and self._spear_timed(enemy):
@@ -9134,20 +9174,11 @@ class HeuristicPolicy:
         self.reflex_movement = self._emergency_move = True
 
     def _elysium_close_escape(self, obs, position, facing, hazards, fuses, targets, chariots, ranged, check_reflex):
-        """Flame-wheel blast and hoplite spear. The ballista waits until after the ram."""
+        """Hoplite spear. The ballista waits until after the ram."""
         if position is None:
             return None
         traps = [unit for unit in obs.get("traps") or [] if isinstance(unit, dict)]
         self._remember_archers(obs, traps)
-
-        wheels = [row for row in targets
-                  if (row[3].get("name") or "").startswith("ChariotSuicide")
-                  and (row[3].get("windup") or {}).get("name") == _FLAME_WHEEL_POSE
-                  and _flame_wheel_contains(row[1], row[2])]
-        if wheels:
-            action = self._flame_wheel_escape(obs, position, facing, hazards, wheels, check_reflex)
-            if action is not None:
-                return action
 
         hot = [trap for trap in traps if self._phalanx_hot(trap)]
         inside = [trap for trap in hot if self._phalanx_contains(trap, position)]
@@ -9695,70 +9726,181 @@ class HeuristicPolicy:
         return all(zone.clearance(position, end) >= 1 or isinstance(zone, _SlamZone) and zone.leaving(position, end)
                    for zone in ranged)
 
-    def _flame_wheel_escape(self, obs, position, facing, hazards, wheels, check_reflex):
-        """Leave a death blast on a heading whose stride both clears the wall and the ellipse.
+    def _visible_flame_wheel(self, enemy):
+        return (isinstance(enemy, dict) and enemy.get("name") in _FLAME_WHEEL_SPEEDS
+                and not enemy.get("lastSeen") and not self._cue_view.lost_sight(enemy.get("id")))
 
-        The outward point is the hero's distance from the wheel plus the stride,
-        not a step back toward it. A south step into the wall is skipped when
-        another heading does both.
+    def _flame_wheel_guard(self, obs, position, action, *, recovering_stall=False):
+        """Wait for visible contact, then go through it during dash protection.
+
+        Real Chariot rams, ballista walks and the arrow, spear and orb guards
+        have already picked their moves. A wheel must give way to those dodges.
         """
-        row = min(wheels, key=lambda item: math.hypot(
-            item[1] / _FLAME_WHEEL_SCALE_X, item[2] / _FLAME_WHEEL_SCALE_Y))
-        dx, dy, enemy = row[1], row[2], row[3]
-        reach = math.hypot(dx, dy) or 1.0
-        stride = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds + 45.0)
-        toward = aim_sector(math.atan2(-dy, dx)) if dx or dy else aim_sector(facing)
-        away = (toward + _HALF_TURN) % AIM_SECTORS
-        order = [(away + turn) % AIM_SECTORS + 1 for turn in (0, 1, -1, 2, -2, 3, -3, 4)]
-        wheel = unit_position(enemy)
-        _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+        wheels = nearest_units(obs["hero"], [enemy for enemy in obs.get("enemies") or ()
+                                            if self._visible_flame_wheel(enemy)])
+        previous = self._flame_wheel_samples
+        now = self._game_now
+        self._flame_wheel_samples = {row[3]["id"]: (unit_position(row[3]), now) for row in wheels
+                                     if row[3].get("id") is not None}
+        move, button, aim = action
+        if (not wheels or self._call_protected or button == DASH or self._emergency_move
+                or self._arrow_lines or self._bow_steps[1] is not None or self._ranged_walk
+                or self._stall_windup is not None or self._spawn_walks is not None
+                or (self.reflex_movement and not (recovering_stall or self._plain_approach(move)))):
+            return action
 
-        def step(move, distance):
-            mx, my = combat_direction(move - 1)
-            end = (position[0] + mx * distance, position[1] + my * distance)
-            if aligned and not grid.terrain_step_clear(
-                    planner.transform(position, mirror), planner.transform(end, mirror)):
-                return None
-            offset = (wheel[0] - end[0], wheel[1] - end[1])
-            separated = math.hypot(*offset)
-            # Purely away, this is the current distance plus the stride.
-            if separated <= reach + 1:
-                return None
-            return end, separated, not _flame_wheel_contains(*offset)
-
-        exits, gains = [], []
-        for move in order:
-            walked = step(move, stride)
-            if walked is not None and walked[2]:
-                exits.append(move)
-            elif walked is not None:
-                gains.append(move)
-        dash_reach = self.config.dash_distance * _LANDING_FRACTIONS[-1]
-        button = IDLE
-        if exits:
-            move = exits[0]
-        elif self._protective_dash_ready and self._previous_button != DASH:
-            dashed = [move for move in order if (landed := step(move, dash_reach)) is not None and landed[2]
-                      and self._dash_clear(move - 1, _landing_rows(hazards))]
-            if dashed:
-                move, button = dashed[0], DASH
-            elif gains:
-                move = gains[0]
+        def timing(row):
+            distance, dx, dy, enemy = row
+            pose = enemy.get("windup") or {}
+            age = pose.get("ago") or 0.0
+            pace = _FLAME_WHEEL_SPEEDS[enemy["name"]]
+            # Compare consecutive sights only: a wheel reappearing across the
+            # room has not sprinted there in one decision.
+            before, seen = previous.get(enemy.get("id"), (None, -math.inf))
+            elapsed = now - seen
+            travel = (math.dist(before, unit_position(enemy))
+                      if before is not None and 0 < elapsed <= self._frame_delta_seconds + 1e-6 else None)
+            # One that his own blow throws back is as fast, but goes away from him.
+            sprinting = (travel is not None and travel >= _CHARIOT_RUSH_SPEED * elapsed
+                         and math.dist(before, position) > distance)
+            posed = pose.get("name") == _FLAME_WHEEL_POSE and age < _FLAME_WHEEL_WINDUP + _FLAME_WHEEL_CHASE
+            running_pose = posed and (pose.get("late") or age >= _FLAME_WHEEL_WINDUP)
+            if sprinting:
+                wait = 0.0
+            elif running_pose:
+                # A wheel blocked at a wall still shows the pose. Leave time
+                # for a swing when consecutive sights show it barely moved.
+                # In the first moment of a run the last sight is still of the wind-up.
+                ran = bool(pose.get("late")) or age - elapsed >= _FLAME_WHEEL_WINDUP
+                if ran and travel is not None and travel < _STALL_DISPLACEMENT:
+                    return math.inf, math.inf
+                wait = 0.0
+            elif posed:
+                wait = _FLAME_WHEEL_WINDUP - age
             else:
-                return None
-        elif gains:
-            move = gains[0]
-        else:
-            return None
-        action = move, button, toward
-        checked = check_reflex(action, emergency=True, source=wheel)
-        if checked is not None:
-            replacement = step(checked[0], stride if checked[1] != DASH else dash_reach)
-            if replacement is None:
-                return None
-            action = checked
-        hold = ((enemy.get("windup") or {}).get("ago")) or 0.0
-        self._note_escape("wheel", enemy.get("id"), hold)
+                return math.inf, math.inf
+            turn = 0.0
+            if distance and enemy.get("angle") is not None:
+                angle = math.radians(enemy["angle"])
+                turn = abs(math.remainder(angle - math.atan2(dy, -dx), math.tau)) / _FLAME_WHEEL_TURN
+            contact = max(wait, turn) + max(0.0, distance - _FLAME_WHEEL_CONTACT) / pace
+            return wait, contact
+
+        timed = [(wheel, *timing(wheel)) for wheel in wheels]
+        row, wait, contact = min(timed, key=lambda item: item[2])
+        distance, dx, dy, enemy = row
+        cadence = self._held_decision_seconds
+        in_blast = any(_flame_wheel_contains(other[1], other[2]) for other in wheels)
+        if contact > _CAST_ROOT_SECONDS + cadence and not in_blast:
+            return action
+        self._opening_cast = None  # the approach can schedule a cast after this guard
+
+        if any(now < spear.hits <= now + contact and self._under_spear(spear, position)
+               for spear in self._spears.values()):
+            return action
+        hazards = nearest_units(obs["hero"], [*(obs.get("traps") or ()), *(obs.get("breakables") or ())])
+        fuses = [hazard for hazard in hazards if hazard_class(hazard[3]) == "fuse"]
+        spears = [trap for trap in obs.get("traps") or () if self._phalanx_hot(trap)]
+        orbs = self._observe_splitters(obs, position)
+        toward = aim_sector(math.atan2(-dy, dx)) if distance else aim
+        stride = _HERO_SPEED * cadence
+        release = _FLAME_WHEEL_DASH_START
+        protection = release + _FLAME_WHEEL_DASH_TIME
+
+        def off_orbs(start, end, seconds):
+            splitter = self._elysium_splitter
+            return (not orbs and not splitter.bursts
+                    or splitter.step_cost(start, end, self._game_now, seconds, orbs) == 0)
+
+        def clear(heading, reach, press, ends):
+            return (heading not in self._failed_moves and not self._enters_shot(position, heading, press)
+                    and not any(self._on_bolt_line(end) or any(self._phalanx_contains(trap, end) for trap in spears)
+                                for end in ends)
+                    and self._touchdown_step_safe(position, heading, press)
+                    and self._dash_clears_pits(obs, position, heading, reach=reach)
+                    and self._heading_clear(obs, position, heading, reach, fuses, (), self._lava_ranged))
+
+        # A new cast can root him through the last chance to dash. A sword
+        # swing is shorter, so still take it from outside the death ellipse.
+        roots = button in (ATTACK, SPECIAL, CAST)
+        root = _CAST_ROOT_SECONDS if button == CAST else 0.25
+        urgent = contact <= cadence + 0.10
+        if not urgent and not in_blast:
+            if roots and contact <= cadence + release + root:
+                self._sword_opening = None
+                return move, IDLE, aim
+            return action
+
+        def dash_rank(heading):
+            ux, uy = combat_direction(heading - 1)
+            return ux * dx + uy * dy, -abs(ux * dy - uy * dx)
+
+        def landing_risk(end, other, delay, through):
+            origin = unit_position(other[3])
+            if other is row and through:
+                return False  # the dash passes this wheel while it protects him
+            if _flame_wheel_contains(end[0] - origin[0], end[1] - origin[1]):
+                return True
+            # A second wheel can chase into the landing before he is free to
+            # move again. It cannot cover more than this much in that time.
+            return (other is not row and delay < protection
+                    and math.dist(end, origin) < _FLAME_WHEEL_CONTACT
+                    + _FLAME_WHEEL_SPEEDS[other[3]["name"]] * (protection - delay))
+
+        # Too close for a head-on dash if the blast can go off before the
+        # press takes effect. At that point prefer getting out of the ellipse.
+        if (urgent and wait <= _RAM_EARLIEST and self._protective_dash_ready and self._previous_button != DASH
+                and off_orbs(position, position, cadence)):
+            reach = self.config.dash_distance * _LANDING_FRACTIONS[-1]
+            through_ready = contact >= release
+            future_spears = [spear for spear in self._spears.values() if spear.hits > now + protection]
+            landings = _landing_rows(hazards)
+            candidates = []
+            for heading in range(1, AIM_SECTORS + 1):
+                ahead, lateral = dash_rank(heading)
+                forward = ahead > 1e-6
+                through = through_ready and forward
+                ends = [LavaView.end(position, heading, self.config.dash_distance * part)
+                        for part in _LANDING_FRACTIONS]
+                if not clear(heading, reach, DASH, ends) or not self._dash_clear(heading - 1, landings):
+                    continue
+                if any(landing_risk(end, other, delay, through)
+                       for end in ends for other, delay, _ in timed):
+                    continue
+                if not all(off_orbs(end, end, cadence) for end in ends):
+                    continue
+                # Often no forward heading is clear of the leap at every length: fewer is better.
+                spear_risk = sum(any(self._under_spear(spear, end) for spear in future_spears) for end in ends)
+                # Try forward crossings first if the dash will start in time.
+                # Sideways and outward dashes still need to clear this wheel.
+                fallback = forward != through_ready
+                candidates.append((fallback, spear_risk, -ahead if through else ahead, -lateral, heading))
+            if candidates:
+                heading = min(candidates)[-1]
+                self._note_escape("wheel dash", enemy.get("id"), contact)
+                self.approach_pulse = self._following_approach = False
+                return heading, DASH, toward
+
+        def blast_clearance(point):
+            return min(math.hypot((point[0] - x) / _FLAME_WHEEL_SCALE_X, (point[1] - y) / _FLAME_WHEEL_SCALE_Y)
+                       for _, _, _, other in wheels for x, y in [unit_position(other)])
+
+        current = blast_clearance(position)
+        for reach in (max(stride, COMBAT_GUARD_STEP), stride / 2.0):
+            ends = [(heading, LavaView.end(position, heading, min(stride, reach)))
+                    for heading in range(1, AIM_SECTORS + 1)]
+            for heading, end in sorted(ends, key=lambda entry: blast_clearance(entry[1]), reverse=True):
+                clearance = blast_clearance(end)
+                if clearance <= current + 1e-6 and clearance <= _FLAME_WHEEL_RADIUS:
+                    continue
+                if (clear(heading, reach, IDLE, (LavaView.end(position, heading, reach),))
+                        and off_orbs(position, end, cadence)):
+                    self._note_escape("wheel walk", enemy.get("id"), contact if math.isfinite(contact) else 0.0)
+                    self.approach_pulse = self._following_approach = False
+                    return heading, IDLE, toward
+        if in_blast and roots:
+            self._sword_opening = None
+            return move, IDLE, aim
         return action
 
     def _elysium_ballista(self, obs, position, facing, hazards, fuses, targets, chariots, ranged, check_reflex):

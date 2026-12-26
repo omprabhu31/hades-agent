@@ -1,5 +1,6 @@
 """The wave of a shield Shade's slam: off its line until it has passed (handoff 242)."""
 import math
+from dataclasses import replace
 
 import pytest
 
@@ -193,3 +194,46 @@ def test_a_ballista_keeps_its_dodge_on_a_fresh_slam_line(monkeypatch, slam):
         "hero": {"x": 400.0, "y": 10.0, "angle": 0}, "elapsed_frames": 2})
     assert policy.escape_reason and policy.escape_reason[0] == "ballista"
     assert abs(combat_direction(move - 1)[0]) > 0.5  # off the bolt's line
+
+
+@pytest.mark.parametrize("poses", [(0.0, 0.1, 0.2, 0.3), (0.3,), (0.0, 0.1, 0.2, 0.3, 0.4)])
+@pytest.mark.parametrize("gone", [None, 1200.0])
+def test_a_shade_gone_at_the_moment_of_the_slam_leaves_no_wave(poses, gone):
+    """The pose's time was over, but he saw no slam: hard rule 5 (Antigravity)."""
+    view = {"x": 0, "y": 0, "halfWidth": 800, "halfHeight": 450}
+    policy = HeuristicPolicy()
+    for enemies in (*([shade(age, x=600)] for age in poses), [shade(None, x=gone)] if gone else []):
+        policy.act({"room": {"name": "C_Combat08", "depth": 28, "combat": True}, "hud": {}, "enemies": enemies,
+                    "hero": {"x": 0.0, "y": 0.0, "angle": 0, "hp": 100}, "elapsed_frames": 2, "view": view})
+    assert not policy._lout_lunges
+
+
+def slam_zone(left, x=900.0):
+    policy = HeuristicPolicy()
+    act(policy, shade(0.0, x=x))
+    return replace(policy._lout_lunges[1, "ShadeShieldUnit"].zone, left=left)
+
+
+def test_a_walk_leads_off_the_line_only_if_the_wave_leaves_it_the_time():
+    zone = slam_zone(0.26)
+    assert not zone.leaving((400, -83), (400, 174))  # right across the line, 0.48 s
+    assert not zone.leaving((400, -106), (400, 174))  # from outside
+    assert zone.leaving((400, -83), (400, -120))
+    assert slam_zone(0.6).leaving((400, 0), (400, 54)) and not slam_zone(0.2).leaving((400, 0), (400, 54))
+
+
+def test_a_step_towards_the_shade_does_not_count_as_leaving():
+    zone = slam_zone(0.26, x=700.0)
+    assert not zone.leaving((400, 0), (488.5, 44.3))
+    assert not slam_zone(0.9, x=700.0).leaving((400, -1), (499, -1.5))  # along the line
+
+
+def test_a_new_slam_does_not_move_the_old_wave_back():
+    policy = HeuristicPolicy()
+    for age in (0.0, 0.1, 0.2, 0.3, None, None, None):
+        act(policy, shade(age), at=(0, 300))
+    lane = policy._lout_lunges[1, "ShadeShieldUnit"]
+    assert lane.released
+    act(policy, shade(0.0, x=500), at=(0, 300))
+    fresh = policy._lout_lunges[1, "ShadeShieldUnit"]
+    assert fresh is not lane and not fresh.released and lane.zone.origin == (400, 0)
