@@ -9674,7 +9674,9 @@ class HeuristicPolicy:
             elapsed = now - seen
             travel = (math.dist(before, unit_position(enemy))
                       if before is not None and 0 < elapsed <= self._frame_delta_seconds + 1e-6 else None)
-            sprinting = travel is not None and travel >= _CHARIOT_RUSH_SPEED * elapsed
+            # One that his own blow throws back is as fast, but goes away from him.
+            sprinting = (travel is not None and travel >= _CHARIOT_RUSH_SPEED * elapsed
+                         and math.dist(before, position) > distance)
             posed = pose.get("name") == _FLAME_WHEEL_POSE and age < _FLAME_WHEEL_WINDUP + _FLAME_WHEEL_CHASE
             running_pose = posed and (pose.get("late") or age >= _FLAME_WHEEL_WINDUP)
             if sprinting:
@@ -9682,7 +9684,9 @@ class HeuristicPolicy:
             elif running_pose:
                 # A wheel blocked at a wall still shows the pose. Leave time
                 # for a swing when consecutive sights show it barely moved.
-                if travel is not None and travel < _STALL_DISPLACEMENT:
+                # In the first moment of a run the last sight is still of the wind-up.
+                ran = bool(pose.get("late")) or age - elapsed >= _FLAME_WHEEL_WINDUP
+                if ran and travel is not None and travel < _STALL_DISPLACEMENT:
                     return math.inf, math.inf
                 wait = 0.0
             elif posed:
@@ -9779,7 +9783,8 @@ class HeuristicPolicy:
                     continue
                 if not all(off_orbs(end, end, cadence) for end in ends):
                     continue
-                spear_risk = any(self._under_spear(spear, end) for spear in future_spears for end in ends)
+                # Often no forward heading is clear of the leap at every length: fewer is better.
+                spear_risk = sum(any(self._under_spear(spear, end) for spear in future_spears) for end in ends)
                 # Try forward crossings first if the dash will start in time.
                 # Sideways and outward dashes still need to clear this wheel.
                 fallback = forward != through_ready

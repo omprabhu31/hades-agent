@@ -1,5 +1,5 @@
 # 240: Flame Wheels that run into him
-Status: IN REVIEW
+Status: DONE (live check open)
 Owner: Codex
 ## Goal
 In Elysium, Flame Wheels (`ChariotSuicide`, `ChariotSuicideElite`) no longer reach him and explode: he dashes through the run as it arrives, steps out of the blast, or breaks the wheel from outside the blast.
@@ -38,16 +38,16 @@ The lead's measurements across live107–live113 give median running speeds of 5
 |---|---:|---:|---|---|---|
 | Normal | 0.105 | 1 | 96/96 / 22/96 / 21/96 | 0.49 / 0.54 / 0.54 | 3.063 / 1.062 / 1.052 |
 | Normal | 0.105 | 2 | 189/192 / 95/192 / 97/192 | 1.03 / 1.08 / 1.08 | 3.671 / 1.977 / 2.044 |
-| Normal | 0.105 | 3 | 280/288 / 196/288 / 190/288 | 1.40 / 1.27 / 1.25 | 4.081 / 2.874 / 2.858 |
+| Normal | 0.105 | 3 | 280/288 / 196/288 / 189/288 | 1.40 / 1.27 / 1.25 | 4.081 / 2.874 / 2.861 |
 | Normal | 0.15 | 1 | 96/96 / 9/96 / 9/96 | 0.41 / 0.42 / 0.42 | 3.426 / 1.663 / 1.676 |
-| Normal | 0.15 | 2 | 188/192 / 77/192 / 73/192 | 1.02 / 0.96 / 0.90 | 4.104 / 3.205 / 3.092 |
-| Normal | 0.15 | 3 | 281/288 / 155/288 / 163/288 | 1.58 / 1.65 / 1.64 | 4.549 / 4.344 / 4.552 |
+| Normal | 0.15 | 2 | 188/192 / 77/192 / 73/192 | 1.02 / 0.96 / 0.90 | 4.104 / 3.205 / 3.074 |
+| Normal | 0.15 | 3 | 281/288 / 155/288 / 163/288 | 1.58 / 1.65 / 1.65 | 4.549 / 4.344 / 4.550 |
 | Elite | 0.105 | 1 | 96/96 / 22/96 / 23/96 | 0.45 / 0.53 / 0.54 | 2.462 / 1.045 / 1.058 |
 | Elite | 0.105 | 2 | 189/192 / 119/192 / 125/192 | 0.88 / 1.06 / 1.08 | 3.158 / 2.065 / 2.070 |
 | Elite | 0.105 | 3 | 284/288 / 223/288 / 222/288 | 1.23 / 1.22 / 1.23 | 3.561 / 2.763 / 2.765 |
 | Elite | 0.15 | 1 | 96/96 / 25/96 / 26/96 | 0.36 / 0.42 / 0.42 | 2.701 / 1.337 / 1.349 |
-| Elite | 0.15 | 2 | 187/192 / 115/192 / 105/192 | 0.81 / 0.98 / 0.99 | 3.399 / 3.191 / 2.953 |
-| Elite | 0.15 | 3 | 282/288 / 186/288 / 180/288 | 1.14 / 1.33 / 1.39 | 3.748 / 3.975 / 3.922 |
+| Elite | 0.15 | 2 | 187/192 / 115/192 / 105/192 | 0.81 / 0.98 / 0.99 | 3.399 / 3.191 / 2.981 |
+| Elite | 0.15 | 3 | 282/288 / 186/288 / 181/288 | 1.14 / 1.33 / 1.39 | 3.748 / 3.975 / 3.938 |
 
 #### Trigger distance 60
 
@@ -55,16 +55,16 @@ The lead's measurements across live107–live113 give median running speeds of 5
 |---|---:|---:|---|---|---|
 | Normal | 0.105 | 1 | 96/96 / 4/96 / 3/96 | 0.49 / 0.54 / 0.54 | 2.967 / 0.897 / 0.887 |
 | Normal | 0.105 | 2 | 187/192 / 79/192 / 76/192 | 1.03 / 1.08 / 1.08 | 3.641 / 1.801 / 1.835 |
-| Normal | 0.105 | 3 | 276/288 / 180/288 / 172/288 | 1.45 / 1.27 / 1.25 | 4.083 / 2.616 / 2.543 |
+| Normal | 0.105 | 3 | 276/288 / 180/288 / 171/288 | 1.45 / 1.27 / 1.25 | 4.083 / 2.616 / 2.546 |
 | Normal | 0.15 | 1 | 96/96 / 2/96 / 2/96 | 0.41 / 0.42 / 0.42 | 3.290 / 0.973 / 1.032 |
-| Normal | 0.15 | 2 | 182/192 / 73/192 / 67/192 | 1.07 / 0.88 / 0.80 | 4.087 / 2.561 / 2.405 |
-| Normal | 0.15 | 3 | 273/288 / 154/288 / 165/288 | 1.51 / 1.34 / 1.07 | 4.459 / 3.533 / 3.272 |
+| Normal | 0.15 | 2 | 182/192 / 73/192 / 67/192 | 1.07 / 0.88 / 0.80 | 4.087 / 2.561 / 2.386 |
+| Normal | 0.15 | 3 | 273/288 / 154/288 / 164/288 | 1.51 / 1.34 / 1.07 | 4.459 / 3.533 / 3.281 |
 | Elite | 0.105 | 1 | 96/96 / 4/96 / 5/96 | 0.45 / 0.53 / 0.54 | 2.383 / 0.897 / 0.909 |
 | Elite | 0.105 | 2 | 185/192 / 97/192 / 100/192 | 0.83 / 1.06 / 1.08 | 3.128 / 1.914 / 1.923 |
 | Elite | 0.105 | 3 | 280/288 / 206/288 / 201/288 | 1.23 / 1.22 / 1.23 | 3.500 / 2.463 / 2.458 |
 | Elite | 0.15 | 1 | 96/96 / 4/96 / 5/96 | 0.36 / 0.42 / 0.42 | 2.597 / 1.011 / 1.021 |
-| Elite | 0.15 | 2 | 181/192 / 96/192 / 90/192 | 0.73 / 0.82 / 0.83 | 3.319 / 2.522 / 2.333 |
-| Elite | 0.15 | 3 | 274/288 / 172/288 / 160/288 | 1.14 / 1.00 / 0.93 | 3.756 / 3.056 / 2.887 |
+| Elite | 0.15 | 2 | 181/192 / 96/192 / 90/192 | 0.73 / 0.82 / 0.83 | 3.319 / 2.522 / 2.352 |
+| Elite | 0.15 | 3 | 274/288 / 172/288 / 161/288 | 1.14 / 1.00 / 0.93 | 3.756 / 3.056 / 2.877 |
 
 #### Trigger distance 90
 
@@ -72,22 +72,28 @@ The lead's measurements across live107–live113 give median running speeds of 5
 |---|---:|---:|---|---|---|
 | Normal | 0.105 | 1 | 96/96 / 4/96 / 3/96 | 0.47 / 0.54 / 0.54 | 2.792 / 0.884 / 0.875 |
 | Normal | 0.105 | 2 | 187/192 / 76/192 / 75/192 | 0.99 / 1.08 / 1.08 | 3.507 / 1.714 / 1.754 |
-| Normal | 0.105 | 3 | 273/288 / 173/288 / 167/288 | 1.45 / 1.27 / 1.25 | 4.074 / 2.363 / 2.289 |
+| Normal | 0.105 | 3 | 273/288 / 173/288 / 166/288 | 1.45 / 1.27 / 1.25 | 4.074 / 2.363 / 2.286 |
 | Normal | 0.15 | 1 | 95/96 / 1/96 / 3/96 | 0.36 / 0.42 / 0.42 | 3.102 / 0.934 / 0.925 |
-| Normal | 0.15 | 2 | 174/192 / 77/192 / 71/192 | 0.94 / 0.80 / 0.80 | 3.866 / 1.989 / 1.929 |
-| Normal | 0.15 | 3 | 265/288 / 139/288 / 139/288 | 1.40 / 1.02 / 0.95 | 4.297 / 2.708 / 2.516 |
+| Normal | 0.15 | 2 | 174/192 / 77/192 / 70/192 | 0.94 / 0.80 / 0.80 | 3.866 / 1.989 / 1.940 |
+| Normal | 0.15 | 3 | 265/288 / 139/288 / 139/288 | 1.40 / 1.02 / 0.95 | 4.297 / 2.708 / 2.527 |
 | Elite | 0.105 | 1 | 96/96 / 4/96 / 5/96 | 0.45 / 0.53 / 0.54 | 2.260 / 0.879 / 0.889 |
 | Elite | 0.105 | 2 | 181/192 / 95/192 / 96/192 | 0.83 / 1.06 / 1.08 | 2.955 / 1.811 / 1.824 |
 | Elite | 0.105 | 3 | 275/288 / 200/288 / 192/288 | 1.15 / 1.22 / 1.23 | 3.430 / 2.322 / 2.251 |
 | Elite | 0.15 | 1 | 94/96 / 6/96 / 6/96 | 0.36 / 0.42 / 0.42 | 2.457 / 0.938 / 0.941 |
-| Elite | 0.15 | 2 | 176/192 / 84/192 / 85/192 | 0.66 / 0.78 / 0.79 | 3.112 / 1.990 / 1.910 |
-| Elite | 0.15 | 3 | 268/288 / 169/288 / 166/288 | 1.04 / 0.92 / 0.93 | 3.558 / 2.506 / 2.416 |
+| Elite | 0.15 | 2 | 176/192 / 84/192 / 85/192 | 0.66 / 0.78 / 0.79 | 3.112 / 1.990 / 1.913 |
+| Elite | 0.15 | 3 | 268/288 / 169/288 / 165/288 | 1.04 / 0.92 / 0.93 | 3.558 / 2.506 / 2.414 |
 
 At triggers 60 and 90, all simulated wheels were cleared. At trigger 35, the revised policy left one elite wheel alive at the cap in a three-wheel fight at 0.105 s cadence. The review fixes reduced hits in every two- and three-wheel group pooled across kind and cadence. The revised single-wheel groups took one extra hit at 35 and 60 and two more at 90. The baseline main rates exceed the live rate of 19 wheel disappearances associated with a hit out of 54. The multi-wheel rates make the live check material.
 
-### Checks at the end (lead)
+### Re-check and end (lead)
 
-Codex ran out of usage before it could commit; the lead ran these checks on its finished tree and committed it.
+Codex ran out of usage before it could commit; the lead checked and committed its tree (`981b777e`). The Claude reviewer re-checked it: merge after fixes. The lead made these three, each with a test, not re-reviewed:
 
-- Suite in four parts: 994; 1,314; 1,095; 1,156 passed (10 skipped, 1 xfailed). Pyflakes clean on `scripts` and `agent`.
-- Replay against main at `deb75ea4`: 30 of 34,162 decisions differ in live112 and 402 of 34,581 in live113, all in Elysium.
+- Around a leap no forward heading is often clear at every length of the dash; the dash now takes the one with the fewest landings under it (in the reviewer's 300 scenes, landings under the leap at 400 units fall from 150 to 28).
+- A wheel that his own blow throws back is fast too, but goes away from him: no sprint.
+- In the first moment of a run the last sight is still of the wind-up: not a wheel that is held up.
+
+Accepted as it is: a wheel held up close by that then breaks loose can catch him in the swing that the rule allows (reviewer's worst case, every wheel breaking loose: 139 hits against 107 in 200 fights). Watch for it live.
+
+- The tables above show the final revision. Suite in four parts: 1,013; 1,261; 1,144; 1,146 passed (10 skipped, 1 xfailed). Pyflakes clean on `scripts` and `agent`.
+- Replay of `981b777e` against main at `deb75ea4`: 30 of 34,162 decisions differ in live112 and 402 of 34,581 in live113, all in Elysium.

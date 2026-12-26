@@ -1,4 +1,6 @@
 """Visible Flame Wheel chase, collision timing and shared dash priority."""
+import math
+
 import pytest
 
 from agent.env.actions import ATTACK, CAST, DASH, IDLE, SPECIAL
@@ -187,3 +189,29 @@ def test_running_pose_held_at_a_wall_leaves_time_to_swing(policy):
     policy._flame_wheel_samples[1] = ((213, 0), policy._game_now - policy._frame_delta_seconds)
     action = (0, ATTACK, 0)
     assert policy._flame_wheel_guard(scene(wheel(212, age=0.9)), (0, 0), action) == action
+
+
+def test_the_leap_touches_as_few_landings_as_it_can(policy, monkeypatch):
+    """Around a leap no forward heading is clear at every length of the dash."""
+    policy.act(scene())
+    policy._spears[2] = _Spear(0, policy._game_now, policy._game_now + 0.4, policy._game_now,
+                               (180, -200), 0, True, (180, -200))
+    # 1 is straight ahead: every landing under the leap; of the others only the nearest.
+    monkeypatch.setattr(policy, "_under_spear",
+                        lambda _spear, end: math.hypot(*end) < 230 or abs(end[1]) < 5)
+    move, button, _ = policy._flame_wheel_guard(scene(wheel(210)), (0, 0), (0, IDLE, 0))
+    assert button == DASH and move in (2, 8)
+
+
+@pytest.mark.parametrize("gap", [180, 200, 215])
+def test_a_wheel_that_his_blow_throws_back_is_no_sprint(policy, gap):
+    policy.act(scene(wheel(gap - 60, age=0.05)))
+    policy._dash_wait = 0
+    assert policy.act(scene(wheel(gap, age=0.15)))[1] != DASH
+
+
+def test_the_first_moment_of_a_run_is_not_held_up(policy):
+    policy.act(scene())
+    policy._flame_wheel_samples[1] = ((208, 0), policy._game_now - policy._frame_delta_seconds)
+    _, button, _ = policy._flame_wheel_guard(scene(wheel(205, age=0.505)), (0, 0), (0, ATTACK, 0))
+    assert button != ATTACK
