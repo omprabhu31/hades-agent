@@ -113,6 +113,26 @@ def out_of_picture(shown, unit: dict) -> bool:
         or at[1] > shown[1] + shown[3] + _BODY_BELOW)
 
 
+def pictures(hero, view, last) -> list[tuple]:
+    """What may be the picture now: a unit is out of it only if it is out of all of these.
+
+    With the bridge's picture that is the one. The bridge sends none while the
+    camera moves. Then the camera is somewhere between the last picture sent
+    in this visit, `last`, and the hero, or held at the room's edge, so both
+    boxes count. Taking a drawn enemy near him for one out of the picture is
+    the dangerous error, and the wider answer never makes it. `cue_box` takes
+    the stricter of the two for the same reason: there the error is to use a
+    wind-up that was not drawn. Empty before the first picture: nothing can be
+    told."""
+    shown, before = picture(view), picture(last)
+    if shown is not None:
+        return [shown]
+    if before is None:
+        return []
+    at = _point(hero or {})
+    return [before] if at is None else [before, (*at, *before[2:])]
+
+
 def _age(value) -> float | None:
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
@@ -161,8 +181,8 @@ class CueView:
 
     def off_screen(self, ident) -> bool:
         """Whether nothing of that enemy can be in the picture: wider than
-        `lost_sight`, which asks whether its cues can be read. False without
-        the bridge's picture."""
+        `lost_sight`, which asks whether its cues can be read. False before
+        the bridge's first picture of a visit; see `pictures`."""
         return ident in self.lost or ident in self._outside
 
     def apply(self, obs: dict, elapsed: float = 0.0) -> dict:
@@ -173,12 +193,12 @@ class CueView:
             self._visit = visit
             self._reset()
         self.box = box = cue_box(obs.get("hero"), obs.get("view"), self._view)
+        shown = pictures(obs.get("hero"), obs.get("view"), self._view)
         if picture(obs.get("view")) is not None:
             self._view = obs["view"]
         inside, poses, launches, rows = {}, {}, {}, []
-        shown = picture(obs.get("view"))
         self._outside = {enemy.get("id") for enemy in obs.get("enemies") or ()
-                         if shown is not None and out_of_picture(shown, enemy)} - {None}
+                         if shown and all(out_of_picture(box, enemy) for box in shown)} - {None}
 
         def unseen_launches(unit, ident, seen, stayed):
             hidden = set()

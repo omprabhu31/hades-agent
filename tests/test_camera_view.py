@@ -35,5 +35,10 @@ def test_off_screen_is_wider_than_what_a_cue_needs():
     assert [view.off_screen(ident) for ident in range(1, 10)] == [
         False, False, False, True, False, False, True, True, False]
     assert view.lost_sight(3)  # its cues can't be read, but a part of it may be in the picture
-    view.apply(obs)
-    assert not any(view.off_screen(ident) for ident in range(1, 9))  # nothing is known without the picture
+    view.apply(obs)  # the camera moves: the last picture and one round the hero, here the same
+    assert [ident for ident in range(1, 9) if view.off_screen(ident)] == [4, 7, 8]
+    view.apply({**obs, "hero": {"x": 900, "y": 0}})
+    assert [ident for ident in range(1, 9) if view.off_screen(ident)] == [7, 8]
+    fresh = CueView()
+    fresh.apply(obs)
+    assert not any(fresh.off_screen(ident) for ident in range(1, 9))  # nothing is known without a picture

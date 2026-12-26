@@ -6,7 +6,7 @@ import random
 import pytest
 
 from agent.env.actions import CAST, IDLE
-from agent.env.camera_view import out_of_picture
+from agent.env.camera_view import CueView, out_of_picture
 from agent.env.last_seen import LastSeen, SEARCH_NAME
 from agent.env.navigation import Navigator
 from agent.macro import planner
@@ -102,12 +102,54 @@ def test_only_a_death_in_the_picture_is_known():
     assert [row["id"] for row in seen(view, [])] == [1]  # 1 may still be there
 
 
-def test_a_boss_keeps_its_bar_and_dies_with_it():
+def test_a_boss_keeps_its_bar_and_dies_with_it_beside_another():
     view = LastSeen()
     seen(view, [enemy(1, 1200, 0, "Harpy", boss=True)])
     (row,) = seen(view, [enemy(1, 2000, 0, "Harpy", boss=True, hpFrac=0.4)])
     assert (row["x"], row["hpFrac"]) == (1200, 0.4)
-    assert not seen(view, [])
+    (row,) = seen(view, [])  # the fight goes on, so a lone one has only turned unseen
+    assert (row["x"], row["hpFrac"]) == (1200, 0.4) and view.lost == {1}
+    seen(view, [], hero=(400, 0))  # his place is empty
+    assert view.lost == {1}
+    other = enemy(2, 500, 0, "Theseus", boss=True)
+    assert names(seen(view, [other])) == ["Theseus"] and not view.lost
+
+
+@pytest.mark.parametrize("boss, spawns", [(True, ()), (True, [{"x": 0, "y": 0}]), (False, ())])
+def test_a_boss_who_turns_unseen_is_looked_for_at_once(boss, spawns):
+    view = LastSeen()
+    seen(view, [enemy(1, 300, 0, "Hades", boss=boss)])
+    rows = seen(view, [], spawns=spawns)
+    assert names(rows) == ([SEARCH_NAME] if boss else []) and view.lost == ({1} if boss else set())
+
+
+def test_he_does_not_stand_when_the_boss_is_unseen_in_a_room_he_sees_all_of(monkeypatch):
+    place = world(monkeypatch, "D_Boss01", 1800, 1000, (900, 500), [enemy(1, 1200, 500, "Hades", boss=True)])
+    monkeypatch.setattr(place, "shown", lambda row: True)
+    observe = place.observation
+    monkeypatch.setattr(place, "observation", lambda: {
+        **observe(), "view": {"x": 900, "y": 500, "halfWidth": HALF[0], "halfHeight": HALF[1]}})
+    place.step()
+    place.enemies.clear()
+    place.trail.clear()
+    place.trail.append(place.hero)
+    for _ in range(300):
+        place.step()
+    assert place.longest_stand() <= 10
+
+
+def test_an_enemy_drawn_while_the_camera_moves_counts_as_seen():
+    """The camera is held at the room's edge: the last picture still shows her."""
+    row = enemy(1, -700, 0)
+    obs = {"room": {"name": "A_Test", "depth": 1, "combat": True}, "hero": {"x": 200, "y": 0}, "enemies": [row]}
+    view, cues = LastSeen(), CueView()
+    for reader in (view, cues):
+        reader.apply({**obs, "view": {"x": 0, "y": 0, "halfWidth": HALF[0], "halfHeight": HALF[1]}}, 0.1)
+    for hero, x, drawn in ((900, -700, True), (900, 2000, True), (900, 2500, False), (900, -1500, False)):
+        moved = {**obs, "hero": {"x": hero, "y": 0}, "enemies": [enemy(1, x, 0)]}
+        assert (view.apply(moved, 0.1) is moved) == drawn, x
+        cues.apply(moved, 0.1)
+        assert cues.off_screen(1) != drawn, x
 
 
 def test_an_id_used_again_out_of_the_picture_says_nothing_until_it_is_seen():

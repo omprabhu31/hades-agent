@@ -1,5 +1,5 @@
 # 234: enemies out of the picture are where he last saw them
-Status: DONE, awaiting review
+Status: DONE, review findings fixed (234b), awaiting re-review
 Owner: Claude sub-agent; lead: Claude
 ## Goal
 The policy no longer uses the present place, facing, health or existence of an enemy of which nothing is in the picture (hard rule 5). It uses what a person would: where it was last seen, and after that a search of the room.
@@ -28,14 +28,14 @@ Branch `fix/234-remembered-places`, from 60a7cfbd. Not run in the game or on rec
 ### Design
 `LastSeen` (`agent/env/last_seen.py`) rewrites the enemies' rows once per decision in `HeuristicPolicy.act`, straight after `CueView`. A replay through `act` therefore includes it. The bridge's rows, the reward, the logs and `info` are untouched.
 - **In the picture** (the wide box of `off_screen`): the row as it is. If that holds for all, the same `obs` object goes on.
-- **Left the picture:** a row with the last seen place and health, `lastSeen: True`, `los: False`, no facing and no cues, whatever has become of the enemy. A boss's health is current and it goes with its bar.
+- **Left the picture:** a row with the last seen place and health, `lastSeen: True`, `los: False`, no facing and no cues, whatever has become of the enemy. A boss's health is current. See 234b for when it goes.
 - **The place is empty:** once it is in the picture proper, or he stands within 240 units, the row goes. The gap between the two boxes (165 units, 200 below) stops flicker.
 - **Never seen:** no row.
 - **Falls:** a row that is gone counts as a fall only if its last place is in the picture proper. In the strip beyond the edge a fall and a step out look alike, so the enemy stays remembered.
 - **Search:** with no row left, one made-up row (`SearchPlace`) stands at a part of the room. The ordinary approach walks there, over lava too. The part is the one longest out of the picture less the way to it, near where he last found nobody, his own bank first. It starts at once if somebody got away, or after 1.5 s if all fell before his eyes. It never starts while a spawn circle is exported.
 - **It ends:** a part is left after 6 s within 150 units (6 s more for each failure in a row, at most 18) or after 20 to 36 s in all. A known place is set aside after 18 s, or 45 s in all, for 10 s, doubling each time. It is not forgotten, so spawners need no list of names.
 - **Its own `CombatApproach`** for each part, so that a search spends none of the enemies' route budgets.
-- **No picture from the bridge:** before the first one of a visit all is as before. Later the last picture's size round the hero is used, wide enough that an enemy near him always counts as seen.
+- **No picture from the bridge:** before the first one of a visit all is as before. Later both the last picture and one of its size round the hero count (234b).
 
 Different from the brief: seen movement is not carried on. The brief left it open, I have no measurement to justify a time, and the search starts near the last place anyway.
 
@@ -75,7 +75,38 @@ Different from the brief: seen movement is not carried on. The brief left it ope
 
 ### Open
 - **Only recordings can show** how often he now goes to a last place or searches, and how decisions change. **Only a live run can show** whether he finds enemies as fast as before, on the real maps with a clamped camera.
-- **One change with no enemy anywhere:** after 1.5 s without a known enemy or a spawn circle he starts to walk, also between waves. Waiting only when there really is none would use hidden knowledge. The 1.5 s is a guess; the gaps between waves in the logs could set it. So are the other times above.
+- **One change with no enemy anywhere:** after 1.5 s without a known enemy or a spawn circle he starts to walk, also between waves. Waiting only when there really is none would use hidden knowledge. The 1.5 s fits the lead's measurement: in live110 to live112 no enemy row was left with `combat` on 243 times. A spawn circle came within 1.25 s at most (median 1.0), an enemy without one within 0.71 s, the end of the fight within 0.22 s. The other times above are guesses.
 - Without a room map the search is poor. I could not check which rooms lack one.
 - `obs.spawns` is not gated by the picture: a circle out of it still tells him where an enemy will come, and holds the search back.
-- An enemy that turns invisible in the picture counts as fallen, as before.
+- An ordinary enemy that turns invisible in the picture counts as fallen, as before. A boss does not (234b).
+
+### 234b: the review's findings
+Branch `fix/234b-boss-bars`, from c67a6b81 (230 and 234 merged). Not run in the game or on recordings.
+
+1. **Boss bars.** `boss_bars` takes id, name and health of every boss from the bridge's rows before `LastSeen` rewrites them, with no place or facing. The Call's forecast reads those. A boss's place still comes only from a row in the picture. He counts as dead when his bar is gone beside another boss's, not because his last place is empty.
+2. **A moving camera.** `pictures` in `camera_view.py` is the one convention for `CueView.off_screen` and `LastSeen`. Without `obs.view`, an enemy is out of the picture only if it is out of both the last picture and one round the hero. Taking a drawn enemy near him for an unseen one is the dangerous error, and the wider answer avoids it. `cue_box` stays the stricter of the two, since there the error is to use a wind-up that was not drawn. No place counts as empty without a picture, unless he stands at it.
+3. **A boss gone unseen.** The bridge sends no row and no other sign of the bar. So a boss whose row goes while `combat` is on lives, unless another boss has a bar. He looks for him at once, also while spawn circles are drawn. If the whole room is in the picture he walks about in it. Ordinary enemies are as before.
+4. **The Call with `obs.view`:** new tests in `tests/test_call.py`.
+5. **Remembered and search rows as targets:**
+
+| Use | Result |
+| --- | --- |
+| `_surge` | Excluded now |
+| `_call_press` | Already excluded |
+| Casts | Already excluded |
+| `_leave_ledge`, `_observe_stuck` | Kept on purpose: he must also get free while he searches. A row that goes restarts the stuck clock, no more |
+| `_nova_worthwhile` | Needs `los`, which these rows do not have |
+| Sword | Reach is 240, and a place that near is dropped |
+| `_safe_to_fire` | Kept: a remembered enemy inside an urn's blast can still justify a shot at someone else that hits the urn. Its check of the hero's own safety does not use the targets |
+
+Checks:
+- Suite in two parts: 1,808 passed, 132 skipped; 2,259 passed, 78 skipped. pyflakes clean.
+- With one fix undone at a time, the related tests fail: bars 3; the two boxes 1 in `LastSeen`, 2 in `CueView`; the unseen boss 4; the walk in a room in sight 1; the surge 4. Finding 4 is tests only.
+- c67a6b81 against this branch: 12,000 decisions with all in the picture, 12,000 without `obs.view` and 4,800 with a Call and a boss in the picture, all identical.
+- Different hidden (ordinary) enemies: 238,000 decisions, none different.
+- The walks above give the same times. 24,000 decisions beside remembered places the picture had just left and 2,775 during searches, with five loadouts: no button pressed.
+
+Open:
+- A boss who turns unseen beside another boss with a bar counts as dead until he shows again. The bridge would have to send the bar.
+- After the last boss dies he starts to search until `combat` goes off (0.22 s at most in the lead's data).
+- Only a live run can show how the search does against Hades.

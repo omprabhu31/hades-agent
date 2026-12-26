@@ -9,7 +9,7 @@ import numpy as np
 
 from agent.env import navigation
 from agent.env.actions import AIM_SECTORS, ATTACK, CALL, CAST, DASH, IDLE, SPECIAL, SECTOR_ANGLE, aim_sector
-from agent.env.last_seen import LastSeen, SEARCH_ID, SEARCH_NAME
+from agent.env.last_seen import LastSeen, SEARCH_ID, SEARCH_NAME, boss_bars
 from agent.env.camera_view import CueView, cue_in_view, EDGE_MARGIN as _VIEW_EDGE_MARGIN, on_screen as _in_view
 from agent.env.lightning import cue_box, in_box, landing_box
 from agent.env.shot_view import BOX
@@ -3419,6 +3419,7 @@ class HeuristicPolicy:
         elapsed = raw_obs.get("elapsed_frames")
         raw_obs = self._cue_view.apply(
             raw_obs, elapsed * self.frame_seconds if type(elapsed) is int and elapsed > 0 else 0.0)
+        bars = boss_bars(raw_obs)  # drawn all the time, also of a boss out of the picture
         # Nor the place of an enemy out of the picture: from here on it is where he last saw it.
         raw_obs = self._last_seen.apply(
             raw_obs, elapsed * self.frame_seconds if type(elapsed) is int and elapsed >= 0 else _DECISION_GAME_SECONDS,
@@ -3428,7 +3429,7 @@ class HeuristicPolicy:
         self._follow_search()
         self._observe_frame(raw_obs)
         if self.config.use_call:
-            self._observe_call(raw_obs, hud)
+            self._observe_call(raw_obs, hud, bars)
         if room == "B_Boss01" and self._protective_dash_ready:
             self._dash_wait = 0
         if self._magma_room != self._frame_room:
@@ -3779,15 +3780,17 @@ class HeuristicPolicy:
         self._observe_stuck(raw_obs, position)
         return np.array([movement, button, aim], dtype=np.int64)
 
-    def _observe_call(self, obs, hud):
-        """Follow the Call he pressed by the drawn gauge, which drains evenly while it runs."""
+    def _observe_call(self, obs, hud, bars):
+        """Follow the Call he pressed by the drawn gauge, which drains evenly while it runs.
+
+        `bars`: `boss_bars` of the bridge's rows. Those in `obs` are only what he knows of."""
         was_protected = self._call_protected
         self._call_protected = self._call_frozen = self._call_danger = self._call_now = False
         self._call_zones = []
         if self._call_room != self._frame_room or (obs.get("room") or {}).get("combat") is False:
             self._call, self._call_room = None, self._frame_room
             self._boss_bars, self._call_gained, self._call_gauge = {}, 0.0, None
-        self._observe_bosses(obs, hud)
+        self._observe_bosses(obs, hud, bars)
         if self._call is not None:
             self._follow_call(self._call, obs, hud)
         if was_protected and not self._call_protected:
@@ -3829,30 +3832,29 @@ class HeuristicPolicy:
         left = min(press.began + press.duration - now, press.duration * (1 - spent / press.cost))
         self._call_protected = press.trait in _SHIELD_CALLS and left > _CALL_SHIELD_MARGIN
 
-    def _observe_bosses(self, obs, hud):
+    def _observe_bosses(self, obs, hud, bars):
         """The bosses' bars and the pips gained in this fight, both as drawn."""
         if hud.get("callPips") is not None:
             gauge = hud["callPips"] + (hud.get("callPipPartial") or 0)
             if self._call_gauge is not None:
                 self._call_gained += max(0.0, gauge - self._call_gauge)
             self._call_gauge = gauge
-        rows = {row["id"]: row for row in obs.get("enemies") or ()
-                if row.get("boss") and row.get("id") is not None and row.get("hpFrac") is not None}
-        for ident, row in rows.items():
+        places = {row.get("id"): unit_position(row) for row in obs.get("enemies") or () if not row.get("lastSeen")}
+        for ident, row in bars.items():
             shown, bar = row["hpFrac"], self._boss_bars.get(ident)
             if bar is None:
-                bars = 2 if row.get("name") in _TWO_BARS else 1
-                bar = self._boss_bars[ident] = _BossBar(shown + bars - 1, shown + bars - 1, bars, shown, bars - 1)
+                count = 2 if row.get("name") in _TWO_BARS else 1
+                bar = self._boss_bars[ident] = _BossBar(shown + count - 1, shown + count - 1, count, shown, count - 1)
             elif bar.later and shown > bar.lowest + 0.5:
                 bar.later, bar.lowest = bar.later - 1, shown  # the next bar, however fast it fills
             bar.lowest = min(bar.lowest, shown)
             bar.left = shown + bar.later
-            if cue_in_view(self._cue_view.box, unit_position(row)):
-                bar.place = unit_position(row)
+            if cue_in_view(self._cue_view.box, places.get(ident)):
+                bar.place = places[ident]
         for ident, bar in self._boss_bars.items():
             # Gone from the middle of the picture beside another boss: dead.
             # A lone one is only unseen, or the fight would be over.
-            if rows and ident not in rows and bar.place is not None and self._fell(bar.place):
+            if bars and ident not in bars and bar.place is not None and self._fell(bar.place):
                 bar.left = 0.0
 
     def _boss_share_left(self) -> float:
@@ -3944,7 +3946,8 @@ class HeuristicPolicy:
     def _surge(self, obs, position, facing, goals):
         """Steer Poseidon's or Ares' surge into a foe. It hurts what it touches; he can not attack."""
         trait = self._call.trait
-        foes = [row for row in goals if self._hittable_enemy(row[3]) and not self._cue_view.off_screen(row[3].get("id"))]
+        foes = [row for row in goals if self._hittable_enemy(row[3]) and not row[3].get("lastSeen")
+                and not self._cue_view.off_screen(row[3].get("id"))]
         target = next((row for row in foes if row[3].get("boss")), foes[0] if foes else None)
         aim = aim_sector(facing if target is None else _bearing(target, facing))
         self.reflex_movement = True  # neither wrapper may turn him
