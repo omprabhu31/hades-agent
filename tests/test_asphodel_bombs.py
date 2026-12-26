@@ -7,7 +7,7 @@ import pytest
 from agent.env.actions import ATTACK, DASH, IDLE
 from agent.env.navigation import combat_direction
 from agent.macro import planner
-from agent.policy.heuristic import HeuristicPolicy
+from agent.policy.heuristic import HeuristicPolicy, _RangedZone
 
 
 def _lava_grid(*lava_boxes):
@@ -122,60 +122,6 @@ def test_death_bomb_skips_view_boundary_and_cancels_when_unit_reappears():
     assert not policy2._asphodel_blasts
 
 
-def test_asphodel_cluster_keeps_hero_clear_of_outer_blast_ring():
-    bomber = {"id": 1, "name": "BloodlessGrenadierElite", "x": 200.0, "y": 0.0,
-              "angle": 180.0, "firedAgo": 1.0}
-    obs = _asphodel_scene(bomber, hero_pos=(0.0, 0.0))
-    policy = HeuristicPolicy(infer_stalls=False)
-    for age in (1.0, 1.1, 1.2):
-        bomber["firedAgo"] = age
-        obs["elapsed_frames"] = 2
-        policy.act(obs)
-
-    # Cluster fires at close range; even at 350 units (> 320), the hero stays
-    # inside the 465 cluster envelope and must continue escaping left.
-    bomber["firedAgo"] = 0.04
-    obs["elapsed_frames"] = 2
-    action = policy.act(obs)
-    assert action[1] == DASH
-    obs["hero"]["x"] = -150.0  # 350 units from bomber at x=200
-
-    bomber["firedAgo"] = 0.50
-    obs["elapsed_frames"] = 9
-    move, button, _ = policy.act(obs)
-    assert move and button != ATTACK
-    dx, _ = combat_direction(move - 1)
-    assert dx < 0
-
-
-def test_asphodel_cluster_covers_recorded_max_ellipse_offset():
-    # live078b frame 52136 hit at offset (-254, 224) -> ell_0.58 = 462.2 (> 425).
-    bomber = {"id": 1, "name": "BloodlessGrenadierElite", "x": 254.0, "y": -224.0,
-              "angle": 225.9, "firedAgo": 1.0}
-    obs = _asphodel_scene(bomber, hero_pos=(160.0, -160.0), facing=0.0)
-    policy = HeuristicPolicy(infer_stalls=False)
-    for age in (1.0, 1.1, 1.2, 1.3):
-        bomber["firedAgo"] = age
-        obs["elapsed_frames"] = 2
-        policy.act(obs)
-
-    bomber["firedAgo"] = 0.04
-    obs["elapsed_frames"] = 2
-    policy.act(obs)
-    assert policy._cluster_launches
-
-    # Move hero to the live078b f=52136 hit offset (-254, +224 from shooter):
-    # ell_0.58 = 462.2 is outside 425, inside 465, so policy must escape away.
-    obs["hero"]["x"] = 0.0
-    obs["hero"]["y"] = 0.0
-    bomber["firedAgo"] = 0.50
-    obs["elapsed_frames"] = 9
-    move, button, _ = policy.act(obs)
-    assert move and button != ATTACK
-    dx, dy = combat_direction(move - 1)
-    assert dx <= 1e-9 or dy >= -1e-9
-
-
 def test_cluster_keeps_stationary_attack_in_dry_lava_pocket(monkeypatch):
     # Tiny dry pocket in lava with target 300 units away: no walk or dash improves
     # clearance over lava, so a stationary attack in range must be preserved.
@@ -192,7 +138,7 @@ def test_cluster_keeps_stationary_attack_in_dry_lava_pocket(monkeypatch):
     obs["doors"] = [{"id": 1, "x": 0.0, "y": 0.0}]
     base_cfg = HeuristicPolicy(infer_stalls=False).config
     policy = HeuristicPolicy(config=replace(base_cfg, attack_range=320.0), infer_stalls=False)
-    for age in (1.0, 1.1, 1.2, 1.3):
+    for age in (1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6):
         bomber["firedAgo"] = age
         obs["elapsed_frames"] = 2
         policy.act(obs)
@@ -210,34 +156,17 @@ def test_dash_rejects_worsening_another_occupied_blast_over_landing_span():
     # Two occupied blasts: A (gap about 0.07) and B (gap about 0.83). A dash
     # east raises the worst clearance to about 0.36, which the old gate took,
     # by going from B's edge to deep inside it.
-    bomber_a = {"id": 1, "name": "BloodlessGrenadierElite", "x": -33.0, "y": 0.0,
-                "angle": 0.0, "firedAgo": 1.0}
-    bomber_b = {"id": 2, "name": "BloodlessGrenadierElite", "x": 350.0, "y": 96.0,
-                "angle": 180.0, "firedAgo": 1.0}
-    obs = _asphodel_scene(bomber_a, bomber_b, hero_pos=(200.0, 0.0))
+    foe = {"id": 1, "name": "Swarmer", "x": 900.0, "y": 0.0, "angle": 180.0}
+    obs = _asphodel_scene(foe, hero_pos=(0.0, 0.0))
     policy = HeuristicPolicy(infer_stalls=False)
-    for age in (1.0, 1.1, 1.2, 1.3):
-        bomber_a["firedAgo"] = age
-        bomber_b["firedAgo"] = age
-        obs["elapsed_frames"] = 2
-        policy.act(obs)
-
-    bomber_a["firedAgo"] = 0.04
-    bomber_b["firedAgo"] = 0.04
-    obs["elapsed_frames"] = 2
     policy.act(obs)
-    assert len(policy._cluster_launches) == 2
-
-    obs["hero"]["x"] = 0.0
-    obs["hero"]["y"] = 0.0
-    bomber_a["firedAgo"] = 0.25
-    bomber_b["firedAgo"] = 0.25
-    obs["elapsed_frames"] = 4
-    policy._previous_button = IDLE
-    policy._dash_wait = 0
+    policy._asphodel_blasts = [(_RangedZone(centre, 465.0, y_scale=0.58), policy._game_now + 0.7)
+                               for centre in ((-33.0, 0.0), (350.0, 96.0))]
     policy._failed_moves = set(range(2, 9))  # leave east as the only heading
     obs["hero"]["hp"] -= 10  # a hit asks for an escape dash
+    obs["elapsed_frames"] = 2
     move, button, _ = policy.act(obs)
+    assert policy._protective_dash_ready or button == DASH
     assert (move, button) != (1, DASH)
 
 

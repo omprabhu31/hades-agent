@@ -1,0 +1,173 @@
+"""A Grenadier's three bombs (handoff 247)."""
+import math
+
+import pytest
+
+from agent.env.actions import ATTACK, DASH
+from agent.env.navigation import combat_direction
+from agent.policy import bomb_bursts
+from agent.policy.heuristic import _HERO_SPEED, HeuristicPolicy
+
+CHARGE = "Enemy_BloodlessGrenadierAttack_Charge"
+STEP = 0.1
+
+
+def _obs(*bombers, hero=(0.0, 0.0), room="B_Combat22", frames=2):
+    return {"room": {"name": room, "depth": 9, "combat": True},
+            "hero": {"x": hero[0], "y": hero[1], "angle": 0.0, "hp": 80, "maxHp": 150},
+            "enemies": list(bombers), "elapsed_frames": frames}
+
+
+def _bomber(x, y, angle=180.0, name="BloodlessGrenadierElite", ident=1, **more):
+    return {"id": ident, "name": name, "x": x, "y": y, "angle": angle, "hpFrac": 1.0, "armorFrac": 1.0, **more}
+
+
+def _watch(policy, bomber, hero=(0.0, 0.0), room="B_Combat22", since=1.5):
+    """It stands in view without a charge, its last shot long over."""
+    for tick in range(7):
+        bomber["firedAgo"] = since + tick * STEP
+        policy.act(_obs(bomber, hero=hero, room=room))
+
+
+def _hits(where, bomber, angle):
+    """Bombs of the burst that catch him. `where` gives his place at a time after the shot, or None in a dash."""
+    count = 0
+    for after, turn in ((0.745, 0), (0.82, -120), (0.895, 120)):
+        way = math.radians(angle + turn)
+        x, y = bomber[0] + 190 * math.cos(way), bomber[1] - 190 * math.sin(way)
+        if (place := where(after)) is not None:
+            count += math.hypot((place[0] - x) / 280, (place[1] - y) / 162.4) < 1
+    return count
+
+
+def _play(policy, bomber, hero, room="B_Combat22", first=0.04, off=0.0):
+    """Closed loop on open floor after the shot. Returns bombs that hit and the buttons."""
+    spot, angle = (bomber["x"], bomber["y"]), bomber["angle"]
+    now, track, dash, buttons = first, [(0.0, *hero)], None, []
+    x, y = hero
+    while now < 1.0:
+        bomber["firedAgo"] = round(now, 2)
+        bomber["angle"] = (angle + 60) % 360  # it has turned to leap away
+        if now > 0.4:
+            bomber["x"] = spot[0] + 700 * (now - 0.4)
+        move, button, _ = policy.act(_obs(bomber, hero=(x, y), room=room))
+        buttons.append(button)
+        speed = 0.0
+        if button == DASH and move:
+            dash, speed = now, policy.config.dash_distance / STEP
+        elif move and button != ATTACK:
+            speed = _HERO_SPEED
+        dx, dy = combat_direction(move - 1) if move else (0.0, 0.0)
+        x, y, now = x + dx * speed * STEP, y + dy * speed * STEP, now + STEP
+        track.append((now + 0.05, x, y))
+
+    def where(after):
+        if dash is not None and dash + 0.052 <= after <= dash + 0.292:
+            return None
+        (t0, x0, y0), (t1, x1, y1) = next((a, b) for a, b in zip(track, track[1:]) if b[0] >= after)
+        part = (after - t0) / (t1 - t0)
+        return x0 + part * (x1 - x0), y0 + part * (y1 - y0)
+    return _hits(where, spot, angle + off), buttons
+
+
+@pytest.mark.parametrize(("facing", "hero", "bomb"), [
+    # Recorded hits (live107, live111): the Grenadier's facing before the shot, his place from it, which bomb.
+    (137, (76, 258), 2), (148, (-320, -117), 0), (330, (176, 147), 0), (76, (254, -127), 0), (68, (56, -310), 0),
+    (217, (-353, 186), 0), (204, (365, 218), 2), (251, (-100, 291), 0), (26, (106, 204), 1),
+])
+def test_blasts_cover_recorded_hits(facing, hero, bomb):
+    centre, _ = bomb_bursts.Burst((0, 0), math.radians(facing), 10.0).blasts(10.0)[bomb]
+    assert bomb_bursts.caught(hero, centre)
+
+
+def test_a_blast_is_dropped_once_it_is_over():
+    burst = bomb_bursts.Burst((0, 0), 0.0, 10.0)
+    assert [len(burst.blasts(10 + t)) for t in (0.7, 0.81, 0.88, 0.95)] == [3, 2, 1, 0]
+
+
+@pytest.mark.parametrize("room", ["A_MiniBoss01", "B_Combat22"])
+@pytest.mark.parametrize("name", ["BloodlessGrenadierElite", "BloodlessGrenadier"])
+@pytest.mark.parametrize("hero", [(0, 0), (-90, 40), (100, 90), (-200, -60)])
+@pytest.mark.parametrize("off", [-10, 0, 10])
+def test_no_bomb_of_a_burst_hits_him(room, name, hero, off):
+    bomber = _bomber(100.0, 0.0, name=name)
+    policy = HeuristicPolicy(infer_stalls=False)
+    _watch(policy, bomber, hero, room)
+    hits, _ = _play(policy, bomber, hero, room, off=off)
+    assert hits == 0
+
+
+def test_standing_still_would_be_hit():
+    assert _hits(lambda _: (0, 0), (100.0, 0.0), 180.0) >= 1
+
+
+def test_the_facing_before_the_shot_counts():
+    bomber = _bomber(100.0, 0.0, angle=90.0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    _watch(policy, bomber)
+    bomber.update(firedAgo=0.05, angle=170.0)
+    policy.act(_obs(bomber))
+    (burst,) = policy._cluster_launches.values()
+    assert burst.axis == pytest.approx(math.radians(90))
+    assert burst.launch == pytest.approx(policy._game_now - 0.05)
+
+
+def test_a_drawn_charge_means_a_lob():
+    bomber = _bomber(200.0, 0.0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    _watch(policy, bomber)
+    for ago in (0.1, 0.2, 0.3, 0.4):
+        bomber["windup"] = {"name": CHARGE, "ago": ago}
+        policy.act(_obs(bomber))
+    del bomber["windup"]
+    bomber["firedAgo"] = 0.03
+    policy.act(_obs(bomber))
+    assert not policy._cluster_launches and policy._lob_zones
+
+
+def test_a_leap_is_no_burst():
+    # The leap resets the same clock. The Grenadier has hardly moved at the first look, but has at the next.
+    bomber = _bomber(100.0, 0.0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    _watch(policy, bomber)
+    bomber.update(firedAgo=0.02, x=106.0)
+    policy.act(_obs(bomber))
+    assert policy._cluster_launches
+    bomber.update(firedAgo=0.12, x=190.0)
+    policy.act(_obs(bomber))
+    assert not policy._cluster_launches
+    # Its end resets the clock again.
+    for ago in (0.22, 0.32, 0.42):
+        bomber["firedAgo"] = ago
+        policy.act(_obs(bomber))
+    bomber["firedAgo"] = 0.02
+    policy.act(_obs(bomber))
+    assert not policy._cluster_launches
+
+
+def test_the_bombs_outlive_the_grenadier():
+    bomber = _bomber(100.0, 0.0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    _watch(policy, bomber)
+    bomber["firedAgo"] = 0.04
+    policy.act(_obs(bomber))
+    policy.act(_obs(_bomber(900.0, 0.0, name="Swarmer", ident=2)))
+    assert policy._cluster_launches
+    for _ in range(9):
+        policy.act(_obs(_bomber(900.0, 0.0, name="Swarmer", ident=2)))
+    assert not policy._cluster_launches
+
+
+def test_he_dashes_as_the_bombs_go_off_if_no_walk_gets_him_out():
+    bomber = _bomber(100.0, 0.0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    _watch(policy, bomber)
+    ages, now = [], 0.04
+    while now < 0.75:
+        bomber["firedAgo"] = round(now, 2)
+        move, button, _ = policy.act(_obs(bomber))  # held in place
+        if button == DASH:
+            ages.append(now)
+        now += STEP
+    assert len(ages) == 1
+    assert ages[0] + 0.052 <= 0.745 and ages[0] + 0.292 >= 0.895
