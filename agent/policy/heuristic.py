@@ -1534,6 +1534,11 @@ _BULL_DASH = (-0.05, 0.15)  # of the time left: the dash protects him from 0.05 
 _SPEAR_RANGE = 1200
 _SPEAR_WIDTH = 100
 _SPEAR_SPEED = 4000
+# While Theseus aims, the game draws a marker on the hero. It ended with the
+# launch, 1.34 to 1.80 s after it appeared, in 31 of 31 throws (handoff 228).
+# None of 11 spears hit when he moved over 60 units across its line in flight,
+# 13 of 27 when he did not.
+_SPEAR_AIM = 1.30
 
 
 @dataclass
@@ -2254,6 +2259,9 @@ class HeuristicPolicy:
         self._hydra_shielded = False  # side heads live, so the main head takes no damage
         self._hydra_roars: list = []  # _HydraRoar rows
         self._stadium_spear: _StadiumSpear | None = None
+        self._spear_aimed: float | None = None  # since when Theseus aims at him
+        self._spear_flies = -math.inf  # until when his spear can still come
+        self._theseus_place: tuple[float, float] | None = None  # last seen there
         self._stadium_bull: tuple[int, str, float] | None = None
         self._bull_pair: _BullPair | None = None
         self._bull_leaps: int | None = None  # leaps since his last pair; None before the first
@@ -2550,6 +2558,8 @@ class HeuristicPolicy:
             self._hydra_roars.clear()
             self._stadium_spear = self._stadium_bull = None
             self._bull_pair = self._bull_leaps = self._bull_pose = None
+            self._spear_aimed = self._theseus_place = None
+            self._spear_flies = -math.inf
             self._wave_commitment = None
             self._lob_pose_elapsed.clear()
             self._hero_trail.clear()
@@ -5906,12 +5916,9 @@ class HeuristicPolicy:
                 state.outbound_at = None
                 state.tip_seen = -math.inf
             state.cue, state.seen = cue, now
-            if age < 1.05:
-                return None, False
-            axis = math.atan2(origin[1] - position[1], position[0] - origin[0])
-            # The earliest launch is 1.35 s, but Theseus can keep tracking
-            # through 1.8 s. Keep strafing and reserve the dash for the release.
-            return _stadium_lane(origin, axis, _SPEAR_RANGE, _SPEAR_WIDTH), False
+            # He turns with the hero, so no place is out of the lane yet: see
+            # `_theseus_lines` for the walk across it.
+            return None, False
 
         if state.cue == _SPEAR_CHARGE and now - state.seen <= 0.32 and fired is not None and fired <= 0.30:
             state.flight = _stadium_lane(origin, angle, _SPEAR_RANGE, _SPEAR_WIDTH)
@@ -8643,13 +8650,42 @@ class HeuristicPolicy:
                     (bow.origin[0] - position[0]) / distance, (bow.origin[1] - position[1]) / distance))
         return lines
 
+    def _theseus_lines(self, obs, position, root) -> list:
+        """The line of Theseus' spear while it can be let go or flies: a unit
+        vector from the hero to where he last saw Theseus, or None if he can't tell."""
+        if self._frame_room[0] != _STADIUM:
+            return []
+        now, aims = self._game_now, (obs.get("hero") or {}).get("targeted") is True
+        for enemy in obs.get("enemies") or ():
+            if (isinstance(enemy, dict) and enemy.get("name") == "Theseus" and unit_position(enemy) is not None
+                    and not self._cue_view.lost_sight(enemy.get("id"))):
+                self._theseus_place = unit_position(enemy)
+                pose = enemy.get("windup") or {}
+                if pose.get("name") == _SPEAR_CHARGE:
+                    aims = True
+                    self._spear_aimed = min(now - (pose.get("ago") or 0.0), self._spear_aimed or now)
+        place = self._theseus_place
+        distance = _SPEAR_RANGE if place is None else math.dist(place, position)
+        if aims:
+            self._spear_aimed = now if self._spear_aimed is None else self._spear_aimed
+            if now + 0.05 + max(self._decision_seconds, root) <= self._spear_aimed + _SPEAR_AIM:
+                return []
+        elif self._spear_aimed is not None:
+            self._spear_aimed = None  # let go since the last look
+            self._spear_flies = now + min(distance, _SPEAR_RANGE) / _SPEAR_SPEED
+        if not aims and now >= self._spear_flies:
+            return []
+        return [None if place is None or distance < 1 else (
+            (place[0] - position[0]) / distance, (place[1] - position[1]) / distance)]
+
     def _cross_bow_lines(self, obs, position, movement, button, check_walk):
         """Walk across a bow Shade's line while its arrow is let go and flies (handoff 220).
 
         Emergencies, dashes and other dodges stay as they are."""
         roots = button in (ATTACK, SPECIAL, CAST)
         self._arrow_lines = self._bow_lines(obs, position, _BOW_ROOT if roots else 0.0)
-        lines = (self._arrow_lines + self._spear_lines(obs, position, _BOW_ROOT if roots else 0.0))
+        lines = (self._arrow_lines + self._spear_lines(obs, position, _BOW_ROOT if roots else 0.0)
+                 + self._theseus_lines(obs, position, _BOW_ROOT if roots else 0.0))
         if not lines:
             self._bow_move, self._bow_steps = 0, (0, None)
             if not self._bows:

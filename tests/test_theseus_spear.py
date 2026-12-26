@@ -1,0 +1,91 @@
+"""Walking across the line of Theseus' spear (handoff 228)."""
+import pytest
+
+from agent.env.actions import ATTACK, DASH, IDLE
+from agent.env.navigation import combat_direction
+from agent.policy import HeuristicPolicy
+
+CHARGE = "TheseusSpearThrow_Charge"
+
+
+def theseus(x=800.0, y=0.0, ago=None, fired=None):
+    row = {"id": 6, "name": "Theseus", "boss": True, "x": x, "y": y, "angle": 180.0, "hpFrac": 1.0, "los": True}
+    if ago is not None:
+        row["windup"] = {"name": CHARGE, "ago": ago}
+    return row | ({} if fired is None else {"firedAgo": fired})
+
+
+def bull(x=150.0, y=0.0):
+    return {"id": 7, "name": "Minotaur", "boss": True, "x": x, "y": y, "angle": 180.0, "hpFrac": 0.8, "los": True}
+
+
+def act(policy, *enemies, aimed=False, view=0, room="C_Boss01", at=(0.0, 0.0)):
+    hero = {"x": at[0], "y": at[1], "angle": 0, "hp": 100} | ({"targeted": True} if aimed else {})
+    return tuple(map(int, policy.act({
+        "room": {"name": room, "depth": 36, "combat": True}, "hud": {}, "enemies": list(enemies), "hero": hero,
+        "elapsed_frames": 2, "view": {"x": view, "y": 0, "halfWidth": 1066, "halfHeight": 600}})))
+
+
+def side(action):
+    """His speed across the line to Theseus, who stands to his right."""
+    return combat_direction(action[0] - 1)[1] if action[0] and action[1] == IDLE else 0.0
+
+
+def test_he_walks_one_way_across_the_line_from_before_the_first_launch_on():
+    policy, sides = HeuristicPolicy(infer_stalls=False), []
+    for tick in range(17):
+        action = act(policy, theseus(ago=tick / 10), bull(), aimed=True)
+        sides.append(side(action))
+        assert action[1] != DASH
+    late = sides[13:]
+    assert all(abs(s) >= 0.8 for s in late) and len({s > 0 for s in late}) == 1
+    after = side(act(policy, theseus(fired=0.03), bull()))
+    assert after * late[-1] > 0  # and on while it flies
+
+
+def test_he_fights_on_while_it_can_not_come_yet():
+    policy = HeuristicPolicy(infer_stalls=False)
+    buttons = [act(policy, theseus(ago=tick / 10), bull(), aimed=True)[1] for tick in range(13)]
+    assert ATTACK in buttons[:9]
+    assert ATTACK not in buttons[11:]  # a swing would still hold him
+
+
+def test_the_marker_is_enough_when_theseus_is_out_of_the_picture():
+    policy = HeuristicPolicy(infer_stalls=False)
+    act(policy, theseus(), bull())
+    for tick in range(15):
+        action = act(policy, bull(), aimed=True)
+    assert abs(side(action)) >= 0.8
+
+
+def test_he_keeps_moving_even_if_he_never_saw_theseus():
+    policy = HeuristicPolicy(infer_stalls=False)
+    moves = [act(policy, bull(), aimed=True)[0] for _ in range(16)][13:]
+    assert all(moves) and len(set(moves)) == 1
+
+
+def test_whether_theseus_out_of_the_picture_has_a_row_changes_nothing():
+    def run(there):
+        policy = HeuristicPolicy(infer_stalls=False)
+        act(policy, theseus(x=800.0), bull())
+        # Out of the picture he walks to the other side, throws and has his row.
+        return [act(policy, *([theseus(x=-1700.0, y=900.0, ago=tick / 10)] if there else []), bull(), aimed=tick < 16)
+                for tick in range(18)]
+    assert run(True) == run(False)
+
+
+def test_it_is_over_once_the_spear_has_passed():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(16):
+        act(policy, theseus(ago=tick / 10), aimed=True)
+    act(policy, theseus())
+    for _ in range(3):
+        act(policy, theseus())
+    assert policy._theseus_lines({"hero": {}, "enemies": []}, (0.0, 0.0), 0.0) == []
+
+
+@pytest.mark.parametrize("room", ["C_MiniBoss01", "C_Combat01"])
+def test_only_in_his_room(room):
+    policy = HeuristicPolicy(infer_stalls=False)
+    act(policy, bull(), room=room)
+    assert policy._theseus_lines({"hero": {"targeted": True}, "enemies": []}, (0.0, 0.0), 2.0) == []
