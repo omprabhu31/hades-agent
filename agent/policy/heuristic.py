@@ -26,10 +26,10 @@ from agent.policy import petrify_shots
 from agent.policy.elysium_splitter import SplitterThreat
 from agent.policy.pellet_timing import WALKS, expected_hits, walk_path
 
-# TraitData.lua AddShout gives the stock costs and durations. Reach uses the
-# targeting range in ShoutScripts.lua or a conservative engagement distance
-# from PlayerWeapons/PlayerProjectiles.sjson for the two surges and Athena.
-# Values are full pips, (single, greater) seconds, and (single, greater) reach.
+# The Calls (handoff 230), from TraitData.lua AddShout, ShoutScripts.lua and
+# PlayerWeapons/PlayerProjectiles.sjson: pips of a full gauge, then for (one pip,
+# a full gauge) the seconds it runs and how near a foe must be for it to be worth
+# a press. Rarer boons last longer, so the seconds are the least it can be.
 _CALLS = {
     "AphroditeShoutTrait": (4, (0.25, 0.25), (1500, 1500)),
     "AresShoutTrait": (4, (1.2, 6.0), (300, 300)),
@@ -40,20 +40,29 @@ _CALLS = {
     "PoseidonShoutTrait": (4, (1.2, 7.2), (400, 400)),
     "ZeusShoutTrait": (4, (1.5, 9.0), (400, 400)),
 }
-_SURGE_SPEED = {"PoseidonShoutTrait": 1200, "AresShoutTrait": 1.5 * 600}
+_SURGE_SPEED = {"PoseidonShoutTrait": 1200, "AresShoutTrait": 1.5 * 600}  # he can not attack during these
 _SHIELD_CALLS = {*_SURGE_SPEED, "AthenaShoutTrait"}
-_CALL_SHIELD_MARGIN = 0.4
+_SEEKING_CALLS = {"AphroditeShoutTrait", "ArtemisShoutTrait", "DemeterShoutTrait"}  # walls do not stop these
+_CALL_CAPPED = "RegeneratingCappedSuperTrait"  # Smouldering Air: the gauge refills, but never past one pip
+_CALL_NEAR = 600  # "near" for a crowd
+_CALL_SHIELD_MARGIN = 0.4  # he dodges again this long before the shield ends
 _CALL_LAST_FOE_HP = 0.15
+_CALL_LOW_HP = 0.25
+_ARES_CONTACT = 95  # his blades reach 150 round him
+# Without a drain by then the press did not take. A full gauge first plays
+# 1.15 s of presentation, with the HUD hidden.
+_CALL_RETRY, _GREATER_CALL_RETRY = 0.6, 2.0
 
 
 @dataclass
 class _CallPress:
     trait: str
     at: float
-    gauge: float
+    gauge: float  # in pips, as drawn
     cost: int
     duration: float
-    low: float = math.inf
+    low: float = math.inf  # the least the gauge has shown since
+    began: float = 0.0  # when it was first seen to drain
     changed_at: float = 0.0
 
 
@@ -2267,17 +2276,13 @@ class HeuristicPolicy:
     def retry_room(self) -> None:
         room = self._magma_room
         magma = {point: expiry - self._game_now for point, expiry in self._magma_pools.items()}
-        call, call_room, now = self._call, self._call_room, self._game_now
         self._reset(self._combat_approach.fresh_attempt())
         self._magma_room, self._magma_pools = room, magma
-        if call is not None:
-            self._call = replace(call, at=call.at - now, changed_at=call.changed_at - now)
-            self._call_room = call_room
 
     def _reset(self, approach: CombatApproach) -> None:
         self._combat_approach = approach
         self._call = self._call_room = None
-        self._call_protected = self._call_danger = False
+        self._call_protected = self._call_frozen = self._call_danger = False
         self.bank_pulse_guard = self._full_bank_guard
         self._takeoff_narrowed = False
         self._spawner_pursuit = None
@@ -3441,7 +3446,9 @@ class HeuristicPolicy:
             self._walk_cue = None
         checked_move = movement
         check_walk = self._ranged_walk_check
-        if self._beam_left > 0 and not self._leaving_lava and not self._call_protected:
+        if self._call_protected:
+            self._beam_left = max(0, self._beam_left - 1)
+        elif self._beam_left > 0 and not self._leaving_lava:
             orbit_state = self._orbit_move, self._strafe_side, self.reflex_movement
             movement = self._circle_beam_source(movement, button, raw_obs, position)
             if movement != checked_move and (check_walk is not None and not check_walk(movement)
@@ -3521,7 +3528,13 @@ class HeuristicPolicy:
             movement = self._circle_step(raw_obs, position, movement, button, check_walk)
         # Before the guards below, so that each of them has the last word.
         off_spears = False
-        if room.startswith("C_") and position is not None and not self._call_protected:
+        if self._call_protected and room.startswith("C_") and position is not None:
+            # Nothing here can hurt him now, but their clocks must be right
+            # for the first decision after the shield.
+            self._arrow_lines = self._bow_lines(raw_obs, position, 0.0)
+            self._theseus_lines(raw_obs, position, 0.0)
+            self._observe_splitters(raw_obs, position)
+        elif room.startswith("C_") and position is not None:
             planned = movement, button
             movement, button = self._cross_bow_lines(raw_obs, position, movement, button, check_walk)
             if (self._bull_near and button in (ATTACK, SPECIAL, CAST)
@@ -3544,6 +3557,8 @@ class HeuristicPolicy:
         walk = button
         movement, button, aim = self._cast_on_approach(movement, button, aim)
         opening_cast = walk == IDLE and button == CAST
+        # A walk to the enemy is steered like a reflex too, but it is no dodge.
+        dodging = self.reflex_movement and not self._following_approach
         # Keep the check for Unstick's cached escape when the base policy holds.
         self._ranged_walk_check = check_walk if not movement and not self.reflex_movement else None
         # Unstick and the live navigator must retain the checked action.
@@ -3583,6 +3598,7 @@ class HeuristicPolicy:
         # Insert a release between the other presses.
         # A special left held by the petrify escape must also come up first.
         continuing_sword = False
+        before = self._swing_at, self._weave_at, self._special_wait
         if self.config.sword_combo:
             button, continuing_sword = self._sword_combo_button(movement, button, aim)
         if (button == self._previous_button and not continuing_sword
@@ -3622,12 +3638,28 @@ class HeuristicPolicy:
         else:
             self._special_hold = 0
         self._special_wait = max(0, self._special_wait - 1)
-        if (self.config.use_call and button == IDLE and not self.approach_pulse and not self._leaving_lava
-                and not self._emergency_move and not self._sword_chain and not self._weave_lock_left
-                and self._previous_button not in (CALL, SPECIAL)):
-            call_aim = self._call_aim(raw_obs, hud, position, movement)
+        # Last, so that every dodge, dash, held special and running combo goes
+        # first. Only a swing or a special that would start now gives way: the
+        # two in turn leave no decision free beside a boss. Flurry Slash is
+        # held without an end, so it gives way at any moment.
+        begun = self._sword_chain
+        starts = button == ATTACK and (begun[0][3] or begun[1:] == (1, self._game_now) if begun is not None
+                                       else self._previous_button != ATTACK) or button == SPECIAL
+        if (self.config.use_call and (starts or button == IDLE and self._sword_chain is None
+                                      and not self._attack_cooldown)
+                and not self._leaving_lava and not self._emergency_move and not self._weave_lock_left
+                and self._previous_button not in (CALL, SPECIAL, CAST)):
+            call_aim = self._call_aim(raw_obs, hud, position, movement, dodging)
             if call_aim is not None:
                 button, aim = CALL, call_aim
+                self._sword_chain, self._weaving, self._special_hold = None, False, 0
+                self._swing_at, self._weave_at, self._special_wait = before
+                if self.approach_pulse:
+                    # Only a step without a button is sent as a timed pulse:
+                    # held for a whole decision it could leave the bank.
+                    movement = self._previous_move = 0
+                    self.approach_pulse = False
+                    self._combat_approach.note_applied_movement(0)
         self._previous_button = button
         if button == CAST:
             self._cast_at = self._game_now
@@ -3651,76 +3683,105 @@ class HeuristicPolicy:
         return np.array([movement, button, aim], dtype=np.int64)
 
     def _observe_call(self, obs, hud):
-        """Confirm a press from the gauge, including partial-pip drain."""
-        self._call_protected = self._call_danger = False
+        """Follow the Call he pressed by the drawn gauge, which drains evenly while it runs."""
+        was_protected = self._call_protected
+        self._call_protected = self._call_frozen = self._call_danger = False
         if self._call_room != self._frame_room or (obs.get("room") or {}).get("combat") is False:
             self._call, self._call_room = None, self._frame_room
-        press, pips = self._call, hud.get("callPips")
-        if press is None or pips is None:
-            return  # A Greater Call temporarily hides the HUD.
+        if self._call is not None:
+            self._follow_call(self._call, obs, hud)
+        if was_protected and not self._call_protected:
+            # What the skipped dodges remember is from before the shield: a
+            # cue already "dodged" or a line already crossed may be a new one.
+            self._dodge_cue = self._whirl_cue = self._walk_cue = self._sidestep = None
+            self._bolt_origins.clear()
+            self._bow_move, self._bow_steps = 0, (0, None)
+            self._archer_commit.clear()
+            self._brim_side.clear()
+            self._petrify_hold = -math.inf, 0
+
+    def _follow_call(self, press, obs, hud):
+        now, pips = self._game_now, hud.get("callPips")
+        if pips is None:
+            # The full Call hides the HUD and holds him, unhurt, until it starts.
+            self._call_protected = self._call_frozen = (
+                press.cost > 1 and press.low == math.inf and obs.get("hud") is False
+                and now - press.at < _GREATER_CALL_RETRY)
+            return
         gauge = pips + (hud.get("callPipPartial") or 0)
-        age = self._game_now - press.at
         spent = press.gauge - gauge
         if spent > 0.01 and gauge < press.low:
-            press.low, press.changed_at = gauge, self._game_now
+            if press.low == math.inf:
+                press.began = now
+            press.low, press.changed_at = gauge, now
         if press.low == math.inf:
-            # Give the Greater Call presentation time before retrying.
-            if age >= (2.0 if press.cost > 1 else 0.6):
-                self._call = None
+            if now - press.at >= (_GREATER_CALL_RETRY if press.cost > 1 else _CALL_RETRY):
+                self._call = None  # it did not take
             return
-        # Leave time for the last drain tick to end, and accept a refill or
-        # a sustained flat gauge if the effect was cut short.
-        settled = self._game_now - press.changed_at >= 0.35
-        if gauge > press.low + 0.01 or (settled and ("callPipPartial" in hud or age >= press.duration)):
+        # It fills again only once the Call is over; standing still tells the
+        # same. The slowest drain, Demeter's, takes 0.2 s for a point.
+        if gauge > press.low + 0.01 or now - press.changed_at >= 0.35:
             self._call = None
             return
-        remaining = press.duration * (1 - spent / press.cost)
-        self._call_protected = (press.trait in _SHIELD_CALLS and "callPipPartial" in hud
-                                and min(press.duration - age, remaining) > _CALL_SHIELD_MARGIN)
+        left = min(press.began + press.duration - now, press.duration * (1 - spent / press.cost))
+        self._call_protected = press.trait in _SHIELD_CALLS and left > _CALL_SHIELD_MARGIN
 
-    def _call_aim(self, obs, hud, position, movement):
-        room = obs.get("room") or {}
-        pips = hud.get("callPips")
-        if (self._call is not None or not pips or pips < 1 or position is None
-                or room.get("combat") is not True or obs.get("screens") or obs.get("loading")
-                or obs.get("screen") not in (None, "InGameUI")):
+    def _call_aim(self, obs, hud, position, movement, dodging):
+        """The aim of a Call worth pressing now, or None (handoff 230)."""
+        room, pips = obs.get("room") or {}, hud.get("callPips") or 0
+        if (self._call is not None or pips < 1 or position is None or room.get("combat") is not True
+                or obs.get("screens") or obs.get("loading") or obs.get("screen") not in (None, "InGameUI")):
             return None
-        trait = next((row.get("name") for row in hud.get("traits") or () if row.get("name") in _CALLS), None)
-        if trait is None:
+        names = {row.get("name") for row in hud.get("traits") or ()}
+        trait = next((name for name in _CALLS if name in names), None)
+        if trait is None or dodging and movement:
             return None
         full_pips, durations, reaches = _CALLS[trait]
         full = pips >= full_pips
-        hero, name = obs["hero"], room.get("name") or ""
-        foes = [row for row in nearest_units(hero, obs.get("enemies") or ())
-                if cue_in_view(self._cue_view.box, unit_position(row[3]))]
-        reach = reaches[full] if full and ("_Boss" in name or "_MiniBoss" in name) else min(600, reaches[full])
-        near = [row for row in foes if self._hittable_enemy(row[3]) and row[0] <= reach
-                and (trait != "DemeterShoutTrait" or math.hypot(row[1], 2 * row[2]) <= reaches[full])
-                and (trait in ("AphroditeShoutTrait", "ArtemisShoutTrait", "DemeterShoutTrait")
-                     or row[3].get("los") is not False)]
-        hp, maximum = hud.get("hp"), hud.get("maxHp")
-        if self.reflex_movement and movement:
-            return None
-        emergency = (trait in _SHIELD_CALLS and self._call_danger and hp is not None
-                     and maximum and hp < maximum * 0.25)
-        if not emergency:
-            if self.reflex_movement:
+        name, hp, most = room.get("name") or "", hud.get("hp"), hud.get("maxHp")
+        boss_room = "_Boss" in name or "_MiniBoss" in name
+        reach = reaches[full] if boss_room else min(_CALL_NEAR, reaches[full])
+        foes = [row for row in nearest_units(obs["hero"], obs.get("enemies") or ())
+                if self._hittable_enemy(row[3]) and cue_in_view(self._cue_view.box, unit_position(row[3]))]
+        # Demeter's winter is an ellipse half as high as it is wide.
+        near = [row for row in foes
+                if (math.hypot(row[1], 2 * row[2]) if trait == "DemeterShoutTrait" else row[0]) <= reach
+                and (trait in _SEEKING_CALLS or row[3].get("los") is not False)]
+        if not (trait in _SHIELD_CALLS and self._call_danger and hp is not None and most and hp < most * _CALL_LOW_HP):
+            if dodging or not near:
                 return None
-            if "_Boss" in name or "_MiniBoss" in name:
-                if not full or not near:
+            if boss_room:
+                if not full and _CALL_CAPPED not in names:
                     return None
-            elif not (len(near) >= 2 or any(row[3].get("elite") and (
-                    len(foes) > 1 or (row[3].get("hpFrac") or 0) > _CALL_LAST_FOE_HP
-                    or row[3].get("armorFrac") or row[3].get("shields")) for row in near)):
+            elif len(near) < 2 and not (near[0][3].get("elite") and (
+                    len(foes) > 1 or (near[0][3].get("hpFrac") or 0) > _CALL_LAST_FOE_HP
+                    or near[0][3].get("armorFrac") or near[0][3].get("shields"))):
                 return None
         target = next((row for row in near if row[3].get("boss")), near[0] if near else None)
-        facing = math.radians(hero.get("angle") or 0)
-        aim = aim_sector(_bearing(target, facing) if target is not None else facing)
+        facing = math.radians(obs["hero"].get("angle") or 0)
+        aim = aim_sector(facing if target is None else _bearing(target, facing))
         if trait in _SURGE_SPEED and not self._surge_step_clear(obs, position, movement or aim + 1, trait):
             return None
         self._call = _CallPress(trait, self._game_now, pips + (hud.get("callPipPartial") or 0),
                                 full_pips if full else 1, durations[full])
         return aim
+
+    def _surge(self, obs, position, facing, goals):
+        """Steer Poseidon's or Ares' surge into a foe. It hurts what it touches; he can not attack."""
+        trait = self._call.trait
+        foes = [row for row in goals if self._hittable_enemy(row[3])]
+        target = next((row for row in foes if row[3].get("boss")), foes[0] if foes else None)
+        aim = aim_sector(facing if target is None else _bearing(target, facing))
+        self.reflex_movement = True  # neither wrapper may turn him
+        # Ares' blades turn round him where he stands. Poseidon's wave carries
+        # him on whatever he does, so it always needs a clear heading.
+        if trait == "AresShoutTrait" and (target is None or target[0] <= _ARES_CONTACT):
+            return 0, IDLE, aim
+        for turn in (0, 1, -1, 2, -2, 3, -3, 4):
+            move = (aim + turn) % AIM_SECTORS + 1
+            if self._surge_step_clear(obs, position, move, trait):
+                return move, IDLE, aim
+        return 0, IDLE, aim
 
     def _surge_step_clear(self, obs, position, move, trait):
         # The RAM speeds are higher than the normal navigation lookahead.
@@ -3779,6 +3840,8 @@ class HeuristicPolicy:
         return np.array([0, button, aim_sector(math.radians(hero.get("angle") or 0.0))], dtype=np.int64)
 
     def _attack_blocked_by_hazard(self, position):
+        if self._call_protected:
+            return False
         return self._under_lightning or (
             position is not None and any(zone.clearance(position, position) <= _LOB_BLAST_RADIUS / zone.margin
                                          for _, zone, _ in self._lob_zones)
@@ -5311,10 +5374,7 @@ class HeuristicPolicy:
                         if k not in live_bolts and not self._cue_view.lost_sight(k[0])]:
                 del self._bolt_origins[key]
 
-    def _windup_reflex_rows(self, targets, dangers, landing, boss_room, live_bolts, facing, position):
-        # Meg's beam is tracked even when a nearer wind-up takes this decision's
-        # reflex: the volley orbit must still follow (review 028: a closer add
-        # hid the beam for the whole volley).
+    def _track_beam(self, targets):
         for row in targets:
             enemy = row[3]
             if ((enemy.get("windup") or {}).get("name") in _BEAM_CUES and row[0] <= _BEAM_REACH
@@ -5322,6 +5382,12 @@ class HeuristicPolicy:
                 self._beam_left = _BEAM_VOLLEY_DECISIONS
                 self._beam_from = (enemy.get("id"), enemy.get("name"))
                 break
+
+    def _windup_reflex_rows(self, targets, dangers, landing, boss_room, live_bolts, facing, position):
+        # Meg's beam is tracked even when a nearer wind-up takes this decision's
+        # reflex: the volley orbit must still follow (review 028: a closer add
+        # hid the beam for the whole volley).
+        self._track_beam(targets)
         touchdown = self._touchdown_reflex(targets, landing, facing, position)
         if touchdown is not None:
             return touchdown
@@ -9821,7 +9887,7 @@ class HeuristicPolicy:
                 return 0, IDLE, aim_sector(facing)
             return checked or dodge
 
-        for _, dx, dy, unit in fuses:
+        for _, dx, dy, unit in () if self._call_protected else fuses:
             if unit.get("fusing") and _in_blast(unit.get("name") or "", dx, dy):
                 self.reflex_movement = self._emergency_move = True
                 aim = aim_sector(math.atan2(-dy, dx)) if dx or dy else aim_sector(facing)
@@ -9845,17 +9911,13 @@ class HeuristicPolicy:
                     return escape
             self._guard_lava_reentry = not lava
             self._wave_lanes, self._wave_commitment = [], None
-            trait = self._call.trait
-            if trait in _SURGE_SPEED and position is not None and goals:
-                # Normal attacks are disabled during a surge. Bring the
-                # damaging effect into contact instead.
-                distance, _, _, target = goals[0]
-                aim = aim_sector(_bearing(goals[0], facing))
-                contact = 95 if trait == "AresShoutTrait" else 115
-                if not target.get("invulnerable") and distance <= contact:
-                    return 0, IDLE, aim
-                if self._surge_step_clear(obs, position, aim + 1, trait):
-                    return aim + 1, IDLE, aim
+            self._alecto_close_escape = self._alecto_saw_cast_fallback = self._tisiphone_exposed = False
+            self._track_beam(targets)
+            if self._call_frozen:
+                self.reflex_movement = True
+                return 0, IDLE, aim_sector(facing)  # a press now would be lost, and a dash spent for nothing
+            if self._call.trait in _SURGE_SPEED and position is not None:
+                return self._surge(obs, position, facing, goals)
             return self._choose_combat(obs, hero, hud, position, facing, goals, hazards, fuses, lava,
                                        combined=False, adjacent=adjacent, threats=targets)
 

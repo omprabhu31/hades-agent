@@ -347,15 +347,17 @@ _DUO_BANDS = {
 }
 _REVIVE_BOONS = {"LastStandDurationDrop", "LastStandHealDrop", "LastStandHealTrait", "LastStandDurationTrait"}
 
+# By what a full gauge does to a boss (handoff 230), base damage: he loses to
+# bosses by too little damage and too many hits, so a shield counts as well.
 _CALL_BANDS = {
-    "AphroditeShoutTrait": 63,  # the biggest burst if the seeking heart reaches the boss
-    "AthenaShoutTrait": 62,     # a long window for uninterrupted sword attacks
-    "ArtemisShoutTrait": 61,    # seeking burst from outside sword range
-    "AresShoutTrait": 60,       # a damaging shield in sword range
-    "ZeusShoutTrait": 59,       # repeated hits while the sword is free to swing
-    "PoseidonShoutTrait": 58,   # damage and protection, with less control over position
-    "DemeterShoutTrait": 57,    # a large stationary area, better on foes that stay in it
-    "DionysusShoutTrait": 56,   # spread Hangover that takes time and overlap to pay off
+    "AphroditeShoutTrait": 63,  # 2,500 at once, it seeks, and bosses can be charmed
+    "AthenaShoutTrait": 62,     # 9 s unhurt, and the sword goes on
+    "AresShoutTrait": 61,       # 6 s unhurt, up to 1,800 in touch, without the sword
+    "ArtemisShoutTrait": 60,    # 1,000 before its criticals, it seeks from far
+    "ZeusShoutTrait": 59,       # up to 1,800 beside the sword, but only within 400
+    "PoseidonShoutTrait": 58,   # 7 s unhurt, 250 a touch, but hard to steer
+    "DemeterShoutTrait": 57,    # about 400 and Chill, for whoever stays in it
+    "DionysusShoutTrait": 56,   # Hangover alone, which stacks only so far
 }
 
 # Stygian Blade tap-policy bands. Rarity never moves a card between bands.
@@ -430,12 +432,13 @@ _HAMMER_BANDS = {
     "SwordBackstabTrait": 60,             # Shadow Slash
     "SwordGoldDamageTrait": 40,           # Hoarding Slash, a passive fallback
 }
-_POM_SLOT_BANDS = {"Melee": 80, "Secondary": 42, "Ranged": 34, "Rush": 30, "Shout": 34}
+_POM_SLOT_BANDS = {"Melee": 80, "Secondary": 42, "Ranged": 34, "Shout": 32, "Rush": 30}
 # Below every cast boon and Pom, and below cards the tables do not name (25).
 _UNUSED_SLOT_BAND = 20
-# A starting charge or faster charge leaves less work before a Greater Call.
+# These only charge or follow the Call, so they count once he has one. Never
+# above a cast boon; a gauge that fills by itself or starts part full comes first.
 _CALL_PASSIVES = {
-    "PreloadSuperGenerationTrait": 54, "SuperGenerationTrait": 53,
+    "RegeneratingSuperTrait": 55, "PreloadSuperGenerationTrait": 54, "SuperGenerationTrait": 53,
     "PoseidonShoutDurationTrait": 52, "OnWrathDamageBuffTrait": 49,
     "DefensiveSuperGenerationTrait": 47, "HermesShoutDodge": 44,
     "CriticalSuperGenerationTrait": 43,
@@ -476,10 +479,9 @@ def _trait_band(name: str, traits: dict, hero: dict, biome: str | None) -> int:
 
 
 def _unused(name: str, traits: dict, use_special: bool) -> bool:
-    """Whether the run can make use of the special or a Call passive."""
-    slot = _slot(name, traits)
-    return (slot == "Secondary" and not use_special
-            or name in _CALL_PASSIVES and not any(_slot(owned, traits) == "Shout" for owned in traits))
+    """Whether this boon needs a button the policy never presses, or a Call he does not have."""
+    return (_slot(name, traits) == "Secondary" and not use_special
+            or name in _CALL_PASSIVES and traits.keys().isdisjoint(_CALL_BANDS))
 
 
 def _boon_band(card: dict, subject: str | None, traits: dict, hero: dict, biome: str | None,
@@ -524,8 +526,6 @@ def _boon_band(card: dict, subject: str | None, traits: dict, hero: dict, biome:
         # Old observations omit replacements. Score an occupied-slot card
         # conservatively without guessing which boon the card would remove.
         if _DIVINE_DASH in traits and slot == "Rush":
-            return None
-        if slot == "Shout":
             return None
         return min(band, 25)
     return band

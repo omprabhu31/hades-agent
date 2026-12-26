@@ -81,7 +81,7 @@ def record_bars(report, row, *, start=False):
 def call_windows(path, requested):
     """Join each actual key-down to the bridge snapshot used to send it."""
     upcoming = next(requested, None)
-    report = None
+    report, lowest, deadline = None, float("inf"), 0.0
     for row in observations(path):
         if row is None:
             if report is not None:
@@ -116,9 +116,7 @@ def call_windows(path, requested):
                 yield report
             report = start_call(row)
             record_bars(report, row, start=True)
-            lowest = gauge(obs)
-            if lowest is None:
-                lowest = float("inf")
+            lowest = float("inf") if gauge(obs) is None else gauge(obs)
             deadline = row["t"] + MAX_WINDOW_S
             report.update(pips_spent=None)
             upcoming = next(requested, None)
