@@ -6,7 +6,7 @@ from agent.env.combat import bank_pulse_reach
 from agent.env.navigation import ISLAND_STALL_DECISIONS, LavaView
 from agent.env.observations import nearest_units
 from agent.macro import planner
-from agent.policy import lava_ways
+from agent.policy import heuristic, lava_ways
 from agent.policy.heuristic import HeuristicPolicy
 from test_bc05_combat_approach import island_observation, spread_shot
 
@@ -16,7 +16,7 @@ def rectangle(left, top, right, bottom, object_id):
 
 
 @pytest.fixture
-def ways():
+def ways(monkeypatch):
     grid = planner.RoomGrid({
         "room": "B_Test",
         "blocking_polygons": [
@@ -27,8 +27,8 @@ def ways():
         "lava_polygons": [rectangle(55, -120, 185, 120, 10),
                           rectangle(455, -120, 585, 120, 11)],
     })
-    result = lava_ways.for_grid(grid)
-    result.scan((0, 0), seconds=float("inf"))
+    result = lava_ways.LavaWays(grid, *lava_ways.build_atlas(grid))
+    monkeypatch.setattr(lava_ways, "for_grid", lambda grid: result)
     return result
 
 
@@ -131,7 +131,7 @@ def test_narrow_guard_requires_observed_taps_and_does_not_carry_to_ordinary_rout
     seen = []
 
     def planned(view, position, goal, zones, bank_guard, **kwargs):
-        seen.append(bank_guard)
+        seen.append((bank_guard, kwargs["narrow_move"]))
         return 1, False, True
 
     monkeypatch.setattr(ways, "step", planned)
@@ -141,12 +141,117 @@ def test_narrow_guard_requires_observed_taps_and_does_not_carry_to_ordinary_rout
         policy._previous_position, policy._previous_move, policy._previous_button = start, 1, IDLE
         start = LavaView.end(start, 1, 18)
         policy._observe_island_progress(obs, start)
-    assert seen == [guard] * 3
+    assert seen == [(guard, 0)] * 3
 
     policy._cross_lava_bank(obs, start, target, [target])
-    assert seen[-1] < guard
-    assert policy.bank_pulse_guard == seen[-1]
-    policy._previous_position = start
-    policy._observe_island_progress(obs, LavaView.end(start, 1, guard))
+    assert seen[-1] == (guard, 1)
+    assert policy.bank_pulse_guard < guard
+    obs["hero"]["petrified"] = True
+    policy.act(obs)
     assert policy.bank_pulse_guard == guard
     assert not policy._lava_bank_taps
+
+
+def test_blocked_heading_is_not_used_for_a_dash(ways):
+    view = LavaView({}, ways.grid)
+    result = ways.step(view, (12.5, 0), (400, 0), (), None, blocked={1})
+    assert result != (1, True, False)
+
+
+def test_a_crowded_landing_can_use_another_launch_or_take_the_only_way(ways):
+    view = LavaView({}, ways.grid)
+    start, goal = (12.5, 0), (400, 0)
+    action = ways.step(view, start, goal, (), None, crowded=lambda near, far: abs(near[1]) < 20)
+    assert action is not None and action != (1, True, False)
+    assert ways.step(view, start, goal, (), None, crowded=lambda near, far: True) == (1, True, False)
+
+
+def test_motivating_pose_crosses_without_prior_tap_evidence(monkeypatch):
+    grid = planner.load("B_Combat05")
+    if grid is None or lava_ways.for_grid(grid) is None:
+        pytest.skip("requires the local B_Combat05 map and built lava ways")
+    lava_ways.for_grid.cache_clear()
+    ways = lava_ways.for_grid(grid)
+    monkeypatch.setattr(grid, "dry_ground", lambda *args: pytest.fail("unexpected runtime flood"))
+    # Exercise the bounded search on real geometry without depending on
+    # scheduler delays. The separate cold-run timing uses the real clock.
+    ticks = iter(range(1_000_000))
+
+
+    def clock():
+        return next(ticks) * 0.00001
+
+    monkeypatch.setattr(heuristic, "perf_counter", clock)
+    monkeypatch.setattr(lava_ways, "perf_counter", clock)
+    view = LavaView({}, grid)
+    start, goal = (4674.4, 7706.5), (3800, 7700)
+    here = ways.bank(start)
+    policy = HeuristicPolicy()
+    policy.configure_bank_pulses(bank_pulse_reach(1.0))
+    enemy = spread_shot(1, *goal)
+    obs = island_observation(start[0], [enemy], cast_ammo=0)
+    obs["room"] = {"name": "B_Combat05", "depth": 22, "combat": True}
+    policy._island_progress_visit = "B_Combat05", 22
+    policy._island_stuck_decisions = ISLAND_STALL_DECISIONS
+    policy._lava_view = view
+    policy._following_approach = True
+    for _ in range(80):
+        obs["hero"]["x"], obs["hero"]["y"] = start
+        target, = nearest_units(obs["hero"], [enemy])
+        action = policy._cross_lava_bank(obs, start, target, [target])
+        assert action is not None
+        move, button = action
+        end = view.end(start, move, 300 if button == DASH else 18 if policy.short_bank_pulse else 50)
+        if button == DASH:
+            assert view.dash_clear(start, move, 300)
+            assert ways.bank(end) != here
+            return
+        assert not view.intervals(start, end)
+        policy._previous_position, policy._previous_move, policy._previous_button = start, move, button
+        policy._observe_island_progress(obs, end)
+        if policy._lava_bank_saved_guard is not None:
+            policy.bank_pulse_guard, policy._lava_bank_saved_guard = policy._lava_bank_saved_guard, None
+        start = end
+    pytest.fail(f"no certified crossing from the motivating pose, ended at {start}")
+
+
+def test_selected_launch_survives_a_small_change_in_the_nearest_takeoff(ways):
+    view = LavaView({}, ways.grid)
+    plan = lava_ways.BankPlan()
+    goal = (400, 0)
+    assert ways.step(view, (-120, -20), goal, (), None, plan=plan)
+    chosen = plan.launch
+    assert ways.step(view, (-110, 20), goal, (), None, plan=plan)
+    assert plan.launch == chosen
+
+
+def test_hazard_can_cover_more_than_the_old_nearest_launch_limit(ways):
+    start, goal = (-180, 0), (400, 0)
+    here, there = ways.bank(start), ways.bank(goal)
+    ways.links[here] = tuple((there, (12.5, 0), 1) for _ in range(97)) + ((there, (12.5, 70), 1),)
+    plan = lava_ways.BankPlan()
+    view = LavaView({}, ways.grid)
+    ways.step(view, start, goal, ((300, 0, 30),), None, plan=plan)
+    assert plan.launch == ((12.5, 70), 1)
+
+
+@pytest.mark.parametrize("other, distance", [(3, 18), (1, 5), (0, 0)])
+def test_turn_wall_clip_and_cancel_break_tap_evidence(other, distance):
+    policy = HeuristicPolicy()
+    obs = island_observation(0, [], cast_ammo=0)
+    obs["room"] = {"name": "B_Test", "combat": True, "depth": 1}
+    policy._island_progress_visit = "B_Test", 1
+    policy._following_approach = policy.approach_pulse = policy._island_repositioning = True
+    policy._combat_approach.short_bank_pulse = True
+    policy._lava_bank_taps.extend((1, 1))
+    policy._previous_position = (0, 0)
+    policy._lava_bank_tap = other or 1
+    policy._previous_move = policy._lava_bank_tap
+    policy._previous_button = IDLE
+    if other:
+        end = LavaView.end((0, 0), other, distance)
+    else:
+        policy.note_applied_movement(0)
+        end = (0, 0)
+    policy._observe_island_progress(obs, end)
+    assert list(policy._lava_bank_taps) == ([3] if other == 3 else [])

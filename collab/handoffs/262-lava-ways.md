@@ -70,3 +70,43 @@ Pass when a stalled cross-island pursuit resumes via a dry crossing after visibl
 - `nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pytest -q -p no:cacheprovider tests/test_lava_ways.py` passed all 11 tests. An early run exposed a fixture assigning a read-only property. The corrected fixture uses the policy's normal readiness state.
 - `bash -o pipefail runtime/analysis/219/part.sh K 3` passed for every part, run individually. Part 0 had 1,255 passes. Part 1 had 1,822 passes, 10 skips and one expected failure. Part 2 had 1,845 passes. `nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pyflakes scripts agent` and `git diff --cached --check` were clean.
 - The paired model, confirmed candidate model, two map audits and fixed-pose replay are in `runtime/analysis/262/`. The output prefixes are `final-` and `confirmed-` for the model, `audit-final.log` and `audit-dense.log` for the two scan resolutions, and `replay-confirmed.log` for the fixed-pose results.
+
+## Reviews
+
+Grok and Antigravity reviewed `06310b07` and both asked for fixes before merging. This section records the follow-up results. The tables above describe the original implementation.
+
+1. **Scan latency.** The shipped builder, `python -m scripts.build_lava_ways`, packs the dry banks and certified links offline. It labels the enclosed banks and discards exterior regions. The fallback only looks up bank labels and links at runtime. An absent or stale cache leaves the ordinary approach in control. Rebuild the cache after regenerating room geometry or changing the crossing constants. The manifest checks the geometry file's size and modification time and the traversal constants. The files live under the ignored `runtime/analysis/262/lava-ways/` directory so the builder can run during a live session within the permitted output directory.
+2. **Narrow guard evidence.** Three consecutive observed taps must match the same heading, and the shorter guard applies only to that heading. Replaced inputs, target changes, dodges, dashes, ordinary walks and obvious wall clips break the evidence. The next act restores the ordinary guard before any early return, including petrification.
+3. **Starved launch candidates.** Candidate inspection can pass the former nearest-launch limit. It stops at the decision deadline and checks the visible hazards along the dash and over the full landing span.
+4. **Pacing.** The plan retains its launch until a visible obstruction, a change of bank or repeated lack of progress makes it pick another. The first movement still has to pass the live clearance checks.
+5. **Motivating pose.** The real B_Combat05 regression starts at (4674.4, 7706.5) with the full guard and empty tap history. It backs up to leave room for consecutive same-heading taps and reaches a certified crossing. The test fails if the runtime fallback calls the ground flood.
+6. **Dash choices.** Blocked headings apply to dashes. A landing in reach of at least two nearby melee enemies makes another certified launch preferable. The existing named attack reaches are used when a matching cue is drawn, and the usual attack range supplies a proximity estimate for known melee threats without a reach cue. If the crowded landing is the only available choice, the policy can still take it.
+7. **Base flags.** Reran all four base cases with both `SPENT=1` and `EXHAUSTED=1`. The reach counts and successful-run medians matched the prior table.
+8. **Mirroring.** The mirror regression covers movement and dashes. The walk check already transformed the three movement points back to world coordinates before passing them to `LavaView.walk_clear`.
+
+### Review verification
+
+| Recorded visit | Reached in base → revised | Median seconds among successes, base → revised |
+|---|---:|---:|
+| live116 B_Combat05, depth 22 | 7/7 → 7/7 | 11.2 → 11.3 |
+| live107 B_Combat07, depth 17 | 8/8 → 8/8 | 98.0 → 90.9 |
+| live108 B_Combat05, depth 17 | 0/8 → 4/8 | No finish → 42.7 |
+| live108 B_Combat07, depth 18 | 6/8 → 8/8 | 90.4 → 33.5 |
+
+The revised model logged no wet walks or dash landings. The hero changed banks in 21 of the 27 successful runs. It executed 23 fallback dashes with actual displacements from 282.91 to 349.70 units. The stricter tap proof and launch retention reduce the gains seen in the first implementation. In live108 B_Combat05 four seeds still miss the 120 s crossing window, so the model does not meet the original near-all-crossings criterion on that visit.
+
+| Recorded visit | Changed decisions | Whole-decision p95, paired base → revised | Revised fallback call p95 |
+|---|---:|---:|---:|
+| live116 B_Combat05, depth 22 | 82 | 72.85 → 72.71 ms | 3.74 ms |
+| live108 B_Combat05, depth 17 | 189 | 13.91 → 14.20 ms | 3.93 ms |
+| live108 B_Combat07, depth 18 | 121 | 80.44 → 78.39 ms | 3.75 ms |
+
+All 392 changes in the revised fixed-pose replay were direct fallback choices. Whole-decision p95 still exceeded 20 ms in two visits. The ordinary approach accounted for at least 20 ms in 79 of the 79 and 109 of the 110 slow candidate decisions, respectively.
+
+The closed-loop fallback calls took 3.76 ms p95. Of 3,870 elapsed-time samples, 23 exceeded 5 ms and the maximum was 35.15 ms. The fallback has a short planning deadline and no runtime scan or flood. The elapsed-time measurement still leaves the per-decision 5 ms target unproven as a hard limit.
+
+The cold timing probe measured 120 atlas loads with a p95 of 0.65 ms and a maximum of 4.81 ms. In 55 cold fallback decisions including atlas loading, p95 was 3.73 ms and the maximum was 3.78 ms. A separate replay of a seed that had shown outliers measured 95 fallback calls, with maxima of 3.85 ms elapsed and 3.76 ms thread CPU time. That probe did not reproduce the outliers.
+
+Rebuilt the cache with `nice -n 19 /opt/miniconda3/envs/hades/bin/python -m scripts.build_lava_ways`. The final `bash -o pipefail runtime/analysis/219/part.sh K 3` run had 1,255, 1,822 and 1,853 passes in parts 0, 1 and 2. It also recorded 10 skips and one expected failure. Pyflakes and the staged diff check were clean. The first full run exposed unstable movement while backing up from the cold pose. The final route uses a guarded straight retreat when already lined up, and the geometry regression uses a controlled clock. Real elapsed times are reported separately above.
+
+The review runs use the `review-head-` prefix under `runtime/analysis/262/`. The rerun base cases use the `review-` prefix.
