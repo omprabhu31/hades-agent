@@ -1474,35 +1474,37 @@ def test_bank_precheck_reuses_rest_only_at_an_unchanged_live_pose(harness, same_
     assert result.frame == (5 if same_pose else 6)
 
 
-def bank_rest(harness, monkeypatch, frames, looks):
-    """The frame `_await_bank_pose` ends with. `frames` are (frame, seconds of receipt, x);
-    the loop looks every 5 ms, or only at the times in `looks`."""
+def bank_rest(harness, monkeypatch, frames, looks, *, first=100, rested=False):
+    """The frame `_await_bank_pose` ends with. `frames` are (frame, seconds of receipt, x[, changes to obs]);
+    the loop looks every 5 ms, or only at the times in `looks`. `rested`: he was at rest in the first frame."""
     bridge, controller, clock = harness
     kept = []
-    monkeypatch.setattr(bridge, "recent_observations", lambda: tuple(kept[-16:]), raising=False)
+    monkeypatch.setattr(bridge, "recent_observations", lambda: tuple(kept[-64:]), raising=False)
 
-    def publish(frame, received, x):
+    def publish(frame, received, x, changes=None):
         obs = scene(name="B_Combat07", enemies=[{"id": 1, "x": 425, "y": 50}])
         obs["hero"].update(x=x, y=12.5)
-        bridge.publish(frame, obs)
+        bridge.publish(frame, {**obs, **(changes or {})})
         bridge.latest_obs.t = received
         kept.append(bridge.latest_obs)
 
     start = clock.time()
-    publish(100, start - 0.02, 0)
+    publish(first, start - 0.02, 0)
     env = HadesCombatEnv(bridge, controller, config=CombatConfig(game_speed=1.0))
     env.reset()
     before = env._latest_snapshot()
     start = clock.time()
     env._bank_release = start, before.message
+    env._bank_rest = before if rested else None
     due = list(frames)
 
     def look(predicate, deadline, **kwargs):
         times = looks or [k * 0.005 for k in range(1, 200)]
         for now in times:
             while due and due[0][1] <= now:
-                frame, after, x = due.pop(0)
-                publish(frame, start + after, x)
+                frame, after, *rest = due.pop(0)
+                publish(frame, start + after, *rest)
+            clock.now = start + now
             snapshot = env._latest_snapshot()
             if predicate(snapshot):
                 return snapshot
@@ -1531,6 +1533,29 @@ BURST = [(100 + k, 0.14 + 0.001 * k, 0) for k in range(1, 6)]  # captured before
 ])
 def test_rest_is_judged_on_every_frame_also_those_the_loop_missed(harness, monkeypatch, frames, looks, ends):
     assert bank_rest(harness, monkeypatch, frames, looks) == ends
+
+
+def test_a_certificate_of_rest_holds_only_if_he_stood_there_all_the_while(harness, monkeypatch):
+    moved = [(101, 0.03, 30), (102, 0.08, 0), (103, 0.13, 0), (104, 0.18, 0)]
+    assert bank_rest(harness, monkeypatch, moved, [0.09, 0.14, 0.19], rested=True) == 104
+
+
+def test_a_certificate_of_rest_is_used_again_over_missed_frames(harness, monkeypatch):
+    stood = [(101, 0.03, 0), (102, 0.08, 0), (103, 0.13, 0)]
+    assert bank_rest(harness, monkeypatch, stood, [0.09, 0.14], rested=True) == 102
+
+
+@pytest.mark.parametrize("looks", [None, [0.21, 0.26]])
+def test_frame_numbers_that_start_again_among_the_missed_start_the_wait_again(harness, monkeypatch, looks):
+    again = [(1, 0.05, 0), (2, 0.10, 0), (3, 0.15, 0), (4, 0.20, 0), (5, 0.25, 0)]
+    assert bank_rest(harness, monkeypatch, again, looks, first=2) == 5
+
+
+def test_another_room_among_the_missed_frames_is_no_rest(harness, monkeypatch):
+    other = {"room": {"name": "B_Combat01", "depth": 99, "combat": True}}
+    frames = [(101, 0.05, 0), (102, 0.10, 0), (103, 0.15, 0, other), (104, 0.20, 0), (105, 0.25, 0), (106, 0.30, 0),
+              (107, 0.35, 0)]
+    assert bank_rest(harness, monkeypatch, frames, [0.21, 0.26, 0.31, 0.36]) == 107
 
 
 def test_a_bank_pulse_after_a_timed_walk_counts_the_settling_from_the_walk(harness, monkeypatch):

@@ -657,30 +657,47 @@ class HadesCombatEnv(gym.Env):
         if rest is not None:
             previous_pose = pose(rest)
 
+        def missed(since, snapshot: _Snapshot):
+            """What arrived between two messages, in order; None if the reader no longer has `since`.
+
+            By identity, not by frame number: numbers can start again."""
+            recent = getattr(self.bridge, "recent_observations", None)
+            kept = list(recent()) if recent is not None else []
+            start = next((index for index, message in enumerate(kept) if message is since), None)
+            if start is None:
+                return None
+            end = next((index for index, message in enumerate(kept) if message is snapshot.message), len(kept))
+            return [_Snapshot(message.frame, message.data.get("obs") or {}, message)
+                    for message in kept[start + 1:end] if message.frame is not None]
+
         def settled(snapshot: _Snapshot) -> bool:
+            nonlocal previous_pose, ready_at
             if _outcome(before, snapshot) is not None:
                 return True
             if not _decision_frame(snapshot) or _combat(snapshot) is not True:
                 return False
+            if rest is not None and snapshot.message is rest.message:
+                return True
+            # This loop does not see every frame. The reader keeps the last few, so
+            # the rule below judges each, as if none had been missed (handoff 251).
+            between = None if previous is None else missed(previous, snapshot)
             if rest is not None:
-                if snapshot.message is rest.message:
-                    return True
                 # Planning can span several observations after a pulse has
                 # settled. Reuse its certificate if the latest live pose is
-                # still exactly there, then recheck terrain at input time.
+                # still exactly there, and he was all the while, then recheck
+                # terrain at input time.
                 if (previous is rest.message and snapshot.frame > rest.frame and None not in previous_pose
-                        and pose(snapshot) == previous_pose and 0 <= time.time() - snapshot.message.t <= max_gap):
+                        and pose(snapshot) == previous_pose and 0 <= time.time() - snapshot.message.t <= max_gap
+                        and all(pose(frame) == previous_pose for frame in between or ())):
                     return True
             if previous is not None and snapshot.frame == previous.frame:
                 return False
-            # This loop does not see every frame. The reader keeps the last few, so
-            # the rule below judges each, as if none had been missed (handoff 251).
-            recent = getattr(self.bridge, "recent_observations", None)
-            for message in recent() if recent is not None and previous is not None else ():
-                missed = _Snapshot(message.frame, message.data.get("obs") or {}, message)
-                if (message.frame is not None and previous.frame < message.frame < snapshot.frame
-                        and _decision_frame(missed) and _combat(missed) is True):
-                    judge(missed)
+            for frame in between or ():
+                if _outcome(before, frame) is not None:
+                    # Over and back again: nothing seen before it says that he rests.
+                    previous_pose, ready_at = None, max(ready_at, frame.message.t + SETTLE_LATENCY)
+                elif _decision_frame(frame) and _combat(frame) is True:
+                    judge(frame)
             return judge(snapshot)
 
         def judge(snapshot: _Snapshot) -> bool:
