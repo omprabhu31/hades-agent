@@ -1604,6 +1604,9 @@ _UNSEEN_ROOM = 350.0  # open floor ahead while Hades is unseen: a dash and a lit
 _POOL_NEAR = 900.0
 _POOL_REACH = 120.0  # its prompt shows from 170
 _POOL_REPLAN = 1.0
+_POOL_PATIENCE = 1.5  # without getting nearer, or at the prompt without a cure
+_POOL_REST = 5.0  # then he leaves that pool alone for so long
+_POOL_BODY = 90.0
 _BULL_GAP = 0.3  # out of view for longer, he may have leapt (a leap's wind-up is drawn for 0.41 s)
 _BULL_COMBO = 6.0  # no combo lasts longer
 _BULL_HITS = 0.2
@@ -2415,6 +2418,8 @@ class HeuristicPolicy:
         self._styx_due = False  # the same for an attack in the Temple of Styx
         self._styx_walk = 0  # heading while Hades is unseen
         self._pool_route = None  # to a cure pool: its id, the way there and when it was planned
+        self._pool_try = None  # its id, how much of the way was left at best and how long he has tried since
+        self._pools_left = {}  # pools given up: until when
         self._shield_side = 0  # which way round Theseus he walks
         self._shield_since = 0.0
         self._shield_step = None  # the last step of that walk: heading and place
@@ -2724,6 +2729,7 @@ class HeuristicPolicy:
             self._shield_side, self._shield_blocked = 0, {}
             self._styx.reset()
             self._styx_due, self._styx_walk, self._pool_route = False, 0, None
+            self._pool_try, self._pools_left = None, {}
             self._blades = {}
             self._spear_flies = -math.inf
             self._wave_commitment = None
@@ -6662,7 +6668,7 @@ class HeuristicPolicy:
             return [], False
         units = [unit for unit in obs.get("enemies") or () if isinstance(unit, dict)]
         return self._styx.look(self._game_now, self._decision_seconds, position, units,
-                               self._cue_view.lost_sight, self._dash_ready_in)
+                               self._cue_view.lost_sight, self._dash_ready_in, self._cue_view.box)
 
     def _open_walk(self, obs, position, order, reach):
         """The first of these headings that is open for that far, or 0."""
@@ -6703,44 +6709,72 @@ class HeuristicPolicy:
     def _to_cure_pool(self, obs, hero, position, facing):
         """Walk to a near cure pool while poisoned. The runner presses use at its prompt."""
         if not self._in_styx() or not hero.get("poisoned") or position is None:
-            self._pool_route = None
+            self._pool_route = self._pool_try = None
             return None
+        now = self._game_now
         pools = [row for row in obs.get("interactables") or ()
                  if row.get("kind") == "curePool" and row.get("ready") and unit_position(row) is not None
-                 and math.dist(position, unit_position(row)) <= _POOL_NEAR]
-        if not pools:
-            self._pool_route = None
-            return None
-        pool = min(pools, key=lambda row: math.dist(position, unit_position(row)))
-        place, aim = unit_position(pool), aim_sector(facing)
-        if pool.get("usePrompt"):
-            return 0, IDLE, aim  # it takes one press
+                 and math.dist(position, unit_position(row)) <= _POOL_NEAR
+                 and now >= self._pools_left.get(row.get("id"), -math.inf)]
+        for pool in sorted(pools, key=lambda row: math.dist(position, unit_position(row))):
+            ident = pool.get("id")
+            way = [position, unit_position(pool)] if pool.get("usePrompt") else self._way_to_pool(obs, position, pool)
+            if way is not None:
+                left = sum(math.dist(*pair) for pair in zip(way, way[1:]))
+                best = self._pool_try
+                if best is None or best[0] != ident or left < best[1] - 40.0:
+                    best = self._pool_try = ident, left, 0.0
+                self._pool_try = *best[:2], best[2] + self._decision_seconds  # of trying, not of dodging
+                if best[2] <= _POOL_PATIENCE:
+                    if pool.get("usePrompt"):
+                        return 0, IDLE, aim_sector(facing)  # it takes one press
+                    move = self._step_to_pool(obs, position, way[1])
+                    # One step blocked is no reason to turn to another pool.
+                    return (move, IDLE, aim_sector(facing)) if move else None
+            # No way there, or he gets no farther on it: try the next one.
+            self._pools_left[ident], self._pool_try = now + _POOL_REST, None
+        return None
+
+    def _way_to_pool(self, obs, position, pool):
+        """The points from here to that pool, or None without a way."""
+        place = unit_position(pool)
         _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
-        goal = place
-        if aligned:
-            start = planner.transform(position, mirror)
-            route = self._pool_route
-            if route is None or route[0] != pool.get("id") or self._game_now - route[2] > _POOL_REPLAN:
-                legs = grid.plan(start, planner.transform(place, mirror), _POOL_REACH,
-                                 planner.transform_zones(walkgraph.trap_zones(obs), mirror), allow_dash=False, approach=True)
-                points = [leg.point for leg in legs] if legs else []
-                route = self._pool_route = pool.get("id"), points, self._game_now
-            points = route[1]
-            while points and math.dist(start, points[0]) < 45:
-                points.pop(0)
-            if points:
-                goal = planner.transform(points[0], mirror)
-            elif math.dist(position, place) > _POOL_REACH + 60:
-                return None  # no way there
+        if not aligned:
+            return [position, place]
+        start, route = planner.transform(position, mirror), self._pool_route
+        if route is None or route[0] != pool.get("id") or self._game_now - route[2] > _POOL_REPLAN:
+            legs = grid.plan(start, planner.transform(place, mirror), _POOL_REACH,
+                             planner.transform_zones(walkgraph.trap_zones(obs), mirror), allow_dash=False, approach=True)
+            points = [leg.point for leg in legs] if legs else []
+            route = self._pool_route = pool.get("id"), points, self._game_now
+        points = route[1]
+        while points and math.dist(start, points[0]) < 45:
+            points.pop(0)
+        if not points and math.dist(position, place) > _POOL_REACH + 60:
+            return None
+        return [position, *(planner.transform(point, mirror) for point in points), place]
+
+    def _step_to_pool(self, obs, position, goal):
+        """The heading towards that point past walls and the enemies he sees, or 0."""
         dx, dy = goal[0] - position[0], goal[1] - position[1]
+        bodies = [_RangedZone(unit_position(unit), _POOL_BODY) for unit in obs.get("enemies") or ()
+                  if unit_position(unit) is not None and unit.get("name") != styx.AMMO and not unit.get("lastSeen")
+                  and not self._cue_view.lost_sight(unit.get("id"))]
 
         def along(move):
             x, y = combat_direction(move - 1)
             return (x * dx + y * dy) / math.hypot(x, y)
 
-        order = sorted(range(1, AIM_SECTORS + 1), key=along, reverse=True)[:3]
-        move = self._open_walk(obs, position, order, min(COMBAT_GUARD_STEP, max(40.0, math.hypot(dx, dy))))
-        return (move, IDLE, aim) if move else None
+        reach = min(COMBAT_GUARD_STEP, max(40.0, math.hypot(dx, dy)))
+
+        def past(move):
+            end = LavaView.end(position, move, reach)
+            # Beside one already, any step that does not lead closer.
+            return all(body.clearance(position, end) >= min(1.0, body.clearance(position, position)) - 1e-6
+                       for body in bodies)
+
+        order = [move for move in sorted(range(1, AIM_SECTORS + 1), key=along, reverse=True)[:5] if past(move)]
+        return self._open_walk(obs, position, order, reach)
 
     def _bull_dash(self, position, targets, ranged, evade):
         """The dash through a swing about to come. It goes before the reflexes

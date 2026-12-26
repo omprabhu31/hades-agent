@@ -585,11 +585,11 @@ function Sections.units(obs, info, run)
       if ex ~= nil then
         local name = tostring(e.Name)
         local spawn = AB.PendingSpawns[id]
-        if e.IsInvisible then
+        if e.IsInvisible then AB.UncoveredPoses[e] = { hidden = now() } end
+        if e.IsInvisible or AB.FadingIn(e) then
           if spawn then spawn.cue = nil end
           AB.UnitCues[e], AB.TargetMarkers[e] = nil, nil
           AB.ClearBeam(e)
-          AB.UncoveredPoses[e] = { hidden = now() }
           -- Faded to alpha 0 (EnemyInvisibility, EnemyAI.lua:3644-3662), e.g.
           -- Hades in phase 1: not on screen, so position is reward/log only.
           info.invisibleEnemies = info.invisibleEnemies or {}
@@ -1970,21 +1970,29 @@ function AB.Windup(enemy)
   end
 end
 
+-- Hades leaves hiding with a fade of 0.3 s (InvisibilityFadeInDuration). In
+-- its first half he counts as not seen yet.
+function AB.FadingIn(enemy)
+  local seen = AB.UncoveredPoses[enemy]
+  return seen ~= nil and enemy.Name == "Hades" and now() - seen.hidden < 0.15
+end
+
 -- Hades starts the wind-up of his strike out of hiding while he is invisible,
--- so no cue is kept for it, and then appears in that pose at most 0.5 s before
--- the blow (EnemyHandleInvisibleAttack, EnemyAI.lua:3735). Export the pose he is
--- drawn in just after he appears, its age counted from when he was first seen in it.
+-- so no cue is kept for it. He then fades in in that pose and waits at most
+-- another 0.5 s before the blow (EnemyHandleInvisibleAttack, EnemyAI.lua:3735;
+-- 1456, 1539). Export the pose he is drawn in, its age counted from the start
+-- of the fade, which can be told from how far it has come.
 function AB.UncoveredWindup(enemy)
   local seen = AB.UncoveredPoses[enemy]
   if not seen or enemy.Name ~= "Hades" then return nil end
   local ok, graphic = pcall(GetAnimationName, { Id = enemy.ObjectId })
   local drawn = ok and WindupNames[graphic] and WindupNames[graphic].pose
-  if not seen.name and drawn and now() - seen.hidden < 0.3 then seen.name, seen.t = graphic, now() end
+  if not seen.name and drawn and now() - seen.hidden < 0.4 then seen.name = graphic end
   if not drawn or seen.name ~= graphic then
-    if seen.name or now() - seen.hidden >= 0.3 then AB.UncoveredPoses[enemy] = nil end
+    if seen.name or now() - seen.hidden >= 0.4 then AB.UncoveredPoses[enemy] = nil end
     return nil
   end
-  return { kind = "pose", name = graphic, ago = ageOf(seen.t) }
+  return { kind = "pose", name = graphic, ago = ageOf(seen.hidden) }
 end
 
 function AB.Fusing(enemy)

@@ -7,7 +7,8 @@ collab/handoffs/237-styx-fights.md). The rest is assumed: how far his lunges
 carry, how the hero's swings hold him, his order of attacks. Left out: urns,
 summoned shades, boons, casts and Calls, being knocked back or stunned, and
 that the arena's pillars stop beams. So it compares two policies; it does not
-forecast a fight. Hits on the hero are counted without ending the fight.
+forecast a fight. `--beams` is where his beams start: at his body, each 175
+ahead, or all from one point 175 ahead (the game's data leaves it open). Hits on the hero are counted without ending the fight.
 """
 import argparse
 import math
@@ -37,7 +38,7 @@ RANGE = {"spin": 350, "thrust": 350, "arc": 350, "cast": 950}
 
 
 class Fight:
-    def __init__(self, policy, seed, step, second=False, share=1.0, seconds=60.0, only=None):
+    def __init__(self, policy, seed, step, second=False, share=1.0, seconds=60.0, only=None, beams="body"):
         self.policy, self.rng, self.step, self.only = policy, random.Random(seed), step, only
         grid = planner.load("D_Boss01")
         self.grid = grid if grid is not None and grid.cells else None
@@ -45,7 +46,7 @@ class Fight:
         self.second, self.hp, self.limit = second, share, seconds
         self.now, self.angle = 0.0, 180.0
         self.pose = self.fired = None
-        self.visible = True
+        self.visible, self.appears, self.beams_from = True, None, beams
         self.damage, self.landed, self.dashes, self.still, self.took = Counter(), 0, 0, 0, []
         self.safe_until = self.held_until = self.lodged_until = self.dash_from = -1.0
         self.last_swing = -1.0
@@ -58,16 +59,18 @@ class Fight:
 
     def clear(self, start, end):
         if self.grid is None:
-            return math.hypot((end[0] - 8100) / 1500, (end[1] - 8650) / 650) < 1
+            return True  # an open floor: the policy could not know of a wall
         return self.grid.terrain_step_clear(start, end)
 
     def decide(self):
         rows = []
-        if self.visible:
+        if self.visible and (self.appears is None or self.now - self.appears >= 0.15):  # half the fade
             row = {"id": 1, "name": "Hades", "boss": True, "x": self.boss[0], "y": self.boss[1], "los": True,
                    "angle": self.angle, "hpFrac": round(max(0.01, self.hp), 2)}
-            if self.pose:
+            if self.pose and (self.appears is None or self.pose[1] > self.appears):
                 row["windup"] = {"kind": "pose", "name": self.pose[0], "ago": round(self.now - self.pose[1], 2)}
+            elif self.pose:  # out of hiding: counted from the start of the fade
+                row["windup"] = {"kind": "pose", "name": self.pose[0], "ago": round(self.now - self.appears, 2)}
             if self.fired is not None and self.now - self.fired < 2:
                 row["firedAgo"] = round(self.now - self.fired, 2)
             rows.append(row)
@@ -132,6 +135,9 @@ class Fight:
     def move_shots(self):
         kept = []
         for place, axis, gone in self.waves:
+            if gone < 0:
+                kept.append((place, axis, gone + 1250 * DT))
+                continue
             to = math.atan2(place[1] - self.hero[1], self.hero[0] - place[0])
             turn = math.radians(70) * DT
             axis += max(-turn, min(turn, math.remainder(to - axis, math.tau)))
@@ -178,10 +184,14 @@ class Fight:
 
     def wind_up(self, pose, seconds, turn=True, off=0.0):
         if not self.visible:
+            # Hidden for the first part of the wind-up, then a fade of 0.3 s, then the last part.
             left = min(0.5, seconds)
+            self.pose = pose, self.now
             self.wait(seconds - left)
-            self.visible, seconds = True, left
-        self.pose = pose, self.now
+            self.visible, self.appears, seconds = True, self.now, left
+            self.wait(0.3, turn)
+        else:
+            self.pose = pose, self.now
         self.wait(seconds, turn, off=off)
         self.pose, self.fired = None, self.now
 
@@ -219,36 +229,49 @@ class Fight:
             self.tick()
         self.wait(post)
 
-    def throw(self, off=0.0):
-        self.waves.append((self.boss, math.radians(self.angle + off), 0.0))
+    def turn(self):
+        """He turns to the hero by 1500 degrees a second."""
+        while True:
+            gap = math.degrees(math.remainder(math.radians(self.bearing() - self.angle), math.tau))
+            step = 1500 * DT
+            self.angle += max(-step, min(step, gap))
+            if abs(gap) <= step:
+                return
+            self.tick()
+
+    def throw(self):
+        self.waves.append((self.boss, math.radians(self.angle), -0.1 * 1250))  # it starts 0.1 s late
 
     def cast(self):
         self.wind_up("HadesBattleAttackRange_StartHold", 0.5)
-        self.wait(0.1, scale=False)
         self.throw()
-        self.wait(0.75)
+        self.wait(0.85)
 
     def combo(self):
-        self.wind_up("HadesBattleAttackRange_StartHold", 0.5, off=90)  # at a target of its own
+        # He throws at points straight above and below him, wherever the hero is.
+        self.angle = 90.0
+        self.wind_up("HadesBattleAttackRange_StartHold", 0.5, turn=False)
+        self.throw()
+        self.wait(0.23)
+        self.angle, self.pose = 270.0, ("HadesBattleAttackRange_Start", self.now)
         self.throw()
         self.wait(0.1)
-        self.pose = "HadesBattleAttackRange_Start", self.now
-        self.throw(180)
-        self.wait(0.1, turn=True)
+        self.turn()
         self.thrust(0.1, 1.1)
 
     def arc(self):
         self.wind_up("HadesBattleAttackArcOne_Start", 0.65)
+        self.angle = self.bearing()  # the second swing keeps this line
+        gap = 0.15 + 0.2 * (0.8 if self.hp <= 0.5 else 1.0)
         for sense in (1, -1):
-            self.angle, moved, hit = self.bearing(), 0.0, False
-            for tick in range(35):
+            moved, hit, self.fired = 0.0, False, self.now
+            for tick in range(round(gap / DT)):
                 moved = self.lunge(200, 0.2, moved)
                 off = sense * math.degrees(math.remainder(math.radians(self.bearing() - self.angle), math.tau))
                 if (not hit and tick < 25 and -90 <= off <= min(160, -90 + 1000 * tick * DT)
                         and math.dist(self.hero, self.boss) < 400 + BODY):
                     hit = self.hurt("arc", 30)
                 self.tick()
-            self.fired = self.now
         self.spin(0.35)
 
     def beam(self):
@@ -260,10 +283,14 @@ class Fight:
             self.angle += max(-turn, min(turn, math.degrees(math.remainder(
                 math.radians(self.bearing() - self.angle), math.tau))))
             if tick % 10 == 9:
-                dx, dy = self.hero[0] - self.boss[0], self.boss[1] - self.hero[1]
+                middle = math.radians(self.angle)
+                fan = 175.0 if self.beams_from == "fan" else 0.0
+                each = 175.0 if self.beams_from == "each" else 0.0
+                dx = self.hero[0] - self.boss[0] - fan * math.cos(middle)
+                dy = self.boss[1] - self.hero[1] - fan * math.sin(middle)
                 for spoke in spokes:
                     axis = math.radians(self.angle + spoke * apart)
-                    if (dx * math.cos(axis) + dy * math.sin(axis) > 0
+                    if (dx * math.cos(axis) + dy * math.sin(axis) > each
                             and abs(dx * math.sin(axis) - dy * math.cos(axis)) < 24 + BODY):
                         self.hurt("beam", 20)
                         break
@@ -315,9 +342,12 @@ class Fight:
                     break
                 self.hp, self.second, self.recent = 1.0, True, []
                 self.boss = (8000.0, 8900.0)
-                self.wind_up("HadesBattleAttackArcTwo_Start", 1.0, turn=False)
+                # His bar fills, and the ring comes without a wind-up.
+                self.pose = None
+                self.wait(self.rng.uniform(0.5, 1.7) + 0.65, scale=False)
+                self.fired = self.now
                 self.rings.append([self.boss, self.now + 0.1, 3000, 35, "clearing ring"])
-                self.wait(1.3)
+                self.wait(1.4)
             kind = self.choose()
             self.recent.append(kind)
             if self.visible and kind in RANGE:
@@ -356,6 +386,7 @@ def main():
     parser.add_argument("--only", nargs="*")
     parser.add_argument("--second", action="store_true")
     parser.add_argument("--share", type=float, default=1.0)
+    parser.add_argument("--beams", choices=("body", "each", "fan"), default="body")
     args = parser.parse_args()
     from offline_ranged_replay import load_policy
     if args.geometry:
@@ -363,7 +394,7 @@ def main():
         planner.load = lambda room, directory=args.geometry: original(room, directory)
     for name, kind in (("old", load_policy(args.old, "old_heuristic")), ("new", HeuristicPolicy)):
         report(name, fights(kind, args.fights, args.step, seconds=args.seconds, only=args.only,
-                            second=args.second, share=args.share))
+                            second=args.second, share=args.share, beams=args.beams))
 
 
 if __name__ == "__main__":

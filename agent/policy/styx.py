@@ -8,7 +8,7 @@ still helps. It keeps no unit that the hero cannot see.
 """
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 HADES, HADES_ROOM = "Hades", "D_Boss01"
 AMMO = "HadesAmmo"
@@ -19,7 +19,7 @@ _CAST = "HadesBattleAttackRange_StartHold"
 _COMBO_CAST = "HadesBattleAttackRange_Start"
 _ARC = "HadesBattleAttackArcOne_Start"
 _BEAM = "HadesBattleCastBeam_Start"
-_CLEAR = "HadesBattleAttackArcTwo_Start"
+_FADE = "HadesBattleInvisibility"
 _WRATH = "HadesBattleWrathTwo_Start"
 _BITE = "EnemyRatThugAttackBite_Start"
 _DART = "SatyrRangedAttack_Start"
@@ -29,26 +29,36 @@ _SATYRS = ("SatyrRanged", "SatyrRangedElite", "SatyrRangedMiniboss")
 
 # Pose of Hades: the attack, and seconds from its start to the launch.
 _HADES = {**{pose: ("spin", 0.6) for pose in _SPIN}, _THRUST: ("thrust", 0.35), _CAST: ("cast", 0.5),
-          _COMBO_CAST: ("combo", 0.2), _ARC: ("arc", 0.65), _BEAM: ("beam", 2.0), _CLEAR: ("ring", 1.0)}
+          _COMBO_CAST: ("combo", 0.2), _ARC: ("arc", 0.65), _BEAM: ("beam", 2.0)}
 CUES = frozenset(_HADES) | {_BITE, _DART, _MINIGUN}
 _CHAINED_SPIN = 0.35  # the spin that ends his arc combo
 _CHAINED_THRUST = 0.1  # the thrust that ends his cast combo
 _BEAM_ALL_ROUND = 1.5
 _ENRAGED = 0.8  # of every wind-up, in the second half of the second bar
-_BACK = 0.5  # at most this long after he reappears he launches
-_AWAY = 0.6  # gone from the picture for longer than this, he has gone unseen
+# Out of hiding he first fades in, then waits out at most the last half second of the wind-up.
+_FADE_IN, _LAST_WAIT = 0.3, 0.5
+_BACK = _FADE_IN + _LAST_WAIT  # at the latest he launches then
+_DRAWN_FROM = 0.15  # the bridge lists him from half the fade on
+_FADES = 2.0  # from his cue until he is gone
+_AWAY = 0.6  # gone for longer than this, he comes back out of hiding
+_EDGE = 220.0  # farther inside the picture than this, nobody leaves it between two decisions
 
 HERO = 35.0  # room for the hero's own size
 WALK = 540.0
 _HOLD = 0.45  # a dodge that needs the dash: fight on until this long before the blow
-_DASH = (-0.05, 0.15)  # of the time left; the dash protects from 0.05 to 0.29 s after the decision
-_SPIN_LUNGE, _ARC_LUNGE = 190.0, 200.0
+_DASH = (0.05, 0.29)  # the dash protects from then until then after the decision
+_SPIN_LUNGE, _SPIN_SPEED, _ARC_LUNGE = 390.0, 1350.0, 200.0
+_TURN = math.radians(1500)  # a second, between the throws and the thrust of his combo
 _BEAM_FIRES = 3.1
 _BEAM_WIDTH = 24.0 + HERO
 _BEAM_LEAD = 0.3  # seconds of his turning to keep ahead of
 _BESIDE = 420.0  # from so near a dash leads out of the fan of three
 _FAR = 520.0  # where the gaps between eighteen beams are wide enough to walk in
+_MERGED = 340.0  # so near him eighteen beams leave no gap
 _RING = 875.0  # speed of the growing rings
+_STONE_RING, _PHASE_RING = 1600.0, 3000.0  # how far they grow, across
+_PHASE_WAIT = 3.0  # from his bar's refill to the ring at the latest
+_SKULL_CIRCLE = 1250.0 / math.radians(70)  # the tightest turn of a skull, as a radius
 _AMMO_FUSE = 5.0
 
 
@@ -97,27 +107,50 @@ class StyxFights:
         self.unseen = False  # Hades has faded and not come back
         self.fan = None  # where his three beams come from and point, while they are out
         self._hades_seen = None  # when he was last there
+        self._hades_place = None  # and where
+        self._fade_at = -math.inf  # when his fading was last drawn
+        self._refilled = -math.inf  # when his second bar filled
         self._back = -math.inf  # when he reappeared
         self._arc_at = self._combo_at = -math.inf
         self._hp, self._second = None, False
+        self._skulls: list = []  # the two his combo throws aside, as attacks of their own
         self._ammo: dict = {}  # id -> (first seen, place)
-        self._rings: list = []  # (place, when it began)
+        self._rings: list = []  # (place, when it began, how far it grows)
 
     # What is drawn -------------------------------------------------------
 
-    def _watch_hades(self, now, him, listed) -> None:
-        if him is not None:
-            if self._hades_seen is not None and now - self._hades_seen > _AWAY and self.unseen:
-                self._back = now
-            self._hades_seen, self.unseen = now, False
-            hp = him.get("hpFrac")
-            if hp is not None:
-                self._second |= self._hp is not None and self._hp < 0.35 and hp > self._hp + 0.4
-                self._hp = hp
-            pose = (him.get("windup") or {}).get("name")
-            self._second |= pose in (_ARC, _BEAM, _WRATH)
-        elif not listed and self._hades_seen is not None:
-            self.unseen = True
+    @staticmethod
+    def _missed(place, box) -> bool:
+        """Whether one last seen there would still be in the picture, had he only walked on.
+
+        Asked of units that are out of sight, so that it makes no difference
+        whether the bridge still lists them (hard rule 5)."""
+        return box is None or (box[0] + _EDGE < place[0] < box[1] - _EDGE and box[2] + _EDGE < place[1] < box[3] - _EDGE)
+
+    def _watch_hades(self, now, him, box) -> None:
+        if him is None:
+            if self._hades_place is not None:
+                self.unseen = now - self._fade_at < _FADES or self._missed(self._hades_place, box)
+                self._hades_place = None
+            return
+        if self.unseen and now - self._hades_seen > _AWAY:
+            self._back = now - _DRAWN_FROM
+        self._hades_seen, self._hades_place, self.unseen = now, _place(him), False
+        hp = him.get("hpFrac")
+        if hp is not None:
+            if self._hp is not None and self._hp < 0.35 and hp > self._hp + 0.4:
+                self._second, self._refilled = True, now
+                self.attacks.pop(him["id"], None)
+            self._hp = hp
+        pose = (him.get("windup") or {}).get("name")
+        self._second |= pose in (_ARC, _BEAM, _WRATH)
+        if pose == _FADE:
+            self._fade_at = now
+        fired = him.get("firedAgo")
+        if fired is not None and pose is None and 0 < now - fired - self._refilled < _PHASE_WAIT:
+            # His first launch with the new bar has no wind-up: the ring that clears the floor.
+            self._rings.append((_place(him), now - fired + 0.1, _PHASE_RING))
+            self._refilled = -math.inf
 
     def _wound_up(self, now, unit, position):
         """The attack this unit's drawn wind-up announces, or None."""
@@ -140,8 +173,10 @@ class StyxFights:
             if self._second and (self._hp or 1.0) <= 0.5:
                 wait *= _ENRAGED
             launch = began + wait
-            if now - self._back < _BACK + 0.2:
-                launch = min(launch, self._back + _BACK)
+            if now - self._back < _BACK + 0.2 and began < self._back + 0.2:
+                launch = began + _FADE_IN + min(_LAST_WAIT, wait)
+            if kind == "combo":
+                launch += abs(math.remainder(axis - facing, math.tau)) / _TURN
             if kind == "cast":
                 axis = facing  # in his combo the two casts go off to his sides
             return _Attack(kind, name, began, launch, place, axis, all_round=all_round)
@@ -152,16 +187,23 @@ class StyxFights:
             return _Attack("dart", name, began, began + wait, place, axis)
         return None
 
-    def _follow(self, now, step, position, seen, listed) -> None:
+    def _follow(self, now, step, position, seen, box) -> None:
         """Bring the known attacks up to what is drawn now."""
         for ident, unit in seen.items():
             drawn, known = self._wound_up(now, unit, position), self.attacks.get(ident)
             fired = unit.get("firedAgo")
+            if known is not None and known.name != unit.get("name"):
+                del self.attacks[ident]  # the number now belongs to another
+                known = None
             if drawn is not None:
                 if (known is not None and known.kind == drawn.kind and not known.fired
                         and abs(known.began - drawn.began) < 0.2):
                     # One wind-up, also where his health passes a mark in the middle of it.
                     drawn.launch, drawn.all_round = known.launch, known.all_round
+                if drawn.kind == "combo" and known is not None and known.kind == "cast":
+                    # One was thrown to each side of him, and both turn after the hero.
+                    self._skulls = [replace(known, launch=drawn.began, fired=True, axis=known.axis + turned)
+                                    for turned in (0.0, math.pi)]
                 self.attacks[ident] = drawn
                 continue
             if known is None:
@@ -188,11 +230,12 @@ class StyxFights:
                 self._combo_at = now
             elif known.kind == "beam" and known.fired and unit.get("angle") is not None:
                 known.axis = math.radians(unit["angle"])
-        for ident in [ident for ident, attack in self.attacks.items()
-                      if ident not in listed or now > attack.launch + self._lasts(attack)]:
-            attack = self.attacks.pop(ident)
-            if attack.kind == "ring" and ident in listed:
-                self._rings.append((attack.place, attack.launch + 0.1))
+        for ident, attack in list(self.attacks.items()):
+            # What has been thrown flies on without him.
+            gone = (ident not in seen and not (attack.fired and attack.kind in ("cast", "dart"))
+                    and self._missed(attack.place, box))
+            if gone or now > attack.launch + self._lasts(attack):
+                del self.attacks[ident]
         for unit in seen.values():
             pose = (unit.get("windup") or {}).get("name")
             if pose == _ARC:
@@ -202,8 +245,10 @@ class StyxFights:
 
     @staticmethod
     def _lasts(attack) -> float:
+        if attack.name == "SatyrRangedMiniboss":
+            return 1.5
         return {"spin": 0.32, "thrust": 0.3, "combo": 0.3, "arc": 0.6, "beam": _BEAM_FIRES,
-                "cast": 1.6, "bite": 0.15, "dart": 0.75, "ring": 0.0}[attack.kind]
+                "cast": 1.8, "bite": 0.18, "dart": 0.75}[attack.kind]
 
     # What it covers ------------------------------------------------------
 
@@ -215,9 +260,15 @@ class StyxFights:
         axis = attack.axis if attack.fired or attack.kind == "cast" else _bearing(attack.place, position)
         off = abs(math.remainder(_bearing(attack.place, position) - axis, math.tau))
         distance = math.dist(attack.place, position)
-        if distance > reach or off > math.radians(50):
+        most, longer = math.radians(50), 1.0
+        if attack.kind == "cast":
+            # A skull thrown aside turns after him, on a circle at the tightest.
+            bend = math.asin(min(1.0, distance / (2 * _SKULL_CIRCLE)))
+            most = bend + math.atan2(width, distance)
+            longer = min(off, bend) / math.sin(min(off, bend)) if min(off, bend) > 0.01 else 1.0
+        if distance * longer > reach or off > most:
             return []
-        left = attack.launch + delay + max(0.0, distance - 2 * HERO) / speed - now
+        left = attack.launch + delay + max(0.0, distance * longer - 2 * HERO) / speed - now
         # It turns after him and is faster than his dash, so the dash goes
         # across its way or to meet it: the way out leads off a circle behind him.
         behind = _ahead(position, _bearing(attack.place, position), width)
@@ -227,27 +278,39 @@ class StyxFights:
         place, axis, kind, start = attack.place, attack.axis, attack.kind, attack.launch - now
         if kind == "spin":
             left = start + 0.14
-            on = _SPIN_LUNGE * min(1.0, max(0.0, left / 0.14))
             if attack.fired:
-                return [_Blow(left, self._zone(_ahead(place, axis, on), 660 + HERO, y_scale=0.65), 0.18)]
+                # The blast goes along with his lunge: from where he is at its start to where he stops.
+                first = _SPIN_SPEED * min(0.14, max(0.0, left))
+                last = max(first, _SPIN_LUNGE - _SPIN_SPEED * min(_SPIN_LUNGE / _SPIN_SPEED, max(0.0, -start)))
+                return [_Blow(left, self._zone(_ahead(place, axis, (first + last) / 2),
+                                               660 + HERO + (last - first) / 2, y_scale=0.65), 0.18)]
             # He turns to the hero until the launch: whichever way, the lunge follows.
-            return [_Blow(left, self._zone(place, 660 + HERO + on, y_scale=0.7), 0.18)]
+            return [_Blow(left, self._zone(place, 660 + HERO + _SPIN_LUNGE, y_scale=0.78), 0.18)]
         if kind in ("thrust", "combo"):
-            return [_Blow(start + min(0.2, math.dist(place, position) / 3000.0),
-                          self._lane(place, axis, 900.0, 100 + HERO + 15), 0.1,
-                          early=0.05 * (kind == "combo"))]
+            axis = _bearing(place, position) if kind == "combo" else axis
+            return [_Blow(start + min(0.2, max(0.0, math.dist(place, position) - 100 - HERO) / 3000.0),
+                          self._lane(place, axis, 900.0, 100 + HERO + 15), 0.1)]
         if kind == "cast":
             return self._shot(attack, position, now, 0.1, 1250.0, 2000.0, 110.0)
         if kind == "dart":
-            return self._shot(attack, position, now, 0.0, 2000.0,
-                              2000.0 if attack.name == "SatyrRangedMiniboss" else 1000.0, 80.0)
+            burst = attack.name == "SatyrRangedMiniboss"
+            blows = self._shot(attack, position, now, 0.0, 2000.0, 2000.0 if burst else 1000.0, 80.0)
+            left = start + math.dist(place, position) / 2000.0
+            if burst and attack.fired and left < 0.05:
+                # Up to seven darts, one after the other: out of their way after the first.
+                blows.append(_Blow(left, self._zone(place, 40 + HERO, ((math.sin(axis), math.cos(axis)),),
+                                                    spread=math.tan(math.radians(15)), forward_reach=2000.0), 0.45))
+            return blows
         if kind == "arc":
             reach = 400 + HERO
             if not attack.fired:
                 return [_Blow(start + 0.03, self._zone(place, reach + _ARC_LUNGE), 0.2, leave=True)]
-            axis = _bearing(place, position)
+            # The second swing keeps the line of the first.
+            again = 0.15 + 0.2 * (_ENRAGED if (self._hp or 1.0) <= 0.5 else 1.0)
             return [_Blow(left, self._zone(_ahead(place, axis, _ARC_LUNGE * (left > 0.05)), reach), 0.2)
-                    for left in (start + 0.03, start + 0.38)]
+                    for left in (start + 0.03, start + again + 0.03)]
+        if kind == "bite" and attack.name == "RatThugMiniboss":
+            return [_Blow(start, self._lane(place, axis, 600.0, 140 + HERO), 0.16)]  # it leaps along with the bite
         if kind == "bite":
             return [_Blow(start, self._zone(_ahead(place, axis, 120), 210 + HERO, y_scale=0.62), 0.1)]
         return []
@@ -271,53 +334,65 @@ class StyxFights:
             spokes, apart = (range(18), 20.0) if attack.all_round else ((-1, 0, 1), 30.0)
             axes = [axis + math.radians(spoke * apart) for spoke in spokes]
             sweep = distance * math.radians(22.5 if attack.all_round else 30.0) * step
-            width = min(_BEAM_WIDTH + sweep, 0.95 * distance * math.sin(math.radians(apart / 2)))
-            zone = self._zone(attack.place, max(1.0, width), tuple((math.sin(on), math.cos(on)) for on in axes),
+            # Room for the turning only as far as the gap allows; never less than the beam itself.
+            width = max(_BEAM_WIDTH, min(_BEAM_WIDTH + sweep, 0.95 * distance * math.sin(math.radians(apart / 2))))
+            zone = self._zone(attack.place, width, tuple((math.sin(on), math.cos(on)) for on in axes),
                               forward_reach=2300.0)
-        return [zone], zone.clearance(position, position) < 1
+        merged = [self._zone(attack.place, _MERGED)] if attack.all_round else []
+        return [zone, *merged], zone.clearance(position, position) < 1
 
     def _ring_blows(self, position, now):
         rows, kept = [], []
-        for place, began in self._rings:
+        for place, began, reach in self._rings:
             flat = math.hypot(position[0] - place[0], (position[1] - place[1]) / 0.5)
-            if now < began + 3000.0 / _RING:
-                kept.append((place, began))
+            if now < began + (reach + 40.0) / _RING:
+                kept.append((place, began, reach))
             left = began + max(0.0, flat - 40.0) / _RING - now
-            if left <= 0.3:
+            if left <= 0.3 and flat <= reach + 40.0:
                 # Any dash gets through the thin band; one across his line to it always counts as a way out.
                 rows.append(_Blow(left, self._lane(place, _bearing(place, position),
-                                                   math.dist(place, position) + 200, 90.0)))
+                                                   math.dist(place, position) + 200, 90.0), 0.09))
         self._rings = kept
         return rows
 
-    def _watch_ammo(self, now, seen, listed) -> None:
+    def _watch_ammo(self, now, seen, box) -> None:
         for ident, unit in seen.items():
             if unit.get("name") == AMMO:
                 self._ammo.setdefault(ident, (now, _place(unit)))
-        for ident in [ident for ident in self._ammo if ident not in listed]:
-            since, place = self._ammo.pop(ident)
+        for ident, (since, place) in list(self._ammo.items()):
+            if ident in seen or not (self._missed(place, box) or now - since >= _AMMO_FUSE):
+                continue
+            del self._ammo[ident]
             if now - since > _AMMO_FUSE - 0.4:  # sooner, he has destroyed it
-                self._rings.append((place, now))
+                self._rings.append((place, min(now, since + _AMMO_FUSE), _STONE_RING))
 
     # What to do ----------------------------------------------------------
 
-    def look(self, now, step, position, units, lost_sight, dash_ready_in):
+    @staticmethod
+    def _latest(lasts, step) -> float:
+        """Dash at the first decision with no more than this left.
+
+        The decision falls anywhere within one step before it. The dash should
+        cover the blow from its start to its end; where one step is too long
+        for that, it is as often a little early as a little late."""
+        first, last = _DASH[0], _DASH[1] - lasts
+        return min(last, first + step + 0.02) if last - first >= step + 0.02 else (first + last + step) / 2
+
+    def look(self, now, step, position, units, lost_sight, dash_ready_in, box=None):
         """Zones to keep out of, and whether only a dash still helps.
 
         `units` are the enemies the bridge lists, `lost_sight` tells which of
-        them the hero cannot see, `dash_ready_in(s)` whether he can dash by then."""
+        them the hero cannot see, `dash_ready_in(s)` whether he can dash by then,
+        `box` the part of the picture in which he can."""
         self.fan, self._now = None, now
         if position is None:
             return [], False
-        listed = {unit.get("id") for unit in units}
         seen = {unit["id"]: unit for unit in units
-                if unit.get("id") is not None and _place(unit) is not None and not lost_sight(unit["id"])}
+                if unit.get("id") is not None and _place(unit) is not None and not unit.get("lastSeen") and not lost_sight(unit["id"])}
         him = next((unit for unit in seen.values() if unit.get("name") == HADES), None)
-        self._watch_hades(now, him, any(unit.get("name") == HADES for unit in units))
-        self._watch_ammo(now, seen, listed)
-        self._follow(now, step, position, seen, listed)
-        # With slow decisions the next one would come too late.
-        latest = min(0.24, max(_DASH[1], _DASH[0] + 0.1 + step))
+        self._watch_hades(now, him, box)
+        self._watch_ammo(now, seen, box)
+        self._follow(now, step, position, seen, box)
         zones, due, blows = [], False, []
         for attack in self.attacks.values():
             if attack.kind == "beam":
@@ -328,13 +403,17 @@ class StyxFights:
                 due |= urgent
             else:
                 blows.extend(self._blows(attack, position, now))
+        self._skulls = [skull for skull in self._skulls if now <= skull.launch + self._lasts(skull)]
+        for skull in self._skulls:
+            blows.extend(self._blows(skull, position, now))
         blows.extend(self._ring_blows(position, now))
         for blow in blows:
-            if blow.left < _DASH[0] - blow.lasts:
+            if blow.left < -0.05 - blow.lasts:
                 continue
             gap = blow.zone.clearance(position, position)
             inside = gap < 1
             walk = (1 - gap) * blow.zone.margin / WALK
+            latest = self._latest(blow.lasts, step)
             urgent = inside and blow.left <= latest + blow.early
             due |= urgent
             # Too deep to walk out: the dash is for the blow. Until then he fights on.
