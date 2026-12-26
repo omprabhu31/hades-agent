@@ -625,16 +625,17 @@ class _Lunge:
     half_width: float
     along: tuple[float, float]
     wave: bool = False  # not the unit but a wave runs along the line (handoff 242)
-    ways: tuple[float, ...] = (0.0,)  # degrees off the facing
+    ways: tuple[float, ...] = ()  # degrees off the facing, for a fan on the foreshortened floor
 
 
 # A shield Shade's slam (ShadeHunkerDown, handoff 242): 0.37 s after its pose
 # starts a wave leaves 115 ahead of it at 300 units a second and gains 1,450 a
-# second for 1 s. The box is 60 ahead and behind and 80 to each side. The shield
-# does not turn in the pose. The elite sends three waves up to 17 degrees apart,
-# flatter across the screen, so all between them counts.
+# second for 1 s. The box is 60 ahead and behind and 80 to each side. The elite
+# sends three waves 17 degrees apart, laid out on the foreshortened floor
+# (ProjectileAngleOffsetScaleY), the middle one too; all between them counts.
 _SLAM_CUE = "ShadeShield_PreSlam"
 _SLAM_AHEAD, _SLAM_BOX, _SLAM_SPEED, _SLAM_GAIN = 115.0, 60.0, 300.0, 1450.0
+_SLAM_Y_SCALE = 0.5
 _SLAM_DASHED = 0.25  # a dash is over, and still protects him, so long after its decision
 _SLAM = _Lunge(_SLAM_CUE, 0.37, 0.25, 1.0, 1.5, 80.0, (0.0, 1200.0), wave=True)
 
@@ -1619,6 +1620,7 @@ class _RockZone(_RangedZone):
 class _SlamZone(_RangedZone):
     """The line of a slam's wave that lies ahead of its tail (handoff 242)."""
     landed: float = 0.0  # where the line begins once a dash of now is over
+    left: float = 0.0  # seconds until the wave is at him
 
     def after_dash(self):
         # The wave runs on while the dash protects him, so he may land behind it.
@@ -1626,6 +1628,10 @@ class _SlamZone(_RangedZone):
 
     def landing_clearance(self, near, far):
         return self.after_dash().clearance(near, far)
+
+    def leaving(self, start, end):
+        """Whether a step towards the line's edge has time before the wave."""
+        return self.left > _SLAM_DASHED and self.clearance(end, end) > self.clearance(start, start) + 1e-6
 
 
 # Heat 0 stadium cues (handoff 140). Spear ranges/speeds and the axe reach
@@ -2575,7 +2581,7 @@ class HeuristicPolicy:
         self._raker_chains: dict[tuple, _RakerChain] = {}
         self._lout_near = False  # one of them matters for this decision
         self._blades = {}  # sword Shades between their wind-up and their second swing
-        self._skull_soon = False  # too little time left on a Numbskull's line to swing first
+        self._skull_soon = False  # too little time left on a Numbskull's or a slam's line to swing first
         self._meg_lunge: tuple[_RangedZone, float] | None = None  # lane and the game time it ends
         self._meg_source: tuple | None = None
         self._alecto_source: tuple | None = None
@@ -4616,22 +4622,27 @@ class HeuristicPolicy:
                 lane.place = unit_position(enemy)
             if not louts[key] or enemy.get("angle") is None:
                 continue
-            late = bool(windup.get("late"))
+            late, same = bool(windup.get("late")), False
             if lane is not None and abs(math.remainder(enemy["angle"] - lane.angle, 360)) > _LUNGE_TURN:
                 began, late = now, False
-            elif lane is not None and began - lane.began < lunge.again:
-                continue  # rooted: the first sight of a pose holds until it turns
+            elif same := lane is not None and began - lane.began < lunge.again:
+                if not lunge.wave:
+                    continue  # rooted: the first sight of a pose holds until it turns
             axis, origin = math.radians(enemy["angle"]), unit_position(enemy)
             forward, normal = (math.cos(axis), -math.sin(axis)), (math.sin(axis), math.cos(axis))
             margin = lunge.half_width + _hero_half_width(normal)
             back, front = lunge.along  # _RangedZone pads both ends by the margin
             start = back + margin
             if lunge.wave:
-                ways = [axis + math.radians(way) for way in lunge.ways]
-                self._lout_lunges[key] = _LoutLane(
-                    _SlamZone(origin, margin, tuple((math.sin(way), math.cos(way)) for way in ways),
-                              near=start, forward_reach=front - margin),
-                    began, began + lunge.charge, late, origin, enemy["angle"])
+                ways = [math.atan2(_SLAM_Y_SCALE * math.sin(way), math.cos(way))
+                        for way in (axis + math.radians(off) for off in lunge.ways)] or [axis]
+                margin = lunge.half_width + max(_hero_half_width((math.sin(way), math.cos(way))) for way in ways)
+                zone = _SlamZone(origin, margin, tuple((math.sin(way), math.cos(way)) for way in ways),
+                                 near=back + margin, forward_reach=front - margin)
+                if same:
+                    lane.zone = zone  # it may walk for a while in a pose that it then begins anew
+                else:
+                    self._lout_lunges[key] = _LoutLane(zone, began, began + lunge.charge, late, origin, enemy["angle"])
                 continue
             self._lout_lunges[key] = _LoutLane(
                 _RangedZone((origin[0] + forward[0] * start, origin[1] + forward[1] * start), margin,
@@ -4641,7 +4652,9 @@ class HeuristicPolicy:
             lunge = _LUNGES[key[1]]
             if key not in louts and lane.place is not None:
                 # Rooted until it fires; then it may lunge out of the picture.
-                if self._fell(lane.place, _EDGE_LEAP if now < lane.fires else lunge.along[1]):
+                # A wave that he did not see leave is not his to reckon with (hard rule 5).
+                if (lunge.wave and now < lane.fires
+                        or self._fell(lane.place, _EDGE_LEAP if now < lane.fires else lunge.along[1])):
                     del self._lout_lunges[key]
                     continue
                 lane.place = None  # out of view: the lane stands until its time is over
@@ -4666,16 +4679,19 @@ class HeuristicPolicy:
         for key, lane in self._lout_lunges.items():
             zone, comes = lane.zone, lane.fires - now
             if _LUNGES[key[1]].wave:
-                # Behind the wave the line is free again.
-                zone = replace(zone, near=max(zone.near, _slam_tail(-comes) + zone.margin),
-                               landed=max(zone.near, _slam_tail(_SLAM_DASHED - comes) + zone.margin))
-                comes += _slam_reaches(math.dist(zone.origin, position))
+                # Behind the wave the line is free again, for all of his own size.
+                size = max(_hero_half_width((across[1], across[0])) for across in zone.normals)
+                near_by = zone.margin - size
+                began = max(0.0, comes) if not lane.late else 0.0  # the soonest that it can leave
+                comes = began + _slam_reaches(math.dist(zone.origin, position) - size) + min(0.0, comes)
+                zone = replace(zone, near=max(zone.near, _slam_tail(now - lane.fires) + near_by), left=comes,
+                               landed=max(zone.near, _slam_tail(now + _SLAM_DASHED - lane.fires) + near_by))
             gap = zone.clearance(position, position)
             if gap < 1:
                 walk = (1 - gap) * zone.margin / _HERO_SPEED + self._decision_seconds
-                urgent |= lane.late or walk >= comes
-                self._skull_soon |= key[1] in _NUMBSKULLS and (
-                    lane.late or lane.fires - now < walk + _SWING_ROOTS)
+                urgent |= lane.late and not isinstance(zone, _SlamZone) or walk >= comes
+                self._skull_soon |= (key[1] in _NUMBSKULLS or isinstance(zone, _SlamZone)) and (
+                    lane.late and not isinstance(zone, _SlamZone) or comes < walk + _SWING_ROOTS)
             elif all(zone.clearance(position, LavaView.end(position, move, reach)) >= 1
                      for move in range(1, AIM_SECTORS + 1)):
                 continue  # no step of his can enter it: it must not change what he does
@@ -9676,7 +9692,8 @@ class HeuristicPolicy:
             if centre is not None and _point_segment_distance(centre, position, end) < min(
                     math.dist(position, centre), _CHARIOT_CONTACT) - 1e-6:
                 return False
-        return all(zone.clearance(position, end) >= 1 for zone in ranged)
+        return all(zone.clearance(position, end) >= 1 or isinstance(zone, _SlamZone) and zone.leaving(position, end)
+                   for zone in ranged)
 
     def _flame_wheel_escape(self, obs, position, facing, hazards, wheels, check_reflex):
         """Leave a death blast on a heading whose stride both clears the wall and the ellipse.
