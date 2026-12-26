@@ -152,3 +152,15 @@ def test_no_swing_roots_him_on_the_line_shortly_before_the_blow(name):
         _, button, _ = act(policy, thug(age, x=170, name=name), at=(0, 30))
         assert button != ATTACK, age
     assert policy._skull_soon
+
+
+@pytest.mark.parametrize("name", ["HeavyMelee", "HeavyMeleeElite"])
+def test_a_blow_he_saw_fire_early_keeps_its_line(name):
+    policy = HeuristicPolicy()
+    act(policy, thug(0.05, x=200, name=name))
+    assert act(policy, thug(x=200, firedAgo=0.02, name=name))[1] != ATTACK
+    assert policy._lout_lunges
+    policy = HeuristicPolicy()  # a launch from before the pose is not its own
+    act(policy, thug(0.05, x=200, name=name, firedAgo=0.6))
+    act(policy, thug(x=200, firedAgo=0.7, name=name))
+    assert not policy._lout_lunges

@@ -4648,7 +4648,7 @@ class HeuristicPolicy:
         before the lunge (handoff 201). Returns the lanes near enough to matter
         for this decision, and whether he stands in one that he can no longer
         walk out of."""
-        now, louts = self._game_now, {}
+        now, louts, shots = self._game_now, {}, {}
         for row in targets:
             enemy = row[3]
             lunge = self._lunge_of(enemy)
@@ -4656,6 +4656,8 @@ class HeuristicPolicy:
                 continue
             key, windup = (enemy.get("id"), enemy["name"]), enemy.get("windup") or {}
             louts[key] = windup.get("name") == lunge.cue
+            if enemy.get("firedAgo") is not None:
+                shots[key] = now - enemy["firedAgo"]
             began, lane = now - (windup.get("ago") or 0.0), self._lout_lunges.get(key)
             if lane is not None:
                 lane.place = unit_position(enemy)
@@ -4700,9 +4702,10 @@ class HeuristicPolicy:
             if louts.get(key) and now >= lane.fires and not lane.released:
                 lane.fires = now + self._decision_seconds
             if louts.get(key) is False and now < lane.fires:
-                if lane.late or now - lane.began >= lunge.soonest:
+                if lane.late or now - lane.began >= lunge.soonest or shots.get(key, -math.inf) >= lane.began:
                     # Nobody saw how long the pose had lasted, or it was a
-                    # faster one, as under Frenzy: this can be the lunge.
+                    # faster one, as under Frenzy: this can be the lunge. It is
+                    # one if he saw it fire, however short the pose was.
                     lane.fires, lane.late = now, False
                 else:
                     del self._lout_lunges[key]  # stopped before it fired
