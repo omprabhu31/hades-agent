@@ -233,3 +233,66 @@ def test_two_bursts_at_once(delay):
             bomber["firedAgo"] = 1.6
         policy.act(_obs(*bombers, hero=(x, y)))
     assert not policy._cluster_launches
+
+
+@pytest.mark.parametrize("shift", [20.0, 45.0])
+def test_a_shove_does_not_undo_a_burst(shift):
+    bomber = _bomber(100.0, 0.0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    _watch(policy, bomber)
+    bomber["firedAgo"] = 0.04
+    policy.act(_obs(bomber))
+    bomber.update(firedAgo=0.14, x=100.0 + shift)
+    policy.act(_obs(bomber))
+    assert policy._cluster_launches
+
+
+def test_what_he_cannot_see_does_not_undo_a_burst():
+    bomber = _bomber(100.0, 0.0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    _watch(policy, bomber)
+    bomber["firedAgo"] = 0.04
+    policy.act(_obs(bomber))
+    policy._cue_view.lost_sight = lambda ident: True
+    bomber.update(firedAgo=0.14, x=400.0)
+    policy.act(_obs(bomber))
+    assert policy._cluster_launches
+
+
+@pytest.mark.parametrize(("clock", "known"), [(3.55, True), (0.3, False)])
+def test_a_gap_between_two_looks(clock, known):
+    # The clock ran on: no shot in the gap, and a charge would still be drawn. Otherwise it has just fired.
+    bomber = _bomber(100.0, 0.0, firedAgo=3.0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(_obs(bomber))
+    bomber["firedAgo"] = clock
+    policy.act(_obs(bomber, frames=11))
+    policy._cluster_launches.clear()
+    bomber["firedAgo"] = 0.04
+    policy.act(_obs(bomber))
+    assert bool(policy._cluster_launches) == known
+
+
+@pytest.mark.parametrize("room", ["A_MiniBoss01", "B_Combat22"])
+def test_a_shot_early_in_a_long_step_is_still_seen(room):
+    bomber = _bomber(100.0, 0.0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    _watch(policy, bomber, room=room)
+    bomber["firedAgo"] = 0.19
+    policy.act(_obs(bomber, room=room, frames=5))
+    (burst,) = policy._cluster_launches.values()
+    assert burst.launch == pytest.approx(policy._game_now - 0.19)
+
+
+def test_a_walk_lasts_at_least_until_his_next_decision():
+    # Codex's case: 0.25 s between decisions carry him north into the second bomb.
+    blasts = [((0.0, 123.0), 0.225), ((0.0, -290.0), 0.30)]
+    headings = {move: combat_direction(move - 1) for move in range(1, 9)}
+    short = bomb_bursts.ways_out((0.0, 0.0), headings, blasts, _HERO_SPEED)
+    ways = bomb_bursts.ways_out((0.0, 0.0), headings, blasts, _HERO_SPEED, least=0.25 * _HERO_SPEED)
+    assert 3 in short and 3 not in ways
+    for move, way in ways.items():
+        dx, dy = headings[move]
+        for centre, left in blasts:
+            walked = min(way, (left - bomb_bursts.LATENCY) * _HERO_SPEED)
+            assert way >= 135 and not bomb_bursts.caught((dx * walked, dy * walked), centre)

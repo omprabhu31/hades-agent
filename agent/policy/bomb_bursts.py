@@ -44,15 +44,16 @@ def caught(point, centre, room=WALK_ROOM) -> bool:
     return math.hypot(point[0] - centre[0], (point[1] - centre[1]) / FLAT) < RADIUS + room
 
 
-def ways_out(position, headings, blasts, speed, step=27.0):
+def ways_out(position, headings, blasts, speed, step=27.0, least=0.0):
     """{heading: the shortest walk that keeps clear of every blast as it goes off}.
 
-    `headings` maps a heading to its direction. He walks at once and then stands."""
+    `headings` maps a heading to its direction. He walks at once and then stands;
+    he can stop only at his next decision, `least` units on."""
     found = {}
     last = max((left for _, left in blasts), default=0.0)
     for heading, (dx, dy) in headings.items():
         for count in range(math.ceil(max(0.0, last - LATENCY) * speed / step) + 1):
-            way = count * step
+            way = least + count * step
             if not any(caught((position[0] + dx * walked, position[1] + dy * walked), centre)
                        for centre, left in blasts
                        for walked in (min(way, max(0.0, left - LATENCY) * speed),)):

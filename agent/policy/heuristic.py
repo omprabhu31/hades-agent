@@ -1,5 +1,6 @@
 """Scripted, sword-oriented baseline using only visible observations."""
 
+import itertools
 import math
 from collections import Counter, deque
 from dataclasses import dataclass, field, replace
@@ -332,15 +333,18 @@ _SPLITTER_REACH = 3000.0
 # the same clock (32 recorded), but then the Grenadier moves at once or comes to
 # rest about 0.5 s after the last reset. After a burst it stands for 0.35 s.
 _CLUSTER_SELECTION_RANGE = 300.0
-_BURST_WATCHED = 0.5  # seen for this long without a charge
+# Seen for this long without a charge. A gap between two looks does not matter: in
+# 300 recorded lobs the shot came at most 0.06 s after the charge was last drawn,
+# so a charge begun in a gap is still drawn after it, or its shot has reset the clock.
+_BURST_WATCHED = 0.5
 _BURST_AFTER_CHARGE = 1.3
 _BURST_AFTER_FIRE = 0.9
 _BURST_STANDS = 0.35
 _BURST_STILL = 12.0
+_BURST_LEAP = 60.0  # a leap is past 100 units within 0.2 s; a blow may shove it a little
 _BURST_BLIND = 0.4  # a gap this long between two looks can hide a charge
 _BURST_DASH = (0.06, 0.28)  # a blast this many seconds after the decision meets the dash
 _BURST_SWING = 0.45
-_BURST_LATE = 0.15  # from the first bomb of a burst to the last
 _BURST_STRIKE = 290.0  # the blast itself, with a little for rounding
 _WITCH_SPREAD = math.tan(math.radians(20))
 _WITCH_CHARGE_CLEARANCE = 105.0
@@ -1635,8 +1639,9 @@ class _BombZone(_RockZone):
     def clearance(self, start, end):
         return math.inf if self.over else super().clearance(start, end)
 
-    def after_dash(self, protected=_BURST_DASH[1]):
-        return replace(self, margin=self.strike, over=self.left < protected)
+    def after_dash(self, taken=False):
+        """The bomb as a dash of now lands; `taken`: he accepts this one."""
+        return replace(self, margin=self.strike, over=taken or self.left < _BURST_DASH[1])
 
     def landing_clearance(self, near, far):
         return self.after_dash().clearance(near, far)
@@ -8211,16 +8216,17 @@ class HeuristicPolicy:
                     lob_poses[key] = posed
                 shown = clusters.get(key)
                 if (shown is not None and self._game_now - shown.launch <= _BURST_STANDS
-                        and math.dist(origin, shown.origin) > _BURST_STILL):
-                    del clusters[key]  # a leap after all
+                        and not self._cue_view.lost_sight(enemy.get("id"))
+                        and math.dist(origin, shown.origin) > _BURST_LEAP):
+                    del clusters[key]  # he sees it leap: no shot after all
 
                 fresh_fire = (
                     asphodel and prev is not None and age <= max(0.45, dt + _FRAME_SECONDS)
                     and (not math.isfinite(previous_age) or age < previous_age
                          or (dt > 0.35 and age < dt - 0.10 and age + 0.08 < previous_age + dt))
-                ) or (age <= 0.15 and age < previous_age)
+                ) or (age <= max(0.15, min(0.45, dt + _FRAME_SECONDS)) and age < previous_age)
                 if fresh_fire:
-                    fraction = min(1.0, age / max(dt if asphodel else _DECISION_GAME_SECONDS, _FRAME_SECONDS))
+                    fraction = min(1.0, age / max(dt if asphodel or age > 0.15 else _DECISION_GAME_SECONDS, _FRAME_SECONDS))
                     launch_origin = origin
                     launch_hero = position
                     launch_distance = distance
@@ -8544,11 +8550,11 @@ class HeuristicPolicy:
                 reserve_dash=reserve_dash, replan=replan,
             )
 
-        blasts_missed = _BURST_DASH[1]  # a dash of now takes care of a bomb that goes off within this
+        blasts_taken = ()  # bombs due after a dash of now that he accepts, if no landing is free
 
         def landed(zone):
             if isinstance(zone, _BombZone):
-                return zone.after_dash(blasts_missed)
+                return zone.after_dash(any(zone is bomb for bomb in blasts_taken))
             return zone.after_dash() if isinstance(zone, _SlamZone) else zone
 
         def dash_score(move):
@@ -8672,30 +8678,32 @@ class HeuristicPolicy:
 
             He walks if a walk gets him clear of each bomb by its time. If he is
             still on one when it is due, he dashes: the dash protects him."""
-            nonlocal blasts_missed
+            nonlocal blasts_taken
             due = min((zone.left for zone, gap in zip(threats, initial)
                        if isinstance(zone, _BombZone) and gap < 1), default=0.0) - self._decision_seconds
             if due <= _BURST_DASH[0] and any(zone.left <= _BURST_DASH[1] and bomb_bursts.caught(position, zone.origin, 0)
                                              for zone in threats if isinstance(zone, _BombZone)):
                 # Now or never. If every landing lies on a bomb that is due after the
                 # dash, he takes as few of those as he can: staying costs the first ones.
-                late = sorted(zone.left + 1e-6 for zone in threats if isinstance(zone, _BombZone)
-                              and _BURST_DASH[1] <= zone.left < _BURST_DASH[1] + _BURST_LATE)
-                for blasts_missed in (_BURST_DASH[1], *late):
+                late = [zone for zone in threats if isinstance(zone, _BombZone) and zone.left >= _BURST_DASH[1]]
+                for blasts_taken in itertools.chain.from_iterable(
+                        itertools.combinations(late, count) for count in range(3)):
                     if (dash := escape_dash()) is not None:
                         return dash, False
-                blasts_missed = _BURST_DASH[1]
+                blasts_taken = ()
             others = [(zone, gap) for zone, gap in zip(threats, initial) if not isinstance(zone, _BombZone)]
             before = tuple(sorted(min(1.0, gap) for _, gap in others))
             bombs = [zone for zone in threats if isinstance(zone, _BombZone)]
             ways = bomb_bursts.ways_out(position, {move: combat_direction(move - 1) for move in moves},
-                                        [(zone.origin, zone.left) for zone in bombs], _HERO_SPEED)
+                                        [(zone.origin, zone.left) for zone in bombs], _HERO_SPEED,
+                                        least=self._decision_seconds * _HERO_SPEED)
             for move, way in sorted(ways.items(), key=lambda row: (
                     round(row[1] / _RANGED_WALK_STRIDE), row[0] != self._previous_move, row[0])):
                 rank = walk_score(move, guard=max(walk_guard, way + 25), pairs=others)
                 if rank is not None and rank >= before:
                     return (move, IDLE, aim), False
-            return None, due > _BURST_DASH[0]
+            # Another attack that is on him now may still take the dash.
+            return None, due > _BURST_DASH[0] and all(gap >= 1 for _, gap in others)
 
         def walk_clear(move):
             if not move:
