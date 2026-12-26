@@ -1,0 +1,23 @@
+# 227: Asterius' axe swings
+Status: IN PROGRESS (built; to review)
+Owner: Claude (lead)
+## Goal
+Fewer hits by Asterius' axe combos. The agent has reached the last fight of Elysium four times (live086, 101, 107, 112) and lost each time; it cannot beat the game without winning it. In live112 the fight took 530 HP in 84 s, with Asterius at 15% and Theseus at 99%.
+## Context
+- **Measured** (`runtime/analysis/227`: `bull.py`, `chain.py`, `reach.py`; four C_Boss01 fights, two of C_MiniBoss01, about 320 s): 71 of 101 swings hit, for 13 to 18 HP each.
+- His three combos all start with the same pair of swings: the wind-up `MinotaurAttackSwings_PreAttack`, the first swing 0.81 s after it starts, the second 0.51 s later. The five-swing combo has a second pair after one leap, 0.36 and 0.76 s after its wind-up starts. All launches were within 0.03 s of these times. Hits came 0 to 0.2 s after the launch, half of them within 0.05 s.
+- Exactly one leap since the last pair told the short wind-up from the long one 51 times of 51 (`kind.py`).
+- From the game's files: an arc of 350 units over 210 degrees, the unit lunges with each swing (about 205 units measured), and the second swing does not turn to the hero (`SkipAngleTowardTarget`).
+- **Faults of the old rule (140):** the swing was a lane 145 to each side, though the arc is far wider; the dash came from 0.45 s of the pose on, so its protection ended before the swing; nothing was known of the second swing; and none of it, the leap included, was used in C_MiniBoss01.
+## The change (`agent/policy/heuristic.py`)
+- `_bull_swings` follows each pair from its pose to 0.2 s after the second swing. The first swing seen corrects which pair it is.
+- Near him (220) with the dash back in time he fights on until 0.4 s before the swing, then dashes 0.15 to -0.05 s before it. The zone is a strip ahead of Asterius as wide as his reach and as long as his lunges, so the dash that clears it goes through him. Further off, or without a dash, he walks out to 560 from the start of the pose.
+- After the first swing the strip keeps its line.
+- `_stadium_bull_lane` now holds only the leap. Both rules also serve C_MiniBoss01.
+- Hard rule 5: only the drawn pose, the launch and the place he was last seen at; out of view nothing is updated (`lost_sight`), whether he still has a row or not.
+## Checks
+- **Model** (`sim.py`: open floor, Asterius alone, not evidence): hits a fight of 80 s 30.4 before, about 2.8 now, with as many swings of his own; first swings 0.81 to 0.07, second 0.98 to 0.09; in C_MiniBoss01 leaps 1.00 to 0.02. With slow decisions (0.15 s, 0.08 s late) 31.1 to 2.6. Flat over `_BULL_CLOSE` 180 to 300, `_BULL_CLEAR` 500 to 620, the lunge 205 to 260 and the reach 390 to 430.
+- **Replay** (`replay.py`, his recorded places and dashes): before the 37 recorded hits by a first swing he now dashes in time 21 times and walks 16 (the recorded dash was not back); before, 2 dashes in time, 15 too early.
+- Tests: `tests/test_asterius_swings.py` (14; 13 fail on the old code).
+## Live check (`227/bull.py LIVE`, then `reach.py`)
+Base: 71 of 101 swings hit. Over 60 swings in C_Boss01 and C_MiniBoss01: pass at 0.25 or less, revert at 0.50. Also look at his damage to Asterius a minute (live112: 0.61 of the bar a minute) and at the hits by leaps (0 in live112).
