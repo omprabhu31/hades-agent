@@ -215,3 +215,87 @@ def test_the_first_moment_of_a_run_is_not_held_up(policy):
     policy._flame_wheel_samples[1] = ((208, 0), policy._game_now - policy._frame_delta_seconds)
     _, button, _ = policy._flame_wheel_guard(scene(wheel(205, age=0.505)), (0, 0), (0, ATTACK, 0))
     assert button != ATTACK
+
+
+def test_approach_cannot_turn_back_into_two_pursuers_after_dash(policy):
+    policy.act(scene())
+    policy._dash_at = policy._game_now - 0.24
+    policy._dash_wait = 2
+    policy._previous_move = 5
+    obs = scene(wheel(270, 45), wheel(310, -45, ident=2, elite=True))
+
+    move, button, _ = policy._flame_wheel_guard(obs, (0, 0), (1, IDLE, 0))
+
+    assert (move, button) == (5, IDLE)
+    assert policy.escape_reason[:2] == ("wheel walk", 1)
+
+
+@pytest.mark.parametrize("checked_heading", [0, 6])
+def test_ranged_hold_only_yields_to_a_checked_walk(policy, checked_heading):
+    policy.act(scene())
+    policy._dash_at = policy._game_now - 0.35
+    policy._dash_wait = 2
+    policy._ranged_walk = policy.reflex_movement = True
+    policy._ranged_walk_check = lambda heading: heading == checked_heading
+
+    move, button, _ = policy._flame_wheel_guard(scene(wheel(270)), (0, 0), (0, IDLE, 0))
+
+    assert (move, button) == (checked_heading, IDLE)
+
+
+def test_blocked_exits_do_not_send_an_approach_towards_a_running_wheel(policy, monkeypatch):
+    policy.act(scene())
+    monkeypatch.setattr(policy, "_heading_clear", lambda *_: False)
+
+    move, button, _ = policy._flame_wheel_guard(scene(wheel(90)), (0, 0), (1, IDLE, 0))
+
+    assert (move, button) == (0, IDLE)
+    assert policy.escape_reason[:2] == ("wheel hold", 1)
+
+
+def _recharging(policy):
+    policy.act(scene())
+    policy._dash_at = policy._game_now - 0.35
+    policy._dash_wait = 2
+
+
+def test_wheels_all_round_him_get_a_step_and_not_a_hold(policy):
+    _recharging(policy)
+    obs = scene(wheel(240), wheel(-125, 216.5, ident=2), wheel(-125, -216.5, ident=3))
+
+    move, button, _ = policy._flame_wheel_guard(obs, (0, 0), (0, ATTACK, 0))
+
+    assert move and button == IDLE
+    assert policy.escape_reason[0] == "wheel walk"
+
+
+@pytest.mark.parametrize("hazard", ["wall", "bolt", "pit"])
+def test_a_run_already_under_way_is_checked_like_any_other(policy, monkeypatch, hazard):
+    _recharging(policy)
+    if hazard == "wall":
+        real = policy._heading_clear
+        monkeypatch.setattr(policy, "_heading_clear", lambda obs, at, heading, *rest: heading != 5 and real(
+            obs, at, heading, *rest))
+    elif hazard == "pit":
+        monkeypatch.setattr(policy, "_dash_clears_pits", lambda obs, at, heading, **_: heading != 5)
+    else:
+        monkeypatch.setattr(policy, "_on_bolt_line", lambda end: end[0] < -1 and abs(end[1]) < 1)
+
+    move, button, _ = policy._flame_wheel_guard(scene(wheel(250)), (0, 0), (5, IDLE, 0))
+
+    assert button == IDLE and move not in (0, 5)
+
+
+def test_wheel_run_steers_a_blocked_blade_dodge_along_clear_floor(policy, monkeypatch):
+    policy.act(scene())
+    policy._dash_at = policy._game_now - 0.35
+    policy._dash_wait = 2
+    policy.reflex_movement = True
+    policy._dodge_cue = ((2, "ShadeSwordUnit", "ShadeSword_PreAttack"), 0.4, 2)
+    shade = {"id": 2, "name": "ShadeSwordUnit", "x": 120, "y": 200, "angle": 0,
+             "windup": {"name": "ShadeSword_PreAttack", "ago": 0.4}}
+    monkeypatch.setattr(policy, "_heading_clear", lambda _o, _p, move, *_: move == 5)
+
+    action = policy._flame_wheel_guard(scene(wheel(270), shade), (0, 0), (2, IDLE, 0))
+
+    assert action[:2] == (5, IDLE)
