@@ -1095,6 +1095,10 @@ def _away(aim: int) -> int:
 # Spawners keep refilling the room; live 2026-11-27 two of six baseline deaths
 # were in the Skullomat room A_Combat07 (Witch shots and Numbskull bites).
 _SPAWNER_PRIORITY = {"LightSpawner": 2}
+# The mini-boss Soul Catcher of C_MiniBoss02: new Shades come without end until
+# it is dead (EncounterData.lua, CancelSpawnsOnKillAll), so nothing else there
+# is worth a pursuit (handoff 255).
+_ENDLESS_SPAWNER = "FlurrySpawnerElite"
 _ISLAND_SPAWNERS = {"LightSpawner", "FlurrySpawner"}
 # A live080 bank pose took 599 decisions to reach a swing in offline play.
 _SPAWNER_STALL_DECISIONS = 400
@@ -11588,6 +11592,7 @@ class HeuristicPolicy:
         doomstone = next((row for row in targets if row[3].get("name") == _DOOMSTONE), None)
         # The live bridge does not always mark the named Doomstone as a boss.
         bosses = [doomstone] if doomstone else [row for row in targets if row[3].get("boss")]
+        source = None if bosses else next((row for row in targets if row[3].get("name") == _ENDLESS_SPAWNER), None)
         mapped_lava = (not bosses and not lava and self._lava_view is not None
                        and self._lava_view.grid is not None and bool(self._lava_view.grid.lava_ids))
         cast_ammo = (hud.get("castAmmo") or 0) > 0
@@ -11636,6 +11641,9 @@ class HeuristicPolicy:
             target = bosses[0]
         elif bosses:
             target = min(close_adds, key=_target_priority)
+        elif source is not None:
+            target = source
+            adjacent = adjacent if adjacent is source else None
         elif spawner is not None or local_spawner is not None:
             target = spawner or local_spawner
         else:
@@ -11653,7 +11661,7 @@ class HeuristicPolicy:
                 target = self._reachable_lava_target(obs, position, open_targets, hazards, fuses, cast_ammo, facing)
         # Give the attacker we just dodged a brief opening after the active
         # swing, when it is close enough to punish.
-        for row in (targets if spawner is None else ()):
+        for row in (targets if spawner is None and source is None else ()):
             enemy = row[3]
             fired_ago = enemy.get("firedAgo")
             # In a boss room an add beyond the add range is not worth the
