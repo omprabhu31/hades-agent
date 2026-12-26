@@ -2920,8 +2920,8 @@ class Macro:
         if reach is None or left(12.0) <= 1.0:
             return False
         target = door["x"], door["y"]
-        if visit[0] == styx.PIT_ROOM:
-            self._cross_styx_pit(target, visit, left, attempt)
+        if visit[0] in styx.PITS:
+            self._cross_styx_pit(visit, left, attempt)
 
         def ready(obs):
             return (self._geometry_visit(obs) == visit and not obs.get("screens") and not obs.get("boonMenu")
@@ -2940,8 +2940,9 @@ class Macro:
         self.interact()
         return True
 
-    def _cross_styx_pit(self, target, visit, left, attempt):
-        """D_Mini08: dash over the pit between the entrance and the door."""
+    def _cross_styx_pit(self, visit, left, attempt):
+        """Dash over the pit between a small room's entrance and its door."""
+        takeoffs, heading = styx.PITS[visit[0]]
         for k in range(2):
             obs = self.obs()
             grid, mirror = self._geometry_view(obs)
@@ -2950,14 +2951,14 @@ class Macro:
                     or (obs.get("room") or {}).get("combat") or (obs.get("hero") or {}).get("dead")):
                 return
             near = styx.reachable_cells(grid.cells, planner.transform(here, mirror))
-            start = styx.PIT_TAKEOFFS[(attempt + k) % len(styx.PIT_TAKEOFFS)]
+            start = takeoffs[(attempt + k) % len(takeoffs)]
             if planner.cell_at(*start) not in near:
                 return  # over it already
             limit = left(6.0)
             takeoff = planner.transform(start, mirror)
             if limit <= 1.0 or not self._walk_geometry(*takeoff, 20, time.monotonic() + limit, retry=True):
                 continue
-            end = planner.transform((start[0] + styx.PIT_HEADING[0], start[1] + styx.PIT_HEADING[1]), mirror)
+            end = planner.transform((start[0] + heading[0], start[1] + heading[1]), mirror)
             self._ensure_safe()
             try:
                 self.c.apply(Action(movement=world_dir_to_movement(end[0] - takeoff[0], end[1] - takeoff[1])))

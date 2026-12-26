@@ -6,6 +6,7 @@ about the state of a run comes from the screen only: the rooms he has been in,
 the doors that are lit, the characters and the menus he sees.
 """
 import copy
+from collections import deque
 import math
 
 from agent.macro import planner
@@ -24,11 +25,13 @@ MAX_CERBERUS_TRIES = 4  # per visit to the hub
 # Doors whose anchor lies deep in the wall, but whose own use range is long.
 FAR_EXITS = frozenset({INTRO, BOSS})
 
-# D_Mini08: a pit cuts the room in two. A dash of 250 to 400 units up and to the
-# right from these points lands on the far bank (checked on the room map).
-PIT_ROOM = "D_Mini08"
-PIT_TAKEOFFS = ((7262.5, 8562.5), (7312.5, 8587.5))
-PIT_HEADING = (1.0, -1.0)
+# Rooms cut in two by a pit: places to dash from, and the way to dash (map
+# orientation, y grows downwards). On the room maps every dash of 250 to 400
+# units from there lands on the far bank.
+PITS = {
+    "D_Mini08": (((7262.5, 8562.5), (7312.5, 8587.5)), (1.0, -1.0)),
+    "D_Mini10": (((7462.5, 7987.5), (7437.5, 8012.5)), (-1.0, -1.0)),
+}
 
 # The road out of the underworld, along free cells of the rooms' maps.
 ROADS = {
@@ -38,6 +41,7 @@ ROADS = {
 }
 PERSEPHONE = (8842.0, 15824.0)
 PERSEPHONE_NEAR = 600.0
+MAX_FLOOD_CELLS = 20000  # the largest Temple map has under 5000 free cells
 SLOW_WALK = 115.0  # world units per second on the road the first time
 
 RUN_CLEAR_CLOSE = (1600, 990)  # 1920x1080 UI: the close button
@@ -83,29 +87,28 @@ def open_hub(grid):
     return grid._without_cerberus
 
 
-def reachable_cells(cells, start):
-    """The free cells connected to the one nearest `start`."""
-    if not cells:
+def reachable_cells(blocked, start):
+    """The free cells connected to `start`, or to the nearest free cell when he
+    stands against a wall. Bounded: a map with a hole in its walls leaks."""
+    cx, cy = planner.cell_at(*start)
+    first = min(((cx + i, cy + j) for i in range(-3, 4) for j in range(-3, 4) if (cx + i, cy + j) not in blocked),
+                key=lambda cell: math.dist(planner.centre(cell), start), default=None)
+    if first is None:
         return set()
-    first = planner.cell_at(*start)
-    if first not in cells:
-        first = min(cells, key=lambda cell: math.dist(planner.centre(cell), start))
-        if math.dist(planner.centre(first), start) > 4 * planner.CELL:
-            return set()
-    seen, queue = {first}, [first]
-    while queue:
-        x, y = queue.pop()
+    seen, queue = {first}, deque([first])
+    while queue and len(seen) < MAX_FLOOD_CELLS:
+        x, y = queue.popleft()
         for cell in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
-            if cell in cells and cell not in seen:
+            if cell not in blocked and cell not in seen:
                 seen.add(cell)
                 queue.append(cell)
     return seen
 
 
-def stand_points(cells, start, use, reach, count=3):
+def stand_points(blocked, start, use, reach, count=3):
     """Up to `count` places he can walk to from which the prompt shows, nearest it first."""
     near = sorted((math.dist(planner.centre(cell), use), planner.centre(cell))
-                  for cell in reachable_cells(cells, start)
+                  for cell in reachable_cells(blocked, start)
                   if math.dist(planner.centre(cell), use) <= 0.75 * reach)
     points = []
     for _, point in near:

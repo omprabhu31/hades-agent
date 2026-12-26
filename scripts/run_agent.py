@@ -1441,7 +1441,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         # Could not reach the exit. Give up rather than loop for
                         # minutes (live 2026-11-26: 26 attempts in one room).
                         if count_door_failure():
-                            print("cannot reach a door in", start, "; stopping", flush=True)
+                            print("cannot reach a door in", start,
+                                  "; giving up the escape" if styx.on_route(start) else "; stopping", flush=True)
                             if give_up_styx(start, "door"):
                                 continue
                             break
@@ -1510,7 +1511,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         if first_door_refusal is None:
                             first_door_refusal = t0
                         if count_door_failure():
-                            print("cannot use a door in", start, "; stopping", flush=True)
+                            print("cannot use a door in", start,
+                                  "; giving up the escape" if styx.on_route(start) else "; stopping", flush=True)
                             if give_up_styx(start, "door"):
                                 continue
                             break

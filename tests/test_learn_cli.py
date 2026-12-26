@@ -202,7 +202,7 @@ def test_live_ppo_stops_if_the_episode_clip_is_missing(tmp_path, macro_fakes, mo
 
 
 @pytest.mark.parametrize("speed,qualifies", [(1.0, True), (3.0, False)])
-def test_entering_styx_hub_stops_even_when_room_budget_is_used(tmp_path, macro_fakes, monkeypatch,
+def test_entering_styx_hub_is_logged_before_the_room_budget_stops(tmp_path, macro_fakes, monkeypatch,
                                                              speed, qualifies):
     scene = {"room": {"name": "C_PostBoss01", "depth": 36}, "doors": [{"lit": True}]}
     monkeypatch.setattr(run_agent.LogTailBridge, "policy_obs", lambda _self: scene)
