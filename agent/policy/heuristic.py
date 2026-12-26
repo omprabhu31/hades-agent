@@ -4036,6 +4036,7 @@ class HeuristicPolicy:
             self._meg_lunge = None
             self._meg_before = ()
             self._beam_left = 0
+            self._meg_origin = None
         if position is None:
             return [], False
         if meg is None or meg.get("angle") is None:
@@ -4046,7 +4047,7 @@ class HeuristicPolicy:
             # reconstructed, and the ticks still due, from where she was
             # (review of 10b1b6d).
             cue, ago = None, 0.0
-            origin = self._meg_volley.origin if self._meg_volley is not None else self._meg_origin
+            origin = self._meg_volley.origin if self._meg_volley is not None else self._meg_origin or position
             axis = math.atan2(-(position[1] - origin[1]), position[0] - origin[0])
         else:
             windup = meg.get("windup") or {}
@@ -4054,7 +4055,8 @@ class HeuristicPolicy:
             ago = windup.get("ago") or 0.0
             origin = unit_position(meg)
             axis = math.radians(meg["angle"])
-        self._meg_origin = origin
+        if meg is None or not self._cue_view.off_screen(meg.get("id")):
+            self._meg_origin = origin  # where he last saw her
         # Game time comes from the bridge frames (see _observe_frame), so the
         # tick clock needs no estimate of the decision length (reviews of
         # b8a0d24, c8116bc and 172a2b0: every estimate from her pose ages

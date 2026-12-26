@@ -178,3 +178,21 @@ def test_with_three_of_them_he_stays_in_the_fight():
     assert zones(policy, shade(0.6))[0]
     assert zones(policy, shade(0.6), *others[:1])[0]
     assert zones(policy, shade(0.6), *others) == ([], False)
+
+
+def test_with_everyone_out_of_the_picture_a_dodge_does_not_turn_on_megaera():
+    def aims(where, room="A_Boss01"):
+        policy = HeuristicPolicy(infer_stalls=False)
+        meg = {"id": 3, "name": "Harpy", "boss": True, "x": where[0], "y": where[1], "angle": 0.0, "hpFrac": 0.5,
+               "los": True}
+        base = {"hud": {}, "hero": {"x": 0.0, "y": 0.0, "angle": 0, "hp": 100}, "elapsed_frames": 2,
+                "view": {"x": -900.0, "y": 0, "halfWidth": 1066, "halfHeight": 600}}
+        policy.act({**base, "room": {"name": "A_Boss01", "depth": 14, "combat": True}, "enemies": [meg]})
+        if room != "A_Boss01":
+            policy.act({**base, "room": {"name": room, "depth": 15, "combat": True}, "enemies": []})
+        zone = [policy._windup_escape_zone((300.0, 300.0, 0.0, shade(0.1, x=-250.0, angle=0.0)), 0.0)]
+        row = [(400.0, -where[0], where[1], meg)] if room == "A_Boss01" else []
+        return policy._evade_ranged(zone, {"room": {"name": room, "depth": 15}, "hero": {}}, (0.0, 0.0), 0.0, row,
+                                    [], [], False)
+    assert aims((300.0, -400.0)) == aims((300.0, 400.0))
+    assert aims((0.0, -300.0), "C_Combat09") == aims((-300.0, 0.0), "C_Combat09")

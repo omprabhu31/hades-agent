@@ -87,7 +87,9 @@ def enemy_view(obs: dict) -> dict:
 # (position, facing, health, pips) is left alone.
 ATTACK_CUES = ("windup", "firedAgo", "beamFiredAgo", "leaping")
 _LAUNCHES = ("firedAgo", "beamFiredAgo")
-_BODY = 80.0  # a body reaches about this far from its ground point into the picture
+# A body reaches about this far from its ground point into the picture. It
+# stands above that point, so below the bottom edge it shows from farther off.
+_BODY, _BODY_BELOW = 80.0, 200.0
 _AGE_SLACK = 0.02  # ages are rounded to 0.01 s
 
 
@@ -166,7 +168,8 @@ class CueView:
         shown = picture(obs.get("view"))
         self._outside = {enemy.get("id") for enemy in obs.get("enemies") or ()
                          if shown is not None and (at := _point(enemy)) is not None
-                         and any(abs(at[axis] - shown[axis]) > shown[axis + 2] + _BODY for axis in (0, 1))} - {None}
+                         and (abs(at[0] - shown[0]) > shown[2] + _BODY or at[1] < shown[1] - shown[3] - _BODY
+                              or at[1] > shown[1] + shown[3] + _BODY_BELOW)} - {None}
 
         def unseen_launches(unit, ident, seen, stayed):
             hidden = set()
