@@ -2,15 +2,17 @@
 import copy
 import math
 import random
+from types import SimpleNamespace
 
 import pytest
 
 from agent.env.actions import CAST, IDLE
-from agent.env.camera_view import out_of_picture
+from agent.env.camera_view import CueView, out_of_picture
 from agent.env.last_seen import LastSeen, SEARCH_NAME
-from agent.env.navigation import Navigator
+from agent.env.navigation import CombatApproach, Navigator
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
+from agent.policy.heuristic import _RangedZone
 from last_seen_world import HALF, World, enemy, room_grid
 
 CHANNEL = [(1500, 0, 1650, 2000)]
@@ -102,12 +104,54 @@ def test_only_a_death_in_the_picture_is_known():
     assert [row["id"] for row in seen(view, [])] == [1]  # 1 may still be there
 
 
-def test_a_boss_keeps_its_bar_and_dies_with_it():
+def test_a_boss_keeps_its_bar_and_dies_with_it_beside_another():
     view = LastSeen()
     seen(view, [enemy(1, 1200, 0, "Harpy", boss=True)])
     (row,) = seen(view, [enemy(1, 2000, 0, "Harpy", boss=True, hpFrac=0.4)])
     assert (row["x"], row["hpFrac"]) == (1200, 0.4)
-    assert not seen(view, [])
+    (row,) = seen(view, [])  # the fight goes on, so a lone one has only turned unseen
+    assert (row["x"], row["hpFrac"]) == (1200, 0.4) and view.lost == {1}
+    seen(view, [], hero=(400, 0))  # his place is empty
+    assert view.lost == {1}
+    other = enemy(2, 500, 0, "Theseus", boss=True)
+    assert names(seen(view, [other])) == ["Theseus"] and not view.lost
+
+
+@pytest.mark.parametrize("boss, spawns", [(True, ()), (True, [{"x": 0, "y": 0}]), (False, ())])
+def test_a_boss_who_turns_unseen_is_looked_for_at_once(boss, spawns):
+    view = LastSeen()
+    seen(view, [enemy(1, 300, 0, "Hades", boss=boss)])
+    rows = seen(view, [], spawns=spawns)
+    assert names(rows) == ([SEARCH_NAME] if boss else []) and view.lost == ({1} if boss else set())
+
+
+def test_he_does_not_stand_when_the_boss_is_unseen_in_a_room_he_sees_all_of(monkeypatch):
+    place = world(monkeypatch, "D_Boss01", 1800, 1000, (900, 500), [enemy(1, 1200, 500, "Hades", boss=True)])
+    monkeypatch.setattr(place, "shown", lambda row: True)
+    observe = place.observation
+    monkeypatch.setattr(place, "observation", lambda: {
+        **observe(), "view": {"x": 900, "y": 500, "halfWidth": HALF[0], "halfHeight": HALF[1]}})
+    place.step()
+    place.enemies.clear()
+    place.trail.clear()
+    place.trail.append(place.hero)
+    for _ in range(300):
+        place.step()
+    assert place.longest_stand() <= 10
+
+
+def test_an_enemy_drawn_while_the_camera_moves_counts_as_seen():
+    """The camera is held at the room's edge: the last picture still shows her."""
+    row = enemy(1, -700, 0)
+    obs = {"room": {"name": "A_Test", "depth": 1, "combat": True}, "hero": {"x": 200, "y": 0}, "enemies": [row]}
+    view, cues = LastSeen(), CueView()
+    for reader in (view, cues):
+        reader.apply({**obs, "view": {"x": 0, "y": 0, "halfWidth": HALF[0], "halfHeight": HALF[1]}}, 0.1)
+    for hero, x, drawn in ((900, -700, True), (900, 2000, True), (900, 2500, False), (900, -1500, False)):
+        moved = {**obs, "hero": {"x": hero, "y": 0}, "enemies": [enemy(1, x, 0)]}
+        assert (view.apply(moved, 0.1) is moved) == drawn, x
+        cues.apply(moved, 0.1)
+        assert cues.off_screen(1) != drawn, x
 
 
 def test_an_id_used_again_out_of_the_picture_says_nothing_until_it_is_seen():
@@ -345,3 +389,146 @@ def test_a_retry_in_the_same_room_keeps_what_he_knows_and_a_new_run_does_not():
     assert policy._last_seen is view
     policy.reset()
     assert policy._last_seen is not view
+
+
+# The second review
+
+
+@pytest.mark.parametrize("pause", [{"screens": ["BoonMenu"]}, {"loading": True}, {"screen": "PauseScreen"}])
+def test_the_clocks_stand_under_a_screen_and_a_missing_row_says_nothing_there(pause):
+    view = LastSeen()
+    obs = {"room": {"name": "A_Test", "depth": 1, "combat": True}, "hero": {"x": 0, "y": 0},
+           "enemies": [enemy(1, 1200, 0), enemy(2, 300, 0)],
+           "view": {"x": 0, "y": 0, "halfWidth": HALF[0], "halfHeight": HALF[1]}}
+    view.apply(obs, 0.1)
+    away = {**obs, "enemies": [enemy(1, 2500, 0), enemy(2, 300, 0)]}
+    view.apply(away, 0.1)
+    now = view._now
+    for _ in range(100):
+        rows = view.apply({**away, **pause}, 1.0)["enemies"]
+        assert [(row["id"], row["x"]) for row in rows] == [(2, 300), (1, 1200)]  # nor does it show the true place
+        view.apply({**away, "enemies": [], **pause}, 1.0)
+    assert view._now == now and set(view._known) == {1, 2} and view.lost == {1}
+
+
+@pytest.mark.parametrize("room", [{"combat": False}, {"combat": None}, {}])
+def test_without_a_fight_nothing_is_remembered_and_nobody_looked_for(room):
+    view = LastSeen()
+    seen(view, [enemy(1, 1200, 0)])
+    seen(view, [enemy(1, 2500, 0)])
+    obs = {"room": {"name": "A_Test", "depth": 1, **room}, "hero": {"x": 0, "y": 0}, "enemies": [],
+           "view": {"x": 0, "y": 0, "halfWidth": HALF[0], "halfHeight": HALF[1]}}
+    for _ in range(50):
+        assert view.apply(obs, 0.1) is obs
+    assert not view.lost and not view._known and view.goal is None
+
+
+@pytest.mark.parametrize("target", [(4700, 1000), (300, 1000)])
+def test_he_finds_one_without_a_map_when_the_camera_stops_at_the_rooms_edge(monkeypatch, target):
+    """He stands off the picture's middle: there is no room beyond that side."""
+    hero = (5000 - target[0], 1000)
+    place = world(monkeypatch, "A_Test", 5000, 2000, hero, [enemy(1, *target)], mapped=False)
+    observe = place.observation
+
+    def camera():
+        return min(max(place.hero[0], HALF[0] - 100), 5100 - HALF[0]), min(max(place.hero[1], 500), 1500)
+
+    def observation():
+        x, y = camera()
+        return {**observe(), "view": {"x": x, "y": y, "halfWidth": HALF[0], "halfHeight": HALF[1]}}
+
+    monkeypatch.setattr(place, "observation", observation)
+    assert walk(place, lambda _: abs(camera()[0] - target[0]) <= HALF[0], 600)
+
+
+SEARCH = {"id": -234, "name": SEARCH_NAME, "x": 700, "y": 0, "hpFrac": 1.0, "los": False, "lastSeen": True}
+
+
+def searching(player, row=SEARCH):
+    """The policy decides on that one row, whatever the bridge sends."""
+    player._last_seen.apply = lambda obs, *_: {**obs, "enemies": [dict(row)]}
+    return player
+
+
+def fight(room="A_Test", **hero):
+    return {"room": {"name": room, "depth": 5, "combat": True}, "elapsed_frames": 2, "enemies": [],
+            "hero": {"x": 0, "y": 0, "angle": 180.0, "hp": 50, "maxHp": 50, "castAmmo": 1, "weapon": "SwordWeapon",
+                     **hero}}
+
+
+def test_a_search_place_is_no_enemy_to_a_dodge_or_the_way_out_of_lava(monkeypatch):
+    monkeypatch.setattr(planner, "load", lambda room: None)
+    player, sources, shot_at = searching(HeuristicPolicy()), [], []
+    evade, attack = player._evade_ranged, player._ranged_attack
+
+    def spy(*args, **more):
+        sources.append(more.get("source"))
+        return evade(*args, **more)
+
+    monkeypatch.setattr(player, "_evade_ranged", spy)
+    monkeypatch.setattr(player, "_ranged_attack", lambda targets, *rest: (shot_at.append(targets), attack(targets, *rest))[1])
+    zone = _RangedZone((0.0, 0.0), 200.0)
+    monkeypatch.setattr(player, "_ranged_threats", lambda *_: ([zone], False))
+    player.act(fight())
+    assert shot_at and not any(shot_at)
+    sources.clear()
+    player.act(fight("B_Test", lava=True))
+    assert sources and not any(sources)
+
+
+@pytest.mark.parametrize("remembered", [False, True])
+def test_the_bank_for_a_remembered_place_is_one_to_swing_from(monkeypatch, remembered):
+    grid = room_grid("B_Test", 5000, 2000, lava=[(1500, 0, 1650, 2000)])
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    row = enemy(1, 2100, 1000, "LightSpawner", **({"lastSeen": True, "los": False} if remembered else {}))
+    player, ranges, reaches = searching(HeuristicPolicy(), row), [], []
+    move, failed = CombatApproach.move, CombatApproach.island_failed_at
+    monkeypatch.setattr(CombatApproach, "move", lambda self, *args, **more: (
+        ranges.append(more["cast_range"]), move(self, *args, **more))[1])
+    monkeypatch.setattr(CombatApproach, "island_failed_at", lambda self, start, goal, key, reach, zones: (
+        reaches.append(reach), failed(self, start, goal, key, reach, zones))[1])
+    obs = {**fight("B_Test", x=1100, y=1000), "doors": [{"id": 10, "x": 5, "y": 5}]}
+    player.act(obs)
+    assert ranges and all(bool(value) != remembered for value in ranges)
+    reaches.clear()
+    player._island_reposition(obs, (1100, 1000), [(1000.0, 1000.0, 0.0, row)], cast_ammo=True)
+    assert reaches and all((value == player.config.attack_range) == remembered for value in reaches)
+
+
+def test_a_crusher_he_only_remembers_is_not_taken_for_one_to_cast_at():
+    player = HeuristicPolicy()
+    player._adjacent_attack_clear = lambda *_: True
+    for remembered in (False, True):
+        near = enemy(1, 400, 0, "CrusherUnit", lastSeen=remembered)
+        rows = [(400.0, 400.0, 0.0, near), (900.0, 900.0, 0.0, enemy(2, 900, 0, "CrusherUnit"))]
+        player._approach_progress = "kept"
+        player._crusher_retry_visit = "A_Test", 5
+        player._crusher_retry_after = {1: 1e9}
+        player._retry_lava_approach(fight(), (0, 0), rows, rows[1], {"castAmmo": 1}, 0.0, [])
+        assert (1 in player._crusher_retry_after) == remembered
+
+
+def test_he_still_gets_free_when_he_is_stuck_on_a_search(monkeypatch):
+    """The real enemy's row did it before; the search row takes its place."""
+    monkeypatch.setattr(planner, "load", lambda room: None)
+    player = searching(HeuristicPolicy())
+    player.act(fight())
+    player._failed_moves.add(4)
+    for frames in (20, 260):
+        player.act({**fight(), "elapsed_frames": frames})
+    assert player.stuck_recovery and not player._failed_moves
+
+
+def test_a_search_place_also_gets_him_off_a_ledge():
+    """A search for a way off is made only while there is somebody to go to."""
+    for rows, expected in (([SEARCH], True), ([], False)):
+        player, asked = HeuristicPolicy(), []
+        player._frame_room = "B_Test", 5
+        player._full_bank_guard = player.bank_pulse_guard = 60.0
+        player._lava_view = SimpleNamespace(
+            grid=SimpleNamespace(lava_ids={1}), mirror=None, end=lambda place, move, reach: place,
+            intervals=lambda *_, **more: (), ledge_exit=lambda *args, **more: asked.append(1))
+        for now in range(0, 60, 2):
+            player._game_now = float(now)
+            player._leave_ledge({**fight("B_Test"), "enemies": rows}, (0, 0), 0, IDLE)
+        assert bool(asked) == expected
