@@ -2214,7 +2214,7 @@ end
 -- harmless shove when two bodies meet (EnemyWeapons.sjson, no damage).
 local function isBackgroundFire(weapon)
   return type(weapon) == "string" and (string.find(weapon, "^Theseus%a+UpgradePassive$") ~= nil
-    or string.find(weapon, "^HarpyCollisionWeapon") ~= nil)
+    or string.find(weapon, "^HarpyCollisionWeapon$") ~= nil)
 end
 
 observe("SetAnimation", nil, function(_, args)

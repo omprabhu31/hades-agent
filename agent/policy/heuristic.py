@@ -1820,6 +1820,7 @@ _SPIN_LAUNCH = 0.6
 # A wind-up gone sooner than this without a launch was broken off. Later it has
 # run its time: the picture often ends a frame before the launch is known.
 _SPIN_BROKEN = 0.45
+_SPIN_OVERDUE = 0.06  # so long after its time the launch would have shown
 _SPIN_STRIKES = (0.2, 0.4)  # after the launch
 _SPIN_SPEED = 1350.0  # of the lunge, which starts 0.01 s after the launch
 _SPIN_LUNGE = 390.0  # and ends here, or sooner against a wall or the hero
@@ -1874,6 +1875,7 @@ class _Spin:
     origin: tuple[float, float]
     late: bool = False  # it ran already when he came into view: `began` is only the latest start
     drawn: bool = True  # the last decision saw the wind-up
+    ran: bool = False  # the wind-up has run its time in his sight, the launch has not shown yet
     axis: float | None = None  # the line of his lunge, once he has launched
     seen: tuple[float, tuple[float, float]] | None = None  # when and where he was last seen in the lunge
     stopped: bool = False
@@ -7026,9 +7028,13 @@ class HeuristicPolicy:
         elif spin is not None and spin.axis is None and him is not None:
             launched = fired is not None and now - fired > spin.began + (-0.02 if spin.late else _SPIN_BROKEN)
             if launched:
-                spin.began = now - fired - _SPIN_LAUNCH
+                spin.began, spin.ran = now - fired - _SPIN_LAUNCH, False
             elif spin.drawn and (spin.late or now - spin.began < _SPIN_BROKEN):
                 spin = None  # broken off before his eyes
+            elif spin.drawn or spin.ran:
+                spin.ran = True
+                if now - spin.began > _SPIN_LAUNCH + _SPIN_OVERDUE:
+                    spin = None  # nothing came of it
             elif not spin.drawn and spin.late:
                 # Back in view without a wind-up: launched meanwhile, and his place tells how long ago.
                 spin.began = (now - _SPIN_LAUNCH - 0.01
@@ -7044,7 +7050,8 @@ class HeuristicPolicy:
             return [], False
         spin.drawn = winds_up
         since = now - spin.began - _SPIN_LAUNCH
-        if since >= -1e-6 and not winds_up:
+        waits = spin.ran and him is not None
+        if since >= -1e-6 and not winds_up and not waits:
             if him is not None and him.get("angle") is not None:
                 spin.axis = math.radians(him["angle"])
             elif spin.axis is None:
@@ -7054,7 +7061,7 @@ class HeuristicPolicy:
         latest = min(0.24, max(_SPIN_DASH[1], _SPIN_DASH[0] + 0.1 + self._decision_seconds))
         if spin.axis is None:  # the dash is for the blow
             zone = _RangedZone(spin.origin, _SPIN_CLEAR, y_scale=_SPIN_CLEAR_FLAT)
-            return [zone], (not spin.late and _SPIN_STRIKES[0] - since <= latest
+            return [zone], (not spin.late and not waits and _SPIN_STRIKES[0] - since <= latest
                             and zone.clearance(position, position) < 1)
         if him is not None:
             place = unit_position(him)
