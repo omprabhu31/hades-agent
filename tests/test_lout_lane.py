@@ -79,7 +79,7 @@ def test_off_the_line_he_need_not_step_aside():
 @pytest.mark.parametrize("age,y,late", [(0.1, 0.0, False), (0.6, 0.0, True), (0.6, 300.0, False)])
 def test_he_dashes_only_when_a_walk_is_too_late(age, y, late):
     policy = HeuristicPolicy()
-    act(policy, lout(age), at=(0, 900))
+    act(policy, lout(age), at=(0, 300))
     assert policy._lout_lanes([(500.0, 500.0, 0.0, lout(age))], (0.0, y))[1] is late
 
 
@@ -193,3 +193,24 @@ def test_a_row_without_a_facing_does_not_end_a_lane():
     del row["angle"]
     act(policy, row, at=(0, 200))
     assert policy._lout_lunges
+
+
+@pytest.mark.parametrize("row_gone_at", [4, 7])
+def test_whether_one_out_of_view_still_has_a_row_changes_nothing(row_gone_at):
+    # It may have died there: he can't tell (hard rule 5).
+    def lanes(gone):
+        policy, out = HeuristicPolicy(), []
+        for tick in range(14):
+            age = tick / 10
+            there = [] if tick >= gone else [lout(age if age < 0.66 else None)]
+            seen(policy, 0 if tick < 3 else -1000, *there, at=(0, 40))
+            out.append([(lane.zone, lane.fires) for lane in policy._lout_lunges.values()])
+        return out
+    assert lanes(row_gone_at) == lanes(99) and lanes(99)[9] and not lanes(99)[12]
+
+
+def test_one_that_falls_in_the_picture_leaves_no_lane():
+    policy = HeuristicPolicy()
+    seen(policy, 0, lout(0.1), at=(0, 40))
+    seen(policy, 0, at=(0, 40))
+    assert not policy._lout_lunges
