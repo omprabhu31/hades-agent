@@ -1551,7 +1551,10 @@ _SPEAR_AIM = 1.30
 # wind-up is no longer drawn by then: in 5 of 5 the hero dashed out in time and
 # walked back into the blows.
 _SPIN_LAUNCH = 0.6
-_SPIN_STRIKES = ((0.2, 230.0), (0.4, 390.0))  # after the launch: when, and how far he has come
+_SPIN_BROKEN = 0.45  # a wind-up gone sooner than this without a launch was broken off
+_SPIN_STRIKES = (0.2, 0.4)  # after the launch
+_SPIN_SPEED = 1350.0  # of the lunge, which starts 0.01 s after the launch
+_SPIN_LUNGE = 390.0  # and ends here, or sooner against a wall or the hero
 _SPIN_REACH = 470.0  # across the picture, with room for the hero
 _SPIN_FLAT = 0.64  # up and down it is this much shorter
 _SPIN_CLEAR = 640.0  # from him at the launch: walking on from there outruns the lunge
@@ -1589,7 +1592,15 @@ class _Spin:
     """Theseus' spin, from the wind-up's start."""
     began: float
     origin: tuple[float, float]
+    late: bool = False  # it ran already when he came into view: `began` is only the latest start
     axis: float | None = None  # the line of his lunge, once he has launched
+    seen: tuple[float, tuple[float, float]] | None = None  # when and where he was last seen in the lunge
+    stopped: bool = False
+
+    @staticmethod
+    def gone(clock) -> float:
+        """How far a free lunge has come so long after the launch."""
+        return min(_SPIN_LUNGE, max(0.0, _SPIN_SPEED * (clock - 0.01)))
 
 
 def _stadium_goals(room, targets):
@@ -5898,6 +5909,8 @@ class HeuristicPolicy:
         spins, self._spin_due = self._spin_zones(position, targets)
         zones.extend(spins)
         urgent |= self._spin_due
+        if spins and self._spin.axis is None:
+            walk_spear = spins[0]  # a hit meanwhile must not spend the dash
         rows = [row[3] for row in targets if row[3].get("name") in ("Theseus", "Minotaur")
                 and not self._cue_view.lost_sight(row[3].get("id"))]
         if self._stadium_spear is not None and not any(row["name"] == "Theseus" for row in rows):
@@ -6000,7 +6013,7 @@ class HeuristicPolicy:
         until_contact = along / _SPEAR_SPEED - (now - state.outbound_at)
         lateral = abs((position[0] - ox) * nx + (position[1] - oy) * ny)
         walk_time = max(0, _SPEAR_WIDTH - lateral) / _HERO_SPEED
-        if 0 < until_contact < walk_time:
+        if 0 < until_contact < walk_time and self._protective_dash_ready:
             return state.flight, True
         # The walk across it goes on in `_theseus_lines`. The lane itself could
         # send him back to the side he came from.
@@ -6013,32 +6026,49 @@ class HeuristicPolicy:
         him = next((row[3] for row in targets if row[3].get("name") == "Theseus"
                     and not self._cue_view.lost_sight(row[3].get("id"))), None)
         pose = (him or {}).get("windup") or {}
-        if pose.get("name") in _THESEUS_SPINS:
-            spin = _Spin(now - (pose.get("ago") or 0.0), unit_position(him))
-        elif spin is not None and him is None and self._fell(spin.origin, _SPIN_STRIKES[-1][1] + 45):
+        fired = (him or {}).get("firedAgo")
+        winds_up = pose.get("name") in _THESEUS_SPINS
+        if winds_up:
+            spin = _Spin(now - (pose.get("ago") or 0.0), unit_position(him), bool(pose.get("late")))
+        elif spin is not None and spin.axis is None and him is not None:
+            launched = fired is not None and now - fired > spin.began + (0.0 if spin.late else _SPIN_BROKEN)
+            if launched:
+                spin.began = now - fired - _SPIN_LAUNCH
+            elif spin.late or now - spin.began < _SPIN_BROKEN + self._decision_seconds:
+                spin = None  # broken off before his eyes
+        elif spin is not None and him is None and self._fell(spin.origin, _SPIN_LUNGE + 45):
             spin = None  # he fell before the hero's eyes
-        if spin is not None and now > spin.began + _SPIN_LAUNCH + _SPIN_STRIKES[-1][0] - _SPIN_DASH[0]:
+        if spin is not None and now > spin.began + _SPIN_LAUNCH + _SPIN_STRIKES[-1] - _SPIN_DASH[0]:
             spin = None
         self._spin = spin
         if spin is None:
             return [], False
-        launch = spin.began + _SPIN_LAUNCH - now
-        if spin.axis is None and launch <= 0 and pose.get("name") not in _THESEUS_SPINS:
+        since = now - spin.began - _SPIN_LAUNCH
+        if spin.axis is None and since >= 0 and not winds_up:
             # He turned to the hero with the launch. Out of view, that is all one knows.
             spin.axis = (math.atan2(spin.origin[1] - position[1], position[0] - spin.origin[0])
                          if him is None or him.get("angle") is None else math.radians(him["angle"]))
         if spin.axis is None:
-            zone = _RangedZone(spin.origin, _SPIN_CLEAR, y_scale=_SPIN_CLEAR_FLAT)
-            return [zone], False  # he walks: the dash is for the blow
+            return [_RangedZone(spin.origin, _SPIN_CLEAR, y_scale=_SPIN_CLEAR_FLAT)], False  # the dash is for the blow
+        if him is not None:
+            place = unit_position(him)
+            if spin.seen is not None:
+                way = spin.gone(since) - spin.gone(spin.seen[0] - spin.began - _SPIN_LAUNCH)
+                spin.stopped |= way > 20 and math.dist(place, spin.seen[1]) < way / 2
+            spin.seen = now, place
+        base, clock = ((spin.origin, 0.0) if spin.seen is None
+                       else (spin.seen[1], spin.seen[0] - spin.began - _SPIN_LAUNCH))
+        # With slow decisions the next one would come too late.
+        latest = max(_SPIN_DASH[1], _SPIN_DASH[0] + 0.1 + self._decision_seconds)
         zones, due = [], False
-        for at, gone in _SPIN_STRIKES:
-            left = launch + at
-            if left < _SPIN_DASH[0]:
+        for at in _SPIN_STRIKES:
+            if at - since < _SPIN_DASH[0]:
                 continue
-            place = spin.origin[0] + gone * math.cos(spin.axis), spin.origin[1] - gone * math.sin(spin.axis)
+            on = 0.0 if spin.stopped else max(0.0, spin.gone(at) - spin.gone(clock))
+            place = base[0] + on * math.cos(spin.axis), base[1] - on * math.sin(spin.axis)
             zone = _RangedZone(place, _SPIN_REACH, y_scale=_SPIN_FLAT)
             zones.append(zone)
-            due |= left <= _SPIN_DASH[1] and zone.clearance(position, position) < 1
+            due |= at - since <= latest and zone.clearance(position, position) < 1
         return zones, due
 
     def _bull_swings(self, position, targets):
@@ -6077,7 +6107,7 @@ class HeuristicPolicy:
                     pair.posed = max(pair.posed, now - pair.began)
                 shot = None if fired is None else now - fired
                 # A launch from before he came into view is never shown.
-                if shot is not None and shot > pair.began + (0.0 if pair.late else 0.2) and pair.axis is None:
+                if shot is not None and shot >= pair.began + (0.0 if pair.late else 0.2) and pair.axis is None:
                     self._bull_swung(pair, shot)
                     pair.axis = math.radians(bull.get("angle") or 0)
         elif pair is not None and self._fell(pair.origin, _BULL_LUNGE + 45):
@@ -6116,6 +6146,8 @@ class HeuristicPolicy:
     def _bull_swung(self, pair, shot) -> None:
         """The first launch seen tells which pair it is, and where in it he is."""
         after = shot - pair.began
+        if not pair.late:
+            self._bull_watched = self._bull_watched[0], -math.inf  # the combo is known again
         if pair.late:
             pair.strikes, first = (_BULL_PAIR[0], _BULL_PAIR[0] + _BULL_EITHER), True
         else:
@@ -6128,7 +6160,7 @@ class HeuristicPolicy:
 
     def _bull_dash(self, position, targets, ranged, evade):
         """The dash through a swing about to come. It goes before the reflexes
-        for single wind-ups: one of those holds him still beside Theseus' spin."""
+        for single wind-ups, which know nothing of the other boss."""
         if (position is None or not (self._bull_due or self._spin_due) or not self._protective_dash_ready
                 or self._previous_button == DASH):
             return None
@@ -7582,6 +7614,9 @@ class HeuristicPolicy:
     def _evade_ranged(self, threats, obs, position, facing, targets, hazards, fuses, release_dash,
                       preferred=None, *, reflex=False, emergency=False, source=None, escape_zone=None,
                       inset_preference=True, retry_failed=False, rage_spokes=None, reserve_dash=False, replan=False):
+        if self._frame_room[0] in _BULL_ROOMS:
+            # The way out and the aim must not follow a boss he can not see (hard rule 5).
+            targets = [row for row in targets if not self._cue_view.lost_sight(row[3].get("id"))]
         if not threats or position is None:
             if self._walk_cue and self._walk_cue[0] == "ranged":
                 self._walk_cue = None

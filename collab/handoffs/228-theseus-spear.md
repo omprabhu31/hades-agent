@@ -1,5 +1,5 @@
 # 228: Theseus' spear
-Status: IN PROGRESS (reviewed, reworked; third round with 229)
+Status: IN PROGRESS (reviewed twice, reworked)
 Owner: Claude (lead)
 ## Goal
 Fewer hits by the spear, which cost 143 of the 530 HP lost in the last Elysium fight of live112.
