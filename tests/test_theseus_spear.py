@@ -142,3 +142,38 @@ def test_he_does_not_walk_back_into_the_line_before_the_spear_has_come_back(show
         if tick < 6:
             assert y >= 95
     assert y < 95  # then on to Asterius
+
+
+def thrown(policy, aim=16, rows=True):
+    """He aims for `aim` decisions of 0.1 s, then the marker goes. Theseus is out of the picture."""
+    act(policy, theseus(), bull(0.0, -400.0))
+    for _ in range(aim):
+        act(policy, bull(0.0, -400.0), aimed=True)
+    return act(policy, *([theseus(x=9000.0)] if rows else []), bull(0.0, -400.0), at=(0.0, 150.0))
+
+
+@pytest.mark.parametrize("aim, kept", [(8, False), (12, True)])
+def test_an_aim_broken_off_leaves_no_line(aim, kept):
+    policy = HeuristicPolicy(infer_stalls=False)
+    thrown(policy, aim)
+    assert (policy._spear_back is not None) == kept
+
+
+@pytest.mark.parametrize("rows", [True, False])
+def test_the_line_counts_from_the_decision_in_which_the_marker_goes(monkeypatch, rows):
+    """Whether Theseus still has a row out of the picture, and whether he was ever seen throwing, is all the same."""
+    policy, zones = HeuristicPolicy(infer_stalls=False), []
+    threats = policy._stadium_threats
+    monkeypatch.setattr(policy, "_stadium_threats", lambda *a: zones.append(threats(*a)) or zones[-1])
+    policy._stadium_spear = None
+    thrown(policy, rows=rows)
+    assert policy._spear_back[1] in zones[-1][0] and zones[-1][2] is policy._spear_back[1]
+    assert not zones[-1][1]  # no call for the dash
+
+
+def test_the_line_goes_through_the_middle_of_his_last_step():
+    policy = HeuristicPolicy(infer_stalls=False)
+    thrown(policy)  # from y = 0 to y = 150 in the last decision
+    lane = policy._spear_back[1]
+    (nx, ny), (ox, oy) = lane.normals[0], lane.origin
+    assert abs((0 - ox) * nx + (75 - oy) * ny) < 1
