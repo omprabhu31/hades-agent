@@ -320,3 +320,26 @@ def test_a_shade_crossing_the_edge_by_itself_and_one_gone_are_the_same_to_him():
             seen.append(play(policy, frames)[0])
             assert (1 not in policy._bow_seen) == forgotten
         assert seen[0] == seen[1]
+
+
+def walking(monkeypatch, *, planned):
+    """A policy whose choice is a step to the right: the planner's walk to an enemy, or a dodge."""
+    policy = HeuristicPolicy(infer_stalls=False)
+
+    def choose(*_):
+        policy.reflex_movement = True  # the planner sets it too, so that no wrapper turns its route
+        policy._following_approach = policy.approach_pulse = planned
+        return 1, IDLE, 0
+
+    monkeypatch.setattr(policy, "_choose", choose)
+    return policy
+
+
+@pytest.mark.parametrize("planned", [True, False])
+def test_the_walk_to_an_enemy_is_no_dodge_and_gives_way_to_an_arrow(monkeypatch, planned):
+    """235: he used to cross for a step and then walk back into the line."""
+    actions, _ = play(walking(monkeypatch, planned=planned), volley(False, x=1100))
+    flight = actions[9:12]
+    assert {move for move, _ in flight} == {1} if not planned else {move for move, _ in flight} in ({3}, {7})
+    assert {move for move, _ in actions[:6]} == {1}  # nothing flies yet
+    assert {move for move, _ in actions[14:]} == {1}  # and on to the enemy

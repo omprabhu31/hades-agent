@@ -9320,6 +9320,15 @@ class HeuristicPolicy:
         return [None if place is None or distance < 1 else (
             (place[0] - position[0]) / distance, (place[1] - position[1]) / distance)]
 
+    @property
+    def _plain_approach(self) -> bool:
+        """Whether the chosen step is just the planner's walk to an enemy.
+
+        The planner sets `reflex_movement` so that no wrapper turns its route,
+        but the walk dodges nothing: a dodge may take its place (handoff 235)."""
+        return (self._following_approach and self.approach_pulse and self._stall_origin is None
+                and not self._ranged_walk and not self._hold_spawn_position)
+
     def _cross_bow_lines(self, obs, position, movement, button, check_walk):
         """Walk across a bow Shade's line while its arrow is let go and flies (handoff 220).
 
@@ -9341,8 +9350,8 @@ class HeuristicPolicy:
             self._bow_blocked.add(self._bow_move)  # a wall the map does not have
             self._bow_move = stuck = 0
         self._bow_steps = 0, None
-        if (button == DASH or self._emergency_move or self.reflex_movement or self._leaving_lava
-                or self._brimstone_escape):
+        if (button == DASH or self._emergency_move or self.reflex_movement and not self._plain_approach
+                or self._leaving_lava or self._brimstone_escape):
             return movement, button
 
         def across(move):
@@ -9588,7 +9597,8 @@ class HeuristicPolicy:
         if not room.get("combat") or obs.get("screen") not in (None, "InGameUI"):
             return move, button
         threat, orbs = self._elysium_splitter, self._observe_splitters(obs, position)
-        if ((not orbs and not threat.bursts) or button == DASH or self.reflex_movement
+        if ((not orbs and not threat.bursts) or button == DASH
+                or self.reflex_movement and not self._plain_approach
                 or self._brimstone_escape or self._emergency_move or self._leaving_lava):
             return move, button
 

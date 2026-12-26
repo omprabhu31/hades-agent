@@ -109,3 +109,18 @@ def test_splitter_dodge_respects_the_armed_plate_skirt(monkeypatch):
     view = dict(scene(pop), traps=[{"name": "SpikeTrap", "x": 180, "y": 0, "disabled": False}])
     move, _, _ = policy_with_intent(monkeypatch, button=IDLE).act(view)
     assert move not in (0, RIGHT)
+
+
+def test_the_walk_to_an_enemy_gives_way_to_an_orb_but_a_dodge_does_not(monkeypatch):
+    """235: the planner marks its walk as a reflex too, only to keep the wrappers off its route."""
+    launch = dict(kind="launch", x=210, y=0, bearing=180, age=0.05)
+    for planned in (True, False):
+        policy = HeuristicPolicy()
+
+        def choose(*_):
+            policy.reflex_movement = True
+            policy._following_approach = policy.approach_pulse = planned
+            return RIGHT, IDLE, LEFT
+
+        monkeypatch.setattr(policy, "_choose", choose)
+        assert (policy.act(scene(launch))[0] != RIGHT) == planned
