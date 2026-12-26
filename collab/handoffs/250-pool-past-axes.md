@@ -1,5 +1,5 @@
 # 250: to a cure pool past axes that hang still
-Status: IN REVIEW
+Status: DONE (merged; live check open)
 Owner: Claude (lead)
 ## Finding
 live114's first attempt beat Theseus and Asterius and was the first to reach the Temple of Styx. It died in D_Combat02 (depth 44) and lost 133 HP there, about 125 of them to the poison of the Satyrs' darts: two doses of about 8 s, with a full cure pool 480 to 850 units away all the time. He never got to a pool.

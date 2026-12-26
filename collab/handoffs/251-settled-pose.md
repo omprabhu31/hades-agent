@@ -1,5 +1,5 @@
 # 251: at rest, judged on every frame that arrived
-Status: IN REVIEW
+Status: DONE (merged; live check open)
 Owner: Claude (lead)
 ## Finding (answers 238)
 With 238's times in live114's log (up to 16:55 UTC): thinking takes 4 ms a decision in Asphodel, not the 0.3 to 1 s of the long stands. Of the 97 s in steps over 0.3 s there, 61 s are the last step's wait for its frames and 20 s this step's wait, nearly all of it `_await_bank_pose` after the short pulse beside lava.
