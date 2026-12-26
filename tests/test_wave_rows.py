@@ -7,6 +7,7 @@ import pytest
 
 from agent.env import shot_view
 from agent.env.actions import ATTACK, DASH, IDLE
+from agent.env.lightning import EDGE_LEFT_SHARE, EDGE_WIDTH
 from agent.env.shot_view import BOLTS, WAVES, WEAPONS, ShotView
 from agent.macro import planner
 from agent.policy.heuristic import (_DrawnWaveLane, _hero_half_width, _PETRIFY_DASH_HOLD, _WaveLane,
@@ -140,15 +141,30 @@ def test_gate_1_only_inside_the_box_of_the_attack_cues(grid):
 
 
 def test_the_bolts_keep_the_smaller_box():
-    assert {weapon.box for name, weapon in WEAPONS.items() if name not in WAVES} == {shot_view.BOX} == {(810.0, 350.0)}
-    assert {weapon.box for weapon in WAVES.values()} == {shot_view.WAVE_BOX}
+    # And so does the second wave of a pair, whose direction is known less well.
+    assert shot_view.BOX == (810.0, 350.0)
+    assert {name for name, weapon in WEAPONS.items() if weapon.box != shot_view.BOX} == {WAVE, FIRST}
+    assert WAVES[WAVE].box == WAVES[FIRST].box == shot_view.WAVE_BOX
+
+
+def test_each_weapon_has_its_own_box_in_one_snapshot(grid):
+    game = waves(*(wave(10 + k / 10, x=-1100 + 20 * k, seq=k + 1, volley=k + 1) for k in range(10)),
+                 *(launch(10 + k / 10, -1000 + 20 * k, 0, 0.0, WITCH, seq=k + 50, volley=k + 50) for k in range(10)))
+    both, edge = False, {}
+    for seen in game.until(12).values():
+        both |= len({row["kind"] for row in seen}) == 2
+        for row in seen:
+            edge[row["kind"]] = min(row["x"], edge.get(row["kind"], 0))
+    assert both and -825 <= edge["bolt"] and edge["wave"] < -850
 
 
 def test_a_picture_narrower_than_the_box_still_limits_the_waves(grid):
     game = waves(*(wave(10 + k / 10, x=-1000 + 20 * k, seq=k + 1, volley=k + 1) for k in range(12)))
     game.obs = {"view": {"x": 0, "y": 0, "halfWidth": 700, "halfHeight": 400}}
     rows = [row for seen in game.until(13).values() for row in seen]
-    assert rows and min(row["x"] for row in rows) >= -700 + 100 - 12.5  # EDGE_WIDTH from its side
+    left = -700 * (1 - 2 * EDGE_LEFT_SHARE)  # the boons are drawn there
+    assert rows and min(row["x"] for row in rows) >= left - 12.5
+    assert max(row["x"] for row in rows) <= 700 - EDGE_WIDTH + 12.5
 
 
 def test_gate_2_nothing_before_a_tenth_of_a_second(grid):
