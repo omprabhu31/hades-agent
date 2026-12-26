@@ -1,5 +1,5 @@
 # 234: enemies out of the picture are where he last saw them
-Status: IN PROGRESS
+Status: DONE, awaiting review
 Owner: Claude sub-agent; lead: Claude
 ## Goal
 The policy no longer uses the present place, facing, health or existence of an enemy of which nothing is in the picture (hard rule 5). It uses what a person would: where it was last seen, and after that a search of the room.
@@ -23,4 +23,59 @@ The policy no longer uses the present place, facing, health or existence of an e
 - `python -m pytest -q tests` (in three or four parts) and `python -m pyflakes scripts agent` pass.
 - Honest numbers only. The lead replays recorded sessions afterwards.
 ## Report
-(owner fills in)
+Branch `fix/234-remembered-places`, from 60a7cfbd. Not run in the game or on recordings.
+
+### Design
+`LastSeen` (`agent/env/last_seen.py`) rewrites the enemies' rows once per decision in `HeuristicPolicy.act`, straight after `CueView`. A replay through `act` therefore includes it. The bridge's rows, the reward, the logs and `info` are untouched.
+- **In the picture** (the wide box of `off_screen`): the row as it is. If that holds for all, the same `obs` object goes on.
+- **Left the picture:** a row with the last seen place and health, `lastSeen: True`, `los: False`, no facing and no cues, whatever has become of the enemy. A boss's health is current and it goes with its bar.
+- **The place is empty:** once it is in the picture proper, or he stands within 240 units, the row goes. The gap between the two boxes (165 units, 200 below) stops flicker.
+- **Never seen:** no row.
+- **Falls:** a row that is gone counts as a fall only if its last place is in the picture proper. In the strip beyond the edge a fall and a step out look alike, so the enemy stays remembered.
+- **Search:** with no row left, one made-up row (`SearchPlace`) stands at a part of the room. The ordinary approach walks there, over lava too. The part is the one longest out of the picture less the way to it, near where he last found nobody, his own bank first. It starts at once if somebody got away, or after 1.5 s if all fell before his eyes. It never starts while a spawn circle is exported.
+- **It ends:** a part is left after 6 s within 150 units (6 s more for each failure in a row, at most 18) or after 20 to 36 s in all. A known place is set aside after 18 s, or 45 s in all, for 10 s, doubling each time. It is not forgotten, so spawners need no list of names.
+- **Its own `CombatApproach`** for each part, so that a search spends none of the enemies' route budgets.
+- **No picture from the bridge:** before the first one of a visit all is as before. Later the last picture's size round the hero is used, wide enough that an enemy near him always counts as seen.
+
+Different from the brief: seen movement is not carried on. The brief left it open, I have no measurement to justify a time, and the search starts near the last place anyway.
+
+### Readers of enemy rows
+| Reader | Gets now |
+| --- | --- |
+| Everything in `HeuristicPolicy` from `_observe_frame` on: target choice, routes, dodges, `_petrify_shots`, Splitter, saws | The rewritten rows |
+| `lost_sight`, `off_screen` | Also true for `LastSeen.lost`: enemies seen before and not since, dead or not. Bow Shades, bolts, blades, spears and Rakers keep their clocks by it |
+| Bombers' death blast (`_death_lob_sources`) | No blast for a row that went because its place was empty |
+| Casts: `can_cast`, the cast from a stall, the far Crush Shot, `_reachable_lava_target` | Never at a remembered place |
+| `_spawner_pursuit`, `_spawner_deferred`, island progress, stuck recovery, `_leave_ledge` | The rewritten rows. A remembered spawner stays the target |
+| `Navigator.adjust` (is there any enemy, for spawn circles) | `known_enemies`, handed over by `Unstick`, `run_agent.py` and the env. None means the bridge's rows, as before |
+| `Unstick` | Reads no enemy rows |
+| `agent/learn/dataset.py` (teacher) | Through `act` |
+| `HistoryEncoder` (learned policies) | **Still the true places.** Out of scope, and it would change the trained networks' input |
+| `run_baseline.py`, `eval_policy.py` | The policy is covered, but their navigator still gets the bridge's rows |
+| Reward, `_outcome`, metrics, `ShotView` | True rows, on purpose or by their own gates |
+
+### Checks
+- Suite in two parts (two processes were the limit): 1,552 passed, 94 skipped; 2,351 passed, 116 skipped. The skips include tests that need the room maps in `runtime/`, which I was not to read. pyflakes clean.
+- `tests/test_last_seen.py`: 39 tests. With the view switched off in the policy 15 fail; the others test the view itself or things that also held before.
+- **Old against new**, 150 made-up fights with a fixed seed: 12,000 decisions with every enemy in the picture and 12,000 without `obs.view`, all identical (movement, button, aim, flags, path).
+- **What he can't see:** two policies got the same picture and different enemies out of it (moved, gone, winding up, or one more). 178,200 decisions in made-up Tartarus, Asphodel and Elysium rooms, none different. A short version is in the tests.
+- **Walks in made-up rooms** (54 units a step, camera centred on him, 0.1 s decisions). The longest stand was 1.6 s, the wait before a search. No step ended in lava.
+
+| Room | Result |
+| --- | --- |
+| 5000 x 2000, enemy 4400 away, never seen | in the picture after 11.8 s |
+| 2000 x 5000 | 8.6 s |
+| Wall with a gap | 15.4 s |
+| One lava channel; two | 12.2 s; 15.3 s |
+| Lava too wide to cross, enemy beyond | not found in 160 s; he keeps moving on his own bank |
+| Remembered spawner over lava | 3.9 s |
+| No map, open room; no map, wall with a gap | 66.7 s; not found in 90 s |
+
+- Cost: 13 microseconds for an ordinary frame with 8 enemies. The slowest whole decision during a search was 51 ms.
+
+### Open
+- **Only recordings can show** how often he now goes to a last place or searches, and how decisions change. **Only a live run can show** whether he finds enemies as fast as before, on the real maps with a clamped camera.
+- **One change with no enemy anywhere:** after 1.5 s without a known enemy or a spawn circle he starts to walk, also between waves. Waiting only when there really is none would use hidden knowledge. The 1.5 s is a guess; the gaps between waves in the logs could set it. So are the other times above.
+- Without a room map the search is poor. I could not check which rooms lack one.
+- `obs.spawns` is not gated by the picture: a circle out of it still tells him where an enemy will come, and holds the search back.
+- An enemy that turns invisible in the picture counts as fallen, as before.

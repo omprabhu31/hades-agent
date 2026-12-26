@@ -532,6 +532,7 @@ class HadesCombatEnv(gym.Env):
         self.bank_guard_limit = None  # the policy's own, possibly narrower, pulse check
         self.navigation_paused = False  # set by the caller while a reflex steers
         self.guarded_spawn_wait = False
+        self.known_enemies = None  # set by the caller: the rows its policy decided on
         self.spawn_wait_ranged_clear = None
 
     def reset_navigation(self) -> None:
@@ -882,7 +883,8 @@ class HadesCombatEnv(gym.Env):
             applied = action if self._navigator is None else self._navigator.adjust(
                 action, visible, frame=after.frame, paused=self.navigation_paused,
                 approach_pulse=self.approach_pulse, bank_guard=bank_guard,
-                guarded_spawn_wait=self.guarded_spawn_wait, spawn_wait_ranged_clear=self.spawn_wait_ranged_clear)
+                guarded_spawn_wait=self.guarded_spawn_wait, spawn_wait_ranged_clear=self.spawn_wait_ranged_clear,
+                known_enemies=self.known_enemies)
             decoded = (Action(movement=MOVEMENTS[int(applied[0])]) if bank_guard is not None
                        else decode_action(applied, self.window_size))
             pulse = None

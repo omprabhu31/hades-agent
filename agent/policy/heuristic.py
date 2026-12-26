@@ -9,6 +9,7 @@ import numpy as np
 
 from agent.env import navigation
 from agent.env.actions import AIM_SECTORS, ATTACK, CAST, DASH, IDLE, SPECIAL, SECTOR_ANGLE, aim_sector
+from agent.env.last_seen import LastSeen, SEARCH_ID, SEARCH_NAME
 from agent.env.camera_view import CueView, cue_in_view, EDGE_MARGIN as _VIEW_EDGE_MARGIN, on_screen as _in_view
 from agent.env.lightning import cue_box, in_box, landing_box
 from agent.env.shot_view import BOX
@@ -2279,11 +2280,17 @@ class HeuristicPolicy:
     def retry_room(self) -> None:
         room = self._magma_room
         magma = {point: expiry - self._game_now for point, expiry in self._magma_pools.items()}
-        self._reset(self._combat_approach.fresh_attempt())
+        last_seen = self._last_seen
+        self._reset((self._kept_approach or self._combat_approach).fresh_attempt())
+        self._last_seen = last_seen  # the same room: he still knows where they were
         self._magma_room, self._magma_pools = room, magma
 
     def _reset(self, approach: CombatApproach) -> None:
         self._combat_approach = approach
+        self._kept_approach = None  # the enemies' own, while he searches with another
+        self._search_goal = None
+        self._last_seen = LastSeen()  # where he last saw each enemy (handoff 234)
+        self.known_enemies = None  # the rows decided on, for the navigator
         self.bank_pulse_guard = self._full_bank_guard
         self._takeoff_narrowed = False
         self._spawner_pursuit = None
@@ -3348,6 +3355,13 @@ class HeuristicPolicy:
         elapsed = raw_obs.get("elapsed_frames")
         raw_obs = self._cue_view.apply(
             raw_obs, elapsed * self.frame_seconds if type(elapsed) is int and elapsed > 0 else 0.0)
+        # Nor the place of an enemy out of the picture: from here on it is where he last saw it.
+        raw_obs = self._last_seen.apply(
+            raw_obs, elapsed * self.frame_seconds if type(elapsed) is int and elapsed >= 0 else _DECISION_GAME_SECONDS,
+            self._combat_approach.terrain_view)
+        self._cue_view.lost = self._last_seen.lost
+        self.known_enemies = raw_obs.get("enemies")
+        self._follow_search()
         self._observe_frame(raw_obs)
         if room == "B_Boss01" and self._protective_dash_ready:
             self._dash_wait = 0
@@ -3652,6 +3666,25 @@ class HeuristicPolicy:
         # earlier misses a Doomstone volley that 119 holds still inside.
         self._observe_stuck(raw_obs, position)
         return np.array([movement, button, aim], dtype=np.int64)
+
+    def _follow_search(self) -> None:
+        """A search walks with an approach of its own, new for each part of
+        the room: its routes must not spend the enemies' search budgets."""
+        goal = self._last_seen.goal
+        if goal == self._search_goal:
+            return
+        if self._search_goal is None:
+            self._combat_approach.interrupt()
+            self._kept_approach = self._combat_approach
+        self._search_goal = goal
+        self._combat_approach = CombatApproach() if goal is not None else self._kept_approach
+        self._combat_approach._view = self._kept_approach._view  # the way round the map lies
+        if goal is None:
+            self._kept_approach = None
+        self._island_recovery_visit = None
+        self._island_idle_decisions = self._island_stuck_decisions = 0
+        self._island_route_gain = 0.0
+        self._lava_unreachable.pop((SEARCH_ID, SEARCH_NAME), None)
 
     def _break_petrify(self, raw_obs, hero, position) -> np.ndarray:
         """Tap out of the stone drawn on the hero.
@@ -5885,6 +5918,8 @@ class HeuristicPolicy:
             room_name = (obs.get("room") or {}).get("name") or ""
             for key, (origin, radius, window, dash_on_spawn) in self._death_lob_sources.items():
                 if key not in present:
+                    if self._cue_view.lost_sight(key):
+                        continue  # he found nobody where he last saw it: no death
                     # Skip disappearing units near or outside the camera's padded
                     # view edge (including leaping units moving out of view) so
                     # an off-screen filter cull never triggers a false death blast.
@@ -10804,7 +10839,7 @@ class HeuristicPolicy:
         if config.sword_combo and not (combined or lava or self._wave_lanes or self._wave_commitment):
             self._sword_opening = self._sword_combo_opening(obs, hud, position, target, threats, fuses, aim)
 
-        can_cast = (threat not in _CLOSE_THREATS and cast_ammo
+        can_cast = (threat not in _CLOSE_THREATS and cast_ammo and not target[3].get("lastSeen")
                     and config.cast_min < distance <= self._cast_reach
                     and _safe_to_fire(fuses, targets, aim, line_range=self._cast_reach))
         if mapped_lava:
@@ -10994,7 +11029,7 @@ class HeuristicPolicy:
             # A higher-priority target can be out of reach while another has
             # a clear cast line. Melee still gets the first chance to fire.
             for row in (target, *(row for row in targets if row is not target)):
-                if not config.cast_min < row[0] <= self._cast_reach:
+                if not config.cast_min < row[0] <= self._cast_reach or row[3].get("lastSeen"):
                     continue
                 cast_aim = aim_sector(_bearing(row, facing))
                 if (self._adjacent_attack_clear(obs, position, row)
@@ -11126,7 +11161,7 @@ class HeuristicPolicy:
         if not (self._cast_reach < distance <= config.cast_max and config.cast_min < distance):
             return False
         enemy = target[3]
-        if enemy_threat_class(enemy) in _CLOSE_THREATS:
+        if enemy_threat_class(enemy) in _CLOSE_THREATS or enemy.get("lastSeen"):
             return False
         view = self._lava_view
         if view is None or view.grid is None:
@@ -11226,7 +11261,7 @@ class HeuristicPolicy:
         for row in candidates:
             direct = (row[0] <= self.config.attack_range
                       or (cast_ammo and self.config.cast_min < row[0] <= self._cast_reach
-                          and enemy_threat_class(row[3]) not in _CLOSE_THREATS
+                          and not row[3].get("lastSeen") and enemy_threat_class(row[3]) not in _CLOSE_THREATS
                           and _safe_to_fire(fuses, targets, aim_sector(_bearing(row, facing)),
                                             line_range=self._cast_reach)))
             if direct and self._adjacent_attack_clear(obs, position, row):
