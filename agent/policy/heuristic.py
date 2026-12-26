@@ -381,16 +381,13 @@ _BOLT_INITIAL_GUARD = 0.7
 # The elite Witch volley (handoff 145). LightRangedElite draws its charge
 # pose for PreAttackDuration 0.25 s, then fires AIFireTicks 3 bolts
 # AIFireTicksCooldown 0.15 s apart (EnemyData.lua), each 570 units/s from a
-# 55-unit barrel to 1200 (EnemyWeapons.sjson, EnemyProjectiles.sjson). Where
-# the bolts go is not settled. The Witch's facing stays where the hero stood
-# when the charge began (logged facing at each shot, live084-088,
-# runtime/analysis/145/spread2.py), but the bridge logs the owner's facing,
-# not the bolt's path, and the fire loop passes the hero as DestinationId to
-# every shot of an AutoLock weapon with Spread = 20 (EnemyAI.lua,
-# EnemyWeapons.sjson). Replaying every logged bolt under both paths against
-# the logged hits (runtime/analysis/145/models.py) does not separate them:
-# 63 of 97 hits fit both, 13 only a bolt aimed at the hero at its release, 6
-# only the fixed lane. So the step guards both. It leaves the fixed lane on
+# 55-unit barrel to 1200 (EnemyWeapons.sjson, EnemyProjectiles.sjson).
+# Each leaves in a random direction up to 10 degrees either side of her facing
+# (Spread = 20), which stays where the hero stood when the charge began: all 826
+# bolts of live107 to live113 with a path long enough to measure (handoff 249).
+# The step was built when that was not known, so it guards both the fixed lane
+# and bolts aimed at him; the whole fan instead of the lane took as many hits in
+# a replay (65 and 67 of 442), so it stays. It leaves the fixed lane on
 # the hero's own side and never re-enters it, and against bolts aimed at him
 # at release it keeps him walking across every volleying Witch's line until
 # the last bolt has passed (runtime/analysis/145/tracking_risk.txt, per bolt
