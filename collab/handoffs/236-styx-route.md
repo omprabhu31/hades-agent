@@ -1,5 +1,5 @@
 # 236: through the Temple of Styx to Hades' door
-Status: review points fixed, waiting for the reviewers' second look and a live check
+Status: MERGED (2026-12-26), waiting for a live check
 Owner: Claude sub-agent; lead: Claude
 ## Goal
 After Theseus the agent goes on: the way into the Temple, the hub, its wings, the Satyr Sack, Cerberus, the last door, and out of the run cleanly after a win or a death. Today the runner records the arrival at `D_Hub` and stops the whole session there.
