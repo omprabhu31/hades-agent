@@ -467,7 +467,8 @@ def test_walled_dodge_walks_another_way():
     fury = obs["enemies"][0]
     fury.update(id=1, name="Harpy", windup={"name": "FuryWhipWhirlCharge", "ago": 0.0})
     assert policy.act(obs)[1] == DASH  # west
-    assert [walk(policy, obs, fury, -20, 0) for _ in range(3)] == [[5, IDLE, 0]] * 3  # moving west
+    # Moving west, until he can no longer be resting after the dash (handoff 260).
+    assert [walk(policy, obs, fury, -10, 0) for _ in range(5)] == [[5, IDLE, 0]] * 5
     assert walk(policy, obs, fury, 0, 0)[0] == 6   # west walled: south-west
     assert walk(policy, obs, fury, 0, 0)[0] == 4   # south-west walled too: north-west
     assert walk(policy, obs, fury, -14, -14)[0] == 4  # progress: keep it

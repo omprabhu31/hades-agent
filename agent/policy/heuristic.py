@@ -716,7 +716,8 @@ _SHIELD_DASH_START, _SHIELD_DASH_END = 0.06, 0.28
 
 # Sword Shades (handoff 232), from 45 recorded wind-ups and 61 pairs of swings.
 _BLADE_CUE = "ShadeSword_PreAttack"
-_BLADE_FIRST = 0.52  # from the wind-up to the first swing
+_BLADE_FIRST = 0.55  # from the wind-up to the first swing at the latest: 0.54, median 0.53 (handoff 260)
+_BLADE_SOONEST = 0.42  # and at the earliest: 11 of 64 (handoff 260)
 _BLADE_NEXT = 0.35  # from the first to the second
 _BLADE_LASTS = 0.04  # 15 of 17 hits came within 0.02 s of the second, the others 0.05 and 0.06 s after
 _BLADE_STEP = 58.0  # how far it steps along its facing with each swing, within _BLADE_STEPS
@@ -1195,6 +1196,11 @@ _HYDRA_DART_SIDESTEP = 0.2
 # (handoffs 157 and 158). Measure from the most recent press, including a
 # navigator dash, so the same bound works with or without Greater Reflex.
 _DASH_RECHARGE = 0.85  # game seconds
+# He stands at the landing before he can walk on. From the press to the next
+# step: median 0.45 s in live116, 0.43 s in live115, one in ten over 0.7 s
+# (handoff 260).
+_DASH_REST = 0.70
+_DASH_CARRIED = 110.0  # units: farther than he walks in a slow decision before the press
 _PIT_STRICT = 20  # decisions he looks for a place with room for every length of dash
 # Over the pit the first 4 presses of cast hit and the other 101 did not, from
 # 524 units on (live116), though elsewhere casts from there hit as often as from
@@ -2664,6 +2670,8 @@ class HeuristicPolicy:
         self._pit, self._pit_visit, self._pit_steps, self._crossing = pits.PitCrossing(), None, 0, False
         self._pit_since = 0.0  # game time from which every enemy has been on another bank
         self._dash_wait = 0
+        self._blade_near = False
+        self._dash_from = self._game_place = None  # where he pressed it, and where he is
         self._dash_at: float | None = None  # game time of the decision that set _dash_wait
         self._previous_move = 0
         self._opening_cast: tuple | None = None  # this decision's plain approach walk and its cast aim
@@ -2869,6 +2877,7 @@ class HeuristicPolicy:
         room = _room_visit(raw_obs)
         if room != self._frame_room:
             self._frame_room = room
+            self._dash_from = None  # he is somewhere else now, not carried there by a dash
             self._alecto_saws.reset()
             self._chariot_samples.clear()
             self._flame_wheel_samples.clear()
@@ -3700,6 +3709,7 @@ class HeuristicPolicy:
             if (isinstance(trap, dict) and trap.get("id") is not None
                     and (trap.get("windup") or {}).get("name") == _PHALANX_POSE):
                 self._phalanx_posed[trap["id"]] = self._game_now
+        self._game_place = position
         self._petrify_shots.observe(_room_visit(raw_obs), self._game_now, position, raw_obs.get("enemies"),
                                     raw_obs.get("view"))
         if position is not None:
@@ -3737,7 +3747,7 @@ class HeuristicPolicy:
                 self._failed_moves.discard(move)
                 del self._ranged_stall_origins[move], self._ranged_stall_times[move]
         self._observe_sidestep(position)
-        recovering = self._dash_wait > self.config.dash_cooldown_steps - 3
+        recovering = self._dash_rests()
         if (self._adjacent_room != _room_visit(raw_obs) or position is None
                 or self._previous_position is None
                 or math.dist(position, self._previous_position) >= _STALL_DISPLACEMENT):
@@ -4045,7 +4055,7 @@ class HeuristicPolicy:
         self._attack_cooldown = max(0, self._attack_cooldown - 1)
         if button == DASH:
             self._dash_wait = self.config.dash_cooldown_steps
-            self._dash_at = self._game_now
+            self._dash_at, self._dash_from = self._game_now, self._game_place
             self._reset_skirt()  # a dash bypasses the trap filter and moves him far: start afresh (review 028)
             self._exit.clear()
         self._dash_wait = max(0, self._dash_wait - 1)
@@ -4580,21 +4590,32 @@ class HeuristicPolicy:
             self._weaving = False
         if self._previous_button == CALL and button != CALL and self._call is not None and self._call.low == math.inf:
             self._call = None  # it was never sent
+        if self._previous_button == DASH and button != DASH:
+            self._dash_from = None  # it was never sent: no rest after it
         if button == DASH or self._previous_button == CAST and button != CAST:
             self._opening_cast_until = -math.inf  # a dash took over, or the stone was never thrown
         if button == DASH and self._previous_button != DASH:
             self._dash_wait = self.config.dash_cooldown_steps - 1
-            self._dash_at = self._game_now
+            self._dash_at, self._dash_from = self._game_now, self._game_place
             self._reset_skirt()  # like a dash of its own (review 028)
             self._exit.clear()
         self._previous_button = int(button)
+
+    def _dash_rests(self) -> bool:
+        """Whether standing still may be the end of a dash and not a wall (handoff 260).
+
+        A dash that has not carried him anywhere was stopped by the wall itself."""
+        return (self._dash_wait > self.config.dash_cooldown_steps - 3
+                or self._dash_at is not None and self._game_now - self._dash_at < _DASH_REST
+                and None not in (self._dash_from, self._game_place)
+                and math.dist(self._dash_from, self._game_place) >= _DASH_CARRIED)
 
     def _note_stall(self, cue: tuple, position: tuple[float, float] | None) -> None:
         """Remember a walk that made no progress during this cue.
 
         Under 5 units since the last decision counts as a wall, so a blocked
         dodge works through the alternatives instead of flipping between two
-        walls (review). Skipped during the 0.2 s move lock after a dash, and
+        walls (review). Skipped while he may still rest after a dash, and
         when the applied movement is unknown (log replay: `infer_stalls` off).
         """
         changed_cue = self._walk_cue != cue
@@ -4606,7 +4627,7 @@ class HeuristicPolicy:
             self._ranged_stall_origins.clear()
             self._ranged_stall_times.clear()
             self._unknown_terrain_failures.clear()
-        recovering = self._dash_wait > self.config.dash_cooldown_steps - 3
+        recovering = self._dash_rests()
         if (self.infer_stalls and not gap_walk_changed and not recovering and self._previous_move
                 and position is not None and self._previous_position is not None
                 and math.dist(position, self._previous_position) < 5):
@@ -4749,9 +4770,12 @@ class HeuristicPolicy:
         return _LUNGES.get(name)
 
     def _blade_zones(self, targets, position):
-        """The reach of sword Shades' second swings from the first on, and whether only a dash still helps.
+        """The reach of sword Shades' swings from the wind-up to the second, and whether only a dash still helps.
 
-        In 14 of 17 such hits he had dodged the first swing and gone back in."""
+        In 14 of 17 hits by the second he had dodged the first and gone back in
+        (handoff 232). The first hit 9 of the 15 times he stood within 300 of
+        it, though he had dashed on the wind-up: a step to the side ends inside
+        its reach (handoff 260)."""
         now, seen = self._game_now, set()
         for row in targets:
             enemy = row[3]
@@ -4777,27 +4801,35 @@ class HeuristicPolicy:
                     del self._blades[key]  # broken off
                     continue
                 blade.place, blade.angle = place, enemy.get("angle")
-        zones, urgent = [], False
+        zones, urgent, self._blade_near = [], False, False
         for key, blade in list(self._blades.items()):
             first = blade.began + _BLADE_FIRST if blade.first is None else blade.first
             left = first + _BLADE_NEXT - now
             if left < -_BLADE_LASTS or key not in seen and self._fell(blade.place):
                 del self._blades[key]
                 continue
-            if position is None or left > _BLADE_NEXT:
-                continue  # the reflex for the wind-up has the first swing
+            winding = left > _BLADE_NEXT
+            if position is None or winding and blade.late:
+                continue  # one seen from its middle has no time: the general reflex takes it
+            # The first swing costs no more time than the reflex it replaces,
+            # so it counts however many Shades are in view.
+            counts = winding or len(seen) <= _BLADE_FOES
+            due = left  # the latest it can come, and the soonest
+            if winding:
+                due, left = left - _BLADE_NEXT, blade.began + _BLADE_SOONEST - now
             step = 0.0
-            if key in seen and blade.angle is not None:  # what is left of the step of the first swing
+            if not winding and key in seen and blade.angle is not None:  # what is left of the step of the first swing
                 step = _BLADE_STEP * max(0.0, 1 - (now - first) / _BLADE_STEPS)
             axis = math.radians(blade.angle or 0.0)
             zone = _RangedZone((blade.place[0] + step * math.cos(axis), blade.place[1] - step * math.sin(axis)),
                                _BLADE_REACH)
             gap = zone.clearance(position, position)
-            if gap < 1.5 and len(seen) <= _BLADE_FOES:
+            if gap < 1.5 and counts:
                 zones.append(zone)
             # The dash protects from 0.05 to 0.29 s after its decision. With
             # slow decisions the next one would come too late.
-            urgent |= (gap < 1 and len(seen) <= _BLADE_FOES and 0.02 <= left <= min(0.24, max(0.17, 0.05 + self._decision_seconds))
+            self._blade_near |= winding and gap < 1  # a swing of his own would hold him there
+            urgent |= (gap < 1 and counts and 0.02 <= due and left <= min(0.24, max(0.17, 0.05 + self._decision_seconds))
                        and (1 - gap) * _BLADE_REACH / _HERO_SPEED > left - 0.05)
         return zones, urgent
 
@@ -6084,6 +6116,9 @@ class HeuristicPolicy:
                 continue  # the late collision guard leaves time for a swing during the wind-up
             if name in styx.CUES and self._in_styx() and position is not None:
                 continue  # timed with the other ranged threats (handoff 237)
+            if (name == _BLADE_CUE and position is not None and (blade := self._blades.get(enemy.get("id"))) is not None
+                    and not blade.late and not self._cue_view.lost_sight(enemy.get("id"))):
+                continue  # both its swings are timed (handoffs 232 and 260)
             if name == _SPEAR_THRUST and self._spear_timed(enemy):
                 continue  # its hit is timed (handoff 221)
             if (name == _RAKER_START and enemy.get("name") in _RAKERS and position is not None
@@ -9330,7 +9365,8 @@ class HeuristicPolicy:
             if not exposed:
                 return None
 
-        attack = (None if swing_late or exposed and (room.get("name") in _BULL_ROOMS or self._skull_soon or self._in_styx())
+        attack = (None if swing_late or exposed and (room.get("name") in _BULL_ROOMS or self._skull_soon
+                                                     or self._blade_near or self._in_styx())
                   else self._ranged_attack(targets, facing, fuses))
         if exposed:
             clear = {move: rank for move in moves if (rank := walk_score(move)) is not None and rank > start}

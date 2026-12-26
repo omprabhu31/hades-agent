@@ -36,10 +36,11 @@ from agent.macro import planner, styx
 from agent.macro.broker import HALL, MARKET, broker_budget, buy_titan_blood
 from agent.macro.contractor import buy_work_orders
 from agent.macro.driver import Macro, collectable_pickups, is_ware
-from agent.macro.house import equip_keepsake, gift_nectar
-from agent.macro.house_route import HouseVisits, HudWait, gift_done, mirror_done, rack_done, ready_for_action
+from agent.macro.house import SPEARPOINT, equip_keepsake, gift_nectar, talk_to
+from agent.macro.house_route import HouseVisits, HudWait, gift_done, mirror_done, rack_done, ready_for_action, talk_done
 from agent.macro.mirror import spend_darkness
 from agent.macro.sword_aspect import aspect_pedestal, buy_sword_ranks
+from agent.macro.well import VISIT_SECONDS as WELL_VISIT_S, buy_at_well, well_target
 from agent.macro.weapons import (
     ASPECT_SCREEN, COURTYARD, next_unlock, remaining_weapon_keys, restore_sword, sword_ready, unlock_weapon,
 )
@@ -128,9 +129,12 @@ ROOM_STALL_S = 240.0
 DOOR_ATTEMPT_S = ROOM_STALL_S / 4
 DIALOG_CLICKS_BEFORE_CHOICE = 6
 DIALOG_TOP_CHOICE = (960, 813)  # 1920x1080 UI: the first option of a three-choice dialogue (live probe)
-# Shop screens are closed (Esc), never bought from yet: live 2026-11-28 the Well
-# of Charon ("Store") stayed open for 240 s while the loop pressed interact,
-# and the watchdog ended the baseline run. The Pool of Purging after Meg
+DIALOG_SECOND_CHOICE = (960, 873)  # the options are 60 apart (Narrative.lua:651-697)
+PATROCLUS_ROOM = "C_Story01"
+GIFT_SETTLE_S = 6.0  # the keepsake's banner holds the hero after the dialogue (GiftScripts.lua:89-99)
+# Close a Store opened outside the Well macro, or left open after its retries.
+# Live 2026-11-28 a Well stayed open for 240 s while the loop pressed interact.
+# The Pool of Purging after Meg
 # (SellTraitMenu) and the House Broker (Market, when outside its purchase
 # handler) take Cancel the same way. Close an accidentally opened regional
 # keepsake rack the same way (AwardMenuScripts.lua).
@@ -139,6 +143,18 @@ SWORD_RECOVERY_S = 90.0  # how long to try for the sword in the courtyard before
 CLOSE_SETTLE_FRAMES = 10  # 0.5 s: a frame this soon after an Esc may predate it (review: a second Esc pauses)
 MAX_CLOSE_RETRIES = 10    # Esc sent to a shop that never closed, before the run stops
 MAX_SHOP_REOPENINGS = 5   # reopenings allowed in one room visit; the next one ends the run
+
+
+def dialog_choice(room_name: str | None, last_stands: int | None) -> tuple[int, int]:
+    """Where to click when a character offers a choice.
+
+    The first offer is right for Sisyphus (healing) and Eurydice (rarer boons).
+    Patroclus's first refills Death Defiance, his second heals 30% at each of
+    the next five doors (NPCData.lua:909-944): with two or more Defiances left
+    the second is worth more (handoff 264)."""
+    if room_name == PATROCLUS_ROOM and last_stands is not None and last_stands >= 2:
+        return DIALOG_SECOND_CHOICE
+    return DIALOG_TOP_CHOICE
 
 
 def overlay_response(screens) -> str:
@@ -658,6 +674,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
     stall_give_ups = 0
     visits = HouseVisits()  # once-per-visit gift, Mirror and rack actions (review 016)
     known_keepsakes = None  # from the last rack survey; gifting waits for one (task 013)
+    mirror_survey = {}  # "swaps": whether the Mirror offers second sides (263)
     sword_rank = None  # Learned only from the drawn aspect screen.
     weapon_key_reserve = remaining_weapon_keys({})  # Assume no unlocks until the courtyard is seen.
     sword_missing_since = None  # when the courtyard was first seen without the sword in hand
@@ -690,11 +707,15 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         walking["macro"] = macro
         stall_place, stall_since = None, time.monotonic()
         dialog_clicks = 0
+        last_stands = None  # Death Defiance pips as last drawn
+        gift_settles = None  # when the hero can move again after giving Nectar
         closed_at = None  # bridge frame of the last Esc on a shop screen
         shop_closes = 0    # shop openings closed during this room visit
         shop_open = False  # an Esc was sent and the shop has not been seen closed since
         close_retries = 0  # further Esc to the same opening
         visit_room = None  # (name, depth) of the room being visited
+        well_tried = False
+        well_frame = None
         visit_truncations = 0
         failed_doors = 0
         first_door_refusal = None
@@ -830,6 +851,12 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     time.sleep(0.05)
                     continue
                 frame = latest.frame
+                if well_frame is not None and frame == well_frame:
+                    # Do not walk or repeat Escape on the last frame seen by
+                    # the Well macro. The observation watchdog handles a freeze.
+                    time.sleep(0.05)
+                    continue
+                well_frame = None
                 o = bridge.policy_obs() or {}
                 room, hero = o.get("room") or {}, o.get("hero") or {}
                 if room.get("name") and (room.get("name"), room.get("depth")) != visit_room:
@@ -837,6 +864,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     # budget keyed by name outlived the visit, so a room seen on
                     # earlier escapes could end a later one before its first try).
                     visit_room = (room.get("name"), room.get("depth"))
+                    last_stands = None  # read anew from this room's pips
                     visit_truncations = 0
                     visit_started = time.monotonic()
                     visit_fought = False
@@ -844,6 +872,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     first_door_refusal = None
                     shop_closes = 0
                     fountain_retries = 0
+                    well_tried = False
                     visit_since = time.monotonic()
                     macro.new_visit()
                     if not (room.get("house") or o.get("house")):
@@ -931,7 +960,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         _house_log(rec, runs_started, visit=visits.visit, keepsake=rack)
 
                     def do_mirror():
-                        purchases = spend_darkness(macro, bridge)
+                        purchases = spend_darkness(macro, bridge, survey=mirror_survey)
                         print("mirror purchases", purchases, flush=True)
                         visits.record("mirror", mirror_done(purchases))
                         # Darkness after the visit, from a fresh frame (review 012).
@@ -1035,6 +1064,14 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                 known_keepsakes = None  # re-survey before another gift
                             visits.record("gift", gift_done(gift))
                             _house_log(rec, runs_started, visit=visits.visit, gift=gift)
+                            continue
+                        if (house.get("map") == "DeathArea" and not mirror_survey.get("swaps")
+                                and visits.pending("talk")):
+                            # Nyx unlocks the Mirror's second sides once they have spoken before.
+                            talk = talk_to(macro, bridge, "NPC_Nyx_01")
+                            print("talk", talk, flush=True)
+                            visits.record("talk", talk_done(talk))
+                            _house_log(rec, runs_started, visit=visits.visit, talk=talk)
                             continue
                         if house.get("map") == "DeathArea" and visits.pending("contractor"):
                             do_contractor()
@@ -1325,8 +1362,12 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         macro.boon_menu_closed()
                     macro.pause_shop_budget(time.monotonic() - menu_started)
                     continue
+                if (o.get("hero") or {}).get("lastStands") is not None:
+                    last_stands = o["hero"]["lastStands"]  # the pips; a dialogue can hide them
                 if "Dialog" not in (o.get("screens") or ()):
                     dialog_clicks = 0
+                elif gift_settles is not None:
+                    gift_settles = time.monotonic() + GIFT_SETTLE_S  # from the end of his answer
                 if o.get("screens"):
                     # Dialogue advances with a left click (verified live); other
                     # overlays are logged so they can be handled explicitly later.
@@ -1349,9 +1390,11 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         if next_click > DIALOG_CLICKS_BEFORE_CHOICE and next_click % 2 == 0:
                             # Still open after several text-box clicks: a choice
                             # is waiting (Sisyphus: Healing / Darkness / Obol).
-                            # The bridge does not export the choices yet; take
-                            # the top one (live 2026-11-28: 74 clicks on the box).
-                            macro.click_ui(*DIALOG_TOP_CHOICE)
+                            # The bridge does not export the choices yet; their
+                            # order is fixed (live 2026-11-28: 74 clicks on the box).
+                            choice = dialog_choice(room.get("name"), last_stands)
+                            print("dialogue choice", choice, "Defiances left", last_stands, flush=True)
+                            macro.click_ui(*choice)
                         else:
                             macro.click_ui(1150, 850)  # on the text box, away from choices
                         dialog_clicks = next_click
@@ -1481,6 +1524,11 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     # usable and the exits locked until the hero talks to him
                     # (HandleThanatosEncounterReward, Interactables.lua:663;
                     # ThanatosExit unlocks them, RoomPresentation.lua:4983).
+                    if gift_settles is not None:
+                        if time.monotonic() < gift_settles:
+                            time.sleep(0.2)
+                            continue
+                        gift_settles = None
                     hx, hy = macro.hero_xy()
                     label = "story room" if story else "locked room"
                     if npcs:
@@ -1521,7 +1569,17 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             continue
                         npc = min(npcs, key=rank)
                         print(label + ": approaching character", npc.get("id"), flush=True)
-                        macro.talk_to(npc.get("id"), npc["x"], npc["y"], timeout=12)
+                        if (room.get("name") == PATROCLUS_ROOM and not macro.nectar_given
+                                and known_keepsakes is not None and SPEARPOINT not in known_keepsakes):
+                            # Before the talk: afterwards he cannot be used again.
+                            macro.talk_to(npc.get("id"), npc["x"], npc["y"], timeout=12, gift=True)
+                            if macro.nectar_given:
+                                gift_settles = time.monotonic() + GIFT_SETTLE_S
+                                print("Nectar given to Patroclus", flush=True)
+                                _house_log(rec, runs_started, room=room.get("name"),
+                                           gift={"target": "Patroclus", "status": "pressed"})
+                        else:
+                            macro.talk_to(npc.get("id"), npc["x"], npc["y"], timeout=12)
                         tried[npc.get("id")] = tried.get(npc.get("id"), 0) + 1  # success too
                     else:
                         exit_door = min(doors, key=lambda d: math.hypot(d["x"] - (hx or 0), d["y"] - (hy or 0)))
@@ -1529,6 +1587,28 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         macro.seek_conversation(exit_door["x"], exit_door["y"])
                     continue
                 if any(d.get("lit") for d in o.get("doors") or []):
+                    if (not well_tried and o.get("well")
+                            and ROOM_STALL_S - (time.monotonic() - stall_since) >= WELL_VISIT_S + DOOR_ATTEMPT_S):
+                        current = macro.obs()
+                        if macro._geometry_visit(current) == visit_room:
+                            missed = macro._door_walk_failures.get(visit_room)
+                            target = well_target(current, macro._door_by_misses(current, missed))
+                            if target is not None:
+                                well_tried = True
+                                started = time.monotonic()
+                                result = buy_at_well(macro, target, special=bool(
+                                    a.use_special or getattr(a, "nova_weave", False)
+                                    or getattr(a, "sword_trial", False)))
+                                _run_log(rec, "wells", room=room.get("name"), depth=room.get("depth"),
+                                         seconds=time.monotonic() - started, **result)
+                                after_well = bridge.latest_obs
+                                well_frame = after_well.frame if after_well is not None else frame
+                                if result["store_remaining"]:
+                                    # Its Escape may still be taking effect.
+                                    closed_at, shop_open, close_retries = well_frame, True, 0
+                                # Recheck rewards and overlays before the door, including a
+                                # purchase that placed a consumable under the hero.
+                                continue
                     start = room.get("name")
                     # The clip boundary is marked just before the press, once the
                     # capture has footage, so the press and the transition are on

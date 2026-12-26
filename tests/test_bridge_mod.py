@@ -552,6 +552,79 @@ def test_boon_menu_lists_displayed_buttons(lua):
          "locked": False, "x": 900, "y": 370, "duo": False}]}
 
 
+def test_well_exports_only_drawn_world_and_store_controls(lua):
+    lua.execute("""
+      topScreen = "InGameUI"
+      locs[1] = { X = 0, Y = 0 }
+      locs[60], locs[61] = { X = -2500, Y = -2500 }, { X = 2500, Y = 2500 }
+      ScreenWidth, ScreenHeight = 1920, 1080
+      LockCamera({ Id = 1, Duration = 0 })
+      SetCameraClamp({ Ids = { 60, 61 } })
+      locs[40] = { X = 20, Y = 30 }
+      animationNames[40] = "WellShopLocked"
+      ScreenAnchors = { UsePrompts = {}, LifePipIds = { 41 } }
+      animationNames[41] = "ExtraLifeEmpty"
+      for i = 41, 49 do locs[i] = { X = 960, Y = 100 * (i - 40) } end
+      CurrentRun.Money = 200
+      CurrentRun.CurrentRoom.WellShop = { ObjectId = 40, ReadyToUse = true }
+      CurrentRun.CurrentRoom.Store = {
+        StoreOptions = { { Name = "UnrevealedItem" } },
+        Screen = { KeepOpen = true, Components = {
+          CloseButton = { Id = 49 },
+          PurchaseButton1 = { Id = 42, OnPressedFunctionName = "HandleStorePurchase",
+                             Data = { Name = "HealDropRange", Cost = 32, TooltipHeal = 64 } },
+          PurchaseButtonTitle1 = { Id = 43 },
+          PurchaseButton2 = { Id = 44, OnPressedFunctionName = "HandleStorePurchase",
+                             Data = { Name = "LastStandDrop", Cost = 201 } },
+          PurchaseButtonTitle2 = { Id = 45 },
+          ItemBackingSoldOut3 = { Id = 46 },
+        } },
+      }
+    """)
+
+    def snapshot():
+        run_one_tick(lua)
+        return [m for m in messages(lua) if m.kind == "obs"][-1].data["obs"]
+
+    closed = snapshot()
+    assert closed["well"] == {"id": 40, "x": 20, "y": 30, "ready": False,
+                              "usePrompt": False, "promptTarget": False}
+    assert "wellShop" not in closed
+    lua.execute('animationNames[40] = "WellShopUnlocked"; ScreenAnchors.UsePrompts[40] = 47')
+    assert snapshot()["well"] == {**closed["well"], "ready": True, "usePrompt": True, "promptTarget": True}
+    lua.execute("ScreenAnchors.UsePrompts[99] = 48")
+    assert snapshot()["well"]["promptTarget"] is False
+    lua.execute("ScreenAnchors.UsePrompts = {}; locs[40].X = 9000")
+    assert "well" not in snapshot()
+    lua.execute("ActiveScreens.Store = true; CurrentRun.CurrentRoom.Store.Screen.KeepOpen = false")
+    assert "wellShop" not in snapshot()
+    lua.execute("CurrentRun.CurrentRoom.Store.Screen.KeepOpen = true")
+    opened = snapshot()
+    assert "well" not in opened
+    assert opened["wellShop"] == {
+        "id": 49, "x": 960, "y": 900, "spentDefiance": True, "rows": [
+            {"id": 42, "index": 1, "name": "HealDropRange", "x": 960, "y": 200, "cost": 32,
+             "currency": "obols", "greyed": False, "soldOut": False, "healAmount": 64},
+            {"id": 44, "index": 2, "name": "LastStandDrop", "x": 960, "y": 400, "cost": 201,
+             "currency": "obols", "greyed": True, "soldOut": False},
+            {"index": 3, "soldOut": True},
+        ],
+    }
+    lua.execute("""
+      local components = CurrentRun.CurrentRoom.Store.Screen.Components
+      components.ItemBackingSoldOut1 = { Id = 47 }
+      locs[42] = nil
+      components.PurchaseButton2.Data = { Name = "DamageSelfDrop", Cost = 0, HealthCost = 999 }
+    """)
+    assert snapshot()["wellShop"]["rows"][0] == {"index": 1, "soldOut": True}
+    health_price = snapshot()["wellShop"]["rows"][1]
+    assert (health_price["currency"], health_price["cost"], health_price["greyed"]) == ("health", 999, True)
+    lua.execute("ActiveScreens.Dialog = true")
+    assert "wellShop" not in snapshot()
+    lua.execute('ActiveScreens.Dialog = nil; topScreen = "PauseScreen"')
+    assert "wellShop" not in snapshot()
+
+
 def test_speed_reasserted_after_hit_pause(lua):
     lua.cmd_path.write_text('return { seq = 6, cmd = "speed", value = 2 }')
     poll(lua)
@@ -903,6 +976,7 @@ locs[82] = { X = 1155, Y = 372 }
 locs[83] = { X = 1155, Y = 417 }
 locs[84] = { X = 1155, Y = 462 }
 locs[85] = { X = 1155, Y = 507 }
+locs[88] = { X = 650, Y = 478 }
 GameState = {
   Resources = { MetaPoints = 62, LockKeys = 15 },
   MetaUpgrades = { StaminaMetaUpgrade = 1, UnseenMetaUpgrade = 4 },
@@ -928,7 +1002,7 @@ ScreenAnchors = {
                            Data = { Name = "StaminaMetaUpgrade", CostTable = { 50 } } },
       RightArrowButton4 = { Id = 85, HandleType = "Add", LastEnabled = false,
                            Data = { Name = "FirstStrikeMetaUpgrade", NextCost = 70, CostTable = { 70, 90 } } },
-      Backing4Swap = { Name = "FirstStrikeMetaUpgrade" },
+      Backing4Swap = { Id = 88, Name = "FirstStrikeMetaUpgrade" },
       LockBacking5 = {},
     }
   }
@@ -970,7 +1044,8 @@ def test_mirror_menu_projects_only_visible_rows_and_controls(lua):
             {"name": "StaminaMetaUpgrade", "rank": 1, "maxRank": 1, "canBuy": False,
              "locked": False, "x": 1155, "y": 462},
             {"name": "FirstStrikeMetaUpgrade", "rank": 0, "nextCost": 70, "canBuy": False,
-             "locked": False, "selected": "FirstStrikeMetaUpgrade", "x": 1155, "y": 507},
+             "locked": False, "selected": "FirstStrikeMetaUpgrade", "swap": {"x": 650, "y": 478},
+             "x": 1155, "y": 507},
         ],
     }
 
@@ -1945,6 +2020,40 @@ def test_run_characters_are_exported_in_a_run_and_not_in_the_house(lua):
     # An Elysium boss in the NPCs group stays an enemy (review 028).
     assert any(e.name == "Theseus2" for e in obs.enemies.values())
     assert all(r.id != 73 for r in obs.npcs.values())
+
+
+def test_a_run_characters_gift_line_is_exported_only_while_drawn(house_lua):
+    # Patroclus takes Nectar during a run; the label is the prompt's own (264).
+    house_lua.execute("""
+      function GetMapName() return "C_Story01" end
+      ActiveEnemies[91].DrawnUseData.GiftAvailable = GiftIconData.GiftPoints.GiftText
+      ActiveEnemies[91].DrawnUseData.GiftResourceAmount = 1
+      ActiveEnemies[91].GiftText = nil
+      GetUseData(ActiveEnemies[91])
+    """)
+    obs, _ = house_lua.eval("AgentBridge.Snapshot()")
+    assert obs.house is None and obs.npcs[1].giftPrompt is None and obs.npcs[1].name is None
+    house_lua.execute("ScreenAnchors.UsePrompts[91] = 101")
+    obs, _ = house_lua.eval("AgentBridge.Snapshot()")
+    assert dict(obs.npcs[1].giftPrompt) == {"resource": "GiftPoints", "amount": 1}
+    house_lua.execute("""
+      ActiveEnemies[91].DrawnUseData.GiftAvailable = "Blank"
+      ActiveEnemies[91].DrawnUseData.GiftResourceAmount = nil
+      GetUseData(ActiveEnemies[91])
+    """)
+    obs, _ = house_lua.eval("AgentBridge.Snapshot()")
+    assert obs.npcs[1].giftPrompt is None  # given: the line is gone
+
+
+def test_the_damage_ledger_keeps_the_games_front_and_rear_flags(lua):
+    lua.execute("""
+      DamageHero(CurrentRun.Hero, { AttackerName = "SpikeTrap", DamageAmount = 5, HitArmor = true })
+      DamageHero(CurrentRun.Hero, { AttackerName = "SpikeTrap", DamageAmount = 5, HitVulnerability = true })
+      DamageHero(CurrentRun.Hero, { AttackerName = "SpikeTrap", DamageAmount = 5 })
+    """)
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert obs.heroDamage is None
+    assert [(r.front, r.back) for r in info.heroDamage.values()] == [(True, None), (None, True), (None, None)]
 
 
 def test_beam_fire_exports_the_drawn_brimstone_line(lua):

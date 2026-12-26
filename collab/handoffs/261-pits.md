@@ -1,5 +1,5 @@
 # 261: enemies across the pit of a Temple room
-Status: IN REVIEW
+Status: DONE
 Owner: Claude (lead)
 ## Finding
 live116, second run, depth 48, D_Mini08 (a small room of the Temple, two wings before Hades): two elite Megagorgons stood on the far side of the pit that cuts the room in two. His first casts brought both to 41% within 6 s. Then he stayed on his own bank for the rest of the 420 s, retry included: no dash and no swing in 3,915 decisions. They took all he had left: 198 HP and both his Death Defiances. Handoff 236 had noted this case as open: the runner crosses that pit with a dash, but only after the fight.

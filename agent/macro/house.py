@@ -9,6 +9,7 @@ from .driver import MacroError
 _COLLAR = "MaxHealthKeepsakeTrait"
 _BRACER = "DirectionalArmorTrait"
 _TOOTH = "ReincarnationTrait"
+SPEARPOINT = "ShieldAfterHitTrait"  # Patroclus, in Elysium
 # GiftData.lua:326-338. Keep Cerberus available on a save without the Collar.
 _GIFT_PRIORITY = {
     "Achilles": ("NPC_Achilles_01", _BRACER),
@@ -16,13 +17,16 @@ _GIFT_PRIORITY = {
     "Cerberus": ("NPC_Cerberus_01", _COLLAR),
 }
 # GiftData.lua:1-32. An equipped or first available keepsake is the fallback.
-_KEEPSAKE_PRIORITY = (_COLLAR, _TOOTH, _BRACER)
+# The Spearpoint first: untouchable for a second after a hit is worth more than
+# the Collar's 50 health on the recorded damage (handoff 264).
+_KEEPSAKE_PRIORITY = (SPEARPOINT, _COLLAR, _TOOTH, _BRACER)
 _POLL = 0.05
 _PROMPT_TIMEOUT = 2.5
 _MENU_TIMEOUT = 5.0
 _UPDATE_TIMEOUT = 3.0
 _TALK_TIMEOUT = 18.0
 _GIFT_TIMEOUT = 25.0
+_CONVERSATION_TIMEOUT = 45.0
 # Gifting can have a post-dialogue unlock animation before movement resumes.
 # GiftScripts.lua:66-101 and UIPresentation.lua:100-113, 196-213.
 _GIFT_SETTLE = 5.5
@@ -207,6 +211,48 @@ def gift_nectar(
     finished = _wait(bridge, map_name, gift_finished, _GIFT_TIMEOUT, dialogue_macro=macro, safe=_safety(macro))
     return dict(result, status="gifted" if after is not None else "unconfirmed",
                 nectar_before=before, nectar_after=after, settled=finished is not None)
+
+
+def talk_to(macro, bridge, name: str) -> dict:
+    """Hear out a House character who has something to say, clicking through the dialogue.
+
+    Nyx unlocks the second sides of the Mirror that way (NPCData.lua:10522-10545)."""
+    result = {"target": name}
+    obs = bridge.policy_obs() or {}
+    house = obs.get("house") or {}
+    map_name = house.get("map")
+    if not map_name or not _world(obs):
+        return dict(result, status="house_unavailable")
+    npc = next((row for row in house.get("characters") or () if row.get("name") == name), None)
+    if npc is None:
+        return dict(result, status="not_here")
+    if not _walk(macro, bridge, npc):
+        return dict(result, status="target_unreachable")
+    npc_id = npc["id"]
+    obs = _wait(bridge, map_name, lambda obs: _active_character(obs, npc_id), _PROMPT_TIMEOUT, safe=_safety(macro))
+    if obs is None:
+        return dict(result, status="prompt_unavailable")
+    if not _active_character(obs, npc_id).get("talkPrompt"):
+        return dict(result, status="nothing_to_say")
+    macro.interact()
+    # A press that opened nothing is known within seconds, not after a whole conversation.
+    if _wait(bridge, map_name, lambda obs: _only_screen(obs, "Dialog"), _MENU_TIMEOUT, safe=_safety(macro)) is None:
+        return dict(result, status="no_dialogue")
+
+    quiet_since = None
+
+    def finished(obs: dict) -> bool:
+        nonlocal quiet_since
+        if not _world(obs):
+            quiet_since = None
+            return False
+        now = time.monotonic()
+        if quiet_since is None:
+            quiet_since = now
+        return now - quiet_since >= _GIFT_SETTLE
+
+    done = _wait(bridge, map_name, finished, _CONVERSATION_TIMEOUT, dialogue_macro=macro, safe=_safety(macro))
+    return dict(result, status="talked", settled=done is not None)
 
 
 def _close_rack(macro, bridge, map_name: str) -> dict | None:
