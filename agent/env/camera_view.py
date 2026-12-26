@@ -11,7 +11,8 @@ Two filters share this module and err in opposite directions:
   drawn target is never lost. Experimental, off by default (handoff 107).
 - `CueView` removes only the attack cues of enemies outside a box pulled
   inwards, so an undrawn wind-up is never used. Always on in the heuristic
-  policy (handoff 162) and in `HistoryEncoder` (handoff 170). Positions stay.
+  policy (handoff 162) and in `HistoryEncoder` (handoff 170). Positions stay:
+  for the policy, `LastSeen` in last_seen.py sees to them next (handoff 234).
 
 `ShotView` in shot_view.py is the third filter. It makes the rows of enemy
 shots that should be on screen (handoff 168).
@@ -104,6 +105,34 @@ def cue_in_view(box, point: tuple[float, float] | None) -> bool:
     return in_box(box, point)
 
 
+def out_of_picture(shown, unit: dict) -> bool:
+    """Whether nothing of a unit can be in `shown`, a picture (x, y, half width, half height)."""
+    at = _point(unit)
+    return at is not None and (
+        abs(at[0] - shown[0]) > shown[2] + _BODY or at[1] < shown[1] - shown[3] - _BODY
+        or at[1] > shown[1] + shown[3] + _BODY_BELOW)
+
+
+def pictures(hero, view, last) -> list[tuple]:
+    """What may be the picture now: a unit is out of it only if it is out of all of these.
+
+    With the bridge's picture that is the one. The bridge sends none while the
+    camera moves. Then the camera is somewhere between the last picture sent
+    in this visit, `last`, and the hero, or held at the room's edge, so both
+    boxes count. Taking a drawn enemy near him for one out of the picture is
+    the dangerous error, and the wider answer never makes it. `cue_box` takes
+    the stricter of the two for the same reason: there the error is to use a
+    wind-up that was not drawn. Empty before the first picture: nothing can be
+    told."""
+    shown, before = picture(view), picture(last)
+    if shown is not None:
+        return [shown]
+    if before is None:
+        return []
+    at = _point(hero or {})
+    return [before] if at is None else [before, (*at, *before[2:])]
+
+
 def _age(value) -> float | None:
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
@@ -144,16 +173,17 @@ class CueView:
         self._launches: dict = {}  # (id, field): (exported age, in view when it happened)
         self._beams: dict = {}     # id: exported age of the last seen beam
         self._lit: set = set()     # ids of breakables seen with a lit fuse
+        self.lost = frozenset()    # `LastSeen.lost`: out of view, whatever has become of them since
 
     def lost_sight(self, ident) -> bool:
-        """Whether that enemy is still there but out of view."""
-        return self._inside.get(ident) is False
+        """Whether that enemy is out of view, as far as the player can tell still there."""
+        return ident in self.lost or self._inside.get(ident) is False
 
     def off_screen(self, ident) -> bool:
         """Whether nothing of that enemy can be in the picture: wider than
-        `lost_sight`, which asks whether its cues can be read. False without
-        the bridge's picture."""
-        return ident in self._outside
+        `lost_sight`, which asks whether its cues can be read. False before
+        the bridge's first picture of a visit; see `pictures`."""
+        return ident in self.lost or ident in self._outside
 
     def apply(self, obs: dict, elapsed: float = 0.0) -> dict:
         """`obs` without unseen cues; `elapsed` is game time since the last call."""
@@ -163,14 +193,12 @@ class CueView:
             self._visit = visit
             self._reset()
         self.box = box = cue_box(obs.get("hero"), obs.get("view"), self._view)
+        shown = pictures(obs.get("hero"), obs.get("view"), self._view)
         if picture(obs.get("view")) is not None:
             self._view = obs["view"]
         inside, poses, launches, rows = {}, {}, {}, []
-        shown = picture(obs.get("view"))
         self._outside = {enemy.get("id") for enemy in obs.get("enemies") or ()
-                         if shown is not None and (at := _point(enemy)) is not None
-                         and (abs(at[0] - shown[0]) > shown[2] + _BODY or at[1] < shown[1] - shown[3] - _BODY
-                              or at[1] > shown[1] + shown[3] + _BODY_BELOW)} - {None}
+                         if shown and all(out_of_picture(box, enemy) for box in shown)} - {None}
 
         def unseen_launches(unit, ident, seen, stayed):
             hidden = set()

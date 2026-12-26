@@ -8,6 +8,7 @@ import pytest
 from agent.env import combat
 from agent.env.actions import ATTACK, BUTTONS, CALL, CAST, DASH, IDLE, SPECIAL, decode_action
 from agent.env.combat import HadesCombatEnv
+from agent.env.last_seen import SEARCH_NAME, boss_bars
 from agent.input import Action
 from agent.input.watchdog import CombatInputWatchdog
 from agent.learn.network import ACTION_SIZES
@@ -437,7 +438,8 @@ def test_a_boss_nearly_dead_or_low_health_ends_the_saving(god):
 def test_spent_pips_count_as_gained():
     player = policy()
     for gauge, bar in ((1.0, 1.0), (2.0, 0.9), (1.0, 0.9), (1.5, 0.8)):
-        player._observe_call(scene("Zeus", gauge, boss(hpFrac=bar)), scene("Zeus", gauge)["hero"])
+        obs = scene("Zeus", gauge, boss(hpFrac=bar))
+        player._observe_call(obs, obs["hero"], boss_bars(obs))
     assert player._call_gained == pytest.approx(1.5)
     # 1.5 + 0.8 * 1.5 / 0.2 * 0.8 = 6.3
     assert not player._call_falls_short(4) and player._call_falls_short(6.4)
@@ -923,3 +925,60 @@ def test_the_cast_is_not_cut_short():
     player = policy()
     player._previous_button = CAST
     assert act(player, "Artemis", None, boss(500))[1] != CALL
+
+
+# With the bridge's picture in the frames (handoff 234): bosses out of it
+
+VIEW = {"x": 0, "y": 0, "halfWidth": 1066, "halfHeight": 600}
+
+
+def look(player, *args, view=VIEW, **more):
+    return [int(value) for value in player.act({**scene(*args, **more), "view": view})]
+
+
+def test_the_bar_of_a_boss_he_has_not_seen_yet_counts():
+    player = policy()
+    look(player, "Zeus", 1.0, boss(2500, hpFrac=0.8))
+    assert player._boss_share_left() == pytest.approx(0.8)
+    assert player._boss_bars[1].place is None  # the bar says nothing of where he is
+    look(player, "Zeus", 1.5, boss(-3000, hpFrac=0.6))
+    assert player._boss_share_left() == pytest.approx(0.6) and player._boss_bars[1].place is None
+
+
+def test_a_boss_who_dashed_out_is_not_dead_because_his_place_is_empty():
+    player, other = policy(), boss(200, 100, id=2, name="Theseus", hpFrac=1.0)
+    look(player, "Zeus", 1.0, boss(300, hpFrac=0.8), other)
+    look(player, "Zeus", 1.0, boss(2500, hpFrac=0.6), other)
+    assert player._boss_share_left() == pytest.approx(0.8)
+    assert player._boss_bars[1].place == (300, 0)
+    look(player, "Zeus", 1.0, other)  # now his bar is gone too
+    assert player._boss_share_left() == pytest.approx(0.5)
+
+
+def test_the_forecast_goes_on_while_the_boss_is_out_of_the_picture():
+    def pressed(left):
+        player = policy()
+        look(player, "Zeus", 1.0, boss(300, hpFrac=0.8))
+        look(player, "Zeus", 1.5, boss(2500, hpFrac=left))
+        assert player._call_falls_short(4) == (left == 0.6)
+        return look(player, "Zeus", 1.5, boss(2500, hpFrac=left), foe(9, 100, 30, elite=True), hp=60)[1] == CALL
+
+    assert not pressed(0.6) and not pressed(0.75)  # nor is a pip spent on an add
+
+
+def test_with_the_picture_he_calls_on_a_boss_in_it_only():
+    assert look(policy(), "Aphrodite", None, boss(300))[1] == CALL
+    for view in (VIEW, None):
+        player = policy()
+        look(player, "Aphrodite", 0, boss(1150))
+        assert look(player, "Aphrodite", None, boss(1400), view=view)[1] != CALL  # remembered, 1,150 away
+
+
+@pytest.mark.parametrize("god", ["Poseidon", "Ares"])
+@pytest.mark.parametrize("name", [SEARCH_NAME, "Minotaur"])
+def test_a_surge_is_not_steered_to_a_place_with_nobody_in_the_picture(god, name):
+    player, _, seconds = started(god, boss(300))
+    player._last_seen.apply = lambda obs, *_: {**obs, "enemies": [
+        {"id": -234, "name": name, "x": 0, "y": -900, "hpFrac": 1.0, "los": False, "lastSeen": True}]}
+    move = look(player, god, 4 * (1 - 0.2 / seconds))[0]
+    assert move == (1 if god == "Poseidon" else 0)  # on where he faces; Ares' blades turn round him
