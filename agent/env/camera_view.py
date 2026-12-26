@@ -89,7 +89,8 @@ ATTACK_CUES = ("windup", "firedAgo", "beamFiredAgo", "leaping")
 _LAUNCHES = ("firedAgo", "beamFiredAgo")
 # A body reaches about this far from its ground point into the picture. It
 # stands above that point, so below the bottom edge it shows from farther off.
-_BODY, _BODY_BELOW = 80.0, 200.0
+# With the error of the picture's centre (up to 85, handoff 166).
+_BODY, _BODY_BELOW = 165.0, 200.0
 _AGE_SLACK = 0.02  # ages are rounded to 0.01 s
 
 

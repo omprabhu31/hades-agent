@@ -29,7 +29,7 @@ def test_off_screen_is_wider_than_what_a_cue_needs():
 
     view = CueView()
     rows = [{"id": ident, "name": "X", "x": x, "y": y} for ident, x, y in
-            ((1, 0, 0), (2, 1010, 0), (3, 1100, 0), (4, 1300, 0), (5, 0, -640), (6, 0, 720), (7, 0, 820), (8, 0, -700))]
+            ((1, 0, 0), (2, 1010, 0), (3, 1100, 0), (4, 1300, 0), (5, 0, -640), (6, 0, 720), (7, 0, 820), (8, 0, -800))]
     obs = {"room": {"name": "C_Combat09", "depth": 31}, "hero": {"x": 0, "y": 0}, "enemies": rows}
     view.apply({**obs, "view": {"x": 0, "y": 0, "halfWidth": 1066, "halfHeight": 600}})
     assert [view.off_screen(ident) for ident in range(1, 10)] == [

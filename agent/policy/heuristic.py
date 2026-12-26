@@ -9878,7 +9878,8 @@ class HeuristicPolicy:
                 self._lava_escape = None
             self.reflex_movement = True
             dodge = move, DASH, aim_sector(facing)
-            source = unit_position(targets[0][3]) if targets else None
+            source = next((unit_position(row[3]) for row in targets
+                           if not self._cue_view.off_screen(row[3].get("id"))), None)
             checked = check_reflex(dodge, emergency=True, source=source)
             unsafe_mapped_dash = (mapped_lava and on_visible_lava
                                   and not view.dash_clear(position, move, self.config.dash_distance))
