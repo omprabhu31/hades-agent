@@ -6,7 +6,8 @@ Attaches to the single Hades instance started by scripts/run_game.py
   boon menu open     -> pick a card
   pickups in room    -> collect them
   lit exit door      -> walk through it
-  Styx hub reached   -> record arrival and stop
+  Temple of Styx     -> log the arrival, then wings, sack, Cerberus, last door
+  run won            -> log it, close the run screen, walk out to the surface
   House              -> service gifts, Mirror, Contractor and rack before the next run
 Episodes go to runs/<stamp>-<name>/episodes.jsonl with config and git state.
 
@@ -31,7 +32,7 @@ from agent.input import Action, Controller
 from agent.input.controller import InputOverride, InputStopped
 from agent.input.quartz import FocusUnavailable, GameWindowNotFound, QuartzBackend, focus_game, hid_idle_seconds
 from agent.input.watchdog import CombatInputWatchdog
-from agent.macro import planner
+from agent.macro import planner, styx
 from agent.macro.broker import HALL, MARKET, broker_budget, buy_titan_blood
 from agent.macro.contractor import buy_work_orders
 from agent.macro.driver import Macro, collectable_pickups, is_ware
@@ -100,6 +101,9 @@ class EpisodeMetrics:
 
 
 MAX_STALL_GIVE_UPS = 3
+MAX_STYX_TRUNCATIONS = 6  # truncated fights in a row in one Temple room; elsewhere two end the run
+MAX_FOUNTAIN_RETRIES = 3  # further presses on the sack room's fountain while its exit stays shut
+PACT_START_CLICKS = 6
 MAX_DOOR_FAILURES = 6  # per room, before the run stops itself
 MAX_STORY_APPROACHES = 12  # character approaches per locked story or fought room before the run stops itself
 DOOR_IDLE_RETRY_S = 2.0  # fresh, stationary room observations after a door press
@@ -670,10 +674,65 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         visit_fought = False  # the current visit has had a combat episode
         visit_started = time.monotonic()
 
+        temple = styx.StyxRun()
+        fountain_retries = 0
+
+        def give_up_run(o):
+            """The ordinary recovery: give up this escape and go back to the
+            House. False when the session has to stop."""
+            nonlocal stall_give_ups, stall_place, stall_since
+            room = o.get("room") or {}
+            if (room.get("house") or o.get("house") or not o.get("inRun")
+                    or stall_give_ups >= MAX_STALL_GIVE_UPS):
+                print("stopping after room stall", flush=True)
+                return False
+            c.ensure_safe()
+            c.release_all()
+            stall_give_ups += 1
+            try:
+                error = return_to_house(c, bridge, wid, visit_room, getattr(a, "save_slot", 2))
+            except (InputOverride, OSError, ValueError) as exc:  # ValueError: a malformed menu scan
+                error = str(exc)
+            except InputStopped as exc:
+                _run_log(rec, "stalls", event="stall_recovery", room=room.get("name"), depth=room.get("depth"),
+                         outcome="stopped", error=str(exc))
+                raise
+            _run_log(rec, "stalls", event="stall_recovery", room=room.get("name"), depth=room.get("depth"),
+                     outcome="failed" if error else "returned_to_house", error=error)
+            if error:
+                print(f"stall recovery stopped: {error}", flush=True)
+                return False
+            print("gave up the stalled escape and returned to the House", flush=True)
+            stall_place, stall_since = None, time.monotonic()
+            return True
+
+        def give_up_styx(name, reason):
+            """In the Temple and on the surface a failure costs the escape, not
+            the session (handoff 236). Elsewhere the caller stops as before."""
+            if not styx.on_route(name):
+                return False
+            _run_log(rec, "stalls", event="styx_give_up", room=name, depth=visit_room and visit_room[1], reason=reason)
+            return give_up_run(bridge.policy_obs() or {})
+
+        def log_clear(room):
+            """Note a won run once, with what decides whether it counts."""
+            if temple.cleared:
+                return
+            temple.cleared = True
+            message = bridge.latest_obs
+            _run_log(rec, "milestones", event="run_cleared", room=room.get("name"), depth=room.get("depth"),
+                     episode=episode, runs_started=runs_started, seed=a.seed,
+                     **styx.clear_record(message.data.get("info") if message is not None else None, a.speed))
+            print("run cleared: Hades is beaten", flush=True)
+
         def retry_truncated_visit():
             nonlocal visit_truncations
             visit_truncations += 1
-            if visit_truncations >= 2:
+            limit = MAX_STYX_TRUNCATIONS if styx.on_route(visit_room and visit_room[0]) else 2
+            if visit_truncations >= limit:
+                if limit > 2:
+                    print(limit, "consecutive truncations in this room visit; stopping", flush=True)
+                    return False
                 print("two consecutive truncations in this room visit; stopping", flush=True)
                 return False
             print("episode truncated; retrying the room", flush=True)
@@ -726,18 +785,27 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     failed_doors = 0
                     first_door_refusal = None
                     shop_closes = 0
+                    fountain_retries = 0
                     macro.new_visit()
                     if not (room.get("house") or o.get("house")):
                         rec.start_visit(room.get("name"))  # a clip of the whole visit
                 if room.get("house") or o.get("house"):
                     rec.end_visit()  # back in the House: the last visit is over
+                temple.observe(o)
                 # A confirmed Styx arrival is logged before any budget stop (review).
-                if room.get("name") == "D_Hub" and o.get("screen") != "LoadScreen" and not hero.get("dead"):
+                if (room.get("name") == styx.HUB and o.get("screen") != "LoadScreen" and not hero.get("dead")
+                        and not temple.hub_logged):
+                    temple.hub_logged = True
                     _run_log(rec, "milestones", event="styx_hub_reached", room="D_Hub", depth=room.get("depth"),
                              episode=episode, runs_started=runs_started, speed=a.speed, counts_as_milestone=a.speed == 1.0)
-                    print("reached the Styx hub; stopping", flush=True)
-                    break
-                if time.monotonic() >= deadline and budget_room is None:
+                    print("reached the Styx hub", flush=True)
+                # The road after Hades has no fights. It is walked to its end
+                # whatever the budget, so that the run ends in the House; the
+                # room watchdog still bounds it.
+                surface = styx.on_surface(room.get("name"))
+                if surface or styx.RUN_CLEAR in (o.get("screens") or ()):
+                    log_clear(room)
+                if time.monotonic() >= deadline and budget_room is None and not surface:
                     if visit_room is None or room.get("house") or o.get("house") or visit_started >= deadline:
                         # In the House, or in a room entered after the deadline
                         # (the departing visit ended at its door, review): stop.
@@ -747,14 +815,14 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     # the deadline left the room unfinished).
                     print("time budget used; finishing the room", flush=True)
                     budget_room, budget_fought = visit_room, visit_fought
-                if budget_room is not None and (visit_room != budget_room or (room.get("combat") and budget_fought)
+                if budget_room is not None and not surface and (visit_room != budget_room or (room.get("combat") and budget_fought)
                                                 or hero.get("dead")
                                                 or room.get("house") or o.get("house")):
                     print("episode budget used; stopping", flush=True)
                     break
                 if not set(o.get("screens") or ()) & CLOSE_SCREENS:
                     shop_open = False
-                if rooms_left >= a.rooms:
+                if rooms_left >= a.rooms and not surface:
                     break
                 # Progress is a change of what is on screen: room, House area,
                 # open screens, boon menu, pickups or lit doors (review: resetting
@@ -768,28 +836,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     _run_log(rec, "stalls", event="stall", room=room.get("name"),
                              depth=room.get("depth"), place=place, seconds=stall_seconds)
                     print("stuck in", place, "for", int(stall_seconds), "s out of combat", flush=True)
-                    if (room.get("house") or o.get("house") or not o.get("inRun")
-                            or stall_give_ups >= MAX_STALL_GIVE_UPS):
-                        print("stopping after room stall", flush=True)
+                    if not give_up_run(o):
                         break
-                    c.ensure_safe()
-                    c.release_all()
-                    stall_give_ups += 1
-                    try:
-                        error = return_to_house(c, bridge, wid, visit_room, getattr(a, "save_slot", 2))
-                    except (InputOverride, OSError, ValueError) as exc:  # ValueError: a malformed menu scan
-                        error = str(exc)
-                    except InputStopped as exc:
-                        _run_log(rec, "stalls", event="stall_recovery", room=room.get("name"), depth=room.get("depth"),
-                                 outcome="stopped", error=str(exc))
-                        raise
-                    _run_log(rec, "stalls", event="stall_recovery", room=room.get("name"), depth=room.get("depth"),
-                             outcome="failed" if error else "returned_to_house", error=error)
-                    if error:
-                        print(f"stall recovery stopped: {error}", flush=True)
-                        break
-                    print("gave up the stalled escape and returned to the House", flush=True)
-                    stall_place, stall_since = None, time.monotonic()
                     continue
                 house = o.get("house") or {}
                 visits.observe(house.get("map") if room.get("house") else None)
@@ -874,6 +922,11 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         else:
                             c.tap("escape")  # both menus bind Cancel to close
                             time.sleep(0.8)
+                        continue
+                    if styx.PACT in screens:
+                        # Only the press at the run door starts an escape from it.
+                        macro.close_screen()
+                        time.sleep(0.8)
                         continue
                     if screens:
                         pass  # dialogue in the House: handled by the overlay branch below
@@ -987,8 +1040,17 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             # Count a run only on a real non-House room, never on a
                             # loading frame (which has no room at all).
                             t0 = time.monotonic()
+                            pact_clicks, pact_at = 0, None
                             while time.monotonic() - t0 < 25:
                                 o2 = bridge.policy_obs() or {}
+                                if styx.PACT in (o2.get("screens") or ()) and pact_clicks < PACT_START_CLICKS:
+                                    # After the first win the door opens the Pact of
+                                    # Punishment: start as it stands, at its Heat.
+                                    if pact_at is None:
+                                        pact_at = time.monotonic()
+                                    elif time.monotonic() - pact_at >= 1.5:
+                                        macro.click_ui(*styx.PACT_START)
+                                        pact_clicks, pact_at = pact_clicks + 1, time.monotonic()
                                 r2 = o2.get("room") or {}
                                 if r2.get("name") and not r2.get("house") and o2.get("screen") != "LoadScreen":
                                     runs_started += 1
@@ -1175,6 +1237,17 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     # Dialogue advances with a left click (verified live); other
                     # overlays are logged so they can be handled explicitly later.
                     print("screen open", o["screens"], flush=True)
+                    if styx.RUN_CLEAR in o["screens"] and "Dialog" not in o["screens"]:
+                        # Its close button answers Cancel; the click is for the
+                        # case that the boon list beside it takes the key. The
+                        # room watchdog bounds the tries.
+                        if temple.end_presses % 2:
+                            macro.click_ui(*styx.RUN_CLEAR_CLOSE)
+                        else:
+                            macro.close_screen()
+                        temple.end_presses += 1
+                        time.sleep(1.5)
+                        continue
                     response = overlay_response(o["screens"])
                     if response == "dialog":
                         next_click = dialog_clicks + 1
@@ -1216,6 +1289,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         # blind step can land on a plate or lava (review).
                         if shop_closes - 1 > MAX_SHOP_REOPENINGS:
                             print("a shop keeps opening in", room.get("name"), "; stopping", flush=True)
+                            if give_up_styx(room.get("name"), "shop"):
+                                continue
                             break
                     elif response == "interact":
                         macro.interact()
@@ -1258,7 +1333,35 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 if macro.use_interactable("fountain"):
                     time.sleep(0.8)
                     continue
+                if surface:
+                    # The first room's way out opens as he walks up to it and is
+                    # no door; in the second Persephone's talk ends the run.
+                    npc = styx.persephone(o) if room.get("name") == styx.SURFACE_STORY else None
+                    road = styx.ROADS.get(room.get("name"))
+                    hx, hy = macro.hero_xy()
+                    if npc and None not in (hx, hy) and (
+                            npc.get("usePrompt") or math.hypot(npc["x"] - hx, npc["y"] - hy) < 400):
+                        macro.talk_to(npc.get("id"), npc["x"], npc["y"], timeout=12)
+                    elif road and macro.walk_road(road, until=lambda seen: bool(
+                            (styx.persephone(seen) or {}).get("usePrompt"))):
+                        macro.interact()
+                    time.sleep(0.2)
+                    continue
+                if temple.wants_cerberus(o):
+                    print("Styx hub: taking the sack to Cerberus", flush=True)
+                    talked = macro.feed_cerberus()
+                    temple.cerberus_tried(talked)
+                    _run_log(rec, "styx", event="cerberus", depth=room.get("depth"), talked=talked, tries=temple.tries)
+                    continue
                 doors = o.get("doors") or []
+                if (room.get("name") == styx.SACK_ROOM and fountain_retries < MAX_FOUNTAIN_RETRIES
+                        and doors and not any(d.get("lit") for d in doors)
+                        and any(i.get("kind") == "fountain" and i.get("ready") for i in o.get("interactables") or ())):
+                    # This exit waits on the fountain too: a press that missed is made again.
+                    fountain_retries += 1
+                    macro.allow_fountain_again()
+                    time.sleep(0.5)
+                    continue
                 story = "Story" in (room.get("name") or "")
                 if (doors and not room.get("combat") and room.get("exitsUnlocked") is False
                         and not any(d.get("lit") for d in doors) and not collectable_pickups(o)
@@ -1339,6 +1442,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         # minutes (live 2026-11-26: 26 attempts in one room).
                         if count_door_failure():
                             print("cannot reach a door in", start, "; stopping", flush=True)
+                            if give_up_styx(start, "door"):
+                                continue
                             break
                         continue
                     t0 = time.monotonic()
@@ -1406,6 +1511,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             first_door_refusal = t0
                         if count_door_failure():
                             print("cannot use a door in", start, "; stopping", flush=True)
+                            if give_up_styx(start, "door"):
+                                continue
                             break
                     continue
                 c.apply(Action())

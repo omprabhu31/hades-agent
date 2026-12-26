@@ -11,8 +11,8 @@ from agent.input.timing import wait as _spin_wait
 from agent.input import Action
 from agent.input.controller import InputOverride, InputStopped
 
-from . import planner, walkgraph
-from .rules import _SECTORS, boon_decision, choose_door, forced_choice, door_score, detour_points, door_route, ui_to_window, \
+from . import planner, styx, walkgraph
+from .rules import _SECTORS, boon_decision, choose_door, forced_choice, door_score, last_styx_door, detour_points, door_route, ui_to_window, \
     preboss_shop, ware_approach_order, ware_is_food, ware_meal_candidate, ware_room, ware_wanted, world_dir_to_movement
 
 
@@ -1984,6 +1984,8 @@ class Macro:
         if visit[0] == "B_Wrapping01" and any(
                 door.get("lit") and door.get("id") in grid.boat_interactions for door in obs.get("doors") or ()):
             grid = grid.after_wrapping
+        if visit[0] == styx.HUB and self.__dict__.get("_hub_open") == visit:
+            grid = styx.open_hub(grid)
         previous = getattr(self, "_planner_alignment", None)
         aligned, mirror = grid.alignment(obs.get("doors") or (),
                                          previous[1] if previous and previous[0] == visit else None,
@@ -2502,6 +2504,7 @@ class Macro:
         self._door_presses = {}
         self._door_walk_failures = {}
         self._talk_rings = {}
+        self._hub_open = None
         self._far_presses = {}
 
     def _walk_trail(self, room: str, x: float, y: float, radius: float, deadline: float,
@@ -2840,7 +2843,12 @@ class Macro:
             return first
         hero = obs.get("hero") or {}
         lit = [d for d in obs.get("doors") or [] if d.get("lit") and d.get("reward") != "TrialUpgrade"]
-        return min(lit, key=lambda d: (missed.get(self._door_key(d), 0), -door_score(d, obs),
+        def misses(d):
+            # One miss must not send him from the last door into another wing.
+            count = missed.get(self._door_key(d), 0)
+            return max(0, count - 2) if last_styx_door(d, obs) else count
+
+        return min(lit, key=lambda d: (misses(d), -door_score(d, obs),
                                        math.hypot(d["x"] - hero.get("x", 0), d["y"] - hero.get("y", 0))))
 
     def _room_start_points(self, obs):
@@ -2878,6 +2886,131 @@ class Macro:
                     # would repeat the failed plan (Antigravity review of 073).
                     break
         return False
+
+    def _walk_to_stand(self, place, offset, reach, deadline, until=None):
+        """Walk to free floor from which something with a known use range can
+        be used. True once he stands in that range (handoff 236)."""
+        visit = self._geometry_visit(self.obs())
+        grid, mirror = self._geometry_view(self.obs())
+        here = self.hero_xy()
+        if grid is None or None in here:
+            return False
+        use = planner.transform(place, mirror)
+        use = use[0] + offset[0], use[1] + offset[1]
+
+        def in_range(obs):
+            at = self._obs_xy(obs)
+            return (self._geometry_visit(obs) == visit and None not in at
+                    and math.dist(planner.transform(at, mirror), use) <= 0.95 * reach)
+
+        for point in styx.stand_points(grid.cells, planner.transform(here, mirror), use, reach):
+            if time.monotonic() >= deadline:
+                break
+            reached = self._walk_geometry(*planner.transform(point, mirror), 20, deadline, retry=True,
+                                          recover_off_floor=True, until=until)
+            if in_range(self.obs()) and (reached or until is None):
+                return True
+            if reached is None or (until is not None and until(self.obs())):
+                break
+        return in_range(self.obs())
+
+    def _styx_door(self, door, visit, left, before_press, attempt):
+        """Walk into a Temple door's own use range and press. False: not pressed."""
+        reach = styx.door_use(visit[0], door.get("id"))
+        if reach is None or left(12.0) <= 1.0:
+            return False
+        target = door["x"], door["y"]
+        if visit[0] == styx.PIT_ROOM:
+            self._cross_styx_pit(target, visit, left, attempt)
+
+        def ready(obs):
+            return (self._geometry_visit(obs) == visit and not obs.get("screens") and not obs.get("boonMenu")
+                    and obs.get("screen") in (None, "InGameUI") and not (obs.get("room") or {}).get("combat")
+                    and not (obs.get("hero") or {}).get("dead")
+                    and any(d.get("lit") and self._door_key(d) == self._door_key(door) for d in obs.get("doors") or ()))
+
+        if not self._walk_to_stand(target, reach[:2], reach[2], time.monotonic() + left(12.0)):
+            return False
+        if left(1.0) <= 0 or not ready(self.obs()):
+            return False
+        if before_press is not None:
+            before_press()
+        if left(1.0) <= 0 or not ready(self.obs()):
+            return False
+        self.interact()
+        return True
+
+    def _cross_styx_pit(self, target, visit, left, attempt):
+        """D_Mini08: dash over the pit between the entrance and the door."""
+        for k in range(2):
+            obs = self.obs()
+            grid, mirror = self._geometry_view(obs)
+            here = self._obs_xy(obs)
+            if (grid is None or None in here or self._geometry_visit(obs) != visit or obs.get("screens")
+                    or (obs.get("room") or {}).get("combat") or (obs.get("hero") or {}).get("dead")):
+                return
+            near = styx.reachable_cells(grid.cells, planner.transform(here, mirror))
+            start = styx.PIT_TAKEOFFS[(attempt + k) % len(styx.PIT_TAKEOFFS)]
+            if planner.cell_at(*start) not in near:
+                return  # over it already
+            limit = left(6.0)
+            takeoff = planner.transform(start, mirror)
+            if limit <= 1.0 or not self._walk_geometry(*takeoff, 20, time.monotonic() + limit, retry=True):
+                continue
+            end = planner.transform((start[0] + styx.PIT_HEADING[0], start[1] + styx.PIT_HEADING[1]), mirror)
+            self._ensure_safe()
+            try:
+                self.c.apply(Action(movement=world_dir_to_movement(end[0] - takeoff[0], end[1] - takeoff[1])))
+                self.c.tap("dash", hold_s=0.06)
+                _wait(0.3)
+            finally:
+                self.c.apply(Action())
+            _wait(0.2)
+
+    def feed_cerberus(self, timeout: float = 12.0) -> bool:
+        """Go to Cerberus and open his talk, which hands over the sack."""
+        obs = self.obs()
+        _, mirror = self._geometry_view(obs)
+        place = planner.transform(styx.CERBERUS, mirror)
+        row = styx.character(obs, "cerberus", place, styx.CERBERUS_NEAR)
+        if row is not None:
+            place = row["x"], row["y"]
+
+        def prompt(current):
+            return bool(current.get("screens")) or any(
+                n.get("usePrompt") and row is not None and n.get("id") == row["id"] for n in current.get("npcs") or ())
+
+        self._walk_to_stand(place, styx.CERBERUS_USE, styx.CERBERUS_REACH, time.monotonic() + 10.0, prompt)
+        return row is not None and self.talk_to(row["id"], *place, timeout=timeout)
+
+    def walk_road(self, points, until=None) -> bool:
+        """Follow fixed points at the slow pace of the road to the surface.
+
+        Each leg has a limit for that pace. False: a leg failed or the scene
+        changed; the caller looks again and starts from the nearest point."""
+        obs = self.obs()
+        visit = self._geometry_visit(obs)
+        here = self._obs_xy(obs)
+        if None in here:
+            return False
+
+        def changed(current):
+            return (self._geometry_visit(current) != visit or bool(current.get("screens"))
+                    or bool((current.get("hero") or {}).get("dead")) or (until is not None and until(current)))
+
+        first = min(range(len(points)), key=lambda i: math.dist(points[i], here))
+        for point in points[first:]:
+            here = self.hero_xy()
+            if None in here or changed(self.obs()):
+                return False
+            limit = 5.0 + 1.5 * math.dist(point, here) / styx.SLOW_WALK
+            if not self.walk_to(*point, radius=40, timeout=limit, until=changed) or changed(self.obs()):
+                return False
+        return True
+
+    def allow_fountain_again(self):
+        """Forget the presses on this room's fountains (the exit waits on one)."""
+        self._used_fountains.clear()
 
     def _take_door(self, budget, before_press):
         obs = self.obs()
@@ -2920,13 +3053,21 @@ class Macro:
         press_count = presses.get(press_key, 0)
         retry = press_count > 0  # an earlier press this visit did not take him through
         postboss = "PostBoss" in (visit[0] or "")
-        region_exit = door.get("reward") == "BiomeExit" or postboss
+        region_exit = door.get("reward") == "BiomeExit" or postboss or visit[0] in styx.FAR_EXITS
         far_presses = self.__dict__.setdefault("_far_presses", {})
         known_boat = asphodel and grid is not None and door.get("id") in grid.boat_interactions
         exit_grid, exit_mirror = self._geometry_view(obs) if postboss and not known_boat else (None, None)
         close_retry = retry and missed.get(self._door_key(door), 0) > 0 and not region_exit and not known_boat
         walk_radius = DOOR_REFUSED_RADIUS if close_retry else DOOR_WALK_RADIUS
         retry_radius = DOOR_REFUSED_RADIUS if close_retry else DOOR_RETRY_PRESS
+
+        # Every second try in the Temple leaves out its own way and uses the
+        # ordinary approaches below, which stay the fallback of the first.
+        self._hub_open = visit if visit[0] == styx.HUB and door.get("id") == styx.LAST_DOOR else None
+        if (visit[0] or "").startswith("D_") and missed.get(self._door_key(door), 0) % 2 == 0:
+            if self._styx_door(door, visit, left, before_press, missed.get(self._door_key(door), 0) // 2):
+                presses[press_key] = press_count + 1
+                return door
 
         def away_from_services(point):
             return not (postboss and exit_grid is not None and exit_grid.travel_service_near(

@@ -231,7 +231,9 @@ def _miniboss_penalty(door: dict, obs: dict) -> int:
     hp = _hp_fraction(obs.get("hero") or {})
     if hp is not None and hp <= 0.5:
         return 45
-    return 20 if (obs.get("room") or {}).get("biome") == "Asphodel" else 0
+    # In the Temple every wing is as likely to hold the sack, so the marked one
+    # only costs health (handoff 236).
+    return 20 if (obs.get("room") or {}).get("biome") in ("Asphodel", "Styx") else 0
 
 
 def door_score(door: dict, obs: dict) -> int:
@@ -239,10 +241,17 @@ def door_score(door: dict, obs: dict) -> int:
     return _reward_score(door, obs) - _miniboss_penalty(door, obs)
 
 
+def last_styx_door(door: dict, obs: dict) -> bool:
+    """The hub's door to Hades (handoff 236)."""
+    return door.get("reward") == "BiomeExit" and (obs.get("room") or {}).get("name") == "D_Hub"
+
+
 def _reward_score(door: dict, obs: dict) -> int:
     reward = door.get("reward")
     reward = _RUN_PROGRESS_REWARDS.get(reward, reward)
     base = DOOR_PRIORITY.get(reward, 0)
+    if last_styx_door(door, obs):
+        return 200  # open only once he has the sack; no wing offers healing instead
     hero = obs.get("hero") or {}
     hp = _hp_fraction(hero)
     low = hp is not None and hp <= 0.45

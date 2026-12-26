@@ -1438,6 +1438,11 @@ end
 -- Hermes's sprite is not a unit): drawn in the room, and a story room's
 -- exit stays locked until the hero talks to one (live 2026-11-27, A_Story01).
 -- Same NPC group test as the House characters above.
+-- Three of them are told apart by their looks alone, before any name is shown:
+-- the three-headed dog at the Temple's last door, the woman in the garden on
+-- the surface, and the hooded boatman (handoff 236).
+local RunCharacterLooks = { NPC_Cerberus_Field_01 = "cerberus", NPC_Persephone_01 = "persephone",
+                            NPC_Charon_01 = "charon" }
 function Sections.runCharacters(obs, info, run)
   if obs.house ~= nil or obs.inRun ~= true or obs.screen == "PauseScreen" then return end
   local prompts = (ScreenAnchors or {}).UsePrompts or {}
@@ -1449,6 +1454,7 @@ function Sections.runCharacters(obs, info, run)
       local row = houseObject(id)
       if row then
         row.usePrompt = prompts[id] ~= nil
+        row.kind = RunCharacterLooks[unit.Name]
         rows[#rows + 1] = row
       end
     end
@@ -1542,6 +1548,10 @@ function AB.Snapshot()
   end
   AB.SplitShotEvents = recent
   info.depth = run.RunDepthCache
+  -- Logging only: what decides whether a won run counts (handoff 236).
+  local okHeat, heat = pcall(GetTotalSpentShrinePoints)
+  info.run = { heat = okHeat and heat or nil }
+  if ConfigOptionCache ~= nil then info.run.godMode = ConfigOptionCache.EasyMode == true end
   -- The player sees where the picture ends, so its place may go to the policy.
   -- Nothing else about the camera may (handoff 166).
   local okView, view = pcall(cameraView, run)
