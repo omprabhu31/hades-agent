@@ -537,25 +537,38 @@ def test_a_dash_along_the_lane_is_no_escape(unmapped):
     assert button == DASH and move != 5  # 5 is straight away from it
 
 
-THUG = {"id": 9, "name": "HeavyMeleeElite", "x": -169, "y": 32, "angle": 0, "hpFrac": 1, "los": True}
-CHARGE = {"windup": {"kind": "pose", "name": "EnemyWretchThugAttackCharge", "ago": 0.04}}
+# Its wind-up is left to the reflex; a Thug's has a lane (handoff 243).
+BRUTE = {"id": 9, "name": "DisembodiedHand", "x": -169, "y": 32, "angle": 0, "hpFrac": 1, "los": True}
+CHARGE = {"windup": {"kind": "pose", "name": "EnemyWringerAttack_Start", "ago": 0.04}}
 
 
 @pytest.mark.parametrize("room", ["A_Combat08B", "B_Combat07"])
 @pytest.mark.parametrize("shot", [bolt(-150, 25, 180), bolt(150, 0, 0), bolt(-50, 0, 180), bolt(-250, 500, 0),
                                   bolt(200, 400, 0), bolt(9000, 0, 0)])
 def test_a_shot_that_cannot_touch_him_leaves_a_melee_dodge_alone(unmapped, shot, room):
-    scene = {**fight(enemies=[{**THUG, **CHARGE}]), "room": {"name": room, "depth": 3, "combat": True}}
-    before = {**scene, "enemies": [THUG]}
+    scene = {**fight(enemies=[{**BRUTE, **CHARGE}]), "room": {"name": room, "depth": 3, "combat": True}}
+    before = {**scene, "enemies": [BRUTE]}
     plain, _ = act(before, scene)
     action, policy = act(before, {**scene, "shots": [shot]})
     assert plain[1] == DASH and action == plain
     assert not policy._in_shot_lane
 
 
+@pytest.mark.parametrize("room", ["A_Combat08B", "B_Combat07"])
+@pytest.mark.parametrize("shot", [bolt(-150, 25, 180), bolt(150, 0, 0), bolt(-50, 0, 180), bolt(-250, 500, 0),
+                                  bolt(200, 400, 0), bolt(9000, 0, 0)])
+def test_a_shot_that_cannot_touch_him_leaves_the_way_off_a_lunge_alone(unmapped, shot, room):
+    thug = {**BRUTE, "name": "HeavyMeleeElite"}
+    scene = {**fight(enemies=[{**thug, "windup": {**CHARGE["windup"], "name": "EnemyWretchThugAttackCharge"}}]),
+             "room": {"name": room, "depth": 3, "combat": True}}
+    before = {**scene, "enemies": [thug]}
+    plain, _ = act(before, scene)
+    assert plain[0] and act(before, {**scene, "shots": [shot]})[0] == plain
+
+
 def test_a_melee_dodge_does_not_land_in_a_lane(unmapped):
-    scene = fight(enemies=[{**THUG, **CHARGE}])
-    before = {**scene, "enemies": [THUG]}
+    scene = fight(enemies=[{**BRUTE, **CHARGE}])
+    before = {**scene, "enemies": [BRUTE]}
     (move, _, _), _ = act(before, scene)
     x, y = combat_step(move, 300)
     shot = bolt(25 * round((x - 200) / 25), 25 * round(y / 25), 0)  # flies through where he would land
