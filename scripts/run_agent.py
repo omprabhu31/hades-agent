@@ -1602,6 +1602,9 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                          seconds=time.monotonic() - started, **result)
                                 after_well = bridge.latest_obs
                                 well_frame = after_well.frame if after_well is not None else frame
+                                if result["store_remaining"]:
+                                    # Its Escape may still be taking effect.
+                                    closed_at, shop_open, close_retries = well_frame, True, 0
                                 # Recheck rewards and overlays before the door, including a
                                 # purchase that placed a consumable under the hero.
                                 continue

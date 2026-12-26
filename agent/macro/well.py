@@ -198,6 +198,8 @@ def buy_at_well(macro, target, *, special=False):
             bought.append(row["name"])
             obs = after
 
+        # One Escape only: a second that lands as the Store goes would open the
+        # pause menu. A Store that stays is left to its button, then the runner.
         for use_button in (False, True):
             obs, frame, *_ = macro._snapshot()
             if not showing(obs) or time.monotonic() >= deadline:
@@ -208,17 +210,15 @@ def buy_at_well(macro, target, *, special=False):
             obs, frame, *_ = macro._snapshot()
             if not showing(obs):
                 break
-            menu = obs.get("wellShop") or {}
-            if (use_button and menu.get("x") is not None and menu.get("y") is not None
-                    and time.monotonic() + 0.85 < deadline):
+            if use_button:
+                menu = obs.get("wellShop") or {}
+                if menu.get("x") is None or menu.get("y") is None or time.monotonic() + 0.85 >= deadline:
+                    break
                 macro.click_ui(menu["x"], menu["y"], ready=lambda seen: showing(seen)
                                and (seen.get("wellShop") or {}).get("id") == menu["id"])
             else:
                 macro.close_screen()
-            fresh = _wait_for(macro, frame, min(deadline, time.monotonic() + 0.65),
-                              lambda seen: not showing(seen))
-            if fresh is None or not showing(fresh):
-                break
+            _wait_for(macro, frame, min(deadline, time.monotonic() + 0.65), lambda seen: not showing(seen))
 
     obs = macro.obs()
     return {"opened": opened, "bought": bought,

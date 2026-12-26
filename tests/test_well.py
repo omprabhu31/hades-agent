@@ -97,7 +97,7 @@ def test_well_walk_is_bounded_and_needs_its_own_prompt(play, batch, monkeypatch,
     assert play.names().count("take_door") == 1
 
 
-@pytest.mark.parametrize("case", ["buy", "missed_press", "no_open", "close_refused",
+@pytest.mark.parametrize("case", ["buy", "missed_press", "no_open", "close_refused", "no_button",
                                  "buy_refused", "freeze", "other_screen"])
 def test_well_hands_back_to_the_runner_for_its_door(play, batch, monkeypatch, case):
     monkeypatch.setattr(well, "time", batch.clock)
@@ -105,6 +105,8 @@ def test_well_hands_back_to_the_runner_for_its_door(play, batch, monkeypatch, ca
     shop = {**world, "screens": ["Store"],
             "wellShop": {"id": 90, "x": 960, "y": 980, "rows": [ATTACK]}}
     del shop["well"]
+    if case == "no_button":
+        shop["wellShop"].update(x=None, y=None)
     presses, clicks, escapes = [], [], []
     frozen_until = 0.0
     latest = ScriptedBridge.latest_obs
@@ -140,7 +142,7 @@ def test_well_hands_back_to_the_runner_for_its_door(play, batch, monkeypatch, ca
     def close():
         assert batch.clock.now >= frozen_until
         escapes.append(batch.clock.now)
-        if case != "close_refused" or len(escapes) == 2:
+        if case not in {"close_refused", "no_button"} or len(escapes) == 2:
             play.scene = world
 
     def leave():
@@ -162,6 +164,10 @@ def test_well_hands_back_to_the_runner_for_its_door(play, batch, monkeypatch, ca
     assert record["seconds"] <= well.VISIT_SECONDS + 0.05
     expected = [] if case in {"no_open", "buy_refused", "other_screen"} else [ATTACK["name"]]
     assert record["bought"] == expected
-    assert record["store_remaining"] is (case == "close_refused")
-    if case == "close_refused":
-        assert (960, 980) in clicks and len(escapes) == 2
+    assert record["store_remaining"] is (case in {"close_refused", "no_button"})
+    if record["store_remaining"]:
+        # The second is the runner's, once the first has had time to work.
+        assert ((960, 980) in clicks) == (case == "close_refused")
+        assert len(escapes) == 2 and escapes[1] - escapes[0] >= 0.65 + 0.5
+    else:
+        assert len(escapes) <= 1
