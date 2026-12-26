@@ -301,7 +301,7 @@ _LEAP_BLAST = 390.0, 250.0  # half axes of the blast (350 and 210) with his body
 # A dash protects him from 0.05 to 0.29 s after its decision.
 _SPEAR_DASH = (0.07, 0.24)
 _SPEAR_DASHED = 0.26  # from the decision to the landing
-_BURST_DASH = (0.03, 0.24)  # the shards of a Splitter's burst (handoff 266): a try at the last moment costs nothing
+_SHARDS_DASH = (0.03, 0.24)  # the shards of a Splitter's orb (handoff 266): a try at the last moment costs nothing
 _EDGE_LEAP = 160.0  # the furthest a Shade gets between two decisions, in a leap
 _SPEAR_VIEWED = 1.2  # an elite in view for less may be at its second thrust, not its first
 _SPEAR_HOLD = 0.45  # no new swing this close before the hit: it would root him through the dash's moment
@@ -10520,24 +10520,27 @@ class HeuristicPolicy:
         The orb's hit stuns him for as long as its shards wait, so a step can't
         take him out of their way. A dash ends the stun."""
         orbs = self._observe_splitters(obs, position)
-        due = self._elysium_splitter.shards_in(position, self._game_now)
-        if (due is None or not _BURST_DASH[0] <= due[0] <= _BURST_DASH[1] or button == DASH
+        due = self._elysium_splitter.shards_in(position, self._game_now, _SHARDS_DASH)
+        if (due is None or button == DASH
                 or not self._protective_dash_ready or self._previous_button == DASH or self._leaving_lava):
             return movement, button
         if not due[1] and (self._emergency_move or self._brimstone_escape or self._chariot_move):
             return movement, button  # he can still walk, and something worse is on its way
         wish = movement or self._previous_move
         landed = self._game_now + _SPEAR_DASHED
+        wheels = [unit_position(enemy) for enemy in obs.get("enemies") or () if self._visible_flame_wheel(enemy)]
 
         def rank(move):
             end = LavaView.end(position, move, self.config.dash_distance)
-            return (self._crosses_arrow(move), self._elysium_splitter.step_cost(end, end, landed, 0.1, orbs) > 0,
+            return (any(_flame_wheel_contains(x - end[0], y - end[1]) for x, y in wheels),
+                    self._crosses_arrow(move), self._elysium_splitter.step_cost(end, end, landed, 0.1, orbs) > 0,
                     any(self._under_spear(spear, end) for spear in self._spears.values() if spear.hits > landed),
                     min((move - wish) % AIM_SECTORS, (wish - move) % AIM_SECTORS) if wish else 0)
 
         move = self._safe_dash(obs, position, rank)
         if not move:
             return movement, button
+        self.escape_reason = None  # of the walk it replaces
         self.reflex_movement = True
         self.approach_pulse = self._following_approach = False
         self._skirt_trail.clear()

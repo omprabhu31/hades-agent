@@ -149,6 +149,25 @@ def test_he_dashes_when_an_orb_bursts_on_him(monkeypatch):
 def test_no_dash_at_a_burst_that_is_far_or_over(monkeypatch):
     assert burst(monkeypatch, gap=130)[1][1] != DASH
     assert burst(monkeypatch, age=0.19)[1][1] != DASH
+    assert burst(monkeypatch, age=0.15)[1][1] == DASH  # 0.05 s left: worth a try
+    assert burst(monkeypatch, gap=95, age=0)[1][1] != DASH  # 0.26 s left: the next decision is soon enough
+
+
+def test_a_burst_too_late_to_dash_does_not_hide_the_next(monkeypatch):
+    policy = policy_with_intent(monkeypatch)
+    pops = [dict(kind="pop", x=-30, y=0, age=0.18), dict(kind="pop", x=30, y=0, age=0.06)]
+    assert policy.act(scene(*pops))[1] == DASH
+
+
+def test_the_burst_dash_keeps_out_of_a_flame_wheels_blast(monkeypatch):
+    wheel = dict(id=5, name="ChariotSuicide", x=380, y=0, angle=180,
+                 windup={"name": "SuicideChariotAttackCharge", "ago": 0.2})
+    ends = {}
+    for enemies in ((), (wheel,)):
+        policy, (move, button, _) = burst(monkeypatch, RIGHT, IDLE, enemies=list(enemies))
+        assert button == DASH
+        ends[bool(enemies)] = combat_direction(move - 1)[0]
+    assert ends[False] > 0.9 > ends[True]
 
 
 def test_the_burst_dash_waits_for_its_charge(monkeypatch):
