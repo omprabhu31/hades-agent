@@ -85,24 +85,27 @@ def _axes_rest(obs: dict, traps: list[dict]) -> bool:
     bridge's rows, so whoever stands at a plate counts as having set it off. An
     axe without a plate swings every 2.3 s (D_Mini03, live114).
 
-    Swings and enemies out of the picture say nothing: some callers pass the
-    bridge's rows, which have them too. Such an axe is out of his reach."""
-    from agent.env.camera_view import cue_box, cue_in_view  # local, as above
-    hero, parts = obs.get("hero") or {}, [u for u in traps if (u.get("name") or "").startswith("AxeTrap")]
-    box = cue_box(hero, obs.get("view"))
-
-    def place(unit):
-        return None if unit.get("x") is None or unit.get("y") is None else (unit["x"], unit["y"])
+    Swings, enemies and a pressed plate out of the picture say nothing: some
+    callers pass the bridge's rows, which have them too. An axe of which any
+    part can be in the picture counts, so its sweep stays guarded there. That
+    a plate stands in the room is part of the map, like every zone here."""
+    from agent.env.camera_view import out_of_picture  # local, as above
+    from agent.env.lightning import cue_box, in_box, picture
+    hero, shown = obs.get("hero") or {}, picture(obs.get("view"))
+    parts = [unit for unit in traps if (unit.get("name") or "").startswith("AxeTrap")
+             and unit.get("x") is not None and unit.get("y") is not None]
+    box = cue_box(hero, None)  # without a picture, while the camera moves
 
     def seen(unit):
-        return place(unit) is not None and (box is None or cue_in_view(box, place(unit)))
+        return not out_of_picture(shown, unit) if shown else box is None or in_box(box, (unit["x"], unit["y"]))
 
-    plates = [unit for unit in parts if unit["name"] == "AxeTrapTrigger" and not unit.get("disabled")]
+    plates = [unit for unit in parts if unit["name"] == "AxeTrapTrigger" and not (unit.get("disabled") and seen(unit))]
     if not plates or any(unit.get("firedAgo") is not None and seen(unit) for unit in parts):
         return False
-    feet = [hero, *(unit for unit in obs.get("enemies") or () if not unit.get("lastSeen") and seen(unit))]
-    return not any(math.dist(place(unit), place(plate)) <= PLATE_TRIGGER
-                   for plate in plates if place(plate) for unit in feet if place(unit))
+    feet = [unit for unit in (hero, *(obs.get("enemies") or ()))
+            if unit.get("x") is not None and unit.get("y") is not None and not unit.get("lastSeen") and seen(unit)]
+    return not any(math.hypot(unit["x"] - plate["x"], unit["y"] - plate["y"]) <= PLATE_TRIGGER
+                   for plate in plates for unit in feet)
 
 
 def ray_free_distance(position: tuple[float, float], direction: tuple[float, float],

@@ -38,7 +38,24 @@ def test_somebody_at_the_plate_sets_the_axes_off(who, swings):
     assert (AXE_ZONE in trap_zones({"traps": [PLATE, AXE], **who})) == swings
 
 
-@pytest.mark.parametrize("x, swings", [(700.0, True), (1500.0, False)])
+def test_a_swing_at_the_edge_of_the_picture_keeps_its_sweep():
+    """Its cue cannot be read there, but a walk can end beside it (Codex, review of 250)."""
+    obs = {"hero": {"x": 0.0, "y": 0.0}, "view": {"x": 0.0, "y": 0.0, "halfWidth": 960, "halfHeight": 540}}
+    axe = {**AXE, "x": 0.0, "y": -440.0, "firedAgo": 0.2}
+    assert (0.0, -440.0, AXE_SWEEP) in trap_zones({**obs, "traps": [{**PLATE, "x": 600.0}, axe]})
+
+
+def test_a_plate_out_of_the_picture_is_not_known_to_be_pressed():
+    obs = {"hero": {"x": 0.0, "y": 0.0}, "view": {"x": 0.0, "y": 0.0, "halfWidth": 960, "halfHeight": 540}}
+    zones = [trap_zones({**obs, "traps": [{**PLATE, "x": 3000.0, "disabled": pressed}, AXE]}) for pressed in (False, True)]
+    assert AXE_ZONE not in zones[0] and AXE_ZONE not in zones[1]
+
+
+def test_a_plate_without_a_place_is_no_plate():
+    assert AXE_ZONE in trap_zones({"traps": [{**PLATE, "x": None}, AXE]})
+
+
+@pytest.mark.parametrize("x, swings", [(700.0, True), (1600.0, False)])
 def test_only_what_is_in_the_picture_says_that_the_axes_swing(x, swings):
     obs = {"hero": {"x": 400.0, "y": 0.0}, "view": {"x": 400.0, "y": 0.0, "halfWidth": 960, "halfHeight": 540}}
     far = {**AXE, "id": 3, "x": x, "firedAgo": 0.4}

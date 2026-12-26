@@ -11,12 +11,13 @@ live114's first attempt beat Theseus and Asterius and was the first to reach the
 - `agent/policy/heuristic.py`: the way to a pool ends within 120 of it, or else within 150. He goes only to pools he has had in the picture in this room. The way is planned anew, and pools given up are tried again, when the trap zones change.
 ## Checks
 - Policy walking by itself from each start of the poison in live114 (`runtime/analysis/249/poolwalk.py`; enemies and shots as recorded): at a pool's prompt after 2.7 and 2.8 s in D_Combat02, before never within 8 s. The third start, in D_Mini03, still finds no way: the axe that swings by itself blocks the passage.
-- `tests/test_resting_axes.py` (19 cases).
+- `tests/test_resting_axes.py` (22 cases).
 - `AxeTrap` rows occur in no room of live112 to live114 outside the Styx, so nothing else changes there.
 ## Reviews
 Codex and Grok, both of the first version, both "merge after fixes". Fixed by the lead and tested:
 - Codex: a plate somebody stands on counted as rest; pools he had not seen; a stale route and stale failures; a test without its map.
 - Grok: a swing out of the picture told the navigator and the policy different things; 3 s of rest could not be observed when the bridge shows 2; the wider pool distance (1,100) was not needed for D_Combat02, so it is 900 again. Grok also checked in `RoomDataStyx.lua` that no room of the Styx mixes both kinds of axe.
+- Codex again, of the version after those fixes: a swing whose cue cannot be read, at the edge of the picture, lost its sweep although a walk could end beside it (now every swing in the picture counts); a plate out of the picture told him whether it was pressed, and one without a place counted (both fixed). Not changed: that a plate stands in the room is taken from the map also when it is out of the picture, as the zones of all traps are; and an axe that comes into the picture in the middle of a swing counts for the navigator but not for the policy, whose cues go through `CueView`. It is drawn then, and the navigator is the more careful of the two.
 ## Not in this change
 Crossing past an axe that swings by itself between two swings; its real blow is much smaller than a circle of 160 (points at 128 by 63). The press at the prompt during a fight (`use_interactable("curePool", approach=False)`) has not yet happened live.
 ## Live check
