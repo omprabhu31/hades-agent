@@ -9865,7 +9865,7 @@ class HeuristicPolicy:
                 and not enemy.get("lastSeen") and not self._cue_view.lost_sight(enemy.get("id")))
 
     def _flame_wheel_guard(self, obs, position, action, *, recovering_stall=False):
-        """Wait for visible contact, then go through it during dash protection.
+        """Dash through visible contact, or keep a running lead while recharging.
 
         Real Chariot rams, ballista walks and the arrow, spear and orb guards
         have already picked their moves. A wheel must give way to those dodges.
@@ -9877,10 +9877,11 @@ class HeuristicPolicy:
         self._flame_wheel_samples = {row[3]["id"]: (unit_position(row[3]), now) for row in wheels
                                      if row[3].get("id") is not None}
         move, button, aim = action
+        # A ranged hold may lend a walk, but only through its own clearance check.
+        ranged_hold = self._ranged_walk and not move and button == IDLE
         if (not wheels or self._call_protected or button == DASH or self._emergency_move
-                or self._arrow_lines or self._bow_steps[1] is not None or self._ranged_walk
-                or self._stall_windup is not None or self._spawn_walks is not None
-                or (self.reflex_movement and not (recovering_stall or self._plain_approach(move)))):
+                or self._arrow_lines or self._bow_steps[1] is not None or (self._ranged_walk and not ranged_hold)
+                or self._stall_windup is not None or self._spawn_walks is not None):
             return action
 
         def timing(row):
@@ -9925,7 +9926,39 @@ class HeuristicPolicy:
         distance, dx, dy, enemy = row
         cadence = self._held_decision_seconds
         in_blast = any(_flame_wheel_contains(other[1], other[2]) for other in wheels)
-        if contact > _CAST_ROOT_SECONDS + cadence and not in_blast:
+        recharging = not self._protective_dash_ready or self._previous_button == DASH
+        # A normal approach can give up the dash's lead in one turn. Only
+        # take it over while a visible runner could close within half a recharge.
+        run_window = _DASH_RECHARGE / 2
+        # Leave the first part of a dash alone. Set the next walk before
+        # protection ends, so the first unprotected step can carry him away.
+        dash_starting = self._dash_at is not None and now - self._dash_at < (
+            _FLAME_WHEEL_DASH_START + _FLAME_WHEEL_DASH_TIME / 2)
+        urgent = contact <= cadence + 0.10
+        running = recharging and not dash_starting and wait == 0 and contact <= run_window
+        blade_lane = None
+        if self.reflex_movement and not (ranged_hold or recovering_stall or self._plain_approach(move)):
+            # A Shade's sidestep can run out of floor while its pose is still
+            # up. Reroute only a blocked walk that has already left its line.
+            if not running or urgent or not move or button != IDLE or self._dodge_cue is None:
+                return action
+            ident, name, cue = self._dodge_cue[0]
+            if cue != _BLADE_CUE or self._cue_view.lost_sight(ident):
+                return action
+            blade = nearest_units(obs["hero"], [
+                shade for shade in obs.get("enemies") or ()
+                if isinstance(shade, dict) and shade.get("id") == ident and shade.get("name") == name
+                and not shade.get("lastSeen")
+                and (shade.get("windup") or {}).get("name") == cue
+            ])
+            if not blade:
+                return action
+            blade_lane = self._windup_escape_zone(blade[0], aim * SECTOR_ANGLE)
+            walk_reach = max(COMBAT_GUARD_STEP, _HERO_SPEED * cadence)
+            if (blade_lane.clearance(position, position) < 1
+                    or self._heading_clear(obs, position, move, walk_reach, (), (), self._lava_ranged)):
+                return action
+        if contact > _CAST_ROOT_SECONDS + cadence and not in_blast and not running:
             return action
         self._opening_cast = None  # the approach can schedule a cast after this guard
 
@@ -9950,6 +9983,8 @@ class HeuristicPolicy:
             return (heading not in self._failed_moves and not self._enters_shot(position, heading, press)
                     and not any(self._on_bolt_line(end) or any(self._phalanx_contains(trap, end) for trap in spears)
                                 for end in ends)
+                    and (not ranged_hold or self._ranged_walk_check is None or self._ranged_walk_check(heading))
+                    and (blade_lane is None or blade_lane.clearance(position, ends[-1]) >= 1)
                     and self._touchdown_step_safe(position, heading, press)
                     and self._dash_clears_pits(obs, position, heading, reach=reach)
                     and self._heading_clear(obs, position, heading, reach, fuses, (), self._lava_ranged))
@@ -9958,8 +9993,7 @@ class HeuristicPolicy:
         # swing is shorter, so still take it from outside the death ellipse.
         roots = button in (ATTACK, SPECIAL, CAST)
         root = _CAST_ROOT_SECONDS if button == CAST else 0.25
-        urgent = contact <= cadence + 0.10
-        if not urgent and not in_blast:
+        if not urgent and not in_blast and not running:
             if roots and contact <= cadence + release + root:
                 self._sword_opening = None
                 return move, IDLE, aim
@@ -9983,7 +10017,7 @@ class HeuristicPolicy:
 
         # Too close for a head-on dash if the blast can go off before the
         # press takes effect. At that point prefer getting out of the ellipse.
-        if (urgent and wait <= _RAM_EARLIEST and self._protective_dash_ready and self._previous_button != DASH
+        if (urgent and wait <= _RAM_EARLIEST and not recharging and not ranged_hold
                 and off_orbs(position, position, cadence)):
             reach = self.config.dash_distance * _LANDING_FRACTIONS[-1]
             through_ready = contact >= release
@@ -10019,19 +10053,49 @@ class HeuristicPolicy:
             return min(math.hypot((point[0] - x) / _FLAME_WHEEL_SCALE_X, (point[1] - y) / _FLAME_WHEEL_SCALE_Y)
                        for _, _, _, other in wheels for x, y in [unit_position(other)])
 
+        keep_running = running and not urgent
+        pursuers = [unit_position(other[3]) for other, delay, arrival in timed
+                    if delay == 0 and arrival <= run_window] if keep_running else []
+
+        def running_gap(point):
+            return min(math.dist(point, pursuer) for pursuer in pursuers)
+
         current = blast_clearance(position)
-        for reach in (max(stride, COMBAT_GUARD_STEP), stride / 2.0):
-            ends = [(heading, LavaView.end(position, heading, min(stride, reach)))
-                    for heading in range(1, AIM_SECTORS + 1)]
-            for heading, end in sorted(ends, key=lambda entry: blast_clearance(entry[1]), reverse=True):
-                clearance = blast_clearance(end)
-                if clearance <= current + 1e-6 and clearance <= _FLAME_WHEEL_RADIUS:
+        lead = running_gap(position) if keep_running else 0.0
+        previous_heading = self._previous_move
+        if keep_running and move and not roots and blade_lane is None:
+            end = LavaView.end(position, move, stride)
+            if running_gap(end) >= lead + stride / 2 and not self.approach_pulse:
+                return action
+        full_reach = max(stride, COMBAT_GUARD_STEP)
+        # A continuing run holds the heading, so check the full step.
+        reaches = (full_reach,) if keep_running else (full_reach, stride / 2.0)
+        for reach in reaches:
+            candidates = []
+            for heading in range(1, AIM_SECTORS + 1):
+                end = LavaView.end(position, heading, min(stride, reach))
+                rank = blast_clearance(end)
+                if rank <= current + 1e-6 and rank <= _FLAME_WHEEL_RADIUS:
                     continue
+                if keep_running:
+                    gap = running_gap(end)
+                    if gap < lead:
+                        continue
+                    turn = math.cos((heading - previous_heading) * SECTOR_ANGLE) if previous_heading else 0.0
+                    rank = gap + stride / 3 * turn
+                candidates.append((rank, heading, end))
+            for _, heading, end in sorted(candidates, key=lambda candidate: candidate[0], reverse=True):
                 if (clear(heading, reach, IDLE, (LavaView.end(position, heading, reach),))
                         and off_orbs(position, end, cadence)):
                     self._note_escape("wheel walk", enemy.get("id"), contact if math.isfinite(contact) else 0.0)
                     self.approach_pulse = self._following_approach = False
                     return heading, IDLE, toward
+        if ranged_hold or blade_lane is not None:
+            return action
+        if running or (urgent and wait == 0):
+            self._note_escape("wheel hold", enemy.get("id"), contact)
+            self.approach_pulse = self._following_approach = False
+            return 0, IDLE, toward
         if in_blast and roots:
             self._sword_opening = None
             return move, IDLE, aim
