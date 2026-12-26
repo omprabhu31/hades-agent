@@ -1,5 +1,5 @@
 # 255: the Soul Catcher before its Shades (C_MiniBoss02)
-Status: IN PROGRESS (written and tested; two reviews to come)
+Status: DONE (Antigravity: merge; Grok: merge after fixes, its point is intended behaviour; live check open)
 Owner: Claude (lead)
 
 ## Finding
@@ -21,3 +21,6 @@ On the same recordings: 1,222 of 1,281, 265 of 276 and 349 of 355 decisions; the
 
 ## Live check
 4 visits: pass if the Soul Catcher is dead within 60 s in at least 3 of them; revert if two visits cost more than 165 HP with it alive.
+
+## Reviews
+Grok asked that a Soul Catcher he only remembers (out of the picture) should not go before a Shade in reach. That is intended: he walks to where he last saw it, as a player would, and the memory goes once the place is in view (Antigravity checked both). It mattered in 45 of 355, 4 of 276 and 11 of 1,281 recorded decisions.
