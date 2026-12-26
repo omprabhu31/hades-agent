@@ -1643,6 +1643,38 @@ def test_invisibility_hides_enemy_and_live_stored_ammo_pips(lua):
     assert obs.enemies[1].storedAmmo is None
 
 
+def test_the_pose_hades_appears_in_is_exported_from_when_he_is_seen(lua):
+    lua.execute("""
+      _worldTime = 5
+      ActiveEnemies[7].Name = "Hades"; ActiveEnemies[7].ObjectId = 7
+      ActiveEnemies[7].IsInvisible = true
+      SetAnimation({ DestinationId = 7, Name = "ChargePose" })
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert len(obs.enemies) == 0
+    lua.execute("ActiveEnemies[7].IsInvisible = false; _worldTime = _worldTime + 0.05")
+    pose = lua.eval("AgentBridge.Snapshot()")[0].enemies[1].windup
+    assert (pose.name, pose.ago) == ("ChargePose", 0)
+    lua.execute("_worldTime = _worldTime + 0.2")
+    assert lua.eval("AgentBridge.Snapshot()")[0].enemies[1].windup.ago == pytest.approx(0.2)
+    # The strike itself is no wind-up, and a pose read later is not from hiding.
+    lua.execute("animationNames[7] = 'Strike'")
+    assert lua.eval("AgentBridge.Snapshot()")[0].enemies[1].windup is None
+    lua.execute("_worldTime = _worldTime + 1; animationNames[7] = 'ChargePose'")
+    assert lua.eval("AgentBridge.Snapshot()")[0].enemies[1].windup is None
+
+
+def test_an_ordinary_enemy_out_of_hiding_gets_no_pose(lua):
+    lua.execute("""
+      _worldTime = 5
+      ActiveEnemies[7].ObjectId = 7; ActiveEnemies[7].IsInvisible = true
+      SetAnimation({ DestinationId = 7, Name = "ChargePose" })
+    """)
+    lua.eval("AgentBridge.Snapshot()")
+    lua.execute("ActiveEnemies[7].IsInvisible = false; _worldTime = _worldTime + 0.05")
+    assert lua.eval("AgentBridge.Snapshot()")[0].enemies[1].windup is None
+
+
 def test_trial_door_reads_drawn_gods_from_encounter(lua):
     lua.execute("""
       locs[20] = { X = 2, Y = 5 }; locs[21] = { X = 8, Y = 5 }
