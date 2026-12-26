@@ -3035,8 +3035,18 @@ class HeuristicPolicy:
     def _protective_dash_ready(self) -> bool:
         # Outside B_Boss01, a routed approach still counts decisions so it
         # cannot spend a newly recharged dash ahead of the next reflex.
-        return (not self._dash_wait or (self._dash_at is not None
-                and self._game_now - self._dash_at >= _DASH_RECHARGE - 1e-6))
+        return not self._weave_lock_left and (
+            not self._dash_wait or (self._dash_at is not None
+                                    and self._game_now - self._dash_at >= _DASH_RECHARGE - 1e-6))
+
+    @property
+    def _weave_lock_left(self) -> float:
+        """Seconds for which the special that just fired still roots him, or 0.
+
+        Nothing he presses counts until then. A charge that has not fired
+        doesn't: letting go of it frees him at once."""
+        since = self._game_now - self._weave_at + 1e-9
+        return _WEAVE_SWING - since if self.nova_weave and _WEAVE_FIRED <= since < _WEAVE_SWING else 0.0
 
     def act(self, raw_obs: dict) -> np.ndarray:
         """Choose [movement, button, aim] from the env's visible raw_obs."""
@@ -3316,9 +3326,13 @@ class HeuristicPolicy:
             movement, button, aim = self._off_brimstone(
                 raw_obs, position, (movement, button, aim), beam_fuses)
         if self.nova_weave:
-            if (button == ATTACK and self._previous_button != ATTACK
-                    and _WEAVE_FIRED <= self._game_now - self._weave_at + 1e-9 < _WEAVE_SWING):
+            if button in (ATTACK, CAST, DASH) and button != self._previous_button and self._weave_lock_left:
                 button = IDLE  # the special still locks him: this press would be lost
+            if button == SPECIAL:
+                if movement:
+                    button = IDLE  # a guard moves him, and the charge would root him
+                else:
+                    self.reflex_movement = True  # Unstick's cached sidestep would move him
             if button == SPECIAL and self._previous_button != SPECIAL:
                 self._weave_at, self._special_aim = self._game_now, aim
                 self._attack_cooldown = 0  # the clock above paces the next swing, also at slow decisions
@@ -3388,6 +3402,9 @@ class HeuristicPolicy:
         self.ranged_guard_only = self.guarded_spawn_wait = False
         self.reflex_movement = True  # neither wrapper nor navigator may steer
         self._special_hold = 0
+        if self._weaving and self._game_now - self._weave_at + 1e-9 < _WEAVE_FIRED:
+            self._weave_at = -math.inf  # the stone broke off the charge
+        self._weaving, self._swing_at = False, -math.inf
         self._sword_chain = None
         self._damage_steps = max(0, self._damage_steps - 1)
         self._attack_cooldown = max(0, self._attack_cooldown - 1)
@@ -4749,7 +4766,9 @@ class HeuristicPolicy:
         HP, a shot 2.
         """
         shots = self._petrify_shots
-        if (position is None or not shots.shots or button != IDLE or self._leaving_lava or self._emergency_move
+        charging = self.nova_weave and button == SPECIAL  # worth 50 damage, not a stone gaze
+        if (position is None or not shots.shots or not (button == IDLE or charging)
+                or self._leaving_lava or self._emergency_move
                 or self._brimstone_escape or (raw_obs.get("hero") or {}).get("lava")
                 or self._spawn_walks is not None or self._hold_spawn_position or self._stall_origin is not None
                 or self._sword_chain is not None
@@ -5510,7 +5529,7 @@ class HeuristicPolicy:
         # Keep Asterius as the approach goal. Take a stationary swing at
         # Theseus between approaches when Asterius cannot be reached in melee.
         if (self._frame_room[0] != _STADIUM or goals is targets or position is None
-                or self._attack_cooldown or self._previous_button == ATTACK or self._special_hold
+                or self._attack_cooldown or self._previous_button == ATTACK or self._special_hold or self._weaving
                 or (self._damage_steps and targets[0][0] < self.config.dash_range)
                 or self._attack_blocked_by_hazard(position)
                 or any(zone.clearance(position, position) < 1 for zone in ranged)):
@@ -7850,7 +7869,7 @@ class HeuristicPolicy:
                 return _PHALANX_CHARGE - (windup.get("ago") or 0.0)
             return _PHALANX_SPENT if (trap.get("firedAgo") or 0.0) > _PHALANX_FLIGHT else 0.0
 
-        left = min(due(trap) for trap in inside)
+        left = max(0.0, min(due(trap) for trap in inside) - self._weave_lock_left)
         toward = aim_sector(math.atan2(-offset[1], offset[0])) if any(offset) else aim_sector(facing)
         order = [(toward + _HALF_TURN + turn) % AIM_SECTORS + 1 for turn in (0, 1, -1, 2, -2, 3, -3, 4)]
 

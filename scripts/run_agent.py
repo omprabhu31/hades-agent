@@ -156,18 +156,23 @@ def policy_episode(policy, *, prepare_geometry=None, sword_trial=None):
 
     `sword_trial` changes how he uses the sword from room to room (SWORD_ARMS
     in turn, from the arm of this number on), so one session holds both arms
-    with the same runs and builds. A retry of a room keeps its arm, and the
-    final info names it (handoff 218).
+    with the same runs and builds. Whatever starts an episode anew in the same
+    room, the arm stays. `initial["sword_arm"]` and every step's info name it,
+    so an interrupted episode has it too (handoff 218).
     """
-    visit = None
+    visit = place = None
 
     def run(env, obs, info, after_step, *, max_steps=None):
-        nonlocal visit
+        nonlocal visit, place
         reset = getattr(policy, "retry_room", policy.reset) if info.get("retry_room") else policy.reset
         reset()
         if sword_trial is not None:
-            visit = sword_trial if visit is None else visit + (not info.get("retry_room"))
-            arm = SWORD_ARMS[visit % len(SWORD_ARMS)]
+            # `retry_room` is also set by a pause before a new room's first decision.
+            room = info["raw_obs"].get("room") or {}
+            here = room.get("name"), room.get("depth")
+            visit = sword_trial if visit is None else visit + (here != place)
+            place = here
+            info["sword_arm"] = arm = SWORD_ARMS[visit % len(SWORD_ARMS)]
             policy.base.nova_weave = arm == "weave"
         configure_bank_pulses = getattr(policy, "configure_bank_pulses", None)
         if configure_bank_pulses is not None:
@@ -1009,6 +1014,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     pause_count = pause.count
                     metrics = None
                     info, total, steps = None, None, None
+                    initial = {}
                     active_reset_timeout = False
 
                     def record_episode():
@@ -1023,8 +1029,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                   "max_hp": ((metrics.ledger.get("heroMaxHealth") if metrics is not None else None)
                                              or (raw.get("hero") or {}).get("maxHp")),
                                   "navigation": None if interrupted else info.get("navigation"),
-                                  **({"sword_arm": info["sword_arm"]}
-                                     if info is not None and "sword_arm" in info else {}),
+                                  **({"sword_arm": initial["sword_arm"]} if "sword_arm" in initial else {}),
                                   **(metrics.as_dict() if metrics is not None else {}),
                                   "time": datetime.now(timezone.utc).isoformat()}
                         if interrupted:

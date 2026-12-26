@@ -143,11 +143,16 @@ def test_the_trial_changes_the_arm_from_room_to_room_and_a_retry_keeps_it():
     raw = opening()
     env = SimpleNamespace(step=lambda action: (None, 0.0, True, False, {"raw_obs": raw}))
     run, arms = policy_episode(policy, sword_trial=116), []
-    for retry in (False, False, True, False, False):
-        info, _, _ = run(env, None, {"raw_obs": raw, "retry_room": retry}, lambda step: None)
+    # A pause before a new room's first decision marks it as a retry too, and
+    # one that ends the visit's first episode leaves the next unmarked.
+    for depth, retry in ((1, False), (2, False), (2, True), (2, False), (3, True), (4, False)):
+        raw["room"]["depth"] = depth
+        initial = {"raw_obs": raw, "retry_room": retry}
+        info, _, _ = run(env, None, initial, lambda step: None)
         arms.append(info["sword_arm"])
+        assert initial["sword_arm"] == arms[-1]  # known before the first step, for an interrupted episode
         assert policy.base.nova_weave is (arms[-1] == "weave")
-    assert arms == ["tap", "weave", "weave", "tap", "weave"]
+    assert arms == ["tap", "weave", "weave", "weave", "tap", "weave"]
     info, _, _ = policy_episode(policy, sword_trial=117)(env, None, {"raw_obs": raw}, lambda step: None)
     assert info["sword_arm"] == "weave"  # an odd seed starts with the other arm
     policy.base.nova_weave = False
@@ -252,3 +257,87 @@ def test_a_button_the_env_replaced_loses_the_charge():
     policy.act(obs)
     policy.note_applied_button(DASH)
     assert not policy._weaving and policy._weave_at < 0
+
+
+def charge(policy, obs, presses):
+    assert [policy.act(obs)[1] for _ in range(presses)] == [SPECIAL] * presses
+
+
+@pytest.mark.parametrize("wanted", [ATTACK, CAST, DASH])
+def test_nothing_is_pressed_while_the_special_locks_him(wanted, monkeypatch):
+    policy, obs = weave(), opening()
+    charge(policy, obs, 4)
+    monkeypatch.setattr(policy, "_choose", lambda *args: (0, wanted, 0))
+    assert not policy._dash_wait
+    assert [policy.act(obs)[1] for _ in range(3)] == [IDLE, IDLE, wanted]
+    assert bool(policy._dash_wait) is (wanted == DASH)  # only the press that counts is booked
+
+
+def test_no_protective_dash_in_the_lock_but_one_during_the_charge():
+    policy, obs = weave(), opening()
+    charge(policy, obs, 2)
+    assert policy._protective_dash_ready and not policy._weave_lock_left
+    policy._game_now = policy._weave_at + 0.4
+    assert not policy._protective_dash_ready
+    assert policy._weave_lock_left == pytest.approx(0.15)
+    policy._game_now = policy._weave_at + 0.56
+    assert policy._protective_dash_ready
+
+
+def test_the_stone_gaze_dodge_breaks_off_a_charge(monkeypatch):
+    from test_megagorgon_shots import volley
+
+    original, made = HeuristicPolicy._dodge_petrify, {}
+    for on in (True, False):
+        made[on] = []
+
+        def wrapped(self, obs, position, movement, button, check_walk):
+            self.nova_weave = on
+            action = original(self, obs, position, 0, SPECIAL, check_walk)
+            self.nova_weave = False
+            made[on].append(action)
+            return 0, IDLE
+
+        with monkeypatch.context() as patch:
+            patch.setattr(HeuristicPolicy, "_dodge_petrify", wrapped)
+            volley((400, 0), steps=8)
+    assert DASH in [button for _, button in made[True]]
+    assert set(made[False]) == {(0, SPECIAL)}  # the older rule's special is held as before
+
+
+def test_the_stone_breaks_off_a_charge():
+    policy, obs = weave(), opening()
+    charge(policy, obs, 2)
+    policy.act({**obs, "hero": {**obs["hero"], "petrified": True}})
+    assert not policy._weaving and policy._weave_at < 0 and policy._swing_at < 0
+
+
+def test_a_guard_that_moves_him_lets_go_of_the_special(monkeypatch):
+    policy, obs = weave(), opening()
+    charge(policy, obs, 2)
+    monkeypatch.setattr(policy, "_leave_ledge", lambda obs, position, movement, button: (3, button))
+    assert policy.act(obs)[:2].tolist() == [3, IDLE]
+    assert not policy._weaving
+
+
+def test_unsticks_sidestep_does_not_move_a_charge():
+    from agent.policy.unstick import UnstickPolicy
+
+    policy, obs = UnstickPolicy(weave()), opening()
+    policy._escape, policy._escape_move = 5, 3
+    assert policy.act(obs)[:2].tolist() == [0, SPECIAL]
+    assert not policy._escape
+
+
+def test_no_free_swing_in_the_stadium_during_a_charge():
+    from test_stadium import ASTERIUS, THESEUS
+
+    policy = weave()
+    theseus, bull = THESEUS | {"x": 0, "y": 180}, ASTERIUS | {"x": 0, "y": -360}
+    row = lambda unit: ((unit["x"] ** 2 + unit["y"] ** 2) ** 0.5, unit["x"], unit["y"], {**unit, "los": True})
+    policy._frame_room = ("C_Boss01", 1)
+    swing = lambda: policy._stadium_opportunistic_swing(
+        {"hero": {"x": 0, "y": 0}}, (0, 0), 0.0, [row(theseus), row(bull)], [row(bull)], [], [])
+    assert swing()[1] == ATTACK
+    policy._weaving = True
+    assert swing() is None

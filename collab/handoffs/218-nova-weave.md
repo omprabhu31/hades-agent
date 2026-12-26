@@ -1,5 +1,5 @@
 # 218: the special between the swings, tried live against the taps
-Status: IN PROGRESS (built, in review; trial planned for live112)
+Status: IN PROGRESS (merged, off by default; trial from live112 on)
 Owner: Claude (lead)
 ## Goal
 More damage a second, and fewer gaps in which the enemies he is hitting recover and strike back.
@@ -22,7 +22,8 @@ The first review showed how noisy rooms are: with no difference at all, two sess
 - **turn it on for good** when the 90% interval (bootstrap over rooms) of the damage ratio lies above 1.1 and the estimate of HP lost a minute is not above the taps';
 - drop it if damage is not higher after two sessions, or if HP lost a minute is 1.25 times the taps' or more after three.
 ## Report
-- Tests: `tests/test_sword_combo.py`, `tests/test_step_limit_rescue.py` (55).
+- Tests: `tests/test_sword_combo.py`, one each in `test_elysium_traps.py` and `test_interruption_pause.py`. With the switches off, 12,000 decisions of live110 are the same as before the change.
 - **Open until played:** the push (1,500) may carry ordinary enemies 140 to 250 units off, out of reach of the next swing (reviewer's estimate); armour and bosses other than the Furies are not stunned; the lock after the blast is 0.23 s in which he cannot dash, against 0.08 s after a swing; the special gets no backstab bonus.
 - Review of the final version (Antigravity): merge after fixes. Fixed and tested: the traits above, a charge carried on into a new danger, every second swing lost at 0.2 s a decision, a wider margin on the charge (0.36 s), both special rules at once, a replaced swing, the bootstrap in `arms.py`.
+- Review of the final version (Codex): merge after fixes. Fixed and tested by the lead, not re-reviewed: a charge no longer holds back the dodge from the Megagorgon's shots; while the special locks him no attack, cast or dash is pressed or booked, and the way out from under a spear counts the lock; being turned to stone ends a charge; Theseus' free swing and Unstick's sidestep leave a charge alone, and a guard that moves him lets go of it; the arm follows the room itself (a pause before the first decision, or an episode cut short, no longer repeats or changes it) and interrupted episodes name theirs. Left as it is: a fuse that appears during the charge does not break it off (0.36 s at most).
 - Review of a first version (Antigravity): no change to the rule on recent shots, as some follow-ups are never drawn; two arms instead of three; the noise above.
