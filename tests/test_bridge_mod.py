@@ -552,6 +552,79 @@ def test_boon_menu_lists_displayed_buttons(lua):
          "locked": False, "x": 900, "y": 370, "duo": False}]}
 
 
+def test_well_exports_only_drawn_world_and_store_controls(lua):
+    lua.execute("""
+      topScreen = "InGameUI"
+      locs[1] = { X = 0, Y = 0 }
+      locs[60], locs[61] = { X = -2500, Y = -2500 }, { X = 2500, Y = 2500 }
+      ScreenWidth, ScreenHeight = 1920, 1080
+      LockCamera({ Id = 1, Duration = 0 })
+      SetCameraClamp({ Ids = { 60, 61 } })
+      locs[40] = { X = 20, Y = 30 }
+      animationNames[40] = "WellShopLocked"
+      ScreenAnchors = { UsePrompts = {}, LifePipIds = { 41 } }
+      animationNames[41] = "ExtraLifeEmpty"
+      for i = 41, 49 do locs[i] = { X = 960, Y = 100 * (i - 40) } end
+      CurrentRun.Money = 200
+      CurrentRun.CurrentRoom.WellShop = { ObjectId = 40, ReadyToUse = true }
+      CurrentRun.CurrentRoom.Store = {
+        StoreOptions = { { Name = "UnrevealedItem" } },
+        Screen = { KeepOpen = true, Components = {
+          CloseButton = { Id = 49 },
+          PurchaseButton1 = { Id = 42, OnPressedFunctionName = "HandleStorePurchase",
+                             Data = { Name = "HealDropRange", Cost = 32, TooltipHeal = 64 } },
+          PurchaseButtonTitle1 = { Id = 43 },
+          PurchaseButton2 = { Id = 44, OnPressedFunctionName = "HandleStorePurchase",
+                             Data = { Name = "LastStandDrop", Cost = 201 } },
+          PurchaseButtonTitle2 = { Id = 45 },
+          ItemBackingSoldOut3 = { Id = 46 },
+        } },
+      }
+    """)
+
+    def snapshot():
+        run_one_tick(lua)
+        return [m for m in messages(lua) if m.kind == "obs"][-1].data["obs"]
+
+    closed = snapshot()
+    assert closed["well"] == {"id": 40, "x": 20, "y": 30, "ready": False,
+                              "usePrompt": False, "promptTarget": False}
+    assert "wellShop" not in closed
+    lua.execute('animationNames[40] = "WellShopUnlocked"; ScreenAnchors.UsePrompts[40] = 47')
+    assert snapshot()["well"] == {**closed["well"], "ready": True, "usePrompt": True, "promptTarget": True}
+    lua.execute("ScreenAnchors.UsePrompts[99] = 48")
+    assert snapshot()["well"]["promptTarget"] is False
+    lua.execute("ScreenAnchors.UsePrompts = {}; locs[40].X = 9000")
+    assert "well" not in snapshot()
+    lua.execute("ActiveScreens.Store = true; CurrentRun.CurrentRoom.Store.Screen.KeepOpen = false")
+    assert "wellShop" not in snapshot()
+    lua.execute("CurrentRun.CurrentRoom.Store.Screen.KeepOpen = true")
+    opened = snapshot()
+    assert "well" not in opened
+    assert opened["wellShop"] == {
+        "id": 49, "x": 960, "y": 900, "spentDefiance": True, "rows": [
+            {"id": 42, "index": 1, "name": "HealDropRange", "x": 960, "y": 200, "cost": 32,
+             "currency": "obols", "greyed": False, "soldOut": False, "healAmount": 64},
+            {"id": 44, "index": 2, "name": "LastStandDrop", "x": 960, "y": 400, "cost": 201,
+             "currency": "obols", "greyed": True, "soldOut": False},
+            {"index": 3, "soldOut": True},
+        ],
+    }
+    lua.execute("""
+      local components = CurrentRun.CurrentRoom.Store.Screen.Components
+      components.ItemBackingSoldOut1 = { Id = 47 }
+      locs[42] = nil
+      components.PurchaseButton2.Data = { Name = "DamageSelfDrop", Cost = 0, HealthCost = 999 }
+    """)
+    assert snapshot()["wellShop"]["rows"][0] == {"index": 1, "soldOut": True}
+    health_price = snapshot()["wellShop"]["rows"][1]
+    assert (health_price["currency"], health_price["cost"], health_price["greyed"]) == ("health", 999, True)
+    lua.execute("ActiveScreens.Dialog = true")
+    assert "wellShop" not in snapshot()
+    lua.execute('ActiveScreens.Dialog = nil; topScreen = "PauseScreen"')
+    assert "wellShop" not in snapshot()
+
+
 def test_speed_reasserted_after_hit_pause(lua):
     lua.cmd_path.write_text('return { seq = 6, cmd = "speed", value = 2 }')
     poll(lua)

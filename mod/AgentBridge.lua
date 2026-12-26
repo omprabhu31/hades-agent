@@ -737,6 +737,81 @@ function Sections.interactables(obs)
   end
 end
 
+-- RoomManager draws the locked and unlocked Well on the challenge base.
+function Sections.well(obs, info, run)
+  local room = run.CurrentRoom
+  local well = room and room.WellShop
+  local id = well and well.ObjectId
+  if obs.screen == "InGameUI" and #obs.screens == 0 and liveId(id) then
+    local x, y = loc(id)
+    local prompts = (ScreenAnchors or {}).UsePrompts or {}
+    local prompt = liveId(prompts[id])
+    local view = not prompt and cameraView(run)
+    if x ~= nil and y ~= nil and (prompt or (view and inPicture(x, y, view))) then
+      local ok, graphic = pcall(GetAnimationName, { Id = id })
+      if ok and (graphic == "WellShopLocked" or graphic == "WellShopUnlocked") then
+        local unique = prompt
+        for target, promptId in pairs(prompts) do
+          if target ~= id and liveId(promptId) then unique = false end
+        end
+        obs.well = { id = id, x = round1(x), y = round1(y), ready = graphic == "WellShopUnlocked",
+                     usePrompt = prompt, promptTarget = unique }
+      end
+    end
+  end
+
+  if (obs.screen ~= "InGameUI" and obs.screen ~= "Store")
+    or #obs.screens ~= 1 or obs.screens[1] ~= "Store" then return end
+  local screen = room and room.Store and room.Store.Screen
+  if not (screen and screen.KeepOpen and screen.Components) then return end
+  local components = screen.Components
+  local close = components.CloseButton
+  if not (close and liveId(close.Id)) then return end
+  local cx, cy = loc(close.Id)
+  local menu = { id = close.Id, x = round1(cx), y = round1(cy), rows = {} }
+  -- The outlined empty slots are present even after a purchase destroys its
+  -- label and button. Read only the live components, never StoreOptions.
+  for index = 1, 3 do
+    local slot = components["ItemBackingSoldOut" .. index]
+    local button = components["PurchaseButton" .. index]
+    local title = components["PurchaseButtonTitle" .. index]
+    if button and liveId(button.Id) then
+      local data = button.Data
+      if title and liveId(title.Id) and data and type(data.Cost) == "number"
+        and button.OnPressedFunctionName == "HandleStorePurchase" then
+        local x, y = loc(button.Id)
+        if x ~= nil and y ~= nil then
+          local health = data.HealthCost ~= nil
+          local greyed
+          if health then
+            greyed = run.Hero.Health <= data.HealthCost
+          else
+            greyed = run.Money == nil or run.Money < data.Cost
+          end
+          menu.rows[#menu.rows + 1] = {
+            id = button.Id, index = index, name = data.Name, x = round1(x), y = round1(y),
+            cost = health and data.HealthCost or data.Cost, currency = health and "health" or "obols",
+            greyed = greyed, soldOut = false,
+            healAmount = data.Name == "HealDropRange" and data.TooltipHeal or nil,
+          }
+        end
+      end
+    elseif slot and liveId(slot.Id) then
+      menu.rows[#menu.rows + 1] = { index = index, soldOut = true }
+    end
+  end
+  if obs.hud and type(GetAnimationName) == "function" then
+    -- UIScripts.UpdateLifePips draws this icon for an empty Death Defiance.
+    for _, id in pairs((ScreenAnchors or {}).LifePipIds or {}) do
+      if liveId(id) and GetAnimationName({ Id = id }) == "ExtraLifeEmpty" then
+        menu.spentDefiance = true
+        break
+      end
+    end
+  end
+  obs.wellShop = menu
+end
+
 -- Exit doors: position always; the reward only once the icon is lit (section 4).
 function Sections.doors(obs, info, run)
   local doors = {}
@@ -1487,7 +1562,7 @@ function Sections.runCharacters(obs, info, run)
   end
 end
 
-local SectionOrder = { "hero", "room", "units", "interactables", "doors", "pickups", "screens", "house", "mirror", "houseGifts",
+local SectionOrder = { "hero", "room", "units", "interactables", "doors", "pickups", "screens", "well", "house", "mirror", "houseGifts",
                        "houseWeapons", "swordAspect", "contractor", "broker", "runCharacters" }
 
 AB.MagmaLandings = nil

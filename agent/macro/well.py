@@ -1,0 +1,225 @@
+"""Visit a visible Well between the room reward and the exit."""
+
+import math
+import time
+
+from .driver import collectable_pickups
+
+VISIT_SECONDS = 11.0
+WALK_SECONDS = 2.5
+MAX_APPROACH = 650
+MAX_DETOUR = 500
+CLOSE_SECONDS = 3.5
+
+POST_BOSS = {"A_PostBoss01", "B_PostBoss01", "C_PostBoss01"}
+TONICS = (
+    "TemporaryBonusDamageTrait",
+    "TemporaryImprovedWeaponTrait",
+    "TemporaryImprovedRangedTrait",
+    "TemporaryImprovedSecondaryTrait",
+    "TemporaryAlphaStrikeTrait",
+    "TemporaryArmorDamageTrait",
+    "TemporaryBackstabTrait",
+)
+
+
+def shop_reserve(room):
+    """One ordinary boon and a meal, or a boon and a Pom in Styx."""
+    return 250 if room == "C_PostBoss01" or room.startswith("D_") else 200
+
+
+def well_target(obs, door):
+    """Take a short diversion only where the current exit stays available."""
+    room = obs.get("room") or {}
+    name = room.get("name") or ""
+    hero = obs.get("hero") or {}
+    well = obs.get("well")
+    money = hero.get("money")
+    if (not door or not door.get("lit") or not well or not well.get("ready")
+            or not name.startswith(("A_", "B_", "C_", "D_")) or name == "D_Boss01"
+            or room.get("combat") or room.get("house") or hero.get("dead")
+            or hero.get("lava") or hero.get("poisoned")
+            or obs.get("screen") != "InGameUI" or obs.get("screens") or obs.get("boonMenu")
+            or obs.get("pickupsComplete") is False or collectable_pickups(obs)):
+        return None
+    if name in POST_BOSS and any(row.get("kind") == "fountain" and row.get("ready")
+                                 for row in obs.get("interactables") or ()):
+        return None
+    # The cheapest approved tonic is 20 Obols at Heat 0. At zero pips a refill
+    # can take precedence over the reserve, if the open Well shows an empty pip.
+    if money is None or (money < shop_reserve(name) + 20
+                         and not (hero.get("lastStands") == 0 and money >= 200)):
+        return None
+    here = hero.get("x"), hero.get("y")
+    if None in here:
+        return None
+    target, exit_point = (well["x"], well["y"]), (door["x"], door["y"])
+    approach = math.dist(here, target)
+    extra = approach + math.dist(target, exit_point) - math.dist(here, exit_point)
+    if well.get("promptTarget") or (approach <= MAX_APPROACH and extra <= MAX_DETOUR):
+        return well
+    return None
+
+
+def choose_offer(obs, *, special=False, fights_ahead=True):
+    menu = obs.get("wellShop") or {}
+    hero = obs.get("hero") or {}
+    money = hero.get("money")
+    if money is None:
+        return None
+    room = (obs.get("room") or {}).get("name") or ""
+    reserve = shop_reserve(room)
+    hp, maximum = hero.get("hp"), hero.get("maxHp")
+    missing = maximum - hp if hp is not None and maximum else 0
+    priority = []
+    if menu.get("spentDefiance"):
+        priority.append("LastStandDrop")
+    priority.append("HealDropRange")
+    if fights_ahead:
+        if maximum and missing >= maximum * 0.10:
+            priority.extend(("TemporaryDoorHealTrait", "TemporaryWeaponLifeOnKillTrait"))
+        priority.extend(name for name in TONICS if special or name != "TemporaryImprovedSecondaryTrait")
+    active = {trait.get("name") for trait in hero.get("traits") or ()}
+    for name in priority:
+        if name in active:
+            continue
+        floor = 0 if name == "LastStandDrop" and hero.get("lastStands") == 0 else reserve
+        for row in menu.get("rows") or ():
+            if (row.get("name") != name or row.get("greyed") or row.get("soldOut")
+                    or row.get("currency") != "obols" or row.get("cost") is None
+                    or money - row["cost"] < floor):
+                continue
+            if name == "HealDropRange" and (not row.get("healAmount") or missing < row["healAmount"]):
+                continue
+            return row
+    return None
+
+
+def _store(obs):
+    return (tuple(obs.get("screens") or ()) == ("Store",)
+            and obs.get("screen") in ("InGameUI", "Store"))
+
+
+def _wait_for(macro, frame, deadline, condition):
+    """Wait for a fresh result, or return the last fresh frame at timeout."""
+    fresh = None
+    while time.monotonic() < deadline:
+        obs, newer, *_ = macro._snapshot()
+        macro._ensure_safe()
+        if newer is not None and (frame is None or newer > frame):
+            fresh = obs
+            if condition(obs):
+                break
+        time.sleep(max(0, min(0.05, deadline - time.monotonic())))
+    return fresh
+
+
+def buy_at_well(macro, target, *, special=False):
+    """One attempt, with fresh confirmations and a recovery path for Store."""
+    deadline = time.monotonic() + VISIT_SECONDS
+    visit = macro._geometry_visit(macro.obs())
+    bought = []
+    opened = False
+
+    def same_room(obs):
+        return macro._geometry_visit(obs) == visit and not (obs.get("hero") or {}).get("dead")
+
+    def current_well(obs):
+        well = obs.get("well") or {}
+        hero = obs.get("hero") or {}
+        if (same_room(obs) and obs.get("screen") == "InGameUI" and not obs.get("screens")
+                and not obs.get("boonMenu") and not (obs.get("room") or {}).get("combat")
+                and not hero.get("lava") and not hero.get("poisoned")
+                and obs.get("pickupsComplete") is not False and not collectable_pickups(obs)
+                and well.get("id") == target["id"] and well.get("ready")):
+            return well
+        return {}
+
+    def arrived(obs):
+        well = current_well(obs)
+        return not well or well.get("promptTarget")
+
+    if not arrived(macro.obs()):
+        with macro._input_stop(time.monotonic() + WALK_SECONDS) as walk_end:
+            routed = macro._walk_geometry(target["x"], target["y"], 45, walk_end, until=arrived)
+            if routed is None and not arrived(macro.obs()) and time.monotonic() < walk_end:
+                macro.walk_to(target["x"], target["y"], radius=45,
+                              timeout=max(0, walk_end - time.monotonic()), until=arrived)
+
+    def showing(obs):
+        return same_room(obs) and _store(obs)
+
+    with macro._input_stop(deadline):
+        for _ in range(2):
+            _, frame, *_ = macro._snapshot()
+            fresh = _wait_for(macro, frame, min(deadline - CLOSE_SECONDS, time.monotonic() + 0.65),
+                              lambda _: True)
+            if fresh is None or not current_well(fresh).get("promptTarget"):
+                break
+            _, frame, *_ = macro._snapshot()
+            macro.interact()
+            fresh = _wait_for(macro, frame, min(deadline - CLOSE_SECONDS, time.monotonic() + 0.8),
+                              lambda seen: not same_room(seen) or bool(seen.get("screens"))
+                              or seen.get("screen") != "InGameUI")
+            if fresh is None or not current_well(fresh):
+                break
+
+        obs, frame, *_ = macro._snapshot()
+        opened = showing(obs)
+        buy_end = deadline - CLOSE_SECONDS
+        if showing(obs) and not obs.get("wellShop"):
+            obs = _wait_for(macro, frame, min(buy_end, time.monotonic() + 0.8),
+                            lambda seen: not showing(seen) or bool(seen.get("wellShop"))) or obs
+        for _ in range(3):
+            row = choose_offer(obs, special=special) if showing(obs) else None
+            if row is None or time.monotonic() >= buy_end:
+                break
+            menu_id = obs["wellShop"]["id"]
+
+            def ready(seen):
+                choice = choose_offer(seen, special=special) if showing(seen) else None
+                return choice == row and seen["wellShop"]["id"] == menu_id
+
+            _, frame, *_ = macro._snapshot()
+            with macro._input_stop(buy_end):
+                if not macro.click_ui(row["x"], row["y"], ready=ready):
+                    break
+
+            def sold(seen):
+                menu = seen.get("wellShop") or {}
+                return (menu.get("id") == menu_id
+                        and any(slot.get("index") == row["index"] and slot.get("soldOut")
+                                for slot in menu.get("rows") or ()))
+
+            after = _wait_for(macro, frame, min(buy_end, time.monotonic() + 0.65),
+                              lambda seen: not showing(seen) or sold(seen))
+            if after is None or not showing(after) or not sold(after):
+                break
+            bought.append(row["name"])
+            obs = after
+
+        for use_button in (False, True):
+            obs, frame, *_ = macro._snapshot()
+            if not showing(obs) or time.monotonic() >= deadline:
+                break
+            fresh = _wait_for(macro, frame, min(deadline, time.monotonic() + 0.65), lambda _: True)
+            if fresh is None or not showing(fresh):
+                break
+            obs, frame, *_ = macro._snapshot()
+            if not showing(obs):
+                break
+            menu = obs.get("wellShop") or {}
+            if (use_button and menu.get("x") is not None and menu.get("y") is not None
+                    and time.monotonic() + 0.85 < deadline):
+                macro.click_ui(menu["x"], menu["y"], ready=lambda seen: showing(seen)
+                               and (seen.get("wellShop") or {}).get("id") == menu["id"])
+            else:
+                macro.close_screen()
+            fresh = _wait_for(macro, frame, min(deadline, time.monotonic() + 0.65),
+                              lambda seen: not showing(seen))
+            if fresh is None or not showing(fresh):
+                break
+
+    obs = macro.obs()
+    return {"opened": opened, "bought": bought,
+            "store_remaining": "Store" in (obs.get("screens") or ())}
