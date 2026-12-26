@@ -77,6 +77,31 @@ def test_whether_theseus_out_of_the_picture_has_a_row_changes_nothing():
     assert run(True) == run(False)
 
 
+def test_the_spear_in_flight_does_not_depend_on_his_row_either():
+    def run(there):
+        policy, out = HeuristicPolicy(infer_stalls=False), []
+        for tick in range(16):
+            act(policy, theseus(x=1080.0, ago=tick / 10), bull(), aimed=True, view=200)
+        assert act(policy, theseus(x=1080.0, fired=0.02), bull(), view=200)[1] != DASH  # not yet
+        for tick in range(6):  # now out of the picture
+            out.append(act(policy, *([theseus(x=1700.0, y=900.0)] if there else []), bull()))
+        assert DASH in [button for _, button, _ in out[:2]]
+        return out
+    assert run(True) == run(False)
+
+
+def test_the_flight_does_not_turn_him_back():
+    policy, y = HeuristicPolicy(infer_stalls=False), -120.0
+    for tick in range(17):
+        action = act(policy, theseus(ago=tick / 10), bull(), aimed=True, at=(0.0, y))
+        y += 54 * combat_direction(action[0] - 1)[1] if action[0] else 0.0
+    before = side(action)
+    # The released line passes 30 units ahead of him: the shorter way out of its lane is back.
+    released = theseus(fired=0.02) | {"y": y + 30 * (1 if before > 0 else -1)}
+    after = act(policy, released, bull(), at=(0.0, y))
+    assert abs(before) >= 0.8 and side(after) * before > 0
+
+
 def test_it_is_over_once_the_spear_has_passed():
     policy = HeuristicPolicy(infer_stalls=False)
     for tick in range(16):

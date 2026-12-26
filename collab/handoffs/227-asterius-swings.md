@@ -1,5 +1,5 @@
 # 227: Asterius' axe swings
-Status: IN PROGRESS (reviewed, reworked; second round with 228)
+Status: IN PROGRESS (two rounds of review taken; third, with 229, to come)
 Owner: Claude (lead)
 ## Goal
 Fewer hits by Asterius' axe combos. The agent has reached the last fight of Elysium four times (live086, 101, 107, 112) and lost each time; it cannot beat the game without winning it. In live112 the fight took 530 HP in 84 s, with Asterius at 15% and Theseus at 99%.
@@ -30,5 +30,8 @@ Not taken:
 - Exporting `leaping` in C_MiniBoss01 too. A leap lands 0.26 to 0.27 s after its launch, and the lane without that field lasts 0.4 s after it and 0.5 s after the pose. It would need the mod installed anew.
 - "A row the bridge omitted off screen gives the full age of a pose": the bridge sends every living enemy, so that does not happen.
 - A dash more than 0.05 s after the launch: it would protect him only when most hits are over, and be missing for the second swing.
+## Review 2 (Codex: not as it is; Antigravity: merge after fixes)
+- Taken: a launch soon after a wind-up came into view half-way is his first swing now, and the second is expected 0.45 s after it (0.40 or 0.51); after more than 0.3 s out of view a leap may have been missed, so for 6 s a new wind-up is met by walking out until its age tells the pair; a lunge of 205 out of the picture is no longer a fall; tests for the launches.
+- Not taken: holding the plan to dash through him when a walk across Theseus' spear takes the hero past 220 units. In the model limits of 260, 300 and 340 changed nothing (6.0 to 6.1 hits a fight, 6.0 at 220). `_bull_dash` may still answer with a walk when no dash is free: it leaves all the zones at once, the reflex for one wind-up does not.
 ## Live check (`227/bull.py LIVE`, then `reach.py`)
 Base: 71 of 101 swings hit (first 36 of 51, second 35 of 50). Over 60 swings in C_Boss01 and C_MiniBoss01: pass at 0.25 or less, revert at 0.50, in between 60 more and then revert above 0.35. Look at each room by itself, at first and second swings, at leaps (0 hits in live112), and at his damage to Asterius (live112: 0.61 of the bar a minute).

@@ -1,5 +1,5 @@
 # 228: Theseus' spear
-Status: IN PROGRESS (built; to review, with 227's second round)
+Status: IN PROGRESS (reviewed, reworked; third round with 229)
 Owner: Claude (lead)
 ## Goal
 Fewer hits by the spear, which cost 143 of the 530 HP lost in the last Elysium fight of live112.
@@ -17,5 +17,7 @@ Fewer hits by the spear, which cost 143 of the 530 HP lost in the last Elysium f
 - **Replay**: he moves steadily across in the last 0.25 s before 21 of 38 recorded throws, before in 5. Most of the others fall into a dodge of Asterius.
 - Not solved: a throw from under about 300 units arrives before a walk clears it.
 - Tests: `tests/test_theseus_spear.py`.
+## Review (Codex: not as it is; Antigravity: merge after fixes)
+- Taken: the lane of the flying spear was looked at only while Theseus had a row, in view or not (hard rule 5; older than 228): it runs on by itself now. In flight the lane asks only for a dash; the walk across goes on, because the lane's own way out could be back. An aim that starts at time 0 is kept.
 ## Live check (`227/bull.py LIVE`, then `spear.py`)
 Base: 13 of 38 throws. Over 30 throws: pass at 0.15 or less, revert above 0.34.

@@ -104,7 +104,33 @@ def test_a_wind_up_first_seen_half_way_may_end_at_any_moment():
     act(policy, bull(x=900.0), view=-1000)
     act(policy, bull(x=900.0, pose=SWING, ago=0.5), view=-1000)
     act(policy, bull(x=900.0, pose=SWING, ago=0.6), view=0)
-    assert policy._bull_pair is None or policy._bull_pair.late
+    assert policy._bull_pair.late
+    act(policy, bull(x=900.0, fired=0.03), view=0)  # 0.08 s after he came into view
+    assert not policy._bull_pair.late and policy._bull_pair.axis is not None
+    act(policy, bull(x=900.0, fired=0.14), view=0)
+    assert 0.25 < policy._bull_pair.left < 0.4  # the second swing of either pair, 0.40 or 0.51 s after the first
+
+
+def test_after_a_gap_in_view_he_does_not_dash_before_he_knows_which_pair_it_is():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(16):
+        act(policy, pair(tick / 10, x=700.0), view=0)
+    act(policy, bull(x=700.0, pose=LEAP, ago=0.1), view=0)
+    for _ in range(6):
+        act(policy, bull(x=700.0), view=-1000)  # a second leap would go unseen here
+    act(policy, bull(x=300.0), view=0)
+    buttons = [act(policy, bull(x=300.0, pose=SWING, ago=ago), view=0)[1] for ago in (0.05, 0.15, 0.25, 0.35, 0.45)]
+    assert policy._bull_pair.unsure and policy._bull_pair.strikes == _BULL_PAIR and DASH not in buttons
+    act(policy, bull(x=300.0, fired=0.04), view=0)
+    assert policy._bull_pair.strikes == _BULL_LATE_PAIR and not policy._bull_pair.unsure
+
+
+def test_a_lunge_out_of_the_picture_is_no_fall():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(9):
+        act(policy, pair(tick / 10, x=790.0), view=0)
+    act(policy, pair(0.95, x=990.0), view=0)
+    assert policy._bull_pair is not None
 
 
 def test_nothing_is_left_of_him_once_he_falls():
