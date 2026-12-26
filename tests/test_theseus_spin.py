@@ -11,10 +11,10 @@ from agent.policy import HeuristicPolicy
 LAUNCH, BLOWS, LUNGE, SPEED = 0.6, (0.2, 0.4), 390.0, 1350.0
 
 
-def act(policy, *enemies, at=(0.0, 0.0), room="C_Boss01", view=0):
+def act(policy, *enemies, at=(0.0, 0.0), room="C_Boss01", view=0, frames=2):
     return tuple(map(int, policy.act({
         "room": {"name": room, "depth": 36, "combat": True}, "hud": {}, "enemies": list(enemies),
-        "hero": {"x": at[0], "y": at[1], "angle": 0, "hp": 100}, "elapsed_frames": 2,
+        "hero": {"x": at[0], "y": at[1], "angle": 0, "hp": 100}, "elapsed_frames": frames,
         "view": {"x": view, "y": 0, "halfWidth": 1066, "halfHeight": 600}})))
 
 
@@ -32,7 +32,7 @@ def theseus(clock, start, axis, lunge=LUNGE):
     return row | {"firedAgo": round(clock - LAUNCH, 2)}
 
 
-def spun(start, step=0.05, lunge=LUNGE, unseen=0.0):
+def spun(start, step=0.05, lunge=LUNGE, unseen=0.0, away=(9.0, 9.0), every=10, phase=0):
     """A whole spin against the policy: the blows that hit, and when he dashed."""
     policy, (x, y), axis, clock = HeuristicPolicy(infer_stalls=False), (0.0, 0.0), 0.0, 0.0
     hits, dashes, dash, action = [], [], None, (0, IDLE, 0)
@@ -40,10 +40,10 @@ def spun(start, step=0.05, lunge=LUNGE, unseen=0.0):
         clock = tick / 100
         if clock <= LAUNCH:
             axis = math.atan2(start[1] - y, x - start[0])
-        if tick % 10 == 0:  # the test's view is 0.1 s old by the next one
-            hidden = clock < unseen  # he stands beyond the edge of the picture until then
+        if tick % every == phase:
+            hidden = clock < unseen or away[0] <= clock < away[1]  # he stands beyond the edge of the picture
             action = act(policy, theseus(clock, start, axis, lunge), at=(x, y),
-                         view=start[0] - 1300 if hidden else 0)
+                         view=start[0] - 1300 if hidden else 0, frames=every // 5)
             if action[1] == DASH and dash is None:
                 dash = clock + step, action[0]
                 dashes.append(clock)
@@ -94,6 +94,46 @@ def test_a_wind_up_first_seen_half_way_is_timed_by_its_launch():
     assert policy._spin.late
     act(policy, theseus(0.63, (300.0, 0.0), math.pi))
     assert policy._game_now - policy._spin.began == pytest.approx(0.63, abs=0.02)
+
+
+@pytest.mark.parametrize("start", [(300.0, 0.0), (250.0, 100.0), (330.0, -60.0)])
+def test_a_launch_out_of_the_picture_is_not_a_wind_up_broken_off(start):
+    assert spun(start, unseen=0.25, away=(0.45, 0.65))[0] == []
+
+
+def test_a_launch_in_the_tick_he_comes_into_view_counts():
+    for clock in (0.6, 0.61):
+        policy = HeuristicPolicy(infer_stalls=False)
+        act(policy, theseus(0.45, (300.0, 0.0), math.pi), view=-1000)
+        act(policy, theseus(0.5, (300.0, 0.0), math.pi))
+        act(policy, theseus(clock, (300.0, 0.0), math.pi))
+        assert policy._spin is not None and policy._spin.axis is not None
+
+
+def test_his_drawn_facing_corrects_a_guessed_lunge():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(6):
+        act(policy, theseus(tick * 0.11, (0.0, 0.0), 0.0), at=(500.0, 0.0))
+    act(policy, theseus(0.66, (0.0, 0.0), math.pi / 2), at=(500.0, 0.0), view=2000)
+    assert policy._spin.axis == pytest.approx(0.0)
+    act(policy, theseus(0.77, (0.0, 0.0), math.pi / 2), at=(500.0, 0.0))
+    assert policy._spin.axis == pytest.approx(math.pi / 2)
+
+
+def test_a_lunge_held_up_goes_on():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(6):
+        act(policy, theseus(tick * 0.11, (0.0, 0.0), 0.0), at=(700.0, 0.0))
+    stopped = []
+    for clock, x in ((0.66, 40.0), (0.77, 40.0), (0.88, 200.0)):
+        act(policy, theseus(clock, (0.0, 0.0), 0.0) | {"x": x}, at=(700.0, 0.0))
+        stopped.append(policy._spin.stopped)
+    assert stopped == [False, True, False]
+
+
+@pytest.mark.parametrize("phase", range(0, 20, 2))
+def test_with_slow_decisions_the_first_blow_misses(phase):
+    assert BLOWS[0] not in spun((250.0, 0.0), every=20, phase=phase)[0]
 
 
 def test_with_slow_decisions_the_dash_comes_early_enough():

@@ -6,8 +6,9 @@ import pytest
 from agent.env.actions import ATTACK, DASH, IDLE
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
-from agent.policy.heuristic import _BULL_CLEAR, _BULL_LATE_PAIR, _BULL_PAIR
 
+# As measured (handoff 227), apart from the policy's own numbers.
+_BULL_PAIR, _BULL_LATE_PAIR, _BULL_CLEAR = (0.81, 1.32), (0.36, 0.76), 560.0
 SWING, LEAP = "MinotaurAttackSwings_PreAttack", "MinotaurAttackSwings_PreAttackLeap"
 CRESCENT = "Minotaur_PreCrescentStrike"
 ROOMS = ["C_Boss01", "C_MiniBoss01"]

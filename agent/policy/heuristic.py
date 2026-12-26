@@ -1593,6 +1593,7 @@ class _Spin:
     began: float
     origin: tuple[float, float]
     late: bool = False  # it ran already when he came into view: `began` is only the latest start
+    drawn: bool = True  # the last decision saw the wind-up
     axis: float | None = None  # the line of his lunge, once he has launched
     seen: tuple[float, tuple[float, float]] | None = None  # when and where he was last seen in the lunge
     stopped: bool = False
@@ -6031,11 +6032,17 @@ class HeuristicPolicy:
         if winds_up:
             spin = _Spin(now - (pose.get("ago") or 0.0), unit_position(him), bool(pose.get("late")))
         elif spin is not None and spin.axis is None and him is not None:
-            launched = fired is not None and now - fired > spin.began + (0.0 if spin.late else _SPIN_BROKEN)
+            launched = fired is not None and now - fired > spin.began + (-0.02 if spin.late else _SPIN_BROKEN)
             if launched:
                 spin.began = now - fired - _SPIN_LAUNCH
-            elif spin.late or now - spin.began < _SPIN_BROKEN + self._decision_seconds:
+            elif spin.drawn and (spin.late or now - spin.began < _SPIN_BROKEN + self._decision_seconds):
                 spin = None  # broken off before his eyes
+            elif not spin.drawn and spin.late:
+                # Back in view without a wind-up: launched meanwhile, and his place tells how long ago.
+                spin.began = (now - _SPIN_LAUNCH - 0.01
+                              - math.dist(unit_position(him), spin.origin) / _SPIN_SPEED)
+            elif not spin.drawn and now - spin.began < _SPIN_LAUNCH - 0.05:
+                spin = None  # broken off out of view
         elif spin is not None and him is None and self._fell(spin.origin, _SPIN_LUNGE + 45):
             spin = None  # he fell before the hero's eyes
         if spin is not None and now > spin.began + _SPIN_LAUNCH + _SPIN_STRIKES[-1] - _SPIN_DASH[0]:
@@ -6043,23 +6050,29 @@ class HeuristicPolicy:
         self._spin = spin
         if spin is None:
             return [], False
+        spin.drawn = winds_up
         since = now - spin.began - _SPIN_LAUNCH
-        if spin.axis is None and since >= 0 and not winds_up:
-            # He turned to the hero with the launch. Out of view, that is all one knows.
-            spin.axis = (math.atan2(spin.origin[1] - position[1], position[0] - spin.origin[0])
-                         if him is None or him.get("angle") is None else math.radians(him["angle"]))
-        if spin.axis is None:
-            return [_RangedZone(spin.origin, _SPIN_CLEAR, y_scale=_SPIN_CLEAR_FLAT)], False  # the dash is for the blow
+        if since >= -1e-6 and not winds_up:
+            if him is not None and him.get("angle") is not None:
+                spin.axis = math.radians(him["angle"])
+            elif spin.axis is None:
+                # He turned to the hero with the launch. Out of view, that is all one knows.
+                spin.axis = math.atan2(spin.origin[1] - position[1], position[0] - spin.origin[0])
+        # With slow decisions the next one would come too late.
+        latest = min(0.24, max(_SPIN_DASH[1], _SPIN_DASH[0] + 0.1 + self._decision_seconds))
+        if spin.axis is None:  # the dash is for the blow
+            zone = _RangedZone(spin.origin, _SPIN_CLEAR, y_scale=_SPIN_CLEAR_FLAT)
+            return [zone], (not spin.late and _SPIN_STRIKES[0] - since <= latest
+                            and zone.clearance(position, position) < 1)
         if him is not None:
             place = unit_position(him)
             if spin.seen is not None:
                 way = spin.gone(since) - spin.gone(spin.seen[0] - spin.began - _SPIN_LAUNCH)
-                spin.stopped |= way > 20 and math.dist(place, spin.seen[1]) < way / 2
+                if way > 20:
+                    spin.stopped = math.dist(place, spin.seen[1]) < way / 2
             spin.seen = now, place
         base, clock = ((spin.origin, 0.0) if spin.seen is None
                        else (spin.seen[1], spin.seen[0] - spin.began - _SPIN_LAUNCH))
-        # With slow decisions the next one would come too late.
-        latest = max(_SPIN_DASH[1], _SPIN_DASH[0] + 0.1 + self._decision_seconds)
         zones, due = [], False
         for at in _SPIN_STRIKES:
             if at - since < _SPIN_DASH[0]:

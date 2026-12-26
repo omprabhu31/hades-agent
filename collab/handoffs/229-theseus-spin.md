@@ -1,5 +1,5 @@
 # 229: Theseus' spin
-Status: IN PROGRESS (reviewed, reworked)
+Status: DONE (merged; live check open)
 Owner: Claude (lead)
 ## Goal
 Fewer hits by Theseus' spin: 8 hits and 123 HP in the four fights so far, and it will matter more once he is left alone.
@@ -20,5 +20,13 @@ Fewer hits by Theseus' spin: 8 hits and 123 HP in the four fights so far, and it
 - Taken: a wind-up first seen half-way, and one broken off; a lunge that ends early; a hit during the wind-up no longer spends the dash; slow decisions; the shared scorer of dodges took its aim and its way out from the nearest boss, in view or not (hard rule 5, older than 229): in these two rooms it asks only for those in view. For 227: the combo counts as known again once a launch has told the pair. For 228: with no dash ready the lane of the flying spear no longer steers the walk. The tests have their own numbers now.
 - Not taken: allowing for two lunges out of the picture in the fall check of 227. The picture is about 600 high to each side, so no fall would be seen as one.
 - Open: the same scorer in all other rooms. There the filter breaks two tuned dodges in the tests, because "in view" is the narrower box for cues.
+## Re-check of the rework (Antigravity; Claude for Codex, which was out of usage): both merge after fixes
+Taken and tested, not re-reviewed:
+- A wind-up first seen half-way was forgotten when he launched out of view. Now it counts as broken off only if the decision before still saw it; otherwise his place on his return tells how far the lunge has come. In a scripted test of such launches 54 of 162 are hit, before all 162.
+- A launch in the tick he comes into view, and one 0.00 s old, are no longer lost to rounding.
+- Back in view, his drawn facing replaces the guessed line of the lunge, and a lunge held up for a moment goes on.
+- Slow decisions: the dash may come up to 0.04 s before the expected launch, and never so early that its protection ends before the blow. Scripted spins with a decision every 0.2 s: 6 of 60 hit, before 12; every 0.25 s 18 of 78, before 24; every 0.1 s none.
+- The model above does not change: 149 HP a fight against 151.
+- Open, small: a wind-up broken off after 0.45 s counts as launched; a hit in the 0.05 s after the launch may still spend the dash; about one in five spins hits at 0.25 s a decision.
 ## Live check (`229/spin.py LIVE`)
 Base: 5 of 5 spins hit, 8 of 10 blows. Over 10 spins: pass at 0.3 hits a spin or less, revert above 1.0.

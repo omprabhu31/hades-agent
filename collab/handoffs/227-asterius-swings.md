@@ -1,5 +1,5 @@
 # 227: Asterius' axe swings
-Status: IN PROGRESS (three rounds of review taken)
+Status: DONE (merged; live check open)
 Owner: Claude (lead)
 ## Goal
 Fewer hits by Asterius' axe combos. The agent has reached the last fight of Elysium four times (live086, 101, 107, 112) and lost each time; it cannot beat the game without winning it. In live112 the fight took 530 HP in 84 s, with Asterius at 15% and Theseus at 99%.
