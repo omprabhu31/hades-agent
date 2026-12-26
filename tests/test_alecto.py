@@ -665,7 +665,7 @@ def test_saw_walk_keeps_the_unknown_terrain_marker_of_a_ranged_walk():
     policy._previous_move = best
     policy._previous_position = hero[:2]
     policy._previous_terrain_unknown = True
-    policy._dash_wait = 0
+    policy._dash_wait, policy._dash_at = 0, None
     move = policy._alecto_saw_walk((0, IDLE, 0), obs, hero[:2], targets, [])[0]
     assert best in policy._unknown_terrain_failures
     assert move == best

@@ -196,3 +196,60 @@ def test_with_everyone_out_of_the_picture_a_dodge_does_not_turn_on_megaera():
                                     [], [], False)
     assert aims((300.0, -400.0)) == aims((300.0, 400.0))
     assert aims((0.0, -300.0), "C_Combat09") == aims((-300.0, 0.0), "C_Combat09")
+
+
+@pytest.mark.parametrize("start", [(200.0, 0.0), (0.0, 180.0), (150.0, -150.0), (120.0, 60.0), (0.0, 230.0)])
+@pytest.mark.parametrize("phase", [0, 5])
+def test_neither_swing_hits(start, phase):
+    """On the wind-up he leaves the reach instead of dashing to the side of it (handoff 260)."""
+    assert pair(start, phase=phase) == []
+
+
+def test_the_first_swing_counts_however_many_there_are():
+    policy = HeuristicPolicy(infer_stalls=False)
+    crowd = [shade(0.2, x=200.0 + 250 * n, ident=5 + n) for n in range(3)]
+    act(policy, *crowd)
+    assert len(policy._blade_zones([(200.0, 1, 0, enemy) for enemy in crowd], (0.0, 0.0))[0]) == 2  # those near enough
+    later = [shade(0.6, x=200.0 + 250 * n, ident=5 + n) for n in range(3)]
+    for clock in (0.3, 0.4, 0.5):
+        act(policy, *[shade(clock, x=200.0 + 250 * n, ident=5 + n) for n in range(3)])
+    act(policy, *later)
+    assert not policy._blade_zones([(200.0, 1, 0, enemy) for enemy in later], (0.0, 0.0))[0]
+
+
+def test_a_wind_up_seen_from_its_middle_keeps_the_general_reflex():
+    policy = HeuristicPolicy(infer_stalls=False)
+    row = shade(0.0)
+    row["windup"] = {"name": "ShadeSword_PreAttack", "ago": 0.0, "late": True}
+    assert act(policy, row)[1] == DASH
+    assert not zones(policy, row)[0]
+
+
+def test_the_rest_after_a_dash_is_no_wall():
+    """A thug's wind-up: he dashes, stands at the landing, and keeps the way he took."""
+    policy = HeuristicPolicy()
+    def thug(age):
+        return {"id": 9, "name": "PunchingBagUnit", "x": 150.0, "y": 0.0, "angle": 180.0, "hpFrac": 1.0, "los": True,
+                "windup": {"name": "EnemyWretchThugAttackCharge", "ago": round(age, 2)}}
+    first = act(policy, thug(0.0))
+    assert first[1] == DASH
+    ux, uy = combat_direction(first[0] - 1)
+    moves = [act(policy, thug(tick / 10), at=(min(tick, 2) * 100 * ux, min(tick, 2) * 100 * uy))[0] for tick in range(1, 5)]
+    assert moves == [first[0]] * 4
+    # Standing on beyond the rest is a wall.
+    later = [act(policy, thug(tick / 10), at=(200 * ux, 200 * uy))[0] for tick in range(5, 8)]
+    assert first[0] not in later[:2]
+
+
+def test_outside_the_reach_a_wind_up_costs_no_dash():
+    """The general reflex answers the pose from 420 on; its swing reaches 340."""
+    policy = HeuristicPolicy(infer_stalls=False)
+    assert all(act(policy, shade(clock, x=400.0))[1] != DASH for clock in (0.0, 0.1, 0.2, 0.3, 0.4, 0.5))
+
+
+def test_a_dash_the_wall_stopped_shows_the_wall_at_once():
+    policy = HeuristicPolicy()
+    row = {"id": 9, "name": "PunchingBagUnit", "x": 150.0, "y": 0.0, "angle": 180.0, "hpFrac": 1.0, "los": True}
+    moves = [act(policy, row | {"windup": {"name": "EnemyWretchThugAttackCharge", "ago": tick / 10}})[:2] for tick in range(5)]
+    assert moves[0][1] == DASH
+    assert moves[4][0] != moves[0][0]
