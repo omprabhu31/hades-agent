@@ -1963,6 +1963,13 @@ def test_a_run_characters_gift_line_is_exported_only_while_drawn(house_lua):
     house_lua.execute("ScreenAnchors.UsePrompts[91] = 101")
     obs, _ = house_lua.eval("AgentBridge.Snapshot()")
     assert dict(obs.npcs[1].giftPrompt) == {"resource": "GiftPoints", "amount": 1}
+    house_lua.execute("""
+      ActiveEnemies[91].DrawnUseData.GiftAvailable = "Blank"
+      ActiveEnemies[91].DrawnUseData.GiftResourceAmount = nil
+      GetUseData(ActiveEnemies[91])
+    """)
+    obs, _ = house_lua.eval("AgentBridge.Snapshot()")
+    assert obs.npcs[1].giftPrompt is None  # given: the line is gone
 
 
 def test_the_damage_ledger_keeps_the_games_front_and_rear_flags(lua):
@@ -1971,7 +1978,8 @@ def test_the_damage_ledger_keeps_the_games_front_and_rear_flags(lua):
       DamageHero(CurrentRun.Hero, { AttackerName = "SpikeTrap", DamageAmount = 5, HitVulnerability = true })
       DamageHero(CurrentRun.Hero, { AttackerName = "SpikeTrap", DamageAmount = 5 })
     """)
-    _, info = lua.eval("AgentBridge.Snapshot()")
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert obs.heroDamage is None
     assert [(r.front, r.back) for r in info.heroDamage.values()] == [(True, None), (None, True), (None, None)]
 
 

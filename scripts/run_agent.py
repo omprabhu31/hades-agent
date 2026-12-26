@@ -855,6 +855,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     # budget keyed by name outlived the visit, so a room seen on
                     # earlier escapes could end a later one before its first try).
                     visit_room = (room.get("name"), room.get("depth"))
+                    last_stands = None  # read anew from this room's pips
                     visit_truncations = 0
                     visit_started = time.monotonic()
                     visit_fought = False

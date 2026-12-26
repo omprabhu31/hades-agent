@@ -2725,7 +2725,8 @@ def test_talk_to_circles_until_his_prompt_shows(monkeypatch):
 
 @pytest.mark.parametrize("offer, answers", [
     ({"resource": "GiftPoints", "amount": 1}, True), ({"resource": "GiftPoints", "amount": 1}, False),
-    ({"resource": "SuperGiftPoints", "amount": 1}, True), (None, True)])
+    ({"resource": "GiftPoints", "amount": 2}, True), ({"resource": "SuperGiftPoints", "amount": 1}, True),
+    (None, True)])
 def test_talk_to_gives_one_nectar_in_place_of_the_talk(monkeypatch, offer, answers):
     # Patroclus cannot be used again after his talk (264), so the gift comes
     # first, on a drawn offer of one Nectar only, and is pressed once.
@@ -2750,7 +2751,7 @@ def test_talk_to_gives_one_nectar_in_place_of_the_talk(monkeypatch, offer, answe
     macro._guard_observations = lambda: None
     macro.interact = lambda: (talks.append(1), screens.append("Dialog"))
     assert macro.talk_to(370001, 0.0, 0.0, timeout=12, gift=True)
-    nectar = offer is not None and offer["resource"] == "GiftPoints"
+    nectar = offer == {"resource": "GiftPoints", "amount": 1}
     assert taps == ["gift"] * nectar and macro.nectar_given is nectar
     assert len(talks) == (not nectar)
 
@@ -2798,6 +2799,29 @@ def test_patroclus_gets_one_nectar_when_the_rack_lacks_his_keepsake(monkeypatch,
 def test_patroclus_heals_him_at_the_doors_unless_defiances_are_spent(room, left, second):
     import scripts.run_agent as ra
     assert ra.dialog_choice(room, left) == (ra.DIALOG_SECOND_CHOICE if second else ra.DIALOG_TOP_CHOICE)
+
+
+@pytest.mark.parametrize("pips, drawn", [(3, True), (3, False), (1, True), (1, False)])
+def test_the_choice_follows_the_pips_drawn_before_the_dialogue_hid_them(monkeypatch, tmp_path, pips, drawn):
+    import copy
+    import scripts.run_agent as ra
+    clicks = []
+    room = _scene("C_Story01", 29, [])
+    room["room"]["exitsUnlocked"] = False
+    room["doors"] = [{"lit": False, "x": 900.0, "y": 0.0}]
+    room["npcs"] = [{"id": 1, "x": 50.0, "y": 0.0, "usePrompt": True}]
+    room["hero"]["lastStands"] = pips
+    talk = copy.deepcopy(room)
+    talk["screens"] = ["Dialog"]
+    if not drawn:
+        del talk["hero"]["lastStands"]
+    # A short dialogue first (the gift's), then the talk with its choice.
+    frames = [room] * 3 + [talk] * 6 + [room] * 3 + [talk] * 24
+    _run_loop_on(monkeypatch, tmp_path, list(enumerate(frames)), macro={
+        "click_ui": lambda x, y, **k: clicks.append((x, y)), "talk_to": lambda *a, **k: True,
+        "hero_xy": lambda: (0.0, 0.0)})
+    choices = [at for at in clicks if at != (1150, 850)]
+    assert choices and set(choices) == {ra.DIALOG_SECOND_CHOICE if pips == 3 else ra.DIALOG_TOP_CHOICE}
 
 
 def test_talk_to_resumes_at_the_next_ring_point(monkeypatch):
