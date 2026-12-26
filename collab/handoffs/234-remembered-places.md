@@ -134,3 +134,14 @@ Open:
 - The rule for the room's edge assumes that the camera follows him wherever it can. In an L-shaped room it may put a reachable part last, never out of the list.
 - Two made-up rooms with walls across them are still not found without a map.
 - The first decision after a screen counts whatever `elapsed_frames` it brings.
+
+### 234d: the lead's fixes after the last re-check
+Antigravity's re-check of 234c said merge after fixes. Taken, tested, not re-reviewed:
+
+- The first decision after a screen adds no time (the open point above).
+- The side on which the camera was held costs as much as 40 s out of the picture (12,000 units of way), no longer 100,000: the camera may have been held for another reason, so that side is not left out for good.
+- An enemy counts as fallen only if its place is well inside every picture of the decision, not just one of them.
+- Of a boss out of the picture only the bar's share (`hpFrac`) is current, not armour or shields.
+- Not taken: a frame without `room.combat` forgets what he knew. The bridge always sends that field.
+
+Checks: suite in four parts, 899, 1,140 (10 skipped, 1 xfailed), 1,236 and 1,045 passed, pyflakes clean; one test sharpened after it (63 passed in its file; with the old 100,000 it fails). Real maps, two seeds: the enemy on his own ground found every time (58 in Tartarus, 16 in Asphodel, 36 in Elysium; medians 2.8, 6.6 and 3.7 s), across lava 12 of 12, no lava entries. Not found: 0 of 4 in Tartarus and 0 of 2 in Elysium, where the enemy stood on a part without a way for him. Replay of live113: 620 of 34,581 decisions differ, in 92 spells.

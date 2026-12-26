@@ -35,7 +35,6 @@ from .camera_view import out_of_picture, pictures
 from .lightning import picture
 
 SEARCH_NAME, SEARCH_ID = "SearchPlace", -234  # ids of enemies are positive
-_HEALTH = ("hpFrac", "armorFrac", "shields")
 _UNKNOWN = ("windup", "firedAgo", "beamFiredAgo", "leaping", "angle")
 _REACHED = 240.0  # the sword's reach: he stands at the place
 # All his known enemies fell before his eyes: the next wave may still come.
@@ -54,7 +53,7 @@ _AGE_WORTH, _AGE_MOST = 300.0, 60.0  # units of way per second out of the pictur
 _ACROSS = 3000.0  # his own bank comes first
 _NO_MAP = 300.0  # without a map he looks this far beyond what he has had in the picture
 _HELD = 150.0  # so far off the picture's middle, the camera no longer follows him: the room ends there
-_OUTSIDE = 1e5  # units of way: only if there is nothing else
+_OUTSIDE = 12000.0  # units of way: 40 s out of the picture, so not for good, as the camera may have been held elsewhere
 
 
 class _Known:
@@ -99,6 +98,7 @@ class LastSeen:
         self._bosses: set = set()  # those of them that are bosses, by all he can tell alive
         self.goal: int | None = None  # which part of the room he looks for now, counted up
         self._now = 0.0
+        self._was_paused = False
         self._known: dict = {}
         self._pictures: deque = deque(maxlen=600)  # [centre and half size, last time, sides the room ends on]
         self._part = None  # where the search goes
@@ -135,7 +135,8 @@ class LastSeen:
             self._reset()
         paused = obs.get("screens") or obs.get("loading") or obs.get("screen") not in (None, "InGameUI")
         if not paused:
-            self._now += elapsed
+            self._now += 0.0 if self._was_paused else elapsed  # the first one brings the time under the screen along
+        self._was_paused = bool(paused)
         hero, shown = _place(obs.get("hero") or {}), picture(obs.get("view"))
         around = pictures(obs.get("hero"), obs.get("view"), self._view)
         if shown is not None:
@@ -195,7 +196,7 @@ class LastSeen:
                 fell = row is None and bool(bosses)  # its bar is gone, and the fight goes on
             else:
                 # Beyond the picture's very edge he can't tell a fall from a step out of it.
-                fell = known.visible and ident not in there and any(_inside(box, known.place) for box in around)
+                fell = known.visible and ident not in there and all(_inside(box, known.place) for box in around)
             if fell:
                 self._forget(ident)
                 continue
@@ -204,8 +205,7 @@ class LastSeen:
             if boss:
                 self._bosses.add(ident)
             if boss and row is not None:
-                known.row = {**{key: value for key, value in known.row.items() if key not in _HEALTH},
-                             **{key: row[key] for key in _HEALTH if key in row}}
+                known.row = {**known.row, **{key: row[key] for key in ("hpFrac",) if key in row}}
             if shown is not None and _inside(shown, known.place) or math.dist(hero, known.place) <= _REACHED:
                 del self._known[ident]  # nobody there: he can't tell where it went, or whether it lives
                 self._origin = known.place

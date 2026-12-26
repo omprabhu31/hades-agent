@@ -532,3 +532,44 @@ def test_a_search_place_also_gets_him_off_a_ledge():
             player._game_now = float(now)
             player._leave_ledge({**fight("B_Test"), "enemies": rows}, (0, 0), 0, IDLE)
         assert bool(asked) == expected
+
+
+@pytest.mark.parametrize("pause", [{"screens": ["BoonMenu"]}, {"loading": True}])
+def test_the_time_under_a_screen_does_not_count_afterwards(pause):
+    # The bridge counts its frames under a screen too, and the first decision after it brings them all.
+    view = LastSeen()
+    seen(view, [enemy(1, 1200, 0)])
+    assert names(seen(view, [], hero=(-1500, 0))) != [SEARCH_NAME]
+    obs = {"room": {"name": "A_Test", "depth": 1, "combat": True}, "hero": {"x": -1500, "y": 0}, "enemies": []}
+    view.apply({**obs, **pause}, 0.1)
+    assert SEARCH_NAME not in names(seen(view, [], hero=(-1500, 0), elapsed=60.0))
+    assert view._now < 1.0
+
+
+def test_a_death_out_of_the_picture_does_not_show_while_the_camera_moves():
+    view = LastSeen()
+    seen(view, [enemy(1, 900, 0)])
+    (kept,) = seen(view, [], hero=(2500, 0), camera=False)
+    assert kept["lastSeen"] and view.lost == {1}
+
+
+def test_only_the_bar_of_a_boss_out_of_the_picture_is_current():
+    view = LastSeen()
+    seen(view, [enemy(1, 1200, 0, boss=True, hpFrac=0.9, armorFrac=0.9, shields=5)])
+    (kept,) = seen(view, [enemy(1, 3000, 0, boss=True, hpFrac=0.6, armorFrac=0.1, shields=0)], hero=(-100, 0))
+    assert (kept["hpFrac"], kept["armorFrac"], kept["shields"], kept["x"]) == (0.6, 0.9, 5, 1200)
+
+
+def test_a_side_where_the_camera_was_held_is_not_left_out_for_good(monkeypatch):
+    monkeypatch.setattr("agent.env.last_seen._NO_MAP", -300.0)  # no unseen rim, which would come before all
+    view = LastSeen()
+    view._now = 100.0
+    for x in (-2000, 0, 2000):  # all but the middle of the right side was in the picture 15 s ago
+        for y in (-1200, 0, 1200):
+            if (x, y) != (2000, 0):
+                view._note_picture((x, y, *HALF), None)
+                view._pictures[-1][1] = 85.0
+    view._note_picture((0, 0, *HALF), (300, 0))  # the room ends to the right, by all he can tell
+    assert view._next_part({}, (0, 0), None)[0] > HALF[0]
+    view._pictures[0][1] = view._pictures[1][1] = 40.0  # a part long out of the picture still comes first
+    assert view._next_part({}, (0, 0), None)[0] < -HALF[0]
