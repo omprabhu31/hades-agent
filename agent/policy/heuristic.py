@@ -145,7 +145,11 @@ _CHARIOT_CLOSING_SPEED = 320.0
 _CHARIOT_RUSH_SPEED = 450.0
 _CHARIOT_TURN_GRACE = 0.18
 _CHARIOT_CONTACT = 160.0
-_CHARIOT_DASH_RANGE = 300.0
+# The ram runs at 850, turns up to 283 degrees a second and is over once within
+# 80 of him (RamDistance); then the Chariot stands for 2 s. Recorded hits land
+# from about 110 (handoff 219).
+_RAM_SPEED, _RAM_HITS_FROM = 850.0, 110.0
+_RAM_DASH_LEAD = 0.15  # the dash starts about 0.08 s after its decision, and decisions vary
 # Elysium ballista. The muzzle is 180 in front of the sprite (EnemyWeapons
 # ArcherTrapWeapon BarrelLength) and the bolt moves at 500. The two matched
 # live086 hits sat 52 and 56 off the logged line.
@@ -4605,9 +4609,40 @@ class HeuristicPolicy:
         # only if all fresh ones fail. A shorter walk can still round a corner.
         order.sort(key=lambda move: move in self._failed_moves)
         dash_reach = self.config.dash_distance * _LANDING_FRACTIONS[-1]
-        dash_ready = distance <= _CHARIOT_DASH_RANGE and self._protective_dash_ready and self._previous_button != DASH
+
+        def contact(row):
+            """Seconds until this ram can hit him if he stays, or inf while it faces elsewhere."""
+            pose = row[3].get("windup") or {}
+            facing_him = row[3].get("angle") is None or not row[0] or abs(math.remainder(
+                math.radians(row[3]["angle"]) - math.atan2(row[2], -row[1]), math.tau)) <= math.radians(75)
+            if not facing_him:
+                return math.inf
+            waits = max(0.0, _CHARIOT_WINDUP - (pose.get("ago") or 0.0)) if pose.get("name") == _CHARIOT_CUE else 0.0
+            return waits + max(0.0, row[0] - _RAM_HITS_FROM) / _RAM_SPEED
+
+        def through(move):
+            """How far beside the Chariot this dash passes, or None if it leads away or is not safe."""
+            (x, y), (cx, cy) = directions[move], (first[1], first[2])
+            length = math.hypot(x, y)
+            ahead, beside = (x * cx + y * cy) / length, abs(x * cy - y * cx) / length
+            end = endpoint(move, dash_reach)
+            if (ahead <= 0 or not terrain_clear(end)
+                    or any(_point_segment_distance(unit_position(row[3]), position, end)
+                           < min(row[0], _CHARIOT_CONTACT) - 1e-6 for row in threats if row is not first)):
+                return None
+            return beside
+
+        first = min(threats, key=contact)
+        # A dash away from it, or before it runs, is wasted: the ram turns and
+        # catches him while the dash recharges. Wait until one more decision
+        # would be too late, then go through it: he cannot be hurt for 0.24 s,
+        # and the ram ends (handoff 219).
         candidates = []
-        if dash_ready:
+        if (contact(first) <= _RAM_DASH_LEAD + self._decision_seconds and self._protective_dash_ready
+                and self._previous_button != DASH):
+            straight = {move: beside for move in order if move not in self._failed_moves
+                        and self._dash_clear(move - 1, landing) and (beside := through(move)) is not None}
+            candidates.extend((move, DASH) for move in sorted(straight, key=straight.get))
             candidates.extend((move, DASH) for move in order
                               if move not in self._failed_moves and rank(move)[0]
                               and self._dash_clear(move - 1, landing) and clear(move, dash_reach))

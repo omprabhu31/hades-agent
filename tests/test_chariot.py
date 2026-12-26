@@ -171,3 +171,83 @@ def test_zero_frame_delta_cannot_renew_ram_motion(monkeypatch):
     policy.act(duplicate)
     policy.act(scene(hero, chariot(-350, 0, 0)))
     assert not policy.reflex_movement
+
+
+def ram(hero, distance, age, angle=0.0, policy=None, **options):
+    """He at `hero`, a Chariot `distance` to the west facing east, `age` into its pose."""
+    enemy = chariot(hero[0] - distance, hero[1], angle, age)
+    return (policy or HeuristicPolicy(infer_stalls=False)).act(scene((*hero, 180), enemy, **options))
+
+
+@pytest.mark.parametrize("distance, age, dashes", [
+    (200, 0.1, False),  # not running yet: the dash would be spent before the ram starts
+    (400, 0.7, False),  # still 0.34 s away: it would turn after him
+    (300, 0.7, True),
+    (120, 0.32, True),  # next to him and about to start
+])
+def test_the_dash_waits_for_the_ram_and_goes_through_it(monkeypatch, distance, age, dashes):
+    monkeypatch.setattr(planner, "load", lambda _: None)
+    move, button, _ = ram((9500, 16700), distance, age)
+    assert button == (DASH if dashes else IDLE)
+    if dashes:
+        assert move == 5  # west, straight at it
+
+
+def test_no_dash_at_a_chariot_that_faces_away(monkeypatch):
+    monkeypatch.setattr(planner, "load", lambda _: None)
+    assert ram((9500, 16700), 200, 0.7, angle=180.0)[1] == IDLE
+
+
+def test_round_the_ram_when_the_way_through_is_blocked(monkeypatch):
+    monkeypatch.setattr(planner, "load", lambda _: None)
+    policy = HeuristicPolicy(infer_stalls=False)
+    monkeypatch.setattr(policy, "_dash_clear", lambda sector, rows: sector not in (3, 4, 5))
+    move, button, _ = ram((9500, 16700), 200, 0.7, policy=policy)
+    assert button == DASH and move in (3, 7)
+
+
+def test_not_through_one_ram_into_another(monkeypatch):
+    monkeypatch.setattr(planner, "load", lambda _: None)
+    hero = 9500, 16700
+    first, second = chariot(9300, 16700, 0.0, 0.7), chariot(9180, 16700, 0.0, 0.7, ident=3)
+    move, _, _ = HeuristicPolicy(infer_stalls=False).act(scene((*hero, 180), first, second))
+    assert move != 5
+
+
+def test_rams_in_the_open_miss_him(monkeypatch):
+    """A Chariot with the game's numbers against the policy: 850 a second,
+    283 degrees a second, over within 80. The dash away lost every one of these."""
+    monkeypatch.setattr(planner, "load", lambda _: None)
+    hits = 0
+    for start in range(24):
+        policy = HeuristicPolicy(infer_stalls=False)
+        bearing, distance = math.tau * start / 24, 180 + 10 * start
+        hx, hy = 0.0, 0.0
+        cx, cy = distance * math.cos(bearing), distance * math.sin(bearing)
+        angle, dash, step = math.atan2(cy, -cx) + 0.5, None, 1 / 60
+        for tick in range(150):
+            now = tick * step
+            if tick % 6 == 0:
+                enemy = chariot(cx, cy, math.degrees(angle) % 360, now)
+                move, button, _ = policy.act(scene((hx, hy, 0), enemy))
+                heading = combat_direction(move - 1) if move else (0.0, 0.0)
+                if button == DASH:
+                    dash = now + 0.05, heading
+            if dash and dash[0] <= now < dash[0] + 0.21:
+                (ux, uy), speed = dash[1], 300 / 0.21 / math.hypot(*dash[1])
+            else:
+                (ux, uy), speed = heading, 540
+            hx, hy = hx + ux * speed * step, hy + uy * speed * step
+            turn = math.remainder(math.atan2(cy - hy, hx - cx) - angle, math.tau)
+            angle += max(-math.radians(283) * step, min(math.radians(283) * step, turn))
+            if now < 0.5:
+                continue
+            cx, cy = cx + 850 * step * math.cos(angle), cy - 850 * step * math.sin(angle)
+            ahead = (hx - cx) * math.cos(angle) - (hy - cy) * math.sin(angle)
+            beside = abs((hx - cx) * math.sin(angle) + (hy - cy) * math.cos(angle))
+            if 20 <= ahead <= 125 and beside <= 90 and not (dash and dash[0] <= now <= dash[0] + 0.24):
+                hits += 1
+                break
+            if math.dist((hx, hy), (cx, cy)) <= 80:
+                break
+    assert hits <= 1
