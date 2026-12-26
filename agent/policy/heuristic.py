@@ -2648,7 +2648,7 @@ class HeuristicPolicy:
         self._cue_view = CueView()  # what the player saw of each attack (handoff 162)
         self._petrify_shots = petrify_shots.PetrifyShots()
         self._petrify_hold = -math.inf, 0  # game time the hold ends, decisions left
-        self._pit, self._pit_steps = pits.PitCrossing(), 0
+        self._pit, self._pit_visit, self._pit_steps, self._crossing = pits.PitCrossing(), None, 0, False
         self._dash_wait = 0
         self._dash_at: float | None = None  # game time of the decision that set _dash_wait
         self._previous_move = 0
@@ -3483,6 +3483,8 @@ class HeuristicPolicy:
             # pits, so a dash into one falls through to the checked walk
             # (Codex review of 6697086).
             return movement, button
+        if self._crossing and movement and (button == DASH or movement not in self._stall_headings):
+            return movement, button  # the crossing of a pit has checked its walk and its landing on the map
         if self._ranged_walk and movement and (button == DASH or movement not in self._stall_headings):
             # The ranged reflex can accept a small clearance trade-off which
             # the stricter check for substitute walks would reject.
@@ -3701,7 +3703,7 @@ class HeuristicPolicy:
               and self._adjacent_turn_move == self._previous_move):
             self._adjacent_turn_blocked.add(self._adjacent_turn_move)
         self._adjacent_turn_move = 0
-        self.reflex_movement = False
+        self.reflex_movement = self._crossing = False
         self.escape_reason = None
         self._strafed = False
         self._beam_fire_escape = self._brimstone_escape = self._ranged_walk = False
@@ -7072,27 +7074,31 @@ class HeuristicPolicy:
         _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
         if not aligned:
             return None
-        places = [planner.transform(unit_position(row[3]), mirror) for row in targets if not row[3].get("lastSeen")]
+        if target[3].get("name") == SEARCH_NAME:
+            return None  # a place to look at, not an enemy
+        # One he saw on his own bank and has out of view for a moment still counts there.
+        places = [planner.transform(unit_position(row[3]), mirror) for row in targets
+                  if row[3].get("name") != SEARCH_NAME]
         here, *others = self._pit.banks(grid, planner.transform(position, mirror), *places)
+        if self._pit_visit != _room_visit(obs) or here is None or here in others:
+            self._pit_visit, self._pit_steps = _room_visit(obs), 0
         if here is None or here in others:
-            self._pit_steps = 0
             return None
-        self._pit_steps = (self._pit_steps + 1) % (2 * _PIT_STEPS)
         if self._pit_steps >= _PIT_STEPS:
-            return None  # something the map does not show is in the way: leave it to the others for a while
-        zones = [zone for zone in planner.transform_zones(planner.combat_zones(obs)[1], mirror) if len(zone) == 3]
-        step = self._pit.step(grid, mirror, position, unit_position(target[3]), zones,
+            # Something the map does not show is in the way: leave it to the others for a while.
+            self._pit_steps = (self._pit_steps + 1) % (2 * _PIT_STEPS)
+            return None
+        step = self._pit.step(grid, mirror, position, unit_position(target[3]),
+                              planner.transform_zones(planner.combat_zones(obs)[1], mirror),
                               loose=self._pit_steps >= _PIT_STRICT)
         if step is None:
             return None
-        self.reflex_movement = True  # it knows its way: no sidestep
+        self.reflex_movement = self._crossing = True  # it knows its way: no sidestep
         move, dash = step
-        if not dash:
-            return move, IDLE
-        if not self._protective_dash_ready or self._previous_button == DASH:
+        if dash and (not self._protective_dash_ready or self._previous_button == DASH):
             return 0, IDLE
-        self._pit_steps = 0
-        return move, DASH
+        self._pit_steps += 1
+        return move, DASH if dash else IDLE
 
     def _in_styx(self) -> bool:
         return bool(self._frame_room) and (self._frame_room[0] or "").startswith("D_")

@@ -1,9 +1,8 @@
 """Crossing the pit of a room cut in two while enemies stand on the far bank (handoff 261)."""
-import math
-
 import pytest
 
 from agent.env.actions import CAST, DASH, IDLE
+from agent.env.last_seen import SEARCH_NAME
 from agent.env.navigation import combat_direction
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
@@ -104,7 +103,7 @@ def test_he_waits_for_the_dash_and_gives_the_way_up_for_a_while_if_it_leads_nowh
     policy._dash_wait, policy._dash_at = 5, policy._game_now
     assert ask((500.0, 170.0)) == (0, IDLE)
     policy._dash_wait, policy._dash_at = 0, None
-    assert ask((500.0, 170.0))[1] == DASH and policy._pit_steps == 0
+    assert ask((500.0, 170.0))[1] == DASH
     asked = [ask((500.0, 500.0)) is not None for _ in range(240)]  # held on the spot
     assert 100 <= sum(asked) <= 140 and not all(asked[:80]) and any(asked[80:])
 
@@ -124,3 +123,50 @@ def test_no_sidestep_on_the_way():
     policy.reflex_movement = False
     assert policy._cross_pit({"room": {"name": "D_Mini08"}}, (100.0, 500.0), row, [row])[1] == IDLE
     assert policy.reflex_movement
+
+
+def crossing_policy(**place):
+    policy = HeuristicPolicy()
+    policy._combat_approach.terrain_view = lambda obs: (("room", 1), ROOM, (True, None))
+    row = 700.0, 0, 0, {"id": 1, "name": "HeavyRangedForked", "x": 500.0, "y": -350.0} | place
+    return policy, row
+
+
+def test_a_stall_before_does_not_eat_the_dash():
+    """Antigravity's review: the recovery from a stall turned the dash into a walk."""
+    policy, row = crossing_policy()
+    obs = {"room": {"name": "D_Mini08"}, "enemies": [], "hero": {}}
+    policy.act({"room": {"name": "D_Mini08", "combat": True}, "hero": {"x": 500.0, "y": 170.0}, "enemies": []})
+    policy._stall_origin, policy._stall_headings = (480.0, 170.0), {1: 20}
+    move, button = policy._cross_pit(obs, (500.0, 170.0), row, [row])
+    assert button == DASH
+    assert policy._recover_movement(obs, (500.0, 170.0), move, button, 0, None) == (move, DASH)
+    policy._crossing = False
+    assert policy._recover_movement(obs, (500.0, 170.0), move, button, 0, None)[1] == IDLE
+
+
+def test_a_new_room_starts_anew():
+    policy, row = crossing_policy()
+    for _ in range(100):
+        policy._cross_pit({"room": {"name": "D_Mini08", "depth": 42}}, (500.0, 500.0), row, [row])
+    assert policy._cross_pit({"room": {"name": "D_Mini10", "depth": 48}}, (500.0, 500.0), row, [row])
+
+
+def test_one_out_of_view_on_his_bank_keeps_him_there_and_a_place_to_search_draws_nobody_over():
+    policy, row = crossing_policy()
+    obs = {"room": {"name": "D_Mini08"}}
+    near = 400.0, 0, 0, {"id": 2, "name": "RatThug", "x": 800.0, "y": 400.0, "lastSeen": 0.5}
+    assert policy._cross_pit(obs, (500.0, 400.0), row, [row, near]) is None
+    assert policy._cross_pit(obs, (500.0, 400.0), row, [row]) is not None
+    policy, row = crossing_policy(name=SEARCH_NAME)
+    assert policy._cross_pit(obs, (500.0, 400.0), row, [row]) is None
+
+
+def test_he_neither_walks_through_a_hazard_nor_lands_on_a_mine():
+    crossing = PitCrossing()
+    free = crossing.step(ROOM, None, (500.0, 500.0), (500.0, -350.0))
+    dx, dy = combat_direction(free[0] - 1)
+    hot = (500.0 + 90 * dx, 500.0 + 90 * dy, 50.0)
+    assert free[1] is False and crossing.step(ROOM, None, (500.0, 500.0), (500.0, -350.0), [hot])[0] != free[0]
+    mine = (500.0, -140.0, 300.0, 0.58)  # an ellipse, as the planner gives them
+    assert crossing.step(ROOM, None, (500.0, 170.0), (500.0, -350.0), [mine]) != (3, True)

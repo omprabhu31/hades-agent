@@ -12,10 +12,10 @@ from agent.env.navigation import combat_direction
 from agent.macro import planner, styx
 
 SECTORS = 8
-# A dash carries him 278 to 353 units (10% and 90% of 251 in live116), after
-# up to 27 more on the way he already walks. The second row is for a bank that
-# has no place for all of these: half of all dashes end between 292 and 320.
-LANDINGS = (280.0, 310.0, 340.0, 370.0), (300.0, 330.0)
+# From the decision to the end of a dash 251 of them in live116 went 278 to 320
+# units (10% and 90%), 353 at the 98th percentile. The second row is for a bank
+# that has no place for all of these: half of them end between 292 and 310.
+LANDINGS = (280.0, 300.0, 320.0, 350.0), (290.0, 300.0, 310.0)
 STEP = 54.0  # units he walks from one decision to the next
 MAX_STEPS = 400  # places looked at in one decision
 
@@ -55,15 +55,15 @@ class PitCrossing:
         for sector in range(SECTORS):
             dx, dy = combat_direction(sector)
             ends = [(point[0] + dx * far, point[1] + dy * far) for far in LANDINGS[loose]]
-            if all(planner.cell_at(*end) in floor for end in ends) and all(
-                    math.dist(end, zone[:2]) > zone[2] + planner.HERO_RADIUS for zone in zones for end in ends):
+            if (all(planner.cell_at(*end) in floor for end in ends)
+                    and planner.RoomGrid.zones_clear(ends[0], ends[-1], zones, tight=True)):
                 return sector
         return None
 
     def step(self, grid, mirror, position, goal, zones=(), *, loose=False):
         """(movement, whether to dash) towards the goal's bank; None if he is on it or there is no way.
 
-        `zones` are circles (x, y, radius) in map orientation he must not land in.
+        `zones` are hazards in map orientation (`planner.combat_zones`): he neither lands in one nor walks into it.
         """
         start, goal = planner.transform(position, mirror), planner.transform(goal, mirror)
         here, there = self.banks(grid, start, goal)
@@ -105,7 +105,7 @@ class PitCrossing:
             for sector in range(SECTORS):
                 dx, dy = combat_direction(sector)
                 end = point[0] + dx * STEP, point[1] + dy * STEP
-                if grid.terrain_step_clear(point, end):
+                if grid.terrain_step_clear(point, end) and grid.zones_clear(point, end, zones, escape=True, tight=True):
                     count += 1
                     heapq.heappush(frontier, ((steps + 1) * STEP + left(end), count, steps + 1, end,
                                               sector if first is None else first))
