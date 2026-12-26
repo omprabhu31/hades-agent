@@ -5,6 +5,7 @@ import math
 from collections import Counter, deque
 from dataclasses import dataclass, field, replace
 from functools import partial
+from time import perf_counter
 
 import numpy as np
 
@@ -26,6 +27,7 @@ from agent.env.observations import (
 from agent.policy import alecto_saws
 from agent.policy import bomb_bursts
 from agent.policy import brimstones
+from agent.policy import lava_ways
 from agent.policy import petrify_shots
 from agent.policy import snakestones
 from agent.policy import pits
@@ -2572,6 +2574,12 @@ class HeuristicPolicy:
         self._island_idle_decisions = 0
         self._island_idle_target, self._island_idle_from = None, 0
         self._island_stuck_decisions = 0  # like idle, but a new route alone does not clear it
+        self._lava_bank_stalled = False
+        self._lava_bank_taps = deque(maxlen=3)
+        self._lava_bank_target = None
+        self._lava_bank_plan = lava_ways.BankPlan()
+        self._lava_bank_tap = 0
+        self._lava_bank_saved_guard = None
         self._island_route_gain = 0.0
         self._island_hp = {}
         self._island_toughness = {}
@@ -3068,6 +3076,7 @@ class HeuristicPolicy:
             approach.interrupt()
 
     def _observe_island_progress(self, obs, position):
+        tap, self._lava_bank_tap = self._lava_bank_tap, 0
         visit = _room_visit(obs)
         if self._island_progress_visit != visit or not (obs.get("room") or {}).get("combat"):
             self._island_progress_visit = None
@@ -3077,10 +3086,31 @@ class HeuristicPolicy:
             self._island_route_gain = 0.0
             self._island_hp.clear()
             self._island_toughness.clear()
+            self._lava_bank_stalled = False
+            self._lava_bank_taps.clear()
+            self._lava_bank_target = None
+            self._lava_bank_plan = lava_ways.BankPlan()
             self.bank_pulse_guard = self._full_bank_guard
             return
         if position is None or obs.get("screens"):
+            self._lava_bank_taps.clear()
+            self._lava_bank_plan.stop_taps()
             return
+        if (tap and tap == self._previous_move and self._previous_button == IDLE
+                and self.short_bank_pulse and self._island_repositioning
+                and self._previous_position is not None):
+            dx, dy = combat_direction(tap - 1)
+            travel = math.dist(position, self._previous_position)
+            along = dx * (position[0] - self._previous_position[0]) + dy * (position[1] - self._previous_position[1])
+            if (navigation.BANK_PULSE_STEP - navigation.BANK_PLAN_SLACK <= travel <= navigation.NARROW_BANK_TAP
+                    and along >= travel * math.cos(SECTOR_ANGLE / 2)):
+                if self._lava_bank_taps and tap != self._lava_bank_taps[-1]:
+                    self._lava_bank_taps.clear()
+                self._lava_bank_taps.append(tap)
+            else:
+                self._lava_bank_taps.clear()
+        else:
+            self._lava_bank_taps.clear()
         enemies = obs.get("enemies") or ()
         if self._spawner_pursuit is not None:
             # Damage to summons does not make the crossing any closer.
@@ -3113,6 +3143,8 @@ class HeuristicPolicy:
             self.bank_pulse_guard = self._full_bank_guard
         if hurt or progressed:
             self._island_stuck_decisions = 0
+            self._lava_bank_stalled = False
+            self._lava_bank_taps.clear()
         elif not self._combat_approach.escalation_holding:
             self._island_stuck_decisions += 1
 
@@ -3628,11 +3660,20 @@ class HeuristicPolicy:
 
     def act(self, raw_obs: dict) -> np.ndarray:
         """Choose [movement, button, aim] from the env's visible raw_obs."""
+        # A narrow fallback pulse is local to that decision. An ordinary
+        # route found now uses its own guard again.
+        if self._lava_bank_saved_guard is not None:
+            self.bank_pulse_guard, self._lava_bank_saved_guard = self._lava_bank_saved_guard, None
         hero = raw_obs.get("hero", {})
         hud = visible_hud(raw_obs)
         hp = hud.get("hp")
-        if hp is not None and self._previous_hp is not None and hp < self._previous_hp:
+        lost_hp = hp is not None and self._previous_hp is not None and hp < self._previous_hp
+        if lost_hp:
             self._damage_steps = self.config.recent_damage_steps
+        if lost_hp or self._previous_button == DASH:
+            self._lava_bank_tap = 0
+            self._lava_bank_taps.clear()
+            self._lava_bank_plan.stop_taps()
         if self._previous_button != IDLE:
             self._held_until = self._game_now + _HELD_SECONDS
         self._previous_hp = hp
@@ -3704,6 +3745,9 @@ class HeuristicPolicy:
                 self._fans.observe(_room_visit(raw_obs), self._game_now, position, raw_obs.get("enemies"),
                                    self._cue_view.lost_sight, self._fell)
         if hero.get("petrified"):
+            self._lava_bank_tap = 0
+            self._lava_bank_taps.clear()
+            self._lava_bank_plan.stop_taps()
             return self._break_petrify(raw_obs, hero, position)
         self._observe_spawner_pursuit(raw_obs, position)
         self._observe_island_progress(raw_obs, position)
@@ -4537,6 +4581,9 @@ class HeuristicPolicy:
 
     def note_applied_movement(self, movement: int) -> None:
         """A wrapper (UnstickPolicy) or the env replaced this decision's movement."""
+        if self._lava_bank_tap and self._lava_bank_tap != movement:
+            self._lava_bank_tap = 0
+            self._lava_bank_taps.clear()
         if self._following_approach and self.approach_pulse and self._previous_move != movement:
             self._combat_approach.note_applied_movement(movement)
         self._previous_move = int(movement)
@@ -4549,6 +4596,11 @@ class HeuristicPolicy:
         """The env sent a different button (the navigator's gap dash): track
         the dash charge and the held key as if this policy had pressed it
         (review: otherwise its next dodge was a held key and spent nothing)."""
+        if button == DASH:
+            self._lava_bank_plan.stop_taps()
+        if button != IDLE:
+            self._lava_bank_tap = 0
+            self._lava_bank_taps.clear()
         if self._following_approach and self.approach_pulse and self._previous_button != button:
             self._combat_approach.note_applied_movement(0)
         if self._previous_button == ATTACK and button != ATTACK:
@@ -7157,6 +7209,79 @@ class HeuristicPolicy:
             return 0, IDLE
         self._pit_steps += 1
         return move, DASH if dash else IDLE
+
+    def _cross_lava_bank(self, obs, position, target, targets):
+        """Use a map crossing only after the ordinary approach has failed."""
+        if (target[3].get("name") == SEARCH_NAME
+                or self.config.dash_distance != planner.LAVA_DASH_DISTANCE):
+            return None
+        deadline = perf_counter() + 0.005
+        view = self._lava_view
+        start = planner.transform(position, view.mirror)
+        # Refunding the ordinary search resets its idle count. The map
+        # fallback remains eligible until there is observed progress. A
+        # short-lived ordinary route can vanish on the next dodge before
+        # an entire walking pulse has advanced the pursuit.
+        self._lava_bank_stalled |= self._island_stuck_decisions >= navigation.ISLAND_STALL_DECISIONS
+        if not self._lava_bank_stalled:
+            return None
+        ways = lava_ways.for_grid(view.grid)
+        if ways is None:
+            return None
+        target_key = target[3].get("id"), target[3].get("name")
+        if target_key != self._lava_bank_target:
+            self._lava_bank_taps.clear()
+            self._lava_bank_target = target_key
+            self._lava_bank_plan = lava_ways.BankPlan()
+        here = ways.bank(start)
+        if here is None or any(
+                row[0] <= self.config.attack_range and row[3].get("name") != SEARCH_NAME
+                and ways.bank(planner.transform(unit_position(row[3]), view.mirror)) == here
+                for row in targets):
+            return None
+        routes, _ = planner.combat_zones(obs)
+        zones = planner.transform_zones((*routes, *view.magma), view.mirror)
+
+        def first_clear(move, dash):
+            if dash:
+                far = view.landing_span(position, move, planner.LAVA_DASH_DISTANCE)[1]
+                return (not self._enters_shot(position, move, DASH)
+                        and all(lane.clearance(position, far) >= 1 for lane in self._wave_lanes))
+            return not self._enters_shot(position, move) and self._wave_walk_clear(position, move)
+
+        guard = self.bank_pulse_guard
+        narrow_move = self._lava_bank_taps[-1] if len(self._lava_bank_taps) == self._lava_bank_taps.maxlen else 0
+        melee = []
+        for row in targets:
+            enemy = row[3]
+            reach = _MELEE_CUE_REACH.get((enemy.get("windup") or {}).get("name"))
+            if reach is None and enemy_threat_class(enemy) in {"thug", "lout", "numbskull"}:
+                reach = self.config.attack_range
+            if reach is not None:
+                melee.append((unit_position(enemy), reach))
+
+        def crowded(near, far):
+            return sum(_point_segment_distance(enemy, near, far) <= reach for enemy, reach in melee) >= 2
+
+        step = ways.step(view, position, unit_position(target[3]), zones, guard,
+                         blocked=self._stall_headings, first_clear=first_clear, plan=self._lava_bank_plan,
+                         crowded=crowded if len(melee) >= 2 else None, narrow_move=narrow_move, deadline=deadline)
+        if step is None:
+            return None
+        move, dash, short = step
+        self.reflex_movement = self._island_repositioning = True
+        if dash:
+            if not self._protective_dash_ready or self._previous_button == DASH:
+                return 0, IDLE
+            return move, DASH
+        self.approach_pulse = True
+        self._combat_approach.short_bank_pulse = short
+        if short:
+            self._lava_bank_tap = move
+            if move == narrow_move and guard > navigation.NARROW_BANK_GUARD:
+                self._lava_bank_saved_guard = guard
+                self.bank_pulse_guard = navigation.NARROW_BANK_GUARD
+        return move, IDLE
 
     def _in_styx(self) -> bool:
         return bool(self._frame_room) and (self._frame_room[0] or "").startswith("D_")
@@ -12330,6 +12455,10 @@ class HeuristicPolicy:
                 self._lava_unreachable.setdefault(key, (position, self._lava_failed_target))
                 toward = away
                 if not can_cast and adjacent is None:
+                    crossing = self._cross_lava_bank(obs, position, target, threats)
+                    if crossing is not None:
+                        self._lava_failed_target = None
+                        return *crossing, aim
                     reposition = self._island_reposition(obs, position, [spawner] if spawner else targets, cast_ammo)
                     if reposition:
                         self._lava_failed_target = None
