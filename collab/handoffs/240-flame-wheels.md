@@ -83,7 +83,7 @@ The lead's measurements across live107–live113 give median running speeds of 5
 | Elite | 0.15 | 2 | 176/192 / 84/192 / 85/192 | 0.66 / 0.78 / 0.79 | 3.112 / 1.990 / 1.913 |
 | Elite | 0.15 | 3 | 268/288 / 169/288 / 165/288 | 1.04 / 0.92 / 0.93 | 3.558 / 2.506 / 2.414 |
 
-At triggers 60 and 90, all simulated wheels were cleared. At trigger 35, the revised policy left one elite wheel alive at the cap in a three-wheel fight at 0.105 s cadence. The review fixes reduced hits in every two- and three-wheel group pooled across kind and cadence. The revised single-wheel groups took one extra hit at 35 and 60 and two more at 90. The baseline main rates exceed the live rate of 19 wheel disappearances associated with a hit out of 54. The multi-wheel rates make the live check material.
+At triggers 60 and 90, all simulated wheels were cleared. At trigger 35, the revised policy left one elite wheel alive at the cap in a three-wheel fight at 0.15 s cadence. The review fixes reduced hits in every two- and three-wheel group pooled across kind and cadence. The revised single-wheel groups took one extra hit at 35 and 60 and two more at 90. The baseline main rates exceed the live rate of 19 wheel disappearances associated with a hit out of 54. The multi-wheel rates make the live check material.
 
 ### Re-check and end (lead)
 
