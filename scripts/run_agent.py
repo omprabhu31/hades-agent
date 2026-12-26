@@ -479,7 +479,8 @@ class InterruptionPause:
         self.log("interrupted", reason=str(reason), **context)
         next_game_check = started
         stalled = isinstance(reason, ObservationStalled)
-        disturbed = not stalled  # someone else has used, or covered, the game
+        disturbed = not stalled  # someone else has used the Mac, or covered the game
+        released = None  # when this pause let go of the agent's own keys
 
         def remaining():
             nonlocal next_game_check
@@ -507,6 +508,9 @@ class InterruptionPause:
             """How long the Mac must be left alone before the game goes on."""
             nonlocal disturbed
             if not disturbed:
+                # The agent sends nothing while it waits, so any input newer
+                # than its own releases is a person's.
+                disturbed = hid_idle_seconds() < time.monotonic() - released - 0.3
                 try:
                     self.controller.ensure_safe()
                 except InputOverride:
@@ -522,6 +526,7 @@ class InterruptionPause:
 
         try:
             self.controller.release_all()
+            released = time.monotonic()
             timeout = min(5.0, remaining())
             # Even if the acknowledgement is lost, the game may have slowed.
             self.cleanup["pause_speed_pending"] = True

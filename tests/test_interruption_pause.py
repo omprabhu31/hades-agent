@@ -199,10 +199,20 @@ def test_a_stall_with_someone_at_the_mac_waits_the_full_time(rig, restore_bridge
     assert pause.wait(run_agent.ObservationStalled(7, 2.0)) >= 20.0
 
 
-def test_a_stall_waits_while_the_keyboard_is_in_use(rig, restore_bridge, monkeypatch):
-    monkeypatch.setattr(run_agent, "hid_idle_seconds", lambda: max(0.0, rig.clock.now - 4.0))
-    paused = stall_rig(rig).wait(run_agent.ObservationStalled(7, 2.0))
-    assert 5.0 <= paused < 7.0
+@pytest.mark.parametrize("last_key", [0.6, 4.0], ids=["one tap", "typing"])
+def test_a_key_pressed_during_a_stall_counts_as_someone_at_the_mac(rig, restore_bridge, monkeypatch, last_key):
+    def idle():
+        return rig.clock.now if rig.clock.now < 0.5 else max(0.0, rig.clock.now - last_key)
+
+    monkeypatch.setattr(run_agent, "hid_idle_seconds", idle)
+    assert stall_rig(rig).wait(run_agent.ObservationStalled(7, 2.0)) >= 20.0
+
+
+def test_a_key_pressed_while_the_focus_settles_after_a_stall(rig, restore_bridge, monkeypatch):
+    monkeypatch.setattr(run_agent, "FOCUS_SETTLE_S", 0.5)
+    monkeypatch.setattr(run_agent, "hid_idle_seconds",
+                        lambda: rig.clock.now if rig.clock.now < 1.2 else rig.clock.now - 1.2)
+    assert stall_rig(rig).wait(run_agent.ObservationStalled(7, 2.0)) >= 20.0
 
 
 def test_other_interruptions_still_wait_the_full_time(rig, restore_bridge):
