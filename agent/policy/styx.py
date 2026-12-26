@@ -60,6 +60,7 @@ _RING = 875.0  # speed of the growing rings
 _STONE_RING, _PHASE_RING = 1600.0, 3000.0  # how far they grow, across
 _PHASE_WAIT = 3.0  # from his bar's refill to the ring at the latest
 _SKULL_CIRCLE = 1250.0 / math.radians(70)  # the tightest turn of a skull, as a radius
+_HELD, _HELD_WAIT = 0.15, 1.0  # a dart this late has no date; keep it known, but not due
 _AMMO_FUSE = 5.1  # AttackAndDie waits 0.1 before the five it counts down
 
 
@@ -211,10 +212,16 @@ class StyxFights:
                 drawn = self._combo_from(now - fired, known.axis + math.pi, _place(unit), position)
                 self._combo_at = now
             if drawn is not None:
+                held = drawn.kind == "dart" and now > drawn.launch + _HELD
                 if (known is not None and known.kind == drawn.kind and not known.fired
                         and abs(known.began - drawn.began) < 0.2):
                     # One wind-up, also where his health passes a mark in the middle of it.
                     drawn.launch, drawn.all_round = known.launch, known.all_round
+                if held:
+                    # A Satyr can stand in this pose for seconds (3.3 s in live114),
+                    # still turning after him. Nothing shows when it lets go but
+                    # the launch, and from there the darts still have to fly.
+                    drawn.launch = now + _HELD_WAIT
                 if drawn.kind == "combo" and known is not None and known.kind == "cast":
                     # One was thrown to each side of him, and both turn after the hero.
                     self._skulls = [replace(known, launch=drawn.began, fired=True, axis=known.axis + turned)

@@ -459,12 +459,12 @@ def test_the_way_to_a_pool_leads_round_an_enemy():
 
 # Points of the review of 9b39bf0c -----------------------------------------
 
-def darts_that_hit(distance, order, phase):
+def darts_that_hit(distance, order, phase, launch=0.6):
     """An elite satyr's three darts against the policy, in steps of 0.01 s."""
     policy, (x, y) = HeuristicPolicy(infer_stalls=False), (0.0, 0.0)
-    launch, hits, darts, move, dash, way = 0.6, 0, [], 0, -9.0, 0
+    hits, darts, move, dash, way = 0, [], 0, -9.0, 0
     aim = math.pi
-    for tick in range(140):
+    for tick in range(round(launch * 100) + 80):
         now = tick / 100
         if tick % 10 == phase:
             row = (unit("SatyrRangedElite", (distance, 0.0), pose="SatyrRangedAttack_Start", ago=now) if now < launch
@@ -495,6 +495,13 @@ def test_the_elite_satyrs_three_darts_leave_one_after_the_other():
     hits = [darts_that_hit(distance, order, phase) for distance in (300.0, 450.0, 700.0) for order in orders
             for phase in range(10)]
     assert sum(hits) <= 8  # of 120 volleys; 23 before, when they were taken for one dart
+
+
+@pytest.mark.parametrize("launch", [1.5, 2.3, 3.3])
+def test_a_satyr_that_holds_its_pose_is_dodged_from_its_launch(launch):
+    hits = [darts_that_hit(distance, order, phase, launch) for distance in (300.0, 450.0, 700.0)
+            for order in ((0, 1, -1), (-1, 0, 1)) for phase in range(10)]
+    assert sum(hits) <= 18  # of 60 volleys, seen late from 200 units away; 60 before
 
 
 def test_a_stone_whose_number_another_unit_has_is_gone():
