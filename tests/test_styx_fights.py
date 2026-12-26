@@ -459,12 +459,12 @@ def test_the_way_to_a_pool_leads_round_an_enemy():
 
 # Points of the review of 9b39bf0c -----------------------------------------
 
-def darts_that_hit(distance, order, phase):
+def darts_that_hit(distance, order, phase, launch=0.6):
     """An elite satyr's three darts against the policy, in steps of 0.01 s."""
     policy, (x, y) = HeuristicPolicy(infer_stalls=False), (0.0, 0.0)
-    launch, hits, darts, move, dash, way = 0.6, 0, [], 0, -9.0, 0
+    hits, darts, move, dash, way = 0, [], 0, -9.0, 0
     aim = math.pi
-    for tick in range(140):
+    for tick in range(round(launch * 100) + 80):
         now = tick / 100
         if tick % 10 == phase:
             row = (unit("SatyrRangedElite", (distance, 0.0), pose="SatyrRangedAttack_Start", ago=now) if now < launch
@@ -495,6 +495,38 @@ def test_the_elite_satyrs_three_darts_leave_one_after_the_other():
     hits = [darts_that_hit(distance, order, phase) for distance in (300.0, 450.0, 700.0) for order in orders
             for phase in range(10)]
     assert sum(hits) <= 8  # of 120 volleys; 23 before, when they were taken for one dart
+
+
+@pytest.mark.parametrize("launch", [1.5, 2.3, 3.3])
+def test_a_satyr_that_holds_its_pose_is_dodged_from_its_launch(launch):
+    hits = [darts_that_hit(distance, order, phase, launch) for distance in (300.0, 450.0, 700.0)
+            for order in ((0, 1, -1), (-1, 0, 1)) for phase in range(10)]
+    assert sum(hits) <= 18  # of 60 volleys, seen late from 200 units away; 60 before
+
+
+@pytest.mark.parametrize("name", ["SatyrRanged", "SatyrRangedElite", "SatyrRangedMiniboss"])
+@pytest.mark.parametrize("step", [0.1, 0.5, 0.7])
+@pytest.mark.parametrize("stays", [True, False])
+def test_a_held_pose_that_ends_without_a_launch_is_forgotten(name, step, stays):
+    """Also after a slow decision, and where he goes out of sight near the edge (Antigravity, review of 253)."""
+    watch, box = StyxFights(_RangedZone), (-900.0, 900.0, -500.0, 500.0)
+    for tick in range(21):
+        watch.look(tick / 10, 0.1, (0.0, 0.0), [unit(name, (800.0, 0.0), pose="SatyrRangedAttack_Start", ago=tick / 10)],
+                   lambda _: False, lambda _: True, box)
+    assert watch.attacks
+    after = [watch.look(2.0 + step * k, step, (0.0, 0.0), [unit(name, (800.0, 0.0))] if stays else [],
+                        lambda _: False, lambda _: True, box) for k in range(1, 20)]
+    assert not watch.attacks and not any(zones or due for zones, due in after)
+
+
+def test_a_frame_between_the_held_pose_and_the_launch_loses_nothing():
+    """As in live114, 1996.47 (Grok, review of 253)."""
+    watch = StyxFights(_RangedZone)
+    rows = [{"pose": "SatyrRangedAttack_Start", "ago": tick / 10} for tick in range(21)] + [{}, {"firedAgo": 0.05}]
+    for tick, row in enumerate(rows):
+        zones, due = watch.look(tick / 10, 0.1, (0.0, 0.0), [unit("SatyrRangedElite", (400.0, 0.0), **row)],
+                                lambda _: False, lambda _: True)
+    assert due and zones
 
 
 def test_a_stone_whose_number_another_unit_has_is_gone():
