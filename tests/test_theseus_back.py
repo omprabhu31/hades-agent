@@ -3,7 +3,7 @@ import math
 
 import pytest
 
-from agent.env.actions import ATTACK, CAST, IDLE, SPECIAL
+from agent.env.actions import ATTACK, CAST, DASH, IDLE, SPECIAL
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
 
@@ -63,23 +63,98 @@ def test_beside_asterius_he_does_not_swing_at_the_shield():
     assert any(button in (ATTACK, SPECIAL) for button, _ in out)
 
 
-def test_he_backs_off_from_an_aimed_spear():
-    policy, x = HeuristicPolicy(infer_stalls=False), 0.0
-    for tick in range(9):
-        boss = theseus(windup={"name": "TheseusSpearThrow_Charge", "ago": tick * 0.11})
-        move, button, _ = act(policy, boss, at=(x, 0.0))
+def aimed(start, until=1.3):
+    """Theseus aims and turns with the hero: the hero's distances and places."""
+    policy, (x, y), out = HeuristicPolicy(infer_stalls=False), start, []
+    for tick in range(int(until / 0.11) + 1):
+        facing = math.degrees(math.atan2(-y, x)) % 360
+        boss = theseus(0.0, angle=facing, windup={"name": "TheseusSpearThrow_Charge", "ago": round(tick * 0.11, 2)})
+        move, button, _ = act(policy, boss, at=(x, y))
         assert button == IDLE
         if move:
-            x += 55 * combat_direction(move - 1)[0]
-    assert 150 - x > 400
+            ux, uy = combat_direction(move - 1)
+            x, y = x + 59 * ux, y + 59 * uy
+        out.append((math.hypot(x, y), (x, y)))
+    return out
+
+
+@pytest.mark.parametrize("start", [(150.0, 0.0), (0.0, 300.0), (-440.0, 0.0), (300.0, -300.0), (470.0, 0.0)])
+def test_he_makes_room_for_an_aimed_spear_and_keeps_it(start):
+    path = [math.hypot(*start)] + [far for far, _ in aimed(start)]
+    assert path[-1] > 380
+    assert all(b > min(a, 440) - 45 for a, b in zip(path, path[1:]))  # never back in, not in the last moments either
+    places = [start] + [at for _, at in aimed(start)]
+    assert all(math.dist(a, b) > 50 for a, b in zip(places, places[1:]))
+    assert all(math.dist(a, c) > 60 for a, c in zip(places, places[2:]))  # no pacing
+
+
+def test_with_the_nearer_side_blocked_he_goes_round_the_other_way():
+    policy, (x, y), offs = HeuristicPolicy(infer_stalls=False), (0.0, 0.0), []
+    boss = theseus(angle=150.0)
+    for _ in range(14):
+        policy._failed_moves = {6, 7, 8} if y < 60 else set()  # a wall the hero keeps bumping into
+        nearer = act(policy, boss, at=(x, y))
+        if nearer[1] == IDLE and nearer[0]:
+            ux, uy = combat_direction(nearer[0] - 1)
+            x, y = x + 55 * ux, y + 55 * uy
+        offs.append(off((x, y), boss))
+    assert max(offs) > 90
+
+
+def test_he_does_not_try_a_failed_heading_again_and_ends_up_in_reach():
+    policy, row = HeuristicPolicy(infer_stalls=False), [(150.0, 1, 0, theseus())]
+    act(policy, theseus())
+    first = policy._round_the_shield({}, (0.0, 0.0), 0, row, [])[0]
+    policy._failed_moves = {first}
+    assert policy._round_the_shield({}, (0.0, 0.0), 0, row, [])[0] != first
+    _, end = fight(8, theseus(300.0))
+    assert math.dist(end, (300.0, 0.0)) < 200
+
+
+def test_the_vertical_side_counts():
+    # Theseus faces left; the hero stands left of him and above: over the top is nearer.
+    _, end = fight(3, theseus(), at=(40.0, -80.0))
+    assert end[1] < -80 or end[0] > 100
+
+
+def test_he_gives_up_going_round_one_who_keeps_turning():
+    policy, (x, y), swings = HeuristicPolicy(infer_stalls=False), (0.0, 0.0), 0
+    for _ in range(45):
+        facing = math.degrees(math.atan2(-y, x - 150.0)) % 360
+        move, button, _ = act(policy, theseus(angle=facing), at=(x, y))
+        swings += button != IDLE
+        if move and button == IDLE:
+            ux, uy = combat_direction(move - 1)
+            x, y = x + 55 * ux, y + 55 * uy
+    assert swings
+
+
+def test_after_a_hit_from_close_by_he_still_dashes():
+    policy, buttons = HeuristicPolicy(infer_stalls=False), []
+    for hp in (100, 100, 80, 80):
+        buttons.append(int(policy.act({
+            "room": {"name": "C_Boss01", "depth": 36, "combat": True}, "hud": {}, "enemies": [theseus(80.0)],
+            "hero": {"x": 0.0, "y": 0.0, "angle": 0, "hp": hp}, "elapsed_frames": 2,
+            "view": {"x": 0, "y": 0, "halfWidth": 1066, "halfHeight": 600}})[1]))
+    assert DASH in buttons[2:]
+
+
+def test_a_special_on_its_way_and_a_far_theseus_are_left_alone():
+    policy, row = HeuristicPolicy(infer_stalls=False), [(150.0, 1, 0, theseus())]
+    act(policy, theseus())
+    assert policy._round_the_shield({}, (0.0, 0.0), 0, row, []) is not None
+    policy._weaving = True
+    assert policy._round_the_shield({}, (0.0, 0.0), 0, row, []) is None
+    policy._weaving = False
+    assert policy._round_the_shield({}, (0.0, 0.0), 0, [(500.0, 1, 0, theseus(500.0))], []) is None
 
 
 def test_only_in_his_room_and_only_in_view():
     policy = HeuristicPolicy(infer_stalls=False)
     row = [(150.0, 1, 0, theseus())]
     act(policy, theseus())
-    assert policy._round_the_shield({}, (0.0, 0.0), 0, row, [], []) is not None
+    assert policy._round_the_shield({}, (0.0, 0.0), 0, row, []) is not None
     act(policy, theseus(), view=-2000.0)
-    assert policy._round_the_shield({}, (0.0, 0.0), 0, row, [], []) is None
+    assert policy._round_the_shield({}, (0.0, 0.0), 0, row, []) is None
     act(policy, theseus(), room="C_Combat01")
-    assert policy._round_the_shield({}, (0.0, 0.0), 0, row, [], []) is None
+    assert policy._round_the_shield({}, (0.0, 0.0), 0, row, []) is None

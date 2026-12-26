@@ -10,13 +10,17 @@ Damage to Theseus once Asterius is dead. The agent must win that second half of 
 - Theseus was never alone in the recorded fights: Asterius (he fights him first) was alive at every death. So no recording tests the walk.
 ## The change (`agent/policy/heuristic.py`)
 - `_shield_off`: how far off the middle of the shield the hero stands, from his place and facing while in view.
-- `_round_the_shield` (his room, Theseus the target): within 75 degrees of the middle the hero does not swing but walks round him at 140 units, by the nearer side, 50 degrees at a time, or the other side if the nearer is blocked. All dodges go first.
-- If he aims a spear from under 450 units, the hero backs off for the first second of the aim; after that the walk across the line (228) takes over.
-- `_stadium_opportunistic_swing` (Asterius the target): no swing at Theseus from in front of the shield.
+- `_round_the_shield` (his room, Theseus the target and within 350): within 75 degrees of the middle the hero does not swing but walks round him at 140 units until 100 degrees off, by the nearer side; he changes sides only if the way is blocked. All dodges go first, also the dash after a hit from close by, and a special on its way is not cut off. After 3 s without getting past the shield the ordinary fight takes over.
+- While he aims a spear (up to 600 away), the hero makes room to about 450 to 500 units and keeps moving one way round him; from 1.0 s on only across the line, until the walk of 228 takes over.
+- `_stadium_opportunistic_swing` (Asterius the target): no swing at Theseus from in front of the shield, or with his facing unknown.
 ## Checks
-- **Model** (`runtime/analysis/231/sim.py`: Theseus alone, open floor, no god's aid, 40 a swing past the shield; not evidence), 150 s a fight: damage a second 5 to 37, HP lost 38 to 4. With a decision every 0.15 s: 0 to 29, and 45 to 30. With both bosses (`229/sim.py`) no change: 150 HP a fight, before 155.
-- **Replay** (`231/rep.py`, live086 and live101, Asterius alive): swings from in front of the shield 13 to 5.
-- Tests: `tests/test_theseus_back.py`. Suite in three parts: 1,476 passed; 1,276 passed, 10 skipped, 1 xfailed; 1,297 passed; pyflakes clean.
+- **He seldom turns** (`231/turn.py`, four sessions): within 350 units and with the hero over 30 degrees off his facing, he was not turning in 49 of 58 frames while idle or walking and in 146 of 156 after an attack. When he does, it is a snap.
+- **Model** (`runtime/analysis/231/sim.py`: Theseus alone, open floor, no god's aid, 40 a swing past the shield; not evidence), 150 s a fight: damage a second 5 to 36, HP lost 38 to 5. With a decision every 0.15 s: 0 to 27, and 45 to 28.
+- **Replay** (`231/rep.py`, live086 and live101, Asterius alive): swings from in front of the shield 13 to 5 (first version; live101 the same after the rework).
+- Tests: `tests/test_theseus_back.py` (nine single faults put in on purpose each fail one). Suite in three parts: 1,476 passed; 1,276 passed, 10 skipped, 1 xfailed; 1,307 passed; pyflakes clean.
 - Not modelled: he gets faster after Asterius' death, calls a god at half health, and the arena has pillars.
+## Review of the first version (Antigravity; Claude for Codex: both merge after fixes)
+- Taken: pacing across the 450-unit line and a walk back in between 1.0 and 1.15 s of the aim; the chosen side was forgotten when the nearer one was blocked; the dash after a close hit and a special being charged were cut off; no limit if he turns with the hero; the walk ended right at the shield's edge; no planning from far away; the side is forgotten with the room; unknown facing.
+- Not taken: while Asterius is out of view he still counts as alive, because both bosses' health bars are on screen all the time.
 ## Live check (`229/back.py LIVE`)
 Only fights with Asterius dead count. Pass: over 60 s of them, at least 60% of the swings from past the shield. Revert if he loses more than 4 HP a second there or deals under 15 a second.

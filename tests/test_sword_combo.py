@@ -333,7 +333,7 @@ def test_no_free_swing_in_the_stadium_during_a_charge():
     from test_stadium import ASTERIUS, THESEUS
 
     policy = weave()
-    theseus, bull = THESEUS | {"x": 0, "y": 180}, ASTERIUS | {"x": 0, "y": -360}
+    theseus, bull = THESEUS | {"x": 0, "y": 180, "angle": 270}, ASTERIUS | {"x": 0, "y": -360}  # his back open
     row = lambda unit: ((unit["x"] ** 2 + unit["y"] ** 2) ** 0.5, unit["x"], unit["y"], {**unit, "los": True})
     policy._frame_room = ("C_Boss01", 1)
     swing = lambda: policy._stadium_opportunistic_swing(
