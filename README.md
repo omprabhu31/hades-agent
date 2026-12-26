@@ -4,7 +4,7 @@ An agent that learns to play [Hades](https://www.supergiantgames.com/games/hades
 
 This is a hobby project. It is not affiliated with or endorsed by Supergiant Games, and it needs your own copy of the game.
 
-## Status (25 December 2026)
+## Status (26 December 2026)
 
 **The agent clears Tartarus regularly, has beaten all three Furies (Megaera, Alecto and Tisiphone), and on 18 December 2026 beat the Bone Hydra, Asphodel's boss, for the first time, then cleared its first room in Elysium.** It plays full escape attempts on its own: it fights, picks boons and hammers, clicks through dialogue, collects rewards, buys from Charon's shop, chooses doors, and between attempts walks through the House of Hades to buy Mirror of Night upgrades, give gifts and equip keepsakes.
 
@@ -21,7 +21,7 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Record every run (parameters, metrics, clips) | Done |
 | Clear Tartarus, beat Megaera | Done (latest session: 2 of 2) |
 | Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each; live110: Alecto 1 of 1; live111: 2 of 2 and 1 of 1) |
-| Clear Asphodel, Elysium and the Styx | Asphodel cleared eighteen times, the last in live111; deepest: Elysium's boss, Theseus and Asterius, depth 36 (live086, live101, live107) |
+| Clear Asphodel, Elysium and the Styx | Asphodel cleared eighteen times, the last in live111; deepest: Elysium's boss, Theseus and Asterius, depth 36 (live086, live101, live107, live112) |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
 | Beat Hades at Heat 0 | Not yet |
 
@@ -33,7 +33,7 @@ One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 79 m
 |---:|---:|---:|---|---|---:|
 | 55 | 53 | 2 | 3 of 3 (Alecto twice, Tisiphone) | 1 of 2 | 28 (Elysium) |
 
-It ended early beside a boon. The boon's own body kept the agent 75 units away while it tried to get within 60, so it circled until its time ran out. The same fault had cost it 20 seconds or more at nine other rewards in four sessions, and is fixed since (223). Tisiphone's rings, a costly attack earlier in the week, took no health in ten. Also new since, and first tried in the next session: dodges for three of Elysium's costly enemies, the Chariots' ram, the bow Shades' arrows and the Longspear Shades' thrust and leap (219 to 221). Written after those and not yet played: keeping out of a Bone-Raker's six-strike chain in Asphodel (224), stepping off the line of a Numbskull's lunge in Tartarus (225), and walking without a stop between steps in most of Asphodel's fights where the floor ahead is clear (226).
+It ended early beside a boon. The boon's own body kept the agent 75 units away while it tried to get within 60, so it circled until its time ran out. The same fault had cost it 20 seconds or more at nine other rewards in four sessions, and is fixed since (223). Tisiphone's rings, a costly attack earlier in the week, took no health in ten. Also new since, and first tried in the next session: dodges for three of Elysium's costly enemies, the Chariots' ram, the bow Shades' arrows and the Longspear Shades' thrust and leap (219 to 221). Written after those and not yet played: keeping out of a Bone-Raker's six-strike chain in Asphodel (224), stepping off the line of a Numbskull's lunge in Tartarus (225), and walking without a stop between steps in most of Asphodel's fights where the floor ahead is clear (226). The same goes for the first dodges made for Elysium's boss fight, which has ended all four attempts that reached it: Asterius' pairs of axe swings, Theseus' spear and his spin (227 to 229).
 
 ### 25 December 2026 (live110)
 

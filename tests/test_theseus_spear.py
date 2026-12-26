@@ -90,14 +90,18 @@ def test_the_spear_in_flight_does_not_depend_on_his_row_either():
     assert run(True) == run(False)
 
 
-def test_the_flight_does_not_turn_him_back():
+@pytest.mark.parametrize("fired, ready", [(0.02, True), (0.12, False)])
+def test_the_flight_does_not_turn_him_back(fired, ready):
+    """Neither while a walk is enough nor when only a dash would help and there is none."""
     policy, y = HeuristicPolicy(infer_stalls=False), -120.0
     for tick in range(17):
         action = act(policy, theseus(ago=tick / 10), bull(), aimed=True, at=(0.0, y))
         y += 54 * combat_direction(action[0] - 1)[1] if action[0] else 0.0
     before = side(action)
     # The released line passes 30 units ahead of him: the shorter way out of its lane is back.
-    released = theseus(fired=0.02) | {"y": y + 30 * (1 if before > 0 else -1)}
+    if not ready:
+        policy._dash_wait = 5
+    released = theseus(fired=fired) | {"y": y + 30 * (1 if before > 0 else -1)}
     after = act(policy, released, bull(), at=(0.0, y))
     assert abs(before) >= 0.8 and side(after) * before > 0
 

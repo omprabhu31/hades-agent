@@ -96,8 +96,7 @@ def test_outbound_spear_flight_lane_expires():
     boss = THESEUS | {"x": 6775.6, "y": 8654, "angle": 187.3}
     step(policy, hero, boss | {"windup": {"name": "TheseusSpearThrow_Charge", "ago": 1.1}})
     release = boss | {"firedAgo": 0.02}
-    step(policy, hero, release)
-    assert policy._stadium_spear_lane({}, hero, release)[1]  # 0.03 s before it is there
+    assert step(policy, hero, release)[1] == DASH
     for age in (0.15, 0.25, 0.35, 0.45):
         step(policy, hero, boss | {"firedAgo": age})
     assert policy._stadium_spear_lane({}, hero, boss | {"firedAgo": 0.45}) == (None, False)
