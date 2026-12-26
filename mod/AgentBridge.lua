@@ -585,7 +585,8 @@ function Sections.units(obs, info, run)
       if ex ~= nil then
         local name = tostring(e.Name)
         local spawn = AB.PendingSpawns[id]
-        if e.IsInvisible then
+        if e.IsInvisible and name == "Hades" then AB.UncoveredPoses[e] = { hidden = now() } end
+        if e.IsInvisible or AB.FadingIn(e) then
           if spawn then spawn.cue = nil end
           AB.UnitCues[e], AB.TargetMarkers[e] = nil, nil
           AB.ClearBeam(e)
@@ -653,7 +654,8 @@ function Sections.units(obs, info, run)
           u.firedAgo = AB.FiredAgo(id)
           local beamTime = AB.BeamFired[e]
           if beamTime and now() - beamTime <= 0.15 then u.beamFiredAgo = ageOf(beamTime) end
-          u.windup = AB.Windup(e)
+          local uncovered = AB.UncoveredWindup(e)  -- always asked: its first look decides
+          u.windup = AB.Windup(e) or uncovered
           if obs.room and obs.room.name == "C_Boss01" and obs.room.combat and name == "Minotaur"
             and type(GetAnimationName) == "function" then
             local ok, graphic = pcall(GetAnimationName, { Id = id })
@@ -1916,6 +1918,7 @@ local FxLifetime = {
 
 local function resetCues()
   AB.UnitCues = setmetatable({}, { __mode = "k" })
+  AB.UncoveredPoses = setmetatable({}, { __mode = "k" })
   AB.WindupDiagnostics = {}
   AB.TargetMarkers = setmetatable({}, { __mode = "k" })
   AB.Petrified = nil
@@ -1966,6 +1969,32 @@ function AB.Windup(enemy)
       cues[kind] = nil
     end
   end
+end
+
+-- Hades leaves hiding with a fade of 0.3 s (InvisibilityFadeInDuration). In
+-- its first half he counts as not seen yet.
+function AB.FadingIn(enemy)
+  local seen = AB.UncoveredPoses[enemy]
+  return seen ~= nil and now() - seen.hidden < 0.15
+end
+
+-- Hades starts the wind-up of his strike out of hiding while he is invisible,
+-- so no cue is kept for it. He then fades in in that pose and waits at most
+-- another 0.5 s before the blow (EnemyHandleInvisibleAttack, EnemyAI.lua:3735;
+-- 1456, 1539). Export the pose he is drawn in, its age counted from the start
+-- of the fade, which can be told from how far it has come.
+function AB.UncoveredWindup(enemy)
+  local seen = AB.UncoveredPoses[enemy]
+  if not seen then return nil end
+  local ok, graphic = pcall(GetAnimationName, { Id = enemy.ObjectId })
+  local drawn = ok and WindupNames[graphic] and WindupNames[graphic].pose
+  if not seen.name and drawn and now() - seen.hidden < 0.4 then seen.name = graphic end
+  if not drawn or seen.name ~= graphic then
+    -- Drawn without that pose: any wind-up from here on is an ordinary one.
+    AB.UncoveredPoses[enemy] = nil
+    return nil
+  end
+  return { kind = "pose", name = graphic, ago = ageOf(seen.hidden) }
 end
 
 function AB.Fusing(enemy)
