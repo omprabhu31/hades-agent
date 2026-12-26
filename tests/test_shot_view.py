@@ -554,11 +554,13 @@ def test_a_shot_that_cannot_touch_him_leaves_a_melee_dodge_alone(unmapped, shot,
     assert not policy._in_shot_lane
 
 
-@pytest.mark.parametrize("shot", [bolt(-250, 500, 0), bolt(200, 400, 0), bolt(9000, 0, 0)])
-def test_a_shot_that_cannot_touch_him_leaves_the_way_off_a_lunge_alone(unmapped, shot):
+@pytest.mark.parametrize("room", ["A_Combat08B", "B_Combat07"])
+@pytest.mark.parametrize("shot", [bolt(-150, 25, 180), bolt(150, 0, 0), bolt(-50, 0, 180), bolt(-250, 500, 0),
+                                  bolt(200, 400, 0), bolt(9000, 0, 0)])
+def test_a_shot_that_cannot_touch_him_leaves_the_way_off_a_lunge_alone(unmapped, shot, room):
     thug = {**BRUTE, "name": "HeavyMeleeElite"}
     scene = {**fight(enemies=[{**thug, "windup": {**CHARGE["windup"], "name": "EnemyWretchThugAttackCharge"}}]),
-             "room": {"name": "A_Combat08B", "depth": 3, "combat": True}}
+             "room": {"name": room, "depth": 3, "combat": True}}
     before = {**scene, "enemies": [thug]}
     plain, _ = act(before, scene)
     assert plain[0] and act(before, {**scene, "shots": [shot]})[0] == plain

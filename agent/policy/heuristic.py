@@ -612,8 +612,8 @@ _NUMBSKULLS = {"Swarmer", "SwarmerElite"}
 _BLOODLESS_CUE = "EnemySkellyAttackCharge"
 _BLOODLESS = {"BloodlessNaked", "BloodlessNakedElite"}
 # A Thug (HeavyMelee, handoff 243) strikes 0.54 s after its pose starts, goes about
-# 100 units and hits for 0.18 s, 310 ahead and up to 80 to each side: 70 of 186
-# blows hit him within 120 of the line and up to 434 ahead, 1 of 344 elsewhere.
+# 100 units and hits for 0.18 s, 310 ahead and up to 80 to each side: 72 of 186
+# blows hit him within 120 of the line and up to 434 ahead, 0 of 344 elsewhere.
 _THUG_CUE = "EnemyWretchThugAttackCharge"
 _THUGS = {"HeavyMelee", "HeavyMeleeElite"}
 
@@ -635,6 +635,7 @@ class _Lunge:
 # Bloodless, 58 of 396 Louts, 21 of 805 Numbskulls, 152 of 566 Thugs; handoff 241). Every pose was
 # drawn until 0.06 s before the shot or less.
 _LUNGE_TURN = 3.0  # degrees
+_LUNGE_SHIFT = 20.0  # a blow pushes an armoured Thug in its pose: 37 of 264 elites went farther than this
 _LOUT_LUNGE = _Lunge(_LOUT_CUE, _LOUT_CHARGE, _LOUT_SOONEST, _LOUT_RELEASE, _LOUT_AGAIN, _LOUT_HALF_WIDTH, _LOUT_ALONG)
 _LUNGES = {**dict.fromkeys(_LOUTS, _LOUT_LUNGE),
            **dict.fromkeys(_NUMBSKULLS, _Lunge(_NUMBSKULL_CUE, 0.50, 0.3, 0.33, 0.6, 45.0, (-40.0, 580.0))),
@@ -2237,6 +2238,7 @@ class _LoutLane:
     late: bool    # the pose was running already when the Lout came into view
     place: tuple[float, float] | None  # last seen there; None once it is out of view
     angle: float = 0.0  # degrees
+    origin: tuple[float, float] = (0.0, 0.0)  # where the zone was laid
 
 
 @dataclass
@@ -2525,7 +2527,7 @@ class HeuristicPolicy:
         self._raker_chains: dict[tuple, _RakerChain] = {}
         self._lout_near = False  # one of them matters for this decision
         self._blades = {}  # sword Shades between their wind-up and their second swing
-        self._skull_soon = False  # too little time left on a Numbskull's line to swing first
+        self._skull_soon = False  # too little time left on a Numbskull's or Thug's line to swing first
         self._meg_lunge: tuple[_RangedZone, float] | None = None  # lane and the game time it ends
         self._meg_source: tuple | None = None
         self._alecto_source: tuple | None = None
@@ -4563,20 +4565,25 @@ class HeuristicPolicy:
                 lane.place = unit_position(enemy)
             if not louts[key] or enemy.get("angle") is None:
                 continue
-            late = bool(windup.get("late"))
+            axis, origin = math.radians(enemy["angle"]), unit_position(enemy)
+            late, same = bool(windup.get("late")), False
             if lane is not None and abs(math.remainder(enemy["angle"] - lane.angle, 360)) > _LUNGE_TURN:
                 began, late = now, False
             elif lane is not None and began - lane.began < lunge.again:
-                continue  # rooted: the first sight of a pose holds until it turns
-            axis, origin = math.radians(enemy["angle"]), unit_position(enemy)
+                if math.dist(lane.origin, origin) <= _LUNGE_SHIFT:
+                    continue  # rooted: the first sight of a pose holds until it turns
+                same = True  # his blow has pushed it along in its pose
             forward, normal = (math.cos(axis), -math.sin(axis)), (math.sin(axis), math.cos(axis))
             margin = lunge.half_width + _hero_half_width(normal)
             back, front = lunge.along  # _RangedZone pads both ends by the margin
             start = back + margin
-            self._lout_lunges[key] = _LoutLane(
-                _RangedZone((origin[0] + forward[0] * start, origin[1] + forward[1] * start), margin,
-                            (normal,), forward_reach=front - margin - start),
-                began, began + lunge.charge, late, origin, enemy["angle"])
+            zone = _RangedZone((origin[0] + forward[0] * start, origin[1] + forward[1] * start), margin,
+                               (normal,), forward_reach=front - margin - start)
+            if same:
+                lane.zone, lane.origin = zone, origin
+            else:
+                self._lout_lunges[key] = _LoutLane(zone, began, began + lunge.charge, late, origin,
+                                                   enemy["angle"], origin)
         for key, lane in list(self._lout_lunges.items()):
             lunge = _LUNGES[key[1]]
             if key not in louts and lane.place is not None:
@@ -4609,7 +4616,7 @@ class HeuristicPolicy:
             if gap < 1:
                 walk = (1 - gap) * zone.margin / _HERO_SPEED + self._decision_seconds
                 urgent |= lane.late or walk >= lane.fires - now
-                self._skull_soon |= key[1] in _NUMBSKULLS and (
+                self._skull_soon |= key[1] in _NUMBSKULLS | _THUGS and (
                     lane.late or lane.fires - now < walk + _SWING_ROOTS)
             elif all(zone.clearance(position, LavaView.end(position, move, reach)) >= 1
                      for move in range(1, AIM_SECTORS + 1)):
