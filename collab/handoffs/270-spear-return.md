@@ -11,7 +11,7 @@ After Theseus' throw Zagreus stays off its line until the spear is back.
 - Measured over 45 throws (`268/line.py`): the return comes 0.26 to 0.63 s after the throw. The line from Theseus' last seen place through the middle of the hero's last step before the marker went gives the hero's distance to the spear's real line within 26 units in nine of ten throws (median 11, most 84), also when Theseus had been out of the picture for up to 9.5 s. It never put him outside the lane when he was in it; with his place at the decision after the throw it did once (`270/err.py`).
 
 ## Change
-- `HeuristicPolicy._theseus_lines`: when the marker on the hero goes, the line of the throw is kept as a lane for 0.75 s (`_spear_back`). An aim of under 0.9 s was broken off and leaves none (the shortest of 45 lasted 1.08 s). The marker is looked at once in a decision (`_watch_the_aim`), before the threats are weighed.
+- `HeuristicPolicy._theseus_lines`: when the marker on the hero goes, the line of the throw is kept as a lane for 0.85 s (`_spear_back`). An aim of under 0.9 s was broken off and leaves none (the shortest of 45 lasted 1.08 s). The marker is looked at once in a decision (`_watch_the_aim`), before the threats are weighed.
 - `_stadium_threats`: that lane counts while the ordinary spear rule has none. He walks out of it and does not enter it; it does not call for the dash.
 - Only what he saw: the marker on himself, and Theseus' last place in the picture.
 
@@ -31,4 +31,6 @@ Antigravity (`2507a465`): merge after fixes. Fixed by the lead:
 - The lane depended on Theseus' row, or on his having been seen to throw before.
 - Broken-off aims.
 
-Not changed: the lane stays for its whole 0.75 s after an early catch (5 decisions in the two sessions).
+Not changed: the lane stays for its whole 0.85 s after an early catch (5 decisions in the two sessions).
+
+Claude (`2507a465`): merge. Fixed: the same middle of his last step, and 0.85 s for 0.75 (the latest return started 0.61 s after the lane was set and flies up to 0.2 s). Noted: the lane also counts for the Calls. A shield Call may answer it when he stands in it, which neither fight had; without one he walks out before he presses a Call. In its own closed loop, without walls, he is within 85 units of the spear's line in 2 of 45 returns, with the old policy in 17.

@@ -1813,7 +1813,7 @@ _SPEAR_SPEED = 4000
 _SPEAR_AIM = 1.30
 # The spear came back 0.26 to 0.63 s after the throw (45 throws, live116 and
 # live117), and flies up to 0.2 s. Theseus may stand outside the picture.
-_SPEAR_BACK = 0.75
+_SPEAR_BACK = 0.85
 _SPEAR_BROKEN = 0.9  # an aim that ends sooner is broken off (the shortest of the 45 lasted 1.08 s)
 # Theseus' spin (handoff 229). The wind-up ends 0.6 s after it starts. He then
 # turns to the hero, lunges about 390 units in 0.3 s and strikes twice, each time
