@@ -2374,29 +2374,6 @@ def test_doomstone_damage_breaks_out_of_a_believed_safe_gap():
     assert button == DASH
 
 
-def test_two_bombers_escape_and_hold_clear_through_the_cue_lifetime():
-    obs = scene((200, 0), (-200, 0))
-    for index, enemy in enumerate(obs["enemies"]):
-        enemy.update(id=index + 1, name="BloodlessGrenadierElite")
-    policy = HeuristicPolicy()
-    for tick in range(14):
-        for enemy in obs["enemies"]:
-            enemy["firedAgo"] = tick / 10
-        action = policy.act(obs)
-        if tick >= 3:
-            assert not action[0]
-        _apply_ranged_move(obs, action)
-        if tick >= 2:
-            for enemy in obs["enemies"]:
-                dx = obs["hero"]["x"] - enemy["x"]
-                dy = obs["hero"]["y"] - enemy["y"]
-                assert math.hypot(dx, dy / 0.58) > 280
-    for enemy in obs["enemies"]:
-        enemy["firedAgo"] = 1.4
-    assert policy.act(obs)[0]
-    assert not policy.reflex_movement
-
-
 def test_joint_witch_brimstone_escape_leaves_both_lines():
     obs = scene((500, 0), (0, 400))
     witch, beam = obs["enemies"]
@@ -2755,27 +2732,6 @@ def test_moving_bomber_fire_does_not_start_a_stationary_cluster():
         assert action[1] == (ATTACK if tick == 0 else IDLE)
         assert not policy.reflex_movement
         _apply_ranged_move(obs, action)
-
-
-def test_bomber_cluster_uses_windup_range_when_hero_retreats_before_release():
-    obs = scene()
-    bomber = {"id": 1, "name": "BloodlessGrenadierElite", "x": 4240.7, "y": 8338.4}
-    obs["enemies"] = [bomber]
-    policy = HeuristicPolicy(infer_stalls=False)
-    # Stationary live032 Bomber before the release at 1795936877.562.
-    for x, y, age in ((3996, 8182, 1.58), (3996, 8182, 1.68), (3980, 8185.3, 1.74),
-                      (3961.4, 8189.2, 1.80)):
-        obs["hero"].update(x=x, y=y, angle=333.4)
-        bomber.update(firedAgo=age, angle=134.9)
-        policy.act(obs)
-    obs["hero"].update(x=3947.7, y=8192.1)
-    bomber["angle"] = 172.2
-    for age in (0.04, 0.14, 0.24, 0.34):
-        bomber["firedAgo"] = age
-        _apply_ranged_move(obs, policy.act(obs))
-        assert math.hypot(obs["hero"]["x"] - bomber["x"],
-                          (obs["hero"]["y"] - bomber["y"]) / 0.58) > 280
-    assert policy.reflex_movement
 
 
 def test_bomber_lob_windup_sidestep_stays_clear_of_released_witch_bolt():
