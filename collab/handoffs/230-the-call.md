@@ -1,5 +1,5 @@
 # 230: The Call
-Status: IN PROGRESS (reviewed and reworked; to merge, then a live check)
+Status: DONE (merged; live check open)
 Owner: Codex began it, a Claude sub-agent finished it; lead: Claude
 ## Goal
 The agent uses a god's Call as a player does: it takes a Call boon when a good one is offered and spends the gauge well, above all in boss fights.
@@ -141,3 +141,14 @@ Two reviews (Antigravity, a second Claude session): both "merge after fixes". Re
 - A boss who vanishes from the middle of the picture beside another one counts as dead until he is drawn again.
 - The rescue waits for a special that is held. Whether the game would take the Call during the charge is not known.
 - Nothing was tried in the game.
+
+**Second reviews** of the rework, with main (231 to 233) merged in (Antigravity and a separate Claude session): both "merge after fixes"; neither found a state that sticks. Taken by the lead, each with a test, tested and not re-reviewed:
+- Behind Athena's shield he swung at the front of Theseus' own shield for the whole Call (both). He now goes round it (231) as without the Call.
+- A blow taken between the press and the first drain fills the gauge, so the shield was counted up to 0.3 s too long, or the Call pressed twice (both). The gauge is now followed up to its peak.
+- At a full gauge he did not press against a blow he can not escape. He now does.
+- Poseidon's checked way was thrown away when a timed step was due; a surge followed a boss out of the picture; the place of an unseen boss was kept up to date.
+- Tests for the end of the wait while the Call is presented, for the shield's end by the clock, for a gauge that rises again, and the right name of Theseus' pose.
+Without a Call boon: no difference in 124,698 decisions (the Claude reviewer, over the tests' observations and made-up scenes).
+
+## Live check
+`scripts/call_report.py RUN`. First session with a Call boon taken: every press drains the gauge. Then over 10 presses: pass if at least 9 take effect, none is pressed twice for one gauge, and he loses no HP while the policy counts on the shield; put the ranks back to last if fewer than 6 take, or if he loses HP behind the shield in 3 of them. Judge the worth by the bosses' bars lost during each Call.

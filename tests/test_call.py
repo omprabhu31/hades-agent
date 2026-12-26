@@ -12,7 +12,7 @@ from agent.input import Action
 from agent.input.watchdog import CombatInputWatchdog
 from agent.learn.network import ACTION_SIZES
 from agent.macro import planner
-from agent.policy import HeuristicConfig, HeuristicPolicy
+from agent.policy import HeuristicConfig, HeuristicPolicy, heuristic
 from agent.policy.heuristic import _SHOT_KIND, _RangedZone
 from agent.policy.unstick import UnstickPolicy
 from scripts import call_report
@@ -614,21 +614,137 @@ def test_he_waits_while_the_full_call_is_presented():
     assert ATTACK in [act(idle, "Zeus", 0, boss(), hud=False)[1] for _ in range(6)]  # hidden for another reason
 
 
-def test_the_clocks_of_shots_keep_running_behind_the_shield(monkeypatch):
+@pytest.mark.parametrize("targeted", (True, False))
+def test_the_clocks_of_shots_keep_running_behind_the_shield(targeted):
     """Theseus lets his spear go during the last second of the shield."""
     def run(god):
         player = policy(use_call=god is not None)
         theseus = {"id": 2, "name": "Theseus", "x": 900, "y": 0, "los": True, "angle": 180, "hpFrac": 1.0, "boss": True}
-        aiming = {**theseus, "windup": {"kind": "pose", "name": "TheseusSpearThrowCharge", "ago": 0.0}}
+        aiming = {**theseus, "windup": {"kind": "pose", "name": "TheseusSpearThrow_Charge", "ago": 0.0}}
         for index in range(15):
             gauge = 4 - 4 * 0.1 * index / 9
-            act(player, god, gauge, boss(), aiming if index < 12 else theseus, targeted=index < 12)
+            act(player, god, gauge, boss(), aiming if index < 12 else theseus, targeted=targeted and index < 12)
         return player
 
     shielded, plain = run("Athena"), run(None)
     assert shielded._call_protected
     assert shielded._spear_flies == plain._spear_flies > 0
     assert shielded._spear_aimed is None
+
+
+def theseus(x=120, y=0, **more):
+    return {"id": 2, "name": "Theseus", "x": x, "y": y, "los": True, "angle": 180, "hpFrac": 0.6, "boss": True, **more}
+
+
+@pytest.mark.parametrize("pose", (None, "TheseusSpearThrow_Charge"))
+def test_he_goes_round_theseus_shield_behind_athenas(pose):
+    """The Call keeps blows off him; it does not carry the sword through a shield."""
+    him = theseus(**({"windup": {"kind": "pose", "name": pose, "ago": 0.4}} if pose else {}))
+    player, _, seconds = started("Athena")
+    moves = [act(player, "Athena", 4 * (1 - 0.1 * index / seconds), him) for index in range(2, 7)]
+    assert player._call_protected
+    assert not any(button == ATTACK for _, button, _ in moves)
+    assert any(button == IDLE and move for move, button, _ in moves)
+    act(player, "Athena", 4 * 0.2 / seconds, him)
+    assert not player._call_protected
+
+
+def test_behind_theseus_back_he_swings_during_the_call():
+    player, _, seconds = started("Athena")
+    moves = [act(player, "Athena", 4 * (1 - 0.1 * index / seconds), theseus(angle=0)) for index in range(2, 8)]
+    assert ATTACK in [button for _, button, _ in moves]
+
+
+@pytest.mark.parametrize("gain", (0.2, 0.35, 0.5))
+def test_a_blow_that_fills_the_gauge_before_the_call_starts_hides_nothing(gain):
+    """The pip is spent from the higher gauge; he presses once and the shield ends in time."""
+    player = policy()
+    threatened(player, "Athena", 2.0)
+    player._call = heuristic._CallPress("AthenaShoutTrait", player._game_now, 2.0, 1, 1.5)
+    start = player._game_now
+    act(player, "Athena", 2.0 + gain, boss())
+    pressed, began = [], player._game_now
+    for _ in range(30):
+        run = player._game_now + 0.11 - began
+        pressed.append(act(player, "Athena", 2.0 + gain - min(1.0, run / 1.5), boss())[1] == CALL)
+        if player._game_now - began >= 1.5:
+            break
+        assert player._call is not None, player._game_now - start
+    assert not any(pressed) and not player._call_protected
+
+
+def test_the_wait_for_the_presented_call_has_an_end():
+    player = policy()
+    assert act(player, "Zeus", None, boss())[1] == CALL
+    frozen = [act(player, "Zeus", None, boss(), hud=False) and player._call_frozen for _ in range(12)]
+    assert frozen[0] and not any(frozen[7:])
+
+
+def test_the_shield_also_ends_by_the_clock():
+    """A gauge that drains more slowly than it should does not hold it up."""
+    player, _, seconds = started("Athena")
+    for index in range(2, 200):
+        act(player, "Athena", 4 - 0.02 * index, boss())
+        if not player._call_protected:
+            break
+    assert player._call is not None and player._game_now - player._call.began <= seconds - 0.3
+
+
+def test_the_call_is_over_once_the_gauge_rises_again():
+    player, _, _ = started("Athena")
+    act(player, "Athena", 2.0, boss())
+    assert player._call_protected
+    act(player, "Athena", 2.1, boss())
+    assert player._call is None and not player._call_protected
+
+
+@pytest.mark.parametrize("gauge, pressed", ((1.5, True), (3.9, False), (4.0, True)))
+def test_a_full_gauge_is_also_for_a_blow_he_can_not_escape(monkeypatch, gauge, pressed):
+    player = policy()
+    player._boss_bars, player._call_room = {}, None
+    act(player, "Athena", gauge, boss(), hp=60)
+    monkeypatch.setattr(player, "_call_escape", lambda *_: (True, True))
+    monkeypatch.setattr(player, "_call_falls_short", lambda *_: gauge < 3)
+    player._call = None
+    hud = scene("Athena", gauge, boss(), hp=60)
+    press = player._call_press(hud, hud["hero"], (0, 0), 0, False, (True, True))
+    assert (press is not None) == pressed
+
+
+def test_a_surge_does_not_follow_a_boss_out_of_the_picture():
+    player, _, seconds = started("Poseidon")
+    player._cue_view.off_screen = lambda ident: True
+    for x, y in ((150, 0), (0, -900)):
+        last = act(player, "Poseidon", 4 * (1 - 0.2 / seconds), boss(x, y))
+        assert last[0] == 1, (x, y)  # on where he faces
+        seconds -= 0.5
+
+
+def test_poseidons_way_is_kept_when_a_timed_step_was_due(monkeypatch):
+    kept = {}
+    for god in ("Poseidon", "Ares"):
+        player = policy()
+        choose = player._choose
+
+        def pulse(*args, _choose=choose, _player=player, **more):
+            result = _choose(*args, **more)
+            _player.approach_pulse = True
+            return result
+
+        player._choose = pulse
+        move, button, _ = act(player, god, None, boss())
+        assert button == CALL
+        kept[god] = move
+    assert kept["Poseidon"] and not kept["Ares"]
+
+
+def test_the_place_of_an_unseen_boss_is_not_followed(monkeypatch):
+    player = policy()
+    act(player, "Zeus", 0, boss())
+    seen = player._boss_bars[1].place
+    monkeypatch.setattr(heuristic, "cue_in_view", lambda *_: False)
+    act(player, "Zeus", 0, boss(x=2500))
+    assert player._boss_bars[1].place == seen
 
 
 def test_no_dodge_from_before_the_shield_counts_after_it():

@@ -3733,8 +3733,10 @@ class HeuristicPolicy:
                 self._swing_at, self._weave_at, self._special_wait, self._attack_cooldown = before
                 if self.approach_pulse:
                     # Only a step without a button is sent as a timed pulse:
-                    # held for a whole decision it could leave the bank.
-                    movement = 0
+                    # held for a whole decision it could leave the bank. The
+                    # way of Poseidon's surge was checked for longer than that.
+                    if self._call.trait != "PoseidonShoutTrait":
+                        movement = 0
                     self.approach_pulse = False
                     self._combat_approach.note_applied_movement(0)
                 self._previous_move = int(movement)
@@ -3783,6 +3785,7 @@ class HeuristicPolicy:
             self._archer_commit.clear()
             self._brim_side.clear()
             self._petrify_hold = -math.inf, 0
+            self._shield_side, self._shield_step = 0, None
 
     def _follow_call(self, press, obs, hud):
         now, pips = self._game_now, hud.get("callPips")
@@ -3793,6 +3796,8 @@ class HeuristicPolicy:
                 and now - press.at < _CALL_RETRY)
             return
         gauge = pips + (hud.get("callPipPartial") or 0)
+        if press.low == math.inf:
+            press.gauge = max(press.gauge, gauge)  # a blow taken just before it starts still fills it
         spent = press.gauge - gauge
         if spent > 0.01 and gauge < press.low:
             if press.low == math.inf:
@@ -3828,7 +3833,8 @@ class HeuristicPolicy:
                 bar.later, bar.lowest = bar.later - 1, shown  # the next bar, however fast it fills
             bar.lowest = min(bar.lowest, shown)
             bar.left = shown + bar.later
-            bar.place = unit_position(row)
+            if cue_in_view(self._cue_view.box, unit_position(row)):
+                bar.place = unit_position(row)
         for ident, bar in self._boss_bars.items():
             # Gone from the middle of the picture beside another boss: dead.
             # A lone one is only unseen, or the fight would be over.
@@ -3896,7 +3902,7 @@ class HeuristicPolicy:
 
         may_not_escape, can_not_escape = blow
         saves = trait in _SHIELD_CALLS and (may_not_escape and low or can_not_escape and bosses and (
-            capped or self._call_falls_short(full_pips)))
+            full or capped or self._call_falls_short(full_pips)))
         if not saves:
             if not free or not near:
                 return None
@@ -3924,7 +3930,7 @@ class HeuristicPolicy:
     def _surge(self, obs, position, facing, goals):
         """Steer Poseidon's or Ares' surge into a foe. It hurts what it touches; he can not attack."""
         trait = self._call.trait
-        foes = [row for row in goals if self._hittable_enemy(row[3])]
+        foes = [row for row in goals if self._hittable_enemy(row[3]) and not self._cue_view.off_screen(row[3].get("id"))]
         target = next((row for row in foes if row[3].get("boss")), foes[0] if foes else None)
         aim = aim_sector(facing if target is None else _bearing(target, facing))
         self.reflex_movement = True  # neither wrapper may turn him
@@ -6367,7 +6373,8 @@ class HeuristicPolicy:
             return None
         distance, _, _, boss = goals[0]
         off, pose = self._shield_off(position, boss), boss.get("windup") or {}
-        aims = pose.get("name") == _SPEAR_CHARGE  # he turns with the hero until the release
+        # He turns with the hero until the release. Behind a Call's shield no room is needed.
+        aims = pose.get("name") == _SPEAR_CHARGE and not self._call_protected
         near = _SHIELD_NEAR if not aims else _SPEAR_NEAR + 100 * bool(self._shield_side)
         if (off is None or distance > near
                 or not aims and abs(off) >= (_SHIELD_PAST if self._shield_side else _SHIELD_HALF)):
@@ -10232,6 +10239,10 @@ class HeuristicPolicy:
                 return 0, IDLE, aim_sector(facing)  # a press now would be lost, and a dash spent for nothing
             if self._call.trait in _SURGE_SPEED and position is not None:
                 return self._surge(obs, position, facing, goals)
+            # Theseus' shield stops the sword also now.
+            round_him = self._round_the_shield(obs, position, facing, goals, fuses)
+            if round_him is not None:
+                return round_him
             return self._choose_combat(obs, hero, hud, position, facing, goals, hazards, fuses, lava,
                                        combined=False, adjacent=adjacent, threats=targets)
 
