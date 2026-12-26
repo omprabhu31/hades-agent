@@ -293,7 +293,8 @@ def _reward_score(door: dict, obs: dict) -> int:
         # there from live110 to live116, for one boon more: below a shop, gold
         # or a Pom, above what is of no use to this run (handoff 259).
         costly = biome in ("Asphodel", "Elysium")
-        return max(1, base - 36 * costly - 30 * low - 14 * depleted)
+        weak = low or costly and hp is not None and hp <= 0.5  # where a mini-boss's door loses most too
+        return max(1, base - 36 * costly - 30 * weak - 16 * depleted)
     if reward == "WeaponUpgrade" and tray is not None:
         return base + 10 * _HAMMER_BANDS.keys().isdisjoint(traits)
     if reward == "HermesUpgrade" and tray is not None:
