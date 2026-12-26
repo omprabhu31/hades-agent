@@ -97,3 +97,36 @@ Accepted as it is: a wheel held up close by that then breaks loose can catch him
 
 - The tables above show the final revision. Suite in four parts: 1,013; 1,261; 1,144; 1,146 passed (10 skipped, 1 xfailed). Pyflakes clean on `scripts` and `agent`.
 - Replay of `981b777e` against main at `deb75ea4`: 30 of 34,162 decisions differ in live112 and 402 of 34,581 in live113, all in Elysium.
+
+### Mapped replay of the merged policy
+
+`runtime/analysis/240/replay.py ROOT LIVE...` uses the 233 applied-input replay method with the same maps and trails for main at `deb75ea4` and the integrated wheel policy at `c00d1219`. It reconstructs the shot view and feeds back the recorded controls. The live107 pass covers Elysium only. Changes are classified by the first differing field.
+
+| Run | Decisions | Changed | Movement / button / aim | Changes outside wheel visits | Changed visits (depth, count) |
+|---|---:|---:|---:|---:|---|
+| live107 | 3,489 | 125 | 122 / 3 / 0 | 0 | C_Combat01 (28, 25), C_Combat02 (30, 100) |
+| live112 | 34,162 | 30 | 30 / 0 / 0 | 0 | C_Combat03 (27, 30) |
+| live113 | 34,581 | 402 | 386 / 15 / 1 | 0 | C_Combat05 (27, 32), C_Combat05 (29, 201), C_Combat11 (29, 169) |
+
+Each sequence shows the decisions in the final 0.6 s before the logged hit. The number is seconds before impact. W is walk, D is dash, ᵂ marks a wheel-guard choice and † marks a ballista choice.
+
+| Run | Room | Hit (game s) | Decisions before impact |
+|---|---|---:|---|
+| live107 | C_Combat02 | 5243.19 | 0.558 W Nᵂ · 0.446 W Nᵂ · 0.343 W NEᵂ · 0.240 W Eᵂ · 0.131 D Nᵂ · 0.027 W Eᵂ |
+| live112 | C_Combat03 | 1449.09 | 0.534 W S · 0.432 D Eᵂ · 0.324 W NWᵂ · 0.223 W Wᵂ · 0.114 W SWᵂ · 0.013 W NWᵂ |
+| live112 | C_Combat03 | 1450.24 | 0.533 W E · 0.425 W E · 0.306 W NW · 0.198 D NEᵂ · 0.098 W Sᵂ |
+| live113 | C_Combat11 | 1903.86 | 0.492 W E · 0.392 W SE · 0.283 D Sᵂ · 0.180 W Nᵂ · 0.065 W Nᵂ |
+| live113 | C_Combat11 | 1906.96 | 0.511 W Sᵂ · 0.408 W Sᵂ · 0.292 D NWᵂ · 0.186 W Sᵂ · 0.081 W Sᵂ |
+| live113 | C_Combat11 | 1909.31 | 0.519 W W · 0.409 W NW · 0.293 W NEᵂ · 0.183 W Wᵂ · 0.069 D NEᵂ |
+| live113 | C_Combat11 | 1932.12 | 0.592 W SE · 0.485 W NE · 0.375 W NE · 0.274 W NE · 0.158 D Eᵂ · 0.054 W Nᵂ |
+| live113 | C_Combat11 | 1938.88 | 0.556 W Nᵂ · 0.455 W Nᵂ · 0.355 W Nᵂ · 0.236 W Nᵂ · 0.128 W Nᵂ · 0.019 W W |
+| live113 | C_Combat05 | 4676.85 | 0.559 W NWᵂ · 0.456 W Wᵂ · 0.348 W SWᵂ · 0.229 D Eᵂ · 0.126 W Sᵂ · 0.023 W Sᵂ |
+| live113 | C_Combat05 | 4685.05 | 0.587 W SW† · 0.485 W SW† · 0.382 W SW† · 0.271 W SW† · 0.169 W SW† · 0.065 W SW† |
+| live113 | C_Combat05 | 4693.68 | 0.536 W NW · 0.434 W NW · 0.332 W N · 0.222 W NEᵂ · 0.111 W N · 0.008 W NW |
+| live113 | C_Combat05 | 4696.85 | 0.570 W Nᵂ · 0.467 D NEᵂ · 0.365 W Nᵂ · 0.261 W Nᵂ · 0.159 W Nᵂ · 0.056 W Nᵂ |
+| live113 | C_Combat05 | 4723.30 | 0.584 W NW · 0.481 W SW · 0.378 W SW · 0.276 W W · 0.174 W N · 0.070 D NW |
+| live113 | C_Combat05 | 4727.20 | 0.584 W NW · 0.466 D NWᵂ · 0.355 W Eᵂ · 0.237 W NEᵂ · 0.128 W N · 0.019 W NW |
+| live113 | C_Combat05 | 4730.14 | 0.522 W N · 0.410 hold · 0.308 W N · 0.199 W N · 0.097 W NE |
+| live113 | C_Combat05 | 4730.31 | 0.581 hold · 0.478 W N · 0.369 W N · 0.267 W NE · 0.155 W N · 0.039 D NW |
+
+The replay proposed a wheel dash within the modelled 0.052–0.292 s protection window at 7 of the 16 recorded hits. Positions and controls after each proposal still come from the logs. The replay cannot establish whether those dashes would have prevented damage. The 20-wheel live check remains open.
