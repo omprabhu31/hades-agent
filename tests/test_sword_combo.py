@@ -142,12 +142,15 @@ def test_the_trial_changes_the_arm_from_room_to_room_and_a_retry_keeps_it():
     policy = UnstickPolicy(HeuristicPolicy(HeuristicConfig(), infer_stalls=False))
     raw = opening()
     env = SimpleNamespace(step=lambda action: (None, 0.0, True, False, {"raw_obs": raw}))
-    run, arms = policy_episode(policy, sword_trial=True), []
+    run, arms = policy_episode(policy, sword_trial=116), []
     for retry in (False, False, True, False, False):
         info, _, _ = run(env, None, {"raw_obs": raw, "retry_room": retry}, lambda step: None)
         arms.append(info["sword_arm"])
         assert policy.base.nova_weave is (arms[-1] == "weave")
     assert arms == ["tap", "weave", "weave", "tap", "weave"]
+    info, _, _ = policy_episode(policy, sword_trial=117)(env, None, {"raw_obs": raw}, lambda step: None)
+    assert info["sword_arm"] == "weave"  # an odd seed starts with the other arm
+    policy.base.nova_weave = False
     info, _, _ = policy_episode(policy)(env, None, {"raw_obs": raw}, lambda step: None)
     assert "sword_arm" not in info
 
@@ -166,10 +169,45 @@ def test_the_weave_fits_a_swing_between_two_specials():
     ]
 
 
-def test_the_weave_holds_the_charge_by_the_clock():
+def test_the_weave_keeps_time_by_the_clock():
     policy, obs = weave(), opening()
     frame = {**obs, "elapsed_frames": 4}  # 0.2 s a decision
-    assert [policy.act(f)[1] for f in (obs, frame, frame, frame)] == [SPECIAL, SPECIAL, IDLE, ATTACK]
+    assert [policy.act(f)[1] for f in (obs, *[frame] * 11)] == [
+        SPECIAL, SPECIAL, IDLE, ATTACK, SPECIAL, SPECIAL, IDLE, ATTACK, SPECIAL, SPECIAL, IDLE, ATTACK]
+
+
+@pytest.mark.parametrize("trait", [
+    "SwordConsecrationTrait", "SwordBlinkTrait", "ChaosCurseSecondaryAttackTrait",
+    "SwordHeavySecondStrikeTrait", "SwordCursedLifeStealTrait",
+])
+def test_some_traits_keep_him_tapping(trait):
+    policy, parent, obs = weave(), HeuristicPolicy(infer_stalls=False), opening(trait)
+    assert [policy.act(obs).tolist() for _ in range(12)] == [parent.act(obs).tolist() for _ in range(12)]
+
+
+@pytest.mark.parametrize("danger", ["trap", "hit", "lightning", "lane"])
+def test_a_new_danger_breaks_off_the_charge(danger, monkeypatch):
+    policy, obs = weave(), opening()
+    obs["hero"]["hp"] = 40
+    assert [policy.act(obs)[1] for _ in range(2)] == [SPECIAL] * 2
+    frame = deepcopy(obs)
+    if danger == "trap":
+        monkeypatch.setattr(policy, "_attack_blocked_by_hazard", lambda *args: True)
+    elif danger == "hit":
+        frame["hero"]["hp"] = 30
+    elif danger == "lightning":
+        monkeypatch.setattr(policy, "_lightning_threats", lambda *args: (setattr(policy, "_lightning_drawn", True), ([], False))[1])
+    elif danger == "lane":
+        choose = policy._choose_combat
+        monkeypatch.setattr(policy, "_choose_combat", lambda *args, **options: choose(*args, **{**options, "combined": True}))
+    assert policy.act(frame)[1] != SPECIAL
+    assert not policy._weaving
+
+
+def test_the_two_special_rules_do_not_mix():
+    policy, obs = HeuristicPolicy(HeuristicConfig(nova_weave=True, use_special=True), infer_stalls=False), opening()
+    obs["enemies"].append({"id": 13, "name": "HeavyMelee", "x": 300, "y": 240, "los": True})
+    assert [policy.act(obs)[1] for _ in range(7)] == [SPECIAL] * 4 + [IDLE, IDLE, ATTACK]
 
 
 @pytest.mark.parametrize("x, y, fires", [

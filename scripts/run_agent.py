@@ -146,7 +146,7 @@ def overlay_response(screens) -> str:
 SWORD_ARMS = ("tap", "weave")  # handoff 218
 
 
-def policy_episode(policy, *, prepare_geometry=None, sword_trial=False):
+def policy_episode(policy, *, prepare_geometry=None, sword_trial=None):
     """Default combat episode: step the env with a policy acting on raw_obs.
 
     An episode function receives (env, obs, info, after_step) right after
@@ -155,17 +155,18 @@ def policy_episode(policy, *, prepare_geometry=None, sword_trial=False):
     function here (it can collect transitions and update between episodes).
 
     `sword_trial` changes how he uses the sword from room to room (SWORD_ARMS
-    in turn), so one session holds both arms with the same runs and builds. A
-    retry of a room keeps its arm, and the final info names it (handoff 218).
+    in turn, from the arm of this number on), so one session holds both arms
+    with the same runs and builds. A retry of a room keeps its arm, and the
+    final info names it (handoff 218).
     """
-    visit = -1
+    visit = None
 
     def run(env, obs, info, after_step, *, max_steps=None):
         nonlocal visit
         reset = getattr(policy, "retry_room", policy.reset) if info.get("retry_room") else policy.reset
         reset()
-        if sword_trial:
-            visit += visit < 0 or not info.get("retry_room")
+        if sword_trial is not None:
+            visit = sword_trial if visit is None else visit + (not info.get("retry_room"))
             arm = SWORD_ARMS[visit % len(SWORD_ARMS)]
             policy.base.nova_weave = arm == "weave"
         configure_bank_pulses = getattr(policy, "configure_bank_pulses", None)
@@ -195,7 +196,7 @@ def policy_episode(policy, *, prepare_geometry=None, sword_trial=False):
                 reroutes += bool(info.get("rerouted"))
                 paused += env.navigation_paused
                 info["navigation"] = {"rerouted_steps": reroutes, "paused_steps": paused}
-                if sword_trial:
+                if sword_trial is not None:
                     info["sword_arm"] = arm
                 applied = info.get("applied_action")
                 note = getattr(policy, "note_applied_movement", None)
@@ -302,7 +303,7 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
         configs = {"rescue": {"policy": asdict(policy_cfg), "unstick": asdict(UnstickConfig())}}
     if episode_fn is None:
         episode_fn = policy_episode(policy, prepare_geometry=prepare_geometry if freeze_geometry else None,
-                                    sword_trial=a.sword_trial and policy_name == "heuristic+unstick")
+                                    sword_trial=a.seed if a.sword_trial and policy_name == "heuristic+unstick" else None)
     configs = {"combat": asdict(combat_cfg), **configs, **(extra_configs or {})}
     rec = RunRecorder(a.name, args={**vars(a), "policy": policy_name or "custom", **(extra_meta or {})},
                       configs=configs, seed=a.seed, bridge_log=str(bridge.path), clips=not a.no_clips)

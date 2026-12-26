@@ -61,9 +61,17 @@ _NOVA_HOLD = 4  # 0.4 s on the default decision grid, including a charge margin
 # him for 14 frames and is ready again 0.5 s after it fired. The blast is an
 # ellipse on the ground (radius 380, 1.175 by 0.56) and stuns for 0.7 s, a
 # swing for 0.5 s. The reach here keeps a margin for enemies on the move.
-_WEAVE_FIRED, _WEAVE_HOLD, _WEAVE_SWING, _WEAVE_AGAIN = 0.3, 0.33, 0.55, 0.8
+_WEAVE_FIRED, _WEAVE_HOLD, _WEAVE_SWING, _WEAVE_AGAIN = 0.3, 0.36, 0.55, 0.8
 _WEAVE_AFTER_SWING = 0.2  # swing 1: 4 frames of charge, 5 that nothing cancels
 _WEAVE_X, _WEAVE_Y = 340.0, 165.0
+# With these he taps (TraitData.lua): Arthur charges the special for 0.5 s,
+# Dash Nova throws him at an enemy and shuts the dash for 0.19 s, Flayed costs
+# health for each special, World Splitter does 90 a swing, and Cursed Slash
+# heals by swings only.
+_WEAVE_TAP_TRAITS = frozenset({
+    "SwordConsecrationTrait", "SwordBlinkTrait", "ChaosCurseSecondaryAttackTrait",
+    "SwordHeavySecondStrikeTrait", "SwordCursedLifeStealTrait",
+})
 # Witches fire to 1200 and Bomber bombs cover a large area. Press these
 # targets and nearby Swarmers instead of spending the approach on cast taps
 # (enemies_bosses.md, live029/030 attacker ledger).
@@ -3313,6 +3321,7 @@ class HeuristicPolicy:
                 button = IDLE  # the special still locks him: this press would be lost
             if button == SPECIAL and self._previous_button != SPECIAL:
                 self._weave_at, self._special_aim = self._game_now, aim
+                self._attack_cooldown = 0  # the clock above paces the next swing, also at slow decisions
             elif button != SPECIAL and self._weaving and self._game_now - self._weave_at + 1e-9 < _WEAVE_FIRED:
                 self._weave_at = -math.inf  # let go before it fired
             self._weaving = button == SPECIAL
@@ -3646,6 +3655,7 @@ class HeuristicPolicy:
         if self._previous_button == ATTACK and button != ATTACK:
             if self._sword_chain is None:
                 self._attack_cooldown = 0  # the swing was not taken (review 028)
+            self._swing_at = -math.inf
             self._sword_chain = None
         if self._previous_button == SPECIAL and button != SPECIAL:
             self._special_hold = 0
@@ -9617,7 +9627,7 @@ class HeuristicPolicy:
 
         if self._special_hold:
             return 0, SPECIAL, self._special_aim
-        if (config.use_special and hero.get("weapon") == "SwordWeapon"
+        if (config.use_special and not self.nova_weave and hero.get("weapon") == "SwordWeapon"
                 and self._special_wait == 0 and self._attack_cooldown == 0
                 and self._nova_worthwhile(targets, fuses, aim)):
             return 0, SPECIAL, aim
@@ -9831,24 +9841,27 @@ class HeuristicPolicy:
         return movement, IDLE, aim
 
     def _nova_weave_press(self, obs, hud, position, targets, threats, fuses, aim, pressed_hard):
-        """The special if it is being charged or can start now, IDLE while the
-        last one still locks the sword, None for the ordinary choice.
+        """The special if it is being charged or can start now, else None for
+        the ordinary choice.
 
         One swing fits between two specials: 70 base damage in 0.95 s against
         38 a second for the taps. A dodge never comes here, so it lets go of
         the button, and a charge let go early is lost."""
         now, since = self._game_now, self._game_now - self._weave_at + 1e-9
+        if (pressed_hard or position is None or self._damage_steps or self._lightning_drawn
+                or self._attack_blocked_by_hazard(position)
+                or not planner.RoomGrid.zones_clear(position, position, lava_escape_zones(obs), tight=True)):
+            return None  # this also breaks off a charge
         if self._weaving and self._previous_button == SPECIAL and since < _WEAVE_HOLD:
             return 0, SPECIAL, self._special_aim
         if (since < _WEAVE_AGAIN or now - self._swing_at + 1e-9 < _WEAVE_AFTER_SWING
-                or pressed_hard or position is None or hud.get("weapon") != "SwordWeapon"
-                or self._previous_button == SPECIAL or self._damage_steps or self._lightning_drawn
-                or self._attack_blocked_by_hazard(position)
+                or hud.get("weapon") != "SwordWeapon" or self._previous_button == SPECIAL
+                or hud.get("traits") is None
+                or any(trait.get("name") in _WEAVE_TAP_TRAITS for trait in hud["traits"])
                 # Some follow-ups are never drawn, so any blow or shot just now counts too (review).
                 or any(unit.get("windup") or ((age := unit.get("firedAgo")) is not None and 0 <= age <= 0.3)
                        for *_, unit in threats)
-                or any(distance <= 530 for distance, *_ in fuses)
-                or not planner.RoomGrid.zones_clear(position, position, lava_escape_zones(obs), tight=True)):
+                or any(distance <= 530 for distance, *_ in fuses)):
             return None
         cos, sin = math.cos(aim * SECTOR_ANGLE), math.sin(aim * SECTOR_ANGLE)
         if any(((dx - _NOVA_BARREL * cos) / _WEAVE_X) ** 2 + ((dy + _NOVA_BARREL * sin) / _WEAVE_Y) ** 2 <= 1
