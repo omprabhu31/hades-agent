@@ -1700,9 +1700,10 @@ _FAN_PAST = math.radians(130)  # from here on the ordinary approach meets no bea
 _FAN_NEAR = 600.0
 _UNSEEN_ROOM = 350.0  # open floor ahead while Hades is unseen: a dash and a little
 # Poison takes about 8 a second for 8 s (StyxPoison). From this far a pool is
-# under 2 s away, so most of a fresh dose is saved.
-_POOL_NEAR = 900.0
-_POOL_REACH = 120.0  # its prompt shows from 170
+# about 2 s away, so most of a fresh dose is saved.
+_POOL_NEAR = 1100.0
+# Its prompt shows from 170. From some sides the map lets him no nearer than 147 (D_Mini03).
+_POOL_REACH = 120.0, 150.0
 _POOL_REPLAN = 1.0
 _POOL_PATIENCE = 1.5  # without getting nearer, or at the prompt without a cure
 _POOL_REST = 5.0  # then he leaves that pool alone for so long
@@ -6950,14 +6951,15 @@ class HeuristicPolicy:
             return [position, place]
         start, route = planner.transform(position, mirror), self._pool_route
         if route is None or route[0] != pool.get("id") or self._game_now - route[2] > _POOL_REPLAN:
-            legs = grid.plan(start, planner.transform(place, mirror), _POOL_REACH,
-                             planner.transform_zones(walkgraph.trap_zones(obs), mirror), allow_dash=False, approach=True)
+            zones = planner.transform_zones(walkgraph.trap_zones(obs), mirror)
+            legs = next(filter(None, (grid.plan(start, planner.transform(place, mirror), reach, zones,
+                                                allow_dash=False, approach=True) for reach in _POOL_REACH)), None)
             points = [leg.point for leg in legs] if legs else []
             route = self._pool_route = pool.get("id"), points, self._game_now
         points = route[1]
         while points and math.dist(start, points[0]) < 45:
             points.pop(0)
-        if not points and math.dist(position, place) > _POOL_REACH + 60:
+        if not points and math.dist(position, place) > _POOL_REACH[-1] + 30:
             return None
         return [position, *(planner.transform(point, mirror) for point in points), place]
 

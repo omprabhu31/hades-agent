@@ -58,18 +58,33 @@ def cells_on_segment(a: tuple[float, float], b: tuple[float, float], size: float
 
 
 def trap_zones(obs: dict) -> list[tuple[float, float, float]]:
-    """(x, y, radius) of armed plate triggers and axe sweeps in view."""
+    """(x, y, radius) of armed plate triggers and axe sweeps in view.
+
+    An axe that hangs still is none: in D_Combat02 (live114) their circles cut
+    the room into pieces and kept him from both cure pools. The plate that sets
+    them off stays one."""
     from agent.env.observations import hazard_class  # local: keeps walkgraph light
-    zones = []
-    for unit in obs.get("traps") or []:
+    zones, traps = [], obs.get("traps") or []
+    resting = _axes_rest(traps)
+    for unit in traps:
         if unit.get("disabled") or unit.get("x") is None or unit.get("y") is None:
             continue
         name = unit.get("name") or ""
         if hazard_class(unit) == "plate":
             zones.append((unit["x"], unit["y"], PLATE_TRIGGER))
-        elif name.startswith("AxeTrap") and name != "AxeTrapTrigger":
+        elif name.startswith("AxeTrap") and name != "AxeTrapTrigger" and not resting:
             zones.append((unit["x"], unit["y"], AXE_SWEEP))
     return zones
+
+
+def _axes_rest(traps: list[dict]) -> bool:
+    """Whether the room's axes hang still until somebody steps on their plate.
+
+    Only where a plate is drawn, and none of the plates and axes has fired for
+    `AXE_REST`: an axe without a plate swings every 2.3 s (D_Mini03, live114)."""
+    parts = [unit for unit in traps if (unit.get("name") or "").startswith("AxeTrap")]
+    return (any(unit["name"] == "AxeTrapTrigger" and not unit.get("disabled") for unit in parts)
+            and all(unit.get("firedAgo") is None or unit["firedAgo"] >= AXE_REST for unit in parts))
 
 
 def ray_free_distance(position: tuple[float, float], direction: tuple[float, float],
@@ -262,6 +277,7 @@ _SECTOR_ANGLE = math.pi / 4  # agent.env.actions.SECTOR_ANGLE (eight sectors); n
 PLATE_TRIGGER = 110.0  # SpikeTrap AIAttackDistance 100, plus a margin
 TRAP_MARGIN = 10.0     # planning margin carried by every trap zone over its true trigger
 AXE_SWEEP = 160.0
+AXE_REST = 3.0  # a swing is over 1.5 s after the plate (EnemyData.lua, AxeTrap)
 
 
 def centre(c: tuple[int, int]) -> tuple[float, float]:
