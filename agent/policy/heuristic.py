@@ -1567,6 +1567,7 @@ _SHIELD_HALF = math.radians(75)
 _SHIELD_BACK = math.radians(115)  # where the walk round him ends
 _SHIELD_TURN = math.radians(50)  # of it at a time, so that it keeps clear of his body
 _SHIELD_ORBIT = 140.0
+_SPEAR_ROOM = 450.0  # from nearer than this no walk clears the spear after the release
 
 
 @dataclass
@@ -5953,8 +5954,10 @@ class HeuristicPolicy:
         for row in targets:
             if row[0] > self.config.attack_range:
                 break
-            if (row[3].get("name") != "Theseus" or row[3].get("invulnerable")
-                    or abs(self._shield_off(position, row[3]) or math.pi) < _SHIELD_HALF):
+            if row[3].get("name") != "Theseus" or row[3].get("invulnerable"):
+                continue
+            off = self._shield_off(position, row[3])
+            if off is not None and abs(off) < _SHIELD_HALF:
                 continue
             aim = aim_sector(_bearing(row, facing))
             if (self._adjacent_attack_clear(obs, position, row)
@@ -5977,7 +5980,11 @@ class HeuristicPolicy:
                 or goals[0][3].get("name") != "Theseus"):
             return None
         off = self._shield_off(position, goals[0][3])
-        if off is None or abs(off) >= _SHIELD_HALF:
+        pose = goals[0][3].get("windup") or {}
+        aims = pose.get("name") == _SPEAR_CHARGE  # he turns with the hero until the release
+        backs = aims and goals[0][0] < _SPEAR_ROOM
+        if (off is None or not backs and abs(off) >= _SHIELD_HALF
+                or aims and (pose.get("ago") or 0.0) >= 1.0):  # late: across its line, not along it
             self._shield_side = 0
             return None
         if not self._shield_side or abs(off) > math.radians(20):
@@ -5987,6 +5994,8 @@ class HeuristicPolicy:
         for side in (self._shield_side, -self._shield_side):
             on = off + side * min(_SHIELD_TURN, _SHIELD_BACK - side * off) + math.radians(goals[0][3]["angle"])
             goal = place[0] + _SHIELD_ORBIT * math.cos(on), place[1] - _SHIELD_ORBIT * math.sin(on)
+            if backs:
+                goal = 2 * position[0] - place[0], 2 * position[1] - place[1]
             way = math.atan2(position[1] - goal[1], goal[0] - position[0])
             reach = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds)
             for turn in (0, 1, -1):
