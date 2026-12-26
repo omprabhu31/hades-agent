@@ -76,22 +76,39 @@ The interruption pause runs the game at 0.1 without input. It does not spoil a w
 
 In the peaceful ending Hades only talks. The runner now talks to him, and looks for him after 45 s without a fight.
 
+### The reviews of 3c923fa6
+All eight points hold.
+
+| Point | Done |
+| --- | --- |
+| 1 Cerberus skipped | Both remedies. `PICTURE_HALF` in `styx.py` and `PictureHalfWidth`/`PictureHalfHeight` in the mod are the same box, and a test compares them. His place counts as empty only after he was seen there in this visit. This replaces "8 Cerberus again" above. |
+| 2 Spoilt escape | The bridge hands every frame to `Fairness`, in order. A breach, a missing frame number or a frame without speed, God Mode or Heat spoils the escape until the next House frame. Speed 0.1 is accepted only while an interruption pause is on. `godModeLevel` spoils too. The raw option goes to `rules.jsonl` when it changes, and into the milestone. |
+| 3 Give Up over a screen | "Resumed" needs a fresh frame without an overlay. Before Give Up the runner closes the blocking screens: Escape, then the close button (none known for the trait, sell and codex screens), three rounds. If one stays, the session stops after that one try. `quit_game.py` is unchanged. |
+| 4 Hades with an old mod | In the Temple and on the surface only characters in the picture or with a prompt are talked to. |
+| 5 Late clicks | With `ready`, `click_ui` waits up to 0.6 s for a newer frame that still shows the menu, and says whether it clicked. Only sent clicks count for the Pact; openings have the same limit of 6. The run-clear click has the guard too. |
+| 6 Heart | Used up when he leaves the hub for that wing. Three walks at most; they do not count towards the room's door failures. |
+| 7 Sack | From the lit door, or from the pickup seen in its place and then gone from the list. |
+| 8 Hub speed | From the bridge. |
+
 ### Checks
-- Full suite in two halves at the same time: 1681 passed, 89 skipped, and 2427 passed, 121 skipped. The skips I looked at need room maps or recordings that are not in this worktree. The Lua syntax check is that the mod tests load the mod through `lupa`; there is no `luac` here.
+- Third round: full suite in two halves after merging main at `69e019f9`: 2323 passed, 128 skipped, and 1879 passed, 82 skipped; `pyflakes scripts agent` clean; the map simulation below again without a failure.
+- Each new guard was taken out in turn (18 changes); a test failed each time.
+- Second round: full suite in two halves at the same time: 1681 passed, 89 skipped, and 2427 passed, 121 skipped. The skips I looked at need room maps or recordings that are not in this worktree. The Lua syntax check is that the mod tests load the mod through `lupa`; there is no `luac` here.
 - `python -m pyflakes scripts agent`: clean.
 - Simulation (not committed): the real `take_door` with the real `D_*` maps, a hero who moves at 540 units/s and stops at walls, from each room's entrance to each of its doors, as drawn and mirrored. All doors of all 28 maps were pressed from inside their use range, and Cerberus' talk was opened. The dash is modelled as 330 units that need free floor at the end; the real one may differ. Before the new code `D_Intro`, `D_Boss01`, the last door and `D_Mini08` had no route that ended near enough, and `D_Mini10` failed in the first simulation too: it has a pit like `D_Mini08`.
 - The tests cover the steps the brief names: second hub visit, a wing without the sack, the sack, Cerberus, the last door, a win, a death, a door that does not open (inside and outside the Styx), and the old mod without the new fields.
 
 ### What only a live run can show
-0. Whether `ConfigOptionCache.EasyMode` is an explicit `false` with God Mode off. If the game leaves it empty, no win counts: check `info.run.godMode` in the first frames of the next session.
+0. Whether `ConfigOptionCache.EasyMode` is an explicit `false` with God Mode off. If the game leaves it empty, no win counts: read `god_mode_raw` in the first rows of `rules.jsonl` of the next session.
 1. Cerberus: whether his prompt shows from where he stops, and whether the hand-over frees the way as the map says.
 2. The dashes in `D_Mini08` and `D_Mini10`. Handoff 044 already listed `D_Mini08` as not passable. The game may also open a way there that the map does not show.
-3. The run-clear screen: Esc and a click at (1600, 990) by turns. The Pact menu: a click at (1260, 996). Both places are computed from the scripts.
+3. The run-clear screen: Esc and a click at (1600, 990) by turns. The Pact menu: a click at (1260, 996). The same goes for the close buttons of the shop (960, 980) and the Pact (520, 996). All are computed from the scripts; the shop's assumes that its background is centred.
 4. The road on the surface: points from maps I built for `E_Intro` and `E_Story01`; the pace of 115 is from the script.
 5. Whether the pause menu opens with Give Up in a fight, over a boon menu and on the surface. The scripts do not list the boon menu or a talk among the screens that block pausing (`UIScripts.lua:2476-2500`).
 6. How long the fight with Hades is against the step limit.
 
 ### Open
+- One failed snapshot in the mod, or one lost line, makes the whole escape ineligible. How often that happens is not known; `gaps` in the milestone says how many there were.
 - The mod has to be installed again before `kind` and `info.run` appear. **Without that a win is logged but does not count.**
 - What can still stop a session in the Temple: a fourth give-up; a screen that blocks pausing and does not close with Escape (shop, run-clear screen); a recovery that ends on a screen it cannot read. In a fight he stands still while the pause menu is read, normally a moment, at worst twice 12 s.
 - For 237: in `D_Mini08` and `D_Mini10` enemies can stand across a pit, and the fight has to deal with that. The runner crosses only after the fight.
