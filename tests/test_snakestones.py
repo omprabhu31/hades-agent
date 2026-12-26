@@ -1,0 +1,257 @@
+"""Snakestones: the closing fan of beams, and the way out of it (handoff 267)."""
+import math
+
+import pytest
+
+from agent.env.actions import ATTACK, DASH, IDLE
+from agent.env.navigation import combat_direction
+from agent.policy import HeuristicPolicy
+from agent.policy.snakestones import FUSE, TURN, WARM, Fans
+
+
+def crystal(x=0, y=0, ident=1, name="HeavyRangedForked", **more):
+    return {"id": ident, "name": name, "x": x, "y": y, "los": True, **more}
+
+
+def watch(fans, now, hero, *enemies, lost=(), fell=False, visit=1):
+    fans.observe(visit, now, hero, enemies, lambda ident: ident in lost, lambda place: fell)
+
+
+def clear(place, bearing, reach):
+    return reach
+
+
+def still(at):
+    return 600, 0
+
+
+def fired(now=10.0, hero=(600, 0), **more):
+    fans = Fans()
+    watch(fans, now, hero, crystal(firedAgo=0.0, **more))
+    return fans
+
+
+def test_the_side_beams_start_360_units_apart_at_his_distance():
+    side = math.degrees(math.atan2(360, 600))
+    assert fired().fans[1].beams == pytest.approx([-side, 0, side])
+    assert fired(name="HeavyRangedForkedElite").fans[1].beams == pytest.approx([-2 * side, -side, 0, side, 2 * side])
+
+
+def test_the_fan_closes_on_him_and_ends_with_its_fuse():
+    fans = fired()
+    side = math.degrees(math.atan2(360, 600))
+    for step in range(1, 11):
+        watch(fans, 10 + step / 10, (600, 0), crystal(firedAgo=step / 10))
+    assert fans.fans[1].beams == pytest.approx([TURN - side, 0, side - TURN])
+    watch(fans, 10 + FUSE + 0.1, (600, 0), crystal())
+    assert not fans.fans
+
+
+def test_a_launch_read_late_starts_where_he_stood_then():
+    fans = Fans()
+    watch(fans, 10.0, (600, 0), crystal())
+    watch(fans, 10.2, (600, -100), crystal(firedAgo=0.1))
+    fan = fans.fans[1]
+    assert fan.launch == pytest.approx(10.1)
+    # aimed at (600, -50), then 0.1 s of turning after him
+    assert fan.beams[1] == pytest.approx(math.degrees(math.atan2(50, 600)) + 0.1 * TURN, abs=0.3)
+
+
+def test_only_a_launch_he_saw_counts_and_a_lost_crystal_keeps_its_fan():
+    fans = Fans()
+    watch(fans, 10.0, (600, 0), crystal(firedAgo=0.0), lost={1})
+    assert not fans.fans
+    fans = fired()
+    watch(fans, 10.5, (600, 0), crystal(x=900, firedAgo=0.5), lost={1})
+    assert fans.fans[1].place == (0, 0)
+    watch(fans, 10.6, (600, 0), fell=True)
+    assert not fans.fans
+
+
+def test_a_new_room_and_a_clock_set_back_forget_the_fans():
+    fans = fired()
+    watch(fans, 10.1, (600, 0), visit=2)
+    assert not fans.fans
+    fans = fired()
+    watch(fans, 3.0, (600, 0))
+    assert not fans.fans
+
+
+def test_burns_wait_for_the_warm_beam_and_stop_with_a_wall():
+    fans = fired()
+    assert fans.burns(10.0, still, WARM - 0.1, clear) == 0
+    assert fans.burns(10.0, still, WARM + 0.4, clear) == pytest.approx(5, abs=1)
+    assert fans.burns(10.0, still, WARM + 0.4, lambda place, bearing, reach: 300) == 0
+    assert fans.burns(10.0, still, WARM + 0.4, clear, shielded=(0.0, 9.0)) == 0
+    assert fans.burns(10.0, lambda at: (1500, 0), FUSE, clear) == 0
+
+
+def test_no_place_between_two_beams_stays_free():
+    """At 600 units the gap of 31 degrees closes before the beams go out."""
+    fans = fired()
+    for aside in range(-330, 331, 30):
+        assert fans.burns(10.0, lambda at: (600, aside), FUSE, clear) > 0
+    assert fans.burns(10.0, lambda at: (600, -200 - 540 * at), FUSE, clear) == 0  # out of the whole fan
+
+
+def scene(age, hero=(600, 0), room="D_Mini01", **more):
+    return {"room": {"name": room, "depth": 43, "combat": True}, "screen": "InGameUI", "camera": {"time": 10.0 + age},
+            "view": {"x": hero[0], "y": hero[1], "halfWidth": 960, "halfHeight": 540},
+            "hero": {"x": hero[0], "y": hero[1], "angle": 180, "hp": 200, "maxHp": 200},
+            "enemies": [crystal(hpFrac=1.0, angle=0, firedAgo=age, **more)], "traps": [], "breakables": []}
+
+
+def policy_with_intent(monkeypatch, move=0, button=IDLE, **options):
+    policy = HeuristicPolicy(**options)
+    monkeypatch.setattr(policy, "_choose", lambda *_: (move, button, 5))
+    return policy
+
+
+def test_he_leaves_the_aimed_beam_on_foot_before_it_burns(monkeypatch):
+    policy, hero, burnt = policy_with_intent(monkeypatch), (600.0, 0.0), 0
+    fans, moved = Fans(), False
+    for step in range(25):
+        now = 10 + step / 10
+        watch(fans, now, hero, crystal(firedAgo=step / 10))
+        move, button = map(int, policy.act(scene(step / 10, hero=hero))[:2])
+        assert button != DASH
+        moved |= bool(move)
+        dx, dy = combat_direction(move - 1) if move else (0, 0)
+        burnt += fans.burns(now, lambda at: hero, 0.1, clear)
+        hero = hero[0] + 54 * dx, hero[1] + 54 * dy
+    assert moved and burnt <= 1  # the first who stood would have burnt 17 times
+
+
+def test_a_swing_gives_way_when_it_costs_burns_and_only_then(monkeypatch):
+    policy = policy_with_intent(monkeypatch, button=ATTACK)
+    assert int(policy.act(scene(0.0, hero=(200, 0)))[1]) == ATTACK
+    buttons = [int(policy.act(scene(step / 10, hero=(200, 0)))[1]) for step in range(1, 11)]
+    assert IDLE in buttons
+
+
+def test_held_on_the_beam_he_dashes_out_of_the_fan(monkeypatch):
+    policy = policy_with_intent(monkeypatch)
+    actions = [tuple(map(int, policy.act(scene(step / 10, hero=(700, 0)))[:2])) for step in range(12)]
+    assert any(move and button == DASH for move, button in actions)
+
+
+def test_other_biomes_and_other_crystals_are_left_alone(monkeypatch):
+    policy = policy_with_intent(monkeypatch)
+    policy.act(scene(0.5, room="A_Combat11"))
+    assert not policy._fans.fans
+    policy = policy_with_intent(monkeypatch)
+    policy.act(scene(0.5, name="HeavyRangedForkedMiniboss"))
+    assert not policy._fans.fans
+
+
+def costs(policy, monkeypatch, stands, walks=0):
+    """Every way that still stands after 0.15 s costs `stands`, any other `walks`."""
+    def burns(now, way, until, wall, shielded=None):
+        return stands if math.dist(way(0.15), way(0.0)) < 1 else walks
+    monkeypatch.setattr(policy._fans, "burns", burns)
+
+
+@pytest.mark.parametrize("burnt,button", [(1, ATTACK), (2, IDLE)])
+def test_a_swing_may_cost_one_burn(monkeypatch, burnt, button):
+    policy = policy_with_intent(monkeypatch, button=ATTACK)
+    costs(policy, monkeypatch, burnt)
+    move, pressed = map(int, policy.act(scene(0.5))[:2])
+    assert pressed == button and bool(move) == (button == IDLE)
+
+
+@pytest.mark.parametrize("flag", ["_emergency_move", "_leaving_lava"])
+def test_a_worse_danger_has_the_last_word(monkeypatch, flag):
+    policy = policy_with_intent(monkeypatch)
+
+    def choose(*_):
+        setattr(policy, flag, True)
+        return 0, IDLE, 5
+    monkeypatch.setattr(policy, "_choose", choose)
+    costs(policy, monkeypatch, 9)
+    assert tuple(map(int, policy.act(scene(0.5))[:2])) == (0, IDLE)
+
+
+def test_the_way_out_keeps_off_shots_and_blasts(monkeypatch):
+    policy = policy_with_intent(monkeypatch)
+    costs(policy, monkeypatch, 1)
+    free = int(policy.act(scene(0.5))[0])
+    policy = policy_with_intent(monkeypatch)
+    costs(policy, monkeypatch, 1)
+    monkeypatch.setattr(policy, "_enters_shot", lambda position, move, button=IDLE: move == free)
+    second = int(policy.act(scene(0.5))[0])
+    policy = policy_with_intent(monkeypatch)
+    costs(policy, monkeypatch, 1)
+    monkeypatch.setattr(policy, "_touchdown_step_safe", lambda position, move, button: move not in (free, second))
+    third = int(policy.act(scene(0.5))[0])
+    assert free and second and third and len({free, second, third}) == 3
+
+
+@pytest.mark.parametrize("burnt,turned", [(3, False), (4, True)])
+def test_another_dodge_is_turned_only_when_much_is_at_stake(monkeypatch, burnt, turned):
+    policy = policy_with_intent(monkeypatch)
+
+    def choose(*_):
+        policy.reflex_movement = True
+        return 3, IDLE, 5
+    monkeypatch.setattr(policy, "_choose", choose)
+    monkeypatch.setattr(policy, "_safe_dash", lambda *_: 0)
+
+    def burns(now, way, until, wall, shielded=None):
+        there, start = way(0.15), way(0.0)
+        dx, dy = combat_direction(2)
+        along = (there[0] - start[0]) * dx + (there[1] - start[1]) * dy
+        return burnt if along > 0.99 * math.dist(there, start) > 0 else 0
+    monkeypatch.setattr(policy._fans, "burns", burns)
+    move, button = map(int, policy.act(scene(0.5))[:2])
+    assert move and button == IDLE and (move != 3) == turned
+
+
+@pytest.mark.parametrize("change", [{"screen": "Dialog"}, {"combat": False}])
+def test_nothing_is_dodged_outside_a_fight(monkeypatch, change):
+    policy = policy_with_intent(monkeypatch)
+    costs(policy, monkeypatch, 9)
+    obs = scene(0.5)
+    if "combat" in change:
+        obs["room"].update(change)
+    else:
+        obs.update(change)
+    assert policy._out_of_fans(obs, (600.0, 0.0), 0, IDLE) == (0, IDLE)
+
+
+def test_walls_are_kept_for_one_visit_and_only_when_known(monkeypatch):
+    policy, asked = policy_with_intent(monkeypatch), []
+    known = [False]
+    view = policy._combat_approach.terrain_view
+    monkeypatch.setattr(policy._combat_approach, "terrain_view",
+                        lambda obs: (*view(obs)[:2], (known[0], view(obs)[2][1])))
+    monkeypatch.setattr(policy, "_projectile_wall_stop", lambda obs, place, bearing, reach: asked.append(place) or 0.0)
+    monkeypatch.setattr(policy, "_walk_clears_walls", lambda *_: True)
+    monkeypatch.setattr(policy, "_dash_clears_pits", lambda *_, **__: True)
+    policy.act(scene(0.9))
+    assert not asked and not policy._fan_walls
+    known[0] = True
+    policy._out_of_fans(scene(0.9), (600.0, 0.0), 0, IDLE)
+    first = len(asked)
+    assert first and len(policy._fan_walls) == first
+    policy._out_of_fans(scene(0.9), (600.0, 0.0), 0, IDLE)
+    assert len(asked) == first
+    other = scene(0.9)
+    other["room"]["depth"] = 44
+    policy._out_of_fans(other, (600.0, 0.0), 0, IDLE)
+    assert len(asked) > first
+
+
+def test_behind_a_wall_he_does_not_wait_for_good(monkeypatch):
+    """Every way to the crystals costs two burns, and standing costs none (stand-off of 30 s in the model)."""
+    policy = policy_with_intent(monkeypatch, move=5, infer_stalls=False)
+
+    def burns(now, way, until, wall, shielded=None):
+        return 2 if math.dist(way(0.3), way(0.0)) > 1 else 0
+    seen = []
+    for step in range(60):
+        obs = scene(0.5)
+        obs["camera"]["time"] = 10.5 + step / 10
+        obs["enemies"][0]["firedAgo"] = 0.5
+        monkeypatch.setattr(policy._fans, "burns", burns)
+        seen.append(int(policy.act(obs)[0]))
+    assert not any(seen[:30]) and 5 in seen[40:], str(seen)
