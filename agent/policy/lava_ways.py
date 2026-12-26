@@ -22,6 +22,9 @@ _SAMPLE = planner.FINE_TAKEOFF_STEP
 _WALK_SECONDS = 0.0035
 _CACHE_VERSION = 1
 _RUN_UP = 5 * BANK_PULSE_STEP
+_MAX_RUN_UP = _RUN_UP + 3 * COMBAT_WALK_STEP
+_MAX_TAP_FAILURES = 2
+_CROWD_WAIT = 6
 
 
 def _advance(point, move, distance):
@@ -117,6 +120,17 @@ class LavaWays:
                     and not view.intervals(planner.transform(near, mirror), planner.transform(far, mirror),
                                            live_only=True, live_margin=planner.HERO_RADIUS))
 
+        def launch_status(point, move):
+            landing = _advance(point, move, _DASH)
+            label = self._label(planner.cell_at(*landing))
+            if label is not None and label not in closer:
+                return None
+            near, far = (_advance(point, move, reach) for reach in (_NEAR, _FAR))
+            if (any(grid.lava_intervals(point, near)) and launch_clear(point, near, far)
+                    and grid.lava_dash_clear(point, near, far) and self.bank(landing) in closer):
+                return bool(crowded and crowded(planner.transform(near, mirror), planner.transform(far, mirror)))
+            return None
+
         def launch_from(point):
             risky = None
             for move in range(1, 9):
@@ -125,22 +139,19 @@ class LavaWays:
                 if point == start and (world_move(move) in blocked or
                                        first_clear is not None and not first_clear(world_move(move), True)):
                     continue
-                landing = _advance(point, move, _DASH)
-                label = self._label(planner.cell_at(*landing))
-                if label is not None and label not in closer:
-                    continue
-                near, far = (_advance(point, move, reach) for reach in (_NEAR, _FAR))
-                if (any(grid.lava_intervals(point, near)) and launch_clear(point, near, far)
-                        and grid.lava_dash_clear(point, near, far) and self.bank(landing) in closer):
-                    if crowded is None or not crowded(planner.transform(near, mirror), planner.transform(far, mirror)):
-                        return move, False
+                status = launch_status(point, move)
+                if status is False:
+                    return move, False
+                if status is True:
                     risky = move
             return risky, risky is not None
 
         move, risky = launch_from(start)
         if plan is not None:
             plan.crowded_wait = plan.crowded_wait + 1 if risky else 0
-        if move is not None and (not risky or plan is not None and plan.crowded_wait >= 6):
+        if move is not None and (not risky or plan is not None and plan.crowded_wait >= _CROWD_WAIT):
+            if plan is not None:
+                plan.stop_taps()
             return world_move(move), True, False
 
         def available(link):
@@ -160,9 +171,7 @@ class LavaWays:
                     chosen = link
                     break
         if chosen is None:
-            if plan is not None:
-                plan.skipped.clear()
-            return (world_move(move), True, False) if move is not None else None
+            return (0, False, False) if risky else None
 
         def walk_clear(point, end, limit):
             return (grid.zones_clear(point, limit, zones, tight=True)
@@ -176,40 +185,68 @@ class LavaWays:
         goal_point, heading = chosen
         if plan is not None:
             if plan.launch != chosen:
-                plan.staging = plan.tapping = False
-                plan.stall, plan.distance = 0, math.inf
-            plan.launch = chosen
-            # Back up before lining up a narrow strip. This makes room for
-            # consecutive full-guard taps in the actual approach heading.
+                plan.stop_taps()
+                plan.launch = chosen
             if bank_guard is not None and (plan.staging or math.dist(start, goal_point) <= COMBAT_WALK_STEP):
-                if not plan.staging:
-                    plan.staging = True
-                    plan.stall, plan.distance = 0, math.inf
-                staging = _advance(goal_point, heading, -_RUN_UP)
                 dx, dy = _DIRECTIONS[heading - 1]
                 along = (start[0] - goal_point[0]) * dx + (start[1] - goal_point[1]) * dy
                 across = abs((start[0] - goal_point[0]) * dy - (start[1] - goal_point[1]) * dx)
-                guard = min(bank_guard, NARROW_BANK_GUARD) if world_move(heading) == narrow_move else bank_guard
-                ready = along <= -_RUN_UP + BANK_PLAN_SLACK and across <= BANK_PLAN_SLACK
-                if ((ready or plan.tapping) and first_allowed(heading)
-                        and walk_clear(start, _advance(start, heading, BANK_PULSE_STEP),
-                                       _advance(start, heading, guard))):
-                    if not plan.tapping:
-                        plan.tapping = True
+                if along < -_MAX_RUN_UP or across > COMBAT_GUARD_STEP or along > BANK_PLAN_SLACK:
+                    plan.stop_taps()
+                else:
+                    retreat = (heading + 3) % 8 + 1
+                    guard = min(bank_guard, NARROW_BANK_GUARD) if world_move(heading) == narrow_move else bank_guard
+                    if not plan.staging:
+                        plan.staging = True
                         plan.stall, plan.distance = 0, math.inf
-                    return world_move(heading), False, True
-                if plan.tapping:
-                    plan.tapping = False
-                    plan.stall, plan.distance = 0, math.inf
-                retreat = (heading + 3) % 8 + 1
-                if across <= BANK_PLAN_SLACK and along > -_RUN_UP + BANK_PLAN_SLACK and first_allowed(retreat):
-                    for short, stride, reach in ((False, COMBAT_WALK_STEP, COMBAT_GUARD_STEP),
-                                                 (True, BANK_PULSE_STEP, bank_guard)):
-                        end = _advance(start, retreat, stride)
-                        limit = _advance(start, retreat, reach)
-                        if walk_clear(start, end, limit):
-                            return world_move(retreat), False, short
-                goal_point = staging
+                    run_up = plan.run_up
+                    ready = along <= -run_up + BANK_PLAN_SLACK
+                    if across <= BANK_PLAN_SLACK and (ready or plan.tapping):
+                        if (first_allowed(heading)
+                                and walk_clear(start, _advance(start, heading, BANK_PULSE_STEP),
+                                               _advance(start, heading, guard))):
+                            if not plan.tapping:
+                                plan.tapping = True
+                                plan.stall, plan.distance = 0, math.inf
+                            return world_move(heading), False, True
+                    if plan.tapping:
+                        plan.fail_tap()
+                        if plan.launch is None:
+                            return (0, False, False) if risky else None
+                        # A full retreat changes the 18-unit landing phase.
+                        # Verify the shifted run-up before committing to it.
+                        if across <= BANK_PLAN_SLACK and first_allowed(retreat):
+                            back = start
+                            for retreats in range(1, 4):
+                                if perf_counter() >= until:
+                                    break
+                                end = _advance(back, retreat, COMBAT_WALK_STEP)
+                                limit = _advance(back, retreat, COMBAT_GUARD_STEP)
+                                if not walk_clear(back, end, limit):
+                                    break
+                                back = end
+                                point = back
+                                for taps in range(math.ceil(_MAX_RUN_UP / BANK_PULSE_STEP)):
+                                    if perf_counter() >= until:
+                                        break
+                                    if (math.dist(point, goal_point) <= COMBAT_WALK_STEP
+                                            and launch_status(point, heading) is False):
+                                        plan.run_up = retreats * COMBAT_WALK_STEP - along
+                                        return world_move(retreat), False, False
+                                    reach = bank_guard if taps < 3 else min(bank_guard, NARROW_BANK_GUARD)
+                                    end = _advance(point, heading, BANK_PULSE_STEP)
+                                    if not walk_clear(point, end, _advance(point, heading, reach)):
+                                        break
+                                    point = end
+                    if (across <= BANK_PLAN_SLACK and along > -plan.run_up + BANK_PLAN_SLACK
+                            and first_allowed(retreat)):
+                        for short, stride, reach in ((False, COMBAT_WALK_STEP, COMBAT_GUARD_STEP),
+                                                     (True, BANK_PULSE_STEP, bank_guard)):
+                            end = _advance(start, retreat, stride)
+                            limit = _advance(start, retreat, reach)
+                            if walk_clear(start, end, limit):
+                                return world_move(retreat), False, short
+                    goal_point = _advance(goal_point, heading, -plan.run_up)
 
         def left(point):
             return math.dist(point, goal_point)
@@ -247,8 +284,10 @@ class LavaWays:
             if not walk_clear(point, end, limit):
                 continue
             seen.add(key)
-            if distance <= COMBAT_WALK_STEP and launch_from(end)[0] is not None:
-                return world_move(first[0]), False, first[1]
+            if distance <= COMBAT_WALK_STEP:
+                found, crowded_end = launch_from(end)
+                if found is not None and not crowded_end:
+                    return world_move(first[0]), False, first[1]
             rank = distance + (math.dist(start, end) if distance >= initial_distance else 0)
             if best is None or rank < best[0]:
                 best = rank, first
@@ -265,10 +304,28 @@ class BankPlan:
 
     def __init__(self):
         self.key = self.launch = None
-        self.distance = math.inf
-        self.stall = self.crowded_wait = 0
-        self.staging = self.tapping = False
+        self.crowded_wait = 0
         self.skipped = set()
+        self.tap_failures = defaultdict(int)
+        self.stop_taps()
+
+    def stop_taps(self):
+        self.staging = self.tapping = False
+        self.run_up = _RUN_UP
+        self.distance, self.stall = math.inf, 0
+
+    def skip_launch(self):
+        self.skipped.add(self.launch)
+        self.launch = None
+        self.stop_taps()
+
+    def fail_tap(self):
+        self.tap_failures[self.launch] += 1
+        if self.tap_failures[self.launch] >= _MAX_TAP_FAILURES:
+            self.skip_launch()
+        else:
+            self.tapping = False
+            self.distance, self.stall = math.inf, 0
 
     def update(self, here, there, start):
         if self.key != (here, there):
@@ -277,19 +334,14 @@ class BankPlan:
         if self.launch is None:
             return
         point, heading = self.launch
-        waypoint = _advance(point, heading, -_RUN_UP) if self.staging and not self.tapping else point
+        waypoint = _advance(point, heading, -self.run_up) if self.staging and not self.tapping else point
         distance = math.dist(start, waypoint)
         if distance < self.distance - _SAMPLE:
             self.distance, self.stall = distance, 0
         else:
             self.stall += 1
         if self.stall >= 6:
-            self.skipped.add(self.launch)
-            self.launch, self.distance, self.stall = None, math.inf, 0
-            self.staging = self.tapping = False
-            # A temporary hazard or dodge can make a previously missed launch useful again.
-            if len(self.skipped) >= 6:
-                self.skipped.clear()
+            self.skip_launch()
 
 
 def cache_key(source):
@@ -309,7 +361,7 @@ def for_grid(grid):
         payload = json.loads(path.read_bytes())
         if payload["key"] == cache_key(source) and planner.load(room) is grid:
             return LavaWays(grid, payload["rows"], payload["links"])
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
     return None
 

@@ -110,3 +110,26 @@ The cold timing probe measured 120 atlas loads with a p95 of 0.65 ms and a maxim
 Rebuilt the cache with `nice -n 19 /opt/miniconda3/envs/hades/bin/python -m scripts.build_lava_ways`. The final `bash -o pipefail runtime/analysis/219/part.sh K 3` run had 1,255, 1,822 and 1,853 passes in parts 0, 1 and 2. It also recorded 10 skips and one expected failure. Pyflakes and the staged diff check were clean. The first full run exposed unstable movement while backing up from the cold pose. The final route uses a guarded straight retreat when already lined up, and the geometry regression uses a controlled clock. Real elapsed times are reported separately above.
 
 The review runs use the `review-head-` prefix under `runtime/analysis/262/`. The rerun base cases use the `review-` prefix.
+
+### Antigravity re-review of `8e9dc02a`
+
+- A blocked tap-in now counts against its launch even when the policy switches back to staging. After two failures it skips that launch for the current bank pair. Exhausting the candidate list leaves those skips in place. A successful dash still takes precedence when the actual pose independently passes the landing checks.
+- The phase failure at (4666.4, 7706.5) is geometric. A west dash there fails the full landing check, while the next west tap with the narrow guard reaches x = 4636.4, where the mapped clearance is only 0.54 units. The nominal 18-unit tap endpoint at x = 4648.4 does have a certified west dash. The revised policy checks full-length retreats that shift the short-tap phase and only chooses a new run-up if its projected tap sequence reaches a certified dash. It rechecks every actual tap and still requires fresh short-tap evidence before using the narrow guard.
+- Tapping requires the observed pose to stay within the launch line's lateral and forward tolerances. A knock out of the approach area or a dash ends staging. An HP drop clears both the recorded tap evidence and the tap-in. The fallback retains its stall latch through brief ordinary routes because a dodge can remove the route before it advances the pursuit. Observed progress clears the latch.
+- A crowded dash waits six decisions even when the options scan runs out of time or finds every launch crowded. The walk search only treats an uncrowded launch as a successful endpoint while seeking an alternative.
+- The safety checks had a measured cost in the previous revision. Stricter tap evidence made the full guard apply more often when an approach was interrupted. The staging transitions then reset the stall counter each time the same launch failed, and the repeated retreat could put the hero back on an unusable tap phase. The review's live108 B_Combat05 seed 3 trace shows the original x = 5003.2 loop lasting 32.2 s. In the revised diagnostic rerun it counts the two failures, skips that launch by 38.4 s, and crosses onto the middle bank at 46.4 s. That seed still times out on the next bank. This explains a concrete failure mode behind the earlier 8/8 to 4/8 drop. The trace does not establish the cause of every missed arrival.
+
+### Re-review model comparison
+
+Paired runs used the same seeds, 120 s window, moving targets and exhausted searches for base and change. An over-lava arrival requires the hero to have changed banks when the match occurs. The time column is for completed over-lava arrivals only. Pacing is the longest continuous stretch of overlapping 10 s windows on the same bank with less than 150 units net displacement, measured from model poses.
+
+| Visit | Over-lava arrivals, base → change | Median / worst arrival seconds, base → change | Seeds slower over lava | Longest pacing seconds, base → change |
+|---|---:|---:|---|---:|
+| live116 B_Combat05, depth 22 | 0/7 → 2/7 | None → 18.4 / 29.0 | None | 15.0 → 15.3 |
+| live107 B_Combat07, depth 17 | 8/8 → 8/8 | 98.0 / 101.2 → 95.6 / 106.8 | 0, 4, 7 | 31.8 → 47.4 |
+| live108 B_Combat05, depth 17 | 0/8 → 5/8 | None → 87.3 / 119.0 | None | 29.1 → 32.9 |
+| live108 B_Combat07, depth 18 | 6/8 → 8/8 | 90.4 / 111.7 → 45.8 / 91.7 | 0 | 30.4 → 46.8 |
+
+Counting matches where the target came to the hero as well, live116 matched in all seven runs on both versions. Seeds 1 and 6 matched 0.30 s and 0.10 s later with the change. The other visits' match counts equal their over-lava arrival counts. The revised seed 3 in live108 B_Combat05 had 19.0 s as its longest pacing stretch by the table's metric. This round improves that visit's arrival count from the previous revision's 4/8 to 5/8, but the remaining three misses and longer worst pacing in the B_Combat07 cases remain open. Neither version logged a wet walk or dash landing.
+
+`nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pytest -q -p no:cacheprovider tests/test_lava_ways.py` passed all 26 tests. `nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pyflakes scripts agent` was clean. The paired model outputs and diagnostic trace are under `runtime/analysis/262/round3-*`.

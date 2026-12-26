@@ -3656,8 +3656,13 @@ class HeuristicPolicy:
         hero = raw_obs.get("hero", {})
         hud = visible_hud(raw_obs)
         hp = hud.get("hp")
-        if hp is not None and self._previous_hp is not None and hp < self._previous_hp:
+        lost_hp = hp is not None and self._previous_hp is not None and hp < self._previous_hp
+        if lost_hp:
             self._damage_steps = self.config.recent_damage_steps
+        if lost_hp or self._previous_button == DASH:
+            self._lava_bank_tap = 0
+            self._lava_bank_taps.clear()
+            self._lava_bank_plan.stop_taps()
         if self._previous_button != IDLE:
             self._held_until = self._game_now + _HELD_SECONDS
         self._previous_hp = hp
@@ -4573,6 +4578,8 @@ class HeuristicPolicy:
         """The env sent a different button (the navigator's gap dash): track
         the dash charge and the held key as if this policy had pressed it
         (review: otherwise its next dodge was a held key and spent nothing)."""
+        if button == DASH:
+            self._lava_bank_plan.stop_taps()
         if button != IDLE:
             self._lava_bank_tap = 0
             self._lava_bank_taps.clear()
@@ -7194,7 +7201,9 @@ class HeuristicPolicy:
         view = self._lava_view
         start = planner.transform(position, view.mirror)
         # Refunding the ordinary search resets its idle count. The map
-        # fallback remains eligible until there is observed progress.
+        # fallback remains eligible until there is observed progress. A
+        # short-lived ordinary route can vanish on the next dodge before
+        # an entire walking pulse has advanced the pursuit.
         self._lava_bank_stalled |= self._island_stuck_decisions >= navigation.ISLAND_STALL_DECISIONS
         if not self._lava_bank_stalled:
             return None
