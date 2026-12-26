@@ -5,8 +5,9 @@ import pytest
 
 from agent.env.actions import ATTACK, DASH
 from agent.env.navigation import combat_direction
+from agent.macro import planner
 from agent.policy import HeuristicPolicy
-from agent.policy.heuristic import _RAKER_CLEAR
+from agent.policy.heuristic import _RAKER_CLEAR, _RAKER_HITS
 
 START = "Enemy_BloodlessNakedBerserkAttacks_Start"
 AGAIN = "Enemy_BloodlessNakedBerserkAttacks_PreFire2"
@@ -105,12 +106,113 @@ def test_a_dead_one_has_no_reach():
     assert not policy._raker_chains
 
 
-def test_out_of_the_picture_it_stays_where_he_last_saw_it():
+def scene(*enemies, at=(0.0, 0.0), view=None, frames=2, **extra):
+    return {"room": {"name": "B_Combat99", "depth": 20, "combat": True}, "hud": {}, "enemies": list(enemies),
+            "hero": {"x": at[0], "y": at[1], "angle": 0, "hp": 100}, "elapsed_frames": frames,
+            **({} if view is None else {"view": {"x": view, "y": 0, "halfWidth": 1066, "halfHeight": 600}}), **extra}
+
+
+def run(policy, *enemies, **options):
+    return tuple(map(int, policy.act(scene(*enemies, **options))))
+
+
+@pytest.mark.parametrize("gone_at", [4, 9, 16])
+def test_out_of_the_picture_it_stays_where_he_last_saw_it(gone_at):
+    def chains(gone):
+        policy, out = HeuristicPolicy(), []
+        for tick in range(28):
+            there = [raker(tick / 10, x=500 if tick < 3 else 900)] if tick < gone else []
+            run(policy, *there, view=0 if tick < 3 else -1000)
+            out.append([(chain.origin, chain.began) for chain in policy._raker_chains.values()])
+        return out
+    kept = chains(99)
+    assert chains(gone_at) == kept  # whether it still has a row changes nothing (hard rule 5)
+    assert {origin for row in kept for origin, _ in row} == {(500, 0)} and kept[23] and not kept[-1]
+
+
+def test_back_in_the_picture_its_chain_still_runs():
+    policy, kept = HeuristicPolicy(), []
+    for tick in range(29):
+        run(policy, raker(tick / 10, x=500), at=(0, 0), view=-1000 if 3 <= tick < 10 else 0)
+        kept.append(bool(policy._raker_chains))
+    assert kept[:25] == [True] * 25 and not kept[-1]
     policy = HeuristicPolicy()
-    act(policy, raker(0.3, x=600))
-    act(policy, raker(0.4, x=5000))
-    (chain,), = [list(policy._raker_chains.values())]
-    assert chain.origin == (600, 0)
+    for tick in range(13):
+        run(policy, raker(tick / 10, x=500), view=-1000 if 3 <= tick < 10 else 0)
+    (chain,) = policy._raker_chains.values()
+    assert policy._game_now - chain.began == pytest.approx(1.2)
+
+
+def test_a_chain_that_began_out_of_view_is_timed_from_its_first_strike():
+    policy = HeuristicPolicy()
+    for tick in range(5):
+        run(policy, raker(tick / 10, x=500), view=-1000 if tick < 4 else 0)
+    (chain,) = policy._raker_chains.values()
+    assert chain.late and policy._raker_zones([(150, 150, 0, raker(0.4) | {"windup": {
+        "name": START, "ago": 0.0, "late": True}})], (0.0, 0.0))[1]  # it may strike at any moment
+    run(policy, raker(0.52, x=500), view=0)
+    (chain,) = policy._raker_chains.values()
+    assert not chain.late and policy._game_now - chain.began == pytest.approx(0.52)
+
+
+def test_a_chain_started_again_is_timed_anew():
+    policy = HeuristicPolicy()
+    act(policy, raker(0.3))
+    act(policy, raker(0.0))
+    (chain,) = policy._raker_chains.values()
+    assert chain.began == pytest.approx(policy._game_now)
+
+
+def test_with_slow_decisions_no_strike_falls_between_two_of_them():
+    for start in (0.0, 0.05, 0.1, 0.15, 0.2, 0.25):
+        policy, clock, met = HeuristicPolicy(), start, False
+        while clock < 0.45:
+            run(policy, frames=6)
+            urgent = policy._raker_zones([(60, 60, 0, raker(clock, x=60))], (0.0, 0.0))[1]
+            met |= urgent
+            clock += 0.3
+        assert met, start
+
+
+@pytest.fixture
+def unmapped(monkeypatch):
+    monkeypatch.setattr(planner, "load", lambda room: None)
+
+
+def beside(tick, x):
+    return [raker(tick / 10, x=x), raker(tick / 10, x=-x, ident=2)]
+
+
+def test_he_does_not_step_into_magma_for_it(unmapped):
+    policy = HeuristicPolicy(infer_stalls=False)
+    pools = [{"x": 0, "y": y, "age": 0} for y in (-140, 140)]
+    for tick in range(5):
+        move, button, _ = run(policy, *beside(tick, 320), **({"magmaLandings": pools} if not tick else {}))
+        assert not policy._ranged_magma_check
+        end = policy._lava_view.end((0, 0), move, 54) if move else (0, 0)
+        assert button == DASH or not policy._lava_view.intervals((0, 0), end)
+
+
+def test_he_leaves_a_pool_toward_it(unmapped):
+    policy = HeuristicPolicy(infer_stalls=False)
+    pool = {"magmaLandings": [{"x": 0, "y": 60, "age": 0}]}
+    run(policy, *beside(0, 250), **pool)
+    policy._magma_crossing = 7
+    move, _, _ = run(policy, *beside(1, 250), **pool)
+    assert move and policy._leaving_lava
+
+
+def test_a_shot_comes_first(unmapped):
+    policy = HeuristicPolicy(infer_stalls=False)
+    run(policy, *beside(0, 355))
+    action = run(policy, *beside(1, 355), shots=[{"kind": "bolt", "x": 0, "y": -230, "direction": 270, "age": 0.0}])
+    assert policy._in_shot_lane and policy._raker_chains
+    assert action[0] and abs(combat_direction(action[0] - 1)[0]) > 0.7
+    # A strike that comes at once still counts, as far as it reaches.
+    policy = HeuristicPolicy()
+    run(policy, raker(0.35))
+    (zone,), _ = policy._raker_zones([(150, 150, 0, raker(0.35))], (0.0, 0.0), pressed=True)
+    assert zone.margin == _RAKER_HITS
 
 
 def test_far_from_it_nothing_changes():

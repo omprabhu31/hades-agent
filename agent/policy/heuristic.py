@@ -545,9 +545,10 @@ _RAKER_START = "Enemy_BloodlessNakedBerserkAttacks_Start"
 _RAKER_AGAIN = "Enemy_BloodlessNakedBerserkAttacks_PreFire2"
 _RAKER_STRIKES = (0.50, 0.90, 1.25, 1.65, 2.00, 2.40)
 _RAKER_SECOND = 0.80  # the second pose of a chain starts then, the others later
-_RAKER_QUIET = 0.55  # no two signs of a running chain are further apart
+_RAKER_QUIET = 0.65  # no two signs of a running chain are further apart
 _RAKER_HITS = 250.0
 _RAKER_CLEAR = 350.0
+_RAKER_CLOSES = 500.0  # units a second, in the 0.3 s after each strike
 # The ten rage bolts can overlap near their source before the one-frame
 # AlectoRageBuild_Start pose is sampled (live052c 128010-128011).
 _ALECTO_RAGE_SPACING = 120.0
@@ -2038,6 +2039,13 @@ class _RakerChain:
     began: float  # its first pose, as far as he saw
     sign: float   # the last drawn pose or strike
     origin: tuple[float, float]
+    late: bool = False  # it ran already when the Bone-Raker came into view: since when he can't tell
+    away: bool = False  # out of view, as far as he knows still running
+
+
+@dataclass(frozen=True)
+class _RakerZone(_RangedZone):
+    """The reach of a chain. Between its strikes it does no harm: no reason to step into magma."""
 
 
 @dataclass
@@ -5071,7 +5079,8 @@ class HeuristicPolicy:
             name = windup.get("name")
             if name == _SPEAR_THRUST and self._spear_timed(enemy):
                 continue  # its hit is timed (handoff 221)
-            if name == _RAKER_START and enemy.get("name") in _RAKERS and position is not None:
+            if (name == _RAKER_START and enemy.get("name") in _RAKERS and position is not None
+                    and enemy.get("id") is not None):
                 continue  # the whole chain is kept with the other ranged threats (handoff 224)
             if name == _LOB_CHARGE and enemy.get("name") in _BOMBERS and distance <= _LOB_APPROACH_RANGE:
                 continue  # Close or swing during the charge and save the dash for the visible release.
@@ -5444,53 +5453,76 @@ class HeuristicPolicy:
             cue.side = 1 if offsets[chosen] > 0 else -1
         return chosen + 1
 
-    def _raker_zones(self, targets, position):
+    def _raker_zones(self, targets, position, *, pressed=False, in_lava=False):
         """The reach of each Bone-Raker's running chain of strikes, from its
         first drawn pose until the last strike (handoff 224).
 
         He stood in it: of 125 chains 52 hit him. Returns the circles near
         enough to matter for this decision, and whether a strike comes that
-        only a dash can still meet."""
-        now, chains = self._game_now, {}
+        only a dash can still meet. In lava (`in_lava`) none: it burns him
+        meanwhile. `pressed`: he stands in another threat, which comes first."""
+        now, before, self._raker_chains = self._game_now, self._raker_chains, {}
+        drawn = set()
         for row in targets:
             enemy = row[3]
-            if enemy.get("name") not in _RAKERS or self._cue_view.lost_sight(enemy.get("id")):
+            if (enemy.get("name") not in _RAKERS or enemy.get("id") is None
+                    or self._cue_view.lost_sight(enemy["id"])):
                 continue
-            key, pose = (enemy.get("id"), enemy["name"]), enemy.get("windup") or {}
-            drawn, fired, chain = pose.get("name"), enemy.get("firedAgo"), self._raker_chains.get(key)
+            key, pose = (enemy["id"], enemy["name"]), enemy.get("windup") or {}
+            drawn.add(key)
+            name, fired, chain = pose.get("name"), enemy.get("firedAgo"), before.get(key)
             began = now - (pose.get("ago") or 0.0)
-            if drawn == _RAKER_START and (chain is None or began - chain.began > _RAKER_STRIKES[0]):
-                chain = _RakerChain(began, now, unit_position(enemy))
-            elif drawn == _RAKER_AGAIN and chain is None:
+            if name == _RAKER_START and (chain is None or began - chain.began > 0.12):
+                chain = _RakerChain(began, now, unit_position(enemy), late=bool(pose.get("late")))
+            elif name == _RAKER_AGAIN and chain is None:
+                # The second pose of the chain or a later one: he can't tell.
+                # The next strike comes 0.1 s after each, and _RAKER_QUIET ends it.
                 chain = _RakerChain(began - _RAKER_SECOND, now, unit_position(enemy))
             if chain is None:
                 continue
             chain.origin = unit_position(enemy)
-            if drawn in (_RAKER_START, _RAKER_AGAIN):
-                chain.sign = now
+            if name in (_RAKER_START, _RAKER_AGAIN) or chain.away:
+                chain.sign = now  # back in view it has as long as any other to show a sign
             elif fired is not None and now - fired > chain.sign:
                 chain.sign = now - fired
-            chains[key] = chain
-        for key, chain in self._raker_chains.items():
-            if key not in chains and self._cue_view.lost_sight(key[0]):
-                chains[key] = chain  # it left the picture: he remembers it, where he last saw it
-        self._raker_chains = chains = {
-            key: chain for key, chain in chains.items()
-            if now <= chain.began + _RAKER_STRIKES[-1] + 0.05
-            and (now - chain.sign <= _RAKER_QUIET or self._cue_view.lost_sight(key[0]))}
-        if position is None:
+                if chain.late:
+                    chain.began, chain.late = chain.sign - _RAKER_STRIKES[0], False
+            chain.away = False
+            self._raker_chains[key] = chain
+        for key, chain in before.items():
+            # Not drawn: it fell before his eyes, or it left the picture and
+            # stays where he last saw it. Whether it still has a row must not
+            # be asked (hard rule 5).
+            if key not in drawn and (chain.away or not self._fell(chain.origin)):
+                chain.away = True
+                self._raker_chains[key] = chain
+        for key, chain in list(self._raker_chains.items()):
+            if (now > chain.began + _RAKER_STRIKES[-1] + 0.05
+                    or not chain.away and now - chain.sign > _RAKER_QUIET):
+                del self._raker_chains[key]
+        if position is None or in_lava:
             return [], False
         zones, urgent = [], False
         reach = max(self.config.dash_distance * _LANDING_FRACTIONS[-1],
                     _HERO_SPEED * self._decision_seconds + COMBAT_GUARD_STEP)
-        for chain in chains.values():
+        latest = max(_SPEAR_DASH[1], _SPEAR_DASH[0] + self._decision_seconds)
+        for chain in self._raker_chains.values():
             distance = math.dist(position, chain.origin)
             if distance >= _RAKER_CLEAR + reach:
                 continue  # no step of his can enter it: it must not change what he does
-            zones.append(_RangedZone(chain.origin, _RAKER_CLEAR))
-            left = next((strike for strike in (chain.began + at - now for at in _RAKER_STRIKES)
-                         if strike >= _SPEAR_DASH[0]), math.inf)
-            urgent |= left <= _SPEAR_DASH[1] and distance + _HERO_SPEED * (left - 0.05) < _RAKER_HITS
+            nth, left = next(((nth, chain.began + at - now) for nth, at in enumerate(_RAKER_STRIKES)
+                              if chain.began + at - now >= _SPEAR_DASH[0]), (0, math.inf))
+            if pressed:
+                # He stands in something else as well. Only a strike about to
+                # come counts then, and only as far as it reaches.
+                if left <= latest + self._decision_seconds or chain.late:
+                    zones.append(_RakerZone(chain.origin, _RAKER_HITS))
+            else:
+                zones.append(_RakerZone(chain.origin, _RAKER_CLEAR))
+            away = distance + _HERO_SPEED * (left - 0.05)
+            if nth:  # it follows each strike for 0.3 s, and stands in the first pose
+                away -= _RAKER_CLOSES * max(0.0, left - 0.1)
+            urgent |= left <= latest and away < _RAKER_HITS or chain.late and distance < _RAKER_HITS
         return zones, urgent
 
     def _asphodel_threats(self, position, obs, targets):
@@ -7756,7 +7788,8 @@ class HeuristicPolicy:
                     dash = escape_dash()
                 if dash is not None:
                     return dash
-            if static is not view:
+            if static is not view and any(gap < 1 and not isinstance(zone, _RakerZone)
+                                          for zone, gap in zip(threats, initial)):
                 crossings = [(heading_rank(move, rank), move) for move in moves
                              if (rank := walk_score(move, allow_magma=True)) is not None and rank > start]
                 if crossings:
@@ -9076,9 +9109,6 @@ class HeuristicPolicy:
         self._lout_near = bool(lout_lanes)
         ranged.extend(lout_lanes)
         release_dash |= lout_dash
-        raker_zones, raker_dash = self._raker_zones(targets, position)
-        ranged.extend(raker_zones)
-        release_dash |= raker_dash
         alecto_threats, alecto_dash = self._alecto_threats(obs, targets, position)
         ranged.extend(alecto_threats)
         release_dash |= alecto_dash
@@ -9100,6 +9130,13 @@ class HeuristicPolicy:
         ranged.extend(stadium_threats)
         release_dash |= stadium_dash
         self._shot_zones, self._in_shot_lane, shot_dash = self._shot_threats(obs, position)
+        in_lava = position is not None and (bool(hero.get("lava")) or self._lava_view is not None
+                                            and bool(self._lava_view.intervals(position, position)))
+        raker_zones, raker_dash = self._raker_zones(
+            targets, position, in_lava=in_lava, pressed=self._in_shot_lane or position is not None
+            and any(zone.clearance(position, position) < 1 for zone in ranged))
+        ranged.extend(raker_zones)
+        release_dash |= raker_dash
         self._collect_pellets(obs, position)
         self._observe_waves(obs, targets)
         self._observe_drawn_waves(obs, position)
