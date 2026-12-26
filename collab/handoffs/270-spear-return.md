@@ -21,7 +21,7 @@ After Theseus' throw Zagreus stays off its line until the spear is back.
 
 ## Report
 - At all six returns he now holds or moves on instead of walking back in (open loop: he starts each decision from where the old policy had taken him).
-- Changed decisions in the two fights: 55 of 1,571 (live116) and 90 of 1,959 (live117), `268/count.py`. In live116 eight of them are new swings.
+- Changed decisions in the two fights: 58 of 1,571 (live116) and 271 of 1,959 (live117), `268/count.py`. With 0.75 s it was 90 in live117. From 0.80 s on one decision turns the way round which he circles, and in a replay that difference stays for the rest of the fight (`270/when.py`), so most of the 271 are no answer to the spear. In live116 seven of the changes are new swings.
 - The spear's outward flight still hits: 5 times in 45 throws. Not part of this.
 
 ## Reviews
