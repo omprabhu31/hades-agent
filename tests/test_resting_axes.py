@@ -8,7 +8,7 @@ import pytest
 from agent.env.actions import DASH, IDLE
 from agent.env.navigation import combat_direction
 from agent.macro import planner
-from agent.macro.walkgraph import AXE_REST, AXE_SWEEP, PLATE_TRIGGER, trap_zones
+from agent.macro.walkgraph import AXE_SWEEP, PLATE_TRIGGER, trap_zones
 from agent.policy import HeuristicPolicy
 
 PLATE = {"id": 1, "name": "AxeTrapTrigger", "x": 0.0, "y": 0.0, "disabled": False}
@@ -23,7 +23,6 @@ PLATE_ZONE, AXE_ZONE = (0.0, 0.0, PLATE_TRIGGER), (500.0, 0.0, AXE_SWEEP)
     ([{**PLATE, "firedAgo": 0.0}, AXE], [PLATE_ZONE, AXE_ZONE]),
     ([PLATE, {**AXE, "firedAgo": 0.4}], [PLATE_ZONE, AXE_ZONE]),
     ([PLATE, AXE, {**AXE, "id": 3, "x": 900.0, "firedAgo": 0.4}], [PLATE_ZONE, AXE_ZONE, (900.0, 0.0, AXE_SWEEP)]),
-    ([{**PLATE, "firedAgo": AXE_REST}, {**AXE, "firedAgo": AXE_REST + 1}], [PLATE_ZONE]),
 ])
 def test_an_axe_counts_unless_it_waits_for_its_plate(traps, zones):
     assert trap_zones({"traps": traps}) == zones
@@ -37,6 +36,15 @@ def test_an_axe_counts_unless_it_waits_for_its_plate(traps, zones):
 ])
 def test_somebody_at_the_plate_sets_the_axes_off(who, swings):
     assert (AXE_ZONE in trap_zones({"traps": [PLATE, AXE], **who})) == swings
+
+
+@pytest.mark.parametrize("x, swings", [(700.0, True), (1500.0, False)])
+def test_only_what_is_in_the_picture_says_that_the_axes_swing(x, swings):
+    obs = {"hero": {"x": 400.0, "y": 0.0}, "view": {"x": 400.0, "y": 0.0, "halfWidth": 960, "halfHeight": 540}}
+    far = {**AXE, "id": 3, "x": x, "firedAgo": 0.4}
+    assert (AXE_ZONE in trap_zones({**obs, "traps": [PLATE, AXE, far]})) == swings
+    there = {**PLATE, "id": 4, "x": x}
+    assert (AXE_ZONE in trap_zones({**obs, "traps": [PLATE, AXE, there], "enemies": [{"id": 7, "x": x, "y": 0.0}]})) == swings
 
 
 def test_another_plate_says_nothing_about_an_axe():
@@ -135,9 +143,9 @@ def open_room(pool_x, *, view=800, traps=()):
 
 def test_he_goes_only_to_a_pool_he_has_seen():
     policy = HeuristicPolicy(infer_stalls=False)
-    assert order(policy, open_room(1000)) != (1, IDLE)  # the picture ends at 800
-    assert order(policy, open_room(1000, view=1200)) == (1, IDLE)
-    assert order(policy, open_room(1000)) == (1, IDLE)  # he remembers it
+    assert order(policy, open_room(850)) != (1, IDLE)  # the picture ends at 800
+    assert order(policy, open_room(850, view=1200)) == (1, IDLE)
+    assert order(policy, open_room(850)) == (1, IDLE)  # he remembers it
 
 
 def test_the_way_is_planned_anew_when_the_axes_start_or_stop(geometry):

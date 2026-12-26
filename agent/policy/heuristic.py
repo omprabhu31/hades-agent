@@ -1700,8 +1700,8 @@ _FAN_PAST = math.radians(130)  # from here on the ordinary approach meets no bea
 _FAN_NEAR = 600.0
 _UNSEEN_ROOM = 350.0  # open floor ahead while Hades is unseen: a dash and a little
 # Poison takes about 8 a second for 8 s (StyxPoison). From this far a pool is
-# about 2 s away, so most of a fresh dose is saved.
-_POOL_NEAR = 1100.0
+# under 2 s away, so most of a fresh dose is saved.
+_POOL_NEAR = 900.0
 # Its prompt shows from 170. From some sides the map lets him no nearer than 147 (D_Mini03).
 _POOL_REACH = 120.0, 150.0
 _POOL_REPLAN = 1.0
