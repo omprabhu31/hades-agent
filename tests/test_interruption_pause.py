@@ -651,7 +651,7 @@ def test_a_hud_hidden_for_good_does_not_hold_the_hero_in_the_bedroom(rig, monkey
     monkeypatch.setattr(run_agent, "running_game_pids", lambda: [] if presses else [1])
     monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_agent, "HadesCombatEnv", lambda *args, **kwargs: None)
-    monkeypatch.setattr(run_agent, "spend_darkness", lambda *args: [])
+    monkeypatch.setattr(run_agent, "spend_darkness", lambda *args, **kwargs: [])
     monkeypatch.setattr(run_agent, "_house_log",
                         lambda *args, **kwargs: logged.append(kwargs["hud"]) if "hud" in kwargs else None)
     monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
@@ -710,7 +710,7 @@ def test_no_press_when_the_door_opened_during_the_walk(rig, monkeypatch, tmp_pat
                         lambda: [] if walks and walks[-1] == (5977.6, 4123.9) else [1])
     monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_agent, "HadesCombatEnv", lambda *args, **kwargs: None)
-    monkeypatch.setattr(run_agent, "spend_darkness", lambda *args: [])
+    monkeypatch.setattr(run_agent, "spend_darkness", lambda *args, **kwargs: [])
     monkeypatch.setattr(run_agent, "gift_nectar", lambda *args, **kwargs: {"status": "no_eligible_target"})
     monkeypatch.setattr(run_agent, "buy_work_orders", lambda *args: {"status": "no_affordable_order"})
     monkeypatch.setattr(run_agent, "_house_log", lambda *args, **kwargs: None)
@@ -727,6 +727,58 @@ def test_no_press_when_the_door_opened_during_the_walk(rig, monkeypatch, tmp_pat
         [("DeathArea", bedroom_door)] if opens_on is None else [])
     assert walks.count(bedroom_door) == (0 if opens_on == 1 else 2 if stalls else 1)
     assert walks[-1] == (5977.6, 4123.9)  # and on to the courtyard
+
+
+@pytest.mark.parametrize("offered", [True, False])
+def test_he_talks_to_nyx_once_a_visit_until_the_mirror_can_be_turned(rig, monkeypatch, tmp_path, offered):
+    class Bridge(SpeedBridge):
+        @property
+        def latest_obs(self):
+            return SimpleNamespace(frame=int(run_agent.time.time() * 20), data={}, t=run_agent.time.time())
+
+        def policy_obs(self):
+            # The next hall visit follows at once; the attempt in between is left out.
+            to = {"DeathArea": "DeathAreaBedroom", "DeathAreaBedroom": "RoomPreRun"}[place[0]]
+            return {"room": {"name": place[0], "house": True, "combat": False}, "hero": {"dead": True},
+                    "house": {"map": place[0], "exits": [{"kind": "room", "to": to, "x": 10.0, "y": 20.0}]},
+                    "screens": [], "screen": "InGameUI", "hud": True}
+
+    place, order = ["DeathArea"], []
+
+    def press():
+        place[0] = {"DeathArea": "DeathAreaBedroom", "DeathAreaBedroom": "DeathArea"}[place[0]]
+
+    def mirror(*args, survey):
+        order.append("mirror")
+        survey["swaps"] = offered
+        return ["bought"]
+
+    def talk(macro, bridge, name):
+        order.append(name)
+        return {"status": "talked"}
+
+    backend = rig.backend
+    backend.retarget = lambda wid: None
+    monkeypatch.setattr(run_agent, "Controller", lambda backend: rig.controller)
+    monkeypatch.setattr(run_agent, "QuartzBackend", lambda wid: backend)
+    monkeypatch.setattr(run_agent, "focus_game", lambda **kwargs: (1, backend.bounds))
+    monkeypatch.setattr(run_agent, "running_game_pids", lambda: [] if order.count("mirror") == 2 else [1])
+    monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_agent, "HadesCombatEnv", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_agent, "spend_darkness", mirror)
+    monkeypatch.setattr(run_agent, "talk_to", talk)
+    monkeypatch.setattr(run_agent, "gift_nectar", lambda *args, **kwargs: {"status": "no_eligible_target"})
+    monkeypatch.setattr(run_agent, "buy_work_orders", lambda *args: {"status": "no_affordable_order"})
+    monkeypatch.setattr(run_agent, "_house_log", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
+        new_visit=lambda: None, pause_shop_budget=lambda _: None, hero_xy=lambda: (0.0, 0.0),
+        interact=press, walk_with_detours=lambda *args, **kwargs: True))
+    rec = SimpleNamespace(dir=tmp_path, start_capture=lambda: None, poll=lambda: None, start_visit=lambda _: None,
+                          end_visit=lambda: None)
+    vars(rig.args).update(max_minutes=2, max_episodes=0, rooms=1, runs=1, seed=0)
+
+    assert run_agent._loop(rig.args, Bridge(), rec, None, None, None) == 0
+    assert order == ["NPC_Nyx_01", "mirror"] + ["NPC_Nyx_01"] * (not offered) + ["mirror"]
 
 
 @pytest.mark.parametrize("interruption", ["brief", "resume", "stop", "exit", "revive-freeze"])
