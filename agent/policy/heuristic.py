@@ -1596,6 +1596,8 @@ _BULL_ROOMS = (_STADIUM, "C_MiniBoss01")
 _BULL_PAIR = (0.81, 1.32)
 _BULL_LATE_PAIR = (0.36, 0.76)
 _BULL_EITHER = 0.45  # between the two swings of a pair that may be either
+_FAN_PAST = math.radians(130)  # from here on the ordinary approach meets no beam
+_FAN_NEAR = 600.0
 _UNSEEN_ROOM = 350.0  # open floor ahead while Hades is unseen: a dash and a little
 # Poison takes about 8 a second for 8 s (StyxPoison). From this far a pool is
 # under 2 s away, so most of a fresh dose is saved.
@@ -6676,6 +6678,28 @@ class HeuristicPolicy:
         self._styx_walk = move
         return move, IDLE, aim_sector(facing)
 
+    def _round_the_beams(self, obs, position, facing, zones):
+        """Beside Hades' three beams, walk on round to his back, where he can be hit."""
+        if self._styx.fan is None or position is None:
+            return None
+        place, axis = self._styx.fan
+        off = math.remainder(math.atan2(place[1] - position[1], position[0] - place[0]) - axis, math.tau)
+        if (abs(off) >= _FAN_PAST or math.dist(place, position) > _FAN_NEAR
+                or any(zone.clearance(position, position) < 1 for zone in zones)):
+            return None
+        on = axis + off + math.copysign(_SHIELD_TURN, off)
+        goal = place[0] + _SHIELD_ORBIT * math.cos(on), place[1] - _SHIELD_ORBIT * math.sin(on)
+        reach = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds)
+
+        def along(move):
+            dx, dy = combat_direction(move - 1)
+            return dx * (goal[0] - position[0]) + dy * (goal[1] - position[1])
+
+        order = [move for move in sorted(range(1, AIM_SECTORS + 1), key=along, reverse=True)[:4]
+                 if all(zone.clearance(position, LavaView.end(position, move, reach)) >= 1 for zone in zones)]
+        move = self._open_walk(obs, position, order, reach)
+        return (move, IDLE, aim_sector(facing)) if move else None
+
     def _to_cure_pool(self, obs, hero, position, facing):
         """Walk to a near cure pool while poisoned. The runner presses use at its prompt."""
         if not self._in_styx() or not hero.get("poisoned") or position is None:
@@ -10448,6 +10472,8 @@ class HeuristicPolicy:
             obs, position, facing, targets, goals, fuses, ranged)
         if preferred is None:
             preferred = self._round_the_shield(obs, position, facing, goals, fuses)
+        if preferred is None and styx_zones:
+            preferred = self._round_the_beams(obs, position, facing, styx_zones)
         if preferred is None:
             preferred = self._to_cure_pool(obs, hero, position, facing)
         if preferred is None:

@@ -46,7 +46,7 @@ class Fight:
         self.now, self.angle = 0.0, 180.0
         self.pose = self.fired = None
         self.visible = True
-        self.damage, self.landed, self.dashes, self.still, self.slowest = Counter(), 0, 0, 0, []
+        self.damage, self.landed, self.dashes, self.still, self.took = Counter(), 0, 0, 0, []
         self.safe_until = self.held_until = self.lodged_until = self.dash_from = -1.0
         self.last_swing = -1.0
         self.action, self.dash_way = (0, IDLE, 0), None

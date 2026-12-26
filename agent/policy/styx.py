@@ -95,7 +95,7 @@ class StyxFights:
     def reset(self) -> None:
         self.attacks: dict = {}  # id -> _Attack
         self.unseen = False  # Hades has faded and not come back
-        self.firing = False  # his beams are out
+        self.fan = None  # where his three beams come from and point, while they are out
         self._hades_seen = None  # when he was last there
         self._back = -math.inf  # when he reappeared
         self._arc_at = self._combo_at = -math.inf
@@ -158,9 +158,10 @@ class StyxFights:
             drawn, known = self._wound_up(now, unit, position), self.attacks.get(ident)
             fired = unit.get("firedAgo")
             if drawn is not None:
-                if known is not None and known.kind == drawn.kind and not known.fired:
-                    # The fx of a spin and its pose are one wind-up.
-                    drawn.launch = min(drawn.launch, known.launch)
+                if (known is not None and known.kind == drawn.kind and not known.fired
+                        and abs(known.began - drawn.began) < 0.2):
+                    # One wind-up, also where his health passes a mark in the middle of it.
+                    drawn.launch, drawn.all_round = known.launch, known.all_round
                 self.attacks[ident] = drawn
                 continue
             if known is None:
@@ -305,7 +306,7 @@ class StyxFights:
 
         `units` are the enemies the bridge lists, `lost_sight` tells which of
         them the hero cannot see, `dash_ready_in(s)` whether he can dash by then."""
-        self.firing, self._now = False, now
+        self.fan, self._now = None, now
         if position is None:
             return [], False
         listed = {unit.get("id") for unit in units}
@@ -321,7 +322,8 @@ class StyxFights:
         for attack in self.attacks.values():
             if attack.kind == "beam":
                 beams, urgent = self._beams(attack, position, step)
-                self.firing |= attack.fired
+                if attack.fired and not attack.all_round:
+                    self.fan = attack.place, attack.axis
                 zones.extend(beams)
                 due |= urgent
             else:
