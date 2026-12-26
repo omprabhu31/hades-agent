@@ -524,7 +524,10 @@ def test_combat_input_watchdog_replays_held_action_then_stops_if_needed(harness,
 
     recovery = [(event, row["frame"]) for event, row in events if event != "action"]
     action = {"frame": 1, "movement": "right", "buttons": ["attack"], "aim": (0.640625, 0.5)}
-    assert events[0] == ("action", action)
+    # Seconds since the last step, waiting for a frame, until the keys, and the last step's wait (handoff 238).
+    assert events[0] == ("action", {**action, "spent": [None, 0.0, 0.0, None]})
+    thought, settling, preparing, waited = events[1][1]["spent"]
+    assert (thought, settling, preparing) == (0.0, 0.0, 0.0) and 0.005 <= waited < 0.05
     assert events[26] == ("resync_action", {**action, "frame": 51})
     assert controller.actions[24] == controller.actions[25]  # replay the held action
     if recovers:
@@ -1507,3 +1510,24 @@ def test_a_bank_pulse_after_a_timed_walk_counts_the_settling_from_the_walk(harne
     # No second release before the tap: the hero has been stopping since the first.
     assert len(pressed) == 2 and released[1] > pressed[1]
     assert combat.SETTLE_LATENCY <= pressed[1] - released[0] <= 0.25
+
+
+def test_the_time_to_the_keys_is_read_before_a_pulse_holds_them():
+    # Handoff 238: the watchdog asks for it after its own check and before the keys go down.
+    from agent.input.watchdog import CombatInputWatchdog
+
+    clock, order, events = [0.0], [], []
+
+    class Keys:
+        def apply(self, action):
+            pass
+
+    def pulse(action):
+        order.append("keys")
+        clock[0] += 0.05
+
+    watchdog = CombatInputWatchdog(Keys(), lambda: None, lambda event, **fields: events.append(fields))
+    message = BridgeMessage("obs", 1, {"obs": {}}, 0.0)
+    watchdog.send(Action(movement="right"), message, pulse=pulse,
+                  spent=lambda: (order.append("read"), (None, 0.12, clock[0], 0.1))[1])
+    assert order == ["read", "keys"] and events[0]["spent"] == [None, 0.12, 0.0, 0.1]
