@@ -19,6 +19,6 @@ live116 lost 202 HP to sword Shades, 144 of it in the room that ended the first 
 | 2 | 0.23 and 0.19; 47 and 54 HP; 28 and 37 s | 0.01; 11 and 3 HP; 21 and 26 s |
 | 3 | 0.40 and 0.24; 344 and 425 HP; 35 and 49 s | 0.02; 99 and 95 HP; 31 and 35 s |
 
-- Tests: `tests/test_sword_shades.py`, `tests/test_ranged_stall_memory.py`; seven changes to the rules each fail one. Two older tests staged a wall within 0.5 s of a dash and now wait for it.
+- Tests: `tests/test_sword_shades.py`, `tests/test_ranged_stall_memory.py`; six changes to the rules each fail one. Two older tests staged a wall within 0.5 s of a dash and now wait for it.
 ## Live check
 `260/first.py LIVE`: first swings that hit after a wind-up seen from its start. Base 10 of 64 (live112 to live116). Over 40: pass at 0.05 or less; revert at 0.16 or more, or if fights with them get longer by a quarter.
