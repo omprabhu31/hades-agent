@@ -277,12 +277,11 @@ def test_pitcher_late_charge_and_release_corridor_sidestep():
     pitcher.pop("windup")
     pitcher["firedAgo"] = 0.03
     obs["elapsed_frames"] = 4
-    action = policy.act(obs)
+    move, button, _ = policy.act(obs)
     assert policy._pitcher_shots
-    assert action[1] == DASH
+    assert move and button == IDLE  # the ball needs 0.3 s, the walk off the line 0.2 s
 
-    # After 0.30 s of flight (past 0.04 s, well within 0.90 s), hero near the
-    # corridor still sidesteps instead of treating the lane as expired.
+    # The fast ball is past him now. The slower curve ball, if it was that, is not.
     obs["hero"]["y"] = 20.0
     pitcher["firedAgo"] = 0.33
     obs["elapsed_frames"] = 6
