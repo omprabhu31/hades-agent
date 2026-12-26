@@ -290,4 +290,6 @@ def test_talk_leaves_an_absent_character_and_a_dialogue_that_never_opens(clock):
     bridge.policy_obs.return_value = hall()
     assert house.talk_to(Mock(), bridge, "NPC_Nyx_01")["status"] == "not_here"
     bridge.policy_obs.return_value = hall(npc=NYX | ACTIVE | {"talkPrompt": True})
+    started = clock.monotonic()
     assert house.talk_to(Mock(), bridge, "NPC_Nyx_01")["status"] == "no_dialogue"
+    assert clock.monotonic() - started < 6  # a missed press is not waited out like a conversation

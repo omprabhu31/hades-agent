@@ -232,14 +232,15 @@ def talk_to(macro, bridge, name: str) -> dict:
     if not _active_character(obs, npc_id).get("talkPrompt"):
         return dict(result, status="nothing_to_say")
     macro.interact()
+    # A press that opened nothing is known within seconds, not after a whole conversation.
+    if _wait(bridge, map_name, lambda obs: _only_screen(obs, "Dialog"), _MENU_TIMEOUT, safe=_safety(macro)) is None:
+        return dict(result, status="no_dialogue")
 
-    began = False
     quiet_since = None
 
     def finished(obs: dict) -> bool:
-        nonlocal began, quiet_since
-        began = began or _only_screen(obs, "Dialog")
-        if not began or not _world(obs):
+        nonlocal quiet_since
+        if not _world(obs):
             quiet_since = None
             return False
         now = time.monotonic()
@@ -248,7 +249,7 @@ def talk_to(macro, bridge, name: str) -> dict:
         return now - quiet_since >= _GIFT_SETTLE
 
     done = _wait(bridge, map_name, finished, _CONVERSATION_TIMEOUT, dialogue_macro=macro, safe=_safety(macro))
-    return dict(result, status="talked" if began else "no_dialogue", settled=done is not None)
+    return dict(result, status="talked", settled=done is not None)
 
 
 def _close_rack(macro, bridge, map_name: str) -> dict | None:

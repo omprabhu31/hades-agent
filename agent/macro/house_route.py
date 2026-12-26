@@ -15,7 +15,7 @@ MAX_ATTEMPTS = 2
 GIFT_RETRYABLE = {"house_unavailable", "target_unreachable", "prompt_unavailable",
                   "nectar_prompt_unavailable", "nectar_count_unavailable"}
 # talk_to statuses after which no conversation can have begun.
-TALK_RETRYABLE = {"house_unavailable", "target_unreachable", "no_dialogue"}
+TALK_RETRYABLE = {"house_unavailable", "target_unreachable", "prompt_unavailable", "no_dialogue"}
 # equip_keepsake statuses where the menu was never opened.
 RACK_RETRYABLE = {"rack_unavailable", "rack_unreachable", "rack_prompt_unavailable", "menu_unavailable"}
 
