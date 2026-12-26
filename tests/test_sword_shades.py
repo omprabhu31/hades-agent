@@ -205,7 +205,7 @@ def test_with_everyone_out_of_the_picture_a_dodge_does_not_turn_on_megaera():
 
 @pytest.mark.parametrize("start", [(200.0, 0.0), (0.0, 180.0), (150.0, -150.0), (120.0, 60.0), (0.0, 230.0)])
 @pytest.mark.parametrize("phase", [0, 5])
-@pytest.mark.parametrize("first", [0.42, 0.45, 0.48, FIRST])
+@pytest.mark.parametrize("first", [0.42, 0.45, 0.48, FIRST, 0.54])
 def test_neither_swing_hits(start, phase, first):
     """On the wind-up he leaves the reach instead of dashing to the side of it (handoff 260)."""
     assert pair(start, phase=phase, first=first) == []
@@ -240,10 +240,10 @@ def test_the_rest_after_a_dash_is_no_wall():
     first = act(policy, thug(0.0))
     assert first[1] == DASH
     ux, uy = combat_direction(first[0] - 1)
-    moves = [act(policy, thug(tick / 10), at=(min(tick, 2) * 100 * ux, min(tick, 2) * 100 * uy))[0] for tick in range(1, 5)]
-    assert moves == [first[0]] * 4
+    moves = [act(policy, thug(tick / 10), at=(min(tick, 2) * 100 * ux, min(tick, 2) * 100 * uy))[0] for tick in range(1, 7)]
+    assert moves == [first[0]] * 6
     # Standing on beyond the rest is a wall.
-    later = [act(policy, thug(tick / 10), at=(200 * ux, 200 * uy))[0] for tick in range(5, 8)]
+    later = [act(policy, thug(tick / 10), at=(200 * ux, 200 * uy))[0] for tick in range(7, 10)]
     assert first[0] not in later[:2]
 
 
@@ -272,3 +272,14 @@ def test_a_dash_that_was_never_sent_leaves_no_rest():
 def test_no_swing_of_his_own_during_a_wind_up_within_reach():
     policy = HeuristicPolicy(infer_stalls=False)
     assert all(act(policy, shade(clock, x=120.0))[1] not in (ATTACK, SPECIAL) for clock in (0.0, 0.1, 0.2, 0.3, 0.4))
+
+
+@pytest.mark.parametrize("others", [0, 2])
+def test_a_pose_still_drawn_late_is_still_the_wind_up(others):
+    """48 of 64 first swings came later than 0.52 s (Grok's review)."""
+    policy = HeuristicPolicy(infer_stalls=False)
+    for clock in (0.1, 0.2, 0.3, 0.4, 0.5, 0.54):
+        crowd = [shade(clock, x=180.0 + 300 * n, ident=5 + n, first=0.56) for n in range(others + 1)]
+        action = act(policy, *crowd)
+    assert action[1] not in (ATTACK, SPECIAL)
+    assert zones(policy, *crowd)[0]

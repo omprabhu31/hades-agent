@@ -714,7 +714,7 @@ _SHIELD_DASH_START, _SHIELD_DASH_END = 0.06, 0.28
 
 # Sword Shades (handoff 232), from 45 recorded wind-ups and 61 pairs of swings.
 _BLADE_CUE = "ShadeSword_PreAttack"
-_BLADE_FIRST = 0.52  # from the wind-up to the first swing at the latest
+_BLADE_FIRST = 0.55  # from the wind-up to the first swing at the latest: 0.54, median 0.53 (handoff 260)
 _BLADE_SOONEST = 0.42  # and at the earliest: 11 of 64 (handoff 260)
 _BLADE_NEXT = 0.35  # from the first to the second
 _BLADE_LASTS = 0.04  # 15 of 17 hits came within 0.02 s of the second, the others 0.05 and 0.06 s after
@@ -1195,8 +1195,9 @@ _HYDRA_DART_SIDESTEP = 0.2
 # navigator dash, so the same bound works with or without Greater Reflex.
 _DASH_RECHARGE = 0.85  # game seconds
 # He stands at the landing before he can walk on. From the press to the next
-# step: median 0.47 s in live116, 0.43 s in live115 (handoff 260).
-_DASH_REST = 0.50
+# step: median 0.45 s in live116, 0.43 s in live115, one in ten over 0.7 s
+# (handoff 260).
+_DASH_REST = 0.70
 _DASH_CARRIED = 110.0  # units: farther than he walks in a slow decision before the press
 _PIT_STRICT = 20  # decisions he looks for a place with room for every length of dash
 # Over the pit the first 4 presses of cast hit and the other 101 did not, from
