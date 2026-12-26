@@ -333,8 +333,8 @@ _SPLITTER_REACH = 3000.0
 # the same clock (32 recorded), but then the Grenadier moves at once or comes to
 # rest about 0.5 s after the last reset. After a burst it stands for 0.35 s.
 _CLUSTER_SELECTION_RANGE = 300.0
-# Seen for this long without a charge. A gap between two looks does not matter: in
-# 300 recorded lobs the shot came at most 0.06 s after the charge was last drawn,
+# Seen for this long without a charge. A gap before the last look does not matter:
+# in 300 recorded lobs the shot came at most 0.06 s after the charge was last drawn,
 # so a charge begun in a gap is still drawn after it, or its shot has reset the clock.
 _BURST_WATCHED = 0.5
 _BURST_AFTER_CHARGE = 1.3
@@ -342,7 +342,7 @@ _BURST_AFTER_FIRE = 0.9
 _BURST_STANDS = 0.35
 _BURST_STILL = 12.0
 _BURST_LEAP = 60.0  # a leap is past 100 units within 0.2 s; a blow may shove it a little
-_BURST_BLIND = 0.4  # a gap this long between two looks can hide a charge
+_BURST_BLIND = 0.25  # from the last look to the shot: any longer can hide a whole charge
 _BURST_DASH = (0.06, 0.28)  # a blast this many seconds after the decision meets the dash
 _BURST_SWING = 0.45
 _BURST_STRIKE = 290.0  # the blast itself, with a little for rounding
@@ -8243,7 +8243,7 @@ class HeuristicPolicy:
                     burst = (launched - posed >= _BURST_AFTER_CHARGE and launched - since >= _BURST_WATCHED
                              and previous_age + launched - prev_now >= _BURST_AFTER_FIRE
                              and math.dist(origin, previous_origin) <= _BURST_STILL
-                             and dt <= _BURST_BLIND and facing_then is not None)
+                             and launched - prev_now <= _BURST_BLIND and facing_then is not None)
                     lob = not burst and (launched - posed <= _LOB_CHARGE_MEMORY or (
                         asphodel and dt > 0.25 and launch_distance > _CLUSTER_SELECTION_RANGE
                         and age <= max(0.45, dt + _FRAME_SECONDS)))
@@ -8251,7 +8251,8 @@ class HeuristicPolicy:
                         release_dash |= distance <= self.config.attack_range
                         zone = _RangedZone(launch_hero, _LOB_CLEARANCE, y_scale=bomb_bursts.FLAT)
                         self._lob_zones.append((key, zone, self._game_now + _LOB_WINDOW - age))
-                    if burst:
+                    # Its clock can vanish for a look: the same shot is not a new one.
+                    if burst and (shown is None or abs(shown.launch - launched) > 0.1):
                         clusters[key] = bomb_bursts.Burst(previous_origin, facing_then, launched)
             elif name == _DOOMSTONE and distance <= _SPLITTER_REACH and enemy.get("angle") is not None:
                 axis = math.radians(enemy["angle"])
@@ -8684,14 +8685,17 @@ class HeuristicPolicy:
             if due <= _BURST_DASH[0] and any(zone.left <= _BURST_DASH[1] and bomb_bursts.caught(position, zone.origin, 0)
                                              for zone in threats if isinstance(zone, _BombZone)):
                 # Now or never. If every landing lies on a bomb that is due after the
-                # dash, he takes as few of those as he can: staying costs the first ones.
+                # dash, he takes as few of those as he can, and fewer than where he is.
+                held = sum(bomb_bursts.caught(position, zone.origin, 0) for zone in threats if isinstance(zone, _BombZone))
                 late = [zone for zone in threats if isinstance(zone, _BombZone) and zone.left >= _BURST_DASH[1]]
                 for blasts_taken in itertools.chain.from_iterable(
-                        itertools.combinations(late, count) for count in range(3)):
+                        itertools.combinations(late, count) for count in range(min(3, held))):
                     if (dash := escape_dash()) is not None:
                         return dash, False
                 blasts_taken = ()
             others = [(zone, gap) for zone, gap in zip(threats, initial) if not isinstance(zone, _BombZone)]
+            if release_dash and any(gap < 1 for _, gap in others) and (dash := escape_dash()) is not None:
+                return dash, False  # another attack that is on him cannot wait for a walk
             before = tuple(sorted(min(1.0, gap) for _, gap in others))
             bombs = [zone for zone in threats if isinstance(zone, _BombZone)]
             ways = bomb_bursts.ways_out(position, {move: combat_direction(move - 1) for move in moves},

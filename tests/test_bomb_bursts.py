@@ -3,10 +3,10 @@ import math
 
 import pytest
 
-from agent.env.actions import ATTACK, DASH
+from agent.env.actions import ATTACK, DASH, IDLE
 from agent.env.navigation import combat_direction
 from agent.policy import bomb_bursts
-from agent.policy.heuristic import _HERO_SPEED, HeuristicPolicy
+from agent.policy.heuristic import _BombZone, _HERO_SPEED, _RangedZone, HeuristicPolicy
 
 CHARGE = "Enemy_BloodlessGrenadierAttack_Charge"
 STEP = 0.1
@@ -296,3 +296,57 @@ def test_a_walk_lasts_at_least_until_his_next_decision():
         for centre, left in blasts:
             walked = min(way, (left - bomb_bursts.LATENCY) * _HERO_SPEED)
             assert way >= 135 and not bomb_bursts.caught((dx * walked, dy * walked), centre)
+
+
+def _north_only(threats, release_dash=False):
+    """What he does with every other way closed (Codex's cases, review of 417ec648)."""
+    policy, obs = HeuristicPolicy(infer_stalls=False), _obs(_bomber(500.0, 0.0))
+    policy.act(obs)
+    policy._failed_moves = set(range(1, 9)) - {3}
+    policy._previous_button, policy._dash_wait, policy._decision_seconds = IDLE, 0, 0.15
+    return policy._evade_ranged(threats, obs, (0.0, 0.0), 0.0, [], [], [], release_dash, replan=True)
+
+
+def _blast(x, y, left):
+    return _BombZone((x, y), 305, y_scale=0.58, left=left, strike=290)
+
+
+@pytest.mark.parametrize("left", [0.40, 0.55])
+def test_an_urgent_bolt_comes_before_a_walk_out_of_the_bombs(left):
+    bolt = _RangedZone((0.0, 30.0), 100, ((0.0, 1.0),))
+    assert _north_only([_blast(0, -50, left), bolt], release_dash=True)[:2] == (3, DASH)
+
+
+def test_no_dash_from_one_bomb_onto_two():
+    action = _north_only([_blast(0, 0, 0.2), _blast(-145, -300, 0.46), _blast(145, -300, 0.535)])
+    assert action is None or action[1] != DASH
+
+
+def test_from_two_bombs_he_dashes_onto_one():
+    action = _north_only([_blast(0, 0, 0.2), _blast(0, 40, 0.24), _blast(0, -300, 0.46)])
+    assert action[:2] == (3, DASH)
+
+
+@pytest.mark.parametrize(("frames", "known"), [(5, True), (7, False)])
+def test_a_shot_long_after_the_last_look_may_be_a_lob(frames, known):
+    bomber = _bomber(100.0, 0.0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    _watch(policy, bomber)
+    bomber["firedAgo"] = 0.04
+    policy.act(_obs(bomber, frames=frames))
+    assert bool(policy._cluster_launches) == known
+
+
+def test_a_burst_keeps_its_facing_when_its_clock_vanishes_for_a_look():
+    bomber = _bomber(100.0, 0.0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    _watch(policy, bomber)
+    bomber["firedAgo"] = 0.04
+    policy.act(_obs(bomber))
+    (before,) = policy._cluster_launches.values()
+    del bomber["firedAgo"]
+    bomber["angle"] = 270.0
+    policy.act(_obs(bomber))
+    bomber["firedAgo"] = 0.24
+    policy.act(_obs(bomber))
+    assert list(policy._cluster_launches.values()) == [before]
