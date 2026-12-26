@@ -1,10 +1,9 @@
 """Where and when a Grenadier's three bombs go off (handoff 247).
 
 The burst flies out from the Grenadier: one bomb along its facing, one 120
-degrees to each side. In 45 recorded bursts (live107 to live113) blasts of the
-game's own size, 190 units out, explain all 26 hits and claim two that did not
-happen in 105 chances. The times are the data's: start delay, flight, the
-interval between the bombs and the fuse.
+degrees to each side. In 45 recorded bursts (live107 to live113) the 135 bombs
+came down 217 units out, on a circle flattened to 0.75 as in the game's data:
+6 units off at the median, 17 at 90%. The times are the medians recorded.
 
 Everything here comes from the Grenadier as he sees it: its place and facing
 just before the shot. After the shot it turns to leap away.
@@ -14,12 +13,13 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-BLASTS = ((0.745, 0.0), (0.82, -math.tau / 3), (0.895, math.tau / 3))  # seconds after the shot, turn
-OUT = 190.0
+BLASTS = ((0.75, 0.0), (0.825, -math.tau / 3), (0.90, math.tau / 3))  # seconds after the shot, turn
+OUT = 217.0
+SQUASH = 0.75  # ProjectileAngleOffsetScaleY
 RADIUS = 280.0  # DamageRadius
 FLAT = 0.58  # DamageRadiusScaleY
 OVER = 0.05  # a blast this long past is over (one bridge frame)
-WALK_ROOM = 45.0  # the facing is known to about 10 degrees, 17 at worst: 33 and 56 units at the bomb
+WALK_ROOM = 25.0  # the bombs scatter by up to 17 units in 9 of 10
 LATENCY = 0.05  # a decision reaches the game one frame later
 
 
@@ -36,7 +36,7 @@ class Burst:
             left = self.launch + after - now
             if left > -OVER:
                 way = self.axis + turn
-                found.append(((self.origin[0] + OUT * math.cos(way), self.origin[1] - OUT * math.sin(way)), left))
+                found.append(((self.origin[0] + OUT * math.cos(way), self.origin[1] - OUT * SQUASH * math.sin(way)), left))
         return found
 
 

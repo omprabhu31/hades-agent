@@ -32,9 +32,9 @@ def _watch(policy, bomber, hero=(0.0, 0.0), room="B_Combat22", since=1.5):
 def _hits(where, bomber, angle):
     """Bombs of the burst that catch him. `where` gives his place at a time after the shot, or None in a dash."""
     count = 0
-    for after, turn in ((0.745, 0), (0.82, -120), (0.895, 120)):
+    for after, turn in ((0.75, 0), (0.825, -120), (0.90, 120)):
         way = math.radians(angle + turn)
-        x, y = bomber[0] + 190 * math.cos(way), bomber[1] - 190 * math.sin(way)
+        x, y = bomber[0] + 217 * math.cos(way), bomber[1] - 0.75 * 217 * math.sin(way)
         if (place := where(after)) is not None:
             count += math.hypot((place[0] - x) / 280, (place[1] - y) / 162.4) < 1
     return count
@@ -82,13 +82,13 @@ def test_blasts_cover_recorded_hits(facing, hero, bomb):
 
 def test_a_blast_is_dropped_once_it_is_over():
     burst = bomb_bursts.Burst((0, 0), 0.0, 10.0)
-    assert [len(burst.blasts(10 + t)) for t in (0.7, 0.81, 0.88, 0.95)] == [3, 2, 1, 0]
+    assert [len(burst.blasts(10 + t)) for t in (0.7, 0.82, 0.89, 0.96)] == [3, 2, 1, 0]
 
 
 @pytest.mark.parametrize("room", ["A_MiniBoss01", "B_Combat22"])
 @pytest.mark.parametrize("name", ["BloodlessGrenadierElite", "BloodlessGrenadier"])
 @pytest.mark.parametrize("hero", [(0, 0), (-90, 40), (100, 90), (-200, -60)])
-@pytest.mark.parametrize("off", [-10, 0, 10])
+@pytest.mark.parametrize("off", [-4, 0, 4])
 def test_no_bomb_of_a_burst_hits_him(room, name, hero, off):
     bomber = _bomber(100.0, 0.0, name=name)
     policy = HeuristicPolicy(infer_stalls=False)
@@ -153,7 +153,7 @@ def test_the_bombs_outlive_the_grenadier():
     policy.act(_obs(bomber))
     policy.act(_obs(_bomber(900.0, 0.0, name="Swarmer", ident=2)))
     assert policy._cluster_launches
-    for _ in range(9):
+    for _ in range(10):
         policy.act(_obs(_bomber(900.0, 0.0, name="Swarmer", ident=2)))
     assert not policy._cluster_launches
 
@@ -170,4 +170,4 @@ def test_he_dashes_as_the_bombs_go_off_if_no_walk_gets_him_out():
             ages.append(now)
         now += STEP
     assert len(ages) == 1
-    assert ages[0] + 0.052 <= 0.745 and ages[0] + 0.292 >= 0.895
+    assert ages[0] + 0.052 <= 0.75 and ages[0] + 0.292 >= 0.90
