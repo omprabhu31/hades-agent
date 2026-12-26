@@ -129,7 +129,7 @@ class CombatInputWatchdog:
         self._cast = False  # a usable cast was requested in this window
         self._challenged_at = None
 
-    def send(self, action, message, *, event="action", pulse=None, reason=None):
+    def send(self, action, message, *, event="action", pulse=None, reason=None, spent=None):
         if self._previous is not None:
             self.check(message, recover=False)
         if pulse is None:
@@ -142,6 +142,9 @@ class CombatInputWatchdog:
         if reason is not None:
             branch, ident, hold = reason
             fields["escape"] = {"branch": branch, "id": ident, "hold": hold}
+        if spent is not None:
+            # Seconds the caller thought, the step took until the keys, and the last one waited for frames.
+            fields["spent"] = [None if part is None else round(part, 3) for part in spent]
         self.log(event, **fields)
         applied = action if pulse is None else Action()
         # Presses are measured against what the controller held until now, so

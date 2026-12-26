@@ -524,7 +524,10 @@ def test_combat_input_watchdog_replays_held_action_then_stops_if_needed(harness,
 
     recovery = [(event, row["frame"]) for event, row in events if event != "action"]
     action = {"frame": 1, "movement": "right", "buttons": ["attack"], "aim": (0.640625, 0.5)}
-    assert events[0] == ("action", action)
+    # Seconds since the last step, until the keys, and the last step's wait for its frame (handoff 238).
+    assert events[0] == ("action", {**action, "spent": [None, 0.0, None]})
+    thought, preparing, waited = events[1][1]["spent"]
+    assert (thought, preparing) == (0.0, 0.0) and 0.005 <= waited < 0.05
     assert events[26] == ("resync_action", {**action, "frame": 51})
     assert controller.actions[24] == controller.actions[25]  # replay the held action
     if recovers:
