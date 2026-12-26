@@ -6,10 +6,10 @@ Owner: Claude (lead)
 The policy keeps seeing the drawn wind-up of Theseus' spin in the second phase, and dodges it there as it does in the first.
 
 ## Context
-- The spin rule (229) works: 8 of 40 spins hit in live116 and live117. Of the five in live117, four came with the god's help (85 of his 96 HP by `TheseusSpearSpinAthena` in that fight are theirs).
+- The spin rule (229) works: 8 of 40 spins hit in live116 and live117. The five in live117 cost 108 HP, and four of them (96 HP) came in the second phase.
 - In three of those four the exported wind-up ended after 0.08 to 0.17 s though the spin went on. `TheseusGodAI` (EnemyAI.lua:3973-3995) starts a thread that fires `Theseus<God>UpgradePassive` at set places in the arena, for Athena 17 times, 0.06 s apart, every 6.5 s. Theseus owns these shots, and the mod took each for the end of his wind-up and for an attack of his (`firedAgo`).
-- In live116 `HarpyCollisionWeapon`, the harmless shove when two bodies meet, did the same to one spin (17 HP).
-- Another cause, in the policy: the drawn preview often ends one frame before the launch is known (0.44 s last seen, 0.49 s gone, launch at 0.48 to 0.50 s). A decision in that frame (5 of 40 spins) took the spin for broken off. Two of the five hit him (live117, 12 and 34 HP).
+- In live116 `HarpyCollisionWeapon`, the harmless shove when two bodies meet, did the same to one spin (17 HP), and Aphrodite's passive to another (17 HP).
+- Another cause, in the policy: the drawn preview often ends one frame before the launch is known (0.44 s last seen, 0.49 s gone, launch at 0.48 to 0.50 s). A decision in that frame took the spin for broken off. In 6 of the 40 spins the picture ended so; two of the six hit him (live117, 12 and 34 HP).
 - The log can be read again with `runtime/analysis/268/ends.py LIVE` (when each wind-up ended, and by which shot).
 
 ## Change
