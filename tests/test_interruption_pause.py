@@ -199,10 +199,10 @@ def test_a_stall_with_someone_at_the_mac_waits_the_full_time(rig, restore_bridge
     assert pause.wait(run_agent.ObservationStalled(7, 2.0)) >= 20.0
 
 
-@pytest.mark.parametrize("last_key", [0.6, 4.0], ids=["one tap", "typing"])
+@pytest.mark.parametrize("last_key", [0.1, 0.6, 4.0], ids=["a tap at once", "one tap", "typing"])
 def test_a_key_pressed_during_a_stall_counts_as_someone_at_the_mac(rig, restore_bridge, monkeypatch, last_key):
     def idle():
-        return rig.clock.now if rig.clock.now < 0.5 else max(0.0, rig.clock.now - last_key)
+        return rig.clock.now if rig.clock.now < min(last_key, 0.5) else max(0.0, rig.clock.now - last_key)
 
     monkeypatch.setattr(run_agent, "hid_idle_seconds", idle)
     assert stall_rig(rig).wait(run_agent.ObservationStalled(7, 2.0)) >= 20.0
@@ -213,6 +213,21 @@ def test_a_key_pressed_while_the_focus_settles_after_a_stall(rig, restore_bridge
     monkeypatch.setattr(run_agent, "hid_idle_seconds",
                         lambda: rig.clock.now if rig.clock.now < 1.2 else rig.clock.now - 1.2)
     assert stall_rig(rig).wait(run_agent.ObservationStalled(7, 2.0)) >= 20.0
+
+
+def test_hades_kept_from_the_front_after_a_stall_waits_the_full_time(rig, restore_bridge):
+    pause = stall_rig(rig)
+    refocus, tries = pause.refocus, []
+
+    def once_unavailable(check_stop):
+        tries.append(rig.clock.now)
+        if len(tries) == 1:
+            raise FocusUnavailable("another application is in front")
+        return refocus(check_stop)
+
+    pause.refocus = once_unavailable
+    assert pause.wait(run_agent.ObservationStalled(7, 2.0)) >= 20.0
+    assert len(tries) == 2
 
 
 def test_other_interruptions_still_wait_the_full_time(rig, restore_bridge):

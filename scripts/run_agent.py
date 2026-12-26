@@ -480,7 +480,7 @@ class InterruptionPause:
         next_game_check = started
         stalled = isinstance(reason, ObservationStalled)
         disturbed = not stalled  # someone else has used the Mac, or covered the game
-        released = None  # when this pause let go of the agent's own keys
+        own_input = math.inf  # when the last event of the agent's own reached the system
 
         def remaining():
             nonlocal next_game_check
@@ -510,7 +510,7 @@ class InterruptionPause:
             if not disturbed:
                 # The agent sends nothing while it waits, so any input newer
                 # than its own releases is a person's.
-                disturbed = hid_idle_seconds() < time.monotonic() - released - 0.3
+                disturbed = time.monotonic() - hid_idle_seconds() > own_input + 0.02
                 try:
                     self.controller.ensure_safe()
                 except InputOverride:
@@ -526,7 +526,9 @@ class InterruptionPause:
 
         try:
             self.controller.release_all()
-            released = time.monotonic()
+            if stalled:
+                time.sleep(0.05)  # until the releases count as input
+                own_input = time.monotonic() - hid_idle_seconds()
             timeout = min(5.0, remaining())
             # Even if the acknowledgement is lost, the game may have slowed.
             self.cleanup["pause_speed_pending"] = True
@@ -553,7 +555,9 @@ class InterruptionPause:
                                 or any(key.endswith("Menu") for key in obs))
                         self.controller.resync(press_movement=not menu)
                         self.log("input_resync", menu=menu, **context)
-                    except (FocusUnavailable, HumanActivityResumed, InputOverride):
+                    except FocusUnavailable:
+                        disturbed = True  # something else holds the screen
+                    except (HumanActivityResumed, InputOverride):
                         pass
                     else:
                         break
