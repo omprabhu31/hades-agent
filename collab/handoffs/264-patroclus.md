@@ -29,3 +29,4 @@ Owner: Claude (lead)
 - Revert the order of the keepsakes if health lost per room does not fall by 10% over two sessions.
 - `front` and `back` in the damage rows: the Bracer's share, before any trial of it.
 ## Reviews
+- **Grok** (4.7, on `34d89c2f`): merge. (1) The offer rule was fitted to his room fourth in Elysium; with two rooms left before the boss the model gives 0.56 against 0.67 with three Defiances left and 0.59 against 0.57 with two: about equal at worst, so the rule stays. (2) The tests do not drive the dialogue itself, and a missing gift line would pass: the live check covers both. (3) `nectar_given` is set on the press, not on a confirmed gift, so a missed key costs the session's gift: accepted, one press can never cost two. (4) Its rerun of `sim_pat.py` differs by up to 0.02. (5) The banner lasts about 5.3 s after the dialogue, inside the 6 s allowed.
