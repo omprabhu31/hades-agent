@@ -29,6 +29,16 @@ def test_an_axe_counts_unless_it_waits_for_its_plate(traps, zones):
     assert trap_zones({"traps": traps}) == zones
 
 
+@pytest.mark.parametrize("who, swings", [
+    ({"enemies": [{"id": 7, "x": 60.0, "y": 60.0}]}, True),  # the plate goes off 0.5 s before the axe
+    ({"enemies": [{"id": 7, "x": 200.0, "y": 0.0}]}, False),
+    ({"enemies": [{"id": 7, "x": 0.0, "y": 0.0, "lastSeen": 0.5}]}, False),  # out of the picture
+    ({"hero": {"x": 0.0, "y": -100.0}}, True), ({"hero": {"x": 0.0, "y": -150.0}}, False),
+])
+def test_somebody_at_the_plate_sets_the_axes_off(who, swings):
+    assert (AXE_ZONE in trap_zones({"traps": [PLATE, AXE], **who})) == swings
+
+
 def test_another_plate_says_nothing_about_an_axe():
     spikes = {"id": 9, "name": "SpikeTrap", "x": 0.0, "y": 0.0}
     assert AXE_ZONE in trap_zones({"traps": [spikes, AXE]})
@@ -40,7 +50,8 @@ def geometry(monkeypatch):
     folder = runtime / planner.GEOMETRY_DIR.name
     if not all((folder / f"{room}.json").exists() for room in ("D_Combat02", "D_Mini03")):
         pytest.skip("requires the Styx's geometry")
-    monkeypatch.setattr(planner, "GEOMETRY_DIR", folder)
+    load = planner.load
+    monkeypatch.setattr(planner, "load", lambda room: load(room, folder))
 
 
 # D_Combat02 of live114: his place when the poison began, the traps and both pools as the bridge gave them.
@@ -64,8 +75,18 @@ def styx(at, fired=None):
             "view": {"x": at[0], "y": at[1], "halfWidth": 1200, "halfHeight": 680}}
 
 
+def having_seen_the_pools():
+    """A policy that stood near each pool before the poison."""
+    policy = HeuristicPolicy(infer_stalls=False)
+    for x, y in POOLS.values():
+        seen = styx((x, y + 300.0))
+        policy.act({**seen, "hero": {**seen["hero"], "poisoned": False}})
+    assert policy._pools_seen == set(POOLS)
+    return policy
+
+
 def seconds_to_a_pool(at, limit=5.0, fired=None):
-    policy, (x, y), clock = HeuristicPolicy(), at, 0.0
+    policy, (x, y), clock = having_seen_the_pools(), at, 0.0
     while clock < limit:
         seen = styx((x, y), fired)
         if any(pool["usePrompt"] for pool in seen["interactables"]):
@@ -98,3 +119,32 @@ def test_a_pool_the_map_lets_him_reach_only_to_147_units_has_a_way(geometry):
     assert policy._combat_approach.terrain_view(obs)[2][0]
     way = policy._way_to_pool(obs, at, pool)
     assert way is not None and way[-1] == (6602.0, 8496.0) and len(way) > 2
+
+
+def order(policy, seen):
+    return tuple(map(int, policy.act(seen)))[:2]
+
+
+def open_room(pool_x, *, view=800, traps=()):
+    pool = {"id": 5, "kind": "curePool", "ready": True, "x": float(pool_x), "y": 0.0}
+    return {"room": {"name": "D_Combat01", "depth": 41, "combat": True}, "hud": {}, "enemies": [], "traps": list(traps),
+            "hero": {"x": 0.0, "y": 0.0, "angle": 0, "hp": 100, "maxHp": 200, "poisoned": True},
+            "interactables": [pool], "elapsed_frames": 2,
+            "view": {"x": 0.0, "y": 0.0, "halfWidth": view, "halfHeight": 600}}
+
+
+def test_he_goes_only_to_a_pool_he_has_seen():
+    policy = HeuristicPolicy(infer_stalls=False)
+    assert order(policy, open_room(1000)) != (1, IDLE)  # the picture ends at 800
+    assert order(policy, open_room(1000, view=1200)) == (1, IDLE)
+    assert order(policy, open_room(1000)) == (1, IDLE)  # he remembers it
+
+
+def test_the_way_is_planned_anew_when_the_axes_start_or_stop(geometry):
+    policy, at = having_seen_the_pools(), (10434.4, 11744.6)
+    policy.act(styx(at))
+    assert policy._pool_route[1]
+    policy.act(styx(at, fired=0.1))
+    assert policy._pools_left and not policy._pool_route[1]  # no way while they swing
+    policy.act(styx(at))
+    assert policy._pool_route[1] and not policy._pools_left

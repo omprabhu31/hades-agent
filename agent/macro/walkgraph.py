@@ -65,7 +65,7 @@ def trap_zones(obs: dict) -> list[tuple[float, float, float]]:
     them off stays one."""
     from agent.env.observations import hazard_class  # local: keeps walkgraph light
     zones, traps = [], obs.get("traps") or []
-    resting = _axes_rest(traps)
+    resting = _axes_rest(obs, traps)
     for unit in traps:
         if unit.get("disabled") or unit.get("x") is None or unit.get("y") is None:
             continue
@@ -77,14 +77,21 @@ def trap_zones(obs: dict) -> list[tuple[float, float, float]]:
     return zones
 
 
-def _axes_rest(traps: list[dict]) -> bool:
+def _axes_rest(obs: dict, traps: list[dict]) -> bool:
     """Whether the room's axes hang still until somebody steps on their plate.
 
-    Only where a plate is drawn, and none of the plates and axes has fired for
-    `AXE_REST`: an axe without a plate swings every 2.3 s (D_Mini03, live114)."""
+    Only where a plate is drawn, with nobody at one, and none of the plates and
+    axes has fired just now. The wind-ups of both (0.2 and 0.3 s) are not in the
+    bridge's rows, so whoever stands at a plate counts as having set it off. An
+    axe without a plate swings every 2.3 s (D_Mini03, live114)."""
     parts = [unit for unit in traps if (unit.get("name") or "").startswith("AxeTrap")]
-    return (any(unit["name"] == "AxeTrapTrigger" and not unit.get("disabled") for unit in parts)
-            and all(unit.get("firedAgo") is None or unit["firedAgo"] >= AXE_REST for unit in parts))
+    plates = [unit for unit in parts if unit["name"] == "AxeTrapTrigger" and not unit.get("disabled")]
+    if not plates or any(unit.get("firedAgo") is not None and unit["firedAgo"] < AXE_REST for unit in parts):
+        return False
+    feet = [unit for unit in (obs.get("hero") or {}, *(obs.get("enemies") or ()))
+            if unit.get("x") is not None and unit.get("y") is not None and not unit.get("lastSeen")]
+    return not any(math.hypot(unit["x"] - plate["x"], unit["y"] - plate["y"]) <= PLATE_TRIGGER
+                   for plate in plates if plate.get("x") is not None and plate.get("y") is not None for unit in feet)
 
 
 def ray_free_distance(position: tuple[float, float], direction: tuple[float, float],
@@ -277,7 +284,7 @@ _SECTOR_ANGLE = math.pi / 4  # agent.env.actions.SECTOR_ANGLE (eight sectors); n
 PLATE_TRIGGER = 110.0  # SpikeTrap AIAttackDistance 100, plus a margin
 TRAP_MARGIN = 10.0     # planning margin carried by every trap zone over its true trigger
 AXE_SWEEP = 160.0
-AXE_REST = 3.0  # a swing is over 1.5 s after the plate (EnemyData.lua, AxeTrap)
+AXE_REST = 3.0  # a swing is over 1.5 s after the plate (EnemyData.lua, AxeTrap); the bridge shows `firedAgo` for 2 s
 
 
 def centre(c: tuple[int, int]) -> tuple[float, float]:

@@ -2527,7 +2527,8 @@ class HeuristicPolicy:
         self._styx = styx.StyxFights(_RangedZone)
         self._styx_due = False  # the same for an attack in the Temple of Styx
         self._styx_walk = 0  # heading while Hades is unseen
-        self._pool_route = None  # to a cure pool: its id, the way there and when it was planned
+        self._pools_seen: set = set()  # the ids of those he has had in the picture in this room
+        self._pool_route = None  # to a cure pool: its id, the way there, when it was planned and the traps then
         self._pool_try = None  # its id, how much of the way was left at best and how long he has tried since
         self._pools_left = {}  # pools given up: until when
         self._shield_side = 0  # which way round Theseus he walks
@@ -2845,6 +2846,7 @@ class HeuristicPolicy:
             self._styx.reset()
             self._styx_due, self._styx_walk, self._pool_route = False, 0, None
             self._pool_try, self._pools_left = None, {}
+            self._pools_seen = set()
             self._blades = {}
             self._spear_flies = -math.inf
             self._wave_commitment = None
@@ -6914,14 +6916,24 @@ class HeuristicPolicy:
         move = self._open_walk(obs, position, order, reach)
         return (move, IDLE, aim_sector(facing)) if move else None
 
+    def _note_pools(self, obs):
+        """The bridge gives every pool of the room; he knows of those he has seen."""
+        self._pools_seen |= {row.get("id") for row in obs.get("interactables") or ()
+                             if row.get("kind") == "curePool" and cue_in_view(self._cue_view.box, unit_position(row))}
+
     def _to_cure_pool(self, obs, hero, position, facing):
         """Walk to a near cure pool while poisoned. The runner presses use at its prompt."""
         if not self._in_styx() or not hero.get("poisoned") or position is None:
             self._pool_route = self._pool_try = None
             return None
         now = self._game_now
+        traps = walkgraph.trap_zones(obs)
+        if self._pool_route is not None and self._pool_route[3] != traps:
+            # Another way may be open now, or the planned one shut.
+            self._pool_route, self._pools_left = None, {}
         pools = [row for row in obs.get("interactables") or ()
                  if row.get("kind") == "curePool" and row.get("ready") and unit_position(row) is not None
+                 and row.get("id") in self._pools_seen
                  and math.dist(position, unit_position(row)) <= _POOL_NEAR
                  and now >= self._pools_left.get(row.get("id"), -math.inf)]
         for pool in sorted(pools, key=lambda row: math.dist(position, unit_position(row))):
@@ -6951,11 +6963,12 @@ class HeuristicPolicy:
             return [position, place]
         start, route = planner.transform(position, mirror), self._pool_route
         if route is None or route[0] != pool.get("id") or self._game_now - route[2] > _POOL_REPLAN:
-            zones = planner.transform_zones(walkgraph.trap_zones(obs), mirror)
+            traps = walkgraph.trap_zones(obs)
+            zones = planner.transform_zones(traps, mirror)
             legs = next(filter(None, (grid.plan(start, planner.transform(place, mirror), reach, zones,
                                                 allow_dash=False, approach=True) for reach in _POOL_REACH)), None)
             points = [leg.point for leg in legs] if legs else []
-            route = self._pool_route = pool.get("id"), points, self._game_now
+            route = self._pool_route = pool.get("id"), points, self._game_now, traps
         points = route[1]
         while points and math.dist(start, points[0]) < 45:
             points.pop(0)
@@ -10467,6 +10480,8 @@ class HeuristicPolicy:
         if position is not None and (self._frame_room[0] or "").startswith("C_"):
             chariots = self._chariot_pursuit(targets)
 
+        if self._in_styx():
+            self._note_pools(obs)
         ranged, release_dash = self._ranged_threats(position, facing, targets)
         meg_lanes, meg_dash = self._meg_lanes(obs, targets, position)
         ranged.extend(meg_lanes)
