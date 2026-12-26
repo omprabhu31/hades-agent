@@ -347,6 +347,17 @@ _DUO_BANDS = {
 }
 _REVIVE_BOONS = {"LastStandDurationDrop", "LastStandHealDrop", "LastStandHealTrait", "LastStandDurationTrait"}
 
+_CALL_BANDS = {
+    "AphroditeShoutTrait": 63,  # the biggest burst if the seeking heart reaches the boss
+    "AthenaShoutTrait": 62,     # a long window for uninterrupted sword attacks
+    "ArtemisShoutTrait": 61,    # seeking burst from outside sword range
+    "AresShoutTrait": 60,       # a damaging shield in sword range
+    "ZeusShoutTrait": 59,       # repeated hits while the sword is free to swing
+    "PoseidonShoutTrait": 58,   # damage and protection, with less control over position
+    "DemeterShoutTrait": 57,    # a large stationary area, better on foes that stay in it
+    "DionysusShoutTrait": 56,   # spread Hangover that takes time and overlap to pay off
+}
+
 # Stygian Blade tap-policy bands. Rarity never moves a card between bands.
 _BOON_BANDS = {
     _DIVINE_DASH: 100,
@@ -368,6 +379,7 @@ _BOON_BANDS = {
     "AthenaRangedTrait": 56,
     "ZeusRangedTrait": 56,
     "PoseidonRangedTrait": 56,
+    **_CALL_BANDS,
     "PoseidonWeaponTrait": 48,
     "AphroditeRangedTrait": 42,
     "AphroditeSecondaryTrait": 42,
@@ -418,13 +430,15 @@ _HAMMER_BANDS = {
     "SwordBackstabTrait": 60,             # Shadow Slash
     "SwordGoldDamageTrait": 40,           # Hoarding Slash, a passive fallback
 }
-_POM_SLOT_BANDS = {"Melee": 80, "Secondary": 42, "Ranged": 34, "Rush": 30}
+_POM_SLOT_BANDS = {"Melee": 80, "Secondary": 42, "Ranged": 34, "Rush": 30, "Shout": 34}
 # Below every cast boon and Pom, and below cards the tables do not name (25).
 _UNUSED_SLOT_BAND = 20
-# Passives that only charge or follow the Call, which no action presses.
+# A starting charge or faster charge leaves less work before a Greater Call.
 _CALL_PASSIVES = {
-    "DefensiveSuperGenerationTrait", "SuperGenerationTrait", "PreloadSuperGenerationTrait",
-    "CriticalSuperGenerationTrait", "OnWrathDamageBuffTrait",
+    "PreloadSuperGenerationTrait": 54, "SuperGenerationTrait": 53,
+    "PoseidonShoutDurationTrait": 52, "OnWrathDamageBuffTrait": 49,
+    "DefensiveSuperGenerationTrait": 47, "HermesShoutDodge": 44,
+    "CriticalSuperGenerationTrait": 43,
 }
 # Any attack boon is ranked above these while the attack has none. For
 # Poseidon that is a bet: his attack boon has not been measured.
@@ -456,21 +470,20 @@ def _trait_band(name: str, traits: dict, hero: dict, biome: str | None) -> int:
         return 77 if hp is not None and hp < 0.50 else 65
     if name == "FountainDamageBonusTrait":  # Strong Drink
         return 25 if biome == "Styx" else 60
+    if name in _CALL_PASSIVES:
+        return _CALL_PASSIVES[name]
     return _BOON_BANDS.get(name, 25)
 
 
 def _unused(name: str, traits: dict, use_special: bool) -> bool:
-    """Whether this boon needs a button that the policy never presses.
-
-    The special follows the run's `use_special` setting. The Call has no
-    action at all (agent/env/actions.py), whatever that setting says.
-    """
+    """Whether the run can make use of the special or a Call passive."""
     slot = _slot(name, traits)
-    return slot == "Shout" or name in _CALL_PASSIVES or slot == "Secondary" and not use_special
+    return (slot == "Secondary" and not use_special
+            or name in _CALL_PASSIVES and not any(_slot(owned, traits) == "Shout" for owned in traits))
 
 
 def _boon_band(card: dict, subject: str | None, traits: dict, hero: dict, biome: str | None,
-               use_special: bool = False, attack_empty: bool = False) -> int | None:
+               use_special: bool = False, first_attack_band: int = 0) -> int | None:
     name = card.get("name")
     if subject == "WeaponUpgrade":
         # Leave Cursed Slash and hold-dependent hammers on the menu.
@@ -494,10 +507,10 @@ def _boon_band(card: dict, subject: str | None, traits: dict, hero: dict, biome:
     after = {trait: row for trait, row in traits.items() if trait != old}
     band = _trait_band(name, after, hero, biome)
     slot = _slot(name, traits)
-    if _unused(name, traits, use_special):
+    if _unused(name, after, use_special):
         band = min(band, _UNUSED_SLOT_BAND)
-    elif slot == "Melee" and attack_empty:
-        band = max(band, _BEST_DASH_BAND + 1)
+    elif slot == "Melee":
+        band = max(band, first_attack_band)
     if exchange:
         after[name] = card
         if any(duo in traits and _duo_enabled(duo, traits) and not _duo_enabled(duo, after)
@@ -511,6 +524,8 @@ def _boon_band(card: dict, subject: str | None, traits: dict, hero: dict, biome:
         # Old observations omit replacements. Score an occupied-slot card
         # conservatively without guessing which boon the card would remove.
         if _DIVINE_DASH in traits and slot == "Rush":
+            return None
+        if slot == "Shout":
             return None
         return min(band, 25)
     return band
@@ -528,6 +543,8 @@ def boon_decision(menu: dict | None, tray=None, *, hero: dict | None = None,
     # exchange on the menu shows an owned boon that the tray may lack.
     owned = [*traits, *((card.get("replaces") or {}).get("name") for card in options)]
     attack_empty = tray is not None and all(_slot(name, traits) != "Melee" for name in owned)
+    competing_call = max((_CALL_BANDS.get(card.get("name"), 0) for card in options), default=0)
+    first_attack_band = max(_BEST_DASH_BAND, competing_call) + 1 if attack_empty else 0
 
     def rarity_key(card):
         return RARITY_RANK.get(card.get("rarity"), 0), -card.get("index", 0)
@@ -538,7 +555,7 @@ def boon_decision(menu: dict | None, tray=None, *, hero: dict | None = None,
         return card.get("name") not in _LAST_BOONS, band, 0 if subject == "StackUpgrade" else rarity, order
 
     baseline = max(options, key=rarity_key, default=None)
-    ranked = [(_boon_band(card, subject, traits, hero or {}, biome, use_special, attack_empty), card)
+    ranked = [(_boon_band(card, subject, traits, hero or {}, biome, use_special, first_attack_band), card)
               for card in options]
     best = max((candidate for candidate in ranked if candidate[0] is not None),
                key=rank_key, default=None)

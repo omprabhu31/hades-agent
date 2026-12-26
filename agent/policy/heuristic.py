@@ -8,7 +8,7 @@ from functools import partial
 import numpy as np
 
 from agent.env import navigation
-from agent.env.actions import AIM_SECTORS, ATTACK, CAST, DASH, IDLE, SPECIAL, SECTOR_ANGLE, aim_sector
+from agent.env.actions import AIM_SECTORS, ATTACK, CALL, CAST, DASH, IDLE, SPECIAL, SECTOR_ANGLE, aim_sector
 from agent.env.camera_view import CueView, cue_in_view, EDGE_MARGIN as _VIEW_EDGE_MARGIN, on_screen as _in_view
 from agent.env.lightning import cue_box, in_box, landing_box
 from agent.env.shot_view import BOX
@@ -25,6 +25,37 @@ from agent.policy import alecto_saws
 from agent.policy import petrify_shots
 from agent.policy.elysium_splitter import SplitterThreat
 from agent.policy.pellet_timing import WALKS, expected_hits, walk_path
+
+# TraitData.lua AddShout gives the stock costs and durations. Reach uses the
+# targeting range in ShoutScripts.lua or a conservative engagement distance
+# from PlayerWeapons/PlayerProjectiles.sjson for the two surges and Athena.
+# Values are full pips, (single, greater) seconds, and (single, greater) reach.
+_CALLS = {
+    "AphroditeShoutTrait": (4, (0.25, 0.25), (1500, 1500)),
+    "AresShoutTrait": (4, (1.2, 6.0), (300, 300)),
+    "ArtemisShoutTrait": (5, (0.8, 0.8), (1000, 1000)),
+    "AthenaShoutTrait": (4, (1.5, 9.0), (300, 300)),
+    "DemeterShoutTrait": (4, (5.0, 10.0), (750, 1500)),
+    "DionysusShoutTrait": (4, (1.5, 9.0), (600, 600)),
+    "PoseidonShoutTrait": (4, (1.2, 7.2), (400, 400)),
+    "ZeusShoutTrait": (4, (1.5, 9.0), (400, 400)),
+}
+_SURGE_SPEED = {"PoseidonShoutTrait": 1200, "AresShoutTrait": 1.5 * 600}
+_SHIELD_CALLS = {*_SURGE_SPEED, "AthenaShoutTrait"}
+_CALL_SHIELD_MARGIN = 0.4
+_CALL_LAST_FOE_HP = 0.15
+
+
+@dataclass
+class _CallPress:
+    trait: str
+    at: float
+    gauge: float
+    cost: int
+    duration: float
+    low: float = math.inf
+    changed_at: float = 0.0
+
 
 # Within each region, equal ranks fall back to distance. A Wringer outside
 # grab range falls back to the ordinary nearest-enemy rule.
@@ -923,6 +954,7 @@ class HeuristicConfig:
     dash_cooldown_steps: int = 8
     sword_combo: bool = False
     nova_weave: bool = False  # the special between the swings (handoff 218); not `use_special`, which has its own rule
+    use_call: bool = False  # the live heuristic can press a button outside the learned action space
     use_special: bool = False  # opt in after verifying Nova fires live
     # Drawn spawn circles (obs.spawns, handoff 071) with no enemy on screen:
     # wait in this band from the nearest circle. Live069 units became
@@ -2235,11 +2267,17 @@ class HeuristicPolicy:
     def retry_room(self) -> None:
         room = self._magma_room
         magma = {point: expiry - self._game_now for point, expiry in self._magma_pools.items()}
+        call, call_room, now = self._call, self._call_room, self._game_now
         self._reset(self._combat_approach.fresh_attempt())
         self._magma_room, self._magma_pools = room, magma
+        if call is not None:
+            self._call = replace(call, at=call.at - now, changed_at=call.changed_at - now)
+            self._call_room = call_room
 
     def _reset(self, approach: CombatApproach) -> None:
         self._combat_approach = approach
+        self._call = self._call_room = None
+        self._call_protected = self._call_danger = False
         self.bank_pulse_guard = self._full_bank_guard
         self._takeoff_narrowed = False
         self._spawner_pursuit = None
@@ -3298,6 +3336,8 @@ class HeuristicPolicy:
         raw_obs = self._cue_view.apply(
             raw_obs, elapsed * self.frame_seconds if type(elapsed) is int and elapsed > 0 else 0.0)
         self._observe_frame(raw_obs)
+        if self.config.use_call:
+            self._observe_call(raw_obs, hud)
         if room == "B_Boss01" and self._protective_dash_ready:
             self._dash_wait = 0
         if self._magma_room != self._frame_room:
@@ -3401,7 +3441,7 @@ class HeuristicPolicy:
             self._walk_cue = None
         checked_move = movement
         check_walk = self._ranged_walk_check
-        if self._beam_left > 0 and not self._leaving_lava:
+        if self._beam_left > 0 and not self._leaving_lava and not self._call_protected:
             orbit_state = self._orbit_move, self._strafe_side, self.reflex_movement
             movement = self._circle_beam_source(movement, button, raw_obs, position)
             if movement != checked_move and (check_walk is not None and not check_walk(movement)
@@ -3481,7 +3521,7 @@ class HeuristicPolicy:
             movement = self._circle_step(raw_obs, position, movement, button, check_walk)
         # Before the guards below, so that each of them has the last word.
         off_spears = False
-        if room.startswith("C_") and position is not None:
+        if room.startswith("C_") and position is not None and not self._call_protected:
             planned = movement, button
             movement, button = self._cross_bow_lines(raw_obs, position, movement, button, check_walk)
             if (self._bull_near and button in (ATTACK, SPECIAL, CAST)
@@ -3490,13 +3530,15 @@ class HeuristicPolicy:
             movement, button = self._dash_through_spears(raw_obs, position, movement, button)
             movement, button = self._keep_off_spears(raw_obs, position, movement, button, check_walk)
             off_spears = (movement, button) != planned or self._bow_steps[1] is not None
-        if self.elysium_splitter_steps and room.startswith("C_") and position is not None:
+        if (self.elysium_splitter_steps and room.startswith("C_") and position is not None
+                and not self._call_protected):
             movement, button = self._splitshot_step(raw_obs, position, movement, button, check_walk)
         if position is not None:
             movement, button = self._leave_ledge(raw_obs, position, movement, button)
-        movement, button = self._dodge_petrify(raw_obs, position, movement, button, check_walk)
-        button = self._hold_for_petrify_dash(button)
-        movement, button = self._guard_touchdowns(raw_obs, position, movement, button)
+        if not self._call_protected:
+            movement, button = self._dodge_petrify(raw_obs, position, movement, button, check_walk)
+            button = self._hold_for_petrify_dash(button)
+            movement, button = self._guard_touchdowns(raw_obs, position, movement, button)
         # Unstick and the navigator must not turn a step off the spears back.
         self.reflex_movement |= off_spears
         walk = button
@@ -3550,7 +3592,7 @@ class HeuristicPolicy:
         # After every other hold, so a stall or a spawn wait cannot stand in
         # a Brimstone beam that is still drawn. Early returns from _choose
         # never reached the first check.
-        if position is not None and _brimstone_records(raw_obs):
+        if position is not None and not self._call_protected and _brimstone_records(raw_obs):
             hazards = nearest_units(hero, [*raw_obs.get("traps", []), *raw_obs.get("breakables", [])])
             beam_fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
             movement, button, aim = self._off_brimstone(
@@ -3580,6 +3622,12 @@ class HeuristicPolicy:
         else:
             self._special_hold = 0
         self._special_wait = max(0, self._special_wait - 1)
+        if (self.config.use_call and button == IDLE and not self.approach_pulse and not self._leaving_lava
+                and not self._emergency_move and not self._sword_chain and not self._weave_lock_left
+                and self._previous_button not in (CALL, SPECIAL)):
+            call_aim = self._call_aim(raw_obs, hud, position, movement)
+            if call_aim is not None:
+                button, aim = CALL, call_aim
         self._previous_button = button
         if button == CAST:
             self._cast_at = self._game_now
@@ -3601,6 +3649,86 @@ class HeuristicPolicy:
         # earlier misses a Doomstone volley that 119 holds still inside.
         self._observe_stuck(raw_obs, position)
         return np.array([movement, button, aim], dtype=np.int64)
+
+    def _observe_call(self, obs, hud):
+        """Confirm a press from the gauge, including partial-pip drain."""
+        self._call_protected = self._call_danger = False
+        if self._call_room != self._frame_room or (obs.get("room") or {}).get("combat") is False:
+            self._call, self._call_room = None, self._frame_room
+        press, pips = self._call, hud.get("callPips")
+        if press is None or pips is None:
+            return  # A Greater Call temporarily hides the HUD.
+        gauge = pips + (hud.get("callPipPartial") or 0)
+        age = self._game_now - press.at
+        spent = press.gauge - gauge
+        if spent > 0.01 and gauge < press.low:
+            press.low, press.changed_at = gauge, self._game_now
+        if press.low == math.inf:
+            # Give the Greater Call presentation time before retrying.
+            if age >= (2.0 if press.cost > 1 else 0.6):
+                self._call = None
+            return
+        # Leave time for the last drain tick to end, and accept a refill or
+        # a sustained flat gauge if the effect was cut short.
+        settled = self._game_now - press.changed_at >= 0.35
+        if gauge > press.low + 0.01 or (settled and ("callPipPartial" in hud or age >= press.duration)):
+            self._call = None
+            return
+        remaining = press.duration * (1 - spent / press.cost)
+        self._call_protected = (press.trait in _SHIELD_CALLS and "callPipPartial" in hud
+                                and min(press.duration - age, remaining) > _CALL_SHIELD_MARGIN)
+
+    def _call_aim(self, obs, hud, position, movement):
+        room = obs.get("room") or {}
+        pips = hud.get("callPips")
+        if (self._call is not None or not pips or pips < 1 or position is None
+                or room.get("combat") is not True or obs.get("screens") or obs.get("loading")
+                or obs.get("screen") not in (None, "InGameUI")):
+            return None
+        trait = next((row.get("name") for row in hud.get("traits") or () if row.get("name") in _CALLS), None)
+        if trait is None:
+            return None
+        full_pips, durations, reaches = _CALLS[trait]
+        full = pips >= full_pips
+        hero, name = obs["hero"], room.get("name") or ""
+        foes = [row for row in nearest_units(hero, obs.get("enemies") or ())
+                if cue_in_view(self._cue_view.box, unit_position(row[3]))]
+        reach = reaches[full] if full and ("_Boss" in name or "_MiniBoss" in name) else min(600, reaches[full])
+        near = [row for row in foes if self._hittable_enemy(row[3]) and row[0] <= reach
+                and (trait != "DemeterShoutTrait" or math.hypot(row[1], 2 * row[2]) <= reaches[full])
+                and (trait in ("AphroditeShoutTrait", "ArtemisShoutTrait", "DemeterShoutTrait")
+                     or row[3].get("los") is not False)]
+        hp, maximum = hud.get("hp"), hud.get("maxHp")
+        if self.reflex_movement and movement:
+            return None
+        emergency = (trait in _SHIELD_CALLS and self._call_danger and hp is not None
+                     and maximum and hp < maximum * 0.25)
+        if not emergency:
+            if self.reflex_movement:
+                return None
+            if "_Boss" in name or "_MiniBoss" in name:
+                if not full or not near:
+                    return None
+            elif not (len(near) >= 2 or any(row[3].get("elite") and (
+                    len(foes) > 1 or (row[3].get("hpFrac") or 0) > _CALL_LAST_FOE_HP
+                    or row[3].get("armorFrac") or row[3].get("shields")) for row in near)):
+                return None
+        target = next((row for row in near if row[3].get("boss")), near[0] if near else None)
+        facing = math.radians(hero.get("angle") or 0)
+        aim = aim_sector(_bearing(target, facing) if target is not None else facing)
+        if trait in _SURGE_SPEED and not self._surge_step_clear(obs, position, movement or aim + 1, trait):
+            return None
+        self._call = _CallPress(trait, self._game_now, pips + (hud.get("callPipPartial") or 0),
+                                full_pips if full else 1, durations[full])
+        return aim
+
+    def _surge_step_clear(self, obs, position, move, trait):
+        # The RAM speeds are higher than the normal navigation lookahead.
+        stride = _SURGE_SPEED[trait] * self._held_decision_seconds + COMBAT_GUARD_STEP
+        end = LavaView.end(position, move, stride)
+        return (self._dash_clears_pits(obs, position, move, reach=stride)
+                and self._walk_clears_walls(obs, position, move, stride)
+                and (self._lava_view is None or not self._lava_view.intervals(position, end)))
 
     def _break_petrify(self, raw_obs, hero, position) -> np.ndarray:
         """Tap out of the stone drawn on the hero.
@@ -9709,6 +9837,31 @@ class HeuristicPolicy:
                 blast = _RangedZone(source, radius, y_scale=y_scale)
                 return check_reflex(dodge, emergency=True, source=source, escape_zone=blast) or dodge
 
+        if self._call_protected:
+            if unmapped_lava:
+                escape = self._leave_unmapped_lava(obs, position, facing)
+                if escape is not None:
+                    self._leaving_lava = self.reflex_movement = True
+                    return escape
+            self._guard_lava_reentry = not lava
+            self._wave_lanes, self._wave_commitment = [], None
+            trait = self._call.trait
+            if trait in _SURGE_SPEED and position is not None and goals:
+                # Normal attacks are disabled during a surge. Bring the
+                # damaging effect into contact instead.
+                distance, _, _, target = goals[0]
+                aim = aim_sector(_bearing(goals[0], facing))
+                contact = 95 if trait == "AresShoutTrait" else 115
+                if not target.get("invulnerable") and distance <= contact:
+                    return 0, IDLE, aim
+                if self._surge_step_clear(obs, position, aim + 1, trait):
+                    return aim + 1, IDLE, aim
+            return self._choose_combat(obs, hero, hud, position, facing, goals, hazards, fuses, lava,
+                                       combined=False, adjacent=adjacent, threats=targets)
+
+        if self.config.use_call and position is not None and (hud.get("callPips") or 0) >= 1:
+            self._call_danger = bool(release_dash or shot_dash or self._in_shot_lane
+                                     or any(zone.clearance(position, position) < 1 for zone in ranged))
         elysium = self._elysium_close_escape(
             obs, position, facing, hazards, fuses, targets, chariots, ranged, check_reflex)
         if elysium is not None:
@@ -9737,6 +9890,7 @@ class HeuristicPolicy:
         previous_dodge = self._dodge_cue, self._whirl_cue, self._sidestep
         windup = self._windup_reflex(targets, hazards, facing, position)
         if windup is not None:
+            self._call_danger = True
             dodge, source = windup
             if (self._stall_origin is not None or ranged or self._in_shot_lane
                     or self._enters_shot(position, *dodge[:2])):
@@ -10567,7 +10721,7 @@ class HeuristicPolicy:
         facing_delta = math.remainder(angle - facing, math.tau)
         facing_target = abs(facing_delta) <= math.radians(config.facing_tolerance)
         threats = threats or targets
-        if threats[0][0] < config.dash_range and self._damage_steps:
+        if threats[0][0] < config.dash_range and self._damage_steps and not self._call_protected:
             self.reflex_movement = True
             close_away = (aim_sector(_bearing(threats[0], facing)) + _HALF_TURN) % AIM_SECTORS
             move, clear = self._pick_dash(
@@ -10576,7 +10730,7 @@ class HeuristicPolicy:
             return move, (DASH if self._damage_dash else IDLE), aim
 
         threat = enemy_threat_class(target[3])
-        if (self._stall_origin is None and not combined and recent_beam_fire(target[3])
+        if (self._stall_origin is None and not self._call_protected and not combined and recent_beam_fire(target[3])
                 and distance > config.attack_range and position is not None):
             return self._beam_fire_move(obs, target, position, angle, aim, fuses), IDLE, aim
 

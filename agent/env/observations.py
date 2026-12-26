@@ -416,6 +416,7 @@ class HistoryEncoder:
         i = 6
         for action in list(self._actions)[::-1]:  # most recent first
             for size, value in zip(ACTION_SIZES, action):
+                # A scripted Call has no learned button slot.
                 if 0 <= value < size:
                     history[i + value] = 1.0
                 i += size

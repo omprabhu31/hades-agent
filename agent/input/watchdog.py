@@ -250,7 +250,9 @@ class CombatInputWatchdog:
             self.log("resync", frame=frame, room=room)
             self._stage = 1
             self._clear_window()
-            self.send(action, message, event="resync_action")
+            # The policy checks the gauge before trying this one-shot again.
+            retry = Action(movement=action.movement, aim=action.aim, buttons=action.buttons - {"call"})
+            self.send(retry, message, event="resync_action")
             return None
         self.controller.release_all()
         if self._stage == 1:
