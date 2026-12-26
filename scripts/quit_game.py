@@ -93,6 +93,13 @@ def _run_state(obs):
     return "run" if obs.get("inRun") else None
 
 
+def in_escape(obs):
+    """An escape in progress with a living hero, whatever is on the screen."""
+    return bool(obs and obs.get("inRun") and not obs.get("loading") and obs.get("screen") != "LoadScreen"
+                and not obs.get("house") and not (obs.get("room") or {}).get("house")
+                and not (obs.get("hero") or {}).get("dead"))
+
+
 def settled_state(bridge, now=time.time, sleep=time.sleep, timeout=SETTLE_TIMEOUT_S):
     """Wait for a fresh, stable 'run' or 'house' state; None if it never settles.
 
@@ -156,17 +163,24 @@ def paused(bridge, frame, now=time.time, sleep=time.sleep):
     return True
 
 
-def pause_menu_action(c, bridge, state, *, visible_target=None, room=None):
+def pause_menu_action(c, bridge, state, *, visible_target=None, room=None, anywhere=False):
     """Open Escape and confirm Give Up or Quit. Return an error if unsafe.
 
     Recovery supplies a screen reader for the Give Up button and confirmation
     dialog. The standalone quit command keeps its bridge-based pause check.
+    `anywhere` (only with a screen reader) also gives up during a fight or with
+    a menu open. The bridge then only has to show the same escape, alive; the
+    pause menu and its Give Up button must still be read on the screen.
     """
     give_up = state == "run"
+    anywhere = anywhere and give_up and visible_target is not None
 
     def matches(message):
         obs = (message.data.get("obs") or {}) if message is not None else {}
         observed_room = obs.get("room") or {}
+        if anywhere:
+            return in_escape(obs) and (room is None or
+                                       (observed_room.get("name"), observed_room.get("depth")) == room)
         return _run_state(obs) == state and (room is None or (
             (observed_room.get("name"), observed_room.get("depth")) == room
             and not observed_room.get("combat") and not obs.get("boonMenu")))
@@ -180,6 +194,16 @@ def pause_menu_action(c, bridge, state, *, visible_target=None, room=None):
     menu_wait(c, 0.2)
     if visible_target is not None:
         button = visible_target("pause")
+        if button is None and anywhere:
+            # An open menu can take the first Escape to close itself. A second
+            # one only while the game still runs: it would close a pause menu.
+            last = bridge.latest_obs if bridge is not None else None
+            live = next_frame(bridge, (last.frame or 0) if last is not None else 0, check_stop=c.check_stop) \
+                if bridge is not None else None
+            if matches(live):
+                c.tap("escape")
+                menu_wait(c, 0.2)
+                button = visible_target("pause")
         if button is None:
             return "Give Up was not visible in the pause menu"
     else:
