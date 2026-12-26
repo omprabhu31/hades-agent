@@ -1,5 +1,5 @@
 # 256: running from a Flame Wheel until the dash is ready
-Status: IN REVIEW (Codex; Grok reviewed the first version; the lead's fix and new simulation below)
+Status: DONE (Codex; Grok twice and Antigravity: merge after fixes; the last fixes tested, not re-reviewed; live check open)
 Owner: Codex
 ## Goal
 When his dash is spent and a Flame Wheel (`ChariotSuicide`, `ChariotSuicideElite`) still chases him, he runs on and is not caught before the dash is ready again, also with two or three wheels.
@@ -85,7 +85,7 @@ The largest hit-rate regression was 3.65 percentage points, within the five-poin
 
 live114 and live115: 30 wheels gone, 14 with a hit (0.47), over 240's revert mark of 0.35. Of the 11 blasts, 10 came 0.67 to 1.22 s after a dash, 7 of them while the dash was recharging: he dashes through, the wheel turns round and reaches him again.
 
-The simulator of 240 refused a dash pressed 10 ms early at exactly 0.105 s a decision, which the game hardly ever does (1 of 78 at the Hydra in live115). `runtime/analysis/256/sim3.py ROOT 200` steps with live115's own decision times (and 0.15 s), counts the policy's clock in game frames and uses the measured speeds (592 and 639), contact only. Hits a wheel, 4,800 wheels each:
+The simulator of 240 refused a dash pressed 10 ms early at exactly 0.105 s a decision, which the game hardly ever does (1 of 78 at the Hydra in live115). It still refuses 224 of 8,406 presses, 5 to 30 ms early (Grok), on both versions alike. `runtime/analysis/256/sim3.py ROOT 200` steps with live115's own decision times (and 0.15 s), counts the policy's clock in game frames and uses the measured speeds (592 and 639), contact only. Hits a wheel, 4,800 wheels each:
 
 | Floor | main (240) | 256 |
 |---|---:|---:|
