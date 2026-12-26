@@ -56,6 +56,22 @@ _SWORD_COMBO_THRUST_RECOVERY = 0.85  # 0.3 s charge plus 33 frames of rotation l
 _SWORD_COMBO_THRUST_PATH = 240  # conservative clearance along the thrust heading
 
 _NOVA_HOLD = 4  # 0.4 s on the default decision grid, including a charge margin
+# The special between swings (handoff 218), in game seconds from its press.
+# PlayerWeapons.sjson, SwordParry: it fires itself after 0.3 s of charge, locks
+# him for 14 frames and is ready again 0.5 s after it fired. The blast is an
+# ellipse on the ground (radius 380, 1.175 by 0.56) and stuns for 0.7 s, a
+# swing for 0.5 s. The reach here keeps a margin for enemies on the move.
+_WEAVE_FIRED, _WEAVE_HOLD, _WEAVE_SWING, _WEAVE_AGAIN = 0.3, 0.36, 0.55, 0.8
+_WEAVE_AFTER_SWING = 0.2  # swing 1: 4 frames of charge, 5 that nothing cancels
+_WEAVE_X, _WEAVE_Y = 340.0, 165.0
+# With these he taps (TraitData.lua): Arthur charges the special for 0.5 s,
+# Dash Nova throws him at an enemy and shuts the dash for 0.19 s, Flayed costs
+# health for each special, World Splitter does 90 a swing, and Cursed Slash
+# heals by swings only.
+_WEAVE_TAP_TRAITS = frozenset({
+    "SwordConsecrationTrait", "SwordBlinkTrait", "ChaosCurseSecondaryAttackTrait",
+    "SwordHeavySecondStrikeTrait", "SwordCursedLifeStealTrait",
+})
 # Witches fire to 1200 and Bomber bombs cover a large area. Press these
 # targets and nearby Swarmers instead of spending the approach on cast taps
 # (enemies_bosses.md, live029/030 attacker ledger).
@@ -829,6 +845,7 @@ class HeuristicConfig:
     # The encoder's dash recency feature spans the same window.
     dash_cooldown_steps: int = 8
     sword_combo: bool = False
+    nova_weave: bool = False  # the special between the swings (handoff 218); not `use_special`, which has its own rule
     use_special: bool = False  # opt in after verifying Nova fires live
     # Drawn spawn circles (obs.spawns, handoff 071) with no enemy on screen:
     # wait in this band from the nearest circle. Live069 units became
@@ -2006,6 +2023,7 @@ def gap_step_clear(grid, start, end):
 class HeuristicPolicy:
     def __init__(self, config: HeuristicConfig | None = None, *, infer_stalls: bool = True) -> None:
         self.config = config or HeuristicConfig()
+        self.nova_weave = self.config.nova_weave  # a trial switches it from room to room (handoff 218)
         # Seconds per bridge frame depend on the machine, the game speed and
         # the bridge interval, not the room, so the calibration outlives
         # reset() (called for every room).
@@ -2096,6 +2114,8 @@ class HeuristicPolicy:
         self._special_hold = 0
         self._special_aim = 0
         self._special_wait = 0
+        self._weave_at = self._swing_at = -math.inf  # last press of the special and of a swing
+        self._weaving = False  # the special is held down
         self._previous_position: tuple[float, float] | None = None
         self._on_lava = False
         self._lava_exit_heading = None
@@ -3015,8 +3035,18 @@ class HeuristicPolicy:
     def _protective_dash_ready(self) -> bool:
         # Outside B_Boss01, a routed approach still counts decisions so it
         # cannot spend a newly recharged dash ahead of the next reflex.
-        return (not self._dash_wait or (self._dash_at is not None
-                and self._game_now - self._dash_at >= _DASH_RECHARGE - 1e-6))
+        return not self._weave_lock_left and (
+            not self._dash_wait or (self._dash_at is not None
+                                    and self._game_now - self._dash_at >= _DASH_RECHARGE - 1e-6))
+
+    @property
+    def _weave_lock_left(self) -> float:
+        """Seconds for which the special that just fired still roots him, or 0.
+
+        Nothing he presses counts until then. A charge that has not fired
+        doesn't: letting go of it frees him at once."""
+        since = self._game_now - self._weave_at + 1e-9
+        return _WEAVE_SWING - since if self.nova_weave and _WEAVE_FIRED <= since < _WEAVE_SWING else 0.0
 
     def act(self, raw_obs: dict) -> np.ndarray:
         """Choose [movement, button, aim] from the env's visible raw_obs."""
@@ -3295,7 +3325,23 @@ class HeuristicPolicy:
             beam_fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
             movement, button, aim = self._off_brimstone(
                 raw_obs, position, (movement, button, aim), beam_fuses)
-        if button == SPECIAL:
+        if self.nova_weave:
+            if button in (ATTACK, CAST, DASH) and button != self._previous_button and self._weave_lock_left:
+                button = IDLE  # the special still locks him: this press would be lost
+            if button == SPECIAL:
+                if movement:
+                    button = IDLE  # a guard moves him, and the charge would root him
+                else:
+                    self.reflex_movement = True  # Unstick's cached sidestep would move him
+            if button == SPECIAL and self._previous_button != SPECIAL:
+                self._weave_at, self._special_aim = self._game_now, aim
+                self._attack_cooldown = 0  # the clock above paces the next swing, also at slow decisions
+            elif button != SPECIAL and self._weaving and self._game_now - self._weave_at + 1e-9 < _WEAVE_FIRED:
+                self._weave_at = -math.inf  # let go before it fired
+            self._weaving = button == SPECIAL
+            if button == ATTACK:
+                self._swing_at = self._game_now
+        elif button == SPECIAL:
             if self._previous_button != SPECIAL:
                 self._special_hold = _NOVA_HOLD
                 self._special_aim = aim
@@ -3356,6 +3402,9 @@ class HeuristicPolicy:
         self.ranged_guard_only = self.guarded_spawn_wait = False
         self.reflex_movement = True  # neither wrapper nor navigator may steer
         self._special_hold = 0
+        if self._weaving and self._game_now - self._weave_at + 1e-9 < _WEAVE_FIRED:
+            self._weave_at = -math.inf  # the stone broke off the charge
+        self._weaving, self._swing_at = False, -math.inf
         self._sword_chain = None
         self._damage_steps = max(0, self._damage_steps - 1)
         self._attack_cooldown = max(0, self._attack_cooldown - 1)
@@ -3623,9 +3672,13 @@ class HeuristicPolicy:
         if self._previous_button == ATTACK and button != ATTACK:
             if self._sword_chain is None:
                 self._attack_cooldown = 0  # the swing was not taken (review 028)
+            self._swing_at = -math.inf
             self._sword_chain = None
         if self._previous_button == SPECIAL and button != SPECIAL:
             self._special_hold = 0
+            if self._weaving and self._game_now - self._weave_at + 1e-9 < _WEAVE_FIRED:
+                self._weave_at = -math.inf
+            self._weaving = False
         if button == DASH or self._previous_button == CAST and button != CAST:
             self._opening_cast_until = -math.inf  # a dash took over, or the stone was never thrown
         if button == DASH and self._previous_button != DASH:
@@ -4713,7 +4766,9 @@ class HeuristicPolicy:
         HP, a shot 2.
         """
         shots = self._petrify_shots
-        if (position is None or not shots.shots or button != IDLE or self._leaving_lava or self._emergency_move
+        charging = self.nova_weave and button == SPECIAL  # worth 50 damage, not a stone gaze
+        if (position is None or not shots.shots or not (button == IDLE or charging)
+                or self._leaving_lava or self._emergency_move
                 or self._brimstone_escape or (raw_obs.get("hero") or {}).get("lava")
                 or self._spawn_walks is not None or self._hold_spawn_position or self._stall_origin is not None
                 or self._sword_chain is not None
@@ -5474,7 +5529,7 @@ class HeuristicPolicy:
         # Keep Asterius as the approach goal. Take a stationary swing at
         # Theseus between approaches when Asterius cannot be reached in melee.
         if (self._frame_room[0] != _STADIUM or goals is targets or position is None
-                or self._attack_cooldown or self._previous_button == ATTACK or self._special_hold
+                or self._attack_cooldown or self._previous_button == ATTACK or self._special_hold or self._weaving
                 or (self._damage_steps and targets[0][0] < self.config.dash_range)
                 or self._attack_blocked_by_hazard(position)
                 or any(zone.clearance(position, position) < 1 for zone in ranged)):
@@ -7814,7 +7869,7 @@ class HeuristicPolicy:
                 return _PHALANX_CHARGE - (windup.get("ago") or 0.0)
             return _PHALANX_SPENT if (trap.get("firedAgo") or 0.0) > _PHALANX_FLIGHT else 0.0
 
-        left = min(due(trap) for trap in inside)
+        left = max(0.0, min(due(trap) for trap in inside) - self._weave_lock_left)
         toward = aim_sector(math.atan2(-offset[1], offset[0])) if any(offset) else aim_sector(facing)
         order = [(toward + _HALF_TURN + turn) % AIM_SECTORS + 1 for turn in (0, 1, -1, 2, -2, 3, -3, 4)]
 
@@ -9591,11 +9646,16 @@ class HeuristicPolicy:
 
         if self._special_hold:
             return 0, SPECIAL, self._special_aim
-        if (config.use_special and hero.get("weapon") == "SwordWeapon"
+        if (config.use_special and not self.nova_weave and hero.get("weapon") == "SwordWeapon"
                 and self._special_wait == 0 and self._attack_cooldown == 0
                 and self._nova_worthwhile(targets, fuses, aim)):
             return 0, SPECIAL, aim
 
+        if self.nova_weave:
+            press = self._nova_weave_press(obs, hud, position, targets, threats, fuses, aim,
+                                           combined or lava or bool(self._wave_lanes or self._wave_commitment))
+            if press is not None:
+                return press
         if config.sword_combo and not (combined or lava or self._wave_lanes or self._wave_commitment):
             self._sword_opening = self._sword_combo_opening(obs, hud, position, target, threats, fuses, aim)
 
@@ -9798,6 +9858,35 @@ class HeuristicPolicy:
         elif can_cast:
             return (0 if island else movement), CAST, aim
         return movement, IDLE, aim
+
+    def _nova_weave_press(self, obs, hud, position, targets, threats, fuses, aim, pressed_hard):
+        """The special if it is being charged or can start now, else None for
+        the ordinary choice.
+
+        One swing fits between two specials: 70 base damage in 0.95 s against
+        38 a second for the taps. A dodge never comes here, so it lets go of
+        the button, and a charge let go early is lost."""
+        now, since = self._game_now, self._game_now - self._weave_at + 1e-9
+        if (pressed_hard or position is None or self._damage_steps or self._lightning_drawn
+                or self._attack_blocked_by_hazard(position)
+                or not planner.RoomGrid.zones_clear(position, position, lava_escape_zones(obs), tight=True)):
+            return None  # this also breaks off a charge
+        if self._weaving and self._previous_button == SPECIAL and since < _WEAVE_HOLD:
+            return 0, SPECIAL, self._special_aim
+        if (since < _WEAVE_AGAIN or now - self._swing_at + 1e-9 < _WEAVE_AFTER_SWING
+                or hud.get("weapon") != "SwordWeapon" or self._previous_button == SPECIAL
+                or hud.get("traits") is None
+                or any(trait.get("name") in _WEAVE_TAP_TRAITS for trait in hud["traits"])
+                # Some follow-ups are never drawn, so any blow or shot just now counts too (review).
+                or any(unit.get("windup") or ((age := unit.get("firedAgo")) is not None and 0 <= age <= 0.3)
+                       for *_, unit in threats)
+                or any(distance <= 530 for distance, *_ in fuses)):
+            return None
+        cos, sin = math.cos(aim * SECTOR_ANGLE), math.sin(aim * SECTOR_ANGLE)
+        if any(((dx - _NOVA_BARREL * cos) / _WEAVE_X) ** 2 + ((dy + _NOVA_BARREL * sin) / _WEAVE_Y) ** 2 <= 1
+               and unit.get("los") is True and not unit.get("invulnerable") for _, dx, dy, unit in targets):
+            return 0, SPECIAL, aim
+        return None
 
     def _sword_combo_opening(self, obs, hud, position, target, targets, fuses, aim):
         enemy = target[3]

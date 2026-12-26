@@ -438,6 +438,20 @@ def test_dashes_through_another_attack_when_the_walk_is_too_slow(policy):
         assert _exit(policy, hero, [_spear(ago=ago)], [_Beyond(hero)])[1] == wanted
 
 
+def test_the_lock_after_the_special_counts_against_the_walk_out(policy):
+    # 0.25 s until the strike and 60 to walk, but he is rooted for 0.2 s of it (handoff 218).
+    hero, clear = (6200.0, 8000.0), []
+    original = policy._heading_clear
+    policy._heading_clear = lambda *args: clear.append(args[5]) or original(*args)
+    policy.nova_weave = True
+    for since, loose in ((0.1, False), (0.35, True)):
+        clear.clear()
+        policy._weave_at = policy._game_now - since
+        assert _exit(policy, hero, [_spear(ago=0.25)], [_Beyond(hero)])[1] == IDLE
+        # In the lock no dash helps, so he takes the walk that is left.
+        assert (() in clear) is loose
+
+
 def test_spear_just_fired_is_still_dashed(policy):
     hero = (6180.0, 8000.0)
     assert _exit(policy, hero, [_spear(fired=0.02)])[1] == DASH

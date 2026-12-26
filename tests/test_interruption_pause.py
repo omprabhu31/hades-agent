@@ -319,8 +319,9 @@ def test_combat_resumes_same_record_and_skips_training_callback(
     monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
     vars(rig.args).update(max_minutes=1, max_episodes=0, rooms=1, seed=0)
 
-    def episode_fn(*_):
+    def episode_fn(env, obs, initial, after_step):
         nonlocal hidden
+        initial["sword_arm"] = "weave"
         if len(seeds) == 1:
             controller.apply(Action("up"))
             if window_loss:
@@ -349,6 +350,7 @@ def test_combat_resumes_same_record_and_skips_training_callback(
     assert len(records) == 1
     assert records[0]["outcome"] == ("interrupted" if ends_during_pause or stop_during_pause else "cleared")
     assert records[0]["interrupted"] is True
+    assert records[0]["sword_arm"] == "weave"  # also without a final info (handoff 218)
     assert records[0]["paused_seconds"] >= 0.3
     assert records[0]["return"] is None
     assert updates == []
