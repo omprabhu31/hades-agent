@@ -2,7 +2,7 @@
 Status: IN REVIEW
 Owner: Claude (lead)
 ## Finding
-live116, first run, depth 48, D_Mini08 (the last small rooms before Hades): two elite Megagorgons stood on the far side of the pit that cuts the room in two. He threw his four casts, brought both to 41%, and then paced on his own bank until the step limit, and again in the retry, without one swing, one cast or one dash. They took all he had left, two Death Defiances included. Handoff 236 had noted this case as open: the runner crosses that pit with a dash, but only after the fight.
+live116, first run, depth 48, D_Mini08 (the last small rooms before Hades): two elite Megagorgons stood on the far side of the pit that cuts the room in two. He threw his four casts, brought both to 41%, and then paced on his own bank until the step limit, and again in the retry, without one swing, one cast or one dash. They took all he had left: 198 HP and both his Death Defiances. Handoff 236 had noted this case as open: the runner crosses that pit with a dash, but only after the fight.
 - The planner's own gap dashes (`static_gaps`) find a way over in only one direction in each of the two rooms (`runtime/analysis/260`).
 - Of all Elysium and Temple maps only D_Mini08 falls into banks from its entrance (`260/split.py`; D_Mini10 by hand, its mapped entrance lies in a wall).
 - 251 dashes of live116 that ended by themselves: 278 to 353 units (10% and 90%), median 300 (`260/dist.py`).
