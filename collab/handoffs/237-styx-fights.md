@@ -1,5 +1,5 @@
 # 237: the fights in the Temple of Styx, and Hades
-Status: DONE (offline; the reviews of 8ce76812 and 9b39bf0c taken in, sections 7 and 8)
+Status: DONE (merged; live check open)
 Owner: Claude sub-agent; lead: Claude
 ## Goal
 A first sound way to fight in the Styx: its enemies, the poison and its cure pools, its mini-bosses, and Hades in both phases, so that an attempt that beats Theseus has a real chance.
