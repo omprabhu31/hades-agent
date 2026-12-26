@@ -114,6 +114,10 @@ class UnstickPolicy:
         return bool(getattr(self.base, "guarded_spawn_wait", False))
 
     @property
+    def known_enemies(self):
+        return getattr(self.base, "known_enemies", None)
+
+    @property
     def spawn_wait_ranged_clear(self):
         return getattr(self.base, "spawn_wait_ranged_clear", None)
 
