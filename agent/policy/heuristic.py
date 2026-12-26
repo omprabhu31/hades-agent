@@ -303,6 +303,7 @@ _LEAP_BLAST = 390.0, 250.0  # half axes of the blast (350 and 210) with his body
 # A dash protects him from 0.05 to 0.29 s after its decision.
 _SPEAR_DASH = (0.07, 0.24)
 _SPEAR_DASHED = 0.26  # from the decision to the landing
+_SHARDS_DASH = (0.03, 0.24)  # the shards of a Splitter's orb (handoff 266): a try at the last moment costs nothing
 _EDGE_LEAP = 160.0  # the furthest a Shade gets between two decisions, in a leap
 _SPEAR_VIEWED = 1.2  # an elite in view for less may be at its second thrust, not its first
 _SPEAR_HOLD = 0.45  # no new swing this close before the hit: it would root him through the dash's moment
@@ -3918,6 +3919,7 @@ class HeuristicPolicy:
             off_spears = (movement, button) != planned or self._bow_steps[1] is not None
         if (self.elysium_splitter_steps and room.startswith("C_") and position is not None
                 and not self._call_protected):
+            movement, button = self._dash_out_of_burst(raw_obs, position, movement, button)
             movement, button = self._splitshot_step(raw_obs, position, movement, button, check_walk)
         if room.startswith("C_") and position is not None:
             movement, button, aim = self._flame_wheel_guard(
@@ -10016,9 +10018,6 @@ class HeuristicPolicy:
     def _spear_dash(self, obs, position, movement, spear) -> int:
         """The heading of a dash through this attack, or 0 if none lands safely."""
         angle = math.radians(spear.angle)
-        hazards = nearest_units(obs.get("hero") or {}, [*(obs.get("traps") or ()), *(obs.get("breakables") or ())])
-        fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
-        landing, reach = _landing_rows(hazards), self.config.dash_distance * _LANDING_FRACTIONS[-1]
         crossing = self._bow_move if self._bow_steps[1] is not None else 0  # of an arrow's line
         wish = self._bow_move or movement or self._previous_move
         orbs = self._observe_splitters(obs, position)
@@ -10028,12 +10027,24 @@ class HeuristicPolicy:
 
         def rank(move):
             (ux, uy), end = combat_direction(move - 1), LavaView.end(position, move, self.config.dash_distance)
-            return (any(abs(ux * line[1] - uy * line[0]) < _BOW_ACROSS / 2 for line in self._arrow_lines if line),
+            return (self._crosses_arrow(move),
                     self._elysium_splitter.step_cost(end, end, self._game_now + _SPEAR_DASHED, 0.1, orbs) > 0,
                     turn(move, crossing) > 1,  # not back into the arrow
                     not spear.nth and self._under_spear(spear, end),
                     -round(abs(ux * math.sin(angle) + uy * math.cos(angle)), 1), turn(move, wish))
 
+        return self._safe_dash(obs, position, rank)
+
+    def _crosses_arrow(self, move) -> bool:
+        """Whether a dash this way runs along an arrow's line, not across it."""
+        ux, uy = combat_direction(move - 1)
+        return any(abs(ux * line[1] - uy * line[0]) < _BOW_ACROSS / 2 for line in self._arrow_lines if line)
+
+    def _safe_dash(self, obs, position, rank) -> int:
+        """The first heading by `rank` whose dash and landing are safe, or 0."""
+        hazards = nearest_units(obs.get("hero") or {}, [*(obs.get("traps") or ()), *(obs.get("breakables") or ())])
+        fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
+        landing, reach = _landing_rows(hazards), self.config.dash_distance * _LANDING_FRACTIONS[-1]
         return next((move for move in sorted(range(1, AIM_SECTORS + 1), key=rank)
                      if (move not in self._failed_moves and self._dash_clear(move - 1, landing)
                          and not self._enters_shot(position, move, DASH)
@@ -10627,6 +10638,43 @@ class HeuristicPolicy:
                 obs, position, self._game_now,
                 lambda point, angle, reach: self._projectile_wall_stop(obs, point, angle, reach))
         return self._splitter_orbs[1]
+
+    def _dash_out_of_burst(self, obs, position, movement, button):
+        """Dash through the shards of a Splitter's orb that burst on him (handoff 266).
+
+        The orb's hit stuns him for as long as its shards wait, so a step can't
+        take him out of their way. A dash ends the stun."""
+        orbs = self._observe_splitters(obs, position)
+        due = self._elysium_splitter.shards_in(position, self._game_now, _SHARDS_DASH)
+        if (due is None or button == DASH
+                or not self._protective_dash_ready or self._previous_button == DASH or self._leaving_lava):
+            return movement, button
+        if not due[1] and (self._emergency_move or self._brimstone_escape or self._chariot_move):
+            return movement, button  # he can still walk, and something worse is on its way
+        wish = movement or self._previous_move
+        landed = self._game_now + _SPEAR_DASHED
+        wheels = [unit_position(enemy) for enemy in obs.get("enemies") or () if self._visible_flame_wheel(enemy)]
+        chariots = [unit_position(enemy) for enemy in obs.get("enemies") or ()
+                    if isinstance(enemy, dict) and enemy.get("name") in _CHARIOTS and not enemy.get("lastSeen")
+                    and not self._cue_view.lost_sight(enemy.get("id"))]
+
+        def rank(move):
+            end = LavaView.end(position, move, self.config.dash_distance)
+            return (any(_flame_wheel_contains(x - end[0], y - end[1]) for x, y in wheels)
+                    or any(place is not None and math.dist(place, end) < _CHARIOT_CONTACT for place in chariots),
+                    self._crosses_arrow(move), self._elysium_splitter.step_cost(end, end, landed, 0.1, orbs) > 0,
+                    any(self._under_spear(spear, end) for spear in self._spears.values() if spear.hits > landed),
+                    min((move - wish) % AIM_SECTORS, (wish - move) % AIM_SECTORS) if wish else 0)
+
+        move = self._safe_dash(obs, position, rank)
+        if not move:
+            return movement, button
+        self.escape_reason = None  # of the walk it replaces
+        self.reflex_movement = True
+        self.approach_pulse = self._following_approach = False
+        self._skirt_trail.clear()
+        self._combat_approach.interrupt()
+        return move, DASH
 
     def _splitshot_step(self, obs, position, move, button, check_walk):
         room = obs.get("room") or {}

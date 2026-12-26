@@ -122,6 +122,21 @@ class SplitterThreat:
                                   enemy["name"] == "SplitShotUnitElite", wall_stop))
         return [*self.flights, *charging]
 
+    def shards_in(self, hero, now, window):
+        """The next shards of a burst he saw to go through him in `window`, or None.
+
+        Returns the seconds left and whether an orb itself hit him. Close to a burst he stands in the way of several of its ten shards at
+        once, and none of its gaps is wide enough for him."""
+        due, struck = [], False
+        for (x, y), pop in self.bursts:
+            gap = math.hypot(hero[0] - x, (hero[1] - y) / _SHARD_Y_SCALE)
+            if gap < _POP_CLEARANCE:
+                left = pop + _SHARD_DELAY + max(0.0, gap - _SHARD_CLEARANCE) / _SPEED - now
+                if window[0] <= left <= window[1]:
+                    due.append(left)
+                    struck |= math.dist(hero, (x, y)) < _ORB_CLEARANCE
+        return (min(due), struck) if due else None
+
     def step_cost(self, start, end, now, duration, orbs):
         """Penetration sampled along the step and its immediate endpoint."""
         horizon = max(duration, _HORIZON)
