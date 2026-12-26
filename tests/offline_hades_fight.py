@@ -46,7 +46,7 @@ class Fight:
         self.now, self.angle = 0.0, 180.0
         self.pose = self.fired = None
         self.visible = True
-        self.damage, self.landed, self.dashes, self.still, self.slowest = Counter(), 0, 0, 0, 0.0
+        self.damage, self.landed, self.dashes, self.still, self.slowest = Counter(), 0, 0, 0, []
         self.safe_until = self.held_until = self.lodged_until = self.dash_from = -1.0
         self.last_swing = -1.0
         self.action, self.dash_way = (0, IDLE, 0), None
@@ -84,7 +84,7 @@ class Fight:
         self.frame = frame
         began = time.perf_counter()
         self.action = tuple(map(int, self.policy.act(obs)))
-        self.slowest = max(self.slowest, time.perf_counter() - began)
+        self.took.append(time.perf_counter() - began)
         move, button, _ = self.action
         self.still += not move and button == IDLE
         if button == DASH and self.now - self.dash_from >= 0.8:
@@ -159,11 +159,11 @@ class Fight:
     def bearing(self):
         return math.degrees(math.atan2(self.boss[1] - self.hero[1], self.hero[0] - self.boss[0])) % 360
 
-    def wait(self, seconds, turn=False, scale=True):
+    def wait(self, seconds, turn=False, scale=True, off=0.0):
         end = self.now + seconds * (0.8 if scale and self.second and self.hp <= 0.5 else 1)
         while self.now < end - 1e-9:
             if turn:
-                self.angle = self.bearing()
+                self.angle = self.bearing() + off
             self.tick()
 
     def lunge(self, distance, seconds, moved):
@@ -176,13 +176,13 @@ class Fight:
             return moved + way
         return moved
 
-    def wind_up(self, pose, seconds, turn=True):
+    def wind_up(self, pose, seconds, turn=True, off=0.0):
         if not self.visible:
             left = min(0.5, seconds)
             self.wait(seconds - left)
             self.visible, seconds = True, left
         self.pose = pose, self.now
-        self.wait(seconds, turn)
+        self.wait(seconds, turn, off=off)
         self.pose, self.fired = None, self.now
 
     def approach(self, reach):
@@ -229,11 +229,11 @@ class Fight:
         self.wait(0.75)
 
     def combo(self):
-        self.wind_up("HadesBattleAttackRange_StartHold", 0.5)
-        self.throw(90)
+        self.wind_up("HadesBattleAttackRange_StartHold", 0.5, off=90)  # at a target of its own
+        self.throw()
         self.wait(0.1)
         self.pose = "HadesBattleAttackRange_Start", self.now
-        self.throw(-90)
+        self.throw(180)
         self.wait(0.1, turn=True)
         self.thrust(0.1, 1.1)
 
@@ -335,11 +335,13 @@ def report(name, rows):
     total = sum((row.damage for row in rows), Counter())
     seconds, damage = sum(row.now for row in rows), sum(total.values())
     landed = sum(row.landed for row in rows)
+    took = sorted(1000 * one for row in rows for one in row.took)
     print(f"{name:4} {seconds:6.0f} s  damage {damage / seconds * 60:6.0f} a minute, {damage / max(1, landed):5.2f} "
           f"for each swing landed; swings landed {landed / seconds * 60:5.1f} a minute; ended "
           f"{sum(row.second and row.hp <= 0 for row in rows)}/{len(rows)}; "
           f"dashes {sum(row.dashes for row in rows) / seconds * 60:.0f} a minute; "
-          f"slowest decision {max(row.slowest for row in rows) * 1000:.0f} ms")
+          f"decisions {took[len(took) // 2]:.1f} ms, one in a thousand over {took[-len(took) // 1000]:.1f}, "
+          f"slowest {took[-1]:.0f}; idle {100 * sum(row.still for row in rows) / len(took):.0f}%")
     print("     by attack, a minute: " + ", ".join(
         f"{kind} {amount / seconds * 60:.0f}" for kind, amount in total.most_common()))
 

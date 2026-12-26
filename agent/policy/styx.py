@@ -70,6 +70,8 @@ class _Blow:
     zone: object
     lasts: float = 0.0
     follows: bool = False  # no walk gets out of its way
+    early: float = 0.0  # dash this much sooner than for others
+    leave: bool = False  # more blows follow: get away from the start
 
 
 def _place(unit):
@@ -140,6 +142,8 @@ class StyxFights:
             launch = began + wait
             if now - self._back < _BACK + 0.2:
                 launch = min(launch, self._back + _BACK)
+            if kind == "cast":
+                axis = facing  # in his combo the two casts go off to his sides
             return _Attack(kind, name, began, launch, place, axis, all_round=all_round)
         if cue == _BITE and name in _RATS:
             return _Attack("bite", name, began, began + 0.5, place, facing)
@@ -207,7 +211,7 @@ class StyxFights:
 
     def _shot(self, attack, position, now, delay, speed, reach, width):
         """A shot towards the hero, as the last moment before it arrives."""
-        axis = attack.axis if attack.fired else _bearing(attack.place, position)
+        axis = attack.axis if attack.fired or attack.kind == "cast" else _bearing(attack.place, position)
         off = abs(math.remainder(_bearing(attack.place, position) - axis, math.tau))
         distance = math.dist(attack.place, position)
         if distance > reach or off > math.radians(50):
@@ -216,7 +220,7 @@ class StyxFights:
         # It turns after him and is faster than his dash, so the dash goes
         # across its way or to meet it: the way out leads off a circle behind him.
         behind = _ahead(position, _bearing(attack.place, position), width)
-        return [_Blow(left, self._zone(behind, 2 * width), follows=True)]
+        return [_Blow(left, self._zone(behind, 2 * width), follows=True, early=0.04)]
 
     def _blows(self, attack, position, now):
         place, axis, kind, start = attack.place, attack.axis, attack.kind, attack.launch - now
@@ -229,7 +233,8 @@ class StyxFights:
             return [_Blow(left, self._zone(place, 660 + HERO + on, y_scale=0.7), 0.18)]
         if kind in ("thrust", "combo"):
             return [_Blow(start + min(0.2, math.dist(place, position) / 3000.0),
-                          self._lane(place, axis, 900.0, 100 + HERO + 15), 0.1)]
+                          self._lane(place, axis, 900.0, 100 + HERO + 15), 0.1,
+                          early=0.05 * (kind == "combo"))]
         if kind == "cast":
             return self._shot(attack, position, now, 0.1, 1250.0, 2000.0, 110.0)
         if kind == "dart":
@@ -238,7 +243,7 @@ class StyxFights:
         if kind == "arc":
             reach = 400 + HERO
             if not attack.fired:
-                return [_Blow(start + 0.03, self._zone(place, reach + _ARC_LUNGE), 0.2)]
+                return [_Blow(start + 0.03, self._zone(place, reach + _ARC_LUNGE), 0.2, leave=True)]
             axis = _bearing(place, position)
             return [_Blow(left, self._zone(_ahead(place, axis, _ARC_LUNGE * (left > 0.05)), reach), 0.2)
                     for left in (start + 0.03, start + 0.38)]
@@ -328,10 +333,10 @@ class StyxFights:
             gap = blow.zone.clearance(position, position)
             inside = gap < 1
             walk = (1 - gap) * blow.zone.margin / WALK
-            urgent = inside and blow.left <= latest + 0.04 * blow.follows  # they close in on each other
+            urgent = inside and blow.left <= latest + blow.early
             due |= urgent
             # Too deep to walk out: the dash is for the blow. Until then he fights on.
             if (not inside or urgent or blow.left <= _HOLD or walk < blow.left - step
-                    or not dash_ready_in(blow.left - latest)) and (urgent or not blow.follows):
+                    or blow.leave or not dash_ready_in(blow.left - latest)) and (urgent or not blow.follows):
                 zones.append(blow.zone)
         return zones, due
