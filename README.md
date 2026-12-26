@@ -19,13 +19,25 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Permanent upgrades: other weapons unlocked, first aspect of the sword | Done: all six weapons unlocked and the first rank of the sword's aspect bought by 26 December 2026; 4 ranks to go |
 | Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
-| Clear Tartarus, beat Megaera | Done (last met in live113: 1 of 1) |
-| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each; live110: Alecto 1 of 1; live111: 2 of 2 and 1 of 1; live112: 1 of 1 each; live113 and live114: Alecto 1 of 1, Tisiphone 2 of 2 each) |
-| Clear Asphodel, Elysium and the Styx | Asphodel cleared twenty-six times, the last two in live114; Elysium cleared once in five tries at its bosses (live114); deepest: the Temple of Styx, depth 44, four of its wing rooms cleared (live114) |
+| Clear Tartarus, beat Megaera | Done (last met in live115: 2 of 2) |
+| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each; live110: Alecto 1 of 1; live111: 2 of 2 and 1 of 1; live112: 1 of 1 each; live113 and live114: Alecto 1 of 1, Tisiphone 2 of 2 each; live115: 1 of 1 each) |
+| Clear Asphodel, Elysium and the Styx | Asphodel cleared twenty-nine times, the last three in live115; Elysium cleared once in six tries at its bosses (live114); deepest: the Temple of Styx, depth 44, four of its wing rooms cleared (live114) |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
 | Beat Hades at Heat 0 | Not yet |
 
-### Latest session: 26 December 2026 (live114)
+### Latest session: 26 December 2026 (live115)
+
+One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 110 minutes, the first with the changes 250, 251 and 253.
+
+| Rooms played | Cleared | Deaths | Fury fights won | Hydra fights won | Deepest |
+|---:|---:|---:|---|---|---:|
+| 89 | 86 | 3 | 4 of 4 (Megaera twice, Alecto, Tisiphone) | 3 of 3 | 36 (Theseus and Asterius) |
+
+All three attempts that had the time beat the Hydra, for 82 to 152 health, and died in Elysium: one to Theseus and Asterius, one to Asterius alone in his earlier mini-boss fight, one in an ordinary room. There a Soul Catcher lived for 78 seconds while the agent stayed about 1,570 units away, and its butterflies did 161 damage; where the agent goes for one, it dies in 8 to 19 seconds. That is the next change (257). The fourth attempt was alive at full health when the time ran out.
+
+Two dodges passed their checks: the Thugs' blow (0 hits in 107) and the Numbskulls' charge (24 in 431, against 188 in 1,035 before). The dodge for Flame Wheels (240) failed its check: 14 of 30 wheels went off with a hit, against 19 of 54 before. The agent dashes through a wheel as planned, but the wheel turns round and reaches it before the next dash is ready; it now has to keep running in between (256, not finished). The wait beside lava (251) got shorter but not short enough: 132 seconds of slow steps in Asphodel, where 40 was the goal. Merged since: a shorter pause after a hang (254) and going first for the mini-boss Soul Catcher that keeps calling new enemies (255).
+
+### 26 December 2026 (live114)
 
 One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 100 minutes, the first with the changes 230, 234 to 238 and 240 to 248.
 
