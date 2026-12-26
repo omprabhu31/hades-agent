@@ -1,5 +1,5 @@
 # 241: the plain Bloodless's lunge, and wind-ups begun anew in the pose
-Status: IN REVIEW
+Status: MERGED (2026-12-26), waiting for a live check
 Owner: Claude (lead)
 ## Finding
 `BloodlessMelee` (units `BloodlessNaked`, `BloodlessNakedElite`, Asphodel) hit him 42 times in live107 to live113; it cost 231 HP in live111 to live113 and 132 in live113 alone, there more than any attack in Asphodel but the Spreaders' and Ares' trial. 38 of 356 wind-ups were joined to a hit.
@@ -22,3 +22,4 @@ For all lunges with a lane (Louts, Numbskulls, plain Bloodless): a turn of over 
 120 wind-ups of plain Bloodless with him within 500 at the start (`naked.py`; base 42 hits in 325): pass at 0.05 of them hit or less, revert at 0.12 or more, or if lava entries a minute rise by half. Report those begun anew apart (base 16 hits in 106). Louts: 201's check again, 100 wind-ups at 0.10 hit or less.
 ## Left as it is
 A pose that vanishes within 0.3 s counts as broken off; 4 of 263 fired all the same (Antigravity). `BloodlessNakedSuperElite` (the Extreme Measures of the Pact) has no lane.
+Four of the 100 turned by less than 3 degrees, so their lane keeps its line and is only held (Grok). A wind-up that ends within 0.3 s of a turn counts as broken off: 1 of 58 fired all the same (Antigravity). A lane would stand for as long as a pose stayed drawn after the shot; that happened in none of the recordings.
