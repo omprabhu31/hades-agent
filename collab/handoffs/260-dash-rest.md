@@ -4,7 +4,7 @@ Owner: Claude (lead)
 ## Finding
 live116 lost 202 HP to sword Shades (215 with one that was out of view), 146 of it in the room that ended the first run. Six of the hits were the first swing of a pair, after a wind-up he had seen from its start (`runtime/analysis/260/hits.py`, `tl.py`).
 - In five of the six he dashed on the wind-up at once, to the side; in the sixth he pressed it, but no dash came. That took him to 200 to 320 units from the Shade, inside the swing's reach of 340.
-- He then stood for about 0.2 s and walked back towards the Shade before the swing.
+- In five of the six he then stood for about 0.2 s and walked back towards the Shade before the swing.
 - **Why he went back:** the rule that finds walls (`_note_stall`) takes two sights less than 5 units apart for a wall, except in the first two decisions after a dash. He rests longer than that: from the press to his next step 0.47 s in the median (113 dashes, live116; 0.43 s, 118 dashes, live115; `lock2.py`). So the way he had just escaped by counted as walled, and he took the opposite one. The rule serves every dodge, not only this one.
 - live112 to live116: 64 wind-ups with a swing (`first.py`). He stood within 300 at 15 of the first swings and 9 of those hit; 1 of 6 from 300 to 340; none of 43 from farther off. 14 second swings hit.
 ## The change (`agent/policy/heuristic.py`)
