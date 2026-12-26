@@ -143,7 +143,7 @@ def overlay_response(screens) -> str:
         return "wait"
     return "interact"
 
-SWORD_ARMS = ("tap", "combo", "weave")  # handoff 218
+SWORD_ARMS = ("tap", "weave")  # handoff 218
 
 
 def policy_episode(policy, *, prepare_geometry=None, sword_trial=False):
@@ -155,7 +155,7 @@ def policy_episode(policy, *, prepare_geometry=None, sword_trial=False):
     function here (it can collect transitions and update between episodes).
 
     `sword_trial` changes how he uses the sword from room to room (SWORD_ARMS
-    in turn), so one session holds every arm with the same runs and builds. A
+    in turn), so one session holds both arms with the same runs and builds. A
     retry of a room keeps its arm, and the final info names it (handoff 218).
     """
     visit = -1
@@ -167,7 +167,7 @@ def policy_episode(policy, *, prepare_geometry=None, sword_trial=False):
         if sword_trial:
             visit += visit < 0 or not info.get("retry_room")
             arm = SWORD_ARMS[visit % len(SWORD_ARMS)]
-            policy.base.sword_combo, policy.base.nova_weave = arm == "combo", arm == "weave"
+            policy.base.nova_weave = arm == "weave"
         configure_bank_pulses = getattr(policy, "configure_bank_pulses", None)
         if configure_bank_pulses is not None:
             configure_bank_pulses(getattr(env, "bank_pulse_guard", None))
@@ -267,7 +267,7 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
     p.add_argument("--sword-combo", action="store_true", help="chain safe sword attacks")
     p.add_argument("--nova-weave", action="store_true", help="the special between sword swings (handoff 218)")
     p.add_argument("--sword-trial", action="store_true",
-                   help="taps, the sword combo and the weave from room to room in turn, to compare them (handoff 218)")
+                   help="taps and the weave from room to room in turn, to compare them (handoff 218)")
     p.add_argument("--use-special", action="store_true", help="enable sword Nova")
     a = p.parse_args(argv)
 

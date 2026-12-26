@@ -1,0 +1,25 @@
+# 218: the special between the swings, tried live against the taps
+Status: IN PROGRESS (built, in review; trial planned for live112)
+Owner: Claude (lead)
+## Goal
+More damage a second, and fewer gaps in which the enemies he is hitting recover and strike back.
+## Context
+- He lands the first swing only: one tap every 0.53 s, 20 base damage (177). The special was never played.
+- **What the gaps cost.** His swing stuns for 0.5 s (`OnHitStun`, `PlayerProjectiles.sjson`), so an enemy recovers just before each next tap. In the first three `ShadeSwordWeapon2` hits of live110 without a drawn wind-up the blow came 0.52 s after his last swing had landed: the wind-up had been cut short, but the script keeps the second swing queued (`ChainedWeapon`), and it has no wind-up of its own.
+- **The special** (`SwordParry`, Nova): 50 damage to everything in an ellipse of about 446 by 213, a stun of 0.7 s, 0.3 s of charge, 14 frames of lock, ready again 0.5 s after it fires. 177 modelled it as a replacement for 1.4 swings (+6%), not with a swing between two specials.
+## The change
+- `--nova-weave`: special, one swing, special: 70 base damage in 0.95 s (74 a second) against 38 a second for the taps, and 50 more for each further enemy in the blast. Worked out from the data at his pace of about 0.105 s a decision, not measured.
+- It starts only when no enemy winds up or has struck in the last 0.3 s, he has not just been hit, and he stands clear of traps, lanes and fuses. A dodge always comes first and lets go of the button; a special let go before 0.3 s is lost and may start again at once.
+- The blast is an ellipse along the axes of the ground, not along his aim as `_nova_worthwhile` has it. The rule keeps a margin: 340 by 165.
+- `run_agent.py --sword-trial`: taps and the weave in turn from room to room; a retried room keeps its arm; `episodes.jsonl` names it (`sword_arm`). Without a switch nothing changes.
+- Replay of 6,000 logged decisions of live110 (his moves as logged, enemies do not react): 365 swings with the taps; 186 specials fired, 30 broken off and 208 swings with the weave.
+## Dropped: the sword combo of 120 (swings 1 and 2)
+In the same replay 128 chains started and 6 reached swing 2; 67 broke because he steps after the first swing. It needs him to stand still. The code stays as it was, off.
+## Live check (live112 on, `--sword-trial`; `runtime/analysis/218/arms.py`)
+The first review showed how noisy rooms are: with no difference at all, two sessions split by turns give a standard error of about 15% for damage a combat second and 22% for HP lost a minute. So:
+- first the mechanism: the special fires and hits in the weave rooms, and damage a combat second rises by a third or more;
+- **turn it on for good** when the 90% interval (bootstrap over rooms) of the damage ratio lies above 1.1 and the estimate of HP lost a minute is not above the taps';
+- drop it if damage is not higher after two sessions, or if HP lost a minute is 1.25 times the taps' or more after three.
+## Report
+- Tests: `tests/test_sword_combo.py`, `tests/test_step_limit_rescue.py` (55).
+- Review of a first version (Antigravity): no change to the rule on recent shots, as some follow-ups are never drawn; two arms instead of three; the noise above.
