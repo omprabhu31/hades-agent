@@ -121,3 +121,59 @@ def test_only_in_his_room(room):
     policy = HeuristicPolicy(infer_stalls=False)
     act(policy, bull(), room=room)
     assert policy._theseus_lines({"hero": {"targeted": True}, "enemies": []}, (0.0, 0.0), 2.0) == []
+
+
+@pytest.mark.parametrize("shown", [True, False])
+def test_he_does_not_walk_back_into_the_line_before_the_spear_has_come_back(shown):
+    """It returns to Theseus along the line of the throw 0.26 to 0.63 s after it (handoff 270)."""
+    policy = HeuristicPolicy(infer_stalls=False)
+    act(policy, theseus(), bull())
+    him = [theseus()] if shown else []  # else he stands beyond the edge: no row
+    for tick in range(16):
+        act(policy, *([theseus(ago=tick / 10)] if shown else []), bull(0.0, -400.0), aimed=True)
+    act(policy, *([theseus(fired=0.05)] if shown else []), bull(0.0, -400.0))  # let go; the line is y = 0
+    x, y = 0.0, 160.0
+    for tick in range(12):
+        move, button = act(policy, *him, bull(0.0, -400.0), at=(x, y))[:2]
+        assert button != DASH
+        if move:
+            ux, uy = combat_direction(move - 1)
+            x, y = x + 54 * ux, y + 54 * uy
+        if tick < 6:
+            assert y >= 95
+    assert y < 95  # then on to Asterius
+
+
+def thrown(policy, aim=16, rows=True):
+    """He aims for `aim` decisions of 0.1 s, then the marker goes. Theseus is out of the picture."""
+    act(policy, theseus(), bull(0.0, -400.0))
+    for _ in range(aim):
+        act(policy, bull(0.0, -400.0), aimed=True)
+    return act(policy, *([theseus(x=9000.0)] if rows else []), bull(0.0, -400.0), at=(0.0, 150.0))
+
+
+@pytest.mark.parametrize("aim, kept", [(8, False), (12, True)])
+def test_an_aim_broken_off_leaves_no_line(aim, kept):
+    policy = HeuristicPolicy(infer_stalls=False)
+    thrown(policy, aim)
+    assert (policy._spear_back is not None) == kept
+
+
+@pytest.mark.parametrize("rows", [True, False])
+def test_the_line_counts_from_the_decision_in_which_the_marker_goes(monkeypatch, rows):
+    """Whether Theseus still has a row out of the picture, and whether he was ever seen throwing, is all the same."""
+    policy, zones = HeuristicPolicy(infer_stalls=False), []
+    threats = policy._stadium_threats
+    monkeypatch.setattr(policy, "_stadium_threats", lambda *a: zones.append(threats(*a)) or zones[-1])
+    policy._stadium_spear = None
+    thrown(policy, rows=rows)
+    assert policy._spear_back[1] in zones[-1][0] and zones[-1][2] is policy._spear_back[1]
+    assert not zones[-1][1]  # no call for the dash
+
+
+def test_the_line_goes_through_the_middle_of_his_last_step():
+    policy = HeuristicPolicy(infer_stalls=False)
+    thrown(policy)  # from y = 0 to y = 150 in the last decision
+    lane = policy._spear_back[1]
+    (nx, ny), (ox, oy) = lane.normals[0], lane.origin
+    assert abs((0 - ox) * nx + (75 - oy) * ny) < 1
