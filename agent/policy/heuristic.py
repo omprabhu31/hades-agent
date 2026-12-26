@@ -620,6 +620,16 @@ class _Lunge:
 _LOUT_LUNGE = _Lunge(_LOUT_CUE, _LOUT_CHARGE, _LOUT_SOONEST, _LOUT_RELEASE, _LOUT_AGAIN, _LOUT_HALF_WIDTH, _LOUT_ALONG)
 _LUNGES = {**dict.fromkeys(_LOUTS, _LOUT_LUNGE),
            **dict.fromkeys(_NUMBSKULLS, _Lunge(_NUMBSKULL_CUE, 0.50, 0.3, 0.33, 0.6, 45.0, (-40.0, 580.0)))}
+# Sword Shades (handoff 232), from 45 recorded wind-ups and 61 pairs of swings.
+_BLADE_CUE = "ShadeSword_PreAttack"
+_BLADE_FIRST = 0.52  # from the wind-up to the first swing
+_BLADE_NEXT = 0.35  # from the first to the second
+_BLADE_LASTS = 0.04  # 15 of 17 hits came within 0.02 s of the second, the others 0.05 and 0.06 s after
+_BLADE_STEP = 58.0  # how far it steps along its facing with each swing, within _BLADE_STEPS
+_BLADE_STEPS = 0.12
+_BLADE_FOES = 2  # with more of them in view, staying out lengthens the fight more than it saves
+_BLADE_POSED = 0.40  # a pose gone sooner was broken off (drawn for about 0.49 s)
+_BLADE_REACH = 340.0
 # A Bone-Raker's chain (BloodlessMeleeBerserkerCombo1, handoff 224): six strikes
 # at these times after its first pose starts (84 chains of live107 to live111,
 # nearly all within 0.05 s), turning to him and 155 to 220 units nearer with each.
@@ -1620,6 +1630,18 @@ _SPIN_FLAT = 0.64  # up and down it is this much shorter
 _SPIN_CLEAR = 640.0  # from him at the launch: walking on from there outruns the lunge
 _SPIN_CLEAR_FLAT = 0.75
 _SPIN_DASH = (-0.05, 0.15)  # of the time left to a strike
+# Theseus' shield stops everything from the 140 degrees in front of him
+# (InvulnerableCoverage in Enemies.sjson). After a throw or a spin he does not
+# turn for 1.2 to 2.7 s (handoff 231), long enough to walk round him.
+_SHIELD_HALF = math.radians(75)
+_SHIELD_PAST = math.radians(100)  # once begun, the walk round him goes on to here
+_SHIELD_BACK = math.radians(115)  # and heads for here
+_SHIELD_TURN = math.radians(50)  # of it at a time, so that it keeps clear of his body
+_SHIELD_ORBIT = 140.0
+_SHIELD_NEAR = 350.0  # from farther off, the ordinary approach
+_SHIELD_PATIENCE = 3.0  # if he turns with the hero, no longer than this; then the ordinary fight for as long
+_SPEAR_ROOM = 450.0  # from nearer than this no walk clears the spear after the release
+_SPEAR_NEAR = 600.0  # from farther off, the ordinary approach
 
 
 @dataclass
@@ -2197,6 +2219,16 @@ class _LoutLane:
 
 
 @dataclass
+class _Blade:
+    """A sword Shade's pair of swings (handoff 232): the second comes _BLADE_NEXT after the first, without a new aim."""
+    began: float  # its wind-up
+    place: tuple[float, float]
+    angle: float | None
+    late: bool = False  # it ran already when it came into view: `began` is only the latest start
+    first: float | None = None  # the first swing, once he saw it go
+
+
+@dataclass
 class _RakerChain:
     began: float  # its first pose, as far as he saw
     sign: float   # the last drawn pose or strike
@@ -2370,6 +2402,10 @@ class HeuristicPolicy:
         self._theseus_place: tuple[float, float] | None = None  # last seen there
         self._spin: _Spin | None = None
         self._spin_due = False  # only a dash helps against it now
+        self._shield_side = 0  # which way round Theseus he walks
+        self._shield_since = 0.0
+        self._shield_step = None  # the last step of that walk: heading and place
+        self._shield_blocked = {}  # headings that did not move him, and where: his room has no map
         self._stadium_bull: tuple[int, str, float] | None = None
         self._bull_pair: _BullPair | None = None
         self._bull_near = self._bull_due = False  # in reach of his next swing; and only a dash helps now
@@ -2461,6 +2497,7 @@ class HeuristicPolicy:
         self._lout_lunges: dict[tuple, _LoutLane] = {}
         self._raker_chains: dict[tuple, _RakerChain] = {}
         self._lout_near = False  # one of them matters for this decision
+        self._blades = {}  # sword Shades between their wind-up and their second swing
         self._skull_soon = False  # too little time left on a Numbskull's line to swing first
         self._meg_lunge: tuple[_RangedZone, float] | None = None  # lane and the game time it ends
         self._meg_source: tuple | None = None
@@ -2670,6 +2707,8 @@ class HeuristicPolicy:
             self._bull_pair = self._bull_leaps = self._bull_pose = None
             self._bull_watched = -math.inf, -math.inf
             self._spear_aimed = self._theseus_place = self._spin = None
+            self._shield_side, self._shield_blocked = 0, {}
+            self._blades = {}
             self._spear_flies = -math.inf
             self._wave_commitment = None
             self._lob_pose_elapsed.clear()
@@ -4295,6 +4334,7 @@ class HeuristicPolicy:
             self._meg_lunge = None
             self._meg_before = ()
             self._beam_left = 0
+            self._meg_origin = None
         if position is None:
             return [], False
         if meg is None or meg.get("angle") is None:
@@ -4305,7 +4345,7 @@ class HeuristicPolicy:
             # reconstructed, and the ticks still due, from where she was
             # (review of 10b1b6d).
             cue, ago = None, 0.0
-            origin = self._meg_volley.origin if self._meg_volley is not None else self._meg_origin
+            origin = self._meg_volley.origin if self._meg_volley is not None else self._meg_origin or position
             axis = math.atan2(-(position[1] - origin[1]), position[0] - origin[0])
         else:
             windup = meg.get("windup") or {}
@@ -4313,7 +4353,8 @@ class HeuristicPolicy:
             ago = windup.get("ago") or 0.0
             origin = unit_position(meg)
             axis = math.radians(meg["angle"])
-        self._meg_origin = origin
+        if meg is None or not self._cue_view.off_screen(meg.get("id")):
+            self._meg_origin = origin  # where he last saw her
         # Game time comes from the bridge frames (see _observe_frame), so the
         # tick clock needs no estimate of the decision length (reviews of
         # b8a0d24, c8116bc and 172a2b0: every estimate from her pose ages
@@ -4384,6 +4425,59 @@ class HeuristicPolicy:
         if name in _NUMBSKULLS and not (self._frame_room[0] or "").startswith("A_"):
             return None
         return _LUNGES.get(name)
+
+    def _blade_zones(self, targets, position):
+        """The reach of sword Shades' second swings from the first on, and whether only a dash still helps.
+
+        In 14 of 17 such hits he had dodged the first swing and gone back in."""
+        now, seen = self._game_now, set()
+        for row in targets:
+            enemy = row[3]
+            key, place = enemy.get("id"), unit_position(enemy)
+            if (key is None or place is None or not (enemy.get("name") or "").startswith("ShadeSword")
+                    or self._cue_view.lost_sight(key)):
+                continue
+            seen.add(key)
+            windup, fired, blade = enemy.get("windup") or {}, enemy.get("firedAgo"), self._blades.get(key)
+            if windup.get("name") == _BLADE_CUE:
+                self._blades[key] = _Blade(now - (windup.get("ago") or 0.0), place, enemy.get("angle"),
+                                           bool(windup.get("late")))
+            elif windup and blade is not None:
+                del self._blades[key]  # another attack
+            elif blade is not None:
+                # Later than this, it is the second swing of a pair whose first he missed.
+                if (blade.first is None and fired is not None
+                        and (-0.02 if blade.late else 0.3) < now - fired - blade.began <= _BLADE_FIRST + 0.15):
+                    blade.first = now - fired
+                if blade.first is None and (
+                        now < blade.began + _BLADE_POSED and not blade.late
+                        or now > blade.began + _BLADE_FIRST + self._decision_seconds):
+                    del self._blades[key]  # broken off
+                    continue
+                blade.place, blade.angle = place, enemy.get("angle")
+        zones, urgent = [], False
+        for key, blade in list(self._blades.items()):
+            first = blade.began + _BLADE_FIRST if blade.first is None else blade.first
+            left = first + _BLADE_NEXT - now
+            if left < -_BLADE_LASTS or key not in seen and self._fell(blade.place):
+                del self._blades[key]
+                continue
+            if position is None or left > _BLADE_NEXT:
+                continue  # the reflex for the wind-up has the first swing
+            step = 0.0
+            if key in seen and blade.angle is not None:  # what is left of the step of the first swing
+                step = _BLADE_STEP * max(0.0, 1 - (now - first) / _BLADE_STEPS)
+            axis = math.radians(blade.angle or 0.0)
+            zone = _RangedZone((blade.place[0] + step * math.cos(axis), blade.place[1] - step * math.sin(axis)),
+                               _BLADE_REACH)
+            gap = zone.clearance(position, position)
+            if gap < 1.5 and len(seen) <= _BLADE_FOES:
+                zones.append(zone)
+            # The dash protects from 0.05 to 0.29 s after its decision. With
+            # slow decisions the next one would come too late.
+            urgent |= (gap < 1 and len(seen) <= _BLADE_FOES and 0.02 <= left <= min(0.24, max(0.17, 0.05 + self._decision_seconds))
+                       and (1 - gap) * _BLADE_REACH / _HERO_SPEED > left - 0.05)
+        return zones, urgent
 
     def _lout_lanes(self, targets, position):
         """The lines of the Louts' and Numbskulls' lunges, from the drawn pose until they are over.
@@ -6248,11 +6342,72 @@ class HeuristicPolicy:
                 break
             if row[3].get("name") != "Theseus" or row[3].get("invulnerable"):
                 continue
+            off = self._shield_off(position, row[3])
+            if off is None or abs(off) < _SHIELD_HALF:
+                continue
             aim = aim_sector(_bearing(row, facing))
             if (self._adjacent_attack_clear(obs, position, row)
                     and _safe_to_fire(fuses, targets, aim, line_range=1050 if self._piercing_wave else 0,
                                       melee_facing=aim * SECTOR_ANGLE)):
                 return 0, ATTACK, aim
+        return None
+
+    def _shield_off(self, position, enemy) -> float | None:
+        """How far round from the middle of Theseus' shield the hero stands, or None if he can't see."""
+        place = unit_position(enemy)
+        if enemy.get("angle") is None or place is None or self._cue_view.lost_sight(enemy.get("id")):
+            return None
+        bearing = math.atan2(place[1] - position[1], position[0] - place[0])
+        return math.remainder(bearing - math.radians(enemy["angle"]), math.tau)
+
+    def _round_the_shield(self, obs, position, facing, goals, fuses):
+        """Walk round Theseus instead of swinging at his shield, and make room for a dodge while he aims."""
+        if (self._frame_room[0] != _STADIUM or position is None or not goals
+                or goals[0][3].get("name") != "Theseus"):
+            return None
+        distance, _, _, boss = goals[0]
+        off, pose = self._shield_off(position, boss), boss.get("windup") or {}
+        aims = pose.get("name") == _SPEAR_CHARGE  # he turns with the hero until the release
+        near = _SHIELD_NEAR if not aims else _SPEAR_NEAR + 100 * bool(self._shield_side)
+        if (off is None or distance > near
+                or not aims and abs(off) >= (_SHIELD_PAST if self._shield_side else _SHIELD_HALF)):
+            self._shield_side = 0
+            return None
+        if not self._shield_side:
+            self._shield_side, self._shield_since = 1 if off >= 0 else -1, self._game_now
+        if aims or self._game_now - self._shield_since > 2 * _SHIELD_PATIENCE:
+            self._shield_since = self._game_now
+        if (self._game_now - self._shield_since > _SHIELD_PATIENCE or self._weaving or self._special_hold
+                or self._damage_steps and distance < self.config.dash_range):
+            return None  # he turns too fast, a special is on its way, or a dash is due after a hit
+        sent, self._shield_step = self._shield_step, None
+        if (sent and self._previous_move == sent[0] and self._previous_button == IDLE
+                and self._game_now - sent[2] < 0.5 and math.dist(sent[1], position) < 5):
+            self._shield_blocked[sent[0]] = position
+        self._shield_blocked = {move: at for move, at in self._shield_blocked.items() if math.dist(at, position) < 60}
+        place, aim = unit_position(boss), aim_sector(_bearing(goals[0], facing))
+        orbit = _SHIELD_ORBIT
+        if aims:  # late, only across his line: he can not get away from it any more
+            orbit = distance if (pose.get("ago") or 0.0) >= 1.0 else max(distance, _SPEAR_ROOM + 50)
+        for side in (self._shield_side, -self._shield_side):
+            step = _SHIELD_TURN / 2 if aims else min(_SHIELD_TURN, _SHIELD_BACK - side * off)
+            on = off + side * step + math.radians(boss["angle"])
+            goal = place[0] + orbit * math.cos(on), place[1] - orbit * math.sin(on)
+            reach = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds)
+
+            def along(move):
+                dx, dy = combat_direction(move - 1)
+                return dx * (goal[0] - position[0]) + dy * (goal[1] - position[1])
+
+            for move in sorted(range(1, AIM_SECTORS + 1), key=along, reverse=True)[:3]:
+                if (move not in self._failed_moves and move not in self._shield_blocked
+                        and self._dash_clears_pits(obs, position, move, reach=reach)
+                        and self._heading_clear(obs, position, move, reach, fuses, (), ())):
+                    self._shield_side, self._shield_step = side, (move, position, self._game_now)
+                    self.approach_pulse = self._following_approach = False
+                    self._skirt_trail.clear()
+                    self._combat_approach.interrupt()
+                    return move, IDLE, aim
         return None
 
     def _stadium_spear_lane(self, obs, position, enemy):
@@ -7928,9 +8083,9 @@ class HeuristicPolicy:
     def _evade_ranged(self, threats, obs, position, facing, targets, hazards, fuses, release_dash,
                       preferred=None, *, reflex=False, emergency=False, source=None, escape_zone=None,
                       inset_preference=True, retry_failed=False, rage_spokes=None, reserve_dash=False, replan=False):
-        if self._frame_room[0] in _BULL_ROOMS:
-            # The way out and the aim must not follow a boss he can not see (hard rule 5).
-            targets = [row for row in targets if not self._cue_view.lost_sight(row[3].get("id"))]
+        # The way out and the aim must not follow an enemy he can not see (hard rule 5).
+        gone = self._cue_view.lost_sight if self._frame_room[0] in _BULL_ROOMS else self._cue_view.off_screen
+        targets = [row for row in targets if not gone(row[3].get("id"))]
         if not threats or position is None:
             if self._walk_cue and self._walk_cue[0] == "ranged":
                 self._walk_cue = None
@@ -9765,6 +9920,9 @@ class HeuristicPolicy:
         self._lout_near = bool(lout_lanes)
         ranged.extend(lout_lanes)
         release_dash |= lout_dash
+        blade_zones, blade_dash = self._blade_zones(targets, position)
+        ranged.extend(blade_zones)
+        release_dash |= blade_dash
         alecto_threats, alecto_dash = self._alecto_threats(obs, targets, position)
         ranged.extend(alecto_threats)
         release_dash |= alecto_dash
@@ -10021,7 +10179,8 @@ class HeuristicPolicy:
                 self._lava_escape = None
             self.reflex_movement = True
             dodge = move, DASH, aim_sector(facing)
-            source = unit_position(targets[0][3]) if targets else None
+            source = next((unit_position(row[3]) for row in targets
+                           if not self._cue_view.off_screen(row[3].get("id"))), None)
             checked = check_reflex(dodge, emergency=True, source=source)
             unsafe_mapped_dash = (mapped_lava and on_visible_lava
                                   and not view.dash_clear(position, move, self.config.dash_distance))
@@ -10176,6 +10335,8 @@ class HeuristicPolicy:
         strafe = self._strafe_side, self._strafe_steps, self._strafe_move
         preferred = self._stadium_opportunistic_swing(
             obs, position, facing, targets, goals, fuses, ranged)
+        if preferred is None:
+            preferred = self._round_the_shield(obs, position, facing, goals, fuses)
         if preferred is None:
             # A rock's ring matters to a combo only on him or on his way to the enemy.
             ahead = ((position[0] + goals[0][1], position[1] + goals[0][2]) if goals and position is not None

@@ -87,6 +87,10 @@ def enemy_view(obs: dict) -> dict:
 # (position, facing, health, pips) is left alone.
 ATTACK_CUES = ("windup", "firedAgo", "beamFiredAgo", "leaping")
 _LAUNCHES = ("firedAgo", "beamFiredAgo")
+# A body reaches about this far from its ground point into the picture. It
+# stands above that point, so below the bottom edge it shows from farther off.
+# With the error of the picture's centre (up to 85, handoff 166).
+_BODY, _BODY_BELOW = 165.0, 200.0
 _AGE_SLACK = 0.02  # ages are rounded to 0.01 s
 
 
@@ -135,6 +139,7 @@ class CueView:
         self.box = None  # where a cue counts as seen, (left, right, top, bottom)
         self._view = None          # the last picture the bridge sent in this visit
         self._inside: dict = {}    # id: in view at the previous decision
+        self._outside: set = set()  # ids of enemies of which nothing is in the picture
         self._poses: dict = {}     # id: (name, exported age, unseen part of it or None if never seen)
         self._launches: dict = {}  # (id, field): (exported age, in view when it happened)
         self._beams: dict = {}     # id: exported age of the last seen beam
@@ -143,6 +148,12 @@ class CueView:
     def lost_sight(self, ident) -> bool:
         """Whether that enemy is still there but out of view."""
         return self._inside.get(ident) is False
+
+    def off_screen(self, ident) -> bool:
+        """Whether nothing of that enemy can be in the picture: wider than
+        `lost_sight`, which asks whether its cues can be read. False without
+        the bridge's picture."""
+        return ident in self._outside
 
     def apply(self, obs: dict, elapsed: float = 0.0) -> dict:
         """`obs` without unseen cues; `elapsed` is game time since the last call."""
@@ -155,6 +166,11 @@ class CueView:
         if picture(obs.get("view")) is not None:
             self._view = obs["view"]
         inside, poses, launches, rows = {}, {}, {}, []
+        shown = picture(obs.get("view"))
+        self._outside = {enemy.get("id") for enemy in obs.get("enemies") or ()
+                         if shown is not None and (at := _point(enemy)) is not None
+                         and (abs(at[0] - shown[0]) > shown[2] + _BODY or at[1] < shown[1] - shown[3] - _BODY
+                              or at[1] > shown[1] + shown[3] + _BODY_BELOW)} - {None}
 
         def unseen_launches(unit, ident, seen, stayed):
             hidden = set()
