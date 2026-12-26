@@ -25,4 +25,29 @@ The two files above, `tests/test_snakestones.py`. Branched from 266, whose `_saf
 - Tests, whole suite, pyflakes; two reviews.
 
 ## Report
-REPORT
+Closed loop: the whole policy on the rooms' real maps, only Snakestones, three ordinary or two elite, eight seeds a row (`sim.py 8`). Mean HP lost, seconds to kill them all, all fights won:
+
+| Room, crystals | HP before | HP now | Seconds before | Seconds now |
+| --- | ---: | ---: | ---: | ---: |
+| D_Mini01, 3 | 176.5 | 50.8 | 15.0 | 21.8 |
+| D_Mini01, 2 elite | 189.8 | 54.0 | 16.3 | 27.8 |
+| D_Mini05, 3 | 205.8 | 108.8 | 15.6 | 22.5 |
+| D_Mini05, 2 elite | 193.2 | 100.2 | 16.9 | 27.9 |
+| D_Combat02, 3 | 169.0 | 40.0 | 16.2 | 20.8 |
+| D_Combat02, 2 elite | 167.2 | 57.8 | 17.2 | 25.6 |
+| D_Combat03, 3 | 198.8 | 72.8 | 16.2 | 22.1 |
+| D_Combat03, 2 elite | 167.0 | 47.2 | 17.5 | 27.9 |
+| all | 183.4 | 66.4 | 16.4 | 24.5 |
+
+The fights take half as long again. With other enemies about, that time costs health too, which this model leaves out. The model's own numbers (a swing 100 HP after 0.2 s, rooted for 0.4 s, reach 250; two crystals firing at once) are rough.
+
+The constants were tried one at a time on five or six seeds: looking 0.8 to 2.4 s ahead, allowing a swing 0 to 4 ticks and a dash from 1 to 3 gives 90 to 110 HP before the lag was added; never dashing 131. A lag of 0.1 s took 99 to 73; more adds nothing certain (0.15: 75, 0.2: 69).
+
+Open loop, recorded decisions in the Temple:
+
+| Session | Decisions | With a fan out | Changed | HP by Snakestones | ms p50 / p95 before | ms p50 / p95 now |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| live114 | 895 | 173 | 70 | 25 | 0.28 / 5.41 | 0.28 / 16.62 |
+| live117 | 507 | 159 | 96 | 177 | 0.22 / 0.92 | 0.35 / 4.37 |
+
+live116 (5,187 decisions, 3,432 with a fan out, 770 changed, p95 3.83 to 8.71 ms) was one long visit to D_Mini08.
