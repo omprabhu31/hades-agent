@@ -64,6 +64,46 @@ def test_he_does_not_go_back_onto_the_line_between_the_pose_and_the_blow(gap):
             assert zone.clearance(at, at) >= 1, (age, at)
 
 
+@pytest.mark.parametrize("name", ["BloodlessNaked", "BloodlessNakedElite"])
+def test_a_turn_in_the_pose_is_a_new_wind_up(name):
+    """In 100 of 330 it turned at about 0.55 s with the same pose drawn, and fired 0.56 s later."""
+    policy, axes = HeuristicPolicy(), []
+    for tick in range(15):
+        age = tick / 10
+        act(policy, bloodless(age if age < 1.15 else None, angle=180 if age < 0.6 else 120, name=name), at=(0, 400))
+        lane = policy._lout_lunges.get((1, name))
+        axes.append(lane and lane.angle)
+    assert axes == [180] * 6 + [120] * 8 + [None]
+
+
+def test_the_line_stands_as_long_as_the_pose_is_drawn():
+    policy = HeuristicPolicy()
+    for age in (0.8, 0.9, 1.0, 1.5, 2.4):  # first seen late, and one that waits for long
+        act(policy, bloodless(age), at=(0, 300))
+        assert policy._lout_lunges, age
+    act(policy, bloodless(None), at=(0, 300))
+    act(policy, bloodless(None), at=(0, 300))
+    assert policy._lout_lunges
+    act(policy, bloodless(None), at=(0, 300))
+    assert not policy._lout_lunges
+
+
+@pytest.mark.parametrize("gap", [170.0, 250.0, 330.0])
+def test_he_leaves_the_second_line_too(gap):
+    policy, at, aim = HeuristicPolicy(), (0.0, 0.0), 180.0
+    for tick in range(12):
+        age = tick / 10
+        if tick == 6:
+            aim = math.degrees(math.atan2(-at[1], at[0] - gap)) % 360
+        move, button, _ = act(policy, bloodless(age if age < 1.15 else None, x=gap, angle=aim), at=at)
+        if move:
+            x, y = combat_direction(move - 1)
+            step = policy.config.dash_distance if button == 4 else 54.0
+            at = at[0] + x * step, at[1] + y * step
+        if age >= 1.0:
+            assert policy._lout_lunges[1, "BloodlessNaked"].zone.clearance(at, at) >= 1, (age, at)
+
+
 def test_a_broken_off_wind_up_leaves_no_line():
     policy = HeuristicPolicy()
     act(policy, bloodless(0.1), at=(0, 300))
