@@ -703,6 +703,7 @@ _SHIELD_GAP = 0.25  # from the last sight of the pose to the first of the launch
 _SHIELD_SWING = 0.20  # so long into the pose he may still begin a swing that is ready
 _SHIELD_CLEAR = 280.0  # from here the punch needs no dash
 _SHIELD_FOLLOW = 0.26
+_SHIELD_REST = 1.5  # after a spin's launch a pose is left over; the soonest new one came after 2.4 s
 _SHIELD_STRIKES = (0.10, 0.20)
 _SHIELD_LUNGE = 270.0
 _SHIELD_LUNGE_TIME = 0.25
@@ -2694,6 +2695,7 @@ class HeuristicPolicy:
         self._meg_volley: _MegVolley | None = None
         self._lout_lunges: dict[tuple, _LoutLane] = {}
         self._shield_spins: dict[int, _ShieldSpin] = {}
+        self._shield_rests: dict[int, float] = {}  # until when a pose is left over from the last attack
         self._raker_chains: dict[tuple, _RakerChain] = {}
         self._lout_near = False  # one of them matters for this decision
         self._blades = {}  # sword Shades between their wind-up and their second swing
@@ -2879,6 +2881,7 @@ class HeuristicPolicy:
             self._held_steps.clear()
             self._lout_lunges.clear()
             self._shield_spins.clear()
+            self._shield_rests.clear()
             self._raker_chains.clear()
             self._witch_charges.clear()
             self._witch_ages.clear()
@@ -4797,11 +4800,11 @@ class HeuristicPolicy:
                 chain.place, chain.seen = place, now
                 if heading is not None and now <= chain.punch + _SHIELD_LUNGE_TIME:
                     chain.axis = math.radians(heading)
-            elif winding and heading is not None:
+            elif winding and heading is not None and now - (pose.get("ago") or 0.0) >= self._shield_rests.get(key, -math.inf):
                 self._shield_spins[key] = _ShieldSpin(now - (pose.get("ago") or 0.0), bool(pose.get("late")),
                                                       place, math.radians(heading), now)
 
-        zones, due, swing_late = [], False, False
+        zones, due, last_chance, swing_late = [], False, False, False
         cadence = max(self._decision_seconds, self._held_decision_seconds)
         for key, chain in list(self._shield_spins.items()):
             punch = chain.punch
@@ -4810,6 +4813,7 @@ class HeuristicPolicy:
                     del self._shield_spins[key]  # the punch itself was never seen
                 continue
             spin = chain.spin if chain.spin is not None else punch + _SHIELD_FOLLOW
+            self._shield_rests[key] = spin + _SHIELD_REST
             if (now >= spin + _SHIELD_STRIKES[-1]
                     or key not in seen and self._fell(chain.place, _SHIELD_LUNGE + 45)):
                 del self._shield_spins[key]
@@ -4835,9 +4839,13 @@ class HeuristicPolicy:
                 if gap < 1:
                     radial = math.dist(position, centre) / gap if gap else _SHIELD_HEIGHT
                     walk = (1 - gap) * radial / _HERO_SPEED + _SHIELD_DASH_START
-                    due |= zone.protected and left <= cadence + _SHIELD_DASH_START and walk >= left
+                    # With room to spare: a decision that falls just before
+                    # the window has no second chance before the blow.
+                    now_or_never = zone.protected and left <= cadence + 1.5 * _SHIELD_DASH_START
+                    last_chance |= now_or_never
+                    due |= now_or_never and walk >= left
                     swing_late |= walk + _SWING_ROOTS >= left
-        return zones, due, swing_late
+        return zones, due, last_chance, swing_late
 
     def _lout_lanes(self, targets, position):
         """The lines of the Louts' and Numbskulls' lunges, from the drawn pose until they are over.
@@ -6008,8 +6016,11 @@ class HeuristicPolicy:
             name = windup.get("name")
             if name == _SHIELD_PUNCH and enemy.get("name") == _SHIELD_ELITE:
                 chain = self._shield_spins.get(enemy.get("id"))
-                if chain is not None and (chain.punch is not None or not chain.late
-                        and self._attack_cooldown <= 0 and self._game_now - chain.began < _SHIELD_SWING):
+                began = self._game_now - (windup.get("ago") or 0.0)
+                if (began < self._shield_rests.get(enemy.get("id"), -math.inf)
+                        or chain is not None and (chain.punch is not None or not chain.late
+                        and distance <= self.config.attack_range  # a swing, not a cast from farther off
+                        and self._attack_cooldown <= 0 and self._game_now - chain.began < _SHIELD_SWING)):
                     continue  # early enough to swing, or the short pose of the spin
             if name in _THESEUS_SPINS and self._spin is not None:
                 continue  # kept with the other ranged threats until its last blow (handoff 229)
@@ -10791,7 +10802,7 @@ class HeuristicPolicy:
             and any(zone.clearance(position, position) < 1 for zone in ranged))
         ranged.extend(raker_zones)
         release_dash |= raker_dash
-        shield_spins, shield_due, shield_swing_late = self._shield_spin_zones(targets, position)
+        shield_spins, shield_due, shield_last, shield_swing_late = self._shield_spin_zones(targets, position)
         self._collect_pellets(obs, position)
         self._observe_waves(obs, targets)
         self._observe_drawn_waves(obs, position)
@@ -11149,6 +11160,9 @@ class HeuristicPolicy:
             # spin uses the same terrain and landing guards when they clear.
             self._skull_soon |= shield_swing_late
             dodge = evade([*ranged, *shield_spins], shield_due, reserve_dash=not shield_due, replan=True)
+            if shield_last and not shield_due and dodge is not None and dodge[:2] == (0, IDLE):
+                # He counted on walking out, but a wall is in the way.
+                dodge = evade([*ranged, *shield_spins], True, replan=True) or dodge
             if dodge is not None:
                 return dodge
         if (self._hydra_heads or self._hydra_drawn) and position is not None and not unmapped_lava:  # a puddle comes first

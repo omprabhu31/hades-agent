@@ -3,7 +3,7 @@ import math
 
 import pytest
 
-from agent.env.actions import DASH, IDLE
+from agent.env.actions import ATTACK, DASH, IDLE
 from agent.env.navigation import combat_direction
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
@@ -27,9 +27,11 @@ def shade(clock, *, ident=1, x=500, y=0, angle=180, name="ShadeShieldUnitElite",
     return row
 
 
-def act(policy, *enemies, at=(0, 0), view=0, frames=2, traps=()):
+def act(policy, *enemies, at=(0, 0), view=0, frames=2, traps=(), ammo=None):
     return tuple(map(int, policy.act({
-        "room": {"name": "C_Combat08", "depth": 28, "combat": True}, "hud": {}, "enemies": list(enemies), "traps": list(traps),
+        "room": {"name": "C_Combat08", "depth": 28, "combat": True},
+        "hud": {} if ammo is None else {"castAmmo": ammo}, "enemies": list(enemies), "traps": list(traps),
+        "doors": [{"id": 1, "x": 0, "y": 0}],
         "hero": {"x": at[0], "y": at[1], "angle": 0, "hp": 100}, "elapsed_frames": frames,
         "view": {"x": view, "y": 0, "halfWidth": 1000, "halfHeight": 600}})))
 
@@ -198,3 +200,58 @@ def test_he_walks_out_of_the_punch_and_keeps_the_dash_for_the_spin():
             x += 54 * combat_direction(move - 1)[0]
     assert not any(clock < 0.7 for clock in dashes)
     assert x < -200
+
+
+def test_with_a_wall_in_the_way_out_he_dashes_through_the_blow(monkeypatch):
+    # live114 26691: near the edge, so that he counts on a walk the wall stops.
+    grid = planner.RoomGrid({"anchors": {"1": (0, 0)}, "gap_polygons": [], "blocking_polygons": [
+        {"vertices": [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]}  # a pocket open towards the Shade
+        for x, y, w, h in ((-460, -400, 160, 800), (-300, -400, 220, 310), (-300, 90, 220, 310))]})
+    monkeypatch.setattr(planner, "load", lambda _name: grid)
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(8):  # up to 0.76: 0.15 and 0.25 s before the blows
+        clock = tick / 10 + 0.06
+        _, button, _ = act(policy, shade(clock, x=400), at=(-240, 0) if clock > 0.55 else (0, 0))
+    assert button == DASH
+
+
+def test_he_backs_off_from_a_shade_that_winds_up_out_of_reach():
+    policy = HeuristicPolicy(infer_stalls=False)  # live114 26675
+    for clock in (0.0, 0.1):
+        move, button, _ = act(policy, shade(clock, x=300), ammo=3)
+        assert button == IDLE and combat_direction(move - 1)[0] < 0
+
+
+def test_a_swing_that_is_ready_still_lands_early_in_the_pose():
+    policy = HeuristicPolicy(infer_stalls=False)
+    assert act(policy, shade(0.05, x=150))[1] == ATTACK
+    late = HeuristicPolicy(infer_stalls=False)
+    act(late, shade(0.1, x=150))
+    late._attack_cooldown = 0
+    assert act(late, shade(0.3, x=150))[1] != ATTACK
+
+
+def test_a_punch_he_cannot_walk_out_of_gets_the_dash():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for clock in (0.2, 0.3, 0.4):
+        act(policy, shade(clock, x=120))
+    assert act(policy, shade(0.5, x=120))[1] == DASH
+    far = HeuristicPolicy(infer_stalls=False)
+    for clock in (0.2, 0.3, 0.4):
+        act(far, shade(clock, x=350))
+    assert act(far, shade(0.5, x=350))[1] != DASH
+
+
+def test_a_pose_left_over_from_the_attack_starts_no_new_chain():
+    policy = HeuristicPolicy(infer_stalls=False)  # live115 5452.35
+    for tick in range(11):
+        act(policy, shade(tick / 10))
+    row = bare(1.2)
+    row["windup"] = {"name": "ShadeShield_AttackCharge", "ago": 0.5}
+    act(policy, row)
+    act(policy, row)
+    assert not policy._shield_spins
+    for _ in range(20):
+        act(policy, bare(1.2))
+    act(policy, shade(0.0))
+    assert policy._shield_spins

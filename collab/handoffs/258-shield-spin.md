@@ -1,5 +1,5 @@
 # 258: the elite shield Shades' spin
-Status: IN REVIEW (Codex and lead; Antigravity: merge after fixes, done below)
+Status: DONE (Codex and lead; Antigravity and Grok: merge after fixes, done below; live check open)
 Owner: Codex
 ## Goal
 He no longer walks, casts or dashes back into the spin that follows an elite shield Shade's punch.
@@ -95,3 +95,23 @@ Model (`sim_258.py`, 60 fights each; punch hits, spin hits, seconds):
 | 3 | 0.150 | 0.87, 9.38, 8.86 | 0.63, 5.02, 10.95 | 0.62, 2.42, 10.00 |
 
 Suite: 1,695; 1,625; 1,548 passed (10 skipped, 1 xfailed); pyflakes clean.
+
+## After Grok's review of 088e2b71 (lead; tested, not re-reviewed)
+
+- **A wall in the way out** (live114 26691): he counted on walking out of the ellipse and stood still. Now he dashes through the blow. The window for the dash also begins a little earlier, because a decision could fall just before it.
+- **Casts in the punch's reach** (live114 26675): the first 0.2 s of the pose are his only for a swing within his reach.
+- **A pose left over from the attack** started a new chain: a pose that begins within 1.5 s of a spin's launch is ignored, in which time he hits the Shade. The soonest real one began 2.4 s after a spin (live114, live115). Predicted spins that did not come: 3, before 5.
+- **Tests:** taking out any one of the nine rules named in the reviews now fails a test.
+- Not taken: the walk out of the punch does not ask the map about walls. No wind-up reflex does; a failed walk is left out on the next try.
+- **Slow decisions** (0.2 s; main, now): one elite 2.53 to 0.10 spin hits and 4.35 to 5.38 s (+24%), two 6.27 to 1.98 and 7.77 to 9.46 s, three 12.47 to 3.70 and 10.89 to 12.79 s.
+
+| Elites | Decision (s) | main: punch, spin, seconds | merged |
+|---|---|---|---|
+| 1 | 0.105 | 0.20, 2.00, 2.71 | 0.03, 0.13, 3.23 |
+| 1 | 0.150 | 0.10, 2.07, 3.59 | 0.08, 0.12, 3.95 |
+| 2 | 0.105 | 0.43, 3.37, 4.84 | 0.10, 0.95, 5.73 |
+| 2 | 0.150 | 0.53, 4.78, 6.31 | 0.23, 1.03, 7.26 |
+| 3 | 0.105 | 0.73, 6.28, 6.81 | 0.17, 1.98, 7.93 |
+| 3 | 0.150 | 0.87, 9.38, 8.86 | 0.52, 2.33, 10.38 |
+
+Replay against main: 117 of 34,920 decisions (live114) and 315 of 38,441 (live115) differ, all in the seven visits with an elite shield Shade. Suite: 1,695; 1,630; 1,548 passed (10 skipped, 1 xfailed); pyflakes clean.
