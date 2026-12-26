@@ -150,7 +150,7 @@ class Fight:
         self.waves = kept
         if 0 < self.lodged_until <= self.now:
             self.lodged_until, self.ammo = -1.0, (self.hero, self.now, 2)
-        if self.ammo and self.now - self.ammo[1] >= 5:
+        if self.ammo and self.now - self.ammo[1] >= 5.1:
             self.rings.append([self.ammo[0], self.now, 1600, 20, "stone's ring"])
             self.ammo = None
         for ring in list(self.rings):
@@ -209,7 +209,7 @@ class Fight:
         self.wind_up("HadesSpinPreview", wind_up)
         self.angle, moved, hit = self.bearing(), 0.0, False
         for tick in range(32):
-            moved = self.lunge(390, 0.29, moved)
+            moved = self.lunge(405, 0.3, moved)
             dx, dy = self.hero[0] - self.boss[0], self.hero[1] - self.boss[1]
             if tick >= 14 and not hit and math.hypot(dx / (660 + BODY), dy / (420 + BODY)) < 1:
                 hit = self.hurt("spin", 40)
@@ -253,7 +253,7 @@ class Fight:
         self.wind_up("HadesBattleAttackRange_StartHold", 0.5, turn=False)
         self.throw()
         self.wait(0.23)
-        self.angle, self.pose = 270.0, ("HadesBattleAttackRange_Start", self.now)
+        self.angle, self.fired = 270.0, self.now  # its pose lasts no time
         self.throw()
         self.wait(0.1)
         self.turn()

@@ -36,7 +36,7 @@ def damage(kind, *, second=False, share=1.0, seconds=30.0):
 
 
 # The policy before these rules took 720, 1140, 1950, 1400, 1400, 6000 and 6000 in the same fights,
-# this one 280, 0, 0, 510, 95, 0 and 840.
+# this one 280, 0, 0, 540, 120, 0 and 840.
 @pytest.mark.parametrize("kind, second, share, most", [
     ("spin", False, 1.0, 360), ("thrust", False, 1.0, 100), ("cast", False, 1.0, 100), ("arc", True, 1.0, 700),
     ("combo", False, 0.3, 250), ("beam", True, 1.0, 300), ("beam", True, 0.5, 1200)])
@@ -368,7 +368,7 @@ def test_the_dash_is_there_for_the_thrust_that_ends_the_combo():
         if clock < 0.7:
             return unit(at=(250.0, 0.0), angle=90.0, firedAgo=round(clock - 0.5, 2))
         if clock < 0.85:
-            return unit(at=(250.0, 0.0), angle=270.0, pose="HadesBattleAttackRange_Start", ago=clock - 0.7)
+            return unit(at=(250.0, 0.0), angle=270.0, firedAgo=round(clock - 0.7, 2))
         return unit(at=(250.0, 0.0), angle=180.0, pose="HadesBattleBidentFlurry_Start", ago=clock - 0.85)
     rows = walk(HeuristicPolicy(infer_stalls=False), hades, seconds=1.1)
     assert [round(clock, 1) for clock, _, _, button in rows if button == DASH][:1] in ([0.8], [0.9])
@@ -455,3 +455,97 @@ def test_the_way_to_a_pool_leads_round_an_enemy():
     rat = unit("RatThug", (130.0, 0.0))
     assert policy._step_to_pool(obs(rat, room="D_Combat01"), (0.0, 0.0), (600.0, 0.0)) not in (0, 1)
     assert policy._step_to_pool(obs(room="D_Combat01"), (0.0, 0.0), (600.0, 0.0)) == 1
+
+
+# Points of the review of 9b39bf0c -----------------------------------------
+
+def darts_that_hit(distance, order, phase):
+    """An elite satyr's three darts against the policy, in steps of 0.01 s."""
+    policy, (x, y) = HeuristicPolicy(infer_stalls=False), (0.0, 0.0)
+    launch, hits, darts, move, dash, way = 0.6, 0, [], 0, -9.0, 0
+    aim = math.pi
+    for tick in range(140):
+        now = tick / 100
+        if tick % 10 == phase:
+            row = (unit("SatyrRangedElite", (distance, 0.0), pose="SatyrRangedAttack_Start", ago=now) if now < launch
+                   else unit("SatyrRangedElite", (distance, 0.0), firedAgo=round(now - launch, 2)))
+            move, button, _ = act(policy, row, at=(x, y), room="D_Combat01")
+            if button == DASH and now - dash >= 0.8:
+                dash, way = now + 0.05, move or 1
+        if now < launch:
+            aim = math.atan2(-y, x - distance)
+        for index, side in enumerate(order):
+            if tick == round((launch + 0.1 * index) * 100):
+                darts.append([distance, 0.0, aim + math.radians(30 * side)])
+        flying = 0 <= now - dash < 0.2
+        if heading := way if flying else move:
+            ux, uy = combat_direction(heading - 1)
+            step = (15.0 if flying else 5.4) / math.hypot(ux, uy)
+            x, y = x + ux * step, y + uy * step
+        for dart in list(darts):
+            dart[0], dart[1] = dart[0] + 20 * math.cos(dart[2]), dart[1] - 20 * math.sin(dart[2])
+            if math.dist(dart[:2], (x, y)) < 24 + 30 and not 0 <= now - dash < 0.24:
+                darts.remove(dart)
+                hits += 1
+    return hits
+
+
+def test_the_elite_satyrs_three_darts_leave_one_after_the_other():
+    orders = (0, 1, -1), (0, -1, 1), (-1, 0, 1), (1, 0, -1)
+    hits = [darts_that_hit(distance, order, phase) for distance in (300.0, 450.0, 700.0) for order in orders
+            for phase in range(10)]
+    assert sum(hits) <= 8  # of 120 volleys; 23 before, when they were taken for one dart
+
+
+def test_a_stone_whose_number_another_unit_has_is_gone():
+    watch = Watch()
+    for _ in range(51):
+        watch(unit("HadesAmmo"))
+    watch(unit("RatThug"))
+    assert not watch.fights._ammo and len(watch.fights._rings) == 1
+
+
+def test_his_stone_goes_off_after_five_seconds_and_a_tenth():
+    watch = Watch()
+    watch(unit("HadesAmmo"))
+    began = watch.now
+    for _ in range(53):
+        watch(box=(5000.0, 6000.0, 0.0, 1000.0))  # its place is out of the picture: by the clock alone
+    (_, at, _), = watch.fights._rings
+    assert at - began == pytest.approx(5.1)
+
+
+def test_the_refill_is_seen_after_a_great_blow_too():
+    watch = Watch()
+    watch(unit(hpFrac=0.4))
+    watch(unit(hpFrac=1.0))
+    for _ in range(8):
+        watch(unit(hpFrac=1.0))
+    watch(unit(hpFrac=1.0, firedAgo=0.05))
+    assert len(watch.fights._rings) == 1
+
+
+@pytest.mark.parametrize("late", [0.0, 0.05, 0.09])
+def test_the_combos_thrust_is_known_from_its_second_launch(late):
+    """The second throw has no wind-up at all, so no decision sees a pose of it."""
+    watch, thrown = Watch(), None
+    for ago in (0.3, 0.4, 0.5):
+        watch(unit(at=(0.0, 0.0), angle=90.0, pose="HadesBattleAttackRange_StartHold", ago=ago), at=(250.0, 0.0))
+    watch(unit(at=(0.0, 0.0), angle=90.0, firedAgo=0.05), at=(250.0, 0.0))
+    watch(unit(at=(0.0, 0.0), angle=90.0, firedAgo=0.15), at=(250.0, 0.0))
+    watch(unit(at=(0.0, 0.0), angle=270.0, firedAgo=late), at=(250.0, 0.0))
+    thrown = watch.now - late
+    for _ in range(2):
+        attack = watch.fights.attacks[1]
+        assert attack.kind == "combo" and attack.launch == pytest.approx(thrown + 0.26, abs=0.01)
+        assert len(watch.fights._skulls) == 2
+        watch(unit(at=(0.0, 0.0), angle=270.0, firedAgo=late + STEP), at=(250.0, 0.0))
+    # The thrust's own pose, once drawn, lasts 0.1 s here and not 0.35.
+    watch(unit(at=(0.0, 0.0), angle=0.0, pose="HadesBattleBidentFlurry_Start", ago=0.02), at=(250.0, 0.0))
+    assert watch.fights.attacks[1].launch == pytest.approx(watch.now + 0.08)
+
+
+def test_the_spins_lunge_is_taken_at_its_most():
+    watch = Watch()
+    zones, _ = watch(unit(at=(1095.0, 0.0), pose="HadesSpinPreview", ago=0.55))
+    assert any(zone.clearance((0.0, 0.0), (0.0, 0.0)) < 1 for zone in zones)

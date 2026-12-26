@@ -33,6 +33,7 @@ _HADES = {**{pose: ("spin", 0.6) for pose in _SPIN}, _THRUST: ("thrust", 0.35), 
 CUES = frozenset(_HADES) | {_BITE, _DART, _MINIGUN}
 _CHAINED_SPIN = 0.35  # the spin that ends his arc combo
 _CHAINED_THRUST = 0.1  # the thrust that ends his cast combo
+_COMBO_THROWS = 0.1, 0.5  # its second skull leaves 0.23 s after the first, a lone cast is never followed so soon
 _BEAM_ALL_ROUND = 1.5
 _ENRAGED = 0.8  # of every wind-up, in the second half of the second bar
 # Out of hiding he first fades in, then waits out at most the last half second of the wind-up.
@@ -47,7 +48,7 @@ HERO = 35.0  # room for the hero's own size
 WALK = 540.0
 _HOLD = 0.45  # a dodge that needs the dash: fight on until this long before the blow
 _DASH = (0.05, 0.29)  # the dash protects from then until then after the decision
-_SPIN_LUNGE, _SPIN_SPEED, _ARC_LUNGE = 390.0, 1350.0, 200.0
+_SPIN_LUNGE, _SPIN_SPEED, _ARC_LUNGE = 405.0, 1350.0, 200.0  # the spin: at most, 0.3 s without friction
 _TURN = math.radians(1500)  # a second, between the throws and the thrust of his combo
 _BEAM_FIRES = 3.1
 _BEAM_WIDTH = 24.0 + HERO
@@ -59,7 +60,7 @@ _RING = 875.0  # speed of the growing rings
 _STONE_RING, _PHASE_RING = 1600.0, 3000.0  # how far they grow, across
 _PHASE_WAIT = 3.0  # from his bar's refill to the ring at the latest
 _SKULL_CIRCLE = 1250.0 / math.radians(70)  # the tightest turn of a skull, as a radius
-_AMMO_FUSE = 5.0
+_AMMO_FUSE = 5.1  # AttackAndDie waits 0.1 before the five it counts down
 
 
 @dataclass
@@ -138,7 +139,7 @@ class StyxFights:
         self._hades_seen, self._hades_place, self.unseen = now, _place(him), False
         hp = him.get("hpFrac")
         if hp is not None:
-            if self._hp is not None and self._hp < 0.35 and hp > self._hp + 0.4:
+            if self._hp is not None and self._hp < 0.5 and hp > self._hp + 0.4:
                 self._second, self._refilled = True, now
                 self.attacks.pop(him["id"], None)
             self._hp = hp
@@ -176,7 +177,7 @@ class StyxFights:
             if now - self._back < _BACK + 0.2 and began < self._back + 0.2:
                 launch = began + _FADE_IN + min(_LAST_WAIT, wait)
             if kind == "combo":
-                launch += abs(math.remainder(axis - facing, math.tau)) / _TURN
+                return self._combo_from(began, facing, place, position)
             if kind == "cast":
                 axis = facing  # in his combo the two casts go off to his sides
             return _Attack(kind, name, began, launch, place, axis, all_round=all_round)
@@ -187,6 +188,13 @@ class StyxFights:
             return _Attack("dart", name, began, began + wait, place, axis)
         return None
 
+    def _combo_from(self, thrown, facing, place, position):
+        """The thrust that follows the second skull: 0.1 s, his turn to the hero, 0.1 s."""
+        wait = _HADES[_COMBO_CAST][1] * (_ENRAGED if self._second and (self._hp or 1.0) <= 0.5 else 1.0)
+        axis = _bearing(place, position)
+        return _Attack("combo", HADES, thrown,
+                       thrown + wait + abs(math.remainder(axis - facing, math.tau)) / _TURN, place, axis)
+
     def _follow(self, now, step, position, seen, box) -> None:
         """Bring the known attacks up to what is drawn now."""
         for ident, unit in seen.items():
@@ -195,6 +203,13 @@ class StyxFights:
             if known is not None and known.name != unit.get("name"):
                 del self.attacks[ident]  # the number now belongs to another
                 known = None
+            if (drawn is None and known is not None and known.kind == "cast" and known.name == HADES and known.fired
+                    and fired is not None
+                    and _COMBO_THROWS[0] < now - fired - known.launch < _COMBO_THROWS[1]):
+                # The second throw of his combo. Its own pose lasts no time, so
+                # the launch is what shows it; then he turns and thrusts.
+                drawn = self._combo_from(now - fired, known.axis + math.pi, _place(unit), position)
+                self._combo_at = now
             if drawn is not None:
                 if (known is not None and known.kind == drawn.kind and not known.fired
                         and abs(known.began - drawn.began) < 0.2):
@@ -220,7 +235,7 @@ class StyxFights:
                     known.axis = math.radians(unit["angle"])
             elif not known.fired and now >= known.launch - 0.02:
                 known.fired = True
-            elif (not known.fired and now < known.launch - step - 0.05
+            elif (not known.fired and known.kind != "combo" and now < known.launch - step - 0.05
                   and not (known.name == HADES and now - self._back < _BACK)):
                 del self.attacks[ident]  # broken off before his eyes
                 continue
@@ -274,6 +289,18 @@ class StyxFights:
         behind = _ahead(position, _bearing(attack.place, position), width)
         return [_Blow(left, self._zone(behind, 2 * width), follows=True, early=0.04)]
 
+    def _three_darts(self, attack, position, now):
+        """Three straight darts 30 degrees apart, 0.1 s one after the other.
+
+        Which side comes first the data does not say (ProjectileOffsetStart is
+        CENTER), so each of the three ways counts as open to all of them."""
+        axis = attack.axis if attack.fired else _bearing(attack.place, position)
+        ways = tuple((math.sin(way), math.cos(way)) for way in (axis - math.radians(30), axis, axis + math.radians(30)))
+        left = attack.launch + max(0.0, math.dist(attack.place, position) - 2 * HERO) / 2000.0 - now
+        # Until the launch he turns with the hero: no walk leads out of it.
+        return [_Blow(left, self._zone(attack.place, 40 + HERO, ways, forward_reach=1000.0), 0.2,
+                      follows=not attack.fired)]
+
     def _blows(self, attack, position, now):
         place, axis, kind, start = attack.place, attack.axis, attack.kind, attack.launch - now
         if kind == "spin":
@@ -293,6 +320,8 @@ class StyxFights:
         if kind == "cast":
             return self._shot(attack, position, now, 0.1, 1250.0, 2000.0, 110.0)
         if kind == "dart":
+            if attack.name == "SatyrRangedElite":
+                return self._three_darts(attack, position, now)
             burst = attack.name == "SatyrRangedMiniboss"
             blows = self._shot(attack, position, now, 0.0, 2000.0, 2000.0 if burst else 1000.0, 80.0)
             left = start + math.dist(place, position) / 2000.0
@@ -360,7 +389,8 @@ class StyxFights:
             if unit.get("name") == AMMO:
                 self._ammo.setdefault(ident, (now, _place(unit)))
         for ident, (since, place) in list(self._ammo.items()):
-            if ident in seen or not (self._missed(place, box) or now - since >= _AMMO_FUSE):
+            # The number may by now belong to another unit.
+            if (seen.get(ident) or {}).get("name") == AMMO or not (self._missed(place, box) or now - since >= _AMMO_FUSE):
                 continue
             del self._ammo[ident]
             if now - since > _AMMO_FUSE - 0.4:  # sooner, he has destroyed it

@@ -1668,6 +1668,26 @@ def test_hades_out_of_hiding_is_listed_from_half_his_fade_on_in_the_pose_he_has(
     assert lua.eval("AgentBridge.Snapshot()")[0].enemies[1].windup is None
 
 
+def test_a_wind_up_hades_begins_after_his_return_has_its_own_start(lua):
+    lua.execute("""
+      _worldTime = 5
+      ActiveEnemies[7].Name = "Hades"; ActiveEnemies[7].ObjectId = 7
+      ActiveEnemies[7].IsInvisible = true
+    """)
+    lua.eval("AgentBridge.Snapshot()")
+    lua.execute("ActiveEnemies[7].IsInvisible = false; _worldTime = _worldTime + 0.2")
+    assert lua.eval("AgentBridge.Snapshot()")[0].enemies[1].windup is None
+    lua.execute("animationNames[7] = 'ChargePose'; _worldTime = _worldTime + 0.1")
+    # Still within 0.4 s of hiding, but he was drawn without a pose before.
+    assert lua.eval("AgentBridge.Snapshot()")[0].enemies[1].windup is None
+
+
+def test_only_hades_is_noted_as_hidden(lua):
+    lua.execute("_worldTime = 5; ActiveEnemies[7].IsInvisible = true")
+    lua.eval("AgentBridge.Snapshot()")
+    assert lua.eval("next(AgentBridge.UncoveredPoses)") is None
+
+
 def test_an_ordinary_enemy_out_of_hiding_gets_no_pose(lua):
     lua.execute("""
       _worldTime = 5
