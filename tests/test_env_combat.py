@@ -1474,6 +1474,36 @@ def test_bank_precheck_reuses_rest_only_at_an_unchanged_live_pose(harness, same_
     assert result.frame == (5 if same_pose else 6)
 
 
+@pytest.mark.parametrize("frames, ends", [
+    # Woken for every second or third frame only: at rest from the first pair after 0.12 s.
+    ([(2, 0.02, 0), (4, 0.13, 10), (6, 0.24, 10), (8, 0.35, 10)], 6),
+    ([(2, 0.02, 0), (5, 0.18, 10), (8, 0.34, 10), (11, 0.50, 10)], 8),
+    # Still moving across the skipped frame.
+    ([(2, 0.02, 0), (4, 0.13, 10), (6, 0.24, 20), (8, 0.35, 20)], 8),
+    # The reader paused: the wait starts again with the first frame after it.
+    ([(2, 0.02, 10), (3, 0.30, 10), (4, 0.35, 10), (5, 0.45, 10), (6, 0.50, 10)], 6),
+    # Too many frames apart to say he did not move in between.
+    ([(2, 0.13, 10), (8, 0.43, 10), (9, 0.48, 10)], 9),
+])
+def test_a_pose_counts_as_settled_over_skipped_frames(harness, frames, ends):
+    bridge, controller, clock = harness
+
+    def publish(frame, x):
+        obs = scene(name="B_Combat07", enemies=[{"id": 1, "x": 425, "y": 50}])
+        obs["hero"].update(x=x, y=12.5)
+        bridge.publish(frame, obs)
+        bridge.latest_obs.t = clock.time()
+
+    publish(1, 0)
+    env = HadesCombatEnv(bridge, controller, config=CombatConfig(game_speed=1.0))
+    env.reset()
+    before = env._latest_snapshot()
+    env._bank_release = (clock.time(), before.message)
+    for frame, after, x in frames:
+        clock.after(after, lambda frame=frame, x=x: publish(frame, x))
+    assert env._await_bank_pose(before).frame == ends
+
+
 def test_a_bank_pulse_after_a_timed_walk_counts_the_settling_from_the_walk(harness, monkeypatch):
     from agent.macro import planner
     from test_asphodel_crossings import island_grid
