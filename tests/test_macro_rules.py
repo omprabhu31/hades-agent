@@ -603,3 +603,13 @@ def test_driver_ranks_boons_by_the_policys_special_setting(use_special, picked):
     macro.bridge.policy_obs.return_value = {"hero": {"traits": []}, "boonMenu": {"options": options}}
     macro.click_ui = Mock()
     assert macro.pick_boon()["name"] == picked
+
+
+@pytest.mark.parametrize("biome, chosen", [("Tartarus", "Devotion"), ("Asphodel", "Shop"), ("Elysium", "Shop")])
+def test_a_trial_comes_after_a_shop_where_the_spurned_god_costs_too_much(biome, chosen):
+    obs = {"room": {"biome": biome}, "hero": {"x": 0, "y": 0, "hp": 150, "maxHp": 150, "lastStands": 2, "money": 100},
+           "doors": [{"id": 1, "x": 0, "y": 0, "lit": True, "reward": "Devotion"},
+                     {"id": 2, "x": 0, "y": 0, "lit": True, "reward": "Shop"}]}
+    assert choose_door(obs)["reward"] == chosen
+    obs["doors"][1]["reward"] = "GemDrop"
+    assert choose_door(obs)["reward"] == "Devotion"
