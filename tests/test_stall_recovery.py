@@ -294,3 +294,48 @@ def test_live_training_passes_its_slot_to_stall_recovery(monkeypatch, tmp_path):
 ])
 def test_a_split_title_alone_is_no_pause_menu(rows, screen):
     assert stall_recovery.menu_target(rows, screen, 2) is None
+
+
+@pytest.mark.parametrize(("change", "swallowed", "outcome"), [
+    ({"room": {**ESCAPE["room"], "combat": True}}, 0, None),
+    ({"boonMenu": {"options": []}}, 0, None),
+    ({"screens": ["Store"]}, 1, None),       # the first Escape closes the menu, the second pauses
+    ({"screens": ["Store"]}, 99, "resumed"),  # Escape never gets through: no click is sent
+    ({"hero": {"dead": True}}, 0, "changed before Escape"),
+])
+def test_giving_up_anywhere_reads_the_pause_menu_first(rig, monkeypatch, saves, change, swallowed, outcome):
+    """Handoff 236: in the Temple a fight or an open menu must not hold the session."""
+    game = MenuGame()
+    taps, running = game.tap, {**ESCAPE, **change}
+
+    def tap(button, **kwargs):
+        nonlocal swallowed
+        if button == "escape" and swallowed > 0:
+            swallowed -= 1
+            game.escapes.append("swallowed")
+            return
+        taps(button, **kwargs)
+
+    controller = SimpleNamespace(apply=game.apply, tap=tap, check_stop=rig.controller.check_stop,
+                                 ensure_safe=rig.controller.check_stop)
+    monkeypatch.setattr(stall_recovery, "_window_text", game.scan)
+    monkeypatch.setattr(stall_recovery.importlib.util, "find_spec", lambda _: True)
+    monkeypatch.setattr(stall_recovery, "time", rig.clock)
+    monkeypatch.setattr(quit_game, "time", rig.clock)
+    monkeypatch.setattr(quit_game.next_frame, "__defaults__", (rig.clock.time, rig.clock.sleep, .3))
+    bridge = ScriptedBridge(rig.clock, lambda: running if game.screen == "run" else game.observation())
+    room = (ESCAPE["room"]["name"], ESCAPE["room"]["depth"])
+    refused = stall_recovery.return_to_house(controller, bridge, 1, room, 2)
+    assert "changed before Escape" in refused and not game.escapes and not game.clicks  # unasked: as before
+    error = stall_recovery.return_to_house(controller, bridge, 1, room, 2, anywhere=True)
+    if outcome is None:
+        assert error is None and len(game.clicks) == 4 and game.screen == "house"
+    else:
+        assert outcome in error and stall_recovery.still_in_run(error)
+        assert not game.clicks and game.screen == "run"
+
+
+def test_only_a_running_escape_is_tried_again():
+    assert not stall_recovery.still_in_run(None)
+    assert not stall_recovery.still_in_run("PROFILE 1 FILES CHANGED during recovery")
+    assert not stall_recovery.still_in_run("x; could not reach a quit-ready screen after the pause step")

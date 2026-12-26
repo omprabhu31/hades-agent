@@ -8,9 +8,11 @@ import tempfile
 import time
 from pathlib import Path
 
-from scripts.quit_game import FRESH_S, _run_state, click, menu_wait, pause_menu_action
+from scripts.quit_game import FRESH_S, _run_state, click, in_escape, menu_wait, pause_menu_action
 from scripts import run_baseline
 
+RESUMED = "closed the menus and resumed the run"
+BEFORE_ESCAPE = "changed before Escape"
 MENU_TIMEOUT_S = 12.0
 RETURN_TIMEOUT_S = 25.0
 UNWIND_TIMEOUT_S = 8.0
@@ -161,8 +163,16 @@ def _training_profile_error(slot, profile1):
     return None
 
 
-def return_to_house(c, bridge, wid, room, slot):
-    """Give up, reload the training save, and verify a fresh House observation."""
+def still_in_run(error):
+    """Whether a failed recovery left the escape running, with every menu
+    closed, so that the caller may try again."""
+    return bool(error) and (RESUMED in error or BEFORE_ESCAPE in error)
+
+
+def return_to_house(c, bridge, wid, room, slot, *, anywhere=False):
+    """Give up, reload the training save, and verify a fresh House observation.
+
+    `anywhere` allows it in a fight or with a menu open (see pause_menu_action)."""
     if importlib.util.find_spec("Vision") is None:
         return "macOS Vision is missing; update the hades environment"
     try:
@@ -206,8 +216,9 @@ def return_to_house(c, bridge, wid, room, slot):
         while time.monotonic() < deadline:
             message = bridge.latest_obs
             if (stage in ("pause", "confirm") and message is not None and time.time() - message.t <= FRESH_S
-                    and _run_state(message.data.get("obs")) == "run"):
-                return f"{error}; closed the menus and resumed the run (quit_game can finish)"
+                    and (_run_state(message.data.get("obs")) == "run"
+                         or anywhere and in_escape(message.data.get("obs")))):
+                return f"{error}; {RESUMED} (quit_game can finish)"
             rows = read_screen(deadline)
             if menu_target(rows, "title", slot):
                 return f"{error}; left at the title screen (finish with quit_game --from-menu)"
@@ -220,7 +231,7 @@ def return_to_house(c, bridge, wid, room, slot):
                 menu_wait(c, 0.1)
         return f"{error}; could not reach a quit-ready screen after the {stage} step; check the screen by hand"
 
-    error = pause_menu_action(c, bridge, "run", visible_target=visible_target, room=room)
+    error = pause_menu_action(c, bridge, "run", visible_target=visible_target, room=room, anywhere=anywhere)
     if error:
         return failed(error)
     play = visible_target("title")

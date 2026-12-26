@@ -384,6 +384,8 @@ class Macro:
     _check_observations = None
     use_special = False  # the policy's setting; run_agent sets it, boon ranking reads it
 
+    wanted_door = None  # id of a lit door the runner asks for, before the rules' choice
+
     def __init__(self, bridge, controller, window_bounds, check_observations=None) -> None:
         self.bridge = bridge
         self.c = controller
@@ -1370,13 +1372,18 @@ class Macro:
         self._guard_observations()
         self.c.tap("escape", hold_s=0.08)
 
-    def click_ui(self, x: float, y: float) -> None:
+    def click_ui(self, x: float, y: float, *, ready=None) -> bool:
+        """Click a place of the UI. With `ready(obs)` the click is only sent
+        while that still holds once the cursor is there."""
         self._guard_observations()
         u, v = ui_to_window(x, y, self.bounds.width, self.bounds.height)
         self.c.apply(Action(aim=(u, v)))
         _wait(0.15)
         self._guard_observations()
+        if ready is not None and not ready(self.obs()):
+            return False
         self.c.tap("attack", hold_s=0.06)
+        return True
 
     # -- composite steps ------------------------------------------------------
     def boon_menu_closed(self) -> None:
@@ -2839,6 +2846,9 @@ class Macro:
     def _door_by_misses(self, obs, missed):
         """choose_door's order, after the fewest earlier misses this visit."""
         first = choose_door(obs)
+        wanted = [d for d in obs.get("doors") or () if d.get("lit") and d.get("id") == self.wanted_door]
+        if wanted and self.wanted_door is not None:
+            return wanted[0]
         if first is None or not missed:
             return first
         hero = obs.get("hero") or {}
@@ -2969,20 +2979,17 @@ class Macro:
             _wait(0.2)
 
     def feed_cerberus(self, timeout: float = 12.0) -> bool:
-        """Go to Cerberus and open his talk, which hands over the sack."""
-        obs = self.obs()
-        _, mirror = self._geometry_view(obs)
-        place = planner.transform(styx.CERBERUS, mirror)
-        row = styx.character(obs, "cerberus", place, styx.CERBERUS_NEAR)
-        if row is not None:
-            place = row["x"], row["y"]
+        """Go to Cerberus' place and open his talk, which hands over the sack.
 
+        The place is a fixed landmark of the hub. The character himself counts
+        only once he is in the picture."""
         def prompt(current):
-            return bool(current.get("screens")) or any(
-                n.get("usePrompt") and row is not None and n.get("id") == row["id"] for n in current.get("npcs") or ())
+            row = styx.cerberus(current)
+            return bool(current.get("screens")) or (row is not None and bool(row.get("usePrompt")))
 
-        self._walk_to_stand(place, styx.CERBERUS_USE, styx.CERBERUS_REACH, time.monotonic() + 10.0, prompt)
-        return row is not None and self.talk_to(row["id"], *place, timeout=timeout)
+        self._walk_to_stand(styx.CERBERUS, styx.CERBERUS_USE, styx.CERBERUS_REACH, time.monotonic() + 10.0, prompt)
+        row = styx.cerberus(self.obs())
+        return row is not None and self.talk_to(row["id"], row["x"], row["y"], timeout=timeout)
 
     def walk_road(self, points, until=None) -> bool:
         """Follow fixed points at the slow pace of the road to the surface.

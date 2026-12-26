@@ -743,7 +743,13 @@ function Sections.doors(obs, info, run)
       if d.lit and door.Room ~= nil then
         local room = door.Room
         local hiddenReward = HasHeroTraitValue ~= nil and HasHeroTraitValue("HiddenRoomReward")
-        if room.NextRoomSet ~= nil then d.reward = "BiomeExit"
+        -- Some doors draw no icon: the way back to the Temple's hub, its last
+        -- door, Hades' way out, and the stairs into a region
+        -- (CreateDoorRewardPreview, RoomPresentation.lua:1574). They carry no
+        -- reward here. A Chaos gate has no icon either, but it is known by its looks.
+        if door.Name == "SecretDoor" then d.reward = "TrialUpgrade"
+        elseif door.HideRewardPreview or room.HideRewardPreview then d.reward = nil
+        elseif room.NextRoomSet ~= nil then d.reward = "BiomeExit"
         elseif hiddenReward then d.reward = "Hidden"
         elseif room.ChosenRewardType == nil then d.reward = "Story"
         else
@@ -1447,14 +1453,19 @@ function Sections.runCharacters(obs, info, run)
   if obs.house ~= nil or obs.inRun ~= true or obs.screen == "PauseScreen" then return end
   local prompts = (ScreenAnchors or {}).UsePrompts or {}
   local rows = {}
+  -- In the Temple and on the surface only those in the picture: the rooms are
+  -- larger than it, and nobody sees Cerberus from the entrance.
+  local roomName = ((run or {}).CurrentRoom or {}).Name or ""
+  local pictureOnly = roomName:match("^[DE]_") ~= nil or roomName:match("^Return") ~= nil
   for id, unit in pairs(ActiveEnemies or {}) do
-    if isRunCharacter(unit) and IsAlive({ Id = id }) and not unit.IsInvisible then
+    if isRunCharacter(unit) and IsAlive({ Id = id }) and not unit.IsInvisible
+        and (not pictureOnly or prompts[id] ~= nil or cueOnScreen(loc(id))) then
       -- Position and drawn prompt only: the internal name can reveal a
       -- character the game still labels "? ? ?" (Patroclus; review).
       local row = houseObject(id)
       if row then
         row.usePrompt = prompts[id] ~= nil
-        row.kind = RunCharacterLooks[unit.Name]
+        if pictureOnly then row.kind = RunCharacterLooks[unit.Name] end
         rows[#rows + 1] = row
       end
     end
@@ -1551,7 +1562,9 @@ function AB.Snapshot()
   -- Logging only: what decides whether a won run counts (handoff 236).
   local okHeat, heat = pcall(GetTotalSpentShrinePoints)
   info.run = { heat = okHeat and heat or nil }
-  if ConfigOptionCache ~= nil then info.run.godMode = ConfigOptionCache.EasyMode == true end
+  -- Only an explicit true or false: an absent option is unknown, not off.
+  local easyMode = (ConfigOptionCache or {}).EasyMode
+  if type(easyMode) == "boolean" then info.run.godMode = easyMode end
   -- The player sees where the picture ends, so its place may go to the policy.
   -- Nothing else about the camera may (handoff 166).
   local okView, view = pcall(cameraView, run)

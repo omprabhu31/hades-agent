@@ -10,6 +10,7 @@ import pytest
 from agent.bridge import BridgeMessage
 from agent.macro import driver, planner, rules, styx
 from scripts import run_agent
+from scripts.stall_recovery import RESUMED
 from test_bridge_mod import lua as mod_lua
 from test_interruption_pause import rig as pause_rig
 from test_macro_stall_guards import ScriptedBridge, batch as real_loop
@@ -88,19 +89,76 @@ def wing(i, reward="Boon", **row):
     return {"id": i, "x": 1000.0 * i, "y": 0.0, "lit": True, "reward": reward, **row}
 
 
-LAST = {"id": styx.LAST_DOOR, "x": 0.0, "y": 0.0, "lit": True, "reward": "BiomeExit"}
+# As the mod exports it: the door draws no icon, so it has no reward (checked below).
+LAST = {"id": styx.LAST_DOOR, "x": 11581.0, "y": 6453.0, "lit": True, "reroll": False}
+
+HUB_DOORS = """
+  locs[547460] = { X = 11581, Y = 6453 }; locs[551169] = { X = 7000, Y = 6000 }
+  OfferedExitDoors = {
+    [547460] = { Name = "TravelDoor01", HideRewardPreview = true, ReadyToUse = true,
+      Room = { Name = "D_Boss01", LinkedRoom = "E_Intro", ChosenRewardType = "RoomRewardMetaPointDrop",
+               RewardPreviewIcon = "RoomElitePreview4", NoReroll = true } },
+    [551169] = { Name = "TravelDoor03", ReadyToUse = true, Room = { ChosenRewardType = "WeaponUpgrade" } } }
+"""
+
+
+def plain(value):
+    """A Lua table of the snapshot as the Python side reads it from JSON."""
+    if not hasattr(value, "items"):
+        return value
+    rows = dict(value.items())
+    if rows and set(rows) == set(range(1, len(rows) + 1)):
+        return [plain(rows[i]) for i in sorted(rows)]
+    return {key: plain(item) for key, item in rows.items()}
+
+
+def test_the_last_door_as_the_mod_exports_it_is_known_by_its_place(lua):
+    lua.execute(HUB_DOORS)
+    doors = {row["id"]: row for row in plain(lua.eval("AgentBridge.Snapshot()")[0].doors)}
+    last, other = doors[styx.LAST_DOOR], doors[551169]
+    assert last == LAST and other["reward"] == "WeaponUpgrade"  # nothing about what lies behind it
+    obs = {"room": temple("D_Hub"), "hero": {"x": 7000, "y": 6100}, "doors": [other, last]}
+    assert rules.choose_door(obs) is last
+    macro = object.__new__(driver.Macro)
+    assert macro._door_by_misses(obs, {macro._door_key(last): 2}) is last
+    run = styx.StyxRun()
+    run.observe(obs)
+    assert run.wants_cerberus(obs)
+    run.cerberus_tried(True)
+    assert not run.wants_cerberus({**obs, "doors": [last]})
+
+
+@pytest.mark.parametrize(("door", "room", "reward"), [
+    ("TravelDoor01", "ChosenRewardType = 'Boon', ForceLootName = 'ZeusUpgrade'", None),
+    ("StyxWarpDoor", "ChosenRewardType = 'Shop'", None),
+    ("ExitDoor", "HideRewardPreview = true", None),  # the stairs into B_Intro, C_Intro and D_Intro
+    ("SecretDoor", "ChosenRewardType = 'TrialUpgrade'", "TrialUpgrade"),  # a Chaos gate is told by its looks
+    ("ExitDoor", "ChosenRewardType = 'Boon'", "Boon"),
+    ("ExitDoor", "NextRoomSet = { 'Styx' }", "BiomeExit"),
+    ("ExitDoor", "Name = 'A_Story01'", "Story"),
+])
+def test_only_drawn_rewards_are_exported(lua, door, room, reward):
+    hidden = "true" if door != "ExitDoor" else "nil"
+    lua.execute(f"""
+      locs[20] = {{ X = 2, Y = 5 }}
+      OfferedExitDoors = {{ [20] = {{ Name = "{door}", HideRewardPreview = {hidden}, ReadyToUse = true,
+                                    Room = {{ {room} }} }} }}""")
+    row, = plain(lua.eval("AgentBridge.Snapshot()")[0].doors)
+    assert row.get("reward") == reward and row["lit"]
+    assert reward or "god" not in row
 
 
 # -- rules ---------------------------------------------------------------------
 def test_last_door_comes_before_every_wing_in_the_hub_only():
-    obs = {"room": temple("D_Hub"), "hero": {"x": 0, "y": 0, "hp": 0.2}, "doors": [wing(1, "WeaponUpgrade"), LAST]}
+    obs = {"room": temple("D_Hub"), "hero": {"x": 0, "y": 0, "hp": 20, "maxHp": 100},
+           "doors": [wing(1, "WeaponUpgrade"), LAST]}
     assert rules.choose_door(obs) is LAST
     obs["room"] = {"name": "C_PostBoss01", "biome": "Elysium"}
     assert rules.choose_door(obs)["id"] == 1
 
 
 def test_marked_wing_is_worth_less_in_the_temple():
-    obs = {"room": temple("D_Hub"), "hero": {"x": 0, "y": 0, "hp": 1.0},
+    obs = {"room": temple("D_Hub"), "hero": {"x": 0, "y": 0, "hp": 100, "maxHp": 100},
            "doors": [wing(1, "Boon", mark=rules.MINIBOSS_MARK), wing(2, "Boon")]}
     assert rules.choose_door(obs)["id"] == 2
     obs["room"] = {"name": "A_Combat01", "biome": "Tartarus"}
@@ -151,23 +209,99 @@ def test_cerberus_is_bounded_and_forgotten_in_the_house():
     assert not run.sack and not run.talked and run.tries == 0
 
 
-@pytest.mark.parametrize(("info", "speed", "counts"), [
-    ({"run": {"godMode": False, "heat": 0}}, 1.0, True),
-    ({"run": {"godMode": True, "heat": 0}}, 1.0, False),
-    ({"run": {"godMode": False, "heat": 1}}, 1.0, False),
-    ({"run": {"godMode": False, "heat": 0}}, 2.0, False),
-    ({}, 1.0, False), (None, 1.0, False),
+def message(speed=1.0, name="D_Boss01", **run):
+    return BridgeMessage("obs", 1, {"obs": {"room": {"name": name}}, "speed": speed, "info": {"run": run}}, 0)
+
+
+FAIR = dict(godMode=False, heat=0)
+
+
+@pytest.mark.parametrize(("earlier", "end", "defeated", "counts"), [
+    ([message(**FAIR)], message(**FAIR), True, True),
+    ([], message(**FAIR), False, False),  # let through by Hades
+    ([], message(2.0, **FAIR), True, False),
+    ([], message(None, **FAIR), True, False),
+    ([], message(godMode=True, heat=0), True, False),
+    ([], message(godMode=False, heat=1), True, False),
+    ([], message(heat=0), True, False),
+    ([], message(godMode=False), True, False),
+    ([], None, True, False),
+    ([message(3.0, "A_Combat01", **FAIR)], message(**FAIR), True, False),  # spoiled long before
+    ([message(name="A_Combat01", godMode=True, heat=0)], message(**FAIR), True, False),
+    ([message(name="A_Combat01", godMode=False, heat=2)], message(**FAIR), True, False),
 ])
-def test_a_win_counts_only_when_everything_is_known_and_fair(info, speed, counts):
-    assert styx.clear_record(info, speed)["counts_as_milestone"] is counts
+def test_a_win_counts_only_when_everything_is_known_and_fair(earlier, end, defeated, counts):
+    fair = styx.Fairness()
+    fair.reset(True)
+    for seen in earlier:
+        fair.note(seen)
+    assert fair.record(end, defeated)["counts_as_milestone"] is counts
+    fair.reset(False)  # a session that began in the middle of the escape
+    assert fair.record(end, defeated)["counts_as_milestone"] is False
 
 
-def test_characters_are_found_without_the_new_field():
-    charon, dog = {"id": 1, "x": 10958, "y": 8280}, {"id": 2, "x": 10771, "y": 6885}
-    assert styx.character({"npcs": [charon, dog]}, "cerberus", styx.CERBERUS, styx.CERBERUS_NEAR) is dog
-    assert styx.character({"npcs": [charon]}, "cerberus", styx.CERBERUS, styx.CERBERUS_NEAR) is None
-    moved = {"id": 3, "x": 0, "y": 0, "kind": "cerberus"}
-    assert styx.character({"npcs": [dog, moved]}, "cerberus", styx.CERBERUS, styx.CERBERUS_NEAR) is moved
+def test_an_interruption_pause_does_not_spoil_a_run_but_slow_play_does():
+    fair = styx.Fairness()
+    fair.reset(True)
+    fair.note(message(0.1, **FAIR), pauses=1)
+    fair.note(message(1.0, **FAIR), pauses=1)
+    assert not fair.spoiled
+    fair.note(message(0.1, **FAIR), pauses=1)
+    assert fair.spoiled == {"speed"}
+
+
+VIEW = {"x": 10700, "y": 6900, "halfWidth": 1280, "halfHeight": 720}
+
+
+def test_characters_count_only_in_the_picture_with_and_without_the_new_field():
+    charon, dog = {"id": 1, "x": 10958, "y": 7100}, {"id": 2, "x": 10771, "y": 6885}
+    near = {"view": VIEW, "hero": {"x": 10600, "y": 6900}}
+    assert styx.cerberus({**near, "npcs": [charon, dog]}) is dog  # the nearest to his place
+    assert styx.cerberus({**near, "npcs": [dict(charon, kind="charon")]}) is None
+    assert styx.cerberus({**near, "npcs": [dict(charon, kind="charon"), dict(dog, kind="cerberus")]})["id"] == 2
+    for far in ({"view": {**VIEW, "x": 7000}, "hero": {"x": 10600, "y": 6900}}, {"hero": {"x": 8964, "y": 7809}}):
+        assert styx.cerberus({**far, "npcs": [dict(dog, kind="cerberus")]}) is None
+        assert styx.cerberus({**far, "npcs": [dog]}) is None
+        assert styx.cerberus({**far, "npcs": [dict(dog, usePrompt=True)]})  # a prompt is on the screen
+
+
+def test_an_empty_place_means_he_was_fed_already():
+    run = styx.StyxRun()
+    hub = see(run, "D_Hub", 50, [LAST], view=VIEW, hero={"x": 10600, "y": 6900})
+    assert not run.wants_cerberus(hub)
+    assert run.wants_cerberus({**hub, "npcs": [{"id": 2, "x": 10771, "y": 6885}]})
+    assert run.wants_cerberus({**hub, "view": {**VIEW, "x": 7000}})  # out of the picture: not known
+
+
+@pytest.mark.parametrize(("hp", "change", "expected"), [
+    (40, {}, 2), (60, {}, None), (40, {"mark": rules.MINIBOSS_MARK}, None), (40, {"lit": False}, None),
+    (40, {"reward": "Boon"}, None),
+])
+def test_a_heart_wing_before_cerberus_only_when_badly_hurt(hp, change, expected):
+    run = styx.StyxRun()
+    heart = {**wing(2, styx.HEART), **change}
+    hub = see(run, "D_Hub", 50, [wing(1, "WeaponUpgrade"), heart, LAST], hero={"hp": hp, "maxHp": 100})
+    assert run.heart_wing(hub) is None  # not without the sack
+    run.sack = True
+    assert run.heart_wing(hub) == expected
+    run.heart_tried = True
+    assert run.heart_wing(hub) is None
+
+
+def test_the_shop_sells_him_a_heart_first():
+    hero = {"hp": 30, "maxHp": 100, "money": 200}
+    wares = [{"kind": "ZeusUpgrade", "cost": 150}, {"kind": styx.HEART, "cost": 125}]
+    assert min(wares, key=lambda ware: rules.ware_order(ware, hero))["kind"] == styx.HEART
+    assert rules.ware_wanted(wares[1], hero, "D_Hub")
+
+
+def test_the_wanted_door_comes_first():
+    macro = object.__new__(driver.Macro)
+    obs = {"room": temple("D_Hub"), "hero": {"x": 0, "y": 0}, "doors": [wing(2, styx.HEART), LAST]}
+    macro.wanted_door = 2
+    assert macro._door_by_misses(obs, {})["id"] == 2
+    macro.wanted_door = None
+    assert macro._door_by_misses(obs, {}) is LAST
 
 
 # -- walking and pressing ------------------------------------------------------
@@ -268,6 +402,25 @@ def test_no_cerberus_in_sight_presses_nothing(monkeypatch):
     assert not world.presses
 
 
+def test_he_steers_by_the_place_and_not_by_a_character_out_of_the_picture(monkeypatch):
+    aims = []
+    dog = {"id": 547487, "x": 9000.0, "y": 9000.0, "kind": "cerberus"}  # a place he cannot know
+    world = World(temple("D_Hub"), None, (7000.0, 7000.0), npcs=[dog])
+    macro = world.macro(monkeypatch)
+    monkeypatch.setattr(driver.Macro, "_walk_to_stand", lambda self, place, *_: aims.append(place))
+    monkeypatch.setattr(driver.Macro, "talk_to", lambda *a, **k: pytest.fail("talked to someone unseen"))
+    assert not macro.feed_cerberus()
+    assert aims == [styx.CERBERUS]
+
+
+def test_a_click_is_held_back_when_the_menu_has_gone(monkeypatch):
+    world = World(temple("D_Hub"), None, (0.0, 0.0))
+    macro, taps = world.macro(monkeypatch), []
+    monkeypatch.setattr(world, "tap", lambda button, hold_s: taps.append(button))
+    assert not macro.click_ui(1260, 996, ready=lambda obs: False) and not taps
+    assert macro.click_ui(1260, 996, ready=lambda obs: True) and taps == ["attack"]
+
+
 def test_the_road_to_the_surface_is_walked_at_the_slow_pace(monkeypatch):
     world = World({"name": "E_Intro", "depth": 60}, None, (5948.0, 15275.0), speed=styx.SLOW_WALK)
     macro = world.macro(monkeypatch)
@@ -290,11 +443,12 @@ HOUSE = {"room": {"house": True, "name": "DeathArea"}, "house": {"map": "DeathAr
 @pytest.fixture
 def play(batch, monkeypatch):
     """Run the real loop; `scenes` moves on as he acts. The House ends the session."""
-    state = SimpleNamespace(scene=None, did=[], info={}, recovered=[])
+    state = SimpleNamespace(scene=None, did=[], info={}, recovered=[], errors=[], anywhere=[])
     vars(batch.args).update(max_minutes=60, rooms=99, runs=0, save_slot=2)
 
     def note(name, result=None):
         def call(_self, *args, **_kwargs):
+            state.macro_door = lambda: _self.wanted_door
             state.did.append((name, *args))
             step = state.on.get(name)
             batch.clock.sleep(0.2)
@@ -307,10 +461,13 @@ def play(batch, monkeypatch):
         monkeypatch.setattr(driver.Macro, name, note(name, result))
     monkeypatch.setattr(driver.Macro, "hero_xy", lambda self: (0, 0))
 
-    def recover(_c, _bridge, _wid, room, _slot):
+    def recover(_c, _bridge, _wid, room, _slot, *, anywhere=False):
         state.recovered.append(room)
-        state.scene = HOUSE
+        state.anywhere.append(anywhere)
         batch.clock.sleep(1)
+        if state.errors:
+            return state.errors.pop(0)
+        state.scene = HOUSE
         return None
 
     monkeypatch.setattr(run_agent, "return_to_house", recover)
@@ -413,8 +570,7 @@ def test_the_sack_rooms_fountain_is_pressed_again_a_few_times(play, monkeypatch)
 @pytest.mark.parametrize("info", [{"run": {"godMode": False, "heat": 0}}, {}], ids=["new-mod", "old-mod"])
 def test_a_win_is_noted_once_and_ends_in_the_house(play, info):
     play.info = info
-    persephone = {"id": 4, "x": 100, "y": 0}
-    story = scene("E_Story01", 61, npcs=[dict(persephone, x=styx.PERSEPHONE[0], y=styx.PERSEPHONE[1])])
+    story = scene("E_Story01", 61, npcs=[{"id": 4, "x": styx.PERSEPHONE[0], "y": styx.PERSEPHONE[1]}])
 
     def click(*_):
         play.scene = scene("D_Boss01", 51, [LAST])  # the first Esc did nothing, the click closed it
@@ -440,7 +596,8 @@ def test_a_win_is_noted_once_and_ends_in_the_house(play, info):
         "close_screen", "click_ui", "take_door", "walk_road", "walk_road", "talk_to"]
     cleared, = [row for row in play.events("milestones") if row["event"] == "run_cleared"]
     assert cleared["seed"] == 0 and cleared["speed"] == 1.0
-    assert cleared["counts_as_milestone"] is bool(info)
+    assert cleared["hades_defeated"] and not cleared["counts_as_milestone"]  # not seen from the House
+    assert (cleared["god_mode"], cleared["heat"]) == ((False, 0) if info else (None, None))
     assert not play.recovered
 
 
@@ -501,12 +658,201 @@ def test_a_pact_menu_that_stays_is_closed(play, courtyard, batch, monkeypatch):
 
     play.run(courtyard, interact=pact, close_screen=close)
     assert play.names().count("click_ui") == run_agent.PACT_START_CLICKS
-    assert play.names().count("close_screen") == 1
+    assert play.names().count("close_screen") == 1 and play.names().count("interact") == 1
+
+
+def test_a_pact_menu_that_reopens_gets_no_new_clicks(play, courtyard, batch):
+    """It closes by itself after two clicks, again and again."""
+    batch.args.runs = 1
+
+    def pact(*_):
+        play.scene = {**courtyard, "screens": ["ShrineUpgrade"]}
+        return True
+
+    def start(*_):
+        if play.names().count("click_ui") % 2 == 0:
+            play.scene = courtyard
+
+    play.run(courtyard, interact=pact, click_ui=start)
+    assert play.names().count("click_ui") == run_agent.PACT_START_CLICKS
+
+
+# -- nothing holds or stops the session ------------------------------------------
+def test_a_talk_that_opens_for_ever_meets_the_visit_limit(play, batch):
+    """Each opening is a change on the screen, which restarts the stall watchdog."""
+    talk = {**scene("E_Story01", 61), "npcs": [{"id": 4, "x": 100, "y": 0, "usePrompt": True, "kind": "persephone"}]}
+
+    def open_(*_):
+        play.scene = {**talk, "screens": ["Dialog"]}
+        return True
+
+    def close(*_):
+        play.scene = talk
+
+    play.run(talk, talk_to=open_, click_ui=close)
+    assert play.recovered == [("E_Story01", 61)] and play.anywhere == [True]
+    assert batch.clock.now < run_agent.STYX_VISIT_S + 60
+    assert [row["reason"] for row in play.events("stalls") if row["event"] == "styx_give_up"] == ["visit_limit"]
+
+
+def test_a_boon_menu_without_a_card_costs_the_escape(play):
+    menu = {"subject": "ZeusUpgrade", "options": []}
+    play.run(scene("D_Combat01", 44, boonMenu=menu))
+    assert play.recovered == [("D_Combat01", 44)] and play.anywhere == [True]
+
+
+def test_a_shop_that_never_closes_costs_the_escape(play):
+    play.run(scene("D_Hub", 40, screens=["Store"]))
+    assert play.recovered == [("D_Hub", 40)]
+
+
+@pytest.mark.parametrize(("room", "fights", "recovered"), [("D_Boss01", run_agent.MAX_STYX_TRUNCATIONS, 1),
+                                                           ("C_Boss01", 2, 0)])
+def test_truncated_fights_cost_the_escape_in_the_temple_only(play, batch, monkeypatch, room, fights, recovered):
+    fight = scene(room, 51)
+    fight["room"]["combat"] = True
+    seen = []
+
+    class Env:
+        metrics_message = message(name=room)
+
+        def __init__(self, *_a, **_k):
+            pass
+
+        def metrics_enemy_progress(self):
+            return None
+
+        def reset(self, seed):
+            return None, {"raw_obs": fight}
+
+    def episode(env, obs, info, after_step):
+        seen.append(1)
+        batch.clock.sleep(1)
+        return {"raw_obs": fight, "outcome": "step_limit"}, 0.0, 1
+
+    monkeypatch.setattr(run_agent, "HadesCombatEnv", Env)
+    original = run_agent._loop
+
+    def loop(a, bridge, recorder, _cfg, _fn, *rest, **kwargs):
+        recorder.start_episode = lambda n: None
+        recorder.end_episode = lambda row: None
+        return original(a, bridge, recorder, _cfg, episode, *rest, **kwargs)
+
+    monkeypatch.setattr(run_agent, "_loop", loop)
+    play.run(fight)
+    assert len(seen) == fights and len(play.recovered) == recovered
+
+
+def test_a_give_up_that_did_not_work_is_tried_again_three_times_at_most(play):
+    error = f"Give Up was not visible in the pause menu; {RESUMED} (quit_game can finish)"
+    play.errors = [error] * 9
+    play.run(scene("D_Hub", 40, [wing(1)]))
+    assert len(play.recovered) == run_agent.MAX_STALL_GIVE_UPS
+
+
+def test_a_give_up_that_leaves_an_unknown_screen_stops(play):
+    play.errors = ["Play was not visible; could not reach a quit-ready screen after the title step"] * 9
+    play.run(scene("D_Hub", 40, [wing(1)]))
+    assert len(play.recovered) == 1
+
+
+def test_the_run_clear_screen_is_closed_after_the_budget_too(play, batch):
+    batch.args.max_minutes = 0
+    boss = scene("D_Boss01", 51, [wing(9)])
+
+    def close(*_):
+        play.scene = boss
+
+    def door():
+        play.scene = HOUSE
+        return wing(9)
+
+    play.run({**boss, "screens": ["RunClear"]}, close_screen=close, take_door=door)
+    assert play.names().count("close_screen") == 1 and play.names().count("take_door") == 1
+    assert play.scene is HOUSE
+
+
+def test_a_peaceful_way_out_is_no_win_and_hades_is_talked_to(play):
+    hades = {"id": 8, "x": 100, "y": 0, "usePrompt": True}
+    boss = scene("D_Boss01", 51, [wing(9, lit=False)], npcs=[hades])
+    boss["room"]["exitsUnlocked"] = False
+
+    def talk(*_):
+        play.scene = scene("D_Boss01", 51, [wing(9)])
+        return True
+
+    def door():
+        play.scene = scene("E_Intro", 60)
+        return wing(9)
+
+    def road(*_a, **_k):
+        play.scene = HOUSE
+        return False
+
+    play.run(boss, talk_to=talk, take_door=door, walk_road=road)
+    row, = [row for row in play.events("milestones")]
+    assert row["event"] == "run_ended_peacefully" and not row["counts_as_milestone"]
+
+
+def test_a_peaceful_hades_out_of_the_picture_is_looked_for(play, batch, monkeypatch):
+    boss = scene("D_Boss01", 51, [wing(9, lit=False)])
+    boss["room"]["exitsUnlocked"] = False
+    sought = []
+
+    def seek(self, x, y, timeout=20.0):
+        sought.append((batch.clock.now, x, y))
+        play.scene = HOUSE
+
+    monkeypatch.setattr(driver.Macro, "seek_conversation", seek)
+    play.run(boss)
+    (at, x, y), = sought
+    assert run_agent.PEACE_WAIT_S < at < run_agent.PEACE_WAIT_S + 5 and (x, y) == (9000.0, 0.0)
+
+
+def test_the_boat_home_is_waited_out_without_input(play, batch, monkeypatch):
+    """Return01 to Return06: rowing with the credits, longer than a room may stall."""
+    rooms = iter([scene("Return02", 63), HOUSE])
+    since = [None]
+
+    def pids():
+        if play.scene is not HOUSE:
+            since[0] = batch.clock.now if since[0] is None else since[0]
+            if batch.clock.now - since[0] > 400:
+                play.scene, since[0] = next(rooms), None
+        return [1]
+
+    monkeypatch.setattr(run_agent, "running_game_pids", pids)
+    play.run(scene("Return01", 62))
+    assert not play.recovered and play.scene is HOUSE
+    assert not {"interact", "walk_road", "talk_to", "take_door"} & set(play.names())
+
+
+def test_badly_hurt_he_does_one_heart_wing_before_cerberus(play):
+    hurt = {"x": 0, "y": 0, "hp": 30, "maxHp": 100}
+    hub = lambda depth, doors: {**scene("D_Hub", depth, doors), "hero": hurt}
+    wings = [wing(1, "Boon"), wing(2, styx.HEART), wing(3, styx.HEART)]
+    path = iter([hub(50, wings), {**scene("D_Combat01", 54, [wing(9)])}, hub(55, [wings[0], wings[2]]), HOUSE])
+    wanted = []
+
+    def door():
+        wanted.append(play.macro_door())
+        play.scene = next(path)
+        return wing(1)
+
+    def hand_over():
+        play.scene = hub(55, [LAST])
+        return True
+
+    play.run(scene("D_Reprieve01", 49, [wing(9)]), take_door=door, feed_cerberus=hand_over)
+    assert wanted == [None, 2, None, None]  # out of the sack room, the Heart, back, the last door
+    assert play.names().count("feed_cerberus") == 1
 
 
 # -- the mod -------------------------------------------------------------------
 def test_mod_tells_three_characters_by_their_looks_and_logs_the_rules_of_the_run(lua):
     lua.execute("""
+    CurrentRun.CurrentRoom.Name = "D_Hub"
+    locs[CurrentRun.Hero.ObjectId] = { X = 5000, Y = 4900 }
     for id, name in pairs({ [71] = "NPC_Cerberus_Field_01", [72] = "NPC_Sisyphus_01", [73] = "NPC_Charon_01",
                             [74] = "NPC_Persephone_01" }) do
       locs[id] = { X = 5000 + id, Y = 4950 }
@@ -526,6 +872,23 @@ def test_mod_tells_three_characters_by_their_looks_and_logs_the_rules_of_the_run
     lua.execute("ConfigOptionCache = { EasyMode = false }; GetTotalSpentShrinePoints = function() return 0 end")
     _, info = lua.eval("AgentBridge.Snapshot()")
     assert dict(info.run) == {"heat": 0, "godMode": False}
-    lua.execute("ConfigOptionCache = nil; GetTotalSpentShrinePoints = nil")
+    lua.execute("ConfigOptionCache = {}; GetTotalSpentShrinePoints = nil")
+    assert dict(lua.eval("AgentBridge.Snapshot()")[1].run) == {}  # absent is not off
+    lua.execute("ConfigOptionCache = nil")
     _, info = lua.eval("AgentBridge.Snapshot()")
     assert dict(info.run) == {}  # unknown, which never counts as a milestone
+
+
+@pytest.mark.parametrize(("room", "shown"), [("D_Hub", []), ("E_Story01", []), ("A_Story01", [71])])
+def test_mod_leaves_out_characters_beyond_the_picture_in_the_temple(lua, room, shown):
+    lua.execute(f"""
+    CurrentRun.CurrentRoom.Name = "{room}"
+    locs[71] = {{ X = 9000, Y = 9000 }}
+    ActiveEnemies[71] = {{ Name = "NPC_Cerberus_Field_01", Groups = {{ "NPCs" }} }}
+    function Contains(t, wanted) for _, v in ipairs(t) do if v == wanted then return true end end return false end
+    function GetGenusName(unit) return unit.Name end
+    function IsAlive(a) return true end
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert [row.id for row in (obs.npcs.values() if obs.npcs else ())] == shown
+    assert all(row.kind is None for row in (obs.npcs.values() if obs.npcs else ()))

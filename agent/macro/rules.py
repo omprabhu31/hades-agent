@@ -8,6 +8,8 @@ import json
 import math
 from pathlib import Path
 
+from .styx import HUB, LAST_DOOR
+
 # World angles equal screen angles (calibration 2026-11-26): 0 = right,
 # counter-clockwise, world y grows downwards.
 _SECTORS = ["right", "up_right", "up", "up_left", "left", "down_left", "down", "down_right"]
@@ -242,8 +244,8 @@ def door_score(door: dict, obs: dict) -> int:
 
 
 def last_styx_door(door: dict, obs: dict) -> bool:
-    """The hub's door to Hades (handoff 236)."""
-    return door.get("reward") == "BiomeExit" and (obs.get("room") or {}).get("name") == "D_Hub"
+    """The hub's door to Hades: known by its place, for it shows no reward."""
+    return door.get("id") == LAST_DOOR and (obs.get("room") or {}).get("name") == HUB
 
 
 def _reward_score(door: dict, obs: dict) -> int:
@@ -251,7 +253,7 @@ def _reward_score(door: dict, obs: dict) -> int:
     reward = _RUN_PROGRESS_REWARDS.get(reward, reward)
     base = DOOR_PRIORITY.get(reward, 0)
     if last_styx_door(door, obs):
-        return 200  # open only once he has the sack; no wing offers healing instead
+        return 200  # open only once he has the sack; a Heart wing is the runner's choice
     hero = obs.get("hero") or {}
     hp = _hp_fraction(hero)
     low = hp is not None and hp <= 0.45
