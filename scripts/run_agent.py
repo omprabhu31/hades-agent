@@ -36,7 +36,7 @@ from agent.macro import planner, styx
 from agent.macro.broker import HALL, MARKET, broker_budget, buy_titan_blood
 from agent.macro.contractor import buy_work_orders
 from agent.macro.driver import Macro, collectable_pickups, is_ware
-from agent.macro.house import equip_keepsake, gift_nectar, talk_to
+from agent.macro.house import SPEARPOINT, equip_keepsake, gift_nectar, talk_to
 from agent.macro.house_route import HouseVisits, HudWait, gift_done, mirror_done, rack_done, ready_for_action, talk_done
 from agent.macro.mirror import spend_darkness
 from agent.macro.sword_aspect import aspect_pedestal, buy_sword_ranks
@@ -128,6 +128,9 @@ ROOM_STALL_S = 240.0
 DOOR_ATTEMPT_S = ROOM_STALL_S / 4
 DIALOG_CLICKS_BEFORE_CHOICE = 6
 DIALOG_TOP_CHOICE = (960, 813)  # 1920x1080 UI: the first option of a three-choice dialogue (live probe)
+DIALOG_SECOND_CHOICE = (960, 873)  # the options are 60 apart (Narrative.lua:651-697)
+PATROCLUS_ROOM = "C_Story01"
+GIFT_SETTLE_S = 6.0  # the keepsake's banner holds the hero after the dialogue (GiftScripts.lua:89-99)
 # Shop screens are closed (Esc), never bought from yet: live 2026-11-28 the Well
 # of Charon ("Store") stayed open for 240 s while the loop pressed interact,
 # and the watchdog ended the baseline run. The Pool of Purging after Meg
@@ -139,6 +142,18 @@ SWORD_RECOVERY_S = 90.0  # how long to try for the sword in the courtyard before
 CLOSE_SETTLE_FRAMES = 10  # 0.5 s: a frame this soon after an Esc may predate it (review: a second Esc pauses)
 MAX_CLOSE_RETRIES = 10    # Esc sent to a shop that never closed, before the run stops
 MAX_SHOP_REOPENINGS = 5   # reopenings allowed in one room visit; the next one ends the run
+
+
+def dialog_choice(room_name: str | None, last_stands: int | None) -> tuple[int, int]:
+    """Where to click when a character offers a choice.
+
+    The first offer is right for Sisyphus (healing) and Eurydice (rarer boons).
+    Patroclus's first refills Death Defiance, his second heals 30% at each of
+    the next five doors (NPCData.lua:909-944): with two or more Defiances left
+    the second is worth more (handoff 264)."""
+    if room_name == PATROCLUS_ROOM and last_stands is not None and last_stands >= 2:
+        return DIALOG_SECOND_CHOICE
+    return DIALOG_TOP_CHOICE
 
 
 def overlay_response(screens) -> str:
@@ -691,6 +706,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         walking["macro"] = macro
         stall_place, stall_since = None, time.monotonic()
         dialog_clicks = 0
+        last_stands = None  # Death Defiance pips as last drawn
+        gift_settles = None  # when the hero can move again after giving Nectar
         closed_at = None  # bridge frame of the last Esc on a shop screen
         shop_closes = 0    # shop openings closed during this room visit
         shop_open = False  # an Esc was sent and the shop has not been seen closed since
@@ -838,6 +855,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     # budget keyed by name outlived the visit, so a room seen on
                     # earlier escapes could end a later one before its first try).
                     visit_room = (room.get("name"), room.get("depth"))
+                    last_stands = None  # read anew from this room's pips
                     visit_truncations = 0
                     visit_started = time.monotonic()
                     visit_fought = False
@@ -1334,8 +1352,12 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         macro.boon_menu_closed()
                     macro.pause_shop_budget(time.monotonic() - menu_started)
                     continue
+                if (o.get("hero") or {}).get("lastStands") is not None:
+                    last_stands = o["hero"]["lastStands"]  # the pips; a dialogue can hide them
                 if "Dialog" not in (o.get("screens") or ()):
                     dialog_clicks = 0
+                elif gift_settles is not None:
+                    gift_settles = time.monotonic() + GIFT_SETTLE_S  # from the end of his answer
                 if o.get("screens"):
                     # Dialogue advances with a left click (verified live); other
                     # overlays are logged so they can be handled explicitly later.
@@ -1358,9 +1380,11 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         if next_click > DIALOG_CLICKS_BEFORE_CHOICE and next_click % 2 == 0:
                             # Still open after several text-box clicks: a choice
                             # is waiting (Sisyphus: Healing / Darkness / Obol).
-                            # The bridge does not export the choices yet; take
-                            # the top one (live 2026-11-28: 74 clicks on the box).
-                            macro.click_ui(*DIALOG_TOP_CHOICE)
+                            # The bridge does not export the choices yet; their
+                            # order is fixed (live 2026-11-28: 74 clicks on the box).
+                            choice = dialog_choice(room.get("name"), last_stands)
+                            print("dialogue choice", choice, "Defiances left", last_stands, flush=True)
+                            macro.click_ui(*choice)
                         else:
                             macro.click_ui(1150, 850)  # on the text box, away from choices
                         dialog_clicks = next_click
@@ -1490,6 +1514,11 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     # usable and the exits locked until the hero talks to him
                     # (HandleThanatosEncounterReward, Interactables.lua:663;
                     # ThanatosExit unlocks them, RoomPresentation.lua:4983).
+                    if gift_settles is not None:
+                        if time.monotonic() < gift_settles:
+                            time.sleep(0.2)
+                            continue
+                        gift_settles = None
                     hx, hy = macro.hero_xy()
                     label = "story room" if story else "locked room"
                     if npcs:
@@ -1530,7 +1559,17 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             continue
                         npc = min(npcs, key=rank)
                         print(label + ": approaching character", npc.get("id"), flush=True)
-                        macro.talk_to(npc.get("id"), npc["x"], npc["y"], timeout=12)
+                        if (room.get("name") == PATROCLUS_ROOM and not macro.nectar_given
+                                and known_keepsakes is not None and SPEARPOINT not in known_keepsakes):
+                            # Before the talk: afterwards he cannot be used again.
+                            macro.talk_to(npc.get("id"), npc["x"], npc["y"], timeout=12, gift=True)
+                            if macro.nectar_given:
+                                gift_settles = time.monotonic() + GIFT_SETTLE_S
+                                print("Nectar given to Patroclus", flush=True)
+                                _house_log(rec, runs_started, room=room.get("name"),
+                                           gift={"target": "Patroclus", "status": "pressed"})
+                        else:
+                            macro.talk_to(npc.get("id"), npc["x"], npc["y"], timeout=12)
                         tried[npc.get("id")] = tried.get(npc.get("id"), 0) + 1  # success too
                     else:
                         exit_door = min(doors, key=lambda d: math.hypot(d["x"] - (hx or 0), d["y"] - (hy or 0)))

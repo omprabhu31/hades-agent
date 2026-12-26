@@ -1474,6 +1474,8 @@ function Sections.runCharacters(obs, info, run)
       local row = houseObject(id)
       if row then
         row.usePrompt = prompts[id] ~= nil
+        -- The gift line of the drawn prompt, as for the House characters.
+        if row.usePrompt then row.giftPrompt = giftPrompt(unit) end
         if pictureOnly then row.kind = RunCharacterLooks[unit.Name] end
         rows[#rows + 1] = row
       end
@@ -2660,6 +2662,9 @@ observe("DamageHero", function(victim, args)
   rows[#rows + 1] = { t = now(), attacker = args.AttackerName or (attacker and attacker.Name),
                      weapon = args.SourceWeapon, effect = args.EffectName,
                      neutral = neutral, hpLost = lost,
+                     -- The game's own front and rear flags (Combat.lua:467-471): for
+                     -- judging the Bracer from the logs, never policy input.
+                     front = args.HitArmor and true or nil, back = args.HitVulnerability and true or nil,
                      amount = args.DamageAmount, hpAfter = victim.Health, pipsAfter = pips(victim) }
 end)
 

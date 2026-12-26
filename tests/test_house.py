@@ -84,6 +84,11 @@ def test_keepsake_rules_prioritise_available_survivability_and_respect_explicit_
     assert choose_keepsake(None) is None
 
 
+def test_the_spearpoint_goes_on_before_the_collar():
+    menu = rack_menu(button(COLLAR, equipped=True), button(house.SPEARPOINT), equipped=COLLAR)["awardMenu"]
+    assert choose_keepsake(menu)["name"] == house.SPEARPOINT
+
+
 def test_gift_walks_talks_and_verifies_one_nectar_with_dialogue(clock):
     bridge, macro = Mock(), Mock()
     bridge.policy_obs.return_value = hall()
