@@ -1196,6 +1196,8 @@ class _Bow:
     drawn: bool
     origin: tuple[float, float] | None
     los: bool | None
+    shot: float | None = None  # when this arrow was seen to leave
+    live: bool = False  # he has begun to cross its line
 
 
 def _flame_wheel_contains(dx: float, dy: float) -> bool:
@@ -2195,9 +2197,11 @@ class HeuristicPolicy:
         self._phalanx_posed: dict = {}  # id -> when its pose was last drawn
         self._bows: dict = {}  # bow Shade's id -> _Bow, "unseen" for one out of view
         self._bow_seen: dict = {}  # id -> name and last seen place
+        self._bow_view: set = set()  # bow Shades in view at the last decision
+        self._bow_shots: dict = {}  # id -> when it was last seen to shoot
         self._targeted_at = None  # last decision at which the aim marker was drawn on him
         self._bow_move = 0
-        self._bow_steps = 0, None  # decisions on that heading, and where he was at the last
+        self._bow_steps = 0, None  # decisions that heading was held but did not move him, and where he was
         self._bow_blocked: set = set()  # headings that did not move him
         self._archer_flights: dict = {}  # id -> (angle, x, y, fire_at, end) after a seen launch
         self._archer_commit: dict = {}  # id -> +1 or -1, the side being left
@@ -2371,6 +2375,8 @@ class HeuristicPolicy:
             self._phalanx_posed.clear()
             self._bows.clear()
             self._bow_seen.clear()
+            self._bow_view.clear()
+            self._bow_shots.clear()
             self._targeted_at = None
             self._bow_move, self._bow_steps = 0, (0, None)
             self._bow_blocked.clear()
@@ -8067,41 +8073,60 @@ class HeuristicPolicy:
 
     def _bow_lines(self, obs, position, root) -> list:
         """Unit vectors from him to the bow Shades (None: from where, he can't
-        tell) whose arrow is let go or on
-        its way during this step, or while the button now chosen roots him.
+        tell) whose arrow is let go or on its way during this step, or while
+        the button now chosen roots him.
 
-        A Shade that has left the screen shoots, as far as he knows, from
-        where he last saw it. While any Shade aims, the game draws a marker on
-        him. If it ends without a bow he can see, an unseen one lets go."""
-        now, step, lines, present, let_down = self._game_now, self._decision_seconds, [], {_BOW_UNSEEN}, False
-        for enemy in obs.get("enemies") or ():
-            origin = unit_position(enemy) if isinstance(enemy, dict) else None
-            ident = enemy.get("id") if origin is not None else None
-            if ident is None or enemy.get("name") not in _BOW_SHADES:
-                continue
-            present.add(ident)
-            if self._cue_view.lost_sight(ident):
-                continue
+        Only what he sees counts. While any Shade aims, the game draws a marker
+        on him: if it ends without a bow in view let down, an unseen one lets
+        go, as far as he knows from where he last saw it. Whether a Shade out
+        of view still has a row tells him nothing, so it is not used."""
+        now, step, lines, let_down = self._game_now, self._decision_seconds, [], False
+        rows = {enemy["id"]: enemy for enemy in obs.get("enemies") or ()
+                if isinstance(enemy, dict) and enemy.get("name") in _BOW_SHADES and enemy.get("id") is not None
+                and unit_position(enemy) is not None}
+        view = {ident for ident in rows if not self._cue_view.lost_sight(ident)}
+        for ident in self._bow_view - view:
+            bow = self._bows.get(ident)
+            if ident not in rows:  # it fell before his eyes: only an arrow in flight is left
+                let_down |= bow is not None and bow.drawn
+                self._bow_seen.pop(ident, None)
+                if bow is not None and bow.shot is not None:
+                    bow.left = 1
+                else:
+                    self._bows.pop(ident, None)
+            elif bow is not None and bow.drawn:
+                del self._bows[ident]  # out of view while it aims: the marker tells the rest
+        self._bow_view = view
+        for ident in view:
+            enemy, origin = rows[ident], unit_position(rows[ident])
             self._bow_seen[ident] = enemy["name"], origin
             first, arrows = _BOW_SHADES[enemy["name"]]
             drawn = (enemy.get("windup") or {}).get("name") == _BOW_POSE
-            if drawn:
-                self._bows[ident] = _Bow(now + first, now + first, arrows, True, origin, enemy.get("los"))
-            bow = self._bows.get(ident)
-            if bow is None:
-                continue
-            if bow.drawn and not drawn:
-                bow.late = now + first  # let down at some moment since the last look
-                let_down = True
-            bow.drawn, bow.origin, bow.los = drawn, origin, enemy.get("los")
             fired = enemy.get("firedAgo")
-            if fired is not None and fired >= 0 and bow.early - 0.1 <= now - fired <= bow.late + 0.1:
-                bow.early = bow.late = now - fired  # seen: the clock follows it
+            shot = now - fired if fired is not None and fired >= 0 else None
+            bow = self._bows.get(ident)
+            if drawn:
+                bow = self._bows[ident] = _Bow(now + first, now + first, arrows, True, origin, enemy.get("los"))
+            elif (bow is None and arrows > 1 and shot is not None and fired <= 0.3
+                    and shot > self._bow_shots.get(ident, -math.inf) + 0.1):
+                # It drew out of view and shoots in view: there may be more to come.
+                bow = self._bows[ident] = _Bow(shot, shot, arrows, False, origin, enemy.get("los"))
+            if bow is not None:
+                early = bow.early - 0.1
+                if bow.drawn and not drawn:
+                    bow.late = now + first  # let down at some moment since the last look
+                    early -= first  # a third of the shots come at once, without the hold
+                    let_down = True
+                bow.drawn, bow.origin, bow.los = drawn, origin, enemy.get("los")
+                if shot is not None and not drawn and early <= shot <= bow.late + 0.2:
+                    bow.early = bow.late = bow.shot = shot  # seen: the clock follows it
+            if shot is not None:
+                self._bow_shots[ident] = shot
         if (obs.get("hero") or {}).get("targeted") is True:
             self._targeted_at = now
         elif self._targeted_at is not None:
             if not let_down and self._frame_room[0] != _STADIUM:  # Theseus' spear has the same marker
-                away = [seen for ident, seen in self._bow_seen.items() if self._cue_view.lost_sight(ident)]
+                away = [seen for ident, seen in self._bow_seen.items() if ident not in view]
                 kinds = [_BOW_SHADES[name] for name, _ in away] or list(_BOW_SHADES.values())
                 self._bows[_BOW_UNSEEN] = _Bow(
                     self._targeted_at + min(first for first, _ in kinds), now + max(first for first, _ in kinds),
@@ -8109,14 +8134,26 @@ class HeuristicPolicy:
             self._targeted_at = None
         for ident, bow in list(self._bows.items()):
             distance = _BOW_FAR if bow.origin is None else math.dist(bow.origin, position)
-            flight = _BOW_DELAY + distance / _BOW_SPEED
-            if now + 0.05 >= bow.late + flight:  # past him before he could move again
-                bow.early, bow.late, bow.left = bow.early + _BOW_NEXT, bow.late + _BOW_NEXT, bow.left - 1
-            if not bow.left or ident not in present:
+            flight = _BOW_DELAY + min(distance, _BOW_RANGE) / _BOW_SPEED
+            waits = False
+            while bow.left and now + 0.05 >= bow.late + flight:  # past him before he could move again
+                if ident in view and bow.shot is None:
+                    waits = now <= bow.late + 0.2
+                    if not waits:
+                        bow.left = 0  # he would have seen it: the volley was broken off
+                    break
+                bow.early, bow.late, bow.left, bow.shot = bow.early + _BOW_NEXT, bow.late + _BOW_NEXT, bow.left - 1, None
+            if not bow.left:
                 del self._bows[ident]
+                continue
+            # Out of view it may stand anywhere. In view its reach counts, but
+            # one step over the edge does not end a crossing.
+            near = (distance > 1 if ident not in view
+                    else 1 < distance <= _BOW_RANGE + 200 if bow.live else _BOW_CLOSE < distance <= _BOW_RANGE)
             # A key moves him about 0.05 s after the decision.
-            elif (now + 0.05 + max(step, root) > bow.early - 0.05 + 1e-6 and now + 0.05 < bow.late + flight
-                    and _BOW_CLOSE < distance <= _BOW_RANGE and bow.los is not False):
+            if (waits or now + 0.05 + max(step, root) > bow.early - 0.05 + 1e-6 and now + 0.05 < bow.late + flight) and (
+                    near and bow.los is not False):
+                bow.live = True
                 lines.append(None if bow.origin is None else (
                     (bow.origin[0] - position[0]) / distance, (bow.origin[1] - position[1]) / distance))
         return lines
@@ -8129,12 +8166,16 @@ class HeuristicPolicy:
         lines = self._bow_lines(obs, position, _BOW_ROOT if roots else 0.0)
         if not lines:
             self._bow_move, self._bow_steps = 0, (0, None)
-            self._bow_blocked.clear()
+            if not self._bows:
+                self._bow_blocked.clear()
             return movement, button
-        steps, before = self._bow_steps
-        if steps >= 2 and before is not None and math.dist(before, position) < 10:
+        stuck, before = self._bow_steps
+        # Only a heading that was really sent can have failed: later guards may change it.
+        sent = self._bow_move and self._previous_move == self._bow_move and self._previous_button == IDLE
+        stuck = stuck + 1 if sent and before is not None and math.dist(before, position) < 10 else 0
+        if stuck >= 2:
             self._bow_blocked.add(self._bow_move)  # a wall the map does not have
-            self._bow_move = 0
+            self._bow_move = stuck = 0
         self._bow_steps = 0, None
         if (button == DASH or self._emergency_move or self.reflex_movement or self._leaving_lava
                 or self._brimstone_escape):
@@ -8153,8 +8194,11 @@ class HeuristicPolicy:
                        else ux * px + uy * py < 0 for line in lines)
 
         def keep(move):
-            self._bow_steps = (steps + 1 if move == self._bow_move else 1), position
+            self._bow_steps = (stuck if move == self._bow_move else 0), position
             self._bow_move = move
+            # A real walk, which Unstick and the navigator leave alone.
+            self.reflex_movement = True
+            self.approach_pulse = self._following_approach = False
 
         if (movement and not roots and across(movement) >= _BOW_ACROSS and not turns_back(movement)
                 and movement not in self._bow_blocked):
@@ -8171,14 +8215,14 @@ class HeuristicPolicy:
 
         # Two lines may leave no heading that crosses both well: the best then.
         for move in sorted((move for move in range(1, AIM_SECTORS + 1) if across(move) >= _BOW_ACROSS / 2), key=rank):
-            if ((check_walk is None or check_walk(move)) and move not in self._failed_moves | self._bow_blocked
+            if ((check_walk is None or check_walk(move)) and (self._gap_veto is None or self._gap_veto(move))
+                    and move not in self._failed_moves | self._bow_blocked
                     and not self._enters_shot(position, move)
                     and not self._on_bolt_line(LavaView.end(position, move, reach))
                     and self._touchdown_step_safe(position, move, IDLE)
                     and self._dash_clears_pits(obs, position, move, reach=reach)
                     and self._heading_clear(obs, position, move, reach, fuses, (), ())):
                 keep(move)
-                self.approach_pulse = self._following_approach = False
                 self._skirt_trail.clear()
                 self._combat_approach.interrupt()
                 return move, IDLE

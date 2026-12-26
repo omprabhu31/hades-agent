@@ -70,7 +70,9 @@ def test_all_three_arrows_of_the_elite():
     assert abs(hero[1]) > 0
     # One way during each arrow. He may turn between two: each is aimed anew.
     for shot in (9, 14, 19):
-        assert len({math.copysign(1, combat_direction(move - 1)[1]) for move, _ in actions[shot:shot + 3]}) == 1
+        flight = actions[shot:shot + 3]
+        assert all(move and button == IDLE for move, button in flight)
+        assert len({math.copysign(1, combat_direction(move - 1)[1]) for move, _ in flight}) == 1
 
 
 def test_a_wall_the_map_does_not_have_turns_him_round():
@@ -147,3 +149,80 @@ def test_without_shades_nothing_is_tracked():
     policy = HeuristicPolicy(infer_stalls=False)
     policy.act(scene((0, 0)))
     assert not policy._bows and not policy._bow_move
+
+
+def test_whether_an_unseen_shade_still_exists_changes_nothing():
+    """Its row in the data ends when it dies out of view, which he can't know."""
+    seen = []
+    for rows in ([shade(1500, 0)], []):
+        policy = HeuristicPolicy(infer_stalls=False)
+        actions, _ = play(policy, [([shade(600, 0)], False)] * 2 + [([shade(1500, 0)], True)] * 4 + [(rows, False)] * 14)
+        seen.append(actions)
+    assert seen[0] == seen[1] and seen[0][9][0] in (3, 7)
+
+
+def test_a_shade_that_leaves_the_view_while_it_aims_shoots_once():
+    policy = HeuristicPolicy(infer_stalls=False)
+    away = [shade(1500, 0, pose=1.0)]
+    play(policy, [([shade(600, 0, pose=0.5 + 0.1 * i)], True) for i in range(3)] + [(away, True)] * 4)
+    assert not policy._bows  # it still aims: the marker says so
+    policy.act(scene((0, 0), shade(1500, 0), targeted=False))
+    assert list(policy._bows) == ["unseen"] and policy._bows["unseen"].origin == (600, 0)
+    policy.act(scene((0, 0), shade(600, 0), targeted=False))  # back in view, its bow down
+    assert list(policy._bows) == ["unseen"]
+
+
+def test_a_shade_that_falls_while_it_aims_does_not_shoot():
+    policy = HeuristicPolicy(infer_stalls=False)
+    play(policy, [([shade(pose=0.5 + 0.1 * i)], True) for i in range(3)] + [([], False)] * 2)
+    assert not policy._bows
+
+
+def test_a_volley_that_does_not_come_is_over_at_once():
+    policy = HeuristicPolicy(infer_stalls=False)
+    actions, _ = play(policy, [([shade(pose=0.5 + 0.1 * i)], True) for i in range(5)] + [([shade()], False)] * 12)
+    assert not policy._bows and ATTACK in [button for _, button in actions[12:]]
+
+
+def test_arrows_of_a_shade_that_drew_out_of_view():
+    """The first arrow leaves in view: two may follow."""
+    policy = HeuristicPolicy(infer_stalls=False)
+    play(policy, [([shade()], False)] * 2 + [([shade(fired=0.05)], False)])
+    assert policy._bows[1].left == 3
+    play(policy, [([shade(fired=0.15 + 0.1 * i)], False) for i in range(9)])
+    assert not policy._bows
+
+
+def test_only_a_heading_that_was_sent_can_be_a_wall():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for enemies, targeted in volley(True)[:14]:
+        policy.act(scene((0, 0), *enemies, targeted=targeted))
+        policy.note_applied_movement(0)  # a later guard holds him
+    assert policy._bow_move and not policy._bow_blocked
+
+
+def test_the_edge_of_the_range_does_not_end_a_crossing():
+    policy = HeuristicPolicy(infer_stalls=False)
+    frames = volley(True, x=0, y=-1240)
+    start, moves = (0.0, 0.0), []
+    for index, (enemies, targeted) in enumerate(frames[:18]):
+        hero = (start[0], start[1] + (0 if index < 10 else 40))  # 1,280 away from the first arrow on
+        view = {"zoom": 0.4}
+        moves.append(int(policy.act({**scene(hero, *enemies, targeted=targeted), "view": view})[0]))
+    assert policy._cue_view.lost_sight(1) or all(moves[10:17])
+
+
+def test_unstick_leaves_a_crossing_alone():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for enemies, targeted in volley(False)[:11]:
+        policy.act(scene((0, 0), *enemies, targeted=targeted))
+    assert policy._bow_move and policy.reflex_movement and not policy.approach_pulse
+
+
+def test_a_shot_without_the_hold():
+    """A third of the shots come as the drawn pose ends (live100 to live110)."""
+    policy = HeuristicPolicy(infer_stalls=False)
+    actions, _ = play(policy, [([shade(pose=0.4 + 0.1 * i, elite=False)], True) for i in range(5)]
+                      + [([shade(fired=0.05 + 0.1 * i, elite=False)], False) for i in range(8)])
+    assert actions[5][0] in (3, 7) and actions[5][1] == IDLE
+    assert not policy._bows and ATTACK in [button for _, button in actions[8:]]  # no second arrow is awaited
