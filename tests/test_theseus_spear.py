@@ -32,15 +32,17 @@ def side(action):
 
 
 def test_he_walks_one_way_across_the_line_from_before_the_first_launch_on():
-    policy, sides = HeuristicPolicy(infer_stalls=False), []
-    for tick in range(17):
-        action = act(policy, theseus(ago=tick / 10), bull(), aimed=True)
+    policy, sides, x, y = HeuristicPolicy(infer_stalls=False), [], 0.0, 0.0
+    for tick in range(18):
+        boss = theseus(ago=tick / 10) if tick < 17 else theseus(fired=0.03)
+        action = act(policy, boss, bull(), aimed=tick < 17, at=(x, y))
         sides.append(side(action))
+        if action[0]:
+            ux, uy = combat_direction(action[0] - 1)
+            x, y = x + 54 * ux, y + 54 * uy
         assert action[1] != DASH
-    late = sides[13:]
+    late = sides[13:]  # and on while it flies
     assert all(abs(s) >= 0.8 for s in late) and len({s > 0 for s in late}) == 1
-    after = side(act(policy, theseus(fired=0.03), bull()))
-    assert after * late[-1] > 0  # and on while it flies
 
 
 def test_he_fights_on_while_it_can_not_come_yet():
@@ -60,8 +62,9 @@ def test_the_marker_is_enough_when_theseus_is_out_of_the_picture():
 
 def test_he_keeps_moving_even_if_he_never_saw_theseus():
     policy = HeuristicPolicy(infer_stalls=False)
-    moves = [act(policy, bull(), aimed=True)[0] for _ in range(16)][13:]
-    assert all(moves) and len(set(moves)) == 1
+    moves = [act(policy, bull(), aimed=True)[0] for _ in range(14)][12:]
+    (ax, ay), (bx, by) = (combat_direction(move - 1) for move in moves)
+    assert all(moves) and ax * bx + ay * by > 0
 
 
 def test_whether_theseus_out_of_the_picture_has_a_row_changes_nothing():

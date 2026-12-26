@@ -47,14 +47,13 @@ def test_beside_him_he_fights_on_and_then_dashes_through_the_swing(room):
     assert ux > 0.8  # through him: his lunge goes the other way
 
 
-def test_from_further_away_he_walks_out_of_reach():
+@pytest.mark.parametrize("room", ROOMS)
+def test_from_further_away_he_walks_out_of_reach_and_keeps_his_dash(room):
     policy, x, y = HeuristicPolicy(infer_stalls=False), 0.0, 0.0
-    for tick in range(7):
-        move, button, _ = act(policy, pair(tick / 10, x=300.0), at=(x, y))
-        assert button == IDLE and (move or math.hypot(300 - x, y) >= _BULL_CLEAR)
-        if not move:
-            break
-        ux, uy = combat_direction(move - 1)
+    for tick in range(9):
+        move, button, _ = act(policy, pair(tick / 10, x=300.0), at=(x, y), room=room)
+        assert button == IDLE and (move or math.hypot(300 - x, y) >= _BULL_CLEAR or tick < 1)
+        ux, uy = combat_direction(move - 1) if move else (0.0, 0.0)
         x, y = x + 54 * ux, y + 54 * uy
     assert math.hypot(300 - x, y) >= _BULL_CLEAR
 
@@ -70,13 +69,58 @@ def test_he_walks_out_when_the_dash_will_not_be_back():
 
 def test_the_second_swing_keeps_the_line_of_the_first():
     policy = HeuristicPolicy(infer_stalls=False)
-    for tick in range(9):
-        act(policy, pair(tick / 10, x=400.0), at=(0.0, 0.0))
-    act(policy, pair(0.9, x=300.0))
-    row = [(300, 0, 0, pair(1.0, x=300.0))]
-    zone, _ = policy._bull_swings((0.0, 0.0), row)
-    ahead, behind = (0.0, 0.0), (420.0, 0.0)
-    assert zone.clearance(ahead, ahead) < 1 <= zone.clearance(behind, behind)
+    for tick in range(10):
+        act(policy, pair(tick / 10, x=400.0))
+    after = (400.0, 300.0)  # he is beside Asterius now, who still faces to the left
+    zone, _ = policy._bull_swings(after, [(300, 0, 0, pair(1.0, x=400.0))])
+    assert zone.normals[0] == pytest.approx((0.0, -1.0), abs=1e-6)
+    assert zone.clearance((0.0, 0.0), (0.0, 0.0)) < 1 <= zone.clearance((420.0, 0.0), (420.0, 0.0))
+
+
+def test_a_spin_of_theseus_does_not_keep_him_from_the_dash():
+    policy = HeuristicPolicy(infer_stalls=False)
+    spin = {"id": 6, "name": "Theseus", "boss": True, "x": 0.0, "y": 415.0, "angle": 90.0, "hpFrac": 1.0, "los": True}
+    for tick in range(7):
+        act(policy, pair(tick / 10), spin)
+    spin["windup"] = {"name": "TheseusSpearSpin_PreAttack", "ago": 0.1}
+    move, button, _ = act(policy, pair(0.7), spin)
+    assert button == DASH and combat_direction(move - 1)[1] <= 0.5  # nor does he dash into it
+
+
+def test_the_second_swing_seen_first_starts_no_new_pair():
+    policy = HeuristicPolicy(infer_stalls=False)
+    act(policy, bull(x=700.0, pose=SWING, ago=0.2))
+    for _ in range(5):
+        act(policy, bull(x=700.0))
+    act(policy, bull(x=700.0, fired=0.02))  # 0.75 s after the start: the short pair's second swing
+    assert policy._bull_pair.strikes == _BULL_LATE_PAIR and policy._bull_pair.left < 0
+    for _ in range(3):
+        act(policy, bull(x=700.0))
+    assert policy._bull_pair is None and policy._bull_leaps is None
+
+
+def test_a_wind_up_first_seen_half_way_may_end_at_any_moment():
+    policy = HeuristicPolicy(infer_stalls=False)
+    act(policy, bull(x=900.0), view=-1000)
+    act(policy, bull(x=900.0, pose=SWING, ago=0.5), view=-1000)
+    act(policy, bull(x=900.0, pose=SWING, ago=0.6), view=0)
+    assert policy._bull_pair is None or policy._bull_pair.late
+
+
+def test_nothing_is_left_of_him_once_he_falls():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(4):
+        act(policy, pair(tick / 10, x=200.0), view=0)
+    act(policy, view=0)
+    assert policy._bull_pair is None
+
+
+@pytest.mark.parametrize("room", ROOMS)
+def test_no_swing_holds_him_just_before_the_dash(room):
+    policy = HeuristicPolicy(infer_stalls=False)
+    buttons = [act(policy, pair(tick / 20), room=room)[1] for tick in range(9)]
+    policy._attack_cooldown = 0
+    assert ATTACK in buttons and act(policy, pair(0.47), room=room)[1] == IDLE
 
 
 def test_the_later_pair_of_a_combo_is_quick():

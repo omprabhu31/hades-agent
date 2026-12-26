@@ -1510,6 +1510,7 @@ class _RockZone(_RangedZone):
 _STADIUM = "C_Boss01"
 _SPEAR_CHARGE = "TheseusSpearThrow_Charge"
 _SPEAR_CATCH = "TheseusSpearThrow_CatchLoop"
+_THESEUS_SPINS = ("TheseusSpearSpin_PreAttack", "TheseusSpinPreview")
 _BULL_CRESCENT = "Minotaur_PreCrescentStrike"
 _BULL_LEAP = "MinotaurAttackSwings_PreAttackLeap"
 _BULL_SWING = "MinotaurAttackSwings_PreAttack"
@@ -1530,7 +1531,9 @@ _BULL_CLEAR = 560.0  # from him at the first swing: its lunge and reach
 _BULL_BEHIND = 0.0  # the arc covers a little of his back, but he lunges away from it
 _BULL_CLOSE = 220.0  # within this a dash through him ends behind him
 _BULL_FIGHTS = 0.4  # so near he fights on until this long before the swing
-_BULL_DASH = (-0.05, 0.15)  # of the time left: the dash protects him from 0.05 to 0.29 s after its decision
+# Of the time left. The dash protects him from 0.05 to 0.29 s after its decision.
+# Later than this most of the swing's hits are over, and the next swing is due.
+_BULL_DASH = (-0.05, 0.15)
 _SPEAR_RANGE = 1200
 _SPEAR_WIDTH = 100
 _SPEAR_SPEED = 4000
@@ -1559,7 +1562,10 @@ class _BullPair:
     began: float
     strikes: tuple[float, float]  # after `began`
     origin: tuple[float, float]
+    posed: float = 0.0  # how old the wind-up was when last drawn
+    late: bool = False  # it ran already when he came into view: since when is not known
     axis: float | None = None  # the line he keeps from the first swing on
+    left: float = math.inf  # until the next swing, at this decision
 
 
 def _stadium_goals(room, targets):
@@ -2264,8 +2270,9 @@ class HeuristicPolicy:
         self._theseus_place: tuple[float, float] | None = None  # last seen there
         self._stadium_bull: tuple[int, str, float] | None = None
         self._bull_pair: _BullPair | None = None
+        self._bull_near = self._bull_due = False  # in reach of his next swing; and only a dash helps now
         self._bull_leaps: int | None = None  # leaps since his last pair; None before the first
-        self._bull_pose: tuple[str, float] | None = None  # his last wind-up and its start
+        self._bull_pose: tuple[str, float, float] | None = None  # his last wind-up, its age and when that was
         self._previous_button = IDLE
         self._petrify_press = False  # the held button was an escape press
         self._attack_cooldown = 0
@@ -3449,6 +3456,9 @@ class HeuristicPolicy:
         if room.startswith("C_") and position is not None:
             planned = movement, button
             movement, button = self._cross_bow_lines(raw_obs, position, movement, button, check_walk)
+            if (self._bull_near and button in (ATTACK, SPECIAL, CAST)
+                    and self._bull_pair is not None and self._bull_pair.left <= _BULL_FIGHTS):
+                button = IDLE  # it would hold him in the swing's way
             movement, button = self._dash_through_spears(raw_obs, position, movement, button)
             movement, button = self._keep_off_spears(raw_obs, position, movement, button, check_walk)
             off_spears = (movement, button) != planned or self._bow_steps[1] is not None
@@ -5846,13 +5856,15 @@ class HeuristicPolicy:
         return any(map(entered, self._shot_zones))
 
     def _stadium_threats(self, obs, position, targets):
+        self._bull_due = self._bull_near = False
         if position is None or self._frame_room[0] not in _BULL_ROOMS:
             return [], False, None
         zones, urgent, walk_spear = [], False, None
-        pair, late = self._bull_swings(position, targets)
+        pair, due = self._bull_swings(position, targets)
         if pair is not None:
             zones.append(pair)
-            urgent = late and pair.clearance(position, position) < 1
+            self._bull_near = pair.clearance(position, position) < 1
+            urgent = self._bull_due = due and self._bull_near
         for _, _, _, enemy in targets:
             name = enemy.get("name")
             if name == "Theseus":
@@ -5966,24 +5978,31 @@ class HeuristicPolicy:
             cue, began = pose.get("name"), now - (pose.get("ago") or 0.0)
             if cue == _BULL_CRESCENT:
                 self._bull_leaps = None  # that combo ends here
-            if cue in (_BULL_SWING, _BULL_LEAP) and (
-                    self._bull_pose is None or self._bull_pose[0] != cue or began - self._bull_pose[1] > 0.12):
+            if cue in (_BULL_SWING, _BULL_LEAP):
+                last, self._bull_pose = self._bull_pose, (cue, pose.get("ago") or 0.0, now)
+                fresh = last is None or last[0] != cue or self._bull_pose[1] < last[1] - 0.01 or now - last[2] > 1.0
+            else:
+                fresh = False
+            if fresh:
                 if cue == _BULL_LEAP:
                     self._bull_leaps = None if self._bull_leaps is None else self._bull_leaps + 1
                     pair = None
                 else:
-                    late = self._bull_leaps == 1  # one leap after a pair: the combo's fourth swing
-                    pair = _BullPair(began, _BULL_LATE_PAIR if late else _BULL_PAIR, unit_position(bull))
-                    self._bull_leaps = None if late else 0
-                self._bull_pose = cue, began
+                    short = self._bull_leaps == 1  # one leap after a pair: the combo's fourth swing
+                    pair = _BullPair(began, _BULL_LATE_PAIR if short else _BULL_PAIR, unit_position(bull),
+                                     late=bool(pose.get("late")))
+                    self._bull_leaps = None if short else 0
             if pair is not None:
                 pair.origin = unit_position(bull)
+                if cue == _BULL_SWING:
+                    pair.began = began  # by the pose's own clock
+                    pair.posed = max(pair.posed, now - pair.began)
                 shot = None if fired is None else now - fired
                 if shot is not None and shot > pair.began + 0.2 and pair.axis is None:
-                    # The first swing tells which pair it is.
-                    pair.strikes = min((_BULL_LATE_PAIR, _BULL_PAIR), key=lambda at: abs(at[0] - (shot - pair.began)))
-                    pair.began = shot - pair.strikes[0]
+                    self._bull_swung(pair, shot)
                     pair.axis = math.radians(bull.get("angle") or 0)
+        elif pair is not None and self._fell(pair.origin):
+            pair = None  # he fell before the hero's eyes
         if pair is not None and now > pair.began + pair.strikes[1] + _BULL_HITS:
             pair = None
         self._bull_pair = pair
@@ -5991,27 +6010,60 @@ class HeuristicPolicy:
             return None, False
         first, second = (pair.began + at - now for at in pair.strikes)
         distance = math.dist(position, pair.origin)
-        axis = pair.axis
         # With slow decisions the next one would come too late.
         latest = max(_BULL_DASH[1], _BULL_DASH[0] + 0.1 + self._decision_seconds)
+        pair.left = left = first if first > _BULL_DASH[0] else second
+        due = _BULL_DASH[0] <= left <= latest
+        axis = pair.axis
         if axis is None:  # he still turns to the hero
+            if pair.late:  # it may come at any moment
+                return _RangedZone(pair.origin, _BULL_CLEAR), distance < _BULL_REACH
+            near = distance <= _BULL_CLOSE and self._dash_ready_in(first - latest)
+            if near and first > latest:
+                # He fights on, then waits for the dash. A step aside would only
+                # lengthen the way through him.
+                self._bull_near = first <= _BULL_FIGHTS
+                return None, False
+            if not near and first > _BULL_DASH[0]:
+                return _RangedZone(pair.origin, _BULL_CLEAR), due
             axis = math.atan2(pair.origin[1] - position[1], position[0] - pair.origin[0])
-            if first > latest:
-                if distance <= _BULL_CLOSE and self._dash_ready_in(first - latest):
-                    if first > _BULL_FIGHTS:
-                        return None, False
-                else:
-                    return _RangedZone(pair.origin, _BULL_CLEAR), False
-        left = first if first > _BULL_DASH[0] else second
         lunges = 1 + (first > _BULL_DASH[0])
         ahead = _BULL_LUNGE * lunges if left > 0 else _BULL_LUNGE * (1 - min(1.0, -left / _BULL_HITS))
-        zone = _RangedZone(pair.origin, _BULL_REACH, ((math.sin(axis), math.cos(axis)),),
-                           near=_BULL_REACH - _BULL_BEHIND, forward_reach=ahead)
-        return zone, _BULL_DASH[0] <= left <= latest
+        return _RangedZone(pair.origin, _BULL_REACH, ((math.sin(axis), math.cos(axis)),),
+                           near=_BULL_REACH - _BULL_BEHIND, forward_reach=ahead), due
+
+    def _bull_swung(self, pair, shot) -> None:
+        """The first launch seen tells which pair it is, and where in it he is."""
+        after = shot - pair.began
+        if pair.late:
+            pair.strikes, first = _BULL_PAIR, True
+        else:
+            # A wind-up drawn for longer than the short one can only be the long one.
+            kinds = (_BULL_PAIR,) if pair.posed > _BULL_LATE_PAIR[0] + 0.1 else (_BULL_LATE_PAIR, _BULL_PAIR)
+            pair.strikes, first = min(((at, one) for at in kinds for one in (True, False)),
+                                      key=lambda pick: abs(pick[0][not pick[1]] - after))
+        pair.began, pair.late = shot - pair.strikes[not first], False
+        self._bull_leaps = None if pair.strikes == _BULL_LATE_PAIR else 0
+
+    def _bull_dash(self, position, targets, ranged, evade):
+        """The dash through a swing about to come. It goes before the reflexes
+        for single wind-ups: one of those holds him still beside Theseus' spin."""
+        pair = self._bull_pair
+        if (pair is None or position is None or not self._bull_due or not self._protective_dash_ready
+                or self._previous_button == DASH):
+            return None
+        spins = [_RangedZone(unit_position(row[3]), _WHIRL_RADIUS[name]) for row in targets
+                 if (name := (row[3].get("windup") or {}).get("name")) in _THESEUS_SPINS]
+        return evade([*ranged, *spins], True)
 
     def _dash_ready_in(self, seconds) -> bool:
         """Whether his dash will have recharged by then."""
-        return self._protective_dash_ready or self._dash_wait * self._decision_seconds <= seconds
+        if self._protective_dash_ready:
+            return True
+        left = self._dash_wait * self._decision_seconds
+        if self._dash_at is not None:
+            left = min(left, self._dash_at + _DASH_RECHARGE - self._game_now)
+        return left <= seconds
 
     def _stadium_bull_lane(self, position, enemy):
         now = self._game_now
@@ -7878,7 +7930,7 @@ class HeuristicPolicy:
             if not exposed:
                 return None
 
-        attack = (None if exposed and (room.get("name") == _STADIUM or self._skull_soon)
+        attack = (None if exposed and (room.get("name") in _BULL_ROOMS or self._skull_soon)
                   else self._ranged_attack(targets, facing, fuses))
         if exposed:
             clear = {move: rank for move in moves if (rank := walk_score(move)) is not None and rank > start}
@@ -9598,6 +9650,10 @@ class HeuristicPolicy:
             obs, position, facing, hazards, fuses, targets, chariots, ranged, check_reflex)
         if bolt is not None:
             return bolt
+
+        dodge = self._bull_dash(position, targets, ranged, evade)
+        if dodge is not None:
+            return dodge
 
         previous_dodge = self._dodge_cue, self._whirl_cue, self._sidestep
         windup = self._windup_reflex(targets, hazards, facing, position)
