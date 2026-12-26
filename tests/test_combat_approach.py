@@ -198,6 +198,137 @@ def test_clearance_snap_uses_nearest_reachable_cell():
     assert grid.plan((60, 13), (550, 13), 50, allow_dash=False) is None
 
 
+def test_dry_route_tries_another_checked_heading_after_a_stall(monkeypatch):
+    grid = planner.RoomGrid({
+        "anchors": {"1": (0, 0)},
+        "blocking_polygons": [rectangle(100, -80, 200, 200)],
+        "gap_polygons": [],
+    })
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    obs = {
+        "room": {"name": "TestRoom", "depth": 2, "combat": True},
+        "hero": {"x": 0, "y": 0, "angle": 0},
+        "doors": [{"id": 1, "x": 0, "y": 0}],
+        "enemies": [{"id": 2, "name": "PunchingBagUnit", "x": 600, "y": 0}],
+    }
+    policy = UnstickPolicy(HeuristicPolicy())
+    navigator = Navigator(graphs={}, trails={})
+    hero = obs["hero"]
+    blocked = None
+    stalls = 0
+    for _ in range(35):
+        position = hero["x"], hero["y"]
+        if math.dist(position, (600, 0)) <= 240 and grid.attack_clear(position, (600, 0)):
+            break
+        action = policy.act(obs)
+        actual = navigator.adjust(action, obs, paused=policy.reflex_movement,
+                                  approach_pulse=policy.approach_pulse)
+        move, button = map(int, actual[:2])
+        policy.note_applied_movement(move)
+        policy.note_applied_button(button)
+        if blocked is None and move:
+            assert policy.approach_pulse
+            blocked = move
+        if blocked is None:
+            continue  # the initial search can take more than one slice
+        assert policy.approach_pulse and button == IDLE
+        if position == (0, 0) and move == blocked:
+            # An unmapped edge stops this heading at the start.
+            stalls += 1
+            assert stalls <= navigation.STALLS_TO_PLAN
+            continue
+        dx, dy = combat_direction(move - 1)
+        assert grid.terrain_step_clear(position, (position[0] + COMBAT_GUARD_STEP * dx,
+                                                  position[1] + COMBAT_GUARD_STEP * dy))
+        hero.update(x=position[0] + 50 * dx, y=position[1] + 50 * dy)
+    else:
+        pytest.fail(f"The hero did not reach the target from {position}")
+    assert stalls == navigation.STALLS_TO_PLAN
+
+
+def _stalling_route(monkeypatch, gaps=()):
+    """A dry route whose first heading a wall outside the map stops."""
+    grid, obs = combat_room(monkeypatch, [rectangle(300, -150, 400, 150)], [
+        ("PunchingBagUnit", 750, 0, {}),
+    ], gaps=gaps)
+    route = navigation.CombatApproach()
+
+    def step(position):
+        obs["hero"].update(x=position[0], y=position[1])
+        move = route.move(obs, position, obs["enemies"][0], 240, False, infer_stalls=True)
+        route.record_move(position, move)
+        return move
+
+    return route, step
+
+
+def test_a_sidestep_that_always_leads_back_gives_the_route_up_in_the_end(monkeypatch):
+    route, step = _stalling_route(monkeypatch)
+    # A sidestep is longer than the radius within which a heading stays out,
+    # so he would go on trying the same wall between these two spots.
+    spots, seen = [(0, 0), (0, 0), (0, 0), (0, 55), (0, 55), (0, 55)], []
+    for i in range(80):
+        seen.append(step(spots[i % len(spots)]))
+        if seen[-1] is None:
+            break
+    else:
+        pytest.fail("The route is never given up")
+    assert len(seen) <= 40
+
+
+def test_no_heading_tried_after_a_stall_leads_into_a_pit(monkeypatch):
+    pits = [rectangle(-300, 60, 250, 300), rectangle(-300, -300, -60, 60)]
+    route, step = _stalling_route(monkeypatch, pits)
+    grid = planner.load("TestRoom")
+    tried = set()
+    for _ in range(80):
+        move = step((0, 0))
+        if move is None:
+            break
+        tried.add(move)
+        dx, dy = combat_direction(move - 1)
+        assert grid.terrain_step_clear((0, 0), (COMBAT_GUARD_STEP * dx, COMBAT_GUARD_STEP * dy))
+    else:
+        pytest.fail("The route is never given up")
+    assert len(tried) > 1  # another heading was tried, so the pits had their chance
+
+
+@pytest.mark.parametrize("los, dropped", [(True, True), (False, False)])
+def test_a_stall_beside_an_enemy_in_sight_lets_him_swing(monkeypatch, los, dropped):
+    # The map has a wall between them that the game does not see (live114 77828).
+    _, obs = combat_room(monkeypatch, [rectangle(60, -150, 100, 150)], [
+        ("PunchingBagUnit", 200, 0, {"los": los}),
+    ])
+    route = navigation.CombatApproach()
+    for i in range(3):
+        move = route.move(obs, (0, 0), obs["enemies"][0], 240, False, infer_stalls=True)
+        route.record_move((0, 0), move)
+        assert move or i == 2
+    assert (move is None) == dropped
+
+
+def test_a_stall_after_a_press_is_not_taken_for_a_wall(monkeypatch):
+    route, step = _stalling_route(monkeypatch)
+    route.held = True
+    assert step((0, 0)) and step((0, 0))
+    assert step((0, 0)) is None  # as before 257: the route goes, no heading is left out
+    assert not route._blocked_walks
+
+
+def test_a_press_holds_him_for_the_route_and_a_hit_does_not(monkeypatch):
+    _, obs = combat_room(monkeypatch, [], [("PunchingBagUnit", 750, 0, {})])
+    policy = HeuristicPolicy()
+    obs["hud"] = {"hp": 50, "maxHp": 50}
+    policy.act(obs)
+    policy.note_applied_button(IDLE)
+    obs["hud"]["hp"] = 40
+    policy.act(obs)
+    assert policy._held_until < policy._game_now
+    policy.note_applied_button(CAST)
+    policy.act(obs)
+    assert policy._held_until > policy._game_now
+
+
 def test_teacher_walks_around_wall_and_hazards_to_moving_enemy(monkeypatch):
     grid = planner.RoomGrid({
         "anchors": {"1": (0, 0)},
@@ -344,7 +475,7 @@ def test_route_lookahead_keeps_inflated_clearance(monkeypatch):
     assert policy.reflex_movement
 
 
-def test_moving_enemy_keeps_valid_route_and_preserves_stall_retry(monkeypatch):
+def test_moving_enemy_keeps_valid_route_until_checked_headings_are_exhausted(monkeypatch):
     grid, obs = combat_room(monkeypatch, [rectangle(300, -150, 400, 150)], [
         ("PunchingBagUnit", 750, 24, {}),
     ])
@@ -366,9 +497,17 @@ def test_moving_enemy_keeps_valid_route_and_preserves_stall_retry(monkeypatch):
         route.record_move((0, 0), move)
         return move
 
-    assert step(24)
-    assert step(26)
-    assert step(24) is None  # Two stationary decisions trigger suppression.
+    first = step(24)
+    assert first and step(26) == first
+    alternate = step(24)
+    assert alternate and alternate != first  # Keep the route and steer around the stall.
+    for i in range(2 * 8):
+        move = step(26 if i % 2 == 0 else 24)
+        assert move != first
+        if move is None:
+            break
+    else:
+        pytest.fail("Staying at the same pose should exhaust the checked headings")
     assert len(calls) == 1
     for i in range(SUPPRESS_DECISIONS):
         assert step(26 if i % 2 == 0 else 24) is None
