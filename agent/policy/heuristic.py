@@ -624,6 +624,30 @@ class _Lunge:
     again: float
     half_width: float
     along: tuple[float, float]
+    wave: bool = False  # not the unit but a wave runs along the line (handoff 242)
+    ways: tuple[float, ...] = (0.0,)  # degrees off the facing
+
+
+# A shield Shade's slam (ShadeHunkerDown, handoff 242): 0.37 s after its pose
+# starts a wave leaves 115 ahead of it at 300 units a second and gains 1,450 a
+# second for 1 s. The box is 60 ahead and behind and 80 to each side. The shield
+# does not turn in the pose. The elite sends three waves up to 17 degrees apart,
+# flatter across the screen, so all between them counts.
+_SLAM_CUE = "ShadeShield_PreSlam"
+_SLAM_AHEAD, _SLAM_BOX, _SLAM_SPEED, _SLAM_GAIN = 115.0, 60.0, 300.0, 1450.0
+_SLAM_DASHED = 0.25  # a dash is over, and still protects him, so long after its decision
+_SLAM = _Lunge(_SLAM_CUE, 0.37, 0.25, 1.0, 1.5, 80.0, (0.0, 1200.0), wave=True)
+
+
+def _slam_reaches(distance: float) -> float:
+    """Seconds after the slam at which the front of its wave is that far out."""
+    way = max(0.0, distance - _SLAM_AHEAD - _SLAM_BOX)
+    return (math.sqrt(_SLAM_SPEED ** 2 + 2 * _SLAM_GAIN * way) - _SLAM_SPEED) / _SLAM_GAIN
+
+
+def _slam_tail(age: float) -> float:
+    """How far out the wave's tail is, `age` seconds after the slam."""
+    return _SLAM_AHEAD - _SLAM_BOX + _SLAM_SPEED * age + _SLAM_GAIN / 2 * age * age if age > 0 else 0.0
 
 
 # Any of them may begin its wind-up anew while the pose stays drawn: it turns, and
@@ -634,7 +658,8 @@ _LUNGE_TURN = 3.0  # degrees
 _LOUT_LUNGE = _Lunge(_LOUT_CUE, _LOUT_CHARGE, _LOUT_SOONEST, _LOUT_RELEASE, _LOUT_AGAIN, _LOUT_HALF_WIDTH, _LOUT_ALONG)
 _LUNGES = {**dict.fromkeys(_LOUTS, _LOUT_LUNGE),
            **dict.fromkeys(_NUMBSKULLS, _Lunge(_NUMBSKULL_CUE, 0.50, 0.3, 0.33, 0.6, 45.0, (-40.0, 580.0))),
-           **dict.fromkeys(_BLOODLESS, _Lunge(_BLOODLESS_CUE, 0.52, 0.3, 0.20, 0.7, 90.0, (-20.0, 450.0)))}
+           **dict.fromkeys(_BLOODLESS, _Lunge(_BLOODLESS_CUE, 0.52, 0.3, 0.20, 0.7, 90.0, (-20.0, 450.0))),
+           "ShadeShieldUnit": _SLAM, "ShadeShieldUnitElite": replace(_SLAM, ways=(-17.0, -8.5, 0.0, 8.5, 17.0))}
 # Sword Shades (handoff 232), from 45 recorded wind-ups and 61 pairs of swings.
 _BLADE_CUE = "ShadeSword_PreAttack"
 _BLADE_FIRST = 0.52  # from the wind-up to the first swing
@@ -1588,6 +1613,19 @@ class _RockZone(_RangedZone):
     def walkable(self, position):
         gap = (self.clearance(position, position) * self.margin - _ROCK_STRIKE) * self.y_scale
         return self.left * _HERO_SPEED < gap
+
+
+@dataclass(frozen=True)
+class _SlamZone(_RangedZone):
+    """The line of a slam's wave that lies ahead of its tail (handoff 242)."""
+    landed: float = 0.0  # where the line begins once a dash of now is over
+
+    def after_dash(self):
+        # The wave runs on while the dash protects him, so he may land behind it.
+        return replace(self, near=self.landed)
+
+    def landing_clearance(self, near, far):
+        return self.after_dash().clearance(near, far)
 
 
 # Heat 0 stadium cues (handoff 140). Spear ranges/speeds and the axe reach
@@ -4588,6 +4626,13 @@ class HeuristicPolicy:
             margin = lunge.half_width + _hero_half_width(normal)
             back, front = lunge.along  # _RangedZone pads both ends by the margin
             start = back + margin
+            if lunge.wave:
+                ways = [axis + math.radians(way) for way in lunge.ways]
+                self._lout_lunges[key] = _LoutLane(
+                    _SlamZone(origin, margin, tuple((math.sin(way), math.cos(way)) for way in ways),
+                              near=start, forward_reach=front - margin),
+                    began, began + lunge.charge, late, origin, enemy["angle"])
+                continue
             self._lout_lunges[key] = _LoutLane(
                 _RangedZone((origin[0] + forward[0] * start, origin[1] + forward[1] * start), margin,
                             (normal,), forward_reach=front - margin - start),
@@ -4619,11 +4664,16 @@ class HeuristicPolicy:
                     _HERO_SPEED * self._decision_seconds + COMBAT_GUARD_STEP)
         self._skull_soon = False
         for key, lane in self._lout_lunges.items():
-            zone = lane.zone
+            zone, comes = lane.zone, lane.fires - now
+            if _LUNGES[key[1]].wave:
+                # Behind the wave the line is free again.
+                zone = replace(zone, near=max(zone.near, _slam_tail(-comes) + zone.margin),
+                               landed=max(zone.near, _slam_tail(_SLAM_DASHED - comes) + zone.margin))
+                comes += _slam_reaches(math.dist(zone.origin, position))
             gap = zone.clearance(position, position)
             if gap < 1:
                 walk = (1 - gap) * zone.margin / _HERO_SPEED + self._decision_seconds
-                urgent |= lane.late or walk >= lane.fires - now
+                urgent |= lane.late or walk >= comes
                 self._skull_soon |= key[1] in _NUMBSKULLS and (
                     lane.late or lane.fires - now < walk + _SWING_ROOTS)
             elif all(zone.clearance(position, LavaView.end(position, move, reach)) >= 1
@@ -8466,7 +8516,9 @@ class HeuristicPolicy:
             if reflex and any(isinstance(zone, _RockZone) and gap >= 1 and zone.landing_clearance(end, end) < 1
                               for zone, gap in zip(threats, initial) for end in ends):
                 return None  # the same for the rings of falling rocks
-            return min(score(end) for end in ends)
+            pairs = [(zone.after_dash() if isinstance(zone, _SlamZone) else zone, gap)
+                     for zone, gap in zip(threats, initial)]
+            return min(score(end, pairs=pairs) for end in ends)
 
         def landing_key(move, rank):
             # While circles are drawn, a dash that clears every zone at every
