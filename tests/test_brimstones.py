@@ -39,6 +39,19 @@ def test_the_beam_follows_him_step_by_step():
     assert tracker.beams[1].bearing == pytest.approx(TURN * 1.1)
 
 
+def test_a_long_decision_turns_the_beam_along_his_way():
+    # From one side of its line to the other in half a second: it goes after
+    # him to the first side before it turns round.
+    slow, fast = Brimstones(), Brimstones()
+    watch(slow, 10.0, (500, 100), rows=[row(0.0)])
+    watch(fast, 10.0, (500, 100), rows=[row(0.0)])
+    for step in range(1, 11):
+        watch(fast, 10 + step / 20, (500, 100 - 20 * step), rows=[row(step / 20)])
+    watch(slow, 10.5, (500, -100), rows=[row(0.5)])
+    assert slow.beams[1].bearing == pytest.approx(fast.beams[1].bearing, abs=0.1)
+    assert abs(math.remainder(slow.beams[1].bearing, 360)) < 4  # 8 if it went straight for where he ended
+
+
 def test_he_can_walk_off_a_beam_he_has_seen_from_its_launch():
     tracker = Brimstones()
     for step in range(16):
@@ -145,6 +158,33 @@ def test_the_policy_learns_of_a_beam_from_the_health_it_costs():
         hurt["hero"]["hp"] = 49 if change else 44
         policy.act(hurt)
         assert not policy._brimstones.beams
+
+
+def test_only_health_drawn_in_this_room_tells_of_a_beam():
+    for first, then in (({"hud": False}, {"hud": False}), ({}, {"room": {"name": "A_Combat12", "depth": 6, "combat": True}})):
+        policy = HeuristicPolicy()
+        policy.act({**fight(), **first})
+        hurt = {**fight(), **then}
+        hurt["hero"]["hp"] = 49
+        policy.act(hurt)
+        assert not policy._brimstones.beams
+    policy = HeuristicPolicy()
+    low = fight()
+    low["hero"]["hp"] = 2
+    policy.act(low)
+    del low["hero"]["hp"]
+    policy.act(low)
+    assert not policy._brimstones.beams
+
+
+def test_a_beam_too_young_to_hurt_does_not_explain_the_loss():
+    policy, young = HeuristicPolicy(), crystal(0, 300, 2)
+    for ago, hp in ((0.1, 50), (0.2, 49)):
+        obs = fight(firedAgo=ago)
+        obs["enemies"].append(young)
+        obs["hero"]["hp"] = hp
+        policy.act(obs)
+    assert set(policy._brimstones.beams) == {1, 2}
 
 
 def test_a_cast_waits_while_any_beam_is_out():

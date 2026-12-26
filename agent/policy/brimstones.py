@@ -29,6 +29,7 @@ WARM = 0.8
 REACH = 950.0  # Range 840, a barrel of 30, the hero's body, and some way the crystal may have drifted
 CRYSTALS = {"HeavyRanged", "HeavyRangedElite"}
 _HALF = 50.0  # all 299 frames of damage by a single beam lay this near its line
+_STEP = 0.05  # seconds
 _SAME = 0.25  # two readings of one launch differ by less; a crystal fires every 4 s
 
 
@@ -88,10 +89,10 @@ class Brimstones:
             if now - beam.launch > FUSE or ident not in shown and ident not in rows and fell(beam.place):
                 del self.beams[ident]
                 continue
-            for when, place in self._trail:
-                if when > beam.turned:
-                    beam.bearing = turn_after(beam.bearing, beam.place, place, when - beam.turned)
-                    beam.turned = when
+            while beam.turned < now:  # in short steps: he may cross its line within one decision
+                when = min(now, beam.turned + _STEP)
+                beam.bearing = turn_after(beam.bearing, beam.place, self._hero_at(when), when - beam.turned)
+                beam.turned = when
 
     def burnt(self, now, hero, enemies, on_known: bool) -> None:
         """He lost a point or two of health, as from a beam's ticks."""
@@ -111,6 +112,11 @@ class Brimstones:
         if near and min(near)[0] < REACH:
             _, ident, place = min(near)
             self.beams[ident] = Beam(now - WARM, turn_after(0.0, place, hero, math.inf), now, place, False)
+
+    @property
+    def came_from(self):
+        """His place at the decision before."""
+        return self._trail[-2 if len(self._trail) > 1 else -1][1]
 
     def _hero_at(self, when):
         """His place at a time gone by, on a straight line between two decisions."""

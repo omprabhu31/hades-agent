@@ -421,7 +421,7 @@ _BRIMSTONE_TURN = math.radians(brimstones.TURN)
 _BRIMSTONE_RANGE = 870.0
 _BRIMSTONE_WARM = brimstones.WARM  # harmless until then
 _BRIMSTONE_TICK = 2  # health lost between two decisions on a beam: a point every 0.1 s
-_BRIMSTONE_LEAD = 0.3  # to walk off its line: a decision, half its width, its turn after him
+_BRIMSTONE_LEAD = 0.3  # to walk off its line, on top of a swing's lock
 _BRIMSTONE_HALF = math.hypot(48.0, 8.0)
 # SwordWeapon hit 1 locks the attack for 11 frames (PlayerWeapons.sjson
 # SwordDisableCancelableAndLockTrigger); the clock is 60 Hz.
@@ -2585,7 +2585,7 @@ class HeuristicPolicy:
         self.elysium_splitter_steps = True  # off only for open-loop replay
         self._brim_side: dict = {}  # brimstone id -> +1 or -1 while leaving its beam
         self._brimstones = brimstones.Brimstones()
-        self._brim_hp = None
+        self._brim_hp = None, None  # room visit, health in the HUD at the last decision
         self.escape_reason = None  # (branch, trap id, hold seconds) while that escape is the action
         self._chariot_move = 0
         self._flame_wheel_samples: dict[int, tuple[tuple[float, float], float]] = {}
@@ -3552,12 +3552,14 @@ class HeuristicPolicy:
                                     raw_obs.get("view"))
         if position is not None:
             beams = self.estimate_brimstone(raw_obs, position)  # each decision: it follows them step by step
-            lost = (self._brim_hp or 0) - (hero.get("hp") or 0)
-            if 0 < lost <= _BRIMSTONE_TICK and room.startswith("A_") and not hero.get("lava"):
+            here, before = (_room_visit(raw_obs), hp), self._brim_hp
+            if (hp is not None and before[1] is not None and here[0] == before[0]
+                    and 0 < before[1] - hp <= _BRIMSTONE_TICK and room.startswith("A_") and not hero.get("lava")):
                 self._brimstones.burnt(self._game_now, position, raw_obs.get("enemies"), any(
-                    _brimstone_line_distance(beam, position) <= _BRIMSTONE_HALF + _RANGED_WALK_STRIDE
-                    for beam in beams))
-            self._brim_hp = hero.get("hp")
+                    beam[4] >= _BRIMSTONE_WARM and _path_hits(
+                        lambda point, beam=beam: _brimstone_line_distance(beam, point) <= _BRIMSTONE_HALF,
+                        self._brimstones.came_from, position) for beam in beams))
+            self._brim_hp = here
         if hero.get("petrified"):
             return self._break_petrify(raw_obs, hero, position)
         self._observe_spawner_pursuit(raw_obs, position)
