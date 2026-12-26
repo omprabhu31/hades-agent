@@ -191,3 +191,13 @@ def test_every_length_of_dash_counts_and_the_usual_ones_after_a_while():
     hole = [(500.0, -165.0, 8.0)]  # where only a dash of about 335 units ends
     assert crossing._launch((500.0, 170.0), 1, False, hole) is None
     assert crossing._launch((500.0, 170.0), 1, True, hole) == 2
+
+
+def test_casts_that_do_nothing_do_not_keep_him():
+    policy, row = crossing_policy()
+    obs = {"room": {"name": "D_Mini08", "depth": 48}}
+    asked = []
+    for _ in range(80):
+        policy._game_now += 0.1
+        asked.append(policy._cross_pit(obs, (500.0, 500.0), row, [row], True) is not None)
+    assert not any(asked[:55]) and all(asked[65:])

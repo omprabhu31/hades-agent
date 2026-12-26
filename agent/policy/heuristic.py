@@ -1194,9 +1194,11 @@ _HYDRA_DART_SIDESTEP = 0.2
 # navigator dash, so the same bound works with or without Greater Reflex.
 _DASH_RECHARGE = 0.85  # game seconds
 _PIT_STRICT = 20  # decisions he looks for a place with room for every length of dash
-# Over the pit his casts hit from up to 546 units and missed from 541 on, 101 of
-# 105 in all (live116). Those from farther off kept him on his bank.
+# Over the pit the first 4 presses of cast hit and the other 101 did not, from
+# 524 units on (live116), though elsewhere casts from there hit as often as from
+# nearer. They must not keep him on his bank: only from here, and for so long.
 _PIT_CAST = 500.0
+_PIT_CASTS = 6.0
 _PIT_STEPS = 60  # decisions on the way to a dash over a pit; as many again without it, then anew
 # A press locks him for up to 0.4 s (navigation.LOCK_FRAMES) and a stall takes
 # two decisions to show, so one that ends within this time of the first look
@@ -2652,6 +2654,7 @@ class HeuristicPolicy:
         self._petrify_shots = petrify_shots.PetrifyShots()
         self._petrify_hold = -math.inf, 0  # game time the hold ends, decisions left
         self._pit, self._pit_visit, self._pit_steps, self._crossing = pits.PitCrossing(), None, 0, False
+        self._pit_since = 0.0  # game time from which every enemy has been on another bank
         self._dash_wait = 0
         self._dash_at: float | None = None  # game time of the decision that set _dash_wait
         self._previous_move = 0
@@ -7069,8 +7072,10 @@ class HeuristicPolicy:
         pair.began, pair.late, pair.unsure = shot - pair.strikes[not first], False, False
         self._bull_leaps = 0 if pair.strikes == _BULL_PAIR else None
 
-    def _cross_pit(self, obs, position, target, targets):
-        """Over the pit of a room cut in two, once nobody is left on his bank (handoff 261)."""
+    def _cross_pit(self, obs, position, target, targets, can_cast=False):
+        """Over the pit of a room cut in two, once nobody is left on his bank (handoff 261).
+
+        Casts come first, but not for long."""
         if (obs.get("room") or {}).get("name") not in temple.PITS or position is None:
             return None
         _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
@@ -7083,8 +7088,8 @@ class HeuristicPolicy:
                   if row[3].get("name") != SEARCH_NAME]
         here, *others = self._pit.banks(grid, planner.transform(position, mirror), *places)
         if self._pit_visit != _room_visit(obs) or here is None or here in others:
-            self._pit_visit, self._pit_steps = _room_visit(obs), 0
-        if here is None or here in others:
+            self._pit_visit, self._pit_steps, self._pit_since = _room_visit(obs), 0, self._game_now
+        if here is None or here in others or can_cast and self._game_now - self._pit_since < _PIT_CASTS:
             return None
         if self._pit_steps >= _PIT_STEPS:
             # Something the map does not show is in the way: leave it to the others for a while.
@@ -12060,7 +12065,7 @@ class HeuristicPolicy:
                 if pot_aim is not None:
                     self.reflex_movement = True
                     return 0, IDLE if self._attack_cooldown else ATTACK, pot_aim
-        crossing = None if can_cast and distance <= _PIT_CAST else self._cross_pit(obs, position, target, targets)
+        crossing = self._cross_pit(obs, position, target, targets, can_cast and distance <= _PIT_CAST)
         if crossing is not None:
             return *crossing, aim
         island = (mapped_lava and not (target[3].get("name") or "").startswith("CrusherUnit")
