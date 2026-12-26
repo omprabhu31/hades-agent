@@ -658,7 +658,6 @@ class HadesCombatEnv(gym.Env):
             previous_pose = pose(rest)
 
         def settled(snapshot: _Snapshot) -> bool:
-            nonlocal ready_at, previous, previous_pose
             if _outcome(before, snapshot) is not None:
                 return True
             if not _decision_frame(snapshot) or _combat(snapshot) is not True:
@@ -674,6 +673,18 @@ class HadesCombatEnv(gym.Env):
                     return True
             if previous is not None and snapshot.frame == previous.frame:
                 return False
+            # This loop does not see every frame. The reader keeps the last few, so
+            # the rule below judges each, as if none had been missed (handoff 251).
+            recent = getattr(self.bridge, "recent_observations", None)
+            for message in recent() if recent is not None and previous is not None else ():
+                missed = _Snapshot(message.frame, message.data.get("obs") or {}, message)
+                if (message.frame is not None and previous.frame < message.frame < snapshot.frame
+                        and _decision_frame(missed) and _combat(missed) is True):
+                    judge(missed)
+            return judge(snapshot)
+
+        def judge(snapshot: _Snapshot) -> bool:
+            nonlocal ready_at, previous, previous_pose
             # The bridge timestamps receipt. As in walk_to, allow delivery
             # time after key-up, and restart that wait after a reader pause.
             received = snapshot.message.t
