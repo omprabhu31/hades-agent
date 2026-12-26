@@ -714,7 +714,8 @@ _SHIELD_DASH_START, _SHIELD_DASH_END = 0.06, 0.28
 
 # Sword Shades (handoff 232), from 45 recorded wind-ups and 61 pairs of swings.
 _BLADE_CUE = "ShadeSword_PreAttack"
-_BLADE_FIRST = 0.52  # from the wind-up to the first swing
+_BLADE_FIRST = 0.52  # from the wind-up to the first swing at the latest
+_BLADE_SOONEST = 0.42  # and at the earliest: 11 of 64 (handoff 260)
 _BLADE_NEXT = 0.35  # from the first to the second
 _BLADE_LASTS = 0.04  # 15 of 17 hits came within 0.02 s of the second, the others 0.05 and 0.06 s after
 _BLADE_STEP = 58.0  # how far it steps along its facing with each swing, within _BLADE_STEPS
@@ -1196,7 +1197,7 @@ _DASH_RECHARGE = 0.85  # game seconds
 # He stands at the landing before he can walk on. From the press to the next
 # step: median 0.47 s in live116, 0.43 s in live115 (handoff 260).
 _DASH_REST = 0.50
-_DASH_CARRIED = 60.0  # units: farther than he walks between the decision and the press
+_DASH_CARRIED = 110.0  # units: farther than he walks in a slow decision before the press
 _PIT_STRICT = 20  # decisions he looks for a place with room for every length of dash
 # Over the pit the first 4 presses of cast hit and the other 101 did not, from
 # 524 units on (live116), though elsewhere casts from there hit as often as from
@@ -2660,6 +2661,7 @@ class HeuristicPolicy:
         self._pit, self._pit_visit, self._pit_steps, self._crossing = pits.PitCrossing(), None, 0, False
         self._pit_since = 0.0  # game time from which every enemy has been on another bank
         self._dash_wait = 0
+        self._blade_near = False
         self._dash_from = self._game_place = None  # where he pressed it, and where he is
         self._dash_at: float | None = None  # game time of the decision that set _dash_wait
         self._previous_move = 0
@@ -2866,6 +2868,7 @@ class HeuristicPolicy:
         room = _room_visit(raw_obs)
         if room != self._frame_room:
             self._frame_room = room
+            self._dash_from = None  # he is somewhere else now, not carried there by a dash
             self._alecto_saws.reset()
             self._chariot_samples.clear()
             self._flame_wheel_samples.clear()
@@ -4543,6 +4546,8 @@ class HeuristicPolicy:
             self._weaving = False
         if self._previous_button == CALL and button != CALL and self._call is not None and self._call.low == math.inf:
             self._call = None  # it was never sent
+        if self._previous_button == DASH and button != DASH:
+            self._dash_from = None  # it was never sent: no rest after it
         if button == DASH or self._previous_button == CAST and button != CAST:
             self._opening_cast_until = -math.inf  # a dash took over, or the stone was never thrown
         if button == DASH and self._previous_button != DASH:
@@ -4752,7 +4757,7 @@ class HeuristicPolicy:
                     del self._blades[key]  # broken off
                     continue
                 blade.place, blade.angle = place, enemy.get("angle")
-        zones, urgent = [], False
+        zones, urgent, self._blade_near = [], False, False
         for key, blade in list(self._blades.items()):
             first = blade.began + _BLADE_FIRST if blade.first is None else blade.first
             left = first + _BLADE_NEXT - now
@@ -4765,8 +4770,9 @@ class HeuristicPolicy:
             # The first swing costs no more time than the reflex it replaces,
             # so it counts however many Shades are in view.
             counts = winding or len(seen) <= _BLADE_FOES
+            due = left  # the latest it can come, and the soonest
             if winding:
-                left -= _BLADE_NEXT
+                due, left = left - _BLADE_NEXT, blade.began + _BLADE_SOONEST - now
             step = 0.0
             if not winding and key in seen and blade.angle is not None:  # what is left of the step of the first swing
                 step = _BLADE_STEP * max(0.0, 1 - (now - first) / _BLADE_STEPS)
@@ -4778,7 +4784,8 @@ class HeuristicPolicy:
                 zones.append(zone)
             # The dash protects from 0.05 to 0.29 s after its decision. With
             # slow decisions the next one would come too late.
-            urgent |= (gap < 1 and counts and 0.02 <= left <= min(0.24, max(0.17, 0.05 + self._decision_seconds))
+            self._blade_near |= winding and gap < 1  # a swing of his own would hold him there
+            urgent |= (gap < 1 and counts and 0.02 <= due and left <= min(0.24, max(0.17, 0.05 + self._decision_seconds))
                        and (1 - gap) * _BLADE_REACH / _HERO_SPEED > left - 0.05)
         return zones, urgent
 
@@ -9243,7 +9250,8 @@ class HeuristicPolicy:
             if not exposed:
                 return None
 
-        attack = (None if swing_late or exposed and (room.get("name") in _BULL_ROOMS or self._skull_soon or self._in_styx())
+        attack = (None if swing_late or exposed and (room.get("name") in _BULL_ROOMS or self._skull_soon
+                                                     or self._blade_near or self._in_styx())
                   else self._ranged_attack(targets, facing, fuses))
         if exposed:
             clear = {move: rank for move in moves if (rank := walk_score(move)) is not None and rank > start}
