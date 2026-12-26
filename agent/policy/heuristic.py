@@ -606,10 +606,10 @@ _SWING_ROOTS = 0.25  # a swing on their line needs this long before he can walk 
 _NUMBSKULL_CUE = "EnemyWretchSwarmerAttackCharge"
 _NUMBSKULLS = {"Swarmer", "SwarmerElite"}
 
-# A plain Bloodless (BloodlessMelee, handoff 241) lunges too: it does not turn in
-# the pose (1,860 pairs of rows), fires 0.52 s after it starts and gets 216 units
-# in the 0.15 s that the blow lasts (p90 of 192). The box is 60 to 90 to each side
-# and 200 ahead: 18 of 56 lunges hit him within 90 of the line, 1 of 111 farther off.
+# A plain Bloodless (BloodlessMelee, handoff 241) lunges too: it fires 0.52 s after
+# the pose starts and gets 216 units in the 0.15 s that the blow lasts (p90 of
+# 192). The box is 60 to 90 to each side and 200 ahead: 18 of 56 lunges hit him
+# within 90 of the line, 1 of 111 farther off.
 _BLOODLESS_CUE = "EnemySkellyAttackCharge"
 _BLOODLESS = {"BloodlessNaked", "BloodlessNakedElite"}
 
@@ -626,6 +626,11 @@ class _Lunge:
     along: tuple[float, float]
 
 
+# Any of them may begin its wind-up anew while the pose stays drawn: it turns, and
+# fires as long after the turn as after the start of a pose (100 of 330 plain
+# Bloodless, 58 of 396 Louts, 21 of 805 Numbskulls; handoff 241). Every pose was
+# drawn until 0.06 s before the shot or less.
+_LUNGE_TURN = 3.0  # degrees
 _LOUT_LUNGE = _Lunge(_LOUT_CUE, _LOUT_CHARGE, _LOUT_SOONEST, _LOUT_RELEASE, _LOUT_AGAIN, _LOUT_HALF_WIDTH, _LOUT_ALONG)
 _LUNGES = {**dict.fromkeys(_LOUTS, _LOUT_LUNGE),
            **dict.fromkeys(_NUMBSKULLS, _Lunge(_NUMBSKULL_CUE, 0.50, 0.3, 0.33, 0.6, 45.0, (-40.0, 580.0))),
@@ -2237,6 +2242,7 @@ class _LoutLane:
     fires: float
     late: bool    # the pose was running already when the Lout came into view
     place: tuple[float, float] | None  # last seen there; None once it is out of view
+    angle: float = 0.0  # degrees
 
 
 @dataclass
@@ -4570,8 +4576,13 @@ class HeuristicPolicy:
             began, lane = now - (windup.get("ago") or 0.0), self._lout_lunges.get(key)
             if lane is not None:
                 lane.place = unit_position(enemy)
-            if not louts[key] or enemy.get("angle") is None or lane is not None and began - lane.began < lunge.again:
-                continue  # he is rooted and does not turn: the first sight of a pose holds for all of it
+            if not louts[key] or enemy.get("angle") is None:
+                continue
+            late = bool(windup.get("late"))
+            if lane is not None and abs(math.remainder(enemy["angle"] - lane.angle, 360)) > _LUNGE_TURN:
+                began, late = now, False
+            elif lane is not None and began - lane.began < lunge.again:
+                continue  # rooted: the first sight of a pose holds until it turns
             axis, origin = math.radians(enemy["angle"]), unit_position(enemy)
             forward, normal = (math.cos(axis), -math.sin(axis)), (math.sin(axis), math.cos(axis))
             margin = lunge.half_width + _hero_half_width(normal)
@@ -4580,7 +4591,7 @@ class HeuristicPolicy:
             self._lout_lunges[key] = _LoutLane(
                 _RangedZone((origin[0] + forward[0] * start, origin[1] + forward[1] * start), margin,
                             (normal,), forward_reach=front - margin - start),
-                began, began + lunge.charge, bool(windup.get("late")), origin)
+                began, began + lunge.charge, late, origin, enemy["angle"])
         for key, lane in list(self._lout_lunges.items()):
             lunge = _LUNGES[key[1]]
             if key not in louts and lane.place is not None:
@@ -4589,6 +4600,8 @@ class HeuristicPolicy:
                     del self._lout_lunges[key]
                     continue
                 lane.place = None  # out of view: the lane stands until its time is over
+            if louts.get(key) and now >= lane.fires:
+                lane.fires = now + self._decision_seconds
             if louts.get(key) is False and now < lane.fires:
                 if lane.late or now - lane.began >= lunge.soonest:
                     # Nobody saw how long the pose had lasted, or it was a
