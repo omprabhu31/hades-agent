@@ -40,6 +40,7 @@ from agent.macro.house import SPEARPOINT, equip_keepsake, gift_nectar, talk_to
 from agent.macro.house_route import HouseVisits, HudWait, gift_done, mirror_done, rack_done, ready_for_action, talk_done
 from agent.macro.mirror import spend_darkness
 from agent.macro.sword_aspect import aspect_pedestal, buy_sword_ranks
+from agent.macro.well import VISIT_SECONDS as WELL_VISIT_S, buy_at_well, well_target
 from agent.macro.weapons import (
     ASPECT_SCREEN, COURTYARD, next_unlock, remaining_weapon_keys, restore_sword, sword_ready, unlock_weapon,
 )
@@ -131,9 +132,9 @@ DIALOG_TOP_CHOICE = (960, 813)  # 1920x1080 UI: the first option of a three-choi
 DIALOG_SECOND_CHOICE = (960, 873)  # the options are 60 apart (Narrative.lua:651-697)
 PATROCLUS_ROOM = "C_Story01"
 GIFT_SETTLE_S = 6.0  # the keepsake's banner holds the hero after the dialogue (GiftScripts.lua:89-99)
-# Shop screens are closed (Esc), never bought from yet: live 2026-11-28 the Well
-# of Charon ("Store") stayed open for 240 s while the loop pressed interact,
-# and the watchdog ended the baseline run. The Pool of Purging after Meg
+# Close a Store opened outside the Well macro, or left open after its retries.
+# Live 2026-11-28 a Well stayed open for 240 s while the loop pressed interact.
+# The Pool of Purging after Meg
 # (SellTraitMenu) and the House Broker (Market, when outside its purchase
 # handler) take Cancel the same way. Close an accidentally opened regional
 # keepsake rack the same way (AwardMenuScripts.lua).
@@ -713,6 +714,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         shop_open = False  # an Esc was sent and the shop has not been seen closed since
         close_retries = 0  # further Esc to the same opening
         visit_room = None  # (name, depth) of the room being visited
+        well_tried = False
+        well_frame = None
         visit_truncations = 0
         failed_doors = 0
         first_door_refusal = None
@@ -848,6 +851,12 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     time.sleep(0.05)
                     continue
                 frame = latest.frame
+                if well_frame is not None and frame == well_frame:
+                    # Do not walk or repeat Escape on the last frame seen by
+                    # the Well macro. The observation watchdog handles a freeze.
+                    time.sleep(0.05)
+                    continue
+                well_frame = None
                 o = bridge.policy_obs() or {}
                 room, hero = o.get("room") or {}, o.get("hero") or {}
                 if room.get("name") and (room.get("name"), room.get("depth")) != visit_room:
@@ -863,6 +872,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     first_door_refusal = None
                     shop_closes = 0
                     fountain_retries = 0
+                    well_tried = False
                     visit_since = time.monotonic()
                     macro.new_visit()
                     if not (room.get("house") or o.get("house")):
@@ -1577,6 +1587,28 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         macro.seek_conversation(exit_door["x"], exit_door["y"])
                     continue
                 if any(d.get("lit") for d in o.get("doors") or []):
+                    if (not well_tried and o.get("well")
+                            and ROOM_STALL_S - (time.monotonic() - stall_since) >= WELL_VISIT_S + DOOR_ATTEMPT_S):
+                        current = macro.obs()
+                        if macro._geometry_visit(current) == visit_room:
+                            missed = macro._door_walk_failures.get(visit_room)
+                            target = well_target(current, macro._door_by_misses(current, missed))
+                            if target is not None:
+                                well_tried = True
+                                started = time.monotonic()
+                                result = buy_at_well(macro, target, special=bool(
+                                    a.use_special or getattr(a, "nova_weave", False)
+                                    or getattr(a, "sword_trial", False)))
+                                _run_log(rec, "wells", room=room.get("name"), depth=room.get("depth"),
+                                         seconds=time.monotonic() - started, **result)
+                                after_well = bridge.latest_obs
+                                well_frame = after_well.frame if after_well is not None else frame
+                                if result["store_remaining"]:
+                                    # Its Escape may still be taking effect.
+                                    closed_at, shop_open, close_retries = well_frame, True, 0
+                                # Recheck rewards and overlays before the door, including a
+                                # purchase that placed a consumable under the hero.
+                                continue
                     start = room.get("name")
                     # The clip boundary is marked just before the press, once the
                     # capture has footage, so the press and the transition are on
