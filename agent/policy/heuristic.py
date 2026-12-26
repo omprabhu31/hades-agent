@@ -458,14 +458,21 @@ _DEATH_DROP_RADIUS = 310.0  # BloodlessGrenadierDrop DamageRadius 280 + clearanc
 _DEATH_DROP_WINDOW = 0.85  # StartDelay 0.15 + short drop + 0.3 fuse, padded
 _PITCHER_UNITS = {"BloodlessPitcher", "BloodlessPitcherElite", "BloodlessPitcherSuperElite"}
 _PITCHER_CHARGE = "Enemy_BloodlessPitcherAttack_Charge"
-_PITCHER_CHARGE_AGE = 0.20  # dodge late in the ~0.46 s charge before release aim snaps
-_PITCHER_CHARGE_CLEARANCE = 95.0
-_PITCHER_LANE_WIDTH = 65.0  # covers straight BloodlessPitch and curving BloodlessPitchCurve
 _PITCHER_RANGE = 1400.0
-# BloodlessPitch has Fuse 1.4 s (Accel -450), and BloodlessPitchCurve homes
-# with MaxAdjustRate 200; 0.90 s covers all recorded hits (0.01-0.84 s) before
-# deceleration or late curvature pulls the shot outside the 65-unit straight lane.
-_PITCHER_FLIGHT = 0.90
+# Either ball leaves along the facing drawn during the charge, fixed for the last
+# 0.48 s or more before each of 240 recorded throws (handoff 248). The Pitcher
+# turns as it throws, so its facing after that is not the line.
+_PITCHER_RELEASE = 0.51  # after the pose's start; later if the pose begins anew
+_PITCHER_BARREL = 65.0
+_PITCHER_HALF = 40.0  # of the ball, with a little for the way he stands
+_PITCHER_FAST = 1650.0, 450.0  # speed, and the loss of it a second
+_PITCHER_CURVE = 900.0, 100.0
+_PITCHER_BEND = 290.0  # times the cube of its flight: how far the curve ball follows him
+_PITCHER_BEND_MOST = 220.0
+_PITCHER_FLIGHT = 1.4
+_PITCHER_LOCKED = 0.48  # its facing is still for at least this long before a throw
+_PITCHER_POSE_GONE = 0.45  # a throw this long after the pose was last seen is still its throw
+_PITCHER_STEP = 150.0  # moved farther between two looks: another Pitcher with the same id
 _PITCHER_FIRST_RELEASE = 0.12
 _PITCHER_RECENT_FIRE = 0.35
 _SPREAD_CHARGE = "EnemyWretchCasterAttackCharge_SpreadShot"
@@ -2688,7 +2695,9 @@ class HeuristicPolicy:
         self._asphodel_blasts: list[tuple[_RangedZone, float]] = []
         self._asphodel_blast_owners: dict[int, int] = {}
         self._death_bomb_dash_until = 0.0
-        self._pitcher_samples: dict[tuple, tuple[float, tuple[float, float], float | None]] = {}
+        # when and where he last saw it, its shot's age, and the line of its charge:
+        # when last drawn, from where, the facing, since when still
+        self._pitcher_samples: dict[tuple, tuple[float, tuple[float, float], float | None, tuple | None]] = {}
         self._pitcher_shots: list[tuple[tuple[float, float], float, float, tuple]] = []
         self._spread_charges: dict[tuple, tuple[float, float, tuple[float, float], float]] = {}
         self._spread_ages: dict = {}
@@ -6345,19 +6354,27 @@ class HeuristicPolicy:
                 health = enemy.get("hpFrac")
                 if ident is not None and enemy.get("armorFrac") is None and health is not None and health <= 0.70:
                     lob_sources[ident] = (origin, _DEATH_LOB_RADIUS, _DEATH_LOB_WINDOW, True)
-                if pose.get("name") == _PITCHER_CHARGE and row[0] <= _PITCHER_RANGE:
-                    age = pose.get("ago") or 0.0
-                    if age >= _PITCHER_CHARGE_AGE or (row[0] <= 400.0 and age >= 0.12):
-                        axis = _bearing(row, 0.0) + math.pi
-                        zone = _RangedZone(origin, _PITCHER_CHARGE_CLEARANCE,
-                                           ((math.sin(axis), math.cos(axis)),), forward_reach=_PITCHER_RANGE)
-                        threats.append(zone)
-                        if row[0] <= 300.0 and age >= 0.25 and zone.clearance(position, position) < 1:
-                            late_dive = True
+                facing = math.radians(enemy["angle"]) if enemy.get("angle") is not None else None
                 prev = self._pitcher_samples.get(key)
                 old_age = prev[2] if prev is not None else None
                 dt = now - prev[0] if prev is not None else _DECISION_GAME_SECONDS
-                pitcher_samples[key] = (now, origin, fired)
+                line = prev[3] if prev is not None and math.dist(origin, prev[1]) <= _PITCHER_STEP else None
+                thrown = line  # the line of a throw between the two looks
+                if pose.get("name") == _PITCHER_CHARGE and facing is not None:
+                    ago = pose.get("ago") or 0.0
+                    if line is None or line[0] < now - ago:
+                        since = now - ago  # the first look at this pose
+                    else:
+                        since = line[3] if abs(math.remainder(line[2] - facing, math.tau)) <= 0.02 else now
+                    line = now, origin, facing, since
+                    if thrown is None and fired is not None and ago > fired:
+                        thrown = line  # he sees it only now, its charge still drawn
+                    if row[0] <= _PITCHER_RANGE:
+                        # The picture can show one long pose while the charge begins
+                        # anew. Then only the turn to him tells when the throw can come.
+                        due = max(_PITCHER_RELEASE - ago, _PITCHER_LOCKED - (now - since))
+                        late_dive |= self._add_pitch(threats, origin, facing, max(0.0, due), position) and due > -0.1
+                pitcher_samples[key] = (now, origin, fired, line)
                 if (fired is not None
                         # A unit first seen with an old shot is no news. One seen
                         # before without a shot fired since that sample.
@@ -6367,11 +6384,12 @@ class HeuristicPolicy:
                         and (old_age is None or fired < old_age
                              or (dt > 0.35 and fired < dt - 0.10 and fired + 0.08 < old_age + dt))):
                     launch = now - fired
-                    axis = (math.radians(enemy["angle"]) if enemy.get("angle") is not None
-                            else _bearing(row, 0.0) + math.pi)
+                    start, axis = origin, facing if facing is not None else _bearing(row, 0.0) + math.pi
+                    if thrown is not None and launch - thrown[0] <= _PITCHER_POSE_GONE:
+                        start, axis = thrown[1:3]
                     if not any(shot[3] == key and abs(shot[2] - launch) <= _ASPHODEL_CUE_GRACE
                                for shot in self._pitcher_shots):
-                        self._pitcher_shots.append((origin, axis, launch, key))
+                        self._pitcher_shots.append((start, axis, launch, key))
             elif name in _SPREAD_CHARGE_TIMES:
                 # The Spreader locks its heading during the drawn charge.
                 # Retain this sample over a cue gap and track each visible
@@ -6445,11 +6463,7 @@ class HeuristicPolicy:
                                for origin, axis, launch, key in self._pitcher_shots
                                if now - launch <= _PITCHER_FLIGHT]
         for origin, axis, launch, _ in self._pitcher_shots:
-            zone = _RangedZone(origin, _PITCHER_LANE_WIDTH, ((math.sin(axis), math.cos(axis)),),
-                               forward_reach=_PITCHER_RANGE)
-            threats.append(zone)
-            if now - launch <= 0.25 and math.dist(origin, position) <= 600.0 and zone.clearance(position, position) < 1:
-                late_dive = True
+            late_dive |= self._add_pitch(threats, origin, axis, launch - now, position)
         self._spread_shots = [(origin, axis, launch) for origin, axis, launch in self._spread_shots
                               if now - launch <= _SPREAD_RANGE / _SPREAD_SPEED]
         for origin, axis, launch in self._spread_shots:
@@ -7923,6 +7937,35 @@ class HeuristicPolicy:
             angle = axis + math.radians(offset)
             yield _RangedZone(origin, _SPREAD_MARGIN, ((math.sin(angle), math.cos(angle)),),
                               forward_reach=far, near=near)
+
+    @staticmethod
+    def _add_pitch(threats, origin, axis, due, position) -> bool:
+        """The line of a Pitcher's ball that leaves in `due` seconds (handoff 248).
+
+        He cannot see which ball it is, so the line holds for both: as wide as
+        the curve ball can bend by the time it is at him, until that slower one
+        is past, with half a width to spare: on its bend it falls a little back.
+        Returns whether a ball meets him before he can walk off."""
+        normal = math.sin(axis), math.cos(axis)
+        dx, dy = position[0] - origin[0], position[1] - origin[1]
+        along, lateral = dx * normal[1] - dy * normal[0], abs(dx * normal[0] + dy * normal[1])
+        way = max(0.0, along - _PITCHER_BARREL)
+
+        def flight(speed, loss):
+            return (speed - math.sqrt(max(0.0, speed * speed - 2 * loss * way))) / loss
+
+        fast, curve = flight(*_PITCHER_FAST), flight(*_PITCHER_CURVE)
+        half = _PITCHER_HALF + _hero_half_width(normal)
+        wide = half + min(_PITCHER_BEND_MOST, _PITCHER_BEND * curve ** 3)
+        flown = max(0.0, -due)
+        behind = _PITCHER_BARREL + _PITCHER_CURVE[0] * flown - _PITCHER_CURVE[1] * flown * flown / 2 if due < 0 else 0.0
+        if along + half < behind:
+            return False
+        threats.append(_RangedZone(origin, wide, (normal,), forward_reach=_PITCHER_RANGE,
+                                   near=max(0.0, behind - half) + (wide - half if due < 0 else 0.0)))
+        return along > 0 and any(
+            lateral < width and -0.05 < due + seconds < (width - lateral) / _HERO_SPEED + 0.05
+            for width, seconds in ((half, fast), (wide, curve)))
 
     @staticmethod
     def _asphodel_zone_near(zone, position, reach):
