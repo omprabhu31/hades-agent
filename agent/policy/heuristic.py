@@ -1560,6 +1560,13 @@ _SPIN_FLAT = 0.64  # up and down it is this much shorter
 _SPIN_CLEAR = 640.0  # from him at the launch: walking on from there outruns the lunge
 _SPIN_CLEAR_FLAT = 0.75
 _SPIN_DASH = (-0.05, 0.15)  # of the time left to a strike
+# Theseus' shield stops everything from the 140 degrees in front of him
+# (InvulnerableCoverage in Enemies.sjson). After a throw or a spin he does not
+# turn for 1.2 to 2.7 s (handoff 231), long enough to walk round him.
+_SHIELD_HALF = math.radians(75)
+_SHIELD_BACK = math.radians(115)  # where the walk round him ends
+_SHIELD_TURN = math.radians(50)  # of it at a time, so that it keeps clear of his body
+_SHIELD_ORBIT = 140.0
 
 
 @dataclass
@@ -2306,6 +2313,7 @@ class HeuristicPolicy:
         self._theseus_place: tuple[float, float] | None = None  # last seen there
         self._spin: _Spin | None = None
         self._spin_due = False  # only a dash helps against it now
+        self._shield_side = 0  # which way round Theseus he walks
         self._stadium_bull: tuple[int, str, float] | None = None
         self._bull_pair: _BullPair | None = None
         self._bull_near = self._bull_due = False  # in reach of his next swing; and only a dash helps now
@@ -5945,13 +5953,51 @@ class HeuristicPolicy:
         for row in targets:
             if row[0] > self.config.attack_range:
                 break
-            if row[3].get("name") != "Theseus" or row[3].get("invulnerable"):
+            if (row[3].get("name") != "Theseus" or row[3].get("invulnerable")
+                    or abs(self._shield_off(position, row[3]) or math.pi) < _SHIELD_HALF):
                 continue
             aim = aim_sector(_bearing(row, facing))
             if (self._adjacent_attack_clear(obs, position, row)
                     and _safe_to_fire(fuses, targets, aim, line_range=1050 if self._piercing_wave else 0,
                                       melee_facing=aim * SECTOR_ANGLE)):
                 return 0, ATTACK, aim
+        return None
+
+    def _shield_off(self, position, enemy) -> float | None:
+        """How far round from the middle of Theseus' shield the hero stands, or None if he can't see."""
+        place = unit_position(enemy)
+        if enemy.get("angle") is None or place is None or self._cue_view.lost_sight(enemy.get("id")):
+            return None
+        bearing = math.atan2(place[1] - position[1], position[0] - place[0])
+        return math.remainder(bearing - math.radians(enemy["angle"]), math.tau)
+
+    def _round_the_shield(self, obs, position, facing, goals, hazards, fuses):
+        """Walk round Theseus instead of swinging at his shield."""
+        if (self._frame_room[0] != _STADIUM or position is None or not goals
+                or goals[0][3].get("name") != "Theseus"):
+            return None
+        off = self._shield_off(position, goals[0][3])
+        if off is None or abs(off) >= _SHIELD_HALF:
+            self._shield_side = 0
+            return None
+        if not self._shield_side or abs(off) > math.radians(20):
+            self._shield_side = 1 if off >= 0 else -1
+        place = unit_position(goals[0][3])
+        aim = aim_sector(_bearing(goals[0], facing))
+        for side in (self._shield_side, -self._shield_side):
+            on = off + side * min(_SHIELD_TURN, _SHIELD_BACK - side * off) + math.radians(goals[0][3]["angle"])
+            goal = place[0] + _SHIELD_ORBIT * math.cos(on), place[1] - _SHIELD_ORBIT * math.sin(on)
+            way = math.atan2(position[1] - goal[1], goal[0] - position[0])
+            reach = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds)
+            for turn in (0, 1, -1):
+                move = (aim_sector(way) + turn) % AIM_SECTORS + 1
+                if (move not in self._failed_moves and self._dash_clears_pits(obs, position, move, reach=reach)
+                        and self._heading_clear(obs, position, move, reach, fuses, (), ())):
+                    self._shield_side = side
+                    self.approach_pulse = self._following_approach = False
+                    self._skirt_trail.clear()
+                    self._combat_approach.interrupt()
+                    return move, IDLE, aim
         return None
 
     def _stadium_spear_lane(self, obs, position, enemy):
@@ -9850,6 +9896,8 @@ class HeuristicPolicy:
         strafe = self._strafe_side, self._strafe_steps, self._strafe_move
         preferred = self._stadium_opportunistic_swing(
             obs, position, facing, targets, goals, fuses, ranged)
+        if preferred is None:
+            preferred = self._round_the_shield(obs, position, facing, goals, hazards, fuses)
         if preferred is None:
             # A rock's ring matters to a combo only on him or on his way to the enemy.
             ahead = ((position[0] + goals[0][1], position[1] + goals[0][2]) if goals and position is not None
