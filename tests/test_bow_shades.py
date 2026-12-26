@@ -201,15 +201,16 @@ def test_only_a_heading_that_was_sent_can_be_a_wall():
     assert policy._bow_move and not policy._bow_blocked
 
 
+WIDE = {"view": {"x": 600, "y": 0, "halfWidth": 1100, "halfHeight": 700}}
+
+
 def test_the_edge_of_the_range_does_not_end_a_crossing():
-    policy = HeuristicPolicy(infer_stalls=False)
-    frames = volley(True, x=0, y=-1240)
-    start, moves = (0.0, 0.0), []
-    for index, (enemies, targeted) in enumerate(frames[:18]):
-        hero = (start[0], start[1] + (0 if index < 10 else 40))  # 1,280 away from the first arrow on
-        view = {"zoom": 0.4}
-        moves.append(int(policy.act({**scene(hero, *enemies, targeted=targeted), "view": view})[0]))
-    assert policy._cue_view.lost_sight(1) or all(moves[10:17])
+    policy, moves = HeuristicPolicy(infer_stalls=False), []
+    for index, (enemies, targeted) in enumerate(volley(True, x=1240)[:18]):
+        x = 0 if index < 10 else -40  # 1,280 away from the first arrow on
+        moves.append(int(policy.act({**scene((x, 0), *enemies, targeted=targeted), **WIDE})[0]))
+        assert not policy._cue_view.lost_sight(1)
+    assert all(moves[10:17])
 
 
 def test_unstick_leaves_a_crossing_alone():
@@ -226,3 +227,84 @@ def test_a_shot_without_the_hold():
                       + [([shade(fired=0.05 + 0.1 * i, elite=False)], False) for i in range(8)])
     assert actions[5][0] in (3, 7) and actions[5][1] == IDLE
     assert not policy._bows and ATTACK in [button for _, button in actions[8:]]  # no second arrow is awaited
+
+
+def test_a_shade_he_walks_away_from_is_not_known_to_have_fallen():
+    """It is lost because he moved: with or without its row he does the same."""
+    seen = []
+    for row in ([shade(880, 0)], []):
+        policy = HeuristicPolicy(infer_stalls=False)
+        for enemies, targeted, x in [([shade(880, 0)], True, 0)] * 3 + [(row, False, -300)] * 8:
+            seen.append((row == [], tuple(policy.act(scene((x, 0), *enemies, targeted=targeted)))))
+        assert policy._cue_view.lost_sight(1) or not row
+        assert policy._bow_seen[1][1] == (880, 0)
+    assert [a for gone, a in seen if gone] == [a for gone, a in seen if not gone]
+
+
+def test_the_second_arrow_flies_on_when_its_shade_falls():
+    """From far away the second leaves while the first still flies."""
+    policy = HeuristicPolicy(infer_stalls=False)
+
+    def look(*enemies, targeted=False):
+        return policy.act({**scene((0, 0), *enemies, targeted=targeted), **WIDE})
+
+    for index in range(4):
+        look(shade(1240, pose=1.0 + 0.1 * index), targeted=True)
+    for fired in (None, None, None, None, 0.05, 0.15, 0.25, 0.35, 0.45, 0.07):
+        look(shade(1240, fired=fired))
+    assert policy._bows[1].left == 2 and policy._bows[1].shot is not None
+    move, button, _ = look()
+    assert int(move) and int(button) == IDLE and policy._bows[1].left == 1
+
+
+def test_no_wait_beyond_the_moment_a_shot_must_have_shown():
+    policy = HeuristicPolicy(infer_stalls=False)
+    at = {"x": 850, "y": 0, "elite": False}
+    for index in range(4):
+        policy.act(scene((0, 0), shade(pose=1.0 + 0.1 * index, **at), targeted=True))
+    for _ in range(8):  # at most 0.5 s of hold, 0.1 s between two looks and 0.2 s of grace
+        policy.act(scene((0, 0), shade(**at)))
+    assert not policy._bows
+
+
+def test_a_plain_shade_first_seen_as_it_shoots():
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(scene((0, 0), shade(elite=False)))
+    move, button, _ = policy.act(scene((0, 0), shade(fired=0.03, elite=False)))
+    assert int(move) and int(button) == IDLE and policy._bows[1].left == 1
+
+
+@pytest.mark.parametrize("fired, flying", [(0.5, False), (0.1, True)])
+def test_after_a_long_step_a_shot_belongs_to_the_arrow_it_fits(fired, flying):
+    policy = HeuristicPolicy(infer_stalls=False)
+
+    def look(row, frames=2):
+        policy.act({**scene((0, 0), row), **WIDE, "elapsed_frames": frames})
+
+    for index in range(4):
+        look(shade(1200, pose=1.0 + 0.1 * index))
+    for shot in (None, None, None, None, 0.05):
+        look(shade(1200, fired=shot))
+    # The second arrow 0.46 s and the third 0.92 s after the first, seen again after 0.95 s.
+    look(shade(1200, fired=fired), frames=19)
+    # The second is past him by now: the third is awaited, or in flight.
+    assert policy._bows[1].left == 1 and (policy._bows[1].shot is not None) == flying
+
+
+def test_from_close_by_he_fights_on_between_two_arrows():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for enemies, targeted in volley(True, x=500)[:12]:
+        policy.act(scene((0, 0), *enemies, targeted=targeted))
+    assert policy._bows[1].live
+    buttons = [int(policy.act(scene((350, 0), *enemies, targeted=targeted))[1])
+               for enemies, targeted in volley(True, x=500)[12:20]]
+    assert ATTACK in buttons
+
+
+def test_the_splitter_guard_still_looks_at_a_crossing(monkeypatch):
+    policy, asked = HeuristicPolicy(infer_stalls=False), []
+    monkeypatch.setattr(policy, "_splitshot_step",
+                        lambda obs, position, move, button, check: (asked.append(policy.reflex_movement), (move, button))[1])
+    for enemies, targeted in volley(False)[:11]:
+        policy.act(scene((0, 0), *enemies, targeted=targeted))
+    assert policy._bow_move and asked and not asked[-1] and policy.reflex_movement

@@ -3308,7 +3308,7 @@ class HeuristicPolicy:
             planned = movement, button
             movement, button = self._cross_bow_lines(raw_obs, position, movement, button, check_walk)
             movement, button = self._keep_off_spears(raw_obs, position, movement, button, check_walk)
-            off_spears = (movement, button) != planned
+            off_spears = (movement, button) != planned or self._bow_steps[1] is not None
         if self.elysium_splitter_steps and room.startswith("C_") and position is not None:
             movement, button = self._splitshot_step(raw_obs, position, movement, button, check_walk)
         if position is not None:
@@ -8087,7 +8087,8 @@ class HeuristicPolicy:
         view = {ident for ident in rows if not self._cue_view.lost_sight(ident)}
         for ident in self._bow_view - view:
             bow = self._bows.get(ident)
-            if ident not in rows:  # it fell before his eyes: only an arrow in flight is left
+            if ident not in rows and cue_in_view(self._cue_view.box, self._bow_seen[ident][1]):
+                # It fell before his eyes: only an arrow in flight is left.
                 let_down |= bow is not None and bow.drawn
                 self._bow_seen.pop(ident, None)
                 if bow is not None and bow.shot is not None:
@@ -8097,17 +8098,18 @@ class HeuristicPolicy:
             elif bow is not None and bow.drawn:
                 del self._bows[ident]  # out of view while it aims: the marker tells the rest
         self._bow_view = view
+        shots = {}
         for ident in view:
             enemy, origin = rows[ident], unit_position(rows[ident])
             self._bow_seen[ident] = enemy["name"], origin
             first, arrows = _BOW_SHADES[enemy["name"]]
             drawn = (enemy.get("windup") or {}).get("name") == _BOW_POSE
             fired = enemy.get("firedAgo")
-            shot = now - fired if fired is not None and fired >= 0 else None
+            shot = shots[ident] = now - fired if fired is not None and fired >= 0 else None
             bow = self._bows.get(ident)
             if drawn:
                 bow = self._bows[ident] = _Bow(now + first, now + first, arrows, True, origin, enemy.get("los"))
-            elif (bow is None and arrows > 1 and shot is not None and fired <= 0.3
+            elif (bow is None and shot is not None and fired <= 0.3
                     and shot > self._bow_shots.get(ident, -math.inf) + 0.1):
                 # It drew out of view and shoots in view: there may be more to come.
                 bow = self._bows[ident] = _Bow(shot, shot, arrows, False, origin, enemy.get("los"))
@@ -8136,13 +8138,22 @@ class HeuristicPolicy:
             distance = _BOW_FAR if bow.origin is None else math.dist(bow.origin, position)
             flight = _BOW_DELAY + min(distance, _BOW_RANGE) / _BOW_SPEED
             waits = False
-            while bow.left and now + 0.05 >= bow.late + flight:  # past him before he could move again
-                if ident in view and bow.shot is None:
-                    waits = now <= bow.late + 0.2
-                    if not waits:
+            while bow.left:
+                shot = shots.get(ident)
+                if shot is not None and bow.shot is None and not bow.drawn and shot >= bow.early - 0.1:
+                    # It may be a later arrow than the one awaited, after a long step.
+                    bow.left -= min(max(0, round((shot - bow.late) / _BOW_NEXT)), bow.left - 1)
+                    bow.early = bow.late = bow.shot = shot
+                if ident in view and bow.shot is None and not bow.drawn:
+                    if now > bow.late + 0.2:
                         bow.left = 0  # he would have seen it: the volley was broken off
+                    waits = now + 0.05 >= bow.late + flight
                     break
+                if now + 0.05 < bow.late + flight:
+                    break
+                # Past him before he could move again: the next one.
                 bow.early, bow.late, bow.left, bow.shot = bow.early + _BOW_NEXT, bow.late + _BOW_NEXT, bow.left - 1, None
+                bow.live &= distance > _BOW_CLOSE
             if not bow.left:
                 del self._bows[ident]
                 continue
@@ -8196,8 +8207,7 @@ class HeuristicPolicy:
         def keep(move):
             self._bow_steps = (stuck if move == self._bow_move else 0), position
             self._bow_move = move
-            # A real walk, which Unstick and the navigator leave alone.
-            self.reflex_movement = True
+            # A real walk. `act` marks it as a reflex once the guards after it have looked.
             self.approach_pulse = self._following_approach = False
 
         if (movement and not roots and across(movement) >= _BOW_ACROSS and not turns_back(movement)
