@@ -1,5 +1,5 @@
 # 256: running from a Flame Wheel until the dash is ready
-Status: OPEN
+Status: IN REVIEW (Codex; Grok reviewed the first version; the lead's fix and new simulation below)
 Owner: Codex
 ## Goal
 When his dash is spent and a Flame Wheel (`ChariotSuicide`, `ChariotSuicideElite`) still chases him, he runs on and is not caught before the dash is ready again, also with two or three wheels.
@@ -80,3 +80,24 @@ The largest hit-rate regression was 3.65 percentage points, within the five-poin
 - The first replay attempt hit a `ValueError` on the recorded `call` button. The 233 comparator uses the learned-policy button tuple, which omits it, and launches both revisions concurrently even for one part. I ran the same applied-input comparison serially in `runtime/analysis/256/replay.py ROOT live114`, with the full combat button tuple and the same map and trail data for both revisions. It compared 34,920 combat decisions. All 17 changes were movement changes in the live114 wheel visit, `C_Combat04` at depth 27. Zero changes occurred outside wheel visits.
 - `python -m pytest -q tests/test_flame_wheels.py tests/test_elysium.py` passed 50 tests. `python -m pyflakes scripts agent` exited cleanly. Both ran in the `hades` environment.
 - Live survival and fight duration remain open. The recorded-position replay establishes the decisions above. It cannot propagate either detour into the later recorded trap poses or establish whether a hit would have been avoided. The lead has the full-suite check.
+
+## After live115 (lead)
+
+live114 and live115: 30 wheels gone, 14 with a hit (0.47), over 240's revert mark of 0.35. Of the 11 blasts, 10 came 0.67 to 1.22 s after a dash, 7 of them while the dash was recharging: he dashes through, the wheel turns round and reaches him again.
+
+The simulator of 240 refused a dash pressed 10 ms early at exactly 0.105 s a decision, which the game hardly ever does (1 of 78 at the Hydra in live115). `runtime/analysis/256/sim3.py ROOT 200` steps with live115's own decision times (and 0.15 s), counts the policy's clock in game frames and uses the measured speeds (592 and 639), contact only. Hits a wheel, 4,800 wheels each:
+
+| Floor | main (240) | 256 |
+|---|---:|---:|
+| half open, half boxed in by 240 to 650 units | 2,253 (0.469) | 1,987 (0.414) |
+| open (`sim3open.py`) | 1,520 (0.317) | 1,033 (0.215) |
+
+Main's 0.469 is close to the game's 0.47. Fights last 4.28 s instead of 3.98 on the mixed floor and 6.26 instead of 5.78 on the open one. Tried and dropped: keeping away for the whole recharge (0.419 and 0.227).
+
+Changed since Grok's review: with no checked way out he no longer always stands still; an ordinary walk that leads away from the wheel goes on, without its strike. A half step is tried when no full step is clear. The simulator has no walls that the policy knows, so it does not show either change (same 1,987).
+
+Open: on open floor 721 of the 1,033 hits left are wheels that his own sword breaks beside him.
+
+## Live check (replaces 240's)
+
+20 wheels gone, counted anew (`runtime/analysis/240/wheel.py`): pass at 0.20 with a hit or less; at 0.35 or more both 240 and 256 go; also if fights with them get longer by a quarter.

@@ -10072,9 +10072,7 @@ class HeuristicPolicy:
             if running_gap(end) >= lead + stride / 2 and not self.approach_pulse:
                 return action
         full_reach = max(stride, COMBAT_GUARD_STEP)
-        # A continuing run holds the heading, so check the full step.
-        reaches = (full_reach,) if keep_running else (full_reach, stride / 2.0)
-        for reach in reaches:
+        for reach in (full_reach, stride / 2.0):
             candidates = []
             for heading in range(1, AIM_SECTORS + 1):
                 end = LavaView.end(position, heading, min(stride, reach))
@@ -10097,7 +10095,11 @@ class HeuristicPolicy:
         if ranged_hold or blade_lane is not None:
             return action
         if running or (urgent and wait == 0):
+            # No checked way out: a wheel surely catches him standing, so let the
+            # ordinary walk go on unless it brings him nearer to the wheel.
             self._note_escape("wheel hold", enemy.get("id"), contact)
+            if move and math.dist(LavaView.end(position, move, stride), unit_position(enemy)) > distance:
+                return move, IDLE, aim
             self.approach_pulse = self._following_approach = False
             return 0, IDLE, toward
         if in_blast and roots:

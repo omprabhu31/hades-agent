@@ -253,6 +253,15 @@ def test_blocked_exits_do_not_send_an_approach_towards_a_running_wheel(policy, m
     assert policy.escape_reason[:2] == ("wheel hold", 1)
 
 
+def test_blocked_exits_leave_a_walk_that_leads_away_from_the_wheel(policy, monkeypatch):
+    policy.act(scene())
+    monkeypatch.setattr(policy, "_heading_clear", lambda *_: False)
+
+    move, button, _ = policy._flame_wheel_guard(scene(wheel(90)), (0, 0), (5, ATTACK, 0))
+
+    assert (move, button) == (5, IDLE)
+
+
 def test_wheel_run_steers_a_blocked_blade_dodge_along_clear_floor(policy, monkeypatch):
     policy.act(scene())
     policy._dash_at = policy._game_now - 0.35
