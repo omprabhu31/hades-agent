@@ -52,7 +52,9 @@ _SPACING = 6  # planner cells between the parts he may look at, 150 units
 _FAILED_ROUND = 400.0  # a failed part takes its neighbours with it
 _AGE_WORTH, _AGE_MOST = 300.0, 60.0  # units of way per second out of the picture
 _ACROSS = 3000.0  # his own bank comes first
-_NO_MAP = 600.0  # without a map he looks this far beyond what he has had in the picture
+_NO_MAP = 300.0  # without a map he looks this far beyond what he has had in the picture
+_HELD = 150.0  # so far off the picture's middle, the camera no longer follows him: the room ends there
+_OUTSIDE = 1e5  # units of way: only if there is nothing else
 
 
 class _Known:
@@ -98,7 +100,7 @@ class LastSeen:
         self.goal: int | None = None  # which part of the room he looks for now, counted up
         self._now = 0.0
         self._known: dict = {}
-        self._pictures: deque = deque(maxlen=600)  # [centre and half size, last time]
+        self._pictures: deque = deque(maxlen=600)  # [centre and half size, last time, sides the room ends on]
         self._part = None  # where the search goes
         self._watched = False  # whether that part is in the picture already
         self._parts = self._failures = 0
@@ -129,23 +131,30 @@ class LastSeen:
         if visit != self._visit:
             self._visit, self._view = visit, None
             self._reset()
-        elif room.get("combat") is False:
+        elif not room.get("combat"):
             self._reset()
-        self._now += elapsed
+        paused = obs.get("screens") or obs.get("loading") or obs.get("screen") not in (None, "InGameUI")
+        if not paused:
+            self._now += elapsed
         hero, shown = _place(obs.get("hero") or {}), picture(obs.get("view"))
         around = pictures(obs.get("hero"), obs.get("view"), self._view)
         if shown is not None:
             self._view = obs["view"]
-            self._note_picture(shown)
-        if hero is None or not around or room.get("combat") is False:
+            self._note_picture(shown, hero)
+        if hero is None or not around or not room.get("combat"):
             return obs  # as long as the bridge has sent no picture, nothing is known of it
         if not self._pictures:  # none since the fight began
-            self._note_picture(around[0])
+            self._note_picture(around[0], None)
         rows, visible = obs.get("enemies") or [], []
         there = {row["id"]: row for row in rows if row.get("id") is not None}
         for row in rows:
             if _place(row) is None or not all(out_of_picture(box, row) for box in around):
                 visible.append(row)
+        if paused:  # nothing happens in the room, and a row that is gone says nothing
+            kept = [known for ident, known in self._known.items()
+                    if not known.visible and ident not in {row.get("id") for row in visible}]
+            return obs if len(visible) == len(rows) and not kept else {
+                **obs, "enemies": visible + [known.remembered() for known in kept]}
         self._remember(there, visible, around, shown, hero)
         kept = [known for known in self._known.values() if not known.visible]
         if len(visible) == len(rows) and not kept and rows:
@@ -156,12 +165,15 @@ class LastSeen:
             return {**obs, "enemies": visible + [known.remembered() for known in kept]}
         return {**obs, "enemies": self._unseen(obs, hero, shown, kept, terrain)}
 
-    def _note_picture(self, shown) -> None:
+    def _note_picture(self, shown, hero) -> None:
         if self._pictures and math.dist(self._pictures[-1][0][:2], shown[:2]) < 25 and (
                 self._pictures[-1][0][2:] == shown[2:]):
             self._pictures[-1][1] = self._now
         else:
-            self._pictures.append([shown, self._now])
+            self._pictures.append([shown, self._now, set()])
+        if hero is not None:
+            self._pictures[-1][2].update((axis, sign) for axis in (0, 1) for sign in (-1, 1)
+                                         if sign * (hero[axis] - shown[axis]) > _HELD)
 
     def _remember(self, there, visible, around, shown, hero) -> None:
         now_visible = {row["id"] for row in visible if row.get("id") is not None and _place(row) is not None}
@@ -267,7 +279,7 @@ class LastSeen:
                             [not own or cell in own for cell in cells])
         self._mapped = False
         step = _SPACING * planner.CELL
-        seen = np.array([shown for shown, _ in self._pictures])
+        seen = np.array([shown for shown, *_ in self._pictures])
         (left, top), (right, bottom) = ((side(seen[:, :2] + sign * seen[:, 2:], axis=0) + sign * _NO_MAP) // step
                                         for side, sign in ((np.min, -1), (np.max, 1)))
         places = [(x * step, y * step) for x in range(int(left), int(right) + 1)
@@ -280,8 +292,13 @@ class LastSeen:
         at = np.array(places, dtype=float)
         last = np.full(len(at), -10.0)  # never seen: before he came in
         failed = np.full(len(at), -math.inf)
-        for (x, y, wide, high), when in self._pictures:
-            last[(abs(at[:, 0] - x) <= wide) & (abs(at[:, 1] - y) <= high)] = when
+        outside = np.zeros(len(at), dtype=bool)
+        for (x, y, wide, high), when, ends in self._pictures:
+            across, down = abs(at[:, 0] - x) <= wide, abs(at[:, 1] - y) <= high
+            last[across & down] = when
+            for axis, sign in () if self._mapped else ends:
+                beyond = sign * (at[:, axis] - (x, y)[axis]) > (wide, high)[axis]
+                outside |= beyond & (down, across)[axis]
         for (x, y), when, start in self._failed:
             near = np.hypot(at[:, 0] - x, at[:, 1] - y) <= _FAILED_ROUND
             if start is not None:  # nor does he get to what lies behind it
@@ -293,6 +310,7 @@ class LastSeen:
         cost = way - _AGE_WORTH * np.minimum(self._now - last, _AGE_MOST) + np.where(own, 0.0, _ACROSS)
         if self._origin is not None:  # it can't have gone far from where it was
             cost += np.hypot(at[:, 0] - self._origin[0], at[:, 1] - self._origin[1])
+        cost[outside] += _OUTSIDE
         cost[way <= _REACHED] = math.inf
         in_sight = last >= self._now
         self._watched = bool(self._bosses) and bool(np.all(in_sight | np.isinf(cost)))

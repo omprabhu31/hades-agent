@@ -8130,7 +8130,7 @@ class HeuristicPolicy:
                       inset_preference=True, retry_failed=False, rage_spokes=None, reserve_dash=False, replan=False):
         # The way out and the aim must not follow an enemy he can not see (hard rule 5).
         gone = self._cue_view.lost_sight if self._frame_room[0] in _BULL_ROOMS else self._cue_view.off_screen
-        targets = [row for row in targets if not gone(row[3].get("id"))]
+        targets = [row for row in targets if not row[3].get("lastSeen") and not gone(row[3].get("id"))]
         if not threats or position is None:
             if self._walk_cue and self._walk_cue[0] == "ranged":
                 self._walk_cue = None
@@ -10225,7 +10225,8 @@ class HeuristicPolicy:
             self.reflex_movement = True
             dodge = move, DASH, aim_sector(facing)
             source = next((unit_position(row[3]) for row in targets
-                           if not self._cue_view.off_screen(row[3].get("id"))), None)
+                           if not row[3].get("lastSeen")
+                           and not self._cue_view.off_screen(row[3].get("id"))), None)
             checked = check_reflex(dodge, emergency=True, source=source)
             unsafe_mapped_dash = (mapped_lava and on_visible_lava
                                   and not view.dash_clear(position, move, self.config.dash_distance))
@@ -11212,7 +11213,9 @@ class HeuristicPolicy:
         if (self._stall_origin is None or replan) and position is not None and not lava and not self._beam_left:
             # Check the shot at the planned bank position, where the fuse
             # bearings can differ from those at the current hero position.
-            cast_range = self._cast_reach if island and cast_ammo and threat not in _CLOSE_THREATS else 0
+            # Nothing is cast at a place he only remembers, so its bank must be one to swing from.
+            cast_range = (self._cast_reach if island and cast_ammo and threat not in _CLOSE_THREATS
+                          and not target[3].get("lastSeen") else 0)
 
             def cast_from(point):
                 dx, dy = target[3]["x"] - point[0], target[3]["y"] - point[1]
@@ -11549,7 +11552,7 @@ class HeuristicPolicy:
                 goal = unit_position(enemy)
                 key = enemy.get("id"), enemy.get("name")
                 reach = self.config.attack_range
-                if cast_ammo and enemy_threat_class(enemy) not in _CLOSE_THREATS:
+                if cast_ammo and enemy_threat_class(enemy) not in _CLOSE_THREATS and not enemy.get("lastSeen"):
                     reach = max(reach, self._cast_reach)
                 if (not view.intervals(position, goal, include_magma=False) or (
                         not self._combat_approach.island_search_capped(key)
@@ -11671,7 +11674,8 @@ class HeuristicPolicy:
         config = self.config
         for row in peers:
             distance = row[0]
-            can_cast = ((hud.get("castAmmo") or 0) > 0 and config.cast_min < distance <= self._cast_reach
+            can_cast = ((hud.get("castAmmo") or 0) > 0 and not row[3].get("lastSeen")
+                        and config.cast_min < distance <= self._cast_reach
                         and _safe_to_fire(fuses, targets, aim_sector(_bearing(row, facing)),
                                           line_range=self._cast_reach))
             if ((distance <= config.attack_range or can_cast)

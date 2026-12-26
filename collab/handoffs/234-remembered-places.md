@@ -110,3 +110,27 @@ Open:
 - A boss who turns unseen beside another boss with a bar counts as dead until he shows again. The bridge would have to send the bar.
 - After the last boss dies he starts to search until `combat` goes off (0.22 s at most in the lead's data).
 - Only a live run can show how the search does against Hades.
+
+### 234c: the second review
+On the same branch, after 6f2cfca9. Each point was checked against that commit first.
+
+1. **Boss bars: already fixed** in 234b. The bars carry id, name and health. Armour and shields are left out, because `_observe_bosses` does not read them.
+2. **The search row as an enemy: right** for `_evade_ranged` (its aim) and the way out of lava (the source of danger). Both now skip `lastSeen` rows; `_surge` already did. `_leave_ledge` and `_observe_stuck` keep it: without it he neither tries to leave a ledge nor forgets failed routes while he searches (two tests).
+3. **The cast reach for remembered places: right.** `cast_range` and `reach` use the attack range there. The Crusher retry in `_retry_lava_approach` had the same fault and is fixed too.
+4. **Clocks: right.** Under a screen or while loading they stand, a missing row says nothing, and unseen places stay hidden. A fight is on only if `room.combat` is true. If a frame lacks the field, he forgets what he knew.
+5. **Search without a map: the fault is real, the remedies did not help.** With the camera held at the room's edge he found nobody in any of seven made-up rooms (100 s or more each).
+   - Tried: 300 or 600 units beyond the pictures, a cone of 60 or 90 degrees, lapsing after 400 units or never. At best one of the seven was found. With the camera centred on him, a narrower or lapsing cone was worse (open room: 66.7 s, then 115 s or not found), and the distance made no difference.
+   - Now: if he is more than 150 units off the picture's middle, the camera no longer follows him, so the room ends on that side. Places straight beyond it come last. Found in five of the seven with the camera held (8.7 to 42.5 s). With the camera centred, five of seven as before.
+   - The distance is 300 now, so that fewer places lie outside. The cone is unchanged.
+6. **The shared clock: left as it is.** A new id can not reset it: an enemy enters the list only by being in the picture, which restarts everything anyway. A timeout does put all places aside, but the target choice has gone round them by then, and one at a time would hold him up to 18 s for each.
+
+Checks:
+- Suite in two parts: 1,822 passed, 132 skipped; 2,259 passed, 78 skipped. pyflakes clean. `tests/test_ledge_exit.py` is among the skips where it needs the real map.
+- `tests/test_last_seen.py` has 58 tests. Each change undone alone fails at least one.
+- c67a6b81 against this branch: the same 28,800 decisions as in 234b, all identical.
+- Different hidden enemies: 219,800 decisions, none different. The walks with a map give the same times.
+
+Open:
+- The rule for the room's edge assumes that the camera follows him wherever it can. In an L-shaped room it may put a reachable part last, never out of the list.
+- Two made-up rooms with walls across them are still not found without a map.
+- The first decision after a screen counts whatever `elapsed_frames` it brings.
