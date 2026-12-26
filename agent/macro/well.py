@@ -10,8 +10,8 @@ WALK_SECONDS = 2.5
 MAX_APPROACH = 650
 MAX_DETOUR = 500
 CLOSE_SECONDS = 3.5
+STILL = 12  # a button may still be settling; its height is about ten times this
 
-POST_BOSS = {"A_PostBoss01", "B_PostBoss01", "C_PostBoss01"}
 TONICS = (
     "TemporaryBonusDamageTrait",
     "TemporaryImprovedWeaponTrait",
@@ -41,9 +41,6 @@ def well_target(obs, door):
             or hero.get("lava") or hero.get("poisoned")
             or obs.get("screen") != "InGameUI" or obs.get("screens") or obs.get("boonMenu")
             or obs.get("pickupsComplete") is False or collectable_pickups(obs)):
-        return None
-    if name in POST_BOSS and any(row.get("kind") == "fountain" and row.get("ready")
-                                 for row in obs.get("interactables") or ()):
         return None
     # The cheapest approved tonic is 20 Obols at Heat 0. At zero pips a refill
     # can take precedence over the reserve, if the open Well shows an empty pip.
@@ -178,18 +175,22 @@ def buy_at_well(macro, target, *, special=False):
 
             def ready(seen):
                 choice = choose_offer(seen, special=special) if showing(seen) else None
-                return choice == row and seen["wellShop"]["id"] == menu_id
+                return (choice is not None and seen["wellShop"]["id"] == menu_id
+                        and all(choice.get(key) == row.get(key) for key in ("index", "name", "cost"))
+                        and math.dist((choice["x"], choice["y"]), (row["x"], row["y"])) <= STILL)
 
             _, frame, *_ = macro._snapshot()
             with macro._input_stop(buy_end):
                 if not macro.click_ui(row["x"], row["y"], ready=ready):
-                    break
+                    obs = macro.obs()
+                    continue
 
             def sold(seen):
                 menu = seen.get("wellShop") or {}
+                # The game takes the button away at once; its slot may not be read yet.
                 return (menu.get("id") == menu_id
-                        and any(slot.get("index") == row["index"] and slot.get("soldOut")
-                                for slot in menu.get("rows") or ()))
+                        and not any(slot.get("index") == row["index"] and not slot.get("soldOut")
+                                    for slot in menu.get("rows") or ()))
 
             after = _wait_for(macro, frame, min(buy_end, time.monotonic() + 0.65),
                               lambda seen: not showing(seen) or sold(seen))

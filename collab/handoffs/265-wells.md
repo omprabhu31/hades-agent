@@ -73,3 +73,12 @@ The ranges apply the new rule to one Well at a time, using the logged final HP a
 - `python -m pyflakes scripts agent` and `git diff --check` passed.
 - In the next approved normal-speed session, check one ordinary Well and one after a boss. Compare the Well and Store observations with the room clip. Confirm the reward and fountain precede the Well, the chosen row goes sold out, the exact price leaves the purse, any heal or pip appears, the screen closes and the next door is taken. Compare `wells.jsonl` with the clip and the next Charon arrival purse.
 - Revert before the next session if one Well costs a room reward, stops a run, causes an unintended purchase or spends below its reserve outside the zero-pip refill exception. Recheck the walk rule before enabling further trials if three consecutive eligible approaches spend their walk budgets without opening the Store. Live timing, prompt alignment and purchase effects remain unverified.
+
+### Reviews
+Antigravity and Grok, both: merge after fixes. The lead fixed these; the fixes were tested, not reviewed again.
+
+- Closing could send Escape twice in a row, and the second could open the pause menu (Antigravity). The macro now sends one Escape, then only clicks the Store's own button, and the runner waits its usual 0.5 s before an Escape of its own.
+- The click compared the whole row, so a button that moved by a rounding step lost the purchase; now its place may differ by 12, and a refused click is tried again within the time (Grok).
+- A purchase counts once its button is gone, also if the empty slot isn't read yet (Grok).
+- A fountain he pressed in vain no longer rules out the Well; the runner tries the fountain first anyway (Grok).
+- Left as they are: no allowance for the Loyalty Card's discount, an interrupted visit writes no `wells` record, and `TemporaryBonusDamageTrait` stays in the list although Wells don't sell it.

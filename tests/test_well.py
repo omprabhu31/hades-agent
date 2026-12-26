@@ -56,9 +56,6 @@ def test_detour_fountain_rewards_and_styx_reserve():
     world = room_at_well()
     door = world["doors"][0]
     assert well.well_target(world, door) == world["well"]
-    world["interactables"] = [{"kind": "fountain", "ready": True}]
-    assert well.well_target(world, door) is None
-    world["interactables"].clear()
     world["pickups"] = [{"blocking": True, "name": "RoomRewardMaxHealthDrop"}]
     assert well.well_target(world, door) is None
     world["pickups"].clear()
@@ -171,3 +168,40 @@ def test_well_hands_back_to_the_runner_for_its_door(play, batch, monkeypatch, ca
         assert len(escapes) == 2 and escapes[1] - escapes[0] >= 0.65 + 0.5
     else:
         assert len(escapes) <= 1
+
+
+@pytest.mark.parametrize("drift,slot_read,bought", [
+    (0.1, True, ["TemporaryImprovedWeaponTrait"]), (0.1, False, ["TemporaryImprovedWeaponTrait"]), (60, True, [])])
+def test_the_click_goes_to_a_button_that_has_settled(play, batch, monkeypatch, drift, slot_read, bought):
+    """The real `ready` check of a click: a rounded coordinate may still change."""
+    monkeypatch.setattr(well, "time", batch.clock)
+    world = room_at_well()
+    shop = {**world, "screens": ["Store"], "wellShop": {"id": 90, "x": 960, "y": 980, "rows": [ATTACK]}}
+    del shop["well"]
+
+    def interact():
+        play.scene = shop
+        return True
+
+    def click(x, y, *, ready=None):
+        if y == 980:
+            play.scene = world
+            return True
+        rows = [{**ATTACK, "y": y + drift}]
+        if ready is not None and not ready({**shop, "wellShop": {**shop["wellShop"], "rows": rows}}):
+            return False
+        play.scene = {**shop, "hero": {**shop["hero"], "money": 230}, "wellShop": {
+            **shop["wellShop"], "rows": [{"index": 3, "soldOut": True}] if slot_read else []}}
+        return True
+
+    def close():
+        play.scene = world
+
+    def leave():
+        play.scene = HOUSE
+        return world["doors"][0]
+
+    monkeypatch.setattr(driver.Macro, "click_ui", lambda _self, x, y, ready=None: click(x, y, ready=ready))
+    play.run(world, interact=interact, close_screen=close, take_door=leave)
+    record, = play.events("wells")
+    assert record["opened"] and record["bought"] == bought and not record["store_remaining"]
