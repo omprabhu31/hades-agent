@@ -110,10 +110,11 @@ def test_he_waits_for_the_dash_and_gives_the_way_up_for_a_while_if_it_leads_nowh
 
 
 def test_in_a_mirrored_room_the_way_is_mirrored():
-    move, dash = PitCrossing().step(ROOM, None, (500.0, 170.0), (500.0, -350.0))
-    mirrored, again = PitCrossing().step(ROOM, 1400.0, (900.0, 170.0), (900.0, -350.0))
+    narrow = room_of(pit=60.0)  # there a dash to the side gets over as well
+    move, dash = PitCrossing().step(narrow, None, (500.0, 90.0), (500.0, -350.0))
+    mirrored, again = PitCrossing().step(narrow, 1400.0, (900.0, 90.0), (900.0, -350.0))
     (ax, ay), (bx, by) = combat_direction(move - 1), combat_direction(mirrored - 1)
-    assert dash and again and ax and (bx, by) == pytest.approx((-ax, ay))
+    assert dash and again and abs(ax) > 0.5 and (bx, by) == pytest.approx((-ax, ay))
 
 
 def test_no_sidestep_on_the_way():
