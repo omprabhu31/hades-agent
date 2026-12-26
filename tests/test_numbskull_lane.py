@@ -159,3 +159,15 @@ def test_he_does_not_swing_on_the_line_of_one_first_seen_in_its_pose():
     lane.late = True
     policy._lout_lanes([(120.0, 120.0, 0.0, skull(0.0, x=120))], (0.0, 0.0))
     assert policy._skull_soon
+
+
+@pytest.mark.parametrize("name", ["Swarmer", "SwarmerElite"])
+def test_a_turn_in_the_pose_is_a_new_wind_up(name):
+    """21 of 805 recorded lunges were wound up anew under the same pose (handoff 241)."""
+    policy, axes = HeuristicPolicy(), []
+    for tick in range(15):
+        age = tick / 10
+        act(policy, skull(age if age < 1.0 else None, angle=180 if age < 0.5 else 120, name=name), at=(0, 400))
+        lane = policy._lout_lunges.get((1, name))
+        axes.append(lane and lane.angle)
+    assert axes[:13] == [180] * 5 + [120] * 8 and axes[-1] is None
