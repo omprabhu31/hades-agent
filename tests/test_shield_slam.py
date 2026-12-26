@@ -133,23 +133,19 @@ def test_a_broken_off_slam_leaves_no_line():
 
 def test_two_waves_and_a_landing_behind_both():
     """A dash ended with his front still in the ordinary Shade's wave (Codex)."""
-    policy, at = HeuristicPolicy(), (0.0, 0.0)
-    for tick in range(8):
+    policy = HeuristicPolicy(infer_stalls=False)  # else each way he tried counts as blocked
+    for tick in range(8):  # he is held where he stands, so that a walk is too late in the end
         pose = tick / 10 if tick < 4 else None
-        move, button, _ = act(policy, shade(pose, x=473, y=45), shade(pose, ident=2, name="ShadeShieldUnitElite"), at=at)
+        move, button, _ = act(policy, shade(pose, x=473, y=45), shade(pose, ident=2, name="ShadeShieldUnitElite"))
         if button == DASH:
-            x, y = combat_direction(move - 1)
-            since = tick / 10 + 0.29 - 0.37
-            for part in (0.75, 1.0, 1.3):
-                reach = policy.config.dash_distance * part
-                along = 473 - (at[0] + x * reach)
-                side = abs(at[1] + y * reach - 45)
-                size = _hero_half_width((1, 0))
-                assert not (abs(along - front(since)) < 60 + size and side < 80 + _hero_half_width((0, 1)))
-            return
-        if move:
-            x, y = combat_direction(move - 1)
-            at = at[0] + 54 * x, at[1] + 54 * y
+            break
+    assert button == DASH
+    x, y = combat_direction(move - 1)
+    since = tick / 10 + 0.29 - 0.37
+    for part in (0.75, 1.0, 1.3):
+        reach = policy.config.dash_distance * part
+        along, side = 473 - x * reach, abs(y * reach - 45)
+        assert not (abs(along - front(since)) < 60 + _hero_half_width((1, 0)) and side < 80 + _hero_half_width((0, 1)))
 
 
 def test_a_slam_that_he_did_not_see_leaves_no_wave():
