@@ -10529,10 +10529,14 @@ class HeuristicPolicy:
         wish = movement or self._previous_move
         landed = self._game_now + _SPEAR_DASHED
         wheels = [unit_position(enemy) for enemy in obs.get("enemies") or () if self._visible_flame_wheel(enemy)]
+        chariots = [unit_position(enemy) for enemy in obs.get("enemies") or ()
+                    if isinstance(enemy, dict) and enemy.get("name") in _CHARIOTS and not enemy.get("lastSeen")
+                    and not self._cue_view.lost_sight(enemy.get("id"))]
 
         def rank(move):
             end = LavaView.end(position, move, self.config.dash_distance)
-            return (any(_flame_wheel_contains(x - end[0], y - end[1]) for x, y in wheels),
+            return (any(_flame_wheel_contains(x - end[0], y - end[1]) for x, y in wheels)
+                    or any(place is not None and math.dist(place, end) < _CHARIOT_CONTACT for place in chariots),
                     self._crosses_arrow(move), self._elysium_splitter.step_cost(end, end, landed, 0.1, orbs) > 0,
                     any(self._under_spear(spear, end) for spear in self._spears.values() if spear.hits > landed),
                     min((move - wish) % AIM_SECTORS, (wish - move) % AIM_SECTORS) if wish else 0)

@@ -159,6 +159,16 @@ def test_a_burst_too_late_to_dash_does_not_hide_the_next(monkeypatch):
     assert policy.act(scene(*pops))[1] == DASH
 
 
+def test_the_burst_dash_does_not_land_on_a_chariot(monkeypatch):
+    chariot = dict(id=5, name="Chariot", x=400, y=0, angle=0)
+    ends = {}
+    for enemies in ((), (chariot,)):
+        _, (move, button, _) = burst(monkeypatch, RIGHT, IDLE, enemies=list(enemies))
+        assert button == DASH
+        ends[bool(enemies)] = combat_direction(move - 1)[0]
+    assert ends[False] > 0.9 > ends[True]
+
+
 def test_the_burst_dash_keeps_out_of_a_flame_wheels_blast(monkeypatch):
     wheel = dict(id=5, name="ChariotSuicide", x=380, y=0, angle=180,
                  windup={"name": "SuicideChariotAttackCharge", "ago": 0.2})
@@ -183,7 +193,7 @@ def test_the_burst_dash_does_not_land_on_an_armed_plate(monkeypatch):
 
 
 def test_a_worse_danger_keeps_its_walk_unless_the_orb_hit_him(monkeypatch):
-    for gap, dashes in ((100, False), (30, True)):
+    for gaps, dashes in (((100,), False), ((30,), True), ((80, 30), True)):
         policy = HeuristicPolicy()
 
         def choose(*_):
@@ -191,5 +201,5 @@ def test_a_worse_danger_keeps_its_walk_unless_the_orb_hit_him(monkeypatch):
             return RIGHT, IDLE, LEFT
 
         monkeypatch.setattr(policy, "_choose", choose)
-        action = policy.act(scene(dict(kind="pop", x=-gap, y=0, age=0.04)))
+        action = policy.act(scene(*(dict(kind="pop", x=-gap, y=0, age=0.04) for gap in gaps)))
         assert (action[1] == DASH) == dashes

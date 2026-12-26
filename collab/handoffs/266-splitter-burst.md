@@ -1,5 +1,5 @@
 # 266: Dash out of a Splitter's burst
-Status: IN PROGRESS
+Status: DONE (Codex: merge after fixes; Grok: do not merge; answered below; live check open)
 Owner: Claude (lead)
 
 ## Goal
@@ -34,3 +34,16 @@ Replay of the recorded decisions in Elysium, with and without the dash:
 | live116 | 8,764 | 2 | 3 | 80 | 80 |
 
 "Covered" means that the first dash is chosen 0.05 to 0.29 s before the shards reach him. The replay is open loop: it can't show where he lands or what the dash is missing for afterwards.
+
+## Reviews
+Codex: merge after fixes. Grok: do not merge (as it stood). The lead fixed these; tested, not reviewed again.
+
+- The dash's window had the same name as the bombs' (247), so the bombs' 0.06 to 0.28 s was in force (both). It is `_SHARDS_DASH` now, and both ends are tested.
+- The dash could land in a Flame Wheel's blast (Codex) or against a Chariot (Grok). Headings that end there come last. They stay possible: the shards are certain, the ram is not.
+- A burst whose shards can no longer be dashed hid a second one (Codex), and the nearer of two bursts decided alone whether an orb had hit him (Grok).
+- The input log kept the reason of the walk that the dash replaced (Codex).
+
+Not changed:
+- Brimstone beams (Grok): the dash only runs in Elysium, where no Brimstone stands (`EnemySets.lua`).
+- A dash at 64 to 110 units, where the orb has not hit him and a step might do (Grok). The two recorded bursts at 93 units, answered with steps, cost 36 and 20 HP. None was cheap, so the dash stays.
+- Headings that are only ranked, not refused (Grok): with nothing safe he still takes the least bad dash. All ten shards cost more.
