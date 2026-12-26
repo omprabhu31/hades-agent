@@ -530,8 +530,10 @@ class HadesCombatEnv(gym.Env):
         self.approach_pulse = False
         self.short_bank_pulse = False
         self.bank_guard_limit = None  # the policy's own, possibly narrower, pulse check
+        self._returned = self._waited = None  # when the last step ended, and how long it waited for its frames
         self.navigation_paused = False  # set by the caller while a reflex steers
         self.guarded_spawn_wait = False
+        self.known_enemies = None  # set by the caller: the rows its policy decided on
         self.spawn_wait_ranged_clear = None
 
     def reset_navigation(self) -> None:
@@ -796,6 +798,7 @@ class HadesCombatEnv(gym.Env):
         if self.input_watchdog is not None:
             self.input_watchdog.reset()
         self._steps = 0
+        self._returned = self._waited = None
         self._pending_swings.clear()
         deadline = time.monotonic() + self.config.reset_timeout
 
@@ -856,6 +859,9 @@ class HadesCombatEnv(gym.Env):
         if not self.action_space.contains(checked):
             raise ValueError(f"Invalid combat action: {action!r}")
 
+        began = time.monotonic()  # the caller's thinking ends here (handoff 238)
+        thought = None if self._returned is None else began - self._returned
+        waited, self._waited = self._waited, None  # a step that sends nothing leaves no old wait behind
         self._last_seen = before
         watchdog_recovery = self.input_watchdog is not None and self.input_watchdog.recovering
 
@@ -878,6 +884,7 @@ class HadesCombatEnv(gym.Env):
             self._bank_release = self._bank_rest = None
             # The room may have ended while the caller was deciding.
             after = self._await_snapshot(ready, time.monotonic() + self.config.step_timeout, encounter_end=True)
+        settled = time.monotonic()
         outcome = None if after is None else _outcome(before, after)
         applied_action = None
         input_error = None
@@ -888,7 +895,8 @@ class HadesCombatEnv(gym.Env):
             applied = action if self._navigator is None else self._navigator.adjust(
                 action, visible, frame=after.frame, paused=self.navigation_paused,
                 approach_pulse=self.approach_pulse, bank_guard=bank_guard,
-                guarded_spawn_wait=self.guarded_spawn_wait, spawn_wait_ranged_clear=self.spawn_wait_ranged_clear)
+                guarded_spawn_wait=self.guarded_spawn_wait, spawn_wait_ranged_clear=self.spawn_wait_ranged_clear,
+                known_enemies=self.known_enemies)
             if applied[1] == CALL and (visible_hud(visible).get("callPips") or 0) < 1:
                 applied = np.array([applied[0], IDLE, applied[2]])
             decoded = (Action(movement=MOVEMENTS[int(applied[0])]) if bank_guard is not None
@@ -905,7 +913,8 @@ class HadesCombatEnv(gym.Env):
                         pulse = partial(self._apply_held_walk, seconds, after)
             if self.input_watchdog is not None:
                 self.input_watchdog.send(decoded, after.message, pulse=pulse,
-                                         reason=getattr(self, "escape_reason", None))
+                                         reason=getattr(self, "escape_reason", None),
+                                         spent=lambda: (thought, settled - began, time.monotonic() - settled, waited))
                 self.escape_reason = None
             elif pulse is not None:
                 pulse(decoded)
@@ -920,6 +929,7 @@ class HadesCombatEnv(gym.Env):
             applied_action = [int(value) for value in applied]
             self._encoder.record_action(applied)
 
+            sent = time.monotonic()
             if pulse is not None and bank_guard is not None:
                 after = self._await_bank_pose(before)
             else:
@@ -940,6 +950,7 @@ class HadesCombatEnv(gym.Env):
                 if pulse is not None and after is not None:
                     # Delivery was watched up to here, so only a later gap is a pause.
                     self._bank_release = self._bank_release[0], after.message
+            self._waited = time.monotonic() - sent
             outcome = None if after is None else _outcome(before, after)
             if after is not None and outcome is None and self.input_watchdog is not None:
                 input_error = self.input_watchdog.check(after.message)
@@ -979,7 +990,9 @@ class HadesCombatEnv(gym.Env):
             info["input_error"] = input_error
         if self._navigator is not None and applied_action is not None:
             info["rerouted"] = self._navigator.rerouted
-        return self._encoder.encode(self._visible(after), after.frame), float(reward), terminated, truncated, info
+        encoded = self._encoder.encode(self._visible(after), after.frame)
+        self._returned = time.monotonic()
+        return encoded, float(reward), terminated, truncated, info
 
     def _shot_rows(self, snapshot: _Snapshot) -> list[dict]:
         """The gated enemy shots at `snapshot`, after every observation since
