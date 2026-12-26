@@ -133,7 +133,7 @@ def test_stadium_focus_switches_after_asterius_dies():
 
 def test_stadium_takes_safe_adjacent_swing_then_resumes_asterius_approach():
     hero = 0, 0
-    theseus = THESEUS | {"x": 0, "y": 180}
+    theseus = THESEUS | {"x": 0, "y": 180, "angle": 270}  # his back to the hero
     bull = ASTERIUS | {"x": 0, "y": -360}
     policy = HeuristicPolicy()
     assert step(policy, hero, theseus, bull) == (0, ATTACK, 6)
