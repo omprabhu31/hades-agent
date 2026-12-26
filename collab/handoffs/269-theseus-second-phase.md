@@ -29,3 +29,5 @@ Antigravity (`ab787476`): merge after fixes. Fixed by the lead, tested:
 - `HarpyCollisionWeapon` is matched in full; the pattern also took `HarpyCollisionWeaponObstacle`.
 
 Not changed: other enemies' side-thread weapons that could end a wind-up in the same way (its list: elite affixes such as `EliteLavaSplash`, `EliteSmoke`, `EliteBeams`; `BaseCollisionWeapon` of small enemies, Thugs and casters). To be looked for in the logs first.
+
+Grok (`ab787476`): merge after fixes. The same two faults (a late break-off, the open pattern), fixed above; all eight gods' weapons are in the test now. It lists the other weapons that end a drawn wind-up without being the move: elite affixes, `HadesWrathPassive`, `HadesReverseDarkness`, `BaseCollisionWeapon`, `HitBlink`, `HarpyBuildRageBlast` (picture and warning only). A follow-up.
