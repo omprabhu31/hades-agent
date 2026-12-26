@@ -539,7 +539,7 @@ def test_call_boons_rank_from_the_casts_up_to_a_first_attack_boon(god):
 
 
 def test_calls_are_ordered_by_their_worth_against_a_boss():
-    order = ["Aphrodite", "Athena", "Ares", "Artemis", "Zeus", "Poseidon", "Demeter", "Dionysus"]
+    order = ["Athena", "Aphrodite", "Ares", "Artemis", "Zeus", "Poseidon", "Demeter", "Dionysus"]
     bands = [boon_decision({"options": [_card(god + "ShoutTrait")]}, [])[1] for god in order]
     assert bands == sorted(bands, reverse=True) and len(set(bands)) == len(order) == len(_GODS)
 
@@ -547,13 +547,14 @@ def test_calls_are_ordered_by_their_worth_against_a_boss():
 def test_a_second_call_follows_the_rule_for_exchanges():
     owned = _card("DionysusShoutTrait")
     swap = _card("AphroditeShoutTrait", replaces=owned)
-    assert boon_decision({"options": [swap]}, [owned])[1] == 63 - 56 - 12
+    assert boon_decision({"options": [swap]}, [owned])[1] == 62 - 56 - 12
     assert boon_decision({"options": [_card("AphroditeShoutTrait")]}, [owned])[1] == 25  # the old one is not shown
 
 
 @pytest.mark.parametrize("name", ["DefensiveSuperGenerationTrait", "SuperGenerationTrait",
                                   "PreloadSuperGenerationTrait", "CriticalSuperGenerationTrait",
-                                  "OnWrathDamageBuffTrait", "RegeneratingSuperTrait", "HermesShoutDodge"])
+                                  "OnWrathDamageBuffTrait", "RegeneratingSuperTrait", "HermesShoutDodge",
+                                  "RegeneratingCappedSuperTrait"])
 def test_passives_for_the_call_count_only_with_one(name):
     passive, other, call = _card(name, "Epic"), _card("CritBonusTrait"), _card("ZeusShoutTrait")
     assert choose_boon_option({"options": [passive, other]}, [], use_special=True) is other
@@ -561,6 +562,12 @@ def test_passives_for_the_call_count_only_with_one(name):
     assert choose_boon_option({"subject": "StackUpgrade", "options": [passive, other]}, []) is other
     assert choose_boon_option({"options": [passive, other]}, [call]) is passive
     assert choose_boon_option({"options": [passive, _card("ZeusRangedTrait")]}, [call])["name"] == "ZeusRangedTrait"
+
+
+def test_the_longer_surge_counts_only_with_poseidons_call():
+    longer = _card("PoseidonShoutDurationTrait")
+    assert boon_decision({"options": [longer]}, [_card("ZeusShoutTrait")])[1] == 20
+    assert boon_decision({"options": [longer]}, [_card("PoseidonShoutTrait")])[1] == 52
 
 
 def test_poms_follow_the_same_setting():

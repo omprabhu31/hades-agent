@@ -43,15 +43,34 @@ _CALLS = {
 _SURGE_SPEED = {"PoseidonShoutTrait": 1200, "AresShoutTrait": 1.5 * 600}  # he can not attack during these
 _SHIELD_CALLS = {*_SURGE_SPEED, "AthenaShoutTrait"}
 _SEEKING_CALLS = {"AphroditeShoutTrait", "ArtemisShoutTrait", "DemeterShoutTrait"}  # walls do not stop these
+_PIP_CALLS = {"ZeusShoutTrait", "DionysusShoutTrait", "ArtemisShoutTrait", "DemeterShoutTrait"}  # worth it one by one
 _CALL_CAPPED = "RegeneratingCappedSuperTrait"  # Smouldering Air: the gauge refills, but never past one pip
 _CALL_NEAR = 600  # "near" for a crowd
 _CALL_SHIELD_MARGIN = 0.4  # he dodges again this long before the shield ends
 _CALL_LAST_FOE_HP = 0.15
 _CALL_LOW_HP = 0.25
 _ARES_CONTACT = 95  # his blades reach 150 round him
-# Without a drain by then the press did not take. A full gauge first plays
-# 1.15 s of presentation, with the HUD hidden.
-_CALL_RETRY, _GREATER_CALL_RETRY = 0.6, 2.0
+# Without a drain by then the press did not take. A full gauge first plays 1.15 s
+# of presentation with the HUD hidden, but at a tenth of the speed: 0.13 s of game time.
+_CALL_RETRY = 0.6
+_CALL_AFTER_DASH = 0.21  # a press would stop him in the middle of it
+_CALL_WALK = 0.3  # about how long a drawn wind-up leaves him to walk clear
+# Whether this boss fight will fill the gauge: forecast from the share of the
+# bosses' bars gone so far. Both numbers are guesses, no fight was measured.
+_CALL_FORECAST_FROM = 0.15  # too little to go by before
+_CALL_FORECAST_TRUST = 0.8  # the end of a fight charges it less than the start
+_CALL_BOSS_NEARLY_DEAD = 0.10
+_TWO_BARS = {"Hades"}  # his bar fills again once
+
+
+@dataclass
+class _BossBar:
+    start: float  # shares: the drawn one, and one for each bar still to come
+    left: float
+    bars: int
+    lowest: float  # of the bar now drawn
+    later: int  # bars still to come
+    place: tuple | None = None
 
 
 @dataclass
@@ -2294,7 +2313,9 @@ class HeuristicPolicy:
     def _reset(self, approach: CombatApproach) -> None:
         self._combat_approach = approach
         self._call = self._call_room = None
-        self._call_protected = self._call_frozen = self._call_danger = False
+        self._call_protected = self._call_frozen = self._call_danger = self._call_now = False
+        self._call_zones = []  # what is on him, for whether a walk gets clear
+        self._boss_bars, self._call_gained, self._call_gauge = {}, 0.0, None
         self.bank_pulse_guard = self._full_bank_guard
         self._takeoff_narrowed = False
         self._spawner_pursuit = None
@@ -3566,6 +3587,7 @@ class HeuristicPolicy:
             movement, button = self._guard_touchdowns(raw_obs, position, movement, button)
         # Unstick and the navigator must not turn a step off the spears back.
         self.reflex_movement |= off_spears
+        self._call_danger |= off_spears
         walk = button
         movement, button, aim = self._cast_on_approach(movement, button, aim)
         opening_cast = walk == IDLE and button == CAST
@@ -3610,7 +3632,7 @@ class HeuristicPolicy:
         # Insert a release between the other presses.
         # A special left held by the petrify escape must also come up first.
         continuing_sword = False
-        before = self._swing_at, self._weave_at, self._special_wait
+        before = self._swing_at, self._weave_at, self._special_wait, self._attack_cooldown
         if self.config.sword_combo:
             button, continuing_sword = self._sword_combo_button(movement, button, aim)
         if (button == self._previous_button and not continuing_sword
@@ -3651,27 +3673,35 @@ class HeuristicPolicy:
             self._special_hold = 0
         self._special_wait = max(0, self._special_wait - 1)
         # Last, so that every dodge, dash, held special and running combo goes
-        # first. Only a swing or a special that would start now gives way: the
+        # first (a rescue behind a shield waits only for the dash and the held
+        # special, see `_call_escape`). Only a swing or a special that would start now gives way: the
         # two in turn leave no decision free beside a boss. Flurry Slash is
         # held without an end, so it gives way at any moment.
         begun = self._sword_chain
         starts = button == ATTACK and (begun[0][3] or begun[1:] == (1, self._game_now) if begun is not None
                                        else self._previous_button != ATTACK) or button == SPECIAL
-        if (self.config.use_call and (starts or button == IDLE and self._sword_chain is None
-                                      and not self._attack_cooldown)
-                and not self._leaving_lava and not self._emergency_move and not self._weave_lock_left
-                and self._previous_button not in (CALL, SPECIAL, CAST)):
-            call_aim = self._call_aim(raw_obs, hud, position, movement, dodging)
-            if call_aim is not None:
-                button, aim = CALL, call_aim
+        if (self.config.use_call and button != DASH and not self._leaving_lava and not self._on_lava
+                and not self._weave_lock_left
+                and (self._dash_at is None or self._game_now - self._dash_at >= _CALL_AFTER_DASH)):
+            free = ((starts or button == IDLE and self._sword_chain is None and not self._attack_cooldown)
+                    and not dodging and not self._emergency_move and self._previous_button not in (SPECIAL, CAST))
+            held = button == SPECIAL and self._previous_button == SPECIAL
+            press = self._call_press(raw_obs, hud, position, movement, free,
+                                     (False, False) if held else self._call_escape(position, movement))
+            if press is not None:
+                (movement, aim), button = press, CALL
                 self._sword_chain, self._weaving, self._special_hold = None, False, 0
-                self._swing_at, self._weave_at, self._special_wait = before
+                self._swing_at, self._weave_at, self._special_wait, self._attack_cooldown = before
                 if self.approach_pulse:
                     # Only a step without a button is sent as a timed pulse:
                     # held for a whole decision it could leave the bank.
-                    movement = self._previous_move = 0
+                    movement = 0
                     self.approach_pulse = False
                     self._combat_approach.note_applied_movement(0)
+                self._previous_move = int(movement)
+                # The step was checked for this press: no wrapper may turn it,
+                # and the navigator may not dash instead.
+                self.reflex_movement = True
         self._previous_button = button
         if button == CAST:
             self._cast_at = self._game_now
@@ -3697,9 +3727,12 @@ class HeuristicPolicy:
     def _observe_call(self, obs, hud):
         """Follow the Call he pressed by the drawn gauge, which drains evenly while it runs."""
         was_protected = self._call_protected
-        self._call_protected = self._call_frozen = self._call_danger = False
+        self._call_protected = self._call_frozen = self._call_danger = self._call_now = False
+        self._call_zones = []
         if self._call_room != self._frame_room or (obs.get("room") or {}).get("combat") is False:
             self._call, self._call_room = None, self._frame_room
+            self._boss_bars, self._call_gained, self._call_gauge = {}, 0.0, None
+        self._observe_bosses(obs, hud)
         if self._call is not None:
             self._follow_call(self._call, obs, hud)
         if was_protected and not self._call_protected:
@@ -3718,7 +3751,7 @@ class HeuristicPolicy:
             # The full Call hides the HUD and holds him, unhurt, until it starts.
             self._call_protected = self._call_frozen = (
                 press.cost > 1 and press.low == math.inf and obs.get("hud") is False
-                and now - press.at < _GREATER_CALL_RETRY)
+                and now - press.at < _CALL_RETRY)
             return
         gauge = pips + (hud.get("callPipPartial") or 0)
         spent = press.gauge - gauge
@@ -3727,7 +3760,7 @@ class HeuristicPolicy:
                 press.began = now
             press.low, press.changed_at = gauge, now
         if press.low == math.inf:
-            if now - press.at >= (_GREATER_CALL_RETRY if press.cost > 1 else _CALL_RETRY):
+            if now - press.at >= _CALL_RETRY:
                 self._call = None  # it did not take
             return
         # It fills again only once the Call is over; standing still tells the
@@ -3738,45 +3771,116 @@ class HeuristicPolicy:
         left = min(press.began + press.duration - now, press.duration * (1 - spent / press.cost))
         self._call_protected = press.trait in _SHIELD_CALLS and left > _CALL_SHIELD_MARGIN
 
-    def _call_aim(self, obs, hud, position, movement, dodging):
-        """The aim of a Call worth pressing now, or None (handoff 230)."""
+    def _observe_bosses(self, obs, hud):
+        """The bosses' bars and the pips gained in this fight, both as drawn."""
+        if hud.get("callPips") is not None:
+            gauge = hud["callPips"] + (hud.get("callPipPartial") or 0)
+            if self._call_gauge is not None:
+                self._call_gained += max(0.0, gauge - self._call_gauge)
+            self._call_gauge = gauge
+        rows = {row["id"]: row for row in obs.get("enemies") or ()
+                if row.get("boss") and row.get("id") is not None and row.get("hpFrac") is not None}
+        for ident, row in rows.items():
+            shown, bar = row["hpFrac"], self._boss_bars.get(ident)
+            if bar is None:
+                bars = 2 if row.get("name") in _TWO_BARS else 1
+                bar = self._boss_bars[ident] = _BossBar(shown + bars - 1, shown + bars - 1, bars, shown, bars - 1)
+            elif bar.later and shown > bar.lowest + 0.5:
+                bar.later, bar.lowest = bar.later - 1, shown  # the next bar, however fast it fills
+            bar.lowest = min(bar.lowest, shown)
+            bar.left = shown + bar.later
+            bar.place = unit_position(row)
+        for ident, bar in self._boss_bars.items():
+            # Gone from the middle of the picture beside another boss: dead.
+            # A lone one is only unseen, or the fight would be over.
+            if rows and ident not in rows and bar.place is not None and self._fell(bar.place):
+                bar.left = 0.0
+
+    def _boss_share_left(self) -> float:
+        return sum(bar.left for bar in self._boss_bars.values()) / sum(bar.bars for bar in self._boss_bars.values())
+
+    def _call_falls_short(self, full_pips) -> bool:
+        """Whether the gauge will not be full before the bosses are dead."""
+        if not self._boss_bars or self._call_gauge is None:
+            return False
+        left = self._boss_share_left()
+        lost = sum(bar.start for bar in self._boss_bars.values()) / sum(
+            bar.bars for bar in self._boss_bars.values()) - left
+        return (lost >= _CALL_FORECAST_FROM - 1e-9 and self._call_gauge
+                + _CALL_FORECAST_TRUST * self._call_gained / lost * left < full_pips - 1e-9)
+
+    def _call_escape(self, position, movement) -> tuple[bool, bool]:
+        """Whether a blow is coming that he may not escape, and that he surely can not.
+
+        He decided against a dash, or has none. The walk must leave what is on
+        him in one decision if it lands now, else in about the time of a wind-up."""
+        if not self._call_danger or position is None:
+            return False, False
+        seconds = self._decision_seconds if self._call_now else _CALL_WALK
+        end = LavaView.end(position, movement, _HERO_SPEED * seconds) if movement else position
+        late = not movement or any(zone.clearance(end, end) < 1 for zone in self._call_zones)
+        no_dash = not self._protective_dash_ready
+        return late or no_dash, late and no_dash
+
+    def _call_press(self, obs, hud, position, movement, free, blow) -> tuple[int, int] | None:
+        """(movement, aim) of a Call worth pressing now, or None (handoff 230).
+
+        `free`: no dodge, combo or charge is going on. `blow`: see `_call_escape`."""
         room, pips = obs.get("room") or {}, hud.get("callPips") or 0
         if (self._call is not None or pips < 1 or position is None or room.get("combat") is not True
                 or obs.get("screens") or obs.get("loading") or obs.get("screen") not in (None, "InGameUI")):
             return None
         names = {row.get("name") for row in hud.get("traits") or ()}
         trait = next((name for name in _CALLS if name in names), None)
-        if trait is None or dodging and movement:
+        if trait is None:
             return None
         full_pips, durations, reaches = _CALLS[trait]
-        full = pips >= full_pips
+        full, capped = pips >= full_pips, _CALL_CAPPED in names
         name, hp, most = room.get("name") or "", hud.get("hp"), hud.get("maxHp")
-        boss_room = "_Boss" in name or "_MiniBoss" in name
+        low = hp is not None and bool(most) and hp < most * _CALL_LOW_HP
+        # The bosses' bars stay on the screen, also of one out of view.
+        bosses = bool(self._boss_bars) or "_Boss" in name
+        boss_room = bosses or "_MiniBoss" in name
         reach = reaches[full] if boss_room else min(_CALL_NEAR, reaches[full])
+
+        def health(enemy):
+            return 1.0 if enemy.get("hpFrac") is None else enemy["hpFrac"]
+
         foes = [row for row in nearest_units(obs["hero"], obs.get("enemies") or ())
-                if self._hittable_enemy(row[3]) and cue_in_view(self._cue_view.box, unit_position(row[3]))]
+                if not row[3].get("invulnerable") and hazard_class(row[3]) is None and health(row[3]) > 0
+                and cue_in_view(self._cue_view.box, unit_position(row[3]))]
         # Demeter's winter is an ellipse half as high as it is wide.
         near = [row for row in foes
                 if (math.hypot(row[1], 2 * row[2]) if trait == "DemeterShoutTrait" else row[0]) <= reach
-                and (trait in _SEEKING_CALLS or row[3].get("los") is not False)]
-        if not (trait in _SHIELD_CALLS and self._call_danger and hp is not None and most and hp < most * _CALL_LOW_HP):
-            if dodging or not near:
+                and (trait in _SEEKING_CALLS or row[3].get("los") is not False)
+                and (row[3].get("boss") or not bosses)]
+
+        may_not_escape, can_not_escape = blow
+        saves = trait in _SHIELD_CALLS and (may_not_escape and low or can_not_escape and bosses and (
+            capped or self._call_falls_short(full_pips)))
+        if not saves:
+            if not free or not near:
                 return None
             if boss_room:
-                if not full and _CALL_CAPPED not in names:
+                # Smouldering Air refills the one pip in 5 s, so there is
+                # nothing to save it for.
+                if not (full or capped or bosses and (
+                        low or self._boss_bars and self._boss_share_left() <= _CALL_BOSS_NEARLY_DEAD
+                        or trait in _PIP_CALLS and self._call_falls_short(full_pips))):
                     return None
             elif len(near) < 2 and not (near[0][3].get("elite") and (
-                    len(foes) > 1 or (near[0][3].get("hpFrac") or 0) > _CALL_LAST_FOE_HP
-                    or near[0][3].get("armorFrac") or near[0][3].get("shields"))):
+                    len(foes) > 1 or health(near[0][3]) > _CALL_LAST_FOE_HP)):
                 return None
-        target = next((row for row in near if row[3].get("boss")), near[0] if near else None)
         facing = math.radians(obs["hero"].get("angle") or 0)
-        aim = aim_sector(facing if target is None else _bearing(target, facing))
-        if trait in _SURGE_SPEED and not self._surge_step_clear(obs, position, movement or aim + 1, trait):
-            return None
+        aim = aim_sector(_bearing(near[0], facing) if near else facing)
+        if trait in _SURGE_SPEED:
+            # Ares' surge has no speed of its own, so he can start it standing.
+            movement = self._surge_heading(obs, position, movement or (0 if trait == "AresShoutTrait" else aim + 1), trait)
+            if not movement and trait == "PoseidonShoutTrait":
+                return None
         self._call = _CallPress(trait, self._game_now, pips + (hud.get("callPipPartial") or 0),
                                 full_pips if full else 1, durations[full])
-        return aim
+        return movement, aim
 
     def _surge(self, obs, position, facing, goals):
         """Steer Poseidon's or Ares' surge into a foe. It hurts what it touches; he can not attack."""
@@ -3789,11 +3893,12 @@ class HeuristicPolicy:
         # him on whatever he does, so it always needs a clear heading.
         if trait == "AresShoutTrait" and (target is None or target[0] <= _ARES_CONTACT):
             return 0, IDLE, aim
-        for turn in (0, 1, -1, 2, -2, 3, -3, 4):
-            move = (aim + turn) % AIM_SECTORS + 1
-            if self._surge_step_clear(obs, position, move, trait):
-                return move, IDLE, aim
-        return 0, IDLE, aim
+        return self._surge_heading(obs, position, aim + 1, trait), IDLE, aim
+
+    def _surge_heading(self, obs, position, wish, trait) -> int:
+        """The clear heading nearest to `wish`, or 0."""
+        return next((move for turn in ((0, 1, -1, 2, -2, 3, -3, 4) if wish else ())
+                     if self._surge_step_clear(obs, position, move := (wish - 1 + turn) % AIM_SECTORS + 1, trait)), 0)
 
     def _surge_step_clear(self, obs, position, move, trait):
         # The RAM speeds are higher than the normal navigation lookahead.
@@ -4112,6 +4217,8 @@ class HeuristicPolicy:
             if self._weaving and self._game_now - self._weave_at + 1e-9 < _WEAVE_FIRED:
                 self._weave_at = -math.inf
             self._weaving = False
+        if self._previous_button == CALL and button != CALL and self._call is not None and self._call.low == math.inf:
+            self._call = None  # it was never sent
         if button == DASH or self._previous_button == CAST and button != CAST:
             self._opening_cast_until = -math.inf  # a dash took over, or the stone was never thrown
         if button == DASH and self._previous_button != DASH:
@@ -9969,9 +10076,10 @@ class HeuristicPolicy:
             return self._choose_combat(obs, hero, hud, position, facing, goals, hazards, fuses, lava,
                                        combined=False, adjacent=adjacent, threats=targets)
 
-        if self.config.use_call and position is not None and (hud.get("callPips") or 0) >= 1:
-            self._call_danger = bool(release_dash or shot_dash or self._in_shot_lane
-                                     or any(zone.clearance(position, position) < 1 for zone in ranged))
+        if self.config.use_call and position is not None:
+            self._call_zones = [zone for zone in (*ranged, *self._shot_zones) if zone.clearance(position, position) < 1]
+            self._call_now = bool(release_dash or shot_dash)
+            self._call_danger = bool(self._call_now or self._call_zones or chariots)
         elysium = self._elysium_close_escape(
             obs, position, facing, hazards, fuses, targets, chariots, ranged, check_reflex)
         if elysium is not None:
@@ -10000,8 +10108,10 @@ class HeuristicPolicy:
         previous_dodge = self._dodge_cue, self._whirl_cue, self._sidestep
         windup = self._windup_reflex(targets, hazards, facing, position)
         if windup is not None:
-            self._call_danger = True
             dodge, source = windup
+            self._call_danger = True
+            if self.config.use_call and position is not None:
+                self._call_zones.append(self._windup_escape_zone(source, facing))
             if (self._stall_origin is not None or ranged or self._in_shot_lane
                     or self._enters_shot(position, *dodge[:2])):
                 self._stall_windup = self._windup_escape_zone(source, facing)

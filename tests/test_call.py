@@ -13,6 +13,8 @@ from agent.input.watchdog import CombatInputWatchdog
 from agent.learn.network import ACTION_SIZES
 from agent.macro import planner
 from agent.policy import HeuristicConfig, HeuristicPolicy
+from agent.policy.heuristic import _SHOT_KIND, _RangedZone
+from agent.policy.unstick import UnstickPolicy
 from scripts import call_report
 from tests.test_env_combat import FakeBridge, FakeController
 
@@ -108,25 +110,87 @@ def test_in_other_rooms_a_pip_is_for_a_crowd_or_an_elite(enemies, pressed):
     assert act(policy(), "Dionysus", 0.9, *enemies, room="C_Combat05")[1] != CALL
 
 
+WHIRL = {"kind": "pose", "name": "TheseusSpinPreview", "ago": 0.1}
+LUNGE = {"kind": "pose", "name": "Fury2LungeCharge", "ago": 0.1}
+
+
+def lunging(x=150, **more):
+    return foe(3, x, **{"name": "HeavyMelee", "windup": LUNGE, **more})
+
+
+def spent_dash(player):
+    """His dash is some decisions away from being back."""
+    player._dash_wait, player._dash_at = 9, -0.3
+
+
 @pytest.mark.parametrize("god", SHIELDS)
-def test_a_shield_saves_him_when_he_is_low_and_a_blow_lands(god):
-    def pressed(god=god, hp=20, danger=True, gauge=1):
-        player = policy()
-        choose = player._choose
-
-        def about_to_land(*args):
-            action = choose(*args)
-            player._call_danger = danger
-            return 0, IDLE, action[2]
-
-        player._choose = about_to_land
-        return act(player, god, gauge, boss(), hp=hp)[1] == CALL
+def test_a_shield_saves_him_when_he_is_low_and_can_not_get_clear(god):
+    def pressed(god=god, hp=20, gauge=1, enemy=None, ready=False):
+        player = policy(sword_combo=True, nova_weave=True)
+        if not ready:
+            spent_dash(player)
+        action = act(player, god, gauge, enemy or lunging(), hp=hp, room="A_Combat05")
+        assert player._call_danger is (enemy is None)
+        return action[1] == CALL
 
     assert pressed()
     assert not pressed(hp=30)
-    assert not pressed(danger=False)
+    assert not pressed(enemy=foe(3, name="HeavyMelee"))
     assert not pressed(gauge=0.9)
     assert not pressed(god="Zeus")
+    assert not pressed(ready=True)  # he dashes
+
+
+@pytest.mark.parametrize("button, pressed", [(DASH, False), (IDLE, True)])
+def test_a_dash_goes_before_the_rescue_but_a_walk_too_short_does_not(button, pressed):
+    player = policy()
+
+    def dodge(*_):
+        player.reflex_movement = player._emergency_move = player._call_danger = True
+        player._call_zones = [_RangedZone((0, 0), 400)]
+        return 3, button, 0
+
+    player._choose = dodge
+    assert (act(player, "Athena", 1, boss(100), hp=20)[1] == CALL) is pressed
+
+
+def test_a_special_still_held_is_let_go_before_the_rescue():
+    def pressed(before):
+        player = policy(nova_weave=True)
+        spent_dash(player)
+
+        def held(*_):
+            player._call_danger = True
+            return 0, SPECIAL, 0
+
+        player._choose = held
+        player._previous_button = before
+        return act(player, "Athena", 1, boss(), hp=20)[1] == CALL
+
+    assert pressed(IDLE) and not pressed(SPECIAL)
+
+
+@pytest.mark.parametrize("drawn", [False, True])
+def test_a_chariot_and_a_spear_line_are_blows(monkeypatch, drawn):
+    ram = policy()
+    monkeypatch.setattr(ram, "_chariot_pursuit", lambda targets: targets if drawn else [])
+    monkeypatch.setattr(ram, "_chariot_escape", lambda *_: (3, IDLE, 0))
+    act(ram, "Athena", 1, foe(1, 300), room="C_Combat05")
+    assert ram._call_danger is drawn
+    spear = policy()
+    monkeypatch.setattr(spear, "_keep_off_spears",
+                        lambda obs, position, move, button, check: (3, IDLE) if drawn else (move, button))
+    act(spear, "Athena", 1, foe(1, 300), room="C_Combat05")
+    assert spear._call_danger is drawn
+
+
+def test_a_shot_that_arrives_before_he_is_out_leaves_no_time():
+    for x, now in ((70, True), (300, False)):
+        player = policy()
+        obs = scene("Athena", 1, boss(700))
+        obs["shots"] = [{"kind": _SHOT_KIND, "x": x, "y": 0, "direction": 180}]
+        player.act(obs)
+        assert player._call_danger and player._call_now is now
 
 
 def test_a_wind_up_or_a_lane_on_him_counts_as_a_blow():
@@ -136,6 +200,48 @@ def test_a_wind_up_or_a_lane_on_him_counts_as_a_blow():
     act(player, "Athena", 1, {"id": 3, "name": "HeavyMelee", "x": 120, "y": 0, "los": True, "angle": 180, "hpFrac": 1.0,
                               "windup": {"kind": "pose", "name": "Fury2LungeCharge", "ago": 0.1}}, room="A_Combat05")
     assert player._call_danger
+
+
+def test_he_walks_out_when_that_gets_him_clear():
+    player = policy()
+    act(player, "Athena", 1, lunging(), room="A_Combat05")
+    player._dash_wait = 0
+    assert player._call_escape((0, 0), 7) == (False, False)
+    assert player._call_escape((0, 0), 0) == (True, False)  # standing never does
+    assert player._call_escape((0, 0), 5) == (True, False)  # nor along its line
+    spent_dash(player)
+    assert player._call_escape((0, 0), 7) == (True, False)
+    assert player._call_escape((0, 0), 5) == (True, True)
+    player._call_zones = []  # a chariot, say: no footprint
+    assert player._call_escape((0, 0), 5) == (True, False)
+    assert player._call_escape((0, 0), 0) == (True, True)
+
+
+def test_a_blow_that_lands_now_leaves_one_decision_to_walk():
+    player = policy()
+    act(player, "Athena", 1, lunging(), room="A_Combat05")
+    player._call_zones, player._dash_wait = [_RangedZone((0, 0), 100)], 0
+    assert player._call_escape((0, 0), 1) == (False, False)
+    player._call_now = True
+    assert player._call_escape((0, 0), 1) == (True, False)
+
+
+@pytest.mark.parametrize("lane, pressed", [(0, True), (400, False)])
+def test_a_shot_on_its_way_to_him_is_a_blow(lane, pressed):
+    shot = {"kind": _SHOT_KIND, "x": 250, "y": lane, "direction": 180}
+    player = policy()
+    spent_dash(player)
+    obs = scene("Athena", 1, boss(700), hp=20)
+    obs["shots"] = [shot]
+    assert (int(player.act(obs)[1]) == CALL) is pressed
+    assert player._call_danger is pressed
+
+
+def test_an_attack_zone_on_him_is_a_blow(monkeypatch):
+    player = policy()
+    monkeypatch.setattr(player, "_stadium_threats", lambda *_: ([_RangedZone((0, 0), 300)], False, None))
+    spent_dash(player)
+    assert act(player, "Athena", 1, boss(700), hp=20)[1] == CALL
 
 
 # What goes first
@@ -196,6 +302,217 @@ def test_a_timed_step_is_not_held_with_the_call():
     assert not player.approach_pulse
 
 
+def test_he_does_not_stop_a_dash_with_the_call():
+    player = policy()
+    act(player, "Zeus", 0, boss())
+    player.note_applied_button(DASH)
+    player._dodge_cue = None
+    keys = [act(player, "Zeus", 4, boss())[1] for _ in range(8)]
+    assert CALL not in keys[:2] and CALL in keys
+
+
+@pytest.mark.parametrize("hp", [60, 20])
+def test_a_locked_weave_goes_first(monkeypatch, hp):
+    for left, pressed in ((0, True), (2, False)):
+        monkeypatch.setattr(HeuristicPolicy, "_weave_lock_left", property(lambda _: left))
+        assert (act(policy(), "Athena", 4, boss(), hp=hp)[1] == CALL) is pressed
+
+
+@pytest.mark.parametrize("flag", ["_leaving_lava", "_on_lava"])
+def test_lava_goes_before_even_the_rescue(flag):
+    def pressed(lava):
+        player = policy()
+        choose = player._choose
+
+        def on_it(*args):
+            action = choose(*args)
+            setattr(player, flag, lava)
+            player._call_danger = True
+            return 0, IDLE, action[2]
+
+        player._choose = on_it
+        return act(player, "Athena", 1, boss(), hp=20)[1] == CALL
+
+    assert pressed(False) and not pressed(True)
+
+
+@pytest.mark.parametrize("change", [{"screens": ["BoonMenu"]}, {"loading": True}, {"screen": "TraitTray"}])
+def test_no_press_under_a_menu_or_while_loading(change):
+    assert policy().act(scene("Zeus", None, boss()))[1] == CALL
+    assert policy().act({**scene("Zeus", None, boss()), **change})[1] != CALL
+
+
+@pytest.mark.parametrize("combat", [False, None])
+def test_no_press_outside_a_fight(combat):
+    obs = scene("Zeus", None, boss())
+    obs["room"]["combat"] = combat
+    assert policy().act(obs)[1] != CALL
+
+
+# Whom it must reach
+
+def test_a_wall_stops_all_but_the_seeking_calls():
+    for god in ("Zeus", "Dionysus", "Athena", "Poseidon", "Ares"):
+        assert act(policy(), god, None, boss(los=False))[1] != CALL
+    for god in ("Aphrodite", "Artemis", "Demeter"):
+        assert act(policy(), god, None, boss(los=False))[1] == CALL
+
+
+def test_he_must_see_whom_he_calls_on():
+    assert act(policy(), "Aphrodite", None, boss(0, 450))[1] == CALL
+    assert act(policy(), "Aphrodite", None, boss(0, 1200))[1] != CALL  # 1,200 is in reach, but below the picture
+
+
+def test_demeters_winter_is_half_as_high_as_it_is_wide():
+    def pressed(x, y):
+        return act(policy(), "Demeter", 1, boss(x, y), hp=20)[1] == CALL
+
+    assert pressed(700, 0) and pressed(0, 350)
+    assert not pressed(0, 420)
+
+
+ADD = foe(9, 100, 30, elite=True)
+
+
+@pytest.mark.parametrize("change", [{"invulnerable": True}, {"x": 700}])
+@pytest.mark.parametrize("room", ["C_Boss01", "B_MiniBoss02", "C_Combat05"])
+def test_nothing_is_spent_on_an_add_while_the_boss_can_not_be_hit(change, room):
+    assert act(policy(), "Zeus", None, boss(**change), ADD, foe(8, 90, -60), room=room)[1] != CALL
+    assert act(policy(), "Zeus", None, boss(), ADD, room=room)[1] == CALL
+
+
+def test_the_boss_is_remembered_when_he_is_not_drawn():
+    player = policy()
+    act(player, "Zeus", 1, boss(700), ADD, foe(8, 90, -60))
+    assert act(player, "Zeus", 4, ADD, foe(8, 90, -60))[1] != CALL
+    assert act(policy(), "Zeus", 4, ADD, foe(8, 90, -60))[1] != CALL  # the room says so too
+
+
+def test_a_missing_bar_counts_as_a_full_one():
+    enemy = foe(1, elite=True)
+    del enemy["hpFrac"]
+    assert act(policy(), "Zeus", 1, enemy, room="C_Combat05")[1] == CALL
+
+
+# Single pips in a boss fight, by a forecast
+
+def fight(god, start, now, *others, bar=0.8, left=0.6, hp=60, traits=(), room="C_Boss01", **more):
+    """The gauge goes from `start` to `now` while the boss's bar goes from `bar` to `left`."""
+    player = policy()
+    act(player, god, start, boss(1700, hpFrac=bar), *others, hp=hp, traits=traits, room=room)
+    return player, act(player, god, now, boss(hpFrac=left, **more), *others, hp=hp, traits=traits, room=room)[1] == CALL
+
+
+@pytest.mark.parametrize("god", ["Zeus", "Dionysus", "Artemis", "Demeter"])
+def test_a_pip_is_spent_when_the_gauge_will_not_fill(god):
+    # A fifth of the bar gave 0.5 pips: 1.5 + 0.8 * 0.5 / 0.2 * 0.6 = 2.7.
+    assert fight(god, 1.0, 1.5)[1]
+    assert not fight(god, 0.5, 2.5)[1]  # 2.5 + 0.8 * 2 / 0.2 * 0.6 = 7.3
+    assert not fight(god, 1.0, 1.5, left=0.7)[1]  # too early to tell
+    assert fight(god, 1.0, 1.2, left=0.65)[1]  # just enough
+    assert not fight(god, 1.0, 1.5, x=1700)[1]
+    assert not fight(god, 1.0, 1.5, invulnerable=True)[1]
+
+
+def test_the_trust_in_the_forecast_decides_a_close_one():
+    # The bar gives 5 pips each: 2 + 0.8 * 5 * 0.6 = 4.4, and 1.5 + 2.4 = 3.9.
+    assert not fight("Zeus", 1.0, 2.0)[1]
+    assert fight("Zeus", 0.5, 1.5)[1]
+
+
+@pytest.mark.parametrize("god", ["Athena", "Ares", "Poseidon", "Aphrodite"])
+def test_the_others_keep_their_pips(god):
+    assert not fight(god, 1.0, 1.5)[1]
+
+
+@pytest.mark.parametrize("god", ["Athena", "Ares", "Aphrodite", "Zeus"])
+def test_a_boss_nearly_dead_or_low_health_ends_the_saving(god):
+    assert fight(god, 1.0, 1.5, bar=0.2, left=0.1)[1]
+    assert not fight(god, 1.0, 1.5, bar=0.13, left=0.11)[1]
+    assert fight(god, 1.0, 1.5, left=0.78, hp=24)[1]
+    assert not fight(god, 1.0, 1.5, left=0.78, hp=26)[1]
+    assert not fight(god, 1.0, 1.5, bar=0.2, left=0.1, x=1700)[1]
+
+
+def test_spent_pips_count_as_gained():
+    player = policy()
+    for gauge, bar in ((1.0, 1.0), (2.0, 0.9), (1.0, 0.9), (1.5, 0.8)):
+        player._observe_call(scene("Zeus", gauge, boss(hpFrac=bar)), scene("Zeus", gauge)["hero"])
+    assert player._call_gained == pytest.approx(1.5)
+    # 1.5 + 0.8 * 1.5 / 0.2 * 0.8 = 6.3
+    assert not player._call_falls_short(4) and player._call_falls_short(6.4)
+
+
+def test_two_bosses_share_the_forecast_and_a_dead_one_counts_as_lost():
+    other = boss(700, 100, id=2, name="Theseus", hpFrac=1.0)
+    # One bar of two lost a fifth: only a tenth of the whole, so he waits.
+    assert not fight("Zeus", 1.0, 1.2, other)[1]
+    assert fight("Zeus", 1.0, 1.2, other, left=0.5)[1]
+    player = policy()
+    act(player, "Zeus", 1.0, boss(300, hpFrac=0.1), {**other, "x": 100})
+    assert player._boss_share_left() == pytest.approx(0.55)
+    act(player, "Zeus", 1.0, {**other, "x": 100})
+    assert player._boss_share_left() == pytest.approx(0.5)
+
+
+def test_a_boss_out_of_view_is_not_dead():
+    player = policy()
+    act(player, "Zeus", 1.0, boss(780, hpFrac=0.4), boss(100, id=2, hpFrac=1.0))
+    act(player, "Zeus", 1.0, boss(100, id=2, hpFrac=1.0))
+    assert player._boss_share_left() == pytest.approx(0.7)
+    act(player, "Zeus", 1.0)
+    assert player._boss_share_left() == pytest.approx(0.7)
+
+
+def test_hades_has_a_second_bar():
+    player = policy()
+
+    def left(bar):
+        act(player, "Zeus", 0.5, boss(700, name="Hades", hpFrac=bar), room="D_Boss01")
+        return player._boss_share_left()
+
+    assert [left(bar) for bar in (1.0, 0.5, 0.05)] == pytest.approx([1.0, 0.75, 0.525])
+    assert [left(bar) for bar in (0.3, 0.7, 1.0, 0.2)][1:] == pytest.approx([0.35, 0.5, 0.1])
+
+
+def test_smouldering_air_saves_nothing():
+    """Its gauge never holds more than the pip, whatever the god."""
+    air = ["RegeneratingCappedSuperTrait"]
+    for god in ("Zeus", "Aphrodite", "Athena"):
+        assert act(policy(), god, 1, boss(), traits=air)[1] == CALL
+    for room, enemy in (("C_Boss01", boss), ("C_Combat05", lambda x, **more: foe(1, x, **more))):
+        player = policy()
+        spent_dash(player)
+        blow = enemy(100, windup=WHIRL, invulnerable=True)
+        assert (act(player, "Athena", 1, blow, traits=air, room=room)[1] == CALL) is (enemy is boss)
+
+
+@pytest.mark.parametrize("god", SHIELDS)
+def test_a_shield_pip_is_for_a_blow_he_can_not_escape(god):
+    def pressed(gained=0.5, windup=WHIRL, ready=False, hp=60, use=god):
+        player = policy()
+        act(player, use, 1.5 - gained, boss(900, hpFrac=0.8), hp=hp)
+        if not ready:
+            spent_dash(player)
+        return act(player, use, 1.5, boss(100, hpFrac=0.6, windup=windup), hp=hp)[1] == CALL
+
+    assert not pressed(windup=LUNGE)  # he walks out of this one, dash or not
+
+    assert pressed()
+    assert not pressed(windup=None)
+    assert not pressed(ready=True)
+    assert not pressed(gained=1.4)  # the gauge will fill
+    assert not pressed(use="Aphrodite")
+
+
+def test_leaving_the_room_forgets_the_call_and_the_fight():
+    player, _ = fight("Zeus", 1.0, 1.5)
+    assert player._call is not None and player._boss_bars and player._call_gained
+    act(player, "Zeus", 0.0, foe(1, 600), room="C_Combat05")
+    assert player._call is None and not player._boss_bars and not player._call_gained
+    assert act(player, "Zeus", 1.0, foe(1), foe(2, 160, 40), room="C_Combat05")[1] == CALL
+
+
 # Once per gauge
 
 def test_he_presses_once_and_again_only_after_a_pause():
@@ -203,8 +520,8 @@ def test_he_presses_once_and_again_only_after_a_pause():
     player = policy()
     keys = [act(player, "Zeus", None, boss())[1] for _ in range(45)]
     presses = [index for index, key in enumerate(keys) if key == CALL]
-    assert len(presses) >= 2
-    assert all(later - earlier >= 20 for earlier, later in zip(presses, presses[1:]))
+    assert len(presses) >= 2 and presses[1] - presses[0] <= 10
+    assert all(later - earlier >= 6 for earlier, later in zip(presses, presses[1:]))
 
 
 def test_he_does_not_press_while_a_call_runs():
@@ -285,10 +602,10 @@ def test_he_still_leaves_lava_behind_the_shield():
 
 
 def test_he_waits_while_the_full_call_is_presented():
-    """The HUD is hidden for about 1.15 s, and nothing he presses counts."""
+    """The HUD is hidden for 0.13 s of game time, and nothing he presses counts."""
     player = policy()
     assert act(player, "Zeus", None, boss())[1] == CALL
-    for _ in range(12):
+    for _ in range(3):
         assert act(player, "Zeus", None, boss(), hud=False)[:2] == [0, IDLE]
     act(player, "Zeus", 3.96, boss())
     assert player._call is not None and not player._call_protected
@@ -322,6 +639,75 @@ def test_no_dodge_from_before_the_shield_counts_after_it():
     act(player, "Athena", 4 * 0.2 / seconds, boss())
     assert player._dodge_cue is player._whirl_cue is None
     assert not player._bolt_origins and not player._bow_move
+
+
+def test_ares_may_start_his_surge_standing_beside_a_pit():
+    for god, pressed in (("Ares", True), ("Poseidon", False)):
+        player = policy()
+        player._dash_clears_pits = lambda *args, **more: False
+        assert (act(player, god, None, boss(80))[1] == CALL) is pressed
+    player = policy()
+    assert act(player, "Ares", None, boss(150))[:2] == [0, CALL]  # nor does he step without need
+
+
+def test_a_surge_starts_on_the_clear_heading_next_to_his():
+    player = policy()
+    player._walk_clears_walls = lambda obs, position, move, *args, **more: move != 1
+    move, button, _ = act(player, "Poseidon", None, boss(300))
+    assert button == CALL and move in (2, 8)
+
+
+def test_beams_fuses_and_petrifying_shots_are_nothing_behind_the_shield():
+    def reactions(protected):
+        player, _, seconds = started("Athena")
+        gauge = 4 * (1 - 0.2 / seconds)
+        if not protected:
+            player._call = None
+        seen = []
+        player._dodge_petrify = lambda obs, position, move, button, check: seen.append("petrify") or (move, button)
+        player.elysium_splitter_steps = True
+        player._splitshot_step = lambda obs, position, move, button, check: seen.append("splitter") or (move, button)
+        player._off_brimstone = lambda obs, position, action, fuses: seen.append("beam") or action
+        obs = scene("Athena", gauge, boss(400))
+        obs["beams"] = [{"est": True, "x": 300, "y": 0, "estBearing": 180, "firedAt": 0.2}]
+        obs["breakables"] = [{"name": "BlastCubeFused", "id": 7, "x": 40, "y": 0, "fusing": True}]
+        fused = player.act(obs)[1] == DASH or player._emergency_move
+        return seen, fused
+
+    assert reactions(False)[1] and {"petrify", "beam", "splitter"} == set(reactions(False)[0])
+    assert reactions(True) == ([], False)
+
+
+# The wrappers after the policy
+
+def test_no_wrapper_turns_or_replaces_a_press():
+    player = policy()
+    wrapped = UnstickPolicy(player)
+    wrapped._escape, wrapped._escape_move = 5, 3  # a sidestep is under way
+    action = wrapped.act(scene("Poseidon", None, boss(300)))
+    assert action[:2].tolist() == [1, CALL]
+    assert wrapped.reflex_movement  # which also pauses the navigator
+
+
+def test_a_press_that_was_not_sent_is_forgotten():
+    player = policy()
+    assert act(player, "Zeus", None, boss())[1] == CALL
+    player.note_applied_button(CALL)
+    assert player._call is not None
+    player.note_applied_button(DASH)
+    assert player._call is None
+    player, *_ = started("Athena")
+    player._previous_button = CALL
+    player.note_applied_button(IDLE)
+    assert player._call is not None  # it drains, so it was sent
+
+
+def test_a_special_that_gives_way_does_not_cost_the_swing_its_pause():
+    player = policy(nova_weave=True)
+    player._choose = lambda *_: (0, SPECIAL, 0)
+    player._attack_cooldown = 3
+    assert act(player, "Zeus", 4, boss())[1] == CALL
+    assert player._attack_cooldown == 2
 
 
 # Without a Call, and the way to the key

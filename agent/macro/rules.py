@@ -350,8 +350,8 @@ _REVIVE_BOONS = {"LastStandDurationDrop", "LastStandHealDrop", "LastStandHealTra
 # By what a full gauge does to a boss (handoff 230), base damage: he loses to
 # bosses by too little damage and too many hits, so a shield counts as well.
 _CALL_BANDS = {
-    "AphroditeShoutTrait": 63,  # 2,500 at once, it seeks, and bosses can be charmed
-    "AthenaShoutTrait": 62,     # 9 s unhurt, and the sword goes on
+    "AthenaShoutTrait": 63,     # 9 s unhurt, and the sword goes on
+    "AphroditeShoutTrait": 62,  # 2,500 at once, it seeks, and bosses can be charmed
     "AresShoutTrait": 61,       # 6 s unhurt, up to 1,800 in touch, without the sword
     "ArtemisShoutTrait": 60,    # 1,000 before its criticals, it seeks from far
     "ZeusShoutTrait": 59,       # up to 1,800 beside the sword, but only within 400
@@ -438,7 +438,7 @@ _UNUSED_SLOT_BAND = 20
 # These only charge or follow the Call, so they count once he has one. Never
 # above a cast boon; a gauge that fills by itself or starts part full comes first.
 _CALL_PASSIVES = {
-    "RegeneratingSuperTrait": 55, "PreloadSuperGenerationTrait": 54, "SuperGenerationTrait": 53,
+    "RegeneratingCappedSuperTrait": 55, "RegeneratingSuperTrait": 55, "PreloadSuperGenerationTrait": 54, "SuperGenerationTrait": 53,
     "PoseidonShoutDurationTrait": 52, "OnWrathDamageBuffTrait": 49,
     "DefensiveSuperGenerationTrait": 47, "HermesShoutDodge": 44,
     "CriticalSuperGenerationTrait": 43,
@@ -481,7 +481,8 @@ def _trait_band(name: str, traits: dict, hero: dict, biome: str | None) -> int:
 def _unused(name: str, traits: dict, use_special: bool) -> bool:
     """Whether this boon needs a button the policy never presses, or a Call he does not have."""
     return (_slot(name, traits) == "Secondary" and not use_special
-            or name in _CALL_PASSIVES and traits.keys().isdisjoint(_CALL_BANDS))
+            or name in _CALL_PASSIVES and traits.keys().isdisjoint(_CALL_BANDS)
+            or name == "PoseidonShoutDurationTrait" and "PoseidonShoutTrait" not in traits)
 
 
 def _boon_band(card: dict, subject: str | None, traits: dict, hero: dict, biome: str | None,
