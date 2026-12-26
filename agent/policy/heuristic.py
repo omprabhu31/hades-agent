@@ -3555,7 +3555,10 @@ class HeuristicPolicy:
             here, before = (_room_visit(raw_obs), hp), self._brim_hp
             if (hp is not None and before[1] is not None and here[0] == before[0]
                     and 0 < before[1] - hp <= _BRIMSTONE_TICK and room.startswith("A_") and not hero.get("lava")):
-                self._brimstones.burnt(self._game_now, position, raw_obs.get("enemies"), any(
+                # Before the bridge's first picture a row may be of a crystal he has never seen.
+                known = [enemy for enemy in raw_obs.get("enemies") or ()
+                         if self._cue_view.pictured or not self._cue_view.lost_sight(enemy.get("id"))]
+                self._brimstones.burnt(self._game_now, position, known, any(
                     beam[4] >= _BRIMSTONE_WARM and _path_hits(
                         lambda point, beam=beam: _brimstone_line_distance(beam, point) <= _BRIMSTONE_HALF,
                         self._brimstones.came_from, position) for beam in beams))
@@ -10170,6 +10173,8 @@ class HeuristicPolicy:
         entering any hazard that exit was already clear of.
         """
         frames = self.estimate_brimstone(obs, position)
+        self._brim_side = {ident: side for ident, side in self._brim_side.items()
+                           if any(frame[5] == ident for frame in frames)}  # the next beam may lie otherwise
         if not frames or position is None or action[1] == DASH:
             return action
         move, button, aim = action

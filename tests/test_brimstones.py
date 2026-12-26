@@ -177,6 +177,38 @@ def test_only_health_drawn_in_this_room_tells_of_a_beam():
     assert not policy._brimstones.beams
 
 
+def test_a_burn_is_laid_only_to_crystals_he_has_seen():
+    def scene(x, hp, picture=True, middle=0):
+        obs = fight((0, 0), x=x)
+        obs["hero"]["hp"] = hp
+        obs["view"]["x"] = middle
+        if not picture:
+            del obs["view"]
+        return obs
+    policy = HeuristicPolicy()
+    policy.act(scene(940, 50, False))
+    policy.act(scene(940, 49, False))  # no picture yet, and past the edge of what he can be sure to see
+    assert not policy._brimstones.beams
+    policy = HeuristicPolicy()
+    for x in range(580, 900, 40):
+        policy.act(scene(x, 50, middle=-300))  # it drifts out of the picture: only its last place is his to know
+    policy.act(scene(900, 49, middle=-300))
+    (last,) = [enemy for enemy in policy.known_enemies if enemy["id"] == 1]
+    assert last["lastSeen"] and last["x"] == 860  # the last with a part of it in the picture
+    assert policy._brimstones.beams[1].place == (last["x"], 0)
+    policy = HeuristicPolicy()
+    policy.act(scene(940, 50))
+    policy.act(scene(940, 49))  # drawn, though too near the edge for its attacks to be read
+    assert policy._brimstones.beams[1].place == (940, 0)
+
+
+def test_the_side_he_took_is_for_one_beam_only():
+    policy = HeuristicPolicy()
+    policy._brim_side = {1: 1, 2: -1}
+    policy._off_brimstone(fight(firedAgo=0.3), (500, 0), (0, 0, 0), [])
+    assert 2 not in policy._brim_side
+
+
 def test_a_beam_too_young_to_hurt_does_not_explain_the_loss():
     policy, young = HeuristicPolicy(), crystal(0, 300, 2)
     for ago, hp in ((0.1, 50), (0.2, 49)):

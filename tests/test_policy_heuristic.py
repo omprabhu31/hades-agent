@@ -1405,7 +1405,7 @@ def test_a_lava_exit_that_starts_in_the_pool_is_kept():
 
     obs = scene((400, 0))
     obs["enemies"][0].update(name="HeavyRanged", id=1)
-    obs["beams"] = [_brimstone_beam((500, 200), 180, 0.0)]
+    obs["beams"] = [_brimstone_beam((500, 200), 180, 1.0)]
     obs["traps"] = [{"name": "LavaTile", "x": 100, "y": 280}]
     policy = HeuristicPolicy()
     policy._lava_view = LavaView(obs)
@@ -1418,7 +1418,7 @@ def test_a_safe_dodge_is_not_replaced_by_a_step_into_lava():
 
     obs = scene((400, 0))
     obs["enemies"][0].update(name="HeavyRanged", id=1)
-    obs["beams"] = [_brimstone_beam((500, 200), 180, 0.0)]
+    obs["beams"] = [_brimstone_beam((500, 200), 164, 1.0)]  # has turned to 180 since
     obs["hero"]["y"] = 220  # just south of the line, so the first side is south
     obs["traps"] = [{"name": "LavaTile", "x": 100, "y": 360}]
     policy = HeuristicPolicy()
@@ -1445,7 +1445,7 @@ def test_a_step_that_starts_on_the_beam_does_not_cross_its_centreline():
     # outward step from (400, 40) for one ending at (400, -122), across the line.
     obs = scene((0, 0))
     obs["enemies"][0].update(name="HeavyRanged", id=1, x=0, y=0)
-    obs["beams"] = [_brimstone_beam((0, 0), 0, 0.0)]
+    obs["beams"] = [_brimstone_beam((0, 0), 16, 1.0)]  # has turned to 0 since
     obs["hero"].update(x=400, y=40)
     policy = HeuristicPolicy()
     policy._decision_seconds = 0.3  # 162 units
@@ -1486,7 +1486,7 @@ def test_a_beam_sidestep_keeps_the_exposure_limit_when_the_exit_touches_two_pool
     # guard's check (24.7% submerged). South stays in the first pool (100%).
     obs = scene((400, 0))
     obs["enemies"][0].update(name="HeavyRanged", id=1)
-    obs["beams"] = [_brimstone_beam((500, 200), 180, 0.0)]
+    obs["beams"] = [_brimstone_beam((500, 200), 164, 1.0)]  # has turned to 180 since
     obs["hero"]["y"] = 210
     policy = HeuristicPolicy()
     policy._decision_seconds = 0.3  # 162 units
@@ -1521,7 +1521,7 @@ def test_a_beam_sidestep_keeps_a_vetted_mapped_lava_exit():
     # north (out of the pool) for a step south that stays submerged.
     obs = scene((400, 0))
     obs["enemies"][0].update(name="HeavyRanged", id=1)
-    obs["beams"] = [_brimstone_beam((500, 200), 180, 0.0)]
+    obs["beams"] = [_brimstone_beam((500, 200), 164, 1.0)]  # has turned to 180 since
     obs["hero"]["y"] = 210  # just south of the line, so the first side is south
     policy = HeuristicPolicy()
     policy._decision_seconds = 0.2  # 108 units
@@ -1538,7 +1538,7 @@ def test_a_beam_sidestep_keeps_a_vetted_mapped_lava_exit():
 def test_a_beam_sidestep_does_not_leave_one_pool_for_another():
     obs = scene((400, 0))
     obs["enemies"][0].update(name="HeavyRanged", id=1)
-    obs["beams"] = [_brimstone_beam((500, 200), 180, 0.0)]
+    obs["beams"] = [_brimstone_beam((500, 200), 164, 1.0)]  # has turned to 180 since
     obs["hero"]["y"] = 210
     policy = HeuristicPolicy()
     policy._decision_seconds = 0.2  # 108 units
@@ -1566,9 +1566,9 @@ def test_a_wall_cuts_the_estimated_beam(monkeypatch):
     obs["enemies"][0].update(name="HeavyRanged", id=1, x=500, y=200)
     obs.update(room={"name": "TestRoom", "depth": 2, "combat": True},
                doors=[{"id": 1, "x": 0, "y": 0}],
-               beams=[_brimstone_beam((0, 200), 0, 0.0)])
+               beams=[_brimstone_beam((0, 200), 0, 1.0)])
     frames = HeuristicPolicy().estimate_brimstone(obs)
-    assert frames and frames[0][3] < 840
+    assert frames and frames[0][3] < 310
     move, button, _ = HeuristicPolicy().act(obs)
     assert button == ATTACK
 
