@@ -1175,6 +1175,11 @@ _HYDRA_DART_SIDESTEP = 0.2
 # (handoffs 157 and 158). Measure from the most recent press, including a
 # navigator dash, so the same bound works with or without Greater Reflex.
 _DASH_RECHARGE = 0.85  # game seconds
+# A press locks him for up to 0.4 s (navigation.LOCK_FRAMES) and a stall takes
+# two decisions to show, so one that ends within this time of the first look
+# after a press says nothing about the floor. A hit does not count: under the
+# Soul Catcher's butterflies he would never look for another way (257).
+_HELD_SECONDS = 0.5
 _HYDRA_HUG = 55.0
 _HYDRA_HUG_RANGE = 350.0
 _HYDRA_HUG_WALKS = 8  # decisions; 350 units take seven
@@ -2513,6 +2518,7 @@ class HeuristicPolicy:
         self._clear_ledge()
         self.stuck_recovery = False
         self._previous_hp: float | None = None
+        self._held_until = -math.inf  # a press may still hold him: no wall is inferred
         self._damage_steps = 0
         self._hydra_heads: dict = {}
         self._hydra_darts: list = []  # _HydraDart rows, dead reckoned
@@ -3532,6 +3538,8 @@ class HeuristicPolicy:
         hp = hud.get("hp")
         if hp is not None and self._previous_hp is not None and hp < self._previous_hp:
             self._damage_steps = self.config.recent_damage_steps
+        if self._previous_button != IDLE:
+            self._held_until = self._game_now + _HELD_SECONDS
         self._previous_hp = hp
         self._cast_reach = self.config.cast_max
         if "traits" in hud:
@@ -11843,6 +11851,7 @@ class HeuristicPolicy:
             if island:
                 self._island_progress_visit = _room_visit(obs)
                 self._narrow_takeoff_check(target[3])
+            self._combat_approach.held = self._game_now < self._held_until
             movement = self._combat_approach.move(
                 obs, position, target[3], config.attack_range, can_cast, infer_stalls=self.infer_stalls,
                 cast_range=cast_range, cast_ok=cast_from if cast_range else None, island=island,

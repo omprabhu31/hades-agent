@@ -246,6 +246,58 @@ def test_dry_route_tries_another_checked_heading_after_a_stall(monkeypatch):
     assert stalls == navigation.STALLS_TO_PLAN
 
 
+def _stalling_route(monkeypatch):
+    """A dry route whose first heading a wall outside the map stops."""
+    grid, obs = combat_room(monkeypatch, [rectangle(300, -150, 400, 150)], [
+        ("PunchingBagUnit", 750, 0, {}),
+    ])
+    route = navigation.CombatApproach()
+
+    def step(position):
+        obs["hero"].update(x=position[0], y=position[1])
+        move = route.move(obs, position, obs["enemies"][0], 240, False, infer_stalls=True)
+        route.record_move(position, move)
+        return move
+
+    return route, step
+
+
+def test_a_sidestep_that_always_leads_back_gives_the_route_up_in_the_end(monkeypatch):
+    route, step = _stalling_route(monkeypatch)
+    # A sidestep is longer than the radius within which a heading stays out,
+    # so he would go on trying the same wall between these two spots.
+    spots, seen = [(0, 0), (0, 0), (0, 0), (0, 55), (0, 55), (0, 55)], []
+    for i in range(80):
+        seen.append(step(spots[i % len(spots)]))
+        if seen[-1] is None:
+            break
+    else:
+        pytest.fail("The route is never given up")
+    assert len(seen) <= 40
+
+
+def test_a_stall_after_a_press_is_not_taken_for_a_wall(monkeypatch):
+    route, step = _stalling_route(monkeypatch)
+    route.held = True
+    assert step((0, 0)) and step((0, 0))
+    assert step((0, 0)) is None  # as before 257: the route goes, no heading is left out
+    assert not route._blocked_walks
+
+
+def test_a_press_holds_him_for_the_route_and_a_hit_does_not(monkeypatch):
+    _, obs = combat_room(monkeypatch, [], [("PunchingBagUnit", 750, 0, {})])
+    policy = HeuristicPolicy()
+    obs["hud"] = {"hp": 50, "maxHp": 50}
+    policy.act(obs)
+    policy.note_applied_button(IDLE)
+    obs["hud"]["hp"] = 40
+    policy.act(obs)
+    assert policy._held_until < policy._game_now
+    policy.note_applied_button(CAST)
+    policy.act(obs)
+    assert policy._held_until > policy._game_now
+
+
 def test_teacher_walks_around_wall_and_hazards_to_moving_enemy(monkeypatch):
     grid = planner.RoomGrid({
         "anchors": {"1": (0, 0)},

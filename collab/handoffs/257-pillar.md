@@ -1,5 +1,5 @@
 # 257: stuck behind a pillar on the way to an enemy (C_Combat06)
-Status: OPEN
+Status: IN REVIEW (Codex; Antigravity: merge after fixes, done below)
 Owner: Codex
 ## Goal
 On the way to an enemy he has seen, he goes round an obstacle instead of walking to and fro on one spot.
@@ -66,3 +66,20 @@ Run `python runtime/analysis/257/replay.py TAG live114` and the same command for
 - `python -m pytest -q tests/test_combat_approach.py tests/test_elysium.py tests/test_held_walk.py` passed all 114 tests. The new dry-route regression fails on 4720cbd4 when the route is dropped after the stall.
 - The first full-suite run found three Asphodel stall-timing failures on test maps with no baked lava. After preserving the Asphodel stall rules, the full suite ran in three file groups and finished with 4,835 passed, 13 skipped and one expected failure.
 - `python -m pyflakes scripts agent` and `git diff --check` passed.
+
+## After Antigravity's review (lead)
+
+- **An endless loop:** a sidestep is longer than the radius within which a stalled heading stays out, so he could go to and fro between two spots without the old fallback ever running (500 ticks in the reviewer's room, where main got there in 37). After six headings tried within 200 units (`MAX_DETOURS`, `DETOUR_PROGRESS`) the route is given up as before. With three, one of the five starts below stayed stuck.
+- **Stalls that are no walls:** 123 of 140 stalls in live114 and 82 of 110 in live115 followed a cast, special or attack that held him. Within 0.5 s of the first decision after a press the old rule applies. A hit does not count as such: with it, two of the five starts stayed stuck, because the butterflies hit him all the time.
+- A new target forgets the headings left out, a dodge keeps them, and a route with a dash over a gap ignores them.
+
+| | live114 | live115 |
+|---|---:|---:|
+| decisions changed, Codex's version | 727 of 34,920 | 594 of 38,441 |
+| now | 76 | 267 (most in Elysium: 243) |
+
+The five starts of the closed loop give the same times as in the report above (2.82 to 4.93 s to within 600 units of the Soul Catcher).
+
+## Live check
+
+No stand of over 10 s on one spot (within 300 units) with an enemy left, no dodge and no hit landed, outside Asphodel (`runtime/analysis/212/stands.py`); revert if two rooms outside Asphodel run out of time with him walking to and fro.

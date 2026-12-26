@@ -478,6 +478,8 @@ def _sector_towards(origin: tuple[float, float], point: tuple[float, float]) -> 
     return aim_sector(math.atan2(-(point[1] - origin[1]), point[0] - origin[0]))
 
 
+MAX_DETOURS = 6  # headings tried anew on one dry route before it is given up (handoff 257)
+DETOUR_PROGRESS = 200.0  # this far from the first of them he has got somewhere
 COMBAT_WALK_STEP = 50.0  # nominal travel before an observed walking pulse
 COMBAT_PLAN_EXPANSIONS = 384
 ISLAND_PLAN_EXPANSIONS = 1536
@@ -649,6 +651,9 @@ class CombatApproach:
         self._trail = deque(maxlen=8)
         self._stalls = 0
         self._blocked_walks = {}  # last blocked pose for each heading on the current dry route
+        self._detours = 0  # headings left out since the last real progress
+        self._detour_pose = None  # where the first of them was
+        self.held = False  # the policy's word: a press may still hold him
 
     def fresh_attempt(self):
         """Reset steering after an episode ends, keeping this visit's search budget."""
@@ -739,7 +744,11 @@ class CombatApproach:
         self._last_move = None
         self._paused_stride = None
         self._trail.clear()
+        self._forget_detours()
+
+    def _forget_detours(self) -> None:
         self._blocked_walks.clear()
+        self._detours, self._detour_pose = 0, None
 
     def pause(self) -> None:
         """Interrupt for a dodge, but keep a crossing or the search for one.
@@ -755,6 +764,7 @@ class CombatApproach:
         searching = keep and escalation is not None and self._island_pending and not self._legs
         if searching:
             self._escalation = None  # or interrupt() discards its frontier
+        blocked = self._blocked_walks.copy(), self._detours, self._detour_pose
         paused = self._paused
         if self._route_key is not None and any(leg.takeoff is not None for leg in self._legs):
             paused = self._route_key, self._legs
@@ -763,6 +773,8 @@ class CombatApproach:
             self._escalation, self._escalation_slices, self._island_pending = escalation, slices, True
         if keep:
             self._paused = paused
+            # Nor does a dodge say anything about the wall beside him.
+            self._blocked_walks, self._detours, self._detour_pose = blocked
 
     def _charge_resume(self, enemy_key) -> bool:
         """Pay one search slice for taking a crossing up again, if any is left.
@@ -883,6 +895,7 @@ class CombatApproach:
             else:
                 self._pending_plans.clear()
             self._retry = 0
+            self._forget_detours()
         if self._route_key is not None and self._route_key[0] != route_context:
             self.interrupt()
 
@@ -1031,12 +1044,19 @@ class CombatApproach:
             # Asphodel also has moving lava and held walks on maps without
             # baked lava polygons. Keep its stall and crossing rules intact.
             if ((visit[0] or "").startswith("B_") or grid.lava_ids or island
-                    or not self._legs or self._last_move is None
+                    or not self._legs or self._last_move is None or self.held
                     or any(leg.takeoff is not None for leg in self._legs)):
                 return self._fallback(stalled_at=position if self._legs else None)
             # A clear map segment can still stop against a wall in the game.
             # Try a different checked heading from this pose before giving
             # up the route and letting the direct pursuit undo the detour.
+            # Not for ever: a sidestep forgets the heading it left, and two
+            # spots could otherwise send him to and fro for good.
+            if self._detour_pose is None or math.dist(start, self._detour_pose) > DETOUR_PROGRESS:
+                self._detours, self._detour_pose = 0, start
+            self._detours += 1
+            if self._detours > MAX_DETOURS:
+                return self._fallback(stalled_at=position)
             self._blocked_walks[self._last_move[1]] = start
             self._stalls = 0
 
@@ -1390,7 +1410,7 @@ class CombatApproach:
             break
         leg = self._legs[0]
         waypoint = leg.takeoff or leg.point
-        if self._blocked_walks:
+        if self._blocked_walks and not any(leg.takeoff is not None for leg in self._legs):
             # Keep the failed heading out of the next pulse even if the
             # sidestep moved partway clear of the original pose.
             self._blocked_walks = {sector: pose for sector, pose in self._blocked_walks.items()
@@ -1605,7 +1625,7 @@ class CombatApproach:
         self._last_move = None
         self._stalls = 0
         self._trail.clear()
-        self._blocked_walks.clear()
+        self._forget_detours()
         self._retry = 0 if self._island_attempt is not None else SUPPRESS_DECISIONS
         return None
 
