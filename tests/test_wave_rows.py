@@ -130,11 +130,25 @@ def test_one_first_wave_serves_one_second_wave(grid):
 
 # The six gates
 
-def test_gate_1_only_inside_the_smaller_box(grid):
-    rows = waves(wave(x=-1300)).until(12)
-    assert shown(rows) and min(row["x"] for seen in rows.values() for row in seen) >= -825
-    rows = waves(wave(x=0, y=-900)).until(12)
-    assert shown(rows) and min(row["y"] for seen in rows.values() for row in seen) >= -350
+def test_gate_1_only_inside_the_box_of_the_attack_cues(grid):
+    # Wider than the bolts' box since handoff 245, and never outside it.
+    def nearest_edge(axis, starts):
+        rows = [row for start in starts for seen in waves(wave(**{"x": 0, axis: start})).until(12).values() for row in seen]
+        return min(row[axis] for row in rows)
+    assert -910 - 12.5 <= nearest_edge("x", range(-1300, -960, 20)) < -850
+    assert -450 - 12.5 <= nearest_edge("y", range(-900, -480, 20)) < -390
+
+
+def test_the_bolts_keep_the_smaller_box():
+    assert {weapon.box for name, weapon in WEAPONS.items() if name not in WAVES} == {shot_view.BOX} == {(810.0, 350.0)}
+    assert {weapon.box for weapon in WAVES.values()} == {shot_view.WAVE_BOX}
+
+
+def test_a_picture_narrower_than_the_box_still_limits_the_waves(grid):
+    game = waves(*(wave(10 + k / 10, x=-1000 + 20 * k, seq=k + 1, volley=k + 1) for k in range(12)))
+    game.obs = {"view": {"x": 0, "y": 0, "halfWidth": 700, "halfHeight": 400}}
+    rows = [row for seen in game.until(13).values() for row in seen]
+    assert rows and min(row["x"] for row in rows) >= -700 + 100 - 12.5  # EDGE_WIDTH from its side
 
 
 def test_gate_2_nothing_before_a_tenth_of_a_second(grid):

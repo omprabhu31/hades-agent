@@ -5,7 +5,7 @@ launch in the logging-only `info.probe163`. The launch itself is hidden
 information. The user allowed the calculated position as a narrow exception to
 hard rule 5 (2026-12-22), behind the six gates of handoff 163 section 3:
 
-1. Rows only inside `BOX`, well within the picture.
+1. Rows only inside `BOX`, or `WAVE_BOX` for the waves, well within the picture.
 2. No row, count or other sign of a shot before it has been there for `DELAY`.
 3. A row is kind, position to 25 units, direction to 10 degrees and time since
    it was first shown. Nothing about the shooter, launch, volley or time left.
@@ -28,9 +28,14 @@ from dataclasses import dataclass, field
 
 from agent.macro import planner
 
-from .lightning import cue_box, in_box, picture
+from .lightning import CAMERA_HALF_HEIGHT, CAMERA_HALF_WIDTH, cue_box, in_box, picture
 
 BOX = (810.0, 350.0)  # half width and height round the centre of the picture
+# The Wave-Makers' waves have a wider one, the inset in which attack cues count as
+# seen (`cue_box`). The user allowed it once checked (2026-12-26, handoff 245):
+# all 570 recorded waves that ended in it were in the picture, 133 units or more
+# from its edge.
+WAVE_BOX = (CAMERA_HALF_WIDTH, CAMERA_HALF_HEIGHT)
 DELAY = 0.1           # game seconds in the box before the first row
 POSITION_STEP = 25
 DIRECTION_STEP = 10
@@ -63,6 +68,7 @@ class Weapon:
     interval: float = 0.0          # the pellets leave one at a time, this far apart
     turn: float = 0.0              # it follows the hero, turning this many degrees a second
     trusted: float = math.inf      # its place was right in the live check up to this age only
+    box: tuple[float, float] = BOX  # gate 1 for this weapon
 
     @property
     def lifetime(self) -> float:
@@ -83,10 +89,10 @@ BOLTS = {
 }
 _WAVE_NAME = "BloodlessWaveFistWeapon"
 WAVES = {
-    _WAVE_NAME: Weapon(85, 150, 1300, 8, (0,), WAVE, 0.08, 1050, _WAVE_NAME, 0.5),
-    f"{_WAVE_NAME}Elite": Weapon(85, 150, 1300, 8, (0,), WAVE, 0.08, 1050, _WAVE_NAME, 0.5),
+    _WAVE_NAME: Weapon(85, 150, 1300, 8, (0,), WAVE, 0.08, 1050, _WAVE_NAME, 0.5, box=WAVE_BOX),
+    f"{_WAVE_NAME}Elite": Weapon(85, 150, 1300, 8, (0,), WAVE, 0.08, 1050, _WAVE_NAME, 0.5, box=WAVE_BOX),
     f"{_WAVE_NAME}Elite2": Weapon(85, 150, 1300, 8, (0,), WAVE, 0.08, 1050, _WAVE_NAME, 0.4,
-                                  f"{_WAVE_NAME}Elite"),
+                                  f"{_WAVE_NAME}Elite", box=WAVE_BOX),
 }
 # The Witches' Circle fires the Spreader's own projectile, so it looks the same.
 # Its Cross turns each volley by a random angle, fails the check and is left out.
@@ -483,7 +489,8 @@ class ShotView:
             planner.transform(start, mirror), planner.transform(end, mirror), kind="wall"))
 
     def _advance(self, obs, hero, room, now, hidden=False) -> None:
-        box = cue_box(hero, obs.get("view"), self._view, half=BOX)
+        boxes = {half: cue_box(hero, obs.get("view"), self._view, half=half)
+                 for half in {shot.model.box for shot in self.shots}}
         if picture(obs.get("view")) is not None:
             self._view = obs["view"]
         # Also without shots: the doors that align the map may be gone later.
@@ -511,7 +518,7 @@ class ShotView:
             if any(hits_wall(start, end) for start, end in pieces):
                 self._drop([shot], "wall")
                 continue
-            if not in_box(box, point):
+            if not in_box(boxes[shot.model.box], point):
                 shot.entered = None
                 continue
             if shot.entered is None:
