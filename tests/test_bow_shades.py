@@ -104,10 +104,10 @@ def test_an_unseen_shade_is_taken_to_be_where_he_last_saw_it():
     seen = []
     for hidden in ((1500, 0), (0, 1500), (-1500, -900)):
         policy = HeuristicPolicy(infer_stalls=False)
-        actions, _ = play(policy, [([shade(600, 0)], False)] * 2 + [([shade(*hidden)], True)] * 4
+        actions, _ = play(policy, [([shade(800, 0)], False)] * 2 + [([shade(*hidden)], True)] * 4
                           + [([shade(*hidden)], False)] * 8)
         assert policy._cue_view.lost_sight(1)
-        assert policy._bows["unseen"].origin == (600, 0)
+        assert policy._bows["unseen"].origin == (800, 0)
         seen.append(actions)
     assert seen[0] == seen[1] == seen[2]
     assert seen[0][9][0] in (3, 7)
@@ -156,7 +156,7 @@ def test_whether_an_unseen_shade_still_exists_changes_nothing():
     seen = []
     for rows in ([shade(1500, 0)], []):
         policy = HeuristicPolicy(infer_stalls=False)
-        actions, _ = play(policy, [([shade(600, 0)], False)] * 2 + [([shade(1500, 0)], True)] * 4 + [(rows, False)] * 14)
+        actions, _ = play(policy, [([shade(800, 0)], False)] * 2 + [([shade(1500, 0)], True)] * 4 + [(rows, False)] * 14)
         seen.append(actions)
     assert seen[0] == seen[1] and seen[0][9][0] in (3, 7)
 
@@ -164,11 +164,11 @@ def test_whether_an_unseen_shade_still_exists_changes_nothing():
 def test_a_shade_that_leaves_the_view_while_it_aims_shoots_once():
     policy = HeuristicPolicy(infer_stalls=False)
     away = [shade(1500, 0, pose=1.0)]
-    play(policy, [([shade(600, 0, pose=0.5 + 0.1 * i)], True) for i in range(3)] + [(away, True)] * 4)
+    play(policy, [([shade(800, 0, pose=0.5 + 0.1 * i)], True) for i in range(3)] + [(away, True)] * 4)
     assert not policy._bows  # it still aims: the marker says so
     policy.act(scene((0, 0), shade(1500, 0), targeted=False))
-    assert list(policy._bows) == ["unseen"] and policy._bows["unseen"].origin == (600, 0)
-    policy.act(scene((0, 0), shade(600, 0), targeted=False))  # back in view, its bow down
+    assert list(policy._bows) == ["unseen"] and policy._bows["unseen"].origin == (800, 0)
+    policy.act(scene((0, 0), shade(800, 0), targeted=False))  # back in view, its bow down
     assert list(policy._bows) == ["unseen"]
 
 
@@ -308,3 +308,15 @@ def test_the_splitter_guard_still_looks_at_a_crossing(monkeypatch):
     for enemies, targeted in volley(False)[:11]:
         policy.act(scene((0, 0), *enemies, targeted=targeted))
     assert policy._bow_move and asked and not asked[-1] and policy.reflex_movement
+
+
+def test_a_shade_crossing_the_edge_by_itself_and_one_gone_are_the_same_to_him():
+    """He stands still: it is last seen near the edge of the picture, then not at all (hard rule 5)."""
+    for place, outside, forgotten in (((880, 0), (940, 0), False), ((600, 0), (2500, 0), True)):
+        seen = []
+        for rows in ([shade(*outside)], []):
+            policy = HeuristicPolicy(infer_stalls=False)
+            frames = [([shade(*place, pose=0.5 + 0.1 * i)], True) for i in range(3)] + [(rows, True)] * 2 + [(rows, False)] * 12
+            seen.append(play(policy, frames)[0])
+            assert (1 not in policy._bow_seen) == forgotten
+        assert seen[0] == seen[1]
