@@ -242,8 +242,7 @@ class StyxFights:
                 if known.kind in ("spin", "arc", "cast") and unit.get("angle") is not None:
                     known.axis = math.radians(unit["angle"])
             elif known.held:
-                del self.attacks[ident]  # the pose is over and nothing was thrown
-                continue
+                continue  # a frame can lie between pose and launch; known a while longer, still without a dodge
             elif not known.fired and now >= known.launch - 0.02:
                 known.fired = True
             elif (not known.fired and known.kind != "combo" and now < known.launch - step - 0.05

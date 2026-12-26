@@ -515,8 +515,18 @@ def test_a_held_pose_that_ends_without_a_launch_is_forgotten(name, step, stays):
                    lambda _: False, lambda _: True, box)
     assert watch.attacks
     after = [watch.look(2.0 + step * k, step, (0.0, 0.0), [unit(name, (800.0, 0.0))] if stays else [],
-                        lambda _: False, lambda _: True, box) for k in range(1, 6)]
+                        lambda _: False, lambda _: True, box) for k in range(1, 20)]
     assert not watch.attacks and not any(zones or due for zones, due in after)
+
+
+def test_a_frame_between_the_held_pose_and_the_launch_loses_nothing():
+    """As in live114, 1996.47 (Grok, review of 253)."""
+    watch = StyxFights(_RangedZone)
+    rows = [{"pose": "SatyrRangedAttack_Start", "ago": tick / 10} for tick in range(21)] + [{}, {"firedAgo": 0.05}]
+    for tick, row in enumerate(rows):
+        zones, due = watch.look(tick / 10, 0.1, (0.0, 0.0), [unit("SatyrRangedElite", (400.0, 0.0), **row)],
+                                lambda _: False, lambda _: True)
+    assert due and zones
 
 
 def test_a_stone_whose_number_another_unit_has_is_gone():
