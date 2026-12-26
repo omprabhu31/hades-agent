@@ -535,6 +535,32 @@ _LOUT_RELEASE = 0.36
 _LOUT_AGAIN = 1.5  # two of his poses start at least 2.3 s apart (583 of them)
 _LOUT_HALF_WIDTH = 60.0 + 5.0
 _LOUT_ALONG = (-120.0, 730.0)
+# A Numbskull's lunge (SwarmerMelee, handoff 225) is of the same kind: it did not
+# turn in the pose (p90 of 1,179), fires 0.5 s after it starts and goes up to 530
+# units. 221 hits came 0.59 to 0.75 s after it started (p10 to p90), 210 of 213
+# with him within 90 of the line. The box is 40 to each side, 50 ahead. Only in
+# Tartarus (592 of the 658 HP): in Asphodel a lunge costs 3 HP and the lava more,
+# and a hero after their spawner takes them on purpose (_SKULL_LUNGE).
+_SWING_ROOTS = 0.25  # a swing on their line needs this long before he can walk off it
+_NUMBSKULL_CUE = "EnemyWretchSwarmerAttackCharge"
+_NUMBSKULLS = {"Swarmer", "SwarmerElite"}
+
+
+@dataclass(frozen=True)
+class _Lunge:
+    """How a unit lunges along the line it faces when its pose starts."""
+    cue: str
+    charge: float  # from the pose to the lunge
+    soonest: float
+    release: float  # how long the lunge can hit
+    again: float
+    half_width: float
+    along: tuple[float, float]
+
+
+_LOUT_LUNGE = _Lunge(_LOUT_CUE, _LOUT_CHARGE, _LOUT_SOONEST, _LOUT_RELEASE, _LOUT_AGAIN, _LOUT_HALF_WIDTH, _LOUT_ALONG)
+_LUNGES = {**dict.fromkeys(_LOUTS, _LOUT_LUNGE),
+           **dict.fromkeys(_NUMBSKULLS, _Lunge(_NUMBSKULL_CUE, 0.50, 0.3, 0.33, 0.6, 45.0, (-40.0, 580.0)))}
 # A Bone-Raker's chain (BloodlessMeleeBerserkerCombo1, handoff 224): six strikes
 # at these times after its first pose starts (84 chains of live107 to live111,
 # nearly all within 0.05 s), turning to him and 155 to 220 units nearer with each.
@@ -2032,6 +2058,7 @@ class _LoutLane:
     began: float  # the pose, as far as he saw
     fires: float
     late: bool    # the pose was running already when the Lout came into view
+    place: tuple[float, float] | None  # last seen there; None once it is out of view
 
 
 @dataclass
@@ -2285,6 +2312,7 @@ class HeuristicPolicy:
         self._lout_lunges: dict[tuple, _LoutLane] = {}
         self._raker_chains: dict[tuple, _RakerChain] = {}
         self._lout_near = False  # one of them matters for this decision
+        self._skull_soon = False  # too little time left on a Numbskull's line to swing first
         self._meg_lunge: tuple[_RangedZone, float] | None = None  # lane and the game time it ends
         self._meg_source: tuple | None = None
         self._alecto_source: tuple | None = None
@@ -3960,8 +3988,15 @@ class HeuristicPolicy:
         self._meg_before = (axis,)
         return lanes, dash and exposed
 
+    def _lunge_of(self, enemy) -> _Lunge | None:
+        """How this unit lunges, if its line is kept clear in this room."""
+        name = enemy.get("name")
+        if name in _NUMBSKULLS and not (self._frame_room[0] or "").startswith("A_"):
+            return None
+        return _LUNGES.get(name)
+
     def _lout_lanes(self, targets, position):
-        """The lines of the Louts' lunges, from the drawn pose until they are over.
+        """The lines of the Louts' and Numbskulls' lunges, from the drawn pose until they are over.
 
         In 40 of 94 hits he had stepped off the line and walked back on to it
         before the lunge (handoff 201). Returns the lanes near enough to matter
@@ -3970,45 +4005,57 @@ class HeuristicPolicy:
         now, louts = self._game_now, {}
         for row in targets:
             enemy = row[3]
-            if enemy.get("name") not in _LOUTS:
+            lunge = self._lunge_of(enemy)
+            if lunge is None or enemy.get("id") is None or self._cue_view.lost_sight(enemy["id"]):
                 continue
             key, windup = (enemy.get("id"), enemy["name"]), enemy.get("windup") or {}
-            louts[key] = windup.get("name") == _LOUT_CUE
+            louts[key] = windup.get("name") == lunge.cue
             began, lane = now - (windup.get("ago") or 0.0), self._lout_lunges.get(key)
-            if not louts[key] or enemy.get("angle") is None or lane is not None and began - lane.began < _LOUT_AGAIN:
+            if lane is not None:
+                lane.place = unit_position(enemy)
+            if not louts[key] or enemy.get("angle") is None or lane is not None and began - lane.began < lunge.again:
                 continue  # he is rooted and does not turn: the first sight of a pose holds for all of it
             axis, origin = math.radians(enemy["angle"]), unit_position(enemy)
             forward, normal = (math.cos(axis), -math.sin(axis)), (math.sin(axis), math.cos(axis))
-            margin = _LOUT_HALF_WIDTH + _hero_half_width(normal)
-            back, front = _LOUT_ALONG  # _RangedZone pads both ends by the margin
+            margin = lunge.half_width + _hero_half_width(normal)
+            back, front = lunge.along  # _RangedZone pads both ends by the margin
             start = back + margin
             self._lout_lunges[key] = _LoutLane(
                 _RangedZone((origin[0] + forward[0] * start, origin[1] + forward[1] * start), margin,
                             (normal,), forward_reach=front - margin - start),
-                began, began + _LOUT_CHARGE, bool(windup.get("late")))
+                began, began + lunge.charge, bool(windup.get("late")), origin)
         for key, lane in list(self._lout_lunges.items()):
-            away = self._cue_view.lost_sight(key[0])
-            if louts.get(key) is False and not away and now < lane.fires:
-                if lane.late or now - lane.began >= _LOUT_SOONEST:
+            lunge = _LUNGES[key[1]]
+            if key not in louts and lane.place is not None:
+                # Rooted until it fires; then it may lunge out of the picture.
+                if self._fell(lane.place, _EDGE_LEAP if now < lane.fires else lunge.along[1]):
+                    del self._lout_lunges[key]
+                    continue
+                lane.place = None  # out of view: the lane stands until its time is over
+            if louts.get(key) is False and now < lane.fires:
+                if lane.late or now - lane.began >= lunge.soonest:
                     # Nobody saw how long the pose had lasted, or it was a
                     # faster one, as under Frenzy: this can be the lunge.
                     lane.fires, lane.late = now, False
                 else:
                     del self._lout_lunges[key]  # stopped before it fired
                     continue
-            if key not in louts and not away or now >= lane.fires + _LOUT_RELEASE:
+            if now >= lane.fires + lunge.release:
                 del self._lout_lunges[key]
         if position is None:
             return [], False
         near, urgent = [], False
         reach = max(self.config.dash_distance * _LANDING_FRACTIONS[-1],
                     _HERO_SPEED * self._decision_seconds + COMBAT_GUARD_STEP)
-        for lane in self._lout_lunges.values():
+        self._skull_soon = False
+        for key, lane in self._lout_lunges.items():
             zone = lane.zone
             gap = zone.clearance(position, position)
             if gap < 1:
                 walk = (1 - gap) * zone.margin / _HERO_SPEED + self._decision_seconds
                 urgent |= lane.late or walk >= lane.fires - now
+                self._skull_soon |= key[1] in _NUMBSKULLS and (
+                    lane.late or lane.fires - now < walk + _SWING_ROOTS)
             elif all(zone.clearance(position, LavaView.end(position, move, reach)) >= 1
                      for move in range(1, AIM_SECTORS + 1)):
                 continue  # no step of his can enter it: it must not change what he does
@@ -5098,9 +5145,9 @@ class HeuristicPolicy:
             if (self._alecto_source is not None and enemy.get("name") == "Harpy2"
                     and name == "Fury2LungeCharge" and enemy.get("angle") is not None):
                 continue  # Alecto's lunge lane is scored with the other ranged threats.
-            if (name == _LOUT_CUE and enemy.get("name") in _LOUTS and enemy.get("angle") is not None
-                    and position is not None):
-                continue  # a Lout's lane is kept with the other ranged threats until the lunge is over
+            if ((lunge := self._lunge_of(enemy)) is not None and name == lunge.cue and enemy.get("angle") is not None
+                    and enemy.get("id") is not None and position is not None):
+                continue  # its lane is kept with the other ranged threats until the lunge is over
             if name == _DIVE_CHARGE and enemy.get("name") in _DIVE_UNITS and position is not None:
                 continue  # score the offset blast with the ranged threats
             if name in _BEAM_CUES and distance <= _BEAM_REACH:
@@ -5474,7 +5521,7 @@ class HeuristicPolicy:
             began = now - (pose.get("ago") or 0.0)
             if name == _RAKER_START and (chain is None or began - chain.began > 0.12):
                 chain = _RakerChain(began, now, unit_position(enemy), late=bool(pose.get("late")))
-            elif name == _RAKER_AGAIN and chain is None:
+            elif name == _RAKER_AGAIN and (chain is None or chain.late):
                 # The second pose of the chain or a later one: he can't tell.
                 # The next strike comes 0.1 s after each, and _RAKER_QUIET ends it.
                 chain = _RakerChain(began - _RAKER_SECOND, now, unit_position(enemy))
@@ -7733,7 +7780,7 @@ class HeuristicPolicy:
             if not exposed:
                 return None
 
-        attack = (None if room.get("name") == _STADIUM and exposed
+        attack = (None if exposed and (room.get("name") == _STADIUM or self._skull_soon)
                   else self._ranged_attack(targets, facing, fuses))
         if exposed:
             clear = {move: rank for move in moves if (rank := walk_score(move)) is not None and rank > start}
@@ -8222,7 +8269,7 @@ class HeuristicPolicy:
         self.approach_pulse = False
         return move, button
 
-    def _fell(self, place) -> bool:
+    def _fell(self, place, leap=_EDGE_LEAP) -> bool:
         """Whether an enemy no longer drawn must have fallen: he last saw it
         too far inside the picture for it to have walked or leapt out since.
 
@@ -8230,7 +8277,7 @@ class HeuristicPolicy:
         asked (hard rule 5)."""
         box = self._cue_view.box
         return box is not None and cue_in_view(
-            (box[0] + _EDGE_LEAP, box[1] - _EDGE_LEAP, box[2] + _EDGE_LEAP, box[3] - _EDGE_LEAP), place)
+            (box[0] + leap, box[1] - leap, box[2] + leap, box[3] - leap), place)
 
     def _spear_timed(self, enemy) -> bool:
         """Whether the hit of the thrust now drawn has a time of its own.
@@ -8918,7 +8965,9 @@ class HeuristicPolicy:
             return False
         ranged = getattr(self, "_lava_ranged", ()) or ()
         lanes = getattr(self, "_wave_lanes", ()) or ()
-        return all(zone.clearance(position, end) >= 1 for zone in (*ranged, *lanes))
+        # A step that starts inside another threat may leave it.
+        return all(zone.clearance(position, end) >= 1 or (inside := zone.clearance(position, position)) < 1
+                   and _exit_clearance(zone, position, end) > inside for zone in (*ranged, *lanes))
 
     def _off_brimstone(self, obs, position, action, fuses):
         """Stay off the estimated beam, and swing while it cannot arrive.
@@ -9130,7 +9179,9 @@ class HeuristicPolicy:
         ranged.extend(stadium_threats)
         release_dash |= stadium_dash
         self._shot_zones, self._in_shot_lane, shot_dash = self._shot_threats(obs, position)
-        in_lava = position is not None and (bool(hero.get("lava")) or self._lava_view is not None
+        # The burning at the screen's edge lingers after he has left the lava.
+        burning = hero.get("lava") and not self._lava_bank_exit and self._lava_exit_heading is None
+        in_lava = position is not None and (bool(burning) or self._lava_view is not None
                                             and bool(self._lava_view.intervals(position, position)))
         raker_zones, raker_dash = self._raker_zones(
             targets, position, in_lava=in_lava, pressed=self._in_shot_lane or position is not None

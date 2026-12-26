@@ -7,7 +7,7 @@ from agent.env.actions import ATTACK, DASH
 from agent.env.navigation import combat_direction
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
-from agent.policy.heuristic import _RAKER_CLEAR, _RAKER_HITS
+from agent.policy.heuristic import _RAKER_CLEAR, _RAKER_HITS, _RakerZone
 
 START = "Enemy_BloodlessNakedBerserkAttacks_Start"
 AGAIN = "Enemy_BloodlessNakedBerserkAttacks_PreFire2"
@@ -155,6 +155,23 @@ def test_a_chain_that_began_out_of_view_is_timed_from_its_first_strike():
     assert not chain.late and policy._game_now - chain.began == pytest.approx(0.52)
 
 
+def test_one_whose_first_strike_he_missed_is_timed_from_its_next_pose():
+    policy = HeuristicPolicy()
+    for tick in range(9):
+        run(policy, raker(tick / 10, x=500), view=-1000 if tick < 4 or tick in (5, 6) else 0)
+    (chain,) = policy._raker_chains.values()
+    assert not chain.late and policy._game_now - chain.began == pytest.approx(0.8)
+
+
+def test_the_burning_that_lingers_on_dry_ground_does_not_hide_it():
+    policy = HeuristicPolicy()
+    policy._lava_bank_exit = True
+    obs = scene(raker(0.2))
+    obs["hero"]["lava"] = True
+    policy.act(obs)
+    assert any(isinstance(zone, _RakerZone) for zone in policy._lava_ranged)
+
+
 def test_a_chain_started_again_is_timed_anew():
     policy = HeuristicPolicy()
     act(policy, raker(0.3))
@@ -163,7 +180,7 @@ def test_a_chain_started_again_is_timed_anew():
     assert chain.began == pytest.approx(policy._game_now)
 
 
-def test_with_slow_decisions_no_strike_falls_between_two_of_them():
+def test_with_slow_decisions_each_strike_is_announced_in_one_of_them():
     for start in (0.0, 0.05, 0.1, 0.15, 0.2, 0.25):
         policy, clock, met = HeuristicPolicy(), start, False
         while clock < 0.45:

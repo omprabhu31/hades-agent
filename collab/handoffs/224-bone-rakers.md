@@ -1,5 +1,5 @@
 # 224: keep out of a Bone-Raker's chain of strikes
-Status: IN PROGRESS (two reviews taken in; fixes to be rechecked)
+Status: DONE (merged; live check open)
 Owner: Claude (lead)
 ## Goal
 Fewer hits by the Bone-Rakers in Asphodel (`BloodlessNakedBerserker`, plain and elite): 527 HP in 83 hits in live107 to live111, the third most there.
@@ -15,6 +15,7 @@ Fewer hits by the Bone-Rakers in Asphodel (`BloodlessNakedBerserker`, plain and 
 ## Reviews (Codex and Antigravity, of `c31774f2`; both: merge after fixes)
 - Fixed: whether an out-of-view Bone-Raker still had a row ended its circle (hard rule 5); the circles kept him in lava or in a bolt's way, or sent him into magma; a chain was dropped on coming back into view; a chain begun out of view was timed from when it was seen (now from its first strike, with a dash allowed at any moment until then); a strike could fall between two slow decisions; its pursuit was not counted; a restart within 0.5 s kept the old times; two without an id shared one chain. Each has a test but the last (the bridge always sends ids; without one the old reflex applies).
 - Not changed: a chain first seen at its third or fourth pose is taken for the second. The next strike is right either way (0.1 s after each pose) and the 0.65 s rule ends it. Circles as far as 740 away count as near, as with the Louts: one dash can enter them.
+- Recheck by Codex (of `3bd4b71e`: merge after fixes). Fixed, tested, not reviewed again: one begun out of view whose first strike he missed is timed from its next pose; the burning that lingers on dry ground no longer hides the circles. Left as they are: between a bolt and a Bone-Raker about to strike he may go along the bolt's lane instead of nearer to the strike; at 0.3 s decisions (three times his usual) between two of them 50 away a dash can end 0.09 s too early, 246 from each.
 ## Checks
 - **Model** (`runtime/analysis/224/sim.py`: the real policy, chains as measured, open floor, no lava, nothing else in the room; 20 to 40 fights). A plain model, not evidence about play: before, it is hit far more often than in the game.
 

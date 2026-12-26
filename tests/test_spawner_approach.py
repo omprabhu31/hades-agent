@@ -342,12 +342,17 @@ def test_a_pursuit_that_gets_no_closer_dodges_skull_lunges_again(bank):
 
 
 def test_skull_lunges_are_dodged_without_a_pursuit():
-    obs = {"room": {"name": "A_Combat05", "depth": 4, "combat": True}, "hero": {"x": 0, "y": 0, "angle": 0},
+    obs = {"room": {"name": "B_Combat05", "depth": 14, "combat": True}, "hero": {"x": 0, "y": 0, "angle": 0},
            "enemies": [{"id": 20, "name": "SwarmerElite", "x": 150, "y": 0, "angle": 180, "hpFrac": 1, "los": True,
                         "windup": {"name": "EnemyWretchSwarmerAttackCharge", "ago": 0.1}}]}
     policy = HeuristicPolicy()
     policy.act(obs)
     assert policy._recovery_target == (20, "SwarmerElite")
+    # In Tartarus he walks off the lunge's line instead (handoff 225).
+    obs["room"] = {"name": "A_Combat05", "depth": 4, "combat": True}
+    policy = HeuristicPolicy()
+    move, button, _ = policy.act(obs)
+    assert policy._lout_lunges and button != DASH and move not in (0, 1, 5)
 
 
 @pytest.fixture
