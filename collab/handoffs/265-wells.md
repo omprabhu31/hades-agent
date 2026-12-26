@@ -1,5 +1,5 @@
 # 265: buy at the Wells of Charon
-Status: IN REVIEW
+Status: DONE (Antigravity and Grok: merge after fixes, done; live check open)
 Owner: Codex
 ## Goal
 The Obols he carries past the Wells become health, Death Defiances and damage, without a Well ever costing him a session or a reward.
