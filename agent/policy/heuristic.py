@@ -14,7 +14,7 @@ from agent.env.last_seen import LastSeen, SEARCH_ID, SEARCH_NAME, boss_bars
 from agent.env.camera_view import CueView, cue_in_view, EDGE_MARGIN as _VIEW_EDGE_MARGIN, on_screen as _in_view
 from agent.env.lightning import cue_box, in_box, landing_box
 from agent.env.shot_view import BOX
-from agent.macro import planner, walkgraph
+from agent.macro import planner, styx as temple, walkgraph
 from agent.macro.planner import blast_shape as _blast_shape
 from agent.env.navigation import COMBAT_GUARD_STEP, COMBAT_WALK_STEP, CombatApproach, LavaView, combat_direction, lava_escape_zones
 
@@ -27,6 +27,7 @@ from agent.policy import alecto_saws
 from agent.policy import bomb_bursts
 from agent.policy import brimstones
 from agent.policy import petrify_shots
+from agent.policy import pits
 from agent.policy import styx
 from agent.policy.elysium_splitter import SplitterThreat
 from agent.policy.pellet_timing import WALKS, expected_hits, walk_path
@@ -1192,6 +1193,13 @@ _HYDRA_DART_SIDESTEP = 0.2
 # (handoffs 157 and 158). Measure from the most recent press, including a
 # navigator dash, so the same bound works with or without Greater Reflex.
 _DASH_RECHARGE = 0.85  # game seconds
+_PIT_STRICT = 20  # decisions he looks for a place with room for every length of dash
+# Over the pit the first 4 presses of cast hit and the other 101 did not, from
+# 524 units on (live116), though elsewhere casts from there hit as often as from
+# nearer. They must not keep him on his bank: only from here, and for so long.
+_PIT_CAST = 500.0
+_PIT_CASTS = 6.0
+_PIT_STEPS = 60  # decisions on the way to a dash over a pit; as many again without it, then anew
 # A press locks him for up to 0.4 s (navigation.LOCK_FRAMES) and a stall takes
 # two decisions to show, so one that ends within this time of the first look
 # after a press says nothing about the floor. A hit does not count: under the
@@ -2645,6 +2653,8 @@ class HeuristicPolicy:
         self._cue_view = CueView()  # what the player saw of each attack (handoff 162)
         self._petrify_shots = petrify_shots.PetrifyShots()
         self._petrify_hold = -math.inf, 0  # game time the hold ends, decisions left
+        self._pit, self._pit_visit, self._pit_steps, self._crossing = pits.PitCrossing(), None, 0, False
+        self._pit_since = 0.0  # game time from which every enemy has been on another bank
         self._dash_wait = 0
         self._dash_at: float | None = None  # game time of the decision that set _dash_wait
         self._previous_move = 0
@@ -3479,6 +3489,8 @@ class HeuristicPolicy:
             # pits, so a dash into one falls through to the checked walk
             # (Codex review of 6697086).
             return movement, button
+        if self._crossing and movement and (button == DASH or movement not in self._stall_headings):
+            return movement, button  # the crossing of a pit has checked its walk and its landing on the map
         if self._ranged_walk and movement and (button == DASH or movement not in self._stall_headings):
             # The ranged reflex can accept a small clearance trade-off which
             # the stricter check for substitute walks would reject.
@@ -3697,7 +3709,7 @@ class HeuristicPolicy:
               and self._adjacent_turn_move == self._previous_move):
             self._adjacent_turn_blocked.add(self._adjacent_turn_move)
         self._adjacent_turn_move = 0
-        self.reflex_movement = False
+        self.reflex_movement = self._crossing = False
         self.escape_reason = None
         self._strafed = False
         self._beam_fire_escape = self._brimstone_escape = self._ranged_walk = False
@@ -7059,6 +7071,41 @@ class HeuristicPolicy:
                                       key=lambda pick: abs(pick[0][not pick[1]] - after))
         pair.began, pair.late, pair.unsure = shot - pair.strikes[not first], False, False
         self._bull_leaps = 0 if pair.strikes == _BULL_PAIR else None
+
+    def _cross_pit(self, obs, position, target, targets, can_cast=False):
+        """Over the pit of a room cut in two, once nobody is left on his bank (handoff 261).
+
+        Casts come first, but not for long."""
+        if (obs.get("room") or {}).get("name") not in temple.PITS or position is None:
+            return None
+        _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+        if not aligned:
+            return None
+        if target[3].get("name") == SEARCH_NAME:
+            return None  # a place to look at, not an enemy
+        # One he saw on his own bank and has out of view for a moment still counts there.
+        places = [planner.transform(unit_position(row[3]), mirror) for row in targets
+                  if row[3].get("name") != SEARCH_NAME]
+        here, *others = self._pit.banks(grid, planner.transform(position, mirror), *places)
+        if self._pit_visit != _room_visit(obs) or here is None or here in others:
+            self._pit_visit, self._pit_steps, self._pit_since = _room_visit(obs), 0, self._game_now
+        if here is None or here in others or can_cast and self._game_now - self._pit_since < _PIT_CASTS:
+            return None
+        if self._pit_steps >= _PIT_STEPS:
+            # Something the map does not show is in the way: leave it to the others for a while.
+            self._pit_steps = (self._pit_steps + 1) % (2 * _PIT_STEPS)
+            return None
+        step = self._pit.step(grid, mirror, position, unit_position(target[3]),
+                              planner.transform_zones(planner.combat_zones(obs)[1], mirror),
+                              loose=self._pit_steps >= _PIT_STRICT)
+        if step is None:
+            return None
+        self.reflex_movement = self._crossing = True  # it knows its way: no sidestep
+        move, dash = step
+        if dash and (not self._protective_dash_ready or self._previous_button == DASH):
+            return 0, IDLE
+        self._pit_steps += 1
+        return move, DASH if dash else IDLE
 
     def _in_styx(self) -> bool:
         return bool(self._frame_room) and (self._frame_room[0] or "").startswith("D_")
@@ -12018,6 +12065,9 @@ class HeuristicPolicy:
                 if pot_aim is not None:
                     self.reflex_movement = True
                     return 0, IDLE if self._attack_cooldown else ATTACK, pot_aim
+        crossing = self._cross_pit(obs, position, target, targets, can_cast and distance <= _PIT_CAST)
+        if crossing is not None:
+            return *crossing, aim
         island = (mapped_lava and not (target[3].get("name") or "").startswith("CrusherUnit")
                   and bool(self._lava_view.intervals(
                       position, unit_position(target[3]), include_magma=False)))
