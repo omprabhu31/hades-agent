@@ -8,5 +8,7 @@ In Asphodel he often stands for 0.3 to 1 s after a step, long after he has come 
 - The logs do not say whether the rest is thinking (slower live than in a replay: the recorder, the reader and the log share the process) or the wait for a settled pose (`_await_bank_pose`).
 Scripts: `runtime/analysis/235/` (`slow.py`, `slow2.py`, `taps.py`, `tail.py`, `tail2.py`).
 ## The change
-Each logged action has `spent`: seconds from the end of the last step to this one (thinking), from there to the keys, and the last step's wait for its frames. Nothing else changes.
+Each logged action has `spent`, four spells in seconds: from the end of the last step to this one (thinking); the step's own wait for a frame, which after a bank pulse is the wait for a settled pose; from there to the keys; and the last step's wait for its frames (null if it sent nothing). Nothing else changes.
+- Grok's review (merge after fixes): the first version read the clock before the watchdog's check, put the wait for a settled pose together with the preparation, and could repeat an old wait. All three fixed and tested, not re-reviewed.
+- Its first guess, that a settled pose is thrown away for differing by less than a unit, does not hold: of 68,031 pairs of frames in Asphodel's fights (live112, live113) under 1% differ by that little.
 - Suite in three parts: 1,372 passed; 1,464 passed, 10 skipped, 1 xfailed; 1,412 passed; pyflakes clean.

@@ -860,6 +860,7 @@ class HadesCombatEnv(gym.Env):
 
         began = time.monotonic()  # the caller's thinking ends here (handoff 238)
         thought = None if self._returned is None else began - self._returned
+        waited, self._waited = self._waited, None  # a step that sends nothing leaves no old wait behind
         self._last_seen = before
         watchdog_recovery = self.input_watchdog is not None and self.input_watchdog.recovering
 
@@ -882,6 +883,7 @@ class HadesCombatEnv(gym.Env):
             self._bank_release = self._bank_rest = None
             # The room may have ended while the caller was deciding.
             after = self._await_snapshot(ready, time.monotonic() + self.config.step_timeout, encounter_end=True)
+        settled = time.monotonic()
         outcome = None if after is None else _outcome(before, after)
         applied_action = None
         input_error = None
@@ -910,7 +912,7 @@ class HadesCombatEnv(gym.Env):
             if self.input_watchdog is not None:
                 self.input_watchdog.send(decoded, after.message, pulse=pulse,
                                          reason=getattr(self, "escape_reason", None),
-                                         spent=(thought, time.monotonic() - began, self._waited))
+                                         spent=lambda: (thought, settled - began, time.monotonic() - settled, waited))
                 self.escape_reason = None
             elif pulse is not None:
                 pulse(decoded)

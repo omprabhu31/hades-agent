@@ -132,6 +132,7 @@ class CombatInputWatchdog:
     def send(self, action, message, *, event="action", pulse=None, reason=None, spent=None):
         if self._previous is not None:
             self.check(message, recover=False)
+        parts = None if spent is None else spent()  # read before the keys: a pulse holds them for a while
         if pulse is None:
             self.controller.apply(action)
         else:
@@ -142,9 +143,10 @@ class CombatInputWatchdog:
         if reason is not None:
             branch, ident, hold = reason
             fields["escape"] = {"branch": branch, "id": ident, "hold": hold}
-        if spent is not None:
-            # Seconds the caller thought, the step took until the keys, and the last one waited for frames.
-            fields["spent"] = [None if part is None else round(part, 3) for part in spent]
+        if parts is not None:
+            # Seconds the caller thought, this step waited for a (settled) frame, it then took until
+            # the keys, and the last step waited for its frames (handoff 238).
+            fields["spent"] = [None if part is None else round(part, 3) for part in parts]
         self.log(event, **fields)
         applied = action if pulse is None else Action()
         # Presses are measured against what the controller held until now, so
