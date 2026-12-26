@@ -1,5 +1,5 @@
 # 258: the elite shield Shades' spin
-Status: OPEN
+Status: IN REVIEW (Codex and lead; Antigravity: merge after fixes, done below)
 Owner: Codex
 ## Goal
 He no longer walks, casts or dashes back into the spin that follows an elite shield Shade's punch.
@@ -73,3 +73,25 @@ The branch held inside on seven samples where the main total was six. The fixed-
 - `python -m pytest -q -p no:cacheprovider` over the four successive sorted test file groups passed 1,251, 911, 1,709 and 969 tests. The totals were 4,840 passed, 32 skipped and 1 xfailed. A full `--collect-only` run found the same 4,873 cases.
 - `python -m pyflakes scripts agent` and `git diff --check` passed.
 - The 20-spin live check and independent reviews are open. The local `runtime` link supplies the room maps and recordings for offline replay and was kept out of the commit.
+
+## After Antigravity's review of 444f96ec (lead)
+
+- **The chain was lost between pose and launch** (4 of 44 spins in live114 and live115, among them live114 5836.20 with two blows): for one observation the Shade shows neither. The chain now waits up to 0.25 s for the launch. The reviewer's `audit.py` finds 43 of 44 spins, the time within 0.01 s; the other began out of view. Five predicted spins did not come.
+- **A pose held longer** than usual had its punch taken for the spin: fixed (the missed punch must have come after the last sight of the pose).
+- **Another attack soon after a broken-off punch** was taken for the punch: a launch now counts only from 0.47 s into the pose.
+- **A crash, found while fixing:** a drawn shot whose lane mattered during a tracked spin raised a TypeError (`replan` given twice). Fixed in `evade`; test added.
+- Ranged dangers and spins are now looked at together in the last pass. No case was found in which that changes a step (`both_dangers.py`, 540 decisions).
+- **The dash went on the punch.** In 60 model fights with one elite it was spent at every spin blow. He turns with the hero until the punch, so a step aside gains nothing: now he walks straight away from him, swings during the pose only in its first 0.2 s and only with a swing ready, and dashes from the punch only when it is near (0.45 s into the pose) and he is still within 280.
+
+Model (`sim_258.py`, 60 fights each; punch hits, spin hits, seconds):
+
+| Elites | Decision (s) | main | Codex's version | now |
+|---|---|---|---|---|
+| 1 | 0.105 | 0.20, 2.00, 2.71 | 0.02, 0.77, 3.05 | 0.03, 0.13, 3.20 |
+| 1 | 0.150 | 0.10, 2.07, 3.59 | 0.03, 0.75, 3.78 | 0.07, 0.10, 3.89 |
+| 2 | 0.105 | 0.43, 3.37, 4.84 | 0.17, 2.25, 5.66 | 0.12, 1.20, 5.76 |
+| 2 | 0.150 | 0.53, 4.78, 6.31 | 0.23, 2.35, 7.36 | 0.25, 1.18, 7.15 |
+| 3 | 0.105 | 0.73, 6.28, 6.81 | 0.45, 3.78, 8.34 | 0.30, 2.12, 7.87 |
+| 3 | 0.150 | 0.87, 9.38, 8.86 | 0.63, 5.02, 10.95 | 0.62, 2.42, 10.00 |
+
+Suite: 1,695; 1,625; 1,548 passed (10 skipped, 1 xfailed); pyflakes clean.

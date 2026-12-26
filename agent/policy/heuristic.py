@@ -698,6 +698,10 @@ _LUNGES = {**dict.fromkeys(_LOUTS, _LOUT_LUNGE),
 _SHIELD_PUNCH = "ShadeShield_AttackCharge"
 _SHIELD_ELITE = "ShadeShieldUnitElite"
 _SHIELD_CHARGE = 0.55
+_SHIELD_EARLY = 0.08  # a full wind-up may look this much shorter
+_SHIELD_GAP = 0.25  # from the last sight of the pose to the first of the launch
+_SHIELD_SWING = 0.20  # so long into the pose he may still begin a swing that is ready
+_SHIELD_CLEAR = 280.0  # from here the punch needs no dash
 _SHIELD_FOLLOW = 0.26
 _SHIELD_STRIKES = (0.10, 0.20)
 _SHIELD_LUNGE = 270.0
@@ -4761,17 +4765,25 @@ class HeuristicPolicy:
             if chain is not None and chain.punch is None:
                 # A late sighting still needs to last longer than the spin's
                 # own 0.05 s pose before it can be mistaken for a new punch.
-                earliest = chain.began + (0.07 if chain.late else 0.32)
-                if (not pose or winding) and launch >= chain.seen - 0.02 and launch >= earliest:
+                # In a full one the punch comes when the pose is over; a launch
+                # well before that is another attack after a broken-off punch.
+                earliest = chain.began + (0.07 if chain.late else _SHIELD_CHARGE - _SHIELD_EARLY)
+                fresh = launch >= chain.seen - 0.02
+                if (not pose or winding) and fresh and launch >= earliest:
                     # A very slow decision can see the spin fire after missing
-                    # the punch. Its short pose is otherwise identical.
-                    if not chain.late and launch - chain.began > _SHIELD_CHARGE + 0.16:
+                    # the punch. Its short pose is otherwise identical. A pose
+                    # held for longer has its punch after he last saw it.
+                    if (not chain.late and launch - chain.began > _SHIELD_CHARGE + 0.16
+                            and launch - _SHIELD_FOLLOW >= chain.seen - 0.02):
                         chain.punch, chain.spin = launch - _SHIELD_FOLLOW, launch
                     else:
                         chain.punch = launch
-                elif not winding:
+                elif not winding and (pose or fresh or now - chain.seen > _SHIELD_GAP
+                                      or now - chain.began < _SHIELD_CHARGE - _SHIELD_EARLY):
                     del self._shield_spins[key]  # the punch was broken off in view
                     continue
+                # Otherwise the pose has just ended and the launch is not
+                # shown yet: for one observation there is neither.
             if chain is not None and chain.punch is not None:
                 if 0.17 <= launch - chain.punch <= 0.34:
                     chain.spin = launch
@@ -5997,7 +6009,7 @@ class HeuristicPolicy:
             if name == _SHIELD_PUNCH and enemy.get("name") == _SHIELD_ELITE:
                 chain = self._shield_spins.get(enemy.get("id"))
                 if chain is not None and (chain.punch is not None or not chain.late
-                        and self._game_now - chain.began < _SHIELD_CHARGE - 0.30):
+                        and self._attack_cooldown <= 0 and self._game_now - chain.began < _SHIELD_SWING):
                     continue  # early enough to swing, or the short pose of the spin
             if name in _THESEUS_SPINS and self._spin is not None:
                 continue  # kept with the other ranged threats until its last blow (handoff 229)
@@ -6106,7 +6118,14 @@ class HeuristicPolicy:
             shield_punch = name == _SHIELD_PUNCH and enemy.get("name") == _SHIELD_ELITE
             if (not clear or name == _LOB_CHARGE or distance > _DASH_WITHIN.get(name, math.inf)
                     or age < _DASH_FROM_AGE.get(name, 0.0)
-                    or shield_punch and (age < _SHIELD_CHARGE - 0.15 or distance > 300)):
+                    or shield_punch and (age < _SHIELD_CHARGE - 0.10 or distance > _SHIELD_CLEAR)):
+                if shield_punch:
+                    # He turns with the hero until the punch, so a step aside
+                    # gains nothing: out of its reach, or the dash goes on the
+                    # punch and is missing for the spin.
+                    fan = [(away + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2)]
+                    walks = ([s + 1 for s in fan if self._dash_clear(s, landing)]
+                             + [s + 1 for s in fan if not self._dash_clear(s, landing)])
                 # No safe landing, or far enough to walk across the line. The
                 # cue is not stored, so distance and landing are re-read next
                 # decision (review: a Numbskull closing to 80 kept the walk).
@@ -10780,7 +10799,7 @@ class HeuristicPolicy:
         # holds anything at all changes decisions, also ones no shot can touch.
         self._lava_ranged = drawn = [*ranged, *self._shot_zones]
 
-        def evade(threats, release_dash, action=None, *, rage_spokes=None, **options):
+        def evade(threats, release_dash, action=None, *, rage_spokes=None, replan=False, **options):
             """`_evade_ranged`, with the drawn shots only if they matter: the
             hero is in a lane, or the action or what replaces it enters one."""
             def run(threats, release_dash, **more):
@@ -10789,11 +10808,11 @@ class HeuristicPolicy:
 
             found = None
             if not self._in_shot_lane and (action is None or not self._enters_shot(position, *action[:2])):
-                found = run(threats, release_dash, rage_spokes=rage_spokes)
+                found = run(threats, release_dash, rage_spokes=rage_spokes, replan=replan)
                 if found is None or not self._enters_shot(position, *found[:2]):
                     return found
             planned = run([*threats, *self._shot_zones], release_dash or shot_dash, rage_spokes=rage_spokes,
-                          replan=found is not None)
+                          replan=replan or found is not None)
             if planned is None and not options.get("emergency"):
                 return found
             return planned  # in an emergency, None keeps the caller's own escape
@@ -11184,9 +11203,8 @@ class HeuristicPolicy:
             preferred = self._choose_combat(obs, hero, hud, position, facing, goals, hazards, fuses, lava,
                                             combined=crowded, adjacent=adjacent, threats=targets)
         if ranged or self._shot_zones or shield_spins:
-            dodge = evade(ranged, False, preferred, rage_spokes=rage_spokes) if ranged or self._shot_zones else None
-            if dodge is None and shield_spins:
-                dodge = evade([*ranged, *shield_spins], False, preferred, replan=True)
+            # Together, or the way round the one could lead into the other.
+            dodge = evade([*ranged, *shield_spins], False, preferred, rage_spokes=rage_spokes, replan=bool(shield_spins))
             if dodge is not None:
                 self._spawn_walks = None
                 self._island_repositioning = False

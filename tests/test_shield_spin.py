@@ -7,6 +7,7 @@ from agent.env.actions import DASH, IDLE
 from agent.env.navigation import combat_direction
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
+from agent.policy.heuristic import _RangedZone
 
 
 @pytest.fixture(autouse=True)
@@ -124,3 +125,76 @@ def test_an_earlier_ballista_bolt_keeps_its_escape():
     move, _, _ = act(policy, shade(0.76, x=900), at=(400, 10), frames=3, traps=(trap,))
     assert policy.escape_reason and policy.escape_reason[0] == "ballista"
     assert abs(combat_direction(move - 1)[0]) > 0.5
+
+
+def bare(clock, **fields):
+    """The one observation between the end of the pose and the first sight of the launch."""
+    row = shade(clock, **fields)
+    row.pop("windup", None)
+    row.pop("firedAgo", None)
+    return row
+
+
+def test_one_observation_without_pose_or_launch_does_not_end_the_chain():
+    policy = HeuristicPolicy(infer_stalls=False)  # live114 5836.20, two blows
+    for tick in range(5):
+        act(policy, shade(tick / 10))
+    act(policy, bare(0.54))
+    act(policy, shade(0.6))
+    assert policy._game_now - policy._shield_spins[1].punch == pytest.approx(0.05)
+
+
+def test_a_pose_that_only_ends_is_forgotten():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(6):
+        act(policy, shade(tick / 10))
+    for _ in range(4):
+        act(policy, bare(0.5))
+    assert not policy._shield_spins
+
+
+def test_the_punch_of_a_pose_held_longer_is_not_taken_for_the_spin():
+    policy = HeuristicPolicy(infer_stalls=False)  # live115 5452.95
+    for tick in range(10):
+        row = shade(0)
+        row["windup"]["ago"] = tick / 10
+        act(policy, row)
+    act(policy, shade(0.58))
+    chain = policy._shield_spins[1]
+    assert chain.spin is None
+    assert policy._game_now - chain.punch == pytest.approx(0.03)
+
+
+def test_another_attack_after_a_broken_off_punch_is_not_the_punch():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for clock in (0.1, 0.25, 0.4):
+        act(policy, shade(clock), frames=3)
+    row = bare(0.45)
+    row["firedAgo"] = 0.1  # 0.45 s after the wind-up began: a slam whose pose he missed
+    act(policy, row, frames=3)
+    assert not policy._shield_spins
+
+
+def test_a_drawn_shot_during_a_spin_is_dodged_too(monkeypatch):
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(6):
+        act(policy, shade(tick / 10), at=(-60, 0))
+    lane = _RangedZone((-60, 500), 20)  # beside him: the spin comes first
+    monkeypatch.setattr(policy, "_shot_threats", lambda obs, position: ([lane], True, False))
+    for clock in (0.6, 0.7, 0.8):  # raised TypeError before
+        act(policy, shade(clock), at=(-60, 0))
+    assert policy._shield_spins
+
+
+def test_he_walks_out_of_the_punch_and_keeps_the_dash_for_the_spin():
+    policy = HeuristicPolicy(infer_stalls=False)
+    x, dashes = 0.0, []
+    for tick in range(10):
+        clock = tick / 10
+        move, button, _ = act(policy, shade(clock, x=140), at=(x, 0))
+        if button == DASH:
+            dashes.append(clock)
+        elif move and button == IDLE:
+            x += 54 * combat_direction(move - 1)[0]
+    assert not any(clock < 0.7 for clock in dashes)
+    assert x < -200
