@@ -246,11 +246,11 @@ def test_dry_route_tries_another_checked_heading_after_a_stall(monkeypatch):
     assert stalls == navigation.STALLS_TO_PLAN
 
 
-def _stalling_route(monkeypatch):
+def _stalling_route(monkeypatch, gaps=()):
     """A dry route whose first heading a wall outside the map stops."""
     grid, obs = combat_room(monkeypatch, [rectangle(300, -150, 400, 150)], [
         ("PunchingBagUnit", 750, 0, {}),
-    ])
+    ], gaps=gaps)
     route = navigation.CombatApproach()
 
     def step(position):
@@ -274,6 +274,23 @@ def test_a_sidestep_that_always_leads_back_gives_the_route_up_in_the_end(monkeyp
     else:
         pytest.fail("The route is never given up")
     assert len(seen) <= 40
+
+
+def test_no_heading_tried_after_a_stall_leads_into_a_pit(monkeypatch):
+    pits = [rectangle(-300, 60, 250, 300), rectangle(-300, -300, -60, 60)]
+    route, step = _stalling_route(monkeypatch, pits)
+    grid = planner.load("TestRoom")
+    tried = set()
+    for _ in range(80):
+        move = step((0, 0))
+        if move is None:
+            break
+        tried.add(move)
+        dx, dy = combat_direction(move - 1)
+        assert grid.terrain_step_clear((0, 0), (COMBAT_GUARD_STEP * dx, COMBAT_GUARD_STEP * dy))
+    else:
+        pytest.fail("The route is never given up")
+    assert len(tried) > 1  # another heading was tried, so the pits had their chance
 
 
 def test_a_stall_after_a_press_is_not_taken_for_a_wall(monkeypatch):

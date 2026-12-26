@@ -1,5 +1,5 @@
 # 257: stuck behind a pillar on the way to an enemy (C_Combat06)
-Status: IN REVIEW (Codex; Antigravity: merge after fixes, done below)
+Status: IN REVIEW (Codex and lead; Antigravity: merge after fixes, done below; Grok: do not merge, on Codex's version, answered below and to be rechecked)
 Owner: Codex
 ## Goal
 On the way to an enemy he has seen, he goes round an obstacle instead of walking to and fro on one spot.
@@ -79,6 +79,18 @@ Run `python runtime/analysis/257/replay.py TAG live114` and the same command for
 | now | 76 | 267 (most in Elysium: 243) |
 
 The five starts of the closed loop give the same times as in the report above (2.82 to 4.93 s to within 600 units of the Soul Catcher).
+
+## After Grok's review (lead)
+
+Grok read Codex's version (6e4e1b31), before the fixes above, and said "do not merge". Its cases on the version now, over the decisions that still differ from main (`judge.py` and `worse.py` in `runtime/analysis/257/`):
+
+| Finding | Now |
+|---|---|
+| later steps of a kept route go into pits and walls | headings that a wall or pit blocks at the 50-unit step: live114 14 on main, 0 now; live115 114 on main, 2 now (at the guard's reach 21 and 134, now 0 and 11). The test `test_no_heading_tried_after_a_stall_leads_into_a_pit` fails if the route does not know the pits |
+| a kept route holds back swings in melee | the live114 frames no longer differ from main. In live115 (Theseus and Asterius, frames 36934 to 36942) one swing goes and three come; over both runs two go and five come |
+| casts dropped | none of the frames named still differs. Three casts go in C_Combat06 at depth 27 (24859, 24863, 24877), pressed on main while he stood at the pillar |
+| any two short steps count as a stall | not within 0.5 s of the first decision after a press |
+| headings left out are not forgotten on a new route | forgotten with a new target and after 200 units, ignored on routes with a dash |
 
 ## Live check
 
