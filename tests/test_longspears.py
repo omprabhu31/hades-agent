@@ -132,3 +132,14 @@ def test_the_rule_is_for_elysium():
                 "enemies": [shade(pose=THRUST)], "room": {"name": "A_Combat05", "depth": 3, "combat": True},
                 "elapsed_frames": 2})
     assert not policy._spears
+
+
+def test_a_shade_he_walks_away_from_is_not_known_to_have_fallen():
+    seen = []
+    for row in ([shade(880, 0)], []):
+        policy = HeuristicPolicy(infer_stalls=False)
+        for index in range(4):
+            act(policy, shade(880, pose=LEAP, ago=0.1 * index))
+        seen.append([act(policy, *row, hero=(-300.0, 0.0)) for _ in range(4)])
+        assert 1 in policy._spears and not policy._spears[1].view
+    assert seen[0] == seen[1]

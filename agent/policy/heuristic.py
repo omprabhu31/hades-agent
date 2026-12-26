@@ -8143,9 +8143,10 @@ class HeuristicPolicy:
                 spear.origin, spear.angle = origin, enemy["angle"]  # it follows him, or is still turning to him
         for ident, spear in list(self._spears.items()):
             left = spear.hits + (0.05 if spear.last else _SPEAR_NEXT + 0.3)
-            if now > left or spear.view and ident not in present:  # over, or it fell before his eyes
+            fell = spear.view and ident not in present and cue_in_view(self._cue_view.box, spear.origin)
+            if now > left or fell:  # over, or it fell before his eyes
                 del self._spears[ident]
-            elif self._cue_view.lost_sight(ident):
+            elif ident not in present or self._cue_view.lost_sight(ident):
                 spear.view = False
 
     @staticmethod
@@ -8224,7 +8225,6 @@ class HeuristicPolicy:
                     and self._touchdown_step_safe(position, move, DASH)
                     and self._dash_clears_pits(obs, position, move, reach=reach)
                     and self._heading_clear(obs, position, move, reach, fuses, (), ())):
-                self.reflex_movement = True
                 self.approach_pulse = self._following_approach = False
                 self._skirt_trail.clear()
                 self._combat_approach.interrupt()
