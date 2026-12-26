@@ -1045,7 +1045,10 @@ class CombatApproach:
             # baked lava polygons. Keep its stall and crossing rules intact.
             if ((visit[0] or "").startswith("B_") or grid.lava_ids or island
                     or not self._legs or self._last_move is None or self.held
-                    or any(leg.takeoff is not None for leg in self._legs)):
+                    or any(leg.takeoff is not None for leg in self._legs)
+                    # In reach and in the game's own line of sight: the fight
+                    # goes on from here, whatever the map says (live114 77828).
+                    or (distance <= attack_range and enemy.get("los") is True)):
                 return self._fallback(stalled_at=position if self._legs else None)
             # A clear map segment can still stop against a wall in the game.
             # Try a different checked heading from this pose before giving

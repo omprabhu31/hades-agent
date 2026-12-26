@@ -293,6 +293,20 @@ def test_no_heading_tried_after_a_stall_leads_into_a_pit(monkeypatch):
     assert len(tried) > 1  # another heading was tried, so the pits had their chance
 
 
+@pytest.mark.parametrize("los, dropped", [(True, True), (False, False)])
+def test_a_stall_beside_an_enemy_in_sight_lets_him_swing(monkeypatch, los, dropped):
+    # The map has a wall between them that the game does not see (live114 77828).
+    _, obs = combat_room(monkeypatch, [rectangle(60, -150, 100, 150)], [
+        ("PunchingBagUnit", 200, 0, {"los": los}),
+    ])
+    route = navigation.CombatApproach()
+    for i in range(3):
+        move = route.move(obs, (0, 0), obs["enemies"][0], 240, False, infer_stalls=True)
+        route.record_move((0, 0), move)
+        assert move or i == 2
+    assert (move is None) == dropped
+
+
 def test_a_stall_after_a_press_is_not_taken_for_a_wall(monkeypatch):
     route, step = _stalling_route(monkeypatch)
     route.held = True

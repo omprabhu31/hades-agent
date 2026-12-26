@@ -1,5 +1,5 @@
 # 257: stuck behind a pillar on the way to an enemy (C_Combat06)
-Status: IN REVIEW (Codex and lead; Antigravity: merge after fixes, done below; Grok: do not merge, on Codex's version, answered below and to be rechecked)
+Status: DONE (Codex and lead; Antigravity: merge after fixes, done below; Grok twice: do not merge, answered below)
 Owner: Codex
 ## Goal
 On the way to an enemy he has seen, he goes round an obstacle instead of walking to and fro on one spot.
@@ -91,6 +91,15 @@ Grok read Codex's version (6e4e1b31), before the fixes above, and said "do not m
 | casts dropped | none of the frames named still differs. Three casts go in C_Combat06 at depth 27 (24859, 24863, 24877), pressed on main while he stood at the pillar |
 | any two short steps count as a stall | not within 0.5 s of the first decision after a press |
 | headings left out are not forgotten on a new route | forgotten with a new target and after 200 units, ignored on routes with a dash |
+
+## After Grok's second review, of 064bbecd (lead)
+
+Grok still said "do not merge". Each point looked at on the recordings (`why.py` prints who chose an action):
+
+- **Swings held back (live115 36934, live114 77828): right, fixed.** Both swings hit; at 77828 the Shade went from full health to 3%. The map has a wall there that the game does not see (`los` was true). A stall with the enemy in reach and in the game's line of sight now drops the route as on main. Test: `test_a_stall_beside_an_enemy_in_sight_lets_him_swing`.
+- **Casts (live115 24859, 24863, 24877): nothing lost.** No enemy lost health in the 1.5 s after them.
+- **Headings (25005, 25163, 106871): not from the route.** At 25005 and 25163 the combat code chooses the same on both versions and Unstick puts a sidestep in its place; it changes sides each time, so an earlier difference turns its side round. 106871 is the direct way to the enemy, which main also takes three decisions before. Over all changed decisions far fewer headings are blocked than on main (table above). Unstick asks only the pit guard, not the walls; a separate task.
+- **The cap starts anew after an excursion of 400 units:** intended, 200 units are progress.
 
 ## Live check
 
