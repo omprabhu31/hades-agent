@@ -27,6 +27,7 @@ from agent.policy import alecto_saws
 from agent.policy import bomb_bursts
 from agent.policy import brimstones
 from agent.policy import petrify_shots
+from agent.policy import snakestones
 from agent.policy import pits
 from agent.policy import styx
 from agent.policy.elysium_splitter import SplitterThreat
@@ -301,6 +302,12 @@ _LEAP_BLAST = 390.0, 250.0  # half axes of the blast (350 and 210) with his body
 # A dash protects him from 0.05 to 0.29 s after its decision.
 _SPEAR_DASH = (0.07, 0.24)
 _SPEAR_DASHED = 0.26  # from the decision to the landing
+# Snakestones' fans (handoff 267)
+_FAN_AHEAD = 1.2  # seconds of a way played forward
+_FAN_ROOM = (600.0, 450.0, 300.0, 200.0, 120.0, 60.0)
+_FAN_DASH = 2  # burns that a dash must save
+_FAN_SWING = 1  # burns that a swing may cost
+_FAN_LAG = 0.1  # seconds from a decision to the first step
 _SHARDS_DASH = (0.03, 0.24)  # the shards of a Splitter's orb (handoff 266): a try at the last moment costs nothing
 _EDGE_LEAP = 160.0  # the furthest a Shade gets between two decisions, in a leap
 _SPEAR_VIEWED = 1.2  # an elite in view for less may be at its second thrust, not its first
@@ -2702,6 +2709,8 @@ class HeuristicPolicy:
         self.elysium_splitter_steps = True  # off only for open-loop replay
         self._brim_side: dict = {}  # brimstone id -> +1 or -1 while leaving its beam
         self._brimstones = brimstones.Brimstones()
+        self._fans = snakestones.Fans()
+        self._fan_walls: dict = {}  # (crystal's place, bearing) -> how far a beam gets
         self._brim_hp = None, None  # room visit, health in the HUD at the last decision
         self.escape_reason = None  # (branch, trap id, hold seconds) while that escape is the action
         self._chariot_move = 0
@@ -3691,6 +3700,9 @@ class HeuristicPolicy:
                         lambda point, beam=beam: _brimstone_line_distance(beam, point) <= _BRIMSTONE_HALF,
                         self._brimstones.came_from, position) for beam in beams))
             self._brim_hp = here
+            if self._in_styx():
+                self._fans.observe(_room_visit(raw_obs), self._game_now, position, raw_obs.get("enemies"),
+                                   self._cue_view.lost_sight, self._fell)
         if hero.get("petrified"):
             return self._break_petrify(raw_obs, hero, position)
         self._observe_spawner_pursuit(raw_obs, position)
@@ -3950,6 +3962,8 @@ class HeuristicPolicy:
             beam_fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
             movement, button, aim = self._off_brimstone(
                 raw_obs, position, (movement, button, aim), beam_fuses)
+        if position is not None and not self._call_protected and self._in_styx() and self._fans.fans:
+            movement, button = self._out_of_fans(raw_obs, position, movement, button)
         if self.nova_weave:
             if button in (ATTACK, CAST, DASH) and button != self._previous_button and self._weave_lock_left:
                 button = IDLE  # the special still locks him: this press would be lost
@@ -10550,6 +10564,95 @@ class HeuristicPolicy:
         self._skirt_trail.clear()
         self._combat_approach.interrupt()
         return move, DASH
+
+    def _out_of_fans(self, obs, position, movement, button):
+        """Leave a Snakestone's closing fan of beams, or dash through it (handoff 267).
+
+        Every way is played forward against the turning beams. What he meant to
+        do stays unless another way saves him a burn."""
+        if button == DASH:
+            return movement, button
+        now, fans, stride = self._game_now, self._fans, self._brimstone_stride()
+        until = min(_FAN_AHEAD, max(fan.launch for fan in fans.fans.values()) + snakestones.FUSE - now)
+
+        def wall(place, bearing, reach):
+            key = round(place[0]), round(place[1]), round(bearing % 360)
+            if key not in self._fan_walls:
+                if len(self._fan_walls) > 2000:
+                    self._fan_walls.clear()
+                self._fan_walls[key] = self._projectile_wall_stop(obs, place, key[2], reach)
+            return self._fan_walls[key]
+
+        def room(start, move):
+            """How far he can walk this way."""
+            return next((reach for reach in _FAN_ROOM if self._walk_clears_walls(obs, start, move, reach)
+                         and self._dash_clears_pits(obs, start, move, reach=reach)), 0.0)
+
+        def walk(start, move, free, since=0.0):
+            dx, dy = combat_direction(move - 1) if move else (0.0, 0.0)
+
+            def way(at):
+                gone = min(free, _HERO_SPEED * max(0.0, at - since))
+                return start[0] + dx * gone, start[1] + dy * gone
+            return way
+
+        hazards = nearest_units(obs.get("hero") or {}, [*(obs.get("traps") or ()), *(obs.get("breakables") or ())])
+        fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
+        steps = {0: fans.burns(now, walk(position, 0, 0.0), until, wall)}
+        for move in range(1, AIM_SECTORS + 1):
+            if (move in self._failed_moves or self._spawn_walks is not None and move not in self._spawn_walks
+                    or not self._brimstone_step_clear(obs, position, move, stride, fuses)
+                    or not self._dash_clears_pits(obs, position, move, reach=stride)):
+                continue
+            steps[move] = fans.burns(now, walk(position, move, max(stride, room(position, move)), _FAN_LAG), until, wall)
+
+        # What he meant to do for this decision, then the best way from there.
+        roots = button in (ATTACK, SPECIAL, CAST)
+        held = _FAN_LAG + (max(self._held_decision_seconds, _SWORD_COMMIT_S) if roots
+                           else self._held_decision_seconds)
+        first = position if roots or not movement else LavaView.end(position, movement, _HERO_SPEED * held)
+
+        def then(move):
+            after = walk(first, move, room(first, move) if move else 0.0, held)
+            return lambda at: after(at) if at > held else walk(position, 0 if roots else movement, math.inf)(at)
+
+        meant = min(fans.burns(now, then(move), until, wall) for move in range(AIM_SECTORS + 1))
+        least = min(steps.values())
+        if meant <= least + (_FAN_SWING if roots else 0):
+            return movement, button
+
+        wish = movement or self._previous_move
+
+        def turn(move):
+            return min((move - wish) % AIM_SECTORS, (wish - move) % AIM_SECTORS) if move and wish else 0
+
+        best = min(steps, key=lambda move: (steps[move], turn(move)))
+        if least >= _FAN_DASH and self._protective_dash_ready and self._previous_button != DASH:
+            burns = {}
+
+            def rank(move):
+                dx, dy = combat_direction(move - 1)
+                reach = self.config.dash_distance + room(LavaView.end(position, move, self.config.dash_distance), move)
+
+                def way(at):
+                    gone = min(reach, self.config.dash_distance * min(1.0, max(0.0, at - 0.05) / 0.21)
+                               + _HERO_SPEED * max(0.0, at - _SPEAR_DASHED))
+                    return position[0] + dx * gone, position[1] + dy * gone
+
+                burns[move] = fans.burns(now, way, until, wall, shielded=(0.05, 0.29))
+                return burns[move], turn(move)
+
+            dash = self._safe_dash(obs, position, rank)
+            if dash and burns[dash] <= least - _FAN_DASH:
+                best, button = dash, DASH
+        if button != DASH:
+            button = IDLE
+        self.escape_reason = None
+        self.reflex_movement = True
+        self.approach_pulse = self._following_approach = False
+        self._skirt_trail.clear()
+        self._combat_approach.interrupt()
+        return best, button
 
     def _splitshot_step(self, obs, position, move, button, check_walk):
         room = obs.get("room") or {}
