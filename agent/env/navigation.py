@@ -61,10 +61,18 @@ SUPPRESS_DECISIONS = 10
 HURT_LOCK_FRAMES = 6       # hitstun (a Witch bolt roots for 0.2 s) outlasts one decision
 # Where a timed island step keeps its key down while he waits for the next
 # frames (the held walk of agent/env/combat.py, handoff 194).
-HELD_WALK_ROOMS = frozenset({"B_MiniBoss02"})
+# The rooms with held walks: B_MiniBoss02 first (handoff 194), then Asphodel's
+# other fights (226). Not the Hydra's arena, where the heads' magma falls all the
+# time, nor the raft (B_Wrapping01), whose lava moves.
+HELD_WALK_ROOMS = ("B_Combat", "B_MiniBoss")  # prefixes
 STALLS_AFTER_HELD_WALKS = 3  # he decides at once after one, so the pose may not show it yet
 STALLS_TO_PLAN = 2         # consecutive clean stalls before a detour (a rooted frame is not a wall)
 PASS_DISTANCE = 60.0       # a waypoint counts as passed only with the hero near its segment
+
+
+def held_walk_room(obs) -> bool:
+    """Whether a timed island step may keep its key down in this room."""
+    return ((obs.get("room") or {}).get("name") or "").startswith(HELD_WALK_ROOMS)
 
 
 def _sector_gap(a: int, b: int) -> int:
@@ -1015,7 +1023,7 @@ class CombatApproach:
         if inside_zone and (self._escape_exhausted or len(self._escape_failed) >= STALLS_TO_PLAN):
             self._escape_exhausted = True
             return self._fallback()
-        stalls = (STALLS_AFTER_HELD_WALKS if (obs.get("room") or {}).get("name") in HELD_WALK_ROOMS
+        stalls = (STALLS_AFTER_HELD_WALKS if held_walk_room(obs)
                   else STALLS_TO_PLAN)
         if self._stalls >= stalls and not inside_zone and not self._island_pending:
             return self._fallback(stalled_at=position if self._legs else None)

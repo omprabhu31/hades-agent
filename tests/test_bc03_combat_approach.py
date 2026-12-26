@@ -903,7 +903,7 @@ def test_live068_retires_stalled_adopted_route(live068_bank, withheld):
             retired_at = step
             assert key in approach._island_failures
     assert adopted_at is not None and retired_at is not None, (adopted_at, retired_at, pulses)
-    assert retired_at - adopted_at == (navigation.ISLAND_STALL_DECISIONS if withheld else navigation.STALLS_TO_PLAN)
+    assert retired_at - adopted_at == (navigation.ISLAND_STALL_DECISIONS if withheld else navigation.STALLS_AFTER_HELD_WALKS)
 
 
 def test_bank_search_weighs_timed_walks_against_taps_at_every_step():
