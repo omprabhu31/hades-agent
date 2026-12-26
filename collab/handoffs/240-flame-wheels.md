@@ -1,5 +1,5 @@
 # 240: Flame Wheels that run into him
-Status: OPEN
+Status: IN REVIEW
 Owner: Codex
 ## Goal
 In Elysium, Flame Wheels (`ChariotSuicide`, `ChariotSuicideElite`) no longer reach him and explode: he dashes through the run as it arrives, steps out of the blast, or breaks the wheel from outside the blast.
@@ -101,3 +101,17 @@ Three wheel-guard dash proposals, at 1450.24, 1909.31 and 1932.12, fall within t
 
 - The four-part `live104/fin.sh` suite ran from a copy under `runtime/analysis/240/`, with `HADES_TEST_RUNTIME` pointing to the recordings and maps. Its pytest logs show 4,294 passed and 25 skipped. The wrapper exits 1 because its final grep finds no failure lines. The targeted wheel, Chariot and Elysium trap tests also passed, 85 total. `python -m pyflakes scripts agent tests/test_flame_wheels.py` and `git diff --check` were clean.
 - The implementation awaits independent review and the 20-wheel live gate. The data here are from simulation and existing recordings. No live session was started.
+
+### Lead's addition: where a wheel goes off
+The recordings of live107 to live113 settle the open point. Running wheels were last seen 32 to 140 units from him (median 93), 0.05 to 0.06 s before they were gone, so they go off some 60 to 110 units away: neither at the front of the weapon's 160 units nor at the 10 of its AI. `_FLAME_WHEEL_CONTACT` is now 100 instead of 160. `sim.py` takes the distance as `TRIGGER`; with 48 starts a row, 75 and 100 did better than 130 and 160 with one wheel, and with two or three gave as many hits in shorter fights. Against main, 96 starts a row, both kinds of wheel and both decision times together:
+
+| Goes off at | Wheels | Hits of wheels | Swings landed | Time |
+|---|---|---|---|---|
+| 60 | 1 | 384 to 14 of 384 | 0.43 to 0.48 | 2.8 to 0.9 s |
+| 60 | 2 | 735 to 345 of 768 | 0.92 to 0.96 | 3.5 to 2.2 s |
+| 60 | 3 | 1,103 to 712 of 1,152 | 1.33 to 1.21 | 4.0 to 2.9 s |
+| 90 | 1 | 381 to 15 of 384 | 0.41 to 0.48 | 2.7 to 0.9 s |
+| 90 | 2 | 718 to 332 of 768 | 0.85 to 0.93 | 3.4 to 1.9 s |
+| 90 | 3 | 1,081 to 681 of 1,152 | 1.26 to 1.11 | 3.8 to 2.5 s |
+
+These replace the tables above, which assumed 160 and 10. The model makes main look worse than it is: in the game 19 of 54 wheels hit, not nearly all.

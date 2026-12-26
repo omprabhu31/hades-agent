@@ -248,7 +248,9 @@ _FLAME_WHEEL_POSE = "SuicideChariotAttackCharge"
 _FLAME_WHEEL_SPEEDS = {"ChariotSuicide": 650.0, "ChariotSuicideElite": 700.0}
 _FLAME_WHEEL_WINDUP = 0.5
 _FLAME_WHEEL_CHASE = 6.0
-_FLAME_WHEEL_CONTACT = 160.0  # front of the self-destruct collision weapon
+# Its self-destruct weapon reaches 160 ahead, but recorded wheels were last seen
+# 32 to 140 from him (median 93), about 35 units before they went off.
+_FLAME_WHEEL_CONTACT = 100.0
 _FLAME_WHEEL_TURN = math.radians(520)
 _FLAME_WHEEL_DASH_START = 0.052
 _FLAME_WHEEL_DASH_TIME = 0.24
