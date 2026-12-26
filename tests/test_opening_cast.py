@@ -156,8 +156,9 @@ def test_the_state_of_the_fight_can_hold_it_back():
     assert cast_aim(scene(), pulse) == 0
     pulse._combat_approach.short_bank_pulse = True  # a short tap beside a lava bank
     assert pulse.short_bank_pulse and cast_aim(scene(), pulse) is None
-    beam = {"est": True, "x": 900, "y": 900, "estBearing": 0.0, "firedAt": 0.1}
-    assert cast_aim({**scene(), "beams": [beam]}) is None
+    beamed = ready()
+    beamed._brimstones.beams[7] = "a beam somewhere"
+    assert cast_aim(scene(), beamed) is None
 
 
 @pytest.mark.parametrize("name, x, y, cast", [
@@ -355,11 +356,12 @@ def test_no_hold_without_a_cast_that_was_sent(monkeypatch):
     assert later(policy) == (0, CAST, 0)  # the key is up again
     # A later step that takes the cast's place must not leave a hold behind.
     policy = ready()
-    monkeypatch.setattr("agent.policy.heuristic._brimstone_records", lambda obs: obs.get("late"))
+    policy._brimstones.beams = {1: None}
+    monkeypatch.setattr(policy, "estimate_brimstone", lambda *_: [])
     monkeypatch.setattr(HeuristicPolicy, "_rooting_exposed", lambda *_: False)
     monkeypatch.setattr(policy, "_off_brimstone",
                         lambda obs, position, action, fuses: (3, IDLE, 0) if action[1] == CAST else action)
-    assert act({**scene(), "late": True}, policy) == (3, IDLE, 0)
+    assert act(scene(), policy) == (3, IDLE, 0)
     assert policy._opening_cast_until < 0 and policy._cast_at < 0
 
 

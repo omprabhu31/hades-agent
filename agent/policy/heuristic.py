@@ -23,6 +23,7 @@ from agent.env.observations import (
 )
 
 from agent.policy import alecto_saws
+from agent.policy import brimstones
 from agent.policy import petrify_shots
 from agent.policy import styx
 from agent.policy.elysium_splitter import SplitterThreat
@@ -411,12 +412,16 @@ _VOLLEY_ACROSS_CLOSING = 0.4
 _BOLT_LATE_LOOKAHEAD = 0.45
 _BOLT_SAMPLE_SLACK = 0.15
 _JOINT_BEAM_WINDOW = 0.6  # let a four-pulse diagonal escape clear the 100-unit buffer
-# HeavyRangedWeapon (EnemyProjectiles.sjson): TotalFuse 2.5, Range 840,
-# MaxAdjustRate 16. Homing writes that property with math.rad, so 16 is
-# degrees per second. The projectile has no Thing.Points; contact is the
+# HeavyRangedWeapon (EnemyProjectiles.sjson): TotalFuse 2.5, Range 840 from a
+# barrel of 30, MaxAdjustRate 16. Homing writes that property with math.rad, so
+# 16 is degrees per second. The projectile has no Thing.Points; contact is the
 # hero's own polygon (PlayerUnits.sjson _PlayerUnit, furthest vertex).
-_BRIMSTONE_FUSE = 2.5
-_BRIMSTONE_TURN = math.radians(16)
+_BRIMSTONE_FUSE = brimstones.FUSE
+_BRIMSTONE_TURN = math.radians(brimstones.TURN)
+_BRIMSTONE_RANGE = 870.0
+_BRIMSTONE_WARM = brimstones.WARM  # harmless until then
+_BRIMSTONE_TICK = 2  # health lost between two decisions on a beam: a point every 0.1 s
+_BRIMSTONE_LEAD = 0.3  # to walk off its line, on top of a swing's lock
 _BRIMSTONE_HALF = math.hypot(48.0, 8.0)
 # SwordWeapon hit 1 locks the attack for 11 frames (PlayerWeapons.sjson
 # SwordDisableCancelableAndLockTrigger); the clock is 60 Hz.
@@ -1454,23 +1459,6 @@ def _brimstone_records(obs: dict) -> list[dict]:
     return records
 
 
-def _turn_bearing(bearing: float, origin, hero, seconds: float) -> float:
-    """Turn `bearing` toward the hero at 16 degrees per second, for `seconds`."""
-    if hero is None or seconds <= 0:
-        return bearing % 360
-    dx, dy = hero[0] - origin[0], hero[1] - origin[1]
-    if dx == 0 and dy == 0:
-        return bearing % 360
-    want = math.degrees(math.atan2(-dy, dx))
-    delta = (want - bearing + 180) % 360 - 180
-    cap = math.degrees(_BRIMSTONE_TURN) * seconds
-    if delta > cap:
-        delta = cap
-    elif delta < -cap:
-        delta = -cap
-    return (bearing + delta) % 360
-
-
 def _path_hits(hits, start, end) -> bool:
     """True if any sample of the swept step meets `hits`, not only the ends."""
     span = math.dist(start, end)
@@ -1526,6 +1514,8 @@ def _brimstone_hits(frame, point) -> bool:
     The swing window is the sword lock, and no longer than the fuse still left.
     """
     age = frame[4]
+    if age + _SWORD_COMMIT_S < _BRIMSTONE_WARM - _BRIMSTONE_LEAD:
+        return False
     window = min(_SWORD_COMMIT_S, max(0.0, _BRIMSTONE_FUSE - age))
     return _brimstone_turn_time(frame, point) <= window
 
@@ -2594,6 +2584,8 @@ class HeuristicPolicy:
         self._elysium_splitter = SplitterThreat()
         self.elysium_splitter_steps = True  # off only for open-loop replay
         self._brim_side: dict = {}  # brimstone id -> +1 or -1 while leaving its beam
+        self._brimstones = brimstones.Brimstones()
+        self._brim_hp = None, None  # room visit, health in the HUD at the last decision
         self.escape_reason = None  # (branch, trap id, hold seconds) while that escape is the action
         self._chariot_move = 0
         self._flame_wheel_samples: dict[int, tuple[tuple[float, float], float]] = {}
@@ -3558,6 +3550,19 @@ class HeuristicPolicy:
                 self._phalanx_posed[trap["id"]] = self._game_now
         self._petrify_shots.observe(_room_visit(raw_obs), self._game_now, position, raw_obs.get("enemies"),
                                     raw_obs.get("view"))
+        if position is not None:
+            beams = self.estimate_brimstone(raw_obs, position)  # each decision: it follows them step by step
+            here, before = (_room_visit(raw_obs), hp), self._brim_hp
+            if (hp is not None and before[1] is not None and here[0] == before[0]
+                    and 0 < before[1] - hp <= _BRIMSTONE_TICK and room.startswith("A_") and not hero.get("lava")):
+                # Before the bridge's first picture a row may be of a crystal he has never seen.
+                known = [enemy for enemy in raw_obs.get("enemies") or ()
+                         if self._cue_view.pictured or not self._cue_view.lost_sight(enemy.get("id"))]
+                self._brimstones.burnt(self._game_now, position, known, any(
+                    beam[4] >= _BRIMSTONE_WARM and _path_hits(
+                        lambda point, beam=beam: _brimstone_line_distance(beam, point) <= _BRIMSTONE_HALF,
+                        self._brimstones.came_from, position) for beam in beams))
+            self._brim_hp = here
         if hero.get("petrified"):
             return self._break_petrify(raw_obs, hero, position)
         self._observe_spawner_pursuit(raw_obs, position)
@@ -3811,7 +3816,7 @@ class HeuristicPolicy:
         # After every other hold, so a stall or a spawn wait cannot stand in
         # a Brimstone beam that is still drawn. Early returns from _choose
         # never reached the first check.
-        if position is not None and not self._call_protected and _brimstone_records(raw_obs):
+        if position is not None and not self._call_protected and self._brimstones.beams:
             hazards = nearest_units(hero, [*raw_obs.get("traps", []), *raw_obs.get("breakables", [])])
             beam_fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
             movement, button, aim = self._off_brimstone(
@@ -10095,22 +10100,19 @@ class HeuristicPolicy:
         return lo
 
     def estimate_brimstone(self, obs, hero=None):
-        """Current estimated segment from a seen launch.
-
-        The bridge stores the crystal, the bearing at the launch, and how long
-        ago that was. This turns that bearing toward the hero at 16 degrees
-        per second and stops the segment on the first wall.
-        """
+        """The beams he saw fired, as they lie now, up to the first wall."""
         if hero is None:
             hero = unit_position(obs.get("hero") or {})
+        if hero is None:
+            return []
+        self._brimstones.observe(_room_visit(obs), self._game_now, hero, _brimstone_records(obs),
+                                 obs.get("enemies"), self._cue_view.lost_sight, self._fell)
         frames = []
-        for row in _brimstone_records(obs):
-            origin = (float(row["x"]), float(row["y"]))
-            age = float(row["firedAt"])
-            angle = _turn_bearing(float(row["estBearing"]), origin, hero, age)
-            length = self._projectile_wall_stop(obs, origin, angle, 840.0)
-            along, side = _facing_axes(angle)
-            frames.append((origin, along, side, length, age, row.get("id")))
+        for ident, beam in self._brimstones.beams.items():
+            length = (_BRIMSTONE_RANGE if beam.pierces else
+                      self._projectile_wall_stop(obs, beam.place, beam.bearing, _BRIMSTONE_RANGE))
+            along, side = _facing_axes(beam.bearing)
+            frames.append((beam.place, along, side, length, self._game_now - beam.launch, ident))
         return frames
 
     def _brimstone_stride(self) -> float:
@@ -10171,6 +10173,8 @@ class HeuristicPolicy:
         entering any hazard that exit was already clear of.
         """
         frames = self.estimate_brimstone(obs, position)
+        self._brim_side = {ident: side for ident, side in self._brim_side.items()
+                           if any(frame[5] == ident for frame in frames)}  # the next beam may lie otherwise
         if not frames or position is None or action[1] == DASH:
             return action
         move, button, aim = action
@@ -10865,7 +10869,7 @@ class HeuristicPolicy:
 
     def _rooting_exposed(self, obs, hero, position, shown, fuses):
         """Whether something drawn can hit the hero if he stands still for a cast's root."""
-        if (position is None or hero.get("lava") or _brimstone_records(obs)
+        if (position is None or hero.get("lava") or self._brimstones.beams
                 or self._attack_blocked_by_hazard(position)
                 or any(enemy.get("windup") or recent_beam_fire(enemy) for _, _, _, enemy in shown)
                 or any(zone.clearance(position, position) < 1 for zone in self._wave_lanes)):

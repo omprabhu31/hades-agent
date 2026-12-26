@@ -185,6 +185,12 @@ class CueView:
         the bridge's first picture of a visit; see `pictures`."""
         return ident in self.lost or ident in self._outside
 
+    @property
+    def pictured(self) -> bool:
+        """Whether the bridge has sent a picture in this visit. Until then
+        `LastSeen` lets every row pass, also of enemies he has never seen."""
+        return self._view is not None
+
     def apply(self, obs: dict, elapsed: float = 0.0) -> dict:
         """`obs` without unseen cues; `elapsed` is game time since the last call."""
         room = obs.get("room") or {}
