@@ -1822,13 +1822,20 @@ _SPEAR_SPEED = 4000
 # None of 11 spears hit when he moved over 60 units across its line in flight,
 # 13 of 27 when he did not.
 _SPEAR_AIM = 1.30
+# The spear came back 0.26 to 0.63 s after the throw (45 throws, live116 and
+# live117), and flies up to 0.2 s. Theseus may stand outside the picture.
+_SPEAR_BACK = 0.85
+_SPEAR_BROKEN = 0.9  # an aim that ends sooner is broken off (the shortest of the 45 lasted 1.08 s)
 # Theseus' spin (handoff 229). The wind-up ends 0.6 s after it starts. He then
 # turns to the hero, lunges about 390 units in 0.3 s and strikes twice, each time
 # in an ellipse around the place he has reached (game data: 440 by 280). The
 # wind-up is no longer drawn by then: in 5 of 5 the hero dashed out in time and
 # walked back into the blows.
 _SPIN_LAUNCH = 0.6
-_SPIN_BROKEN = 0.45  # a wind-up gone sooner than this without a launch was broken off
+# A wind-up gone sooner than this without a launch was broken off. Later it has
+# run its time: the picture often ends a frame before the launch is known.
+_SPIN_BROKEN = 0.45
+_SPIN_OVERDUE = 0.06  # so long after its time the launch would have shown
 _SPIN_STRIKES = (0.2, 0.4)  # after the launch
 _SPIN_SPEED = 1350.0  # of the lunge, which starts 0.01 s after the launch
 _SPIN_LUNGE = 390.0  # and ends here, or sooner against a wall or the hero
@@ -1883,6 +1890,7 @@ class _Spin:
     origin: tuple[float, float]
     late: bool = False  # it ran already when he came into view: `began` is only the latest start
     drawn: bool = True  # the last decision saw the wind-up
+    ran: bool = False  # the wind-up has run its time in his sight, the launch has not shown yet
     axis: float | None = None  # the line of his lunge, once he has launched
     seen: tuple[float, tuple[float, float]] | None = None  # when and where he was last seen in the lunge
     stopped: bool = False
@@ -2622,7 +2630,9 @@ class HeuristicPolicy:
         self._stadium_spear: _StadiumSpear | None = None
         self._spear_aimed: float | None = None  # since when Theseus aims at him
         self._spear_flies = -math.inf  # until when his spear can still come
+        self._spear_back = None  # until when it can come back, and its lane
         self._theseus_place: tuple[float, float] | None = None  # last seen there
+        self._aim_watched = -1  # the decision in which his aim was looked at
         self._spin: _Spin | None = None
         self._spin_due = False  # only a dash helps against it now
         self._styx = styx.StyxFights(_RangedZone)
@@ -2963,6 +2973,7 @@ class HeuristicPolicy:
             self._pools_seen = set()
             self._blades = {}
             self._spear_flies = -math.inf
+            self._spear_back = None
             self._wave_commitment = None
             self._lob_pose_seen.clear()
             self._hero_trail.clear()
@@ -6867,10 +6878,14 @@ class HeuristicPolicy:
         if self._stadium_spear is not None and not any(row["name"] == "Theseus" for row in rows):
             # His spear flies on when he is out of view, row or no row (hard rule 5).
             rows.append({"name": "Theseus", "id": self._stadium_spear.owner})
+        if self._frame_room[0] == _STADIUM:
+            self._watch_the_aim(obs, position)
+        back = self._spear_back[1] if self._spear_back is not None and self._game_now <= self._spear_back[0] else None
         for enemy in rows:
             name = enemy["name"]
             if name == "Theseus":
                 zone, late = self._stadium_spear_lane(obs, position, enemy)
+                back = None if zone is not None else back
             else:
                 zone, late = self._stadium_bull_lane(position, enemy)
             if zone is not None:
@@ -6878,6 +6893,9 @@ class HeuristicPolicy:
                 urgent |= late and zone.clearance(position, position) < 1
                 if name == "Theseus" and not late:
                     walk_spear = zone
+        if back is not None:
+            zones.append(back)
+            walk_spear = walk_spear or back
         return zones, urgent, walk_spear
 
     def _stadium_opportunistic_swing(self, obs, position, facing, targets, goals, fuses, ranged):
@@ -7046,9 +7064,13 @@ class HeuristicPolicy:
         elif spin is not None and spin.axis is None and him is not None:
             launched = fired is not None and now - fired > spin.began + (-0.02 if spin.late else _SPIN_BROKEN)
             if launched:
-                spin.began = now - fired - _SPIN_LAUNCH
-            elif spin.drawn and (spin.late or now - spin.began < _SPIN_BROKEN + self._decision_seconds):
+                spin.began, spin.ran = now - fired - _SPIN_LAUNCH, False
+            elif spin.drawn and (spin.late or now - spin.began < _SPIN_BROKEN):
                 spin = None  # broken off before his eyes
+            elif spin.drawn or spin.ran:
+                spin.ran = True
+                if now - spin.began > _SPIN_LAUNCH + _SPIN_OVERDUE:
+                    spin = None  # nothing came of it
             elif not spin.drawn and spin.late:
                 # Back in view without a wind-up: launched meanwhile, and his place tells how long ago.
                 spin.began = (now - _SPIN_LAUNCH - 0.01
@@ -7064,7 +7086,8 @@ class HeuristicPolicy:
             return [], False
         spin.drawn = winds_up
         since = now - spin.began - _SPIN_LAUNCH
-        if since >= -1e-6 and not winds_up:
+        waits = spin.ran and him is not None
+        if since >= -1e-6 and not winds_up and not waits:
             if him is not None and him.get("angle") is not None:
                 spin.axis = math.radians(him["angle"])
             elif spin.axis is None:
@@ -7074,7 +7097,7 @@ class HeuristicPolicy:
         latest = min(0.24, max(_SPIN_DASH[1], _SPIN_DASH[0] + 0.1 + self._decision_seconds))
         if spin.axis is None:  # the dash is for the blow
             zone = _RangedZone(spin.origin, _SPIN_CLEAR, y_scale=_SPIN_CLEAR_FLAT)
-            return [zone], (not spin.late and _SPIN_STRIKES[0] - since <= latest
+            return [zone], (not spin.late and not waits and _SPIN_STRIKES[0] - since <= latest
                             and zone.clearance(position, position) < 1)
         if him is not None:
             place = unit_position(him)
@@ -10179,6 +10202,23 @@ class HeuristicPolicy:
         vector from the hero to where he last saw Theseus, or None if he can't tell."""
         if self._frame_room[0] != _STADIUM:
             return []
+        self._watch_the_aim(obs, position)
+        now, place = self._game_now, self._theseus_place
+        distance = _SPEAR_RANGE if place is None else math.dist(place, position)
+        if self._spear_aimed is not None:
+            if now + 0.05 + max(self._decision_seconds, root) <= self._spear_aimed + _SPEAR_AIM:
+                return []
+        elif now >= self._spear_flies:
+            return []
+        return [None if place is None or distance < 1 else (
+            (place[0] - position[0]) / distance, (place[1] - position[1]) / distance)]
+
+    def _watch_the_aim(self, obs, position) -> None:
+        """Since when Theseus aims at him and, once he has let go, the line of
+        the throw. Looked at once in a decision, by whoever asks first."""
+        if self._aim_watched == self._decision_index:
+            return
+        self._aim_watched = self._decision_index
         now, aims = self._game_now, (obs.get("hero") or {}).get("targeted") is True
         for enemy in obs.get("enemies") or ():
             if (isinstance(enemy, dict) and enemy.get("name") == "Theseus" and unit_position(enemy) is not None
@@ -10189,19 +10229,19 @@ class HeuristicPolicy:
                     aims = True
                     self._spear_aimed = min(now - (pose.get("ago") or 0.0),
                                             now if self._spear_aimed is None else self._spear_aimed)
-        place = self._theseus_place
-        distance = _SPEAR_RANGE if place is None else math.dist(place, position)
         if aims:
             self._spear_aimed = now if self._spear_aimed is None else self._spear_aimed
-            if now + 0.05 + max(self._decision_seconds, root) <= self._spear_aimed + _SPEAR_AIM:
-                return []
         elif self._spear_aimed is not None:
-            self._spear_aimed = None  # let go since the last look
+            place, lasted, self._spear_aimed = self._theseus_place, now - self._spear_aimed, None
+            distance = _SPEAR_RANGE if place is None else math.dist(place, position)
             self._spear_flies = now + min(distance, _SPEAR_RANGE) / _SPEAR_SPEED
-        if not aims and now >= self._spear_flies:
-            return []
-        return [None if place is None or distance < 1 else (
-            (place[0] - position[0]) / distance, (place[1] - position[1]) / distance)]
+            # He let go somewhere between the last look and this one.
+            before = self._previous_position or position
+            here = (before[0] + position[0]) / 2, (before[1] + position[1]) / 2
+            if place is not None and lasted >= _SPEAR_BROKEN and math.dist(place, here) >= 1:
+                # It comes back to Theseus along the line of the throw.
+                self._spear_back = now + _SPEAR_BACK, _stadium_lane(
+                    place, math.atan2(place[1] - here[1], here[0] - place[0]), _SPEAR_RANGE, _SPEAR_WIDTH)
 
     def _plain_approach(self, movement) -> bool:
         """Whether the chosen step is just the planner's walk to an enemy.

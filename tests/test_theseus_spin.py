@@ -146,6 +146,41 @@ def test_with_slow_decisions_the_dash_comes_early_enough():
     assert buttons[-1] == DASH and DASH not in buttons[:-1]
 
 
+def test_a_picture_that_ends_a_frame_before_the_launch_is_not_a_wind_up_broken_off():
+    """live117: drawn until 0.47 s, launched at 0.50 s, a decision at 0.49 s (handoff 269)."""
+    policy = HeuristicPolicy(infer_stalls=False)
+    here, start = (0.0, 0.0), (250.0, 0.0)
+    for clock in (0.09, 0.19, 0.29, 0.39):
+        act(policy, theseus(clock, start, math.pi), at=here)
+    row = theseus(0.49, start, math.pi)
+    del row["windup"]
+    act(policy, row, at=here)
+    launched = theseus(LAUNCH + 0.09, start, math.pi)  # at 0.59 s, so 0.09 s after his launch
+    assert act(policy, launched, at=here)[1] == DASH
+
+
+@pytest.mark.parametrize("times", [(0.1, 0.2, 0.3, 0.4, 0.49, 0.59, 0.69, 0.79), (0.14, 0.34, 0.49, 0.54, 0.6, 0.7)])
+def test_a_wind_up_that_ran_its_time_without_a_launch_costs_no_dash(times):
+    policy, start = HeuristicPolicy(infer_stalls=False), (250.0, 0.0)
+    for clock in times:
+        row = theseus(min(clock, 0.5), start, math.pi)
+        if clock > 0.45:
+            del row["windup"]
+        assert act(policy, row)[1] != DASH
+    assert policy._spin is None
+
+
+def test_a_launch_two_looks_after_the_picture_ended_counts():
+    policy, start = HeuristicPolicy(infer_stalls=False), (250.0, 0.0)
+    for clock in (0.29, 0.34, 0.39, 0.44, 0.49, 0.54):
+        row = theseus(clock, start, math.pi)
+        if clock > 0.45:
+            del row["windup"]
+        act(policy, row, frames=1)
+    actions = [act(policy, theseus(LAUNCH + since, start, math.pi), frames=1)[1] for since in (0.04, 0.09, 0.14)]
+    assert DASH in actions
+
+
 def test_a_wind_up_broken_off_is_forgotten():
     policy = HeuristicPolicy(infer_stalls=False)
     for clock in (0.0, 0.1, 0.2):
