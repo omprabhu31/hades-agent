@@ -14,7 +14,7 @@ The policy keeps seeing the drawn wind-up of Theseus' spin in the second phase, 
 
 ## Change
 - `mod/AgentBridge.lua`: `isBackgroundFire`. These two kinds of shot no longer end a cue or set `firedAgo`. They stay in the log (`info.shots`). Nothing new is exported: the wind-up is drawn on screen the whole time.
-- `HeuristicPolicy._spin_zones`: a wind-up counts as broken off only when it is gone before 0.45 s. The extra allowance of one decision is dropped. None of the 40 recorded wind-ups was broken off.
+- `HeuristicPolicy._spin_zones`: a wind-up counts as broken off only when it is gone before 0.45 s. One gone later has run its time: the policy waits for the launch, keeps walking away, and gives the spin up, without a dash, when none shows within 0.06 s after it was due.
 
 ## Acceptance criteria
 - `runtime/analysis/268/passive.py LIVE` replays the fight as recorded and with the rows the fixed mod would send: a dash in time for the first blow in every spin that hit.
@@ -22,3 +22,12 @@ The policy keeps seeing the drawn wind-up of Theseus' spin in the second phase, 
 
 ## Report
 Replay (open loop; the wind-ups are rebuilt from the log): in all seven spins of live116 and live117 that cost more than 1 HP he now dashes 0.55 to 0.62 s after the start, 0.06 to 0.13 s before the first blow. Before, in none of the seven. 50 of 1,959 decisions change in live117 through the mod, 8 of 1,571 in live116.
+
+## Reviews
+Antigravity (`ab787476`): merge after fixes. Fixed by the lead, tested:
+- Without the allowance a wind-up really broken off late cost a dash, and at a decision every 0.05 s the spin was still forgotten one look later. Hence the state that waits for the launch.
+- `HarpyCollisionWeapon` is matched in full; the pattern also took `HarpyCollisionWeaponObstacle`.
+
+Not changed: other enemies' side-thread weapons that could end a wind-up in the same way (its list: elite affixes such as `EliteLavaSplash`, `EliteSmoke`, `EliteBeams`; `BaseCollisionWeapon` of small enemies, Thugs and casters). To be looked for in the logs first.
+
+Grok (`ab787476`): merge after fixes. The same two faults (a late break-off, the open pattern), fixed above; all eight gods' weapons are in the test now. It lists the other weapons that end a drawn wind-up without being the move: elite affixes, `HadesWrathPassive`, `HadesReverseDarkness`, `BaseCollisionWeapon`, `HitBlink`, `HarpyBuildRageBlast` (picture and warning only). A follow-up.
