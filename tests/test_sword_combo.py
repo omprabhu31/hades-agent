@@ -146,7 +146,7 @@ def test_thrust_does_not_resume_when_its_path_clears(monkeypatch):
     assert policy._sword_chain is None
 
 
-def test_the_trial_switches_the_combo_from_room_to_room_and_a_retry_keeps_its_arm():
+def test_the_trial_changes_the_arm_from_room_to_room_and_a_retry_keeps_it():
     from types import SimpleNamespace
 
     from agent.policy.unstick import UnstickPolicy
@@ -155,12 +155,75 @@ def test_the_trial_switches_the_combo_from_room_to_room_and_a_retry_keeps_its_ar
     policy = UnstickPolicy(HeuristicPolicy(HeuristicConfig(), infer_stalls=False))
     raw = opening()
     env = SimpleNamespace(step=lambda action: (None, 0.0, True, False, {"raw_obs": raw}))
-    run, arms = policy_episode(policy, combo_trial=True), []
-    for retry in (False, False, True, False):
+    run, arms = policy_episode(policy, sword_trial=True), []
+    for retry in (False, False, True, False, False):
         info, _, _ = run(env, None, {"raw_obs": raw, "retry_room": retry}, lambda step: None)
-        arms.append(info["sword_combo"])
-        assert policy.base.sword_combo is info["sword_combo"]
-    assert arms == [True, False, False, True]
-    policy.base.sword_combo = False
+        arms.append(info["sword_arm"])
+        assert (policy.base.sword_combo, policy.base.nova_weave) == (arms[-1] == "combo", arms[-1] == "weave")
+    assert arms == ["tap", "combo", "combo", "weave", "tap"]
     info, _, _ = policy_episode(policy)(env, None, {"raw_obs": raw}, lambda step: None)
-    assert "sword_combo" not in info and not policy.base.sword_combo
+    assert "sword_arm" not in info
+
+
+def weave():
+    return HeuristicPolicy(HeuristicConfig(nova_weave=True), infer_stalls=False)
+
+
+def test_the_weave_fits_a_swing_between_two_specials():
+    policy, obs = weave(), opening()
+    # Charge 0.4 s, wait for the lock to end, swing, charge again 0.8 s after the press.
+    assert [policy.act(obs)[1] for _ in range(20)] == [
+        SPECIAL, SPECIAL, SPECIAL, SPECIAL, IDLE, IDLE, ATTACK, IDLE,
+        SPECIAL, SPECIAL, SPECIAL, SPECIAL, IDLE, IDLE, ATTACK, IDLE,
+        SPECIAL, SPECIAL, SPECIAL, SPECIAL,
+    ]
+
+
+def test_the_weave_holds_the_charge_by_the_clock():
+    policy, obs = weave(), opening()
+    frame = {**obs, "elapsed_frames": 4}  # 0.2 s a decision
+    assert [policy.act(f)[1] for f in (obs, frame, frame, frame)] == [SPECIAL, SPECIAL, IDLE, ATTACK]
+
+
+@pytest.mark.parametrize("x, y, fires", [
+    (500, 200, True), (530, 200, False),   # along his aim, 100 + 80 + 340
+    (100, 440, True), (100, 455, False),   # the blast is flatter north and south
+])
+def test_the_weave_reaches_as_far_as_the_blast_on_the_ground(x, y, fires):
+    policy, obs = weave(), opening()
+    obs["enemies"][0].update(x=x, y=y)
+    assert bool(policy.act(obs)[1] == SPECIAL) is fires
+
+
+@pytest.mark.parametrize("change", [
+    {"windup": {"name": "VisibleAttackCharge", "ago": 0.1}}, {"los": False}, {"invulnerable": True}, {"firedAgo": 0.1},
+])
+def test_no_special_under_a_threat_or_without_a_target(change):
+    policy, obs = weave(), opening()
+    obs["enemies"][0].update(change)
+    assert policy.act(obs)[1] != SPECIAL
+
+
+def test_a_dodge_lets_go_of_the_special_and_a_lost_charge_may_start_again(monkeypatch):
+    policy, obs = weave(), opening()
+    assert [policy.act(obs)[1] for _ in range(2)] == [SPECIAL] * 2
+    with monkeypatch.context() as dodge:
+        dodge.setattr(policy, "_choose", lambda *args: (1, DASH, 0))
+        assert policy.act(obs).tolist() == [1, DASH, 0]
+    assert SPECIAL in [policy.act(obs)[1] for _ in range(2)]
+
+
+def test_a_dash_after_the_blast_keeps_the_cooldown(monkeypatch):
+    policy, obs = weave(), opening()
+    assert [policy.act(obs)[1] for _ in range(4)] == [SPECIAL] * 4
+    with monkeypatch.context() as dodge:
+        dodge.setattr(policy, "_choose", lambda *args: (1, DASH, 0))
+        policy.act(obs)
+    assert SPECIAL not in [policy.act(obs)[1] for _ in range(3)]
+
+
+def test_a_button_the_env_replaced_loses_the_charge():
+    policy, obs = weave(), opening()
+    policy.act(obs)
+    policy.note_applied_button(DASH)
+    assert not policy._weaving and policy._weave_at < 0

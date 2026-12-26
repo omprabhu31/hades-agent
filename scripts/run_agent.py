@@ -143,7 +143,10 @@ def overlay_response(screens) -> str:
         return "wait"
     return "interact"
 
-def policy_episode(policy, *, prepare_geometry=None, combo_trial=False):
+SWORD_ARMS = ("tap", "combo", "weave")  # handoff 218
+
+
+def policy_episode(policy, *, prepare_geometry=None, sword_trial=False):
     """Default combat episode: step the env with a policy acting on raw_obs.
 
     An episode function receives (env, obs, info, after_step) right after
@@ -151,19 +154,20 @@ def policy_episode(policy, *, prepare_geometry=None, combo_trial=False):
     returns (final_info, total_return, steps). PPO training plugs in its own
     function here (it can collect transitions and update between episodes).
 
-    `combo_trial` turns the sword combo on in every second room, so one
-    session holds both arms with the same runs and builds. A retry of a room
-    keeps its arm, and the final info names it (handoff 218).
+    `sword_trial` changes how he uses the sword from room to room (SWORD_ARMS
+    in turn), so one session holds every arm with the same runs and builds. A
+    retry of a room keeps its arm, and the final info names it (handoff 218).
     """
-    combo = False
+    visit = -1
 
     def run(env, obs, info, after_step, *, max_steps=None):
-        nonlocal combo
+        nonlocal visit
         reset = getattr(policy, "retry_room", policy.reset) if info.get("retry_room") else policy.reset
         reset()
-        if combo_trial:
-            combo = combo if info.get("retry_room") else not combo
-            policy.base.sword_combo = combo
+        if sword_trial:
+            visit += visit < 0 or not info.get("retry_room")
+            arm = SWORD_ARMS[visit % len(SWORD_ARMS)]
+            policy.base.sword_combo, policy.base.nova_weave = arm == "combo", arm == "weave"
         configure_bank_pulses = getattr(policy, "configure_bank_pulses", None)
         if configure_bank_pulses is not None:
             configure_bank_pulses(getattr(env, "bank_pulse_guard", None))
@@ -191,8 +195,8 @@ def policy_episode(policy, *, prepare_geometry=None, combo_trial=False):
                 reroutes += bool(info.get("rerouted"))
                 paused += env.navigation_paused
                 info["navigation"] = {"rerouted_steps": reroutes, "paused_steps": paused}
-                if combo_trial:
-                    info["sword_combo"] = combo
+                if sword_trial:
+                    info["sword_arm"] = arm
                 applied = info.get("applied_action")
                 note = getattr(policy, "note_applied_movement", None)
                 if note is not None and applied is not None:
@@ -261,8 +265,9 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
                    help="extra reward cost per HP lost to traps and other Neutral sources (0 = off)")
     p.add_argument("--dash-penalty", type=float, default=0.0, help="reward cost per dash (0 = off)")
     p.add_argument("--sword-combo", action="store_true", help="chain safe sword attacks")
-    p.add_argument("--sword-combo-trial", action="store_true",
-                   help="chain sword attacks in every second room only, to compare the two (handoff 218)")
+    p.add_argument("--nova-weave", action="store_true", help="the special between sword swings (handoff 218)")
+    p.add_argument("--sword-trial", action="store_true",
+                   help="taps, the sword combo and the weave from room to room in turn, to compare them (handoff 218)")
     p.add_argument("--use-special", action="store_true", help="enable sword Nova")
     a = p.parse_args(argv)
 
@@ -274,7 +279,7 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
                                                   revive_penalty=a.revive_penalty,
                                                   last_revive_penalty=a.last_revive_penalty,
                                                   dash_penalty=a.dash_penalty))
-    policy_cfg = HeuristicConfig(sword_combo=a.sword_combo, use_special=a.use_special)
+    policy_cfg = HeuristicConfig(sword_combo=a.sword_combo, nova_weave=a.nova_weave, use_special=a.use_special)
     freeze_geometry = policy is None and episode_fn is None and gc.get_freeze_count() == 0
     geometry_frozen = False
 
@@ -297,7 +302,7 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
         configs = {"rescue": {"policy": asdict(policy_cfg), "unstick": asdict(UnstickConfig())}}
     if episode_fn is None:
         episode_fn = policy_episode(policy, prepare_geometry=prepare_geometry if freeze_geometry else None,
-                                    combo_trial=a.sword_combo_trial and policy_name == "heuristic+unstick")
+                                    sword_trial=a.sword_trial and policy_name == "heuristic+unstick")
     configs = {"combat": asdict(combat_cfg), **configs, **(extra_configs or {})}
     rec = RunRecorder(a.name, args={**vars(a), "policy": policy_name or "custom", **(extra_meta or {})},
                       configs=configs, seed=a.seed, bridge_log=str(bridge.path), clips=not a.no_clips)
@@ -1017,8 +1022,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                   "max_hp": ((metrics.ledger.get("heroMaxHealth") if metrics is not None else None)
                                              or (raw.get("hero") or {}).get("maxHp")),
                                   "navigation": None if interrupted else info.get("navigation"),
-                                  **({"sword_combo": info["sword_combo"]}
-                                     if info is not None and "sword_combo" in info else {}),
+                                  **({"sword_arm": info["sword_arm"]}
+                                     if info is not None and "sword_arm" in info else {}),
                                   **(metrics.as_dict() if metrics is not None else {}),
                                   "time": datetime.now(timezone.utc).isoformat()}
                         if interrupted:
