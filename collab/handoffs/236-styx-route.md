@@ -1,5 +1,5 @@
 # 236: through the Temple of Styx to Hades' door
-Status: DONE, waiting for review and a live check
+Status: review points fixed, waiting for the reviewers' second look and a live check
 Owner: Claude sub-agent; lead: Claude
 ## Goal
 After Theseus the agent goes on: the way into the Temple, the hub, its wings, the Satyr Sack, Cerberus, the last door, and out of the run cleanly after a win or a death. Today the runner records the arrival at `D_Hub` and stops the whole session there.
@@ -47,32 +47,52 @@ Files are in the game's `Content/Scripts`.
 
 ### What changed
 - `agent/macro/styx.py` (new): places, use ranges, the two pits, the road on the surface, and `StyxRun`, what he remembers of one escape (sack, Cerberus, win).
-- `agent/macro/rules.py`: in the hub the last door scores 200. A marked wing scores 20 less in the Styx (45 less at half health or below, as everywhere), because it is no likelier to hold the sack.
+- `agent/macro/rules.py`: in the hub the last door (known by its id) scores 200. A marked wing scores 20 less in the Styx (45 less at half health or below, as everywhere), because it is no likelier to hold the sack.
 - `agent/macro/driver.py`: `_styx_door` walks into a Temple door's own use range and presses. Every second try leaves it out, and the ordinary approaches stay the fallback. New: `feed_cerberus`, `walk_road`, the dash over a pit.
-- `scripts/run_agent.py`: no stop at `D_Hub`; `styx_hub_reached` once per escape. Cerberus after the shop and before the doors, at most 4 tries per visit. Run-clear screen, surface and Pact menu (Start only, never a rank, at most 6 clicks). `run_cleared` with speed, God Mode, Heat and seed; it counts only at speed 1.0, God Mode off, Heat 0, and never when one of them is unknown.
-- A door that fails 6 times, or a shop that keeps opening, in a `D_` or `E_` room gives up the escape by the ordinary recovery, not the session (still at most 3 per session). Truncated fights: 6 in a row in a `D_` or `E_` room, elsewhere 2 as before.
-- On the surface the time, episode and room budgets do not stop him, so that a won run ends in the House. The 240 s room watchdog still does.
-- `mod/AgentBridge.lua`: `kind` on three characters (visible by their looks), `info.run` (logging only). No new global. All of it works with the old mod too, except that a win then never counts.
+- `scripts/run_agent.py`: no stop at `D_Hub`; `styx_hub_reached` once per escape. Cerberus after the shop and before the doors, at most 4 tries per visit. Run-clear screen, surface, the boat home, and the Pact menu (Start only, never a rank, at most 6 clicks per House visit).
+- In `D_`, `E_` and `Return` rooms these give up the escape, not the session: a door that fails 6 times, 6 truncated fights in a row, a shop that keeps opening or does not close, a boon menu without a usable card, a locked talk, 240 s without a change, and a hard limit of 600 s per visit without the fights (900 s on the boat). Still at most 3 give-ups per session.
+- `scripts/quit_game.py`, `scripts/stall_recovery.py`: for those rooms Give Up also works in a fight or over an open menu. The bridge must show the same escape with a living hero, and the pause menu and its button must be read on the screen before anything is clicked.
+- Once the run is won, the time, episode and room budgets do not stop him, so that it ends in the House.
+- `mod/AgentBridge.lua`: doors without an icon carry no reward; `kind` on three characters and, in the Temple and on the surface, only characters in the picture; `info.run` (logging only). No new global.
 - `docs/game_state_reference.md`; `tests/test_styx_route.py` (new); one test in `tests/test_learn_cli.py` renamed, since the hub no longer stops the run.
 
-**Choice of wing.** "Unless he is badly hurt and healing is on offer" has no case in the game: no wing's reward is healing and the shop sells no food. So with the sack he always goes to Cerberus, after the shop.
+**Choice of wing.** With the sack he goes to Cerberus after the shop, where an affordable Centaur Heart comes first. At 45% health or less, one unmarked wing with a Heart over its door is done before that, once per escape. My first version said nothing in the Temple heals; that was wrong, a Heart heals what it adds.
+
+### The reviews of dbe04e6f
+| Point | Holds? | Done |
+| --- | --- | --- |
+| 1 Last door | Yes | Known by id 547460 in `D_Hub`. Tests feed the mod's own snapshot to `choose_door` and `StyxRun`. |
+| 1 Hidden rewards elsewhere | Yes, with one exception | Blanking all of them would have harmed Chaos gates: `SecretDoor` hides its preview too, and without `TrialUpgrade` the rules would treat the gate as an ordinary door. It keeps the label. The stairs after a boss lose a false `Story`; the driver knows them by the room. |
+| 2 Out of the picture | Yes | He steers by Cerberus' and Persephone's fixed places. A row counts only in the picture or with a prompt, in the mod and in Python, so the old mod is covered. Other rooms still get rows from beyond the picture, as before; that is a question for its own task. |
+| 3 What a win is worth | Yes | Speed, God Mode and Heat come from the bridge at the end, and every frame of the escape is checked: what spoils it once spoils it. An escape not seen from the House does not count. Without a fight the event is `run_ended_peacefully`. |
+| 4 Holding or stopping | Yes | See above. What remains is under "Open". |
+| 5 Budget on `RunClear` | Yes | Handled from that screen until the House. |
+| 6 Pact clicks | Yes | Counted per House visit, and the menu must still be open when the cursor is there. If 6 clicks do not start it, the session stops, as for other failures in the House. |
+| 7 Hearts | Yes | See "Choice of wing". Marked Heart wings are left out: a mini-boss at 45% health costs more than the Heart gives. That is my judgement, not a measurement. |
+| 8 Cerberus again | Yes, same cause as 1 | He also leaves at once when Cerberus' place is in view and empty. |
+| 8 `Return01` | Yes | `Return01` to `06` (`RoomData.lua:128-290`) row home with the credits and without input, then `SurfaceKillHero`. The runner waits, 900 s per room. |
+
+The interruption pause runs the game at 0.1 without input. It does not spoil a win; `pauses` in the milestone says how many there were.
+
+In the peaceful ending Hades only talks. The runner now talks to him, and looks for him after 45 s without a fight.
 
 ### Checks
-- `python -m pytest -q`: 4061 passed, 210 skipped (room maps are not in this worktree). Run as one process, not in parts: my split of the file list failed, and the suite took 48 s. `tests/test_styx_route.py` alone: 36 passed; `tests/test_bridge_mod.py`: 200 passed. The Lua syntax check is that these load the mod through `lupa`; there is no `luac` here.
+- Full suite in two halves at the same time: 1681 passed, 89 skipped, and 2427 passed, 121 skipped. The skips I looked at need room maps or recordings that are not in this worktree. The Lua syntax check is that the mod tests load the mod through `lupa`; there is no `luac` here.
 - `python -m pyflakes scripts agent`: clean.
 - Simulation (not committed): the real `take_door` with the real `D_*` maps, a hero who moves at 540 units/s and stops at walls, from each room's entrance to each of its doors, as drawn and mirrored. All doors of all 28 maps were pressed from inside their use range, and Cerberus' talk was opened. The dash is modelled as 330 units that need free floor at the end; the real one may differ. Before the new code `D_Intro`, `D_Boss01`, the last door and `D_Mini08` had no route that ended near enough, and `D_Mini10` failed in the first simulation too: it has a pit like `D_Mini08`.
 - The tests cover the steps the brief names: second hub visit, a wing without the sack, the sack, Cerberus, the last door, a win, a death, a door that does not open (inside and outside the Styx), and the old mod without the new fields.
 
 ### What only a live run can show
+0. Whether `ConfigOptionCache.EasyMode` is an explicit `false` with God Mode off. If the game leaves it empty, no win counts: check `info.run.godMode` in the first frames of the next session.
 1. Cerberus: whether his prompt shows from where he stops, and whether the hand-over frees the way as the map says.
 2. The dashes in `D_Mini08` and `D_Mini10`. Handoff 044 already listed `D_Mini08` as not passable. The game may also open a way there that the map does not show.
 3. The run-clear screen: Esc and a click at (1600, 990) by turns. The Pact menu: a click at (1260, 996). Both places are computed from the scripts.
 4. The road on the surface: points from maps I built for `E_Intro` and `E_Story01`; the pace of 115 is from the script.
-5. Whether the pause menu offers Give Up on the surface. If not, a hang there ends the session as a failed recovery does today.
+5. Whether the pause menu opens with Give Up in a fight, over a boon menu and on the surface. The scripts do not list the boon menu or a talk among the screens that block pausing (`UIScripts.lua:2476-2500`).
 6. How long the fight with Hades is against the step limit.
 
 ### Open
 - The mod has to be installed again before `kind` and `info.run` appear. **Without that a win is logged but does not count.**
-- A boon menu without a card he can take, a shop that does not close, and the sixth truncated fight in a row still stop the session: the recovery needs a free pause menu and cannot work there.
+- What can still stop a session in the Temple: a fourth give-up; a screen that blocks pausing and does not close with Escape (shop, run-clear screen); a recovery that ends on a screen it cannot read. In a fight he stands still while the pause menu is read, normally a moment, at worst twice 12 s.
 - For 237: in `D_Mini08` and `D_Mini10` enemies can stand across a pit, and the fight has to deal with that. The runner crosses only after the fight.
 - `D_Boss01`: Hades' second phase opens with a talk, handled by the existing advance of boss dialogue; not tested here.
