@@ -1474,34 +1474,63 @@ def test_bank_precheck_reuses_rest_only_at_an_unchanged_live_pose(harness, same_
     assert result.frame == (5 if same_pose else 6)
 
 
-@pytest.mark.parametrize("frames, ends", [
-    # Woken for every second or third frame only: at rest from the first pair after 0.12 s.
-    ([(2, 0.02, 0), (4, 0.13, 10), (6, 0.24, 10), (8, 0.35, 10)], 6),
-    ([(2, 0.02, 0), (5, 0.18, 10), (8, 0.34, 10), (11, 0.50, 10)], 8),
-    # Still moving across the skipped frame.
-    ([(2, 0.02, 0), (4, 0.13, 10), (6, 0.24, 20), (8, 0.35, 20)], 8),
-    # The reader paused: the wait starts again with the first frame after it.
-    ([(2, 0.02, 10), (3, 0.30, 10), (4, 0.35, 10), (5, 0.45, 10), (6, 0.50, 10)], 6),
-    # Too many frames apart to say he did not move in between.
-    ([(2, 0.13, 10), (8, 0.43, 10), (9, 0.48, 10)], 9),
-])
-def test_a_pose_counts_as_settled_over_skipped_frames(harness, frames, ends):
+def bank_rest(harness, monkeypatch, frames, looks):
+    """The frame `_await_bank_pose` ends with. `frames` are (frame, seconds of receipt, x);
+    the loop looks every 5 ms, or only at the times in `looks`."""
     bridge, controller, clock = harness
+    kept = []
+    monkeypatch.setattr(bridge, "recent_observations", lambda: tuple(kept[-16:]), raising=False)
 
-    def publish(frame, x):
+    def publish(frame, received, x):
         obs = scene(name="B_Combat07", enemies=[{"id": 1, "x": 425, "y": 50}])
         obs["hero"].update(x=x, y=12.5)
         bridge.publish(frame, obs)
-        bridge.latest_obs.t = clock.time()
+        bridge.latest_obs.t = received
+        kept.append(bridge.latest_obs)
 
-    publish(1, 0)
+    start = clock.time()
+    publish(100, start - 0.02, 0)
     env = HadesCombatEnv(bridge, controller, config=CombatConfig(game_speed=1.0))
     env.reset()
     before = env._latest_snapshot()
-    env._bank_release = (clock.time(), before.message)
-    for frame, after, x in frames:
-        clock.after(after, lambda frame=frame, x=x: publish(frame, x))
-    assert env._await_bank_pose(before).frame == ends
+    start = clock.time()
+    env._bank_release = start, before.message
+    due = list(frames)
+
+    def look(predicate, deadline, **kwargs):
+        times = looks or [k * 0.005 for k in range(1, 200)]
+        for now in times:
+            while due and due[0][1] <= now:
+                frame, after, x = due.pop(0)
+                publish(frame, start + after, x)
+            snapshot = env._latest_snapshot()
+            if predicate(snapshot):
+                return snapshot
+        return None
+
+    monkeypatch.setattr(env, "_await_snapshot", look)
+    result = env._await_bank_pose(before)
+    return None if result is None else result.frame
+
+
+STEADY = [(100 + k, 0.05 * k - 0.02, 0 if k < 2 else 10 if k < 3 else 20) for k in range(1, 16)]
+BURST = [(100 + k, 0.14 + 0.001 * k, 0) for k in range(1, 6)]  # captured before the press took effect
+
+
+@pytest.mark.parametrize("frames, looks, ends", [
+    (STEADY, None, 104),  # 0.12 s after the key-up is 103; 104 has the same pose
+    (STEADY, [0.05 + 0.11 * k for k in range(12)], 105),  # every second frame
+    (STEADY, [0.05 + 0.16 * k for k in range(9)], 104),  # every third
+    # A pause of the reader ends in a burst of old frames, which look like rest: wait anew.
+    (BURST + [(106 + k, 0.19 + 0.05 * k, min(20, 10 * k + 10)) for k in range(12)], None, 109),
+    (BURST + [(106 + k, 0.19 + 0.05 * k, min(20, 10 * k + 10)) for k in range(12)],
+     [0.15 + 0.11 * k for k in range(12)], 109),
+    # Out and back between two looks is no rest.
+    ([(101, 0.03, 0), (102, 0.08, 0), (103, 0.13, 10), (104, 0.18, 30), (105, 0.23, 10), (106, 0.28, 10)],
+     [0.14, 0.24, 0.29], 106),
+])
+def test_rest_is_judged_on_every_frame_also_those_the_loop_missed(harness, monkeypatch, frames, looks, ends):
+    assert bank_rest(harness, monkeypatch, frames, looks) == ends
 
 
 def test_a_bank_pulse_after_a_timed_walk_counts_the_settling_from_the_walk(harness, monkeypatch):

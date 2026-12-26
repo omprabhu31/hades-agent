@@ -73,7 +73,6 @@ def held_walk_reach(seconds: float) -> float:
 
 
 _FRAME_SECONDS = 0.05  # game time, mod/AgentBridge.lua's observation interval
-_SETTLED_FRAMES = 4  # two equal poses this many frames apart or fewer: he is at rest
 # LastStand slows the game clock, so game-time observations can be about 2.6 s apart at 1x (live070).
 DEATH_DEFIANCE_GRACE_S = 3.5
 # A boss's death presentation runs between the combat flag turning false and
@@ -659,7 +658,6 @@ class HadesCombatEnv(gym.Env):
             previous_pose = pose(rest)
 
         def settled(snapshot: _Snapshot) -> bool:
-            nonlocal ready_at, previous, previous_pose
             if _outcome(before, snapshot) is not None:
                 return True
             if not _decision_frame(snapshot) or _combat(snapshot) is not True:
@@ -675,15 +673,23 @@ class HadesCombatEnv(gym.Env):
                     return True
             if previous is not None and snapshot.frame == previous.frame:
                 return False
+            # This loop does not see every frame. The reader keeps the last few, so
+            # the rule below judges each, as if none had been missed (handoff 251).
+            recent = getattr(self.bridge, "recent_observations", None)
+            for message in recent() if recent is not None and previous is not None else ():
+                missed = _Snapshot(message.frame, message.data.get("obs") or {}, message)
+                if (message.frame is not None and previous.frame < message.frame < snapshot.frame
+                        and _decision_frame(missed) and _combat(missed) is True):
+                    judge(missed)
+            return judge(snapshot)
+
+        def judge(snapshot: _Snapshot) -> bool:
+            nonlocal ready_at, previous, previous_pose
             # The bridge timestamps receipt. As in walk_to, allow delivery
             # time after key-up, and restart that wait after a reader pause.
             received = snapshot.message.t
-            # This loop is woken late at times and sees every second or third frame
-            # only. A pose that has not changed over them is at rest all the same
-            # (handoff 251), and frames that came on time are no reader pause.
-            passed = 0 if previous is None else snapshot.frame - previous.frame
-            on_time = max_gap + (passed - 1) * _FRAME_SECONDS / self.config.game_speed
-            if previous is not None and (received - previous.t > on_time or passed < 0):
+            consecutive = previous is not None and snapshot.frame == previous.frame + 1
+            if previous is not None and (received - previous.t > max_gap or snapshot.frame < previous.frame):
                 ready_at = max(ready_at, received + SETTLE_LATENCY)
                 previous_pose = None
             previous = snapshot.message
@@ -691,8 +697,7 @@ class HadesCombatEnv(gym.Env):
             if received < ready_at or None in here:
                 previous_pose = None
                 return False
-            still = (1 <= passed <= _SETTLED_FRAMES and previous_pose is not None
-                     and math.dist(here, previous_pose) < 1.0)
+            still = consecutive and previous_pose is not None and math.dist(here, previous_pose) < 1.0
             previous_pose = here
             return still
 
