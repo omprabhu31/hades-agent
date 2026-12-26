@@ -1949,6 +1949,32 @@ def test_run_characters_are_exported_in_a_run_and_not_in_the_house(lua):
     assert all(r.id != 73 for r in obs.npcs.values())
 
 
+def test_a_run_characters_gift_line_is_exported_only_while_drawn(house_lua):
+    # Patroclus takes Nectar during a run; the label is the prompt's own (264).
+    house_lua.execute("""
+      function GetMapName() return "C_Story01" end
+      ActiveEnemies[91].DrawnUseData.GiftAvailable = GiftIconData.GiftPoints.GiftText
+      ActiveEnemies[91].DrawnUseData.GiftResourceAmount = 1
+      ActiveEnemies[91].GiftText = nil
+      GetUseData(ActiveEnemies[91])
+    """)
+    obs, _ = house_lua.eval("AgentBridge.Snapshot()")
+    assert obs.house is None and obs.npcs[1].giftPrompt is None and obs.npcs[1].name is None
+    house_lua.execute("ScreenAnchors.UsePrompts[91] = 101")
+    obs, _ = house_lua.eval("AgentBridge.Snapshot()")
+    assert dict(obs.npcs[1].giftPrompt) == {"resource": "GiftPoints", "amount": 1}
+
+
+def test_the_damage_ledger_keeps_the_games_front_and_rear_flags(lua):
+    lua.execute("""
+      DamageHero(CurrentRun.Hero, { AttackerName = "SpikeTrap", DamageAmount = 5, HitArmor = true })
+      DamageHero(CurrentRun.Hero, { AttackerName = "SpikeTrap", DamageAmount = 5, HitVulnerability = true })
+      DamageHero(CurrentRun.Hero, { AttackerName = "SpikeTrap", DamageAmount = 5 })
+    """)
+    _, info = lua.eval("AgentBridge.Snapshot()")
+    assert [(r.front, r.back) for r in info.heroDamage.values()] == [(True, None), (None, True), (None, None)]
+
+
 def test_beam_fire_exports_the_drawn_brimstone_line(lua):
     lua.execute("""
       _worldTime = 10

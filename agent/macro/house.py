@@ -9,6 +9,7 @@ from .driver import MacroError
 _COLLAR = "MaxHealthKeepsakeTrait"
 _BRACER = "DirectionalArmorTrait"
 _TOOTH = "ReincarnationTrait"
+SPEARPOINT = "ShieldAfterHitTrait"  # Patroclus, in Elysium
 # GiftData.lua:326-338. Keep Cerberus available on a save without the Collar.
 _GIFT_PRIORITY = {
     "Achilles": ("NPC_Achilles_01", _BRACER),
@@ -16,7 +17,9 @@ _GIFT_PRIORITY = {
     "Cerberus": ("NPC_Cerberus_01", _COLLAR),
 }
 # GiftData.lua:1-32. An equipped or first available keepsake is the fallback.
-_KEEPSAKE_PRIORITY = (_COLLAR, _TOOTH, _BRACER)
+# The Spearpoint first: untouchable for a second after a hit is worth more than
+# the Collar's 50 health on the recorded damage (handoff 264).
+_KEEPSAKE_PRIORITY = (SPEARPOINT, _COLLAR, _TOOTH, _BRACER)
 _POLL = 0.05
 _PROMPT_TIMEOUT = 2.5
 _MENU_TIMEOUT = 5.0

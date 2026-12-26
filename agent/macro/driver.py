@@ -383,6 +383,7 @@ def door_in_range(here, target):
 class Macro:
     _check_observations = None
     use_special = False  # the policy's setting; run_agent sets it, boon ranking reads it
+    nectar_given = False  # a gift was pressed during a run, once a session
 
     wanted_door = None  # id of a lit door the runner asks for, before the rules' choice
 
@@ -1031,7 +1032,7 @@ class Macro:
                 break
         return bool(self.obs().get("screens"))
 
-    def talk_to(self, npc_id, x: float, y: float, timeout: float = 12.0) -> bool:
+    def talk_to(self, npc_id, x: float, y: float, timeout: float = 12.0, *, gift: bool = False) -> bool:
         """Open a story character's dialogue (the caller has its bridge row).
 
         Live032 (A_Story01): the approach stopped 118 units from Sisyphus,
@@ -1043,7 +1044,11 @@ class Macro:
         A_Story01 approach also tries a short step away from its heading
         before replanning (live055). Interact is pressed
         only while his prompt shows, and only a dialogue counts (review: a
-        press beside Bouldy or a well opened the wrong screen)."""
+        press beside Bouldy or a well opened the wrong screen).
+
+        With `gift`, a drawn offer to give one Nectar is taken in place of the
+        talk, and `nectar_given` is set for the session: some characters cannot be used again
+        once they have talked (UseableOffSource)."""
         deadline = time.monotonic() + timeout
         first = self.obs()
         had_pickups = bool(collectable_pickups(first))
@@ -1059,8 +1064,19 @@ class Macro:
         def press() -> bool:
             if dialogue():
                 return True
-            if self.obs().get("screens") or not prompt():
+            obs = self.obs()
+            if obs.get("screens") or not prompt(obs):
                 return False
+            offer = next((n.get("giftPrompt") for n in obs.get("npcs") or [] if n.get("id") == npc_id), None) or {}
+            if gift and offer.get("resource") == "GiftPoints" and offer.get("amount") == 1:
+                self._guard_observations()  # a tap skips the check that interact makes
+                self.c.tap("gift")
+                self.nectar_given = True
+                # His answer opens after the gift's own animation of 1.2 s (EventPresentation.lua:607-617).
+                opens = time.monotonic() + 4.0
+                while not dialogue() and time.monotonic() < opens:
+                    _wait(0.1)
+                return True  # pressed: never a second time, whatever was seen
             self.interact()
             _wait(0.3)
             return dialogue()
