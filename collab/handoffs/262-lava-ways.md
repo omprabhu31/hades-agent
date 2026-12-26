@@ -1,5 +1,5 @@
 # 262: the way over the lava when the route search has given up
-Status: IN PROGRESS
+Status: DONE (Grok and Antigravity, three rounds; live check open)
 Owner: Codex (implementation), Claude (lead)
 ## Goal
 In Asphodel he always finds the way to an enemy on another island when the room's map has one, also after minutes of dodging.
@@ -133,3 +133,21 @@ Paired runs used the same seeds, 120 s window, moving targets and exhausted sear
 Counting matches where the target came to the hero as well, live116 matched in all seven runs on both versions. Seeds 1 and 6 matched 0.30 s and 0.10 s later with the change. The other visits' match counts equal their over-lava arrival counts. The revised seed 3 in live108 B_Combat05 had 19.0 s as its longest pacing stretch by the table's metric. This round improves that visit's arrival count from the previous revision's 4/8 to 5/8, but the remaining three misses and longer worst pacing in the B_Combat07 cases remain open. Neither version logged a wet walk or dash landing.
 
 `nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pytest -q -p no:cacheprovider tests/test_lava_ways.py` passed all 26 tests. `nice -n 19 /opt/miniconda3/envs/hades/bin/python -m pyflakes scripts agent` was clean. The paired model outputs and diagnostic trace are under `runtime/analysis/262/round3-*`.
+
+### Grok's re-review of `34ce4a50` (merge after fixes; fixed by the lead, tested, not re-reviewed)
+
+- Two failed tap-ins retired a launch for as long as he stayed on that bank, also when only a passing shot or wave had blocked them (high). A blocked heading no longer counts against the launch, and a launch that failed is left out for 60 decisions, twice as long each further time.
+- Tap state survived petrification and other screens (medium). It ends there now. Skips still outlive a hit on an enemy: they run out by themselves.
+- Two of the new tests passed without the fix they name (medium). They now use a launch of the atlas and keep the plan's visit; two new tests cover the two fixes above, and fail without them.
+- Not changed: the missed tap phase at the launch (4435.4, 7800) of B_Combat05 (high). There the last safe tap leaves from 21 units before the launch and the first certified dash starts 3 units before it, so only one of the 18 one-unit phases would do, and the 50-unit retreats don't give it. Leaving this launch out for another of the bank's 14 is right.
+
+The same model and seeds (`runtime/analysis/262/table.py round3:base round3:change round4:change`):
+
+| Visit | Matched, base → 34ce4a50 → now | Over the lava | Median s over the lava | Longest pacing s |
+|---|---:|---:|---:|---:|
+| live116 B_Combat05, depth 22 | 7 → 7 → 7 of 7 | 0 → 2 → 2 | none → 18.4 → 18.4 | 15.0 → 15.3 → 33.2 |
+| live107 B_Combat07, depth 17 | 8 → 8 → 8 of 8 | 8 → 8 → 8 | 98.0 → 95.6 → 91.2 | 31.8 → 47.4 → 37.2 |
+| live108 B_Combat05, depth 17 | 0 → 5 → 7 of 8 | 0 → 5 → 7 | none → 87.3 → 68.7 | 29.1 → 32.9 → 28.5 |
+| live108 B_Combat07, depth 18 | 6 → 8 → 8 of 8 | 6 → 8 → 8 | 90.4 → 45.8 → 70.7 | 30.4 → 46.8 → 42.8 |
+
+No wet walk or landing. The longest pacing is still above base in three of the four visits.

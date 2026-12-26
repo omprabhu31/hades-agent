@@ -24,6 +24,7 @@ _CACHE_VERSION = 1
 _RUN_UP = 5 * BANK_PULSE_STEP
 _MAX_RUN_UP = _RUN_UP + 3 * COMBAT_WALK_STEP
 _MAX_TAP_FAILURES = 2
+_SKIP = 60  # decisions a launch that failed is left out, twice as long each time
 _CROWD_WAIT = 6
 
 
@@ -209,7 +210,9 @@ class LavaWays:
                                 plan.tapping = True
                                 plan.stall, plan.distance = 0, math.inf
                             return world_move(heading), False, True
-                    if plan.tapping:
+                    if plan.tapping and not first_allowed(heading):
+                        plan.tapping = False  # a shot or a wave in the way says nothing about the launch
+                    elif plan.tapping:
                         plan.fail_tap()
                         if plan.launch is None:
                             return (0, False, False) if risky else None
@@ -305,7 +308,8 @@ class BankPlan:
     def __init__(self):
         self.key = self.launch = None
         self.crowded_wait = 0
-        self.skipped = set()
+        self.skipped = {}  # launch: decisions it is still left out
+        self.skips = defaultdict(int)
         self.tap_failures = defaultdict(int)
         self.stop_taps()
 
@@ -315,7 +319,9 @@ class BankPlan:
         self.distance, self.stall = math.inf, 0
 
     def skip_launch(self):
-        self.skipped.add(self.launch)
+        self.skipped[self.launch] = _SKIP * 2 ** self.skips[self.launch]
+        self.skips[self.launch] += 1
+        self.tap_failures.pop(self.launch, None)
         self.launch = None
         self.stop_taps()
 
@@ -331,6 +337,7 @@ class BankPlan:
         if self.key != (here, there):
             self.__init__()
             self.key = here, there
+        self.skipped = {launch: left - 1 for launch, left in self.skipped.items() if left > 1}
         if self.launch is None:
             return
         point, heading = self.launch

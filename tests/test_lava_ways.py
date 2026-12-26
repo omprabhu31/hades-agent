@@ -276,12 +276,14 @@ def test_crowded_dash_waits_when_options_scan_hits_deadline(ways, monkeypatch):
 def test_knock_off_launch_line_ends_tap_in(ways):
     view = LavaView({}, ways.grid)
     start, goal = (-100, 80), (400, 0)
+    here, there = ways.bank(start), ways.bank(goal)
+    launch = next((point, heading) for bank, point, heading in ways.links[here]
+                  if bank == there and heading == 1 and abs(point[1]) < 20)
     plan = lava_ways.BankPlan()
-    plan.key = ways.bank(start), ways.bank(goal)
-    plan.launch = ((12.5, 0), 1)
+    plan.key, plan.launch = (here, there), launch
     plan.staging = plan.tapping = True
     ways.step(view, start, goal, (), bank_pulse_reach(1.0), plan=plan)
-    assert not plan.tapping
+    assert plan.launch == launch and not plan.tapping
 
 
 @pytest.mark.parametrize("button", [IDLE, DASH])
@@ -290,6 +292,9 @@ def test_hit_or_sent_dash_drops_tap_state(button):
     obs = island_observation(0, [])
     obs["hero"]["hp"] = 90
     policy._previous_hp = 100
+    room = obs.get("room") or {}
+    policy._island_progress_visit = room.get("name"), room.get("depth")
+    plan = policy._lava_bank_plan
     policy._lava_bank_plan.tapping = True
     policy._lava_bank_taps.extend((1, 1, 1))
     if button == IDLE:
@@ -297,27 +302,46 @@ def test_hit_or_sent_dash_drops_tap_state(button):
     else:
         policy.note_applied_button(button)
     assert not policy._lava_bank_taps
-    assert not policy._lava_bank_plan.tapping
+    assert policy._lava_bank_plan is plan and not plan.tapping
 
 
-def test_failed_tap_in_is_skipped_even_when_it_is_the_only_launch(ways):
-    view = LavaView({}, ways.grid)
-    start, goal = (0, 0), (400, 0)
+def only_launch(ways):
+    """A plan at the brink of a bank with one way off it."""
+    start, goal = (-30, 0), (400, 0)  # too far off to dash from here
     here, there = ways.bank(start), ways.bank(goal)
     launch = ((44, 0), 1)
     ways.links[here] = ((there, *launch),)
     plan = lava_ways.BankPlan()
-    plan.key = here, there
-    plan.launch = launch
+    plan.key, plan.launch = (here, there), launch
+    return plan, launch, start, goal
+
+
+def test_failed_tap_in_is_skipped_for_a_while_even_when_it_is_the_only_launch(ways, monkeypatch):
+    view = LavaView({}, ways.grid)
+    plan, launch, start, goal = only_launch(ways)
+    monkeypatch.setattr(LavaView, "walk_clear", lambda self, point, end, limit: end[0] <= point[0])
     for _ in range(2):
         plan.staging = plan.tapping = True
+        ways.step(view, start, goal, (), bank_pulse_reach(1.0), plan=plan)
+    assert set(plan.skipped) == {launch}
+    for _ in range(lava_ways._SKIP - 1):
+        assert ways.step(view, start, goal, (), bank_pulse_reach(1.0), plan=plan) is None
+    ways.step(view, start, goal, (), bank_pulse_reach(1.0), plan=plan)
+    assert not plan.skipped and plan.launch == launch
+    plan.skip_launch()
+    assert plan.skipped == {launch: 2 * lava_ways._SKIP}  # it failed again: longer
+
+
+def test_a_shot_in_the_way_of_the_tap_in_does_not_count_against_the_launch(ways):
+    view = LavaView({}, ways.grid)
+    plan, launch, start, goal = only_launch(ways)
+    for _ in range(4):
+        plan.staging = plan.tapping = True
+        plan.stall = 0
         ways.step(view, start, goal, (), bank_pulse_reach(1.0), plan=plan,
                   first_clear=lambda move, dash: move != 1)
-    assert plan.skipped == {launch}
-    for _ in range(8):
-        assert ways.step(view, start, goal, (), bank_pulse_reach(1.0), plan=plan,
-                         first_clear=lambda move, dash: move != 1) is None
-    assert plan.skipped == {launch}
+        assert not plan.tapping
+    assert not plan.skipped and plan.launch == launch
 
 
 def test_missed_phase_changes_the_run_up_on_real_b_combat05(monkeypatch):

@@ -3084,6 +3084,7 @@ class HeuristicPolicy:
             return
         if position is None or obs.get("screens"):
             self._lava_bank_taps.clear()
+            self._lava_bank_plan.stop_taps()
             return
         if (tap and tap == self._previous_move and self._previous_button == IDLE
                 and self.short_bank_pulse and self._island_repositioning
@@ -3733,6 +3734,7 @@ class HeuristicPolicy:
         if hero.get("petrified"):
             self._lava_bank_tap = 0
             self._lava_bank_taps.clear()
+            self._lava_bank_plan.stop_taps()
             return self._break_petrify(raw_obs, hero, position)
         self._observe_spawner_pursuit(raw_obs, position)
         self._observe_island_progress(raw_obs, position)
