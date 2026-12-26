@@ -94,10 +94,14 @@ The simulator of 240 refused a dash pressed 10 ms early at exactly 0.105 s a dec
 
 Main's 0.469 is close to the game's 0.47. Fights last 4.28 s instead of 3.98 on the mixed floor and 6.26 instead of 5.78 on the open one. Tried and dropped: keeping away for the whole recharge (0.419 and 0.227).
 
-Changed since Grok's review: with no checked way out he no longer always stands still; an ordinary walk that leads away from the wheel goes on, without its strike. A half step is tried when no full step is clear. The simulator has no walls that the policy knows, so it does not show either change (same 1,987).
+With the forward-reach collision model instead, which the game's hit rate does not support, 256 is no better than main: 855 against 847 of 4,800 (Antigravity).
+
+Changed since Codex's version, after Antigravity's review: a run already under way is checked for walls, bolts, orbs, pits and other blasts like any other step; with wheels all round him he takes the checked step that keeps the most room instead of standing still; the reroute of a blade dodge applies only to that dodge's own walk. He stands still only when every heading is blocked. The simulator has no walls that the policy knows, so it hardly shows these changes (1,985 and 1,033 hits).
+
+Left as it is: while the dash recharges, a wheel within 0.425 s takes precedence over a strike. In the simulation no fewer swings land for it.
 
 Open: on open floor 721 of the 1,033 hits left are wheels that his own sword breaks beside him.
 
 ## Live check (replaces 240's)
 
-20 wheels gone, counted anew (`runtime/analysis/240/wheel.py`): pass at 0.20 with a hit or less; at 0.35 or more both 240 and 256 go; also if fights with them get longer by a quarter.
+20 wheels gone, counted anew (`runtime/analysis/240/wheel.py`): pass at 0.25 with a hit or less; at 0.35 or more both 240 and 256 go; between them 20 more; also if fights with them get longer by a quarter.

@@ -9947,7 +9947,7 @@ class HeuristicPolicy:
             if not running or urgent or not move or button != IDLE or self._dodge_cue is None:
                 return action
             ident, name, cue = self._dodge_cue[0]
-            if cue != _BLADE_CUE or self._cue_view.lost_sight(ident):
+            if cue != _BLADE_CUE or self._dodge_cue[2] != move or self._cue_view.lost_sight(ident):
                 return action
             blade = nearest_units(obs["hero"], [
                 shade for shade in obs.get("enemies") or ()
@@ -10069,10 +10069,18 @@ class HeuristicPolicy:
         previous_heading = self._previous_move
         if keep_running and move and not roots and blade_lane is None:
             end = LavaView.end(position, move, stride)
-            if running_gap(end) >= lead + stride / 2 and not self.approach_pulse:
+            deeper = blast_clearance(end)
+            if (running_gap(end) >= lead + stride / 2 and not self.approach_pulse
+                    and not (deeper <= current + 1e-6 and deeper <= _FLAME_WHEEL_RADIUS)
+                    and clear(move, max(stride, COMBAT_GUARD_STEP), IDLE, (end,)) and off_orbs(position, end, cadence)):
                 return action
         full_reach = max(stride, COMBAT_GUARD_STEP)
-        for reach in (full_reach, stride / 2.0):
+        # A continuing run holds the heading, so check the full step. With wheels
+        # all round him every step comes nearer to one of them: then take the
+        # step that keeps the most room, rather than wait for them.
+        tries = ((full_reach, True), (full_reach, False)) if keep_running else (
+            (full_reach, True), (stride / 2.0, True))
+        for reach, strict in tries:
             candidates = []
             for heading in range(1, AIM_SECTORS + 1):
                 end = LavaView.end(position, heading, min(stride, reach))
@@ -10081,7 +10089,7 @@ class HeuristicPolicy:
                     continue
                 if keep_running:
                     gap = running_gap(end)
-                    if gap < lead:
+                    if strict and gap < lead:
                         continue
                     turn = math.cos((heading - previous_heading) * SECTOR_ANGLE) if previous_heading else 0.0
                     rank = gap + stride / 3 * turn
@@ -10095,11 +10103,8 @@ class HeuristicPolicy:
         if ranged_hold or blade_lane is not None:
             return action
         if running or (urgent and wait == 0):
-            # No checked way out: a wheel surely catches him standing, so let the
-            # ordinary walk go on unless it brings him nearer to the wheel.
+            # Every way out is blocked or hurts more than the blast.
             self._note_escape("wheel hold", enemy.get("id"), contact)
-            if move and math.dist(LavaView.end(position, move, stride), unit_position(enemy)) > distance:
-                return move, IDLE, aim
             self.approach_pulse = self._following_approach = False
             return 0, IDLE, toward
         if in_blast and roots:

@@ -253,13 +253,37 @@ def test_blocked_exits_do_not_send_an_approach_towards_a_running_wheel(policy, m
     assert policy.escape_reason[:2] == ("wheel hold", 1)
 
 
-def test_blocked_exits_leave_a_walk_that_leads_away_from_the_wheel(policy, monkeypatch):
+def _recharging(policy):
     policy.act(scene())
-    monkeypatch.setattr(policy, "_heading_clear", lambda *_: False)
+    policy._dash_at = policy._game_now - 0.35
+    policy._dash_wait = 2
 
-    move, button, _ = policy._flame_wheel_guard(scene(wheel(90)), (0, 0), (5, ATTACK, 0))
 
-    assert (move, button) == (5, IDLE)
+def test_wheels_all_round_him_get_a_step_and_not_a_hold(policy):
+    _recharging(policy)
+    obs = scene(wheel(240), wheel(-125, 216.5, ident=2), wheel(-125, -216.5, ident=3))
+
+    move, button, _ = policy._flame_wheel_guard(obs, (0, 0), (0, ATTACK, 0))
+
+    assert move and button == IDLE
+    assert policy.escape_reason[0] == "wheel walk"
+
+
+@pytest.mark.parametrize("hazard", ["wall", "bolt", "pit"])
+def test_a_run_already_under_way_is_checked_like_any_other(policy, monkeypatch, hazard):
+    _recharging(policy)
+    if hazard == "wall":
+        real = policy._heading_clear
+        monkeypatch.setattr(policy, "_heading_clear", lambda obs, at, heading, *rest: heading != 5 and real(
+            obs, at, heading, *rest))
+    elif hazard == "pit":
+        monkeypatch.setattr(policy, "_dash_clears_pits", lambda obs, at, heading, **_: heading != 5)
+    else:
+        monkeypatch.setattr(policy, "_on_bolt_line", lambda end: end[0] < -1 and abs(end[1]) < 1)
+
+    move, button, _ = policy._flame_wheel_guard(scene(wheel(250)), (0, 0), (5, IDLE, 0))
+
+    assert button == IDLE and move not in (0, 5)
 
 
 def test_wheel_run_steers_a_blocked_blade_dodge_along_clear_floor(policy, monkeypatch):
