@@ -146,6 +146,19 @@ def test_with_slow_decisions_the_dash_comes_early_enough():
     assert buttons[-1] == DASH and DASH not in buttons[:-1]
 
 
+def test_a_picture_that_ends_a_frame_before_the_launch_is_not_a_wind_up_broken_off():
+    """live117: drawn until 0.47 s, launched at 0.50 s, a decision at 0.49 s (handoff 269)."""
+    policy = HeuristicPolicy(infer_stalls=False)
+    here, start = (0.0, 0.0), (250.0, 0.0)
+    for clock in (0.09, 0.19, 0.29, 0.39):
+        act(policy, theseus(clock, start, math.pi), at=here)
+    row = theseus(0.49, start, math.pi)
+    del row["windup"]
+    act(policy, row, at=here)
+    launched = theseus(LAUNCH + 0.09, start, math.pi)  # at 0.59 s, so 0.09 s after his launch
+    assert act(policy, launched, at=here)[1] == DASH
+
+
 def test_a_wind_up_broken_off_is_forgotten():
     policy = HeuristicPolicy(infer_stalls=False)
     for clock in (0.0, 0.1, 0.2):

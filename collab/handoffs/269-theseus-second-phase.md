@@ -1,0 +1,24 @@
+# 269: Theseus' spin while his god strikes
+Status: IN REVIEW
+Owner: Claude (lead)
+
+## Goal
+The policy keeps seeing the drawn wind-up of Theseus' spin in the second phase, and dodges it there as it does in the first.
+
+## Context
+- The spin rule (229) works: 8 of 40 spins hit in live116 and live117. Of the five in live117, four came with the god's help (85 of his 96 HP by `TheseusSpearSpinAthena` in that fight are theirs).
+- In three of those four the exported wind-up ended after 0.08 to 0.17 s though the spin went on. `TheseusGodAI` (EnemyAI.lua:3973-3995) starts a thread that fires `Theseus<God>UpgradePassive` at set places in the arena, for Athena 17 times, 0.06 s apart, every 6.5 s. Theseus owns these shots, and the mod took each for the end of his wind-up and for an attack of his (`firedAgo`).
+- In live116 `HarpyCollisionWeapon`, the harmless shove when two bodies meet, did the same to one spin (17 HP).
+- Another cause, in the policy: the drawn preview often ends one frame before the launch is known (0.44 s last seen, 0.49 s gone, launch at 0.48 to 0.50 s). A decision in that frame (5 of 40 spins) took the spin for broken off. Two of the five hit him (live117, 12 and 34 HP).
+- The log can be read again with `runtime/analysis/268/ends.py LIVE` (when each wind-up ended, and by which shot).
+
+## Change
+- `mod/AgentBridge.lua`: `isBackgroundFire`. These two kinds of shot no longer end a cue or set `firedAgo`. They stay in the log (`info.shots`). Nothing new is exported: the wind-up is drawn on screen the whole time.
+- `HeuristicPolicy._spin_zones`: a wind-up counts as broken off only when it is gone before 0.45 s. The extra allowance of one decision is dropped. None of the 40 recorded wind-ups was broken off.
+
+## Acceptance criteria
+- `runtime/analysis/268/passive.py LIVE` replays the fight as recorded and with the rows the fixed mod would send: a dash in time for the first blow in every spin that hit.
+- Tests, whole suite, pyflakes; two reviews.
+
+## Report
+Replay (open loop; the wind-ups are rebuilt from the log): in all seven spins of live116 and live117 that cost more than 1 HP he now dashes 0.55 to 0.62 s after the start, 0.06 to 0.13 s before the first blow. Before, in none of the seven. 50 of 1,959 decisions change in live117 through the mod, 8 of 1,571 in live116.

@@ -2207,6 +2207,16 @@ local function isWindupAuxiliaryFire(pose, weapon)
   return false
 end
 
+-- Shots an enemy owns without making a move for them: his own wind-up stays
+-- drawn, and he has not just attacked. The god who helps Theseus in his second
+-- phase strikes set places in the arena from a thread of its own (TheseusGodAI,
+-- EnemyAI.lua:3988), Athena 17 times, 0.06 s apart. The collision weapon is the
+-- harmless shove when two bodies meet (EnemyWeapons.sjson, no damage).
+local function isBackgroundFire(weapon)
+  return type(weapon) == "string" and (string.find(weapon, "^Theseus%a+UpgradePassive$") ~= nil
+    or string.find(weapon, "^HarpyCollisionWeapon") ~= nil)
+end
+
 observe("SetAnimation", nil, function(_, args)
   eachDestination(args, drawAnimation, true)
   local screen = (ScreenAnchors or {}).WeaponUpgradeScreen
@@ -2781,7 +2791,8 @@ OnWeaponFired{ function(triggerArgs)
     if kind then confirmGroundWarning(owner.ObjectId, weapon, kind, triggerArgs) end
     local enemy = ActiveEnemies and ActiveEnemies[owner.ObjectId]
     local cues = enemy and AB.UnitCues[enemy]
-    if cues then
+    local background = isBackgroundFire(weapon)
+    if cues and not background then
       if not isWindupAuxiliaryFire(cues.pose, weapon) then cues.pose = nil end
       cues.fx, cues.warning = nil, nil
     end
@@ -2798,7 +2809,7 @@ OnWeaponFired{ function(triggerArgs)
       local x, y = loc(owner.ObjectId)
       seenLaunch = activeEnemy(owner.ObjectId) ~= nil and cueOnScreen(x, y)
     end
-    if seenLaunch then
+    if seenLaunch and not background then
       AB.Fired[owner.ObjectId] = now()
     end
     -- A Brimstone launch counts only while that crystal is drawn and inside

@@ -1815,7 +1815,9 @@ _SPEAR_AIM = 1.30
 # wind-up is no longer drawn by then: in 5 of 5 the hero dashed out in time and
 # walked back into the blows.
 _SPIN_LAUNCH = 0.6
-_SPIN_BROKEN = 0.45  # a wind-up gone sooner than this without a launch was broken off
+# A wind-up gone sooner than this without a launch was broken off. Later it has
+# run its time: the picture often ends a frame before the launch is known.
+_SPIN_BROKEN = 0.45
 _SPIN_STRIKES = (0.2, 0.4)  # after the launch
 _SPIN_SPEED = 1350.0  # of the lunge, which starts 0.01 s after the launch
 _SPIN_LUNGE = 390.0  # and ends here, or sooner against a wall or the hero
@@ -6973,7 +6975,7 @@ class HeuristicPolicy:
             launched = fired is not None and now - fired > spin.began + (-0.02 if spin.late else _SPIN_BROKEN)
             if launched:
                 spin.began = now - fired - _SPIN_LAUNCH
-            elif spin.drawn and (spin.late or now - spin.began < _SPIN_BROKEN + self._decision_seconds):
+            elif spin.drawn and (spin.late or now - spin.began < _SPIN_BROKEN):
                 spin = None  # broken off before his eyes
             elif not spin.drawn and spin.late:
                 # Back in view without a wind-up: launched meanwhile, and his place tells how long ago.
