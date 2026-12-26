@@ -25,3 +25,51 @@ Shield Shades cost 354 HP in live115, more than any other enemy in Elysium. One 
 ## Live check
 20 spins with him within 900 (`runtime/analysis/258/spins.py`, base 20 of 45 hit): pass at 0.15 or less, revert at 0.40, or if fights with them get longer by a quarter.
 ## Report
+
+Implemented on `codex/258` at `049b923769493d3a8b0206d3de56500dd16e3b6f`. The policy keeps a separate clock and last seen position for each elite. A visible punch starts the spin prediction, a visible spin launch corrects its clock, and a stopped lunge moves the predicted centre back. A broken-off wind-up is dropped. When the Shade goes out of the picture after the punch, the policy finishes the prediction from the last visible sample. The shorter spin pose alone cannot start a new chain.
+
+He can swing early in the punch's wind-up and walks out where there is time. If a blow would still land, the policy uses the dash's protection window to judge whether a landing is safe. It prefers a safe landing within sword range. The walk guard lets an approach reach the ellipse after its blow has passed. Existing wind-up, ballista and released-attack responses get first choice. Spin responses use the shared terrain, trap and landing checks.
+
+### Model
+
+With `PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1` and the `hades` environment interpreter, ran `python runtime/analysis/258/sim_258.py`. Main was `dcd49fa3ce8ecc140a8ee0b3b23b422a3f8301a0`. The model ran 60 seeded fights per condition and version. Values are means per fight, main to branch.
+
+| Elites | Decision (s) | Punch hits | Spin hits | Fight time (s) | Time change |
+|---|---:|---:|---:|---:|---:|
+| 1 | 0.105 | 0.20 to 0.02 | 2.00 to 0.77 | 2.71 to 3.05 | +12.51% |
+| 1 | 0.150 | 0.10 to 0.03 | 2.07 to 0.75 | 3.59 to 3.78 | +5.15% |
+| 2 | 0.105 | 0.43 to 0.17 | 3.37 to 2.25 | 4.84 to 5.66 | +17.01% |
+| 2 | 0.150 | 0.53 to 0.23 | 4.78 to 2.35 | 6.31 to 7.36 | +16.69% |
+| 3 | 0.105 | 0.73 to 0.45 | 6.28 to 3.78 | 6.81 to 8.34 | +22.57% |
+| 3 | 0.150 | 0.87 to 0.63 | 9.38 to 5.02 | 8.86 to 10.95 | +23.53% |
+
+All model fights ended with zero survivors. All six configurations took longer, within the quarter limit. The model uses open floor, simplified attacks and a fixed input delay. It leaves wall collisions, other enemies and hit reactions to the live check. There were still on average 5.02 spin blows per fight against three elites at the slower decision cadence.
+
+### Recorded replay
+
+Ran `python runtime/analysis/258/replay_258.py live114 live115` with the same settings, using the recorded observations and applied-input feedback for both policies. All changes were in Elysium. The per-decision trace is in `runtime/analysis/258/replay_258_verified.txt`.
+
+| Recording | Changed decisions | Rooms and depth with changed decisions |
+|---|---:|---|
+| live114 | 118 of 34,920 | C_Combat06 (30), 19. C_MiniBoss02 (31), 24. C_MiniBoss02 (32), 50. C_Combat14 (34), 25. |
+| live115 | 262 of 38,441 | C_Combat01 (31), 130. C_Combat12 (31), 29. C_Combat10 (33), 103. |
+
+Damage records matched 6 spins and 7 blows in live114, and 14 spins and 24 blows in live115, with zero unmatched blows. From each matched punch to its second spin blow, there were 25 decision samples in live114 and 58 in live115. The replay labels a heading as leading in if its nominal step moves deeper inside the observed strike ellipse. It uses the recorded position at each decision, so the counts describe chosen actions on the old path.
+
+| Decision in a hit window | live114 main to branch | live115 main to branch |
+|---|---:|---:|
+| Leads in | 11 to 5 | 21 to 4 |
+| Leads out | 6 to 8 | 9 to 26 |
+| Dash timing covers the remaining blows | 1 to 1 | 3 to 8 |
+| Roots inside | 2 to 0 | 10 to 1 |
+| Holds inside | 2 to 4 | 4 to 3 |
+| Roots or holds outside, or moves clear of the ellipse | 3 to 7 | 11 to 16 |
+
+The branch held inside on seven samples where the main total was six. The fixed-path replay cannot measure whether those holds, the nine inward decisions or the selected dashes would take damage on the new path.
+
+### Tests
+
+- `python -m pytest -q -p no:cacheprovider tests/test_shield_spin.py` passed all 9 tests. Coverage includes one and two elites, loss of sight after a punch, a broken-off wind-up, a plain Shade, a stopped lunge, slow decisions, a late sighting of the short pose and an earlier ballista bolt.
+- `python -m pytest -q -p no:cacheprovider` over the four successive sorted test file groups passed 1,251, 911, 1,709 and 969 tests. The totals were 4,840 passed, 32 skipped and 1 xfailed. A full `--collect-only` run found the same 4,873 cases.
+- `python -m pyflakes scripts agent` and `git diff --check` passed.
+- The 20-spin live check and independent reviews are open. The local `runtime` link supplies the room maps and recordings for offline replay and was kept out of the commit.
