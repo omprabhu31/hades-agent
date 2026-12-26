@@ -263,3 +263,48 @@ def test_the_dash_keeps_across_an_arrow_and_out_of_a_burst():
     for burst, away in (((0, -300), 7), ((0, 300), 3)):
         policy._elysium_splitter.bursts = [(burst, policy._game_now + 0.2)]
         assert policy._spear_dash(scene, (0.0, 0.0), 0, spear) == away
+
+
+def test_a_long_step_over_the_end_of_a_second_thrust():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for ago in (0.0, 0.1, 0.2):
+        act(policy, shade(pose=THRUST, ago=ago, elite=True))
+    policy.act({"hero": {"x": 0, "y": 0, "angle": 0, "hp": 60, "weapon": "SwordWeapon", "castAmmo": 0, "traits": []},
+                "enemies": [shade(elite=True), BESIDE], "room": {"name": "C_Combat05", "depth": 30, "combat": True},
+                "elapsed_frames": 5})
+    assert policy._spears[1].nth == 2
+
+
+def test_a_first_thrust_drawn_longer_than_a_second_and_broken_off():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for ago in (0.05, 0.15, 0.25, 0.35):
+        act(policy, shade(pose=THRUST, ago=ago, elite=True))
+    assert spear_in(policy, shade(elite=True)) is None
+
+
+@pytest.mark.parametrize("y", [-150, 150])
+def test_he_walks_out_of_a_leap_by_the_near_side(y):
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy._dash_wait, policy._dash_at = 99, math.inf
+    for index in range(7):
+        policy._previous_move = 3 if y < 0 else 7  # the long way
+        move, _ = act(policy, shade(650, y, LEAP if index < 6 else None, 0.1 * index, angle=180))
+        policy._dash_at = math.inf
+    assert move and combat_direction(move - 1)[1] * y < 0
+
+
+def test_the_dash_is_never_along_an_arrow_nor_into_a_burst_of_this_decision(monkeypatch):
+    policy = HeuristicPolicy(infer_stalls=False)
+    for index in range(4):
+        spear = spear_in(policy, shade(pose=THRUST, ago=0.1 * index))
+    scene = {"hero": {"x": 0, "y": 0}, "traps": [], "breakables": [],
+             "room": {"name": "C_Combat05", "depth": 30, "combat": True}}
+    policy._arrow_lines = [(0.0, -1.0)]
+    assert policy._spear_dash(scene, (0.0, 0.0), 0, spear) in (1, 5, 2, 4, 6, 8)
+    policy._arrow_lines = []
+    splitter = policy._elysium_splitter
+    for burst, away in (((0, -300), 7), ((0, 300), 3)):
+        policy._splitter_orbs = None, []
+        monkeypatch.setattr(splitter, "observe", lambda *_, burst=burst: setattr(
+            splitter, "bursts", [(burst, policy._game_now + 0.2)]) or [])
+        assert policy._spear_dash(scene, (0.0, 0.0), 0, spear) == away

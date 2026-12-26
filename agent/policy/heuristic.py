@@ -2237,6 +2237,9 @@ class HeuristicPolicy:
         self._bow_steps = 0, None  # decisions that heading was held but did not move him, and where he was
         self._bow_blocked: set = set()  # headings that did not move him
         self._spears: dict = {}  # Longspear Shade's id -> _Spear
+        self._leap_out = None  # the near way out of a leap he walks away from
+        self._arrow_lines: list = []  # of the arrows let go or in flight at this decision
+        self._splitter_orbs = None, []  # decision and what was observed then
         self._spear_view: dict = {}  # Longspear Shades in view at the last decision: since when
         self._archer_flights: dict = {}  # id -> (angle, x, y, fire_at, end) after a seen launch
         self._archer_commit: dict = {}  # id -> +1 or -1, the side being left
@@ -8185,7 +8188,8 @@ class HeuristicPolicy:
             else:
                 spear.hits = max(spear.hits, min(spear.seen, end) + _LEAP_HITS - _LEAP_POSED)
         elif end < spear.start + posed - 0.02:
-            if spear.unsure and _SPEAR_POSED[1] - 0.02 <= end - spear.start <= _SPEAR_POSED[1] + 0.12:
+            if (spear.unsure and spear.seen - spear.start <= _SPEAR_POSED[1] + 0.02
+                    and end - spear.start >= _SPEAR_POSED[1] - 0.02):
                 spear.nth, spear.hits, spear.unsure = 2, spear.start + _SPEAR_HITS[1], False
             else:
                 del self._spears[ident]  # broken off
@@ -8216,7 +8220,7 @@ class HeuristicPolicy:
 
     def _spear_lines(self, obs, position, root) -> list:
         """Unit vectors along the attacks of Longspear Shades that he should be crossing."""
-        now, lines = self._game_now, []
+        now, lines, self._leap_out = self._game_now, [], None
         for spear in self._spears.values():
             distance = math.dist(position, spear.origin)
             if not 1 < distance <= (_SPEAR_REACH if spear.nth else _LEAP_TO + _LEAP_BLAST[0]):
@@ -8230,7 +8234,11 @@ class HeuristicPolicy:
                 crossing = (now + 0.05 < spear.hits < now + 0.5 + root and self._under_spear(spear, position)
                             and (not self._protective_dash_ready or not self._spear_dash(obs, position, 0, spear)))
             if crossing and (not spear.nth or spear.nth > 1 and 0.15 <= now - spear.start and now + 0.05 < spear.hits):
-                lines.append((math.cos(math.radians(spear.angle)), -math.sin(math.radians(spear.angle))))
+                line = math.cos(math.radians(spear.angle)), -math.sin(math.radians(spear.angle))
+                lines.append(line)
+                side = line[0] * (position[1] - spear.origin[1]) - line[1] * (position[0] - spear.origin[0])
+                if not spear.nth and abs(side) > 1:  # the near way out
+                    self._leap_out = -line[1] * math.copysign(1, side), line[0] * math.copysign(1, side)
             elif crossing:  # it will turn to him first
                 lines.append(((spear.origin[0] - position[0]) / distance, (spear.origin[1] - position[1]) / distance))
         return lines
@@ -8271,14 +8279,16 @@ class HeuristicPolicy:
         landing, reach = _landing_rows(hazards), self.config.dash_distance * _LANDING_FRACTIONS[-1]
         crossing = self._bow_move if self._bow_steps[1] is not None else 0  # of an arrow's line
         wish = self._bow_move or movement or self._previous_move
+        orbs = self._observe_splitters(obs, position)
 
         def turn(move, to):
             return min((move - to) % AIM_SECTORS, (to - move) % AIM_SECTORS) if to else 0
 
         def rank(move):
             (ux, uy), end = combat_direction(move - 1), LavaView.end(position, move, self.config.dash_distance)
-            return (turn(move, crossing) > 1,  # not back into the arrow, nor along its line
-                    self._elysium_splitter.step_cost(end, end, self._game_now + _SPEAR_DASHED, 0.1, ()) > 0,
+            return (any(abs(ux * line[1] - uy * line[0]) < _BOW_ACROSS / 2 for line in self._arrow_lines if line),
+                    self._elysium_splitter.step_cost(end, end, self._game_now + _SPEAR_DASHED, 0.1, orbs) > 0,
+                    turn(move, crossing) > 1,  # not back into the arrow
                     not spear.nth and self._under_spear(spear, end),
                     -round(abs(ux * math.sin(angle) + uy * math.cos(angle)), 1), turn(move, wish))
 
@@ -8394,8 +8404,8 @@ class HeuristicPolicy:
 
         Emergencies, dashes and other dodges stay as they are."""
         roots = button in (ATTACK, SPECIAL, CAST)
-        lines = (self._bow_lines(obs, position, _BOW_ROOT if roots else 0.0)
-                 + self._spear_lines(obs, position, _BOW_ROOT if roots else 0.0))
+        self._arrow_lines = self._bow_lines(obs, position, _BOW_ROOT if roots else 0.0)
+        lines = (self._arrow_lines + self._spear_lines(obs, position, _BOW_ROOT if roots else 0.0))
         if not lines:
             self._bow_move, self._bow_steps = 0, (0, None)
             if not self._bows:
@@ -8418,10 +8428,13 @@ class HeuristicPolicy:
             return min((abs(ux * line[1] - uy * line[0]) for line in lines if line), default=1.0)
 
         def turns_back(move):
-            """Whether it undoes the way made across a line: back into the arrow."""
+            """Whether it undoes the way made across a line, back into the arrow, or goes deeper into a leap."""
+            ux, uy = combat_direction(move - 1)
+            if self._leap_out is not None and ux * self._leap_out[0] + uy * self._leap_out[1] < -1e-6:
+                return True
             if not self._bow_move:
                 return False
-            (ux, uy), (px, py) = combat_direction(move - 1), combat_direction(self._bow_move - 1)
+            px, py = combat_direction(self._bow_move - 1)
             return any((ux * line[1] - uy * line[0]) * (px * line[1] - py * line[0]) < 0 if line
                        else ux * px + uy * py < 0 for line in lines)
 
@@ -8637,13 +8650,22 @@ class HeuristicPolicy:
         self._note_escape("ballista", ident, hold)
         return action
 
+    def _observe_splitters(self, obs, position) -> list:
+        """The Splitters' orbs, observed once in a decision."""
+        room = obs.get("room") or {}
+        if (not self.elysium_splitter_steps or not room.get("combat") or obs.get("screen") not in (None, "InGameUI")):
+            return []
+        if self._splitter_orbs[0] != self._decision_index:
+            self._splitter_orbs = self._decision_index, self._elysium_splitter.observe(
+                obs, position, self._game_now,
+                lambda point, angle, reach: self._projectile_wall_stop(obs, point, angle, reach))
+        return self._splitter_orbs[1]
+
     def _splitshot_step(self, obs, position, move, button, check_walk):
         room = obs.get("room") or {}
         if not room.get("combat") or obs.get("screen") not in (None, "InGameUI"):
             return move, button
-        threat = self._elysium_splitter
-        orbs = threat.observe(obs, position, self._game_now,
-                              lambda point, angle, reach: self._projectile_wall_stop(obs, point, angle, reach))
+        threat, orbs = self._elysium_splitter, self._observe_splitters(obs, position)
         if ((not orbs and not threat.bursts) or button == DASH or self.reflex_movement
                 or self._brimstone_escape or self._emergency_move or self._leaving_lava):
             return move, button
