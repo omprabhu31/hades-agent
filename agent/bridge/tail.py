@@ -32,6 +32,7 @@ class LogTailBridge:
         self.magma_observations: deque[BridgeMessage] = deque(maxlen=64)
         self.observations: deque[BridgeMessage] = deque(maxlen=RECENT_OBSERVATIONS)
         self.messages: list[BridgeMessage] = []
+        self.on_observation = None  # called with every observation, in order; latest_obs skips some
         self.poll()
 
     def poll(self) -> None:
@@ -54,6 +55,8 @@ class LogTailBridge:
                     self.magma_observations.append(msg)
                 self.observations.append(msg)
                 self._latest = msg
+                if self.on_observation is not None:
+                    self.on_observation(msg)
             else:
                 self.messages.append(msg)
                 del self.messages[:-1000]

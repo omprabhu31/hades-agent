@@ -24,6 +24,7 @@ from agent.env.observations import (
 
 from agent.policy import alecto_saws
 from agent.policy import petrify_shots
+from agent.policy import styx
 from agent.policy.elysium_splitter import SplitterThreat
 from agent.policy.pellet_timing import WALKS, expected_hits, walk_path
 
@@ -1603,6 +1604,17 @@ _BULL_ROOMS = (_STADIUM, "C_MiniBoss01")
 _BULL_PAIR = (0.81, 1.32)
 _BULL_LATE_PAIR = (0.36, 0.76)
 _BULL_EITHER = 0.45  # between the two swings of a pair that may be either
+_FAN_PAST = math.radians(130)  # from here on the ordinary approach meets no beam
+_FAN_NEAR = 600.0
+_UNSEEN_ROOM = 350.0  # open floor ahead while Hades is unseen: a dash and a little
+# Poison takes about 8 a second for 8 s (StyxPoison). From this far a pool is
+# under 2 s away, so most of a fresh dose is saved.
+_POOL_NEAR = 900.0
+_POOL_REACH = 120.0  # its prompt shows from 170
+_POOL_REPLAN = 1.0
+_POOL_PATIENCE = 1.5  # without getting nearer, or at the prompt without a cure
+_POOL_REST = 5.0  # then he leaves that pool alone for so long
+_POOL_BODY = 90.0
 _BULL_GAP = 0.3  # out of view for longer, he may have leapt (a leap's wind-up is drawn for 0.41 s)
 _BULL_COMBO = 6.0  # no combo lasts longer
 _BULL_HITS = 0.2
@@ -2416,6 +2428,12 @@ class HeuristicPolicy:
         self._theseus_place: tuple[float, float] | None = None  # last seen there
         self._spin: _Spin | None = None
         self._spin_due = False  # only a dash helps against it now
+        self._styx = styx.StyxFights(_RangedZone)
+        self._styx_due = False  # the same for an attack in the Temple of Styx
+        self._styx_walk = 0  # heading while Hades is unseen
+        self._pool_route = None  # to a cure pool: its id, the way there and when it was planned
+        self._pool_try = None  # its id, how much of the way was left at best and how long he has tried since
+        self._pools_left = {}  # pools given up: until when
         self._shield_side = 0  # which way round Theseus he walks
         self._shield_since = 0.0
         self._shield_step = None  # the last step of that walk: heading and place
@@ -2725,6 +2743,9 @@ class HeuristicPolicy:
             self._bull_watched = -math.inf, -math.inf
             self._spear_aimed = self._theseus_place = self._spin = None
             self._shield_side, self._shield_blocked = 0, {}
+            self._styx.reset()
+            self._styx_due, self._styx_walk, self._pool_route = False, 0, None
+            self._pool_try, self._pools_left = None, {}
             self._blades = {}
             self._spear_flies = -math.inf
             self._wave_commitment = None
@@ -5672,6 +5693,8 @@ class HeuristicPolicy:
             if (name == _FLAME_WHEEL_POSE and (self._frame_room[0] or "").startswith("C_")
                     and enemy.get("name") in _FLAME_WHEEL_SPEEDS):
                 continue  # the late collision guard leaves time for a swing during the wind-up
+            if name in styx.CUES and self._in_styx() and position is not None:
+                continue  # timed with the other ranged threats (handoff 237)
             if name == _SPEAR_THRUST and self._spear_timed(enemy):
                 continue  # its hit is timed (handoff 221)
             if (name == _RAKER_START and enemy.get("name") in _RAKERS and position is not None
@@ -6689,10 +6712,127 @@ class HeuristicPolicy:
         pair.began, pair.late, pair.unsure = shot - pair.strikes[not first], False, False
         self._bull_leaps = 0 if pair.strikes == _BULL_PAIR else None
 
+    def _in_styx(self) -> bool:
+        return bool(self._frame_room) and (self._frame_room[0] or "").startswith("D_")
+
+    def _styx_threats(self, obs, position):
+        """Timed attacks of the Temple of Styx and of Hades (handoff 237)."""
+        if not self._in_styx():
+            return [], False
+        units = [unit for unit in obs.get("enemies") or () if isinstance(unit, dict)]
+        return self._styx.look(self._game_now, self._decision_seconds, position, units,
+                               self._cue_view.lost_sight, self._dash_ready_in, self._cue_view.box)
+
+    def _open_walk(self, obs, position, order, reach):
+        """The first of these headings that is open for that far, or 0."""
+        return next((move for move in order if move not in self._failed_moves
+                     and self._heading_clear(obs, position, move, reach, (), (), ())), 0)
+
+    def _walk_while_unseen(self, obs, position, facing):
+        """Hades has faded: keep moving, and where a dash has room each way."""
+        turns = (0, 1, -1, 2, -2, 3, -3, 4)
+        order = [(max(self._styx_walk, 1) - 1 + turn) % AIM_SECTORS + 1 for turn in turns]
+        move = (self._open_walk(obs, position, order, _UNSEEN_ROOM)
+                or self._open_walk(obs, position, order, COMBAT_GUARD_STEP))
+        self._styx_walk = move
+        return move, IDLE, aim_sector(facing)
+
+    def _round_the_beams(self, obs, position, facing, zones):
+        """Beside Hades' three beams, walk on round to his back, where he can be hit."""
+        if self._styx.fan is None or position is None:
+            return None
+        place, axis = self._styx.fan
+        off = math.remainder(math.atan2(place[1] - position[1], position[0] - place[0]) - axis, math.tau)
+        if (abs(off) >= _FAN_PAST or math.dist(place, position) > _FAN_NEAR
+                or any(zone.clearance(position, position) < 1 for zone in zones)):
+            return None
+        on = axis + off + math.copysign(_SHIELD_TURN, off)
+        goal = place[0] + _SHIELD_ORBIT * math.cos(on), place[1] - _SHIELD_ORBIT * math.sin(on)
+        reach = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds)
+
+        def along(move):
+            dx, dy = combat_direction(move - 1)
+            return dx * (goal[0] - position[0]) + dy * (goal[1] - position[1])
+
+        order = [move for move in sorted(range(1, AIM_SECTORS + 1), key=along, reverse=True)[:4]
+                 if all(zone.clearance(position, LavaView.end(position, move, reach)) >= 1 for zone in zones)]
+        move = self._open_walk(obs, position, order, reach)
+        return (move, IDLE, aim_sector(facing)) if move else None
+
+    def _to_cure_pool(self, obs, hero, position, facing):
+        """Walk to a near cure pool while poisoned. The runner presses use at its prompt."""
+        if not self._in_styx() or not hero.get("poisoned") or position is None:
+            self._pool_route = self._pool_try = None
+            return None
+        now = self._game_now
+        pools = [row for row in obs.get("interactables") or ()
+                 if row.get("kind") == "curePool" and row.get("ready") and unit_position(row) is not None
+                 and math.dist(position, unit_position(row)) <= _POOL_NEAR
+                 and now >= self._pools_left.get(row.get("id"), -math.inf)]
+        for pool in sorted(pools, key=lambda row: math.dist(position, unit_position(row))):
+            ident = pool.get("id")
+            way = [position, unit_position(pool)] if pool.get("usePrompt") else self._way_to_pool(obs, position, pool)
+            if way is not None:
+                left = sum(math.dist(*pair) for pair in zip(way, way[1:]))
+                best = self._pool_try
+                if best is None or best[0] != ident or left < best[1] - 40.0:
+                    best = self._pool_try = ident, left, 0.0
+                self._pool_try = *best[:2], best[2] + self._decision_seconds  # of trying, not of dodging
+                if best[2] <= _POOL_PATIENCE:
+                    if pool.get("usePrompt"):
+                        return 0, IDLE, aim_sector(facing)  # it takes one press
+                    move = self._step_to_pool(obs, position, way[1])
+                    # One step blocked is no reason to turn to another pool.
+                    return (move, IDLE, aim_sector(facing)) if move else None
+            # No way there, or he gets no farther on it: try the next one.
+            self._pools_left[ident], self._pool_try = now + _POOL_REST, None
+        return None
+
+    def _way_to_pool(self, obs, position, pool):
+        """The points from here to that pool, or None without a way."""
+        place = unit_position(pool)
+        _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+        if not aligned:
+            return [position, place]
+        start, route = planner.transform(position, mirror), self._pool_route
+        if route is None or route[0] != pool.get("id") or self._game_now - route[2] > _POOL_REPLAN:
+            legs = grid.plan(start, planner.transform(place, mirror), _POOL_REACH,
+                             planner.transform_zones(walkgraph.trap_zones(obs), mirror), allow_dash=False, approach=True)
+            points = [leg.point for leg in legs] if legs else []
+            route = self._pool_route = pool.get("id"), points, self._game_now
+        points = route[1]
+        while points and math.dist(start, points[0]) < 45:
+            points.pop(0)
+        if not points and math.dist(position, place) > _POOL_REACH + 60:
+            return None
+        return [position, *(planner.transform(point, mirror) for point in points), place]
+
+    def _step_to_pool(self, obs, position, goal):
+        """The heading towards that point past walls and the enemies he sees, or 0."""
+        dx, dy = goal[0] - position[0], goal[1] - position[1]
+        bodies = [_RangedZone(unit_position(unit), _POOL_BODY) for unit in obs.get("enemies") or ()
+                  if unit_position(unit) is not None and unit.get("name") != styx.AMMO and not unit.get("lastSeen")
+                  and not self._cue_view.lost_sight(unit.get("id"))]
+
+        def along(move):
+            x, y = combat_direction(move - 1)
+            return (x * dx + y * dy) / math.hypot(x, y)
+
+        reach = min(COMBAT_GUARD_STEP, max(40.0, math.hypot(dx, dy)))
+
+        def past(move):
+            end = LavaView.end(position, move, reach)
+            # Beside one already, any step that does not lead closer.
+            return all(body.clearance(position, end) >= min(1.0, body.clearance(position, position)) - 1e-6
+                       for body in bodies)
+
+        order = [move for move in sorted(range(1, AIM_SECTORS + 1), key=along, reverse=True)[:5] if past(move)]
+        return self._open_walk(obs, position, order, reach)
+
     def _bull_dash(self, position, targets, ranged, evade):
         """The dash through a swing about to come. It goes before the reflexes
         for single wind-ups, which know nothing of the other boss."""
-        if (position is None or not (self._bull_due or self._spin_due) or not self._protective_dash_ready
+        if (position is None or not (self._bull_due or self._spin_due or self._styx_due) or not self._protective_dash_ready
                 or self._previous_button == DASH):
             return None
         return evade(ranged, True)
@@ -8574,7 +8714,7 @@ class HeuristicPolicy:
             if not exposed:
                 return None
 
-        attack = (None if exposed and (room.get("name") in _BULL_ROOMS or self._skull_soon)
+        attack = (None if exposed and (room.get("name") in _BULL_ROOMS or self._skull_soon or self._in_styx())
                   else self._ranged_attack(targets, facing, fuses))
         if exposed:
             clear = {move: rank for move in moves if (rank := walk_score(move)) is not None and rank > start}
@@ -10085,6 +10225,9 @@ class HeuristicPolicy:
         stadium_threats, stadium_dash, walk_spear = self._stadium_threats(obs, position, targets)
         ranged.extend(stadium_threats)
         release_dash |= stadium_dash
+        styx_zones, self._styx_due = self._styx_threats(obs, position)
+        ranged.extend(styx_zones)
+        release_dash |= self._styx_due
         self._shot_zones, self._in_shot_lane, shot_dash = self._shot_threats(obs, position)
         # The burning at the screen's edge lingers after he has left the lava.
         burning = hero.get("lava") and not self._lava_bank_exit and self._lava_exit_heading is None
@@ -10484,12 +10627,18 @@ class HeuristicPolicy:
             obs, position, facing, targets, goals, fuses, ranged)
         if preferred is None:
             preferred = self._round_the_shield(obs, position, facing, goals, fuses)
+        if preferred is None and styx_zones:
+            preferred = self._round_the_beams(obs, position, facing, styx_zones)
+        if preferred is None:
+            preferred = self._to_cure_pool(obs, hero, position, facing)
         if preferred is None:
             # A rock's ring matters to a combo only on him or on his way to the enemy.
             ahead = ((position[0] + goals[0][1], position[1] + goals[0][2]) if goals and position is not None
                      else position)
             crowded = self._in_shot_lane or any(
-                not isinstance(zone, _RockZone) or zone.clearance(position, ahead) < 1 for zone in ranged)
+                not isinstance(zone, _RockZone) or zone.clearance(position, ahead) < 1 for zone in ranged
+                # Beside Hades' beams, or before his blow, he fights on.
+                if not any(zone is mine and zone.clearance(position, position) >= 1 for mine in styx_zones))
             preferred = self._choose_combat(obs, hero, hud, position, facing, goals, hazards, fuses, lava,
                                             combined=crowded, adjacent=adjacent, threats=targets)
         if ranged or self._shot_zones:
@@ -10892,6 +11041,8 @@ class HeuristicPolicy:
         circles = nearest_units(hero, obs.get("spawns") or [])
         if not circles:
             self._spawn_heading_until = 0.0
+            if self._in_styx() and self._styx.unseen and unit_position(hero) is not None:
+                return self._walk_while_unseen(obs, unit_position(hero), facing)
             return 0, IDLE, aim_sector(facing)
         aim = aim_sector(_bearing(circles[0], facing))
         radius = config.spawn_standoff_min

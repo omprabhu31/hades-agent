@@ -387,9 +387,11 @@ end
 -- camera lag cannot mark an off-screen trap as something the player saw. It
 -- lies round the centre of the picture. While that is unknown a point must be
 -- near the hero and inside the last picture known in this room.
+-- agent/macro/styx.py has the same two numbers (PICTURE_HALF).
+local PictureHalfWidth, PictureHalfHeight = 800, 400
 local function inPicture(x, y, view)
-  return math.abs(x - view.x) <= math.min(800, view.halfWidth - 100)
-    and math.abs(y - view.y) <= math.min(400, view.halfHeight - 115)
+  return math.abs(x - view.x) <= math.min(PictureHalfWidth, view.halfWidth - 100)
+    and math.abs(y - view.y) <= math.min(PictureHalfHeight, view.halfHeight - 115)
 end
 
 local function cueOnScreen(x, y)
@@ -399,7 +401,7 @@ local function cueOnScreen(x, y)
   local known, view = pcall(cameraView, run)
   if known and view then return inPicture(x, y, view) end
   local hx, hy = loc(hero.ObjectId)
-  if hx == nil or hy == nil or math.abs(x - hx) > 800 or math.abs(y - hy) > 400 then return false end
+  if hx == nil or hy == nil or math.abs(x - hx) > PictureHalfWidth or math.abs(y - hy) > PictureHalfHeight then return false end
   local trace = AB.CameraTrace
   if not (trace and trace.run == run and trace.room == cameraRoom(run) and trace.view) then return true end
   return inPicture(x, y, trace.view)
@@ -585,7 +587,8 @@ function Sections.units(obs, info, run)
       if ex ~= nil then
         local name = tostring(e.Name)
         local spawn = AB.PendingSpawns[id]
-        if e.IsInvisible then
+        if e.IsInvisible and name == "Hades" then AB.UncoveredPoses[e] = { hidden = now() } end
+        if e.IsInvisible or AB.FadingIn(e) then
           if spawn then spawn.cue = nil end
           AB.UnitCues[e], AB.TargetMarkers[e] = nil, nil
           AB.ClearBeam(e)
@@ -653,7 +656,8 @@ function Sections.units(obs, info, run)
           u.firedAgo = AB.FiredAgo(id)
           local beamTime = AB.BeamFired[e]
           if beamTime and now() - beamTime <= 0.15 then u.beamFiredAgo = ageOf(beamTime) end
-          u.windup = AB.Windup(e)
+          local uncovered = AB.UncoveredWindup(e)  -- always asked: its first look decides
+          u.windup = AB.Windup(e) or uncovered
           if obs.room and obs.room.name == "C_Boss01" and obs.room.combat and name == "Minotaur"
             and type(GetAnimationName) == "function" then
             local ok, graphic = pcall(GetAnimationName, { Id = id })
@@ -743,7 +747,13 @@ function Sections.doors(obs, info, run)
       if d.lit and door.Room ~= nil then
         local room = door.Room
         local hiddenReward = HasHeroTraitValue ~= nil and HasHeroTraitValue("HiddenRoomReward")
-        if room.NextRoomSet ~= nil then d.reward = "BiomeExit"
+        -- Some doors draw no icon: the way back to the Temple's hub, its last
+        -- door, Hades' way out, and the stairs into a region
+        -- (CreateDoorRewardPreview, RoomPresentation.lua:1574). They carry no
+        -- reward here. A Chaos gate has no icon either, but it is known by its looks.
+        if door.Name == "SecretDoor" then d.reward = "TrialUpgrade"
+        elseif door.HideRewardPreview or room.HideRewardPreview then d.reward = nil
+        elseif room.NextRoomSet ~= nil then d.reward = "BiomeExit"
         elseif hiddenReward then d.reward = "Hidden"
         elseif room.ChosenRewardType == nil then d.reward = "Story"
         else
@@ -1438,17 +1448,28 @@ end
 -- Hermes's sprite is not a unit): drawn in the room, and a story room's
 -- exit stays locked until the hero talks to one (live 2026-11-27, A_Story01).
 -- Same NPC group test as the House characters above.
+-- Three of them are told apart by their looks alone, before any name is shown:
+-- the three-headed dog at the Temple's last door, the woman in the garden on
+-- the surface, and the hooded boatman (handoff 236).
+local RunCharacterLooks = { NPC_Cerberus_Field_01 = "cerberus", NPC_Persephone_01 = "persephone",
+                            NPC_Charon_01 = "charon" }
 function Sections.runCharacters(obs, info, run)
   if obs.house ~= nil or obs.inRun ~= true or obs.screen == "PauseScreen" then return end
   local prompts = (ScreenAnchors or {}).UsePrompts or {}
   local rows = {}
+  -- In the Temple and on the surface only those in the picture: the rooms are
+  -- larger than it, and nobody sees Cerberus from the entrance.
+  local roomName = ((run or {}).CurrentRoom or {}).Name or ""
+  local pictureOnly = roomName:match("^[DE]_") ~= nil or roomName:match("^Return") ~= nil
   for id, unit in pairs(ActiveEnemies or {}) do
-    if isRunCharacter(unit) and IsAlive({ Id = id }) and not unit.IsInvisible then
+    if isRunCharacter(unit) and IsAlive({ Id = id }) and not unit.IsInvisible
+        and (not pictureOnly or prompts[id] ~= nil or cueOnScreen(loc(id))) then
       -- Position and drawn prompt only: the internal name can reveal a
       -- character the game still labels "? ? ?" (Patroclus; review).
       local row = houseObject(id)
       if row then
         row.usePrompt = prompts[id] ~= nil
+        if pictureOnly then row.kind = RunCharacterLooks[unit.Name] end
         rows[#rows + 1] = row
       end
     end
@@ -1542,6 +1563,15 @@ function AB.Snapshot()
   end
   AB.SplitShotEvents = recent
   info.depth = run.RunDepthCache
+  -- Logging only: what decides whether a won run counts (handoff 236).
+  local okHeat, heat = pcall(GetTotalSpentShrinePoints)
+  info.run = { heat = okHeat and heat or nil }
+  -- Only an explicit true or false: an absent option is unknown, not off.
+  local easyMode = (ConfigOptionCache or {}).EasyMode
+  if type(easyMode) == "boolean" then info.run.godMode = easyMode end
+  info.run.godModeRaw = tostring(easyMode)
+  -- Set once God Mode has touched the run (Combat.lua:766, RunManager.lua:292).
+  if type(run.EasyModeLevel) == "number" then info.run.godModeLevel = run.EasyModeLevel end
   -- The player sees where the picture ends, so its place may go to the policy.
   -- Nothing else about the camera may (handoff 166).
   local okView, view = pcall(cameraView, run)
@@ -1916,6 +1946,7 @@ local FxLifetime = {
 
 local function resetCues()
   AB.UnitCues = setmetatable({}, { __mode = "k" })
+  AB.UncoveredPoses = setmetatable({}, { __mode = "k" })
   AB.WindupDiagnostics = {}
   AB.TargetMarkers = setmetatable({}, { __mode = "k" })
   AB.Petrified = nil
@@ -1966,6 +1997,32 @@ function AB.Windup(enemy)
       cues[kind] = nil
     end
   end
+end
+
+-- Hades leaves hiding with a fade of 0.3 s (InvisibilityFadeInDuration). In
+-- its first half he counts as not seen yet.
+function AB.FadingIn(enemy)
+  local seen = AB.UncoveredPoses[enemy]
+  return seen ~= nil and now() - seen.hidden < 0.15
+end
+
+-- Hades starts the wind-up of his strike out of hiding while he is invisible,
+-- so no cue is kept for it. He then fades in in that pose and waits at most
+-- another 0.5 s before the blow (EnemyHandleInvisibleAttack, EnemyAI.lua:3735;
+-- 1456, 1539). Export the pose he is drawn in, its age counted from the start
+-- of the fade, which can be told from how far it has come.
+function AB.UncoveredWindup(enemy)
+  local seen = AB.UncoveredPoses[enemy]
+  if not seen then return nil end
+  local ok, graphic = pcall(GetAnimationName, { Id = enemy.ObjectId })
+  local drawn = ok and WindupNames[graphic] and WindupNames[graphic].pose
+  if not seen.name and drawn and now() - seen.hidden < 0.4 then seen.name = graphic end
+  if not drawn or seen.name ~= graphic then
+    -- Drawn without that pose: any wind-up from here on is an ordinary one.
+    AB.UncoveredPoses[enemy] = nil
+    return nil
+  end
+  return { kind = "pose", name = graphic, ago = ageOf(seen.hidden) }
 end
 
 function AB.Fusing(enemy)

@@ -8,6 +8,8 @@ import json
 import math
 from pathlib import Path
 
+from .styx import HUB, LAST_DOOR
+
 # World angles equal screen angles (calibration 2026-11-26): 0 = right,
 # counter-clockwise, world y grows downwards.
 _SECTORS = ["right", "up_right", "up", "up_left", "left", "down_left", "down", "down_right"]
@@ -231,7 +233,9 @@ def _miniboss_penalty(door: dict, obs: dict) -> int:
     hp = _hp_fraction(obs.get("hero") or {})
     if hp is not None and hp <= 0.5:
         return 45
-    return 20 if (obs.get("room") or {}).get("biome") == "Asphodel" else 0
+    # In the Temple every wing is as likely to hold the sack, so the marked one
+    # only costs health (handoff 236).
+    return 20 if (obs.get("room") or {}).get("biome") in ("Asphodel", "Styx") else 0
 
 
 def door_score(door: dict, obs: dict) -> int:
@@ -239,10 +243,17 @@ def door_score(door: dict, obs: dict) -> int:
     return _reward_score(door, obs) - _miniboss_penalty(door, obs)
 
 
+def last_styx_door(door: dict, obs: dict) -> bool:
+    """The hub's door to Hades: known by its place, for it shows no reward."""
+    return door.get("id") == LAST_DOOR and (obs.get("room") or {}).get("name") == HUB
+
+
 def _reward_score(door: dict, obs: dict) -> int:
     reward = door.get("reward")
     reward = _RUN_PROGRESS_REWARDS.get(reward, reward)
     base = DOOR_PRIORITY.get(reward, 0)
+    if last_styx_door(door, obs):
+        return 200  # open only once he has the sack; a Heart wing is the runner's choice
     hero = obs.get("hero") or {}
     hp = _hp_fraction(hero)
     low = hp is not None and hp <= 0.45
