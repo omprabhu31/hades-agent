@@ -123,4 +123,6 @@ def test_the_walk_to_an_enemy_gives_way_to_an_orb_but_a_dodge_does_not(monkeypat
             return RIGHT, IDLE, LEFT
 
         monkeypatch.setattr(policy, "_choose", choose)
-        assert (policy.act(scene(launch))[0] != RIGHT) == planned
+        move = policy.act(scene(launch))[0]
+        assert move and (move != RIGHT) == planned and policy.reflex_movement
+        assert not planned or not (policy._following_approach or policy.approach_pulse)
