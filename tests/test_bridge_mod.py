@@ -1643,6 +1643,62 @@ def test_invisibility_hides_enemy_and_live_stored_ammo_pips(lua):
     assert obs.enemies[1].storedAmmo is None
 
 
+def test_hades_out_of_hiding_is_listed_from_half_his_fade_on_in_the_pose_he_has(lua):
+    lua.execute("""
+      _worldTime = 5
+      ActiveEnemies[7].Name = "Hades"; ActiveEnemies[7].ObjectId = 7
+      ActiveEnemies[7].IsInvisible = true
+      SetAnimation({ DestinationId = 7, Name = "ChargePose" })
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert len(obs.enemies) == 0
+    lua.execute("ActiveEnemies[7].IsInvisible = false; _worldTime = _worldTime + 0.1")
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    # Hardly drawn yet: only the log knows of him.
+    assert len(obs.enemies) == 0 and info.invisibleEnemies[1].id == 7
+    lua.execute("_worldTime = _worldTime + 0.06")
+    pose = lua.eval("AgentBridge.Snapshot()")[0].enemies[1].windup
+    assert (pose.name, pose.ago) == ("ChargePose", pytest.approx(0.16))
+    lua.execute("_worldTime = _worldTime + 0.2")
+    assert lua.eval("AgentBridge.Snapshot()")[0].enemies[1].windup.ago == pytest.approx(0.36)
+    # The strike itself is no wind-up, and a pose read later is not from hiding.
+    lua.execute("animationNames[7] = 'Strike'")
+    assert lua.eval("AgentBridge.Snapshot()")[0].enemies[1].windup is None
+    lua.execute("_worldTime = _worldTime + 1; animationNames[7] = 'ChargePose'")
+    assert lua.eval("AgentBridge.Snapshot()")[0].enemies[1].windup is None
+
+
+def test_a_wind_up_hades_begins_after_his_return_has_its_own_start(lua):
+    lua.execute("""
+      _worldTime = 5
+      ActiveEnemies[7].Name = "Hades"; ActiveEnemies[7].ObjectId = 7
+      ActiveEnemies[7].IsInvisible = true
+    """)
+    lua.eval("AgentBridge.Snapshot()")
+    lua.execute("ActiveEnemies[7].IsInvisible = false; _worldTime = _worldTime + 0.2")
+    assert lua.eval("AgentBridge.Snapshot()")[0].enemies[1].windup is None
+    lua.execute("animationNames[7] = 'ChargePose'; _worldTime = _worldTime + 0.1")
+    # Still within 0.4 s of hiding, but he was drawn without a pose before.
+    assert lua.eval("AgentBridge.Snapshot()")[0].enemies[1].windup is None
+
+
+def test_only_hades_is_noted_as_hidden(lua):
+    lua.execute("_worldTime = 5; ActiveEnemies[7].IsInvisible = true")
+    lua.eval("AgentBridge.Snapshot()")
+    assert lua.eval("next(AgentBridge.UncoveredPoses)") is None
+
+
+def test_an_ordinary_enemy_out_of_hiding_gets_no_pose(lua):
+    lua.execute("""
+      _worldTime = 5
+      ActiveEnemies[7].ObjectId = 7; ActiveEnemies[7].IsInvisible = true
+      SetAnimation({ DestinationId = 7, Name = "ChargePose" })
+    """)
+    lua.eval("AgentBridge.Snapshot()")
+    lua.execute("ActiveEnemies[7].IsInvisible = false; _worldTime = _worldTime + 0.05")
+    assert lua.eval("AgentBridge.Snapshot()")[0].enemies[1].windup is None
+
+
 def test_trial_door_reads_drawn_gods_from_encounter(lua):
     lua.execute("""
       locs[20] = { X = 2, Y = 5 }; locs[21] = { X = 8, Y = 5 }
