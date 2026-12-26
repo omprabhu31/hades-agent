@@ -535,6 +535,19 @@ _LOUT_RELEASE = 0.36
 _LOUT_AGAIN = 1.5  # two of his poses start at least 2.3 s apart (583 of them)
 _LOUT_HALF_WIDTH = 60.0 + 5.0
 _LOUT_ALONG = (-120.0, 730.0)
+# A Bone-Raker's chain (BloodlessMeleeBerserkerCombo1, handoff 224): six strikes
+# at these times after its first pose starts (84 chains of live107 to live111,
+# nearly all within 0.05 s), turning to him and 155 to 220 units nearer with each.
+# With him within 250 a strike hit 71 times of 121, from 300 on 2 of 171. The
+# circle he keeps out of is wider, as it comes nearer while he walks.
+_RAKERS = {"BloodlessNakedBerserker", "BloodlessNakedBerserkerElite"}
+_RAKER_START = "Enemy_BloodlessNakedBerserkAttacks_Start"
+_RAKER_AGAIN = "Enemy_BloodlessNakedBerserkAttacks_PreFire2"
+_RAKER_STRIKES = (0.50, 0.90, 1.25, 1.65, 2.00, 2.40)
+_RAKER_SECOND = 0.80  # the second pose of a chain starts then, the others later
+_RAKER_QUIET = 0.55  # no two signs of a running chain are further apart
+_RAKER_HITS = 250.0
+_RAKER_CLEAR = 350.0
 # The ten rage bolts can overlap near their source before the one-frame
 # AlectoRageBuild_Start pose is sampled (live052c 128010-128011).
 _ALECTO_RAGE_SPACING = 120.0
@@ -2021,6 +2034,13 @@ class _LoutLane:
 
 
 @dataclass
+class _RakerChain:
+    began: float  # its first pose, as far as he saw
+    sign: float   # the last drawn pose or strike
+    origin: tuple[float, float]
+
+
+@dataclass
 class _MegVolley:
     """Meg's beam fans reconstructed from her pose timing and facing."""
     origin: tuple[float, float]
@@ -2255,6 +2275,7 @@ class HeuristicPolicy:
         self._meg_before: tuple[float, ...] = ()
         self._meg_volley: _MegVolley | None = None
         self._lout_lunges: dict[tuple, _LoutLane] = {}
+        self._raker_chains: dict[tuple, _RakerChain] = {}
         self._lout_near = False  # one of them matters for this decision
         self._meg_lunge: tuple[_RangedZone, float] | None = None  # lane and the game time it ends
         self._meg_source: tuple | None = None
@@ -2433,6 +2454,7 @@ class HeuristicPolicy:
             self._decision_steps.clear()
             self._held_steps.clear()
             self._lout_lunges.clear()
+            self._raker_chains.clear()
             self._witch_charges.clear()
             self._witch_ages.clear()
             self._witch_bolts.clear()
@@ -5049,6 +5071,8 @@ class HeuristicPolicy:
             name = windup.get("name")
             if name == _SPEAR_THRUST and self._spear_timed(enemy):
                 continue  # its hit is timed (handoff 221)
+            if name == _RAKER_START and enemy.get("name") in _RAKERS and position is not None:
+                continue  # the whole chain is kept with the other ranged threats (handoff 224)
             if name == _LOB_CHARGE and enemy.get("name") in _BOMBERS and distance <= _LOB_APPROACH_RANGE:
                 continue  # Close or swing during the charge and save the dash for the visible release.
             if enemy.get("name") == "LightRangedElite" and name == _ELITE_WITCH_CHARGE:
@@ -5419,6 +5443,55 @@ class HeuristicPolicy:
         if abs(offsets[chosen]) > 1e-6:
             cue.side = 1 if offsets[chosen] > 0 else -1
         return chosen + 1
+
+    def _raker_zones(self, targets, position):
+        """The reach of each Bone-Raker's running chain of strikes, from its
+        first drawn pose until the last strike (handoff 224).
+
+        He stood in it: of 125 chains 52 hit him. Returns the circles near
+        enough to matter for this decision, and whether a strike comes that
+        only a dash can still meet."""
+        now, chains = self._game_now, {}
+        for row in targets:
+            enemy = row[3]
+            if enemy.get("name") not in _RAKERS or self._cue_view.lost_sight(enemy.get("id")):
+                continue
+            key, pose = (enemy.get("id"), enemy["name"]), enemy.get("windup") or {}
+            drawn, fired, chain = pose.get("name"), enemy.get("firedAgo"), self._raker_chains.get(key)
+            began = now - (pose.get("ago") or 0.0)
+            if drawn == _RAKER_START and (chain is None or began - chain.began > _RAKER_STRIKES[0]):
+                chain = _RakerChain(began, now, unit_position(enemy))
+            elif drawn == _RAKER_AGAIN and chain is None:
+                chain = _RakerChain(began - _RAKER_SECOND, now, unit_position(enemy))
+            if chain is None:
+                continue
+            chain.origin = unit_position(enemy)
+            if drawn in (_RAKER_START, _RAKER_AGAIN):
+                chain.sign = now
+            elif fired is not None and now - fired > chain.sign:
+                chain.sign = now - fired
+            chains[key] = chain
+        for key, chain in self._raker_chains.items():
+            if key not in chains and self._cue_view.lost_sight(key[0]):
+                chains[key] = chain  # it left the picture: he remembers it, where he last saw it
+        self._raker_chains = chains = {
+            key: chain for key, chain in chains.items()
+            if now <= chain.began + _RAKER_STRIKES[-1] + 0.05
+            and (now - chain.sign <= _RAKER_QUIET or self._cue_view.lost_sight(key[0]))}
+        if position is None:
+            return [], False
+        zones, urgent = [], False
+        reach = max(self.config.dash_distance * _LANDING_FRACTIONS[-1],
+                    _HERO_SPEED * self._decision_seconds + COMBAT_GUARD_STEP)
+        for chain in chains.values():
+            distance = math.dist(position, chain.origin)
+            if distance >= _RAKER_CLEAR + reach:
+                continue  # no step of his can enter it: it must not change what he does
+            zones.append(_RangedZone(chain.origin, _RAKER_CLEAR))
+            left = next((strike for strike in (chain.began + at - now for at in _RAKER_STRIKES)
+                         if strike >= _SPEAR_DASH[0]), math.inf)
+            urgent |= left <= _SPEAR_DASH[1] and distance + _HERO_SPEED * (left - 0.05) < _RAKER_HITS
+        return zones, urgent
 
     def _asphodel_threats(self, position, obs, targets):
         """Track whole volleys and brief blasts from visible enemy observations."""
@@ -9003,6 +9076,9 @@ class HeuristicPolicy:
         self._lout_near = bool(lout_lanes)
         ranged.extend(lout_lanes)
         release_dash |= lout_dash
+        raker_zones, raker_dash = self._raker_zones(targets, position)
+        ranged.extend(raker_zones)
+        release_dash |= raker_dash
         alecto_threats, alecto_dash = self._alecto_threats(obs, targets, position)
         ranged.extend(alecto_threats)
         release_dash |= alecto_dash
