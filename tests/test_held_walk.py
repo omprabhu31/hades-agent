@@ -77,7 +77,14 @@ def test_late_frames_do_not_hold_the_key_longer_than_allowed(game):
     assert game.clock.now >= 0.9
 
 
-@pytest.mark.parametrize("room", ["B_Combat02", "B_Boss01"])
+@pytest.mark.parametrize("room", ["B_Combat02", "B_Combat22", "B_MiniBoss01"])
+def test_the_other_asphodel_fights_have_it_too(monkeypatch, room):
+    game = Game(monkeypatch, room=room)
+    game.frames = (0.2, 0.25)
+    assert game.step() > 0.2
+
+
+@pytest.mark.parametrize("room", ["B_Wrapping01", "B_Boss01"])
 def test_other_rooms_keep_the_timed_press(monkeypatch, room):
     game = Game(monkeypatch, room=room)
     game.frames = (0.2, 0.3)
@@ -237,12 +244,12 @@ def test_a_short_press_is_logged_as_such(monkeypatch):
     game.step()
     (_, row), = [event for event in game.events if event[0] == "held_walk"]
     assert row["allowed"] == 0 and row["held"] == pytest.approx(0.1)
-    elsewhere = Game(monkeypatch, room="B_Combat02", watchdog=True)
+    elsewhere = Game(monkeypatch, room="B_Wrapping01", watchdog=True)
     elsewhere.step()
     assert not [event for event in elsewhere.events if event[0] == "held_walk"]
 
 
-@pytest.mark.parametrize("room, allowed", [(CIRCLE, 3), ("B_Combat02", 2)])
+@pytest.mark.parametrize("room, allowed", [(CIRCLE, 3), ("B_Combat02", 3), ("B_Wrapping01", 2)])
 def test_a_route_outlives_a_step_the_pose_does_not_show_yet(monkeypatch, room, allowed):
     def rectangle(left, top, right, bottom, number):
         return {"id": number, "vertices": [(left, top), (right, top), (right, bottom), (left, bottom)]}

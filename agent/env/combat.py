@@ -25,7 +25,7 @@ from agent.macro.driver import MIN_PRESS_S, SETTLE_LATENCY, WALK_FASTEST, timed_
 from .actions import AIM_SECTORS, BUTTONS, DASH, IDLE, MOVEMENTS, decode_action
 from .camera_view import enemy_view
 from .lightning import picture, visible_lightning
-from .navigation import COMBAT_GUARD_STEP, HELD_WALK_ROOMS, Navigator
+from .navigation import COMBAT_GUARD_STEP, Navigator, held_walk_room
 from .observations import ATTACK_MEMORY_S, OBSERVATION_SIZE, HistoryEncoder
 from .shot_view import ShotView
 
@@ -53,7 +53,7 @@ def island_walk_seconds(speed: float | None) -> float:
     return max(MIN_PRESS_S, _ISLAND_WALK_GAME_SECONDS / max(1.0, speed or 1.0))  # None: left as it is
 
 
-# The held walk (handoff 194). In HELD_WALK_ROOMS a timed island step may keep
+# The held walk (handoff 194). In navigation.HELD_WALK_ROOMS a timed island step may keep
 # its key down while he waits for the next frames, instead of standing still.
 HELD_WALK_LONGEST = 0.3
 # From the pose the decision saw he went at most 80 units beyond the fastest
@@ -572,7 +572,7 @@ class HadesCombatEnv(gym.Env):
 
     def _held_walk_seconds(self, after: _Snapshot, move: int) -> float:
         """How long this island step may keep its key down, or 0 for the timed press."""
-        if ((after.visible.get("room") or {}).get("name") not in HELD_WALK_ROOMS or self._navigator is None
+        if (not held_walk_room(after.visible) or self._navigator is None
                 or self.config.game_speed != 1.0
                 or self._held_heading not in (0, move)  # the old heading would carry him sideways
                 or time.monotonic() - self._last_dash < HELD_WALK_AFTER_DASH
@@ -897,7 +897,7 @@ class HadesCombatEnv(gym.Env):
                 pulse(decoded)
             else:
                 self.controller.apply(decoded)
-            if pulse == self._apply_island_walk and after.visible["room"]["name"] in HELD_WALK_ROOMS:
+            if pulse == self._apply_island_walk and held_walk_room(after.visible):
                 self._log_island_step(after.frame, decoded, 0.0, island_walk_seconds(self.config.game_speed))
             self._held_heading = int(applied[0]) if pulse is None else 0
             if applied[1] == DASH:
