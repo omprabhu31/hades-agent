@@ -33,7 +33,7 @@ One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 79 m
 |---:|---:|---:|---|---|---:|
 | 55 | 53 | 2 | 3 of 3 (Alecto twice, Tisiphone) | 1 of 2 | 28 (Elysium) |
 
-It ended early beside a boon. The boon's own body kept the agent 75 units away while it tried to get within 60, so it circled until its time ran out. The same fault had cost it 20 seconds or more at nine other rewards in four sessions, and is fixed since (223). Tisiphone's rings, a costly attack earlier in the week, took no health in ten. Also new since, and first tried in the next session: dodges for three of Elysium's costly enemies, the Chariots' ram, the bow Shades' arrows and the Longspear Shades' thrust and leap (219 to 221).
+It ended early beside a boon. The boon's own body kept the agent 75 units away while it tried to get within 60, so it circled until its time ran out. The same fault had cost it 20 seconds or more at nine other rewards in four sessions, and is fixed since (223). Tisiphone's rings, a costly attack earlier in the week, took no health in ten. Also new since, and first tried in the next session: dodges for three of Elysium's costly enemies, the Chariots' ram, the bow Shades' arrows and the Longspear Shades' thrust and leap (219 to 221). Written after those and not yet played: keeping out of a Bone-Raker's six-strike chain in Asphodel (224) and stepping off the line of a Numbskull's lunge in Tartarus (225).
 
 ### 25 December 2026 (live110)
 
