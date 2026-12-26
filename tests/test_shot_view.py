@@ -566,6 +566,17 @@ def test_a_shot_that_cannot_touch_him_leaves_the_way_off_a_lunge_alone(unmapped,
     assert plain[0] and act(before, {**scene, "shots": [shot]})[0] == plain
 
 
+@pytest.mark.parametrize("side, way", [(110, 3), (-110, 7)])
+@pytest.mark.parametrize("ago", [0.05, 0.2])
+def test_he_leaves_a_thugs_line_on_the_side_that_no_shot_crosses(unmapped, side, way, ago):
+    # Without a shot he goes down here at 170 and up at 250 (243, late review).
+    for gap in (170, 250):
+        thug = {**BRUTE, "name": "HeavyMelee", "x": -gap, "y": 0}
+        scene = fight([bolt(-300, side, 0)], enemies=[
+            {**thug, "windup": {**CHARGE["windup"], "name": "EnemyWretchThugAttackCharge", "ago": ago}}])
+        assert act(fight(enemies=[thug]), scene)[0][:2] == [way, IDLE]
+
+
 def test_a_melee_dodge_does_not_land_in_a_lane(unmapped):
     scene = fight(enemies=[{**BRUTE, **CHARGE}])
     before = {**scene, "enemies": [BRUTE]}

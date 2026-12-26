@@ -31,3 +31,4 @@ Both units join the lanes of 201, 225 and 241 (`_LUNGES`): 80 to each side and h
 The elite's three shockwaves (`HeavyMeleeEliteShockwave`, none seen in these sessions) and `HeavyMeleeSuperElite` with its faster pose (not at Heat 0).
 ## Reviews
 Antigravity and Grok on `30a0ad25`, both merge after fixes. The lead's fixes are tested, not re-reviewed.
+A late third review (Claude, on `30a0ad25`, in after the merge): merge after fixes. Its first point, a swing while he has to walk out, had been fixed before the merge. Its second is fixed in 246: a blow he sees fire before `soonest` (0.3 s) no longer drops its line; that was so in 14 of about 1,840 launches of all units in `_LUNGES` in live108 to live113 (`243/fast.py`), 5 of them Thugs'. Its third, a test with a Thug's line and a shot across the way out, is added; he already took the free side.
