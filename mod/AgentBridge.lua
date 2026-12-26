@@ -2210,11 +2210,12 @@ end
 -- Shots an enemy owns without making a move for them: his own wind-up stays
 -- drawn, and he has not just attacked. The god who helps Theseus in his second
 -- phase strikes set places in the arena from a thread of its own (TheseusGodAI,
--- EnemyAI.lua:3988), Athena 17 times, 0.06 s apart. The collision weapon is the
--- harmless shove when two bodies meet (EnemyWeapons.sjson, no damage).
+-- EnemyAI.lua:3988), Athena 17 times, 0.06 s apart. The collision weapons (of the
+-- Furies and Theseus, and of every other enemy) fire when a body knocked away
+-- meets a wall or another one.
 local function isBackgroundFire(weapon)
   return type(weapon) == "string" and (string.find(weapon, "^Theseus%a+UpgradePassive$") ~= nil
-    or string.find(weapon, "^HarpyCollisionWeapon$") ~= nil)
+    or weapon == "HarpyCollisionWeapon" or weapon == "BaseCollisionWeapon")
 end
 
 observe("SetAnimation", nil, function(_, args)

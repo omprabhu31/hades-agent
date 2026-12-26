@@ -1600,7 +1600,7 @@ def test_alecto_windup_unreadable_graphic_preserves_hook_cue(lua, failure):
 
 
 @pytest.mark.parametrize("weapon", [f"Theseus{god}UpgradePassive" for god in (
-    "Aphrodite", "Ares", "Artemis", "Athena", "Demeter", "Dionysus", "Poseidon", "Zeus")] + ["HarpyCollisionWeapon"])
+    "Aphrodite", "Ares", "Artemis", "Athena", "Demeter", "Dionysus", "Poseidon", "Zeus")] + ["HarpyCollisionWeapon", "BaseCollisionWeapon"])
 def test_shots_without_a_move_do_not_end_the_wind_up(lua, weapon):
     """Athena strikes the arena 17 times, 0.06 s apart, while he winds up his spin (handoff 269)."""
     lua.execute("_worldTime = 10")
