@@ -4,7 +4,7 @@ Owner: Codex (implementation), Claude (lead)
 ## Goal
 In Asphodel he always finds the way to an enemy on another island when the room's map has one, also after minutes of dodging.
 ## Finding (lead)
-live116, third run, B_Combat05 at depth 22: entered on 32 HP, back to 100 at 25 s (Death Defiance), then lost it all to elite Wave-Makers in 185 s. For the last 80 s one Wave-Maker with a third of its health left stood 800 to 1,400 units west of him on the next island; he paced to and fro on his own (x 4680 to 5040, y 7400 to 7960) and died.
+live116, third run, B_Combat05 at depth 22: entered on 32 HP, at 100 again after 25 s, then lost it all to elite Wave-Makers in 185 s. For most of the last 100 s the only one left stood 800 to 1,400 units west of him on the next island (for the last 44 s with a third of its health left); he paced to and fro on his own (x 4680 to 5040, y 7400 to 7960) and died.
 - Open-loop replay (`PYTHONPATH=. python runtime/analysis/203/rep2.py live116 B_Combat05 22`): the approach's 170 ordinary slices were spent after 100 s. After that `no_route` holds in most decisions, wider searches come and go (126 to 169 slices spent), and nearly every decision is a reflex.
 - The way was simple and it found it once: walk to (4647, 7837), dash left, land at (4347, 7837). The enemy moved and a dodge came, and it was dropped again.
 - live107, live108 and live113 (307 s, 61 hits) had long stands in the same kind of rooms (handoffs 203, 206, 207, 239).
