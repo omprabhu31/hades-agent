@@ -21,11 +21,15 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Record every run (parameters, metrics, clips) | Done |
 | Clear Tartarus, beat Megaera | Done (last met in live115: 2 of 2) |
 | Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each; live110: Alecto 1 of 1; live111: 2 of 2 and 1 of 1; live112: 1 of 1 each; live113 and live114: Alecto 1 of 1, Tisiphone 2 of 2 each; live115: 1 of 1 each) |
-| Clear Asphodel, Elysium and the Styx | Asphodel cleared twenty-nine times, the last three in live115; Elysium cleared once in six tries at its bosses (live114); deepest: the Temple of Styx, depth 44, four of its wing rooms cleared (live114) |
+| Clear Asphodel, Elysium and the Styx | Asphodel cleared twenty-nine times, the last three in live115; Elysium cleared once in six tries at its bosses (live114); deepest: the Temple of Styx, depth 48 (live116) |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
 | Beat Hades at Heat 0 | Not yet |
 
-### Latest session: 26 December 2026 (live115)
+### Latest session: 26 December 2026 (live116)
+
+Its figures are being worked out. The second attempt passed Elysium and got as deep as the agent ever has: depth 48, in the Temple of Styx, where it died to two Megagorgons shooting from across a pit it did not cross. It can cross such a pit now (261, tested in simulation only). Merged as well: the elite shield Shades' spin (258), fewer Trials of the Gods when health is low (259) and the first swing of Elysium's sword Shades (260).
+
+### 26 December 2026 (live115)
 
 One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 110 minutes, the first with the changes 250, 251 and 253.
 
