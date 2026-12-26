@@ -103,6 +103,7 @@ All six points hold.
 | 6 Sixth Pact opening | It gets its clicks. The limit on openings is applied before the run door is pressed again. |
 
 ### Checks
+- After the re-check, with main merged at `e7e9c92a` (237): full suite in two halves, 2343 passed, 119 skipped, and 1943 passed, 91 skipped; `pyflakes scripts agent` clean; the merged mod compiles (`load` through `lupa`, Lua 5.2). The new tests were also run on `367929a4`: every one of the six points has tests that fail there.
 - Third round: full suite in two halves after merging main at `69e019f9`: 2323 passed, 128 skipped, and 1879 passed, 82 skipped; `pyflakes scripts agent` clean; the map simulation below again without a failure.
 - Each new guard was taken out in turn (18 changes); a test failed each time.
 - Second round: full suite in two halves at the same time: 1681 passed, 89 skipped, and 2427 passed, 121 skipped. The skips I looked at need room maps or recordings that are not in this worktree. The Lua syntax check is that the mod tests load the mod through `lupa`; there is no `luac` here.
