@@ -114,7 +114,8 @@ def test_he_keeps_moving_while_hades_is_unseen():
         moves.append(move)
         ux, uy = combat_direction(max(move, 1) - 1)
         at = at[0] + 54 * ux, at[1] + 54 * uy
-    assert all(moves) and len(set(moves)) == 1
+    # With 234 its search leads him instead, which may turn once.
+    assert all(moves) and sum(a != b for a, b in zip(moves, moves[1:])) <= 1
 
 
 def test_no_walk_without_hades_having_been_there():
