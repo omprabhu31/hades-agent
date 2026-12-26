@@ -210,6 +210,22 @@ _BOW_UNSEEN, _BOW_FAR = "unseen", 850.0  # out of view and not seen before: take
 _BOW_CLOSE = 200.0  # in sword range a swing staggers it instead
 _BOW_ACROSS = 0.8  # share of his speed across the line that is enough
 _BOW_ROOT = 0.25  # a swing, special or cast holds him about this long
+# Longspear Shades (handoff 221): from the pose's start to the hit, in game
+# seconds. Sometimes the pose is held for longer: the hit then comes 0.05 s
+# (leap 0.31 s) after its end. The elite's three thrusts start 0.95 and 0.85 s
+# apart; the first follows him until it goes, the others keep their facing.
+_SPEAR_LEAP, _SPEAR_THRUST = "ShadeSpear_LeapPreAttack", "ShadeSpear_PreAttack"
+_SPEAR_POSED = (0.5, 0.3, 0.15)  # how long each thrust's pose is drawn
+_SPEAR_HITS = (0.55, 0.40, 0.24)
+_SPEAR_HELD = 1.13  # the first thrust's hit when its pose is held (39 of 51 went off 0.97 to 1.18 s after its start)
+_SPEAR_NEXT = 0.45  # from one hit to the next pose, at the most
+_SPEAR_REACH, _SPEAR_LANE = 600.0, 95.0  # the thrust's box with his body: length and half its width
+_LEAP_POSED, _LEAP_HITS = 0.55, 0.855
+_LEAP_FROM, _LEAP_TO = 365.0, 521.0  # how far along its facing the leap is at the blast
+_LEAP_RADIUS = 390.0  # of the blast east and west, with his body; 0.6 of it north and south
+# A dash protects him from 0.05 to 0.29 s after its decision.
+_SPEAR_DASH = (0.07, 0.26)
+_SPEAR_HOLD = 0.45  # no new swing this close before the hit: it would root him through the dash's moment
 _SPLITTER_WINDOW = 4.25
 # In live058b the ray source was rooted through each logged launch; generic
 # fragment fire could arrive while it was walking or from the same pose.
@@ -1198,6 +1214,19 @@ class _Bow:
     los: bool | None
     shot: float | None = None  # when this arrow was seen to leave
     live: bool = False  # he has begun to cross its line
+
+
+@dataclass
+class _Spear:
+    """A Longspear Shade's drawn attack: a leap (nth 0) or its nth thrust."""
+    nth: int
+    start: float
+    hits: float
+    seen: float  # when its pose was last drawn
+    origin: tuple[float, float]
+    angle: float
+    last: bool  # no further thrust follows
+    view: bool = True  # whether it was in view at the last decision
 
 
 def _flame_wheel_contains(dx: float, dy: float) -> bool:
@@ -2203,6 +2232,7 @@ class HeuristicPolicy:
         self._bow_move = 0
         self._bow_steps = 0, None  # decisions that heading was held but did not move him, and where he was
         self._bow_blocked: set = set()  # headings that did not move him
+        self._spears: dict = {}  # Longspear Shade's id -> _Spear
         self._archer_flights: dict = {}  # id -> (angle, x, y, fire_at, end) after a seen launch
         self._archer_commit: dict = {}  # id -> +1 or -1, the side being left
         self._elysium_splitter = SplitterThreat()
@@ -2375,6 +2405,7 @@ class HeuristicPolicy:
             self._phalanx_posed.clear()
             self._bows.clear()
             self._bow_seen.clear()
+            self._spears.clear()
             self._bow_view.clear()
             self._bow_shots.clear()
             self._targeted_at = None
@@ -3306,7 +3337,9 @@ class HeuristicPolicy:
         off_spears = False
         if room.startswith("C_") and position is not None:
             planned = movement, button
+            self._observe_longspears(raw_obs)
             movement, button = self._cross_bow_lines(raw_obs, position, movement, button, check_walk)
+            movement, button = self._dash_through_spears(raw_obs, position, movement, button)
             movement, button = self._keep_off_spears(raw_obs, position, movement, button, check_walk)
             off_spears = (movement, button) != planned
         if self.elysium_splitter_steps and room.startswith("C_") and position is not None:
@@ -5004,6 +5037,8 @@ class HeuristicPolicy:
                     and _is_crusher(enemy)):
                 continue  # outside its landing ellipse: _touchdown_reflex let it go
             name = windup.get("name")
+            if name == _SPEAR_THRUST and position is not None and self._frame_room[0].startswith("C_"):
+                continue  # its hit is timed (handoff 221)
             if name == _LOB_CHARGE and enemy.get("name") in _BOMBERS and distance <= _LOB_APPROACH_RANGE:
                 continue  # Close or swing during the charge and save the dash for the visible release.
             if enemy.get("name") == "LightRangedElite" and name == _ELITE_WITCH_CHARGE:
@@ -8071,6 +8106,131 @@ class HeuristicPolicy:
         self.approach_pulse = False
         return move, button
 
+    def _observe_longspears(self, obs) -> None:
+        """Remember each drawn leap and thrust until it has hit. One out of
+        view keeps what was last seen of it, whether or not it still has a row."""
+        now, present = self._game_now, set()
+        for enemy in obs.get("enemies") or ():
+            origin = unit_position(enemy) if isinstance(enemy, dict) else None
+            if origin is None or not (enemy.get("name") or "").startswith("ShadeSpearUnit"):
+                continue
+            ident = enemy.get("id")
+            if self._cue_view.lost_sight(ident):
+                present.add(ident)  # it left the view: no reading of its row below
+                continue
+            pose, spear = enemy.get("windup") or {}, self._spears.get(ident)
+            present.add(ident)
+            if spear is not None:
+                spear.view = True
+            if pose.get("name") not in (_SPEAR_LEAP, _SPEAR_THRUST) or enemy.get("angle") is None:
+                if spear is not None and spear.seen - spear.start < (
+                        _SPEAR_POSED[spear.nth - 1] if spear.nth else _LEAP_POSED) - 0.2 and spear.hits > now:
+                    del self._spears[ident]  # broken off
+                continue
+            start = now - (pose.get("ago") or 0.0)
+            if spear is None or start - spear.start > 0.12 or (pose["name"] == _SPEAR_LEAP) != (spear.nth == 0):
+                nth = 0
+                if pose["name"] == _SPEAR_THRUST:
+                    chained = spear is not None and not spear.last and start - spear.hits < _SPEAR_NEXT + 0.3
+                    nth = spear.nth + 1 if chained else 1
+                hits = start + (_SPEAR_HITS[nth - 1] if nth else _LEAP_HITS)
+                spear = self._spears[ident] = _Spear(nth, start, hits, now, origin, enemy["angle"],
+                                                     nth in (0, 3) or "Elite" not in enemy["name"])
+            spear.seen, age = now, now - spear.start
+            if age > (_SPEAR_POSED[spear.nth - 1] if spear.nth else _LEAP_POSED) + 0.02:  # held
+                spear.hits = max(now + (0.1 if spear.nth else 0.36), spear.start + _SPEAR_HELD if spear.nth == 1 else 0.0)
+            if spear.nth:
+                spear.origin, spear.angle = origin, enemy["angle"]  # it follows him, or is still turning to him
+        for ident, spear in list(self._spears.items()):
+            left = spear.hits + (0.05 if spear.last else _SPEAR_NEXT + 0.3)
+            if now > left or spear.view and ident not in present:  # over, or it fell before his eyes
+                del self._spears[ident]
+            elif self._cue_view.lost_sight(ident):
+                spear.view = False
+
+    @staticmethod
+    def _spear_offset(spear, position):
+        """How far along and beside the attack's facing he is."""
+        angle = math.radians(spear.angle)
+        dx, dy = position[0] - spear.origin[0], position[1] - spear.origin[1]
+        return dx * math.cos(angle) - dy * math.sin(angle), abs(dx * math.sin(angle) + dy * math.cos(angle))
+
+    def _under_spear(self, spear, position) -> bool:
+        """Whether the thrust or the leap's blast would reach him there."""
+        along, beside = self._spear_offset(spear, position)
+        if spear.nth:
+            return (math.dist(position, spear.origin) <= _SPEAR_REACH if spear.nth == 1
+                    else -60 < along <= _SPEAR_REACH and beside <= _SPEAR_LANE)
+        if beside <= 90 and -60 < along <= _LEAP_TO + 60:
+            return True  # it ends against him
+        angle, flown = math.radians(spear.angle), min(max(along, _LEAP_FROM), _LEAP_TO)
+        centre = spear.origin[0] + flown * math.cos(angle), spear.origin[1] - flown * math.sin(angle)
+        return _touchdown_gap(position, centre) <= _LEAP_RADIUS
+
+    def _spear_lines(self, position, root) -> list:
+        """Unit vectors to the Longspear Shades whose line he should be crossing."""
+        now, lines = self._game_now, []
+        for spear in self._spears.values():
+            distance = math.dist(position, spear.origin)
+            if not 1 < distance <= _SPEAR_REACH:
+                continue
+            if spear.nth == 2 and now + 0.05 >= spear.hits:
+                crossing = True  # the third comes too fast to start only when it is drawn
+            elif spear.nth >= 2:
+                crossing = now + 0.05 < spear.hits and (
+                    now - spear.start < 0.15 or self._spear_offset(spear, position)[1] <= _SPEAR_LANE + 40)
+            else:
+                crossing = (now + 0.05 < spear.hits < now + 0.5 + root and not self._protective_dash_ready
+                            and self._under_spear(spear, position))
+            if crossing:
+                lines.append(((spear.origin[0] - position[0]) / distance, (spear.origin[1] - position[1]) / distance))
+        return lines
+
+    def _dash_through_spears(self, obs, position, movement, button):
+        """Dash at the moment a Longspear's thrust or leap hits (handoff 221)."""
+        now = self._game_now
+        if button == DASH or self._emergency_move or self._leaving_lava or self._brimstone_escape or self._chariot_move:
+            return movement, button
+        due = [spear for spear in self._spears.values() if now < spear.hits <= now + _SPEAR_HOLD
+               and self._under_spear(spear, position)]
+        if not due:
+            return movement, button
+        if button in (ATTACK, SPECIAL, CAST) and self._protective_dash_ready:
+            button = IDLE
+        spear = min(due, key=lambda spear: spear.hits)
+        if (not _SPEAR_DASH[0] <= spear.hits - now <= _SPEAR_DASH[1] or not self._protective_dash_ready
+                or self._previous_button == DASH):
+            return movement, button
+        if spear.nth > 1 and movement:
+            stride = _HERO_SPEED * (spear.hits - now - 0.05)
+            if not self._under_spear(spear, LavaView.end(position, movement, stride)):
+                return movement, button  # he walks out in time
+        angle = math.radians(spear.angle)
+        hazards = nearest_units(obs.get("hero") or {}, [*(obs.get("traps") or ()), *(obs.get("breakables") or ())])
+        fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
+        landing, reach = _landing_rows(hazards), self.config.dash_distance * _LANDING_FRACTIONS[-1]
+        wish = self._bow_move or movement or self._previous_move
+
+        def rank(move):
+            ux, uy = combat_direction(move - 1)
+            turn = min((move - wish) % AIM_SECTORS, (wish - move) % AIM_SECTORS) if wish else 0
+            return -round(abs(ux * math.sin(angle) + uy * math.cos(angle)), 1), turn
+
+        for move in sorted(range(1, AIM_SECTORS + 1), key=rank):
+            if (move not in self._failed_moves and self._dash_clear(move - 1, landing)
+                    and not self._enters_shot(position, move, DASH)
+                    and not any(self._on_bolt_line(LavaView.end(position, move, self.config.dash_distance * part))
+                                for part in _LANDING_FRACTIONS)
+                    and self._touchdown_step_safe(position, move, DASH)
+                    and self._dash_clears_pits(obs, position, move, reach=reach)
+                    and self._heading_clear(obs, position, move, reach, fuses, (), ())):
+                self.reflex_movement = True
+                self.approach_pulse = self._following_approach = False
+                self._skirt_trail.clear()
+                self._combat_approach.interrupt()
+                return move, DASH
+        return movement, button
+
     def _bow_lines(self, obs, position, root) -> list:
         """Unit vectors from him to the bow Shades (None: from where, he can't
         tell) whose arrow is let go or on its way during this step, or while
@@ -8163,7 +8323,8 @@ class HeuristicPolicy:
 
         Emergencies, dashes and other dodges stay as they are."""
         roots = button in (ATTACK, SPECIAL, CAST)
-        lines = self._bow_lines(obs, position, _BOW_ROOT if roots else 0.0)
+        lines = (self._bow_lines(obs, position, _BOW_ROOT if roots else 0.0)
+                 + self._spear_lines(position, _BOW_ROOT if roots else 0.0))
         if not lines:
             self._bow_move, self._bow_steps = 0, (0, None)
             if not self._bows:
