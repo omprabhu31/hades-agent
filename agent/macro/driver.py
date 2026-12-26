@@ -1374,16 +1374,46 @@ class Macro:
 
     def click_ui(self, x: float, y: float, *, ready=None) -> bool:
         """Click a place of the UI. With `ready(obs)` the click is only sent
-        while that still holds once the cursor is there."""
+        when a frame newer than the settled cursor still fulfils it. False:
+        no click was sent."""
         self._guard_observations()
         u, v = ui_to_window(x, y, self.bounds.width, self.bounds.height)
         self.c.apply(Action(aim=(u, v)))
         _wait(0.15)
         self._guard_observations()
-        if ready is not None and not ready(self.obs()):
-            return False
+        if ready is not None:
+            settled, end = self._snapshot()[1], time.monotonic() + 0.6
+            while True:
+                _wait(0.02)
+                obs, frame, *_ = self._snapshot()
+                if frame is not None and frame != settled:
+                    break
+                if time.monotonic() >= end:
+                    return False
+            if not ready(obs):
+                return False
         self.c.tap("attack", hold_s=0.06)
         return True
+
+    def close_blocking_screens(self, rounds: int = 3) -> bool:
+        """Close the screens over which the game opens no pause menu: Escape,
+        then the screen's own close button, by turns. True when none is left."""
+        def blocking(obs):
+            return next((name for name in styx.BLOCKING_SCREENS if name in (obs.get("screens") or ())), None)
+
+        for attempt in range(2 * rounds):
+            name = blocking(self.obs())
+            if name is None:
+                return True
+            button = styx.BLOCKING_SCREENS[name]
+            if attempt % 2 and button is not None:
+                self.click_ui(*button, ready=lambda obs: name in (obs.get("screens") or ()))
+            else:
+                self.close_screen()
+            end = time.monotonic() + 1.5
+            while name in (self.obs().get("screens") or ()) and time.monotonic() < end:
+                _wait(0.05)
+        return blocking(self.obs()) is None
 
     # -- composite steps ------------------------------------------------------
     def boon_menu_closed(self) -> None:

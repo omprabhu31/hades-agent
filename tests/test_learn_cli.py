@@ -206,6 +206,14 @@ def test_entering_styx_hub_is_logged_before_the_room_budget_stops(tmp_path, macr
                                                              speed, qualifies):
     scene = {"room": {"name": "C_PostBoss01", "depth": 36}, "doors": [{"lit": True}]}
     monkeypatch.setattr(run_agent.LogTailBridge, "policy_obs", lambda _self: scene)
+    # The bridge's speed counts, whatever the command line asked for.
+    init = run_agent.LogTailBridge.__init__
+
+    def with_speed(self):
+        init(self)
+        self.latest_obs.data["speed"] = speed
+
+    monkeypatch.setattr(run_agent.LogTailBridge, "__init__", with_speed)
     macro = Mock()
     macro.use_interactable.return_value = False
 
@@ -219,7 +227,7 @@ def test_entering_styx_hub_is_logged_before_the_room_budget_stops(tmp_path, macr
     monkeypatch.setattr(run_agent, "Macro", lambda *_args: macro)
     monkeypatch.setattr(run_agent, "time", SimpleNamespace(monotonic=lambda: 0, time=lambda: 0,
                                                          sleep=lambda _seconds: None))
-    assert run_agent.main(["--rooms", "1", "--speed", str(speed), "--no-clips"]) == 0
+    assert run_agent.main(["--rooms", "1", "--speed", str(4.0 - speed), "--no-clips"]) == 0
     run, = (tmp_path / "runs").iterdir()
     milestone, = read_rows(run / "milestones.jsonl")
     assert milestone["event"] == "styx_hub_reached" and milestone["room"] == "D_Hub"

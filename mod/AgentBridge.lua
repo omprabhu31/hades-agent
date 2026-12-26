@@ -387,9 +387,11 @@ end
 -- camera lag cannot mark an off-screen trap as something the player saw. It
 -- lies round the centre of the picture. While that is unknown a point must be
 -- near the hero and inside the last picture known in this room.
+-- agent/macro/styx.py has the same two numbers (PICTURE_HALF).
+local PictureHalfWidth, PictureHalfHeight = 800, 400
 local function inPicture(x, y, view)
-  return math.abs(x - view.x) <= math.min(800, view.halfWidth - 100)
-    and math.abs(y - view.y) <= math.min(400, view.halfHeight - 115)
+  return math.abs(x - view.x) <= math.min(PictureHalfWidth, view.halfWidth - 100)
+    and math.abs(y - view.y) <= math.min(PictureHalfHeight, view.halfHeight - 115)
 end
 
 local function cueOnScreen(x, y)
@@ -399,7 +401,7 @@ local function cueOnScreen(x, y)
   local known, view = pcall(cameraView, run)
   if known and view then return inPicture(x, y, view) end
   local hx, hy = loc(hero.ObjectId)
-  if hx == nil or hy == nil or math.abs(x - hx) > 800 or math.abs(y - hy) > 400 then return false end
+  if hx == nil or hy == nil or math.abs(x - hx) > PictureHalfWidth or math.abs(y - hy) > PictureHalfHeight then return false end
   local trace = AB.CameraTrace
   if not (trace and trace.run == run and trace.room == cameraRoom(run) and trace.view) then return true end
   return inPicture(x, y, trace.view)
@@ -1565,6 +1567,9 @@ function AB.Snapshot()
   -- Only an explicit true or false: an absent option is unknown, not off.
   local easyMode = (ConfigOptionCache or {}).EasyMode
   if type(easyMode) == "boolean" then info.run.godMode = easyMode end
+  info.run.godModeRaw = tostring(easyMode)
+  -- Set once God Mode has touched the run (Combat.lua:766, RunManager.lua:292).
+  if type(run.EasyModeLevel) == "number" then info.run.godModeLevel = run.EasyModeLevel end
   -- The player sees where the picture ends, so its place may go to the policy.
   -- Nothing else about the camera may (handoff 166).
   local okView, view = pcall(cameraView, run)

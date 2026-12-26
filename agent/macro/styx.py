@@ -46,7 +46,16 @@ BADLY_HURT = 0.45  # the rules' own emergency mark
 MAX_FLOOD_CELLS = 20000  # the largest Temple map has under 5000 free cells
 SLOW_WALK = 115.0  # world units per second on the road the first time
 
-RUN_CLEAR_CLOSE = (1600, 990)  # 1920x1080 UI: the close button
+# 1920x1080 UI: the close buttons (RunClearScreen.lua:36-45, StoreScripts.lua:523-525,
+# MetaUpgrades.lua). These screens block the pause menu (UIScripts.lua:2486).
+RUN_CLEAR_CLOSE = (1600, 990)
+BLOCKING_SCREENS = {RUN_CLEAR: RUN_CLEAR_CLOSE, "Store": (960, 980), PACT: (520, 996), "TraitTrayScreen": None,
+                    "SellTraitMenu": None, "Codex": None}
+SACK = (7554.0, 8013.0)  # its place on the map of the sack room
+MAX_HEART_WALKS = 3
+# Half width and height round the picture's centre in which the mod sends
+# characters (PictureHalfWidth and PictureHalfHeight in mod/AgentBridge.lua).
+PICTURE_HALF = (800.0, 400.0)
 PACT_START = (1260, 996)  # 1920x1080 UI: starts the escape; the ranks are never touched
 
 
@@ -133,18 +142,23 @@ def _nearest(rows, place, limit):
 
 
 def in_picture(obs, x, y):
-    """Whether a place is on the screen, by the bridge's picture or, while that
-    is unknown, by the box round the hero that is always shown."""
+    """Whether the mod would send a character standing there: inside its inset
+    of the picture or, while that is unknown, of the box round the hero."""
     from agent.env.lightning import cue_box, in_box  # agent.env imports this package
 
-    box = cue_box(obs.get("hero"), obs.get("view"))
+    box = cue_box(obs.get("hero"), obs.get("view"), half=PICTURE_HALF)
     return box is not None and in_box(box, (x, y))
+
+
+def visible_characters(obs):
+    """The rows of characters in the picture or with a drawn prompt."""
+    return [row for row in obs.get("npcs") or () if row.get("x") is not None and row.get("y") is not None
+            and (row.get("usePrompt") or in_picture(obs, row["x"], row["y"]))]
 
 
 def character(obs, kind, place, limit):
     """The row of a character he can see: by his looks, else (older mod) by where he stands."""
-    rows = [row for row in obs.get("npcs") or () if row.get("x") is not None and row.get("y") is not None
-            and (row.get("usePrompt") or in_picture(obs, row["x"], row["y"]))]
+    rows = visible_characters(obs)
     named = [row for row in rows if row.get("kind") == kind]
     return named[0] if named else _nearest([row for row in rows if not row.get("kind")], place, limit)
 
@@ -157,58 +171,80 @@ def persephone(obs):
     return character(obs, "persephone", PERSEPHONE, PERSEPHONE_NEAR)
 
 
+def _picture_known(obs):
+    from agent.env.lightning import picture
+
+    return picture(obs.get("view")) is not None
+
+
+def _number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 class Fairness:
     """Whether an escape was played by the rules of a milestone: normal speed,
-    God Mode off, Heat 0. What spoils it once spoils it to the end, and what
-    is not known never counts. Logging only."""
+    God Mode off, Heat 0. `note` has to see every frame of the bridge in order.
+    What spoils the escape once spoils it to the end: a breach of the rules, a
+    frame that does not tell, or a missing frame. Logging only."""
 
     def __init__(self):
-        self.reset(False)
+        self.from_house, self.spoiled, self.rules = False, set(), None
+        self.missing = self.pauses = 0
+        self._frame, self._was_paused = None, False
 
-    def reset(self, from_house):
-        self.from_house, self.spoiled = from_house, set()
-        self._pauses, self._slow_ok = 0, False
-
-    def note(self, message, pauses=0):
-        """Look at one bridge message of the escape. An interruption pause runs
-        the game at 0.1 with no input: its last frames may still be read."""
-        data = getattr(message, "data", None) or {}
-        if not ((data.get("obs") or {}).get("room") or {}).get("name"):
+    def note(self, message, paused=False):
+        """`paused`: an interruption pause is on. It runs the game at 0.1 and
+        sends no input, so that speed is no breach then."""
+        data = message.data or {}
+        obs, frame = data.get("obs") or {}, message.frame
+        room = obs.get("room") or {}
+        last, self._frame = self._frame, frame
+        if room.get("house") or obs.get("house"):
+            self.from_house, self.spoiled = True, set()
+            self.missing = self.pauses = 0
+            self._was_paused = paused
             return
-        if pauses != self._pauses:
-            self._pauses, self._slow_ok = pauses, True
+        self.pauses += paused and not self._was_paused
+        self._was_paused = paused
+        if frame is None or last is not None and frame != last + 1:
+            self.missing += 1
+            self.spoiled.add("missing_frames")
+        if not room.get("name"):
+            return  # loading: nothing is played
         speed, run = data.get("speed"), (data.get("info") or {}).get("run") or {}
-        if speed is not None and not (self._slow_ok and speed == 0.1):
-            self._slow_ok = False
-            if speed != 1.0:
-                self.spoiled.add("speed")
-        if run.get("godMode") is True:
+        god_mode, level, heat = run.get("godMode"), run.get("godModeLevel"), run.get("heat")
+        self.rules = {"god_mode": god_mode, "god_mode_raw": run.get("godModeRaw"), "god_mode_level": level,
+                      "heat": heat}
+        if not _number(speed) or not isinstance(god_mode, bool) or not _number(heat):
+            self.spoiled.add("unknown")
+        if _number(speed) and speed != 1.0 and not (paused and speed == 0.1):
+            self.spoiled.add("speed")
+        if god_mode is True or level is not None:
             self.spoiled.add("god_mode")
-        if run.get("heat"):
+        if _number(heat) and heat != 0:
             self.spoiled.add("heat")
 
     def record(self, message, defeated):
-        data = getattr(message, "data", None) or {}
-        run = (data.get("info") or {}).get("run") or {}
-        speed, god_mode, heat = data.get("speed"), run.get("godMode"), run.get("heat")
-        return {"speed": speed, "god_mode": god_mode, "heat": heat, "hades_defeated": defeated,
-                "seen_from_house": self.from_house, "spoiled": sorted(self.spoiled), "pauses": self._pauses,
-                "counts_as_milestone": (defeated and self.from_house and not self.spoiled and speed == 1.0
-                                        and god_mode is False and heat == 0 and heat is not False)}
+        speed = (getattr(message, "data", None) or {}).get("speed")
+        rules = self.rules or {"god_mode": None, "god_mode_raw": None, "god_mode_level": None, "heat": None}
+        return {"speed": speed, **rules, "hades_defeated": defeated, "seen_from_house": self.from_house,
+                "spoiled": sorted(self.spoiled), "gaps": self.missing, "pauses": self.pauses,
+                "counts_as_milestone": bool(defeated and self.from_house and not self.spoiled and speed == 1.0
+                                            and rules["god_mode"] is False and rules["heat"] == 0)}
 
 
 class StyxRun:
     """What the runner remembers of one escape: the sack, Cerberus, the end."""
 
     def __init__(self):
-        self.fair = Fairness()
-        self.reset(False)
+        self.fair = Fairness()  # fed by the bridge itself, frame by frame
+        self.reset()
 
-    def reset(self, from_house=True):
+    def reset(self):
         self.sack = self.talked = self.hub_logged = self.cleared = self.heart_tried = self.defeated = False
-        self.tries, self._visit, self._in_sack_room = 0, None, False
-        self.end_presses = 0
-        self.fair.reset(from_house)
+        self.tries, self._visit = 0, None
+        self._cerberus_seen = self._sack_seen = self._heart_sought = False
+        self.end_presses = self.heart_walks = 0
 
     def observe(self, obs):
         room = obs.get("room") or {}
@@ -220,12 +256,19 @@ class StyxRun:
             return
         visit = name, room.get("depth")
         if visit != self._visit:
+            # The Heart is used up once he is in the wing, not by a failed walk.
+            self.heart_tried |= self._heart_sought and self._visit is not None and self._visit[0] == HUB
             self._visit, self.tries = visit, 0
+            self._cerberus_seen = self._sack_seen = self._heart_sought = False
+        if name == HUB:
+            self._cerberus_seen |= cerberus(obs) is not None
+        if name == SACK_ROOM:
             # That room's exit stays shut until the sack is taken.
-            self.sack |= self._in_sack_room and name == HUB
-        self._in_sack_room = name == SACK_ROOM
-        if name == SACK_ROOM and any(door.get("lit") for door in obs.get("doors") or ()):
-            self.sack = True
+            self.sack |= any(door.get("lit") for door in obs.get("doors") or ())
+            if obs.get("pickups") is not None:
+                lying = _nearest([row for row in obs["pickups"] if row.get("blocking")], SACK, 100.0) is not None
+                self.sack |= self._sack_seen and not lying
+                self._sack_seen |= lying
         # In the later story he lets his son pass: no fight, no run-clear screen.
         self.defeated |= (name == BOSS and bool(room.get("combat"))) or RUN_CLEAR in (obs.get("screens") or ())
 
@@ -237,8 +280,8 @@ class StyxRun:
         last = [door for door in doors if door.get("id") == LAST_DOOR]
         if self.talked and len(last) == len(doors):
             return False  # the hand-over shuts every other door
-        if last and cerberus(obs) is None and in_picture(obs, *CERBERUS):
-            return False  # his place is in view and empty: he has been fed already
+        if last and self._cerberus_seen and _picture_known(obs) and cerberus(obs) is None and in_picture(obs, *CERBERUS):
+            return False  # he stood there in this visit and has gone: he has been fed
         return self.sack or any(door.get("lit") for door in last)
 
     def heart_wing(self, obs):
@@ -247,11 +290,16 @@ class StyxRun:
         heals what it adds. Not a marked wing: its mini-boss costs more."""
         hero = obs.get("hero") or {}
         hp, most = hero.get("hp"), hero.get("maxHp")
-        if (self.heart_tried or not self.sack or (obs.get("room") or {}).get("name") != HUB
+        if (self.heart_tried or self.heart_walks >= MAX_HEART_WALKS or not self.sack or (obs.get("room") or {}).get("name") != HUB
                 or hp is None or not most or hp / most > BADLY_HURT):
             return None
         return next((door.get("id") for door in obs.get("doors") or () if door.get("lit")
                      and door.get("reward") == HEART and not door.get("mark")), None)
+
+    def seek_heart(self, wing):
+        """He sets out for the wing `heart_wing` named, or for none."""
+        self._heart_sought = wing is not None
+        self.heart_walks += self._heart_sought
 
     def cerberus_tried(self, talked):
         self.tries += 1

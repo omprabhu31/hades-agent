@@ -300,7 +300,7 @@ def test_a_split_title_alone_is_no_pause_menu(rows, screen):
     ({"room": {**ESCAPE["room"], "combat": True}}, 0, None),
     ({"boonMenu": {"options": []}}, 0, None),
     ({"screens": ["Store"]}, 1, None),       # the first Escape closes the menu, the second pauses
-    ({"screens": ["Store"]}, 99, "resumed"),  # Escape never gets through: no click is sent
+    ({"screens": ["Store"]}, 99, "could not reach"),  # the menu stays: nothing was resumed
     ({"hero": {"dead": True}}, 0, "changed before Escape"),
 ])
 def test_giving_up_anywhere_reads_the_pause_menu_first(rig, monkeypatch, saves, change, swallowed, outcome):
@@ -331,7 +331,7 @@ def test_giving_up_anywhere_reads_the_pause_menu_first(rig, monkeypatch, saves, 
     if outcome is None:
         assert error is None and len(game.clicks) == 4 and game.screen == "house"
     else:
-        assert outcome in error and stall_recovery.still_in_run(error)
+        assert outcome in error and stall_recovery.still_in_run(error) is (outcome != "could not reach")
         assert not game.clicks and game.screen == "run"
 
 

@@ -8,7 +8,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from scripts.quit_game import FRESH_S, _run_state, click, in_escape, menu_wait, pause_menu_action
+from scripts.quit_game import FRESH_S, _run_state, click, menu_wait, pause_menu_action
 from scripts import run_baseline
 
 RESUMED = "closed the menus and resumed the run"
@@ -216,8 +216,7 @@ def return_to_house(c, bridge, wid, room, slot, *, anywhere=False):
         while time.monotonic() < deadline:
             message = bridge.latest_obs
             if (stage in ("pause", "confirm") and message is not None and time.time() - message.t <= FRESH_S
-                    and (_run_state(message.data.get("obs")) == "run"
-                         or anywhere and in_escape(message.data.get("obs")))):
+                    and _run_state(message.data.get("obs")) == "run"):
                 return f"{error}; {RESUMED} (quit_game can finish)"
             rows = read_screen(deadline)
             if menu_target(rows, "title", slot):
