@@ -21,3 +21,48 @@ On the way to an enemy he has seen, he goes round an obstacle instead of walking
 - Decision time: mean and 99th percentile in that room before and after.
 - `python -m pytest -q` on your tests and `tests/test_elysium.py`; pyflakes clean on `scripts agent`.
 ## Report
+### Cause and change
+
+In live115 at frame 106627 (108.729 s into combat), `CombatApproach.move` abandoned a valid walking route after two applied up-left pulses made under 8 units of projected progress. The map accepted the heading near (9074, 13552), but the observed hero stopped there. The route already led left through (9037.5, 13537.5), (8987.5, 13487.5) and (8987.5, 13412.5). The suppression interval gave control back to `_choose_combat`, which walked up-right towards the remembered Soul Catcher across the gap. `UnstickPolicy` then rotated that intent left at frame 106641 and right at frame 106671 in the next cycle. At frame 106683 the planner again had the left-hand route. Every repeated stall discarded the route before a different checked heading could take it round the pillar.
+
+`CombatApproach` now keeps a dry walking route at this stall threshold and excludes the stalled heading near the observed stopping point. It tries the existing terrain- and hazard-checked alternatives, including after a partial sidestep. The exclusion expires beyond one nominal walk step from the stopping point. If no viable heading remains, the existing fallback and suppression apply. Dodges still take precedence. Asphodel, mapped lava and routes containing a takeoff retain their original stall behaviour. The change uses the previous applied heading and visible hero displacement. Target selection still uses the existing last-seen and search rules.
+
+### Closed-loop check
+
+`runtime/analysis/257/closed.py` warmed the policy with recorded observations and applied inputs, then ran both revisions from each frame below. It integrated the policy and navigator's own chosen inputs. The map alone let the baseline walk through the spot, so near the pillar the model used the nearest recorded response for the same applied heading within 18 units and at least 1 s apart. Elsewhere it used map collision and a held-input model. The recorded moving enemy's current coordinates below were used only as a scoring reference. Observations still go through the policy's on-screen and last-seen filters.
+
+| Start frame | Baseline maximum displacement over 6 s | Baseline closest to recorded enemy | Updated time within 600 units of recorded enemy |
+| --- | ---: | ---: | ---: |
+| 106633 | 239.8 | 991.6 | 3.781 s |
+| 106667 | 238.1 | 991.7 | 2.816 s |
+| 106687 | 245.8 | 1040.0 | 3.038 s |
+| 106713 | 237.0 | 1045.5 | 4.931 s |
+| 106775 | 199.6 | 1046.0 | 4.269 s |
+
+The model reuses the recorded enemy and HP timeline. It verifies simulated movement and access around the pillar. Live collision response, damage and survival remain open.
+
+### Applied-input replay
+
+Both revisions used the same recorded observations and geometry. The replay fed back the movement and button actually sent after each decision. The table counts any change in the policy and Unstick result, before the live navigator applies it. Regions come from the recorded biome.
+
+| Region | live114 changed / compared | live115 changed / compared |
+| --- | ---: | ---: |
+| Tartarus | 392 / 12,361 (3.17%) | 135 / 14,154 (0.95%) |
+| Asphodel | 0 / 14,567 (0%) | 0 / 12,527 (0%) |
+| Elysium | 315 / 7,097 (4.44%) | 459 / 11,760 (3.90%) |
+| Styx | 20 / 895 (2.23%) | |
+| Total | 727 / 34,920 (2.08%) | 594 / 38,441 (1.55%) |
+
+In live115 C_Combat06 at depth 33, 181 of 1,160 decisions changed, including 114 of the 152 decisions in the final 16 s. Across both runs, all changes followed a route stall in the same room visit. Of these, 278 decisions in live114 and 283 in live115 followed an applied step that had already gained at least 8 units along its heading. The retained route was still steering those later decisions, or the different route and input history had changed the subsequent fallback.
+
+There were 19 button changes in live114 and 14 in live115, all casts or normal attacks. For example, after the hero made 55.37 units of forward progress at live114 frame 31608, the retained route kept him walking instead of trying the fallback cast. At live115 frame 36934 the route kept the upward heading and deferred the swing after a 28.2-unit step. It then chose a stationary swing at frames 36938, 36940 and 36942, where the old replay still walked. The recorded input history is shared by both sides, so these identical follow-on attack recommendations are separate replay decisions. Per-visit and per-button output is in `runtime/analysis/257/comparison.txt` and `runtime/analysis/257/attributes.txt`.
+
+Neither replay changed any dash decision or aim sector. A separate, sequential room-only pass timed the policy and Unstick on the same 1,160 C_Combat06 decisions. Mean and 99th percentile were 0.602 and 3.464 ms on 4720cbd4, and 0.623 and 3.497 ms on this branch. In the final 152 decisions the mean and 99th percentile went from 0.586 and 5.381 ms to 0.652 and 6.573 ms.
+
+Run `python runtime/analysis/257/replay.py TAG live114` and the same command for `live115`, then `python runtime/analysis/257/closed.py`. Use `PYTHONPATH=runtime/analysis/257/baseline` for 4720cbd4 and `PYTHONPATH=.` for this branch. Append `room` to the live115 replay for a room-only timing pass.
+
+### Checks
+
+- `python -m pytest -q tests/test_combat_approach.py tests/test_elysium.py tests/test_held_walk.py` passed all 114 tests. The new dry-route regression fails on 4720cbd4 when the route is dropped after the stall.
+- The first full-suite run found three Asphodel stall-timing failures on test maps with no baked lava. After preserving the Asphodel stall rules, the full suite ran in three file groups and finished with 4,835 passed, 13 skipped and one expected failure.
+- `python -m pyflakes scripts agent` and `git diff --check` passed.
