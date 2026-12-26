@@ -116,3 +116,24 @@ def test_other_shades_and_attacks_have_no_such_zone():
     policy = seen(0.4, 0.5)
     act(policy, shade(0.6) | {"windup": {"name": "ShadeSword_AttackSwordOverHeadPreAttack", "ago": 0.0}})
     assert not policy._blades
+
+
+def test_a_dodge_does_not_turn_on_a_nearer_enemy_out_of_the_picture():
+    def run(there):
+        policy, out = HeuristicPolicy(infer_stalls=False), []
+        for tick in range(9):
+            # The picture ends at x = 166 + 80 on the right; the swordsman is on the left.
+            rows = [{"id": 9, "name": "ShadeBowUnit", "x": 300.0, "y": 60.0, "angle": 180.0, "hpFrac": 1.0, "los": True}]
+            policy.act({
+                "room": {"name": "C_Combat09", "depth": 31, "combat": True}, "hud": {},
+                "enemies": [shade(tick * 0.11, x=-320.0, angle=0.0), *(rows if there else [])],
+                "hero": {"x": 0.0, "y": 0.0, "angle": 0, "hp": 100}, "elapsed_frames": 2,
+                "view": {"x": -900.0, "y": 0, "halfWidth": 1066, "halfHeight": 600}})
+            targets = sorted([(320.0, 320.0, 0.0, shade(tick * 0.11, x=-320.0, angle=0.0)),
+                              *([(306.0, -300.0, 60.0, rows[0])] if there else [])], key=lambda row: row[0])
+            zones, dash = policy._blade_zones(targets, (0.0, 0.0))
+            if zones:
+                out.append(policy._evade_ranged(zones, {"room": {"name": "C_Combat09", "depth": 31}, "hero": {}},
+                                                (0.0, 0.0), 0.0, targets, [], [], dash))
+        return out
+    assert run(True) == run(False) != []

@@ -7757,9 +7757,9 @@ class HeuristicPolicy:
     def _evade_ranged(self, threats, obs, position, facing, targets, hazards, fuses, release_dash,
                       preferred=None, *, reflex=False, emergency=False, source=None, escape_zone=None,
                       inset_preference=True, retry_failed=False, rage_spokes=None, reserve_dash=False, replan=False):
-        if self._frame_room[0] in _BULL_ROOMS:
-            # The way out and the aim must not follow a boss he can not see (hard rule 5).
-            targets = [row for row in targets if not self._cue_view.lost_sight(row[3].get("id"))]
+        # The way out and the aim must not follow an enemy he can not see (hard rule 5).
+        gone = self._cue_view.lost_sight if self._frame_room[0] in _BULL_ROOMS else self._cue_view.off_screen
+        targets = [row for row in targets if not gone(row[3].get("id"))]
         if not threats or position is None:
             if self._walk_cue and self._walk_cue[0] == "ranged":
                 self._walk_cue = None
