@@ -1638,12 +1638,14 @@ class Navigator:
 
     def adjust(self, action, obs: dict, *, frame: int | None = None, paused: bool = False,
                approach_pulse: bool = False, bank_guard: float | None = None,
-               guarded_spawn_wait: bool = False, spawn_wait_ranged_clear=None) -> np.ndarray:
+               guarded_spawn_wait: bool = False, spawn_wait_ranged_clear=None, known_enemies=None) -> np.ndarray:
         """Return the action to apply: `action` with its movement possibly re-routed.
 
         `frame` is the bridge frame of `obs`; `paused` is set while the policy
         is dodging or escaping a hazard, which must not be re-routed.
         A ranged-guarded spawn wait may change to another checked heading.
+        `known_enemies` are the rows the policy decided on, if it can tell:
+        `obs` also has those of enemies he has not seen (handoff 234).
         """
         action = np.asarray(action, dtype=np.int64)
         self.rerouted = False
@@ -1690,7 +1692,8 @@ class Navigator:
         if (button == IDLE and not approach_pulse and bank_guard is None
                 and (obs.get("room") or {}).get("combat") and obs.get("spawns")
                 and (guarded_spawn_wait or (not paused and not any(
-                    hazard_class(enemy) is None for enemy in obs.get("enemies") or ())))):
+                    hazard_class(enemy) is None for enemy in (
+                        obs.get("enemies") or () if known_enemies is None else known_enemies))))):
             spawn_circles = nearest_units(hero, obs["spawns"])
         walk_reach = bank_guard or COMBAT_GUARD_STEP
         if bank_guard is not None and intent:
