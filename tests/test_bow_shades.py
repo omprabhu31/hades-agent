@@ -320,3 +320,75 @@ def test_a_shade_crossing_the_edge_by_itself_and_one_gone_are_the_same_to_him():
             seen.append(play(policy, frames)[0])
             assert (1 not in policy._bow_seen) == forgotten
         assert seen[0] == seen[1]
+
+
+def walking(monkeypatch, *, planned):
+    """A policy whose choice is a step to the right: the planner's walk to an enemy, or a dodge."""
+    policy = HeuristicPolicy(infer_stalls=False)
+
+    def choose(*_):
+        policy.reflex_movement = True  # the planner sets it too, so that no wrapper turns its route
+        policy._following_approach = policy.approach_pulse = planned
+        return 1, IDLE, 0
+
+    monkeypatch.setattr(policy, "_choose", choose)
+    return policy
+
+
+@pytest.mark.parametrize("planned", [True, False])
+def test_the_walk_to_an_enemy_is_no_dodge_and_gives_way_to_an_arrow(monkeypatch, planned):
+    """235: he used to cross for a step and then walk back into the line."""
+    actions, _ = play(walking(monkeypatch, planned=planned), volley(False, x=1100))
+    flight = actions[9:12]
+    assert {move for move, _ in flight} == {1} if not planned else {move for move, _ in flight} in ({3}, {7})
+    assert {move for move, _ in actions[:6]} == {1}  # nothing flies yet
+    assert {move for move, _ in actions[14:]} == {1}  # and on to the enemy
+
+
+def test_a_walk_that_already_crosses_is_taken_out_of_the_route(monkeypatch):
+    """A step the route planned but no longer follows must not count as its stall."""
+    policy, told = walking(monkeypatch, planned=True), []
+    monkeypatch.setattr(policy._combat_approach, "interrupt", lambda: told.append(True))
+    crossing = [([shade(0, 1100, **row)], aimed) for row, aimed in (
+        *(({"pose": 0.8 + 0.1 * i, "elite": False}, True) for i in range(5)), *(({"elite": False}, False),) * 4)]
+    actions, _ = play(policy, crossing)
+    assert {move for move, _ in actions} == {1} and policy._bow_move == 1  # his way already crosses the line
+    assert told and policy.reflex_movement and not policy._following_approach and not policy.approach_pulse
+
+
+def test_no_opening_cast_on_a_line_he_crosses(monkeypatch):
+    policy = walking(monkeypatch, planned=True)
+    asked = []
+    monkeypatch.setattr(policy, "_cast_on_approach", lambda *plan: (asked.append(policy._bow_move), plan)[1])
+    play(policy, volley(False, x=1100)[:12])
+    assert asked and not any(asked) and policy._bow_move
+
+
+@pytest.mark.parametrize("flag", ["_ranged_walk", "_hold_spawn_position", "_island_repositioning"])
+def test_what_is_no_plain_walk(flag):
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy._following_approach = policy.approach_pulse = True
+    assert policy._plain_approach(1) and not policy._plain_approach(0)
+    setattr(policy, flag, True)
+    assert not policy._plain_approach(1)
+
+
+@pytest.mark.parametrize("planned", [True, False])
+def test_an_orb_on_the_heading_of_a_crossing_turns_him(monkeypatch, planned):
+    """The Splitter guard has the last word, also when the crossing took the place of the planner's walk."""
+    policy = HeuristicPolicy(infer_stalls=False)
+
+    def choose(*_):
+        policy.reflex_movement = policy._following_approach = policy.approach_pulse = planned
+        return 1, IDLE, 0
+
+    monkeypatch.setattr(policy, "_choose", choose)
+    frames = volley(False, x=1100)
+    play(policy, frames[:9])
+    crossing = policy._bow_move
+    assert crossing in (3, 7)
+    ux, uy = combat_direction(crossing - 1)
+    obs = scene((0, 0), *frames[9][0])
+    obs["splitShotEvents"] = [dict(kind="launch", x=210 * ux, y=210 * uy, age=0.05,
+                                   bearing=math.degrees(math.atan2(uy, -ux)) % 360)]
+    assert policy.act(obs)[0] not in (0, crossing)

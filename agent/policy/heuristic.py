@@ -2637,6 +2637,7 @@ class HeuristicPolicy:
         self._cast_reach = self.config.cast_max
         self.approach_pulse = False
         self.reflex_movement = False  # the wrapper yields movement when a reflex is active
+        self._hold_spawn_position = self._island_repositioning = self._ranged_walk = False
 
     def _observe_frame(self, raw_obs: dict) -> None:
         """Game time from `elapsed_frames`, the bridge frames since the last
@@ -3643,7 +3644,8 @@ class HeuristicPolicy:
         self.reflex_movement |= off_spears
         self._call_danger |= off_spears
         walk = button
-        movement, button, aim = self._cast_on_approach(movement, button, aim)
+        if not off_spears:  # a cast would root him on the line he is crossing
+            movement, button, aim = self._cast_on_approach(movement, button, aim)
         opening_cast = walk == IDLE and button == CAST
         # A walk to the enemy is steered like a reflex too, but it is no dodge.
         dodging = self.reflex_movement and not self._following_approach
@@ -9358,6 +9360,15 @@ class HeuristicPolicy:
         return [None if place is None or distance < 1 else (
             (place[0] - position[0]) / distance, (place[1] - position[1]) / distance)]
 
+    def _plain_approach(self, movement) -> bool:
+        """Whether the chosen step is just the planner's walk to an enemy.
+
+        The planner sets `reflex_movement` so that no wrapper turns its route,
+        but the walk dodges nothing: a dodge may take its place (handoff 235)."""
+        return bool(movement and self._following_approach and self.approach_pulse and self._stall_origin is None
+                    and not self._ranged_walk and not self._hold_spawn_position
+                    and not self._island_repositioning and not self.short_bank_pulse)
+
     def _cross_bow_lines(self, obs, position, movement, button, check_walk):
         """Walk across a bow Shade's line while its arrow is let go and flies (handoff 220).
 
@@ -9379,8 +9390,8 @@ class HeuristicPolicy:
             self._bow_blocked.add(self._bow_move)  # a wall the map does not have
             self._bow_move = stuck = 0
         self._bow_steps = 0, None
-        if (button == DASH or self._emergency_move or self.reflex_movement or self._leaving_lava
-                or self._brimstone_escape):
+        if (button == DASH or self._emergency_move or self.reflex_movement and not self._plain_approach(movement)
+                or self._leaving_lava or self._brimstone_escape):
             return movement, button
 
         def across(move):
@@ -9401,8 +9412,11 @@ class HeuristicPolicy:
         def keep(move):
             self._bow_steps = (stuck if move == self._bow_move else 0), position
             self._bow_move = move
-            # A real walk. `act` marks it as a reflex once the guards after it have looked.
-            self.approach_pulse = self._following_approach = False
+            if self._following_approach:
+                self._combat_approach.interrupt()  # its route is not told of what becomes of this step
+            # A real walk, also when the planner had marked its own as a reflex.
+            # `act` marks it as one once the guards after it have looked.
+            self.approach_pulse = self._following_approach = self.reflex_movement = False
 
         if (movement and not roots and across(movement) >= _BOW_ACROSS and not turns_back(movement)
                 and movement not in self._bow_blocked):
@@ -9626,7 +9640,8 @@ class HeuristicPolicy:
         if not room.get("combat") or obs.get("screen") not in (None, "InGameUI"):
             return move, button
         threat, orbs = self._elysium_splitter, self._observe_splitters(obs, position)
-        if ((not orbs and not threat.bursts) or button == DASH or self.reflex_movement
+        if ((not orbs and not threat.bursts) or button == DASH
+                or self.reflex_movement and not self._plain_approach(move)
                 or self._brimstone_escape or self._emergency_move or self._leaving_lava):
             return move, button
 
